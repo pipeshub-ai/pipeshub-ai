@@ -11,7 +11,7 @@ Human onboarding is [CONTRIBUTING.md](./CONTRIBUTING.md).
 ```text
 frontend/                 Next.js dashboard. UI conventions: frontend/AGENTS.md
 backend/nodejs/apps/     Express — auth, orgs, KB, gateway, MCP, and (in Docker) the built UI
-backend/python/          FastAPI: connectors :8088, indexing :8091, query :8000,
+backend/python/          FastAPI: connectors :8088, Knowledge Hub read :8089, indexing :8091, query :8000,
                           docling :8081, embedding :8002, parsing :8092, extraction :8093
 deployment/               Docker Compose and Helm
 ```
@@ -29,13 +29,22 @@ Some folders have their own `AGENTS.md`: what the code does, the rules it must k
 | [`frontend/`](./frontend/AGENTS.md) | Any UI: naming, routing, styling, i18n, data fetching |
 | [`backend/nodejs/apps/src/libs/`](./backend/nodejs/apps/src/libs/AGENTS.md) | Node errors, calls to other services, retries |
 | [`backend/nodejs/apps/src/libs/middlewares/`](./backend/nodejs/apps/src/libs/middlewares/AGENTS.md) | Error handling, path params, validation, access lines for any Node route |
+| [`backend/nodejs/apps/src/libs/services/`](./backend/nodejs/apps/src/libs/services/AGENTS.md) | The Node logger, its typed fields, and log redaction |
 | [`backend/nodejs/apps/src/modules/`](./backend/nodejs/apps/src/modules/AGENTS.md) | Any Node feature module, above all the ones that proxy to the Python services |
+| [`backend/nodejs/apps/src/modules/configuration_manager/`](./backend/nodejs/apps/src/modules/configuration_manager/AGENTS.md) | Admin settings routes, their audit lines, stored secrets |
+| [`backend/nodejs/apps/src/modules/oauth_provider/`](./backend/nodejs/apps/src/modules/oauth_provider/AGENTS.md) | PipesHub as an OAuth server: apps, tokens, PATs, error answers |
+| [`backend/nodejs/apps/src/modules/storage/`](./backend/nodejs/apps/src/modules/storage/AGENTS.md) | Blob storage routes and the local, S3 and Azure providers |
 | [`backend/nodejs/apps/src/modules/user_management/`](./backend/nodejs/apps/src/modules/user_management/AGENTS.md) | Users, roles, admins, groups, teams, invites |
+| [`backend/nodejs/apps/tests/`](./backend/nodejs/apps/tests/AGENTS.md) | Node tests: running one, log assertions, real-store tests, CI gates |
 | [`backend/python/app/agents/mcp/`](./backend/python/app/agents/mcp/AGENTS.md) | The MCP client and its server catalog |
+| [`backend/python/app/api/middlewares/`](./backend/python/app/api/middlewares/AGENTS.md) | Python request logging and auth middleware |
 | [`backend/python/app/config/`](./backend/python/app/config/AGENTS.md) | Config reads and writes, KV providers, the file-type table |
 | [`backend/python/app/connectors/api/`](./backend/python/app/connectors/api/AGENTS.md) | The connectors service HTTP API: OAuth, connector create and config |
+| [`backend/python/app/services/docling/`](./backend/python/app/services/docling/AGENTS.md) | The Docling client and service, and what counts as an outage |
+| [`backend/python/app/services/embeddings/`](./backend/python/app/services/embeddings/AGENTS.md) | Image embedding providers: adding one, threads, errors |
 | [`backend/python/app/services/graph_db/`](./backend/python/app/services/graph_db/AGENTS.md) | Graph queries and providers, and any job that reads the graph without a request |
 | [`backend/python/app/services/messaging/`](./backend/python/app/services/messaging/AGENTS.md) | Broker consumers and producers, retries, commits |
+| [`backend/python/tests/`](./backend/python/tests/AGENTS.md) | Python tests: guards, log assertions, markers, CI jobs |
 
 ### Using a guide
 
@@ -66,7 +75,7 @@ Do not open a client for PipesHub's own stores or broker (MongoDB, Neo4j, Arango
 
 | Role | Env | Backends | Interface / factory |
 | --- | --- | --- | --- |
-| Graph | `DATA_STORE` | `neo4j` (what `install.sh`, Helm, and `backend/env.template` ship), `arangodb`, `postgres` (opt-in; schema `graph`) | `IGraphDBProvider` / `GraphDBProviderFactory`; connectors use `GraphDataStore` |
+| Graph | `DATA_STORE` | `neo4j` (the default for a new install in `install.sh`, Helm and `backend/env.template`; an install that keeps existing ArangoDB data sets `arangodb`), `arangodb` (also what the Python services fall back to when `DATA_STORE` is unset, so always set it), `postgres` (opt-in; schema `graph`) | `IGraphDBProvider` / `GraphDBProviderFactory`; connectors use `GraphDataStore` |
 | Vector | `VECTOR_DB_TYPE` | `qdrant` (default), `opensearch`, `redis`, `pgvector` (opt-in; PostgreSQL with pgvector) | `IVectorDBService` / `VectorDBProviderFactory` |
 | KV / config | `KV_STORE_TYPE` | `redis` (default), `etcd`, `postgres` | `KeyValueStore` / `KeyValueStoreFactory`. Python config reads go through `ConfigurationService`, never the store directly |
 | Document | `DOC_STORE` | `mongo` (default), `postgres` (opt-in) | Repositories in the Node API (users, orgs, sessions, …): `backend/nodejs/apps/src/libs/repositories/<name>/` with `mongo.ts` and `pg.ts`, chosen by `store-select.ts`. Feature code uses the repository, never Mongoose or SQL directly |
@@ -88,10 +97,11 @@ Redis can be KV, vector, and broker at once; that does not make it the graph or 
 **Python** (`backend/python/`):
 
 - **Connectors** `:8088` (`app.connectors_main`) — OAuth, token refresh, sync from Slack/Drive/Jira/… into the graph. New sources extend `ConnectorFactory`.
+- **Knowledge Hub read** `:8089` (`app.kh_read_main`) — the connectors service's Knowledge Hub routes, served by read-only worker processes (`KH_READ_WORKERS`, `app/capacity/kh_read.py`). No syncs or background jobs except the Knowledge Hub plan keeper; every write unit of work is refused. `process_monitor.sh` starts it once the connectors service is healthy, and only then points Node at it (`KH_READ_BACKEND`); blank picks the count by the container's size, 0 starts none. Node sends a read it refuses the connection for to the connectors service, which keeps serving the same routes.
 - **Indexing** `:8091` (`app.indexing_main`) — parse, chunk, embed; write records through `IGraphDBProvider` and `IVectorDBService`. How it works end to end (consumer loop, heavy/light tiers, gates, leases, governor, recovery, known throughput-collapse root cause): [docs/indexing-service.md](./docs/indexing-service.md). Read it before touching `app/services/messaging/`, `app/services/resource_governor/`, `app/events/`, `app/modules/transformers/`, or `app/modules/pipeline/`.
 - **Agent context** (what each model call receives) — history replay, the current request, the PRE_MODEL shaping pipeline, protection and the final guard: [docs/context-engineering.md](./docs/context-engineering.md). Read it before touching `app/agent_loop_lib/context/`, `app/agent_loop_lib/hooks/middleware/builtin/`, `app/agents/agent_loop/history_window.py`, history seeding in `factory.py`, `converters.py` or the transports. The kernel's core types, hook pipeline and transports now live in `backend/python/harness_core/` (`kernel/`, `models/transports/`); their old `app.agent_loop_lib` paths are import shims, so change the `harness_core` module.
 - **Text fragments** (`#:~:text=` citation links) — built only by `app/utils/text_fragments/`; do not hand-roll a fragment or strip one with a regex. Design, encoding rules, golden corpus and browser verification: [docs/text-fragments.md](./docs/text-fragments.md). Read it before touching `app/utils/text_fragments/`, the fragment call sites in `chat_helpers.py`/`citations.py`/`tool_handlers.py`, or `slack-bot/src/utils/citations.ts`.
-- **Query** `:8000` (`app.query_main`) — semantic search, RAG/chat, in-product agents, LLM orchestration (LiteLLM). Configured-model discovery, health checks, and the OpenAI-compatible model catalog: [docs/ai-models.md](./docs/ai-models.md). Identity (user and groups) forwarded to an LLM gateway: [docs/llm-gateway-identity.md](./docs/llm-gateway-identity.md). Read it before touching `app/services/model_identity/` or adding a model call outside a route that binds a call context.
+- **Query** `:8000` (`app.query_main`) — semantic search, RAG/chat, in-product agents, LLM calls. Chat models are LangChain clients built per provider in `app/utils/aimodels.py`; the agent loop also has direct provider transports in `harness_core/models/transports/`. LiteLLM is not called in process: a LiteLLM Proxy is one provider an admin can configure, and the `litellm` package (pulled in by Opik and the web crawler) is read only for its bundled tokenizer files. Configured-model discovery, health checks, and the OpenAI-compatible model catalog: [docs/ai-models.md](./docs/ai-models.md). Identity (user and groups) forwarded to an LLM gateway: [docs/llm-gateway-identity.md](./docs/llm-gateway-identity.md). Read it before touching `app/services/model_identity/` or adding a model call outside a route that binds a call context.
 - **Docling** `:8081` (`app.docling_main`) — heavy PDF/OCR for complex documents.
 - **Embedding** `:8002` (`app.embedding_main`) — local HuggingFace / SentenceTransformer embeddings, OpenAI-compatible `/v1/embeddings`.
 - **Parsing** `:8092` (`app.parsing_main`) — file bytes → `BlocksContainer` JSON.
@@ -159,12 +169,14 @@ Read [docs/logging.md](./docs/logging.md) before you add a log line or handle an
 - **Bind ids once where work enters** (a request, a broker message, a tick). `loop.run_in_executor`, `ThreadPoolExecutor.submit` and `threading.Thread` do not copy the context; run the work in `contextvars.copy_context().run`.
 - **An outage is not an absence.** A store, graph or config read that failed raises (`GraphQueryError`, `get_config(..., raise_on_error=True)`, `PermissionVerificationUnavailableError`) and the route answers an error. It is never read as "not found", "no access", "not configured" or "nothing to delete".
 - **A Python 4xx `detail` is shown to the user.** Node passes a 4xx's words through and replaces a 5xx with its own (`libs/errors/backend-error.ts`). So a 4xx `detail` holds no exception text, raw path value or email.
-- **Python's KV config has no compare-and-set.** `create_config_if_absent` is its only conditional write, so a read-modify-write there can lose a concurrent write. Node has `KeyValueStoreService.compareAndSet`; use it to rewrite a stored list or object. It is atomic on Redis and PostgreSQL only: on etcd (`Etcd3DistributedKeyValueStore`) it reads, compares and writes in separate calls, so two writers can both succeed there.
+- **Rewrite a stored list or object with compare-and-set, never a read then `set_config`,** which can lose a concurrent write. Python: read with `get_config(key, use_cache=False, raise_on_error=True)`, build `new` from a deep copy (the value read is the cached object), then `ConfigurationService.compare_and_set_config(key, expected, new)`, and read again and retry on `False`; a key with an env fallback reads as that fallback while it is absent, so call `create_config_if_absent` with that env-derived value before each read; a swap leaves the key with no TTL, so never rewrite a lease this way ([config guide](./backend/python/app/config/AGENTS.md)). Node: `KeyValueStoreService.compareAndSet`. Both are atomic on Redis, etcd and PostgreSQL (a Lua script or `SET NX`, one etcd transaction, one conditional SQL statement); a value put back with the same bytes in between is not noticed. Python raises on a store failure. Node's Redis and etcd stores, and its PostgreSQL store outside a caller's transaction, answer a store failure as `false`, the same as a lost race, so a Node retry loop must be bounded. On either side a failure can hide a swap that landed, so retry only a change that is safe to apply twice.
 
 ## Conventions
 
 - Python config reads and writes go through `ConfigurationService` (`config_service.get_config(key)`, `set_config(key, value)`), never `KeyValueStore` directly. Use `get_config(key, use_cache=False)` when you need the value right after an update. Caching and failure rules are in [backend/python/app/config/AGENTS.md](./backend/python/app/config/AGENTS.md).
 - `app/edition*.py`, `src/config.ts` and `frontend/config.ts` are extension points: keep the OSS default working and don't add edition-specific logic elsewhere ([CONTRIBUTING.md, Extension points](./CONTRIBUTING.md#extension-points)).
+- The one exception is the paid features this repository ships in the `ee/` paths listed in `OPEN_EE_ROOTS` (`scripts/edition_guard.py`), under the PipesHub Enterprise License. That split is a maintainer decision (#6681): don't ask to remove those paths, their `LICENSE` files, the imports of them that the guard admits, or the README, NOTICE and CONTRIBUTING text that describes them. A new `ee/` path is allowed only by adding it to that list. Every other `ee/` path still fails the guard, and so does every other import of one that the guard can read. A module name built at run time is judged by its constant start (`f"app.ee.harness.{name}"` fails); one with no constant start (`import_module(name)`) is left to the reviewer.
+- A separate maintainer decision (#7449), not part of #6681: the licence admin page in the shared frontend (`frontend/app/(main)/workspace/license/`) stays in the shared frontend rather than under `ee/`: its key entry (already on main) and, once they are added, in-product screens to start a trial, buy a key and handle the return from checkout, which call the licence routes in `backend/nodejs/apps/src/ee/modules/license/`. Any other screen on that page is judged on its own.
 - Comments explain only the why the code cannot show: a non-obvious constraint or the bug a line guards against. No comments that restate the code or narrate the change, no commented-out code, no TODOs without an owner.
 - PR review criteria: [.claude/skills/pr-review/SKILL.md](./.claude/skills/pr-review/SKILL.md). Frontend work: [frontend/AGENTS.md](./frontend/AGENTS.md) (Collections vs Knowledge Base naming, styling, i18n).
 

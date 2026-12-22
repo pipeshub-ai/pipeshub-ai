@@ -7,7 +7,7 @@ Shared router imports these via ``edition_config`` (comment-flip).
 from __future__ import annotations
 
 import logging
-from typing import Any, Optional
+from typing import TYPE_CHECKING, Any, Optional
 
 from fastapi import HTTPException, Request
 
@@ -24,12 +24,21 @@ from app.api.middlewares.auth import is_request_admin
 from app.utils.user_lookup import await_or_503, get_document_or_503, get_user_or_503
 from app.utils.user_messages import not_found
 
+if TYPE_CHECKING:
+    from collections.abc import Awaitable, Callable
+
 logger = logging.getLogger(__name__)
 
 
 def resolve_config_service(container: Any, org_id: Optional[str]) -> Any:
     """Return the container config service (no org wrapping on OSS)."""
     del org_id
+    return container.config_service()
+
+
+def resolve_job_config_service(container: Any, org_id: Optional[str], job: str) -> Any:  # noqa: ANN401 - the DI container and its service
+    """The container config service, for a job that reads one connector's settings at a time."""
+    del org_id, job
     return container.config_service()
 
 
@@ -69,7 +78,7 @@ async def authorize_connector_stats(
                 status_code=404,
                 detail=f"User not found for user_id: {user_id}",
             )
-        user_role = await graph_provider.get_user_kb_permission(connector_id, user.get("_key"))
+        user_role = await graph_provider.get_user_kb_permission(connector_id, user.get("_key"), org_id=org_id)
         # No role at all means the caller cannot see the collection; the KB reads answer 404 there too.
         if not user_role:
             raise HTTPException(
@@ -157,6 +166,17 @@ async def forbid_inherited_oauth_mutation(
 ) -> None:
     """OSS: no inheritance — no-op (caller already 404'd local miss)."""
     del container, config_path, org_id, config_id
+
+
+async def prepare_oauth_app_delete(
+    container: object,
+    request: Request,
+    org_id: str,
+    config_id: str,
+) -> Optional[Callable[[], Awaitable[None]]]:
+    """OSS: an app is deleted whether or not connectors use it; nothing to run afterwards."""
+    del container, request, org_id, config_id
+    return None
 
 
 def default_connector_scope(

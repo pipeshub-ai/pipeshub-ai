@@ -400,7 +400,7 @@ def test_the_statements_the_search_builds_from_parts_are_exactly_these() -> None
     # the four statements of the dense path, and the fragments they and the filters are made of (membership probes and the payload
     # conditions and the scope filter's condition in its two forms, admitting and deferring: fixed text, every value a ``$n``)
     assert found == {("dense.py", "exact_sql"): 1, ("dense.py", "index_sql"): 1, ("dense.py", "bounded_sql"): 1, ("dense.py", "count_sql"): 4,
-                     ("lexical.py", "lexical_sql"): 1, ("scope_filter.py", "predicate"): 2, ("sql_filters.py", "_match"): 2,
+                     ("lexical.py", "lexical_sql"): 1, ("scope_filter.py", "predicate"): 2, ("sql_filters.py", "_match"): 3,
                      ("visibility.py", "admitted"): 1, ("visibility.py", "probe"): 1}, found
 
 
@@ -910,8 +910,8 @@ class _AnswersDb:
 
 @pytest.fixture
 def leg_seconds(monkeypatch: pytest.MonkeyPatch) -> Callable[[str], float]:
-    from app.telemetry.backend import PrometheusBackend
-    from app.telemetry.modules import pgvector_search_metrics
+    from app.plugins.telemetry.backend import PrometheusBackend
+    from app.plugins.telemetry.modules import pgvector_search_metrics
 
     backend = PrometheusBackend()
     monkeypatch.setattr(pgvector_search_metrics, "LEG_SECONDS", backend.histogram("t_leg_seconds", "t", ["tier", "leg_band"], (0.1, 1.0)))

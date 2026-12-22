@@ -46,7 +46,7 @@ from dataclasses import dataclass, field, replace
 from datetime import timedelta
 from typing import TYPE_CHECKING, Any, Literal, NoReturn, cast
 
-from pydantic import JsonValue
+from pydantic import JsonValue, ValidationError
 
 from harness_core.access.spend import input_estimate
 from harness_core.budget.errors import BudgetRefused, BudgetUnavailable
@@ -55,11 +55,15 @@ from harness_core.context.compiler import compacted_history, compile_context
 from harness_core.context.labels import labels_json, range_labels
 from harness_core.context.ladder import Reduction, forced_compaction, plan_reduction
 from harness_core.context.notes import (
+    INVALID_NOTE,
     NOTES_SLOT,
+    RESOLVED_NOTES_FOLD_VERSION,
+    SUMMARISED_NOTE,
     held,
     journaled_notes,
     new_notes,
     note_message,
+    resolved_note_message,
 )
 from harness_core.context.ports import CompactionRefused, CompactionRequest
 from harness_core.context.results import (
@@ -83,8 +87,9 @@ from harness_core.context.user_compact import (
     compacted_event,
 )
 from harness_core.context.wrap_up import fit_wrap_up
-from harness_core.contracts import canonical_digest, canonical_json
+from harness_core.contracts import canonical_digest, canonical_json, validate_contract
 from harness_core.contracts.generated.enums import CUT_SHORT_REASONS
+from harness_core.contracts.generated.events.context_noted import ContextNotedData
 from harness_core.effects.ask_reason import card_reason
 from harness_core.effects.edits import (
     EDIT_UNREADABLE,
@@ -138,6 +143,7 @@ from harness_core.interactions.hold import APPROVAL_HOLD_S
 from harness_core.interactions.journal import POLL_S, JournalInteractionBridge, said_in
 from harness_core.interactions.ports import InteractionTicket, RunBinding
 from harness_core.invoker import InvocationScope, Invoker
+from harness_core.journal.bounds import ANSWER_MAX_BYTES, COMMIT_EVENTS_MAX_BYTES
 from harness_core.journal.children import (
     ChildRefusal,
     ChildRefused,
@@ -145,13 +151,20 @@ from harness_core.journal.children import (
     child_result_document,
     run_workspace,
 )
-from harness_core.journal.commit_parts import MAX_COMMIT_EVENTS, CommitUnit, pack
+from harness_core.journal.commit_parts import (
+    MAX_COMMIT_EVENTS,
+    CommitUnit,
+    commit_bytes,
+    group,
+    pack,
+)
 from harness_core.journal.ports import SealingContentStore
 from harness_core.journal.rejected import COMMIT_REJECTED, sealed_completion
 from harness_core.journal.types import (
     APPROVAL_ARGS_DIGEST,
     APPROVAL_EDIT_ORDER,
     APPROVAL_EDITS,
+    APPROVAL_NOT_APPROVABLE,
     APPROVAL_REASONS,
     APPROVAL_RULE_GRANTS,
     APPROVAL_RULE_LAYERS,
@@ -165,6 +178,7 @@ from harness_core.journal.types import (
     EXTERNAL_POLICY_ASKS,
     INTENT_ALLOWED_BY,
     PRIORITY_PREEMPTION,
+    RESOLVED_NOTES,
     Cancelled,
     ChildResultRef,
     CommitRejected,
@@ -288,6 +302,7 @@ from harness_core.kernel.durable.transcript import (
     decode_result,
     encode_assistant,
     encode_user_parts,
+    replaced_note,
 )
 from harness_core.kernel.fold import (
     FOLD_VERSION,
@@ -332,7 +347,7 @@ if TYPE_CHECKING:
 
     from harness_core.clock import Clock
     from harness_core.context.ports import CompactionSummary
-    from harness_core.context.types import CompiledContext
+    from harness_core.context.types import CompiledContext, ResolvedNote
     from harness_core.contracts.generated.common import ContentRef
     from harness_core.contracts.generated.enums import ToolErrorCode
     from harness_core.effects.reconcile import Reconciler
@@ -354,7 +369,10 @@ if TYPE_CHECKING:
     from harness_core.kernel.core.responses import TokenUsage
     from harness_core.kernel.core.tool_schema import ToolSchema
     from harness_core.kernel.durable.audience import HistoryAudience
-    from harness_core.kernel.durable.context_compiler import ContextCompiler
+    from harness_core.kernel.durable.context_compiler import (
+        ContextCompiler,
+        JournalContext,
+    )
     from harness_core.kernel.durable.delegation import DelegationTools
     from harness_core.kernel.durable.harness_channel import HarnessInstruction
     from harness_core.kernel.durable.ports import (
@@ -368,6 +386,7 @@ if TYPE_CHECKING:
         ImportedHistory,
         InputRenderer,
         LoopDirector,
+        NoteResolver,
         PostRunStep,
         PreRunGate,
         PreRunStep,
@@ -389,14 +408,24 @@ if TYPE_CHECKING:
     from harness_core.workspace.ports import ChildWorkspaces
 
 MAX_ATTEMPTS = 3
+
+
+def attempts_exhausted(ended: int, max_attempts: int = MAX_ATTEMPTS) -> bool:
+    """Whether a run has used its ``max_attempts`` tries, given how many of its attempts ``ended`` without settling it
+    (a crash, a lost lease, a failed assembly). ``Claim.attempt`` counts claims since the run last settled, so a claim
+    being started has ``attempt - 1`` behind it, and an attempt that has just failed makes ``attempt``."""
+    return ended >= max_attempts
+
+
 STALE_READ_RETRIES = 3
 # A model call the run's budget refused for want of spend (BUDGETEND): the run answers from what it has.
 BUDGET_STOPS = frozenset({"budget_exhausted", "budget_insufficient"})
 # What a completion adds to the outcomes it commits with: the turn's end, the answer, the finalizer's events.
 ENDING_RESERVE = 8
-# The most a response's commit holds before its presentation (the input, the turn's start, slots, the
-# request and the response): a presentation that leaves this much room was committed with it.
-HEAD_RESERVE = 16
+# The same in bytes (the answer's text is a reference, a final answer is bounded to ``ANSWER_MAX_BYTES``), so the
+# reads that end the run usually commit in one commit with it. When they cannot, ``_landed`` commits the other reads
+# first and keeps those that end the run with the completion.
+ENDING_RESERVE_BYTES = ANSWER_MAX_BYTES
 # The run's error type when the journal moved it to a route this worker cannot build (P4.7).
 MODEL_ROUTE_UNAVAILABLE = "model_route_unavailable"
 # Live deltas are coalesced into one frame per window (REPORT 6.2.4: 30-50 ms).
@@ -476,6 +505,17 @@ class _Read:
     ends: bool
 
 
+@dataclass(frozen=True)
+class _Ends(CommitUnit):
+    """A read whose result ends the run (a question, a terminal answer): it commits with the completion."""
+
+
+def _closed(batch: Sequence[NewEvent | CommitUnit], limit: int, max_bytes: int) -> list[CommitUnit]:
+    """``batch`` as units that each fit one commit, cut between its units only: each holds its units' slots right
+    after their events, wherever the commit's other events go, and a commit that carries them never cuts a read."""
+    return [CommitUnit(tuple(part)) for part in pack(batch, limit, max_bytes)]
+
+
 @dataclass
 class _Planned:
     inv: Invocation
@@ -514,6 +554,44 @@ def _journal_usage(usage: TokenUsage) -> dict[str, JsonValue]:
     if usage.cache_read_tokens or usage.cache_write_tokens:
         journaled["inputIncludesCached"] = True
     return journaled
+
+
+def _checked_notes(notes: Sequence[ResolvedNote]) -> tuple[list[ResolvedNote], int]:
+    """The host's notes that ``context.noted`` can carry, and how many it handed over malformed. A note naming
+    nothing is no note (a run with no cards), not a malformed one."""
+    valid: list[ResolvedNote] = []
+    malformed = 0
+    for note in notes:
+        if not note.refs:
+            continue
+        try:
+            _ = validate_contract(ContextNotedData, {"key": note.key, "refs": list(note.refs), "hash": note.hash})
+        except ValidationError:
+            malformed += 1
+            continue
+        valid.append(note)
+    return valid, malformed
+
+
+def _fresh_resolved(notes: Sequence[ResolvedNote], rendered: JournalContext) -> list[ResolvedNote]:
+    """The host's resolved notes the context does not hold at their hash (never journaled, changed, or summarised
+    away), the first of each key."""
+    items, compactions, _ = rendered
+    held = {
+        i.note[0]: i.note[1]
+        for i in items
+        if i.note is not None and not any(c.span.covers(i) for c in compactions)
+    }
+    fresh: dict[str, ResolvedNote] = {}
+    for note in notes:
+        if note.key not in fresh and held.get(note.key) != note.hash:
+            fresh[note.key] = note
+    return list(fresh.values())
+
+
+def _summarised_note(item: HistoryItem) -> HistoryItem:
+    """A resolved note as a summary reads it: no text of it reaches a journaled summary."""
+    return replace(item, messages=(UserMessage(content=note_message([SUMMARISED_NOTE]), injected=True),))
 
 
 def _context_tokens(
@@ -624,8 +702,17 @@ class DurableKernel:
     restore: RunRestore | None = None
     inputs: InputRenderer | None = None
     history: ImportedHistory | None = None
+    # The text of the host's resolved notes (``HostBands.resolved_notes``), asked on every compile; unset, every
+    # reference renders as the missing marker.
+    notes: NoteResolver | None = None
     # A shared session's run (SS2): whose turns its model sees; unset, all of them.
     audience: HistoryAudience | None = None
+    # Others read the conversation (the host pinned it): earlier runs reach the model as their question and final
+    # answer's text, never their tool calls or results, and no compaction an earlier run wrote is used.
+    answers_only_history: bool = False
+    # The host pinned the earlier turns the run's model is given (``x.pipeshub.history`` ``pinned``): exactly those
+    # and the run's own entries, nothing else of the session's journal. Unset: the journal as it is.
+    pinned_history: tuple[Mapping[str, object], ...] | None = None
     # Child runs (P6.1): Node's admission, and which tool calls delegate to it.
     children: ChildRunPort | None = None
     delegation: DelegationTools | None = None
@@ -658,8 +745,9 @@ class DurableKernel:
     lease_margin_s: float = 2.0
     renew_interval_s: float | None = None
     max_attempts: int = MAX_ATTEMPTS
-    # The journal's limit (the contract's); a step that journals more is committed in parts.
+    # The journal's limits (the contract's, and Node's body limit); a step that journals more is committed in parts.
     max_commit_events: int = MAX_COMMIT_EVENTS
+    max_commit_bytes: int = COMMIT_EVENTS_MAX_BYTES
     max_effect_retries: int = MAX_EFFECT_RETRIES
     inline_backoff_s: float = 0.0
     yield_before_effects: bool = False
@@ -757,10 +845,18 @@ class _ClaimedRun:
         self.run = RunState(run_id=claim.run_id)
         self.session = SessionState(stream_id=claim.stream_id)
         self.content = _LeasedContent(self)
-        self.renderer = TranscriptRenderer(
-            self.content, kernel.model, kernel.history, kernel.audience, claim.run_id
-        )
         self.log = HarnessLog.for_claim("harness_core.kernel.durable", claim)
+        self.renderer = TranscriptRenderer(
+            self.content,
+            kernel.model,
+            kernel.history,
+            kernel.audience,
+            claim.run_id,
+            answers_only=kernel.answers_only_history,
+            pinned=kernel.pinned_history,
+            notes=kernel.notes,
+            log=self.log,
+        )
         # G-04: the spec's plan gate, read from this run's journal whenever it decides.
         self.plan_gate = PlanGate(lambda: self.run) if plan_approval(claim.spec) else None
         self.tools = plan_tools(kernel.tools, self.plan_gate)
@@ -862,7 +958,7 @@ class _ClaimedRun:
                 attempt=self.claim.attempt,
                 pending=len(self.run.cursor.pending),
             )
-            if self.claim.attempt > self.k.max_attempts:
+            if attempts_exhausted(self.claim.attempt - 1, self.k.max_attempts):
                 self.log.warning(
                     "run.quarantine",
                     reason="crash_loop",
@@ -934,9 +1030,21 @@ class _ClaimedRun:
                 self.run, self.session = restore_checkpoint(checkpoint)
         if self.run.seq == 0:
             self._run_events = []
-        elif self.k.ledger is not None:
-            # A checkpoint skips the events before it; the ledger needs the session's whole stream.
-            self.k.ledger.apply(await self._read())
+        elif self.k.ledger is not None or self.k.restore is not None:
+            # A checkpoint skips the events before it, but the ledger needs the session's whole stream and a restore
+            # this run's events: one read serves both and the fold past the checkpoint, where three reads were made.
+            stream = await self._read()
+            at = self.run.seq
+            if self.k.ledger is not None:
+                self.k.ledger.apply([e for e in stream if e.seq <= at])
+            self._run_events = [e for e in stream if e.seq <= at and e.run_id == self.claim.run_id]
+            try:
+                self._fold([e for e in stream if e.seq > at])
+            except _IncompatibleError as exc:
+                await self._release(f"fold_incompatible: {exc}")
+            if self.run.seq >= self.claim.last_seq:
+                self._at_head = True
+                return
         for _ in range(STALE_READ_RETRIES + 1):
             try:
                 await self._sync()
@@ -1135,7 +1243,7 @@ class _ClaimedRun:
         the transition is the last one's."""
         async with self._lock:
             riding, self._riding = self._riding, []
-            parts = pack([*riding, *events], self.k.max_commit_events) or [[]]
+            parts = pack([*riding, *events], self.k.max_commit_events, self.k.max_commit_bytes) or [[]]
             if len(parts) > 1:
                 self.log.info(
                     "journal.commit_split",
@@ -1143,6 +1251,7 @@ class _ClaimedRun:
                     parts=len(parts),
                     events=sum(len(part) for part in parts),
                     maxEvents=self.k.max_commit_events,
+                    bytes=sum(commit_bytes(part) for part in parts),
                 )
             receipt: CommitReceipt | None = None
             for index, part in enumerate(parts):
@@ -1557,21 +1666,57 @@ class _ClaimedRun:
             bands = replace(bands, max_result_chars=min(cap, bands.max_result_chars or cap))
         self._result_cap = bands.max_result_chars
         notes = tuple(text for text in bands.notes if text)
-        bands = replace(bands, notes=())
+        resolved, malformed = _checked_notes(bands.resolved_notes)
+        bands = replace(bands, notes=(), resolved_notes=())
+        # Volatile, after everything: never journaled, so nothing an older worker or Node cannot read.
+        tail_notes: list[Message] = []
+        if malformed:
+            # A host's bug costs the request its note, never the run.
+            self.log.warning("context.note_dropped", reason="malformed", notes=malformed)
+            tail_notes.append(UserMessage(content=note_message([INVALID_NOTE]), injected=True))
+        fresh_resolved = _fresh_resolved(resolved, rendered)
+        if fresh_resolved:
+            # One answer for the request: the history's notes and the fresh ones read every item the same way, so
+            # both are resolved in one call and the history rendered again from it.
+            entries = {e.seq: e.note for e in self.session.entries if e.note is not None}
+            shown = [tuple(entries[i.first_seq].refs) for i in rendered[0] if i.note is not None and i.first_seq in entries]
+            _ = await self.renderer.resolve_notes([*shown, *(n.refs for n in fresh_resolved)], at_seq=self.session.seq)
+            rendered = await journal_context(self.renderer, self.session, self.claim.run_id)
+            # The host's version of a key wins, journaled or in the tail: the model never reads two versions of a note
+            # (the fleet gate may turn off after an earlier run journaled one).
+            keys = {n.key for n in fresh_resolved}
+            rendered = (
+                [replaced_note(i) if i.note is not None and i.note[0] in keys else i for i in rendered[0]],
+                *rendered[1:],
+            )
+        if fresh_resolved and not self._journals_notes():
+            # Today's tail path: a run pinned below fold 9, or a fleet where some live worker could not fold the event.
+            texts = await self.renderer.resolve_notes([n.refs for n in fresh_resolved], at_seq=self.session.seq)
+            tail_notes.extend(resolved_note_message(n.refs, note_message(t)) for n, t in zip(fresh_resolved, texts, strict=True))
+            fresh_resolved = []
+        resolved_messages = [
+            resolved_note_message(n.refs, note_message(texts))
+            for n, texts in zip(
+                fresh_resolved,
+                await self.renderer.resolve_notes([n.refs for n in fresh_resolved], at_seq=self.session.seq),
+                strict=True,
+            )
+        ]
         journaled_texts = journaled_notes(base.slots.get(NOTES_SLOT))
         journaled = base.slots.get(TOOL_ORDER_SLOT)
         order = [str(t) for t in journaled] if isinstance(journaled, list) else []
 
         async def compile_with(fresh: Sequence[str]) -> CompiledContext:
             note = note_message(fresh)
+            noted = [*([UserMessage(content=note, injected=True)] if note else []), *resolved_messages]
             pending: list[Message] = []
             if not self.run.input_recorded:
                 pending.append(UserMessage(content=self.claim.input_text))
                 # After the input: read before it, the note halved react-04's pass rate (P4.13-P4.15).
-                pending.extend([UserMessage(content=note, injected=True)] if note else [])
+                pending.extend(noted)
             pending.extend(UserMessage(content=text, injected=True) for text in injected)
-            if note and self.run.input_recorded:
-                pending.append(UserMessage(content=note, injected=True))
+            if self.run.input_recorded:
+                pending.extend(noted)
             return await compile_session(
                 self.renderer,
                 self.session,
@@ -1590,13 +1735,19 @@ class _ClaimedRun:
             # A compaction summarised them away: journaled again, after the summary.
             fresh = tuple(text for text in notes if text in lost or text in fresh)
             compiled = await compile_with(fresh)
-        if fresh:
-            note_event = await self._note_event(note_message(fresh))
+        if tail_notes:
+            compiled = replace(compiled, tail=(*compiled.tail, *tail_notes))
+        note_events = [await self._note_event(note_message(fresh))] if fresh else []
+        note_events.extend(
+            NewEvent("context.noted", {"key": n.key, "refs": list(n.refs), "hash": n.hash}) for n in fresh_resolved
+        )
+        if note_events:
             if self.run.input_recorded:
-                events.append(note_event)
+                events.extend(note_events)
             else:
                 at = next(i for i, e in enumerate(events) if e.type == "message.completed")
-                events.insert(at + 1, note_event)
+                events[at + 1 : at + 1] = note_events
+        if fresh:
             saved[NOTES_SLOT] = list(dict.fromkeys([*journaled_texts, *fresh]))
         slots = dict(base.slots)
         if list(compiled.tool_order) != order:
@@ -1621,6 +1772,7 @@ class _ClaimedRun:
             cache_marks=compiled.cache_marks,
             context_digest=compiled.digest(),
             tool_list_key=bands.tool_list_key,
+            kept_tools=bands.kept_tools,
         )
 
     async def _compiled_sample(
@@ -1667,6 +1819,11 @@ class _ClaimedRun:
         self.log.warning("context.result_capped", reason=REQUEST_TOO_LARGE, maxResultChars=cap)
         await afailpoint("worker.context.after_cap_commit")
         return cap
+
+    def _journals_notes(self) -> bool:
+        """Resolved notes are journaled only in a run pinned at fold 9 or later, under a Node that names them (it does
+        while every live worker can fold ``context.noted``): otherwise one worker could strand the session."""
+        return self.claim.spec.fold_version >= RESOLVED_NOTES_FOLD_VERSION and self.claim.journal_accepts(RESOLVED_NOTES)
 
     async def _note_event(self, text: str) -> NewEvent:
         return NewEvent(
@@ -1778,7 +1935,7 @@ class _ClaimedRun:
             covered = compile_context(
                 CompilerInput(
                     host=HostBands(),
-                    history=tuple(i for i in items if span.covers(i)),
+                    history=tuple(_summarised_note(i) if i.note is not None else i for i in items if span.covers(i)),
                     compactions=tuple(compactions),
                     cleared=tuple(cleared),
                 )
@@ -2295,12 +2452,13 @@ class _ClaimedRun:
     async def _present_rest(self, turn: int, message: AssistantMessage, *, synthetic: bool) -> None:
         """A response an earlier attempt journaled with more presentation than its commit held: the
         attempt may have died between the two commits. What the journal lacks of it is written now, so
-        every call of the turn is presented once."""
+        every call of the turn is presented once. A commit is cut by size as well as count, and the
+        response's size is not folded, so the journal is read whenever there is a presentation."""
         if self.k.presenter is None or turn in self._presented:
             return
         self._presented.add(turn)
         presented = self._present(message.model_copy(update={"content": ""}) if synthetic else message)
-        if len(presented) <= self.k.max_commit_events - HEAD_RESERVE:
+        if not presented:
             return
         have = [(e.type, e.data) for e in await self._this_run_events()]
         missing = [e for e in presented if (e.type, e.data) not in have]
@@ -2651,7 +2809,7 @@ class _ClaimedRun:
         answer: str,
         *,
         reason: str,
-        events: Sequence[NewEvent] = (),
+        events: Sequence[NewEvent | CommitUnit] = (),
         confidence: str | None = None,
         truncated_by: CutShort | None = None,
     ) -> Disposition | None:
@@ -2731,8 +2889,9 @@ class _ClaimedRun:
                 continue
             raw = calls.get(inv.call_id) or ToolCall(id=inv.call_id, name=inv.name)
             call = self.tool_lists.unwrap(raw)
-            if raw.name == CALL_TOOL and call.name != CALL_TOOL and isinstance(raw.arguments.get("name"), str):
-                self._called_as[inv.invocation_id] = str(raw.arguments["name"])
+            if raw.name == CALL_TOOL and call.name != CALL_TOOL:
+                # The name the model meant: through a call_tool wrapped in another, the inner one's.
+                self._called_as[inv.invocation_id] = call.name
             if call.name in renamed:
                 call = call.model_copy(update={"name": renamed[call.name]})
             if message.truncated and inv.state == "pending":
@@ -3063,17 +3222,34 @@ class _ClaimedRun:
                 )
         return answers[-1] if answers else None
 
-    async def _landed(self, events: Sequence[NewEvent], ending: Sequence[NewEvent]) -> list[NewEvent]:
-        """``events`` when one commit holds them with the run's ``ending``; otherwise they are committed
-        first and the ending goes alone. A completion Node refuses (input was queued) is then never half
-        journaled, so what follows it commits no outcome twice."""
-        if len(self._riding) + len(events) + len(ending) <= self.k.max_commit_events:
-            return list(events)
-        _ = await self._commit("reads", list(events))
-        return []
+    async def _landed(
+        self, events: Sequence[NewEvent | CommitUnit], ending: Sequence[NewEvent]
+    ) -> list[CommitUnit]:
+        """``events`` when one commit holds them with the run's ``ending``; otherwise the rest are
+        committed first and the reads that end the run (``_Ends``) go with the ending. A completion Node
+        refuses (input was queued) is then never half journaled, so what follows it commits no outcome
+        twice; and a question's read is never journaled without its completion, which no slot records
+        for a resumed attempt."""
+        try:
+            together = [*self._riding, *events, CommitUnit(tuple(ending))]
+            if len(pack(together, self.k.max_commit_events, self.k.max_commit_bytes)) <= 1:
+                return _closed(events, self.k.max_commit_events, self.k.max_commit_bytes)
+            first = [e for e in events if not isinstance(e, _Ends)]
+            if first:
+                _ = await self._commit("reads", first)
+            ends = [e for e in events if isinstance(e, _Ends)]
+            with_ending = [*self._riding, *ends, CommitUnit(tuple(ending))]
+            if ends and len(pack(with_ending, self.k.max_commit_events, self.k.max_commit_bytes)) > 1:
+                # Split from the completion, a crash between the parts would journal them without it: refuse instead.
+                raise CommitRejected(f"{len(ends)} reads that end the run do not fit one commit with its completion")
+            return _closed(ends, self.k.max_commit_events, self.k.max_commit_bytes)
+        except BaseException:
+            # The ending will not land: what was prepared to follow it is undone, as ``_completes`` does.
+            await self._after_committed(landed=False)
+            raise
 
     async def _complete_needs_input(
-        self, turn: int, events: Sequence[NewEvent]
+        self, turn: int, events: Sequence[NewEvent | CommitUnit]
     ) -> Disposition | None:
         """A question ends the turn: the outcomes and the completion commit
         together. Input the user queued meanwhile is the next turn's instead."""
@@ -3129,14 +3305,14 @@ class _ClaimedRun:
         self,
         turn: int,
         boundary: str,
-        keep: Sequence[NewEvent] = (),
+        keep: Sequence[NewEvent | CommitUnit] = (),
         *,
         end_turn: bool = False,
     ) -> None:
         """Takes every queued input into the transcript (REPORT 6.2.2, D19);
         ``keep``: the outcomes the turn settled, committed with it."""
         pending = list(self.run.queued_inputs)
-        events = list(keep)
+        events: list[NewEvent | CommitUnit] = list(_closed(keep, self.k.max_commit_events, self.k.max_commit_bytes))
         if end_turn and self.run.turn_completed < turn:
             events.append(NewEvent("turn.completed", {"turn": turn}))
         rendered: list[NewEvent] = []
@@ -3234,26 +3410,29 @@ class _ClaimedRun:
             for events, keys, ends in results
         ]
 
-    async def _settled(self, outcomes: list[CommitUnit], reads: list[_Read]) -> list[NewEvent]:
-        """The batch's outcomes as the events its last commit carries; what one commit cannot hold
+    async def _settled(self, outcomes: list[CommitUnit], reads: list[_Read]) -> list[CommitUnit]:
+        """The batch's outcomes as the units its last commit carries; what one commit cannot hold
         is committed first. A read commits whole with the slots it set, so a crash between two
-        commits leaves each read journaled once or not at all."""
+        commits leaves each read journaled once or not at all. A read that ends the run is an
+        ``_Ends``, so ``_landed`` keeps it with the completion."""
         # Reads that end the run leave room for its completion beside them.
-        reserve = ENDING_RESERVE if any(read.ends for read in reads) else 0
-        room = max(2, self.k.max_commit_events - len(self._riding) - reserve)
-        parts = pack([*outcomes, *(read.unit for read in reads)], room)
-        if len(parts) > 1:
+        ends = any(read.ends for read in reads)
+        room = max(2, self.k.max_commit_events - len(self._riding) - (ENDING_RESERVE if ends else 0))
+        # Whichever part commits next carries what is queued for the next commit: its size is kept free too.
+        room_bytes = self.k.max_commit_bytes - commit_bytes(self._riding) - (ENDING_RESERVE_BYTES if ends else 0)
+        batch = [*outcomes, *(_Ends(read.unit.events, read.unit.slots) if read.ends else read.unit for read in reads)]
+        parts = group(batch, room, room_bytes)
+        ending = [u for u in batch if isinstance(u, _Ends)]
+        if len(parts) > 1 and ending:
             # That a read asked the user or gave the run's answer is known in full only to this
-            # attempt: its outcome commits with the completion it leads to, or a crash before that
-            # commit would resume a run that no longer ends there.
-            parts = pack(
-                [
-                    *outcomes,
-                    *(read.unit for read in reads if not read.ends),
-                    *(read.unit for read in reads if read.ends),
-                ],
-                room,
-            )
+            # attempt: every such read commits with the completion it leads to, or a crash before that
+            # commit would resume a run that no longer ends there. They stay one part even past
+            # ``room_bytes``; ``_landed`` refuses them if they cannot share one commit with the ending.
+            parts = group([u for u in batch if not isinstance(u, _Ends)], room, room_bytes)
+            if parts and len(group([*parts[-1], *ending], room, room_bytes)) == 1:
+                parts[-1].extend(ending)
+            else:
+                parts.append(ending)
         for part in parts[:-1]:
             _ = await self._commit("reads", part)
         return parts[-1] if parts else []
@@ -3546,13 +3725,15 @@ class _ClaimedRun:
                 )
                 calls[inv.turn] = {c.id: c for c in (message.tool_calls if message else None) or []}
             call = calls[inv.turn].get(inv.call_id) or ToolCall(id=inv.call_id, name=inv.name)
-            if not delegation.delegates(call):
+            # As the plan reads it: a delegation called through call_tool (once or wrapped twice) is the named tool's.
+            delegated = self.tool_lists.unwrap(call)
+            if not delegation.delegates(delegated):
                 # HANDOFF-CTX: what the run already gathered, so a child is not sent to fetch it again.
                 if inv.turn < turn and inv.state == "completed" and inv.result_ref is not None:
                     outcome, _ = decode_result(await self.renderer.blob(inv.result_ref))
                     gathered.append(Gathered(call, inv.turn, inv.status, outcome))
                 continue
-            item = await self._delegated_item(inv, call)
+            item = await self._delegated_item(inv, delegated)
             (batch if inv.turn == turn else earlier).append(item)
         return DelegationView(tuple(batch), tuple(earlier), dict(self.run.slots), tuple(gathered))
 
@@ -3885,6 +4066,7 @@ class _ClaimedRun:
                 external_policy=self.claim.journal_accepts(EXTERNAL_POLICY_ASKS),
                 edit_order=self.claim.journal_accepts(APPROVAL_EDIT_ORDER),
                 args_digest=self.claim.journal_accepts(APPROVAL_ARGS_DIGEST),
+                not_approvable=self.claim.journal_accepts(APPROVAL_NOT_APPROVABLE),
             )
         else:
             reason = None
@@ -4298,4 +4480,5 @@ __all__ = [
     "Disposition",
     "DispositionStatus",
     "DurableKernel",
+    "attempts_exhausted",
 ]

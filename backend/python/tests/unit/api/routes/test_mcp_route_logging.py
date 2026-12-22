@@ -88,6 +88,16 @@ def mcp_enabled() -> Iterator[None]:
 
 
 @pytest.fixture(autouse=True)
+def _the_credentials_instance_exists() -> Iterator[None]:
+    """A refresh runs with the target check on: the credential's instance exists and has not moved its target."""
+    async def instance_record(instance_id: str, _owner_id: str, _org_id: object, _config_service: object) -> dict[str, Any]:
+        return _instance(instance_id, authMode=MCPAuthMode.OAUTH.value)
+
+    with patch("app.agents.mcp.service.instance_record", new=instance_record):
+        yield
+
+
+@pytest.fixture(autouse=True)
 def capture(caplog: pytest.LogCaptureFixture) -> pytest.LogCaptureFixture:
     caplog.set_level(logging.DEBUG)
     caplog.set_level(logging.DEBUG, logger="app.api.middlewares.request_log")
@@ -145,6 +155,10 @@ def _tools_route(discover: AsyncMock) -> Iterator[None]:
         yield
 
 
+# The tools listing codes a 502 it blames on the server, so the browser can tell it from PipesHub's own failure.
+_UNREACHABLE = {"reasonCode": "unreachable", "message": action_failed("load this MCP server's tools")}
+
+
 # --- test connection (tools refresh) --------------------------------------------------------------------------------
 
 
@@ -155,7 +169,7 @@ async def test_a_dead_server_on_test_connection_is_one_warning_without_its_text(
     with _tools_route(AsyncMock(side_effect=error)):
         response = await _call(_app(FakeConfigService()), "GET", f"{BASE}/instances/inst-1/tools")
 
-    assert (response.status_code, response.json()) == (502, {"detail": action_failed("load this MCP server's tools")})
+    assert (response.status_code, response.json()) == (502, {"detail": _UNREACHABLE})
     record, fields = _end(capture)
     assert _loud(capture) == [record] and record.levelno == logging.WARNING
     assert (fields["status"], fields["error_class"], fields["reason"], fields["mcp_server_id"]) == (
@@ -233,7 +247,8 @@ class _SaveFails(FakeConfigService):
 
 @pytest.mark.parametrize(("saved", "gone", "strike"), [
     (True, False, {"strike": "1/3", "counted": True}),
-    (False, False, {"strike": "1/3", "counted": False, "reason": "not_saved"}),
+    # The store did not take the write: update_config raises it (never an answer of False), so a failure line, still the provider's 409.
+    (False, False, {"strike": "1/3", "counted": False}),
     (True, True, None),  # removed (Disconnect) before the strike's write: nothing to count
     (None, False, {"strike": "1/3", "counted": False}),  # the write raises: a failure line, still the provider's 409
 ], ids=["counted", "not-saved", "gone", "write-raises"])
@@ -415,7 +430,7 @@ async def test_an_mcp_delete_during_a_graph_outage_is_one_warning_with_the_id(ca
     ):
         response = await _call(_app(FakeConfigService()), "DELETE", f"{BASE}/instances/inst-1")
 
-    assert (response.status_code, response.json()) == (500, {
+    assert (response.status_code, response.json()) == (503, {
         "detail": "Cannot delete the MCP server: unable to verify whether agents use it. Please try again."})
     record, fields = _end(capture)
     assert _loud(capture) == [record] and record.levelno == logging.WARNING
@@ -545,7 +560,8 @@ def _not_saved(flow: _Flow) -> str:
      {"mcp_server_id": "inst-1"}),
     (_exchange_answered_200, "token_exchange_failed", logging.WARNING, "auth_expired", "MCPOAuthError",
      {"mcp_server_id": "inst-1"}),
-    (_not_saved, "credentials_not_saved", logging.WARNING, "unavailable", None, {"mcp_server_id": "inst-1"}),
+    (_not_saved, "credentials_not_saved", logging.WARNING, "unavailable", "ConfigStoreUnavailable",
+     {"mcp_server_id": "inst-1"}),
 ])
 async def test_each_callback_failure_is_one_end_line_with_its_reason(capture, break_step, body_error, level, cls,
                                                                      error_type, ids) -> None:
@@ -697,7 +713,7 @@ async def test_test_connection_whose_sign_in_cannot_be_renewed_is_a_bad_gateway(
          _token_endpoint_failing(raised()):
         response = await _call(_app(store), "GET", f"{BASE}/instances/inst-1/tools")
 
-    assert (response.status_code, response.json()) == (502, {"detail": action_failed("load this MCP server's tools")})
+    assert (response.status_code, response.json()) == (502, {"detail": _UNREACHABLE})
     record, fields = _end(capture)
     _assert_quiet_lines(capture, record, cls, refreshes=1)
     assert (fields["error_class"], fields["reason"]) == (cls, "unreachable")

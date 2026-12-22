@@ -42,7 +42,7 @@ describe('AuthMiddleware binds the OrgContext', () => {
     sinon.stub(jwt, 'decode').returns({ userId: 'u1', orgId: 'org_a' })
     sinon.stub(Users, 'findOne').returns(query({ _id: 'u1', orgId: 'org_a', isDeleted: false }))
     sinon.stub(UserActivities, 'findOne').returns(query(null))
-    tokens.verifyToken.resolves({ userId: 'u1', orgId: 'org_a', role: 'member', iat: Math.floor(Date.now() / 1000) } as any)
+    tokens.verifyToken.resolves({ userId: 'u1', orgId: 'org_a', role: 'member', iat: Math.floor(Date.now() / 1000), sst: Date.now() } as any)
     const req: any = {
       headers: { authorization: 'Bearer t', 'x-org-id': 'org_b' }, query: { orgId: 'org_b' }, body: { orgId: 'org_b' },
       get: sinon.stub(),
@@ -59,7 +59,7 @@ describe('AuthMiddleware binds the OrgContext', () => {
     sinon.stub(jwt, 'decode').returns({ userId: 'u1', orgId: 'org_a' })
     sinon.stub(Users, 'findOne').returns(query({ _id: 'u1', orgId: 'org_a', isDeleted: false }))
     sinon.stub(UserActivities, 'findOne').returns(query(null))
-    tokens.verifyToken.resolves({ userId: 'u1', orgId: 'org_a', role: 'member', iat: Math.floor(Date.now() / 1000) } as any)
+    tokens.verifyToken.resolves({ userId: 'u1', orgId: 'org_a', role: 'member', iat: Math.floor(Date.now() / 1000), sst: Date.now() } as any)
     const refused = new Error('refused')
     const admit = sinon.stub(edition, 'admitRequest').resolves(refused)
     const req: any = { headers: { authorization: 'Bearer t' }, get: sinon.stub() }
@@ -158,7 +158,7 @@ describe('AuthMiddleware puts the verified org and user on later log lines', () 
     sinon.stub(jwt, 'decode').returns({ userId: 'u1', orgId: 'org_a' })
     sinon.stub(Users, 'findOne').returns(query({ _id: 'u1', orgId: 'org_a', isDeleted: false }))
     sinon.stub(UserActivities, 'findOne').returns(query(null))
-    tokens.verifyToken.resolves({ userId: 'u1', orgId: 'org_a', role: 'member', email: 'a@b.c', iat: iat() } as any)
+    tokens.verifyToken.resolves({ userId: 'u1', orgId: 'org_a', role: 'member', email: 'a@b.c', iat: iat(), sst: Date.now() } as any)
     const seen = await lineAfter((next) => mw.authenticate({ headers: { authorization: 'Bearer t' }, get: sinon.stub() } as any, {} as any, next as any))
     expect(seen.err).to.equal(undefined)
     expect(seen.record).to.include({ org_id: 'org_a', user_id: 'u1', service: 'Handler', request_id: 'req-1' })
@@ -199,7 +199,7 @@ describe('AuthMiddleware puts the verified org and user on later log lines', () 
   })
 
   it('a pre-org scoped token carries no org, and never its email', async () => {
-    tokens.verifyScopedToken.resolves({ email: 'a@b.c', iat: iat() } as any)
+    tokens.verifyScopedToken.resolves({ email: 'a@b.c', iat: iat(), sst: Date.now() } as any)
     const seen = await lineAfter((next) => mw.scopedTokenValidator('mail:send')({ headers: { authorization: 'Bearer t' } } as any, {} as any, next as any) as Promise<void>)
     expect(seen.record).to.not.have.any.keys('org_id', 'user_id')
     expect(JSON.stringify(seen.record)).to.not.contain('a@b.c')
@@ -233,7 +233,7 @@ describe('AuthMiddleware at LOG_LEVEL=debug logs no token payload', () => {
 
   const claims = () => ({
     userId: 'u1', orgId: 'org_a', role: 'member', email: 'alice@example.com', firstName: 'Alice', lastName: 'Smith',
-    fullName: 'Alice Smith', iat: Math.floor(Date.now() / 1000),
+    fullName: 'Alice Smith', iat: Math.floor(Date.now() / 1000), sst: Date.now(),
   })
   const debugRecords = () => log.getCalls().map((c) => c.args[0]).filter((r) => r.level === 'debug')
   const passes = (call: (next: (e?: unknown) => void) => Promise<void>) =>

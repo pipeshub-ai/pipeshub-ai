@@ -1,13 +1,15 @@
 'use client';
 
+import { PasswordRevealButton } from '@/app/components/ui/password-reveal-button';
 import React, { useState, useEffect, useRef } from 'react';
 import { Flex, Box, Text, Button, TextField, Spinner } from '@radix-ui/themes';
 import { useTranslation } from 'react-i18next';
-import { AxiosError } from 'axios';
+import { isAxiosError } from 'axios';
 import { InfoBanner } from './info-banner';
 import { useOnboardingStore } from '../store';
 import { getStorageConfig, saveStorageConfig } from '../api';
-import { extractApiErrorMessage } from '@/lib/api/api-error';
+import { getUserFacingErrorMessage, isProcessedError } from '@/lib/api/api-error';
+import { toastApiFailure } from '@/lib/api/error-toast';
 import { extractStorageSaveErrorMessage } from '../utils/storage-save-error';
 import { resolveS3Credentials } from '../utils/s3-credentials';
 import { toast } from '@/lib/store/toast-store';
@@ -30,10 +32,13 @@ const selectStyle: React.CSSProperties = {
 
 interface StepStorageProps {
   onSuccess: (nextStep: OnboardingStepId | null) => void;
+  /** Shown in the setup side panel: no wizard heading. */
+  inSettings?: boolean;
 }
 
 export function StepStorage({
   onSuccess,
+  inSettings = false,
 }: StepStorageProps) {
   const { t } = useTranslation();
   const { storage, setStorage, markStepCompleted, unmarkStepCompleted, submitting, setSubmitting, setSubmitStatus } =
@@ -47,6 +52,8 @@ export function StepStorage({
   const [showAccountKey, setShowAccountKey] = useState(false);
   const [loadingConfig, setLoadingConfig] = useState(true);
   const [saveError, setSaveError] = useState<string | null>(null);
+  // Keys are never read back: with S3 keys stored, blank fields would save as "use the IAM role" and drop them.
+  const [s3KeysStored, setS3KeysStored] = useState(false);
   const isDirtyRef = useRef(false);
 
   // Mark step as pre-completed only for local storage (S3 requires successful save + health check).
@@ -59,9 +66,11 @@ export function StepStorage({
   useEffect(() => {
     getStorageConfig()
       .then((config) => {
+        setS3KeysStored(config.storageType === 's3' && config.useIamRole === false);
         setForm((prev) => ({
           ...prev,
-          providerType: config.storageType || prev.providerType,
+          // Unconfirmed: the stored `local` is the boot default, not a choice.
+          providerType: (!config.confirmPending && config.storageType) || prev.providerType,
           s3AccessKeyId: config.s3AccessKeyId,
           s3SecretAccessKey: config.s3SecretAccessKey,
           s3Region: config.s3Region,
@@ -105,14 +114,12 @@ export function StepStorage({
     } catch (err) {
       setSubmitStatus('error');
       unmarkStepCompleted('storage');
-      const apiErr =
-        err instanceof AxiosError
-          ? extractStorageSaveErrorMessage(err.response?.data) ??
-            extractApiErrorMessage(err.response?.data)
-          : null;
-      const message = apiErr ?? t('onboarding.stepStorage.saveErrorFallback');
-      setSaveError(message);
-      toast.error(message);
+      // apiClient rejects with a ProcessedError; the body (with the S3 checks that failed) is on its axios error.
+      const body = isProcessedError(err) && isAxiosError(err.originalError) ? err.originalError.response?.data : undefined;
+      const detailed = extractStorageSaveErrorMessage(body);
+      const fallback = t('onboarding.stepStorage.saveErrorFallback');
+      setSaveError(getUserFacingErrorMessage(detailed ? { message: detailed } : err, fallback));
+      toastApiFailure(err, fallback);
     } finally {
       setSubmitting(false);
     }
@@ -134,6 +141,7 @@ export function StepStorage({
     isLocal ||
     (isS3 &&
       s3Credentials.kind !== 'partial' &&
+      !(s3KeysStored && s3Credentials.kind !== 'explicit') &&
       (form.s3Region?.trim() ?? '') !== '' &&
       (form.s3BucketName?.trim() ?? '') !== '') ||
     (isAzure &&
@@ -174,35 +182,38 @@ export function StepStorage({
         overflow: 'hidden',
       }}
     >
-      {/* Fixed Sub-header */}
-      <Box
-        style={{
-          flexShrink: 0,
-          padding: '12px 16px 12px',
-          borderBottom: '1px solid var(--gray-4)',
-        }}
-      >
-        <Text
-          as="div"
-          size="1"
-          style={{ color: 'var(--gray-11)', marginBottom: '4px', letterSpacing: '0.02em' }}
+      {/* Fixed Sub-header: the wizard's, not the settings page's */}
+      {!inSettings && (
+        <Box
+          style={{
+            flexShrink: 0,
+            padding: '12px 16px 12px',
+            borderBottom: '1px solid var(--gray-4)',
+          }}
         >
-          {t('onboarding.systemConfig')}
-        </Text>
-        <Text
-          as="div"
-          size="4"
-          weight="bold"
-          style={{ color: 'var(--gray-12)' }}
-        >
-          {t('onboarding.stepHeading', { name: t('onboarding.stepStorage.stepName') })}
-        </Text>
-      </Box>
+          <Text
+            as="div"
+            size="1"
+            style={{ color: 'var(--gray-11)', marginBottom: '4px', letterSpacing: '0.02em' }}
+          >
+            {t('onboarding.systemConfig')}
+          </Text>
+          <Text
+            as="div"
+            size="4"
+            weight="bold"
+            style={{ color: 'var(--gray-12)' }}
+          >
+            {t('onboarding.stepHeading', { name: t('onboarding.stepStorage.stepName') })}
+          </Text>
+        </Box>
+      )}
 
       {/* Scrollable fields */}
       <Box style={{ flex: 1, minHeight: 0, overflowY: 'auto', padding: '24px' }}>
         <Flex direction="column" gap="6">
-        <InfoBanner message={t('onboarding.stepStorage.infoBanner')} />
+        {/* The wizard's banner says storage can be skipped; here it cannot. */}
+        {!inSettings && <InfoBanner message={t('onboarding.stepStorage.infoBanner')} />}
 
         {saveError && (
           <Text size="2" style={{ color: 'var(--red-11)' }}>
@@ -251,15 +262,7 @@ export function StepStorage({
                   disabled={submitting}
                 >
                   <TextField.Slot side="right">
-                    <button
-                      type="button"
-                      onClick={() => setShowSecret((v) => !v)}
-                      style={{ background: 'none', border: 'none', cursor: 'pointer', padding: '0', display: 'flex', alignItems: 'center' }}
-                    >
-                      <span className="material-icons-outlined" style={{ fontSize: '14px', color: 'var(--gray-11)' }}>
-                        {showSecret ? 'visibility_off' : 'visibility'}
-                      </span>
-                    </button>
+                    <PasswordRevealButton shown={showSecret} onToggle={() => setShowSecret((v) => !v)} />
                   </TextField.Slot>
                 </SecretTextField>
               </Flex>
@@ -273,7 +276,9 @@ export function StepStorage({
             >
               {s3Credentials.kind === 'partial'
                 ? t('onboarding.stepStorage.credentialsPartialError')
-                : t('onboarding.stepStorage.credentialsHint')}
+                : s3KeysStored
+                  ? t('storageSettings.keysSaved')
+                  : t('onboarding.stepStorage.credentialsHint')}
             </Text>
             {/* Bucket full width */}
             <Flex direction="column" gap="1">
@@ -336,15 +341,7 @@ export function StepStorage({
                 disabled={submitting}
               >
                 <TextField.Slot side="right">
-                  <button
-                    type="button"
-                    onClick={() => setShowAccountKey((v) => !v)}
-                    style={{ background: 'none', border: 'none', cursor: 'pointer', padding: '0', display: 'flex', alignItems: 'center' }}
-                  >
-                    <span className="material-icons-outlined" style={{ fontSize: '14px', color: 'var(--gray-11)' }}>
-                      {showAccountKey ? 'visibility_off' : 'visibility'}
-                    </span>
-                  </button>
+                  <PasswordRevealButton shown={showAccountKey} onToggle={() => setShowAccountKey((v) => !v)} />
                 </TextField.Slot>
               </SecretTextField>
             </Flex>

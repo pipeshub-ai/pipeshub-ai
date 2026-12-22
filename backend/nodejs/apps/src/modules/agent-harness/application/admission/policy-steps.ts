@@ -9,12 +9,14 @@ import { offersFloor } from '../../domain/engine-isolation';
 import {
   acpOptInOf,
   engineRef,
+  installedFirst,
   PinnedEngineProfile,
   RELEASE_ENGINE_PROFILES,
   requestNarrowing,
   resolveEngineProfile,
 } from '../../domain/engine-profiles';
 import {
+  AgentNotVisibleError,
   HarnessConflictError,
   HarnessForbiddenError,
   HarnessGroupAccessRefusedError,
@@ -59,6 +61,7 @@ import type { EngineProfileCeilings } from '../../ports/engine-profiles';
 import type { SessionRoleLookup } from '../../ports/session-roles';
 import { elapsedMs, harnessLogMeta, HarnessLogger } from '../harness-log';
 import { codeOf, type AdmissionCodingEngine } from '../coding-engine-service';
+import { memoryPins } from '../../domain/memory';
 import type { MemoryService } from '../memory-service';
 import type { SessionRepositoryService } from '../session-repository-service';
 import type { ModelAccessService } from '../model-access-service';
@@ -367,7 +370,7 @@ export class AgentAuthorizer implements PolicyStep {
     } catch {
       throw new HarnessUnavailableError('Agent access could not be verified');
     }
-    if (definition === null) throw new HarnessForbiddenError();
+    if (definition === null) throw new AgentNotVisibleError();
     return definition;
   }
 }
@@ -475,12 +478,13 @@ export class EngineProfileStep implements PolicyStep {
       context.request.input.model.reasoningEffort,
     );
     const agentPolicy = agentPolicyEngine(context);
+    const releases = await this.releasesHere();
     let chosen: { layer: unknown; profile: PinnedEngineProfile } | null = null;
     // The chat's version first (C14.01); one no longer allowed or installed moves the chat to the default.
     for (const layer of pinned === null ? [agent] : [pinned, agent]) {
       const decision = resolveEngineProfile(
         { org: ceiling, agentPolicy, agent: layer, request },
-        this.releases,
+        releases,
         acpOptIn,
       );
       const ineligible =
@@ -496,14 +500,17 @@ export class EngineProfileStep implements PolicyStep {
         ineligible === null &&
         unavailable === null
       ) {
-        chosen = { layer, profile: decision.profile };
+        chosen = {
+          layer: this.heldToVersion(layer, decision.profile, releases),
+          profile: decision.profile,
+        };
         break;
       }
       // An admin's engine switch (WP-111) names the engine as off, not a profile that asks for too much.
       const refused =
         decision.refusal === null
           ? null
-          : offByOrg(ceiling, layer, this.releases, acpOptIn)
+          : offByOrg(ceiling, layer, releases, acpOptIn)
             ? 'engine_off'
             : decision.refusal.code.toLowerCase();
       if (layer === pinned) {
@@ -556,6 +563,45 @@ export class EngineProfileStep implements PolicyStep {
     context.codeTaskAutoRoute =
       (await this.codingEngine?.autoRoute?.(orgId, context.request.actorId)) ??
       true;
+  }
+
+  /**
+   * CC-VERSIONS: the releases with an admin-supplied engine's built versions first (`installedFirst`), so a new chat
+   * starts on the newest one this server has; as the release lists them when the broker cannot be asked.
+   */
+  private async releasesHere(): Promise<readonly PinnedEngineProfile[]> {
+    if (this.availability === undefined) return this.releases;
+    try {
+      return installedFirst(
+        this.releases,
+        await this.availability.unavailable(),
+      );
+    } catch {
+      return this.releases;
+    }
+  }
+
+  /**
+   * The layer a run pins, held to the version admission chose when built versions went first and it is not the one
+   * the release lists first for its kind (an older Claude Code the admin built): an engine child resolves its
+   * authority from this layer against the release as listed, and must land on the same version.
+   */
+  private heldToVersion(
+    layer: unknown,
+    profile: PinnedEngineProfile,
+    releases: readonly PinnedEngineProfile[],
+  ): unknown {
+    if (releases === this.releases) return layer;
+    const first = this.releases.find(
+      (release) => release.engine.kind === profile.engine.kind,
+    );
+    if (
+      first === undefined ||
+      first.engine.version === profile.engine.version
+    ) {
+      return layer;
+    }
+    return pinnedEngineLayer(layer, engineRef(profile.engine)) ?? layer;
   }
 
   /** The engine version this chat's turns run on (C14.01); null: a new chat, none yet, or it cannot be read. */
@@ -1276,7 +1322,9 @@ export class OwnerOnlyStep implements PolicyStep {
 /**
  * Governed memory (P7.3), decided with the sender's own credential and never
  * remembered; a steering message starts no run and gets none. Any failure
- * recalls nothing and grants no write.
+ * recalls nothing and grants no write. A turn whose host pinned its earlier
+ * turns (a group chat) gets none either: today's loop gives it no memory, and
+ * a memory could carry what the pinned turns leave out.
  */
 export class MemoryStep implements PolicyStep {
   readonly name = 'memory';
@@ -1288,23 +1336,31 @@ export class MemoryStep implements PolicyStep {
 
   async run(context: PolicyContext): Promise<void> {
     const { request } = context;
-    if (this.memory === undefined || request.steerOnly === true) return;
+    if (
+      this.memory === undefined ||
+      request.steerOnly === true ||
+      request.pinnedHistory !== undefined
+    ) {
+      return;
+    }
     try {
-      context.memory = await this.memory.admission({
-        orgId: request.orgId,
-        actorId: request.actorId,
-        ...(request.agentKey !== undefined
-          ? { agentKey: request.agentKey }
-          : {}),
-        ...(request.sessionId !== undefined
-          ? { sessionId: request.sessionId }
-          : {}),
-        ...(request.authorization !== undefined
-          ? { authorization: request.authorization }
-          : {}),
-        query: request.regenerate?.query ?? request.input.query,
-        ...(request.trigger !== undefined ? { unattended: true } : {}),
-      });
+      context.memory = memoryPins(
+        await this.memory.admission({
+          orgId: request.orgId,
+          actorId: request.actorId,
+          ...(request.agentKey !== undefined
+            ? { agentKey: request.agentKey }
+            : {}),
+          ...(request.sessionId !== undefined
+            ? { sessionId: request.sessionId }
+            : {}),
+          ...(request.authorization !== undefined
+            ? { authorization: request.authorization }
+            : {}),
+          query: request.regenerate?.query ?? request.input.query,
+          ...(request.trigger !== undefined ? { unattended: true } : {}),
+        }),
+      );
     } catch (error) {
       this.logger.warn(
         'memory.recall_failed',

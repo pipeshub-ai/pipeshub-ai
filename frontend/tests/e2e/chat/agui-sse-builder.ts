@@ -26,6 +26,8 @@ export interface AguiConversationOptions {
   answer: string;
   modelInfo: Record<string, unknown>;
   requestId?: string;
+  /** The filters the server stored on the question (`appliedFilters` on the user_query). */
+  appliedFilters?: Record<string, unknown>;
 }
 
 /**
@@ -54,6 +56,7 @@ export function buildAguiConversation(
       followUpQuestions: [],
       referenceData: [],
       modelInfo,
+      ...(opts.appliedFilters ? { appliedFilters: opts.appliedFilters } : {}),
       createdAt: now,
       updatedAt: now,
       feedback: [],

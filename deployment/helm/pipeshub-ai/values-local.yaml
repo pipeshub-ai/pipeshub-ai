@@ -15,23 +15,22 @@
 #     --set neo4j.auth.password="..." \
 #     --set qdrant.apiKey="$(openssl rand -hex 32)"
 #
-# Swap to the slim image (smaller, models download on first use):
-#   ... --set image.tag=slim
+# The image is the slim one (models download on first use). For the full image, with the embedding model built in:
+#   ... --set image.tag=latest
 
 # ----- App image -----
-# Override at install time with --set image.tag=slim (or any other tag you
-# built / pushed). Leaving it as "latest" matches Docker Hub's published tag.
+# "slim" is Docker Hub's moving tag for the newest slim release: about 1.3 GB smaller than "latest", it downloads
+# the embedding model on first use. Override with --set image.tag=<tag> for any other build.
 image:
   repository: pipeshubai/pipeshub-ai
-  tag: "latest"
+  tag: "slim"
   pullPolicy: IfNotPresent
 
-# ----- App scaling: single pod, no HPA -----
+# ----- App pods: one -----
 # A single PVC with ReadWriteOnce is fine for one pod, so the chart's
 # RWX-required validation does not trigger.
+preset: local
 replicaCount: 1
-autoscaling:
-  enabled: false
 podDisruptionBudget:
   enabled: false
 
@@ -101,22 +100,46 @@ mongodb:
       memory: 512Mi
 
 # ----- Redis: single master, no sentinel -----
+# Redis is also the message broker (messageBroker.type below), so it holds queued work, not a cache: it must refuse
+# writes when full (noeviction) rather than drop entries, and stop below its container limit. Without a maxmemory a
+# backlog outgrows the limit, the pod is OOM-killed, and replaying its append-only file at start fills it again.
+# maxmemory leaves 40% of the limit for the append-only file rewrite (a fork). The module and persistence lines are the
+# subchart's own; raise maxmemory and the limit together.
 redis:
   architecture: standalone
   sentinel:
     enabled: false
+  commonConfiguration: |-
+    loadmodule /opt/bitnami/redis/lib/redis/modules/redisearch.so
+    loadmodule /opt/bitnami/redis/lib/redis/modules/rejson.so
+    appendonly yes
+    save ""
+    maxmemory 768mb
+    maxmemory-policy noeviction
   master:
     count: 1
+    resources:
+      requests:
+        cpu: 100m
+        memory: 512Mi
+        ephemeral-storage: 50Mi
+      limits:
+        cpu: "1"
+        memory: 1536Mi
+        ephemeral-storage: 2Gi
   replica:
     replicaCount: 0
   auth:
     enabled: true
     # password MUST be supplied via --set.
 
-# ----- Kafka + Zookeeper: 1 broker each, single-replica topics -----
+# ----- Message broker: Redis Streams on the Redis above (no Kafka or ZooKeeper pods) -----
+# For Kafka instead: --set messageBroker.type=kafka (the kafka and zookeeper sizes below then apply). A release that
+# already runs Kafka must keep it: upgrade with --set messageBroker.type=kafka (moving it to Redis is not supported yet).
 messageBroker:
-  type: kafka
+  type: redis
 
+# ----- Kafka + Zookeeper (used only with messageBroker.type=kafka): 1 broker each, single-replica topics -----
 kafka:
   replicaCount: 1
   config:
@@ -154,7 +177,7 @@ neo4j:
   enabled: true
   replicaCount: 1
   # auth.password MUST be supplied via --set.
-  # The 4Gi limit gives a 2g heap and 1g page cache (see neo4j.env in values.yaml).
+  # The heap and page cache are derived from this limit at start (see neo4j in values.yaml).
   resources:
     limits:
       cpu: 2000m
@@ -171,3 +194,10 @@ ingress:
 # cluster with Calico or Cilium does, and the app still answers port-forward.
 networkPolicy:
   enabled: null
+
+# With parsing.enabled=true, the pod network the parsing pods call the app's paid-result routes from: the default pod
+# CIDR of kind and minikube (10.244.0.0/16) and of k3s and k3d (10.42.0.0/16). Trusted only with parsing on, and only
+# behind the network policy that `hardened` turns on; on a cluster whose pod CIDR differs (Docker Desktop, a custom
+# kind config), set yours.
+parsing:
+  podCidrs: "10.244.0.0/16,10.42.0.0/16"

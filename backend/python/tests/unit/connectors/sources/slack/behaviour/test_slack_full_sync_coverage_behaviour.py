@@ -5,7 +5,9 @@ each stored node the sync neither wrote nor noted kept, unless
 ``full_sync_coverage`` says the read was incomplete or the node is outside the
 sync window (``split_unseen_by_window``). ``full_sync`` below does the same
 against the fake store, so a test can name what would lose its links: what is
-still in Slack must keep them, what is gone from Slack must lose them.
+still in Slack must keep them, what is gone from Slack must lose them. A message
+deleted in the last day is already deleted by the sync itself (the reconcile of
+the thread-growth look-back), so ``gone`` counts both.
 """
 
 import hashlib
@@ -48,11 +50,19 @@ class FullSyncResult:
     complete: bool
     # External ids of the stored records and record groups the runner would unlink.
     unlinked: set[str]
+    # External ids of the records the sync deleted itself.
+    deleted: set[str]
+
+    @property
+    def gone(self) -> set[str]:
+        """What loses its links: deleted by the sync, or unlinked after it."""
+        return self.unlinked | self.deleted
 
 
 async def full_sync(connector: SlackConnector, store: FakeSlackStore, checkpoints: FakeCheckpoints) -> FullSyncResult:
     """Run a full sync as ``run_sync_task`` does and answer what it would unlink."""
     checkpoints.sync_points.clear()
+    deleted_before = len(store.deleted)
     seen: dict[str, set[str]] = {RECORDS: set(), GROUPS: set()}
     write_records, write_groups = store.on_new_records, store.on_new_record_groups
 
@@ -91,7 +101,7 @@ async def full_sync(connector: SlackConnector, store: FakeSlackStore, checkpoint
 
     coverage = connector.full_sync_coverage()
     if not coverage.complete or not (seen[RECORDS] or seen[GROUPS]):
-        return FullSyncResult(complete=coverage.complete, unlinked=set())
+        return FullSyncResult(complete=coverage.complete, unlinked=set(), deleted=set(store.deleted[deleted_before:]))
     records = {r.id: r for r in store.records.values()}
     groups = {g.id: g for g in store.record_groups.values()}
     unseen = unseen_node_keys({"record_keys": list(records), "record_group_keys": list(groups)}, seen)
@@ -106,7 +116,9 @@ async def full_sync(connector: SlackConnector, store: FakeSlackStore, checkpoint
     )
     by_id = {f"{RECORDS}/{k}": r.external_record_id for k, r in records.items()}
     by_id |= {f"{GROUPS}/{k}": g.external_group_id for k, g in groups.items()}
-    return FullSyncResult(complete=True, unlinked={by_id[node] for node in unlink})
+    return FullSyncResult(
+        complete=True, unlinked={by_id[node] for node in unlink}, deleted=set(store.deleted[deleted_before:]),
+    )
 
 
 def link_id(url: str) -> str:
@@ -173,8 +185,8 @@ class TestLinksOutsideTheWindow:
         result = await full_sync(connector, store, checkpoints)
 
         really_gone = {gone, link_id(gone_url)}
-        assert result.unlinked & really_gone == really_gone
-        assert result.unlinked - really_gone == set()
+        assert result.gone & really_gone == really_gone
+        assert result.gone - really_gone == set()
 
     async def test_a_link_in_a_deleted_recent_message_loses_its_links(self, workspace, store, checkpoints) -> None:
         gone = ts_minutes_ago(120)
@@ -189,7 +201,25 @@ class TestLinksOutsideTheWindow:
         delete_message(workspace, GENERAL, gone)
         result = await full_sync(connector, store, checkpoints)
 
-        assert result.unlinked == {gone, link_id(gone_url)}
+        assert result.gone == {gone, link_id(gone_url)}
+
+    async def test_a_message_deleted_in_the_last_day_is_deleted_and_an_older_one_unlinked(
+        self, workspace, store, checkpoints,
+    ) -> None:
+        recent, older = ts_minutes_ago(60), ts_minutes_ago(3 * DAY_MINUTES)
+        workspace.post(GENERAL, older, ALICE, "older note")
+        workspace.post(GENERAL, recent, BOB, "recent note")
+        workspace.post(GENERAL, ts_minutes_ago(30), ALICE, "still here")
+        connector, _ = await workspace_connector(store, checkpoints)
+        await connector.run_sync()
+
+        delete_message(workspace, GENERAL, recent)
+        delete_message(workspace, GENERAL, older)
+        result = await full_sync(connector, store, checkpoints)
+
+        assert result.complete
+        assert result.deleted == {recent}
+        assert result.unlinked == {older}
 
     async def test_a_link_in_a_thread_reply_older_than_the_window_stays_kept(
         self, workspace, store, checkpoints,
@@ -207,7 +237,7 @@ class TestLinksOutsideTheWindow:
         config_service.config = {**workspace_config(), **window_from(7)}
         result = await full_sync(connector, store, checkpoints)
 
-        assert result.unlinked & (thread | {f"thread_{GENERAL}_{parent}"}) == set()
+        assert result.gone & (thread | {f"thread_{GENERAL}_{parent}"}) == set()
 
     async def test_a_link_in_a_burst_inside_the_window_is_rewritten_with_its_burst(
         self, workspace, store, checkpoints,
@@ -237,7 +267,7 @@ class TestLinksOutsideTheWindow:
         burst = store.records[link.parent_external_record_id]
         assert link_id(url) in written
         assert link.source_created_at == burst.source_created_at == int(float(first) * 1000)
-        assert result.unlinked == set()
+        assert result.gone == set()
 
 
 class TestUnreadableChannels:
@@ -253,8 +283,8 @@ class TestUnreadableChannels:
         delete_message(workspace, SECRET, gone)
         result = await full_sync(connector, store, checkpoints)
 
-        assert gone in result.unlinked
-        assert result.unlinked - {gone} == set()
+        assert gone in result.gone
+        assert result.gone - {gone} == set()
 
     async def test_a_private_channel_the_app_was_removed_from_keeps_its_messages(self, workspace, store, checkpoints) -> None:
         held = stage_channel(workspace, SECRET, "secret")
@@ -268,8 +298,8 @@ class TestUnreadableChannels:
         delete_message(workspace, GENERAL, gone)
         result = await full_sync(connector, store, checkpoints)
 
-        assert gone in result.unlinked
-        assert result.unlinked - {gone} == set()
+        assert gone in result.gone
+        assert result.gone - {gone} == set()
 
     async def test_a_public_channel_the_app_cannot_join_keeps_its_messages(self, workspace, store, checkpoints) -> None:
         held = stage_channel(workspace, GENERAL, "general")
@@ -284,8 +314,8 @@ class TestUnreadableChannels:
         delete_message(workspace, SECRET, gone)
         result = await full_sync(connector, store, checkpoints)
 
-        assert gone in result.unlinked
-        assert result.unlinked - {gone} == set()
+        assert gone in result.gone
+        assert result.gone - {gone} == set()
 
     async def test_a_channel_still_refused_after_joining_keeps_its_messages(self, workspace, store, checkpoints) -> None:
         held = stage_channel(workspace, GENERAL, "general")
@@ -303,7 +333,7 @@ class TestUnreadableChannels:
         assert workspace.calls_to("conversations.join")
         assert GENERAL in connector._kept_channel_ids
         assert result.complete
-        assert result.unlinked == {gone}
+        assert result.gone == {gone}
 
     async def test_the_scan_of_an_unreadable_channel_reads_every_page(self, workspace, store, checkpoints) -> None:
         held = stage_channel(workspace, GENERAL, "general")
@@ -334,8 +364,8 @@ class TestUnreadableChannels:
 
         assert [s["after_key"] is not None for s in scans] == [False, True]
         assert result.complete
-        assert result.unlinked == fillers | {gone}
-        assert not held & result.unlinked
+        assert result.gone == fillers | {gone}
+        assert not held & result.gone
 
     async def test_a_listed_channel_whose_history_answers_channel_not_found_keeps_its_messages(
         self, workspace, store, checkpoints,
@@ -352,8 +382,8 @@ class TestUnreadableChannels:
         delete_message(workspace, SECRET, gone)
         result = await full_sync(connector, store, checkpoints)
 
-        assert gone in result.unlinked
-        assert result.unlinked - {gone} == set()
+        assert gone in result.gone
+        assert result.gone - {gone} == set()
 
     @pytest.mark.parametrize("error", ["not_in_channel", "thread_not_found", "channel_not_found"])
     async def test_a_thread_whose_replies_slack_refuses_keeps_its_replies(
@@ -376,8 +406,8 @@ class TestUnreadableChannels:
         result = await full_sync(connector, store, checkpoints)
 
         assert result.complete
-        assert gone in result.unlinked
-        assert result.unlinked - {gone} == set()
+        assert gone in result.gone
+        assert result.gone - {gone} == set()
         assert {r.external_record_id for r in store.records.values()
                 if r.external_record_group_id == f"thread_{GENERAL}_{parent}"} == thread
 
@@ -420,7 +450,7 @@ class TestUnreadableChannels:
         result = await full_sync(connector, store, checkpoints)
 
         assert result.complete
-        assert result.unlinked == thread | {group, parent}
+        assert result.gone == thread | {group, parent}
 
     async def test_thread_replies_that_fail_after_the_first_page_unlink_nothing(
         self, workspace, store, checkpoints,
@@ -441,7 +471,9 @@ class TestUnreadableChannels:
         result = await full_sync(connector, store, checkpoints)
 
         assert not result.complete
+        # The runner unlinks nothing; the message deleted from a channel read in full is deleted by the sync.
         assert result.unlinked == set()
+        assert result.deleted == {gone}
 
     async def test_a_failed_lookup_of_an_unreadable_thread_unlinks_nothing(self, workspace, store, checkpoints) -> None:
         parent = ts_minutes_ago(200)
@@ -465,7 +497,9 @@ class TestUnreadableChannels:
         result = await full_sync(connector, store, checkpoints)
 
         assert not result.complete
+        # The runner unlinks nothing; the message deleted from a channel read in full is deleted by the sync.
         assert result.unlinked == set()
+        assert result.deleted == {gone}
 
     async def test_a_history_read_that_keeps_failing_unlinks_nothing(self, workspace, store, checkpoints) -> None:
         stage_channel(workspace, GENERAL, "general")
@@ -477,7 +511,7 @@ class TestUnreadableChannels:
         result = await full_sync(connector, store, checkpoints)
 
         assert not result.complete
-        assert result.unlinked == set()
+        assert result.gone == set()
         assert GENERAL not in connector._kept_channel_ids
 
     async def test_a_thread_whose_parent_sits_mid_burst_in_an_unreadable_channel_keeps_its_replies(
@@ -503,7 +537,7 @@ class TestUnreadableChannels:
         result = await full_sync(connector, store, checkpoints)
 
         assert result.complete
-        assert result.unlinked == {gone}
+        assert result.gone == {gone}
 
     async def test_the_scan_keeps_only_the_unreadable_channels_records(self, workspace, store, checkpoints) -> None:
         stage_channel(workspace, GENERAL, "general")
@@ -524,7 +558,7 @@ class TestUnreadableChannels:
         result = await full_sync(connector, store, checkpoints)
 
         assert result.complete
-        assert result.unlinked == secret_ids - {kept}
+        assert result.gone == secret_ids - {kept}
 
     async def test_channel_not_found_after_the_first_page_keeps_the_rest(self, workspace, store, checkpoints) -> None:
         stage_channel(workspace, GENERAL, "general")
@@ -540,7 +574,7 @@ class TestUnreadableChannels:
         result = await full_sync(connector, store, checkpoints)
 
         assert result.complete
-        assert result.unlinked == {gone}
+        assert result.gone == {gone}
         assert checkpoints.value(f"slack_messages/{GENERAL}") is None
 
     async def test_a_burst_split_by_a_refused_page_is_kept_beside_its_rewritten_half(
@@ -572,7 +606,7 @@ class TestUnreadableChannels:
         result = await full_sync(connector, store, checkpoints)
 
         assert result.complete
-        assert result.unlinked == {gone}
+        assert result.gone == {gone}
         assert a_and_b in store.records
         assert b in store.records
 
@@ -602,7 +636,7 @@ class TestUnreadableChannels:
         result = await full_sync(connector, store, checkpoints)
 
         assert result.complete
-        assert result.unlinked == {gone}
+        assert result.gone == {gone, a_and_b}
         assert a_and_b in store.deleted
         assert a_and_b not in store.records
         assert {a, b, older} <= set(store.records)
@@ -621,7 +655,7 @@ class TestUnreadableChannels:
 
         assert PARTNERS in connector._kept_channel_ids
         assert result.complete
-        assert result.unlinked == {gone}
+        assert result.gone == {gone}
 
     async def test_a_thread_of_an_unreadable_channel_with_no_record_directly_in_it_is_kept(
         self, workspace, store, checkpoints,
@@ -645,7 +679,7 @@ class TestUnreadableChannels:
         result = await full_sync(connector, store, checkpoints)
 
         assert result.complete
-        assert result.unlinked == {gone}
+        assert result.gone == {gone}
 
     async def test_a_failed_scan_unlinks_nothing(self, workspace, store, checkpoints) -> None:
         stage_channel(workspace, GENERAL, "general")
@@ -667,7 +701,9 @@ class TestUnreadableChannels:
         result = await full_sync(connector, store, checkpoints)
 
         assert not result.complete
+        # The runner unlinks nothing; the message deleted from a channel read in full is deleted by the sync.
         assert result.unlinked == set()
+        assert result.deleted == {gone}
 
     async def test_a_channel_readable_again_on_the_next_full_sync_loses_its_deleted_messages(
         self, workspace, store, checkpoints,
@@ -678,7 +714,7 @@ class TestUnreadableChannels:
         connector, _ = await workspace_connector(store, checkpoints)
         await connector.run_sync()
         workspace.channels[GENERAL].update(is_archived=True, is_member=False)
-        assert (await full_sync(connector, store, checkpoints)).unlinked == set()
+        assert (await full_sync(connector, store, checkpoints)).gone == set()
 
         workspace.channels[GENERAL].update(is_archived=False, is_member=True)
         delete_message(workspace, GENERAL, gone)
@@ -686,7 +722,7 @@ class TestUnreadableChannels:
 
         assert GENERAL not in connector._kept_channel_ids
         assert result.complete
-        assert result.unlinked == {gone}
+        assert result.gone == {gone}
 
     @pytest.mark.parametrize("trash_all", [True, False], ids=["all-trashed", "one-trashed"])
     async def test_trashed_records_of_an_unreadable_channel_stay_kept(
@@ -706,8 +742,8 @@ class TestUnreadableChannels:
         result = await full_sync(connector, store, checkpoints)
 
         assert result.complete
-        assert result.unlinked == {gone}
-        assert not held & result.unlinked
+        assert result.gone == {gone}
+        assert not held & result.gone
 
     async def test_a_trashed_record_of_a_thread_whose_replies_are_refused_stays_kept(
         self, workspace, store, checkpoints,
@@ -727,7 +763,7 @@ class TestUnreadableChannels:
         result = await full_sync(connector, store, checkpoints)
 
         assert result.complete
-        assert result.unlinked == {gone}
+        assert result.gone == {gone}
 
 
 def pending_threads(connector: SlackConnector, channel: str) -> list[str] | None:
@@ -980,7 +1016,7 @@ class TestPrivateChannelWhoseMembersCannotBeRead:
         result = await full_sync(connector, store, checkpoints)
 
         assert result.complete
-        assert result.unlinked == set()
+        assert result.gone == set()
         assert note not in store.message_ts_count()
         assert await stored_ids_of(store, SECRET) == stored
 
@@ -1002,8 +1038,8 @@ class TestGoneFromSlack:
         result = await full_sync(connector, store, checkpoints)
 
         really_gone = secret_ids | {SECRET, gone}
-        assert result.unlinked & really_gone == really_gone
-        assert result.unlinked - really_gone == set()
+        assert result.gone & really_gone == really_gone
+        assert result.gone - really_gone == set()
 
     async def test_a_deleted_channel_is_unlinked_while_another_channel_is_unreadable(
         self, workspace, store, checkpoints,
@@ -1020,7 +1056,7 @@ class TestGoneFromSlack:
         result = await full_sync(connector, store, checkpoints)
 
         assert result.complete
-        assert result.unlinked == secret_ids | {SECRET}
+        assert result.gone == secret_ids | {SECRET}
 
     async def test_a_channel_left_out_by_the_channel_filter_still_loses_its_links(
         self, workspace, store, checkpoints,
@@ -1041,7 +1077,7 @@ class TestGoneFromSlack:
                        for c in workspace.calls[before:])
         assert SECRET not in connector._kept_channel_ids
         assert result.complete
-        assert result.unlinked == secret_ids | {SECRET}
+        assert result.gone == secret_ids | {SECRET}
 
 
 class TestRegroupKeepsWhatItCannotReplace:
@@ -1071,7 +1107,7 @@ class TestRegroupKeepsWhatItCannotReplace:
 
         assert result.complete
         assert burst in store.records
-        assert not {burst, link} & result.unlinked
+        assert not {burst, link} & result.gone
 
     async def test_a_burst_not_overwritten_by_a_shorter_one_keeps_its_links(self, workspace, store, checkpoints) -> None:
         """A+B+C+D; read two a page, newest first: the C,D page is left unwritten, so A+B, under
@@ -1084,4 +1120,4 @@ class TestRegroupKeepsWhatItCannotReplace:
 
         assert result.complete
         assert (store.records[burst].start_ts, store.records[burst].end_ts) == (a, d)
-        assert not {burst, link} & result.unlinked
+        assert not {burst, link} & result.gone

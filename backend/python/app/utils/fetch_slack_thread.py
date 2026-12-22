@@ -33,6 +33,7 @@ if TYPE_CHECKING:
     from app.config.configuration_service import ConfigurationService
     from app.modules.transformers.blob_storage import BlobStorage
     from app.services.graph_db.interface.graph_db_provider import IGraphDBProvider
+    from app.utils.chat_helpers import AdmitIds
 
 logger = create_logger("fetch_slack_thread")
 
@@ -54,6 +55,17 @@ _THREAD_LOOKUP_CONCURRENCY = 8
 # The Slack connectors end a message's block with this line when it has
 # replies, so those messages are looked up first.
 _REPLY_COUNT_MARKER = "Reply Count:"
+
+
+def _turn_admission(
+    scope_state: dict[str, Any] | None, graph_provider: IGraphDBProvider | None, org_id: str,
+) -> AdmitIds | None:
+    """The turn's people and dates as a check over ids, for the links named beside a record; None without a turn."""
+    if scope_state is None or graph_provider is None:
+        return None
+    from app.agents.actions.knowledge_graph.ops.scope import ids_by_turn_filters
+
+    return lambda ids: ids_by_turn_filters(scope_state, graph_provider, org_id, ids)
 
 
 def _is_slack_meta(meta: dict[str, Any]) -> bool:
@@ -122,12 +134,14 @@ def agent_knowledge_has_slack_connector(agent_knowledge: Optional[List[Dict[str,
 async def resolve_user_key(
     graph_provider: "IGraphDBProvider",
     user_id: str | None,
+    org_id: str,
 ) -> str | None:
-    """Map the chat's external ``userId`` to the user's graph key, or None."""
+    """Map the chat's external ``userId`` to the user's graph key in ``org_id`` (a person in two orgs has a node in
+    each), or None."""
     if not user_id:
         return None
     try:
-        user = await graph_provider.get_user_by_user_id(user_id=user_id)
+        user = await graph_provider.get_user_by_user_id(user_id=user_id, org_id=org_id)
     except Exception as e:
         logger.warning("Failed to resolve user key for %s: %s", user_id, e)
         return None
@@ -192,6 +206,16 @@ def _model_to_dict(record: Any) -> Dict[str, Any]:
 def _record_key(record: object) -> str | None:
     meta = _model_to_dict(record)
     return meta.get("id") or meta.get("_key")
+
+
+def _note_shown_records(records: list[dict[str, Any]]) -> None:
+    """Every thread record returned is in the answer's label."""
+    from app.modules.agents.privacy.ledger import note_shown
+
+    note_shown(
+        records=[rid for r in records if (rid := _record_key(r))],
+        vrids=[str(r["virtual_record_id"]) for r in records if isinstance(r, dict) and r.get("virtual_record_id")],
+    )
 
 
 async def _fetch_record_by_id(
@@ -528,20 +552,31 @@ async def _within_scope(
     org_id: str,
     scope_state: dict[str, Any],
 ) -> set[str]:
-    """Of ``ids``, those the turn's scope admits (main #4255), publications laid over it (S11)."""
-    from app.agents.actions.knowledge_graph.ops.scope import ids_within_scope
+    """Of ``ids``, those the turn's scope admits (main #4255), publications laid over it (S11), held to the turn's
+    people and dates as a read by id is."""
+    from app.agents.actions.knowledge_graph.ops.scope import (
+        ids_by_turn_dates,
+        ids_within_scope,
+    )
+    from app.agents.actions.knowledge_graph.ops.turn_people import ids_by_turn_people
     from app.harness.knowledge.scope_overlay import published_within_scope
 
-    user_key = await resolve_user_key(graph_provider, user_id)
+    user_key = await resolve_user_key(graph_provider, user_id, org_id)
     if not user_key:
         return set()
     asked = sorted(ids)
-    inside = await ids_within_scope(scope_state, graph_provider, user_key, org_id, asked)
+    inside = await ids_within_scope(scope_state, graph_provider, user_key, org_id, asked, with_dates=True)
     # The read gate serves a published id only through a live publication.
-    inside |= await published_within_scope(
+    published = await published_within_scope(
         scope_state, graph_provider, user_key, org_id, [i for i in asked if i not in inside]
     )
-    return inside
+    if published:
+        # A publication lifts the place scope only: the turn's people and dates still hold.
+        for gate in (ids_by_turn_people, ids_by_turn_dates):
+            kept = await gate(scope_state, graph_provider, org_id, sorted(published))
+            if kept is not None:
+                published &= kept
+    return inside | published
 
 
 async def _readable_ids(
@@ -670,8 +705,12 @@ async def _read_channel_record(
 
     await enrich_read_records_with_address_links(
         found_records, graph_provider, org_id, user_id=user_id, connection_sources=limit,
+        admit_ids=_turn_admission(scope_state, graph_provider, org_id),
     )
-    await keep_record_text_inside_connection(found_records, graph_provider, user_id or "", org_id, limit)
+    await keep_record_text_inside_connection(
+        found_records, graph_provider, user_id or "", org_id, limit,
+        admit_ids=_turn_admission(scope_state, graph_provider, org_id),
+    )
 
     if threads:
         messages = max(len(in_record), 1)
@@ -700,6 +739,7 @@ async def _read_channel_record(
         record_id, len(threads), len(found_records), len(skipped),
     )
 
+    _note_shown_records(found_records)
     return {
         "ok": True,
         "records": found_records,
@@ -870,14 +910,19 @@ async def _fetch_thread_records_impl(
 
     await enrich_read_records_with_address_links(
         found_records, graph_provider, effective_org, user_id=user_id, connection_sources=limit,
+        admit_ids=_turn_admission(scope_state, graph_provider, effective_org),
     )
-    await keep_record_text_inside_connection(found_records, graph_provider, user_id or "", effective_org, limit)
+    await keep_record_text_inside_connection(
+        found_records, graph_provider, user_id or "", effective_org, limit,
+        admit_ids=_turn_admission(scope_state, graph_provider, effective_org),
+    )
 
     logger.info(
         "Fetched Slack thread %s: %d records returned, %d skipped (input record_id=%s)",
         thread_rg_id, len(found_records), len(skipped), record_id,
     )
 
+    _note_shown_records(found_records)
     return {
         "ok": True,
         "records": found_records,

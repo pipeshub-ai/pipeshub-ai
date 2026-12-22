@@ -5,11 +5,19 @@
  *   PG_TEST_BINS=… PG_TEST_PGBOUNCER=… PG_TEST_MIGRATE_PYTHON=… npm run test:pg-stores
  */
 import 'reflect-metadata';
+import { expect } from 'chai';
 import { PgConversationRepository } from '../../src/libs/repositories/conversation/pg';
 import { PgSemanticSearchRepository } from '../../src/libs/repositories/semantic-search/pg';
 import { describeConversationContract } from './contract/conversation.contract';
+import { describeConversationChangeContract } from './contract/conversation-changes.contract';
+import sinon from 'sinon';
+import { Client } from 'pg';
+import { PgOutboxRepository } from '../../src/libs/repositories/outbox/pg';
+import type { ConversationChange } from '../../src/libs/repositories/conversation';
 import { describeSemanticSearchContract } from './contract/semantic-search.contract';
-import { OrgLedger, PG_BINS, PgStack, haveStack, newId, scoped, scopedUow, startPgStack } from './pg-store-harness';
+import { CONVERSATION_ORG_ARGS, OrgLedger, PG_BINS, PgStack, haveStack, inOrg, newId, scoped, scopedUow, startPgStack } from './pg-store-harness';
+import { waitUntil } from './admin-delete-race';
+import { redactMarkedCitationRows } from '../../src/modules/enterprise_search/utils/fork-conversation';
 
 const suite = haveStack ? describe : describe.skip;
 
@@ -19,33 +27,316 @@ for (const bin of PG_BINS.length ? PG_BINS : ['none']) {
     let stack: PgStack;
     const ledger = new OrgLedger();
 
+    // The function's body, and the tables the view reads (its deparsed text changes once it is a branch of a UNION).
+    const seams = (): Promise<{ fn: string; view: string; tables: string[] }> =>
+      stack.admin(async (c) =>
+        (await c.query<{ fn: string; view: string; tables: string[] }>(
+          `SELECT p.prosrc AS fn, pg_get_viewdef('conversation.session_members'::regclass) AS view,
+              ARRAY(SELECT u.table_schema || '.' || u.table_name FROM information_schema.view_table_usage u
+                WHERE u.view_schema = 'conversation' AND u.view_name = 'session_members' ORDER BY 1) AS tables
+            FROM pg_proc p WHERE p.oid = 'conversation.share_rows(text, text)'::regprocedure`,
+        )).rows[0]!,
+      );
+    let installed = { fn: '', view: '', tables: [] as string[] };
     before(async () => {
       stack = await startPgStack(bin, undefined, { jobs: true }); // the jobs login reads the harness sweeps across orgs
+      installed = await seams(); // the share seams as this build installed them
     });
     after(async () => {
       await stack?.stop();
     });
 
+    // As an edition binds the two share seams (conversation_0017) to share rows of its own: the seams this build
+    // installed, plus the people (the view) and teams (the function) of a table this test keeps in place of the
+    // edition's. Wrapped, not replaced, so the build's own share writes still read in the cases after this one.
+const shareAsEdition = (orgId: string, sessionId: string, share: { userId: string; teamId: string }): Promise<void> =>
+      stack.admin(async (c) => {
+        await c.query(`CREATE TABLE IF NOT EXISTS conversation.test_edition_principals (
+          org_id text NOT NULL, session_id text NOT NULL, user_id text, team_id text)`);
+        await c.query('GRANT SELECT ON conversation.test_edition_principals TO pipeshub_node, pipeshub_jobs');
+        const { rows: [seams] } = await c.query<{ fn: string; view: string }>(
+          `SELECT p.prosrc AS fn, pg_get_viewdef('conversation.session_members'::regclass) AS view
+            FROM pg_proc p WHERE p.oid = 'conversation.share_rows(text, text)'::regprocedure`,
+        );
+        if (!seams!.view.includes('test_edition_principals')) {
+          const bare = (sql: string) => sql.trim().replace(/;$/, '');
+          await c.query(`CREATE OR REPLACE FUNCTION conversation.share_rows(p_org text, p_session text) RETURNS jsonb
+            LANGUAGE sql STABLE SET search_path = pg_catalog, pg_temp AS $seam$
+              SELECT (${bare(seams!.fn)}) || COALESCE((SELECT jsonb_agg(jsonb_build_object('teamId', t.team_id, 'accessLevel', 'read'))
+                FROM conversation.test_edition_principals t
+                WHERE t.org_id = p_org AND t.session_id = p_session AND t.team_id IS NOT NULL), '[]'::jsonb)
+            $seam$`);
+          await c.query(`CREATE OR REPLACE VIEW conversation.session_members WITH (security_invoker = true) AS
+            ${bare(seams!.view)}
+            UNION ALL
+            SELECT t.org_id, t.session_id::conversation.oid24, t.user_id::conversation.oid24, 'read'
+              FROM conversation.test_edition_principals t WHERE t.user_id IS NOT NULL`);
+        }
+        await c.query(
+          'INSERT INTO conversation.test_edition_principals (org_id, session_id, user_id, team_id) VALUES ($1, $2, $3, NULL), ($1, $2, NULL, $4)',
+          [orgId, sessionId, share.userId, share.teamId],
+        );
+        // The edition's person only behind the view and its team only behind the function: each seam is shown read.
+        await c.query('UPDATE conversation.chat_sessions SET is_shared = true WHERE org_id = $1 AND id = $2', [orgId, sessionId]);
+      });
+
     describe('ConversationRepository contract', () => {
       describeConversationContract({
-        repo: scoped(new PgConversationRepository(), ledger, {
-          findIdsByContent: 0, listArtifactMarkerContents: 1, updateUserQueryContent: 1, listVisibleSummaries: 0, appendMessages: 1, replaceMessage: 1, deleteMessages: 1,
-          appendFeedback: 1, findMessage: 1, countMessages: 1, findLatestQuestionBefore: 1, findAnswers: 1, getCitations: 1, deleteCitations: 1, discardSession: 1,
-          findHarnessSession: 1, setHarnessFields: 1, listIdleSessions: 0, expireIdleSession: 0, sessionDeletionStates: 0,
-          listUserSessionsAfter: 0, markAttachmentsRemoved: 0, findAttachmentCarriers: 0,
-          listOwnedForHandover: 0, transferOwners: 0, markDeletedForErasure: 0, listSessionIdsAfter: 0, deleteOrgCitations: 0,
-        }),
+        repo: scoped(new PgConversationRepository(), ledger, CONVERSATION_ORG_ARGS),
+        unbound: new PgConversationRepository(),
         uow: scopedUow(),
         transactional: true,
         stripsNul: true,
+        aclVersions: false,
         newId,
+        storeRawAppliedFilters: (sessionId, appliedFilters) =>
+          stack.admin(async (c) => {
+            const { rowCount } = await c.query(
+              'UPDATE conversation.chat_messages SET applied_filters = $2::jsonb WHERE session_id = $1',
+              [sessionId, JSON.stringify(appliedFilters)],
+            );
+            expect(rowCount).to.be.greaterThan(0);
+          }),
+        storeRawRedactionVersion: (orgId, recordId, version) =>
+          stack.admin(async (c) => {
+            const { rowCount } = await c.query(
+              'UPDATE conversation.redacted_records SET version = $3, done_at = now() WHERE org_id = $1 AND id = $1 || \'/\' || $2',
+              [orgId, recordId, version],
+            );
+            expect(rowCount).to.equal(1);
+          }),
+        stampsOf: (ref) =>
+          stack.admin(async (c) => {
+            const { rows } = await c.query<{ rev: string; change_rev: string; updated_at: Date }>(
+              `SELECT s.rev, m.change_rev, m.updated_at FROM conversation.chat_sessions s JOIN conversation.chat_messages m ON m.session_id = s.id AND m.org_id = s.org_id
+                WHERE s.id = $1 AND m.id = $2`,
+              [ref.sessionId, ref.messageId],
+            );
+            return { rev: Number(rows[0]?.rev), changeRev: Number(rows[0]?.change_rev), updatedAt: rows[0]?.updated_at.getTime() };
+          }),
+      });
+    });
+
+    describe('ConversationRepository change rows', () => {
+      describeConversationChangeContract({
+        repo: scoped(new PgConversationRepository(), ledger, CONVERSATION_ORG_ARGS),
+        uow: scopedUow(),
+        transactional: true,
+        newId,
+        changeRowsOf: (orgId, sessionId) =>
+          stack.admin(async (c) => {
+            const { rows } = await c.query<{ value: string }>(
+              'SELECT value FROM platform.outbox WHERE ordering_key = $1 ORDER BY created_at, id',
+              [`conversation:${orgId}:${sessionId}`],
+            );
+            return rows.map((row) => (JSON.parse(row.value) as { payload: ConversationChange }).payload);
+          }),
+        shareAsEdition,
+        rawMemoryOn: (sessionId) =>
+          stack.admin(
+            async (c) =>
+              (await c.query<{ memory_on: boolean | null }>('SELECT memory_on FROM conversation.chat_sessions WHERE id = $1', [sessionId]))
+                .rows[0]?.memory_on ?? null,
+          ),
+        // One statement: nothing can land between its reads.
+        betweenReads: async (read, write) => {
+          await write();
+          return read();
+        },
+        breakChangeRows: () => {
+          const stub = sinon.stub(PgOutboxRepository.prototype, 'appendMany').rejects(new Error('the outbox is down'));
+          return () => stub.restore();
+        },
+        countStatements: async (fn) => {
+          const spy = sinon.spy(Client.prototype, 'query');
+          try {
+            const out = await fn();
+            return { out, statements: spy.callCount };
+          } finally {
+            spy.restore();
+          }
+        },
+      });
+    });
+
+    // The edition fixture (`shareAsEdition`) must leave the seams the build installed reading as they did, so an edition
+    // that binds them to its own share rows keeps that binding for later cases.
+    describe('the share seams after the edition fixture', () => {
+      it("still read through the build's own seams, wrapped, never replaced", async () => {
+        const flat = (sql: string): string => sql.replace(/\s+/g, ' ').trim().replace(/;$/, '');
+        // Installed here too (it installs once), so the case holds when it runs alone.
+        await shareAsEdition(newId(), newId(), { userId: newId(), teamId: `team-${newId()}` });
+        const now = await seams();
+        expect(now.view, 'the fixture ran').to.include('test_edition_principals');
+        expect(flat(now.fn)).to.include(flat(installed.fn));
+        expect(now.tables).to.include.members(installed.tables);
+      });
+
+      it("still return the build's own shares, a write share included, through both seams", async () => {
+        await shareAsEdition(newId(), newId(), { userId: newId(), teamId: `team-${newId()}` });
+        const repo = scoped(new PgConversationRepository(), ledger, CONVERSATION_ORG_ARGS);
+        const org = newId(), owner = newId(), writer = newId(), reader = newId();
+        const s = await repo.createSession({ orgId: org, userId: owner, initiator: owner, title: 't', lastActivityAt: 1, status: 'Complete', sessionType: 'chat' });
+        await repo.setSharing({ kind: 'chat' }, s._id, { isShared: true, orgId: org, sharedWith: [{ userId: writer, accessLevel: 'write' }, { userId: reader, accessLevel: 'read' }] });
+        const read = await stack.admin(async (c) => ({
+          fn: (await c.query<{ rows: Array<{ userId?: string; accessLevel?: string }> }>('SELECT conversation.share_rows($1, $2) AS rows', [org, s._id])).rows[0]!.rows,
+          view: (await c.query<{ user_id: string; access_level: string }>('SELECT user_id, access_level FROM conversation.session_members WHERE org_id = $1 AND session_id = $2 ORDER BY user_id', [org, s._id])).rows,
+        }));
+        const shares = [{ userId: writer, accessLevel: 'write' }, { userId: reader, accessLevel: 'read' }].sort((a, b) => a.userId.localeCompare(b.userId));
+        expect(read.fn.map((r) => ({ userId: r.userId, accessLevel: r.accessLevel })).sort((a, b) => String(a.userId).localeCompare(String(b.userId))), 'share_rows').to.deep.equal(shares);
+        expect(read.view.map((r) => ({ userId: r.user_id, accessLevel: r.access_level })), 'session_members').to.deep.equal(shares);
+      });
+    });
+
+    describe('a discarded chat', () => {
+      it('is locked before its messages: a write that holds the chat first is never kept waiting by its messages', async () => {
+        const conversations = scoped(new PgConversationRepository(), ledger, { discardSession: 1 });
+        const org = newId(), user = newId();
+        const s = await conversations.openSession(
+          { orgId: org, userId: user, initiator: user, title: 'chat', lastActivityAt: Date.now(), status: 'Complete', sessionType: 'chat' } as never,
+          { messageType: 'user_query', content: 'q' } as never,
+        );
+        await stack.admin(async (c) => {
+          await c.query('BEGIN');
+          let discard: Promise<unknown> | undefined;
+          try {
+            // what a write that takes the chat's stamp holds before it writes a message
+            await c.query('SELECT id FROM conversation.chat_sessions WHERE org_id = $1 AND id = $2 FOR UPDATE', [org, s._id]);
+            discard = conversations.discardSession(s._id, org);
+            await new Promise((resolve) => setTimeout(resolve, 500));
+            // the discard waits on the chat, so it holds none of its messages yet
+            const { rowCount } = await c.query(
+              'SELECT id FROM conversation.chat_messages WHERE org_id = $1 AND session_id = $2 FOR UPDATE NOWAIT',
+              [org, s._id],
+            );
+            expect(rowCount).to.equal(1);
+            await c.query('COMMIT');
+          } catch (e) {
+            await c.query('ROLLBACK');
+            await discard?.catch(() => undefined);
+            throw e;
+          }
+          expect(await discard).to.deep.equal({ sessions: 1, messages: 1 });
+        });
+      });
+    });
+
+    describe("a deleted record's redaction against a concurrent write", () => {
+      const conversations = () => scoped(new PgConversationRepository(), ledger, { redactRecordText: 0, appendMessages: 1 });
+      /** How many of the redaction's statements wait on a lock (read from its own connection: a transaction's view of the
+       * activity is fixed at its first read). */
+      const waitingRedactions = () =>
+        stack.admin(async (a) => Number((await a.query(
+          `SELECT count(*) AS n FROM pg_stat_activity WHERE wait_event_type = 'Lock' AND query LIKE '%pipeshub:conversation.%'`,
+        )).rows[0].n));
+      /** `during` runs in a superuser transaction that holds `lock` (a row it locks), once the redaction waits on it. */
+      const whileLocked = <T>(lock: [string, string[]], redact: () => Promise<T>, during: (c: import('pg').Client) => Promise<unknown>): Promise<T> =>
+        stack.admin(async (c) => {
+          await c.query('BEGIN');
+          let redaction: Promise<T> | undefined;
+          try {
+            await c.query(lock[0], lock[1]);
+            redaction = redact();
+            await waitUntil('the redaction waits on the lock', async () => (await waitingRedactions()) >= 1);
+            await during(c);
+            await c.query('COMMIT');
+          } catch (e) {
+            await c.query('ROLLBACK');
+            await redaction?.catch(() => undefined);
+            throw e;
+          }
+          return redaction;
+        });
+
+      it('a row whose answer a regenerate replaced before the lock, with one that reads another record only, keeps its tool results', async () => {
+        const repo = conversations();
+        const org = newId(), user = newId();
+        const s = await repo.openSession(
+          { orgId: org, userId: user, initiator: user, title: 'chat', lastActivityAt: Date.now(), status: 'Complete', sessionType: 'chat' } as never,
+          { messageType: 'user_query', content: 'q' } as never,
+        );
+        const [row] = await repo.appendMessages(s._id, org, [{
+          messageType: 'bot_response', content: 'old answer', createdAt: new Date(), updatedAt: new Date(),
+          parts: [{ type: 'tool_call', toolName: 'search', resultPreview: 'old text' }, { type: 'text', content: 'old answer' }],
+          sourcesRead: { recordIds: ['gone'], complete: true },
+        } as never]);
+        const regenerated = [{ type: 'tool_call', toolName: 'search', resultPreview: 'kept text' }, { type: 'text', content: 'new answer' }];
+        const done = await whileLocked(
+          ['SELECT id FROM conversation.chat_messages WHERE org_id = $1 AND id = $2 FOR UPDATE', [org, row!._id]],
+          () => repo.redactRecordText(org, ['gone']),
+          (c) => c.query(
+            `UPDATE conversation.chat_messages SET parts = $3::jsonb,
+               harness = jsonb_set(coalesce(harness, '{}'::jsonb), '{sourcesRead}', '{"recordIds": ["kept"], "complete": true}'::jsonb)
+             WHERE org_id = $1 AND id = $2`,
+            [org, row!._id, JSON.stringify(regenerated)],
+          ),
+        );
+        expect(done).to.deep.equal({ citations: 0, messages: 0 });
+        const parts = await stack.admin(async (c) => (await c.query('SELECT parts FROM conversation.chat_messages WHERE id = $1', [row!._id])).rows[0].parts);
+        expect(parts).to.deep.equal(regenerated);
+      });
+
+      it('a citation another clean-up removed after it was read is not counted as redacted', async () => {
+        const repo = conversations();
+        const org = newId();
+        const [cit] = await repo.createCitations([{
+          content: 'Carol earns 185k', chunkIndex: 1, citationType: 'vectordb|document',
+          metadata: { orgId: org, recordId: 'gone', mimeType: 'm', recordName: 'n', origin: 'UPLOAD' },
+        }] as never);
+        const done = await whileLocked(
+          ['SELECT id FROM conversation.citations WHERE org_id = $1 AND id = $2 FOR UPDATE', [org, cit!._id]],
+          () => repo.redactRecordText(org, ['gone']),
+          (c) => c.query('DELETE FROM conversation.citations WHERE org_id = $1 AND id = $2', [org, cit!._id]),
+        );
+        expect(done).to.deep.equal({ citations: 0, messages: 0 });
+      });
+      it("a Compare branch committed while the redaction is in flight, after its row passes, is cleared by the branch's post-commit scan", async () => {
+        const repo = scoped(new PgConversationRepository(), ledger, { redactRecordText: 0, appendMessages: 1, getCitations: 1, listRedactedRecordIds: 0 });
+        const org = newId(), user = newId();
+        const preview = [{ type: 'tool_call', toolName: 'search', resultPreview: 'Carol earns 185k' }, { type: 'text', content: 'answer' }];
+        const [cit] = await repo.createCitations([{
+          content: 'Carol earns 185k', chunkIndex: 1, citationType: 'vectordb|document',
+          metadata: { orgId: org, recordId: 'gone', mimeType: 'm', recordName: 'n', origin: 'UPLOAD' },
+        }] as never);
+        const open = () => repo.openSession(
+          { orgId: org, userId: user, initiator: user, title: 'chat', lastActivityAt: Date.now(), status: 'Complete', sessionType: 'chat' } as never,
+          { messageType: 'user_query', content: 'q' } as never,
+        );
+        const answer = (citing: boolean) => ({
+          messageType: 'bot_response', content: 'answer', createdAt: new Date(), updatedAt: new Date(), parts: preview,
+          ...(citing ? { citations: [{ citationId: cit!._id }] } : { sourcesRead: { recordIds: ['gone'], complete: true } }),
+        });
+        const s = await open();
+        await repo.appendMessages(s._id, org, [answer(true) as never]);
+        const branch = await open();
+        let scan: Promise<void> | undefined;
+        let scanned = false;
+        // The redaction waits to mark the citation, its row passes done; the branch's copy (what it read of the thread before
+        // the redaction reached it) commits now, and its post-commit scan runs before the redaction commits.
+        await whileLocked(
+          ['SELECT id FROM conversation.citations WHERE org_id = $1 AND id = $2 FOR UPDATE', [org, cit!._id]],
+          () => repo.redactRecordText(org, ['gone']),
+          async () => {
+            await repo.appendMessages(branch._id, org, [answer(true) as never, answer(false) as never]);
+            scan = inOrg(org, () => redactMarkedCitationRows(branch._id, org, repo)).finally(() => {
+              scanned = true;
+            });
+            // The scan's own redaction queues behind the first one, or the scan ended having found nothing.
+            await waitUntil('the scan redacts or ends', async () => scanned || (await waitingRedactions()) >= 2);
+          },
+        );
+        await scan;
+        const parts = await stack.admin(async (c) =>
+          (await c.query('SELECT parts FROM conversation.chat_messages WHERE org_id = $1 AND session_id = $2 AND parts <> \'[]\'::jsonb', [org, branch._id])).rows.map((r) => r.parts));
+        expect(parts).to.have.length(2);
+        expect(JSON.stringify(parts)).to.not.include('Carol earns 185k');
       });
     });
 
     describe('SemanticSearchRepository contract', () => {
       describeSemanticSearchContract({
         repo: scoped(new PgSemanticSearchRepository(), ledger, {
-          findVisible: 0, listVisible: 0, unarchive: 0, delete: 0, deleteVisible: 0, findCitations: 0,
+          findVisible: 0, listVisible: 0, unarchive: 0, delete: 0, deleteVisible: 0, findCitations: 0, dropRecords: 0,
         }),
         uow: scopedUow(),
         newId,

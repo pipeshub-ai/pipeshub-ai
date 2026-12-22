@@ -10,6 +10,10 @@ opt out. The design and measurements are in [vector-storage-autotune.md](./vecto
 - **New collections** (a fresh install, or a collection created after the upgrade) get the balanced layout when no
   layout is configured: TurboQuant 2-bit vectors pinned in RAM and the HNSW graph cached. On a Qdrant older than 1.19
   they keep the old default (int8 in RAM).
+- **New collections store their dense vectors as float16** instead of float32 (`QDRANT_DENSE_DATATYPE`, default
+  `float16`; [vector-db-sizing.md](./vector-db-sizing.md#dense-vector-datatype)). The full-precision vectors take half
+  the disk, and search results did not change measurably. Existing collections keep float32 until they are created
+  again.
 - **Existing collections are not rebuilt by the upgrade.** They keep their layout. The layout autotuner changes them
   only if the memory report says Qdrant is short of memory, one step at a time:
   1. write-path payload indexes to cold (in place, seconds);
@@ -63,4 +67,17 @@ On Helm these are under `vectorDb.*` in `values.yaml`.
 want explicitly and turn on reconcile, which is off by default because each change rebuilds every segment:
 `VECTOR_STORAGE_RECONCILE_ENABLED=true` in the Compose `.env` (then `docker compose up -d`, which recreates the app so
 it reads the new value), or `vectorDb.reconcileEnabled: "true"` on Helm. The next record indexed starts the change, one
-step at a time. Turn it off again when the layout matches. The autotuner itself never moves to a heavier layout.
+step at a time. Each step logs `vector_db.storage_reconcile.applied` at INFO with the `field` it set and how many are
+`remaining`; while Qdrant is still optimizing, a pending step waits and `vector_db.storage_reconcile.deferred` (with the
+`pending` fields) is logged once per collection per process. Turn it off again only when the collection's config (Qdrant's
+`GET /collections/<name>`) shows the layout you chose. `remaining=0` is not enough: it counts the steps that were pending
+when that step ran, and a step can leave another one behind (a legacy scalar copy with `always_ram: true` changed to
+binary keeps `always_ram: true`, and setting it to `false` is a second step). The autotuner itself never moves to a
+heavier layout.
+
+The dense vector datatype is the exception: reconcile cannot change it, because Qdrant fixes it when it creates a
+collection. `QDRANT_DENSE_DATATYPE=float32` (`vectorDb.qdrantDenseDatatype: float32` on Helm) applies only to
+collections created afterwards; a float16 collection becomes float32 only when it is created again (Workspace >
+Connectors > "Clean up embeddings" and a reindex, or a new embedding model). Rolling the app back to the previous
+release leaves float16 collections working; its memory report counts their full-precision vectors at 4 bytes per
+dimension instead of 2, which only overstates the memory needed.

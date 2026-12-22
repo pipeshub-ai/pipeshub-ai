@@ -32,6 +32,9 @@ ACME_SPEC = (Path(__file__).resolve().parents[6] / "integration-tests" / "openap
 PER_MEMBER, SHARED = "a" * 32, "b" * 32
 MODEL = {"modelKey": "mk1", "modelName": "mn1", "isReasoning": True}
 
+# What a service-account agent may attach follows the caller policy; these tests pin the base one.
+pytestmark = pytest.mark.usefixtures("default_caller_policy")
+
 
 async def _services() -> dict[str, Any]:
     config = InMemoryConfigService()
@@ -148,7 +151,7 @@ class TestAssistant:
         graph = AsyncMock()
         graph.get_user_by_user_id = AsyncMock(return_value={"_key": "uk1"})
         graph.list_user_knowledge_bases = AsyncMock(return_value=([], 0, None))
-        graph.get_user_apps = AsyncMock(return_value=[])
+        graph.get_gated_apps = AsyncMock(return_value=[])
         with patch("app.services.featureflag.platform_settings.is_api_toolsets_enabled", new_callable=AsyncMock, return_value=enabled):
             agent, _ = await get_assistant_agent(
                 "u1", "o1", services["config_service"], graph, None, MagicMock(), actions_enabled=False, mcp_enabled=False,

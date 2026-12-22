@@ -7,6 +7,7 @@ import asyncio
 import base64
 import hashlib
 import json
+import logging
 import mimetypes
 import re
 from collections import OrderedDict, defaultdict
@@ -86,6 +87,14 @@ from app.connectors.sources.zendesk import (
 )
 from app.connectors.sources.zendesk.common.apps import ZendeskApp
 from app.connectors.utils.value_mapper import ValueMapper
+from app.ee.permission_sync.zendesk import (
+    ALL_TICKETS_GROUP_ID,
+    DEFAULT_INCREMENTAL_START_TIME,
+    INCREMENTAL_SAFETY_LAG_SECONDS,
+    PUBLIC_GROUPS_GROUP_ID,
+    USERS_SYNC_POINT_KEY,
+    ZendeskPermissionsMixin,
+)
 from app.models.blocks import (
     BlockGroup,
     BlockGroupChildren,
@@ -114,6 +123,7 @@ from app.models.entities import (
     WebpageRecord,
 )
 from app.models.permission import EntityType, Permission, PermissionType
+from app.models.work_state import StateCategory
 from app.services.notification.types import NotificationSeverity, NotificationType
 from app.sources.client.http.address_guard import (
     AddressNotAllowedError,
@@ -128,26 +138,23 @@ from app.sources.client.zendesk.zendesk import (
     redact_attachment_url,
 )
 from app.sources.external.zendesk.zendesk import ZendeskDataSource
+from app.utils import error_class
+from app.utils.api_call import ApiCallError
 from app.utils.credential_refresh_log import EVENT_CHECK_FAILED, log_refresh_failure
+from app.utils.encryption.encryption_service import SecretUnavailable
 from app.utils.html_markdown import html_to_markdown_async
+from app.utils.logging_fields import log_event
 from app.utils.streaming import create_stream_record_response
 from app.utils.time_conversion import get_epoch_timestamp_in_ms
 
 SYNC_POINT_KEY = "zendesk_incremental"
 ARTICLES_SYNC_POINT_KEY = "zendesk_articles_incremental"
-USERS_SYNC_POINT_KEY = "zendesk_users_incremental"
 HELP_CENTER_GROUPS_STATE_KEY = "zendesk_help_center_groups"
 TICKET_GROUPS_STATE_KEY = "zendesk_ticket_groups"
 ARTICLE_IDS_STATE_KEY = "zendesk_article_ids"
 REDACTED_ATTACHMENT_NAME = "redacted.txt"
 # Offset pagination stops at 10,000 records; this bounds a walk that never ends.
 MAX_OFFSET_PAGES = 10_000
-# Agents, admins, groups and memberships are always exported from here, never from a
-# checkpoint. on_new_user_groups deletes every membership edge before re-adding from
-# the list it is given, so the list has to be the whole truth — a window cannot tell
-# "unchanged" from "removed", and guessing wrong revokes real access. Only the record
-# stages (tickets, articles) resume from a sync point.
-DEFAULT_INCREMENTAL_START_TIME = 1
 # The only roles synced as users. End users are never listed: a B2C desk has millions,
 # and the grants they need come from what the ticket pages sideload.
 STAFF_ROLES = ["agent", "admin"]
@@ -159,8 +166,6 @@ PAGE_SIZE = 100
 SHOW_MANY_TICKETS_LIMIT = 100
 # Matches the Jira connectors: cap how many records go into one on_new_records call.
 BATCH_PROCESSING_SIZE = 100
-# Zendesk rejects an incremental start_time inside the last minute.
-INCREMENTAL_SAFETY_LAG_SECONDS = 60
 RETRYABLE_STATUS_CODES = frozenset({408, 429, 500, 502, 503, 504})
 # Stands in for the missing status of a request that got no answer, so it is retried.
 TRANSPORT_ERROR_STATUS = 503
@@ -169,39 +174,29 @@ CDN_FETCH_TIMEOUT_SECONDS = 60.0
 UNRELIABLE_MIME_TYPES = frozenset({"application/unknown", "application/octet-stream", "application/binary"})
 # Zendesk reports trashed tickets in the incremental export under this status.
 DELETED_TICKET_STATUS = "deleted"
-# Admins and agents whose role grants ticket_access "all" read every ticket in Zendesk
-# whatever its group, so they cannot be derived from group membership.
-ALL_TICKETS_GROUP_ID = "role_all_tickets"
-ALL_TICKETS_ACCESS = "all"
-# Custom-role ticket_access "within-groups-and-public-groups": Zendesk treats these
-# agents as members of every public group and lets them read unassigned tickets.
-PUBLIC_GROUPS_ACCESS = "public_groups"
-PUBLIC_GROUPS_GROUP_ID = "role_public_groups"
+# Zendesk's six status categories; every custom status sits in one of them.
+TICKET_STATE_CATEGORIES = {
+    "new": StateCategory.NOT_STARTED,
+    "open": StateCategory.IN_PROGRESS,
+    "pending": StateCategory.IN_PROGRESS,
+    "hold": StateCategory.IN_PROGRESS,
+    "solved": StateCategory.DONE,
+    "closed": StateCategory.DONE,
+}
 UNASSIGNED_GROUP_ID = "unassigned_tickets"
-# Per-person and per-organization permission groups. A ticket grants the group, and the
-# group's members are rewritten every sync, so a change to the person (suspension, a new
-# access level, another organization) takes effect without the ticket changing.
-# Staff a ticket names as CC or follower, or as requester once the requester may see it.
-NAMED_STAFF_GROUP_PREFIX = "named_"
-# A ticket's assignee, while their access is "assigned tickets only".
-ASSIGNED_STAFF_GROUP_PREFIX = "assigned_"
-# Agents whose access is "tickets in their organization", per organization. Not "org_":
-# that prefix is the organization's customers.
-ORG_AGENTS_GROUP_PREFIX = "orgagents_"
-# Per ticket folder: the customers its tickets grant by email, so they can open the
-# folder their tickets are filed in instead of finding them lifted to the app root.
-# Only added to, so a customer whose ticket moved away keeps the folder until a full
-# sync wipes the edges.
+# Per ticket folder, a group syncs before ticket model 3 granted the folder to, removed by
+# the first sync after; still deleted with its folder, as some may outlive that sync.
 FOLDER_CUSTOMERS_GROUP_PREFIX = "customers_"
-# Earlier per-staff groups; emptied every sync so grants written with them stay inert.
-RETIRED_STAFF_GROUP_PREFIX = "staff_"
-ASSIGNED_ONLY_ACCESS = frozenset({"assigned", "assigned_only"})
-ORGANIZATION_ACCESS = frozenset({"organization", "organization_only"})
-# Bumped when the grants a ticket carries change shape; tickets synced before are re-read
-# once so they carry the current ones.
-TICKET_GRANT_MODEL = 2
-# Custom roles exist on Enterprise plans only; other plans answer with one of these.
-CUSTOM_ROLES_UNAVAILABLE_STATUSES = frozenset({403, 404})
+FOLDER_CUSTOMER_GROUPS_DROPPED_AT = 3
+# Bumped when what a stored ticket carries changes shape (its grants, or the fields it
+# keeps); tickets synced before are re-read once so they carry the current ones.
+# 3: no tags, agent-only status label, assignee or submitting agent; staff named as end users see
+# them. A requester given READ reads the ticket's one stored copy.
+TICKET_GRANT_MODEL = 3
+# Bumped when what indexing stores for an article changes while its body does not (2: a staff
+# comment author is named by their alias). Part of the revision, so the articles an earlier model
+# indexed are re-read once and, their revision moving, indexed again.
+ARTICLE_CONTENT_MODEL = 2
 # Base64 inflates by a third and the result is held in the record body.
 MAX_INLINE_IMAGE_BYTES = 10 * 1024 * 1024
 IMG_SRC_PATTERN = re.compile(r'(<img\b[^>]*?\bsrc=["\'])([^"\']+)(["\'])', re.IGNORECASE)
@@ -343,7 +338,7 @@ class ZendeskNotAdminError(ZendeskAuthError):
         ))
     )\
     .build_decorator()
-class ZendeskConnector(BaseConnector):
+class ZendeskConnector(ZendeskPermissionsMixin, BaseConnector):
     """Zendesk connector for ingesting support tickets and Help Center articles."""
 
     def __init__(
@@ -385,6 +380,8 @@ class ZendeskConnector(BaseConnector):
         self._rebuild_ticket_edges = False
         self._rebuild_article_edges = False
         self._refresh_ticket_grants = False
+        self._clear_ticket_projections = False
+        self._tickets_unsettled = False
         self._role_ticket_access: dict[str, str] = {}
         self._roles_complete = False
         self._custom_status_labels: dict[str, str] = {}
@@ -393,8 +390,6 @@ class ZendeskConnector(BaseConnector):
         self._current_help_center_group_ids: list[str] = []
         self._current_ticket_group_ids: list[str] = []
         self._deleted_ticket_group_ids: set[str] = set()
-        self._ticket_folders: dict[str, tuple[RecordGroup, list[Permission]]] = {}
-        self._folder_org_group_ids: dict[str, set[str]] = {}
         self._skipped_this_sync: list[str] = []
         self._read_everything = True
         self._token_refresh_lock = asyncio.Lock()
@@ -453,6 +448,8 @@ class ZendeskConnector(BaseConnector):
             config = await self.config_service.get_config(
                 f"/services/connectors/{self.connector_id}/config", use_cache=False
             )
+        except SecretUnavailable:
+            raise
         except Exception as e:
             self.logger.warning(f"Zendesk: could not re-read stored credentials: {e}")
             return None
@@ -502,6 +499,8 @@ class ZendeskConnector(BaseConnector):
         if left_unread:
             self._read_everything = False
 
+    full_sync_deletes_unseen = True
+
     def full_sync_coverage(self) -> FullSyncCoverage:
         """A full sync that left part of Zendesk unread unlinks nothing it did not write."""
         return FullSyncCoverage(complete=self._read_everything)
@@ -547,8 +546,6 @@ class ZendeskConnector(BaseConnector):
         self._category_id_to_data.clear()
         self._org_id_to_data.clear()
         self._unanswered_org_ids.clear()
-        self._ticket_folders.clear()
-        self._folder_org_group_ids.clear()
 
         self.sync_filters, self.indexing_filters = await load_connector_filters(
             self.config_service,
@@ -579,8 +576,35 @@ class ZendeskConnector(BaseConnector):
             )
 
         users, user_email_map, users_complete = await self._fetch_users()
-        if users:
-            await self.data_entities_processor.on_new_app_users(users)
+        # A deleted user ("false if the user has been deleted") and a suspended one ("these users cannot sign in")
+        # are not linked (https://developer.zendesk.com/api-reference/ticketing/users/users/): linked, one sharing an
+        # active user's address would read as that address changing hands. One linked before is withdrawn when the
+        # export is complete, as is one the export no longer lists (deleted, or demoted to end user, who is never
+        # linked). Restored, it is linked on the next read. An empty export withdraws nobody: it lists the admin.
+        linkable = [
+            u for u in users
+            if (data := self._user_id_to_data.get(u.source_user_id, {})).get("active") is not False
+            and not data.get("suspended")
+        ]
+        if linkable:
+            await self.data_entities_processor.on_new_app_users(linkable)
+        kept = {u.source_user_id for u in linkable}
+        if not users_complete:
+            # A cut export still withdraws the accounts its pages reported deleted or suspended.
+            await self.data_entities_processor.withdraw_reported_unusable(
+                self.connector_id, {u.source_user_id for u in users} - kept)
+        elif users:
+            # A failed withdrawal must not stop the group and role rewrites after it, which leave these users out.
+            try:
+                gone = [
+                    u for u in await self.data_entities_processor.get_app_user_links(self.connector_id)
+                    if u.source_user_id not in kept
+                ]
+                if gone:
+                    await self.data_entities_processor.withdraw_app_user_access(self.connector_id, gone)
+            except Exception as e:
+                self.logger.error(f"Withdrawing suspended, deleted or demoted users failed; tried again next sync: {e}",
+                                  exc_info=True)
         self.logger.info(f"Zendesk: synced {len(users)} users")
 
         self._role_ticket_access, self._roles_complete = (
@@ -588,63 +612,12 @@ class ZendeskConnector(BaseConnector):
         )
         self._custom_status_labels = await self._fetch_custom_status_labels()
 
-        # Without the roles an agent's access is unknown, so memberships are only added
-        # to: a rebuild would drop every custom-role agent until the next good sync.
-        replace_members = self._roles_complete
         group_record_groups, group_user_groups, memberships_complete = (
             await self._fetch_groups(user_email_map)
         )
-        if users_complete and memberships_complete:
-            group_user_groups = await self._append_empty_removed_user_groups(
-                group_user_groups,
-                prefixes=("group_",),
-            )
-            if group_user_groups:
-                await self.data_entities_processor.on_new_user_groups(
-                    group_user_groups, replace_members=replace_members
-                )
-        elif group_user_groups:
-            self._skip("group memberships")
-            self.logger.error(
-                "Zendesk: skipping group membership sync — the %s export was truncated "
-                "and on_new_user_groups would rebuild each group from partial data",
-                "user" if not users_complete else "group membership",
-            )
-        all_access_group, roles_complete = await self._build_all_tickets_group(
-            self._role_ticket_access, roles_complete=self._roles_complete
+        await self._sync_ticket_access_groups(
+            group_user_groups, users_complete=users_complete, memberships_complete=memberships_complete
         )
-        if users_complete:
-            person_groups = await self._append_empty_removed_user_groups(
-                self._build_person_groups(),
-                prefixes=(
-                    NAMED_STAFF_GROUP_PREFIX,
-                    ASSIGNED_STAFF_GROUP_PREFIX,
-                    RETIRED_STAFF_GROUP_PREFIX,
-                ),
-            )
-            role_based: list[tuple[AppUserGroup, list[AppUser]]] = []
-            role_free: list[tuple[AppUserGroup, list[AppUser]]] = []
-            for entry in person_groups:
-                assigned = entry[0].source_user_group_id.startswith(ASSIGNED_STAFF_GROUP_PREFIX)
-                (role_based if assigned else role_free).append(entry)
-            await self.data_entities_processor.on_new_user_groups(
-                [all_access_group, self._build_public_groups_group(), *role_based],
-                replace_members=replace_members,
-            )
-            # Who may sign in needs no roles, so these are rebuilt even without them.
-            await self.data_entities_processor.on_new_user_groups(role_free, replace_members=True)
-        else:
-            self._skip("agent access")
-            self.logger.error(
-                "Zendesk: skipping all-tickets access group — the user export was "
-                "truncated and the group is rebuilt from scratch on every write"
-            )
-        if not replace_members:
-            self._skip("custom role access", left_unread=False)
-            self.logger.error(
-                "Zendesk: custom role export failed — keeping existing group and "
-                "all-tickets members, adding only agents whose access is known"
-            )
 
         if group_record_groups:
             await self.data_entities_processor.on_new_record_groups(
@@ -652,42 +625,7 @@ class ZendeskConnector(BaseConnector):
             )
         self.logger.info(f"Zendesk: synced {len(group_record_groups)} groups")
 
-        org_user_groups, orgs_complete = await self._fetch_organizations()
-        if orgs_complete:
-            org_user_groups = await self._add_organizations_missing_from_export(org_user_groups)
-        if users_complete:
-            # Before the tickets: a grant to a group that does not exist yet is dropped.
-            org_ids = sorted(
-                group.source_user_group_id.removeprefix("org_") for group, _ in org_user_groups
-            )
-            org_agent_groups = await self._append_empty_removed_user_groups(
-                self._build_org_agent_groups(org_ids), prefixes=(ORG_AGENTS_GROUP_PREFIX,)
-            )
-            if org_agent_groups:
-                await self.data_entities_processor.on_new_user_groups(
-                    org_agent_groups, replace_members=replace_members
-                )
-        if org_user_groups:
-            shared_org_groups: list[AppUserGroup] = []
-            emptied_org_groups = []
-            for group, _ in org_user_groups:
-                org_id = group.source_user_group_id.removeprefix("org_")
-                if self._org_data_shares_tickets(self._org_id_to_data.get(org_id)):
-                    shared_org_groups.append(group)
-                else:
-                    emptied_org_groups.append((group, []))
-            if emptied_org_groups:
-                await self.data_entities_processor.on_new_user_groups(
-                    emptied_org_groups, replace_members=True
-                )
-            await self._sync_shared_org_members(shared_org_groups)
-        if not orgs_complete:
-            self._skip("organizations")
-            self.logger.error(
-                "Zendesk: organization export was truncated — organizations past the "
-                "break have no group, so their org-wide ticket grant is withheld"
-            )
-        self.logger.info(f"Zendesk: synced {len(org_user_groups)} organizations")
+        org_count, orgs_complete = await self._sync_organizations(users_complete=users_complete)
 
         # Without those AppUserGroups (organizations' too) the grant is dropped, and the
         # advanced sync point would stop any later run repairing it.
@@ -697,12 +635,19 @@ class ZendeskConnector(BaseConnector):
                 self._refresh_ticket_grants, users_checkpoint = (
                     await self._users_revoked_since_last_sync()
                 )
-                if not self._rebuild_ticket_edges and await self._ticket_grants_outdated():
+                model_outdated = (
+                    not self._rebuild_ticket_edges and await self._ticket_grants_outdated()
+                )
+                if model_outdated:
                     self.logger.info(
-                        "Zendesk: tickets were stored with an older set of grants — "
-                        "re-reading every ticket once to bring them up to date"
+                        "Zendesk: tickets were stored by an older ticket model — re-reading every "
+                        "ticket once to bring their grants and fields up to date"
                     )
                     self._refresh_ticket_grants = True
+                # A rewrite that leaves a ticket's source time where it was does not make its
+                # projected values stale, so the values an older model projected are dropped here.
+                # A sync that rebuilds every edge may follow a reset sync point, which forgot the model.
+                self._clear_ticket_projections = model_outdated or self._rebuild_ticket_edges
                 ticket_count = await self._sync_tickets()
                 if self._ticket_sync_complete:
                     await self.data_entities_processor.reap_external_app_users(
@@ -734,7 +679,7 @@ class ZendeskConnector(BaseConnector):
         self.logger.info(
             f"Zendesk sync completed for connector {self.connector_id}: "
             f"{len(users)} users, {len(group_record_groups)} groups, "
-            f"{len(org_user_groups)} organizations, "
+            f"{org_count} organizations, "
             f"{ticket_count} tickets, {article_count} articles"
         )
 
@@ -769,31 +714,9 @@ class ZendeskConnector(BaseConnector):
         return users, user_email_map, complete
 
     async def _ticket_grants_outdated(self) -> bool:
-        """Whether the stored tickets carry grants from an earlier model (see TICKET_GRANT_MODEL)."""
+        """Whether the stored tickets carry grants or fields from an earlier model (see TICKET_GRANT_MODEL)."""
         state = await self.records_sync_point.read_sync_point(SYNC_POINT_KEY)
         return bool(state.get("lastEndTime")) and state.get("grantModel") != TICKET_GRANT_MODEL
-
-    async def _append_empty_removed_user_groups(
-        self,
-        current_groups: list[tuple[AppUserGroup, list[AppUser]]],
-        *,
-        prefixes: tuple[str, ...],
-    ) -> list[tuple[AppUserGroup, list[AppUser]]]:
-        """Keep removed Zendesk groups as empty nodes so stale grants are withdrawn."""
-        current_ids = {group.source_user_group_id for group, _ in current_groups}
-        async with self.data_store_provider.transaction() as tx_store:
-            stored_groups = await tx_store.get_user_groups(
-                self.connector_id,
-                self.data_entities_processor.org_id,
-            )
-        for old_group in stored_groups:
-            external_id = old_group.source_user_group_id
-            if (
-                external_id.startswith(prefixes)
-                and external_id not in current_ids
-            ):
-                current_groups.append((old_group, []))
-        return current_groups
 
     def _to_app_user(self, user_data: dict[str, Any]) -> AppUser | None:
         user_id = user_data.get("id")
@@ -812,6 +735,14 @@ class ZendeskConnector(BaseConnector):
             source_created_at=self._parse_datetime(user_data.get("created_at")),
             source_updated_at=self._parse_datetime(user_data.get("updated_at")),
         )
+
+    @staticmethod
+    def _name_end_users_see(user_data: dict[str, Any]) -> str | None:
+        """A staff member's alias when they have one: Zendesk shows end users that in place of
+        their name, on tickets and in the Help Center."""
+        if user_data.get("role") in ("agent", "admin") and user_data.get("alias"):
+            return user_data["alias"]
+        return user_data.get("name")
 
     def _user_data(self, user_id: int | str | None) -> dict[str, Any]:
         """A user's record: staff from the sync, anyone else from the page that named them."""
@@ -841,21 +772,9 @@ class ZendeskConnector(BaseConnector):
             if group.get("deleted") and group.get("id")
         }
         groups_data = [group for group in groups_data if not group.get("deleted")]
-        memberships, memberships_complete = await self._fetch_paginated_list_checked(
-            datasource.list_group_memberships,
-            "group_memberships",
+        members_by_group, public_groups_agents, memberships_complete = (
+            await self._ticket_group_members(datasource, user_email_map)
         )
-        members_by_group: dict[str, list[AppUser]] = defaultdict(list)
-        for membership in memberships:
-            group_id = str(membership.get("group_id", ""))
-            user_id = str(membership.get("user_id", ""))
-            user = user_email_map.get(user_id)
-            user_data = self._user_id_to_data.get(user_id, {})
-            if group_id and user and self._has_group_ticket_access(
-                user_data, self._role_ticket_access
-            ):
-                members_by_group[group_id].append(user)
-        public_groups_agents = self._public_groups_agents(user_email_map)
 
         record_groups: list[tuple[RecordGroup, list[Permission]]] = []
         user_groups: list[tuple[AppUserGroup, list[AppUser]]] = []
@@ -937,106 +856,34 @@ class ZendeskConnector(BaseConnector):
     async def _prepare_ticket_folders(
         self, record_groups: list[tuple[RecordGroup, list[Permission]]]
     ) -> list[tuple[RecordGroup, list[Permission]]]:
-        """The ticket folders, each also open to its customer group and to the
-        ticket-sharing organizations whose tickets it holds.
+        """The ticket folders, open to staff only.
 
-        A folder's grants are replaced on every write and only the graph remembers
-        which organizations earlier syncs found in it, so those are read back first.
+        A folder is a Zendesk agent group, whose name end users are not shown; a ticket's
+        requester, CCs and sharing organization read the ticket by its own grants. Written
+        with every sync, so the customer and organization grants older syncs put on a
+        folder are replaced.
         """
-        self._ticket_folders = {rg.external_group_id: (rg, grants) for rg, grants in record_groups}
-        # Before the folders: a grant to a group that does not exist yet is dropped.
-        await self.data_entities_processor.on_new_user_groups(
-            [(self._folder_customers_group(rg), []) for rg, _ in record_groups],
-            replace_members=False,
-        )
-        self._folder_org_group_ids = {
-            folder_id: await self._stored_folder_org_group_ids(folder_id)
-            for folder_id in self._ticket_folders
-        }
-        return [self._ticket_folder_with_grants(folder_id) for folder_id in self._ticket_folders]
-
-    async def _stored_folder_org_group_ids(self, folder_id: str) -> set[str]:
-        folder = await self.data_entities_processor.get_record_group_by_external_id(
-            self.connector_id, folder_id
-        )
-        if folder is None:
-            return set()
-        # Raising: read as none, the rewrite would close the folder to those organizations.
-        groups = await self.data_entities_processor.get_groups_with_permission_to_node(
-            folder.id, CollectionNames.RECORD_GROUPS.value, raise_on_error=True
-        )
-        return {
-            group.source_user_group_id
-            for group in groups
-            if group.source_user_group_id.startswith("org_")
-        }
-
-    def _ticket_folder_with_grants(self, folder_id: str) -> tuple[RecordGroup, list[Permission]]:
-        record_group, grants = self._ticket_folders[folder_id]
-        readers = [
-            f"{FOLDER_CUSTOMERS_GROUP_PREFIX}{folder_id}",
-            *sorted(self._folder_org_group_ids.get(folder_id, ())),
-        ]
-        return record_group, [
-            *grants,
-            *(
-                Permission(external_id=group_id, type=PermissionType.READ, entity_type=EntityType.GROUP)
-                for group_id in readers
-            ),
-        ]
-
-    def _folder_customers_group(self, record_group: RecordGroup) -> AppUserGroup:
-        return self._person_group(
-            f"{FOLDER_CUSTOMERS_GROUP_PREFIX}{record_group.external_group_id}",
-            f"Zendesk: customers of {record_group.name}",
-        )
-
-    async def _fetch_custom_role_ticket_access(self) -> tuple[dict[str, str], bool]:
-        """Map custom role id -> ticket_access, plus whether the list is trustworthy.
-
-        Plans without custom roles answer 403/404 and have no agent carrying a
-        custom_role_id either, so that is an empty-but-complete answer. Anything else
-        is a truncated export: the all-tickets group is rebuilt from scratch from it.
-        """
-        datasource = await self._get_fresh_datasource()
-        try:
-            response = await call_with_retry(
-                partial(self._call_api, datasource.list_custom_roles),
-                logger=self.logger,
-                label="zendesk/list_custom_roles",
-            )
-        except httpx.HTTPStatusError as e:
-            self.logger.error(f"Zendesk list_custom_roles gave up after retries: {e}")
-            return {}, False
-        if response.status_code in CUSTOM_ROLES_UNAVAILABLE_STATUSES:
-            self.logger.info(
-                "Zendesk: custom roles unavailable on this plan (HTTP %s) — only the "
-                "built-in admin and agent roles apply", response.status_code,
-            )
-            return {}, True
-        if not response.success:
-            self.logger.error(f"Zendesk list_custom_roles failed: {response.error}")
-            return {}, False
-        if not isinstance(response.data, dict) or not isinstance(
-            response.data.get("custom_roles"), list
-        ):
-            self.logger.error("Zendesk list_custom_roles omitted custom_roles")
-            return {}, False
-        access: dict[str, str] = {}
-        for role in self._extract_list(response.data, "custom_roles"):
-            role_id = role.get("id")
-            if role_id is None:
-                continue
-            ticket_access = (role.get("configuration") or {}).get("ticket_access")
-            access[str(role_id)] = str(ticket_access or "")
-        return access, True
+        state = await self.records_sync_point.read_sync_point(SYNC_POINT_KEY)
+        # Earlier models opened each folder to a group of its customers, named after the agent
+        # group; it grants nothing now but still joins the folder's name to those end users.
+        # Also with no sync point (reset, or a first sync): only the model says they are gone.
+        if (state.get("grantModel") or 0) < FOLDER_CUSTOMER_GROUPS_DROPPED_AT:
+            for record_group, _ in record_groups:
+                external_id = f"{FOLDER_CUSTOMERS_GROUP_PREFIX}{record_group.external_group_id}"
+                # Raising: a group that could not be read would otherwise be kept as absent.
+                if await self.data_entities_processor.get_user_group_by_external_id(
+                    self.connector_id, external_id, raise_on_error=True
+                ):
+                    await self.data_entities_processor.on_user_group_deleted(external_id, self.connector_id)
+        return record_groups
 
     async def _fetch_custom_status_labels(self) -> dict[str, str]:
-        """Map custom status id -> the label agents see, e.g. "In Progress".
+        """Map custom status id -> the label end users see, e.g. "In Progress".
 
         A ticket's ``status`` is only the category ("open") its custom status sits in,
-        so this is what tells "In Progress" from plain "Open". Non-fatal: without it a
-        ticket falls back to its category.
+        so this is what tells "In Progress" from plain "Open". The end-user label, not the
+        agent one: a ticket's requester and CCs read it too, and Zendesk shows them only
+        that. Non-fatal: without it a ticket falls back to its category.
         """
         datasource = await self._get_fresh_datasource()
         try:
@@ -1053,145 +900,20 @@ class ZendeskConnector(BaseConnector):
             )
             return {}
         return {
-            str(status["id"]): status["agent_label"]
+            str(status["id"]): status["end_user_label"]
             for status in self._extract_list(response.data, "custom_statuses")
-            if status.get("id") is not None and status.get("agent_label")
+            if status.get("id") is not None and status.get("end_user_label")
         }
 
     def _source_status(self, ticket_data: dict[str, Any]) -> str | None:
         label = self._custom_status_labels.get(str(ticket_data.get("custom_status_id")))
-        return label or ticket_data.get("status")
+        return label or self._end_user_status(ticket_data)
 
-    def _has_all_tickets_access(
-        self, user_data: dict[str, Any], role_ticket_access: dict[str, str]
-    ) -> bool:
-        """Whether Zendesk lets this user read every ticket regardless of group."""
-        if user_data.get("active") is False or user_data.get("suspended"):
-            return False
-        role = user_data.get("role")
-        if role == "admin":
-            return True
-        if role != "agent":
-            return False
-        ticket_access = self._effective_ticket_access(user_data, role_ticket_access)
-        return ticket_access == ALL_TICKETS_ACCESS
-
-    def _effective_ticket_access(
-        self, user_data: dict[str, Any], role_ticket_access: dict[str, str]
-    ) -> str:
-        """Resolve role access while honoring a more restrictive agent override."""
-        aliases = {
-            "within-groups": "groups",
-            "within_groups": "groups",
-            "within-groups-and-public-groups": PUBLIC_GROUPS_ACCESS,
-            "within-organization": "organization",
-            "assigned-only": "assigned",
-            "requested-only": "requested",
-            "organization-only": "organization",
-        }
-        # Zendesk reports the agent's own limit as ticket_restriction; null is unrestricted.
-        own_access = str(user_data.get("ticket_restriction") or "").lower()
-        own_access = aliases.get(own_access, own_access)
-        custom_role_id = user_data.get("custom_role_id")
-        if custom_role_id is None:
-            role_access = ALL_TICKETS_ACCESS
-        else:
-            role_access = str(role_ticket_access.get(str(custom_role_id)) or "").lower()
-            role_access = aliases.get(role_access, role_access)
-            if not role_access:
-                if own_access in {
-                    "assigned", "assigned_only", "requested", "groups",
-                    "organization", "organization_only",
-                }:
-                    return own_access
-                # Unknown, not "groups": the role may be assigned-only. Existing
-                # memberships survive because the failed export makes writes additive.
-                return ""
-        access_rank = {
-            "assigned": 0,
-            "assigned_only": 0,
-            "requested": 0,
-            "organization": 1,
-            "organization_only": 1,
-            "groups": 1,
-            PUBLIC_GROUPS_ACCESS: 2,
-            "all": 3,
-        }
-        # The agent's own field has no public-groups value: such an agent reports
-        # "groups", which narrows nothing.
-        if role_access == PUBLIC_GROUPS_ACCESS and own_access == "groups":
-            return PUBLIC_GROUPS_ACCESS
-        values = [value for value in (role_access, own_access) if value in access_rank]
-        if not values:
-            return role_access
-        return min(values, key=access_rank.__getitem__)
-
-    def _has_group_ticket_access(
-        self, user_data: dict[str, Any], role_ticket_access: dict[str, str]
-    ) -> bool:
-        if user_data.get("active") is False or user_data.get("suspended"):
-            return False
-        access = self._effective_ticket_access(user_data, role_ticket_access)
-        return access in {"all", "groups", PUBLIC_GROUPS_ACCESS}
-
-    def _has_public_groups_access(
-        self, user_data: dict[str, Any], role_ticket_access: dict[str, str]
-    ) -> bool:
-        if user_data.get("active") is False or user_data.get("suspended"):
-            return False
-        return self._effective_ticket_access(user_data, role_ticket_access) == PUBLIC_GROUPS_ACCESS
-
-    async def _build_all_tickets_group(
-        self,
-        role_ticket_access: dict[str, str] | None = None,
-        *,
-        roles_complete: bool | None = None,
-    ) -> tuple[tuple[AppUserGroup, list[AppUser]], bool]:
-        """One group of every admin and all-access agent, granted on every ticket.
-
-        Always returned, even when empty, so the grant on tickets never points at a
-        group that does not exist. Built from the agents and admins fetched this sync.
-        """
-        if role_ticket_access is None or roles_complete is None:
-            role_ticket_access, complete = await self._fetch_custom_role_ticket_access()
-        else:
-            complete = roles_complete
-        members = [
-            app_user
-            for user_id, app_user in self._user_id_to_app_user.items()
-            if self._has_all_tickets_access(
-                self._user_id_to_data.get(user_id, {}), role_ticket_access
-            )
-        ]
-        group = AppUserGroup(
-            app_name=Connectors.ZENDESK,
-            connector_id=self.connector_id,
-            source_user_group_id=ALL_TICKETS_GROUP_ID,
-            name="Zendesk: all tickets access",
-            org_id=self.data_entities_processor.org_id,
-        )
-        self.logger.info(f"Zendesk: {len(members)} users have all-tickets access")
-        return (group, members), complete
-
-    def _public_groups_agents(self, users: dict[str, AppUser]) -> list[AppUser]:
-        return [
-            app_user
-            for user_id, app_user in users.items()
-            if self._has_public_groups_access(
-                self._user_id_to_data.get(user_id, {}), self._role_ticket_access
-            )
-        ]
-
-    def _build_public_groups_group(self) -> tuple[AppUserGroup, list[AppUser]]:
-        """Agents who may read unassigned tickets; always returned so the grant resolves."""
-        group = AppUserGroup(
-            app_name=Connectors.ZENDESK,
-            connector_id=self.connector_id,
-            source_user_group_id=PUBLIC_GROUPS_GROUP_ID,
-            name="Zendesk: public groups access",
-            org_id=self.data_entities_processor.org_id,
-        )
-        return group, self._public_groups_agents(self._user_id_to_app_user)
+    @staticmethod
+    def _end_user_status(ticket_data: dict[str, Any]) -> str | None:
+        """The status category as end users see it: Zendesk shows them an on-hold ticket as open."""
+        status = ticket_data.get("status")
+        return "open" if str(status or "").lower() == "hold" else status
 
     def _public_groups_permission(self) -> Permission:
         return Permission(
@@ -1199,33 +921,6 @@ class ZendeskConnector(BaseConnector):
             type=PermissionType.READ,
             entity_type=EntityType.GROUP,
         )
-
-    def _build_person_groups(self) -> list[tuple[AppUserGroup, list[AppUser]]]:
-        """Two permission groups per staff member, granted by the tickets that name them.
-
-        ``named_`` holds them while they can sign in; ``assigned_`` while their access is
-        "assigned tickets only". Both are written for every staff member, empty or not,
-        so a ticket's grant always lands and only membership has to change later.
-        """
-        groups: list[tuple[AppUserGroup, list[AppUser]]] = []
-        for user_id, app_user in self._user_id_to_app_user.items():
-            user_data = self._user_id_to_data.get(user_id, {})
-            active = user_data.get("active") is not False and not user_data.get("suspended")
-            assigned_only = active and self._effective_ticket_access(
-                user_data, self._role_ticket_access
-            ) in ASSIGNED_ONLY_ACCESS
-            name = user_data.get("name") or user_id
-            groups.append((
-                self._person_group(f"{NAMED_STAFF_GROUP_PREFIX}{user_id}", f"Zendesk: {name}"),
-                [app_user] if active else [],
-            ))
-            groups.append((
-                self._person_group(
-                    f"{ASSIGNED_STAFF_GROUP_PREFIX}{user_id}", f"Zendesk: assigned to {name}"
-                ),
-                [app_user] if assigned_only else [],
-            ))
-        return groups
 
     def _person_group(self, external_id: str, name: str) -> AppUserGroup:
         return AppUserGroup(
@@ -1236,34 +931,6 @@ class ZendeskConnector(BaseConnector):
             org_id=self.data_entities_processor.org_id,
         )
 
-    def _build_org_agent_groups(self, org_ids: list[str]) -> list[tuple[AppUserGroup, list[AppUser]]]:
-        """One group per organization holding its organization-limited agents.
-
-        Zendesk lets such an agent read the tickets requested by end users in their
-        organization, whatever the organization's ticket sharing says (that setting is
-        for end users).
-        """
-        members: dict[str, list[AppUser]] = defaultdict(list)
-        for user_id, app_user in self._user_id_to_app_user.items():
-            user_data = self._user_id_to_data.get(user_id, {})
-            if user_data.get("active") is False or user_data.get("suspended"):
-                continue
-            if self._effective_ticket_access(
-                user_data, self._role_ticket_access
-            ) in ORGANIZATION_ACCESS and user_data.get("organization_id"):
-                members[str(user_data["organization_id"])].append(app_user)
-        return [
-            (
-                self._person_group(
-                    f"{ORG_AGENTS_GROUP_PREFIX}{org_id}",
-                    f"Zendesk: agents of {(self._org_id_to_data.get(org_id) or {}).get('name') or org_id}",
-                ),
-                members.get(org_id, []),
-            )
-            # An agent's organization may be missing from a cut-short export.
-            for org_id in sorted(set(org_ids) | members.keys())
-        ]
-
     def _all_tickets_permission(self) -> Permission:
         return Permission(
             external_id=ALL_TICKETS_GROUP_ID,
@@ -1271,285 +938,13 @@ class ZendeskConnector(BaseConnector):
             entity_type=EntityType.GROUP,
         )
 
-    async def _fetch_organizations(self) -> tuple[list[tuple[AppUserGroup, list[AppUser]]], bool]:
-        """Sync Zendesk organizations as user groups.
-
-        Members here are only the agents and admins already fetched. End users join
-        their organization's group as the ticket pages sideload them
-        (``_add_sideloaded_org_members``), since listing them all is what this avoids.
-        Not RecordGroups: nothing files a record under one, so they would render empty;
-        tickets carry the org permission.
-
-        The second return value flags a truncated export.
-        """
-        orgs_data: list[dict[str, Any]] = []
-        start_time = DEFAULT_INCREMENTAL_START_TIME
-        complete = True
-        while True:
-            response = await self._call_incremental(
-                "incremental_organizations",
-                start_time=start_time,
-            )
-            if response is None or not response.success:
-                error = response.error if response else "retries exhausted"
-                self.logger.error(f"Zendesk incremental_organizations failed: {error}")
-                complete = False
-                break
-            if not response.data:
-                self.logger.error(
-                    "Zendesk incremental_organizations returned no usable payload"
-                )
-                complete = False
-                break
-            if not isinstance(response.data, dict) or not isinstance(
-                response.data.get("organizations"), list
-            ):
-                self.logger.error(
-                    "Zendesk incremental_organizations omitted organizations"
-                )
-                complete = False
-                break
-            payload = response.data
-            orgs_data.extend(self._extract_list(payload, "organizations"))
-            end_time = payload.get("end_time")
-            if payload.get("end_of_stream", True):
-                break
-            # More pages remain but a stalled end_time cannot reach them, so the list is short.
-            if not end_time or end_time <= start_time:
-                self.logger.error(
-                    "Zendesk incremental_organizations stopped advancing before end_of_stream"
-                )
-                complete = False
-                break
-            start_time = end_time
-
-        members_by_org: dict[str, list[AppUser]] = defaultdict(list)
-
-        user_groups: list[tuple[AppUserGroup, list[AppUser]]] = []
-        for org_data in orgs_data:
-            org_id = org_data.get("id")
-            if not org_id:
-                continue
-            org_id = str(org_id)
-            self._org_id_to_data[org_id] = org_data
-            user_groups.append((self._org_user_group(org_id), members_by_org.get(org_id, [])))
-
-        return user_groups, complete
-
-    async def _sync_shared_org_members(self, groups: list[AppUserGroup]) -> None:
-        """Read every customer of each ticket-sharing organization in this sync.
-
-        A colleague who never raised a ticket is never sideloaded by a ticket page, so
-        waiting for one would leave them without the organization's tickets.
-        """
-        if not groups:
-            return
-        datasource = await self._get_fresh_datasource()
-        complete_groups: list[tuple[AppUserGroup, list[AppUser]]] = []
-        partial_groups: list[tuple[AppUserGroup, list[AppUser]]] = []
-        emails: set[str] = set()
-        for group in groups:
-            org_id = group.source_user_group_id.removeprefix("org_")
-            users_data, complete = await self._fetch_paginated_list_checked(
-                datasource.list_organization_users,
-                "users",
-                organization_id=int(org_id),
-            )
-            members: list[AppUser] = []
-            for user_data in users_data:
-                if not self._is_signed_in_customer(user_data):
-                    continue
-                app_user = self._to_app_user(user_data)
-                if app_user:
-                    members.append(app_user)
-                    emails.add(app_user.email)
-            # A truncated list must not drop members another page or sync added.
-            (complete_groups if complete else partial_groups).append((group, members))
-        if complete_groups:
-            await self.data_entities_processor.on_new_user_groups(
-                complete_groups, replace_members=True
-            )
-        if partial_groups:
-            await self.data_entities_processor.on_new_user_groups(
-                partial_groups, replace_members=False
-            )
-        if emails:
-            await self.data_entities_processor.on_external_app_users(
-                sorted(emails), self.connector_id
-            )
-
-    async def _keep_organization_group(self, org_id: str) -> None:
-        """Keep an unanswered organization's group through a full sync's unlink.
-
-        The org is also recorded so a ticket that already had its org_ grant keeps it
-        this sync.
-
-        A failed keep must not stop the tickets and Help Center: the run is reported
-        incomplete instead, so nothing is unlinked and a full sync stays owed.
-        """
-        self._unanswered_org_ids.add(org_id)
-        try:
-            await self.data_entities_processor.note_kept_user_group(
-                self.connector_id, f"org_{org_id}"
-            )
-        except Exception as e:
-            self._skip("organization groups")
-            self.logger.warning(
-                f"Zendesk: could not keep the group of organization {org_id}; "
-                f"this full sync unlinks nothing: {e}"
-            )
-
-    async def _add_organizations_missing_from_export(
-        self, org_user_groups: list[tuple[AppUserGroup, list[AppUser]]]
-    ) -> list[tuple[AppUserGroup, list[AppUser]]]:
-        """Settle each organization that has groups here but is not in the export.
-
-        Absence alone is not deletion: an organization edited moments ago can be missing
-        from a complete export, and emptying its group would cut its customers off until
-        the next sync. Zendesk is asked about each one. Gone: its groups are deleted,
-        which also takes their grant off every ticket. Still there: it is synced like the
-        rest. No answer: left as it is.
-        """
-        exported = {group.source_user_group_id.removeprefix("org_") for group, _ in org_user_groups}
-        async with self.data_store_provider.transaction() as tx_store:
-            stored = await tx_store.get_user_groups(
-                self.connector_id, self.data_entities_processor.org_id
-            )
-        missing = sorted({
-            group.source_user_group_id.removeprefix("org_").removeprefix(ORG_AGENTS_GROUP_PREFIX)
-            for group in stored
-            if group.source_user_group_id.startswith(("org_", ORG_AGENTS_GROUP_PREFIX))
-        } - exported)
-        if not missing:
-            return org_user_groups
-        datasource = await self._get_fresh_datasource()
-        for org_id in missing:
-            if not org_id.isdigit():
-                continue
-            try:
-                response = await self._call_api_with_retry(
-                    datasource.show_organization,
-                    "zendesk/show_organization",
-                    organization_id=int(org_id),
-                )
-            except Exception as e:
-                self.logger.warning(f"Zendesk: could not check organization {org_id}: {e}")
-                await self._keep_organization_group(org_id)
-                continue
-            if response.status_code == HttpStatusCode.NOT_FOUND.value:
-                for external_id in (f"org_{org_id}", f"{ORG_AGENTS_GROUP_PREFIX}{org_id}"):
-                    await self.data_entities_processor.on_user_group_deleted(
-                        external_id, self.connector_id
-                    )
-                continue
-            org_data = (
-                self._extract_required_object(response.data, "organization")
-                if response.success else {}
-            )
-            if str(org_data.get("id")) != org_id:
-                self.logger.warning(
-                    f"Zendesk: organization {org_id} missing from the export and unreadable"
-                )
-                await self._keep_organization_group(org_id)
-                continue
-            self._org_id_to_data[org_id] = org_data
-            org_user_groups.append((self._org_user_group(org_id), []))
-        return org_user_groups
-
-    @staticmethod
-    def _is_signed_in_customer(user_data: dict[str, Any]) -> bool:
-        """An end user who can sign in. Organization sharing is an end-user rule: an
-        agent's reach comes from their access level, never from their organization."""
-        return (
-            user_data.get("role") == "end-user"
-            and user_data.get("active") is not False
-            and not user_data.get("suspended")
-        )
-
-    def _org_user_group(self, org_id: str) -> AppUserGroup:
-        org_data = self._org_id_to_data[org_id]
-        return AppUserGroup(
-            app_name=Connectors.ZENDESK,
-            connector_id=self.connector_id,
-            source_user_group_id=f"org_{org_id}",
-            name=org_data.get("name") or f"Organization {org_id}",
-            org_id=self.data_entities_processor.org_id,
-            source_created_at=self._parse_datetime(org_data.get("created_at")),
-            source_updated_at=self._parse_datetime(org_data.get("updated_at")),
-        )
-
-    async def _add_sideloaded_org_members(self, payload: dict[str, Any]) -> None:
-        """Put the end users a ticket page names into their organization's group.
-
-        Only organizations that share tickets matter: no other org's group is ever
-        granted on a ticket. Additive, never a rebuild — a page shows a slice of an
-        org's people, and rebuilding from it would drop everyone else.
-        """
-        members_by_org: dict[str, dict[str, AppUser]] = defaultdict(dict)
-        for user_data in self._extract_list(payload, "users"):
-            org_id = str(user_data.get("organization_id") or "")
-            if not self._org_data_shares_tickets(self._org_id_to_data.get(org_id)):
-                continue
-            if not self._is_signed_in_customer(user_data):
-                continue
-            app_user = self._to_app_user(user_data)
-            if app_user:
-                members_by_org[org_id][app_user.source_user_id] = app_user
-        if members_by_org:
-            await self.data_entities_processor.on_new_user_groups(
-                [
-                    (self._org_user_group(org_id), list(members.values()))
-                    for org_id, members in members_by_org.items()
-                ],
-                replace_members=False,
-            )
-
-    async def _users_revoked_since_last_sync(self) -> tuple[bool, int | None]:
-        """Whether anyone was deleted or suspended since the last completed ticket sync.
-
-        Neither moves the updated_at of the tickets the user is on, and a customer is
-        granted on each ticket by email, so their grants can only be withdrawn by
-        re-reading the tickets. Second value is the checkpoint to save once that has
-        happened; None leaves the saved one so the next run asks again.
-        """
-        checkpoint = get_epoch_timestamp_in_ms() // 1000 - INCREMENTAL_SAFETY_LAG_SECONDS
-        if self._rebuild_ticket_edges:
-            return False, checkpoint
-        start_time = (await self.records_sync_point.read_sync_point(USERS_SYNC_POINT_KEY)).get(
-            "lastEndTime"
-        )
-        if not start_time:
-            return False, checkpoint
-        revoked = False
-        cursor: str | None = None
-        while True:
-            response = await self._call_incremental(
-                "incremental_users", start_time=int(start_time), cursor=cursor
-            )
-            payload = response.data if response is not None and response.success else None
-            if not isinstance(payload, dict) or not isinstance(payload.get("users"), list):
-                self.logger.warning(
-                    "Zendesk: could not check for deleted or suspended users (%s) — will "
-                    "retry next sync",
-                    response.error if response is not None else "retries exhausted",
-                )
-                return False, None
-            if any(
-                user.get("active") is False or user.get("suspended")
-                for user in payload["users"]
-            ):
-                revoked = True
-            if payload.get("end_of_stream", True):
-                return revoked, checkpoint
-            next_cursor = payload.get("after_cursor")
-            if not next_cursor or next_cursor == cursor:
-                return revoked, None
-            cursor = next_cursor
-
     async def _sync_tickets(self) -> int:
         self._ticket_sync_complete = False
         synced = 0
         removed = 0
+        # A reset forgot which model wrote the stored tickets, so a rebuild over them counts only
+        # once it finishes; a first sync over an empty store may resume from its last page.
+        rebuild_over_stored = self._rebuild_ticket_edges and await self._store_holds_tickets()
         start_time = await self._get_start_time(ignore_checkpoint=self._refresh_ticket_grants)
         saved_state = await self.records_sync_point.read_sync_point(SYNC_POINT_KEY)
         reset_id = str(saved_state.get("resetId") or uuid4())
@@ -1572,6 +967,7 @@ class ZendeskConnector(BaseConnector):
         # The export cursor moves past a ticket whose comments failed, so it is kept
         # here and re-read by id every sync until it goes through.
         retried_ids = [str(ticket_id) for ticket_id in saved_state.get("pendingTicketIds") or []]
+        self._tickets_unsettled = False
         pending_ticket_ids = await self._retry_pending_tickets(retried_ids)
         rewritten_ids = set(retried_ids) - pending_ticket_ids
         while True:
@@ -1656,10 +1052,13 @@ class ZendeskConnector(BaseConnector):
                         "resetId": reset_id,
                         "pendingTicketIds": sorted(pending_ticket_ids),
                         # New pages carry the current grants, so a resumed first sync
-                        # need not start over; a refresh counts only once it finishes.
+                        # need not start over. A refresh counts only once it finishes, and
+                        # so does a rebuild over stored tickets: resumed as current, the ones
+                        # on later pages would keep what the older model stored.
                         "grantModel": (
                             saved_state.get("grantModel")
-                            if self._refresh_ticket_grants
+                            if self._refresh_ticket_grants or rebuild_over_stored
+                            or self._tickets_unsettled
                             else TICKET_GRANT_MODEL
                         ),
                         "updatedAt": get_epoch_timestamp_in_ms(),
@@ -1705,16 +1104,35 @@ class ZendeskConnector(BaseConnector):
                 "Zendesk: ignoring ticket checkpoint from a superseded sync"
             )
             return synced
-        if self._rebuild_ticket_edges:
-            removed += await self._remove_records_outside_date_filters(RecordType.TICKET)
-            page_synced, page_removed, failed_ids = await self._sync_tickets_missing_from_export(
+        # The export starts at the modified filter and leaves out what Zendesk no longer lists,
+        # so a run that brings every stored ticket to the current model also settles those.
+        if self._rebuild_ticket_edges or self._refresh_ticket_grants:
+            outside_filters = await self._remove_records_outside_date_filters(RecordType.TICKET)
+            settled = await self._sync_tickets_missing_from_export(
                 set(seen_ticket_updated) | rewritten_ids
             )
+            undeleted_ids = settled[4] if settled is not None else []
+            if settled is None or outside_filters is None or undeleted_ids:
+                # Recorded as done, the tickets the export left out, or a delete that failed, would
+                # keep the older model's fields and grants: no later run settles them again.
+                self._skip("tickets")
+                pending_ticket_ids.update(undeleted_ids)
+                state = await self.records_sync_point.read_sync_point(SYNC_POINT_KEY)
+                await self.records_sync_point.update_sync_point(
+                    SYNC_POINT_KEY,
+                    {**state, "pendingTicketIds": sorted(pending_ticket_ids)},
+                )
+                return synced
+            removed += outside_filters
+            page_synced, page_removed, failed_ids, unanswered_ids, _ = settled
             synced += page_synced
             removed += page_removed
             pending_ticket_ids.update(failed_ids)
             if failed_ids:
                 self._skip("some tickets")
+            # Kept as stored, they still hold what the model they were written by kept: retried
+            # by id until Zendesk answers, which rewrites or removes them.
+            pending_ticket_ids.update(unanswered_ids)
         await self.records_sync_point.update_sync_point(
             SYNC_POINT_KEY,
             {
@@ -1722,11 +1140,17 @@ class ZendeskConnector(BaseConnector):
                 "lastCursor": None,
                 "resetId": reset_id,
                 "pendingTicketIds": sorted(pending_ticket_ids),
-                "grantModel": TICKET_GRANT_MODEL,
+                # A retried ticket that raised, or a quarantined one whose stored copy could not be
+                # deleted, may still hold what the older model stored.
+                "grantModel": (
+                    saved_state.get("grantModel") if self._tickets_unsettled else TICKET_GRANT_MODEL
+                ),
                 "updatedAt": get_epoch_timestamp_in_ms(),
             },
         )
-        self._ticket_sync_complete = True
+        if self._tickets_unsettled:
+            self._skip("some tickets")
+        self._ticket_sync_complete = not self._tickets_unsettled
         if removed:
             self.logger.info(
                 f"Zendesk: removed {removed} tickets and attachments deleted at source or "
@@ -1735,7 +1159,7 @@ class ZendeskConnector(BaseConnector):
         return synced
 
     async def _process_ticket_batch(
-        self, tickets: list[dict[str, Any]], *, replace_grants: bool = False
+        self, tickets: list[dict[str, Any]], *, replace_grants: bool = False, clear_projections: bool = False
     ) -> tuple[int, int, list[str]]:
         """Store tickets with their grants and attachments.
 
@@ -1743,17 +1167,18 @@ class ZendeskConnector(BaseConnector):
         set-aside ticket is not written at all: storing it without its comments would
         leave its attachments on the grants it had before.
         """
-        removed_ids = await self._resolve_removable_record_ids(tickets)
-        if removed_ids:
-            # Cascade, not on_record_deleted: attachments are child records, and only
-            # the cascade path emits the events that purge the vectors from Qdrant.
-            await self.data_entities_processor.on_records_deleted_cascade(
-                removed_ids, self.connector_id
-            )
+        removable = await self._resolve_removable_record_ids(tickets)
+        removed_ids = [record_id for ids in removable.values() for record_id in ids]
+        failed_ids: list[str] = []
+        # Cascade, not on_record_deleted: attachments are child records, and only
+        # the cascade path emits the events that purge the vectors from Qdrant.
+        if removed_ids and not await self._delete_records(removed_ids):
+            # Set aside, they are retried by id, which removes them again.
+            failed_ids.extend(removable)
+            removed_ids = []
 
         records_with_permissions: list[tuple[Record, list[Permission]]] = []
         public_comments_by_ticket: dict[str, list[dict[str, Any]]] = {}
-        failed_ids: list[str] = []
         external_emails: set[str] = set()
         for ticket_data in tickets:
             ticket_id = ticket_data.get("id")
@@ -1790,16 +1215,34 @@ class ZendeskConnector(BaseConnector):
                 continue
             if record_tuple:
                 records_with_permissions.append(record_tuple)
+        saved_ids: set[str] = set()
         if records_with_permissions:
+            quarantined: set[str] = set()
             for start in range(0, len(records_with_permissions), BATCH_PROCESSING_SIZE):
-                await self.data_entities_processor.on_new_records(
-                    records_with_permissions[start:start + BATCH_PROCESSING_SIZE]
+                outcome = await self.data_entities_processor.on_new_records(
+                    records_with_permissions[start:start + BATCH_PROCESSING_SIZE], report=True
                 )
+                saved_ids.update(record.id for record in outcome.saved)
+                quarantined.update(outcome.quarantined)
+            if quarantined:
+                kept: list[tuple[Record, list[Permission]]] = []
+                for record, permissions in records_with_permissions:
+                    if record.id not in quarantined:
+                        kept.append((record, permissions))
+                    elif not await self._remove_quarantined_copy(record):
+                        failed_ids.append(record.external_record_id)
+                records_with_permissions = kept
+            if self._clear_ticket_projections or clear_projections:
+                # Only what was written: cleared, a record the processor left out (quarantined
+                # after a schema rejection, or skipped) would be projected again from the copy the
+                # older model stored. Raised, not set aside: the model is recorded only once every
+                # written ticket was cleared.
+                written = [record.id for record, _ in records_with_permissions if record.id in saved_ids]
+                if written:
+                    await self.data_entities_processor.clear_projected_properties(written)
             await self._replace_changed_record_permissions(
                 records_with_permissions, replace_all=replace_grants
             )
-            await self._add_folder_customers(tickets, records_with_permissions)
-            await self._grant_folders_to_sharing_orgs(records_with_permissions)
             # At sync time, not on the streaming path: an attachment is a record in
             # its own right and must exist even if its ticket is never indexed. This
             # is also what rebuilds their edges after a full sync wipes them, so an
@@ -1821,89 +1264,33 @@ class ZendeskConnector(BaseConnector):
             await self.data_entities_processor.on_external_app_users(
                 sorted(external_emails), self.connector_id
             )
-        return len(records_with_permissions), len(removed_ids), failed_ids
+        return len(saved_ids), len(removed_ids), failed_ids
 
-    async def _add_folder_customers(
-        self,
-        tickets: list[dict[str, Any]],
-        records_with_permissions: list[tuple[Record, list[Permission]]],
-    ) -> None:
-        """Put the customers each ticket grants into its folder's customer group.
+    async def _remove_quarantined_copy(self, record: Record) -> bool:
+        """Delete the stored copy of a ticket the schema refused to rewrite; whether it is gone.
 
-        Additive, never a rebuild: a page holds a slice of a folder's tickets, and
-        rebuilding from it would drop the customers of every other ticket there.
+        That copy was written by an older model, so served it could show what the current one
+        withholds, and the refusal repeats every run: the copy goes, not a retry. Until the delete
+        succeeds the run records no model.
         """
-        tickets_by_id = {str(ticket.get("id")): ticket for ticket in tickets}
-        members: dict[str, dict[str, AppUser]] = defaultdict(dict)
-        for record, permissions in records_with_permissions:
-            folder_id = record.external_record_group_id
-            if folder_id not in self._ticket_folders:
-                continue
-            ticket_data = tickets_by_id.get(record.external_record_id, {})
-            for customer in self._ticket_customers(ticket_data, permissions):
-                members[folder_id][customer.email.lower()] = customer
-        if members:
-            await self.data_entities_processor.on_new_user_groups(
-                [
-                    (self._folder_customers_group(self._ticket_folders[folder_id][0]), list(found.values()))
-                    for folder_id, found in members.items()
-                ],
-                replace_members=False,
+        stored = await self.data_entities_processor.get_record_by_external_id(
+            connector_id=self.connector_id, external_record_id=record.external_record_id,
+        )
+        if stored is None:
+            return True
+        if await self._delete_records(await self._with_attachment_ids(stored)):
+            log_event(
+                self.logger, "zendesk.ticket.quarantined_copy_removed", level=logging.WARNING,
+                connector_id=self.connector_id, ticket_id=record.external_record_id, record_id=stored.id,
             )
-
-    def _ticket_customers(
-        self, ticket_data: dict[str, Any], permissions: list[Permission]
-    ) -> list[AppUser]:
-        """The requester and CCs the ticket grants by email, which only customers get."""
-        granted = {
-            permission.email.lower()
-            for permission in permissions
-            if permission.entity_type == EntityType.USER and permission.email
-        }
-        customers: list[AppUser] = []
-        for user_id in [ticket_data.get("requester_id"), *(ticket_data.get("collaborator_ids") or [])]:
-            user_data = self._user_data(user_id)
-            if (user_data.get("email") or "").lower() in granted:
-                app_user = self._to_app_user(user_data)
-                if app_user:
-                    customers.append(app_user)
-        return customers
-
-    async def _grant_folders_to_sharing_orgs(
-        self, records_with_permissions: list[tuple[Record, list[Permission]]]
-    ) -> None:
-        """Open a ticket's folder to its organization's group while that org shares tickets.
-
-        The group rather than its people: its members are rewritten every sync, so a
-        colleague who joins later, or sharing turned off, reaches the folder too. Only
-        sharing organizations: any other one's group is empty, and a folder write looks
-        up each of its grants. Rewritten only when the folder gains one.
-        """
-        gained: set[str] = set()
-        for record, permissions in records_with_permissions:
-            held = self._folder_org_group_ids.get(record.external_record_group_id)
-            if held is None:
-                continue
-            new_org_group_ids = self._sharing_org_group_ids(permissions) - held
-            if new_org_group_ids:
-                held.update(new_org_group_ids)
-                gained.add(record.external_record_group_id)
-        if gained:
-            await self.data_entities_processor.on_new_record_groups(
-                [self._ticket_folder_with_grants(folder_id) for folder_id in sorted(gained)]
-            )
-
-    def _sharing_org_group_ids(self, permissions: list[Permission]) -> set[str]:
-        return {
-            permission.external_id
-            for permission in permissions
-            if permission.entity_type == EntityType.GROUP
-            and permission.external_id
-            and permission.external_id.startswith("org_")
-            and self._org_data_shares_tickets(
-                self._org_id_to_data.get(permission.external_id.removeprefix("org_"))
-            )
-        }
+            return True
+        log_event(
+            self.logger, "zendesk.ticket.quarantined_copy_kept", level=logging.ERROR,
+            connector_id=self.connector_id, ticket_id=record.external_record_id, record_id=stored.id,
+            outcome="failure",
+        )
+        self._tickets_unsettled = True
+        return False
 
     async def _retry_pending_tickets(self, ticket_ids: list[str]) -> set[str]:
         """Re-read set-aside tickets by id; returns the ones that still fail."""
@@ -1928,10 +1315,10 @@ class ZendeskConnector(BaseConnector):
                     connector_id=self.connector_id,
                     external_record_id=ticket_id,
                 )
-                if existing:
-                    await self.data_entities_processor.on_records_deleted_cascade(
-                        await self._with_attachment_ids(existing), self.connector_id
-                    )
+                if existing and not await self._delete_records(
+                    await self._with_attachment_ids(existing)
+                ):
+                    still_pending.add(ticket_id)
                 continue
             ticket = (
                 self._extract_required_object(response.data, "ticket")
@@ -1946,21 +1333,56 @@ class ZendeskConnector(BaseConnector):
                 continue
             self._cache_sideloads(response.data)
             # Set aside, it missed whatever grant change the run it failed in made.
-            _, _, failed_ids = await self._process_ticket_batch([ticket], replace_grants=True)
+            # A ticket set aside during a model refresh is retried after the model was recorded,
+            # so its projection is cleared here; the few retried tickets make that cheap.
+            try:
+                _, _, failed_ids = await self._process_ticket_batch(
+                    [ticket], replace_grants=True, clear_projections=True
+                )
+            except ZendeskAuthError:
+                raise
+            except Exception as e:
+                # Raised, one ticket whose write or projection clear keeps failing would stop every
+                # later sync before its export: it stays pending, tried once a run, and the run
+                # records no model.
+                error_class.log_failure(
+                    self.logger, "zendesk.pending_ticket.retry_failed", e,
+                    include_error_text=False, connector_id=self.connector_id, ticket_id=ticket_id,
+                )
+                self._tickets_unsettled = True
+                still_pending.add(ticket_id)
+                continue
             still_pending.update(failed_ids)
         return still_pending
 
+    async def _store_holds_tickets(self) -> bool:
+        """Whether this connector has stored tickets; unknown counts as yes."""
+        try:
+            async with self.data_store_provider.transaction() as tx_store:
+                held = await tx_store.get_records_by_record_type(
+                    self.connector_id, RecordType.TICKET.value
+                )
+        except Exception as e:
+            self.logger.warning(
+                "Zendesk: could not list stored tickets (%s); counting the store as holding some",
+                type(e).__name__,
+            )
+            return True
+        return bool(held)
+
     async def _sync_tickets_missing_from_export(
         self, exported_ids: set[str]
-    ) -> tuple[int, int, list[str]]:
-        """Settle each stored ticket a complete full-sync export did not return.
+    ) -> tuple[int, int, list[str], list[str], list[str]] | None:
+        """Settle each stored ticket a complete rebuild or refresh export did not return.
 
         Absence alone is not deletion: the export holds back the last minute, so a ticket
         edited moments ago is missing from it. Zendesk is asked for each one by id.
-        Returned: it is synced like the rest. Not returned: it is gone, and the unlink
-        after the full sync takes it. No answer: it is kept as stored.
+        Returned: it is synced like the rest. Not returned: it is gone; the unlink after a
+        full sync takes it, and a refresh deletes it. No answer: it is kept as stored.
 
-        Returns (stored, removed, ids set aside because their comments failed).
+        Returns (stored, removed, ids set aside because their comments failed, ids kept
+        unanswered, ids gone at the source whose delete failed), or None when the stored
+        tickets could not be listed.
         """
         try:
             async with self.data_store_provider.transaction() as tx_store:
@@ -1969,10 +1391,10 @@ class ZendeskConnector(BaseConnector):
                 )
         except Exception as e:
             self.logger.warning(
-                f"Zendesk: could not list stored tickets; this full sync unlinks nothing: {e}"
+                "Zendesk: could not list stored tickets (%s); this sync unlinks nothing and "
+                "records no ticket model", type(e).__name__,
             )
-            self._skip("tickets")
-            return 0, 0, []
+            return None
         missing = {
             record.external_record_id: record
             for record in held
@@ -1980,10 +1402,12 @@ class ZendeskConnector(BaseConnector):
             and str(record.external_record_id).isdigit()
         }
         if not missing:
-            return 0, 0, []
+            return 0, 0, [], [], []
         synced = 0
         removed = 0
         failed_ids: list[str] = []
+        unanswered_ids: list[str] = []
+        undeleted_ids: list[str] = []
         datasource = await self._get_fresh_datasource()
         ids = sorted(missing, key=int)
         for start in range(0, len(ids), SHOW_MANY_TICKETS_LIMIT):
@@ -2008,7 +1432,9 @@ class ZendeskConnector(BaseConnector):
                     f"Zendesk did not answer for {len(chunk)} tickets left out of the "
                     "export; keeping them as stored"
                 )
-                await self._keep_tickets([missing[ticket_id] for ticket_id in chunk])
+                if self._rebuild_ticket_edges:
+                    await self._keep_tickets([missing[ticket_id] for ticket_id in chunk])
+                unanswered_ids.extend(chunk)
                 continue
             self._cache_sideloads(payload)
             await self._add_sideloaded_org_members(payload)
@@ -2018,7 +1444,34 @@ class ZendeskConnector(BaseConnector):
             synced += chunk_synced
             removed += chunk_removed
             failed_ids.extend(chunk_failed)
-        return synced, removed, failed_ids
+            if not self._rebuild_ticket_edges:
+                # No unlink follows a refresh, so a ticket Zendesk no longer has is deleted here.
+                gone = sorted(chunk_set - {str(ticket["id"]) for ticket in tickets}, key=int)
+                gone_ids: list[str] = []
+                for ticket_id in gone:
+                    gone_ids.extend(await self._with_attachment_ids(missing[ticket_id]))
+                if gone_ids:
+                    if await self._delete_records(gone_ids):
+                        removed += len(gone_ids)
+                    else:
+                        undeleted_ids.extend(gone)
+        return synced, removed, failed_ids, unanswered_ids, undeleted_ids
+
+    async def _delete_records(self, record_ids: list[str]) -> bool:
+        """Cascade-delete records; whether every one went. The processor answers a failed delete
+        instead of raising, so a caller that took it as done would never try again.
+
+        Every caller removes what Zendesk no longer has or the filters no longer admit, so a
+        record already in the trash goes too: refused, it would be retried for ever.
+        """
+        result = await self.data_entities_processor.on_records_deleted_cascade(
+            record_ids, self.connector_id, include_trashed_roots=True
+        )
+        return (
+            isinstance(result, dict)
+            and result.get("success") is True
+            and not result.get("failed_records")
+        )
 
     async def _keep_tickets(self, records: list[Record]) -> None:
         """Keep unanswered stored tickets and their attachments through a full sync's unlink.
@@ -2075,13 +1528,13 @@ class ZendeskConnector(BaseConnector):
             self._parse_datetime(ticket_data.get("updated_at")),
         )
 
-    async def _resolve_removable_record_ids(self, tickets: list[dict[str, Any]]) -> list[str]:
+    async def _resolve_removable_record_ids(self, tickets: list[dict[str, Any]]) -> dict[str, list[str]]:
         """Record ids for tickets that must not stay in the graph.
 
         Deleted at source, or no longer admitted by the filters. Skipping them instead
         leaves the records unreachable but still answering queries from the vector store.
         """
-        record_ids: list[str] = []
+        record_ids: dict[str, list[str]] = {}
         removable = [t for t in tickets if t.get("id") and not self._is_ticket_in_scope(t)]
         if not removable:
             return record_ids
@@ -2091,14 +1544,15 @@ class ZendeskConnector(BaseConnector):
                 external_record_id=str(ticket_data["id"]),
             )
             if existing:
-                record_ids.extend(await self._with_attachment_ids(existing))
+                record_ids[str(ticket_data["id"])] = await self._with_attachment_ids(existing)
         return record_ids
 
-    async def _remove_records_outside_date_filters(self, record_type: RecordType) -> int:
+    async def _remove_records_outside_date_filters(self, record_type: RecordType) -> int | None:
         """Remove stored records a narrowed date filter no longer admits.
 
         The modified filter moves the export's start forward, so a full sync never
-        re-reads, and so never removes, anything last changed before it.
+        re-reads, and so never removes, anything last changed before it. Returns how many
+        were removed, or None when the delete failed.
         """
         if not any(
             self.sync_filters
@@ -2117,10 +1571,12 @@ class ZendeskConnector(BaseConnector):
                 record.source_created_at, record.source_updated_at
             ):
                 removed_ids.extend(await self._with_attachment_ids(record))
-        if removed_ids:
-            await self.data_entities_processor.on_records_deleted_cascade(
-                removed_ids, self.connector_id
+        if removed_ids and not await self._delete_records(removed_ids):
+            self.logger.error(
+                "Zendesk: removing %d %s records outside the date filters failed",
+                len(removed_ids), record_type.value,
             )
+            return None
         return len(removed_ids)
 
     async def _with_attachment_ids(self, record: Record) -> list[str]:
@@ -2162,8 +1618,11 @@ class ZendeskConnector(BaseConnector):
         )
 
         requester = self._user_data(ticket_data.get("requester_id"))
-        assignee = self._user_data(ticket_data.get("assignee_id"))
         submitter = self._user_data(ticket_data.get("submitter_id"))
+        submitted_by_requester = (
+            ticket_data.get("submitter_id") is not None
+            and str(ticket_data.get("submitter_id")) == str(ticket_data.get("requester_id"))
+        )
         unchanged = bool(
             existing_record
             and existing_record.source_updated_at == updated_at
@@ -2177,7 +1636,8 @@ class ZendeskConnector(BaseConnector):
             version = 0
         else:
             version = existing_record.version + (0 if unchanged else 1)
-        status = self.value_mapper.map_status(ticket_data.get("status")) or Status.UNKNOWN
+        shown_status = self._end_user_status(ticket_data)
+        status = self.value_mapper.map_status(shown_status) or Status.UNKNOWN
         priority = self.value_mapper.map_priority(ticket_data.get("priority")) or Priority.UNKNOWN
         item_type = self.value_mapper.map_type(ticket_data.get("type")) or ItemType.UNKNOWN
         # A group we never synced would be auto-created unnamed, org-less and App-less.
@@ -2202,9 +1662,8 @@ class ZendeskConnector(BaseConnector):
             ),
             external_record_group_id=external_group_id,
             record_group_type=RecordGroupType.PROJECT,
-            # The folder is also open to every customer and sharing organization with a
-            # ticket in it, so they can browse to their own; inheriting would hand each
-            # of them every other ticket filed there.
+            # Each ticket carries its own grants (its requester, CCs and sharing organization
+            # read it); inheriting the folder's would open every ticket to all of its staff.
             inherit_permissions=False,
             version=version,
             origin=OriginTypes.CONNECTOR,
@@ -2218,19 +1677,18 @@ class ZendeskConnector(BaseConnector):
             source_updated_at=updated_at,
             status=status,
             source_status=self._source_status(ticket_data),
+            state_category=TICKET_STATE_CATEGORIES.get(str(shown_status or "").lower()),
             priority=priority,
             type=item_type,
+            # The requester, CCs and sharing organization read the ticket, so it keeps only what
+            # Zendesk shows them all: no tags, no assignee and no submitting agent (staff are kept
+            # by their access grants, not on the ticket), and staff named as end users see them.
             reporter_email=requester.get("email"),
-            reporter_name=requester.get("name"),
+            reporter_name=self._name_end_users_see(requester),
             reporter_source_id=str(ticket_data.get("requester_id")) if ticket_data.get("requester_id") else None,
-            assignee=assignee.get("name"),
-            assignee_email=assignee.get("email"),
-            assignee_source_id=[str(ticket_data.get("assignee_id"))] if ticket_data.get("assignee_id") else [],
-            creator_email=submitter.get("email"),
-            creator_name=submitter.get("name"),
+            creator_name=self._name_end_users_see(submitter) if submitted_by_requester else None,
             creator_source_timestamp=created_at,
             related_external_records=self._parse_ticket_links(ticket_data),
-            labels=ticket_data.get("tags") or [],
             preview_renderable=False,
         )
         self._apply_indexing_filter(record, IndexingFilterKey.TICKETS)
@@ -2238,6 +1696,8 @@ class ZendeskConnector(BaseConnector):
             # The stored node is an untyped Record the Neo4j upsert rejects, so the
             # typed record is rebuilt; keeping the status avoids re-queueing it.
             record.indexing_status = existing_record.indexing_status
+        if await self._copies_no_source_access():
+            return record, []
         organization_id = ticket_data.get("organization_id")
         # An unanswered org's grant opens no new access: only a stored copy that
         # already carries it keeps it. Such orgs are rare, so this read is too.
@@ -2328,9 +1788,21 @@ class ZendeskConnector(BaseConnector):
         if not await self._sync_help_center_sections():
             return 0
 
-        start_time = await self._get_start_time(ARTICLES_SYNC_POINT_KEY)
         article_state = await self.records_sync_point.read_sync_point(
             ARTICLES_SYNC_POINT_KEY
+        )
+        # Incremental reads only return changed articles, so an unchanged one would keep what an
+        # older model indexed for it.
+        model_outdated = bool(article_state.get("lastEndTime")) and (
+            article_state.get("articleModel") != ARTICLE_CONTENT_MODEL
+        )
+        if model_outdated:
+            self.logger.info(
+                "Zendesk: articles were indexed by an older article model — re-reading every "
+                "article once to index them again"
+            )
+        start_time = await self._get_start_time(
+            ARTICLES_SYNC_POINT_KEY, ignore_checkpoint=model_outdated
         )
         reset_id = str(article_state.get("resetId") or uuid4())
         if article_state.get("resetId") != reset_id:
@@ -2350,11 +1822,12 @@ class ZendeskConnector(BaseConnector):
                 "next run re-reads the missing window", start_time,
             )
             return 0
+        # Articles have no retry list, so a failure holds the checkpoint back instead.
+        article_failed = False
         removed_ids = await self._resolve_removable_article_ids(articles)
-        if removed_ids:
-            await self.data_entities_processor.on_records_deleted_cascade(
-                removed_ids, self.connector_id
-            )
+        if removed_ids and not await self._delete_records(removed_ids):
+            article_failed = True
+        elif removed_ids:
             self.logger.info(
                 f"Zendesk: removed {len(removed_ids)} articles and attachments no longer "
                 "published org-wide"
@@ -2364,8 +1837,6 @@ class ZendeskConnector(BaseConnector):
         await self._resolve_missing_sections(articles)
 
         records_with_permissions: list[tuple[Record, list[Permission]]] = []
-        # Articles have no retry list, so a failure holds the checkpoint back instead.
-        article_failed = False
         for article_data in articles:
             try:
                 record_tuple = await self._article_to_record(
@@ -2409,10 +1880,8 @@ class ZendeskConnector(BaseConnector):
             stale_ids = [
                 child.id for child in existing_children if child.id not in current_ids
             ]
-            if stale_ids:
-                await self.data_entities_processor.on_records_deleted_cascade(
-                    stale_ids, self.connector_id
-                )
+            if stale_ids and not await self._delete_records(stale_ids):
+                article_failed = True
 
         if article_failed:
             self._skip("Help Center articles")
@@ -2428,10 +1897,16 @@ class ZendeskConnector(BaseConnector):
                 "Zendesk: ignoring article checkpoint from a superseded sync"
             )
             return 0
-        if self._rebuild_article_edges:
+        # A re-read for a new article model starts at the modified filter too, so an article
+        # older than it would keep what the older model indexed.
+        if self._rebuild_article_edges or model_outdated:
             removed_articles = await self._remove_records_outside_date_filters(
                 RecordType.WEBPAGE
             )
+            if removed_articles is None:
+                # Recorded as done, those articles would keep what the older model indexed.
+                self._skip("Help Center articles")
+                return 0
             if removed_articles:
                 self.logger.info(
                     f"Zendesk: removed {removed_articles} articles and attachments "
@@ -2445,6 +1920,7 @@ class ZendeskConnector(BaseConnector):
             {
                 "lastEndTime": max_end_time,
                 "resetId": reset_id,
+                "articleModel": ARTICLE_CONTENT_MODEL,
                 "updatedAt": get_epoch_timestamp_in_ms(),
             },
         )
@@ -2541,6 +2017,7 @@ class ZendeskConnector(BaseConnector):
                 if (r.external_record_id or "").startswith("article_")
             }
         removed_ids: list[str] = []
+        removed_article_ids: list[str] = []
         for article_id in sorted(previous - current):
             try:
                 response = await self._call_api_with_retry(
@@ -2570,10 +2047,11 @@ class ZendeskConnector(BaseConnector):
             )
             if existing:
                 removed_ids.extend(await self._with_attachment_ids(existing))
-        if removed_ids:
-            await self.data_entities_processor.on_records_deleted_cascade(
-                removed_ids, self.connector_id
-            )
+                removed_article_ids.append(article_id)
+        if removed_ids and not await self._delete_records(removed_ids):
+            # Kept in the list, they are confirmed and deleted again next sync.
+            current.update(removed_article_ids)
+        elif removed_ids:
             self.logger.info(
                 f"Zendesk: removed {len(removed_ids)} articles and attachments deleted or "
                 "archived at source"
@@ -3090,7 +2568,9 @@ class ZendeskConnector(BaseConnector):
             record_name=article_data.get("title") or f"Zendesk article {article_id}",
             record_type=RecordType.WEBPAGE,
             external_record_id=f"article_{article_id}",
-            external_revision_id=self._content_revision(article_data.get("body") or ""),
+            external_revision_id=self._content_revision(
+                article_data.get("body") or "", ARTICLE_CONTENT_MODEL
+            ),
             external_record_group_id=external_group_id,
             record_group_type=RecordGroupType.KB if external_group_id else None,
             version=version,
@@ -3207,33 +2687,9 @@ class ZendeskConnector(BaseConnector):
             )
             current_ids.update(child.child_id for child in children)
         stale_ids = [child.id for child in existing_children if child.id not in current_ids]
-        if stale_ids:
-            await self.data_entities_processor.on_records_deleted_cascade(
-                stale_ids, self.connector_id
-            )
-
-    async def _fetch_ticket_permissions(self, ticket_id: str) -> list[Permission]:
-        """Re-derive a ticket's grants for the streaming path, which only has its Record."""
-        datasource = await self._get_fresh_datasource()
-        # The requester is usually an end user, who is not held between syncs.
-        response = await self._call_api_with_retry(
-            datasource.show_ticket,
-            "zendesk/show_ticket",
-            ticket_id=int(ticket_id),
-            include="users",
-        )
-        ticket = self._extract_required_object(response.data, "ticket") if response.success else None
-        if not ticket:
-            raise ValueError(f"Failed to fetch Zendesk ticket {ticket_id} for its permissions")
-        self._cache_sideloads(response.data)
-        return self._record_permissions(
-            ticket.get("group_id"),
-            self._user_data(ticket.get("requester_id")),
-            ticket.get("organization_id"),
-            collaborators=ticket.get("collaborator_ids") or [],
-            assignee_id=ticket.get("assignee_id"),
-            requester_id=ticket.get("requester_id"),
-        )
+        if stale_ids and not await self._delete_records(stale_ids):
+            # Raised to the caller, which sets the ticket aside for a retry by id.
+            raise RuntimeError("Zendesk: removed attachments of a ticket could not be deleted")
 
     async def _process_ticket_blockgroups_for_streaming(self, record: Record) -> bytes:
         comments = await self._fetch_public_comments(record.external_record_id)
@@ -3253,7 +2709,7 @@ class ZendeskConnector(BaseConnector):
             author_name = (
                 "Zendesk"
                 if str(author_id) == "-1"
-                else author.get("name") or author_id or "Unknown"
+                else self._name_end_users_see(author) or author_id or "Unknown"
             )
             is_description = index == 0
             block_groups.append(BlockGroup(
@@ -3328,12 +2784,17 @@ class ZendeskConnector(BaseConnector):
         # Comments hang off the body the way ticket comments hang off the description.
         # An article comment has no ACL of its own: it is readable by whoever can read
         # the article, and only org-wide-public articles are synced.
-        comments = await self._fetch_paginated_list(
+        comments, comments_complete = await self._fetch_paginated_list_checked(
             datasource.list_article_comments,
             "comments",
             article_id=int(article_id),
             sort_order="asc",
         )
+        if not comments_complete:
+            # Streaming the body alone would present the article as if it had no comments.
+            raise RuntimeError(
+                f"Failed to read every comment for Zendesk article {article_id}"
+            )
         for index, comment in enumerate(comments, start=1):
             comment_body = comment.get("body") or ""
             if "<" in comment_body and ">" in comment_body:
@@ -3345,7 +2806,7 @@ class ZendeskConnector(BaseConnector):
             author_name = (
                 "Zendesk"
                 if str(author_id) == "-1"
-                else author.get("name") or author_id or "Unknown"
+                else self._name_end_users_see(author) or author_id or "Unknown"
             )
             block_groups.append(BlockGroup(
                 id=str(uuid4()),
@@ -3792,9 +3253,8 @@ class ZendeskConnector(BaseConnector):
             )
         if not response.success:
             self.logger.error(f"Zendesk connection test failed: {response.error}")
-            raise ConnectorInitError(
-                f"Zendesk connection test failed (HTTP {response.status_code}): {response.error}"
-            )
+            message = f"Zendesk connection test failed (HTTP {response.status_code}): {response.error}"
+            raise ConnectorInitError(message) from ApiCallError(message, status_code=response.status_code)
 
         granted = set((response.data or {}).get("token", {}).get("scopes") or [])
         missing = [scope for scope in REQUIRED_OAUTH_SCOPES if scope not in granted]
@@ -3907,6 +3367,8 @@ class ZendeskConnector(BaseConnector):
                 token = await refresh_service.refresh_now(
                     self.connector_id, self.connector_name.value, refresh_token
                 )
+            except SecretUnavailable:
+                raise
             except Exception as e:
                 log_refresh_failure(self.logger, EVENT_CHECK_FAILED, e)
                 return False
@@ -4128,106 +3590,6 @@ class ZendeskConnector(BaseConnector):
                 start_time = max(int(start_time), int(value[0] / 1000))
         return int(start_time)
 
-    def _org_shares_tickets(self, organization_id: Any) -> bool:
-        """Whether an organization's members may read each other's tickets.
-
-        Zendesk's ``shared_tickets`` is false by default; an org missing from the cache
-        was never exported, so withhold rather than guess.
-        """
-        org_data = self._org_id_to_data.get(str(organization_id))
-        if org_data is None:
-            self.logger.warning(
-                "Zendesk: organization %s not in cache — withholding its org-wide grant",
-                organization_id,
-            )
-            return False
-        return self._org_data_shares_tickets(org_data)
-
-    @staticmethod
-    def _org_data_shares_tickets(org_data: dict[str, Any] | None) -> bool:
-        # The incremental export keeps deleted organizations, with shared_tickets intact.
-        return bool(
-            org_data
-            and org_data.get("shared_tickets")
-            and not org_data.get("deleted_at")
-        )
-
-    def _record_permissions(
-        self,
-        group_id: Any,
-        requester: dict[str, Any],
-        organization_id: Any = None,
-        *,
-        collaborators: list[Any] | None = None,
-        include_customer_access: bool = True,
-        assignee_id: Any = None,
-        requester_id: Any = None,
-        keeps_org_grant: bool = False,
-    ) -> list[Permission]:
-        permissions: list[Permission] = [self._all_tickets_permission()]
-        granted: set[str] = set()
-
-        def grant_group(external_id: str) -> None:
-            if external_id not in granted:
-                granted.add(external_id)
-                permissions.append(Permission(
-                    external_id=external_id,
-                    type=PermissionType.READ,
-                    entity_type=EntityType.GROUP,
-                ))
-
-        if group_id:
-            grant_group(f"group_{group_id}")
-        else:
-            permissions.append(self._public_groups_permission())
-        # Staff are granted through their own groups, never by email: a group's members
-        # are rewritten every sync, so suspension or a new access level reaches tickets
-        # that never change again.
-        if assignee_id and str(assignee_id) in self._user_id_to_data:
-            grant_group(f"{ASSIGNED_STAFF_GROUP_PREFIX}{assignee_id}")
-        known_org = bool(organization_id) and str(organization_id) in self._org_id_to_data
-        if known_org:
-            grant_group(f"{ORG_AGENTS_GROUP_PREFIX}{organization_id}")
-        # Granted whether or not the org shares tickets: run_sync empties the group of
-        # an org that does not, so toggling sharing needs no change to the tickets.
-        # An unanswered org's group is left as it is: a ticket that had its grant keeps it.
-        if include_customer_access and (known_org or keeps_org_grant):
-            grant_group(f"org_{organization_id}")
-
-        emails: set[str] = set()
-
-        def grant_person(user_id: Any, user_data: dict[str, Any], *, works_the_ticket: bool) -> None:
-            if str(user_id) in self._user_id_to_data:
-                # A CC or follower works the ticket; an agent who only requested it
-                # sees it the way an end user would.
-                if works_the_ticket or include_customer_access:
-                    grant_group(f"{NAMED_STAFF_GROUP_PREFIX}{user_id}")
-                return
-            # A suspended or deleted customer cannot sign in to see anything.
-            if not include_customer_access or user_data.get("active") is False or user_data.get("suspended"):
-                return
-            email = user_data.get("email")
-            if email and email.lower() not in emails:
-                emails.add(email.lower())
-                permissions.append(Permission(
-                    email=email,
-                    type=PermissionType.READ,
-                    entity_type=EntityType.USER,
-                ))
-
-        for collaborator_id in collaborators or []:
-            if collaborator_id:
-                grant_person(collaborator_id, self._user_data(collaborator_id), works_the_ticket=True)
-        if requester_id or requester:
-            grant_person(requester_id, requester, works_the_ticket=False)
-        if len(permissions) == 1:
-            self.logger.warning(
-                "Zendesk: no group or requester grant for a record (group_id=%s) — "
-                "only all-tickets users will see it",
-                group_id,
-            )
-        return permissions
-
     def _is_group_allowed_by_filter(self, group_id: str) -> bool:
         if not self.sync_filters:
             return True
@@ -4366,21 +3728,35 @@ class ZendeskConnector(BaseConnector):
             json.dumps(parts, sort_keys=True, default=str).encode("utf-8")
         ).hexdigest()
 
-    @classmethod
     def _ticket_content_revision(
-        cls, ticket_data: dict[str, Any], comments: list[dict[str, Any]]
+        self, ticket_data: dict[str, Any], comments: list[dict[str, Any]]
     ) -> str:
         if not comments:
             # The streamed body falls back to the subject, so it is the content here.
-            return cls._content_revision(ticket_data.get("subject") or "")
-        return cls._content_revision([
+            return self._content_revision(ticket_data.get("subject") or "")
+        return self._content_revision([
             (
                 comment.get("id"),
                 comment.get("html_body") or comment.get("body") or "",
                 [attachment.get("id") for attachment in comment.get("attachments") or []],
+                # The first comment is headed "Description", which names nobody.
+                *(self._heading_alias(comment.get("author_id")) if index else ()),
             )
-            for comment in comments
+            for index, comment in enumerate(comments)
         ])
+
+    def _heading_alias(self, author_id: object) -> tuple[str, ...]:
+        """The alias a comment heading shows in place of its author's name, when it shows one.
+
+        Indexing stores the heading, so a heading that changed must change the revision, or the
+        stored one keeps naming the agent. Only an alias is hashed: hashing every author's name
+        would re-index every ticket once.
+        """
+        if str(author_id) == "-1":
+            return ()
+        author = self._user_data(author_id)
+        shown = self._name_end_users_see(author)
+        return (shown,) if shown and shown != author.get("name") else ()
 
     @staticmethod
     def _attachment_mime_type(attachment: dict[str, Any]) -> str:

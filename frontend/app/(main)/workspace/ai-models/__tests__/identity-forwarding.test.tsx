@@ -19,6 +19,7 @@ vi.mock('@/lib/store/toast-store', () => ({ toast: toastMock }));
 import { IdentityForwardingDialog } from '../components/identity-forwarding-dialog';
 import { IdentityPolicyDialog } from '../components/identity-policy-dialog';
 import { supportsIdentityForwarding } from '../types';
+import { refusal } from '../../__tests__/refusal';
 
 const model = (configuration: Record<string, unknown> = {}, configuredFields: string[] = []): ConfiguredModel => ({
   modelKey: 'm1',
@@ -121,6 +122,32 @@ describe('identity forwarding', () => {
     expect(api.previewIdentity.mock.calls[0][0]).toMatchObject({ connectionId: 'conn-1', workload: 'chat' });
   });
 
+  it("says why a policy save was refused (a ProcessedError is not an Error)", async () => {
+    api.getIdentityPolicy.mockResolvedValue({ policy, damaged: false });
+    api.putIdentityPolicy.mockRejectedValue(refusal(400, 'The group list may hold at most 50 groups'));
+    render(withTheme(<IdentityPolicyDialog open onClose={vi.fn()} />));
+
+    await screen.findByDisplayValue('g1');
+    fireEvent.click(screen.getByRole('button', { name: 'Save' }));
+
+    expect(await screen.findByText('The group list may hold at most 50 groups')).toBeTruthy();
+  });
+
+  it('says why a preview was refused', async () => {
+    api.previewIdentity.mockRejectedValue(refusal(400, 'The connection has no gateway URL yet'));
+    render(
+      withTheme(
+        <IdentityForwardingDialog
+          model={model({ identityForwardingEnabled: true })}
+          onClose={vi.fn()}
+          onSaved={vi.fn()}
+        />,
+      ),
+    );
+    fireEvent.click(screen.getByRole('button', { name: 'Preview' }));
+    expect(await screen.findByText('The connection has no gateway URL yet')).toBeTruthy();
+  });
+
   it('saves the policy with the group list from the text box', async () => {
     api.getIdentityPolicy.mockResolvedValue({ policy, damaged: false });
     api.putIdentityPolicy.mockResolvedValue(policy);
@@ -134,10 +161,14 @@ describe('identity forwarding', () => {
     expect(api.putIdentityPolicy.mock.calls[0][0].groups.allowList).toEqual(['g1', 'g2']);
   });
 
-  it('says so when the policy cannot be loaded', async () => {
-    api.getIdentityPolicy.mockRejectedValue(new Error('boom'));
+  it('says so, and why, when the policy cannot be loaded', async () => {
+    api.getIdentityPolicy.mockRejectedValue(refusal(403, 'Only an admin can read the identity policy'));
     render(withTheme(<IdentityPolicyDialog open onClose={vi.fn()} />));
-    expect(await screen.findByText('Could not load the identity policy')).toBeTruthy();
+    expect(
+      await screen.findByText(
+        'Could not load the identity policy. Only an admin can read the identity policy. Reference: req-e9e',
+      ),
+    ).toBeTruthy();
     expect((screen.getByRole('button', { name: 'Save' }) as HTMLButtonElement).disabled).toBe(true);
   });
 

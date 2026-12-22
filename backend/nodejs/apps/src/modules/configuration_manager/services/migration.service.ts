@@ -1,3 +1,6 @@
+import { compareAndSetConfig } from '../../../libs/secrets/updateConfig';
+import { configCipher } from '../../../libs/secrets/configCipher';
+import { setMigrationFlag } from '../../../libs/secrets/migrationFlag';
 import { inject, injectable } from 'inversify';
 import { Logger } from '../../../libs/services/logger.service';
 import { KeyValueStoreService } from '../../../libs/services/keyValueStore.service';
@@ -17,6 +20,7 @@ import { AdminRoleMigration } from './migrations/admin_role.migration';
 import { DocumentOrgIdBackfillMigration } from './migrations/document_orgid_backfill.migration';
 import { ChatSessionsMigration } from './migrations/chat_sessions.migration';
 import { UserGroupNameIndexMigration } from './migrations/user_group_name_index.migration';
+import { SupersededChatIndexesMigration } from './migrations/superseded_chat_indexes.migration';
 import { getOrgRepository } from '../../../libs/repositories/org';
 import { SignInMethodsRemovalMigration } from './migrations/sign_in_methods_removal.migration';
 import { DelegationLogRetentionMigration } from './migrations/delegation_log_retention.migration';
@@ -25,6 +29,34 @@ import { WebSearchDuckDuckGoDefaultMigration } from './migrations/web_search_duc
 import { InstanceAppOwnerMigration } from './migrations/instance_app_owner.migration';
 
 const DEFAULT_CHAT_SESSIONS_MIGRATION_BATCH_SIZE = 10;
+
+/**
+ * A migration of conversation data that runs right after the chat sessions migration. It logs its
+ * own outcome and never throws, so the boot continues.
+ */
+export type ConversationMigration = (
+  logger: Logger,
+  keyValueStoreService: KeyValueStoreService,
+) => Promise<void>;
+
+const conversationMigrations: ConversationMigration[] = [];
+
+/** Adds migrations to run after the chat sessions migration, once each. Returns a function that removes them again. */
+export function useConversationMigrations(
+  ...migrations: ConversationMigration[]
+): () => void {
+  for (const migration of migrations) {
+    if (!conversationMigrations.includes(migration)) {
+      conversationMigrations.push(migration);
+    }
+  }
+  return () => {
+    for (const migration of migrations) {
+      const at = conversationMigrations.indexOf(migration);
+      if (at >= 0) conversationMigrations.splice(at, 1);
+    }
+  };
+}
 
 export interface MigrationDependencies {
   scheduler: CrawlingSchedulerService;
@@ -67,9 +99,13 @@ export class MigrationService {
     await this.connectorSyncScheduleMigration(deps.scheduler, deps.appConfig);
     await this.chatKbFiltersMigration();
     await this.chatSessionsMigration();
+    for (const migrate of conversationMigrations) {
+      await migrate(this.logger, this.keyValueStoreService);
+    }
     await this.adminRoleMigration();
     await this.userGroupNameIndexMigration();
     await this.delegationLogRetentionMigration();
+    await this.supersededChatIndexesMigration();
     await this.documentOrgIdMigration();
     this.logger.info('✅ Migration completed');
   }
@@ -201,6 +237,13 @@ export class MigrationService {
     await new DelegationLogRetentionMigration(this.logger).run();
   }
 
+  async supersededChatIndexesMigration(): Promise<void> {
+    // The chat indexes earlier schemas declared on MongoDB; PostgreSQL's come from its own migrations.
+    if (docStore() === 'postgres') return;
+    // run() logs its own outcome and never throws.
+    await new SupersededChatIndexesMigration(this.logger).run();
+  }
+
   async chatKbFiltersMigration(): Promise<void> {
     // These read legacy MongoDB collections that a PostgreSQL install never had.
     if (docStore() === 'postgres') return;
@@ -302,7 +345,8 @@ export class MigrationService {
           'No organisation found — fresh setup detected. ' +
             'Marking connector sync schedule migration as done without backfill.',
         );
-        await this.keyValueStoreService.set(
+        await setMigrationFlag(
+          this.keyValueStoreService,
           configPaths.connectorSyncScheduledJobsMigrationV2,
           'true',
         );
@@ -408,11 +452,14 @@ export class MigrationService {
     aiModels['llm'] = llmConfigs;
     aiModels['embedding'] = embeddingConfigs;
 
-    const encryptedAiModels = EncryptionService.getInstance(
-      this.configManagerConfig.algorithm,
-      this.configManagerConfig.secretKey,
-    ).encrypt(JSON.stringify(aiModels));
-    await this.keyValueStoreService.set(configPaths.aiModels, encryptedAiModels);
+    // Written only if the document is still the bytes that were migrated.
+    await compareAndSetConfig(
+      this.keyValueStoreService,
+      configCipher(),
+      configPaths.aiModels,
+      encryptedAIConfig,
+      aiModels,
+    );
 
     this.logger.info('✅ Ai models configurations migrated');
   }

@@ -342,9 +342,8 @@ export async function preflight(
     say(`census ${m.collection} (${String(total)})`);
     const db = sourceDb(rt, m);
     // a custom mapping (the slug counters) keys its rows by something other than `_id`, so the id's type does not matter there
-    const nonObjectIds = m.custom
-      ? []
-      : await nonObjectIdSample(db, m.collection);
+    const nonObjectIds =
+      m.custom || m.stringId ? [] : await nonObjectIdSample(db, m.collection);
     if (nonObjectIds.length)
       red.push({
         check: 'id_shape',

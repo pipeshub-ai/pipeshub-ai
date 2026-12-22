@@ -17,6 +17,7 @@ from app.connectors.core.base.token_service.mcp_token_refresh_service import (
 from app.utils import logging_fields
 from app.utils.logger import log_record_fields
 from app.utils.structured_logging import DefaultLoggingProvider
+from tests.support.config_double import bridge_cas
 from tests.unit.api.routes.mcp_route_fakes import FakeConfigService
 
 if TYPE_CHECKING:
@@ -28,11 +29,26 @@ def _no_cluster_lock() -> "Iterator[None]":
     """The shared-store refresh lock has its own tests; here the config service is a bare mock."""
     from contextlib import asynccontextmanager
 
+    class _Lock:
+        async def held(self) -> bool:
+            return True
+
     @asynccontextmanager
-    async def _held(*_args: object, **_kwargs: object) -> "AsyncIterator[None]":
-        yield
+    async def _held(*_args: object, **_kwargs: object) -> "AsyncIterator[_Lock]":
+        yield _Lock()
 
     with patch("app.agents.mcp.token_refresh._cluster_refresh_lock", _held):
+        yield
+
+
+@pytest.fixture(autouse=True)
+def _the_credentials_instance_exists() -> "Iterator[None]":
+    """A refresh runs with the target check on: the credential's instance exists and has not moved its target."""
+    async def instance_record(instance_id: str, _owner_id: str, _org_id: object, _config_service: object) -> dict:
+        return {"_id": instance_id, "isCustom": True, "transport": "streamable_http", "authMode": "oauth",
+                "url": "https://mcp.example.com/mcp", "tokenUrl": "https://example.com/token"}
+
+    with patch("app.agents.mcp.service.instance_record", instance_record):
         yield
 
 
@@ -44,6 +60,7 @@ def mock_config_service() -> MagicMock:
     svc = MagicMock()
     svc.get_config = AsyncMock(return_value=None)
     svc.set_config = AsyncMock(return_value=True)
+    bridge_cas(svc)
     svc.delete_config = AsyncMock(return_value=True)
     svc.list_keys_in_directory = AsyncMock(return_value=[])
     return svc
@@ -602,6 +619,7 @@ class TestHandleRefreshTokenInvalidPersistenceError:
         error = REFUSED_REQUEST
         mock_config_service.get_config = AsyncMock(return_value={"isAuthenticated": True})
         mock_config_service.set_config = AsyncMock(side_effect=RuntimeError("write failed"))
+        bridge_cas(mock_config_service)
 
         for _ in range(MAX_REFRESH_TOKEN_INVALID_FAILURES):
             await service._handle_refresh_token_invalid(CONFIG_PATH, error)

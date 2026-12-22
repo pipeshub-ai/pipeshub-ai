@@ -28,6 +28,8 @@ def _request(user_id: str = "user-a", org_id: str = ORG_A) -> MagicMock:
     req = MagicMock()
     req.state.user.get = lambda k, default=None: user.get(k, default)
     req.app.container.logger.return_value = MagicMock()
+    # Platform settings never saved (soft delete off). A config service that cannot be read refuses the delete.
+    req.app.container.config_service.return_value.get_config = AsyncMock(return_value={})
     return req
 
 
@@ -257,7 +259,8 @@ def test_exactly_one_route_deletes_a_record_by_id() -> None:
 
 
 _RESOLVER_MODULES = ["app.edition_config", "app.connectors.api.router", "app.connectors.api.connector_resolvers"]
-if importlib.util.find_spec("app.ee") is not None:
+# The module itself, not the ee package: an ee/ directory can exist without the edition's connectors.
+if importlib.util.find_spec("app.ee.connectors") is not None:
     _RESOLVER_MODULES.append("app.ee.connectors.api.connector_resolvers")
 
 

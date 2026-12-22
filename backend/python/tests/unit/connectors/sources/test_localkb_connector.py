@@ -1,6 +1,7 @@
 """Tests for the LocalKB connector, KB service, Knowledge Hub service, and migration service."""
 
 import uuid
+from collections.abc import Iterator
 from unittest.mock import AsyncMock, MagicMock, patch
 
 import pytest
@@ -21,6 +22,7 @@ from app.connectors.sources.localKB.handlers.kb_service import (
 from app.connectors.sources.localKB.handlers.knowledge_hub_service import (
     KnowledgeHubService,
 )
+from app.core.org_context import for_org
 from app.models.entities import FileRecord, RecordType
 from fastapi import HTTPException
 
@@ -28,6 +30,13 @@ from fastapi import HTTPException
 # ---------------------------------------------------------------------------
 # Helpers
 # ---------------------------------------------------------------------------
+
+@pytest.fixture(autouse=True)
+def _bound_org() -> Iterator[None]:
+    # As in a request: the knowledge-base service reads users in the org the request is bound to.
+    with for_org("org1", job="unit"):
+        yield
+
 
 def _make_connector():
     """Build a KnowledgeBaseConnector with all dependencies mocked."""
@@ -358,6 +367,43 @@ class TestKnowledgeBaseService:
         result = await svc.delete_knowledge_base("kb-1", "user-1", "org-1")
         assert result["success"] is True
         assert result["code"] == 200
+
+    @pytest.mark.asyncio
+    async def test_delete_kb_names_who_could_open_it_read_before_the_delete(self) -> None:
+        svc = _make_kb_service()
+        svc.graph_provider.get_user_by_user_id = AsyncMock(return_value={"id": "user-key-1"})
+        svc.graph_provider.get_user_kb_permission = AsyncMock(return_value="OWNER")
+        order: list[str] = []
+        svc.graph_provider.list_kb_permissions = AsyncMock(side_effect=lambda _kb: order.append("read") or [
+            {"id": "u-key-2", "type": "USER", "userId": "user-2"},
+            {"id": "team-1", "type": "TEAM", "userId": None},
+            {"id": "u-key-3", "type": "USER", "userId": None},
+        ])
+        svc.graph_provider.get_document = AsyncMock(return_value={"name": "Docs"})
+        svc.graph_provider.delete_connector_instance = AsyncMock(
+            side_effect=lambda *a, **k: order.append("delete") or {"success": True, "virtual_record_ids": []}
+        )
+
+        result = await svc.delete_knowledge_base("kb-1", "user-1", "org-1")
+
+        assert result["success"] is True
+        assert (result["notifyUsers"], result["notifyTeams"], result["name"]) == (["user-2"], ["team-1"], "Docs")
+        assert order == ["read", "delete"]
+
+    @pytest.mark.asyncio
+    async def test_delete_kb_still_deletes_when_the_audience_cannot_be_read(self) -> None:
+        svc = _make_kb_service()
+        svc.graph_provider.get_user_by_user_id = AsyncMock(return_value={"id": "user-key-1"})
+        svc.graph_provider.get_user_kb_permission = AsyncMock(return_value="OWNER")
+        svc.graph_provider.list_kb_permissions = AsyncMock(side_effect=RuntimeError("store down"))
+        svc.graph_provider.delete_connector_instance = AsyncMock(
+            return_value={"success": True, "virtual_record_ids": []}
+        )
+
+        result = await svc.delete_knowledge_base("kb-1", "user-1", "org-1")
+
+        assert result["success"] is True
+        assert "notifyUsers" not in result
 
     @pytest.mark.asyncio
     async def test_a_new_kb_is_given_its_queue_lane_as_a_knowledge_base(self) -> None:

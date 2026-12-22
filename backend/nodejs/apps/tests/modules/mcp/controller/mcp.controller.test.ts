@@ -4,9 +4,16 @@ import sinon from 'sinon'
 import { createMockRequest, createMockResponse, createMockNext, createAuthenticatedRequest } from '../../../helpers/mock-request'
 import { createMockAppConfig } from '../../../helpers/fixtures/config.fixture'
 import { Logger } from '../../../../src/libs/services/logger.service'
-import { eventBuffer } from '../../../../src/libs/services/telemetry/event-buffer'
+import { useTelemetryPlugin } from '../../../helpers/telemetry-plugin'
+import { eventBuffer } from '../../../../src/plugins/telemetry/event-buffer'
 import { requestContextMiddleware } from '../../../../src/libs/middlewares/request.context'
 import { isMcpRelay, MCP_RELAY_HEADER, relayKey } from '../../../../src/libs/middlewares/mcp-relay'
+import {
+  HEADER_CHANNEL,
+  currentChannel,
+  runWithRequestContext,
+} from '../../../../src/libs/context/request-context'
+import { classifyCaller } from '../../../../src/libs/utils/request-client.utils'
 import { makeOrgContext, runWithOrgContext } from '../../../../src/libs/context/orgContext'
 
 // The controller is imported AFTER mock-mcp-global.ts has patched require.cache
@@ -19,7 +26,7 @@ delete require.cache[CONTROLLER_PATH]
 const { handleMCPRequest } = require(CONTROLLER_PATH) as typeof import('../../../../src/modules/mcp/controller/mcp.controller')
 import { CODE_GRAPH_INSTRUCTIONS, CODE_GRAPH_TOOL_NAMES } from '../../../../src/modules/mcp/code-graph.tools'
 import { McpToolCatalog } from '../../../../src/modules/mcp/tool-catalog'
-import * as agentCallRecorder from '../../../../src/libs/middlewares/agent-call-recorder'
+import * as agentCallRecorder from '../../../../src/libs/middlewares/agent-call-hooks'
 import path from 'path'
 import { registerUpstreams } from '../../../../src/libs/http/upstream-call'
 import { registerAppUpstreams } from '../../../../src/modules/tokens_manager/config/config'
@@ -109,6 +116,8 @@ describe('MCP Controller — handleMCPRequest', () => {
   // Activation events
   // =========================================================================
   describe('activation events', () => {
+    useTelemetryPlugin()
+
     // `clientInfo` is what the server reports once it has accepted initialize.
     const arm = (clientInfo?: { name: string; version: string }) => {
       mcpServerExports.createMCPServer = sinon.stub().returns({
@@ -632,6 +641,36 @@ describe('MCP Controller — handleMCPRequest', () => {
       expect(createOpts, 'no server is built').to.be.undefined
     })
 
+    it('asks a token that can read agents but not chat for conversation:chat when it calls pipeshub_agents', async () => {
+      const res = createMockResponse() as any
+      res.set = sinon.stub().returns(res)
+      const body = { jsonrpc: '2.0', id: 1, method: 'tools/call', params: { name: 'pipeshub_agents' } }
+      // The package's own table names agent:read alone for this tool.
+      oauthScopesExports.requiredOAuthScopes = (tool: string) =>
+        ({ pipeshub_agents: ['agent:read'] } as Record<string, string[]>)[tool]
+
+      await handleMCPRequest(appConfig)(oauthReq(['kb:read', 'agent:read'], body), res, createMockNext())
+
+      expect(res.status.calledWith(403)).to.be.true
+      const [header, challenge] = res.set.firstCall.args
+      expect(header).to.equal('WWW-Authenticate')
+      expect(challenge).to.contain('error="insufficient_scope"').and.contain('scope="kb:read agent:read conversation:chat"')
+      expect(createOpts, 'no server is built').to.be.undefined
+    })
+
+    it('lets a token with agent:read and conversation:chat call pipeshub_agents', async () => {
+      const res = createMockResponse() as any
+      res.set = sinon.stub().returns(res)
+      const body = { jsonrpc: '2.0', id: 1, method: 'tools/call', params: { name: 'pipeshub_agents' } }
+      oauthScopesExports.requiredOAuthScopes = (tool: string) =>
+        ({ pipeshub_agents: ['agent:read'] } as Record<string, string[]>)[tool]
+
+      await handleMCPRequest(appConfig)(oauthReq(['agent:read', 'conversation:chat'], body), res, createMockNext())
+
+      expect(res.status.calledWith(403)).to.be.false
+      expect(createOpts).to.not.be.undefined
+    })
+
     it('marks that refusal as a missing scope in the agent activity log', async () => {
       const marked = sinon.spy(agentCallRecorder, 'markScopeDenied')
       const res = createMockResponse() as any
@@ -702,6 +741,50 @@ describe('MCP Controller — handleMCPRequest', () => {
       const key = relayKey(appConfig.scopedJwtSecret)
       expect(isMcpRelay(relayed as any, key)).to.be.true
       expect(isMcpRelay({ headers: { ...relayed.headers, authorization: 'Bearer other' } } as any, key)).to.be.false
+    })
+
+    it("sends the tools' API calls under this request's id, still classified as MCP", async () => {
+      let capturedOpts: any
+      mcpCoreExports.PipeshubCore = function (opts: any) { capturedOpts = opts }
+      mcpServerExports.createMCPServer = sinon.stub().callsFake((opts: any) => {
+        opts.getSDK()
+        return { server: { registerTool: () => undefined, connect: sinon.stub().resolves() } }
+      })
+      const req = createMockRequest({ headers: { authorization: 'Bearer tok-1' }, body: {} })
+
+      await runWithRequestContext({ rootId: 'web-outer', client: { channel: 'api' } }, () =>
+        handleMCPRequest(appConfig)(req, createMockResponse() as any, createMockNext()),
+      )
+
+      const outgoing = new Request('http://localhost:3000/api/v1/search', {
+        headers: { authorization: 'Bearer tok-1', 'x-request-id': 'mcp-u1-fresh' },
+      })
+      await runWithRequestContext({ rootId: 'web-outer', client: { channel: 'api' } }, async () => {
+        for (const hook of capturedOpts.httpClient.hooks) hook(outgoing)
+      })
+      expect(outgoing.headers.get('x-request-id')).to.equal('web-outer')
+      const headers = Object.fromEntries(outgoing.headers.entries())
+      expect(classifyCaller(headers).channel).to.equal('mcp')
+    })
+
+    it('logs a browser-sent /mcp request, and its tool calls, as channel mcp', async () => {
+      let capturedOpts: any
+      mcpCoreExports.PipeshubCore = function (opts: any) { capturedOpts = opts }
+      mcpServerExports.createMCPServer = sinon.stub().callsFake((opts: any) => {
+        opts.getSDK()
+        return { server: { registerTool: () => undefined, connect: sinon.stub().resolves() } }
+      })
+      const req = createMockRequest({ headers: { authorization: 'Bearer tok-1' }, body: {} })
+      const outgoing = new Request('http://localhost:3000/api/v1/search', {
+        headers: { authorization: 'Bearer tok-1' },
+      })
+
+      await runWithRequestContext({ rootId: 'web-outer', client: { channel: 'web' } }, async () => {
+        await handleMCPRequest(appConfig)(req, createMockResponse() as any, createMockNext())
+        expect(currentChannel()).to.equal('mcp')
+        for (const hook of capturedOpts.httpClient.hooks) hook(outgoing)
+      })
+      expect(outgoing.headers.get(HEADER_CHANNEL)).to.equal('mcp')
     })
 
     it('closes the server when the client hangs up, which aborts the running tool call', async () => {
@@ -991,10 +1074,10 @@ describe('MCP Controller — handleMCPRequest', () => {
   // createMCPServer arguments
   // =========================================================================
   describe('createMCPServer configuration', () => {
-    // A token that cannot create or upload is not shown the write tools, so an
-    // agent does not pick a tool that would only answer 403.
+    // Which tools a token is shown is decided by the scopes it holds (grantedOAuthScopes), so the
+    // controller mounts every group for a token and no longer guesses from the kb scopes.
     describe('tool scopes', () => {
-      const scopesFor = async (user: Record<string, unknown> | undefined) => {
+      const optionsFor = async (user: Record<string, unknown> | undefined) => {
         const createStub = sinon.stub().returns({
           server: { registerTool: () => undefined, connect: sinon.stub().resolves(), server: {} },
         })
@@ -1004,38 +1087,43 @@ describe('MCP Controller — handleMCPRequest', () => {
           createMockResponse() as any,
           createMockNext(),
         )
-        return createStub.firstCall.args[0].scopes
+        return createStub.firstCall.args[0]
       }
 
-      it('mounts read tools only for a token without kb:write and kb:upload', async () => {
-        expect(await scopesFor({ userId: 'u', orgId: 'o', isOAuth: true, oauthScopes: ['kb:read', 'semantic:write'] }))
-          .to.deep.equal(['read'])
-      })
-
-      it('needs both write scopes: kb:write alone cannot upload', async () => {
-        expect(await scopesFor({ userId: 'u', orgId: 'o', isOAuth: true, oauthScopes: ['kb:read', 'kb:write'] }))
-          .to.deep.equal(['read'])
-      })
-
-      it('mounts the read and write tools, not the connect ones, for a token with both write scopes only', async () => {
-        expect(await scopesFor({ userId: 'u', orgId: 'o', isOAuth: true, oauthScopes: ['kb:read', 'kb:write', 'kb:upload'] }))
-          .to.deep.equal(['read', 'write'])
-      })
-
-      it('needs both connector scopes for the connect tools', async () => {
-        expect(await scopesFor({ userId: 'u', orgId: 'o', isOAuth: true, oauthScopes: ['kb:write', 'kb:upload', 'connector:write'] }))
-          .to.deep.equal(['read', 'write'])
-      })
-
-      it('mounts every tool for a token with the write and connector scopes', async () => {
-        expect(await scopesFor({
+      it('mounts every group for a token with connector:write and connector:sync but no kb scopes', async () => {
+        const opts = await optionsFor({
           userId: 'u', orgId: 'o', isOAuth: true,
-          oauthScopes: ['kb:read', 'kb:write', 'kb:upload', 'connector:write', 'connector:sync'],
-        })).to.equal(undefined)
+          oauthScopes: ['kb:read', 'connector:write', 'connector:sync'],
+        })
+        expect(opts.scopes).to.equal(undefined)
+        expect(opts.grantedOAuthScopes).to.deep.equal(['kb:read', 'connector:write', 'connector:sync'])
+      })
+
+      it('leaves the choice of tools to the scopes the token holds', async () => {
+        const opts = await optionsFor({ userId: 'u', orgId: 'o', isOAuth: true, oauthScopes: ['kb:read'] })
+        expect(opts.scopes).to.equal(undefined)
+        expect(opts.grantedOAuthScopes).to.deep.equal(['kb:read'])
       })
 
       it('mounts every tool for a session user, as requireScopes lets them through', async () => {
-        expect(await scopesFor({ userId: 'u', orgId: 'o' })).to.equal(undefined)
+        const opts = await optionsFor({ userId: 'u', orgId: 'o' })
+        expect(opts.scopes).to.equal(undefined)
+        expect(opts.grantedOAuthScopes).to.equal(undefined)
+      })
+
+      it('mounts the read tools only when the admin policy turns the write tools off', async () => {
+        const createStub = sinon.stub().returns({
+          server: { registerTool: () => undefined, connect: sinon.stub().resolves(), server: {} },
+        })
+        mcpServerExports.createMCPServer = createStub
+        const res: any = { ...createMockResponse(), locals: { mcpAccessPolicy: { enabled: true, allowWriteTools: false, disabledTools: [] } } }
+        res.status.returns(res)
+        await handleMCPRequest(appConfig)(
+          createMockRequest({ headers: {}, body: {}, user: { userId: 'u', orgId: 'o', isOAuth: true, oauthScopes: ['connector:write', 'connector:sync'] } }),
+          res,
+          createMockNext(),
+        )
+        expect(createStub.firstCall.args[0].scopes).to.deep.equal(['read'])
       })
     })
 
@@ -1665,6 +1753,25 @@ describe('MCP Controller — handleMCPRequest', () => {
 
     afterEach(() => {
       oauthScopesExports.requiredOAuthScopes = origRequired
+    })
+
+    it('serves no tool the server extension point adds, while a tool it changes stays', async () => {
+      const edition = require('../../../../src/edition')
+      const stub = sinon.stub(edition, 'extendMcpServer').callsFake(async (server: any) => {
+        server._registeredTools.pipeshub_search.changed = true
+        server._registeredTools.added_tool = { remove: () => { removed.push('added_tool') } }
+      })
+      try {
+        await handleMCPRequest(appConfig)(
+          createMockRequest({ user: sessionUser, body: { jsonrpc: '2.0', id: 1, method: 'tools/list' } }),
+          policyRes(),
+          createMockNext(),
+        )
+        expect(stub.calledOnce).to.equal(true)
+        expect(removed).to.deep.equal(['added_tool'])
+      } finally {
+        stub.restore()
+      }
     })
 
     it('changes nothing with the defaults: same scopes, chat actions, no chat override, no tool removed', async () => {

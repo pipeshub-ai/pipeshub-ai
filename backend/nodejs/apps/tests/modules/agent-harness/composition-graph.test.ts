@@ -4,6 +4,7 @@ import { readFileSync, writeFileSync } from 'fs';
 import { join } from 'path';
 import { Container } from 'inversify';
 import * as composition from '../../../src/modules/agent-harness/composition';
+import { AGENT_HARNESS_CODING_ENGINES } from '../../../src/modules/agent-harness/binders/tokens';
 import {
   AgentHarnessDependencies,
   bindAgentHarness,
@@ -217,4 +218,25 @@ describe('WP-8 composition graph: every binding as on the base commit', () => {
       }
     });
   }
+
+  it('WP8-3: the coding-engine binder hands the service SANDBOX_MODE, blank included', () => {
+    const saved = process.env.SANDBOX_MODE;
+    try {
+      for (const [mode, gap] of [
+        ['', 'code_execution_off'],
+        ['e2b', 'no_sandbox_broker'],
+        ['broker', null],
+      ] as const) {
+        process.env.SANDBOX_MODE = mode;
+        const container = new Container();
+        container.bind('Logger').toConstantValue(fake('logger'));
+        bindAgentHarness(container, everything());
+        const service = container.get<{ sandboxGap: unknown }>(AGENT_HARNESS_CODING_ENGINES);
+        expect(service.sandboxGap, JSON.stringify(mode)).to.equal(gap);
+      }
+    } finally {
+      if (saved === undefined) delete process.env.SANDBOX_MODE;
+      else process.env.SANDBOX_MODE = saved;
+    }
+  });
 });

@@ -403,7 +403,14 @@ describe('CPD-6 the pin completed (CPD6-10, CPD6-12..18)', () => {
     });
 
     it('every Labs stage is pinned from the settings document', async () => {
-      settings = { featureFlags: { ENABLE_SKILLS: false, ENABLE_KNOWLEDGE_PUBLICATIONS: true, ENABLE_NAMED_ENTITY_EXTRACTION: true } };
+      settings = {
+        featureFlags: {
+          ENABLE_SKILLS: false,
+          ENABLE_KNOWLEDGE_PUBLICATIONS: true,
+          ENABLE_NAMED_ENTITY_EXTRACTION: true,
+          KNOWLEDGE_GRAPH_RECORD_QUERY: true,
+        },
+      };
       const { pin } = await pinOf();
       const stages = Object.fromEntries(
         Object.entries(pin.effectiveConfig.dimensions)
@@ -414,6 +421,10 @@ describe('CPD-6 the pin completed (CPD6-10, CPD6-12..18)', () => {
         ENABLE_ACTIONS: true,
         ENABLE_MCP: true,
         ENABLE_NAMED_ENTITY_EXTRACTION: true,
+        // The knowledge graph's: the document saves only the record query, the others read their release defaults.
+        KNOWLEDGE_GRAPH_TOOLS: true,
+        KNOWLEDGE_GRAPH_PEOPLE_AND_COMPANIES: true,
+        KNOWLEDGE_GRAPH_RECORD_QUERY: true,
         ENABLE_AGENT_HARNESS: true,
         AGENT_HARNESS_KILL_SWITCH: false,
         ENABLE_SCHEDULED_RUNS: false,

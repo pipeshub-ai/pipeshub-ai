@@ -12,7 +12,8 @@ import { Users } from '../../../../src/modules/user_management/schema/users.sche
 import { UserGroups } from '../../../../src/modules/user_management/schema/userGroup.schema';
 import { UserCredentials } from '../../../../src/modules/auth/schema/userCredentials.schema';
 import { OrgAuthConfig } from '../../../../src/modules/auth/schema/orgAuthConfiguration.schema';
-import { eventBuffer } from '../../../../src/libs/services/telemetry/event-buffer';
+import { useTelemetryPlugin } from '../../../helpers/telemetry-plugin';
+import { eventBuffer } from '../../../../src/plugins/telemetry/event-buffer';
 import * as outboxDispatcher from '../../../../src/libs/services/outbox/outbox.dispatcher';
 import { MongoUnitOfWork } from '../../../../src/libs/repositories/mongo';
 import {
@@ -22,8 +23,15 @@ import {
 } from '../../../../src/libs/errors/http.errors'
 import { ORG_DELETE_QUERY_SERVICE_PAGES } from '../../../../src/modules/user_management/controller/org.controller';
 import { installOrgLifecycle, resetOrgLifecycle } from '../../../../src/libs/org-lifecycle';
+import * as userAdminService from '../../../../src/modules/user_management/services/user-admin.service';
 
 describe('OrgController', () => {
+  useTelemetryPlugin();
+
+  // The delete reads the admins to mail; there is no database here.
+  beforeEach(() => {
+    sinon.stub(userAdminService, 'findOrgAdminUserIds').resolves([]);
+  });
   // Org deletion removes the org's Slack links (ADR-SLACKID-01); in memory here.
   let slackLinks: InMemorySlackUserLinks
   beforeEach(() => {
@@ -133,7 +141,7 @@ describe('OrgController', () => {
       await controller.checkOrgExistence(res);
 
       expect(res.status.calledWith(200)).to.be.true;
-      expect(res.json.calledWith({ exists: true })).to.be.true;
+      expect(res.json.calledWith(sinon.match({ exists: true }))).to.be.true;
     });
 
     it('should return exists: false when no orgs exist', async () => {
@@ -142,7 +150,67 @@ describe('OrgController', () => {
       await controller.checkOrgExistence(res);
 
       expect(res.status.calledWith(200)).to.be.true;
-      expect(res.json.calledWith({ exists: false })).to.be.true;
+      expect(res.json.calledWith(sinon.match({ exists: false }))).to.be.true;
+    });
+
+    it('says whether telemetry is recorded, so sign-up shows the notice only when something is sent', async () => {
+      sinon.stub(Org, 'countDocuments').resolves(0);
+      const saved = process.env.TELEMETRY_COLLECTION_FLAG;
+      try {
+        process.env.TELEMETRY_COLLECTION_FLAG = 'false';
+        await controller.checkOrgExistence(res);
+        expect(res.json.lastCall.args[0]).to.deep.equal({ exists: false, telemetry: false });
+
+        process.env.TELEMETRY_COLLECTION_FLAG = 'true';
+        await controller.checkOrgExistence(res);
+        expect(res.json.lastCall.args[0]).to.deep.equal({ exists: false, telemetry: true });
+      } finally {
+        if (saved === undefined) delete process.env.TELEMETRY_COLLECTION_FLAG;
+        else process.env.TELEMETRY_COLLECTION_FLAG = saved;
+      }
+    });
+
+    it('a removed or erased organisation (its tombstone) is not counted, so a new one can be made', async () => {
+      // One tombstone: counted only by a count that does not leave removed organisations out.
+      const count = sinon
+        .stub(Org, 'countDocuments')
+        .callsFake(((filter?: { isDeleted?: { $ne?: unknown } }) =>
+          Promise.resolve(filter?.isDeleted?.$ne === true ? 0 : 1)) as never);
+
+      await controller.checkOrgExistence(res);
+      expect(res.json.calledWith(sinon.match({ exists: false }))).to.be.true;
+
+      // An address with no domain stops the create right after the check.
+      req.container = { get: sinon.stub() };
+      req.body = { contactEmail: 'invalid-email', adminFullName: 'Admin User', password: 'ValidPass1!' };
+      const created = await controller.createOrg(req, res).then(
+        () => null,
+        (error: Error) => error,
+      );
+      expect(created?.message).to.include('Please specify a correct domain name');
+      expect(count.secondCall.args[0]).to.deep.equal({ isDeleted: { $ne: true } });
+    });
+
+    it('a removed or erased organisation (its tombstone) is not counted, so a new one can be made', async () => {
+      // One tombstone: counted only by a count that does not leave removed organisations out.
+      const count = sinon
+        .stub(Org, 'countDocuments')
+        .callsFake(((filter?: { isDeleted?: { $ne?: unknown } }) =>
+          Promise.resolve(filter?.isDeleted?.$ne === true ? 0 : 1)) as never);
+
+      await controller.checkOrgExistence(res);
+      // The answer also says whether the sign-up page shows telemetry (upstream); only `exists` is checked here.
+      expect(res.json.firstCall.args[0].exists).to.equal(false);
+
+      // An address with no domain stops the create right after the check.
+      req.container = { get: sinon.stub() };
+      req.body = { contactEmail: 'invalid-email', adminFullName: 'Admin User', password: 'ValidPass1!' };
+      const created = await controller.createOrg(req, res).then(
+        () => null,
+        (error: Error) => error,
+      );
+      expect(created?.message).to.include('Please specify a correct domain name');
+      expect(count.secondCall.args[0]).to.deep.equal({ isDeleted: { $ne: true } });
     });
   });
 
@@ -308,6 +376,8 @@ describe('OrgController', () => {
     });
 
     it('should soft delete org and publish event', async () => {
+      // The deactivation reads the process-wide lifecycle service, which another test may have installed.
+      sinon.stub(controller as unknown as { deactivateDeletedOrg: () => Promise<void> }, 'deactivateDeletedOrg').resolves();
       const mockOrg = {
         _id: '507f1f77bcf86cd799439012',
         registeredName: 'Acme Corporation Ltd',
@@ -1023,6 +1093,33 @@ describe('OrgController', () => {
       expect(event!.props).to.include({ channel: 'direct', referrer_domain: 'news.ycombinator.com' });
     });
 
+    it('marks the org_created event when the admin ticked "Don\'t email me", and only then', async () => {
+      sinon.stub(Org, 'countDocuments').resolves(0);
+      sinon.stub(Org.prototype, 'save').resolves();
+      sinon.stub(Users.prototype, 'save').resolves();
+      sinon.stub(UserCredentials.prototype, 'save').resolves();
+      sinon.stub(UserGroups.prototype, 'save').resolves();
+      sinon.stub(OrgAuthConfig.prototype, 'save').resolves();
+      sinon.stub(Org, 'updateOne').resolves({} as any);
+      const optOut = async (contactOptOut: unknown) => {
+        req.body = {
+          accountType: 'individual',
+          contactEmail: 'admin@example.com',
+          adminFullName: 'Admin User',
+          password: 'ValidPass1!',
+          contactOptOut,
+        };
+        eventBuffer.drain();
+        await controller.createOrg(req, res);
+        const [event] = eventBuffer.drain().filter((e) => e.event === 'org_created');
+        return event!.props!.contact_opt_out;
+      };
+
+      expect(await optOut(true)).to.equal(true);
+      expect(await optOut(undefined)).to.equal(false);
+      expect(await optOut('true')).to.equal(false);
+    });
+
     it('delivers the new org and admin events as soon as they are stored, not at the next poll', async () => {
       req.body = {
         accountType: 'individual',
@@ -1506,6 +1603,10 @@ describe('OrgController', () => {
 });
 
 describe('OrgController - additional coverage', () => {
+  // The delete reads the admins to mail; there is no database here.
+  beforeEach(() => {
+    sinon.stub(userAdminService, 'findOrgAdminUserIds').resolves([]);
+  });
   // Org deletion removes the org's Slack links (ADR-SLACKID-01); in memory here.
   let slackLinks: InMemorySlackUserLinks
   beforeEach(() => {
@@ -1729,6 +1830,8 @@ describe('OrgController - additional coverage', () => {
 
   describe('deleteOrganization - event publishing', () => {
     it('should publish OrgDeletedEvent with orgId', async () => {
+      // The deactivation reads the process-wide lifecycle service, which another test may have installed.
+      sinon.stub(controller as unknown as { deactivateDeletedOrg: () => Promise<void> }, 'deactivateDeletedOrg').resolves();
       req.body = { confirmName: 'Acme' }
       const mockOrg = {
         _id: '507f1f77bcf86cd799439012',
@@ -1870,6 +1973,308 @@ describe('OrgController - additional coverage', () => {
       const svgBuffer = Buffer.from('<svg><rect width="100" height="100" fill="red"/></svg>')
       ;(controller as any).validateSVG(svgBuffer)
       // No error thrown means validation passed
+    })
+
+    const refusal = (svg: string): string => {
+      try {
+        ;(controller as any).validateSVG(Buffer.from(svg))
+      } catch (error: any) {
+        expect(error).to.be.instanceOf(BadRequestError)
+        return error.message
+      }
+      return expect.fail(`accepted ${svg.slice(0, 120)}`)
+    }
+
+    const nestedSvg = Buffer.from(
+      '<svg xmlns="http://www.w3.org/2000/svg" onload="alert(1)"/>',
+    ).toString('base64')
+
+    for (const [label, svg] of [
+      ['a hex character reference', '<svg><a href="java&#x73;cript:alert(1)"><text>x</text></a></svg>'],
+      ['a decimal character reference', '<svg><a href="&#106;avascript:alert(1)"/></svg>'],
+      ['a tab inside the scheme', '<svg><a href="java\tscript:alert(1)"/></svg>'],
+      ['an encoded newline inside the scheme', '<svg><a href="java&#10;script:alert(1)"/></svg>'],
+      ['a declared entity', '<!DOCTYPE svg [<!ENTITY js "javascript">]><svg><a href="&js;:alert(1)"/></svg>'],
+      ['a reference with leading zeroes', '<svg><a href="java&#x0000073;cript:alert(1)"/></svg>'],
+      ['a decimal reference with leading zeroes', '<svg><a href="&#00000106;avascript:alert(1)"/></svg>'],
+    ] as const) {
+      it(`refuses a javascript: link hidden behind ${label}`, () => {
+        expect(refusal(svg)).to.include('javascript:')
+      })
+    }
+
+    it('refuses an SVG embedded as a data: URL', () => {
+      const message = refusal(
+        `<svg><use href="data:image/svg+xml;base64,${nestedSvg}#x"/></svg>`,
+      )
+      expect(message).to.include('data:')
+    })
+
+    it('refuses a data: URL in a CSS url()', () => {
+      expect(
+        refusal('<svg><rect style="fill: url( \'data:image/svg+xml,x\')"/></svg>'),
+      ).to.include('data:')
+    })
+
+    it('refuses an entity declared from other entities', () => {
+      expect(
+        refusal(
+          '<!DOCTYPE svg [<!ENTITY a "java"><!ENTITY b "&a;script">]><svg><a href="&b;:x"/></svg>',
+        ),
+      ).to.include('entity')
+    })
+
+    it('refuses an entity that names another one through a character reference', () => {
+      expect(
+        refusal(
+          '<!DOCTYPE svg [<!ENTITY a "java"><!ENTITY b "&#38;a;script">]><svg><a href="&b;:x"/></svg>',
+        ),
+      ).to.include('entity')
+    })
+
+    it('refuses a data: URL in a CSS @import', () => {
+      expect(
+        refusal('<svg><style>@import "data:text/css,rect{fill:red}";</style></svg>'),
+      ).to.include('data:')
+    })
+
+    it('refuses an SVG whose entities expand past the limit', () => {
+      const svg =
+        `<!DOCTYPE svg [<!ENTITY a "${'x'.repeat(10000)}">]>` +
+        `<svg><g id="${'&a;'.repeat(300)}"/></svg>`
+      expect(refusal(svg)).to.include('expands')
+    })
+
+    it('refuses an SVG longer than the checked length instead of checking only its start', () => {
+      const svg = `<svg><!--${'x'.repeat(1_000_001)}--><script>alert(1)</script></svg>`
+      expect(refusal(svg)).to.include('too large')
+    })
+
+    for (const [label, svg, scheme] of [
+      ['a CSS comment before an @import', '<svg><style>@import/**/"data:text/css,x";</style></svg>', 'data:'],
+      ['a CSS escape inside url()', '<svg><style>rect{fill:url(j\\61 vascript:x)}</style></svg>', 'javascript:'],
+      ['a CSS escape in a style attribute', '<svg><rect style="fill:url(\\64 ata:image/svg+xml,x)"/></svg>', 'data:'],
+      ['a comment holding a stray =" before the link', '<svg><!-- a=" --><a href="javascript:alert(1)"/></svg>', 'javascript:'],
+      ['a later duplicate entity declaration', '<!DOCTYPE svg [<!ENTITY js "javascript"><!ENTITY js "safe">]><svg><a href="&js;:x"/></svg>', 'javascript:'],
+    ] as const) {
+      it(`refuses a hidden scheme behind ${label}`, () => {
+        expect(refusal(svg)).to.include(scheme)
+      })
+    }
+
+    it('refuses an entity whose value expands to another character reference', () => {
+      expect(
+        refusal(
+          '<!DOCTYPE svg [<!ENTITY js "&#38;#106;avascript">]><svg><a href="&js;:alert(1)"/></svg>',
+        ),
+      ).to.include('entity')
+    })
+
+    for (const [label, svg] of [
+      ['one inside a comment, bound before the real one', '<!DOCTYPE svg [<!-- <!ENTITY js "safe"> --><!ENTITY js "javascript">]><svg><a href="&js;:x"/></svg>'],
+      ['a value too long to read', `<!DOCTYPE svg [<!ENTITY js "javascript${' '.repeat(10001)}">]><svg><a href="&js;:x"/></svg>`],
+      ['a parameter entity that declares another', `<!DOCTYPE svg [<!ENTITY % p "<!ENTITY js 'javascript'>"> %p;]><svg><a href="&js;:x"/></svg>`],
+      ['a value that expands to markup', '<!DOCTYPE svg [<!ENTITY s "&#x3C;script&#x3E;alert(1)&#x3C;/script&#x3E;">]><svg>&s;</svg>'],
+    ] as const) {
+      it(`refuses an entity declaration with ${label}`, () => {
+        expect(refusal(svg)).to.match(/entity|javascript:/)
+      })
+    }
+
+    it('refuses an SVG in UTF-16, whose bytes would read as text with NULs', () => {
+      const svgBuffer = Buffer.from('﻿<svg xmlns="http://www.w3.org/2000/svg" onload="alert(1)"/>', 'utf16le')
+      try {
+        ;(controller as any).validateSVG(svgBuffer)
+        expect.fail('accepted a UTF-16 SVG')
+      } catch (error: any) {
+        expect(error).to.be.instanceOf(BadRequestError)
+        expect(error.message).to.include('UTF-8')
+      }
+    })
+
+    it('refuses an SVG that declares an encoding other than UTF-8', () => {
+      expect(refusal('<?xml version="1.0" encoding="ISO-2022-JP"?><svg/>')).to.include('UTF-8')
+    })
+
+    for (const [label, svg] of [
+      ['an svg: prefix', '<svg xmlns:svg="http://www.w3.org/2000/svg"><svg:script>alert(1)</svg:script></svg>'],
+      ['another prefix bound to SVG', '<svg xmlns:foo="http://www.w3.org/2000/svg"><foo:script>alert(1)</foo:script></svg>'],
+      ['an XHTML prefix', '<svg><xhtml:script xmlns:xhtml="http://www.w3.org/1999/xhtml">alert(1)</xhtml:script></svg>'],
+    ] as const) {
+      it(`refuses a script element with ${label}`, () => {
+        expect(refusal(svg)).to.include('script tags')
+      })
+    }
+
+    it('refuses a prefixed iframe and any foreignObject', () => {
+      expect(refusal('<svg><h:iframe xmlns:h="http://www.w3.org/1999/xhtml" src="https://example.com"/></svg>')).to.include('iframe')
+      expect(refusal('<svg><foreignObject><p xmlns="http://www.w3.org/1999/xhtml">hi</p></foreignObject></svg>')).to.include('foreignObject')
+    })
+
+    it('accepts a UTF-8 BOM, a UTF-8 declaration and an editor DOCTYPE with a comment', () => {
+      const svg =
+        '﻿<?xml version="1.0" encoding="UTF-8"?>' +
+        '<!DOCTYPE svg [<!-- exported --><!ENTITY ns_svg "http://www.w3.org/2000/svg">]>' +
+        '<svg xmlns="&ns_svg;"><desc>No script; onload is just a word</desc></svg>'
+      ;(controller as any).validateSVG(Buffer.from(svg, 'utf8'))
+    })
+
+    it('refuses a data: URL split by a CSS line continuation in a quoted string', () => {
+      expect(
+        refusal('<svg><style>rect{fill:url("da\\\nta:image/svg+xml,%3Csvg%2F%3E")}</style></svg>'),
+      ).to.include('data:')
+    })
+
+    it('binds the first of two entity declarations, so a safe first one keeps the link safe', () => {
+      const svg =
+        '<!DOCTYPE svg [<!ENTITY js "safe"><!ENTITY js "javascript">]><svg><a href="&js;:x"/></svg>'
+      ;(controller as any).validateSVG(Buffer.from(svg))
+    })
+
+    // Each search the scanner makes, counted in characters: a scan that went
+    // back to the end of the file for every unclosed opener would be quadratic.
+    const charactersSearched = (svg: string): number => {
+      const indexOf = String.prototype.indexOf
+      let searched = 0
+      const stub = sinon
+        .stub(String.prototype, 'indexOf')
+        .callsFake(function (this: string, search: string, from?: number) {
+          const at = indexOf.call(this, search, from)
+          searched += (at < 0 ? this.length : at) - (from ?? 0)
+          return at
+        })
+      try {
+        refusal(svg)
+      } finally {
+        stub.restore()
+      }
+      return searched
+    }
+
+    for (const [label, svg] of [
+      ['unclosed style elements', `<svg>${'<style>'.repeat(60000)}`],
+      ['unclosed comments', `<svg>${'<!--'.repeat(120000)}`],
+      ['unclosed attribute values', `<svg>${'<a href="'.repeat(50000)}`],
+      ['unclosed CDATA sections', `<svg>${'<![CDATA['.repeat(50000)}`],
+    ] as const) {
+      it(`refuses ${label} in one pass`, () => {
+        expect(charactersSearched(svg)).to.be.at.most(2 * svg.length)
+      })
+    }
+
+    for (const [label, svg, message] of [
+      ['an encoding declared past 200 characters', `<?xml version="1.0"${' '.repeat(300)}encoding="ISO-2022-JP"?><svg/>`, 'UTF-8'],
+      ['a link between CDATA sections that hold comment markers', '<svg><text><![CDATA[<!--]]></text><a href="javascript:alert(1)"/><text><![CDATA[-->]]></text></svg>', 'javascript:'],
+      ['a link on an element with a non-ASCII prefix', '<svg xmlns:é="http://www.w3.org/2000/svg"><é:a href="javascript:alert(1)"/></svg>', 'javascript:'],
+      ['a style element whose CDATA holds </style>', '<svg><style><![CDATA[ a{} </style> a { background: url("javascript:alert(1)") } ]]></style></svg>', 'javascript:'],
+      ['a CSS url() between strings that look like a comment', '<svg><style>a{content:"/*"} b{background:url(javascript:x)} c{content:"*/"}</style></svg>', 'javascript:'],
+      ['an xml-stylesheet instruction', '<?xml-stylesheet type="text/css" href="data:text/css,a{}"?><svg/>', 'xml-stylesheet'],
+      ['an ATTLIST default value', '<!DOCTYPE svg [<!ATTLIST a href CDATA "javascript:alert(1)">]><svg><a/></svg>', 'ATTLIST'],
+    ] as const) {
+      it(`refuses ${label}`, () => {
+        expect(refusal(svg)).to.include(message)
+      })
+    }
+
+    for (const svg of [
+      '<?xml-stylesheet type="text/xsl" href="data:text/xml,x"?><svg/>',
+      '<?XML-STYLESHEET type="text/xsl" href="data:text/xml,x"?><svg/>',
+      '<?xml version="1.0"?><?other instruction?><svg/>',
+      '<!DOCTYPE svg [<?xml-stylesheet href="x"?>]><svg/>',
+    ]) {
+      it(`refuses a processing instruction other than the XML declaration: ${svg.slice(0, 40)}`, () => {
+        expect(refusal(svg)).to.include('processing instruction')
+      })
+    }
+
+    for (const svg of [
+      '<svg xmlns="http://www.w3.org/2000/svg"><g></svg>',
+      '<svg></g></svg>',
+      '<svg></svg><svg></svg>',
+    ]) {
+      it(`refuses markup that is not well-formed: ${svg}`, () => {
+        expect(refusal(svg)).to.include('well-formed')
+      })
+    }
+
+    it('refuses an entity whose name the reference reader cannot read', () => {
+      expect(
+        refusal('<!DOCTYPE svg [<!ENTITY \u00e9 "javascript">]><svg><a href="&\u00e9;:alert(1)"/></svg>'),
+      ).to.match(/entity|javascript:/)
+    })
+
+    it('refuses a CSS url() after an escaped quote, which opens no string', () => {
+      expect(
+        refusal('<svg><style>rect{--x:\\";fill:url(data:image/svg+xml,x)}</style></svg>'),
+      ).to.include('data:')
+    })
+
+    it('refuses a data: URL split by a CRLF line continuation in a quoted string', () => {
+      expect(
+        refusal('<svg><style>rect{fill:url("da\\\r\nta:image/svg+xml,x")}</style></svg>'),
+      ).to.include('data:')
+    })
+
+    for (const [label, svg, message] of [
+      ['after it', '<svg xmlns="http://www.w3.org/2000/svg"><style><style></style>a{background:url("javascript:alert(1)")}</style></svg>', 'javascript:'],
+      ['before it', '<svg xmlns="http://www.w3.org/2000/svg"><style>a{background:url("data:image/svg+xml,x")}<style></style></style></svg>', 'data:'],
+    ] as const) {
+      it(`checks the outer stylesheet text ${label} a nested style element`, () => {
+        expect(refusal(svg)).to.include(message)
+      })
+    }
+
+    for (const [label, css, message] of [
+      ['a hex escape ended by a newline', 'a{fill:url("\\64\nata:image/svg+xml,x")}', 'data:'],
+      ['a hex escape before a line continuation', 'a{fill:url("\\64\\\nata:image/svg+xml,x")}', 'data:'],
+      ['a hex escape ended by a newline, for javascript:', 'a{fill:url("\\6a\navascript:alert(1)")}', 'javascript:'],
+      ['a hex escape before a line continuation, for javascript:', 'a{fill:url("\\6a\\\navascript:alert(1)")}', 'javascript:'],
+    ] as const) {
+      it(`reads a CSS string with ${label} the way CSS does`, () => {
+        expect(refusal(`<svg><style>${css}</style></svg>`)).to.include(message)
+      })
+    }
+
+    for (const [label, style, message] of [
+      ['a nested style element splitting a data: URL', '<style>a{fill:url("da<style>x</style>ta:image/svg+xml,x")}</style>', 'data:'],
+      ['a nested style element holding a quote', '<style>a{fill:url("java<style>"</style>script:alert(1)")}</style>', 'javascript:'],
+      ['a quote before a nested style element', '<style>"<style>a{fill:url("data:image/svg+xml,x")}</style></style>', 'data:'],
+      ['a child element splitting a javascript: URL', '<style>rect{fill:url("jav<g>X</g>ascript:alert(1)")}</style>', 'javascript:'],
+      ['a child element splitting a data: URL', '<style>rect{fill:url("da<g>Z</g>ta:image/svg+xml,x")}</style>', 'data:'],
+    ] as const) {
+      it(`reads each style element's own text as its stylesheet, with ${label}`, () => {
+        expect(refusal(`<svg xmlns="http://www.w3.org/2000/svg">${style}</svg>`)).to.include(message)
+      })
+    }
+
+    it('accepts a CSS string that mentions url(), an aria label naming a scheme and a commented-out foreignObject', () => {
+      const svg =
+        '<svg><style>text{content:"url(data:example)"}</style>' +
+        '<!-- <foreignObject> from the export -->' +
+        '<g aria-label="Java Script: training"><rect/></g></svg>'
+      ;(controller as any).validateSVG(Buffer.from(svg))
+    })
+
+    it('accepts CSS in CDATA and text that looks like markup or a CSS url()', () => {
+      const svg =
+        '<svg><style><![CDATA[rect{fill:url(#g)} /* url(data:x) */]]></style>' +
+        '<a href="#x"><text>a="b" url(data:image/svg+xml,x)</text></a></svg>'
+      ;(controller as any).validateSVG(Buffer.from(svg))
+    })
+
+    it('accepts character references in an entity value and visible text that names a scheme', () => {
+      const svg =
+        '<!DOCTYPE svg [<!ENTITY label "A &amp; B &#169;">]>' +
+        '<svg><title>&label;</title><text>Java Script: training</text></svg>'
+      ;(controller as any).validateSVG(Buffer.from(svg))
+    })
+
+    it('accepts a PNG embedded as a data: URL, an editor DOCTYPE and text that says data:', () => {
+      const svg =
+        '<?xml version="1.0"?><!DOCTYPE svg [<!ENTITY ns_svg "http://www.w3.org/2000/svg">]>' +
+        '<svg xmlns="&ns_svg;"><image href="data:image/png;base64,iVBORw0KGgo="/>' +
+        '<text>data: 5 &amp; javascript</text></svg>'
+      ;(controller as any).validateSVG(Buffer.from(svg))
     })
 
     it('should throw BadRequestError for oversized SVG', () => {
@@ -2027,6 +2432,10 @@ describe('OrgController - additional coverage', () => {
 })
 
 describe('OrgController - additional coverage 2', () => {
+  // The delete reads the admins to mail; there is no database here.
+  beforeEach(() => {
+    sinon.stub(userAdminService, 'findOrgAdminUserIds').resolves([]);
+  });
   // Org deletion removes the org's Slack links (ADR-SLACKID-01); in memory here.
   let slackLinks: InMemorySlackUserLinks
   beforeEach(() => {
@@ -2425,14 +2834,14 @@ describe('OrgController - additional coverage 2', () => {
       sinon.stub(Org, 'countDocuments').resolves(1)
 
       await controller.checkOrgExistence(res)
-      expect(res.json.calledWith({ exists: true })).to.be.true
+      expect(res.json.calledWith(sinon.match({ exists: true }))).to.be.true
     })
 
     it('should return exists: false when no orgs', async () => {
       sinon.stub(Org, 'countDocuments').resolves(0)
 
       await controller.checkOrgExistence(res)
-      expect(res.json.calledWith({ exists: false })).to.be.true
+      expect(res.json.calledWith(sinon.match({ exists: false }))).to.be.true
     })
   })
 

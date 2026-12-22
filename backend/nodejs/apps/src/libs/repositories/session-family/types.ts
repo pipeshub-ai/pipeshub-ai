@@ -48,4 +48,13 @@ export interface SessionFamilyRepository {
     reason: string,
     at: Date,
   ): Promise<boolean>;
+  /** Ends every live family of the person (a removal or a deactivation); returns how many it ended. */
+  revokeForUser(
+    orgId: string,
+    userId: string,
+    reason: string,
+    at: Date,
+  ): Promise<number>;
+  /** Removes every family of the person, ended or not (the user purge); returns how many. */
+  deleteForUser(orgId: string, userId: string): Promise<number>;
 }

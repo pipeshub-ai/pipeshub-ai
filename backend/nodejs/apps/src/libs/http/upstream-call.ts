@@ -9,7 +9,12 @@ import {
   HEADER_REQUEST_ID,
   injectRequestHeaders,
 } from '../context/request-context';
+import { withCause } from '../errors/base.error';
 import { InternalServerError } from '../errors/http.errors';
+import {
+  markClientSafe,
+  serverFailureMessage,
+} from '../errors/reader-friendly';
 import { Logger } from '../services/logger.service';
 import { classifyError, levelFor } from '../utils/error-class';
 
@@ -217,8 +222,15 @@ export function endUpstreamCall(
 
 const refusals = new WeakSet();
 
-const refuse = (message: string): InternalServerError => {
-  const error = new InternalServerError(message);
+const REFUSED_MESSAGE = serverFailureMessage('reach one of its services');
+
+// The reason names our own check, so it is the error's cause (the log line has it), never its
+// message (the client's).
+const refuse = (reason: string): InternalServerError => {
+  const error = withCause(
+    markClientSafe(new InternalServerError(REFUSED_MESSAGE)),
+    { reason },
+  );
   refusals.add(error);
   return error;
 };
@@ -234,7 +246,8 @@ const INVALID_URL = 'Blocked request: URL is not valid';
 
 /**
  * The URL, normalised, when it may be sent: an absolute `http:`/`https:` URL without credentials, under a
- * registered PipesHub service base. Anything else throws, and no message carries the URL.
+ * registered PipesHub service base. Anything else throws a fixed 500; the reason is its cause, for the log, and
+ * neither carries the URL.
  */
 export function checkUpstreamUrl(url: string): string {
   const parsed = parseUrl(url);

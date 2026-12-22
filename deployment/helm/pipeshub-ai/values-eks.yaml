@@ -16,24 +16,19 @@ image:
 
 s3SignatureV4Preload: false
 
+preset: eks
+# The two app nodes hold two app pods. To run more, add app nodes (one per pod)
+# before raising replicaCount, or extra pods stay Pending.
 replicaCount: 2
 # An app pod requests about 6 CPU (app 2, dind 4), so one fits an m7i.2xlarge
 # app node. A surge pod would need a free node and stay Pending.
 rollingUpdate:
   maxSurge: 0
   maxUnavailable: 1
-# The two app nodes hold two app pods. To run more, add app nodes (one per pod)
-# or Karpenter / Cluster Autoscaler before raising maxReplicas, or extra pods
-# stay Pending.
-autoscaling:
-  enabled: true
-  minReplicas: 2
-  maxReplicas: 2
-  targetCPUAverageValue: 700m  # one core, not a share of the request: Node is one thread (values.yaml)
-  targetMemoryUtilizationPercentage: 80
 podDisruptionBudget:
   enabled: true
-  minAvailable: 1
+  maxUnavailable: 1
+  minAvailable: null
 
 resources:
   requests:
@@ -59,7 +54,15 @@ tolerations:
 
 # Parsing in its own pods, off by default. Turn it on with
 #   parsing.enabled=true
-# (a file in PIPESHUB_EXTRA_VALUES, or helm --set). The pods run on the
+# (a file in PIPESHUB_EXTRA_VALUES, or helm --set). The parsing pods call the app's
+# paid-result routes, which the API refuses unless their pod network is trusted. This
+# preset trusts none: networkPolicy.ingress below admits every source on 3001 (the ALB
+# targets pod IPs), so a trusted VPC range would be open to every address in it, and the
+# chart refuses that. Either set parsing.podCidrs to the subnets the pods take addresses
+# from (not the whole VPC) and give that rule a `from` with an ipBlock of the ALB's
+# subnets, the two not overlapping (the chart refuses an overlap), or, when the ALB and
+# the pods share subnets, set config.internalRoutesPublicAccess=log, only on a network
+# you trust. The pods run on the
 # `parsing` node group in deployment/helm/aws/cluster.yaml, a c7i.2xlarge
 # (8 vCPU, 16 GiB; about 7.9 CPU and 14.5 GiB allocatable). Docling is CPU-bound.
 # Three pods of 2 CPU / 4 GiB requested fit one node, and each pod runs two
@@ -234,7 +237,7 @@ qdrant:
     QDRANT__STORAGE__PERFORMANCE__MAX_SEARCH_THREADS: "4"
     QDRANT__STORAGE__OPTIMIZERS__DEFAULT_SEGMENT_NUMBER: "8"
     QDRANT__STORAGE__OPTIMIZERS__MEMMAP_THRESHOLD: "10000"
-    QDRANT__STORAGE__WAL__WAL_CAPACITY_MB: "256"
+    QDRANT__STORAGE__WAL__WAL_CAPACITY_MB: "32"
     QDRANT__CLUSTER__CONSENSUS__MAX_MESSAGE_QUEUE_SIZE: "1000"
     QDRANT__STORAGE__COLLECTION__REPLICATION_FACTOR: "2"
     QDRANT__STORAGE__COLLECTION__WRITE_CONSISTENCY_FACTOR: "1"

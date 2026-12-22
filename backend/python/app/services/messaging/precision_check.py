@@ -14,6 +14,7 @@ import time
 from dataclasses import dataclass, field
 from typing import TYPE_CHECKING, Any, Protocol, runtime_checkable
 
+from app.config.constants.service import config_node_constants
 from app.modules.indexing.connector_off_events import connector_gated_event
 from app.services.messaging.precision_flip import CLEANUP_HINT, setting_for
 from app.services.vector_db.collection_pin import FP32
@@ -25,7 +26,7 @@ if TYPE_CHECKING:
     from app.services.messaging.config import StreamMessage
 
 # Under the vector-db prefix, which the indexing role writes and every role that shows the warning reads.
-VERDICT_KEY = "/services/vectordb/precision_verdict"
+VERDICT_KEY = config_node_constants.PRECISION_VERDICT.value
 POLL_SECONDS = 10.0
 VERDICT_TTL_SECONDS = 30
 FIRST_HAND_BACK_SECONDS = 60.0

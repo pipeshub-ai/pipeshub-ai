@@ -85,8 +85,20 @@ describe('TokenScopes', () => {
     expect(TokenScopes.CONTROL_PLANE_BINDINGS).to.equal('control-plane:bindings');
   });
 
-  it('should have exactly 25 scopes', () => {
-    expect(Object.keys(TokenScopes)).to.have.lengthOf(25);
+  it('should have CONVERSATION_PURGE as "conversation:purge"', () => {
+    expect(TokenScopes.CONVERSATION_PURGE).to.equal('conversation:purge');
+  });
+
+  it('should have PROJECT_PURGE as "project:purge"', () => {
+    expect(TokenScopes.PROJECT_PURGE).to.equal('project:purge');
+  });
+
+  it('should have RECORD_DOWNLOAD as "record:download"', () => {
+    expect(TokenScopes.RECORD_DOWNLOAD).to.equal('record:download');
+  });
+
+  it('should have exactly 29 scopes', () => {
+    expect(Object.keys(TokenScopes)).to.have.lengthOf(29);
   });
 
   it('should contain only the expected keys', () => {
@@ -116,6 +128,10 @@ describe('TokenScopes', () => {
       'DIRECTORY_READ',
       'CAPABILITIES_SYNC',
       'PRINCIPAL_ERASE',
+      'CONVERSATION_ATTACHMENT_REFS',
+      'CONVERSATION_PURGE',
+      'PROJECT_PURGE',
+      'RECORD_DOWNLOAD',
     ];
     expect(Object.keys(TokenScopes)).to.have.members(expectedKeys);
   });
@@ -145,8 +161,9 @@ describe('isUserActionScope', () => {
       TokenScopes.TOKEN_REFRESH,
       TokenScopes.ORG_EMAIL_VERIFY,
       TokenScopes.EMAIL_VERIFIED,
+      TokenScopes.RECORD_DOWNLOAD,
     ].forEach((scope) => expect(isUserActionScope(scope)).to.be.true);
-    expect(USER_ACTION_TOKEN_SCOPES.size).to.equal(5);
+    expect(USER_ACTION_TOKEN_SCOPES.size).to.equal(6);
   });
 
   it('should be false for service scopes and unknown strings', () => {
@@ -163,6 +180,9 @@ describe('isUserActionScope', () => {
       TokenScopes.CONTROL_PLANE_BINDINGS,
       TokenScopes.ENTITY_USER_WRITE,
       TokenScopes.PRINCIPAL_ERASE,
+      TokenScopes.CONVERSATION_ATTACHMENT_REFS,
+      TokenScopes.CONVERSATION_PURGE,
+      TokenScopes.PROJECT_PURGE,
       'not:a:scope',
     ].forEach((scope) => expect(isUserActionScope(scope)).to.be.false);
   });

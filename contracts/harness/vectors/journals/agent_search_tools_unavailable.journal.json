@@ -242,10 +242,10 @@
       "react": {
        "ref": {
         "ref": "sealed:memory/1",
-        "hash": "sha256:afe54c734813dbad51cf200c6baef9b3d02a494dab19f516fc821e69808ced2a",
-        "size": 18409
+        "hash": "sha256:5074e8c43bcb3216ce078cac9acbac8b244ebd70b65bd7c4524ac462b35b4b72",
+        "size": 18569
        },
-       "digest": "sha256:de666827205e38714f6db5a57b3884450e3d4ed485907dd32ba34fe27f107170",
+       "digest": "sha256:f87a153faec39ba6cf81537e152e07b572141895eeb4f60e1cdb5090cbbcd32c",
        "count": 15
       }
      }
@@ -428,9 +428,9 @@
     "invocationId": "t1.0",
     "status": "ok",
     "resultRef": {
-     "ref": "inline:eyJjb250ZW50Ijoie1wibWF0Y2hlc1wiOiBbXSwgXCJ1bmF2YWlsYWJsZVwiOiBbe1wibmFtZVwiOiBcImdvbGRlbmNybV9fY2xvc2VfZGVhbFwiLCBcInRvb2xzZXRcIjogXCJnb2xkZW5jcm1cIiwgXCJkZXNjcmlwdGlvblwiOiBcIkNsb3NlIGEgQ1JNIGRlYWwgYXMgd29uIG9yIGxvc3QuXCIsIFwicmVhc29uXCI6IFwibm90X2F0dGFjaGVkXCJ9XSwgXCJtZXNzYWdlXCI6IFwiTm8gYXR0YWNoZWQgdG9vbCBtYXRjaGVkIHlvdXIgcXVlcnksIGJ1dCBhIG1hdGNoaW5nIHRvb2wgZXhpc3RzIFxcdTIwMTQgc2VlIGB1bmF2YWlsYWJsZWAgZm9yIHdoYXQgdG8gdGVsbCB0aGUgdXNlci5cIn0iLCJpc0Vycm9yIjpmYWxzZX0=",
-     "hash": "sha256:0c42ee6fb2938bb77aa1b08e1fe2c5c83109df57bd0fa0617d2d0c57d5c93dd1",
-     "size": 353
+     "ref": "inline:eyJjb250ZW50Ijoie1wibWF0Y2hlc1wiOiBbXSwgXCJ1bmF2YWlsYWJsZVwiOiBbe1wibmFtZVwiOiBcImdvbGRlbmNybV9fY2xvc2VfZGVhbFwiLCBcInRvb2xzZXRcIjogXCJnb2xkZW5jcm1cIiwgXCJkZXNjcmlwdGlvblwiOiBcIkNsb3NlIGEgQ1JNIGRlYWwgYXMgd29uIG9yIGxvc3QuXCIsIFwicmVhc29uXCI6IFwibm90X2F0dGFjaGVkXCJ9XSwgXCJtZXNzYWdlXCI6IFwiTm8gYXR0YWNoZWQgdG9vbCBtYXRjaGVkIHlvdXIgcXVlcnksIGJ1dCBhIG1hdGNoaW5nIHRvb2wgZXhpc3RzIOKAlCBzZWUgYHVuYXZhaWxhYmxlYCBmb3Igd2hhdCB0byB0ZWxsIHRoZSB1c2VyLlwifSIsImlzRXJyb3IiOmZhbHNlfQ==",
+     "hash": "sha256:4af3ab7a32104c3a744e295fe71e103313902a6a1da2a99be26abf80644eae94",
+     "size": 349
     },
     "labels": {
      "integrity": "internal"
@@ -560,7 +560,7 @@
    "writer": "worker",
    "visibility": "owner",
    "data": {
-    "contextDigest": "sha256:7735f05caacf6fcb5a403c2b6094722b8104b2f9af6488bbee668f1e10e8d13c",
+    "contextDigest": "sha256:482c48dabaf0ce2e837c6425aefa8477fa738a7400f591b5f93ae2af2637e1f6",
     "route": {
      "provider": "openai",
      "model": "scripted-model"

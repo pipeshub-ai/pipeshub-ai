@@ -22,6 +22,11 @@ from fastapi import HTTPException
 
 from app.config.constants.http_status_code import HttpStatusCode
 from app.connectors.api.router import _OAuthAppSave, create_connector_instance
+from app.connectors.core.base.data_processor.permission_sync_gate import (
+    PERSONAL_CAP_CHECK_FAILED,
+    PersonalConnectorCapUnavailableError,
+)
+from tests.support.config_double import bridge_cas
 
 _ROUTER = "app.connectors.api.router"
 
@@ -244,6 +249,7 @@ class TestPreValidateOAuthConfig:
         config_service = AsyncMock()
         config_service.get_config = AsyncMock(return_value=[])
         config_service.set_config = AsyncMock(return_value=True)
+        bridge_cas(config_service)
         req = _mock_request(
             body=body,
             is_admin=True,
@@ -297,6 +303,7 @@ class TestPreValidateOAuthConfig:
         config_service = AsyncMock()
         config_service.get_config = AsyncMock(return_value=existing_configs)
         config_service.set_config = AsyncMock(return_value=True)
+        bridge_cas(config_service)
         req = _mock_request(
             body=body,
             is_admin=True,
@@ -347,6 +354,7 @@ class TestPreValidateOAuthConfig:
         config_service = AsyncMock()
         config_service.get_config = AsyncMock(return_value=existing_configs)
         config_service.set_config = AsyncMock(return_value=True)
+        bridge_cas(config_service)
         req = _mock_request(
             body=body,
             is_admin=True,
@@ -389,6 +397,7 @@ class TestPreValidateOAuthConfig:
         config_service = AsyncMock()
         config_service.get_config = AsyncMock(return_value="not-a-list")
         config_service.set_config = AsyncMock(return_value=True)
+        bridge_cas(config_service)
         req = _mock_request(
             body=body,
             is_admin=True,
@@ -430,6 +439,7 @@ class TestPreValidateOAuthConfig:
         registry = _default_registry()
         config_service = AsyncMock()
         config_service.set_config = AsyncMock(return_value=True)
+        bridge_cas(config_service)
         req = _mock_request(
             body=body,
             is_admin=True,
@@ -474,6 +484,7 @@ class TestPreValidateOAuthConfig:
         config_service = AsyncMock()
         config_service.get_config = AsyncMock(return_value=[])
         config_service.set_config = AsyncMock(return_value=True)
+        bridge_cas(config_service)
         req = _mock_request(
             body=body,
             is_admin=True,
@@ -530,6 +541,23 @@ class TestCreateInstanceInDB:
             # the person is told what failed and what to do, not the exception text
             assert exc.value.detail == "We couldn't set up this connector with those details. Check the settings and try again."
             assert "Duplicate instance name" not in exc.value.detail
+
+    @pytest.mark.asyncio
+    async def test_an_uncheckable_personal_connector_cap_says_try_again(self) -> None:
+        """The cap could not be checked: nothing was created, and trying again is the fix -> 503."""
+        registry = _default_registry()
+        registry.create_connector_instance_on_configuration = AsyncMock(
+            side_effect=PersonalConnectorCapUnavailableError("graph read failed: connection reset"),
+        )
+        req = _mock_request(body=_base_body(authType="NONE"), is_admin=True, connector_registry=registry)
+
+        with _common_patches():
+            with pytest.raises(HTTPException) as exc:
+                await create_connector_instance(req, _default_graph_provider())
+        assert exc.value.status_code == HttpStatusCode.SERVICE_UNAVAILABLE.value
+        # The person is told what failed and to try again, never the exception's own text.
+        assert exc.value.detail == PERSONAL_CAP_CHECK_FAILED
+        assert "connection reset" not in exc.value.detail
 
     @pytest.mark.asyncio
     async def test_taken_name_keeps_its_own_advice(self) -> None:
@@ -609,6 +637,7 @@ class TestStoreInitialConfig:
         config_service = AsyncMock()
         config_service.get_config = AsyncMock(return_value=[])
         config_service.set_config = AsyncMock(return_value=True)
+        bridge_cas(config_service)
         req = _mock_request(
             body=body,
             is_admin=True,
@@ -652,6 +681,7 @@ class TestStoreInitialConfig:
         config_service = AsyncMock()
         config_service.get_config = AsyncMock(return_value=[])
         config_service.set_config = AsyncMock(return_value=True)
+        bridge_cas(config_service)
         req = _mock_request(
             body=body,
             is_admin=True,
@@ -694,6 +724,7 @@ class TestStoreInitialConfig:
         registry = _default_registry()
         config_service = AsyncMock()
         config_service.set_config = AsyncMock(return_value=True)
+        bridge_cas(config_service)
         # Mock get_config to return existing OAuth config for validation
         config_service.get_config = AsyncMock(return_value=[
             {"_id": "test-oauth-123", "orgId": "org-1", "name": "Test OAuth App"}
@@ -730,6 +761,7 @@ class TestStoreInitialConfig:
         registry = _default_registry()
         config_service = AsyncMock()
         config_service.set_config = AsyncMock(return_value=True)
+        bridge_cas(config_service)
         req = _mock_request(
             body=body,
             is_admin=True,
@@ -783,6 +815,7 @@ class TestStoreInitialConfig:
         registry = _default_registry()
         config_service = AsyncMock()
         config_service.set_config = AsyncMock(return_value=True)
+        bridge_cas(config_service)
         req = _mock_request(
             body=body,
             is_admin=True,
@@ -850,6 +883,7 @@ class TestSuccessResponse:
         registry = _default_registry()
         config_service = AsyncMock()
         config_service.set_config = AsyncMock(return_value=True)
+        bridge_cas(config_service)
         req = _mock_request(
             body=body,
             is_admin=True,
@@ -917,7 +951,7 @@ class TestOAuthBodyLevelConfigId:
         async def get_config(path: str, default: object = None, **_: object) -> object:
             return copy.deepcopy(stored.get(path, default))
 
-        async def set_config(path: str, value: object) -> bool:
+        async def set_config(path: str, value: object, **_: object) -> bool:
             stored[path] = copy.deepcopy(value)
             return True
 
@@ -925,6 +959,7 @@ class TestOAuthBodyLevelConfigId:
         config_service = AsyncMock()
         config_service.get_config = AsyncMock(side_effect=get_config)
         config_service.set_config = AsyncMock(side_effect=set_config)
+        bridge_cas(config_service)
         req = _mock_request(
             body=body,
             is_admin=True,

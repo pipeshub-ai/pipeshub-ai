@@ -44,6 +44,7 @@ from app.utils.fetch_full_record import (
     UNAVAILABLE,
     _fetch_multiple_records_impl,
 )
+from app.utils.not_indexed import READABLE_ON_REQUEST, not_indexed_note
 from tests.support.record_access import InMemoryRecordAccess
 
 PR_ID = "6c1d3a52-2f0e-4c8e-9d7a-3b5f0e1a2c44"
@@ -245,7 +246,7 @@ class TestHttpRecordContent:
         with pytest.raises(HTTPException) as err:
             await self._content(graph)
 
-        assert err.value.status_code == 403
+        assert err.value.status_code == 404
         graph.get_record_by_id.assert_not_awaited()
 
     async def test_a_record_that_does_not_exist_is_still_refused(self) -> None:
@@ -257,7 +258,7 @@ class TestHttpRecordContent:
         with pytest.raises(HTTPException) as err:
             await self._content(graph)
 
-        assert err.value.status_code == 403
+        assert err.value.status_code == 404
         graph.get_record_by_id.assert_not_awaited()
 
     async def test_an_indexed_record_whose_content_will_not_load_is_not_found(self) -> None:
@@ -340,8 +341,9 @@ class TestFetchRecordToolParsesOnDemand:
         stack.enter_context(patch("app.utils.fetch_full_record.BlobStorage", MagicMock()))
         return stack
 
-    async def test_a_record_that_is_not_ready_in_time_says_it_is_being_prepared(self) -> None:
-        graph = _graph(status=ProgressStatus.QUEUED.value, typed=None)
+    @pytest.mark.parametrize("status", [ProgressStatus.QUEUED.value, ProgressStatus.AUTO_INDEX_OFF.value])
+    async def test_a_record_that_is_not_ready_in_time_says_it_is_being_prepared(self, status: str) -> None:
+        graph = _graph(status=status, typed=None)
         context, sender = self._asking(graph)
 
         with self._quick(0.05), patch("app.modules.pipeline.parse_now._get_producer", AsyncMock(return_value=sender)):
@@ -350,10 +352,13 @@ class TestFetchRecordToolParsesOnDemand:
             )
 
         sender.send_message.assert_awaited_once()
-        assert output.success is False
-        assert "being prepared" in output.error and "Content being prepared" in output.error
-        assert f"Name: {PR_NAME}" in output.error
-        assert "stays unindexed" not in output.error
+        # Not a failure: a parse can outlast many reads, and three failures in a row block the tool for the turn.
+        assert output.success is True
+        body = json.loads(output.data)
+        assert body["status"] == "index_not_ready" and body["records"][0]["recordId"] == PR_ID
+        assert body["records"][0]["waitedSeconds"] >= 0
+        assert "Content being prepared" in body["message"] and f"Name: {PR_NAME}" in body["message"]
+        assert "stays unindexed" not in body["message"] and "cannot be read" not in body["message"]
 
     async def test_a_record_that_becomes_ready_is_read_with_citations(self) -> None:
         queued = _doc(ProgressStatus.QUEUED.value) | {"contentRev": "rev-1"}
@@ -441,7 +446,18 @@ class TestLookupView:
 
         assert f"Name: {PR_NAME}" in text
         assert "exists, but its content is not indexed yet (status: AUTO_INDEX_OFF)" in text
-        # A read that cannot succeed is not offered.
+        # A read parses it now, so the read is offered and nothing says it cannot be read.
+        assert "fetch_record(record_ids=" in text
+        assert "cannot be read" not in text
+        assert "navigate(" in text
+
+    def test_a_match_no_read_can_parse_offers_no_read(self) -> None:
+        text = render_lookup_result(
+            LookupResult(matches=[_match(ProgressStatus.FILE_TYPE_NOT_SUPPORTED.value)], ambiguous=False,
+                         not_found_identifiers=[])
+        )
+
+        assert "its content cannot be read" in text
         assert "fetch_record" not in text
         assert "navigate(" in text
 
@@ -455,7 +471,7 @@ class TestLookupView:
 
 
 class TestNavigateView:
-    def test_an_unindexed_record_node_says_so_and_offers_no_read(self) -> None:
+    def test_an_unindexed_record_node_says_so_and_offers_the_read(self) -> None:
         view = NavigationView(
             current=NodeRef(id=PR_ID, name=PR_NAME, node_type="record", sub_type="PULL_REQUEST", is_record=True),
             breadcrumbs=[], rows=[], related=[], pagination=None,
@@ -466,7 +482,8 @@ class TestNavigateView:
         text = render_navigation_view(view, page=1)
 
         assert "exists, but its content is not indexed yet (status: AUTO_INDEX_OFF)" in text
-        assert "fetch_record" not in text
+        assert "fetch_record(record_ids=" in text
+        assert "cannot be read" not in text
 
     def test_without_a_context_block_the_header_still_says_so(self) -> None:
         """The typed record failed to load, so only the identity header shows."""
@@ -482,6 +499,31 @@ class TestNavigateView:
         assert f"URL: {PR_URL}" in text
         assert "exists, but its content is not indexed yet (status: AUTO_INDEX_OFF)" in text
         assert "Indexed:" not in text
+        assert "fetch_record(record_ids=" in text
+
+    def test_a_record_node_no_read_can_parse_offers_no_read(self) -> None:
+        view = NavigationView(
+            current=NodeRef(id=PR_ID, name=PR_NAME, node_type="record", sub_type="PULL_REQUEST", is_record=True),
+            breadcrumbs=[], rows=[], related=[], pagination=None,
+            web_url=PR_URL, indexing_status=ProgressStatus.PASSWORD_PROTECTED.value, connector="GITHUB",
+            context_block=_typed_pr().to_llm_context(),
+        )
+
+        text = render_navigation_view(view, page=1)
+
+        assert "password-protected" in text
+        assert "fetch_record" not in text
+
+    def test_a_folder_node_with_indexing_off_offers_no_read(self) -> None:
+        view = NavigationView(
+            current=NodeRef(id=PR_ID, name="Specs", node_type="folder", sub_type=None, is_record=True),
+            breadcrumbs=[], rows=[], related=[], pagination=None,
+            web_url=PR_URL, indexing_status=OFF, connector="CONFLUENCE",
+        )
+
+        text = render_navigation_view(view, page=1)
+
+        assert "it is a folder" in text
         assert "fetch_record" not in text
 
 
@@ -492,3 +534,45 @@ def test_a_password_protected_record_is_described_as_such() -> None:
 
     assert "password-protected" in note
     assert "status: PASSWORD_PROTECTED" in note
+
+
+@pytest.mark.parametrize("status", sorted(READABLE_ON_REQUEST))
+def test_where_a_record_is_listed_a_status_a_read_parses_is_called_readable(status: str) -> None:
+    """Told "cannot be read" in a search or lookup result, the model answered from the name or
+    from memory instead of reading the record, which a read would have parsed on the spot."""
+    note = not_indexed_note(status, listing=True)
+
+    assert f"(status: {status})" in note
+    assert "knowledgegraph__fetch_record" in note
+    assert "cannot be read" not in note
+
+
+@pytest.mark.parametrize("status", [
+    ProgressStatus.PASSWORD_PROTECTED.value, ProgressStatus.FILE_TYPE_NOT_SUPPORTED.value,
+    ProgressStatus.EMPTY.value, "FOLDER", "CHAT_CONTENT", None,
+])
+def test_where_a_record_is_listed_a_status_no_read_parses_still_cannot_be_read(status: str | None) -> None:
+    assert "its content cannot be read" in not_indexed_note(status, listing=True)
+
+
+def test_a_read_that_returned_no_content_still_says_it_cannot_be_read() -> None:
+    """The read paths (fetch_record, the REST content route) keep the plain note: the read was the attempt."""
+    assert "its content cannot be read" in not_indexed_note(OFF)
+    assert "being prepared" in not_indexed_note(OFF, preparing="waiting", listing=True)
+
+
+def test_the_note_and_the_on_demand_parse_agree_on_what_a_read_parses() -> None:
+    from app.modules.pipeline.parse_now import ELIGIBLE_STATUSES
+
+    assert ELIGIBLE_STATUSES == READABLE_ON_REQUEST
+
+
+def test_a_folder_found_by_lookup_offers_no_read() -> None:
+    from app.agents.actions.knowledge_graph.resolver import _record_to_match
+
+    folder = {"id": PR_ID, "recordName": "Specs", "indexingStatus": OFF, "isFile": False}
+    match = _record_to_match(folder, "Specs")
+    text = render_lookup_result(LookupResult(matches=[match], ambiguous=False, not_found_identifiers=[]))
+
+    assert "it is a folder" in text
+    assert "fetch_record" not in text

@@ -6,7 +6,6 @@ import asyncio
 import errno
 import os
 import tracemalloc
-from typing import TYPE_CHECKING
 
 import pytest
 from aiohttp import web
@@ -15,32 +14,14 @@ from app.services.messaging.consumer_concurrency import RequeueWithoutAttempt
 from app.services.messaging.spool_requeue import SpoolFullRequeue
 from app.utils import spool as sp
 from app.utils.api_call import ResponseTooLargeError
-from tests.unit.services.messaging.spool_support import MIB, serve, spool, spool_files  # noqa: F401
+from tests.unit.services.messaging.spool_support import (  # noqa: F401
+    MIB,
+    serve,
+    sized_handler,
+    spool,
+    spool_files,
+)
 from tests.unit.services.messaging.test_record_handler import _make_handler
-
-if TYPE_CHECKING:
-    from collections.abc import Awaitable, Callable
-
-CHUNK = b"x" * MIB
-
-
-def sized_handler(total: int, *, hits: list[int] | None = None, content_length: bool = True) -> Callable[[web.Request], Awaitable[web.StreamResponse]]:
-    async def handler(request: web.Request) -> web.StreamResponse:
-        if hits is not None:
-            hits.append(1)
-        response = web.StreamResponse()
-        if content_length:
-            response.content_length = total
-        await response.prepare(request)
-        left = total
-        while left > 0:
-            part = CHUNK[: min(left, MIB)]
-            await response.write(part)
-            left -= len(part)
-        await response.write_eof()
-        return response
-
-    return handler
 
 
 async def test_large_body_spools_small_body_stays_bytes(serve, spool) -> None:  # noqa: F811
@@ -207,13 +188,23 @@ async def test_budget_full_three_records(serve, spool, tmp_path, monkeypatch) ->
     """Room for two 300 KiB records: the third is queue time, the two complete, nothing loops or fails, and every
     reservation is back once the handles are released."""
     gate = asyncio.Event()
-    hits: list[int] = []
-    both_arrived = asyncio.Event()
+    both_granted = asyncio.Event()
+    granted: list[int] = []
+    loop = asyncio.get_running_loop()
+    real_reserve = spool.reserve
+
+    def note_granted(_n: int) -> None:
+        granted.append(1)
+        if len(granted) >= 2:
+            both_granted.set()
+
+    def reserve(nbytes: int) -> None:
+        real_reserve(nbytes)  # raises when refused: only a granted reservation is recorded
+        loop.call_soon_threadsafe(note_granted, nbytes)  # from the worker thread that took it
+
+    monkeypatch.setattr(spool, "reserve", reserve)
 
     async def held(request: web.Request) -> web.StreamResponse:
-        hits.append(1)
-        if len(hits) >= 2:
-            both_arrived.set()
         response = web.StreamResponse()
         response.content_length = 300 * 1024
         await response.prepare(request)
@@ -230,7 +221,7 @@ async def test_budget_full_three_records(serve, spool, tmp_path, monkeypatch) ->
     handler = _make_handler()
     first = asyncio.create_task(handler._download_from_signed_url(f"{base}/held", "r1", {}))
     second = asyncio.create_task(handler._download_from_signed_url(f"{base}/held", "r2", {}))
-    await asyncio.wait_for(both_arrived.wait(), 10)
+    await asyncio.wait_for(both_granted.wait(), 10)  # r3 starts only once two reservations hold the budget
     with pytest.raises(RequeueWithoutAttempt):
         await handler._download_from_signed_url(f"{base}/held", "r3", {})
     gate.set()

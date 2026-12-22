@@ -14,6 +14,7 @@ import pytest
 
 import app.modules.parsers.pdf.vlm_ocr_strategy as vlm_module
 from app.config.constants.ai_models import OCRProvider
+from app.exceptions.indexing_exceptions import MultimodalModelNotConfiguredError
 from app.modules.parsers.csv.csv_parser import CSVParser
 from app.modules.parsers.excel.excel_parser import ExcelParser
 from app.modules.parsers.pdf.ocr_handler import OCRHandler
@@ -66,6 +67,18 @@ async def test_a_failed_excel_table_summary_falls_back_with_one_text_free_line(c
     assert summary == fallback_table_summary(["name"], 1)
     assert failure_line(caplog.records, "table_summary.failed", error_class, level, *SENTINELS)["parser"] == "excel"
     assert_text_free(caplog.records, *SENTINELS)
+
+
+async def test_a_refused_key_alerts_once_and_its_repeated_table_summaries_warn(caplog) -> None:
+    caplog.set_level(logging.DEBUG)
+    parser = CSVParser(config_service=None)
+    parser._call_llm = AsyncMock(side_effect=[openai_error(401), openai_error(401)])  # one error per call, as in use
+
+    for _ in range(2):
+        await parser.get_table_summary(MagicMock(), [{"name": "a"}])
+
+    lines = [r for r in caplog.records if r.getMessage() == "table_summary.failed"]
+    assert [(r.error_class, r.levelno) for r in lines] == [("misconfigured", logging.ERROR), ("misconfigured", logging.WARNING)]
 
 
 def _vlm(monkeypatch: pytest.MonkeyPatch, invoke: AsyncMock, pages: int = 1) -> VLMOCRStrategy:
@@ -135,4 +148,17 @@ async def test_the_ocr_handler_re_raises_without_a_line_of_its_own(caplog) -> No
 
     assert raised.value is error
     assert not [r for r in caplog.records if r.name == "test.ocr_handler" and r.levelno >= logging.WARNING]
+    assert_text_free(caplog.records, *SENTINELS)
+
+
+async def test_a_failed_indexing_role_lookup_is_logged_before_the_scan(caplog, monkeypatch) -> None:
+    caplog.set_level(logging.DEBUG)
+    monkeypatch.setattr(vlm_module, "get_llm_for_role", AsyncMock(side_effect=openai_error(401)))
+    monkeypatch.setattr(vlm_module, "load_ai_models", AsyncMock(return_value={}))
+    strategy = VLMOCRStrategy(logging.getLogger("test.vlm"), MagicMock())
+
+    with pytest.raises(MultimodalModelNotConfiguredError):
+        await strategy._get_multimodal_llm()
+
+    failure_line(caplog.records, "vlm_ocr.indexing_role_unresolved", "misconfigured", logging.WARNING, *SENTINELS)
     assert_text_free(caplog.records, *SENTINELS)

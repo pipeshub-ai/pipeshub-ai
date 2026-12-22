@@ -1,6 +1,7 @@
 /**
  * An engine the server has no image for (`engine_unavailable`) is not a setting anyone can turn on in AI settings:
- * the picker says so and names the command its operator runs, so the person reading it can act or pass it on.
+ * the admin's picker says so and names the command its operator runs (from a server without the setup checks; with
+ * them, the checklist does). A member reads no command.
  */
 import React from 'react';
 import { afterEach, beforeAll, describe, expect, it } from 'vitest';
@@ -14,7 +15,10 @@ beforeAll(async () => {
 });
 afterEach(() => cleanup());
 
-const select = (engines: Array<{ kind: string; available: boolean; reason: string | null }>) =>
+const select = (
+  engines: Array<{ kind: string; available: boolean; reason: string | null }>,
+  audience: 'admin' | 'member' = 'admin',
+) =>
   render(
     <Theme>
       <CodingEngineSelect
@@ -24,6 +28,7 @@ const select = (engines: Array<{ kind: string; available: boolean; reason: strin
         leading={[{ value: 'none', label: 'None' }]}
         engines={engines as never}
         onChange={() => {}}
+        audience={audience}
       />
     </Theme>,
   );

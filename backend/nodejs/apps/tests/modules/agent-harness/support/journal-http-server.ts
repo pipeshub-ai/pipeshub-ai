@@ -289,6 +289,8 @@ const newWorld = (): World => {
     access: new SharedCitationService(null),
     runs: world.store,
     actors: scheduleActors,
+    // ADR-MEM-04: a run's forget is made only from its person's approval journaled in the run.
+    journal: world.service,
     now: () => world.now,
   });
   return world;

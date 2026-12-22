@@ -130,6 +130,7 @@ async def test_a_local_embedding_server_is_not_repeated_by_the_entity_store() ->
     local = AsyncMock(spec=EmbeddingServerEmbeddings)
     local.embed_documents = lambda texts: (_ for _ in ()).throw(_error(503))
     store = EntityVectorStore.__new__(EntityVectorStore)
+    store._index_ensures, store._drops, store._pending_placement = {}, 0, {}
     store._dense_embeddings = local
     calls = 0
 
@@ -172,6 +173,69 @@ async def test_the_failed_requests_of_the_batch_loop_are_charged_to_the_jobs_sen
         result, _sleep = await _run(vs, EmbeddingGateway(retry_budget=RetryBudget()))
     assert isinstance(result, EmbeddingError) and Counting.calls == 3
     assert meter.failed == 3
+
+
+class _Metered:
+    """An embedder whose requests pass the stage job's send allowance as a hooked client's do: a request the allowance
+    refuses never leaves, and the SDK reports it as a connection error with the refusal as its cause. A request that
+    leaves is answered from ``answers`` (a 503 once they run out)."""
+
+    def __init__(self, *answers: object) -> None:
+        self.answers = list(answers)
+        self.calls = 0
+        self.sent = 0
+
+    async def aembed_documents(self, texts: list[str]) -> list[list[float]]:
+        from app.services.llm_gateway import wire
+
+        self.calls += 1
+        try:
+            wire.admit_request()
+        except wire.SendAllowanceSpent as spent:
+            raise openai.APIConnectionError(request=httpx.Request("POST", "http://x/v1/embeddings")) from spent
+        wire.note_request_sent()
+        self.sent += 1
+        answer = self.answers.pop(0) if self.answers else _error(503)
+        if isinstance(answer, BaseException):
+            wire.note_response(503)
+            raise answer
+        return answer  # type: ignore[return-value]
+
+
+async def test_a_request_refused_by_the_jobs_send_allowance_is_not_retried() -> None:
+    """The job has no failed sends left before the batch: its request is refused before it leaves. Retrying cannot help
+    (every attempt of the run is refused the same way), so the refusal is raised at once, as it is, with no wait and no
+    retry-budget token spent."""
+    from app.services.llm_gateway import wire
+
+    vs = _make_vectorstore()
+    vs.embedding_provider = "openAI"
+    vs.dense_embeddings = _Metered([[0.1]])
+    budget = RetryBudget()
+    before = budget.tokens
+    meter = wire.SendMeter(allowance=0)
+    with wire.metered(meter):
+        result, sleep = await _run(vs, EmbeddingGateway(retry_budget=budget))
+    assert isinstance(result, openai.APIConnectionError) and wire.refused_by_allowance(result)
+    assert (vs.dense_embeddings.calls, vs.dense_embeddings.sent) == (1, 0)
+    sleep.assert_not_awaited()
+    assert budget.tokens == before and meter.failed == 0
+
+
+async def test_a_failed_send_that_spends_the_allowance_ends_the_batch_at_the_refusal() -> None:
+    """One real failure is the run's one failed send; the retry is then refused before it leaves. The loop stops there
+    and raises the refusal, not an ``EmbeddingError`` after a third attempt that would be refused too."""
+    from app.services.llm_gateway import wire
+
+    vs = _make_vectorstore()
+    vs.embedding_provider = "openAI"
+    vs.dense_embeddings = _Metered(_error(503), [[0.1]])
+    meter = wire.SendMeter(allowance=1)
+    with wire.metered(meter):
+        result, sleep = await _run(vs, EmbeddingGateway(retry_budget=RetryBudget()))
+    assert wire.refused_by_allowance(result) and not isinstance(result, EmbeddingError)
+    assert (vs.dense_embeddings.calls, vs.dense_embeddings.sent) == (2, 1)
+    assert sleep.await_count == 1 and meter.failed == 1
 
 
 async def test_a_cancelled_attempt_charges_what_it_sent() -> None:
@@ -246,6 +310,8 @@ async def test_an_entity_query_embedding_is_repeated_by_the_gateway_on_a_transie
             return [0.5, 0.5]
 
     store = EntityVectorStore.__new__(EntityVectorStore)
+
+    store._index_ensures, store._drops, store._pending_placement = {}, 0, {}
     store._dense_embeddings = Remote()
     store._query_vector_cache = OrderedDict()
     store._generation = 0

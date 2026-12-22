@@ -7,6 +7,7 @@ update_connector_instance_name.
 import asyncio
 import base64
 import json
+import logging
 import os
 import tempfile
 from types import SimpleNamespace
@@ -39,6 +40,8 @@ from app.connectors.api.router import (
 )
 from app.connectors.core.registry.connector_builder import ConnectorScope
 from app.models.entities import RecordType
+from app.utils.user_messages import action_failed, not_found
+from tests.support.log_capture import logged_line
 from tests.support.record_access import InMemoryRecordAccess
 
 # ============================================================================
@@ -128,6 +131,15 @@ class TestGetMimeTypeFromRecord:
     def test_returns_stored_mime_type(self):
         record = _mock_record(mime_type="text/plain")
         assert get_mime_type_from_record(record) == "text/plain"
+
+    def test_a_folded_stored_type_keeps_its_charset_only(self) -> None:
+        record = _mock_record(mime_type="text/plain;\r\n name=a.txt; charset=iso-8859-1")
+        assert get_mime_type_from_record(record) == "text/plain; charset=iso-8859-1"
+
+    def test_a_stored_type_that_is_not_text_falls_back_to_the_name(self) -> None:
+        # A record whose mime_type is unset on a mock, or not a string, never raises.
+        record = _mock_record(mime_type=MagicMock(), record_name="book.epub")
+        assert get_mime_type_from_record(record) == "application/epub+zip"
 
     def test_fallback_to_guess_from_record_name(self):
         record = _mock_record(mime_type=None, record_name="slides.pptx")
@@ -802,7 +814,9 @@ _TEAM_CONNECTOR = "app.connectors.sources.google.drive.team.connector"
 
 
 def _make_stream_connector():
-    from app.connectors.sources.google.drive.team.connector import GoogleDriveTeamConnector
+    from app.connectors.sources.google.drive.team.connector import (
+        GoogleDriveTeamConnector,
+    )
 
     conn = object.__new__(GoogleDriveTeamConnector)
     conn.logger = MagicMock()
@@ -1131,7 +1145,10 @@ class TestGetRecordById:
     """Tests for get_record_by_id route handler."""
 
     async def test_success(self):
-        from app.connectors.api.router import get_record_by_id
+        from app.connectors.api.router import (
+            RECORD_FIELDS_ANSWERED_AS_NULL,
+            get_record_by_id,
+        )
 
         gp = AsyncMock()
         access = InMemoryRecordAccess().readable("user-1", "org-1", "rec-1")
@@ -1142,8 +1159,13 @@ class TestGetRecordById:
         request = _mock_request(container=container)
 
         result = await get_record_by_id("rec-1", request, gp)
+        details = await access.check_record_access_with_details("user-1", "org-1", "rec-1")
         # No revision on the record, so no stage states.
-        assert result == {**await access.check_record_access_with_details("user-1", "org-1", "rec-1"), "stageStates": []}
+        assert result == {
+            **details,
+            "record": {**dict.fromkeys(RECORD_FIELDS_ANSWERED_AS_NULL), **details["record"]},
+            "stageStates": [],
+        }
 
     async def test_the_record_leaves_out_internal_bookkeeping(self) -> None:
         """The response schema rejects fields it does not list, and these are
@@ -1245,6 +1267,28 @@ class TestDeleteRecord:
             result = await delete_record("rec-1", request, gp, kafka)
         assert result["success"] is True
         kafka.publish_event.assert_called_once()
+
+    async def test_a_never_indexed_file_takes_its_title_point_with_it(self) -> None:
+        """No virtual record means no deleteRecord, which is what removes the title point of an indexed one."""
+        from app.connectors.api.router import delete_record
+        from app.services.messaging.config import Topic
+
+        container = MagicMock()
+        container.logger = MagicMock(return_value=MagicMock())
+        for event_data, titles in ((None, 1), ({"eventType": "deleteRecord", "topic": "record-events", "payload": {"recordId": "rec-1"}}, 0)):
+            gp = AsyncMock()
+            InMemoryRecordAccess().readable("user-1", "org-1", "rec-1", origin="UPLOAD").serve(gp)
+            gp.delete_record = AsyncMock(return_value={"success": True, "eventData": event_data, "connectorId": "kb-1"})
+            kafka = AsyncMock()
+            kafka.publish_event = AsyncMock()
+            kafka.publish_events = AsyncMock(return_value=[True])
+            result = await delete_record("rec-1", _mock_request(container=container), gp, kafka)
+            assert result["success"] is True
+            assert kafka.publish_events.await_count == titles
+            if titles:
+                topic, events = kafka.publish_events.await_args.args
+                assert topic == Topic.RECORD_TITLE_EVENTS.value
+                assert [e["payload"]["recordId"] for e in events] == ["rec-1"]
 
     async def test_failure_raises_with_code(self):
         from app.connectors.api.router import delete_record
@@ -2072,6 +2116,7 @@ class TestUpdateConnectorInstanceName:
         with pytest.raises(HTTPException) as exc_info:
             await update_connector_instance_name("c1", request, gp)
         assert exc_info.value.status_code == HttpStatusCode.NOT_FOUND.value
+        assert exc_info.value.detail == not_found("This connector")
 
     async def test_team_scope_non_admin_raises_403(self):
         from app.connectors.api.router import update_connector_instance_name
@@ -2116,7 +2161,7 @@ class TestUpdateConnectorInstanceName:
             await update_connector_instance_name("c1", request, gp)
         assert exc_info.value.status_code == HttpStatusCode.UNAUTHORIZED.value
 
-    async def test_update_failure_raises_500(self):
+    async def test_update_of_a_gone_connector_answers_404(self):
         from app.connectors.api.router import update_connector_instance_name
 
         registry = AsyncMock()
@@ -2141,7 +2186,8 @@ class TestUpdateConnectorInstanceName:
         with patch("app.connectors.api.router.check_beta_connector_access", new_callable=AsyncMock):
             with pytest.raises(HTTPException) as exc_info:
                 await update_connector_instance_name("c1", request, gp)
-        assert exc_info.value.status_code == HttpStatusCode.INTERNAL_SERVER_ERROR.value
+        assert exc_info.value.status_code == HttpStatusCode.NOT_FOUND.value
+        assert exc_info.value.detail == not_found("This connector")
 
     async def test_name_uniqueness_validation_error_raises_400(self):
         from app.connectors.api.router import update_connector_instance_name
@@ -2503,7 +2549,7 @@ class TestConvertBufferToPdfStream:
         with pytest.raises(HTTPException) as exc_info:
             await convert_buffer_to_pdf_stream(12345, "doc.pptx", "pptx")
         assert exc_info.value.status_code == HttpStatusCode.INTERNAL_SERVER_ERROR.value
-        assert "Unsupported buffer type" in exc_info.value.detail
+        assert exc_info.value.detail == action_failed("open this file")
 
     async def test_response_with_empty_body_raises(self):
         from app.connectors.api.router import convert_buffer_to_pdf_stream
@@ -3175,8 +3221,105 @@ class TestStreamRecordInternal:
 # ============================================================================
 
 
+class TestFailureLevelFollowsTheAnswer:
+    """A source or storage failure is logged at the level of the answer it becomes: a 4xx never alerts."""
+
+    async def test_a_source_refusal_streams_a_4xx_at_warning(self, caplog: pytest.LogCaptureFixture) -> None:
+        from app.connectors.api import router as router_module
+        from app.connectors.api.router import _invoke_connector_stream
+
+        class RefreshTokenInvalidError(Exception):
+            pass
+
+        connector = MagicMock()
+        connector.display_name = "Drive"
+        connector.stream_record = AsyncMock(side_effect=RefreshTokenInvalidError("refresh token revoked"))
+        with patch.object(router_module, "logger", logging.getLogger("test.stream")), \
+                caplog.at_level(logging.DEBUG, logger="test.stream"), pytest.raises(HTTPException) as exc_info:
+            await _invoke_connector_stream(connector, _mock_record())
+        assert exc_info.value.status_code == HttpStatusCode.CONFLICT.value
+        assert [r for r in caplog.records if r.levelno >= logging.ERROR] == []
+        logged_line(caplog.records, logging.WARNING, "refresh token revoked")
+
+    async def test_our_own_stream_failure_still_alerts(self, caplog: pytest.LogCaptureFixture) -> None:
+        from app.connectors.api import router as router_module
+        from app.connectors.api.router import _invoke_connector_stream
+
+        connector = MagicMock()
+        connector.display_name = "Drive"
+        connector.stream_record = AsyncMock(side_effect=RuntimeError("bug"))
+        with patch.object(router_module, "logger", logging.getLogger("test.stream")), \
+                caplog.at_level(logging.DEBUG, logger="test.stream"), pytest.raises(HTTPException) as exc_info:
+            await _invoke_connector_stream(connector, _mock_record())
+        assert exc_info.value.status_code >= HttpStatusCode.INTERNAL_SERVER_ERROR.value
+        assert logged_line(caplog.records, logging.ERROR, "bug").exc_info is not None
+
+    async def test_a_file_gone_from_storage_on_conversion_is_404_at_warning(self, caplog: pytest.LogCaptureFixture) -> None:
+        from app.connectors.api import router as router_module
+        from app.connectors.api.router import _stream_artifact_from_storage
+        from app.utils.api_call import ApiCallError
+
+        record = MagicMock()
+        record.external_record_id = "ext-1"
+        record.mime_type = "application/vnd.ms-powerpoint"
+        cs = AsyncMock()
+        cs.get_config = AsyncMock(return_value={"storage": {"endpoint": "http://store"}})
+        gone = AsyncMock(side_effect=ApiCallError("not found", status_code=404))
+        with patch.object(router_module, "logger", logging.getLogger("test.convert")), \
+                patch.object(router_module, "generate_jwt", AsyncMock(return_value="tok")), \
+                patch.object(router_module, "make_api_call", gone), \
+                patch.object(router_module, "get_pdf_conversion_info", return_value=(True, "slides.pptx", ".pptx")), \
+                caplog.at_level(logging.DEBUG, logger="test.convert"), pytest.raises(HTTPException) as exc_info:
+            await _stream_artifact_from_storage(record, "o1", cs, convert_to="application/pdf")
+        assert exc_info.value.status_code == HttpStatusCode.NOT_FOUND.value
+        assert [r for r in caplog.records if r.levelno >= logging.ERROR] == []
+        logged_line(caplog.records, logging.WARNING, "Failed to fetch artifact buffer")
+
+    def test_a_file_over_its_size_cap_is_413_at_warning(self, caplog: pytest.LogCaptureFixture) -> None:
+        from app.connectors.api import router as router_module
+        from app.connectors.api.router import _log_by_answer, _relay_failure
+        from app.utils.api_call import ResponseTooLargeError
+
+        with patch.object(router_module, "logger", logging.getLogger("test.relay")), \
+                caplog.at_level(logging.DEBUG, logger="test.relay"):
+            try:
+                raise ResponseTooLargeError(1024)
+            except ResponseTooLargeError as e:
+                err = _relay_failure(e)
+                _log_by_answer(err, "Failed to fetch KB buffer for record %s: %s", "rec-1", str(e))
+        assert err.status_code == HttpStatusCode.PAYLOAD_TOO_LARGE.value
+        assert [r for r in caplog.records if r.levelno >= logging.ERROR] == []
+        logged_line(caplog.records, logging.WARNING, "larger than 1024 bytes")
+
+
 class TestDownloadFile:
     """Tests for download_file route handler."""
+
+    @pytest.mark.parametrize("status", [401, 400])
+    async def test_a_refused_link_never_logs_an_error(self, status: int, caplog: pytest.LogCaptureFixture) -> None:
+        from app.connectors.api import router as router_module
+        from app.connectors.api.router import download_file
+
+        handler = MagicMock()
+        handler.validate_token = MagicMock(side_effect=HTTPException(status_code=status, detail="Invalid or expired token"))
+
+        with patch.object(router_module, "logger", logging.getLogger("test.download_file")), \
+                caplog.at_level(logging.DEBUG, logger="test.download_file"), pytest.raises(HTTPException) as exc_info:
+            await download_file(_mock_request(), "org-1", "rec-1", "drive", "tok", handler, AsyncMock())
+        assert exc_info.value.status_code == status
+        assert [r for r in caplog.records if r.levelno >= logging.ERROR] == []
+        logged_line(caplog.records, logging.WARNING, "Invalid or expired token")
+
+    async def test_our_own_failure_still_logs_an_error(self) -> None:
+        from app.connectors.api import router as router_module
+        from app.connectors.api.router import download_file
+
+        handler = MagicMock()
+        handler.validate_token = MagicMock(side_effect=HTTPException(status_code=500, detail="Error validating token"))
+
+        with patch.object(router_module, "logger") as logger, pytest.raises(HTTPException):
+            await download_file(_mock_request(), "org-1", "rec-1", "drive", "tok", handler, AsyncMock())
+        assert [c.args[0] for c in logger.log.call_args_list] == [logging.ERROR]
 
     async def test_token_mismatch_raises_401(self):
         from app.connectors.api.router import download_file
@@ -3504,7 +3647,7 @@ class TestStreamRecord:
             await stream_record(request, "rec-1", convertTo=None, version=None, graph_provider=gp, config_service=config_service)
         assert exc_info.value.status_code == HttpStatusCode.NOT_FOUND.value
 
-    async def test_no_access_raises_403(self):
+    async def test_no_access_raises_404(self) -> None:
         from app.connectors.api.router import stream_record
 
         record = _mock_record()
@@ -3521,7 +3664,7 @@ class TestStreamRecord:
 
         with pytest.raises(HTTPException) as exc_info:
             await stream_record(request, "rec-1", convertTo=None, version=None, graph_provider=gp, config_service=config_service)
-        assert exc_info.value.status_code == HttpStatusCode.FORBIDDEN.value
+        assert exc_info.value.status_code == HttpStatusCode.NOT_FOUND.value
 
     async def test_connector_instance_not_found_raises_404(self):
         from app.connectors.api.router import stream_record

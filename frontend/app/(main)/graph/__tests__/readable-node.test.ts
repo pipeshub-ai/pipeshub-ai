@@ -5,16 +5,18 @@ vi.mock('@/lib/api', async () => {
   return { apiClient: {}, ErrorType };
 });
 vi.mock('@/lib/i18n', () => ({
-  i18n: { t: (_key: string, v: { kind: string; file: string }) => `${v.kind} in ${v.file}` },
+  i18n: { t: (key: string, v: { kind?: string; file: string }) => (key === 'graph.ui.topLevelNode' ? `${v.file} · top level` : `${v.kind} in ${v.file}`) },
 }));
 
 import { ErrorType, type ProcessedError } from '@/lib/api/api-error';
 import { pageHandlesFailure, readableNode } from '../api';
 
 describe('readableNode', () => {
-  it('names an imports block by its file instead of its hash', () => {
+  it("names an imports block by the file that imports, and loose statements as the file's top level", () => {
     const n = { id: 'block:1', kind: 'imports', label: 'imports:@38ce6710', file: 'backend/db/versions/0003_rls.py' };
-    expect(readableNode(n).label).toBe('imports in 0003_rls.py');
+    expect(readableNode(n).label).toBe('0003_rls.py');
+    const s = { id: 'block:4', kind: 'statements', label: 'statements:@9', file: 'vs/base/browser/ui/sash/sash.ts' };
+    expect(readableNode(s).label).toBe('sash.ts · top level');
   });
   it('leaves a definition and a filler block without a file alone', () => {
     const fn = { id: 'block:2', kind: 'function', label: 'run_sql', file: 'a/b.py' };

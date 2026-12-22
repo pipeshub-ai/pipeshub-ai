@@ -190,6 +190,61 @@ class TestFinalize:
         assert graph.update_node.await_args.args[2]["status"] == AppStatus.IDLE.value
 
     @pytest.mark.asyncio
+    async def test_a_graph_outage_at_the_end_of_a_run_is_not_read_as_a_delete(self) -> None:
+        """A store that cannot be reached answered None, the run skipped IDLE as if the
+        connector were being deleted, and it stayed FULL_SYNCING until a restart."""
+        graph = AsyncMock()
+        graph.get_document = AsyncMock(
+            side_effect=[ConnectionError("graph down"), ConnectionError("graph down"),
+                         {"id": "c1", "status": AppStatus.FULL_SYNCING.value},
+                         {"id": "c1", "status": AppStatus.FULL_SYNCING.value}],
+        )
+        graph.update_node = AsyncMock(side_effect=[ConnectionError("graph down"), True])
+        with patch.object(sync_runner, "_IDLE_WRITE_RETRY_DELAYS_S", (0, 0, 0, 0)), \
+                patch.object(sync_runner, "drain_queued_syncs", AsyncMock(return_value=[])):
+            await sync_runner._finalize(graph, LOG, "c1", None, None)
+        assert all(c.kwargs.get("raise_on_error") is True for c in graph.get_document.await_args_list)
+        assert graph.update_node.await_count == 2
+        assert graph.update_node.await_args.args[2]["status"] == AppStatus.IDLE.value
+        graph.batch_upsert_nodes.assert_not_awaited()
+
+    @pytest.mark.asyncio
+    async def test_the_idle_retry_stops_once_the_lease_is_lost(self) -> None:
+        graph = AsyncMock()
+        graph.get_document = AsyncMock(side_effect=ConnectionError("graph down"))
+        lease = MagicMock()
+        lease.lost = asyncio.Event()
+
+        async def lose(_delay: float) -> None:
+            lease.lost.set()
+
+        with patch.object(sync_runner, "_IDLE_WRITE_RETRY_DELAYS_S", (0, 0, 0)), \
+                patch.object(sync_runner.asyncio, "sleep", side_effect=lose), \
+                patch.object(sync_runner, "drain_queued_syncs", AsyncMock(return_value=[])):
+            await sync_runner._write_idle(graph, LOG, "c1", lease, None, {"status": AppStatus.IDLE.value})
+        assert graph.get_document.await_count == 1
+        graph.update_node.assert_not_awaited()
+
+    @pytest.mark.asyncio
+    async def test_the_idle_write_is_not_stored_when_no_app_matched(self) -> None:
+        graph = AsyncMock()
+        graph.get_document = AsyncMock(return_value={"status": AppStatus.SYNCING.value})
+        graph.update_node = AsyncMock(return_value=False)
+        with patch("app.services.cache.invalidation_hooks.notify_principals_changed", AsyncMock()):
+            stored = await sync_runner._write_idle(graph, LOG, "c1", None, None, {"status": AppStatus.IDLE.value})
+        assert stored is False
+
+    @pytest.mark.asyncio
+    async def test_the_idle_retry_gives_up_after_its_attempts(self) -> None:
+        graph = AsyncMock()
+        graph.get_document = AsyncMock(side_effect=ConnectionError("graph down"))
+        with patch.object(sync_runner, "_IDLE_WRITE_RETRY_DELAYS_S", (0, 0)), \
+                patch.object(sync_runner, "drain_queued_syncs", AsyncMock(return_value=[])):
+            await sync_runner._finalize(graph, LOG, "c1", None, None)
+        assert graph.get_document.await_count == 3
+        graph.update_node.assert_not_awaited()
+
+    @pytest.mark.asyncio
     async def test_the_queue_is_drained_before_a_self_reissue(self) -> None:
         """Re-issuing first handed the freed slot straight back to the same
         connector; one whose schedule is shorter than its sync held it forever."""

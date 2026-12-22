@@ -1,12 +1,19 @@
 'use client';
 
+import { FormFieldsSkeleton } from '@/app/components/data-display/page-skeletons';
 import { useRouter } from 'next/navigation';
 import { useTranslation } from 'react-i18next';
+import { useLingeringValue } from '@/lib/hooks/use-lingering-value';
 import { Flex, Tabs, Box, Button, Text } from '@radix-ui/themes';
 import React, { useEffect, useCallback, useRef, useState } from 'react';
 import { ConnectorIcon, MaterialIcon } from '@/app/components/ui';
 import { getUserFacingErrorMessage } from '@/lib/api/api-error';
-import { LottieLoader } from '@/app/components/ui/lottie-loader';
+import {
+  claimStoredSettingsError,
+  storedSettingsMessageKey,
+  type StoredSettingsErrorKind,
+} from '@/lib/api/stored-settings-error';
+import { StoredSettingsBanner, StoredSettingsReplacingNote } from '@/app/components/stored-settings-banner';
 import {
   WorkspaceRightPanel,
   useWorkspaceRightPanelBodyRefresh,
@@ -15,6 +22,7 @@ import {
 import { ConfirmationDialog } from '@/app/(main)/workspace/components/confirmation-dialog';
 import { DisableFirstDialog } from './disable-first-dialog';
 import { AuthenticateTab } from './authenticate-tab';
+import { AnimatedTabsList } from '@/app/components/ui/animated-tabs-list';
 import { AuthorizeTab } from './authorize-tab';
 import { ConfigureTab } from './configure-tab';
 import { SelectRecordsPage } from './select-records-page';
@@ -30,6 +38,7 @@ import {
   resolveOAuthFieldVisibility,
 } from '../utils/auth-helpers';
 import { trimAuthPayloadForApi, trimConnectorConfig, stripLinkedOAuthAppCredentials } from '../utils/trim-config';
+import { withServerReason } from '../utils/failure-messages';
 import { collectSyncCustomFieldErrors, syncCustomFieldErrorMessage } from '../utils/sync-custom-fields-validation';
 import { connectorTypeKey, localizeSyncField } from '../utils/localize-sync-field';
 import {
@@ -96,6 +105,21 @@ export function ConnectorPanel() {
   const mayEditLinkedOAuthApp = useCanEditLinkedOAuthApp();
   const isProfileInitialized = useUserStore(selectIsProfileInitialized);
   const addToast = useToastStore((s) => s.addToast);
+  // Stored connector settings that cannot be read (SECRET_KEY) or were changed by someone else. Saving over an
+  // unreadable value is disabled; the banner says why.
+  const [storedSettingsError, setStoredSettingsError] = useState<StoredSettingsErrorKind | null>(null);
+  // Set by the banner's "Replace stored settings": the form opens empty (as for a new connector), every secret field
+  // is required, and the auth save is sent as an explicit replacement.
+  const [replacing, setReplacing] = useState(false);
+  const storedSettingsMessage = useCallback(
+    (err: unknown): string | null => {
+      const kind = claimStoredSettingsError(err);
+      if (!kind) return null;
+      setStoredSettingsError(kind);
+      return t(storedSettingsMessageKey(kind));
+    },
+    [t],
+  );
   const {
     isPanelOpen,
     panelConnector,
@@ -119,6 +143,7 @@ export function ConnectorPanel() {
     setPanelActiveTab,
     setSchemaAndConfig,
     setIsLoadingSchema,
+    setSelectedAuthType,
     setIsLoadingConfig,
     setSchemaError,
     setInstanceName,
@@ -150,6 +175,8 @@ export function ConnectorPanel() {
     connectorId: string;
     auth: Record<string, unknown>;
   } | null>(null);
+  // Stays a moment after it clears, so the dialog closes with its animation.
+  const { value: shownAuthAwaitingDisable, open: authAwaitingDisableOpen } = useLingeringValue(authAwaitingDisable);
   /** Counts edit-mode auth saves, so only the latest one clears the saving state. */
   const authSaveGenRef = useRef(0);
   /**
@@ -222,6 +249,8 @@ export function ConnectorPanel() {
   const connectorTypeName = registryConnectors.find((c) => c.type === connectorType)?.name ?? connectorName;
 
   const prevPanelTabRef = useRef<PanelTab | null>(null);
+  // Only the latest refresh may apply its data or end the loading state.
+  const refreshSeqRef = useRef(0);
   /** Bumped when the panel open-fetch effect re-runs or the drawer closes so stale requests cannot flip loaders. */
   const panelOpenFetchGen = useRef(0);
 
@@ -233,6 +262,8 @@ export function ConnectorPanel() {
     }
 
     const gen = ++panelOpenFetchGen.current;
+    setStoredSettingsError(null);
+    setReplacing(false);
     const instanceKey = panelConnectorId ?? '';
 
     const fetchData = async () => {
@@ -271,6 +302,8 @@ export function ConnectorPanel() {
         if (s.panelConnector?.type !== connectorType || (s.panelConnectorId ?? '') !== instanceKey) {
           return;
         }
+        const kind = claimStoredSettingsError(err);
+        if (kind) setStoredSettingsError(kind);
         const message = getUserFacingErrorMessage(err, 'We couldn\'t load this connector\'s settings. Please try again in a moment.');
         setSchemaError(message);
       } finally {
@@ -324,12 +357,14 @@ export function ConnectorPanel() {
     const id = useConnectorsStore.getState().panelConnectorId;
     const type = useConnectorsStore.getState().panelConnector?.type;
     if (!id || !type) return;
+    const seq = ++refreshSeqRef.current;
     try {
       setIsLoadingConfig(true);
       const [schemaRes, configRes] = await Promise.all([
         ConnectorsApi.getConnectorSchema(type),
         ConnectorsApi.getConnectorConfig(id),
       ]);
+      if (seq !== refreshSeqRef.current) return;
       const s = useConnectorsStore.getState();
       if (s.panelConnectorId !== id || s.panelConnector?.type !== type) return;
       setSchemaAndConfig(schemaRes.schema, configRes);
@@ -337,7 +372,7 @@ export function ConnectorPanel() {
       // leave existing form; user can retry
     } finally {
       const s = useConnectorsStore.getState();
-      if (s.panelConnectorId === id && s.panelConnector?.type === type) {
+      if (seq === refreshSeqRef.current && s.panelConnectorId === id && s.panelConnector?.type === type) {
         setIsLoadingConfig(false);
       }
     }
@@ -475,6 +510,16 @@ export function ConnectorPanel() {
       (f) => t('workspace.actions.validation.fieldMustBeTrue', { field: f.displayName }),
       (f, error) => t(`workspace.actions.validation.${error}`, { field: f.displayName })
     );
+    if (replacing) {
+      // The old secret values cannot be read, so each required one has to be entered again. Optional secrets stay
+      // optional: the server requires exactly the registry schema's required secret fields.
+      for (const f of vFields) {
+        const value = formData.auth[f.name];
+        if (f.isSecret && f.required && !fieldErrs[f.name] && !(typeof value === 'string' && value.trim() !== '')) {
+          fieldErrs[f.name] = t('storedSettings.replaceRequired');
+        }
+      }
+    }
     if (Object.keys(fieldErrs).length > 0) {
       mergeFormErrors(fieldErrs);
       const first = Object.keys(fieldErrs)[0];
@@ -499,6 +544,7 @@ export function ConnectorPanel() {
     mayEnterOAuthClient,
     isCreateMode,
     instanceName,
+    replacing,
     mergeFormErrors,
     setInstanceNameError,
     setSaveError,
@@ -567,8 +613,13 @@ export function ConnectorPanel() {
           connectorScope: selectedScope,
         },
         baseUrl: browserOAuthBaseUrl(),
+        ...(replacing ? { replaceUnreadable: true } : {}),
       });
 
+      if (replacing) {
+        setReplacing(false);
+        setStoredSettingsError(null);
+      }
       if (!isStillOpen()) {
         return;
       }
@@ -603,7 +654,7 @@ export function ConnectorPanel() {
       }
     } catch (err: unknown) {
       if (isStillOpen()) {
-        setSaveError(getUserFacingErrorMessage(err, t('workspace.connectors.toasts.authSaveError')));
+        setSaveError(storedSettingsMessage(err) ?? getUserFacingErrorMessage(err, t('workspace.connectors.toasts.authSaveError')));
       }
     } finally {
       if (authSaveGenRef.current === saveGen) {
@@ -619,6 +670,7 @@ export function ConnectorPanel() {
     setPanelActiveTab,
     setIsSavingAuth,
     setSaveError,
+    replacing,
     t,
   ]);
 
@@ -661,12 +713,17 @@ export function ConnectorPanel() {
             },
           },
           baseUrl: browserOAuthBaseUrl(),
+          ...(replacing ? { replaceUnreadable: true } : {}),
         })) as {
           connector?: { connectorId?: string };
           _key?: string;
           connectorId?: string;
         };
 
+        if (replacing) {
+          setReplacing(false);
+          setStoredSettingsError(null);
+        }
         const newConnectorId =
           result?.connector?.connectorId ?? result?._key ?? result?.connectorId;
         if (!newConnectorId) {
@@ -695,8 +752,8 @@ export function ConnectorPanel() {
             ConnectorsApi.getConnectorConfig(newConnectorId),
           ]);
           setSchemaAndConfig(schemaRes.schema, configRes);
-        } catch {
-          setSaveError(t('workspace.connectors.errors.createdConfigUnavailable'));
+        } catch (error) {
+          setSaveError(withServerReason(t('workspace.connectors.errors.createdConfigUnavailable'), error));
         } finally {
           setIsLoadingConfig(false);
         }
@@ -712,7 +769,7 @@ export function ConnectorPanel() {
           setPanelActiveTab('configure');
         }
       } catch (err: unknown) {
-        const message = getUserFacingErrorMessage(err, t('workspace.connectors.toasts.createError'));
+        const message = storedSettingsMessage(err) ?? getUserFacingErrorMessage(err, t('workspace.connectors.toasts.createError'));
         setSaveError(message);
       } finally {
         setIsSavingAuth(false);
@@ -742,6 +799,7 @@ export function ConnectorPanel() {
     addToast,
     t,
     selectedScope,
+    replacing,
   ]);
 
   const performSaveConfig = useCallback(async () => {
@@ -835,9 +893,10 @@ export function ConnectorPanel() {
       }
     } catch (err: unknown) {
       const message =
-        typeof err === 'object' && err !== null && 'message' in err
+        storedSettingsMessage(err) ??
+        (typeof err === 'object' && err !== null && 'message' in err
           ? String((err as { message: unknown }).message)
-          : t('workspace.connectors.toasts.configSaveError');
+          : t('workspace.connectors.toasts.configSaveError'));
       // No toast here: the axios interceptor already raises one carrying this same
       // message (lib/api/error-toast.ts). This only drives the inline panel alert.
       setSaveError(message);
@@ -993,10 +1052,13 @@ export function ConnectorPanel() {
     isLoadingSchema,
     isLoadingConfig,
     configReadOnly,
+    instanceNameMissing: isCreateMode && !instanceName.trim(),
     onNext: handleSaveAuth,
     onSave: handleSaveConfig,
     labels: {
+      instanceNameRequired: t('workspace.actions.errors.instanceNameRequired'),
       next: t('common.next'),
+      createConnector: t('workspace.connectors.createConnector'),
       testingConnection: t('workspace.connectors.authTab.connectionCheck.testing'),
       saving: t('action.saving'),
       cancel: t('action.cancel'),
@@ -1042,6 +1104,32 @@ export function ConnectorPanel() {
     </Button>
   ) : null;
 
+  /** The banner's "Replace stored settings": load the form without the unreadable config, as for a new connector. */
+  const startReplacing = useCallback(async () => {
+    const instance = useConnectorsStore.getState().panelConnector;
+    setIsLoadingSchema(true);
+    try {
+      const schemaRes = await ConnectorsApi.getConnectorSchema(connectorType);
+      setSchemaAndConfig(schemaRes.schema);
+      // The auth type of an existing connector cannot change: the empty form is for the one it has.
+      if (instance?.authType) setSelectedAuthType(instance.authType);
+      setSchemaError(null);
+      setSaveError(null);
+      setReplacing(true);
+    } catch (err: unknown) {
+      setSaveError(getUserFacingErrorMessage(err, t('workspace.connectors.toasts.authSaveError')));
+    } finally {
+      setIsLoadingSchema(false);
+    }
+  }, [connectorType, setSchemaAndConfig, setSelectedAuthType, setSchemaError, setSaveError, setIsLoadingSchema, t]);
+
+  /** Create mode: the form is already empty; the next create is sent as an explicit replacement of the type's
+   *  unreadable stored OAuth apps, with every secret field required. */
+  const startReplacingOnCreate = useCallback(() => {
+    setSaveError(null);
+    setReplacing(true);
+  }, [setSaveError]);
+
   // ── Render panel icon as img (connector icon) ────────────────
 
   const panelIcon = panelConnector ? (
@@ -1061,7 +1149,8 @@ export function ConnectorPanel() {
       headerActions={headerActions}
       hideFooter={panelView === 'select-records'}
       primaryLabel={footerConfig.primaryLabel}
-      primaryDisabled={footerConfig.primaryDisabled}
+      primaryIconEnd={footerConfig.primaryIconEnd}
+      primaryDisabled={footerConfig.primaryDisabled || (storedSettingsError === 'unreadable' && !replacing)}
       primaryLoading={footerConfig.primaryLoading}
       primaryTooltip={footerConfig.primaryTooltip}
       onPrimaryClick={footerConfig.onPrimary}
@@ -1069,18 +1158,15 @@ export function ConnectorPanel() {
       secondaryIcon={footerConfig.secondaryIcon}
       onSecondaryClick={footerConfig.onSecondary}
     >
-      {isLoading ? (
-        <Flex
-          align="center"
-          justify="center"
-          style={{ height: 200 }}
-        >
-          <LottieLoader variant="loader" size={48} showLabel label={t('workspace.connectors.loadingConfig')} />
-        </Flex>
-      ) : panelView === 'select-records' ? (
+      {panelView === 'select-records' && !isLoading ? (
         <SelectRecordsPage />
       ) : (
         <Flex direction="column" style={{ height: '100%' }}>
+          <StoredSettingsBanner
+            kind={replacing ? null : storedSettingsError}
+            onReplace={isAdmin ? (isCreateMode ? startReplacingOnCreate : startReplacing) : undefined}
+          />
+          {replacing && <StoredSettingsReplacingNote />}
           {/* ── Tab bar ── */}
           <Tabs.Root
             value={panelActiveTab}
@@ -1090,9 +1176,19 @@ export function ConnectorPanel() {
               setPanelActiveTab(tab);
             }}
           >
-            <Tabs.List
+            <AnimatedTabsList
               style={{
                 borderBottom: '1px solid var(--gray-a6)',
+                // Stays in view while the panel body scrolls. The body has padding, so reach up over it
+                // (margin) and give it back inside the bar (padding). Solid, so rows scrolling under it do not show through.
+                justifyContent: 'center',
+                position: 'sticky',
+                top: 'calc(-1 * var(--space-4))',
+                zIndex: 5,
+                // Same on the sides, so the bar spans the panel edge to edge
+                margin: 'calc(-1 * var(--space-4)) calc(-1 * var(--space-4)) 0',
+                padding: 'var(--space-4) var(--space-4) 0',
+                background: 'var(--olive-2)',
               }}
             >
               <Tabs.Trigger value="authenticate">
@@ -1108,8 +1204,12 @@ export function ConnectorPanel() {
               >
                 {t('workspace.connectors.tabs.configureRecords')}
               </Tabs.Trigger>
-            </Tabs.List>
+            </AnimatedTabsList>
 
+            {/* Loading replaces only the body, so the tab bar (and its sliding underline) stays mounted */}
+            {isLoading ? (
+              <FormFieldsSkeleton label={t('workspace.connectors.loadingConfig')} />
+            ) : (
             <Box style={{ paddingTop: 16 }}>
               <Tabs.Content value="authenticate">
                 <AuthenticateTab />
@@ -1127,6 +1227,7 @@ export function ConnectorPanel() {
                 <ConfigureTab readOnly={configReadOnly} />
               </Tabs.Content>
             </Box>
+            )}
           </Tabs.Root>
         </Flex>
       )}
@@ -1158,17 +1259,17 @@ export function ConnectorPanel() {
         container={connectorPanelNestedModalHost}
       />
     )}
-    {authAwaitingDisable && authAwaitingDisable.connectorId === panelConnectorId && (
+    {shownAuthAwaitingDisable && shownAuthAwaitingDisable.connectorId === panelConnectorId && (
       <DisableFirstDialog
-        open
+        open={authAwaitingDisableOpen}
         onOpenChange={(open) => {
           if (!open) setAuthAwaitingDisable(null);
         }}
-        connectorId={authAwaitingDisable.connectorId}
+        connectorId={shownAuthAwaitingDisable.connectorId}
         connectorName={connectorName || connectorTypeName}
         actionLabel={t('workspace.connectors.disableFirstDialog.actions.saveAuth')}
         disabledNoticeSource={connectorType}
-        onProceed={() => saveEditedAuth(authAwaitingDisable.connectorId, authAwaitingDisable.auth)}
+        onProceed={() => saveEditedAuth(shownAuthAwaitingDisable.connectorId, shownAuthAwaitingDisable.auth)}
         container={connectorPanelNestedModalHost}
       />
     )}
@@ -1187,6 +1288,8 @@ export function ConnectorPanel() {
 
 interface FooterConfig {
   primaryLabel: string;
+  /** Material icon shown after the primary label, e.g. 'arrow_forward' for a Continue step. */
+  primaryIconEnd?: string;
   primaryDisabled: boolean;
   primaryLoading: boolean;
   primaryTooltip?: string;
@@ -1209,6 +1312,7 @@ function getFooterConfig({
   isLoadingSchema,
   isLoadingConfig,
   configReadOnly,
+  instanceNameMissing,
   onNext,
   onSave,
   labels,
@@ -1229,10 +1333,14 @@ function getFooterConfig({
   isLoadingSchema: boolean;
   isLoadingConfig: boolean;
   configReadOnly: boolean;
+  /** Creating an instance without a name: Next waits for one. */
+  instanceNameMissing: boolean;
   onNext: () => void;
   onSave: () => void;
   labels: {
+    instanceNameRequired: string;
     next: string;
+    createConnector: string;
     testingConnection: string;
     saving: string;
     cancel: string;
@@ -1263,11 +1371,20 @@ function getFooterConfig({
 
   if (panelActiveTab === 'authenticate') {
     return {
-      primaryLabel: isCheckingConnection ? labels.testingConnection : labels.next,
-      /** Validation runs on click; only disable while the check or save request is in flight. */
-      primaryDisabled: isSavingAuth || isCheckingConnection,
+      // A new connector is created on this step, so say so; an existing one just moves on
+      primaryLabel: isCheckingConnection ? labels.testingConnection : hasConnectorId ? labels.next : labels.createConnector,
+      /**
+       * The required name gates this button like every other create form. The other
+       * credential fields are checked on click, since which of them apply
+       * depends on the connector's schema.
+       */
+      primaryDisabled: isSavingAuth || isCheckingConnection || instanceNameMissing,
       primaryLoading: isSavingAuth || isCheckingConnection,
-      primaryTooltip: isSavingAuth ? labels.saving : undefined,
+      primaryTooltip: isSavingAuth
+        ? labels.saving
+        : instanceNameMissing
+          ? labels.instanceNameRequired
+          : undefined,
       onPrimary: onNext,
       secondaryLabel: labels.cancel,
     };
@@ -1276,6 +1393,7 @@ function getFooterConfig({
   if (panelActiveTab === 'authorize') {
     return {
       primaryLabel: labels.continueToConfigure,
+      primaryIconEnd: 'arrow_forward',
       primaryDisabled: !instanceAuthenticated || isOAuthPopupBusy,
       primaryLoading: isOAuthPopupBusy,
       primaryTooltip: isOAuthPopupBusy

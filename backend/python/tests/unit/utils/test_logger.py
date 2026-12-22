@@ -11,14 +11,18 @@ import httpx2
 import pytest
 
 from app.utils.logger import (
+    OPIK_UPLOAD_LOGGER,
     AccessLogRedactionFilter,
     HealthCheckFilter,
     HttpxSuccessFilter,
+    Neo4jRecoveredConnectionFilter,
+    OpikQuotaRejectionFilter,
     RedactingFormatter,
     _install_console_handler,
     _route_root_handlers,
     create_logger,
 )
+from tests.support.log_capture import assert_not_logged, logged_line
 
 
 # ---------------------------------------------------------------------------
@@ -694,3 +698,194 @@ class TestRootHandlersUseProvider:
         create_logger("t_root_once_b").handlers.clear()
         # The root handlers are not routed again, and a service logger has no console handler.
         assert len(provider.defaults_seen) == calls
+
+
+# ---------------------------------------------------------------------------
+# Neo4jRecoveredConnectionFilter
+# ---------------------------------------------------------------------------
+_DEFUNCT = "[#%04X]  _: <CONNECTION> error: Failed to read from defunct connection %s (%s): %r"
+
+
+def _neo4j_record(msg: str = _DEFUNCT, level: int = logging.ERROR) -> logging.LogRecord:
+    return logging.LogRecord("neo4j.io", level, __file__, 1, msg, (1, "x", "y", "z"), None)
+
+
+class TestNeo4jRecoveredConnectionFilter:
+    """The driver retries a dropped connection itself; its own ERROR line is the recovered case."""
+
+    @pytest.fixture(autouse=True)
+    def _neo4j_level(self) -> object:
+        logger = logging.getLogger("neo4j.io")
+        before = logger.level
+        yield logger
+        logger.setLevel(before)
+
+    def test_a_dropped_connection_is_a_warning(self, _neo4j_level: logging.Logger) -> None:
+        _neo4j_level.setLevel(logging.INFO)
+        record = _neo4j_record()
+
+        assert Neo4jRecoveredConnectionFilter().filter(record) is True
+        assert (record.levelno, record.levelname) == (logging.WARNING, "WARNING")
+
+    def test_the_downgraded_line_still_obeys_the_configured_level(self, _neo4j_level: logging.Logger) -> None:
+        # The logger let it through as an ERROR; as a WARNING it is below LOG_LEVEL=ERROR.
+        _neo4j_level.setLevel(logging.ERROR)
+
+        assert Neo4jRecoveredConnectionFilter().filter(_neo4j_record()) is False
+
+    @pytest.mark.parametrize(
+        "msg,level",
+        [
+            ("Unable to retrieve routing information", logging.ERROR),
+            (_DEFUNCT, logging.WARNING),
+            (_DEFUNCT, logging.DEBUG),
+        ],
+    )
+    def test_any_other_line_is_left_as_it_is(self, msg: str, level: int, _neo4j_level: logging.Logger) -> None:
+        _neo4j_level.setLevel(logging.ERROR)
+        record = _neo4j_record(msg, level)
+
+        assert Neo4jRecoveredConnectionFilter().filter(record) is True
+        assert record.levelno == level
+
+    def test_it_is_installed_on_the_driver_logger(self) -> None:
+        assert any(isinstance(f, Neo4jRecoveredConnectionFilter) for f in logging.getLogger("neo4j.io").filters)
+
+    def test_end_to_end_the_driver_error_is_emitted_as_a_warning(
+        self, _neo4j_level: logging.Logger, caplog: pytest.LogCaptureFixture,
+    ) -> None:
+        _neo4j_level.setLevel(logging.INFO)
+        with caplog.at_level(logging.INFO, logger="neo4j.io"):
+            _neo4j_level.error(_DEFUNCT, 1, "x", "y", "z")
+
+        assert [r.levelname for r in caplog.records if r.name == "neo4j.io"] == ["WARNING"]
+
+
+# ---------------------------------------------------------------------------
+# OpikQuotaRejectionFilter
+# ---------------------------------------------------------------------------
+_OPIK_FAILED = "Failed to process %s. Error: %s"
+_OPIK_402 = (
+    "headers: {'content-type': 'application/json', 'set-cookie': 'session=abc', 'server': 'nginx'}, "
+    "status_code: 402, body: {'code': 402, 'message': 'You have reached the maximum allowed spans'}"
+)
+_OPIK_500 = "headers: {'server': 'nginx'}, status_code: 500, body: {'code': 500, 'message': 'boom'}"
+
+
+def _opik_record(error: str = _OPIK_402, level: int = logging.ERROR) -> logging.LogRecord:
+    args = ("CreateSpansBatchMessage", error)
+    return logging.LogRecord(OPIK_UPLOAD_LOGGER, level, __file__, 1, _OPIK_FAILED, args, None)
+
+
+class _Collected(logging.Handler):
+    def __init__(self) -> None:
+        super().__init__()
+        self.records: list[logging.LogRecord] = []
+
+    def emit(self, record: logging.LogRecord) -> None:
+        self.records.append(record)
+
+
+class TestOpikQuotaRejectionFilter:
+    """An Opik account over its plan quota is a setting to fix: one short warning, not an error per upload."""
+
+    @pytest.fixture(autouse=True)
+    def _opik_logger(self) -> object:
+        logger = logging.getLogger(OPIK_UPLOAD_LOGGER)
+        before = logger.level
+        logger.setLevel(logging.INFO)
+        yield logger
+        logger.setLevel(before)
+
+    def test_the_rejection_is_a_short_warning_without_the_response(self) -> None:
+        record = _opik_record()
+
+        assert OpikQuotaRejectionFilter().filter(record) is True
+        assert (record.levelno, record.levelname) == (logging.WARNING, "WARNING")
+        logged_line([record], logging.WARNING, "HTTP 402", "OPIK_API_KEY")
+        assert_not_logged([record], "headers", "set-cookie", "maximum allowed spans")
+
+    def test_the_traceback_with_the_response_is_dropped_too(self) -> None:
+        record = _opik_record()
+        try:
+            raise RuntimeError(_OPIK_402)
+        except RuntimeError:
+            record.exc_info = sys.exc_info()
+        record.exc_text = _OPIK_402
+
+        assert OpikQuotaRejectionFilter().filter(record) is True
+        assert record.exc_info is None
+        assert_not_logged([record], "headers", "set-cookie", "maximum allowed spans")
+
+    def test_a_repeat_is_dropped(self) -> None:
+        quota_filter = OpikQuotaRejectionFilter()
+
+        assert quota_filter.filter(_opik_record()) is True
+        assert quota_filter.filter(_opik_record()) is False
+        # The throttle is the process's, not one filter object's.
+        assert OpikQuotaRejectionFilter().filter(_opik_record()) is False
+
+    def test_the_warning_obeys_the_configured_level_and_keeps_its_turn(self, _opik_logger: logging.Logger) -> None:
+        _opik_logger.setLevel(logging.ERROR)
+        assert OpikQuotaRejectionFilter().filter(_opik_record()) is False
+
+        # A line the level dropped did not use up the one line.
+        _opik_logger.setLevel(logging.INFO)
+        assert OpikQuotaRejectionFilter().filter(_opik_record()) is True
+
+    @pytest.mark.parametrize(
+        "error,level",
+        [
+            (_OPIK_500, logging.ERROR),
+            ("Connection refused", logging.ERROR),
+            (_OPIK_402, logging.WARNING),
+            (_OPIK_402, logging.DEBUG),
+        ],
+    )
+    def test_any_other_line_is_left_as_it_is(self, error: str, level: int) -> None:
+        quota_filter = OpikQuotaRejectionFilter()
+        for _ in range(2):  # and is never throttled
+            record = _opik_record(error, level)
+
+            assert quota_filter.filter(record) is True
+            assert record.levelno == level
+            assert record.getMessage() == _OPIK_FAILED % ("CreateSpansBatchMessage", error)
+
+    def test_another_status_whose_body_quotes_402_is_left_as_it_is(self) -> None:
+        error = "headers: {'server': 'nginx'}, status_code: 500, body: {'message': 'upstream said status_code: 402'}"
+        quota_filter = OpikQuotaRejectionFilter()
+        for _ in range(2):  # and never takes the hour's one line
+            record = _opik_record(error)
+            record.error_tracking_extra = {"status_code": 500}
+
+            assert quota_filter.filter(record) is True
+            assert record.levelno == logging.ERROR
+            assert record.getMessage() == _OPIK_FAILED % ("CreateSpansBatchMessage", error)
+
+        assert quota_filter.filter(_opik_record()) is True
+
+    def test_the_status_the_sdk_attached_marks_the_rejection(self) -> None:
+        record = _opik_record("Payment Required")
+        record.error_tracking_extra = {"status_code": 402}
+
+        assert OpikQuotaRejectionFilter().filter(record) is True
+        assert record.levelno == logging.WARNING
+        logged_line([record], logging.WARNING, "HTTP 402", "OPIK_API_KEY")
+
+    def test_it_is_installed_on_the_sdk_upload_logger(self) -> None:
+        assert any(
+            isinstance(f, OpikQuotaRejectionFilter) for f in logging.getLogger(OPIK_UPLOAD_LOGGER).filters
+        )
+
+    def test_end_to_end_every_rejected_batch_makes_one_warning(self, _opik_logger: logging.Logger) -> None:
+        collected = _Collected()
+        _opik_logger.addHandler(collected)
+        try:
+            for _ in range(3):
+                _opik_logger.error(_OPIK_FAILED, "CreateSpansBatchMessage", _OPIK_402)
+            _opik_logger.error(_OPIK_FAILED, "CreateSpansBatchMessage", _OPIK_500)
+        finally:
+            _opik_logger.removeHandler(collected)
+
+        assert [r.levelname for r in collected.records] == ["WARNING", "ERROR"]
+        assert "status_code: 500" in collected.records[1].getMessage()

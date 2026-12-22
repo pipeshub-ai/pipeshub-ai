@@ -4,6 +4,7 @@ import React, { useEffect } from 'react';
 import Link from 'next/link';
 import { Button, Flex, Heading, Text } from '@radix-ui/themes';
 import { useTranslation } from 'react-i18next';
+import { announceRenderError } from '@/lib/utils/render-errors';
 
 /** A page's code split that did not arrive (a network change mid-load, or a deploy that replaced the files). */
 export function isChunkLoadError(error: Error | null | undefined): boolean {
@@ -33,17 +34,27 @@ export function ErrorFallback({
   reset,
   compact = false,
   nested = false,
+  documentNavigation = false,
 }: {
-  error: Error;
+  /** `digest` is set by Next on an error raised while rendering on the server. */
+  error: Error & { digest?: string };
   reset: () => void;
   compact?: boolean;
   /** Inside a container that already has a height (shell, canvas): fill it instead of the viewport. */
   nested?: boolean;
+  /**
+   * "Go to chat" loads the page anew instead of navigating in the app. For the root error page: a client navigation
+   * to the path it failed on keeps the error shown, and a full load is the clean start a broken layout needs.
+   */
+  documentNavigation?: boolean;
 }) {
   const { t } = useTranslation();
   useEffect(() => {
+    // Next's error pages render this directly, with no `componentDidCatch` of ours.
+    announceRenderError(error);
     reloadOnceForChunk(error);
   }, [error]);
+  const digest = typeof error?.digest === 'string' && error.digest ? error.digest : null;
   if (compact) {
     return (
       <Flex align="center" gap="3" wrap="wrap" role="alert" style={{ padding: 'var(--space-3)' }}>
@@ -67,9 +78,19 @@ export function ErrorFallback({
       <Flex gap="3">
         <Button size="3" onClick={reset}>{t('common.errorBoundary.retry')}</Button>
         <Button size="3" variant="soft" asChild>
-          <Link href="/chat/">{t('common.errorBoundary.goToChat')}</Link>
+          {documentNavigation ? (
+            <a href="/chat/">{t('common.errorBoundary.goToChat')}</a>
+          ) : (
+            <Link href="/chat/">{t('common.errorBoundary.goToChat')}</Link>
+          )}
         </Button>
       </Flex>
+      {/* Next's id for an error raised on the server, so a report can be matched to the server log. */}
+      {digest && (
+        <Text size="1" color="gray">
+          {t('common.errorBoundary.reference', { digest })}
+        </Text>
+      )}
     </Flex>
   );
 }
@@ -90,6 +111,7 @@ export class ErrorBoundary extends React.Component<ErrorBoundaryProps, { error: 
 
   componentDidCatch(error: Error) {
     console.error('[ErrorBoundary]', error);
+    announceRenderError(error);
     this.props.onError?.(error);
   }
 

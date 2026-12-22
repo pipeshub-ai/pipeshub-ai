@@ -30,13 +30,25 @@ Covers:
     - non-OWNER gets operation-specific message
 """
 
-import pytest
+from collections.abc import Iterator
 from unittest.mock import AsyncMock, MagicMock
 
+import pytest
+
+from app.core.org_context import for_org
+from app.utils.user_messages import action_failed
 
 # ---------------------------------------------------------------------------
 # Helpers
 # ---------------------------------------------------------------------------
+
+@pytest.fixture(autouse=True)
+def _bound_org() -> Iterator[None]:
+    # As in a request, where the auth middleware binds the caller's org: the service reads users in the bound org and
+    # reads none where no org is bound.
+    with for_org("org-1", job="unit"):
+        yield
+
 
 def _make_service():
     """Return (service, graph_provider mock)."""
@@ -242,7 +254,7 @@ class TestResolveUserAndKbAccess:
         assert user_role is None
         assert err is not None
         assert err["code"] == 500
-        assert "malformed" in err["reason"].lower() or "internal" in err["reason"].lower()
+        assert err["reason"] == action_failed("check your access")
         # Must NOT have made a permission or existence query with a None key
         gp.get_user_kb_permission.assert_not_called()
         gp.kb_exists.assert_not_called()

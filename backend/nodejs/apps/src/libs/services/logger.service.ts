@@ -1,12 +1,12 @@
 import winston, { Logform } from 'winston';
 import axios from 'axios';
-import { Request } from 'express';
 import { injectable } from 'inversify';
 import path from 'path';
 import { threadId } from 'worker_threads';
 import { parseEnvFlag } from '../utils/env-flags';
 import { FileSink, SinkReport } from './log-file-sink';
 import {
+  currentChannel,
   currentDisplayId,
   getRequestContext,
   LOG_CONTEXT_KEYS,
@@ -14,9 +14,8 @@ import {
 import { BaseError } from '../errors/base.error';
 import {
   axiosErrorForLog,
-  redactHeadersForLog,
   redactLogMetadata,
-  redactQueryForLog,
+  SAFE_LOG_FIELD_NAMES,
   redactSecretsInText,
 } from '../utils/log-redaction.utils';
 import { getProvider } from './structured-logging';
@@ -76,16 +75,9 @@ const SENSITIVE_KEY_FRAGMENTS = [
   'salt',
 ];
 
-/** Decoded claims and scope lists are not credentials and stay useful in logs. */
-const SAFE_KEY_EXCEPTIONS = new Set([
-  'tokenpayload',
-  'tokenscopes',
-  'tokenusage',
-]);
-
 function isSensitiveKey(key: string): boolean {
   const normalized = key.toLowerCase().replace(/[^a-z0-9]/g, '');
-  if (SAFE_KEY_EXCEPTIONS.has(normalized)) {
+  if (SAFE_LOG_FIELD_NAMES.has(normalized)) {
     return false;
   }
   return SENSITIVE_KEY_FRAGMENTS.some((fragment) =>
@@ -139,6 +131,7 @@ const EVENT_FIELD_KEYS = [
   'client_ip',
   'error_class',
   'error_type',
+  'error_message',
   'network_code',
   'outcome',
   'actor',
@@ -160,12 +153,14 @@ const EVENT_FIELD_KEYS = [
 const TEXT_FIELD_KEYS = [
   'org_id',
   'user_id',
+  'channel',
   ...LOG_CONTEXT_KEYS,
   ...EVENT_FIELD_KEYS,
 ] as const;
 
 /** The top-level JSON keys after `request_id`, in order. */
 const JSON_FIELD_KEYS = [
+  'channel',
   'org_id',
   'user_id',
   'organization_id_hash',
@@ -225,7 +220,8 @@ const matches =
 /**
  * A `meta` key becomes a field (` | k=v`, a JSON key) only when its value has
  * the field's type; anything else stays in `metadata`. So `status` is always
- * the HTTP status in both runtimes, and free text never reaches the suffix.
+ * the HTTP status in both runtimes. Free text never reaches the suffix, except
+ * `error_message`, which its writer redacts and cuts short (http.request.error).
  * `null` is kept (left out of the text, `null` in JSON).
  */
 const FIELD_TYPES: Readonly<Record<string, (value: unknown) => boolean>> = {
@@ -240,6 +236,7 @@ const FIELD_TYPES: Readonly<Record<string, (value: unknown) => boolean>> = {
   client_ip: isText,
   error_class: matches(SNAKE_TOKEN),
   error_type: matches(TYPE_NAME),
+  error_message: isText,
   network_code: matches(NETWORK_CODE),
   outcome: (v) => typeof v === 'string' && OUTCOMES.has(v),
   // An id as shown (raw, or a provider's hash); never an email or a name.
@@ -363,8 +360,10 @@ function recordFields(
     user_id: store?.userId ?? (userId as string | undefined) ?? undefined,
   });
   if (!store) return { ...own, ...identity };
+  const channel = currentChannel();
   return {
     request_id: currentDisplayId(),
+    ...(channel ? { channel } : {}),
     thread_id: threadId,
     ...store.logFields,
     ...own,
@@ -764,10 +763,8 @@ export class Logger {
   }
 
   private getCallerInfo(): { filename: string; line: number } {
+    // `new Error()` has captured the stack already; capturing it again doubled the cost of every line.
     const error = new Error();
-    Error.captureStackTrace(error);
-
-    // Get the full stack trace
     const stackLines = error.stack?.split('\n') || [];
 
     // Find the first line that's not from the logger itself
@@ -846,16 +843,5 @@ export class Logger {
 
   debug(message: string, meta?: any) {
     this.logWithLevel(LogLevel.Debug, message, meta);
-  }
-
-  logRequest(req: Request, meta?: any) {
-    const callerInfo = this.getCallerInfo();
-    this.info(`${req.method} ${req.path}`, {
-      ...meta,
-      ...callerInfo,
-      query: redactQueryForLog(req.query),
-      params: req.params,
-      headers: redactHeadersForLog(req.headers),
-    });
   }
 }

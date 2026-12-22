@@ -41,9 +41,11 @@ from app.agents.mcp.url_guard import (
 from app.sources.client.http.http_resilient_transport import ResilientHTTPTransport
 from app.utils.url_fetcher import (
     PRIVATE_ADDRESS_SWITCH_ENV,
+    BlockedAddressError,
     FetchError,
     PublicTarget,
     UnresolvableHostError,
+    check_http_url_without_resolving,
     private_addresses_blocked,
     resolve_public_http_target,
 )
@@ -58,6 +60,8 @@ if TYPE_CHECKING:
 
 class AddressNotAllowedError(Exception):
     """A request went to an address this client may not reach."""
+
+    log_error_class = "bad_request"  # the address an admin typed, not a bug of ours
 
 
 def address_rule(*, allow_private: bool) -> str:
@@ -77,10 +81,14 @@ def check_url_allowed(url: str, *, allow_private: bool | None = None) -> None:
     shortcut: nothing is pinned, so the library's own lookup could get a different answer
     (DNS rebinding). Give the library a guarded transport where it accepts one.
 
+    ``allow_private=False`` given explicitly asks for public addresses only, and then no host
+    goes to an environment proxy by name (as ``AddressGuardAdapter``).
+
     Raises:
         AddressNotAllowedError: the URL may not be used, or its host doesn't resolve here and
             no environment proxy may resolve it instead (PIPESHUB_PROXY_ALLOWED_HOSTS).
     """
+    public_only = allow_private is False
     allow_private = not private_addresses_blocked() if allow_private is None else allow_private
     try:
         resolve_public_http_target(url, block_non_global=not allow_private, allow_private=allow_private)
@@ -88,16 +96,34 @@ def check_url_allowed(url: str, *, allow_private: bool | None = None) -> None:
         host = urlsplit(url).hostname or ""
         if not _env_proxy_for(httpx.URL(url)):
             raise AddressNotAllowedError(f"Could not find a server named {host!r}.") from e
-        if not proxy_sends_name(host):
+        if public_only or not proxy_sends_name(host):
             raise AddressNotAllowedError(str(_proxy_name_refused(url, host))) from e
     except FetchError as e:
         raise AddressNotAllowedError(
             f"The address {urlsplit(url).hostname} isn't allowed: {address_rule(allow_private=allow_private)}."
         ) from e
 
+def url_save_problem(url: str, *, public_only: bool) -> str | None:
+    """Why a connector of this scope may not save ``url``, decided without DNS (a literal
+    address or a blocked name); None when it may. ``public_only`` is a personal connector's
+    rule, else the deployment's. The connection is still checked when it is made.
+    """
+    allow_private = not public_only and not private_addresses_blocked()
+    try:
+        check_http_url_without_resolving(url.strip(), block_non_global=not allow_private, allow_private=allow_private)
+    except BlockedAddressError:
+        return f"The address {urlsplit(url.strip()).hostname} isn't allowed: {address_rule(allow_private=allow_private)}."
+    except FetchError:
+        return None  # not an http(s) URL: building the client says what is wrong with it
+    except ValueError:
+        # urlparse refuses it (an unclosed IPv6 bracket); the URL itself is not repeated, as it may hold a secret.
+        return "The address isn't a valid URL. Check it and enter it again."
+    return None
+
 class AddressGuardTransport(httpx.AsyncBaseTransport):
     """Checks and pins each origin with its own guard. ``allow_private`` defaults to the
-    deployment's setting, read when the transport is built."""
+    deployment's setting, read when the transport is built; ``False`` given explicitly asks
+    for public addresses only, and then no host goes to an environment proxy by name."""
 
     def __init__(
         self,
@@ -106,6 +132,7 @@ class AddressGuardTransport(httpx.AsyncBaseTransport):
         resilience: ResiliencePolicy | None = None,
         inner: httpx.AsyncBaseTransport | None = None,
     ) -> None:
+        self._public_only = allow_private is False
         self._allow_private = not private_addresses_blocked() if allow_private is None else allow_private
         self._resilience = resilience
         self._inner = inner
@@ -125,7 +152,7 @@ class AddressGuardTransport(httpx.AsyncBaseTransport):
                 if proxy:
                     inner = bracket_ipv6_through_proxy(inner)
             guard = self._by_origin[origin] = GuardedTransport(
-                str(request.url), allow_private=self._allow_private, inner=inner
+                str(request.url), allow_private=self._allow_private, inner=inner, public_only=self._public_only
             )
         return guard
 
@@ -180,11 +207,13 @@ class AddressGuardAdapter(HTTPAdapter):
     the one a request is being sent to is kept per thread while its connection pool is chosen. Behind an environment proxy the pin
     holds too: urllib3 tunnels to the pinned address and keeps the name for TLS, and a plain-http
     request names the address in the URL it hands the proxy. A host listed in
-    PIPESHUB_PROXY_ALLOWED_HOSTS goes to the proxy by name, checked but not pinned.
+    PIPESHUB_PROXY_ALLOWED_HOSTS goes to the proxy by name, checked but not pinned, unless
+    ``allow_private=False`` was given explicitly (public addresses only): then every host is pinned.
     """
 
     def __init__(self, *, allow_private: bool | None = None, **kwargs: Any) -> None:  # noqa: ANN401
         super().__init__(**kwargs)
+        self._public_only = allow_private is False
         self._allow_private = not private_addresses_blocked() if allow_private is None else allow_private
         self._pins: dict[tuple[str, str, int], tuple[float, PublicTarget]] = {}
         self._lock = threading.Lock()
@@ -203,7 +232,7 @@ class AddressGuardAdapter(HTTPAdapter):
     def send(self, request: PreparedRequest, *args: Any, **kwargs: Any) -> Response:  # noqa: ANN401
         url = request.url or ""
         host = urlsplit(url).hostname or ""
-        by_name = bool(select_proxy(url, kwargs.get("proxies") or {})) and proxy_sends_name(host)
+        by_name = self._sends_name(host) and bool(select_proxy(url, kwargs.get("proxies") or {}))
         pin = self._pin(url)
         if by_name or pin is None or time.monotonic() - pin[0] > _RESOLVE_TTL_SECONDS:
             try:
@@ -255,6 +284,11 @@ class AddressGuardAdapter(HTTPAdapter):
             return response
         raise last_error or requests.ConnectionError("no address to connect to", request=request)
 
+    def _sends_name(self, host: str) -> bool:
+        """Whether ``host`` goes to an environment proxy by name: never for a public-only client,
+        since the proxy's own lookup is not checked."""
+        return not self._public_only and proxy_sends_name(host)
+
     def _address(self) -> IPv4Address | IPv6Address | None:
         return getattr(self._attempt, "address", None)
 
@@ -267,7 +301,7 @@ class AddressGuardAdapter(HTTPAdapter):
         if address is None or not url.startswith("http://"):
             return url
         parts = urlsplit(url)
-        if parts.hostname is None or proxy_sends_name(parts.hostname):
+        if parts.hostname is None or self._sends_name(parts.hostname):
             return url
         literal = f"[{address}]" if address.version == 6 else str(address)
         netloc = literal if parts.port is None else f"{literal}:{parts.port}"

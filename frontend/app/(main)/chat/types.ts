@@ -4,9 +4,15 @@ import type { CitationMaps, StreamingCitationData } from "./components/message-a
 import type { ThreadMessageLike } from "@assistant-ui/react";
 import {
   ACCEPTED_MIME_TYPES,
+  ATTACHMENT_DEFAULT_MAX_BYTES,
   SUPPORTED_FILE_TYPES,
 } from "./utils/attachment-file-types";
-import type { CutShortReason, InteractionDecision, RuleLayer } from '@/lib/contracts/harness/generated/core/enums';
+import type {
+  CutShortReason,
+  InteractionDecision,
+  NotApprovableReason,
+  RuleLayer,
+} from '@/lib/contracts/harness/generated/core/enums';
 import type { TurnGatesRequest } from './run-gates';
 import type { ResolvedRunConfig } from '@/lib/contracts/control-plane/generated/resolved-run-config';
 import type { RepoActivity } from './repository-steps';
@@ -269,11 +275,8 @@ export function agentStrategyToApiSegment(
 }
 
 /**
- * Segments accepted by agent stream/regenerate HTTP bodies (`chatMode` field).
- * Only the current canonical segments — outgoing requests always go through
- * {@link agentStrategyToApiSegment}, which never produces the legacy
- * `verification` wire value; restoring THAT from persisted history is
- * `apply-conversation-model-info.ts`'s job, not this outgoing-request path.
+ * `chatMode` on every `/api/v1/agents/...` stream and regenerate: those routes take quick mode only, and refuse
+ * anything else with a 400. A constant, so neither a strategy nor a chat's older mode can lose a send that way.
  */
 const AGENT_HTTP_CHAT_MODES: readonly AgentStrategyApiSegment[] = [
   "auto",
@@ -340,6 +343,42 @@ export interface ChatKnowledgeFilters {
    * conversation keeps it when it is opened here.
    */
   recordsExact?: string[];
+  /** "Answer only from" people: AND across clauses, OR inside one. */
+  people?: PeopleFilterClause[];
+  /**
+   * The turn's date bounds. They are not part of the `filters` object on the wire: the payload builders in
+   * `api.ts` send them as top-level siblings of `filters`, so they travel with it through every request path.
+   */
+  dates?: TurnDates;
+}
+
+/** A turn's bounds on the source's own created / last-modified date: `YYYY-MM-DD`, as `/search` takes them. */
+export interface TurnDates {
+  createdAfter?: string;
+  createdBefore?: string;
+  modifiedAfter?: string;
+  modifiedBefore?: string;
+}
+
+/** The roles the composer's filters use. The server accepts more (OpenAPI `PeopleFilterClause`). */
+export type ComposerPersonRole = 'author' | 'editor';
+
+/** One clause of `filters.people`, as the composer sends it: by person id only. */
+export interface PeopleFilterClause {
+  roles: ComposerPersonRole[];
+  ids: string[];
+}
+
+/** How many rows the people pickers ask `GET /api/v1/search/people` for: a full page means more may exist. */
+export const PEOPLE_LOOKUP_LIMIT = 20;
+
+/** A row of `GET /api/v1/search/people`. */
+export interface PersonOption {
+  id: string;
+  name: string;
+  isCurrentUser: boolean;
+  /** False for a member of your org with no record you can read in this scope: picking them matches nothing. */
+  linked: boolean;
 }
 
 /** What the chat UI remembers about a node it has listed or selected. */
@@ -372,6 +411,22 @@ export interface AppliedFilters {
   recordGroups?: AppliedFilterNode[];
   records?: AppliedFilterNode[];
   recordsExact?: AppliedFilterNode[];
+  /**
+   * The people clauses with the names the asker saw, for replay. The server leaves this out for
+   * anyone but the message's sender.
+   */
+  people?: AppliedPeopleClause[];
+  /** The date bounds the turn was sent with, for replay (same names as the request fields). */
+  createdAfter?: string;
+  createdBefore?: string;
+  modifiedAfter?: string;
+  modifiedBefore?: string;
+}
+
+export interface AppliedPeopleClause {
+  roles: string[];
+  ids: string[];
+  labels: string[];
 }
 
 /** Shallow copy for stream/search payloads (keeps a stable object shape for callers). */
@@ -382,6 +437,7 @@ export function buildAssistantApiFilters(filters: ChatKnowledgeFilters): ChatKno
     ...(filters.recordGroups?.length ? { recordGroups: [...filters.recordGroups] } : {}),
     ...(filters.records?.length ? { records: [...filters.records] } : {}),
     ...(filters.recordsExact?.length ? { recordsExact: [...filters.recordsExact] } : {}),
+    ...(filters.people?.length ? { people: filters.people.map((c) => ({ roles: [...c.roles], ids: [...c.ids] })) } : {}),
   };
 }
 
@@ -542,8 +598,8 @@ export interface AttachmentRef {
 export const CHAT_ATTACHMENT_ACCEPTED_MIMETYPES =
   Object.keys(ACCEPTED_MIME_TYPES);
 
-/** Maximum file size for a single chat attachment (5 MB). */
-export const CHAT_ATTACHMENT_MAX_BYTES = 5 * 1024 * 1024;
+/** Maximum size of a chat attachment that is not a presentation (5 MB); see `attachmentMaxBytes`. */
+export const CHAT_ATTACHMENT_MAX_BYTES = ATTACHMENT_DEFAULT_MAX_BYTES;
 
 /** Maximum number of attachments per message. */
 export const CHAT_ATTACHMENT_MAX_FILES = 10;
@@ -679,6 +735,11 @@ export interface ApprovalReason {
   editable?: true;
   /** With `editable` (WP-56): the tool's argument names in its schema's order, for the edit card. */
   fieldOrder?: string[];
+  /**
+   * 8f: approving can't make the call run here (a shared chat whose answer used sources not everyone in it can
+   * open), so the card shows Allow disabled with why, and Deny. Never names a source or a person.
+   */
+  notApprovable?: NotApprovableReason;
   /** The fields an edition's rule adds to the reason, as the server sent them (`approvalAskRules` reads them). */
   edition?: Readonly<Record<string, unknown>>;
 }
@@ -718,6 +779,12 @@ export interface SSEApprovalRequestedEvent {
   effect?: ApprovalEffect;
   /** When it was asked (ISO): the steps' header says since when it waits (WP-97). */
   requestedAt?: string;
+  /**
+   * When the ask stops waiting (ISO), the harness interaction's optional `expiresAt`: the card counts down to it, as
+   * the legacy card does. The projection sends none yet (a run waits for the deployment's person-wait window, then
+   * pauses), so a card without it shows no countdown.
+   */
+  expiresAt?: string;
   /**
    * `schedule_update` / `schedule_delete` (ADR-SCH-03 D5): the schedule's current values as the worker read them
    * before asking, `{id, name, ask, when, notify, status, revision}`; unchecked until `scheduleChangeOf`.
@@ -767,6 +834,8 @@ export interface ApprovalEffect {
 export interface SSEInteractionWaitingEvent {
   count: number;
   paused: boolean;
+  /** A sub-agent's wait, relayed on its parent's stream: it stands apart from the run's own and other children's. */
+  childRunId?: string;
 }
 
 /** `answered` (UX3): the person says an action whose outcome was unknown did happen. */
@@ -793,6 +862,8 @@ export interface PendingApproval extends SSEApprovalRequestedEvent {
   status: 'pending' | 'sending' | 'approved' | 'denied' | 'answered' | 'closed' | 'expired';
   /** The server's refusal of the user's decision (machine code), kept until they try again. */
   errorCode?: string | null;
+  /** The server's readable reason for that refusal, said when the card has no words of its own for the code. */
+  errorMessage?: string | null;
   /** Approved for the rest of the conversation (UX1). */
   scope?: 'conversation';
   /** The reason the person gave with their denial here (AP-05), for the receipt. */
@@ -1361,6 +1432,8 @@ export interface DecisionAuthority {
   deny: boolean;
   /** AP-06: the viewer is the person the run acts for, so may edit a call before approving it. */
   edit?: boolean;
+  /** 8f: the run's open asks approving can't make run, by interaction id, with why; read afresh with the authority. */
+  notApprovable?: Readonly<Record<string, NotApprovableReason>>;
   /** What rules beyond the usual one add for the run's asks they decide (`ApprovalAskRules`). */
   [field: string]: unknown;
 }
@@ -1396,6 +1469,8 @@ export interface SSEConnectedEvent {
    * If the backend later async-refines titles, `complete` still refreshes list/title state.
    */
   title?: string;
+  /** The run's id as the server knows it (same value as the `X-Run-Id` header), when it sends one. */
+  runId?: string;
 }
 
 /** Backend status phases (planning / tools / generation); keep open-ended for forward compatibility */
@@ -1428,6 +1503,8 @@ export interface CitationApiResponse {
       recordName: string;
       recordId: string;
       connector: string;
+      /** The record was deleted: the citation keeps its place and no text of it. */
+      recordDeleted?: boolean;
       /** Connector instance the record came from; absent on older saved answers */
       connectorId?: string;
       connectorInstanceName?: string;
@@ -1541,6 +1618,11 @@ export interface CodeTaskHandoff {
   /** The engine kind; absent from a server that did not name it. */
   engine?: string;
 }
+/** A step's status in a run's transcript. */
+export type ToolCallPartStatus = 'running' | 'completed' | 'failed' | 'blocked' | 'awaiting_approval';
+
+/** How someone else's approval card stands once it no longer waits, on the stub the server gives in its place (`stub`). */
+export type ApprovalStubStatus = 'approved' | 'not_run' | 'denied' | 'expired';
 
 export interface MessagePart {
   /** `user_input`: a message the user sent while the run worked, where the run took it. */
@@ -1603,8 +1685,8 @@ export interface MessagePart {
   args?: string;
   /** Human-readable summary of `args`, computed server-side. Falls back to `args` when absent. */
   argsSummary?: string;
-  /** `approval` parts: `pending`, `approved`, `denied`, `closed` or `expired`. */
-  status?: "running" | "completed" | "failed" | "blocked" | "awaiting_approval" | ApprovalPartStatus;
+  /** `approval` parts: `pending`, `approved`, `denied`, `closed` or `expired`; a stub of someone else's card: `approved`, `not_run`, `denied` or `expired`. */
+  status?: ToolCallPartStatus | ApprovalStubStatus | ApprovalPartStatus;
   resultPreview?: string;
   /** A failed call's `ToolErrorCode` (ERR-UX): the card words it; the detail never reaches the part. */
   errorCode?: string;
@@ -1622,6 +1704,14 @@ export interface MessagePart {
   approved?: boolean;
   /** How a call that waited for approval was settled (Python `tool_approvals.Outcome.answer`). */
   approvalAnswer?: 'allowed' | 'declined' | 'expired';
+  /** Why an allowed call didn't run, which its card says (Python `tool_approvals.Outcome.reason`). */
+  approvalReason?: 'access_lost';
+  /**
+   * Set by the server's reader view on someone else's approval card, which reaches everyone but its asker as this
+   * stub of the call: no arguments or result, an `approval` with only what the line about the card names, and a
+   * `status` saying how the card stands. Drawn as that line (`findToolApproval`, `findApprovalStub`), never as a step.
+   */
+  stub?: boolean;
   /** On the `mcp_sign_in` part: the reply's sign-in card. Not activity, so never in the timeline. */
   servers?: McpSignInServer[];
   /** On the final `text` part: the limit that cut the run's work short (BUDGETEND). */
@@ -1636,6 +1726,11 @@ export interface MessagePart {
   notFound?: unknown;
   /** On the final `text` part (R32REPO-FU-1): what the run tried and could not do; read by `couldNotDoOf`. */
   limits?: unknown;
+  /**
+   * Set by this client, never by the server, on the ask_user_question call that showed a card, once the card is
+   * answered or replied to in the chat (`payload.repliedInChat`): the card and its answers, drawn as that call's row.
+   */
+  question?: { payload: AskUserQuestionPayload; answers?: Record<string, AskUserQuestionAnswer> };
   runId?: string;
   roleName?: string;
   parts?: MessagePart[];
@@ -1656,6 +1751,8 @@ export interface MessagePart {
   engineHelper?: { task?: string };
   /** `approval`: the interaction the decision route takes; an engine's `tool_call`: the approval it waited for. */
   interactionId?: string;
+  /** An engine's `tool_call` whose end the engine never reported: its status is guessed from what followed it. */
+  endUnreported?: boolean;
   /** `approval`: where it was asked in the run's journal and after how many model turns (UXINT-1). */
   seq?: number;
   afterTurns?: number;
@@ -1727,6 +1824,8 @@ export interface ConversationMessage {
   updatedAt: string;
   feedback: Record<string, unknown>[];
   appliedFilters?: AppliedFilters;
+  /** Where in `content` the server wrote the word for a source the reader can't open: the screen draws it as one. */
+  withheldSources?: number[];
   /** File attachments uploaded with this user query (PDF / JPEG / PNG). */
   attachments?: AttachmentRef[];
   /** `user_query` sent as a /command (SLASH1): what was typed; `content` is the text that was sent. */
@@ -1742,10 +1841,23 @@ export interface ConversationMessage {
   foreignTurn?: boolean;
   /** Copied from another conversation by a fork: its saved steps show, but it names none of that conversation's runs. */
   copied?: boolean;
-  /** The durable run that wrote this answer, when the server records it; always a run of this conversation. */
+  /**
+   * Who sent this row's turn, when it was not the conversation's owner: someone it was shared with for editing, whose
+   * question and answer the agent harness stores under their id. Absent on the owner's turns.
+   */
+  senderId?: string;
+  /**
+   * The run that wrote this row: the durable run, when the server records it (always a run of this conversation).
+   * A question still without an answer carries the id a cancel has to name.
+   */
   runId?: string;
-  /** An error answer's code (`messageType: 'error'`): shown in the reader's words (QA17-O2). */
+  /**
+   * An error answer's code (`messageType: 'error'`): shown in the reader's words (QA17-O2). On a refusal, for its
+   * asker only.
+   */
   errorCode?: string;
+  /** With errorCode: the provider's own reason, shown after the code's words (a rejected key, a used-up budget). */
+  errorDetail?: string;
   /** With errorCode `mcp_tool_withdrawn`: the labels of the servers the words name (WP-84). */
   errorServers?: string[];
   /** An answer a limit cut short (BUDGETEND): the spending limit, the turn limit or the working time. */
@@ -1758,10 +1870,22 @@ export interface ConversationMessage {
   runOutcome?: unknown;
   /** ANSWER-CONTRACT-FU-2: the subject was not found; read by `notFoundOf`. */
   notFound?: unknown;
+  /** The answer was removed because a record it used was deleted (its text, citations and follow-ups are gone); read by `sourceRemovedOf`. */
+  sourceRemoved?: boolean;
   /** R32REPO-FU-1: what the run tried and could not do; read by `couldNotDoOf`. */
   limits?: unknown;
-  /** The server withheld this answer: it used a record the reader can no longer access, or access could not be confirmed. */
-  answerHidden?: { redacted: true; reason: 'no_longer_accessible' | 'access_check_unavailable' };
+  /**
+   * The server withheld this answer: it used a record the reader can no longer access, or access could not be confirmed.
+   * In a shared chat, someone else's answer says one class of reason: what the reader can't open (`no_access`), its
+   * asker's own access (`personal`), an agent the reader can't use (`agent`), a deleted source (`deleted`), or its
+   * asker's stop before anything recorded what it used (`stopped`).
+   */
+  answerHidden?: {
+    redacted: true;
+    reason: 'no_longer_accessible' | 'access_check_unavailable' | 'no_access' | 'personal' | 'agent' | 'deleted' | 'stopped';
+  };
+  /** Tools the person asking had not connected; the answer went on without them. Parsed before use. */
+  unavailableTools?: unknown;
 }
 
 /**
@@ -1790,6 +1914,8 @@ export interface ConversationCompleteData {
   __v: number;
   projectId?: string;
   projectVisibility?: 'private' | 'project';
+  /** `'turn'`: `messages` holds only this turn's rows, to merge by id into the rows already loaded. */
+  frame?: 'turn';
 }
 
 export interface SSECompleteEvent {
@@ -1890,6 +2016,8 @@ export interface StreamChatRequest {
    * is ignored").
    */
   projectId?: string;
+  /** Inside a project: the caller turned every one of its sources off, so only the project's own files are searched. */
+  noSources?: boolean;
   /**
    * `durable`: the default chat's Agent mode asks for the harness (ASSIST1).
    * `legacy`: the "New agent harness" switch is off (CTL-7). The server
@@ -1908,10 +2036,20 @@ export interface StreamChatRequest {
   repository?: { url: string; baseRef?: string; toolsetInstanceId: string };
   /** This message's run gates (G-03..G-05) from the composer's "+" menu; only the agent harness serves them. */
   gates?: TurnGatesRequest;
+  /**
+   * Only on a brand-new plain chat. The server hides the conversation from
+   * history and deletes it when the client purges it or when it expires.
+   */
+  temporary?: boolean;
   /** The person's answer to a tool approval card; the call itself is saved server-side. */
   toolApproval?: ToolApprovalAnswer;
   /** Compare mode only: asks the server for a `turn_started` event once the question is saved. */
   compareTurn?: true;
+  /**
+   * The fields the build adds to the body (`requestExtrasOf`), fixed when the question was asked. Unset: read when the
+   * body is built, from what the composer shows then.
+   */
+  requestExtras?: Record<string, unknown>;
 }
 
 export type ToolApprovalDecision = 'allow' | 'deny';
@@ -1942,6 +2080,13 @@ export interface ToolApprovalDetails {
   /** Null when the arguments were too large to send; `argumentsPreview` holds their start. */
   arguments?: Record<string, unknown> | null;
   argumentsPreview?: string;
+  /**
+   * The call would send what this run read, and not everyone can open all of it: the card shows the whole call and
+   * where it goes, and no answer to it becomes a rule.
+   */
+  restricted?: boolean;
+  /** On a restricted card: each host the call names, as it is reached and as it reads. */
+  hosts?: Array<{ host: string; unicode: string }>;
   /** A schedule change's current values, as `SSEApprovalRequestedEvent.schedule` (ADR-SCH-03 D5); unchecked. */
   schedule?: Record<string, unknown>;
 }
@@ -1951,9 +2096,8 @@ export interface ToolApprovalDetails {
  *
  * `isScopedAgent` distinguishes the two very different consumers of Agent
  * `QueryMode`: a conversation scoped to a specific custom Agent (`agentId`
- * set) still needs the `agent:<strategy>` wire value — its endpoint
- * (`agent.py`) unwraps that via {@link streamChatModeToAgentApiChatMode} to
- * drive `PipesHubAgentFactory`'s loop selection. The *main* chat's Agent
+ * set) gets the `agent:<strategy>` value here, which its routes are sent as
+ * that strategy ({@link streamChatModeToAgentApiChatMode}). The *main* chat's Agent
  * mode (no `agentId` — "Universal Agent Mode") has no such strategy
  * concept server-side (`chat_modes/policy.py`'s `AGENT_POLICY` decides
  * internal-search vs web-search vs both from the query itself), so it must
@@ -2003,6 +2147,8 @@ export interface AvailableLlmModel {
   modelFriendlyName: string;
   /** The model's own effort, used when the request sets no reasoningEffort and the agent has no default. Absent when nothing valid is stored; a legacy `none` is shown as Low. */
   defaultReasoningEffort?: ReasoningEffort;
+  /** `local`: a self-hosted model. It thinks only when an effort is chosen; with none, thinking is off. */
+  locality?: 'local';
 }
 
 /**
@@ -2012,8 +2158,22 @@ export interface AvailableLlmModel {
  */
 export type ActiveMessageAction =
   | null
-  | { type: 'regenerate'; messageId: string; appliedFilters?: AppliedFilters }
-  | { type: 'editQuery'; messageId: string; text: string; appliedFilters?: AppliedFilters; attachments?: AttachmentRef[] };
+  | {
+      type: 'regenerate';
+      messageId: string;
+      appliedFilters?: AppliedFilters;
+      /** The answer's slot, when it is not the active one. */
+      slotId?: string;
+    }
+  | {
+      type: 'editQuery';
+      messageId: string;
+      text: string;
+      appliedFilters?: AppliedFilters;
+      attachments?: AttachmentRef[];
+      /** The answer's slot, when it is not the active one (an agent thread's, or a private one's). */
+      slotId?: string;
+    };
 
 // ── Multi-Chat Slot Types ──
 
@@ -2025,6 +2185,17 @@ export interface DurableAgentRunHandle {
   agentId?: string;
   sessionId: string;
   runId: string;
+}
+
+/** Loads of a chat's history that failed in a row: the next one is tried by itself (`useLoadRetry`). */
+export interface FailedLoad {
+  count: number;
+  /** Epoch ms of the last one. */
+  at: number;
+  /** The next one is under way. `isInitialized` stays as it is, so what is drawn stays drawn. */
+  trying?: boolean;
+  /** The last one was the server saying it is busy (429): it is tried again, and the network is not to blame. */
+  busy?: boolean;
 }
 
 /**
@@ -2056,6 +2227,13 @@ export interface ChatSlot {
   projectId: string | null;
   /** True until the server assigns a real convId. */
   isTemp: boolean;
+  /**
+   * Incognito/temporary chat: hidden from history and purged on exit.
+   * Not the same as `isTemp` (which only means the server has not assigned an id yet).
+   */
+  isTemporaryChat: boolean;
+  /** Title of the loaded conversation, for the pane header when the sidebar has not loaded its row. */
+  conversationTitle?: string;
   /** True once messages have been loaded (or immediately for new chats). */
   isInitialized: boolean;
   /**
@@ -2065,11 +2243,20 @@ export interface ChatSlot {
   refreshGeneration: number;
   /** True after first successful message load — drives tracker selection. */
   hasLoaded: boolean;
+  /** Set while loading its history fails; a load that succeeds clears it. */
+  failedLoad?: FailedLoad | null;
   /**
    * The loaded conversation was still `Inprogress` on the server — a run that kept going after this
    * tab's connection dropped (refresh, closed tab). Drives `startRemoteRunPoll`.
    */
   remoteRunInProgress: boolean;
+  /**
+   * The run to cancel while `remoteRunInProgress` holds for a run this person started: the id on the question the
+   * server has not answered yet. `null` when it is not theirs to stop or the chat is followed another way.
+   */
+  remoteRunId: string | null;
+  /** Stop was pressed for the remote run: one cancel went out, and the button waits for the server's answer. */
+  remoteStopRequested: boolean;
 
   /** Messages in assistant-ui ThreadMessageLike[] format. */
   messages: ThreadMessageLike[];
@@ -2130,6 +2317,9 @@ export interface ChatSlot {
 
   /** What the run says waits on a person (UXINT-5): the count a shared viewer sees, and whether it is paused. */
   interactionWaiting?: SSEInteractionWaitingEvent | null;
+
+  /** Each source's last wait (`childRunId`, or `self` for the run's own); `interactionWaiting` is their sum. */
+  interactionWaits?: Record<string, SSEInteractionWaitingEvent>;
 
   /** Messages sent to the running task that it has not read yet, shown until it does (UXINT-5). */
   queuedSteers?: QueuedSteer[];
@@ -2210,24 +2400,78 @@ export interface ChatSlot {
   isShared?: boolean;
   /** From GET conversation detail `durable`: the session runs on the durable harness (LC2FIX), whatever its latest answer. */
   durable?: boolean;
+  /** From GET conversation detail `access.accessLevel`: `write` for someone it was shared with for editing. */
+  accessLevel?: string;
+  /** From GET conversation detail `sharedBy`: who shared the chat with the viewer, by display name; `null` when not known. */
+  sharedByName?: string | null;
   /**
    * Who the conversation is shared with: from the loaded detail, or from the
    * last share/unshare answer. `null` when not known.
    */
   sharedWith: SharedWithEntry[] | null;
+  /** Whether the conversation is open to its project's members, from the loaded detail; absent when not known. */
+  projectVisibility?: 'private' | 'project' | null;
   /**
    * Last known API `modelInfo` for this thread (from list/detail/SSE), used
    * to restore model + mode in the input when the user returns to this tab.
    */
   conversationModelInfo?: ModelInfo;
+  /** Questions waiting their turn, first in first out (`utils/queued-send.ts`); absent or empty when nothing waits. */
+  queue?: QueuedSend[];
+  /** Text to give back to the composer (an edited queued question, a refused send); the composer takes it and clears it. */
+  composerRestore?: string | null;
+  /** The composer holds text: a queued question is edited only into an empty box. */
+  composerHasText?: boolean;
 }
 
+/** A question waiting its turn in a chat's queue while the chat is busy. */
+export interface QueuedSend {
+  query: string;
+  attachments?: AttachmentRef[];
+  /** The question's id in the queue; it goes out as the message's client id where the request has one. */
+  clientMessageId: string;
+  queuedAt: number;
+  /** The server refused it when its turn came: the queue waits here until it is retried, edited or removed. */
+  failed?: string;
+  /** Sources the question names with `@`: they scope it when it goes. */
+  mentionIds?: string[];
+  /**
+   * The fields the build added to requests when it was queued (`requestExtrasOf`, read by the caller of `queueSend`):
+   * it goes out with them, not with the ones of the chat shown when its turn comes. Absent: read when it is sent.
+   */
+  requestExtras?: Record<string, unknown>;
+  /** What was chosen for a question the setup card held: it goes out with it. */
+  turn?: TurnOptions;
+}
+
+/** The request fields the composer clears once a message is sent. */
+export type TurnOptions = Pick<StreamChatRequest, 'gates' | 'codingEngine' | 'repository'>;
+
 // ── Search types ──────────────────────────────────────────────────────
+
+/** One clause of `filters.people` on `POST /search`: OR inside, AND across clauses; the shape the composer sends. */
+export type SearchPeopleClause = PeopleFilterClause;
 
 export interface SearchRequest {
   query: string;
   limit: number;
-  filters: ChatKnowledgeFilters;
+  /** An empty list is left out rather than sent: the key absent is no filter. */
+  filters: Partial<ChatKnowledgeFilters>;
+  /** false: not saved to search history (a refinement of a search already there). */
+  saveHistory?: boolean;
+  /** A search inside a project: the server searches only the project's sources (`searchScopeOf`). */
+  projectId?: string;
+  /** Inside a project: the caller turned every one of its sources off, so only the project's own files are searched. */
+  noSources?: boolean;
+}
+
+/** A person named on a result, worked out by the server for the reader. */
+export interface RecordPerson {
+  /** Graph id of the member or person node. */
+  id: string;
+  /** Display name; never an email. */
+  name: string;
+  isCurrentUser?: boolean;
 }
 
 export interface SearchResultMetadata {
@@ -2255,6 +2499,14 @@ export interface SearchResultMetadata {
   kbId?: string | null;
   /** ISO time the record last synced. */
   updatedAt?: string;
+  /** Epoch ms the source says the record was created or last changed; never the sync time. */
+  sourceCreatedAtTimestamp?: number | null;
+  sourceLastModifiedTimestamp?: number | null;
+  /** Folders above the record that the reader may open, root first. */
+  location?: string[] | null;
+  /** Who wrote it and who changed it last. Null when the source records nobody. */
+  author?: RecordPerson | null;
+  lastModifiedBy?: RecordPerson | null;
   blockIndex?: number;
   isBlock?: boolean;
   isBlockGroup?: boolean;
@@ -2275,7 +2527,9 @@ export interface SearchResultItem {
 export interface UnindexedMatch {
   recordId: string;
   recordName: string;
+  /** The app's name as the reader sees it (an instance may be renamed); `connectorId` names the app itself. */
   connector?: string | null;
+  connectorId?: string | null;
   note?: string;
 }
 

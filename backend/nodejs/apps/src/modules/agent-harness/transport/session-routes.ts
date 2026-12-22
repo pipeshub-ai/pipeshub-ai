@@ -1,4 +1,5 @@
 /* eslint-disable @typescript-eslint/unbound-method -- AuthMiddleware handlers follow the repository's Express middleware contract and are registered by reference. */
+import { requireConfirmedStorageIn } from '../../configuration_manager/utils/require-confirmed-storage';
 import { RequestHandler, Router } from 'express';
 import { scanAfterAuthentication } from './pasted-secret-guard';
 import { createKeyedRateLimiter } from '../../../libs/middlewares/rate-limit.middleware';
@@ -6,10 +7,11 @@ import { Logger } from '../../../libs/services/logger.service';
 import multer from 'multer';
 import {
   createMulter,
+  isUploadLimit,
   requestDiskStorage,
 } from '../../../libs/utils/multer.utils';
+import { withCause } from '../../../libs/errors/base.error';
 import {
-  BadRequestError,
   ExpectedRefusalError,
   TooManyRequestsError,
 } from '../../../libs/errors/http.errors';
@@ -55,6 +57,7 @@ import type { MemoryService } from '../application/memory-service';
 import type { RunWatchRegistry } from '../application/run-end-notices';
 import { RunActivityController } from './activity-controller';
 import { RunFollowupsController } from './followups-controller';
+import { requireIdentifiedCaller } from './request-identity';
 import { RunFollowupsService } from '../application/run-followups-service';
 import { AgentHarnessSessionController } from './session-controller';
 import {
@@ -167,17 +170,17 @@ const uploadBody: RequestHandler = (req, res, next) => {
     else uploadsInFlight.set(who, left);
   });
   void uploadFiles(req, res, (error: unknown) => {
-    if (error instanceof multer.MulterError) {
-      next(
-        error.code === 'LIMIT_FILE_SIZE' || error.code === 'LIMIT_FILE_COUNT'
-          ? tooLarge(
-              'A file is larger than 100 MiB, or there are too many files',
-            )
-          : new BadRequestError(error.message),
-      );
-      return;
-    }
-    next(error as Error | undefined);
+    // A limit keeps the harness code the web app reads; any other multer or busboy refusal is the error middleware's 400.
+    next(
+      error instanceof multer.MulterError && isUploadLimit(error.code)
+        ? withCause(
+            tooLarge(
+              'More than 1,000 files, a file over 100 MiB, or a form field over 1 MiB',
+            ),
+            { code: error.code },
+          )
+        : (error as Error | undefined),
+    );
   });
 };
 
@@ -222,6 +225,15 @@ export function sessionAuthFailureRateLimit(
     isFailure: (_req, res) => res.statusCode === 401,
   });
 }
+
+/** The gate a new run passes; the app sets it, since the harness does not import the chat module. */
+let chatModelGate: (container: Container) => RequestHandler =
+  () => (_req, _res, next) =>
+    next();
+
+export const useRunChatModelGate = (gate: typeof chatModelGate): void => {
+  chatModelGate = gate;
+};
 
 function createHarnessSessionRouter(
   container: Container,
@@ -309,10 +321,14 @@ function createHarnessSessionRouter(
     ? '/:agentKey/conversations/:sessionId'
     : '/:sessionId';
 
+  const chatModel = chatModelGate(container);
+
   router.post(
     createPath,
     auth.authenticate,
     requireScopes(executeScope),
+    requireIdentifiedCaller,
+    chatModel,
     ValidationMiddleware.validate(
       isAgent ? createSessionRunSchema : createChatSessionRunSchema,
       {
@@ -325,6 +341,8 @@ function createHarnessSessionRouter(
     `${sessionPath}/runs`,
     auth.authenticate,
     requireScopes(executeScope),
+    requireIdentifiedCaller,
+    chatModel,
     ValidationMiddleware.validate(
       isAgent ? submitSessionRunSchema : submitChatSessionRunSchema,
       {
@@ -389,6 +407,7 @@ function createHarnessSessionRouter(
     `${sessionPath}/runs/:runId/resume`,
     auth.authenticate,
     requireScopes(executeScope),
+    requireIdentifiedCaller,
     ValidationMiddleware.validate(
       isAgent ? controlSessionRunSchema : controlChatSessionRunSchema,
       { stripUnknown: true },
@@ -490,6 +509,7 @@ function createHarnessSessionRouter(
     `${sessionPath}/compact`,
     auth.authenticate,
     requireScopes(executeScope),
+    requireIdentifiedCaller,
     ValidationMiddleware.validate(
       isAgent ? compactSessionSchema : compactChatSessionSchema,
       { stripUnknown: true },
@@ -545,6 +565,7 @@ function createHarnessSessionRouter(
       isAgent ? uploadSessionFilesSchema : uploadChatSessionFilesSchema,
       { stripUnknown: true },
     ),
+    requireConfirmedStorageIn(container),
     uploadBody,
     controller.upload,
   );
@@ -576,6 +597,7 @@ function createHarnessSessionRouter(
     `${sessionPath}/commands/run`,
     auth.authenticate,
     requireScopes(executeScope),
+    requireIdentifiedCaller,
     controller.requireOwner,
     ...commandRateLimit(container),
     ValidationMiddleware.validate(
@@ -667,6 +689,7 @@ function createHarnessSessionRouter(
     `${sessionPath}/runs/:runId/interactions/:interactionId/decision`,
     auth.authenticate,
     requireScopes(executeScope),
+    requireIdentifiedCaller,
     ValidationMiddleware.validate(
       isAgent
         ? decideSessionInteractionSchema
@@ -679,6 +702,7 @@ function createHarnessSessionRouter(
     `${sessionPath}/runs/:runId/interactions/decisions`,
     auth.authenticate,
     requireScopes(executeScope),
+    requireIdentifiedCaller,
     ValidationMiddleware.validate(
       isAgent
         ? decideSessionInteractionsSchema

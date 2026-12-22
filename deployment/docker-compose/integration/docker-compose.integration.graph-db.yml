@@ -46,6 +46,9 @@ services:
       - NEO4J_server_memory_heap_initial__size=1G
       - NEO4J_server_memory_heap_max__size=2G
       - NEO4J_server_memory_pagecache_size=1G
+      # A per-transaction cap, as the memory wrapper sets one in production: the app derives its statement sizes from it, and an uncapped
+      # store (the default) makes it fall back to a fixed size.
+      - NEO4J_db_memory_transaction_max=200m
     healthcheck:
       test: ["CMD-SHELL", "wget --no-verbose --tries=1 --spider http://localhost:7474 || exit 1"]
       interval: 5s
@@ -69,6 +72,8 @@ services:
       - "18529:8529"
     environment:
       - ARANGO_ROOT_PASSWORD=ensure-it-pass
+      # ArangoDB sizes itself from the host's RAM, not the container's; tell it the limit set below (the same literal).
+      - ARANGODB_OVERRIDE_DETECTED_TOTAL_MEMORY=4G
     healthcheck:
       test: ["CMD-SHELL", "arangosh --server.endpoint tcp://localhost:8529 --server.password ensure-it-pass --javascript.execute-string 'db._version()' || exit 1"]
       interval: 5s

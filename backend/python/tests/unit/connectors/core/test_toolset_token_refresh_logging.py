@@ -99,8 +99,6 @@ def _raw_identity_fresh_gate_and_no_waits(monkeypatch: pytest.MonkeyPatch) -> No
     monkeypatch.setattr("app.utils.logger.get_provider", lambda: DefaultLoggingProvider())
     monkeypatch.setattr(logging_fields, "_log_once_last", {})
     monkeypatch.setattr(ttrs, "INITIAL_RETRY_DELAY", 0)
-    # Importing any *_main module sets a process-wide suffix on request_id (not on scheduled_by, a bare root).
-    monkeypatch.setattr(rc, "_service_suffix", "")
     # A due token's timer fires at once instead of after the 1 s re-check and the 10 s cooldown.
     monkeypatch.setattr(ttrs, "MIN_IMMEDIATE_RECHECK_DELAY", 0)
     monkeypatch.setattr(ttrs, "REFRESH_COOLDOWN", 0)
@@ -490,8 +488,8 @@ class TestFailedRefresh:
     ) -> None:
         endpoint.answers = ["ok"]
         _seed(config)
-        # The provider's own best-effort write goes through; every one of the service's verified saves raises.
-        config.set_config = AsyncMock(side_effect=[True] + [ConnectionError("store down")] * 3)  # type: ignore[method-assign]
+        # Every one of the service's saves raises (the provider is asked not to write).
+        config.set_config = AsyncMock(side_effect=[ConnectionError("store down")] * 3)  # type: ignore[method-assign]
 
         with pytest.raises(CredentialSaveError):
             await service._perform_token_refresh(PATH, TYPE, SEEDED_RT)
@@ -634,7 +632,9 @@ class TestDeauthentication:
         await service._mark_toolset_unauthenticated(PATH)
 
         [line] = events(caplog, CR.EVENT_DEAUTHENTICATE_FAILED)
-        assert (line.levelno, fields(line)["outcome"], fields(line)["reason"]) == (logging.ERROR, "failure", "not_updated")
+        # update_config raises when the store does not take the write (ConfigStoreUnavailable, a ConnectionError), so it is
+        # logged as the failed write it is.
+        assert (line.levelno, fields(line)["outcome"], fields(line)["error_type"]) == (logging.ERROR, "failure", "ConfigStoreUnavailable")
         assert events(caplog, CR.EVENT_DEAUTHENTICATED) == []
 
     async def test_write_that_raised_is_an_error_with_a_stack(

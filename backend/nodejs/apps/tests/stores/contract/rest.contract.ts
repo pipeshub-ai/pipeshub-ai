@@ -16,6 +16,8 @@ import type { GroupRepository } from '../../../src/libs/repositories/group/types
 import type { CredentialRepository } from '../../../src/libs/repositories/credential/types';
 import type { OrgAuthConfigRepository } from '../../../src/libs/repositories/org-auth-config/types';
 import type { Tx, UnitOfWork } from '../../../src/libs/repositories/uow';
+import { getIdentityPort } from '../../../src/libs/repositories/identity';
+import { makeOrgContext, runWithOrgContext } from '../../../src/libs/context/orgContext';
 
 /** What the organisation, metrics and lookup suites need. */
 export interface OrgFixture {
@@ -38,9 +40,13 @@ export interface OrgFixture {
 
 export interface RestFixture extends OrgFixture {
   projects: ProjectRepository;
+  /** False on a store that refuses access-version bumps (PostgreSQL keeps none). */
+  aclVersions: boolean;
   connectors: ConnectorsConfigRepository;
   slack: SlackThreadRepository;
   delegation: DelegationRepository;
+  /** The organisation a Slack link is saved for, where the store does not take it from the bound one (default: the identity port's). */
+  installOrg?: () => Promise<string | null>;
 }
 
 let n = 0;
@@ -71,7 +77,7 @@ export function describeRestContract(fx: RestFixture): void {
   describeOrgContract(fx);
   describeMetricsContract(fx);
   describeLookupContract(fx);
-  describeRemainingContract(fx, { projects, connectors, slack, delegation, users, groups });
+  describeRemainingContract(fx, { projects, connectors, slack, delegation, users, groups, aclVersions: fx.aclVersions, installOrg: fx.installOrg });
 }
 
 const orgInput = (extra: Record<string, unknown> = {}): Omit<NewOrgWithAdmin, 'ids'> => ({
@@ -209,8 +215,13 @@ export function describeOrgContract(fx: OrgFixture): void {
       expect(await orgs.isActive(org._id)).to.equal(true);
       expect(await orgs.isActive(fx.newId())).to.equal(false);
       expect((await orgs.liveSummary()).count).to.be.greaterThan(0);
+      const live = await orgs.countLive();
+      const all = await orgs.count();
       const gone = await orgs.softDelete(org._id);
       expect(gone?.isDeleted).to.equal(true);
+      // A removed organisation stays as a record but is no longer live.
+      expect(await orgs.countLive()).to.equal(live - 1);
+      expect(await orgs.count()).to.equal(all);
       expect(await orgs.getLive(org._id)).to.equal(null);
       expect(await orgs.softDelete(org._id)).to.equal(null);
       expect(await orgs.getAccountType(org._id)).to.equal(null);
@@ -234,7 +245,7 @@ export function describeOrgContract(fx: OrgFixture): void {
 
 export function describeRemainingContract(
   fx: OrgFixture,
-  r: { projects: ProjectRepository; connectors: ConnectorsConfigRepository; slack: SlackThreadRepository; delegation: DelegationRepository; users: UserRepository; groups: GroupRepository },
+  r: { projects: ProjectRepository; connectors: ConnectorsConfigRepository; slack: SlackThreadRepository; delegation: DelegationRepository; users: UserRepository; groups: GroupRepository; aclVersions: boolean; installOrg?: () => Promise<string | null> },
 ): void {
   const { projects, connectors, slack, delegation } = r;
 
@@ -306,6 +317,26 @@ export function describeRemainingContract(
       expect((await projects.getDeleted(p._id))?._id).to.equal(p._id);
       expect(await projects.markDeleted(p._id, owner)).to.equal(null);
       expect(await projects.update(p._id, { name: 'again' })).to.equal(null);
+    });
+
+    it('purges a deleted project of its org once due, and never a live one', async () => {
+      const org = fx.newId();
+      const owner = fx.newId();
+      const live = await projects.create(org, owner, { ...base, name: 'Live' });
+      const gone = await projects.create(org, owner, { ...base, name: 'Gone' });
+      await projects.markDeleted(gone._id, owner);
+      // a delete already dated keeps its date, so its grace window does not restart
+      expect(await projects.dateUndatedDeletes(org, new Date(Date.now() + 3_600_000))).to.equal(0);
+      const later = new Date(Date.now() + 60_000);
+      expect(await projects.listPurgeable(org, later, null, 10)).to.deep.equal([gone._id]);
+      expect(await projects.listPurgeable(org, new Date(Date.now() - 60_000), null, 10)).to.deep.equal([]);
+      expect(await projects.listPurgeable(org, later, later, 10)).to.deep.equal([]);
+      expect(await projects.listPurgeable(fx.newId(), later, null, 10)).to.deep.equal([]);
+      expect(await projects.purge(org, live._id)).to.equal(false);
+      expect(await projects.purge(org, gone._id)).to.equal(true);
+      expect(await projects.purge(org, gone._id)).to.equal(false);
+      expect(await projects.getDeleted(gone._id)).to.equal(null);
+      expect((await projects.getLive(live._id))?._id).to.equal(live._id);
     });
 
     it('pins per person: a pin moves the project only in the list of whoever pinned it', async () => {
@@ -429,9 +460,51 @@ export function describeRemainingContract(
       expect(found.map((p) => p._id)).to.deep.equal([linked._id]);
       expect((await projects.listAccessibleIds(org, u, [])).sort()).to.deep.equal([linked._id, plain._id].sort());
       expect(await projects.listAccessibleIds(org, fx.newId(), [])).to.deep.equal([]);
-      await projects.removeUserFromAll(org, u);
+      expect((await projects.removeUserFromAll(org, u)).sort()).to.deep.equal([linked._id, plain._id].sort());
       expect((await projects.getLive(linked._id))?.members).to.deep.equal([]);
+      expect(await projects.removeUserFromAll(org, u)).to.deep.equal([]);
       expect(await projects.listAccessibleIds(org, u, [])).to.deep.equal([]);
+    });
+
+    it('bumpAclVersion moves the access version of the named projects of the org, or is refused', async () => {
+      const org = fx.newId();
+      const p = await projects.create(org, fx.newId(), { tools: [], name: 'V' });
+      const bump = projects.bumpAclVersion(org, [p._id]);
+      if (!r.aclVersions) {
+        await bump.then(() => expect.fail('expected a refusal'), (e: Error) => expect(e.message).to.match(/not kept/));
+        return;
+      }
+      await bump;
+      await projects.bumpAclVersion(org, [p._id]);
+      await projects.bumpAclVersion(fx.newId(), [p._id]);
+      await projects.bumpAclVersion(org, []);
+      expect((await projects.getLive(p._id) as { aclVersion?: number } | null)?.aclVersion).to.equal(2);
+    });
+
+    it('transferOwner moves live projects to the new owner, drops their member row, and is idempotent', async () => {
+      const org = fx.newId();
+      const [from, to] = [fx.newId(), fx.newId()];
+      const p = await projects.create(org, from, { ...base, name: 'Owned' });
+      await projects.upsertMembers(p._id, [{ principalId: to, principalType: 'user', role: 'viewer' }], from);
+      expect(await projects.transferOwner(org, from, to)).to.deep.equal([p._id]);
+      const moved = await projects.getLive(p._id);
+      expect(moved).to.include({ userId: to });
+      expect(moved!.members.some((m) => m.principalId === to)).to.equal(false);
+      expect(await projects.transferOwner(org, from, to)).to.deep.equal([]);
+    });
+
+    it('transferOwner starts no write once its signal has aborted', async () => {
+      const org = fx.newId();
+      const [from, to] = [fx.newId(), fx.newId()];
+      const p = await projects.create(org, from, { ...base, name: 'Kept' });
+      const stopped = new AbortController();
+      stopped.abort(new Error('batch given up'));
+      let failed = false;
+      await projects.transferOwner(org, from, to, undefined, stopped.signal).catch(() => {
+        failed = true;
+      });
+      expect(failed).to.equal(true);
+      expect(await projects.getLive(p._id)).to.include({ userId: from });
     });
 
     it('links a collection for only one of several racing callers', async () => {
@@ -449,6 +522,34 @@ export function describeRemainingContract(
       await new Promise((r) => setTimeout(r, 5));
       await projects.touchActivity(p._id);
       expect((await projects.getLive(p._id))!.lastActivityAt).to.be.greaterThan(p.lastActivityAt);
+    });
+
+    it('a call bound to one org finds and changes nothing of another org, by id alone', async () => {
+      const [orgA, orgB] = [fx.newId(), fx.newId()];
+      const owner = fx.newId();
+      const asOrg = <T>(org: string, fn: () => Promise<T>): Promise<T> =>
+        runWithOrgContext(makeOrgContext({ orgId: org, userId: owner, kind: 'user', source: 'jwt' }), fn);
+      const p = await projects.create(orgB, owner, { ...base, name: 'B' });
+      const gone = await projects.create(orgB, owner, { ...base, name: 'BGone' });
+      await projects.markDeleted(gone._id, owner);
+      const before = await projects.getLive(p._id);
+      await asOrg(orgA, async () => {
+        expect(await projects.getLive(p._id), 'getLive').to.equal(null);
+        expect(await projects.getDeleted(gone._id), 'getDeleted').to.equal(null);
+        expect(await projects.update(p._id, { name: 'stolen' }), 'update').to.equal(null);
+        expect(await projects.setPinned(p._id, owner, true, false), 'setPinned').to.equal(null);
+        expect(await projects.upsertMembers(p._id, [{ principalId: fx.newId(), principalType: 'user', role: 'editor' }], owner), 'upsertMembers').to.equal(null);
+        expect(await projects.removeMember(p._id, owner, 'user'), 'removeMember').to.equal(null);
+        expect(await projects.isLiveWithoutTeamMembers(p._id), 'isLiveWithoutTeamMembers').to.equal(false);
+        expect(await projects.claimLinkedKb(p._id, null, 'kb-stolen'), 'claimLinkedKb').to.equal(null);
+        await projects.touchActivity(p._id);
+        expect(await projects.markDeleted(p._id, owner), 'markDeleted').to.equal(null);
+      });
+      expect(await projects.getLive(p._id)).to.deep.equal(before);
+      expect((await projects.getDeleted(gone._id))?._id).to.equal(gone._id);
+      // the same calls bound to the project's own org still find it
+      expect((await asOrg(orgB, () => projects.getLive(p._id)))?._id).to.equal(p._id);
+      expect(await asOrg(orgB, () => projects.isLiveWithoutTeamMembers(p._id))).to.equal(true);
     });
   });
 
@@ -478,6 +579,19 @@ export function describeRemainingContract(
       expect(await slack.getConversationId(t, 'b2', 'a@x.io')).to.equal('c3');
       expect(await slack.getConversationId(t, 'b1', 'other@x.io')).to.equal(null);
     });
+
+    it('removes the links to purged conversations only', async () => {
+      const t = uniq('t');
+      const gone = uniq('c');
+      const kept = uniq('c');
+      await slack.saveConversationId({ threadId: t, botId: 'b1', email: 'a@x.io', conversationId: gone });
+      await slack.saveConversationId({ threadId: t, botId: 'b2', email: 'a@x.io', conversationId: kept });
+      const org = (await (r.installOrg ?? (() => getIdentityPort().oldestOrgId()))()) ?? '';
+      expect(await slack.deleteByConversationIds(org, [gone])).to.equal(1);
+      expect(await slack.deleteByConversationIds(org, [gone])).to.equal(0);
+      expect(await slack.getConversationId(t, 'b1', 'a@x.io')).to.equal(null);
+      expect(await slack.getConversationId(t, 'b2', 'a@x.io')).to.equal(kept);
+    });
   });
 
   describe('delegation', () => {
@@ -504,6 +618,17 @@ export function describeRemainingContract(
       expect(await delegation.revoke(org, sa, s1)).to.equal(false);
       expect(await delegation.revokeAllFor(org, sa)).to.equal(1);
       expect(await delegation.countFor(org, sa)).to.equal(0);
+    });
+
+    it("revokeAllForSubject removes only that subject's grants in the organisation", async () => {
+      const org = fx.newId();
+      const [sa1, sa2, s1, s2, by] = [fx.newId(), fx.newId(), fx.newId(), fx.newId(), fx.newId()];
+      await delegation.grant({ orgId: org, serviceAccountId: sa1, subjectUserId: s1, grantedBy: by });
+      await delegation.grant({ orgId: org, serviceAccountId: sa2, subjectUserId: s1, grantedBy: by });
+      await delegation.grant({ orgId: org, serviceAccountId: sa1, subjectUserId: s2, grantedBy: by });
+      expect(await delegation.revokeAllForSubject(org, s1)).to.equal(2);
+      expect(await delegation.isAllowed(org, sa1, s1)).to.equal(false);
+      expect(await delegation.isAllowed(org, sa1, s2)).to.equal(true);
     });
 
     it('records events and lists them newest first for an organisation or one account', async () => {

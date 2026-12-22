@@ -8,14 +8,14 @@ import type { ApproverNoticeOutbox } from '../ports/approval-links';
 import type { Tx } from '../../../libs/repositories/uow';
 import { createMemoryStore } from '../../../libs/repositories/agent-harness/memory';
 import { createWorkerFeatureSightings } from '../../../libs/repositories/agent-harness/worker-feature-sightings';
-import { prometheusChatPathMetrics } from '../adapters/telemetry/chat-path-metrics';
+import { prometheusChatPathMetrics } from '../adapters/observability/chat-path-metrics';
 import { createRunState } from '../../../libs/repositories/agent-harness/run-state';
 import {
   HarnessLocalMetrics,
   LocalMetrics,
 } from '../application/harness-local-metrics';
-import { metricsBackend } from '../../../libs/services/telemetry/telemetry-impl';
-import { prometheusWorkerFeatureMetrics } from '../adapters/telemetry/worker-feature-metrics';
+import { opsMetrics } from '../../../libs/metrics';
+import { prometheusWorkerFeatureMetrics } from '../adapters/observability/worker-feature-metrics';
 import { HarnessCapabilityService } from '../application/capability-service';
 import {
   childEngineAuthority,
@@ -80,6 +80,8 @@ import {
 const brokerImages = (
   authority: () => HarnessAuthority,
   dependencies: HarnessBindingContext['dependencies'],
+  logger: Logger | undefined,
+  reader: string,
 ): EngineImageSource | null =>
   dependencies.sandboxBrokerEndpoint === undefined
     ? null
@@ -87,7 +89,7 @@ const brokerImages = (
         dependencies.sandboxBrokerEndpoint,
         () => authority().workerCredential(),
         fetch,
-        { ttlMs: 0 },
+        { ttlMs: 0, reader, ...(logger !== undefined ? { logger } : {}) },
       );
 
 export const bindExecutionStore: HarnessBinder = ({
@@ -101,7 +103,7 @@ export const bindExecutionStore: HarnessBinder = ({
     // C9.04: the merged metrics route's own part: Node's harness families and the run store read at scrape time.
     container.bind<LocalMetrics>(AGENT_HARNESS_LOCAL_METRICS).toConstantValue(
       new HarnessLocalMetrics({
-        registry: () => metricsBackend.serialize(),
+        registry: () => opsMetrics.serialize(),
         runs: createRunState(),
         // Resolved at each scrape: the operator controls are bound by a later binder.
         controls: () =>
@@ -165,6 +167,7 @@ export const bindChildRuns: HarnessBinder = ({
             AGENT_HARNESS_EXECUTION_STORE,
           ),
           children: childRuns,
+          inputs: journal.runInput,
           journals: journal.service,
           logger,
           workspaces: boundOrNull<WorkspaceService>(
@@ -203,6 +206,8 @@ export const bindChildRuns: HarnessBinder = ({
             () =>
               context.container.get<HarnessAuthority>(AGENT_HARNESS_AUTHORITY),
             dependencies,
+            logger,
+            'child_runs',
           ),
           engineAccess: context.container.isBound(AGENT_HARNESS_MODEL_ACCESS)
             ? (subject) =>
@@ -239,6 +244,8 @@ export const bindExecution: HarnessBinder = (context) => {
     engineImages: brokerImages(
       () => container.get<HarnessAuthority>(AGENT_HARNESS_AUTHORITY),
       dependencies,
+      logger,
+      'execution',
     ),
     budgets: context.budgets,
     claimFloorEvery: claimFloorEvery(),
@@ -325,6 +332,8 @@ function bindMemories(
     ...(dependencies.memory.choices !== undefined
       ? { choices: dependencies.memory.choices }
       : {}),
+    // A run's forget is made only from its person's approval journaled in the run (ADR-MEM-04 D3).
+    journal: executions,
     // A run's memory search acts as its person, as a schedule's firing does (ADR-MEM-03 D3).
     ...(dependencies.schedules?.actors !== undefined
       ? { actors: dependencies.schedules.actors }

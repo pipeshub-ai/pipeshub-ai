@@ -23,6 +23,7 @@ class ImageEmbeddingResult:
     """Result of embedding a single image, keyed by its position in the
     input list so callers can zip results back to their source chunks even
     when some images fail or are skipped (e.g. oversized, invalid base64).
+    ``error`` says why without the provider's text: ``failure_reason(exc)`` or a fixed message.
     """
     index: int
     embedding: list[float] | None = None
@@ -70,6 +71,12 @@ class IMultimodalEmbeddingProvider(ABC):
         (e.g. an Ollama model that isn't vision-capable) should override.
         """
         return True
+
+    @property
+    def announces_model_calls(self) -> bool:
+        """True when the provider sends images through an embeddings client that already announces its calls
+        (``app.utils.model_call_events``), so the caller does not announce them a second time."""
+        return False
 
     @property
     @abstractmethod

@@ -26,17 +26,22 @@ from app.agents.mcp.models import (
     OAuthTokens,
 )
 from app.agents.mcp.token_refresh import MCPTokenRefreshError
+from app.api.middlewares.caller_role import CallerRole, CallerRoleStatus
 from app.api.routes.mcp_servers import (
     AuthenticateRequest,
     OAuthClientConfigRequest,
+    OAuthDiscoveryRequest,
+    _assert_admin_owns_shared_credential,
     _check_user_is_admin,
     _filter_stdio_env,
     _get_configured_frontend_base_url,
+    _require_manage_access,
     authenticate_agent_instance,
     authenticate_instance,
     auto_authenticate_instance,
     create_instance,
     delete_instance,
+    discover_oauth_metadata_endpoint,
     get_agent_mcp_servers,
     get_agent_oauth_authorization_url,
     get_catalog_template,
@@ -57,9 +62,11 @@ from app.api.routes.mcp_servers import (
 )
 from app.config.constants.service import DefaultEndpoints
 from tests.support.bound_org import bind_test_org
+from tests.support.config_double import bridge_cas
 
 if TYPE_CHECKING:
     from collections.abc import Iterator
+    from contextlib import AbstractContextManager
 
 _DEFAULT_FRONTEND = DefaultEndpoints.FRONTEND_ENDPOINT.value.rstrip("/")
 
@@ -133,12 +140,9 @@ class TestCheckUserIsAdmin:
             ("valid", "admin", True),
             ("valid", "member", False),
             ("rejected", "member", False),
-            ("unknown", "member", False),
         ],
     )
     async def test_uses_the_callers_live_role(self, status, role, expected) -> None:
-        from app.api.middlewares.caller_role import CallerRole, CallerRoleStatus
-
         config_service = MagicMock()
         request = _mock_request(headers={"authorization": "Bearer t", "x-organization-id": "org-1"})
         caller = CallerRole(CallerRoleStatus(status), role)
@@ -150,6 +154,16 @@ class TestCheckUserIsAdmin:
             assert await _check_user_is_admin("admin-1", request, config_service) is expected
 
         mock_role.assert_awaited_once_with(request, config_service)
+
+    @pytest.mark.asyncio
+    async def test_no_answer_from_node_is_the_sign_in_503(self) -> None:
+        request = _mock_request(headers={"authorization": "Bearer t"})
+
+        with patch("app.api.routes.mcp_servers.fetch_caller_role", new=AsyncMock(return_value=CallerRole(CallerRoleStatus.UNKNOWN))):
+            with pytest.raises(HTTPException) as caught:
+                await _check_user_is_admin("admin-1", request, MagicMock())
+
+        assert (caught.value.status_code, caught.value.headers) == (503, {"Retry-After": "5"})
 
 
 class TestGetConfiguredFrontendBaseUrl:
@@ -260,6 +274,7 @@ class TestStdioPolicy:
         monkeypatch.delenv("MCP_ALLOW_CUSTOM_STDIO", raising=False)
         config_service = MagicMock()
         config_service.set_config = AsyncMock(return_value=True)
+        bridge_cas(config_service)
         request = _admin_request(config_service=config_service, registry=_real_registry())
         with patch("app.api.routes.mcp_servers._check_user_is_admin", new=AsyncMock(return_value=True)):
             with pytest.raises(HTTPException) as exc:
@@ -273,6 +288,7 @@ class TestStdioPolicy:
         monkeypatch.setenv("MCP_ALLOW_CUSTOM_STDIO", "true")
         config_service = MagicMock()
         config_service.set_config = AsyncMock(return_value=True)
+        bridge_cas(config_service)
         request = _admin_request(config_service=config_service, registry=_real_registry())
         with patch("app.api.routes.mcp_servers._check_user_is_admin", new=AsyncMock(return_value=True)):
             record = await create_instance(request, self._custom_stdio(required_env=["MY_API_KEY"]))
@@ -296,6 +312,7 @@ class TestStdioPolicy:
         monkeypatch.setenv("MCP_ALLOW_CUSTOM_STDIO", flag)
         config_service = MagicMock()
         config_service.set_config = AsyncMock(return_value=True)
+        bridge_cas(config_service)
         request = _admin_request(config_service=config_service, registry=_real_registry())
         payload = MCPServerInstanceConfig(
             name=type_id, type_id=type_id, transport=MCPTransport.STDIO, auth_mode=MCPAuthMode.NONE, **overrides,
@@ -311,6 +328,7 @@ class TestStdioPolicy:
         monkeypatch.delenv("MCP_ALLOW_CUSTOM_STDIO", raising=False)
         config_service = MagicMock()
         config_service.set_config = AsyncMock(return_value=True)
+        bridge_cas(config_service)
         request = _admin_request(config_service=config_service, registry=_real_registry())
         payload = MCPServerInstanceConfig(
             name="Exa", type_id="exa", transport=MCPTransport.STDIO, auth_mode=MCPAuthMode.API_TOKEN,
@@ -327,6 +345,7 @@ class TestStdioPolicy:
         monkeypatch.delenv("MCP_ALLOW_CUSTOM_STDIO", raising=False)
         config_service = MagicMock()
         config_service.set_config = AsyncMock(return_value=True)
+        bridge_cas(config_service)
         request = _admin_request(config_service=config_service, registry=_real_registry())
         existing = _api_token_instance(typeId=None, isCustom=True, transport=MCPTransport.SSE.value, url="https://x")
         with (
@@ -425,6 +444,7 @@ class TestInstanceCrud:
     async def test_create_instance_happy_path(self) -> None:
         config_service = MagicMock()
         config_service.set_config = AsyncMock(return_value=True)
+        bridge_cas(config_service)
         registry = MagicMock()
         registry.get_template.return_value = MagicMock(
             transport=MCPTransport.STDIO,
@@ -460,6 +480,7 @@ class TestInstanceCrud:
         /authenticate. An `env` map on create is ignored, not stored."""
         config_service = MagicMock()
         config_service.set_config = AsyncMock(return_value=True)
+        bridge_cas(config_service)
         registry = MagicMock()
         registry.get_template.return_value = MagicMock(
             transport=MCPTransport.STDIO,
@@ -490,6 +511,7 @@ class TestInstanceCrud:
     async def test_create_instance_set_config_failure(self) -> None:
         config_service = MagicMock()
         config_service.set_config = AsyncMock(return_value=False)
+        bridge_cas(config_service)
         registry = MagicMock()
         registry.get_template.return_value = None
         request = _admin_request(config_service=config_service, registry=registry)
@@ -534,12 +556,14 @@ class TestInstanceCrud:
     async def test_update_instance_happy_path(self) -> None:
         config_service = MagicMock()
         config_service.set_config = AsyncMock(return_value=True)
+        bridge_cas(config_service)
         config_service.list_keys_in_directory = AsyncMock(return_value=[])
         config_service.delete_config = AsyncMock(return_value=True)
         registry = MagicMock()
         registry.get_template.return_value = None
         request = _admin_request(config_service=config_service, registry=registry)
         existing = _api_token_instance(isCustom=True, transport=MCPTransport.SSE.value, url="https://old.example.com")
+        config_service.get_config = AsyncMock(side_effect=lambda *a, **k: existing)  # the stored record is the one the edit was read as
         payload = MCPServerInstanceConfig(
             name="Renamed",
             transport=MCPTransport.SSE,
@@ -566,6 +590,7 @@ class TestInstanceCrud:
         config_service.list_keys_in_directory = AsyncMock(
             side_effect=[
                 ["/services/mcp/credentials/inst-1/user-1"],
+                ["/services/mcp/user-tool-rules/user-1/inst-1", "/services/mcp/user-tool-rules/user-1/inst-2"],
                 ["/services/mcp/oauth-states/state-a", "/services/mcp/oauth-states/state-b"],
             ]
         )
@@ -594,6 +619,8 @@ class TestInstanceCrud:
         refresh.cancel_refresh_tasks_for_instance.assert_called_once_with("inst-1")
         deleted = [c.args[0] for c in config_service.delete_config.await_args_list]
         assert "/services/mcp/credentials/inst-1/user-1" in deleted
+        assert "/services/mcp/user-tool-rules/user-1/inst-1" in deleted
+        assert "/services/mcp/user-tool-rules/user-1/inst-2" not in deleted
         assert "/services/mcp/oauth-states/state-a" in deleted
         assert "/services/mcp/oauth-states/state-b" not in deleted
 
@@ -652,6 +679,7 @@ class TestAuthHandlers:
     async def test_authenticate_instance_saves_api_token(self) -> None:
         config_service = MagicMock()
         config_service.set_config = AsyncMock(return_value=True)
+        bridge_cas(config_service)
         request = _admin_request(config_service=config_service)
         instance = _api_token_instance(requiredEnv=[])
         payload = AuthenticateRequest(apiToken="tok-1")
@@ -837,6 +865,7 @@ class TestOauthRouteWrappers:
     async def test_update_oauth_config_ok(self) -> None:
         config_service = MagicMock()
         config_service.set_config = AsyncMock(return_value=True)
+        bridge_cas(config_service)
         request = _admin_request(config_service=config_service)
         with (
             patch("app.api.routes.mcp_servers._check_user_is_admin", new=AsyncMock(return_value=True)),
@@ -873,6 +902,20 @@ class TestDiscoveryHandlers:
         assert len(result["instances"]) == 1
         assert result["instances"][0]["isAuthenticated"] is True
         assert result["instances"][0]["tools"] == []
+
+    @pytest.mark.asyncio
+    async def test_my_mcp_servers_is_the_sign_in_503_when_node_cannot_say_the_role(self) -> None:
+        """Not a member's view of the list: the caller may be an administrator."""
+        request = _admin_request()
+
+        with (
+            _no_answer_from_node(),
+            patch("app.api.routes.mcp_servers.resolve_mcp_instances_with_inheritance", new=AsyncMock(return_value=[])),
+            pytest.raises(HTTPException) as caught,
+        ):
+            await get_my_mcp_servers(request, include_tools=False)
+
+        assert caught.value.status_code == 503
 
     @pytest.mark.asyncio
     @pytest.mark.parametrize("record,connected_at", [
@@ -912,7 +955,10 @@ class TestDiscoveryHandlers:
         ):
             result = await get_my_mcp_servers(request, include_tools=True)
 
-        assert result["instances"][0]["toolsError"] == "refused"
+        # No administrator is found here, and an org server's own error text is for administrators only.
+        assert result["instances"][0]["toolsError"] == (
+            "The MCP server couldn't be reached. An administrator can see the details."
+        )
 
     @pytest.mark.asyncio
     async def test_get_instance_tools_requires_auth(self) -> None:
@@ -927,7 +973,10 @@ class TestDiscoveryHandlers:
 
     @pytest.mark.asyncio
     async def test_get_instance_tools_ok(self) -> None:
-        request = _admin_request()
+        # A Refresh that works clears the token's refused mark.
+        config = MagicMock()
+        config.delete_config = AsyncMock(return_value=True)
+        request = _admin_request(config)
         tool = MCPToolInfo(name="search", namespaced_name="mcp_brave_search_search", description="Search")
         with (
             patch("app.api.routes.mcp_servers._get_org_instance", new=AsyncMock(return_value=_api_token_instance())),
@@ -975,8 +1024,8 @@ class TestDiscoveryHandlers:
             with pytest.raises(HTTPException) as exc:
                 await get_instance_tools(request, "inst-1")
         assert exc.value.status_code == 502
-        assert exc.value.detail == action_failed("load this MCP server's tools")
-        assert "SENTINEL" not in exc.value.detail
+        assert exc.value.detail == {"reasonCode": "unreachable", "message": action_failed("load this MCP server's tools")}
+        assert "SENTINEL" not in str(exc.value.detail)
         # The cause stays on the chain: http.request.end logs it, without its text (test_mcp_route_logging.py).
         assert exc.value.__cause__ is error
 
@@ -986,6 +1035,14 @@ class TestDiscoveryHandlers:
 # ---------------------------------------------------------------------------
 
 
+def _any_agent_viewable() -> AbstractContextManager[object]:
+    """Stub the toolsets module instead of importing it — that import pulls a
+    heavy connector registry graph and is unrelated to what these handlers test."""
+    toolsets_stub = types.ModuleType("app.api.routes.toolsets")
+    toolsets_stub._resolve_agent_with_permission = AsyncMock(return_value={})
+    return patch.dict(sys.modules, {"app.api.routes.toolsets": toolsets_stub})
+
+
 class TestAgentMcpRoutes:
     @pytest.mark.asyncio
     async def test_get_agent_mcp_servers(self) -> None:
@@ -993,13 +1050,8 @@ class TestAgentMcpRoutes:
         config_service.get_config = AsyncMock(return_value=None)
         request = _admin_request(config_service=config_service)
 
-        # Stub the toolsets module instead of importing it — that import pulls a
-        # heavy connector registry graph and is unrelated to what this handler tests.
-        toolsets_stub = types.ModuleType("app.api.routes.toolsets")
-        toolsets_stub._resolve_agent_with_permission = AsyncMock(return_value={})
-
         with (
-            patch.dict(sys.modules, {"app.api.routes.toolsets": toolsets_stub}),
+            _any_agent_viewable(),
             patch(
                 "app.api.routes.mcp_servers.resolve_mcp_instances_with_inheritance",
                 new=AsyncMock(return_value=[_api_token_instance(authMode=MCPAuthMode.NONE.value)]),
@@ -1013,6 +1065,7 @@ class TestAgentMcpRoutes:
     async def test_authenticate_agent_instance(self) -> None:
         config_service = MagicMock()
         config_service.set_config = AsyncMock(return_value=True)
+        bridge_cas(config_service)
         request = _admin_request(config_service=config_service)
         instance = _api_token_instance(requiredEnv=[])
 
@@ -1100,7 +1153,58 @@ class TestAgentMcpRoutes:
         assert build.await_args.kwargs["initiated_by"] == "admin-1"
 
 
+# ---------------------------------------------------------------------------
+# No answer from Node about the caller's role
+# ---------------------------------------------------------------------------
+
+
+def _no_answer_from_node() -> AbstractContextManager[object]:
+    return patch("app.api.routes.mcp_servers.fetch_caller_role", new=AsyncMock(return_value=CallerRole(CallerRoleStatus.UNKNOWN)))
+
+
+_ADMIN_GATED = {
+    "list_instances": lambda: list_instances(_admin_request()),
+    # A member's policy refuses a private URL (400); an administrator's allows it.
+    "oauth_discover": lambda: discover_oauth_metadata_endpoint(_admin_request(), OAuthDiscoveryRequest(url="http://10.0.0.5/mcp")),
+    "manage_an_org_server": lambda: _require_manage_access(_api_token_instance(), {"user_id": "admin-1"}, _admin_request(), MagicMock(), "change"),
+    "manage_a_shared_credential": lambda: _assert_admin_owns_shared_credential(
+        _api_token_instance(useAdminAuth=True), {"user_id": "admin-1"}, _admin_request(), MagicMock(),
+    ),
+}
+
+
+class TestNoAnswerFromNodeIsTheSignIn503:
+    """Each route lets the admin check's 503 through: no answer is never read as a member's role."""
+
+    @pytest.mark.asyncio
+    @pytest.mark.parametrize("call", list(_ADMIN_GATED.values()), ids=list(_ADMIN_GATED))
+    async def test_admin_gated_route(self, call) -> None:
+        with _no_answer_from_node(), pytest.raises(HTTPException) as caught:
+            await call()
+
+        assert caught.value.status_code == 503
+
+    @pytest.mark.asyncio
+    async def test_agent_mcp_servers_is_not_a_members_view(self) -> None:
+        with (
+            _any_agent_viewable(),
+            _no_answer_from_node(),
+            patch("app.api.routes.mcp_servers.resolve_mcp_instances_with_inheritance", new=AsyncMock(return_value=[])),
+            pytest.raises(HTTPException) as caught,
+        ):
+            await get_agent_mcp_servers(_admin_request(), "agent-1", include_tools=False)
+
+        assert caught.value.status_code == 503
+
+
 @pytest.fixture(autouse=True)
 def _bound_org() -> Iterator[str]:
     """The auth middleware binds the verified token's org; these tests call the route functions directly."""
     yield from bind_test_org("org-1")
+
+
+@pytest.fixture(autouse=True)
+def _node_says_member() -> Iterator[None]:
+    """The requests here carry no token, which Node cannot answer for; a test that needs another role patches its own."""
+    with patch("app.api.routes.mcp_servers.fetch_caller_role", new=AsyncMock(return_value=CallerRole(CallerRoleStatus.VALID))):
+        yield

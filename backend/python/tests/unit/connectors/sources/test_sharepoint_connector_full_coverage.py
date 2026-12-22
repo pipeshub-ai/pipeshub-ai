@@ -16,7 +16,9 @@ from app.config.constants.arangodb import (
     OriginTypes,
     ProgressStatus,
 )
+from app.connectors.core.address_policy import public_only_for_scope
 from app.connectors.sources.microsoft.sharepoint_online.connector import (
+    NOT_REINDEXED,
     SharePointConnector,
     SharePointSubscriptionManager,
     SiteMetadata,
@@ -32,11 +34,15 @@ from app.models.entities import (
     SharePointPageRecord,
 )
 from app.models.permission import EntityType, Permission, PermissionType
+from tests.unit.connectors.sources.microsoft.source_accounts_stub import (
+    stub_source_accounts,
+)
 
 
 def _make_mock_deps():
     logger = logging.getLogger("test.sharepoint.full")
     data_entities_processor = MagicMock()
+    data_entities_processor.skips_permission_writes = AsyncMock(return_value=False)
     data_entities_processor.org_id = "org-sp-1"
     data_entities_processor.on_new_app_users = AsyncMock()
     data_entities_processor.on_new_user_groups = AsyncMock()
@@ -62,7 +68,7 @@ def _make_mock_deps():
 
 def _make_connector():
     logger, dep, dsp, cs = _make_mock_deps()
-    return SharePointConnector(logger, dep, dsp, cs, "conn-sp-1", "team", "test-user-id")
+    return stub_source_accounts(SharePointConnector(logger, dep, dsp, cs, "conn-sp-1", "team", "test-user-id"))
 
 
 def _make_file_record(**overrides):
@@ -169,6 +175,7 @@ class TestStreamRecord:
                 record_id=record.id,
                 file_name=record.record_name,
                 connector=connector.display_name,
+                public_only=public_only_for_scope(connector.scope),
             )
 
     @pytest.mark.asyncio
@@ -566,9 +573,16 @@ class TestCheckAndFetchUpdatedFileRecord:
             )
         )
 
+        connector._handle_record_updates = AsyncMock()
+
         record = _make_file_record()
-        result = await connector._check_and_fetch_updated_file_record(record, [])
-        assert result is None
+        with patch("app.connectors.sources.microsoft.sharepoint_online.connector.remove_contents_first", new=AsyncMock()) as removed:
+            result = await connector._check_and_fetch_updated_file_record(record, [])
+        # Gone at the source: removed as the sync removes it, and not sent for indexing.
+        assert result is NOT_REINDEXED
+        # The record alone, once nothing is stored under it: no cascade through stored children.
+        assert removed.await_args.args[2] == [record]
+        connector._handle_record_updates.assert_not_awaited()
 
     @pytest.mark.asyncio
     async def test_item_updated_at_source(self):
@@ -1076,8 +1090,9 @@ class TestRunIncrementalSync:
     def _prepare_run(connector, mock_site) -> None:
         connector._reinitialize_credential_if_needed = AsyncMock()
         connector._sync_users = AsyncMock()
+        connector._prepare_created_by = AsyncMock()  # its KV mark is not what this test is about
         connector._sync_user_groups = AsyncMock()
-        connector._remove_deleted_sites = AsyncMock()
+        connector._remove_deleted_sites = AsyncMock(return_value=[])
         connector._get_all_sites = AsyncMock(return_value=[mock_site])
         connector._get_site_permissions = AsyncMock(return_value=[])
         connector.notify = AsyncMock()
@@ -1905,6 +1920,7 @@ class TestCreateConnector:
         cs = MagicMock()
 
         processor = MagicMock()
+        processor.skips_permission_writes = AsyncMock(return_value=False)
         processor.org_id = "org-1"
 
         connector = await SharePointConnector.create_connector(
@@ -2201,7 +2217,7 @@ class TestConvertToPermissions:
         perm.link = None
         perm.roles = ["write"]
 
-        with patch("app.connectors.sources.microsoft.sharepoint_online.connector.map_msgraph_roles_to_permission_type", return_value=PermissionType.WRITE):
+        with patch("app.ee.permission_sync.sharepoint_online.map_msgraph_roles_to_permission_type", return_value=PermissionType.WRITE):
             result = await connector._convert_to_permissions([perm])
         assert len(result) == 1
         assert result[0].entity_type == EntityType.USER
@@ -2219,7 +2235,7 @@ class TestConvertToPermissions:
         perm.link = None
         perm.roles = ["read"]
 
-        with patch("app.connectors.sources.microsoft.sharepoint_online.connector.map_msgraph_roles_to_permission_type", return_value=PermissionType.READ):
+        with patch("app.ee.permission_sync.sharepoint_online.map_msgraph_roles_to_permission_type", return_value=PermissionType.READ):
             result = await connector._convert_to_permissions([perm])
         assert len(result) == 1
         assert result[0].entity_type == EntityType.GROUP
@@ -2235,7 +2251,7 @@ class TestConvertToPermissions:
         perm.link.type = "view"
         perm.roles = []
 
-        with patch("app.connectors.sources.microsoft.sharepoint_online.connector.map_msgraph_roles_to_permission_type", return_value=PermissionType.READ):
+        with patch("app.ee.permission_sync.sharepoint_online.map_msgraph_roles_to_permission_type", return_value=PermissionType.READ):
             result = await connector._convert_to_permissions([perm])
         # An anonymous link names no grantee, so it yields no permission.
         assert result == []
@@ -2251,7 +2267,7 @@ class TestConvertToPermissions:
         perm.link.type = "edit"
         perm.roles = []
 
-        with patch("app.connectors.sources.microsoft.sharepoint_online.connector.map_msgraph_roles_to_permission_type", return_value=PermissionType.WRITE):
+        with patch("app.ee.permission_sync.sharepoint_online.map_msgraph_roles_to_permission_type", return_value=PermissionType.WRITE):
             result = await connector._convert_to_permissions([perm])
         assert result == []  # an organization link alone is not a grant
 
@@ -2270,7 +2286,7 @@ class TestConvertToPermissions:
         perm.link = None
         perm.roles = ["read"]
 
-        with patch("app.connectors.sources.microsoft.sharepoint_online.connector.map_msgraph_roles_to_permission_type", return_value=PermissionType.READ):
+        with patch("app.ee.permission_sync.sharepoint_online.map_msgraph_roles_to_permission_type", return_value=PermissionType.READ):
             result = await connector._convert_to_permissions([perm])
         assert len(result) == 1
 
@@ -2289,7 +2305,7 @@ class TestConvertToPermissions:
         perm.link = None
         perm.roles = ["write"]
 
-        with patch("app.connectors.sources.microsoft.sharepoint_online.connector.map_msgraph_roles_to_permission_type", return_value=PermissionType.WRITE):
+        with patch("app.ee.permission_sync.sharepoint_online.map_msgraph_roles_to_permission_type", return_value=PermissionType.WRITE):
             result = await connector._convert_to_permissions([perm])
         assert len(result) == 1
         assert result[0].entity_type == EntityType.USER
@@ -2310,7 +2326,7 @@ class TestConvertToPermissions:
         perm_bad.granted_to_identities_v2 = None
         type(perm_bad).link = PropertyMock(side_effect=Exception("bad perm"))
 
-        with patch("app.connectors.sources.microsoft.sharepoint_online.connector.map_msgraph_roles_to_permission_type", return_value=PermissionType.READ):
+        with patch("app.ee.permission_sync.sharepoint_online.map_msgraph_roles_to_permission_type", return_value=PermissionType.READ):
             result = await connector._convert_to_permissions([perm_bad, perm_good])
         # The bad permission must not abort the batch. Neither input yields a
         # permission: one raises, and an anonymous link names no grantee.

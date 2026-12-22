@@ -7,7 +7,7 @@ import {
   deleteSlackBotConfig,
   getSlackBotConfigs,
   updateSlackBotConfig,
-  SLACK_BOT_SETTINGS_UNREADABLE,
+  SLACK_BOT_SETTINGS_CHANGED,
   addWebSearchProvider,
   deleteAIModelProvider,
   deleteWebSearchProvider,
@@ -20,8 +20,9 @@ import { loadConfigurationManagerConfig } from '../../../../src/modules/configur
 import { configPaths } from '../../../../src/modules/configuration_manager/paths/paths';
 import { EncryptionService } from '../../../../src/libs/encryptor/encryptor';
 import { CONFIG_SECRET_PLACEHOLDER } from '../../../../src/modules/configuration_manager/utils/maskConfigSecrets';
-import { InternalServerError } from '../../../../src/libs/errors/http.errors';
+import { ConflictError } from '../../../../src/libs/errors/http.errors';
 import { Logger } from '../../../../src/libs/services/logger.service';
+import { ConfigConflict, SecretUnavailable } from '../../../../src/libs/errors/encryption.errors';
 import * as userAdminService from '../../../../src/modules/user_management/services/user-admin.service';
 import type { NextFunction, Response } from 'express';
 import type { AuthenticatedUserRequest } from '../../../../src/libs/middlewares/types';
@@ -198,8 +199,10 @@ describe('Configuration manager stored settings', () => {
           body: { name: 'New bot', botToken: 'xoxb-new', signingSecret: 'sig-new' },
         });
 
-        expect(error).to.be.instanceOf(InternalServerError);
-        expect(error.message).to.equal(SLACK_BOT_SETTINGS_UNREADABLE);
+        // 503 CONFIG_UNREADABLE: the stored bots are there and cannot be read, so nothing is saved over them.
+        expect(error).to.be.instanceOf(SecretUnavailable);
+        expect(error).to.have.property('statusCode', 503);
+        expect(error).to.have.property('code', 'CONFIG_UNREADABLE');
         expect(res.body).to.be.undefined;
         expect(kv.values.get(configPaths.slackBot)).to.equal(before);
         expect(kv.writes).to.deep.equal([]);
@@ -208,7 +211,7 @@ describe('Configuration manager stored settings', () => {
       it('answers a read with an error, not an empty list of bots', async () => {
         const { res, error } = await run(getSlackBotConfigs(store()));
 
-        expect(error).to.be.instanceOf(InternalServerError);
+        expect(error).to.be.instanceOf(SecretUnavailable);
         expect(res.body).to.be.undefined;
       });
 
@@ -219,8 +222,8 @@ describe('Configuration manager stored settings', () => {
         });
         const remove = await run(deleteSlackBotConfig(store()), { params: { configId: 'bot-1' } });
 
-        expect(update.error).to.be.instanceOf(InternalServerError);
-        expect(remove.error).to.be.instanceOf(InternalServerError);
+        expect(update.error).to.be.instanceOf(SecretUnavailable);
+        expect(remove.error).to.be.instanceOf(SecretUnavailable);
         expect(kv.writes).to.deep.equal([]);
       });
     });
@@ -252,6 +255,21 @@ describe('Configuration manager stored settings', () => {
         body: { name: 'Clone', botToken: 'x', signingSecret: 'y', agentId: 'agent-1' },
       });
 
+      expect(error).to.be.instanceOf(ConflictError);
+      expect(error.message).to.match(/already linked/);
+      expect(kv.writes).to.deep.equal([]);
+    });
+
+    it('refuses to move a bot onto an agent another bot is linked to', async () => {
+      const other = { ...existingBot, id: 'bot-2', agentId: 'agent-2', botToken: 'xoxb-2', signingSecret: 'sig-2' };
+      kv.values.set(configPaths.slackBot, seal({ configs: [existingBot, other] }));
+
+      const { error } = await run(updateSlackBotConfig(store()), {
+        params: { configId: 'bot-2' },
+        body: { name: 'Sales bot', botToken: 'xoxb-2', signingSecret: 'sig-2', agentId: 'agent-1' },
+      });
+
+      expect(error).to.be.instanceOf(ConflictError);
       expect(error.message).to.match(/already linked/);
       expect(kv.writes).to.deep.equal([]);
     });
@@ -267,7 +285,10 @@ describe('Configuration manager stored settings', () => {
       await clock.runAllAsync();
       const { error } = await pending;
 
-      expect(error.message).to.match(/concurrent modification. Please try again/);
+      // 409 after the bounded retries, naming what to do; nothing was written.
+      expect(error).to.be.instanceOf(ConflictError);
+      expect(error).to.have.property('statusCode', 409);
+      expect(error.message).to.equal(SLACK_BOT_SETTINGS_CHANGED);
       expect(kv.writes).to.deep.equal([]);
     });
 
@@ -412,17 +433,139 @@ describe('Configuration manager stored settings', () => {
       expect(stored().providers[0]?.configuration.apiKey).to.equal('serper-real-key');
     });
 
-    it('does not save an update that lost a race with another write', async () => {
-      const original = seal({ providers: [serper] });
-      kv.values.set(configPaths.webSearch, original);
+    describe('a saved key and a changed server address', () => {
+      const searx = {
+        provider: 'searxng',
+        providerKey: 'key-searx',
+        configuration: {
+          apiKey: 'searx-real-key',
+          baseUrl: 'https://search.example.com',
+        },
+        isDefault: false,
+      };
+      const update = (configuration: Record<string, unknown>) =>
+        run(updateWebSearchProvider(store(), appConfig), {
+          params: { providerKey: 'key-searx' },
+          body: { provider: 'searxng', configuration },
+        });
+
+      beforeEach(() =>
+        kv.values.set(configPaths.webSearch, seal({ providers: [searx] })),
+      );
+
+      it('refuses a new address that would receive the saved key, before any health check', async () => {
+        const { res } = await update({
+          apiKey: CONFIG_SECRET_PLACEHOLDER,
+          baseUrl: 'https://other.example.net',
+        });
+
+        expect(res.statusCode).to.equal(400);
+        expect(res.body).to.deep.equal({
+          status: 'error',
+          error_code: 'credential_reentry_required',
+          message: 'Enter the credentials again to use this new endpoint.',
+        });
+        expect(healthChecks).to.have.length(0);
+        expect(stored().providers[0]?.configuration).to.deep.equal(
+          searx.configuration,
+        );
+      });
+
+      it('refuses dropping the address, which would send the key to the provider default', async () => {
+        const { res } = await update({ apiKey: CONFIG_SECRET_PLACEHOLDER });
+
+        expect(res.statusCode).to.equal(400);
+      });
+
+      it('refuses a different provider that would receive the saved key', async () => {
+        const { res } = await run(updateWebSearchProvider(store(), appConfig), {
+          params: { providerKey: 'key-searx' },
+          body: {
+            provider: 'firecrawl',
+            configuration: {
+              apiKey: CONFIG_SECRET_PLACEHOLDER,
+              baseUrl: 'https://search.example.com',
+            },
+          },
+        });
+
+        expect(res.statusCode).to.equal(400);
+        expect(res.body).to.have.property(
+          'error_code',
+          'credential_reentry_required',
+        );
+        expect(healthChecks).to.have.length(0);
+      });
+
+      it('accepts a new address when the key is typed again', async () => {
+        const { res } = await update({
+          apiKey: 'typed-again',
+          baseUrl: 'https://other.example.net',
+        });
+
+        expect(res.statusCode).to.equal(200);
+        expect(healthChecks[0]?.configuration.apiKey).to.equal('typed-again');
+      });
+
+      it('keeps the saved key for the same address, however it is written', async () => {
+        const { res } = await update({
+          apiKey: CONFIG_SECRET_PLACEHOLDER,
+          baseUrl: 'HTTPS://Search.Example.com/',
+        });
+
+        expect(res.statusCode).to.equal(200);
+        expect(healthChecks[0]?.configuration.apiKey).to.equal(
+          'searx-real-key',
+        );
+      });
+
+      it('treats a masked address as unchanged', async () => {
+        const { res } = await update({
+          apiKey: CONFIG_SECRET_PLACEHOLDER,
+          baseUrl: CONFIG_SECRET_PLACEHOLDER,
+        });
+
+        expect(res.statusCode).to.equal(200);
+        // The saved address stays; the mask text is never used as one.
+        expect(healthChecks[0]?.configuration.baseUrl).to.equal(
+          searx.configuration.baseUrl,
+        );
+        expect(stored().providers[0]?.configuration.baseUrl).to.equal(
+          searx.configuration.baseUrl,
+        );
+      });
+    });
+
+    it('applies an update that lost one race to the value the winner stored, so neither write is lost', async () => {
+      kv.values.set(configPaths.webSearch, seal({ providers: [serper] }));
       kv.casConflictsLeft = 1;
 
-      const { res } = await run(updateWebSearchProvider(store(), appConfig), {
+      const { res, error } = await run(updateWebSearchProvider(store(), appConfig), {
         params: { providerKey: 'key-serper' },
         body: { provider: 'serper', configuration: { apiKey: 'serper-new-key' } },
       });
 
-      expect(res.statusCode).to.equal(409);
+      expect(error).to.be.undefined;
+      expect(res.statusCode).to.equal(200);
+      expect(JSON.stringify(open(configPaths.webSearch))).to.contain('serper-new-key');
+    });
+
+    it('does not save an update that keeps losing races: 409 and the stored value untouched', async () => {
+      const original = seal({ providers: [serper] });
+      kv.values.set(configPaths.webSearch, original);
+      kv.casConflictsLeft = 50;
+      const clock = sinon.useFakeTimers({ toFake: ['setTimeout'] });
+
+      const pending = run(updateWebSearchProvider(store(), appConfig), {
+        params: { providerKey: 'key-serper' },
+        body: { provider: 'serper', configuration: { apiKey: 'serper-new-key' } },
+      });
+      await clock.runAllAsync();
+      const { error } = await pending;
+      clock.restore();
+
+      expect(error).to.be.instanceOf(ConfigConflict);
+      expect(error).to.have.property('statusCode', 409);
       expect(kv.values.get(configPaths.webSearch)).to.equal(original);
     });
 
@@ -613,11 +756,12 @@ describe('Configuration manager stored settings', () => {
       it('does not save when it lost a race with another write', async () => {
         const original = seal({ providers: [serper] });
         kv.values.set(configPaths.webSearch, original);
-        kv.casConflictsLeft = 1;
+        // updateConfig re-applies the change to the value as stored now; a race it loses on every attempt is a 409.
+        kv.casConflictsLeft = Number.MAX_SAFE_INTEGER;
 
-        const { res } = await choose();
+        const { error } = await choose();
 
-        expect(res.statusCode).to.equal(409);
+        expect((error as { code?: string } | undefined)?.code).to.equal('CONFIG_CONFLICT');
         expect(kv.values.get(configPaths.webSearch)).to.equal(original);
       });
 
@@ -642,13 +786,14 @@ describe('Configuration manager stored settings', () => {
     it('does not overwrite a write that landed while another provider was being checked', async () => {
       const original = seal({ providers: [serper, tavily] });
       kv.values.set(configPaths.webSearch, original);
-      kv.casConflictsLeft = 1;
+      // updateConfig re-applies the change to the value as stored now; a race it loses on every attempt is a 409.
+      kv.casConflictsLeft = Number.MAX_SAFE_INTEGER;
 
-      const { res } = await run(updateDefaultWebSearchProvider(store(), appConfig), {
+      const { error } = await run(updateDefaultWebSearchProvider(store(), appConfig), {
         params: { providerKey: tavily.providerKey },
       });
 
-      expect(res.statusCode).to.equal(409);
+      expect((error as { code?: string } | undefined)?.code).to.equal('CONFIG_CONFLICT');
       expect(kv.values.get(configPaths.webSearch)).to.equal(original);
     });
 
@@ -665,6 +810,27 @@ describe('Configuration manager stored settings', () => {
         providers: [serper],
         settings: { includeImages: true, maxImages: 5 },
       });
+    });
+
+    it('switches web search off and on without touching the providers', async () => {
+      const providers = [{ ...serper, isDefault: true }];
+      kv.values.set(configPaths.webSearch, seal({ providers, settings: { includeImages: true, maxImages: 7 } }));
+
+      // The switch sends only the flag, so the image settings stay as stored.
+      await run(updateWebSearchSettings(store()), { body: { enabled: false } });
+      expect(stored().providers).to.deep.equal(providers);
+      expect((stored() as { settings?: unknown }).settings).to.deep.equal({ includeImages: true, maxImages: 7 });
+      expect((stored() as { enabled?: boolean }).enabled).to.equal(false);
+      const off = (await run(getWebSearchProviders(store()))).res.body as { enabled?: boolean; configured?: boolean };
+      expect([off.enabled, off.configured]).to.deep.equal([false, false]);
+
+      // A save that leaves `enabled` out (the images row) keeps it off.
+      await run(updateWebSearchSettings(store()), { body: { includeImages: true, maxImages: 5 } });
+      expect((stored() as { enabled?: boolean }).enabled).to.equal(false);
+
+      await run(updateWebSearchSettings(store()), { body: { includeImages: true, maxImages: 5, enabled: true } });
+      const on = (await run(getWebSearchProviders(store()))).res.body as { enabled?: boolean; configured?: boolean };
+      expect([on.enabled, on.configured]).to.deep.equal([true, true]);
     });
 
     it('masks stored API keys in the list any signed-in member can read, when secrets are hidden', async () => {

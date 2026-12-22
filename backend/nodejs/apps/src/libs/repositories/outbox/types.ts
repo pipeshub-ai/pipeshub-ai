@@ -9,6 +9,13 @@
  */
 import type { Tx } from '../uow';
 
+/** What the dispatcher needs of a store's stream of new outbox rows (a MongoDB change stream). */
+export interface OutboxInsertStream {
+  on(event: 'change' | 'close', listener: () => void): unknown;
+  on(event: 'error', listener: (error: unknown) => void): unknown;
+  close(): Promise<void>;
+}
+
 export type OutboxStatus = 'pending' | 'publishing' | 'published' | 'failed';
 
 export interface OutboxEventRow {
@@ -51,6 +58,8 @@ export interface ClaimOptions {
 export interface OutboxRepository {
   /** Stores an event, in the caller's transaction when it has one. */
   append(event: NewOutboxEvent, tx?: Tx): Promise<void>;
+  /** Stores events in one write, in the caller's transaction when it has one; in the order given. */
+  appendMany(events: readonly NewOutboxEvent[], tx?: Tx): Promise<void>;
   /**
    * Takes the oldest due event that is free to go (nothing older about the same
    * entity is still undelivered) and marks it as taken. Null when none is.
@@ -76,6 +85,15 @@ export interface OutboxRepository {
    * `eventOrgOf`, the rule the PostgreSQL copy assigns `org_id` by. PostgreSQL removes every event of the org.
    */
   deleteAllForOrg(orgId: string): Promise<number>;
+  /**
+   * An org's erasure of one topic's events: removes up to `limit` of them, delivered or not, and answers how many.
+   * For events that only name the org's own data (conversation change rows), which nobody may receive once it is gone.
+   */
+  eraseTopicForOrg(
+    orgId: string,
+    topic: string,
+    limit: number,
+  ): Promise<number>;
   /** How many events `deleteAllForOrg` would remove. */
   countForOrg(orgId: string): Promise<number>;
 }

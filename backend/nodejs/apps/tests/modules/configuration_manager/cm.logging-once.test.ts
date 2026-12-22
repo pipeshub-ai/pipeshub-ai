@@ -7,6 +7,7 @@ import type { AddressInfo } from 'net'
 import type { NextFunction, Request, RequestHandler, Response } from 'express'
 import { Container } from 'inversify'
 import { createConfigurationManagerRouter } from '../../../src/modules/configuration_manager/routes/cm_routes'
+import { createDataCollectionRouter } from '../../../src/plugins/telemetry/settings/data-collection.routes'
 import { requestContextMiddleware } from '../../../src/libs/middlewares/request.context'
 import { accessLog } from '../../../src/libs/middlewares/access-log.middleware'
 import { ErrorMiddleware } from '../../../src/libs/middlewares/error.middleware'
@@ -24,6 +25,10 @@ import { FakeBackend, buildConfig } from '../tokens_manager/routes/connectors-ht
 import { CONTROL_PLANE_DEPLOYMENT_REVISION, CONTROL_PLANE_TRANSACTION } from '../../../src/modules/agent-harness/composition'
 import { testControlPlane } from '../control-plane/support/in-memory'
 import { InMemoryHeadRevisions } from '../control-plane/support/head-revisions-contract'
+import AmazonS3Adapter from '../../../src/modules/storage/providers/s3.provider'
+import { StorageUploadError } from '../../../src/libs/errors/storage.errors'
+// The S3 settings check reads createS3Service off this exports object at call time.
+const s3Provider = require('../../../src/modules/storage/providers/s3.provider') as typeof import('../../../src/modules/storage/providers/s3.provider')
 
 // The real configuration manager router, request context, access line and error middleware over HTTP; the
 // key-value store is in memory (or always failing), and the AI service and the embedding server are one FakeBackend.
@@ -104,6 +109,8 @@ async function serve(kv: unknown, backendUrl: string, aiEvents: Events = events(
   app.use(requestContextMiddleware)
   app.use(accessLog())
   app.use(express.json())
+  // As the app mounts them: the usage telemetry plug-in's Data Collection routes in front of the configuration routes.
+  app.use('/api/v1/configurationManager', createDataCollectionRouter(container))
   app.use('/api/v1/configurationManager', router)
   app.use(ErrorMiddleware.handleError())
   const server = await new Promise<http.Server>((resolve) => {
@@ -246,6 +253,46 @@ describe('Configuration manager routes log each failure once', function () {
     }
   })
 
+  it('an S3 storage save the check refuses is answered 400 by the route: the admin gets the vendor text, no line does', async () => {
+    const PRINCIPAL = 'arn:aws:iam::123456789012:user/n5a1-admin'
+    const OBJECT_PATH = '.pipeshub-health-check/n5a1-probe'
+    const vendorText = `User: ${PRINCIPAL} is not authorized to perform: s3:PutObject on resource: "arn:aws:s3:::n5a1-bucket/${OBJECT_PATH}"`
+    sinon.stub(s3Provider, 'createS3Service').returns({ deleteObject: () => ({ promise: sinon.stub().resolves() }) } as never)
+    sinon
+      .stub(AmazonS3Adapter.prototype, 'uploadDocumentToStorageService')
+      .rejects(new StorageUploadError('Failed to upload document to S3', { originalError: vendorText, statusCode: 403, code: 'AccessDenied' }))
+    sinon.stub(AmazonS3Adapter.prototype, 'generatePresignedUrlForDirectUpload').resolves({ statusCode: 200, data: { url: 'https://signed-put-url.test' } })
+    const kv = new MemoryKvStore()
+    const s = await serve(kv, backend.url)
+    try {
+      const r = await send(s, 'POST', '/storageConfig', {
+        storageType: 's3',
+        s3AccessKeyId: 'AKIAIOSFODNN7EXAMPLE',
+        s3SecretAccessKey: 'wJalrXUtnFEMI/K7MDENG/bPxRfiCYEXAMPLEKEY',
+        s3Region: 'us-east-1',
+        s3BucketName: 'n5a1-bucket',
+      })
+      expect(r.status).to.equal(400)
+      const body = JSON.parse(r.text)
+      expect(body.error.code).to.equal('HTTP_BAD_REQUEST')
+      expect(body.error.message).to.include('S3 health check failed').and.to.include(vendorText)
+      expect(body.error.requestId).to.equal(r.lines[0]!.request_id)
+      expect(body.error).to.not.have.property('metadata')
+      expect(kv.values.size, 'nothing saved').to.equal(0)
+      for (const marker of [PRINCIPAL, OBJECT_PATH]) expect(written(r.lines), marker).to.not.contain(marker)
+      expect(failureLines(r.lines)).to.deep.equal([])
+      expect(fromController(r.lines)).to.deep.equal([])
+      const end = r.lines.filter((x) => x.message === 'http.request.end')
+      expect(end.map((x) => [x.status, x.error_class, x.outcome])).to.deep.equal([[400, 'bad_request', 'failure']])
+      // The check's WARN is the failure's record: the vendor's status and code, never its text.
+      expect(r.lines.filter((x) => x.service === 'S3HealthCheck' && level(x) === 'warn').map((x) => [x.message, x.status, x.metadata])).to.deep.equal([
+        ['S3 upload check failed', 403, { capability: 'upload', code: 'AccessDenied' }],
+      ])
+    } finally {
+      await s.close()
+    }
+  })
+
   describe('AI model health checks', () => {
     let kv: MemoryKvStore
     let s: Served
@@ -371,38 +418,24 @@ describe('Configuration manager routes log each failure once', function () {
     afterEach(() => s.close())
     const unparsable = () => encryptor().encrypt(`{"botToken":${STORED_TEXT}}`)
 
-    it('Slack bot settings: one ERROR (the middleware\'s), the stored text in no line', async () => {
-      kv.values.set(configPaths.slackBot, unparsable())
-      const r = await send(s, 'GET', '/slack-bot')
-      expect(r.status).to.equal(500)
-      expect(fromController(r.lines)).to.deep.equal([])
-      const errors = r.lines.filter((x) => level(x) === 'error')
-      expect(errors.map((x) => x.message)).to.deep.equal(['http.request.error'])
-      expect((errors[0]!.metadata.error as any).cause).to.include({ name: 'SyntaxError', message: 'response was not valid JSON' })
-      expect(written(r.lines)).to.not.contain(STORED_TEXT)
-    })
-
-    it('metrics collection settings: one WARN, then the empty config; the stored text in no line', async () => {
-      kv.values.set(configPaths.metricsCollection, unparsable())
-      const r = await send(s, 'GET', '/metricsCollection')
-      expect(r.status).to.equal(200)
-      const mine = fromController(r.lines)
-      expect(mine.map((x) => [level(x), x.message])).to.deep.equal([
-        ['warn', 'Failed to parse metrics collection config, using empty config'],
-      ])
-      expect(mine[0]!.metadata.error).to.include({ message: 'response was not valid JSON' })
-      expect(written(r.lines)).to.not.contain(STORED_TEXT)
-    })
-
-    it('platform settings: one WARN, then the defaults; the stored text in no line', async () => {
-      kv.values.set(configPaths.platform.settings, unparsable())
-      const r = await send(s, 'GET', '/platform/settings')
-      expect(r.status).to.equal(200)
-      const warns = r.lines.filter((x) => level(x) === 'warn')
-      expect(warns.map((x) => x.message)).to.deep.equal(['Failed to decrypt/parse platform settings; using defaults'])
-      expect(warns[0]!.metadata.error).to.include({ message: 'response was not valid JSON' })
-      expect(written(r.lines)).to.not.contain(STORED_TEXT)
-    })
+    for (const [name, key, path] of [
+      ['Slack bot', configPaths.slackBot, '/slack-bot'],
+      ['metrics collection', configPaths.metricsCollection, '/metricsCollection'],
+      ['platform', configPaths.platform.settings, '/platform/settings'],
+    ] as const) {
+      it(`${name} settings: 503, never the empty settings or the defaults; one line, the stored text in no line`, async () => {
+        const stored = unparsable()
+        kv.values.set(key, stored)
+        const r = await send(s, 'GET', path)
+        expect(r.status).to.equal(503)
+        expect(JSON.parse(r.text).error.code).to.equal('CONFIG_UNREADABLE')
+        expect(fromController(r.lines).filter(atLeastInfo)).to.deep.equal([])
+        expect(failureLines(r.lines)).to.have.length(1)
+        expect(written(r.lines)).to.not.contain(STORED_TEXT)
+        expect(r.text).to.not.contain(STORED_TEXT)
+        expect(kv.values.get(key), 'left as it is').to.equal(stored)
+      })
+    }
   })
 
   describe('AI service and embedding server proxies', () => {
@@ -422,12 +455,12 @@ describe('Configuration manager routes log each failure once', function () {
       expect((failure[0]!.metadata.error as any).cause).to.be.an('object').that.has.property('code')
     })
 
-    it('a registry answer that is an error is relayed with no controller line', async () => {
+    it('a registry answer that is an error is relayed with no controller line, logged once by the error middleware', async () => {
       backend.on('GET', '/api/v1/ai-models/registry/capabilities', { status: 404, body: { detail: 'no such capability' } })
       const r = await send(s, 'GET', '/ai-models/registry/capabilities')
       expect(r.status).to.equal(404)
       expect(fromController(r.lines)).to.deep.equal([])
-      expect(failureLines(r.lines)).to.deep.equal([])
+      expect(failureLines(r.lines).map((x) => [level(x), x.error_class])).to.deep.equal([['warn', 'not_found']])
     })
 
     it('an embedding server that refuses to prepare a model is relayed with no controller line', async () => {

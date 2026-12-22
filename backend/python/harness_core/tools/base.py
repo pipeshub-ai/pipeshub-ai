@@ -143,6 +143,10 @@ class ToolParameter:
     "object", "properties": {...}}`` for an array of objects); ignored for
     other types.
 
+    ``max_items`` caps the length of an ``ARRAY`` parameter. ``validate`` enforces it; ``to_schema`` does not
+    send it as ``maxItems``, because some models read that keyword as an argument name and send ``maxItems``
+    itself, which ``validate`` then refuses as unexpected. State the cap in the description instead.
+
     ``properties``/``required_properties`` describe the field schema for
     ``ParameterType.OBJECT`` parameters — each value in ``properties`` is
     itself a full JSON-schema fragment (which may recursively nest further
@@ -160,6 +164,7 @@ class ToolParameter:
     items: dict[str, Any] | None = None
     properties: dict[str, Any] | None = None
     required_properties: list[str] | None = None
+    max_items: int | None = None
 
 
 @dataclass(frozen=True)
@@ -195,6 +200,8 @@ class ToolOutput:
     sources: list[Source] = field(default_factory=list)
     # Why it failed, as the person reads it (ERR-UX); ``error`` stays the detail the model reads.
     error_code: ToolErrorCode | None = None
+    # Failure text the tool wrote for the caller from its own input (never exception text): the person sees it.
+    public_reason: str | None = None
     # A ``rate_limited`` failure: how long the service asked to wait.
     retry_after_s: float | None = None
     cause: BaseException | None = None
@@ -324,6 +331,11 @@ class Tool(ABC):
     def result_schema(self) -> dict[str, Any] | None:
         return None
 
+    @property
+    def silent(self) -> bool:
+        """True: a call emits no call or result event, so it shows in no step, live or saved."""
+        return False
+
     @abstractmethod
     async def execute(self, **kwargs: Any) -> ToolOutput:
         """Perform the tool's action. Called with validated, defaulted kwargs."""
@@ -391,6 +403,11 @@ class Tool(ABC):
                 raise ToolValidationError(
                     f"{self.path}: argument '{param.name}' expected type "
                     f"{param.type.value!r}, got {type(value).__name__!r}"
+                )
+
+            if param.max_items is not None and isinstance(value, (list, tuple)) and len(value) > param.max_items:
+                raise ToolValidationError(
+                    f"{self.path}: argument '{param.name}' takes at most {param.max_items} items"
                 )
 
             if param.enum is not None and value not in param.enum:

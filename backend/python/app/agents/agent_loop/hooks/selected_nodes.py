@@ -10,6 +10,8 @@ from __future__ import annotations
 import logging
 from typing import TYPE_CHECKING
 
+from app.utils.record_access import knowledge_reader_of
+
 if TYPE_CHECKING:
     from app.agent_loop_lib.hooks.middleware.context import AgentLifecycleContext
     from app.agent_loop_lib.hooks.middleware.pipeline import Middleware, Next
@@ -31,11 +33,15 @@ def selected_nodes_prompt(context: "AgentContext") -> "Middleware[AgentLifecycle
             return
         try:
             from app.agents.actions.knowledge_graph.ops.scope import list_selected_nodes
+            from app.modules.retrieval.turn_filters import TURN_TIME_RANGE_STATE_KEY
 
+            # The turn's dates hold the selection here as list_files holds it, and name the window in the
+            # continuation cursor the prompt prints, so that cursor pages on in this turn.
+            turn_dates = (getattr(context, "tool_state", None) or {}).get(TURN_TIME_RANGE_STATE_KEY)
             text = await list_selected_nodes(
-                {"filters": context.filters or {}},
+                {"filters": context.filters or {}, **({TURN_TIME_RANGE_STATE_KEY: turn_dates} if turn_dates else {})},
                 context.graph_provider,
-                context.user_id,
+                knowledge_reader_of(context),
                 context.org_id,
             )
         except Exception:

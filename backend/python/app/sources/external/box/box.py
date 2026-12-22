@@ -1,8 +1,15 @@
 import asyncio
+import contextlib
 import contextvars
-from typing import BinaryIO, Dict, List, Optional, Union
+import copy
+import sys
+import threading
+from collections.abc import Awaitable, Callable
+from concurrent.futures import Executor
+from typing import TYPE_CHECKING, BinaryIO, Dict, List, Optional, TypeVar, Union
 
 from box_sdk_gen import BoxClient  # type: ignore
+from box_sdk_gen.box.errors import BoxAPIError  # type: ignore
 from box_sdk_gen.managers.files import (  # type: ignore
     CopyFileParent,
     GetFileThumbnailByIdExtension,
@@ -16,13 +23,30 @@ from box_sdk_gen.managers.folders import (  # type: ignore
     UpdateFolderByIdSharedLink,
     UpdateFolderByIdSharedLinkAccessField,
 )
+from box_sdk_gen.managers.search import SearchForContentScope, SearchForContentType  # type: ignore
 from box_sdk_gen.managers.uploads import (  # type: ignore
     PreflightFileUploadCheckParent,
     UploadFileAttributes,
 )
+from box_sdk_gen.managers.users import GetUsersUserType  # type: ignore
 
 from app.sources.client.box.box import BoxClient as CustomBoxClient
-from app.sources.client.box.box import BoxResponse
+from app.sources.client.box.box import (
+    BoxResponse,
+    IdentityUnusable,
+    SignInRefused,
+    SingleFlightCCGAuth,
+    seconds,
+)
+
+if TYPE_CHECKING:
+    from app.connectors.sources.box.governor import RateGovernor
+
+T = TypeVar("T")
+
+# Tries for a throttled (429) call that a person waits for, Box's SDK default; Box advises no more than 5. Every other
+# retry rule is the governor's (app/connectors/sources/box/governor.py).
+MAX_ATTEMPTS = 5
 
 
 def _without_credentials(error: Exception) -> Exception:
@@ -39,6 +63,98 @@ def _error_text(error: Exception) -> str:
     """Box's status and message, without the request dump the SDK error prints."""
     message = getattr(_without_credentials(error), "message", None)
     return message if isinstance(message, str) and message else str(error)
+
+
+def _status_of(error: Exception) -> Optional[int]:
+    if isinstance(error, (IdentityUnusable, SignInRefused)):
+        return error.status
+    status = getattr(getattr(error, "response_info", None), "status_code", None)
+    return status if isinstance(status, int) else None
+
+
+def _code_of(error: Exception) -> Optional[str]:
+    code = getattr(getattr(error, "response_info", None), "code", None)
+    return code if isinstance(code, str) and code else None
+
+
+def _retry_after_of(error: Exception) -> Optional[float]:
+    headers = getattr(getattr(error, "response_info", None), "headers", None) or {}
+    return seconds(next((v for k, v in headers.items() if str(k).lower() == "retry-after"), None))
+
+
+def _as_user_of(error: Exception) -> Optional[str]:
+    """The As-User the failed request carried, as the SDK recorded the request it sent."""
+    headers = getattr(getattr(error, "request_info", None), "headers", None)
+    if not isinstance(headers, dict):
+        return None
+    return next((str(v) for k, v in headers.items() if str(k).lower() == "as-user"), None)
+
+
+class OwnIdRefused(Exception):
+    """Box answered 403 to As-User with what is, or may be, the app's own id.
+
+    Box refuses As-User with the caller's own id, so the refusal is about the header, not the item, and settles
+    nothing. It happens when the id kept from an earlier run is out of date, or Box could not say what the id is.
+    """
+
+    def __init__(self) -> None:
+        super().__init__("Box refused As-User with what may be the app's own id; nothing is settled about the item")
+
+
+def _failure(error: Exception) -> BoxResponse:
+    """A failed call, with Box's status and Retry-After kept for callers to decide on. A call the governor did not
+    send (the bulk cap, an open breaker, a preview that would wait too long) carries the governor's code instead."""
+    refusal_code = getattr(error, "governor_refusal", None)
+    if isinstance(refusal_code, str):
+        return BoxResponse(
+            success=False,
+            error=str(error),
+            status=getattr(error, "status", None),
+            retry_after=getattr(error, "retry_after", None),
+            code=refusal_code,
+        )
+    return BoxResponse(
+        success=False,
+        error=_error_text(error),
+        status=_status_of(error),
+        retry_after=_retry_after_of(error),
+        identity_unusable=isinstance(error, IdentityUnusable),
+        code=_code_of(error),
+    )
+
+
+class _ServiceAccount:
+    """The app's own Box user id, shared by every view of one data source.
+
+    It starts as the id an earlier run kept, if one did. Box is asked when there is none, and at most once more a run
+    when Box refuses As-User for someone the kept id said was not the app, which is how Box answers its own id.
+    """
+
+    def __init__(self, kept: Optional[str]) -> None:
+        self.id = kept
+        # Box itself gave the id in this run; one from an earlier run may be out of date.
+        self.from_box = False
+        # Box was asked again in this run after such a refusal, whatever it answered.
+        self.checked = False
+        self._lock = threading.Lock()
+
+    def new_run(self) -> None:
+        """Keep the id; let this run check it once more. A connector, and so this data source, outlives its runs."""
+        # Not under the lock, which a check holds across its call to Box: one in flight then sets these again, which
+        # is as fresh as asking.
+        self.from_box = self.checked = False
+
+    def find(self, client: BoxClient, *, check: bool = False) -> bool:
+        """Blocking: callers that ask at the same time wait for one answer from Box. True when the id changed."""
+        with self._lock:
+            if self.from_box or (self.checked if check else self.id is not None):
+                return False
+            self.checked = self.checked or check
+            user_id = getattr(client.users.get_user_me(), "id", None)
+            if not user_id:
+                return False
+            changed, self.id, self.from_box = str(user_id) != self.id, str(user_id), True
+            return changed
 
 
 class BoxDataSource:
@@ -71,58 +187,159 @@ class BoxDataSource:
     - Sign requests and workflow automation
     """
 
-    def __init__(self, boxClient: CustomBoxClient) -> None:
+    def __init__(
+        self,
+        boxClient: CustomBoxClient,
+        executor: Executor,
+        *,
+        service_account_id: Optional[str] = None,
+        keep_service_account_id: Optional[Callable[[str], Awaitable[None]]] = None,
+        governor: Optional["RateGovernor"] = None,
+    ) -> None:
         """
         Initialize the Box SDK wrapper.
         Args:
             boxClient (BoxClient): Box client instance
+            executor: The thread pool every Box call runs on. The SDK blocks a thread per call, so a Box client
+                gets a pool of its own instead of the event loop's default one, which other work shares.
+            service_account_id: The app's own Box user id, as an earlier run learned it; None to ask Box when needed.
+            keep_service_account_id: Called with the id each time Box gives a different one, so the caller can keep
+                it for its next run instead of asking Box again.
+            governor: Admits every Box call, once per attempt, and owns every retry of a 429 or a 5xx. Without one,
+                each data source gets its own, with Box's default rates and no budget, for calls a person waits on.
         """
+        if governor is None:
+            # Imported here: the governor's package imports the connector, which imports this module.
+            from app.connectors.sources.box.governor import CallClass, RateGovernor
+
+            governor = RateGovernor(default_class=CallClass.INTERACTIVE)
+        self._governor = governor
         self._box_client = boxClient
-        # Initialize the internal client holder to None
-        self._client = None
-        self._current_as_user = None
+        self._executor = executor
+        self._service_account = _ServiceAccount(service_account_id)
+        self._keep_service_account_id = keep_service_account_id
+        self._as_user: Optional[str] = None
+        # The SDK client of this view, once built, and the app's own id it was chosen by; the base data source asks
+        # its holder each time.
+        self._client: Optional[BoxClient] = None
+        self._chosen_by: Optional[str] = None
 
-    async def _get_client(self) -> BoxClient:
-        """Get or create Box client."""
-        # 1. If we have a specific client set (e.g., impersonating a user), return it.
-        if self._client:
-            return self._client
+    def for_user(self, user_id: Optional[str]) -> "BoxDataSource":
+        """A view whose calls act as the Box user ``user_id`` (As-User), or as the app's service account for None.
 
-        # 2. Otherwise, get the base (Admin) client from the strategy
+        The view shares this data source's client, token, connections and thread pool, and changes nothing here:
+        callers that act as different users at the same time each keep their own identity.
+        """
+        if user_id is not None and (not isinstance(user_id, str) or not user_id.strip()):
+            raise ValueError("for_user takes a Box user id, or None for the service account")
+        view = copy.copy(self)
+        view._as_user = user_id
+        view._client = None
+        return view
+
+    @property
+    def as_user(self) -> Optional[str]:
+        """The Box user this view acts as; None for the app's service account."""
+        return self._as_user
+
+    def start_run(self) -> None:
+        """A sync run starts: the app's own id may be checked with Box once in it again, for this data source and its
+        views. Without this, a check that failed in one run would leave every later refusal unsettled, and one that
+        succeeded would hide a new service account until the connector is built again."""
+        self._service_account.new_run()
+
+    async def service_account_id(self) -> Optional[str]:
+        """The Box id of the user the app signs in as, or None while Box cannot say."""
+        return await self._find_service_account(MAX_ATTEMPTS)
+
+    async def _find_service_account(self, attempts: int, *, check: bool = False) -> Optional[str]:
+        """The id known, else Box's answer; ``check`` asks Box even when one is known, once a run (start_run)."""
+        found = self._service_account
+        # A check goes to the lock even after one was asked: one still waiting on Box is then waited for.
+        if not found.from_box and (found.id is None or check):
+            base = await self._base_client()
+            try:
+                changed = await self._run(lambda: found.find(base, check=check), attempts=attempts)
+            except Exception:
+                return found.id
+            if changed and found.id and self._keep_service_account_id is not None:
+                # An id not kept only costs the next run one question to Box; it never fails this call.
+                with contextlib.suppress(Exception):
+                    await self._keep_service_account_id(found.id)
+        return found.id
+
+    async def _refused_its_own_id(self, error: Exception) -> bool:
+        """Whether a 403 to a call sent with As-User may be Box refusing the app's own id.
+
+        An id from an earlier run can be out of date, so Box is asked at most once a run, and only until it has given
+        the id itself in this run. If Box cannot say, the refusal may still be of its own id.
+        """
+        sent = _as_user_of(error)
+        if sent is None:
+            return False
+        own_id = await self._find_service_account(attempts=1, check=True)
+        return own_id == sent or not self._service_account.from_box
+
+    def close(self) -> None:
+        """Close the HTTP connections of this data source's client, which every view of it shares."""
+        close = getattr(self._box_client.get_client(), "close", None)
+        if callable(close):
+            close()
+
+    async def _base_client(self) -> BoxClient:
         strategy = self._box_client.get_client()
         try:
-            return strategy.get_box_client()
+            client = strategy.get_box_client()
         except RuntimeError:
-            return await strategy.create_client()
+            client = await strategy.create_client()
+        auth = getattr(client, "auth", None)
+        if isinstance(auth, SingleFlightCCGAuth) and auth.on_fetch is None:
+            auth.on_fetch = self._governor.count_token_request
+        return client
 
-    async def set_as_user_context(self, user_id: str) -> None:
+    async def _get_client(self) -> BoxClient:
+        """The SDK client for this view's identity, chosen again once the app's own id is not the one it was by."""
+        if self._client is not None and self._chosen_by == self._service_account.id:
+            return self._client
+        base = await self._base_client()
+        if self._as_user is None:
+            return base
+        # Box answers 403 to As-User with the caller's own id. One try only: while the id is unknown the
+        # view sends As-User, which can only be refused, never read as someone else.
+        own_id = await self._find_service_account(attempts=1)
+        self._client = base if self._as_user == own_id else base.with_as_user_header(self._as_user)
+        self._chosen_by = own_id
+        return self._client
+
+    @property
+    def governor(self) -> "RateGovernor":
+        return self._governor
+
+    def _identity(self) -> Optional[str]:
+        """The bucket this view's calls take: As-User, or the service account's (None), which its own id is too."""
+        if self._as_user is not None and self._as_user == self._service_account.id:
+            return None
+        return self._as_user
+
+    async def _run(self, call: Callable[[], T], attempts: Optional[int] = None) -> T:
+        """Run a blocking SDK call on this data source's thread pool, in a copy of the caller's context, through the
+        governor: each attempt is admitted there, and a 429 or 5xx goes back to it at once, so no call is retried twice
+        over. ``attempts`` bounds the tries (1: none again). A 403 to As-User with what may be the app's own id is
+        raised as OwnIdRefused, which settles nothing; it is checked outside the governor, which it calls again.
         """
-        Set the As-User context for subsequent API calls.
-        Args:
-            user_id: The Box user ID to impersonate
-        """
+        loop = asyncio.get_running_loop()
+        # The data source method that called: the route its calls are counted under.
+        route = sys._getframe(1).f_code.co_name
+
+        async def attempt() -> T:
+            return await loop.run_in_executor(self._executor, contextvars.copy_context().run, call)
+
         try:
-            # Get the base client (authenticated as Admin)
-            strategy = self._box_client.get_client()
-            try:
-                base_client = strategy.get_box_client()
-            except RuntimeError:
-                base_client = await strategy.create_client()
-
-            self._client = base_client.with_extra_headers(extra_headers={"As-User": user_id})
-            self._current_as_user = user_id
-
-        except Exception as e:
-            raise Exception(f"Failed to set As-User context: {e}")
-
-    async def clear_as_user_context(self) -> None:
-        """Clear the As-User context."""
-        try:
-            # 4. Reset _client to None so _get_client() falls back to the Admin client
-            self._client = None
-            self._current_as_user = None
-        except Exception as e:
-            raise Exception(f"Failed to clear As-User context: {e}")
+            return await self._governor.run(self._identity(), None, attempt, route=route, attempts=attempts)
+        except BoxAPIError as error:
+            if _status_of(error) == 403 and await self._refused_its_own_id(error):
+                raise OwnIdRefused() from _without_credentials(error)
+            raise
 
     async def files_get_file_by_id(self, file_id: str, fields: Optional[str] = None, **kwargs) -> BoxResponse:
         """Get file information by ID
@@ -137,25 +354,21 @@ class BoxDataSource:
         Returns:
             BoxResponse: SDK response
         """
-        client = await self._get_client()
-        manager = getattr(client, 'files', None)
-        if manager is None:
-            return BoxResponse(success=False, error="Manager 'files' not found")
-
         try:
-            loop = asyncio.get_running_loop()
+            client = await self._get_client()
+            manager = getattr(client, 'files', None)
+            if manager is None:
+                return BoxResponse(success=False, error="Manager 'files' not found")
             # Add kwargs to parameters if provided
             if kwargs:
                 # Handle additional parameters from kwargs
                 pass
-            response = await loop.run_in_executor(
-                None,
-                contextvars.copy_context().run,
+            response = await self._run(
                 lambda: manager.get_file_by_id(file_id, fields=fields.split(",") if fields else None),
             )
             return BoxResponse(success=True, data=response)
         except Exception as e:
-            return BoxResponse(success=False, error=_error_text(e))
+            return _failure(e)
 
     async def files_delete_file_by_id(self, file_id: str, **kwargs) -> BoxResponse:
         """Delete a file by ID
@@ -169,21 +382,19 @@ class BoxDataSource:
         Returns:
             BoxResponse: SDK response
         """
-        client = await self._get_client()
-        manager = getattr(client, 'files', None)
-        if manager is None:
-            return BoxResponse(success=False, error="Manager 'files' not found")
-
         try:
-            loop = asyncio.get_running_loop()
+            client = await self._get_client()
+            manager = getattr(client, 'files', None)
+            if manager is None:
+                return BoxResponse(success=False, error="Manager 'files' not found")
             # Add kwargs to parameters if provided
             if kwargs:
                 # Handle additional parameters from kwargs
                 pass
-            response = await loop.run_in_executor(None, contextvars.copy_context().run, lambda: manager.delete_file_by_id(file_id))
+            response = await self._run(lambda: manager.delete_file_by_id(file_id))
             return BoxResponse(success=True, data=response)
         except Exception as e:
-            return BoxResponse(success=False, error=_error_text(e))
+            return _failure(e)
 
     async def files_update_file_by_id(self, file_id: str, name: Optional[str] = None, parent: Optional[UpdateFileByIdParent] = None, **kwargs) -> BoxResponse:
         """Update file information
@@ -199,21 +410,19 @@ class BoxDataSource:
         Returns:
             BoxResponse: SDK response
         """
-        client = await self._get_client()
-        manager = getattr(client, 'files', None)
-        if manager is None:
-            return BoxResponse(success=False, error="Manager 'files' not found")
-
         try:
-            loop = asyncio.get_running_loop()
+            client = await self._get_client()
+            manager = getattr(client, 'files', None)
+            if manager is None:
+                return BoxResponse(success=False, error="Manager 'files' not found")
             # Add kwargs to parameters if provided
             if kwargs:
                 # Handle additional parameters from kwargs
                 pass
-            response = await loop.run_in_executor(None, contextvars.copy_context().run, lambda: manager.update_file_by_id(file_id, name=name, parent=parent))
+            response = await self._run(lambda: manager.update_file_by_id(file_id, name=name, parent=parent))
             return BoxResponse(success=True, data=response)
         except Exception as e:
-            return BoxResponse(success=False, error=_error_text(e))
+            return _failure(e)
 
     async def files_copy_file(self, file_id: str, parent: CopyFileParent, **kwargs) -> BoxResponse:
         """Copy a file to a new location
@@ -228,21 +437,19 @@ class BoxDataSource:
         Returns:
             BoxResponse: SDK response
         """
-        client = await self._get_client()
-        manager = getattr(client, 'files', None)
-        if manager is None:
-            return BoxResponse(success=False, error="Manager 'files' not found")
-
         try:
-            loop = asyncio.get_running_loop()
+            client = await self._get_client()
+            manager = getattr(client, 'files', None)
+            if manager is None:
+                return BoxResponse(success=False, error="Manager 'files' not found")
             # Add kwargs to parameters if provided
             if kwargs:
                 # Handle additional parameters from kwargs
                 pass
-            response = await loop.run_in_executor(None, contextvars.copy_context().run, lambda: manager.copy_file(file_id, parent))
+            response = await self._run(lambda: manager.copy_file(file_id, parent))
             return BoxResponse(success=True, data=response)
         except Exception as e:
-            return BoxResponse(success=False, error=_error_text(e))
+            return _failure(e)
 
     async def files_get_file_thumbnail_by_id(self, file_id: str, extension: Optional[GetFileThumbnailByIdExtension] = None, **kwargs) -> BoxResponse:
         """Get thumbnail for a file
@@ -257,21 +464,19 @@ class BoxDataSource:
         Returns:
             BoxResponse: SDK response
         """
-        client = await self._get_client()
-        manager = getattr(client, 'files', None)
-        if manager is None:
-            return BoxResponse(success=False, error="Manager 'files' not found")
-
         try:
-            loop = asyncio.get_running_loop()
+            client = await self._get_client()
+            manager = getattr(client, 'files', None)
+            if manager is None:
+                return BoxResponse(success=False, error="Manager 'files' not found")
             # Add kwargs to parameters if provided
             if kwargs:
                 # Handle additional parameters from kwargs
                 pass
-            response = await loop.run_in_executor(None, contextvars.copy_context().run, lambda: manager.get_file_thumbnail_by_id(file_id, extension=extension))
+            response = await self._run(lambda: manager.get_file_thumbnail_by_id(file_id, extension=extension))
             return BoxResponse(success=True, data=response)
         except Exception as e:
-            return BoxResponse(success=False, error=_error_text(e))
+            return _failure(e)
 
     async def downloads_get_download_file_url(self, file_id: str, version: Optional[str] = None, access_token: Optional[str] = None, **kwargs) -> BoxResponse:
         """Get download URL for a file (creates shared link if needed, expires in ~24 hours)
@@ -297,17 +502,13 @@ class BoxDataSource:
                 which needs BoxAPIError's status to tell an expired token from a deleted
                 file; flattening it to a message made every failure look like a 404.
         """
-        client = await self._get_client()
-        manager = getattr(client, 'downloads', None)
-        if manager is None:
-            return BoxResponse(success=False, error="Manager 'downloads' not found")
-
-        loop = asyncio.get_running_loop()
-        # Get download URL (creates shared link if needed, expires ~24 hours)
         try:
-            response = await loop.run_in_executor(
-                None,
-                contextvars.copy_context().run,
+            client = await self._get_client()
+            manager = getattr(client, 'downloads', None)
+            if manager is None:
+                return BoxResponse(success=False, error="Manager 'downloads' not found")
+            # Get download URL (creates shared link if needed, expires ~24 hours)
+            response = await self._run(
                 lambda: manager.get_download_file_url(
                     file_id=file_id,
                     version=version,
@@ -331,21 +532,19 @@ class BoxDataSource:
         Returns:
             BoxResponse: SDK response
         """
-        client = await self._get_client()
-        manager = getattr(client, 'files', None)
-        if manager is None:
-            return BoxResponse(success=False, error="Manager 'files' not found")
-
         try:
-            loop = asyncio.get_running_loop()
+            client = await self._get_client()
+            manager = getattr(client, 'files', None)
+            if manager is None:
+                return BoxResponse(success=False, error="Manager 'files' not found")
             # Add kwargs to parameters if provided
             if kwargs:
                 # Handle additional parameters from kwargs
                 pass
-            response = await loop.run_in_executor(None, contextvars.copy_context().run, lambda: manager.get_file_content(file_id))
+            response = await self._run(lambda: manager.get_file_content(file_id))
             return BoxResponse(success=True, data=response)
         except Exception as e:
-            return BoxResponse(success=False, error=_error_text(e))
+            return _failure(e)
 
     async def files_get_file_versions(self, file_id: str, **kwargs) -> BoxResponse:
         """Get all versions of a file
@@ -359,21 +558,19 @@ class BoxDataSource:
         Returns:
             BoxResponse: SDK response
         """
-        client = await self._get_client()
-        manager = getattr(client, 'files', None)
-        if manager is None:
-            return BoxResponse(success=False, error="Manager 'files' not found")
-
         try:
-            loop = asyncio.get_running_loop()
+            client = await self._get_client()
+            manager = getattr(client, 'files', None)
+            if manager is None:
+                return BoxResponse(success=False, error="Manager 'files' not found")
             # Add kwargs to parameters if provided
             if kwargs:
                 # Handle additional parameters from kwargs
                 pass
-            response = await loop.run_in_executor(None, contextvars.copy_context().run, lambda: manager.get_file_versions(file_id))
+            response = await self._run(lambda: manager.get_file_versions(file_id))
             return BoxResponse(success=True, data=response)
         except Exception as e:
-            return BoxResponse(success=False, error=_error_text(e))
+            return _failure(e)
 
     async def files_promote_file_version(self, file_id: str, file_version_id: str, **kwargs) -> BoxResponse:
         """Promote a file version to current
@@ -388,21 +585,19 @@ class BoxDataSource:
         Returns:
             BoxResponse: SDK response
         """
-        client = await self._get_client()
-        manager = getattr(client, 'files', None)
-        if manager is None:
-            return BoxResponse(success=False, error="Manager 'files' not found")
-
         try:
-            loop = asyncio.get_running_loop()
+            client = await self._get_client()
+            manager = getattr(client, 'files', None)
+            if manager is None:
+                return BoxResponse(success=False, error="Manager 'files' not found")
             # Add kwargs to parameters if provided
             if kwargs:
                 # Handle additional parameters from kwargs
                 pass
-            response = await loop.run_in_executor(None, contextvars.copy_context().run, lambda: manager.promote_file_version(file_id, file_version_id))
+            response = await self._run(lambda: manager.promote_file_version(file_id, file_version_id))
             return BoxResponse(success=True, data=response)
         except Exception as e:
-            return BoxResponse(success=False, error=_error_text(e))
+            return _failure(e)
 
     async def files_restore_file_version(self, file_id: str, file_version_id: str, **kwargs) -> BoxResponse:
         """Restore a previous file version
@@ -417,21 +612,19 @@ class BoxDataSource:
         Returns:
             BoxResponse: SDK response
         """
-        client = await self._get_client()
-        manager = getattr(client, 'files', None)
-        if manager is None:
-            return BoxResponse(success=False, error="Manager 'files' not found")
-
         try:
-            loop = asyncio.get_running_loop()
+            client = await self._get_client()
+            manager = getattr(client, 'files', None)
+            if manager is None:
+                return BoxResponse(success=False, error="Manager 'files' not found")
             # Add kwargs to parameters if provided
             if kwargs:
                 # Handle additional parameters from kwargs
                 pass
-            response = await loop.run_in_executor(None, contextvars.copy_context().run, lambda: manager.restore_file_version(file_id, file_version_id))
+            response = await self._run(lambda: manager.restore_file_version(file_id, file_version_id))
             return BoxResponse(success=True, data=response)
         except Exception as e:
-            return BoxResponse(success=False, error=_error_text(e))
+            return _failure(e)
 
     async def files_delete_file_version(self, file_id: str, file_version_id: str, **kwargs) -> BoxResponse:
         """Delete a file version
@@ -446,21 +639,19 @@ class BoxDataSource:
         Returns:
             BoxResponse: SDK response
         """
-        client = await self._get_client()
-        manager = getattr(client, 'files', None)
-        if manager is None:
-            return BoxResponse(success=False, error="Manager 'files' not found")
-
         try:
-            loop = asyncio.get_running_loop()
+            client = await self._get_client()
+            manager = getattr(client, 'files', None)
+            if manager is None:
+                return BoxResponse(success=False, error="Manager 'files' not found")
             # Add kwargs to parameters if provided
             if kwargs:
                 # Handle additional parameters from kwargs
                 pass
-            response = await loop.run_in_executor(None, contextvars.copy_context().run, lambda: manager.delete_file_version(file_id, file_version_id))
+            response = await self._run(lambda: manager.delete_file_version(file_id, file_version_id))
             return BoxResponse(success=True, data=response)
         except Exception as e:
-            return BoxResponse(success=False, error=_error_text(e))
+            return _failure(e)
 
     async def folders_get_folder_by_id(self, folder_id: str, fields: Optional[str] = None, **kwargs) -> BoxResponse:
         """Get folder information by ID
@@ -474,25 +665,21 @@ class BoxDataSource:
         Returns:
             BoxResponse: SDK response
         """
-        client = await self._get_client()
-        manager = getattr(client, 'folders', None)
-        if manager is None:
-            return BoxResponse(success=False, error="Manager 'folders' not found")
-
         try:
-            loop = asyncio.get_running_loop()
+            client = await self._get_client()
+            manager = getattr(client, 'folders', None)
+            if manager is None:
+                return BoxResponse(success=False, error="Manager 'folders' not found")
             # Add kwargs to parameters if provided
             if kwargs:
                 # Handle additional parameters from kwargs
                 pass
-            response = await loop.run_in_executor(
-                None,
-                contextvars.copy_context().run,
+            response = await self._run(
                 lambda: manager.get_folder_by_id(folder_id, fields=fields.split(",") if fields else None),
             )
             return BoxResponse(success=True, data=response)
         except Exception as e:
-            return BoxResponse(success=False, error=_error_text(e))
+            return _failure(e)
 
     async def folders_delete_folder_by_id(self, folder_id: str, **kwargs) -> BoxResponse:
         """Delete a folder by ID
@@ -506,21 +693,19 @@ class BoxDataSource:
         Returns:
             BoxResponse: SDK response
         """
-        client = await self._get_client()
-        manager = getattr(client, 'folders', None)
-        if manager is None:
-            return BoxResponse(success=False, error="Manager 'folders' not found")
-
         try:
-            loop = asyncio.get_running_loop()
+            client = await self._get_client()
+            manager = getattr(client, 'folders', None)
+            if manager is None:
+                return BoxResponse(success=False, error="Manager 'folders' not found")
             # Add kwargs to parameters if provided
             if kwargs:
                 # Handle additional parameters from kwargs
                 pass
-            response = await loop.run_in_executor(None, contextvars.copy_context().run, lambda: manager.delete_folder_by_id(folder_id))
+            response = await self._run(lambda: manager.delete_folder_by_id(folder_id))
             return BoxResponse(success=True, data=response)
         except Exception as e:
-            return BoxResponse(success=False, error=_error_text(e))
+            return _failure(e)
 
     async def folders_update_folder_by_id(self, folder_id: str, name: Optional[str] = None, parent: Optional[UpdateFolderByIdParent] = None, **kwargs) -> BoxResponse:
         """Update folder information
@@ -536,21 +721,19 @@ class BoxDataSource:
         Returns:
             BoxResponse: SDK response
         """
-        client = await self._get_client()
-        manager = getattr(client, 'folders', None)
-        if manager is None:
-            return BoxResponse(success=False, error="Manager 'folders' not found")
-
         try:
-            loop = asyncio.get_running_loop()
+            client = await self._get_client()
+            manager = getattr(client, 'folders', None)
+            if manager is None:
+                return BoxResponse(success=False, error="Manager 'folders' not found")
             # Add kwargs to parameters if provided
             if kwargs:
                 # Handle additional parameters from kwargs
                 pass
-            response = await loop.run_in_executor(None, contextvars.copy_context().run, lambda: manager.update_folder_by_id(folder_id, name=name, parent=parent))
+            response = await self._run(lambda: manager.update_folder_by_id(folder_id, name=name, parent=parent))
             return BoxResponse(success=True, data=response)
         except Exception as e:
-            return BoxResponse(success=False, error=_error_text(e))
+            return _failure(e)
 
     async def folders_create_folder(self, name: str, parent: CreateFolderParent, **kwargs) -> BoxResponse:
         """Create a new folder
@@ -565,27 +748,33 @@ class BoxDataSource:
         Returns:
             BoxResponse: SDK response
         """
-        client = await self._get_client()
-        manager = getattr(client, 'folders', None)
-        if manager is None:
-            return BoxResponse(success=False, error="Manager 'folders' not found")
-
         try:
-            loop = asyncio.get_running_loop()
+            client = await self._get_client()
+            manager = getattr(client, 'folders', None)
+            if manager is None:
+                return BoxResponse(success=False, error="Manager 'folders' not found")
             # Add kwargs to parameters if provided
             if kwargs:
                 # Handle additional parameters from kwargs
                 pass
-            response = await loop.run_in_executor(None, contextvars.copy_context().run, lambda: manager.create_folder(name, parent))
+            response = await self._run(lambda: manager.create_folder(name, parent))
             return BoxResponse(success=True, data=response)
         except Exception as e:
-            return BoxResponse(success=False, error=_error_text(e))
+            return _failure(e)
 
 
-    async def folders_get_folder_items(self, folder_id: str, limit: Optional[int] = None, offset: Optional[int] = None, fields: Optional[str] = None, **kwargs) -> BoxResponse:
-        """Get items in a folder.
-
-        The As-User context should be set using set_as_user_context() before calling this method.
+    async def folders_get_folder_items(
+        self,
+        folder_id: str,
+        limit: Optional[int] = None,
+        offset: Optional[int] = None,
+        fields: Optional[str] = None,
+        *,
+        usemarker: Optional[bool] = None,
+        marker: Optional[str] = None,
+        **kwargs,
+    ) -> BoxResponse:
+        """Get items in a folder, as this view's user (for_user).
 
         API Endpoint: folders.get_folder_items
         Namespace: folders
@@ -593,20 +782,19 @@ class BoxDataSource:
         Args:
             folder_id (str, required): The ID of the folder
             limit (int, optional): The maximum number of items to return
-            offset (int, optional): The offset for pagination
+            offset (int, optional): The offset for pagination; Box refuses one above 9,999
             fields (str, optional): Comma-separated list of fields to include
+            usemarker (bool, optional): Page with markers instead of offsets
+            marker (str, optional): Where the next page starts (the last page's ``next_marker``)
 
         Returns:
             BoxResponse: SDK response
         """
-        client = await self._get_client()
-        manager = getattr(client, 'folders', None)
-        if manager is None:
-            return BoxResponse(success=False, error="Manager 'folders' not found")
-
         try:
-            loop = asyncio.get_running_loop()
-
+            client = await self._get_client()
+            manager = getattr(client, 'folders', None)
+            if manager is None:
+                return BoxResponse(success=False, error="Manager 'folders' not found")
             # Build parameters
             params = {}
             if limit is not None:
@@ -615,16 +803,17 @@ class BoxDataSource:
                 params['offset'] = offset
             if fields is not None:
                 params['fields'] = fields
+            if usemarker is not None:
+                params['usemarker'] = usemarker
+            if marker is not None:
+                params['marker'] = marker
 
-            # The As-User header is set at the client level via with_as_user_header()
-            response = await loop.run_in_executor(
-                None,
-                contextvars.copy_context().run,
+            response = await self._run(
                 lambda: manager.get_folder_items(folder_id, **params)
             )
             return BoxResponse(success=True, data=response)
         except Exception as e:
-            return BoxResponse(success=False, error=_error_text(e))
+            return _failure(e)
 
     async def folders_copy_folder(self, folder_id: str, parent: CreateFolderParent, **kwargs) -> BoxResponse:
         """Copy a folder to a new location
@@ -639,21 +828,19 @@ class BoxDataSource:
         Returns:
             BoxResponse: SDK response
         """
-        client = await self._get_client()
-        manager = getattr(client, 'folders', None)
-        if manager is None:
-            return BoxResponse(success=False, error="Manager 'folders' not found")
-
         try:
-            loop = asyncio.get_running_loop()
+            client = await self._get_client()
+            manager = getattr(client, 'folders', None)
+            if manager is None:
+                return BoxResponse(success=False, error="Manager 'folders' not found")
             # Add kwargs to parameters if provided
             if kwargs:
                 # Handle additional parameters from kwargs
                 pass
-            response = await loop.run_in_executor(None, contextvars.copy_context().run, lambda: manager.copy_folder(folder_id, parent))
+            response = await self._run(lambda: manager.copy_folder(folder_id, parent))
             return BoxResponse(success=True, data=response)
         except Exception as e:
-            return BoxResponse(success=False, error=_error_text(e))
+            return _failure(e)
 
     async def users_get_user_me(self, **kwargs) -> BoxResponse:
         """Get current user information
@@ -664,23 +851,21 @@ class BoxDataSource:
         Returns:
             BoxResponse: SDK response
         """
-        client = await self._get_client()
-        manager = getattr(client, 'users', None)
-        if manager is None:
-            return BoxResponse(success=False, error="Manager 'users' not found")
-
         try:
-            loop = asyncio.get_running_loop()
+            client = await self._get_client()
+            manager = getattr(client, 'users', None)
+            if manager is None:
+                return BoxResponse(success=False, error="Manager 'users' not found")
             # Add kwargs to parameters if provided
             if kwargs:
                 # Handle additional parameters from kwargs
                 pass
-            response = await loop.run_in_executor(None, contextvars.copy_context().run, lambda: manager.get_user_me())
+            response = await self._run(lambda: manager.get_user_me())
             return BoxResponse(success=True, data=response)
         except Exception as e:
-            return BoxResponse(success=False, error=_error_text(e))
+            return _failure(e)
 
-    async def users_get_user_by_id(self, user_id: str, **kwargs) -> BoxResponse:
+    async def users_get_user_by_id(self, user_id: str, fields: Optional[str] = None, **kwargs) -> BoxResponse:
         """Get user information by ID
 
         API Endpoint: users.get_user_by_id
@@ -688,25 +873,27 @@ class BoxDataSource:
 
         Args:
             user_id (str, required): The ID of the user
+            fields (str, optional): The fields to answer instead of Box's standard set, comma-separated
+            filter_term (str, optional): Only users whose name or login starts with this
 
         Returns:
             BoxResponse: SDK response
         """
-        client = await self._get_client()
-        manager = getattr(client, 'users', None)
-        if manager is None:
-            return BoxResponse(success=False, error="Manager 'users' not found")
-
         try:
-            loop = asyncio.get_running_loop()
+            client = await self._get_client()
+            manager = getattr(client, 'users', None)
+            if manager is None:
+                return BoxResponse(success=False, error="Manager 'users' not found")
             # Add kwargs to parameters if provided
             if kwargs:
                 # Handle additional parameters from kwargs
                 pass
-            response = await loop.run_in_executor(None, contextvars.copy_context().run, lambda: manager.get_user_by_id(user_id))
+            response = await self._run(
+                lambda: manager.get_user_by_id(user_id, fields=fields.split(",") if fields else None)
+            )
             return BoxResponse(success=True, data=response)
         except Exception as e:
-            return BoxResponse(success=False, error=_error_text(e))
+            return _failure(e)
 
     async def users_create_user(self, name: str, login: str, **kwargs) -> BoxResponse:
         """Create a new user
@@ -721,21 +908,19 @@ class BoxDataSource:
         Returns:
             BoxResponse: SDK response
         """
-        client = await self._get_client()
-        manager = getattr(client, 'users', None)
-        if manager is None:
-            return BoxResponse(success=False, error="Manager 'users' not found")
-
         try:
-            loop = asyncio.get_running_loop()
+            client = await self._get_client()
+            manager = getattr(client, 'users', None)
+            if manager is None:
+                return BoxResponse(success=False, error="Manager 'users' not found")
             # Add kwargs to parameters if provided
             if kwargs:
                 # Handle additional parameters from kwargs
                 pass
-            response = await loop.run_in_executor(None, contextvars.copy_context().run, lambda: manager.create_user(name, login))
+            response = await self._run(lambda: manager.create_user(name, login))
             return BoxResponse(success=True, data=response)
         except Exception as e:
-            return BoxResponse(success=False, error=_error_text(e))
+            return _failure(e)
 
     async def users_update_user_by_id(self, user_id: str, name: Optional[str] = None, **kwargs) -> BoxResponse:
         """Update user information
@@ -750,21 +935,19 @@ class BoxDataSource:
         Returns:
             BoxResponse: SDK response
         """
-        client = await self._get_client()
-        manager = getattr(client, 'users', None)
-        if manager is None:
-            return BoxResponse(success=False, error="Manager 'users' not found")
-
         try:
-            loop = asyncio.get_running_loop()
+            client = await self._get_client()
+            manager = getattr(client, 'users', None)
+            if manager is None:
+                return BoxResponse(success=False, error="Manager 'users' not found")
             # Add kwargs to parameters if provided
             if kwargs:
                 # Handle additional parameters from kwargs
                 pass
-            response = await loop.run_in_executor(None, contextvars.copy_context().run, lambda: manager.update_user_by_id(user_id, name=name))
+            response = await self._run(lambda: manager.update_user_by_id(user_id, name=name))
             return BoxResponse(success=True, data=response)
         except Exception as e:
-            return BoxResponse(success=False, error=_error_text(e))
+            return _failure(e)
 
     async def users_delete_user_by_id(self, user_id: str, **kwargs) -> BoxResponse:
         """Delete a user by ID
@@ -778,23 +961,32 @@ class BoxDataSource:
         Returns:
             BoxResponse: SDK response
         """
-        client = await self._get_client()
-        manager = getattr(client, 'users', None)
-        if manager is None:
-            return BoxResponse(success=False, error="Manager 'users' not found")
-
         try:
-            loop = asyncio.get_running_loop()
+            client = await self._get_client()
+            manager = getattr(client, 'users', None)
+            if manager is None:
+                return BoxResponse(success=False, error="Manager 'users' not found")
             # Add kwargs to parameters if provided
             if kwargs:
                 # Handle additional parameters from kwargs
                 pass
-            response = await loop.run_in_executor(None, contextvars.copy_context().run, lambda: manager.delete_user_by_id(user_id))
+            response = await self._run(lambda: manager.delete_user_by_id(user_id))
             return BoxResponse(success=True, data=response)
         except Exception as e:
-            return BoxResponse(success=False, error=_error_text(e))
+            return _failure(e)
 
-    async def users_get_users(self, limit: Optional[int] = None, offset: Optional[int] = None, **kwargs) -> BoxResponse:
+    async def users_get_users(
+        self,
+        limit: Optional[int] = None,
+        offset: Optional[int] = None,
+        *,
+        usemarker: Optional[bool] = None,
+        marker: Optional[str] = None,
+        user_type: Optional[str] = None,
+        fields: Optional[str] = None,
+        filter_term: Optional[str] = None,
+        **kwargs,
+    ) -> BoxResponse:
         """Get all users in the enterprise
 
         API Endpoint: users.get_users
@@ -802,26 +994,38 @@ class BoxDataSource:
 
         Args:
             limit (int, optional): The maximum number of users to return
-            offset (int, optional): The offset for pagination
+            offset (int, optional): The offset for pagination; Box refuses one above 10,000
+            usemarker (bool, optional): Page with markers instead of offsets
+            marker (str, optional): Where the next page starts (the last page's ``next_marker``)
+            user_type (str, optional): ``all``, ``managed`` or ``external``
+            fields (str, optional): The fields to answer instead of Box's standard set, comma-separated
 
         Returns:
             BoxResponse: SDK response
         """
-        client = await self._get_client()
-        manager = getattr(client, 'users', None)
-        if manager is None:
-            return BoxResponse(success=False, error="Manager 'users' not found")
-
         try:
-            loop = asyncio.get_running_loop()
+            client = await self._get_client()
+            manager = getattr(client, 'users', None)
+            if manager is None:
+                return BoxResponse(success=False, error="Manager 'users' not found")
             # Add kwargs to parameters if provided
             if kwargs:
                 # Handle additional parameters from kwargs
                 pass
-            response = await loop.run_in_executor(None, contextvars.copy_context().run, lambda: manager.get_users(limit=limit, offset=offset))
+            response = await self._run(
+                lambda: manager.get_users(
+                    limit=limit,
+                    offset=offset,
+                    usemarker=usemarker,
+                    marker=marker,
+                    user_type=GetUsersUserType(user_type) if user_type else None,
+                    fields=fields.split(",") if fields else None,
+                    filter_term=filter_term or None,
+                )
+            )
             return BoxResponse(success=True, data=response)
         except Exception as e:
-            return BoxResponse(success=False, error=_error_text(e))
+            return _failure(e)
 
     async def groups_get_groups(self, limit: int | None = None, offset: int | None = None, **kwargs) -> BoxResponse:
         """Get all groups
@@ -836,21 +1040,19 @@ class BoxDataSource:
         Returns:
             BoxResponse: SDK response
         """
-        client = await self._get_client()
-        manager = getattr(client, 'groups', None)
-        if manager is None:
-            return BoxResponse(success=False, error="Manager 'groups' not found")
-
         try:
-            loop = asyncio.get_running_loop()
+            client = await self._get_client()
+            manager = getattr(client, 'groups', None)
+            if manager is None:
+                return BoxResponse(success=False, error="Manager 'groups' not found")
             # Add kwargs to parameters if provided
             if kwargs:
                 # Handle additional parameters from kwargs
                 pass
-            response = await loop.run_in_executor(None, contextvars.copy_context().run, lambda: manager.get_groups(limit=limit, offset=offset))
+            response = await self._run(lambda: manager.get_groups(limit=limit, offset=offset))
             return BoxResponse(success=True, data=response)
         except Exception as e:
-            return BoxResponse(success=False, error=_error_text(e))
+            return _failure(e)
 
     async def groups_get_group_by_id(self, group_id: str, **kwargs) -> BoxResponse:
         """Get group information by ID
@@ -864,21 +1066,19 @@ class BoxDataSource:
         Returns:
             BoxResponse: SDK response
         """
-        client = await self._get_client()
-        manager = getattr(client, 'groups', None)
-        if manager is None:
-            return BoxResponse(success=False, error="Manager 'groups' not found")
-
         try:
-            loop = asyncio.get_running_loop()
+            client = await self._get_client()
+            manager = getattr(client, 'groups', None)
+            if manager is None:
+                return BoxResponse(success=False, error="Manager 'groups' not found")
             # Add kwargs to parameters if provided
             if kwargs:
                 # Handle additional parameters from kwargs
                 pass
-            response = await loop.run_in_executor(None, contextvars.copy_context().run, lambda: manager.get_group_by_id(group_id))
+            response = await self._run(lambda: manager.get_group_by_id(group_id))
             return BoxResponse(success=True, data=response)
         except Exception as e:
-            return BoxResponse(success=False, error=_error_text(e))
+            return _failure(e)
 
     async def groups_create_group(self, name: str, **kwargs) -> BoxResponse:
         """Create a new group
@@ -892,21 +1092,19 @@ class BoxDataSource:
         Returns:
             BoxResponse: SDK response
         """
-        client = await self._get_client()
-        manager = getattr(client, 'groups', None)
-        if manager is None:
-            return BoxResponse(success=False, error="Manager 'groups' not found")
-
         try:
-            loop = asyncio.get_running_loop()
+            client = await self._get_client()
+            manager = getattr(client, 'groups', None)
+            if manager is None:
+                return BoxResponse(success=False, error="Manager 'groups' not found")
             # Add kwargs to parameters if provided
             if kwargs:
                 # Handle additional parameters from kwargs
                 pass
-            response = await loop.run_in_executor(None, contextvars.copy_context().run, lambda: manager.create_group(name))
+            response = await self._run(lambda: manager.create_group(name))
             return BoxResponse(success=True, data=response)
         except Exception as e:
-            return BoxResponse(success=False, error=_error_text(e))
+            return _failure(e)
 
     async def groups_update_group_by_id(self, group_id: str, name: Optional[str] = None, **kwargs) -> BoxResponse:
         """Update group information
@@ -921,21 +1119,19 @@ class BoxDataSource:
         Returns:
             BoxResponse: SDK response
         """
-        client = await self._get_client()
-        manager = getattr(client, 'groups', None)
-        if manager is None:
-            return BoxResponse(success=False, error="Manager 'groups' not found")
-
         try:
-            loop = asyncio.get_running_loop()
+            client = await self._get_client()
+            manager = getattr(client, 'groups', None)
+            if manager is None:
+                return BoxResponse(success=False, error="Manager 'groups' not found")
             # Add kwargs to parameters if provided
             if kwargs:
                 # Handle additional parameters from kwargs
                 pass
-            response = await loop.run_in_executor(None, contextvars.copy_context().run, lambda: manager.update_group_by_id(group_id, name=name))
+            response = await self._run(lambda: manager.update_group_by_id(group_id, name=name))
             return BoxResponse(success=True, data=response)
         except Exception as e:
-            return BoxResponse(success=False, error=_error_text(e))
+            return _failure(e)
 
     async def groups_delete_group_by_id(self, group_id: str, **kwargs) -> BoxResponse:
         """Delete a group by ID
@@ -949,21 +1145,19 @@ class BoxDataSource:
         Returns:
             BoxResponse: SDK response
         """
-        client = await self._get_client()
-        manager = getattr(client, 'groups', None)
-        if manager is None:
-            return BoxResponse(success=False, error="Manager 'groups' not found")
-
         try:
-            loop = asyncio.get_running_loop()
+            client = await self._get_client()
+            manager = getattr(client, 'groups', None)
+            if manager is None:
+                return BoxResponse(success=False, error="Manager 'groups' not found")
             # Add kwargs to parameters if provided
             if kwargs:
                 # Handle additional parameters from kwargs
                 pass
-            response = await loop.run_in_executor(None, contextvars.copy_context().run, lambda: manager.delete_group_by_id(group_id))
+            response = await self._run(lambda: manager.delete_group_by_id(group_id))
             return BoxResponse(success=True, data=response)
         except Exception as e:
-            return BoxResponse(success=False, error=_error_text(e))
+            return _failure(e)
 
     async def groups_get_group_memberships(self, group_id: str, limit: int | None = None, offset: int | None = None, **kwargs) -> BoxResponse:
         """Get all members of a group
@@ -979,21 +1173,19 @@ class BoxDataSource:
         Returns:
             BoxResponse: SDK response
         """
-        client = await self._get_client()
-        manager = getattr(client, 'memberships', None)
-        if manager is None:
-            return BoxResponse(success=False, error="Manager 'memberships' not found")
-
         try:
-            loop = asyncio.get_running_loop()
+            client = await self._get_client()
+            manager = getattr(client, 'memberships', None)
+            if manager is None:
+                return BoxResponse(success=False, error="Manager 'memberships' not found")
             # Add kwargs to parameters if provided
             if kwargs:
                 # Handle additional parameters from kwargs
                 pass
-            response = await loop.run_in_executor(None, contextvars.copy_context().run, lambda: manager.get_group_memberships(group_id, limit=limit, offset=offset))
+            response = await self._run(lambda: manager.get_group_memberships(group_id, limit=limit, offset=offset))
             return BoxResponse(success=True, data=response)
         except Exception as e:
-            return BoxResponse(success=False, error=_error_text(e))
+            return _failure(e)
 
     async def groups_add_user_to_group(self, group_id: str, user_id: str, **kwargs) -> BoxResponse:
         """Add a user to a group
@@ -1008,21 +1200,19 @@ class BoxDataSource:
         Returns:
             BoxResponse: SDK response
         """
-        client = await self._get_client()
-        manager = getattr(client, 'groups', None)
-        if manager is None:
-            return BoxResponse(success=False, error="Manager 'groups' not found")
-
         try:
-            loop = asyncio.get_running_loop()
+            client = await self._get_client()
+            manager = getattr(client, 'groups', None)
+            if manager is None:
+                return BoxResponse(success=False, error="Manager 'groups' not found")
             # Add kwargs to parameters if provided
             if kwargs:
                 # Handle additional parameters from kwargs
                 pass
-            response = await loop.run_in_executor(None, contextvars.copy_context().run, lambda: manager.add_user_to_group(group_id, user_id))
+            response = await self._run(lambda: manager.add_user_to_group(group_id, user_id))
             return BoxResponse(success=True, data=response)
         except Exception as e:
-            return BoxResponse(success=False, error=_error_text(e))
+            return _failure(e)
 
     async def groups_remove_user_from_group(self, group_id: str, user_id: str, **kwargs) -> BoxResponse:
         """Remove a user from a group
@@ -1037,21 +1227,19 @@ class BoxDataSource:
         Returns:
             BoxResponse: SDK response
         """
-        client = await self._get_client()
-        manager = getattr(client, 'groups', None)
-        if manager is None:
-            return BoxResponse(success=False, error="Manager 'groups' not found")
-
         try:
-            loop = asyncio.get_running_loop()
+            client = await self._get_client()
+            manager = getattr(client, 'groups', None)
+            if manager is None:
+                return BoxResponse(success=False, error="Manager 'groups' not found")
             # Add kwargs to parameters if provided
             if kwargs:
                 # Handle additional parameters from kwargs
                 pass
-            response = await loop.run_in_executor(None, contextvars.copy_context().run, lambda: manager.remove_user_from_group(group_id, user_id))
+            response = await self._run(lambda: manager.remove_user_from_group(group_id, user_id))
             return BoxResponse(success=True, data=response)
         except Exception as e:
-            return BoxResponse(success=False, error=_error_text(e))
+            return _failure(e)
 
     async def collaborations_create_collaboration(self, item_id: str, item_type: str, accessible_by: str, role: str, **kwargs) -> BoxResponse:
         """Create a collaboration on a file or folder
@@ -1068,21 +1256,19 @@ class BoxDataSource:
         Returns:
             BoxResponse: SDK response
         """
-        client = await self._get_client()
-        manager = getattr(client, 'user_collaborations', None)
-        if manager is None:
-            return BoxResponse(success=False, error="Manager 'collaborations' not found")
-
         try:
-            loop = asyncio.get_running_loop()
+            client = await self._get_client()
+            manager = getattr(client, 'user_collaborations', None)
+            if manager is None:
+                return BoxResponse(success=False, error="Manager 'collaborations' not found")
             # Add kwargs to parameters if provided
             if kwargs:
                 # Handle additional parameters from kwargs
                 pass
-            response = await loop.run_in_executor(None, contextvars.copy_context().run, lambda: manager.create_collaboration(item_id, item_type, accessible_by, role))
+            response = await self._run(lambda: manager.create_collaboration(item_id, item_type, accessible_by, role))
             return BoxResponse(success=True, data=response)
         except Exception as e:
-            return BoxResponse(success=False, error=_error_text(e))
+            return _failure(e)
 
     async def collaborations_get_collaboration_by_id(self, collaboration_id: str, **kwargs) -> BoxResponse:
         """Get collaboration information by ID
@@ -1096,21 +1282,19 @@ class BoxDataSource:
         Returns:
             BoxResponse: SDK response
         """
-        client = await self._get_client()
-        manager = getattr(client, 'user_collaborations', None)
-        if manager is None:
-            return BoxResponse(success=False, error="Manager 'collaborations' not found")
-
         try:
-            loop = asyncio.get_running_loop()
+            client = await self._get_client()
+            manager = getattr(client, 'user_collaborations', None)
+            if manager is None:
+                return BoxResponse(success=False, error="Manager 'collaborations' not found")
             # Add kwargs to parameters if provided
             if kwargs:
                 # Handle additional parameters from kwargs
                 pass
-            response = await loop.run_in_executor(None, contextvars.copy_context().run, lambda: manager.get_collaboration_by_id(collaboration_id))
+            response = await self._run(lambda: manager.get_collaboration_by_id(collaboration_id))
             return BoxResponse(success=True, data=response)
         except Exception as e:
-            return BoxResponse(success=False, error=_error_text(e))
+            return _failure(e)
 
     async def collaborations_update_collaboration(self, collaboration_id: str, role: Optional[str] = None, **kwargs) -> BoxResponse:
         """Update a collaboration
@@ -1125,21 +1309,19 @@ class BoxDataSource:
         Returns:
             BoxResponse: SDK response
         """
-        client = await self._get_client()
-        manager = getattr(client, 'user_collaborations', None)
-        if manager is None:
-            return BoxResponse(success=False, error="Manager 'collaborations' not found")
-
         try:
-            loop = asyncio.get_running_loop()
+            client = await self._get_client()
+            manager = getattr(client, 'user_collaborations', None)
+            if manager is None:
+                return BoxResponse(success=False, error="Manager 'collaborations' not found")
             # Add kwargs to parameters if provided
             if kwargs:
                 # Handle additional parameters from kwargs
                 pass
-            response = await loop.run_in_executor(None, contextvars.copy_context().run, lambda: manager.update_collaboration(collaboration_id, role=role))
+            response = await self._run(lambda: manager.update_collaboration(collaboration_id, role=role))
             return BoxResponse(success=True, data=response)
         except Exception as e:
-            return BoxResponse(success=False, error=_error_text(e))
+            return _failure(e)
 
     async def collaborations_delete_collaboration(self, collaboration_id: str, **kwargs) -> BoxResponse:
         """Delete a collaboration
@@ -1153,21 +1335,19 @@ class BoxDataSource:
         Returns:
             BoxResponse: SDK response
         """
-        client = await self._get_client()
-        manager = getattr(client, 'user_collaborations', None)
-        if manager is None:
-            return BoxResponse(success=False, error="Manager 'collaborations' not found")
-
         try:
-            loop = asyncio.get_running_loop()
+            client = await self._get_client()
+            manager = getattr(client, 'user_collaborations', None)
+            if manager is None:
+                return BoxResponse(success=False, error="Manager 'collaborations' not found")
             # Add kwargs to parameters if provided
             if kwargs:
                 # Handle additional parameters from kwargs
                 pass
-            response = await loop.run_in_executor(None, contextvars.copy_context().run, lambda: manager.delete_collaboration(collaboration_id))
+            response = await self._run(lambda: manager.delete_collaboration(collaboration_id))
             return BoxResponse(success=True, data=response)
         except Exception as e:
-            return BoxResponse(success=False, error=_error_text(e))
+            return _failure(e)
 
     async def collaborations_get_file_collaborations(self, file_id: str, limit: int | None = None, marker: str | None = None, **kwargs) -> BoxResponse:
         """Get all collaborations on a file
@@ -1183,21 +1363,19 @@ class BoxDataSource:
         Returns:
             BoxResponse: SDK response
         """
-        client = await self._get_client()
-        manager = getattr(client, 'list_collaborations', None)
-        if manager is None:
-            return BoxResponse(success=False, error="Manager 'collaborations' not found")
-
         try:
-            loop = asyncio.get_running_loop()
+            client = await self._get_client()
+            manager = getattr(client, 'list_collaborations', None)
+            if manager is None:
+                return BoxResponse(success=False, error="Manager 'collaborations' not found")
             # Add kwargs to parameters if provided
             if kwargs:
                 # Handle additional parameters from kwargs
                 pass
-            response = await loop.run_in_executor(None, contextvars.copy_context().run, lambda: manager.get_file_collaborations(file_id, limit=limit, marker=marker))
+            response = await self._run(lambda: manager.get_file_collaborations(file_id, limit=limit, marker=marker))
             return BoxResponse(success=True, data=response)
         except Exception as e:
-            return BoxResponse(success=False, error=_error_text(e))
+            return _failure(e)
 
     async def collaborations_get_folder_collaborations(self, folder_id: str, limit: int | None = None, marker: str | None = None, **kwargs) -> BoxResponse:
         """Get all collaborations on a folder
@@ -1213,21 +1391,19 @@ class BoxDataSource:
         Returns:
             BoxResponse: SDK response
         """
-        client = await self._get_client()
-        manager = getattr(client, 'list_collaborations', None)
-        if manager is None:
-            return BoxResponse(success=False, error="Manager 'collaborations' not found")
-
         try:
-            loop = asyncio.get_running_loop()
+            client = await self._get_client()
+            manager = getattr(client, 'list_collaborations', None)
+            if manager is None:
+                return BoxResponse(success=False, error="Manager 'collaborations' not found")
             # Add kwargs to parameters if provided
             if kwargs:
                 # Handle additional parameters from kwargs
                 pass
-            response = await loop.run_in_executor(None, contextvars.copy_context().run, lambda: manager.get_folder_collaborations(folder_id, limit=limit, marker=marker))
+            response = await self._run(lambda: manager.get_folder_collaborations(folder_id, limit=limit, marker=marker))
             return BoxResponse(success=True, data=response)
         except Exception as e:
-            return BoxResponse(success=False, error=_error_text(e))
+            return _failure(e)
 
     async def collaborations_get_pending_collaborations(self, **kwargs) -> BoxResponse:
         """Get all pending collaborations for current user
@@ -1238,21 +1414,41 @@ class BoxDataSource:
         Returns:
             BoxResponse: SDK response
         """
-        client = await self._get_client()
-        manager = getattr(client, 'list_collaborations', None)
-        if manager is None:
-            return BoxResponse(success=False, error="Manager 'collaborations' not found")
-
         try:
-            loop = asyncio.get_running_loop()
+            client = await self._get_client()
+            manager = getattr(client, 'list_collaborations', None)
+            if manager is None:
+                return BoxResponse(success=False, error="Manager 'collaborations' not found")
             # Add kwargs to parameters if provided
             if kwargs:
                 # Handle additional parameters from kwargs
                 pass
-            response = await loop.run_in_executor(None, contextvars.copy_context().run, lambda: manager.get_pending_collaborations())
+            response = await self._run(lambda: manager.get_pending_collaborations())
             return BoxResponse(success=True, data=response)
         except Exception as e:
-            return BoxResponse(success=False, error=_error_text(e))
+            return _failure(e)
+
+    async def shared_links_find_folder(self, shared_link: str, fields: Optional[str] = None) -> BoxResponse:
+        """The folder a shared link names (GET /shared_items, with the link in the BoxApi header)
+
+        Args:
+            shared_link (str, required): The shared link, e.g. ``https://app.box.com/s/<hash>``
+            fields (str, optional): The fields to answer, comma-separated
+
+        Returns:
+            BoxResponse: SDK response
+        """
+        try:
+            client = await self._get_client()
+            manager = getattr(client, 'shared_links_folders', None)
+            if manager is None:
+                return BoxResponse(success=False, error="Manager 'shared_links_folders' not found")
+            response = await self._run(lambda: manager.find_folder_for_shared_link(
+                f"shared_link={shared_link}", fields=fields.split(",") if fields else None,
+            ))
+            return BoxResponse(success=True, data=response)
+        except Exception as e:
+            return _failure(e)
 
     async def shared_links_create_shared_link_for_file(self, file_id: str, access: Optional[str] = None, **kwargs) -> BoxResponse:
         """Create a shared link for a file
@@ -1267,13 +1463,11 @@ class BoxDataSource:
         Returns:
             BoxResponse: SDK response
         """
-        client = await self._get_client()
-        manager = getattr(client, 'files', None)
-        if manager is None:
-            return BoxResponse(success=False, error="Manager 'files' not found")
-
         try:
-            loop = asyncio.get_running_loop()
+            client = await self._get_client()
+            manager = getattr(client, 'files', None)
+            if manager is None:
+                return BoxResponse(success=False, error="Manager 'files' not found")
             # Add kwargs to parameters if provided
             if kwargs:
                 # Handle additional parameters from kwargs
@@ -1291,9 +1485,7 @@ class BoxDataSource:
 
             # 4: Call update_file_by_id instead of create_shared_link
             # Note: We do NOT pass **kwargs here because the SDK method doesn't accept arbitrary args
-            response = await loop.run_in_executor(
-                None,
-                contextvars.copy_context().run,
+            response = await self._run(
                 lambda: manager.update_file_by_id(
                     file_id,
                     shared_link=shared_link_payload
@@ -1301,7 +1493,7 @@ class BoxDataSource:
             )
             return BoxResponse(success=True, data=response)
         except Exception as e:
-            return BoxResponse(success=False, error=_error_text(e))
+            return _failure(e)
 
     async def shared_links_create_shared_link_for_folder(self, folder_id: str, access: Optional[str] = None, **kwargs) -> BoxResponse:
         """Create a shared link for a folder
@@ -1316,13 +1508,11 @@ class BoxDataSource:
         Returns:
             BoxResponse: SDK response
         """
-        client = await self._get_client()
-        manager = getattr(client, 'folders', None)
-        if manager is None:
-            return BoxResponse(success=False, error="Manager 'folders' not found")
-
         try:
-            loop = asyncio.get_running_loop()
+            client = await self._get_client()
+            manager = getattr(client, 'folders', None)
+            if manager is None:
+                return BoxResponse(success=False, error="Manager 'folders' not found")
             # Add kwargs to parameters if provided
             if kwargs:
                 # Handle additional parameters from kwargs
@@ -1339,9 +1529,7 @@ class BoxDataSource:
             )
 
             # 4: Call update_folder_by_id
-            response = await loop.run_in_executor(
-                None,
-                contextvars.copy_context().run,
+            response = await self._run(
                 lambda: manager.update_folder_by_id(
                     folder_id,
                     shared_link=shared_link_payload
@@ -1349,7 +1537,7 @@ class BoxDataSource:
             )
             return BoxResponse(success=True, data=response)
         except Exception as e:
-            return BoxResponse(success=False, error=_error_text(e))
+            return _failure(e)
 
     async def shared_links_get_shared_link(self, shared_link_url: str, **kwargs) -> BoxResponse:
         """Get information about a shared link
@@ -1363,21 +1551,19 @@ class BoxDataSource:
         Returns:
             BoxResponse: SDK response
         """
-        client = await self._get_client()
-        manager = getattr(client, 'shared_links', None)
-        if manager is None:
-            return BoxResponse(success=False, error="Manager 'shared_links' not found")
-
         try:
-            loop = asyncio.get_running_loop()
+            client = await self._get_client()
+            manager = getattr(client, 'shared_links', None)
+            if manager is None:
+                return BoxResponse(success=False, error="Manager 'shared_links' not found")
             # Add kwargs to parameters if provided
             if kwargs:
                 # Handle additional parameters from kwargs
                 pass
-            response = await loop.run_in_executor(None, contextvars.copy_context().run, lambda: manager.get_shared_link(shared_link_url))
+            response = await self._run(lambda: manager.get_shared_link(shared_link_url))
             return BoxResponse(success=True, data=response)
         except Exception as e:
-            return BoxResponse(success=False, error=_error_text(e))
+            return _failure(e)
 
     async def shared_links_remove_shared_link(self, item_id: str, item_type: str, **kwargs) -> BoxResponse:
         """Remove a shared link from an item
@@ -1392,21 +1578,19 @@ class BoxDataSource:
         Returns:
             BoxResponse: SDK response
         """
-        client = await self._get_client()
-        manager = getattr(client, 'shared_links', None)
-        if manager is None:
-            return BoxResponse(success=False, error="Manager 'shared_links' not found")
-
         try:
-            loop = asyncio.get_running_loop()
+            client = await self._get_client()
+            manager = getattr(client, 'shared_links', None)
+            if manager is None:
+                return BoxResponse(success=False, error="Manager 'shared_links' not found")
             # Add kwargs to parameters if provided
             if kwargs:
                 # Handle additional parameters from kwargs
                 pass
-            response = await loop.run_in_executor(None, contextvars.copy_context().run, lambda: manager.remove_shared_link(item_id, item_type))
+            response = await self._run(lambda: manager.remove_shared_link(item_id, item_type))
             return BoxResponse(success=True, data=response)
         except Exception as e:
-            return BoxResponse(success=False, error=_error_text(e))
+            return _failure(e)
 
     async def comments_create_comment(self, item_id: str, message: str, **kwargs) -> BoxResponse:
         """Create a comment on a file
@@ -1421,21 +1605,19 @@ class BoxDataSource:
         Returns:
             BoxResponse: SDK response
         """
-        client = await self._get_client()
-        manager = getattr(client, 'comments', None)
-        if manager is None:
-            return BoxResponse(success=False, error="Manager 'comments' not found")
-
         try:
-            loop = asyncio.get_running_loop()
+            client = await self._get_client()
+            manager = getattr(client, 'comments', None)
+            if manager is None:
+                return BoxResponse(success=False, error="Manager 'comments' not found")
             # Add kwargs to parameters if provided
             if kwargs:
                 # Handle additional parameters from kwargs
                 pass
-            response = await loop.run_in_executor(None, contextvars.copy_context().run, lambda: manager.create_comment(item_id, message))
+            response = await self._run(lambda: manager.create_comment(item_id, message))
             return BoxResponse(success=True, data=response)
         except Exception as e:
-            return BoxResponse(success=False, error=_error_text(e))
+            return _failure(e)
 
     async def comments_get_comment_by_id(self, comment_id: str, **kwargs) -> BoxResponse:
         """Get comment information by ID
@@ -1449,21 +1631,19 @@ class BoxDataSource:
         Returns:
             BoxResponse: SDK response
         """
-        client = await self._get_client()
-        manager = getattr(client, 'comments', None)
-        if manager is None:
-            return BoxResponse(success=False, error="Manager 'comments' not found")
-
         try:
-            loop = asyncio.get_running_loop()
+            client = await self._get_client()
+            manager = getattr(client, 'comments', None)
+            if manager is None:
+                return BoxResponse(success=False, error="Manager 'comments' not found")
             # Add kwargs to parameters if provided
             if kwargs:
                 # Handle additional parameters from kwargs
                 pass
-            response = await loop.run_in_executor(None, contextvars.copy_context().run, lambda: manager.get_comment_by_id(comment_id))
+            response = await self._run(lambda: manager.get_comment_by_id(comment_id))
             return BoxResponse(success=True, data=response)
         except Exception as e:
-            return BoxResponse(success=False, error=_error_text(e))
+            return _failure(e)
 
     async def comments_update_comment(self, comment_id: str, message: str, **kwargs) -> BoxResponse:
         """Update a comment
@@ -1478,21 +1658,19 @@ class BoxDataSource:
         Returns:
             BoxResponse: SDK response
         """
-        client = await self._get_client()
-        manager = getattr(client, 'comments', None)
-        if manager is None:
-            return BoxResponse(success=False, error="Manager 'comments' not found")
-
         try:
-            loop = asyncio.get_running_loop()
+            client = await self._get_client()
+            manager = getattr(client, 'comments', None)
+            if manager is None:
+                return BoxResponse(success=False, error="Manager 'comments' not found")
             # Add kwargs to parameters if provided
             if kwargs:
                 # Handle additional parameters from kwargs
                 pass
-            response = await loop.run_in_executor(None, contextvars.copy_context().run, lambda: manager.update_comment(comment_id, message))
+            response = await self._run(lambda: manager.update_comment(comment_id, message))
             return BoxResponse(success=True, data=response)
         except Exception as e:
-            return BoxResponse(success=False, error=_error_text(e))
+            return _failure(e)
 
     async def comments_delete_comment(self, comment_id: str, **kwargs) -> BoxResponse:
         """Delete a comment
@@ -1506,21 +1684,19 @@ class BoxDataSource:
         Returns:
             BoxResponse: SDK response
         """
-        client = await self._get_client()
-        manager = getattr(client, 'comments', None)
-        if manager is None:
-            return BoxResponse(success=False, error="Manager 'comments' not found")
-
         try:
-            loop = asyncio.get_running_loop()
+            client = await self._get_client()
+            manager = getattr(client, 'comments', None)
+            if manager is None:
+                return BoxResponse(success=False, error="Manager 'comments' not found")
             # Add kwargs to parameters if provided
             if kwargs:
                 # Handle additional parameters from kwargs
                 pass
-            response = await loop.run_in_executor(None, contextvars.copy_context().run, lambda: manager.delete_comment(comment_id))
+            response = await self._run(lambda: manager.delete_comment(comment_id))
             return BoxResponse(success=True, data=response)
         except Exception as e:
-            return BoxResponse(success=False, error=_error_text(e))
+            return _failure(e)
 
     async def comments_get_file_comments(self, file_id: str, **kwargs) -> BoxResponse:
         """Get all comments on a file
@@ -1534,21 +1710,19 @@ class BoxDataSource:
         Returns:
             BoxResponse: SDK response
         """
-        client = await self._get_client()
-        manager = getattr(client, 'comments', None)
-        if manager is None:
-            return BoxResponse(success=False, error="Manager 'comments' not found")
-
         try:
-            loop = asyncio.get_running_loop()
+            client = await self._get_client()
+            manager = getattr(client, 'comments', None)
+            if manager is None:
+                return BoxResponse(success=False, error="Manager 'comments' not found")
             # Add kwargs to parameters if provided
             if kwargs:
                 # Handle additional parameters from kwargs
                 pass
-            response = await loop.run_in_executor(None, contextvars.copy_context().run, lambda: manager.get_file_comments(file_id))
+            response = await self._run(lambda: manager.get_file_comments(file_id))
             return BoxResponse(success=True, data=response)
         except Exception as e:
-            return BoxResponse(success=False, error=_error_text(e))
+            return _failure(e)
 
     async def comments_reply_to_comment(self, comment_id: str, message: str, **kwargs) -> BoxResponse:
         """Reply to a comment
@@ -1563,21 +1737,19 @@ class BoxDataSource:
         Returns:
             BoxResponse: SDK response
         """
-        client = await self._get_client()
-        manager = getattr(client, 'comments', None)
-        if manager is None:
-            return BoxResponse(success=False, error="Manager 'comments' not found")
-
         try:
-            loop = asyncio.get_running_loop()
+            client = await self._get_client()
+            manager = getattr(client, 'comments', None)
+            if manager is None:
+                return BoxResponse(success=False, error="Manager 'comments' not found")
             # Add kwargs to parameters if provided
             if kwargs:
                 # Handle additional parameters from kwargs
                 pass
-            response = await loop.run_in_executor(None, contextvars.copy_context().run, lambda: manager.reply_to_comment(comment_id, message))
+            response = await self._run(lambda: manager.reply_to_comment(comment_id, message))
             return BoxResponse(success=True, data=response)
         except Exception as e:
-            return BoxResponse(success=False, error=_error_text(e))
+            return _failure(e)
 
     async def tasks_create_task(self, item_id: str, action: str, message: Optional[str] = None, **kwargs) -> BoxResponse:
         """Create a task on a file
@@ -1593,21 +1765,19 @@ class BoxDataSource:
         Returns:
             BoxResponse: SDK response
         """
-        client = await self._get_client()
-        manager = getattr(client, 'tasks', None)
-        if manager is None:
-            return BoxResponse(success=False, error="Manager 'tasks' not found")
-
         try:
-            loop = asyncio.get_running_loop()
+            client = await self._get_client()
+            manager = getattr(client, 'tasks', None)
+            if manager is None:
+                return BoxResponse(success=False, error="Manager 'tasks' not found")
             # Add kwargs to parameters if provided
             if kwargs:
                 # Handle additional parameters from kwargs
                 pass
-            response = await loop.run_in_executor(None, contextvars.copy_context().run, lambda: manager.create_task(item_id, action, message=message))
+            response = await self._run(lambda: manager.create_task(item_id, action, message=message))
             return BoxResponse(success=True, data=response)
         except Exception as e:
-            return BoxResponse(success=False, error=_error_text(e))
+            return _failure(e)
 
     async def tasks_get_task_by_id(self, task_id: str, **kwargs) -> BoxResponse:
         """Get task information by ID
@@ -1621,21 +1791,19 @@ class BoxDataSource:
         Returns:
             BoxResponse: SDK response
         """
-        client = await self._get_client()
-        manager = getattr(client, 'tasks', None)
-        if manager is None:
-            return BoxResponse(success=False, error="Manager 'tasks' not found")
-
         try:
-            loop = asyncio.get_running_loop()
+            client = await self._get_client()
+            manager = getattr(client, 'tasks', None)
+            if manager is None:
+                return BoxResponse(success=False, error="Manager 'tasks' not found")
             # Add kwargs to parameters if provided
             if kwargs:
                 # Handle additional parameters from kwargs
                 pass
-            response = await loop.run_in_executor(None, contextvars.copy_context().run, lambda: manager.get_task_by_id(task_id))
+            response = await self._run(lambda: manager.get_task_by_id(task_id))
             return BoxResponse(success=True, data=response)
         except Exception as e:
-            return BoxResponse(success=False, error=_error_text(e))
+            return _failure(e)
 
     async def tasks_update_task(self, task_id: str, message: Optional[str] = None, **kwargs) -> BoxResponse:
         """Update a task
@@ -1650,21 +1818,19 @@ class BoxDataSource:
         Returns:
             BoxResponse: SDK response
         """
-        client = await self._get_client()
-        manager = getattr(client, 'tasks', None)
-        if manager is None:
-            return BoxResponse(success=False, error="Manager 'tasks' not found")
-
         try:
-            loop = asyncio.get_running_loop()
+            client = await self._get_client()
+            manager = getattr(client, 'tasks', None)
+            if manager is None:
+                return BoxResponse(success=False, error="Manager 'tasks' not found")
             # Add kwargs to parameters if provided
             if kwargs:
                 # Handle additional parameters from kwargs
                 pass
-            response = await loop.run_in_executor(None, contextvars.copy_context().run, lambda: manager.update_task(task_id, message=message))
+            response = await self._run(lambda: manager.update_task(task_id, message=message))
             return BoxResponse(success=True, data=response)
         except Exception as e:
-            return BoxResponse(success=False, error=_error_text(e))
+            return _failure(e)
 
     async def tasks_delete_task(self, task_id: str, **kwargs) -> BoxResponse:
         """Delete a task
@@ -1678,21 +1844,19 @@ class BoxDataSource:
         Returns:
             BoxResponse: SDK response
         """
-        client = await self._get_client()
-        manager = getattr(client, 'tasks', None)
-        if manager is None:
-            return BoxResponse(success=False, error="Manager 'tasks' not found")
-
         try:
-            loop = asyncio.get_running_loop()
+            client = await self._get_client()
+            manager = getattr(client, 'tasks', None)
+            if manager is None:
+                return BoxResponse(success=False, error="Manager 'tasks' not found")
             # Add kwargs to parameters if provided
             if kwargs:
                 # Handle additional parameters from kwargs
                 pass
-            response = await loop.run_in_executor(None, contextvars.copy_context().run, lambda: manager.delete_task(task_id))
+            response = await self._run(lambda: manager.delete_task(task_id))
             return BoxResponse(success=True, data=response)
         except Exception as e:
-            return BoxResponse(success=False, error=_error_text(e))
+            return _failure(e)
 
     async def tasks_get_file_tasks(self, file_id: str, **kwargs) -> BoxResponse:
         """Get all tasks on a file
@@ -1706,21 +1870,19 @@ class BoxDataSource:
         Returns:
             BoxResponse: SDK response
         """
-        client = await self._get_client()
-        manager = getattr(client, 'tasks', None)
-        if manager is None:
-            return BoxResponse(success=False, error="Manager 'tasks' not found")
-
         try:
-            loop = asyncio.get_running_loop()
+            client = await self._get_client()
+            manager = getattr(client, 'tasks', None)
+            if manager is None:
+                return BoxResponse(success=False, error="Manager 'tasks' not found")
             # Add kwargs to parameters if provided
             if kwargs:
                 # Handle additional parameters from kwargs
                 pass
-            response = await loop.run_in_executor(None, contextvars.copy_context().run, lambda: manager.get_file_tasks(file_id))
+            response = await self._run(lambda: manager.get_file_tasks(file_id))
             return BoxResponse(success=True, data=response)
         except Exception as e:
-            return BoxResponse(success=False, error=_error_text(e))
+            return _failure(e)
 
     async def tasks_create_task_assignment(self, task_id: str, assign_to: str, **kwargs) -> BoxResponse:
         """Assign a task to a user
@@ -1735,21 +1897,19 @@ class BoxDataSource:
         Returns:
             BoxResponse: SDK response
         """
-        client = await self._get_client()
-        manager = getattr(client, 'tasks', None)
-        if manager is None:
-            return BoxResponse(success=False, error="Manager 'tasks' not found")
-
         try:
-            loop = asyncio.get_running_loop()
+            client = await self._get_client()
+            manager = getattr(client, 'tasks', None)
+            if manager is None:
+                return BoxResponse(success=False, error="Manager 'tasks' not found")
             # Add kwargs to parameters if provided
             if kwargs:
                 # Handle additional parameters from kwargs
                 pass
-            response = await loop.run_in_executor(None, contextvars.copy_context().run, lambda: manager.create_task_assignment(task_id, assign_to))
+            response = await self._run(lambda: manager.create_task_assignment(task_id, assign_to))
             return BoxResponse(success=True, data=response)
         except Exception as e:
-            return BoxResponse(success=False, error=_error_text(e))
+            return _failure(e)
 
     async def tasks_get_task_assignments(self, task_id: str, **kwargs) -> BoxResponse:
         """Get all assignments for a task
@@ -1763,21 +1923,19 @@ class BoxDataSource:
         Returns:
             BoxResponse: SDK response
         """
-        client = await self._get_client()
-        manager = getattr(client, 'tasks', None)
-        if manager is None:
-            return BoxResponse(success=False, error="Manager 'tasks' not found")
-
         try:
-            loop = asyncio.get_running_loop()
+            client = await self._get_client()
+            manager = getattr(client, 'tasks', None)
+            if manager is None:
+                return BoxResponse(success=False, error="Manager 'tasks' not found")
             # Add kwargs to parameters if provided
             if kwargs:
                 # Handle additional parameters from kwargs
                 pass
-            response = await loop.run_in_executor(None, contextvars.copy_context().run, lambda: manager.get_task_assignments(task_id))
+            response = await self._run(lambda: manager.get_task_assignments(task_id))
             return BoxResponse(success=True, data=response)
         except Exception as e:
-            return BoxResponse(success=False, error=_error_text(e))
+            return _failure(e)
 
     async def webhooks_create_webhook(self, target_id: str, target_type: str, address: str, triggers: List[str], **kwargs) -> BoxResponse:
         """Create a webhook
@@ -1794,21 +1952,19 @@ class BoxDataSource:
         Returns:
             BoxResponse: SDK response
         """
-        client = await self._get_client()
-        manager = getattr(client, 'webhooks', None)
-        if manager is None:
-            return BoxResponse(success=False, error="Manager 'webhooks' not found")
-
         try:
-            loop = asyncio.get_running_loop()
+            client = await self._get_client()
+            manager = getattr(client, 'webhooks', None)
+            if manager is None:
+                return BoxResponse(success=False, error="Manager 'webhooks' not found")
             # Add kwargs to parameters if provided
             if kwargs:
                 # Handle additional parameters from kwargs
                 pass
-            response = await loop.run_in_executor(None, contextvars.copy_context().run, lambda: manager.create_webhook(target_id, target_type, address, triggers))
+            response = await self._run(lambda: manager.create_webhook(target_id, target_type, address, triggers))
             return BoxResponse(success=True, data=response)
         except Exception as e:
-            return BoxResponse(success=False, error=_error_text(e))
+            return _failure(e)
 
     async def webhooks_get_webhook_by_id(self, webhook_id: str, **kwargs) -> BoxResponse:
         """Get webhook information by ID
@@ -1822,21 +1978,19 @@ class BoxDataSource:
         Returns:
             BoxResponse: SDK response
         """
-        client = await self._get_client()
-        manager = getattr(client, 'webhooks', None)
-        if manager is None:
-            return BoxResponse(success=False, error="Manager 'webhooks' not found")
-
         try:
-            loop = asyncio.get_running_loop()
+            client = await self._get_client()
+            manager = getattr(client, 'webhooks', None)
+            if manager is None:
+                return BoxResponse(success=False, error="Manager 'webhooks' not found")
             # Add kwargs to parameters if provided
             if kwargs:
                 # Handle additional parameters from kwargs
                 pass
-            response = await loop.run_in_executor(None, contextvars.copy_context().run, lambda: manager.get_webhook_by_id(webhook_id))
+            response = await self._run(lambda: manager.get_webhook_by_id(webhook_id))
             return BoxResponse(success=True, data=response)
         except Exception as e:
-            return BoxResponse(success=False, error=_error_text(e))
+            return _failure(e)
 
     async def webhooks_get_webhooks(self, **kwargs) -> BoxResponse:
         """Get all webhooks
@@ -1847,21 +2001,19 @@ class BoxDataSource:
         Returns:
             BoxResponse: SDK response
         """
-        client = await self._get_client()
-        manager = getattr(client, 'webhooks', None)
-        if manager is None:
-            return BoxResponse(success=False, error="Manager 'webhooks' not found")
-
         try:
-            loop = asyncio.get_running_loop()
+            client = await self._get_client()
+            manager = getattr(client, 'webhooks', None)
+            if manager is None:
+                return BoxResponse(success=False, error="Manager 'webhooks' not found")
             # Add kwargs to parameters if provided
             if kwargs:
                 # Handle additional parameters from kwargs
                 pass
-            response = await loop.run_in_executor(None, contextvars.copy_context().run, lambda: manager.get_webhooks())
+            response = await self._run(lambda: manager.get_webhooks())
             return BoxResponse(success=True, data=response)
         except Exception as e:
-            return BoxResponse(success=False, error=_error_text(e))
+            return _failure(e)
 
     async def webhooks_update_webhook(self, webhook_id: str, address: Optional[str] = None, **kwargs) -> BoxResponse:
         """Update a webhook
@@ -1876,21 +2028,19 @@ class BoxDataSource:
         Returns:
             BoxResponse: SDK response
         """
-        client = await self._get_client()
-        manager = getattr(client, 'webhooks', None)
-        if manager is None:
-            return BoxResponse(success=False, error="Manager 'webhooks' not found")
-
         try:
-            loop = asyncio.get_running_loop()
+            client = await self._get_client()
+            manager = getattr(client, 'webhooks', None)
+            if manager is None:
+                return BoxResponse(success=False, error="Manager 'webhooks' not found")
             # Add kwargs to parameters if provided
             if kwargs:
                 # Handle additional parameters from kwargs
                 pass
-            response = await loop.run_in_executor(None, contextvars.copy_context().run, lambda: manager.update_webhook(webhook_id, address=address))
+            response = await self._run(lambda: manager.update_webhook(webhook_id, address=address))
             return BoxResponse(success=True, data=response)
         except Exception as e:
-            return BoxResponse(success=False, error=_error_text(e))
+            return _failure(e)
 
     async def webhooks_delete_webhook(self, webhook_id: str, **kwargs) -> BoxResponse:
         """Delete a webhook
@@ -1904,21 +2054,19 @@ class BoxDataSource:
         Returns:
             BoxResponse: SDK response
         """
-        client = await self._get_client()
-        manager = getattr(client, 'webhooks', None)
-        if manager is None:
-            return BoxResponse(success=False, error="Manager 'webhooks' not found")
-
         try:
-            loop = asyncio.get_running_loop()
+            client = await self._get_client()
+            manager = getattr(client, 'webhooks', None)
+            if manager is None:
+                return BoxResponse(success=False, error="Manager 'webhooks' not found")
             # Add kwargs to parameters if provided
             if kwargs:
                 # Handle additional parameters from kwargs
                 pass
-            response = await loop.run_in_executor(None, contextvars.copy_context().run, lambda: manager.delete_webhook(webhook_id))
+            response = await self._run(lambda: manager.delete_webhook(webhook_id))
             return BoxResponse(success=True, data=response)
         except Exception as e:
-            return BoxResponse(success=False, error=_error_text(e))
+            return _failure(e)
 
     async def web_links_create_web_link(self, url: str, parent: CreateFolderParent, name: Optional[str] = None, **kwargs) -> BoxResponse:
         """Create a web link
@@ -1934,21 +2082,19 @@ class BoxDataSource:
         Returns:
             BoxResponse: SDK response
         """
-        client = await self._get_client()
-        manager = getattr(client, 'web_links', None)
-        if manager is None:
-            return BoxResponse(success=False, error="Manager 'web_links' not found")
-
         try:
-            loop = asyncio.get_running_loop()
+            client = await self._get_client()
+            manager = getattr(client, 'web_links', None)
+            if manager is None:
+                return BoxResponse(success=False, error="Manager 'web_links' not found")
             # Add kwargs to parameters if provided
             if kwargs:
                 # Handle additional parameters from kwargs
                 pass
-            response = await loop.run_in_executor(None, contextvars.copy_context().run, lambda: manager.create_web_link(url, parent, name=name))
+            response = await self._run(lambda: manager.create_web_link(url, parent, name=name))
             return BoxResponse(success=True, data=response)
         except Exception as e:
-            return BoxResponse(success=False, error=_error_text(e))
+            return _failure(e)
 
     async def web_links_get_web_link_by_id(self, web_link_id: str, **kwargs) -> BoxResponse:
         """Get web link information by ID
@@ -1962,21 +2108,19 @@ class BoxDataSource:
         Returns:
             BoxResponse: SDK response
         """
-        client = await self._get_client()
-        manager = getattr(client, 'web_links', None)
-        if manager is None:
-            return BoxResponse(success=False, error="Manager 'web_links' not found")
-
         try:
-            loop = asyncio.get_running_loop()
+            client = await self._get_client()
+            manager = getattr(client, 'web_links', None)
+            if manager is None:
+                return BoxResponse(success=False, error="Manager 'web_links' not found")
             # Add kwargs to parameters if provided
             if kwargs:
                 # Handle additional parameters from kwargs
                 pass
-            response = await loop.run_in_executor(None, contextvars.copy_context().run, lambda: manager.get_web_link_by_id(web_link_id))
+            response = await self._run(lambda: manager.get_web_link_by_id(web_link_id))
             return BoxResponse(success=True, data=response)
         except Exception as e:
-            return BoxResponse(success=False, error=_error_text(e))
+            return _failure(e)
 
     async def web_links_update_web_link(self, web_link_id: str, name: Optional[str] = None, **kwargs) -> BoxResponse:
         """Update a web link
@@ -1991,21 +2135,19 @@ class BoxDataSource:
         Returns:
             BoxResponse: SDK response
         """
-        client = await self._get_client()
-        manager = getattr(client, 'web_links', None)
-        if manager is None:
-            return BoxResponse(success=False, error="Manager 'web_links' not found")
-
         try:
-            loop = asyncio.get_running_loop()
+            client = await self._get_client()
+            manager = getattr(client, 'web_links', None)
+            if manager is None:
+                return BoxResponse(success=False, error="Manager 'web_links' not found")
             # Add kwargs to parameters if provided
             if kwargs:
                 # Handle additional parameters from kwargs
                 pass
-            response = await loop.run_in_executor(None, contextvars.copy_context().run, lambda: manager.update_web_link(web_link_id, name=name))
+            response = await self._run(lambda: manager.update_web_link(web_link_id, name=name))
             return BoxResponse(success=True, data=response)
         except Exception as e:
-            return BoxResponse(success=False, error=_error_text(e))
+            return _failure(e)
 
     async def web_links_delete_web_link(self, web_link_id: str, **kwargs) -> BoxResponse:
         """Delete a web link
@@ -2019,21 +2161,19 @@ class BoxDataSource:
         Returns:
             BoxResponse: SDK response
         """
-        client = await self._get_client()
-        manager = getattr(client, 'web_links', None)
-        if manager is None:
-            return BoxResponse(success=False, error="Manager 'web_links' not found")
-
         try:
-            loop = asyncio.get_running_loop()
+            client = await self._get_client()
+            manager = getattr(client, 'web_links', None)
+            if manager is None:
+                return BoxResponse(success=False, error="Manager 'web_links' not found")
             # Add kwargs to parameters if provided
             if kwargs:
                 # Handle additional parameters from kwargs
                 pass
-            response = await loop.run_in_executor(None, contextvars.copy_context().run, lambda: manager.delete_web_link(web_link_id))
+            response = await self._run(lambda: manager.delete_web_link(web_link_id))
             return BoxResponse(success=True, data=response)
         except Exception as e:
-            return BoxResponse(success=False, error=_error_text(e))
+            return _failure(e)
 
     async def retention_policies_create_retention_policy(self, policy_name: str, policy_type: str, retention_length: int, **kwargs) -> BoxResponse:
         """Create a retention policy
@@ -2049,21 +2189,19 @@ class BoxDataSource:
         Returns:
             BoxResponse: SDK response
         """
-        client = await self._get_client()
-        manager = getattr(client, 'retention_policies', None)
-        if manager is None:
-            return BoxResponse(success=False, error="Manager 'retention_policies' not found")
-
         try:
-            loop = asyncio.get_running_loop()
+            client = await self._get_client()
+            manager = getattr(client, 'retention_policies', None)
+            if manager is None:
+                return BoxResponse(success=False, error="Manager 'retention_policies' not found")
             # Add kwargs to parameters if provided
             if kwargs:
                 # Handle additional parameters from kwargs
                 pass
-            response = await loop.run_in_executor(None, contextvars.copy_context().run, lambda: manager.create_retention_policy(policy_name, policy_type, retention_length))
+            response = await self._run(lambda: manager.create_retention_policy(policy_name, policy_type, retention_length))
             return BoxResponse(success=True, data=response)
         except Exception as e:
-            return BoxResponse(success=False, error=_error_text(e))
+            return _failure(e)
 
     async def retention_policies_get_retention_policies(self, **kwargs) -> BoxResponse:
         """Get all retention policies
@@ -2074,21 +2212,19 @@ class BoxDataSource:
         Returns:
             BoxResponse: SDK response
         """
-        client = await self._get_client()
-        manager = getattr(client, 'retention_policies', None)
-        if manager is None:
-            return BoxResponse(success=False, error="Manager 'retention_policies' not found")
-
         try:
-            loop = asyncio.get_running_loop()
+            client = await self._get_client()
+            manager = getattr(client, 'retention_policies', None)
+            if manager is None:
+                return BoxResponse(success=False, error="Manager 'retention_policies' not found")
             # Add kwargs to parameters if provided
             if kwargs:
                 # Handle additional parameters from kwargs
                 pass
-            response = await loop.run_in_executor(None, contextvars.copy_context().run, lambda: manager.get_retention_policies())
+            response = await self._run(lambda: manager.get_retention_policies())
             return BoxResponse(success=True, data=response)
         except Exception as e:
-            return BoxResponse(success=False, error=_error_text(e))
+            return _failure(e)
 
     async def retention_policies_get_retention_policy_by_id(self, policy_id: str, **kwargs) -> BoxResponse:
         """Get retention policy information by ID
@@ -2102,21 +2238,19 @@ class BoxDataSource:
         Returns:
             BoxResponse: SDK response
         """
-        client = await self._get_client()
-        manager = getattr(client, 'retention_policies', None)
-        if manager is None:
-            return BoxResponse(success=False, error="Manager 'retention_policies' not found")
-
         try:
-            loop = asyncio.get_running_loop()
+            client = await self._get_client()
+            manager = getattr(client, 'retention_policies', None)
+            if manager is None:
+                return BoxResponse(success=False, error="Manager 'retention_policies' not found")
             # Add kwargs to parameters if provided
             if kwargs:
                 # Handle additional parameters from kwargs
                 pass
-            response = await loop.run_in_executor(None, contextvars.copy_context().run, lambda: manager.get_retention_policy_by_id(policy_id))
+            response = await self._run(lambda: manager.get_retention_policy_by_id(policy_id))
             return BoxResponse(success=True, data=response)
         except Exception as e:
-            return BoxResponse(success=False, error=_error_text(e))
+            return _failure(e)
 
     async def retention_policies_update_retention_policy(self, policy_id: str, policy_name: Optional[str] = None, **kwargs) -> BoxResponse:
         """Update a retention policy
@@ -2131,21 +2265,19 @@ class BoxDataSource:
         Returns:
             BoxResponse: SDK response
         """
-        client = await self._get_client()
-        manager = getattr(client, 'retention_policies', None)
-        if manager is None:
-            return BoxResponse(success=False, error="Manager 'retention_policies' not found")
-
         try:
-            loop = asyncio.get_running_loop()
+            client = await self._get_client()
+            manager = getattr(client, 'retention_policies', None)
+            if manager is None:
+                return BoxResponse(success=False, error="Manager 'retention_policies' not found")
             # Add kwargs to parameters if provided
             if kwargs:
                 # Handle additional parameters from kwargs
                 pass
-            response = await loop.run_in_executor(None, contextvars.copy_context().run, lambda: manager.update_retention_policy(policy_id, policy_name=policy_name))
+            response = await self._run(lambda: manager.update_retention_policy(policy_id, policy_name=policy_name))
             return BoxResponse(success=True, data=response)
         except Exception as e:
-            return BoxResponse(success=False, error=_error_text(e))
+            return _failure(e)
 
     async def retention_policies_delete_retention_policy(self, policy_id: str, **kwargs) -> BoxResponse:
         """Delete a retention policy
@@ -2159,21 +2291,19 @@ class BoxDataSource:
         Returns:
             BoxResponse: SDK response
         """
-        client = await self._get_client()
-        manager = getattr(client, 'retention_policies', None)
-        if manager is None:
-            return BoxResponse(success=False, error="Manager 'retention_policies' not found")
-
         try:
-            loop = asyncio.get_running_loop()
+            client = await self._get_client()
+            manager = getattr(client, 'retention_policies', None)
+            if manager is None:
+                return BoxResponse(success=False, error="Manager 'retention_policies' not found")
             # Add kwargs to parameters if provided
             if kwargs:
                 # Handle additional parameters from kwargs
                 pass
-            response = await loop.run_in_executor(None, contextvars.copy_context().run, lambda: manager.delete_retention_policy(policy_id))
+            response = await self._run(lambda: manager.delete_retention_policy(policy_id))
             return BoxResponse(success=True, data=response)
         except Exception as e:
-            return BoxResponse(success=False, error=_error_text(e))
+            return _failure(e)
 
     async def retention_policies_create_retention_policy_assignment(self, policy_id: str, assign_to: str, **kwargs) -> BoxResponse:
         """Assign a retention policy to a folder or enterprise
@@ -2188,21 +2318,19 @@ class BoxDataSource:
         Returns:
             BoxResponse: SDK response
         """
-        client = await self._get_client()
-        manager = getattr(client, 'retention_policies', None)
-        if manager is None:
-            return BoxResponse(success=False, error="Manager 'retention_policies' not found")
-
         try:
-            loop = asyncio.get_running_loop()
+            client = await self._get_client()
+            manager = getattr(client, 'retention_policies', None)
+            if manager is None:
+                return BoxResponse(success=False, error="Manager 'retention_policies' not found")
             # Add kwargs to parameters if provided
             if kwargs:
                 # Handle additional parameters from kwargs
                 pass
-            response = await loop.run_in_executor(None, contextvars.copy_context().run, lambda: manager.create_retention_policy_assignment(policy_id, assign_to))
+            response = await self._run(lambda: manager.create_retention_policy_assignment(policy_id, assign_to))
             return BoxResponse(success=True, data=response)
         except Exception as e:
-            return BoxResponse(success=False, error=_error_text(e))
+            return _failure(e)
 
     async def retention_policies_get_retention_policy_assignments(self, policy_id: str, **kwargs) -> BoxResponse:
         """Get all assignments for a retention policy
@@ -2216,21 +2344,19 @@ class BoxDataSource:
         Returns:
             BoxResponse: SDK response
         """
-        client = await self._get_client()
-        manager = getattr(client, 'retention_policies', None)
-        if manager is None:
-            return BoxResponse(success=False, error="Manager 'retention_policies' not found")
-
         try:
-            loop = asyncio.get_running_loop()
+            client = await self._get_client()
+            manager = getattr(client, 'retention_policies', None)
+            if manager is None:
+                return BoxResponse(success=False, error="Manager 'retention_policies' not found")
             # Add kwargs to parameters if provided
             if kwargs:
                 # Handle additional parameters from kwargs
                 pass
-            response = await loop.run_in_executor(None, contextvars.copy_context().run, lambda: manager.get_retention_policy_assignments(policy_id))
+            response = await self._run(lambda: manager.get_retention_policy_assignments(policy_id))
             return BoxResponse(success=True, data=response)
         except Exception as e:
-            return BoxResponse(success=False, error=_error_text(e))
+            return _failure(e)
 
     async def legal_hold_policies_create_legal_hold_policy(self, policy_name: str, description: Optional[str] = None, **kwargs) -> BoxResponse:
         """Create a legal hold policy
@@ -2245,21 +2371,19 @@ class BoxDataSource:
         Returns:
             BoxResponse: SDK response
         """
-        client = await self._get_client()
-        manager = getattr(client, 'legal_hold_policies', None)
-        if manager is None:
-            return BoxResponse(success=False, error="Manager 'legal_hold_policies' not found")
-
         try:
-            loop = asyncio.get_running_loop()
+            client = await self._get_client()
+            manager = getattr(client, 'legal_hold_policies', None)
+            if manager is None:
+                return BoxResponse(success=False, error="Manager 'legal_hold_policies' not found")
             # Add kwargs to parameters if provided
             if kwargs:
                 # Handle additional parameters from kwargs
                 pass
-            response = await loop.run_in_executor(None, contextvars.copy_context().run, lambda: manager.create_legal_hold_policy(policy_name, description=description))
+            response = await self._run(lambda: manager.create_legal_hold_policy(policy_name, description=description))
             return BoxResponse(success=True, data=response)
         except Exception as e:
-            return BoxResponse(success=False, error=_error_text(e))
+            return _failure(e)
 
     async def legal_hold_policies_get_legal_hold_policies(self, **kwargs) -> BoxResponse:
         """Get all legal hold policies
@@ -2270,21 +2394,19 @@ class BoxDataSource:
         Returns:
             BoxResponse: SDK response
         """
-        client = await self._get_client()
-        manager = getattr(client, 'legal_hold_policies', None)
-        if manager is None:
-            return BoxResponse(success=False, error="Manager 'legal_hold_policies' not found")
-
         try:
-            loop = asyncio.get_running_loop()
+            client = await self._get_client()
+            manager = getattr(client, 'legal_hold_policies', None)
+            if manager is None:
+                return BoxResponse(success=False, error="Manager 'legal_hold_policies' not found")
             # Add kwargs to parameters if provided
             if kwargs:
                 # Handle additional parameters from kwargs
                 pass
-            response = await loop.run_in_executor(None, contextvars.copy_context().run, lambda: manager.get_legal_hold_policies())
+            response = await self._run(lambda: manager.get_legal_hold_policies())
             return BoxResponse(success=True, data=response)
         except Exception as e:
-            return BoxResponse(success=False, error=_error_text(e))
+            return _failure(e)
 
     async def legal_hold_policies_get_legal_hold_policy_by_id(self, policy_id: str, **kwargs) -> BoxResponse:
         """Get legal hold policy information by ID
@@ -2298,21 +2420,19 @@ class BoxDataSource:
         Returns:
             BoxResponse: SDK response
         """
-        client = await self._get_client()
-        manager = getattr(client, 'legal_hold_policies', None)
-        if manager is None:
-            return BoxResponse(success=False, error="Manager 'legal_hold_policies' not found")
-
         try:
-            loop = asyncio.get_running_loop()
+            client = await self._get_client()
+            manager = getattr(client, 'legal_hold_policies', None)
+            if manager is None:
+                return BoxResponse(success=False, error="Manager 'legal_hold_policies' not found")
             # Add kwargs to parameters if provided
             if kwargs:
                 # Handle additional parameters from kwargs
                 pass
-            response = await loop.run_in_executor(None, contextvars.copy_context().run, lambda: manager.get_legal_hold_policy_by_id(policy_id))
+            response = await self._run(lambda: manager.get_legal_hold_policy_by_id(policy_id))
             return BoxResponse(success=True, data=response)
         except Exception as e:
-            return BoxResponse(success=False, error=_error_text(e))
+            return _failure(e)
 
     async def legal_hold_policies_update_legal_hold_policy(self, policy_id: str, policy_name: Optional[str] = None, **kwargs) -> BoxResponse:
         """Update a legal hold policy
@@ -2327,21 +2447,19 @@ class BoxDataSource:
         Returns:
             BoxResponse: SDK response
         """
-        client = await self._get_client()
-        manager = getattr(client, 'legal_hold_policies', None)
-        if manager is None:
-            return BoxResponse(success=False, error="Manager 'legal_hold_policies' not found")
-
         try:
-            loop = asyncio.get_running_loop()
+            client = await self._get_client()
+            manager = getattr(client, 'legal_hold_policies', None)
+            if manager is None:
+                return BoxResponse(success=False, error="Manager 'legal_hold_policies' not found")
             # Add kwargs to parameters if provided
             if kwargs:
                 # Handle additional parameters from kwargs
                 pass
-            response = await loop.run_in_executor(None, contextvars.copy_context().run, lambda: manager.update_legal_hold_policy(policy_id, policy_name=policy_name))
+            response = await self._run(lambda: manager.update_legal_hold_policy(policy_id, policy_name=policy_name))
             return BoxResponse(success=True, data=response)
         except Exception as e:
-            return BoxResponse(success=False, error=_error_text(e))
+            return _failure(e)
 
     async def legal_hold_policies_delete_legal_hold_policy(self, policy_id: str, **kwargs) -> BoxResponse:
         """Delete a legal hold policy
@@ -2355,21 +2473,19 @@ class BoxDataSource:
         Returns:
             BoxResponse: SDK response
         """
-        client = await self._get_client()
-        manager = getattr(client, 'legal_hold_policies', None)
-        if manager is None:
-            return BoxResponse(success=False, error="Manager 'legal_hold_policies' not found")
-
         try:
-            loop = asyncio.get_running_loop()
+            client = await self._get_client()
+            manager = getattr(client, 'legal_hold_policies', None)
+            if manager is None:
+                return BoxResponse(success=False, error="Manager 'legal_hold_policies' not found")
             # Add kwargs to parameters if provided
             if kwargs:
                 # Handle additional parameters from kwargs
                 pass
-            response = await loop.run_in_executor(None, contextvars.copy_context().run, lambda: manager.delete_legal_hold_policy(policy_id))
+            response = await self._run(lambda: manager.delete_legal_hold_policy(policy_id))
             return BoxResponse(success=True, data=response)
         except Exception as e:
-            return BoxResponse(success=False, error=_error_text(e))
+            return _failure(e)
 
     async def legal_hold_policies_create_legal_hold_policy_assignment(self, policy_id: str, assign_to: str, **kwargs) -> BoxResponse:
         """Assign a legal hold policy to an entity
@@ -2384,21 +2500,19 @@ class BoxDataSource:
         Returns:
             BoxResponse: SDK response
         """
-        client = await self._get_client()
-        manager = getattr(client, 'legal_hold_policies', None)
-        if manager is None:
-            return BoxResponse(success=False, error="Manager 'legal_hold_policies' not found")
-
         try:
-            loop = asyncio.get_running_loop()
+            client = await self._get_client()
+            manager = getattr(client, 'legal_hold_policies', None)
+            if manager is None:
+                return BoxResponse(success=False, error="Manager 'legal_hold_policies' not found")
             # Add kwargs to parameters if provided
             if kwargs:
                 # Handle additional parameters from kwargs
                 pass
-            response = await loop.run_in_executor(None, contextvars.copy_context().run, lambda: manager.create_legal_hold_policy_assignment(policy_id, assign_to))
+            response = await self._run(lambda: manager.create_legal_hold_policy_assignment(policy_id, assign_to))
             return BoxResponse(success=True, data=response)
         except Exception as e:
-            return BoxResponse(success=False, error=_error_text(e))
+            return _failure(e)
 
     async def classifications_get_classification_template(self, **kwargs) -> BoxResponse:
         """Get the classification metadata template
@@ -2409,21 +2523,19 @@ class BoxDataSource:
         Returns:
             BoxResponse: SDK response
         """
-        client = await self._get_client()
-        manager = getattr(client, 'classifications', None)
-        if manager is None:
-            return BoxResponse(success=False, error="Manager 'classifications' not found")
-
         try:
-            loop = asyncio.get_running_loop()
+            client = await self._get_client()
+            manager = getattr(client, 'classifications', None)
+            if manager is None:
+                return BoxResponse(success=False, error="Manager 'classifications' not found")
             # Add kwargs to parameters if provided
             if kwargs:
                 # Handle additional parameters from kwargs
                 pass
-            response = await loop.run_in_executor(None, contextvars.copy_context().run, lambda: manager.get_classification_template())
+            response = await self._run(lambda: manager.get_classification_template())
             return BoxResponse(success=True, data=response)
         except Exception as e:
-            return BoxResponse(success=False, error=_error_text(e))
+            return _failure(e)
 
     async def classifications_add_classification_to_file(self, file_id: str, classification: str, **kwargs) -> BoxResponse:
         """Add classification to a file
@@ -2438,21 +2550,19 @@ class BoxDataSource:
         Returns:
             BoxResponse: SDK response
         """
-        client = await self._get_client()
-        manager = getattr(client, 'classifications', None)
-        if manager is None:
-            return BoxResponse(success=False, error="Manager 'classifications' not found")
-
         try:
-            loop = asyncio.get_running_loop()
+            client = await self._get_client()
+            manager = getattr(client, 'classifications', None)
+            if manager is None:
+                return BoxResponse(success=False, error="Manager 'classifications' not found")
             # Add kwargs to parameters if provided
             if kwargs:
                 # Handle additional parameters from kwargs
                 pass
-            response = await loop.run_in_executor(None, contextvars.copy_context().run, lambda: manager.add_classification_to_file(file_id, classification))
+            response = await self._run(lambda: manager.add_classification_to_file(file_id, classification))
             return BoxResponse(success=True, data=response)
         except Exception as e:
-            return BoxResponse(success=False, error=_error_text(e))
+            return _failure(e)
 
     async def classifications_add_classification_to_folder(self, folder_id: str, classification: str, **kwargs) -> BoxResponse:
         """Add classification to a folder
@@ -2467,21 +2577,19 @@ class BoxDataSource:
         Returns:
             BoxResponse: SDK response
         """
-        client = await self._get_client()
-        manager = getattr(client, 'classifications', None)
-        if manager is None:
-            return BoxResponse(success=False, error="Manager 'classifications' not found")
-
         try:
-            loop = asyncio.get_running_loop()
+            client = await self._get_client()
+            manager = getattr(client, 'classifications', None)
+            if manager is None:
+                return BoxResponse(success=False, error="Manager 'classifications' not found")
             # Add kwargs to parameters if provided
             if kwargs:
                 # Handle additional parameters from kwargs
                 pass
-            response = await loop.run_in_executor(None, contextvars.copy_context().run, lambda: manager.add_classification_to_folder(folder_id, classification))
+            response = await self._run(lambda: manager.add_classification_to_folder(folder_id, classification))
             return BoxResponse(success=True, data=response)
         except Exception as e:
-            return BoxResponse(success=False, error=_error_text(e))
+            return _failure(e)
 
     async def classifications_update_classification_on_file(self, file_id: str, classification: str, **kwargs) -> BoxResponse:
         """Update classification on a file
@@ -2496,21 +2604,19 @@ class BoxDataSource:
         Returns:
             BoxResponse: SDK response
         """
-        client = await self._get_client()
-        manager = getattr(client, 'classifications', None)
-        if manager is None:
-            return BoxResponse(success=False, error="Manager 'classifications' not found")
-
         try:
-            loop = asyncio.get_running_loop()
+            client = await self._get_client()
+            manager = getattr(client, 'classifications', None)
+            if manager is None:
+                return BoxResponse(success=False, error="Manager 'classifications' not found")
             # Add kwargs to parameters if provided
             if kwargs:
                 # Handle additional parameters from kwargs
                 pass
-            response = await loop.run_in_executor(None, contextvars.copy_context().run, lambda: manager.update_classification_on_file(file_id, classification))
+            response = await self._run(lambda: manager.update_classification_on_file(file_id, classification))
             return BoxResponse(success=True, data=response)
         except Exception as e:
-            return BoxResponse(success=False, error=_error_text(e))
+            return _failure(e)
 
     async def classifications_remove_classification_from_file(self, file_id: str, **kwargs) -> BoxResponse:
         """Remove classification from a file
@@ -2524,21 +2630,19 @@ class BoxDataSource:
         Returns:
             BoxResponse: SDK response
         """
-        client = await self._get_client()
-        manager = getattr(client, 'classifications', None)
-        if manager is None:
-            return BoxResponse(success=False, error="Manager 'classifications' not found")
-
         try:
-            loop = asyncio.get_running_loop()
+            client = await self._get_client()
+            manager = getattr(client, 'classifications', None)
+            if manager is None:
+                return BoxResponse(success=False, error="Manager 'classifications' not found")
             # Add kwargs to parameters if provided
             if kwargs:
                 # Handle additional parameters from kwargs
                 pass
-            response = await loop.run_in_executor(None, contextvars.copy_context().run, lambda: manager.remove_classification_from_file(file_id))
+            response = await self._run(lambda: manager.remove_classification_from_file(file_id))
             return BoxResponse(success=True, data=response)
         except Exception as e:
-            return BoxResponse(success=False, error=_error_text(e))
+            return _failure(e)
 
     async def shield_information_barriers_get_shield_information_barriers(self, **kwargs) -> BoxResponse:
         """Get all shield information barriers
@@ -2549,21 +2653,19 @@ class BoxDataSource:
         Returns:
             BoxResponse: SDK response
         """
-        client = await self._get_client()
-        manager = getattr(client, 'shield_information_barriers', None)
-        if manager is None:
-            return BoxResponse(success=False, error="Manager 'shield_information_barriers' not found")
-
         try:
-            loop = asyncio.get_running_loop()
+            client = await self._get_client()
+            manager = getattr(client, 'shield_information_barriers', None)
+            if manager is None:
+                return BoxResponse(success=False, error="Manager 'shield_information_barriers' not found")
             # Add kwargs to parameters if provided
             if kwargs:
                 # Handle additional parameters from kwargs
                 pass
-            response = await loop.run_in_executor(None, contextvars.copy_context().run, lambda: manager.get_shield_information_barriers())
+            response = await self._run(lambda: manager.get_shield_information_barriers())
             return BoxResponse(success=True, data=response)
         except Exception as e:
-            return BoxResponse(success=False, error=_error_text(e))
+            return _failure(e)
 
     async def shield_information_barriers_get_shield_information_barrier_by_id(self, barrier_id: str, **kwargs) -> BoxResponse:
         """Get shield information barrier by ID
@@ -2577,21 +2679,19 @@ class BoxDataSource:
         Returns:
             BoxResponse: SDK response
         """
-        client = await self._get_client()
-        manager = getattr(client, 'shield_information_barriers', None)
-        if manager is None:
-            return BoxResponse(success=False, error="Manager 'shield_information_barriers' not found")
-
         try:
-            loop = asyncio.get_running_loop()
+            client = await self._get_client()
+            manager = getattr(client, 'shield_information_barriers', None)
+            if manager is None:
+                return BoxResponse(success=False, error="Manager 'shield_information_barriers' not found")
             # Add kwargs to parameters if provided
             if kwargs:
                 # Handle additional parameters from kwargs
                 pass
-            response = await loop.run_in_executor(None, contextvars.copy_context().run, lambda: manager.get_shield_information_barrier_by_id(barrier_id))
+            response = await self._run(lambda: manager.get_shield_information_barrier_by_id(barrier_id))
             return BoxResponse(success=True, data=response)
         except Exception as e:
-            return BoxResponse(success=False, error=_error_text(e))
+            return _failure(e)
 
     async def shield_information_barriers_create_shield_information_barrier(self, enterprise: str, type: str, **kwargs) -> BoxResponse:
         """Create a shield information barrier
@@ -2606,21 +2706,19 @@ class BoxDataSource:
         Returns:
             BoxResponse: SDK response
         """
-        client = await self._get_client()
-        manager = getattr(client, 'shield_information_barriers', None)
-        if manager is None:
-            return BoxResponse(success=False, error="Manager 'shield_information_barriers' not found")
-
         try:
-            loop = asyncio.get_running_loop()
+            client = await self._get_client()
+            manager = getattr(client, 'shield_information_barriers', None)
+            if manager is None:
+                return BoxResponse(success=False, error="Manager 'shield_information_barriers' not found")
             # Add kwargs to parameters if provided
             if kwargs:
                 # Handle additional parameters from kwargs
                 pass
-            response = await loop.run_in_executor(None, contextvars.copy_context().run, lambda: manager.create_shield_information_barrier(enterprise, type))
+            response = await self._run(lambda: manager.create_shield_information_barrier(enterprise, type))
             return BoxResponse(success=True, data=response)
         except Exception as e:
-            return BoxResponse(success=False, error=_error_text(e))
+            return _failure(e)
 
     async def shield_information_barriers_update_shield_information_barrier_status(self, barrier_id: str, status: str, **kwargs) -> BoxResponse:
         """Update shield information barrier status
@@ -2635,21 +2733,19 @@ class BoxDataSource:
         Returns:
             BoxResponse: SDK response
         """
-        client = await self._get_client()
-        manager = getattr(client, 'shield_information_barriers', None)
-        if manager is None:
-            return BoxResponse(success=False, error="Manager 'shield_information_barriers' not found")
-
         try:
-            loop = asyncio.get_running_loop()
+            client = await self._get_client()
+            manager = getattr(client, 'shield_information_barriers', None)
+            if manager is None:
+                return BoxResponse(success=False, error="Manager 'shield_information_barriers' not found")
             # Add kwargs to parameters if provided
             if kwargs:
                 # Handle additional parameters from kwargs
                 pass
-            response = await loop.run_in_executor(None, contextvars.copy_context().run, lambda: manager.update_shield_information_barrier_status(barrier_id, status))
+            response = await self._run(lambda: manager.update_shield_information_barrier_status(barrier_id, status))
             return BoxResponse(success=True, data=response)
         except Exception as e:
-            return BoxResponse(success=False, error=_error_text(e))
+            return _failure(e)
 
     async def sign_requests_create_sign_request(self, source_files: List[str], signers: List[str], **kwargs) -> BoxResponse:
         """Create a sign request
@@ -2664,21 +2760,19 @@ class BoxDataSource:
         Returns:
             BoxResponse: SDK response
         """
-        client = await self._get_client()
-        manager = getattr(client, 'sign_requests', None)
-        if manager is None:
-            return BoxResponse(success=False, error="Manager 'sign_requests' not found")
-
         try:
-            loop = asyncio.get_running_loop()
+            client = await self._get_client()
+            manager = getattr(client, 'sign_requests', None)
+            if manager is None:
+                return BoxResponse(success=False, error="Manager 'sign_requests' not found")
             # Add kwargs to parameters if provided
             if kwargs:
                 # Handle additional parameters from kwargs
                 pass
-            response = await loop.run_in_executor(None, contextvars.copy_context().run, lambda: manager.create_sign_request(source_files, signers))
+            response = await self._run(lambda: manager.create_sign_request(source_files, signers))
             return BoxResponse(success=True, data=response)
         except Exception as e:
-            return BoxResponse(success=False, error=_error_text(e))
+            return _failure(e)
 
     async def sign_requests_get_sign_requests(self, **kwargs) -> BoxResponse:
         """Get all sign requests
@@ -2689,21 +2783,19 @@ class BoxDataSource:
         Returns:
             BoxResponse: SDK response
         """
-        client = await self._get_client()
-        manager = getattr(client, 'sign_requests', None)
-        if manager is None:
-            return BoxResponse(success=False, error="Manager 'sign_requests' not found")
-
         try:
-            loop = asyncio.get_running_loop()
+            client = await self._get_client()
+            manager = getattr(client, 'sign_requests', None)
+            if manager is None:
+                return BoxResponse(success=False, error="Manager 'sign_requests' not found")
             # Add kwargs to parameters if provided
             if kwargs:
                 # Handle additional parameters from kwargs
                 pass
-            response = await loop.run_in_executor(None, contextvars.copy_context().run, lambda: manager.get_sign_requests())
+            response = await self._run(lambda: manager.get_sign_requests())
             return BoxResponse(success=True, data=response)
         except Exception as e:
-            return BoxResponse(success=False, error=_error_text(e))
+            return _failure(e)
 
     async def sign_requests_get_sign_request_by_id(self, sign_request_id: str, **kwargs) -> BoxResponse:
         """Get sign request information by ID
@@ -2717,21 +2809,19 @@ class BoxDataSource:
         Returns:
             BoxResponse: SDK response
         """
-        client = await self._get_client()
-        manager = getattr(client, 'sign_requests', None)
-        if manager is None:
-            return BoxResponse(success=False, error="Manager 'sign_requests' not found")
-
         try:
-            loop = asyncio.get_running_loop()
+            client = await self._get_client()
+            manager = getattr(client, 'sign_requests', None)
+            if manager is None:
+                return BoxResponse(success=False, error="Manager 'sign_requests' not found")
             # Add kwargs to parameters if provided
             if kwargs:
                 # Handle additional parameters from kwargs
                 pass
-            response = await loop.run_in_executor(None, contextvars.copy_context().run, lambda: manager.get_sign_request_by_id(sign_request_id))
+            response = await self._run(lambda: manager.get_sign_request_by_id(sign_request_id))
             return BoxResponse(success=True, data=response)
         except Exception as e:
-            return BoxResponse(success=False, error=_error_text(e))
+            return _failure(e)
 
     async def sign_requests_cancel_sign_request(self, sign_request_id: str, **kwargs) -> BoxResponse:
         """Cancel a sign request
@@ -2745,21 +2835,19 @@ class BoxDataSource:
         Returns:
             BoxResponse: SDK response
         """
-        client = await self._get_client()
-        manager = getattr(client, 'sign_requests', None)
-        if manager is None:
-            return BoxResponse(success=False, error="Manager 'sign_requests' not found")
-
         try:
-            loop = asyncio.get_running_loop()
+            client = await self._get_client()
+            manager = getattr(client, 'sign_requests', None)
+            if manager is None:
+                return BoxResponse(success=False, error="Manager 'sign_requests' not found")
             # Add kwargs to parameters if provided
             if kwargs:
                 # Handle additional parameters from kwargs
                 pass
-            response = await loop.run_in_executor(None, contextvars.copy_context().run, lambda: manager.cancel_sign_request(sign_request_id))
+            response = await self._run(lambda: manager.cancel_sign_request(sign_request_id))
             return BoxResponse(success=True, data=response)
         except Exception as e:
-            return BoxResponse(success=False, error=_error_text(e))
+            return _failure(e)
 
     async def sign_requests_resend_sign_request(self, sign_request_id: str, **kwargs) -> BoxResponse:
         """Resend a sign request
@@ -2773,21 +2861,19 @@ class BoxDataSource:
         Returns:
             BoxResponse: SDK response
         """
-        client = await self._get_client()
-        manager = getattr(client, 'sign_requests', None)
-        if manager is None:
-            return BoxResponse(success=False, error="Manager 'sign_requests' not found")
-
         try:
-            loop = asyncio.get_running_loop()
+            client = await self._get_client()
+            manager = getattr(client, 'sign_requests', None)
+            if manager is None:
+                return BoxResponse(success=False, error="Manager 'sign_requests' not found")
             # Add kwargs to parameters if provided
             if kwargs:
                 # Handle additional parameters from kwargs
                 pass
-            response = await loop.run_in_executor(None, contextvars.copy_context().run, lambda: manager.resend_sign_request(sign_request_id))
+            response = await self._run(lambda: manager.resend_sign_request(sign_request_id))
             return BoxResponse(success=True, data=response)
         except Exception as e:
-            return BoxResponse(success=False, error=_error_text(e))
+            return _failure(e)
 
     async def workflows_get_workflows(self, **kwargs) -> BoxResponse:
         """Get all workflows
@@ -2798,21 +2884,19 @@ class BoxDataSource:
         Returns:
             BoxResponse: SDK response
         """
-        client = await self._get_client()
-        manager = getattr(client, 'workflows', None)
-        if manager is None:
-            return BoxResponse(success=False, error="Manager 'workflows' not found")
-
         try:
-            loop = asyncio.get_running_loop()
+            client = await self._get_client()
+            manager = getattr(client, 'workflows', None)
+            if manager is None:
+                return BoxResponse(success=False, error="Manager 'workflows' not found")
             # Add kwargs to parameters if provided
             if kwargs:
                 # Handle additional parameters from kwargs
                 pass
-            response = await loop.run_in_executor(None, contextvars.copy_context().run, lambda: manager.get_workflows())
+            response = await self._run(lambda: manager.get_workflows())
             return BoxResponse(success=True, data=response)
         except Exception as e:
-            return BoxResponse(success=False, error=_error_text(e))
+            return _failure(e)
 
     async def workflows_start_workflow(self, workflow_id: str, files: List[str], folder: str, **kwargs) -> BoxResponse:
         """Start a workflow
@@ -2828,21 +2912,19 @@ class BoxDataSource:
         Returns:
             BoxResponse: SDK response
         """
-        client = await self._get_client()
-        manager = getattr(client, 'workflows', None)
-        if manager is None:
-            return BoxResponse(success=False, error="Manager 'workflows' not found")
-
         try:
-            loop = asyncio.get_running_loop()
+            client = await self._get_client()
+            manager = getattr(client, 'workflows', None)
+            if manager is None:
+                return BoxResponse(success=False, error="Manager 'workflows' not found")
             # Add kwargs to parameters if provided
             if kwargs:
                 # Handle additional parameters from kwargs
                 pass
-            response = await loop.run_in_executor(None, contextvars.copy_context().run, lambda: manager.start_workflow(workflow_id, files, folder))
+            response = await self._run(lambda: manager.start_workflow(workflow_id, files, folder))
             return BoxResponse(success=True, data=response)
         except Exception as e:
-            return BoxResponse(success=False, error=_error_text(e))
+            return _failure(e)
 
     async def metadata_templates_get_metadata_templates(self, scope: Optional[str] = None, **kwargs) -> BoxResponse:
         """Get all metadata templates
@@ -2856,21 +2938,19 @@ class BoxDataSource:
         Returns:
             BoxResponse: SDK response
         """
-        client = await self._get_client()
-        manager = getattr(client, 'metadata_templates', None)
-        if manager is None:
-            return BoxResponse(success=False, error="Manager 'metadata_templates' not found")
-
         try:
-            loop = asyncio.get_running_loop()
+            client = await self._get_client()
+            manager = getattr(client, 'metadata_templates', None)
+            if manager is None:
+                return BoxResponse(success=False, error="Manager 'metadata_templates' not found")
             # Add kwargs to parameters if provided
             if kwargs:
                 # Handle additional parameters from kwargs
                 pass
-            response = await loop.run_in_executor(None, contextvars.copy_context().run, lambda: manager.get_metadata_templates(scope=scope))
+            response = await self._run(lambda: manager.get_metadata_templates(scope=scope))
             return BoxResponse(success=True, data=response)
         except Exception as e:
-            return BoxResponse(success=False, error=_error_text(e))
+            return _failure(e)
 
     async def metadata_templates_get_metadata_template(self, scope: str, template_key: str, **kwargs) -> BoxResponse:
         """Get a specific metadata template
@@ -2885,21 +2965,19 @@ class BoxDataSource:
         Returns:
             BoxResponse: SDK response
         """
-        client = await self._get_client()
-        manager = getattr(client, 'metadata_templates', None)
-        if manager is None:
-            return BoxResponse(success=False, error="Manager 'metadata_templates' not found")
-
         try:
-            loop = asyncio.get_running_loop()
+            client = await self._get_client()
+            manager = getattr(client, 'metadata_templates', None)
+            if manager is None:
+                return BoxResponse(success=False, error="Manager 'metadata_templates' not found")
             # Add kwargs to parameters if provided
             if kwargs:
                 # Handle additional parameters from kwargs
                 pass
-            response = await loop.run_in_executor(None, contextvars.copy_context().run, lambda: manager.get_metadata_template(scope, template_key))
+            response = await self._run(lambda: manager.get_metadata_template(scope, template_key))
             return BoxResponse(success=True, data=response)
         except Exception as e:
-            return BoxResponse(success=False, error=_error_text(e))
+            return _failure(e)
 
     async def metadata_templates_create_metadata_template(self, scope: str, template_key: str, display_name: str, fields: List[Dict], **kwargs) -> BoxResponse:
         """Create a metadata template
@@ -2916,21 +2994,19 @@ class BoxDataSource:
         Returns:
             BoxResponse: SDK response
         """
-        client = await self._get_client()
-        manager = getattr(client, 'metadata_templates', None)
-        if manager is None:
-            return BoxResponse(success=False, error="Manager 'metadata_templates' not found")
-
         try:
-            loop = asyncio.get_running_loop()
+            client = await self._get_client()
+            manager = getattr(client, 'metadata_templates', None)
+            if manager is None:
+                return BoxResponse(success=False, error="Manager 'metadata_templates' not found")
             # Add kwargs to parameters if provided
             if kwargs:
                 # Handle additional parameters from kwargs
                 pass
-            response = await loop.run_in_executor(None, contextvars.copy_context().run, lambda: manager.create_metadata_template(scope, template_key, display_name, fields))
+            response = await self._run(lambda: manager.create_metadata_template(scope, template_key, display_name, fields))
             return BoxResponse(success=True, data=response)
         except Exception as e:
-            return BoxResponse(success=False, error=_error_text(e))
+            return _failure(e)
 
     async def metadata_templates_update_metadata_template(self, scope: str, template_key: str, operations: List[Dict], **kwargs) -> BoxResponse:
         """Update a metadata template
@@ -2946,21 +3022,19 @@ class BoxDataSource:
         Returns:
             BoxResponse: SDK response
         """
-        client = await self._get_client()
-        manager = getattr(client, 'metadata_templates', None)
-        if manager is None:
-            return BoxResponse(success=False, error="Manager 'metadata_templates' not found")
-
         try:
-            loop = asyncio.get_running_loop()
+            client = await self._get_client()
+            manager = getattr(client, 'metadata_templates', None)
+            if manager is None:
+                return BoxResponse(success=False, error="Manager 'metadata_templates' not found")
             # Add kwargs to parameters if provided
             if kwargs:
                 # Handle additional parameters from kwargs
                 pass
-            response = await loop.run_in_executor(None, contextvars.copy_context().run, lambda: manager.update_metadata_template(scope, template_key, operations))
+            response = await self._run(lambda: manager.update_metadata_template(scope, template_key, operations))
             return BoxResponse(success=True, data=response)
         except Exception as e:
-            return BoxResponse(success=False, error=_error_text(e))
+            return _failure(e)
 
     async def metadata_templates_delete_metadata_template(self, scope: str, template_key: str, **kwargs) -> BoxResponse:
         """Delete a metadata template
@@ -2975,21 +3049,19 @@ class BoxDataSource:
         Returns:
             BoxResponse: SDK response
         """
-        client = await self._get_client()
-        manager = getattr(client, 'metadata_templates', None)
-        if manager is None:
-            return BoxResponse(success=False, error="Manager 'metadata_templates' not found")
-
         try:
-            loop = asyncio.get_running_loop()
+            client = await self._get_client()
+            manager = getattr(client, 'metadata_templates', None)
+            if manager is None:
+                return BoxResponse(success=False, error="Manager 'metadata_templates' not found")
             # Add kwargs to parameters if provided
             if kwargs:
                 # Handle additional parameters from kwargs
                 pass
-            response = await loop.run_in_executor(None, contextvars.copy_context().run, lambda: manager.delete_metadata_template(scope, template_key))
+            response = await self._run(lambda: manager.delete_metadata_template(scope, template_key))
             return BoxResponse(success=True, data=response)
         except Exception as e:
-            return BoxResponse(success=False, error=_error_text(e))
+            return _failure(e)
 
     async def metadata_create_file_metadata(self, file_id: str, scope: str, template_key: str, metadata: Dict[str, str], **kwargs) -> BoxResponse:
         """Create metadata on a file
@@ -3006,21 +3078,19 @@ class BoxDataSource:
         Returns:
             BoxResponse: SDK response
         """
-        client = await self._get_client()
-        manager = getattr(client, 'metadata', None)
-        if manager is None:
-            return BoxResponse(success=False, error="Manager 'metadata' not found")
-
         try:
-            loop = asyncio.get_running_loop()
+            client = await self._get_client()
+            manager = getattr(client, 'metadata', None)
+            if manager is None:
+                return BoxResponse(success=False, error="Manager 'metadata' not found")
             # Add kwargs to parameters if provided
             if kwargs:
                 # Handle additional parameters from kwargs
                 pass
-            response = await loop.run_in_executor(None, contextvars.copy_context().run, lambda: manager.create_file_metadata(file_id, scope, template_key, metadata))
+            response = await self._run(lambda: manager.create_file_metadata(file_id, scope, template_key, metadata))
             return BoxResponse(success=True, data=response)
         except Exception as e:
-            return BoxResponse(success=False, error=_error_text(e))
+            return _failure(e)
 
     async def metadata_get_file_metadata(self, file_id: str, scope: str, template_key: str, **kwargs) -> BoxResponse:
         """Get metadata on a file
@@ -3036,21 +3106,19 @@ class BoxDataSource:
         Returns:
             BoxResponse: SDK response
         """
-        client = await self._get_client()
-        manager = getattr(client, 'metadata', None)
-        if manager is None:
-            return BoxResponse(success=False, error="Manager 'metadata' not found")
-
         try:
-            loop = asyncio.get_running_loop()
+            client = await self._get_client()
+            manager = getattr(client, 'metadata', None)
+            if manager is None:
+                return BoxResponse(success=False, error="Manager 'metadata' not found")
             # Add kwargs to parameters if provided
             if kwargs:
                 # Handle additional parameters from kwargs
                 pass
-            response = await loop.run_in_executor(None, contextvars.copy_context().run, lambda: manager.get_file_metadata(file_id, scope, template_key))
+            response = await self._run(lambda: manager.get_file_metadata(file_id, scope, template_key))
             return BoxResponse(success=True, data=response)
         except Exception as e:
-            return BoxResponse(success=False, error=_error_text(e))
+            return _failure(e)
 
     async def metadata_update_file_metadata(self, file_id: str, scope: str, template_key: str, operations: List[Dict], **kwargs) -> BoxResponse:
         """Update metadata on a file
@@ -3067,21 +3135,19 @@ class BoxDataSource:
         Returns:
             BoxResponse: SDK response
         """
-        client = await self._get_client()
-        manager = getattr(client, 'metadata', None)
-        if manager is None:
-            return BoxResponse(success=False, error="Manager 'metadata' not found")
-
         try:
-            loop = asyncio.get_running_loop()
+            client = await self._get_client()
+            manager = getattr(client, 'metadata', None)
+            if manager is None:
+                return BoxResponse(success=False, error="Manager 'metadata' not found")
             # Add kwargs to parameters if provided
             if kwargs:
                 # Handle additional parameters from kwargs
                 pass
-            response = await loop.run_in_executor(None, contextvars.copy_context().run, lambda: manager.update_file_metadata(file_id, scope, template_key, operations))
+            response = await self._run(lambda: manager.update_file_metadata(file_id, scope, template_key, operations))
             return BoxResponse(success=True, data=response)
         except Exception as e:
-            return BoxResponse(success=False, error=_error_text(e))
+            return _failure(e)
 
     async def metadata_delete_file_metadata(self, file_id: str, scope: str, template_key: str, **kwargs) -> BoxResponse:
         """Delete metadata from a file
@@ -3097,21 +3163,19 @@ class BoxDataSource:
         Returns:
             BoxResponse: SDK response
         """
-        client = await self._get_client()
-        manager = getattr(client, 'metadata', None)
-        if manager is None:
-            return BoxResponse(success=False, error="Manager 'metadata' not found")
-
         try:
-            loop = asyncio.get_running_loop()
+            client = await self._get_client()
+            manager = getattr(client, 'metadata', None)
+            if manager is None:
+                return BoxResponse(success=False, error="Manager 'metadata' not found")
             # Add kwargs to parameters if provided
             if kwargs:
                 # Handle additional parameters from kwargs
                 pass
-            response = await loop.run_in_executor(None, contextvars.copy_context().run, lambda: manager.delete_file_metadata(file_id, scope, template_key))
+            response = await self._run(lambda: manager.delete_file_metadata(file_id, scope, template_key))
             return BoxResponse(success=True, data=response)
         except Exception as e:
-            return BoxResponse(success=False, error=_error_text(e))
+            return _failure(e)
 
     async def metadata_get_all_file_metadata(self, file_id: str, **kwargs) -> BoxResponse:
         """Get all metadata on a file
@@ -3125,21 +3189,19 @@ class BoxDataSource:
         Returns:
             BoxResponse: SDK response
         """
-        client = await self._get_client()
-        manager = getattr(client, 'metadata', None)
-        if manager is None:
-            return BoxResponse(success=False, error="Manager 'metadata' not found")
-
         try:
-            loop = asyncio.get_running_loop()
+            client = await self._get_client()
+            manager = getattr(client, 'metadata', None)
+            if manager is None:
+                return BoxResponse(success=False, error="Manager 'metadata' not found")
             # Add kwargs to parameters if provided
             if kwargs:
                 # Handle additional parameters from kwargs
                 pass
-            response = await loop.run_in_executor(None, contextvars.copy_context().run, lambda: manager.get_all_file_metadata(file_id))
+            response = await self._run(lambda: manager.get_all_file_metadata(file_id))
             return BoxResponse(success=True, data=response)
         except Exception as e:
-            return BoxResponse(success=False, error=_error_text(e))
+            return _failure(e)
 
     async def metadata_create_folder_metadata(self, folder_id: str, scope: str, template_key: str, metadata: Dict[str, str], **kwargs) -> BoxResponse:
         """Create metadata on a folder
@@ -3156,21 +3218,19 @@ class BoxDataSource:
         Returns:
             BoxResponse: SDK response
         """
-        client = await self._get_client()
-        manager = getattr(client, 'metadata', None)
-        if manager is None:
-            return BoxResponse(success=False, error="Manager 'metadata' not found")
-
         try:
-            loop = asyncio.get_running_loop()
+            client = await self._get_client()
+            manager = getattr(client, 'metadata', None)
+            if manager is None:
+                return BoxResponse(success=False, error="Manager 'metadata' not found")
             # Add kwargs to parameters if provided
             if kwargs:
                 # Handle additional parameters from kwargs
                 pass
-            response = await loop.run_in_executor(None, contextvars.copy_context().run, lambda: manager.create_folder_metadata(folder_id, scope, template_key, metadata))
+            response = await self._run(lambda: manager.create_folder_metadata(folder_id, scope, template_key, metadata))
             return BoxResponse(success=True, data=response)
         except Exception as e:
-            return BoxResponse(success=False, error=_error_text(e))
+            return _failure(e)
 
     async def metadata_get_folder_metadata(self, folder_id: str, scope: str, template_key: str, **kwargs) -> BoxResponse:
         """Get metadata on a folder
@@ -3186,21 +3246,19 @@ class BoxDataSource:
         Returns:
             BoxResponse: SDK response
         """
-        client = await self._get_client()
-        manager = getattr(client, 'metadata', None)
-        if manager is None:
-            return BoxResponse(success=False, error="Manager 'metadata' not found")
-
         try:
-            loop = asyncio.get_running_loop()
+            client = await self._get_client()
+            manager = getattr(client, 'metadata', None)
+            if manager is None:
+                return BoxResponse(success=False, error="Manager 'metadata' not found")
             # Add kwargs to parameters if provided
             if kwargs:
                 # Handle additional parameters from kwargs
                 pass
-            response = await loop.run_in_executor(None, contextvars.copy_context().run, lambda: manager.get_folder_metadata(folder_id, scope, template_key))
+            response = await self._run(lambda: manager.get_folder_metadata(folder_id, scope, template_key))
             return BoxResponse(success=True, data=response)
         except Exception as e:
-            return BoxResponse(success=False, error=_error_text(e))
+            return _failure(e)
 
     async def metadata_cascade_policies_create_metadata_cascade_policy(self, folder_id: str, scope: str, template_key: str, **kwargs) -> BoxResponse:
         """Create a metadata cascade policy
@@ -3216,21 +3274,19 @@ class BoxDataSource:
         Returns:
             BoxResponse: SDK response
         """
-        client = await self._get_client()
-        manager = getattr(client, 'metadata_cascade_policies', None)
-        if manager is None:
-            return BoxResponse(success=False, error="Manager 'metadata_cascade_policies' not found")
-
         try:
-            loop = asyncio.get_running_loop()
+            client = await self._get_client()
+            manager = getattr(client, 'metadata_cascade_policies', None)
+            if manager is None:
+                return BoxResponse(success=False, error="Manager 'metadata_cascade_policies' not found")
             # Add kwargs to parameters if provided
             if kwargs:
                 # Handle additional parameters from kwargs
                 pass
-            response = await loop.run_in_executor(None, contextvars.copy_context().run, lambda: manager.create_metadata_cascade_policy(folder_id, scope, template_key))
+            response = await self._run(lambda: manager.create_metadata_cascade_policy(folder_id, scope, template_key))
             return BoxResponse(success=True, data=response)
         except Exception as e:
-            return BoxResponse(success=False, error=_error_text(e))
+            return _failure(e)
 
     async def metadata_cascade_policies_get_metadata_cascade_policies(self, folder_id: str, **kwargs) -> BoxResponse:
         """Get metadata cascade policies for a folder
@@ -3244,21 +3300,19 @@ class BoxDataSource:
         Returns:
             BoxResponse: SDK response
         """
-        client = await self._get_client()
-        manager = getattr(client, 'metadata_cascade_policies', None)
-        if manager is None:
-            return BoxResponse(success=False, error="Manager 'metadata_cascade_policies' not found")
-
         try:
-            loop = asyncio.get_running_loop()
+            client = await self._get_client()
+            manager = getattr(client, 'metadata_cascade_policies', None)
+            if manager is None:
+                return BoxResponse(success=False, error="Manager 'metadata_cascade_policies' not found")
             # Add kwargs to parameters if provided
             if kwargs:
                 # Handle additional parameters from kwargs
                 pass
-            response = await loop.run_in_executor(None, contextvars.copy_context().run, lambda: manager.get_metadata_cascade_policies(folder_id))
+            response = await self._run(lambda: manager.get_metadata_cascade_policies(folder_id))
             return BoxResponse(success=True, data=response)
         except Exception as e:
-            return BoxResponse(success=False, error=_error_text(e))
+            return _failure(e)
 
     async def metadata_cascade_policies_get_metadata_cascade_policy(self, policy_id: str, **kwargs) -> BoxResponse:
         """Get a metadata cascade policy by ID
@@ -3272,21 +3326,19 @@ class BoxDataSource:
         Returns:
             BoxResponse: SDK response
         """
-        client = await self._get_client()
-        manager = getattr(client, 'metadata_cascade_policies', None)
-        if manager is None:
-            return BoxResponse(success=False, error="Manager 'metadata_cascade_policies' not found")
-
         try:
-            loop = asyncio.get_running_loop()
+            client = await self._get_client()
+            manager = getattr(client, 'metadata_cascade_policies', None)
+            if manager is None:
+                return BoxResponse(success=False, error="Manager 'metadata_cascade_policies' not found")
             # Add kwargs to parameters if provided
             if kwargs:
                 # Handle additional parameters from kwargs
                 pass
-            response = await loop.run_in_executor(None, contextvars.copy_context().run, lambda: manager.get_metadata_cascade_policy(policy_id))
+            response = await self._run(lambda: manager.get_metadata_cascade_policy(policy_id))
             return BoxResponse(success=True, data=response)
         except Exception as e:
-            return BoxResponse(success=False, error=_error_text(e))
+            return _failure(e)
 
     async def metadata_cascade_policies_delete_metadata_cascade_policy(self, policy_id: str, **kwargs) -> BoxResponse:
         """Delete a metadata cascade policy
@@ -3300,21 +3352,19 @@ class BoxDataSource:
         Returns:
             BoxResponse: SDK response
         """
-        client = await self._get_client()
-        manager = getattr(client, 'metadata_cascade_policies', None)
-        if manager is None:
-            return BoxResponse(success=False, error="Manager 'metadata_cascade_policies' not found")
-
         try:
-            loop = asyncio.get_running_loop()
+            client = await self._get_client()
+            manager = getattr(client, 'metadata_cascade_policies', None)
+            if manager is None:
+                return BoxResponse(success=False, error="Manager 'metadata_cascade_policies' not found")
             # Add kwargs to parameters if provided
             if kwargs:
                 # Handle additional parameters from kwargs
                 pass
-            response = await loop.run_in_executor(None, contextvars.copy_context().run, lambda: manager.delete_metadata_cascade_policy(policy_id))
+            response = await self._run(lambda: manager.delete_metadata_cascade_policy(policy_id))
             return BoxResponse(success=True, data=response)
         except Exception as e:
-            return BoxResponse(success=False, error=_error_text(e))
+            return _failure(e)
 
     async def metadata_cascade_policies_force_apply_metadata_cascade_policy(self, policy_id: str, **kwargs) -> BoxResponse:
         """Force apply a metadata cascade policy
@@ -3328,21 +3378,19 @@ class BoxDataSource:
         Returns:
             BoxResponse: SDK response
         """
-        client = await self._get_client()
-        manager = getattr(client, 'metadata_cascade_policies', None)
-        if manager is None:
-            return BoxResponse(success=False, error="Manager 'metadata_cascade_policies' not found")
-
         try:
-            loop = asyncio.get_running_loop()
+            client = await self._get_client()
+            manager = getattr(client, 'metadata_cascade_policies', None)
+            if manager is None:
+                return BoxResponse(success=False, error="Manager 'metadata_cascade_policies' not found")
             # Add kwargs to parameters if provided
             if kwargs:
                 # Handle additional parameters from kwargs
                 pass
-            response = await loop.run_in_executor(None, contextvars.copy_context().run, lambda: manager.force_apply_metadata_cascade_policy(policy_id))
+            response = await self._run(lambda: manager.force_apply_metadata_cascade_policy(policy_id))
             return BoxResponse(success=True, data=response)
         except Exception as e:
-            return BoxResponse(success=False, error=_error_text(e))
+            return _failure(e)
 
     async def events_get_events(
         self,
@@ -3371,16 +3419,12 @@ class BoxDataSource:
         Returns:
             BoxResponse: SDK response
         """
-        client = await self._get_client()
-        manager = getattr(client, 'events', None)
-        if manager is None:
-            return BoxResponse(success=False, error="Manager 'events' not found")
-
         try:
-            loop = asyncio.get_running_loop()
-            response = await loop.run_in_executor(
-                None,
-                contextvars.copy_context().run,
+            client = await self._get_client()
+            manager = getattr(client, 'events', None)
+            if manager is None:
+                return BoxResponse(success=False, error="Manager 'events' not found")
+            response = await self._run(
                 lambda: manager.get_events(
                     stream_type=stream_type,
                     stream_position=stream_position,
@@ -3392,7 +3436,7 @@ class BoxDataSource:
             )
             return BoxResponse(success=True, data=response)
         except Exception as e:
-            return BoxResponse(success=False, error=_error_text(e))
+            return _failure(e)
 
     async def events_get_events_with_long_polling(self, stream_type: Optional[str] = None, stream_position: Optional[str] = None, **kwargs) -> BoxResponse:
         """Get events using long polling
@@ -3407,21 +3451,19 @@ class BoxDataSource:
         Returns:
             BoxResponse: SDK response
         """
-        client = await self._get_client()
-        manager = getattr(client, 'events', None)
-        if manager is None:
-            return BoxResponse(success=False, error="Manager 'events' not found")
-
         try:
-            loop = asyncio.get_running_loop()
+            client = await self._get_client()
+            manager = getattr(client, 'events', None)
+            if manager is None:
+                return BoxResponse(success=False, error="Manager 'events' not found")
             # Add kwargs to parameters if provided
             if kwargs:
                 # Handle additional parameters from kwargs
                 pass
-            response = await loop.run_in_executor(None, contextvars.copy_context().run, lambda: manager.get_events_with_long_polling(stream_type=stream_type, stream_position=stream_position))
+            response = await self._run(lambda: manager.get_events_with_long_polling(stream_type=stream_type, stream_position=stream_position))
             return BoxResponse(success=True, data=response)
         except Exception as e:
-            return BoxResponse(success=False, error=_error_text(e))
+            return _failure(e)
 
     async def enterprise_events_get_enterprise_events(self, stream_type: Optional[str] = None, created_after: Optional[str] = None, created_before: Optional[str] = None, **kwargs) -> BoxResponse:
         """Get enterprise events
@@ -3437,21 +3479,19 @@ class BoxDataSource:
         Returns:
             BoxResponse: SDK response
         """
-        client = await self._get_client()
-        manager = getattr(client, 'enterprise_events', None)
-        if manager is None:
-            return BoxResponse(success=False, error="Manager 'enterprise_events' not found")
-
         try:
-            loop = asyncio.get_running_loop()
+            client = await self._get_client()
+            manager = getattr(client, 'enterprise_events', None)
+            if manager is None:
+                return BoxResponse(success=False, error="Manager 'enterprise_events' not found")
             # Add kwargs to parameters if provided
             if kwargs:
                 # Handle additional parameters from kwargs
                 pass
-            response = await loop.run_in_executor(None, contextvars.copy_context().run, lambda: manager.get_enterprise_events(stream_type=stream_type, created_after=created_after, created_before=created_before))
+            response = await self._run(lambda: manager.get_enterprise_events(stream_type=stream_type, created_after=created_after, created_before=created_before))
             return BoxResponse(success=True, data=response)
         except Exception as e:
-            return BoxResponse(success=False, error=_error_text(e))
+            return _failure(e)
 
     async def collections_get_collections(self, **kwargs) -> BoxResponse:
         """Get all collections
@@ -3462,21 +3502,19 @@ class BoxDataSource:
         Returns:
             BoxResponse: SDK response
         """
-        client = await self._get_client()
-        manager = getattr(client, 'collections', None)
-        if manager is None:
-            return BoxResponse(success=False, error="Manager 'collections' not found")
-
         try:
-            loop = asyncio.get_running_loop()
+            client = await self._get_client()
+            manager = getattr(client, 'collections', None)
+            if manager is None:
+                return BoxResponse(success=False, error="Manager 'collections' not found")
             # Add kwargs to parameters if provided
             if kwargs:
                 # Handle additional parameters from kwargs
                 pass
-            response = await loop.run_in_executor(None, contextvars.copy_context().run, lambda: manager.get_collections())
+            response = await self._run(lambda: manager.get_collections())
             return BoxResponse(success=True, data=response)
         except Exception as e:
-            return BoxResponse(success=False, error=_error_text(e))
+            return _failure(e)
 
     async def collections_get_collection_items(self, collection_id: str, **kwargs) -> BoxResponse:
         """Get items in a collection
@@ -3490,21 +3528,19 @@ class BoxDataSource:
         Returns:
             BoxResponse: SDK response
         """
-        client = await self._get_client()
-        manager = getattr(client, 'collections', None)
-        if manager is None:
-            return BoxResponse(success=False, error="Manager 'collections' not found")
-
         try:
-            loop = asyncio.get_running_loop()
+            client = await self._get_client()
+            manager = getattr(client, 'collections', None)
+            if manager is None:
+                return BoxResponse(success=False, error="Manager 'collections' not found")
             # Add kwargs to parameters if provided
             if kwargs:
                 # Handle additional parameters from kwargs
                 pass
-            response = await loop.run_in_executor(None, contextvars.copy_context().run, lambda: manager.get_collection_items(collection_id))
+            response = await self._run(lambda: manager.get_collection_items(collection_id))
             return BoxResponse(success=True, data=response)
         except Exception as e:
-            return BoxResponse(success=False, error=_error_text(e))
+            return _failure(e)
 
     async def collections_add_to_collection(self, collection_id: str, item_id: str, item_type: str, **kwargs) -> BoxResponse:
         """Add an item to a collection
@@ -3520,21 +3556,19 @@ class BoxDataSource:
         Returns:
             BoxResponse: SDK response
         """
-        client = await self._get_client()
-        manager = getattr(client, 'collections', None)
-        if manager is None:
-            return BoxResponse(success=False, error="Manager 'collections' not found")
-
         try:
-            loop = asyncio.get_running_loop()
+            client = await self._get_client()
+            manager = getattr(client, 'collections', None)
+            if manager is None:
+                return BoxResponse(success=False, error="Manager 'collections' not found")
             # Add kwargs to parameters if provided
             if kwargs:
                 # Handle additional parameters from kwargs
                 pass
-            response = await loop.run_in_executor(None, contextvars.copy_context().run, lambda: manager.add_to_collection(collection_id, item_id, item_type))
+            response = await self._run(lambda: manager.add_to_collection(collection_id, item_id, item_type))
             return BoxResponse(success=True, data=response)
         except Exception as e:
-            return BoxResponse(success=False, error=_error_text(e))
+            return _failure(e)
 
     async def collections_remove_from_collection(self, collection_id: str, item_id: str, item_type: str, **kwargs) -> BoxResponse:
         """Remove an item from a collection
@@ -3550,21 +3584,19 @@ class BoxDataSource:
         Returns:
             BoxResponse: SDK response
         """
-        client = await self._get_client()
-        manager = getattr(client, 'collections', None)
-        if manager is None:
-            return BoxResponse(success=False, error="Manager 'collections' not found")
-
         try:
-            loop = asyncio.get_running_loop()
+            client = await self._get_client()
+            manager = getattr(client, 'collections', None)
+            if manager is None:
+                return BoxResponse(success=False, error="Manager 'collections' not found")
             # Add kwargs to parameters if provided
             if kwargs:
                 # Handle additional parameters from kwargs
                 pass
-            response = await loop.run_in_executor(None, contextvars.copy_context().run, lambda: manager.remove_from_collection(collection_id, item_id, item_type))
+            response = await self._run(lambda: manager.remove_from_collection(collection_id, item_id, item_type))
             return BoxResponse(success=True, data=response)
         except Exception as e:
-            return BoxResponse(success=False, error=_error_text(e))
+            return _failure(e)
 
     async def terms_of_service_get_terms_of_service(self, **kwargs) -> BoxResponse:
         """Get all terms of service
@@ -3575,21 +3607,19 @@ class BoxDataSource:
         Returns:
             BoxResponse: SDK response
         """
-        client = await self._get_client()
-        manager = getattr(client, 'terms_of_service', None)
-        if manager is None:
-            return BoxResponse(success=False, error="Manager 'terms_of_service' not found")
-
         try:
-            loop = asyncio.get_running_loop()
+            client = await self._get_client()
+            manager = getattr(client, 'terms_of_service', None)
+            if manager is None:
+                return BoxResponse(success=False, error="Manager 'terms_of_service' not found")
             # Add kwargs to parameters if provided
             if kwargs:
                 # Handle additional parameters from kwargs
                 pass
-            response = await loop.run_in_executor(None, contextvars.copy_context().run, lambda: manager.get_terms_of_service())
+            response = await self._run(lambda: manager.get_terms_of_service())
             return BoxResponse(success=True, data=response)
         except Exception as e:
-            return BoxResponse(success=False, error=_error_text(e))
+            return _failure(e)
 
     async def terms_of_service_get_terms_of_service_by_id(self, tos_id: str, **kwargs) -> BoxResponse:
         """Get terms of service by ID
@@ -3603,21 +3633,19 @@ class BoxDataSource:
         Returns:
             BoxResponse: SDK response
         """
-        client = await self._get_client()
-        manager = getattr(client, 'terms_of_service', None)
-        if manager is None:
-            return BoxResponse(success=False, error="Manager 'terms_of_service' not found")
-
         try:
-            loop = asyncio.get_running_loop()
+            client = await self._get_client()
+            manager = getattr(client, 'terms_of_service', None)
+            if manager is None:
+                return BoxResponse(success=False, error="Manager 'terms_of_service' not found")
             # Add kwargs to parameters if provided
             if kwargs:
                 # Handle additional parameters from kwargs
                 pass
-            response = await loop.run_in_executor(None, contextvars.copy_context().run, lambda: manager.get_terms_of_service_by_id(tos_id))
+            response = await self._run(lambda: manager.get_terms_of_service_by_id(tos_id))
             return BoxResponse(success=True, data=response)
         except Exception as e:
-            return BoxResponse(success=False, error=_error_text(e))
+            return _failure(e)
 
     async def terms_of_service_create_terms_of_service_user_status(self, tos_id: str, user_id: str, is_accepted: bool, **kwargs) -> BoxResponse:
         """Create terms of service user status
@@ -3633,21 +3661,19 @@ class BoxDataSource:
         Returns:
             BoxResponse: SDK response
         """
-        client = await self._get_client()
-        manager = getattr(client, 'terms_of_service', None)
-        if manager is None:
-            return BoxResponse(success=False, error="Manager 'terms_of_service' not found")
-
         try:
-            loop = asyncio.get_running_loop()
+            client = await self._get_client()
+            manager = getattr(client, 'terms_of_service', None)
+            if manager is None:
+                return BoxResponse(success=False, error="Manager 'terms_of_service' not found")
             # Add kwargs to parameters if provided
             if kwargs:
                 # Handle additional parameters from kwargs
                 pass
-            response = await loop.run_in_executor(None, contextvars.copy_context().run, lambda: manager.create_terms_of_service_user_status(tos_id, user_id, is_accepted))
+            response = await self._run(lambda: manager.create_terms_of_service_user_status(tos_id, user_id, is_accepted))
             return BoxResponse(success=True, data=response)
         except Exception as e:
-            return BoxResponse(success=False, error=_error_text(e))
+            return _failure(e)
 
     async def terms_of_service_get_terms_of_service_user_statuses(self, tos_id: str, **kwargs) -> BoxResponse:
         """Get all user statuses for terms of service
@@ -3661,21 +3687,19 @@ class BoxDataSource:
         Returns:
             BoxResponse: SDK response
         """
-        client = await self._get_client()
-        manager = getattr(client, 'terms_of_service', None)
-        if manager is None:
-            return BoxResponse(success=False, error="Manager 'terms_of_service' not found")
-
         try:
-            loop = asyncio.get_running_loop()
+            client = await self._get_client()
+            manager = getattr(client, 'terms_of_service', None)
+            if manager is None:
+                return BoxResponse(success=False, error="Manager 'terms_of_service' not found")
             # Add kwargs to parameters if provided
             if kwargs:
                 # Handle additional parameters from kwargs
                 pass
-            response = await loop.run_in_executor(None, contextvars.copy_context().run, lambda: manager.get_terms_of_service_user_statuses(tos_id))
+            response = await self._run(lambda: manager.get_terms_of_service_user_statuses(tos_id))
             return BoxResponse(success=True, data=response)
         except Exception as e:
-            return BoxResponse(success=False, error=_error_text(e))
+            return _failure(e)
 
     async def terms_of_service_update_terms_of_service_user_status(self, tos_user_status_id: str, is_accepted: bool, **kwargs) -> BoxResponse:
         """Update terms of service user status
@@ -3690,21 +3714,19 @@ class BoxDataSource:
         Returns:
             BoxResponse: SDK response
         """
-        client = await self._get_client()
-        manager = getattr(client, 'terms_of_service', None)
-        if manager is None:
-            return BoxResponse(success=False, error="Manager 'terms_of_service' not found")
-
         try:
-            loop = asyncio.get_running_loop()
+            client = await self._get_client()
+            manager = getattr(client, 'terms_of_service', None)
+            if manager is None:
+                return BoxResponse(success=False, error="Manager 'terms_of_service' not found")
             # Add kwargs to parameters if provided
             if kwargs:
                 # Handle additional parameters from kwargs
                 pass
-            response = await loop.run_in_executor(None, contextvars.copy_context().run, lambda: manager.update_terms_of_service_user_status(tos_user_status_id, is_accepted))
+            response = await self._run(lambda: manager.update_terms_of_service_user_status(tos_user_status_id, is_accepted))
             return BoxResponse(success=True, data=response)
         except Exception as e:
-            return BoxResponse(success=False, error=_error_text(e))
+            return _failure(e)
 
     async def collaboration_allowlist_get_collaboration_allowlist_entries(self, **kwargs) -> BoxResponse:
         """Get all collaboration allowlist entries
@@ -3715,21 +3737,19 @@ class BoxDataSource:
         Returns:
             BoxResponse: SDK response
         """
-        client = await self._get_client()
-        manager = getattr(client, 'collaboration_allowlist', None)
-        if manager is None:
-            return BoxResponse(success=False, error="Manager 'collaboration_allowlist' not found")
-
         try:
-            loop = asyncio.get_running_loop()
+            client = await self._get_client()
+            manager = getattr(client, 'collaboration_allowlist', None)
+            if manager is None:
+                return BoxResponse(success=False, error="Manager 'collaboration_allowlist' not found")
             # Add kwargs to parameters if provided
             if kwargs:
                 # Handle additional parameters from kwargs
                 pass
-            response = await loop.run_in_executor(None, contextvars.copy_context().run, lambda: manager.get_collaboration_allowlist_entries())
+            response = await self._run(lambda: manager.get_collaboration_allowlist_entries())
             return BoxResponse(success=True, data=response)
         except Exception as e:
-            return BoxResponse(success=False, error=_error_text(e))
+            return _failure(e)
 
     async def collaboration_allowlist_create_collaboration_allowlist_entry(self, domain: str, direction: str, **kwargs) -> BoxResponse:
         """Create a collaboration allowlist entry
@@ -3744,21 +3764,19 @@ class BoxDataSource:
         Returns:
             BoxResponse: SDK response
         """
-        client = await self._get_client()
-        manager = getattr(client, 'collaboration_allowlist', None)
-        if manager is None:
-            return BoxResponse(success=False, error="Manager 'collaboration_allowlist' not found")
-
         try:
-            loop = asyncio.get_running_loop()
+            client = await self._get_client()
+            manager = getattr(client, 'collaboration_allowlist', None)
+            if manager is None:
+                return BoxResponse(success=False, error="Manager 'collaboration_allowlist' not found")
             # Add kwargs to parameters if provided
             if kwargs:
                 # Handle additional parameters from kwargs
                 pass
-            response = await loop.run_in_executor(None, contextvars.copy_context().run, lambda: manager.create_collaboration_allowlist_entry(domain, direction))
+            response = await self._run(lambda: manager.create_collaboration_allowlist_entry(domain, direction))
             return BoxResponse(success=True, data=response)
         except Exception as e:
-            return BoxResponse(success=False, error=_error_text(e))
+            return _failure(e)
 
     async def collaboration_allowlist_get_collaboration_allowlist_entry(self, entry_id: str, **kwargs) -> BoxResponse:
         """Get collaboration allowlist entry by ID
@@ -3772,21 +3790,19 @@ class BoxDataSource:
         Returns:
             BoxResponse: SDK response
         """
-        client = await self._get_client()
-        manager = getattr(client, 'collaboration_allowlist', None)
-        if manager is None:
-            return BoxResponse(success=False, error="Manager 'collaboration_allowlist' not found")
-
         try:
-            loop = asyncio.get_running_loop()
+            client = await self._get_client()
+            manager = getattr(client, 'collaboration_allowlist', None)
+            if manager is None:
+                return BoxResponse(success=False, error="Manager 'collaboration_allowlist' not found")
             # Add kwargs to parameters if provided
             if kwargs:
                 # Handle additional parameters from kwargs
                 pass
-            response = await loop.run_in_executor(None, contextvars.copy_context().run, lambda: manager.get_collaboration_allowlist_entry(entry_id))
+            response = await self._run(lambda: manager.get_collaboration_allowlist_entry(entry_id))
             return BoxResponse(success=True, data=response)
         except Exception as e:
-            return BoxResponse(success=False, error=_error_text(e))
+            return _failure(e)
 
     async def collaboration_allowlist_delete_collaboration_allowlist_entry(self, entry_id: str, **kwargs) -> BoxResponse:
         """Delete a collaboration allowlist entry
@@ -3800,23 +3816,21 @@ class BoxDataSource:
         Returns:
             BoxResponse: SDK response
         """
-        client = await self._get_client()
-        manager = getattr(client, 'collaboration_allowlist', None)
-        if manager is None:
-            return BoxResponse(success=False, error="Manager 'collaboration_allowlist' not found")
-
         try:
-            loop = asyncio.get_running_loop()
+            client = await self._get_client()
+            manager = getattr(client, 'collaboration_allowlist', None)
+            if manager is None:
+                return BoxResponse(success=False, error="Manager 'collaboration_allowlist' not found")
             # Add kwargs to parameters if provided
             if kwargs:
                 # Handle additional parameters from kwargs
                 pass
-            response = await loop.run_in_executor(None, contextvars.copy_context().run, lambda: manager.delete_collaboration_allowlist_entry(entry_id))
+            response = await self._run(lambda: manager.delete_collaboration_allowlist_entry(entry_id))
             return BoxResponse(success=True, data=response)
         except Exception as e:
-            return BoxResponse(success=False, error=_error_text(e))
+            return _failure(e)
 
-    async def search_search_for_content(self, query: str, limit: Optional[int] = None, offset: Optional[int] = None, scope: Optional[str] = None, file_extensions: Optional[List[str]] = None, created_at_range: Optional[str] = None, updated_at_range: Optional[str] = None, size_range: Optional[str] = None, owner_user_ids: Optional[List[str]] = None, ancestor_folder_ids: Optional[List[str]] = None, content_types: Optional[List[str]] = None, type: Optional[str] = None, trash_content: Optional[str] = None, mdfilters: Optional[List[Dict]] = None, **kwargs) -> BoxResponse:
+    async def search_search_for_content(self, query: str, limit: Optional[int] = None, offset: Optional[int] = None, scope: Optional[str] = None, file_extensions: Optional[List[str]] = None, created_at_range: Optional[str] = None, updated_at_range: Optional[str] = None, size_range: Optional[str] = None, owner_user_ids: Optional[List[str]] = None, ancestor_folder_ids: Optional[List[str]] = None, content_types: Optional[List[str]] = None, type: Optional[str] = None, trash_content: Optional[str] = None, mdfilters: Optional[List[Dict]] = None, fields: Optional[str] = None, **kwargs) -> BoxResponse:
         """Search for content with advanced filters
 
         API Endpoint: search.search_for_content
@@ -3837,25 +3851,31 @@ class BoxDataSource:
             type (str, optional): Item type filter
             trash_content (str, optional): Include trash content
             mdfilters (List[Dict], optional): Metadata filters
+            fields (str, optional): Comma-separated list of fields to include
 
         Returns:
             BoxResponse: SDK response
         """
-        client = await self._get_client()
-        manager = getattr(client, 'search', None)
-        if manager is None:
-            return BoxResponse(success=False, error="Manager 'search' not found")
-
         try:
-            loop = asyncio.get_running_loop()
+            client = await self._get_client()
+            manager = getattr(client, 'search', None)
+            if manager is None:
+                return BoxResponse(success=False, error="Manager 'search' not found")
             # Add kwargs to parameters if provided
             if kwargs:
                 # Handle additional parameters from kwargs
                 pass
-            response = await loop.run_in_executor(None, contextvars.copy_context().run, lambda: manager.search_for_content(query, limit=limit, offset=offset, scope=scope, file_extensions=file_extensions, created_at_range=created_at_range, updated_at_range=updated_at_range, size_range=size_range, owner_user_ids=owner_user_ids, ancestor_folder_ids=ancestor_folder_ids, content_types=content_types, type=type, trash_content=trash_content, mdfilters=mdfilters))
+            # The SDK takes every argument by keyword, and its enums for scope and type.
+            response = await self._run(lambda: manager.search_for_content(
+                query=query, limit=limit, offset=offset, scope=SearchForContentScope(scope) if scope else None,
+                file_extensions=file_extensions, created_at_range=created_at_range, updated_at_range=updated_at_range,
+                size_range=size_range, owner_user_ids=owner_user_ids, ancestor_folder_ids=ancestor_folder_ids,
+                content_types=content_types, type=SearchForContentType(type) if type else None,
+                trash_content=trash_content, mdfilters=mdfilters, fields=fields.split(",") if fields else None,
+            ))
             return BoxResponse(success=True, data=response)
         except Exception as e:
-            return BoxResponse(success=False, error=_error_text(e))
+            return _failure(e)
 
     async def uploads_upload_file(self, attributes: UploadFileAttributes, file: BinaryIO, **kwargs) -> BoxResponse:
         """Upload a file
@@ -3870,21 +3890,19 @@ class BoxDataSource:
         Returns:
             BoxResponse: SDK response
         """
-        client = await self._get_client()
-        manager = getattr(client, 'uploads', None)
-        if manager is None:
-            return BoxResponse(success=False, error="Manager 'uploads' not found")
-
         try:
-            loop = asyncio.get_running_loop()
+            client = await self._get_client()
+            manager = getattr(client, 'uploads', None)
+            if manager is None:
+                return BoxResponse(success=False, error="Manager 'uploads' not found")
             # Add kwargs to parameters if provided
             if kwargs:
                 # Handle additional parameters from kwargs
                 pass
-            response = await loop.run_in_executor(None, contextvars.copy_context().run, lambda: manager.upload_file(attributes, file))
+            response = await self._run(lambda: manager.upload_file(attributes, file))
             return BoxResponse(success=True, data=response)
         except Exception as e:
-            return BoxResponse(success=False, error=_error_text(e))
+            return _failure(e)
 
     async def uploads_upload_file_version(self, file_id: str, file: BinaryIO, **kwargs) -> BoxResponse:
         """Upload a new version of a file
@@ -3899,21 +3917,19 @@ class BoxDataSource:
         Returns:
             BoxResponse: SDK response
         """
-        client = await self._get_client()
-        manager = getattr(client, 'uploads', None)
-        if manager is None:
-            return BoxResponse(success=False, error="Manager 'uploads' not found")
-
         try:
-            loop = asyncio.get_running_loop()
+            client = await self._get_client()
+            manager = getattr(client, 'uploads', None)
+            if manager is None:
+                return BoxResponse(success=False, error="Manager 'uploads' not found")
             # Add kwargs to parameters if provided
             if kwargs:
                 # Handle additional parameters from kwargs
                 pass
-            response = await loop.run_in_executor(None, contextvars.copy_context().run, lambda: manager.upload_file_version(file_id, file))
+            response = await self._run(lambda: manager.upload_file_version(file_id, file))
             return BoxResponse(success=True, data=response)
         except Exception as e:
-            return BoxResponse(success=False, error=_error_text(e))
+            return _failure(e)
 
     async def uploads_preflight_file_upload_check(self, name: str, size: int, parent: PreflightFileUploadCheckParent, **kwargs) -> BoxResponse:
         """Check if file can be uploaded
@@ -3929,21 +3945,19 @@ class BoxDataSource:
         Returns:
             BoxResponse: SDK response
         """
-        client = await self._get_client()
-        manager = getattr(client, 'uploads', None)
-        if manager is None:
-            return BoxResponse(success=False, error="Manager 'uploads' not found")
-
         try:
-            loop = asyncio.get_running_loop()
+            client = await self._get_client()
+            manager = getattr(client, 'uploads', None)
+            if manager is None:
+                return BoxResponse(success=False, error="Manager 'uploads' not found")
             # Add kwargs to parameters if provided
             if kwargs:
                 # Handle additional parameters from kwargs
                 pass
-            response = await loop.run_in_executor(None, contextvars.copy_context().run, lambda: manager.preflight_file_upload_check(name, size, parent))
+            response = await self._run(lambda: manager.preflight_file_upload_check(name, size, parent))
             return BoxResponse(success=True, data=response)
         except Exception as e:
-            return BoxResponse(success=False, error=_error_text(e))
+            return _failure(e)
 
     async def uploads_create_upload_session(self, folder_id: str, file_size: int, file_name: str, **kwargs) -> BoxResponse:
         """Create an upload session for large files
@@ -3959,21 +3973,19 @@ class BoxDataSource:
         Returns:
             BoxResponse: SDK response
         """
-        client = await self._get_client()
-        manager = getattr(client, 'uploads', None)
-        if manager is None:
-            return BoxResponse(success=False, error="Manager 'uploads' not found")
-
         try:
-            loop = asyncio.get_running_loop()
+            client = await self._get_client()
+            manager = getattr(client, 'uploads', None)
+            if manager is None:
+                return BoxResponse(success=False, error="Manager 'uploads' not found")
             # Add kwargs to parameters if provided
             if kwargs:
                 # Handle additional parameters from kwargs
                 pass
-            response = await loop.run_in_executor(None, contextvars.copy_context().run, lambda: manager.create_upload_session(folder_id, file_size, file_name))
+            response = await self._run(lambda: manager.create_upload_session(folder_id, file_size, file_name))
             return BoxResponse(success=True, data=response)
         except Exception as e:
-            return BoxResponse(success=False, error=_error_text(e))
+            return _failure(e)
 
     async def uploads_upload_part(self, upload_session_id: str, part_data: bytes, **kwargs) -> BoxResponse:
         """Upload a part for chunked upload
@@ -3988,21 +4000,19 @@ class BoxDataSource:
         Returns:
             BoxResponse: SDK response
         """
-        client = await self._get_client()
-        manager = getattr(client, 'uploads', None)
-        if manager is None:
-            return BoxResponse(success=False, error="Manager 'uploads' not found")
-
         try:
-            loop = asyncio.get_running_loop()
+            client = await self._get_client()
+            manager = getattr(client, 'uploads', None)
+            if manager is None:
+                return BoxResponse(success=False, error="Manager 'uploads' not found")
             # Add kwargs to parameters if provided
             if kwargs:
                 # Handle additional parameters from kwargs
                 pass
-            response = await loop.run_in_executor(None, contextvars.copy_context().run, lambda: manager.upload_part(upload_session_id, part_data))
+            response = await self._run(lambda: manager.upload_part(upload_session_id, part_data))
             return BoxResponse(success=True, data=response)
         except Exception as e:
-            return BoxResponse(success=False, error=_error_text(e))
+            return _failure(e)
 
     async def uploads_commit_upload_session(self, upload_session_id: str, parts: List[Dict], **kwargs) -> BoxResponse:
         """Commit an upload session
@@ -4017,21 +4027,19 @@ class BoxDataSource:
         Returns:
             BoxResponse: SDK response
         """
-        client = await self._get_client()
-        manager = getattr(client, 'uploads', None)
-        if manager is None:
-            return BoxResponse(success=False, error="Manager 'uploads' not found")
-
         try:
-            loop = asyncio.get_running_loop()
+            client = await self._get_client()
+            manager = getattr(client, 'uploads', None)
+            if manager is None:
+                return BoxResponse(success=False, error="Manager 'uploads' not found")
             # Add kwargs to parameters if provided
             if kwargs:
                 # Handle additional parameters from kwargs
                 pass
-            response = await loop.run_in_executor(None, contextvars.copy_context().run, lambda: manager.commit_upload_session(upload_session_id, parts))
+            response = await self._run(lambda: manager.commit_upload_session(upload_session_id, parts))
             return BoxResponse(success=True, data=response)
         except Exception as e:
-            return BoxResponse(success=False, error=_error_text(e))
+            return _failure(e)
 
     async def uploads_abort_upload_session(self, upload_session_id: str, **kwargs) -> BoxResponse:
         """Abort an upload session
@@ -4045,21 +4053,19 @@ class BoxDataSource:
         Returns:
             BoxResponse: SDK response
         """
-        client = await self._get_client()
-        manager = getattr(client, 'uploads', None)
-        if manager is None:
-            return BoxResponse(success=False, error="Manager 'uploads' not found")
-
         try:
-            loop = asyncio.get_running_loop()
+            client = await self._get_client()
+            manager = getattr(client, 'uploads', None)
+            if manager is None:
+                return BoxResponse(success=False, error="Manager 'uploads' not found")
             # Add kwargs to parameters if provided
             if kwargs:
                 # Handle additional parameters from kwargs
                 pass
-            response = await loop.run_in_executor(None, contextvars.copy_context().run, lambda: manager.abort_upload_session(upload_session_id))
+            response = await self._run(lambda: manager.abort_upload_session(upload_session_id))
             return BoxResponse(success=True, data=response)
         except Exception as e:
-            return BoxResponse(success=False, error=_error_text(e))
+            return _failure(e)
 
     async def get_client(self) -> BoxClient:
         """Get the underlying Box client."""
@@ -4102,59 +4108,44 @@ class BoxDataSource:
         """Get the root folder."""
         try:
             client = await self._get_client()
-            response = await asyncio.get_running_loop().run_in_executor(
-                None,
-                contextvars.copy_context().run, lambda: client.folders.get_folder_by_id("0")
-            )
+            response = await self._run(lambda: client.folders.get_folder_by_id("0"))
             return BoxResponse(success=True, data=response)
         except Exception as e:
-            return BoxResponse(success=False, error=_error_text(e))
+            return _failure(e)
 
     async def get_folder_by_id(self, folder_id: str) -> BoxResponse:
         """Get folder by ID."""
         try:
             client = await self._get_client()
-            response = await asyncio.get_running_loop().run_in_executor(
-                None,
-                contextvars.copy_context().run, lambda: client.folders.get_folder_by_id(folder_id)
-            )
+            response = await self._run(lambda: client.folders.get_folder_by_id(folder_id))
             return BoxResponse(success=True, data=response)
         except Exception as e:
-            return BoxResponse(success=False, error=_error_text(e))
+            return _failure(e)
 
     async def get_file_by_id(self, file_id: str) -> BoxResponse:
         """Get file by ID."""
         try:
             client = await self._get_client()
-            response = await asyncio.get_running_loop().run_in_executor(
-                None,
-                contextvars.copy_context().run, lambda: client.files.get_file_by_id(file_id)
-            )
+            response = await self._run(lambda: client.files.get_file_by_id(file_id))
             return BoxResponse(success=True, data=response)
         except Exception as e:
-            return BoxResponse(success=False, error=_error_text(e))
+            return _failure(e)
 
     async def get_current_user(self) -> BoxResponse:
         """Get current authenticated user."""
         try:
             client = await self._get_client()
-            response = await asyncio.get_running_loop().run_in_executor(
-                None,
-                contextvars.copy_context().run, lambda: client.users.get_user_me()
-            )
+            response = await self._run(lambda: client.users.get_user_me())
             return BoxResponse(success=True, data=response)
         except Exception as e:
-            return BoxResponse(success=False, error=_error_text(e))
+            return _failure(e)
 
     # Enterprise Administration Methods
     async def get_enterprise_info(self) -> BoxResponse:
         """Get enterprise information."""
         try:
             client = await self._get_client()
-            user = await asyncio.get_running_loop().run_in_executor(
-                None,
-                contextvars.copy_context().run, lambda: client.users.get_user_me()
-            )
+            user = await self._run(lambda: client.users.get_user_me())
             return BoxResponse(success=True, data={"enterprise": getattr(user, 'enterprise', None)})
         except Exception as e:
-            return BoxResponse(success=False, error=_error_text(e))
+            return _failure(e)

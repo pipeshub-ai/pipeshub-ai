@@ -26,6 +26,7 @@ import pytest
 import app.utils.logger as L
 from app.utils.logger import TEXT_FORMAT, JsonFormatter, TextFormatter, create_logger
 from app.utils.request_context import reset_context, set_context
+from tests.support.edition_defaults import JSON_LOG_LEVEL
 
 if TYPE_CHECKING:
     from collections.abc import Iterator
@@ -40,6 +41,9 @@ def logging_state(monkeypatch: pytest.MonkeyPatch) -> Iterator[None]:
     root = logging.getLogger()
     loggers = [root, *(lg for lg in logging.Logger.manager.loggerDict.values() if isinstance(lg, logging.Logger))]
     levels = {lg: lg.level for lg in loggers}
+    # Put back with Logger.setLevel as it is now: a test may replace it, and monkeypatch undoes that only after this
+    # fixture's teardown, so levels set through the replacement would stay as the test left them.
+    set_level = logging.Logger.setLevel
     handlers = root.handlers[:]
     synced, services = dict(L._synced), set(L._SERVICE_LOGGERS)
     for name in ("LOG_LEVEL", "LOG_LEVELS", "LOG_FORMAT", "DATA_STORE"):
@@ -55,7 +59,7 @@ def logging_state(monkeypatch: pytest.MonkeyPatch) -> Iterator[None]:
     for lg in [root, *(lg for lg in logging.Logger.manager.loggerDict.values() if isinstance(lg, logging.Logger))]:
         level = levels.get(lg, logging.NOTSET)
         if lg.level != level:
-            lg.setLevel(level)
+            set_level(lg, level)
     # A level left set (say by a setLevel patch still in place) slows every later test in this worker that logs.
     assert {lg.name: lg.level for lg in levels if lg.level != levels[lg]} == {}
     L._synced.clear()
@@ -598,7 +602,8 @@ class TestJson:
                            LOG_FORMAT="json"))
         lines = [json.loads(line) for line in out.splitlines()]
         assert [line["message"] for line in lines] == ["m1", "m2 password=[REDACTED]", "m3"]
-        assert lines[0]["record_id"] == "r1" and lines[1]["level"] == "warning"
+        level_field, warning = JSON_LOG_LEVEL
+        assert lines[0]["record_id"] == "r1" and lines[1][level_field] == warning
         assert "ZeroDivisionError" in lines[2]["stack"]
 
     def test_unicode_under_c_locale_has_no_logging_error(self) -> None:

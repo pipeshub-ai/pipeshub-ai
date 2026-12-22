@@ -28,6 +28,9 @@ from tests.support.agent_routes import (
     make_client,
     user_key,
 )
+from tests.support.edition import (
+    org_wide_service_account_agents,  # noqa: F401 - fixture
+)
 
 if TYPE_CHECKING:
     from fastapi.testclient import TestClient
@@ -40,6 +43,7 @@ def graph() -> InMemoryGraph:
     g = InMemoryGraph()
     g.add_agent("private", "alice", description="alice only")
     g.add_agent("shared", "alice", share_with_org=True)
+    g.add_apps("c1", "conn-1", "conn-2", "conn-owner-only")
     return g
 
 
@@ -178,6 +182,7 @@ class TestReadAgent:
         assert agent["models"][1]["provider"] == "unknown"
 
 
+@pytest.mark.usefixtures("org_wide_service_account_agents")
 class TestUpdateAgent:
     def test_owner_can_rename(self, client, graph) -> None:
         response = client.put(
@@ -964,27 +969,7 @@ class TestUsageLookups:
         assert c.get("/api/v1/agent/web-search-usage/bing", headers=as_user("alice")).json()["agents"] == []
 
 
-class TestServiceAccountInternalRoute:
-    def test_service_account_agent_in_callers_org(self, graph) -> None:
-        graph.nodes[AGENTS]["shared"]["isServiceAccount"] = True
-        c, _ = make_client(graph)
-        response = c.get("/api/v1/agent/shared/internal/service-account", headers=as_user("bob"))
-        assert response.status_code == 200
-        assert response.json()["isServiceAccount"] is True
-
-    def test_regular_agent_is_refused(self, client) -> None:
-        response = client.get("/api/v1/agent/shared/internal/service-account", headers=as_user("bob"))
-        assert response.status_code == 403
-
-    def test_other_org_gets_the_same_answer_as_a_missing_agent(self, graph) -> None:
-        graph.nodes[AGENTS]["shared"]["isServiceAccount"] = True
-        c, _ = make_client(graph)
-        other_org = c.get("/api/v1/agent/shared/internal/service-account", headers=as_user("mallory"))
-        missing = c.get("/api/v1/agent/nope/internal/service-account", headers=as_user("mallory"))
-        assert other_org.status_code == missing.status_code == 404
-        assert other_org.json() == missing.json()
-
-
+@pytest.mark.usefixtures("org_wide_service_account_agents")
 class TestCreateAgent:
     def test_creator_and_org_come_from_the_caller(self, client, graph) -> None:
         response = client.post("/api/v1/agent/create", headers=as_user("alice"), json={

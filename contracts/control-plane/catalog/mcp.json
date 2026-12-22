@@ -2729,6 +2729,93 @@
     },
     {
       "schemaVersion": 1,
+      "ref": "mcp:pipeshub/smartlead@c.267d97a5d9b4",
+      "kind": "mcp",
+      "publisher": "pipeshub",
+      "name": "smartlead",
+      "version": "c.267d97a5d9b4",
+      "orgId": null,
+      "provenance": "release",
+      "source": {
+        "type": "release"
+      },
+      "display": {
+        "name": "Smartlead",
+        "description": "Manage cold email campaigns, leads, mailboxes, inbox replies, and analytics.",
+        "icon": "/icons/connectors/smartlead.png",
+        "categories": [
+          "email",
+          "campaigns",
+          "sales",
+          "outreach",
+          "deliverability"
+        ],
+        "hidden": false
+      },
+      "riskClass": "write-external",
+      "configSchema": {
+        "transport": "streamable_http",
+        "defaultAuthMode": "oauth",
+        "supportedAuthModes": [
+          "oauth",
+          "api_token"
+        ],
+        "command": null,
+        "args": [],
+        "requiredEnv": [],
+        "optionalEnv": [],
+        "defaultUrl": "https://mcp.smartlead.ai/mcp",
+        "urlEditable": false,
+        "requireOauthClient": false,
+        "authorizationUrl": "https://app.smartlead.ai/oauth/authorize",
+        "tokenUrl": "https://server.smartlead.ai/api/mcp-oauth/token",
+        "defaultScopes": [],
+        "authorizationParams": {},
+        "clientSecretPrefix": null,
+        "supportsDcr": true,
+        "documentationUrl": "https://api.smartlead.ai/mcp/overview",
+        "authHint": {
+          "label": "API Key",
+          "placeholder": "Enter your Smartlead API key",
+          "helpText": "Find your API key in Smartlead under Settings > API Keys. To sign in without an API key, choose OAuth."
+        },
+        "category": "sales",
+        "capabilities": [
+          "Manage cold email campaigns",
+          "Manage leads and mailboxes",
+          "Review inbox replies and analytics"
+        ],
+        "readOnly": false,
+        "replacedBy": null
+      },
+      "credentialRequirements": [
+        {
+          "mode": "oauth",
+          "owners": [
+            "agent",
+            "user"
+          ],
+          "provider": "smartlead"
+        },
+        {
+          "mode": "api_token",
+          "owners": [
+            "agent",
+            "user"
+          ],
+          "provider": null
+        }
+      ],
+      "descriptors": {
+        "kind": "tool",
+        "items": []
+      },
+      "descriptorSetDigest": "sha256:44136fa355b3678a1146ad16f7e8649e94fb4fc21fe77e8310c060f61caaff8a",
+      "deprecated": false,
+      "createdAt": 0
+    },
+    {
+      "schemaVersion": 1,
       "ref": "mcp:pipeshub/stripe@c.1278719883fe",
       "kind": "mcp",
       "publisher": "pipeshub",
@@ -2805,6 +2892,77 @@
             "user"
           ],
           "provider": "stripe"
+        }
+      ],
+      "descriptors": {
+        "kind": "tool",
+        "items": []
+      },
+      "descriptorSetDigest": "sha256:44136fa355b3678a1146ad16f7e8649e94fb4fc21fe77e8310c060f61caaff8a",
+      "deprecated": false,
+      "createdAt": 0
+    },
+    {
+      "schemaVersion": 1,
+      "ref": "mcp:pipeshub/todoist@c.84e5b19ffe80",
+      "kind": "mcp",
+      "publisher": "pipeshub",
+      "name": "todoist",
+      "version": "c.84e5b19ffe80",
+      "orgId": null,
+      "provenance": "release",
+      "source": {
+        "type": "release"
+      },
+      "display": {
+        "name": "Todoist",
+        "description": "Tasks and projects in Todoist.",
+        "icon": "/icons/connectors/todoist.svg",
+        "categories": [
+          "tasks",
+          "productivity"
+        ],
+        "hidden": false
+      },
+      "riskClass": "write-external",
+      "configSchema": {
+        "transport": "streamable_http",
+        "defaultAuthMode": "oauth",
+        "supportedAuthModes": [
+          "oauth"
+        ],
+        "command": null,
+        "args": [],
+        "requiredEnv": [],
+        "optionalEnv": [],
+        "defaultUrl": "https://ai.todoist.net/mcp",
+        "urlEditable": false,
+        "requireOauthClient": false,
+        "authorizationUrl": "https://todoist.com/oauth/authorize",
+        "tokenUrl": "https://todoist.com/oauth/access_token",
+        "defaultScopes": [],
+        "authorizationParams": {},
+        "clientSecretPrefix": null,
+        "supportsDcr": true,
+        "documentationUrl": "https://github.com/Doist/todoist-mcp",
+        "authHint": null,
+        "category": "projects",
+        "capabilities": [
+          "Find tasks",
+          "Create and update tasks",
+          "Manage projects"
+        ],
+        "readOnly": false,
+        "replacedBy": null
+      },
+      "credentialRequirements": [
+        {
+          "mode": "oauth",
+          "owners": [
+            "agent",
+            "user"
+          ],
+          "provider": "todoist"
         }
       ],
       "descriptors": {

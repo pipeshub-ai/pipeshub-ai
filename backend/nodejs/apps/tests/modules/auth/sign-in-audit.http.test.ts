@@ -131,6 +131,13 @@ describe('the check that a log does not quote a token segment', () => {
 
 describe('auth audit lines (HTTP)', function () {
   this.timeout(20000);
+
+  // Sign out tells the person's live sockets through the notification module, which the app loads at boot. Loaded once
+  // here, so its first compile (seconds under ts-node) is not paid inside a request's 5 s limit.
+  before(async function () {
+    this.timeout(120000);
+    await import('../../../src/modules/notification/container/notification.container');
+  });
   useCommunitySignInLists();
 
   let server: Server;
@@ -288,6 +295,8 @@ describe('auth audit lines (HTTP)', function () {
   }
 
   beforeEach(async () => {
+    // Email is set up here; its own tests cover the refusal when it is not.
+    sinon.stub(UserAccountController.prototype as unknown as { assertSignInEmailReady: () => Promise<void> }, 'assertSignInEmailReady').resolves()
     records = [];
     otpCodes = [];
     steps = [['password', 'otp', 'google', 'microsoft']];
@@ -358,8 +367,10 @@ describe('auth audit lines (HTTP)', function () {
       record: async (a: Rec) => { if (a.activityType === 'PASSWORD CHANGED') lastPasswordChange = new Date(Date.now() + 1000); },
       latestSessionEnding: async () => sessionEnding,
       latestPasswordChange: async () => (lastPasswordChange ? { createdAt: lastPasswordChange } : null),
+      listSessionEndingSince: async () => [],
     } as any);
     sinon.stub(orgRepo, 'getOrgRepository').returns({
+      isActive: async () => true,
       getFirstLive: async () => ({ _id: orgId, shortName: 'Acme' }),
       getLive: async () => ({ _id: orgId, shortName: 'Acme' }),
     } as any);

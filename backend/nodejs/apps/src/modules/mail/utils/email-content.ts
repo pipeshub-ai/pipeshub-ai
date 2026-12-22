@@ -12,7 +12,9 @@ import {
   isSandboxCapacityAlertData,
   joinRequestDecision,
   joinRequestNotify,
+  licenseGraceReminder,
   loginWithOTPRequest,
+  notification,
   orgEmailVerification,
   resetEmail,
   resetPassword,
@@ -22,6 +24,22 @@ import {
   supportRequest,
   suspiciousLoginAttempt,
 } from './emailTemplates';
+
+/** Renders one template's data; throws when the data has the wrong shape. */
+export type EmailTemplateRenderer = (
+  templateData: Record<string, unknown>,
+) => string;
+
+const extraTemplates = new Map<string, EmailTemplateRenderer>();
+
+/** Adds template types `getEmailContent` renders besides its own. */
+export function useEmailTemplates(
+  renderers: Readonly<Record<string, EmailTemplateRenderer>>,
+): void {
+  for (const [type, render] of Object.entries(renderers)) {
+    extraTemplates.set(type, render);
+  }
+}
 
 /** Renders a template by type. Throws for an unknown type — a caller bug. */
 export function getEmailContent(
@@ -45,12 +63,9 @@ export function getEmailContent(
       return resetEmail(templateData);
 
     case EmailTemplateType.EmailChangeNotice:
-      // The notice names the person and the new address; a caller that
-      // omits either would render a blank where a reader expects a fact.
+      // A notice without the new address would not say what is changing.
       if (!isEmailChangeNoticeData(templateData)) {
-        throw new BadRequestError(
-          'emailChangeNotice requires name, orgName and newEmail',
-        );
+        throw new BadRequestError('emailChangeNotice requires newEmail');
       }
       return emailChangeNotice(templateData);
 
@@ -82,6 +97,12 @@ export function getEmailContent(
     case EmailTemplateType.ConnectorAccountConnect as string:
       return connectorAccountConnect(templateData);
 
+    case EmailTemplateType.LicenseGraceReminder as string:
+      return licenseGraceReminder(templateData);
+    // eslint-disable-next-line @typescript-eslint/no-unsafe-enum-comparison -- like every other case here
+    case EmailTemplateType.Notification:
+      return notification(templateData);
+
     // `as string`: the type is a plain string here, as for every case above.
     case EmailTemplateType.SupportRequest as string:
       return supportRequest(templateData);
@@ -92,8 +113,13 @@ export function getEmailContent(
     case EmailTemplateType.FeedbackCopy as string:
       return feedbackCopy(templateData);
 
-    default:
+    default: {
+      const render = extraTemplates.get(emailTemplateType);
+      if (typeof render === 'function') {
+        return render(templateData);
+      }
       throw 'Unknown Template';
+    }
   }
 }
 

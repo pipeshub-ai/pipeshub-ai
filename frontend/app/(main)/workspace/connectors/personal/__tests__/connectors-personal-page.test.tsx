@@ -143,6 +143,20 @@ describe('Personal connectors page', () => {
     await waitFor(() => expect(toastTitles()).toContain('Failed to load connectors'));
   });
 
+  it("puts the server's reason and reference under the failure's title", async () => {
+    const refused = { type: 'AUTHORIZATION_ERROR', message: 'Personal connectors are turned off for your role', statusCode: 403, requestId: 'req-p1' };
+    api.getRegistryConnectors.mockRejectedValue(refused);
+    api.getActiveConnectors.mockRejectedValue(refused);
+    renderInTheme(<PersonalConnectorsPage />);
+
+    await waitFor(() =>
+      expect(toasts().map((t) => [t.title, t.description])).toContainEqual([
+        'Failed to load connectors',
+        'Personal connectors are turned off for your role. Reference: req-p1',
+      ])
+    );
+  });
+
   it('turns sync on for one of the member’s instances', async () => {
     const instance = makeInstance({ type: 'Gmail', name: 'Work mail', isActive: false, scope: 'personal' });
     nav.params = new URLSearchParams('connectorType=Gmail');
@@ -156,6 +170,33 @@ describe('Personal connectors page', () => {
 
     await waitFor(() => expect(api.toggleConnector).toHaveBeenCalledWith('conn-1', 'sync', true, undefined));
     await waitFor(() => expect(toastTitles()).toContain('Sync is on for Work mail'));
+  });
+
+  it('says why the lists did not refresh after sync is turned on, and keeps the list that did', async () => {
+    const instance = makeInstance({ type: 'Gmail', name: 'Work mail', isActive: false, scope: 'personal' });
+    nav.params = new URLSearchParams('connectorType=Gmail');
+    api.getActiveConnectors.mockResolvedValue({ connectors: [instance] });
+    api.getConnectorInstance.mockResolvedValue({ ...instance, isActive: true });
+    renderInTheme(<PersonalConnectorsPage />);
+    const toggle = await screen.findByRole('switch');
+    await waitFor(() => expect(toggle.hasAttribute('disabled')).toBe(false));
+    api.getActiveConnectors.mockRejectedValue({
+      type: 'AUTHORIZATION_ERROR',
+      message: 'Your access to connectors was removed',
+      statusCode: 403,
+      requestId: 'req-l1',
+    });
+    api.getRegistryConnectors.mockClear();
+
+    fireEvent.click(toggle);
+
+    await waitFor(() =>
+      expect(toasts().map((t) => [t.title, t.description])).toContainEqual([
+        'Failed to refresh connector instances',
+        'Your access to connectors was removed. Reference: req-l1',
+      ])
+    );
+    expect(api.getRegistryConnectors).toHaveBeenCalledWith('personal');
   });
 
   it('re-reads the connector after a failed toggle so the switch shows the real state', async () => {

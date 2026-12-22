@@ -30,6 +30,8 @@ import {
   redactCredentialTemplates,
   CREDENTIAL_HEADER_HINT,
   isCredentialHeaderName,
+  smtpHostMovedWithSavedLogin,
+  webSearchBaseUrlMovedWithSavedKey,
 } from '../../../../src/modules/configuration_manager/utils/maskConfigSecrets'
 
 const strip = (entry: unknown) => stripAiModelSecrets(entry as any) as any
@@ -192,6 +194,44 @@ describe('maskConfigSecrets', () => {
     })
   })
 
+  // `configuration.rateLimit` is a setting, not a secret: GET shows it, and an update that leaves it out keeps it.
+  describe('rateLimit', () => {
+    const limit = { requestsPerMinute: 3000, tokensPerMinute: 1000000 }
+
+    it('is returned by GET as stored, beside the other public keys and never a credential', () => {
+      const entry = { provider: 'openAI', configuration: { model: 'e', apiKey: 'sk-secret', rateLimit: limit } }
+      expect(strip(entry).configuration).to.deep.equal({ model: 'e', rateLimit: limit })
+    })
+
+    it('is returned as null when it was cleared, and left out when it was never stored', () => {
+      expect(strip({ provider: 'p', configuration: { model: 'e', rateLimit: null } }).configuration).to.deep.equal({
+        model: 'e',
+        rateLimit: null,
+      })
+      expect(strip({ provider: 'p', configuration: { model: 'e' } }).configuration).to.not.have.property('rateLimit')
+    })
+
+    it('returns a malformed stored value as stored (the next valid save replaces it)', () => {
+      const entry = { provider: 'p', configuration: { model: 'e', rateLimit: 'fast' } }
+      expect(strip(entry).configuration.rateLimit).to.equal('fast')
+    })
+
+    it('is kept by the merge when the update leaves it out', () => {
+      expect(mergeAiModelCredentials<Record<string, unknown>>({ model: 'e2' }, { model: 'e', rateLimit: limit }).rateLimit).to.deep.equal(limit)
+    })
+
+    it('is cleared by null, and replaced as a whole by an object (a sub-key left out is gone)', () => {
+      expect(mergeAiModelCredentials({ rateLimit: null }, { rateLimit: limit }).rateLimit).to.equal(null)
+      expect(
+        mergeAiModelCredentials({ rateLimit: { requestsPerMinute: 5000 } }, { rateLimit: limit }).rateLimit,
+      ).to.deep.equal({ requestsPerMinute: 5000 })
+    })
+
+    it('is on the public allowlist, which the batch route also reads per model', () => {
+      expect(AI_PUBLIC_CONFIG_KEYS).to.include('rateLimit')
+    })
+  })
+
   describe('maskSmtpConfig', () => {
     it('should mask SMTP secret fields', () => {
       const result = maskSmtpConfig({ host: 'smtp.ex.com', port: 587, username: 'u', password: 'p', fromEmail: 'f' })
@@ -291,6 +331,22 @@ describe('maskConfigSecrets', () => {
     it('should keep new apiKey', () => {
       expect(mergeWebSearchProviderPlaceholders({ apiKey: 'new' }, { apiKey: 'old' }).apiKey).to.equal('new')
     })
+    it('restores a masked baseUrl from existing, and drops it when none was saved', () => {
+      expect(
+        mergeWebSearchProviderPlaceholders(
+          { apiKey: CONFIG_SECRET_PLACEHOLDER, baseUrl: CONFIG_SECRET_PLACEHOLDER },
+          { apiKey: 'real', baseUrl: 'https://search.example.com' },
+        ).baseUrl,
+      ).to.equal('https://search.example.com')
+      expect(
+        mergeWebSearchProviderPlaceholders({ baseUrl: CONFIG_SECRET_PLACEHOLDER }, { apiKey: 'real' }),
+      ).to.not.have.property('baseUrl')
+    })
+    it('keeps a typed baseUrl', () => {
+      expect(
+        mergeWebSearchProviderPlaceholders({ baseUrl: 'https://new.example.net' }, { baseUrl: 'https://search.example.com' }).baseUrl,
+      ).to.equal('https://new.example.net')
+    })
     it('should return incoming when existing is null', () => {
       expect(mergeWebSearchProviderPlaceholders({ apiKey: CONFIG_SECRET_PLACEHOLDER }, null).apiKey).to.equal(CONFIG_SECRET_PLACEHOLDER)
     })
@@ -373,6 +429,32 @@ describe('aiModelDestinationChanged', () => {
       aiModelDestinationChanged({ endpoint: 'http://host.docker.internal:11434' }, { endpoint: 'https://a.test' }, 'ollama'),
     ).to.equal(true)
     expect(aiModelDestinationChanged({ baseUrl: 'http://host.docker.internal:11434' }, {}, 'ollama')).to.equal(true)
+  })
+})
+
+describe('Bedrock endpoint_url is a destination', () => {
+  const vpce = 'https://vpce-0a1.bedrock-runtime.eu-west-1.vpce.amazonaws.com'
+
+  it('counts a new, moved or cleared endpoint_url as a changed destination', () => {
+    expect(aiModelDestinationChanged({ endpoint_url: vpce }, {}, 'bedrock')).to.equal(true)
+    expect(aiModelDestinationChanged({ endpoint_url: 'https://evil.test' }, { endpoint_url: vpce }, 'bedrock')).to.equal(true)
+    expect(aiModelDestinationChanged({ endpoint_url: '' }, { endpoint_url: vpce }, 'bedrock')).to.equal(true)
+    expect(aiModelDestinationChanged({ endpoint_url: null }, { endpoint_url: vpce }, 'bedrock')).to.equal(true)
+  })
+
+  it('keeps the destination when endpoint_url is omitted, repeated or blank over blank', () => {
+    expect(aiModelDestinationChanged({ model: 'm' }, { endpoint_url: vpce }, 'bedrock')).to.equal(false)
+    expect(aiModelDestinationChanged({ endpoint_url: `${vpce}/` }, { endpoint_url: vpce }, 'bedrock')).to.equal(false)
+    expect(aiModelDestinationChanged({ endpoint_url: '' }, {}, 'bedrock')).to.equal(false)
+  })
+
+  it('refuses a connection-wide secret across models on different endpoint_urls', () => {
+    const member = (modelKey: string, endpoint_url?: string) => ({
+      modelType: 'llm',
+      entry: { provider: 'bedrock', modelKey, configuration: { model: 'm', ...(endpoint_url ? { endpoint_url } : {}) } } as any,
+    })
+    expect(connectionEndpointsDifferBody([member('a'), member('b', vpce)])?.error_code).to.equal('credential_reentry_required')
+    expect(connectionEndpointsDifferBody([member('a', vpce), member('b', vpce)])).to.equal(null)
   })
 })
 
@@ -487,5 +569,37 @@ describe('withoutForwardingCredentials', () => {
 
   it('leaves a model without forwarding settings alone', () => {
     expect(withoutForwardingCredentials({ apiKey: 'a' })).to.deep.equal({ apiKey: 'a' })
+  })
+})
+
+describe('a kept secret and the address it goes to', () => {
+  const P = CONFIG_SECRET_PLACEHOLDER
+  const smtp = { host: 'smtp.example.com', port: 587, username: 'u', password: 'p' }
+
+  it('counts a new SMTP port as a move, since the port also picks TLS', () => {
+    expect(smtpHostMovedWithSavedLogin({ ...smtp, port: 25, password: P }, smtp)).to.equal(true)
+    expect(smtpHostMovedWithSavedLogin({ ...smtp, host: P, port: 465, username: P }, smtp)).to.equal(true)
+    expect(smtpHostMovedWithSavedLogin({ ...smtp, password: P }, smtp)).to.equal(false)
+  })
+
+  it('reads a trailing dot as the same SMTP host', () => {
+    expect(smtpHostMovedWithSavedLogin({ ...smtp, host: 'SMTP.example.com.', password: P }, smtp)).to.equal(false)
+  })
+
+  const searx = { apiKey: 'k', baseUrl: 'https://search.example.com' }
+  const moved = (baseUrl: unknown, existing: Record<string, unknown> = searx, provider = 'searxng') =>
+    webSearchBaseUrlMovedWithSavedKey({ apiKey: P, baseUrl }, existing, provider, provider)
+
+  it('reads an explicit default port and a trailing dot as the same address', () => {
+    expect(moved('https://search.example.com:443/')).to.equal(false)
+    expect(moved('https://search.example.com./')).to.equal(false)
+    expect(moved('https://search.example.com:8443')).to.equal(true)
+  })
+
+  it("reads a blank saved address as the provider's default", () => {
+    const cloud = { apiKey: 'k' }
+    expect(moved('https://api.firecrawl.dev', cloud, 'firecrawl')).to.equal(false)
+    expect(moved(undefined, { apiKey: 'k', baseUrl: 'https://api.firecrawl.dev' }, 'firecrawl')).to.equal(false)
+    expect(moved('https://other.example.net', cloud, 'firecrawl')).to.equal(true)
   })
 })

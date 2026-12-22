@@ -361,6 +361,7 @@ DEGRADED_SERVICES = ("toxiproxy", "redis-replica", "neo4j", "qdrant")
 def start_rig(broker: str, out: Path) -> Rig:
     """The `degraded` profile up, a proxy per dependency, the fakes, and a Node reaching Mongo and Redis through toxiproxy."""
     ports = Ports(stack.DEGRADED_BASE)
+    stack.pull("--profile", "degraded", services=DEGRADED_SERVICES)
     stack.compose("--profile", "degraded", "up", "-d", "--wait", "--wait-timeout", "240", *DEGRADED_SERVICES)
     toxi = Toxiproxy(ports.toxiproxy)
     stack.wait_for(toxi.ready, 60, "toxiproxy's API")

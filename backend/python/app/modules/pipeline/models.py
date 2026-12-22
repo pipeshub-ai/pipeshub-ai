@@ -145,6 +145,9 @@ class StageJob(BaseModel):
     not_before_ms: int = Field(default=0, ge=0)
     # Run even when the stored fingerprint matches.
     force: bool = False
+    # The indexing request that led to this job asked that its outcome be reported (``recordEvents``). Not kept in the
+    # stage state, so a job the sweep publishes again does not carry it.
+    record_events: bool = False
     # Content facts of the revision, so successors' ``applies`` needs no content read.
     mime_type: str | None = None
     text_digest: str
@@ -211,6 +214,7 @@ class StageJob(BaseModel):
         priority: Priority,
         trigger: str,
         force: bool = False,
+        record_events: bool = False,
     ) -> "StageJob":
         return cls(
             stage=stage,
@@ -224,6 +228,7 @@ class StageJob(BaseModel):
             priority=priority,
             trigger=trigger,
             force=force,
+            record_events=record_events,
             mime_type=view.mime_type,
             text_digest=view.text_digest,
             blocks_digest=view.blocks_digest,
@@ -252,6 +257,10 @@ class RecordView(BaseModel):
     has_images: bool
 
 
+# What a job refused for budget waits for (``StageResult.waited_for``); the pause wall's failure reason names it.
+MODEL_BUDGET = "model budget"
+
+
 class StageResult(BaseModel):
     model_config = _WIRE
 
@@ -262,8 +271,9 @@ class StageResult(BaseModel):
     reason: str | None = None
     retry_after_s: float | None = Field(default=None, ge=0)
     record_view: RecordView | None = None
-    # Kept with the stage's state on COMPLETED (see StageState.output), and with the pause budget on PAUSED, where a
-    # stage that ``ResumesPaused`` resumes from it on the next wake.
+    # Kept with the stage's state on COMPLETED (see StageState.output), and with the pause budget on PAUSED (or, when the
+    # budget cannot be written, in StageState.paused_output), where a stage that ``ResumesPaused`` resumes from it on the
+    # next wake.
     output: str | None = None
     # What a PAUSED outcome says about the model call behind it, for the pause budget
     # (``pause_budget``). Not stored: none of it reaches a record or a stage state.
@@ -288,6 +298,19 @@ class StageResult(BaseModel):
     waited_for: str | None = None
     # How long the run's last failed request took (seconds): a provider slow to fail is given a longer backoff.
     latency_s: float | None = Field(default=None, ge=0)
+
+    @classmethod
+    def paused_for_budget(cls, reason: str | None = None, *, output: str | None = None) -> "StageResult":
+        """The model gateway refused a call for budget: the job waits, as for any dependency that is down (backing off, no
+        attempt spent, ended by the pause wall with a reason that names the budget). A refused request sent no
+        paid work, so it is not a send."""
+        return cls(
+            outcome=StageOutcome.PAUSED,
+            reason=reason or f"Waiting for {MODEL_BUDGET}: the model gateway refused the call for budget",
+            sent=False,
+            waited_for=MODEL_BUDGET,
+            output=output,
+        )
 
     @classmethod
     def paused_for(
@@ -348,6 +371,11 @@ class StageState(BaseModel):
     # The completed run's output, when it lives outside the state (JSON): an unchanged
     # re-index puts it back where readers find it without running the stage again.
     output: str | None = None
+    # What the last PAUSED outcome already had (a paid classification) when the pause budget could not keep it, and the
+    # fingerprint it is valid for. Never the revision's finished output: followers and the kept-output restore read only
+    # ``output``.
+    paused_output: str | None = None
+    paused_fingerprint: str | None = None
     attempt: int = Field(default=0, ge=0)
     started_at_ms: int | None = None
     finished_at_ms: int | None = None
@@ -356,6 +384,14 @@ class StageState(BaseModel):
     updated_at_ms: int = Field(ge=0)
     worker_id: str | None = None
     reason: str | None = None
+    # A STALE outcome: the revision moved under the run. Followers decide "redrive" from this flag,
+    # never from the reason text.
+    superseded: bool = False
+    # Set by the terminal CAS: the follower chain has not yet settled every marked copy of this outcome.
+    # Cleared only by the chain's last page (fenced on attempt and ``followers_after_key``).
+    followers_due: bool = False
+    # The key the follower chain has settled up to; a republished follower resumes from here.
+    followers_after_key: str | None = None
 
     @field_validator("status", mode="before")
     @classmethod
@@ -370,6 +406,10 @@ class StageState(BaseModel):
     @field_serializer("status", when_used="json")
     def _status_as_stored(self, status: ProgressStatus | ForeignStatus) -> str:
         return status.value
+
+    def paused_output_for(self, fingerprint: str) -> str | None:
+        """The output the last pause kept here, when it is still valid for a run with ``fingerprint``."""
+        return self.paused_output if self.paused_output and self.paused_fingerprint == fingerprint else None
 
     @property
     def foreign(self) -> bool:
@@ -438,6 +478,30 @@ class StageState(BaseModel):
         )
 
 
+class FollowerJob(BaseModel):
+    """One page of settling the marked copies of a terminal ``(vrid, rev, stage)``.
+
+    ``row`` jobs (stage-terminal followers, their continuations and the sweep's republishes) read and
+    advance ``followers_after_key`` on the stage-state row, fenced on ``attempt``. Fast-path jobs
+    (the promotion's and the attach's) never touch the row. A continuation carries the attempt it
+    belongs to: one whose attempt is no longer the row's is a no-op.
+    """
+
+    model_config = _WIRE
+
+    org_id: str
+    virtual_record_id: str
+    rev: str
+    stage: str
+    after_key: str = ""
+    row: bool = False
+    attempt: int = Field(default=0, ge=0)
+
+    @property
+    def state_key(self) -> str:
+        return stage_state_key(self.virtual_record_id, self.rev, self.stage)
+
+
 class StageStateSummary(BaseModel):
     """What an API caller sees of one stage's state for a record's current revision."""
 
@@ -484,12 +548,17 @@ class StageStatePatch(BaseModel):
     force: bool | None = None
     fingerprint: str | None = None
     output: str | None = None
+    paused_output: str | None = None
+    paused_fingerprint: str | None = None
     attempt: int | None = Field(default=None, ge=0)
     started_at_ms: int | None = None
     finished_at_ms: int | None = None
     published_at_ms: int | None = None
     worker_id: str | None = None
     reason: str | None = None
+    superseded: bool | None = None
+    followers_due: bool | None = None
+    followers_after_key: str | None = None
 
     @classmethod
     def dispatch(cls, job: StageJob) -> "StageStatePatch":

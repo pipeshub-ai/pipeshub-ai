@@ -24,6 +24,7 @@ from app.services.vector_db.models import FilterExpression
 from app.services.vector_db.pgvector import scope_filter as scope_sql
 from app.services.vector_db.pgvector.errors import PgVectorUnsupportedError
 from app.services.vector_db.pgvector.sql_filters import (
+    PROBED,
     PROMOTED,
     compile_filter,
     values_of,
@@ -101,9 +102,10 @@ class Scope:
     def must(self) -> str:
         return "" if self.must_vrids is None else " AND p.group_key = ANY($9::text[])"
 
-    def tail(self) -> str:
-        """Everything a statement adds to its WHERE besides org, collection, space and the membership arms."""
-        return self.must() + self.extra_sql()[0]
+    def tail(self, *, must: bool = True) -> str:
+        """Everything a statement adds to its WHERE besides org, collection, space and the membership arms (``must=False``: without the
+        narrowing list, for a statement that already joins on it)."""
+        return (self.must() if must else "") + self.extra_sql()[0]
 
     @staticmethod
     def admitted() -> str:
@@ -124,11 +126,12 @@ class Scope:
         """The arms as the membership keys a point row carries (``points.member_keys``, retrieval_0006: ``kind:member_id``)."""
         return [f"{kind}:{m}" for kind, arm in ((1, self.apps), (2, self.groups), (3, self.roots)) for m in arm or ()]
 
-    def probe(self) -> str:
+    def probe(self, *, must: bool = True) -> str:
         """For the vector index: the arms tested on each row the graph walk returns, by the membership keys the row carries (an array
-        overlap, no read), or for a row whose keys are not known (NULL: written before they were kept) by a primary-key prefix probe."""
+        overlap, no read), or for a row whose keys are not known (NULL: written before they were kept) by a primary-key prefix probe.
+        ``must=False`` leaves the narrowing list out, as :meth:`tail` does."""
         if self.whole_org:
-            return self.tail()
+            return self.tail(must=must)
         arms = ("(m.kind = 1 AND m.member_id = ANY($5::text[])) OR (m.kind = 2 AND m.member_id = ANY($6::text[])) "
                 "OR (m.kind = 3 AND m.member_id = ANY($7::text[]))")
         # OFFSET 0 keeps the planner from turning the EXISTS into a hashed subplan that reads every membership row the arms admit once per
@@ -137,7 +140,7 @@ class Scope:
         barrier = " OFFSET 0" if PER_ROW_PROBE else ""
         return (f" AND (p.group_key = ANY($8::text[]) OR CASE WHEN p.member_keys IS NULL"
                 f" THEN EXISTS (SELECT 1 {_GM} AND m.group_key = p.group_key AND ({arms}){barrier})"
-                f" ELSE p.member_keys OPERATOR(pg_catalog.&&) $12::text[] END){self.tail()}")
+                f" ELSE p.member_keys OPERATOR(pg_catalog.&&) $12::text[] END){self.tail(must=must)}")
 
 
 def scope_of(expr: FilterExpression, scope_filter: ScopeFilter | None = None) -> Scope:
@@ -154,12 +157,12 @@ def scope_of(expr: FilterExpression, scope_filter: ScopeFilter | None = None) ->
             continue
         if cond.key == _VRID and vals is not None and cond.values_count_lte is None:
             must_vrids = vals if must_vrids is None else [v for v in must_vrids if v in set(vals)]
-        elif cond.key in PROMOTED and cond.values_count_lte is None:
+        elif (cond.key in PROMOTED or cond.key in PROBED) and cond.values_count_lte is None:
             extra_must.append(cond)
         else:
             raise PgVectorUnsupportedError(f"a vector search cannot filter on '{cond.key}' in MUST")
-    if any(c.key not in PROMOTED or c.values_count_lte is not None for c in expr.must_not):
-        raise PgVectorUnsupportedError("a vector search takes must_not conditions on point columns only")
+    if any((c.key not in PROMOTED and c.key not in PROBED) or c.values_count_lte is not None for c in expr.must_not):
+        raise PgVectorUnsupportedError("a vector search takes must_not conditions on point columns and probed keys only")
     arms: dict[str, list[str]] = {}
     for cond in expr.should:
         vals = values_of(cond)

@@ -1,15 +1,18 @@
+import { createHash } from 'crypto';
+import { ConfigConflict } from '../../../libs/errors/encryption.errors';
+import {
+  decodeStored,
+  type RawKv,
+  readConfigForSave,
+  updateConfig,
+} from '../../../libs/secrets/updateConfig';
 import { KeyValueStoreService } from '../../../libs/services/keyValueStore.service';
+import { CompareAndSetExhaustedError } from '../../../libs/errors/http.errors';
 import { EncryptionService } from '../../../libs/encryptor/encryptor';
 import { loadConfigurationManagerConfig } from '../config/config';
 import { configPaths } from '../paths/paths';
-import {
-  AI_MODEL_TYPES,
-  AIModelType,
-} from '../constants/constants';
-import {
-  AIModelConfiguration,
-  AIModelsConfig,
-} from '../types/ai-models.types';
+import { AI_MODEL_TYPES, AIModelType } from '../constants/constants';
+import { AIModelConfiguration, AIModelsConfig } from '../types/ai-models.types';
 
 const MAX_CAS_RETRIES = 5;
 
@@ -23,13 +26,17 @@ export type AiModelsCommit = (
   config: AIModelsConfig,
 ) => Promise<boolean>;
 
-/** Thrown when every compare-and-set attempt lost to a concurrent writer. */
-export class AiModelsConfigConflictError extends Error {
+export const AI_MODELS_SETTINGS_CHANGED =
+  'Someone else changed the AI model settings at the same time, so your change was not saved. Reload the page and save again.';
+
+/**
+ * Thrown when every compare-and-set attempt lost to a concurrent writer. The
+ * caller's change was not applied and saving again will apply it, so it is a
+ * 409, not a plain Error that the error middleware would answer as a 500.
+ */
+export class AiModelsConfigConflictError extends CompareAndSetExhaustedError {
   constructor() {
-    super(
-      'Failed to update AI models configuration due to persistent concurrent modification. Please try again.',
-    );
-    this.name = 'AiModelsConfigConflictError';
+    super(AI_MODELS_SETTINGS_CHANGED, 'ai_models', MAX_CAS_RETRIES);
   }
 }
 
@@ -59,7 +66,11 @@ export function ensureAiModelBuckets(config: AIModelsConfig): AIModelsConfig {
       config[modelType] = [];
     }
   }
-  if (!config.modelRoles || typeof config.modelRoles !== 'object' || Array.isArray(config.modelRoles)) {
+  if (
+    !config.modelRoles ||
+    typeof config.modelRoles !== 'object' ||
+    Array.isArray(config.modelRoles)
+  ) {
     config.modelRoles = {};
   }
   return config;
@@ -68,12 +79,17 @@ export function ensureAiModelBuckets(config: AIModelsConfig): AIModelsConfig {
 export function findModelEntry(
   config: AIModelsConfig,
   modelKey: string,
-): { modelType: AIModelType; index: number; model: AIModelConfiguration } | null {
+): {
+  modelType: AIModelType;
+  index: number;
+  model: AIModelConfiguration;
+} | null {
   for (const modelType of AI_MODEL_TYPES) {
     const bucket = config[modelType];
     if (!Array.isArray(bucket)) continue;
     const index = bucket.findIndex(
-      (entry) => entry && typeof entry === 'object' && entry.modelKey === modelKey,
+      (entry) =>
+        entry && typeof entry === 'object' && entry.modelKey === modelKey,
     );
     const model = bucket[index];
     if (index >= 0 && model) {
@@ -83,8 +99,24 @@ export function findModelEntry(
   return null;
 }
 
-function sleep(ms: number): Promise<void> {
-  return new Promise((resolve) => setTimeout(resolve, ms));
+/**
+ * Thrown by {@link AiModelsConfigRepository.mutateIfDigest} when the stored
+ * document is no longer the one the caller computed its change from.
+ */
+export class AiModelsDocumentChanged extends Error {
+  constructor() {
+    super('The AI models document changed since it was read');
+    this.name = 'AiModelsDocumentChanged';
+  }
+}
+
+/** Opaque name of a stored AI models document: sha256 of its ciphertext ("" when nothing is stored). */
+export function aiModelsDocDigest(
+  ciphertext: string | null | undefined,
+): string {
+  return `sha256:${createHash('sha256')
+    .update(ciphertext ?? '', 'utf8')
+    .digest('hex')}`;
 }
 
 /**
@@ -118,45 +150,124 @@ export class AiModelsConfigRepository {
     );
   }
 
-  /** Parsed document, or null when nothing has been saved. Buckets are not filled in. */
+  /**
+   * The store whose compare-and-set is `commit`, which names the document being written. With `expectedDigest`, every
+   * read (one per attempt) checks the stored ciphertext's digest before it is decrypted, and a document changed since
+   * the caller read it throws {@link AiModelsDocumentChanged} instead of being merged into.
+   */
+  private store(saving: () => AIModelsConfig, expectedDigest: string | null = null): RawKv {
+    return {
+      get: async <T>(key: string) => {
+        const stored = await this.keyValueStore.get<T>(key);
+        if (
+          expectedDigest !== null &&
+          aiModelsDocDigest((stored as string | null | undefined) ?? null) !== expectedDigest
+        ) {
+          throw new AiModelsDocumentChanged();
+        }
+        return stored;
+      },
+      compareAndSet: <T>(_key: string, expected: T | null, next: T) =>
+        this.commit(expected as string | null, next as string, saving()),
+    };
+  }
+
+  /** Parsed document, or null when nothing has been saved. A stored document that cannot be read raises SecretUnavailable. */
   async read(): Promise<AIModelsConfig | null> {
-    const ciphertext = await this.keyValueStore.get<string>(configPaths.aiModels);
+    const ciphertext = await this.keyValueStore.get<string>(
+      configPaths.aiModels,
+    );
     if (!ciphertext) return null;
-    return JSON.parse(this.cipher().decrypt(ciphertext)) as AIModelsConfig;
+    return decodeStored<AIModelsConfig>(
+      configPaths.aiModels,
+      ciphertext,
+      this.cipher(),
+    );
   }
 
   /**
-   * Replace the whole document. Retries when the stored ciphertext changed
-   * between the read and the write; the replacement itself is not merged.
+   * `read` for a save that only needs the stored document to decide something (is an embedding model already active?).
+   * Under an explicit replacement of an unreadable document (see libs/secrets/replaceUnreadable.ts) the stored document
+   * counts as absent; the write itself still goes through `mutate`, which checks the replacement.
    */
-  async replace(next: AIModelsConfig): Promise<void> {
-    for (let attempt = 0; attempt < MAX_CAS_RETRIES; attempt++) {
-      const ciphertext = await this.keyValueStore.get<string>(configPaths.aiModels);
-      const encrypted = this.cipher().encrypt(JSON.stringify(next));
-      const wrote = await this.commit(ciphertext, encrypted, next);
-      if (wrote) return;
-      await sleep(50 * (attempt + 1));
-    }
-    throw new AiModelsConfigConflictError();
+  async readForSave(): Promise<AIModelsConfig | null> {
+    const { value } = await readConfigForSave<AIModelsConfig>(
+      this.keyValueStore,
+      this.cipher(),
+      configPaths.aiModels,
+    );
+    return value;
+  }
+
+  /**
+   * The document (null when nothing has been saved) with the ciphertext it was read from and its digest. A stored
+   * document that cannot be read raises SecretUnavailable.
+   */
+  async readWithDigest(): Promise<{
+    config: AIModelsConfig | null;
+    digest: string;
+    ciphertext: string | null;
+  }> {
+    const ciphertext = await this.keyValueStore.get<string>(
+      configPaths.aiModels,
+    );
+    return {
+      config: ciphertext
+        ? decodeStored<AIModelsConfig>(configPaths.aiModels, ciphertext, this.cipher())
+        : null,
+      digest: aiModelsDocDigest(ciphertext),
+      ciphertext: ciphertext ?? null,
+    };
   }
 
   /**
    * Apply `mutate` to a bucket-normalized copy of the latest document and
    * persist it. `mutate` may throw {@link AiModelsWriteAborted} to skip the write.
    */
-  async mutate(mutate: (config: AIModelsConfig) => void): Promise<AIModelsConfig> {
-    for (let attempt = 0; attempt < MAX_CAS_RETRIES; attempt++) {
-      const ciphertext = await this.keyValueStore.get<string>(configPaths.aiModels);
-      const config = ciphertext
-        ? (JSON.parse(this.cipher().decrypt(ciphertext)) as AIModelsConfig)
-        : emptyAiModelsConfig();
-      ensureAiModelBuckets(config);
-      mutate(config);
-      const encrypted = this.cipher().encrypt(JSON.stringify(config));
-      const wrote = await this.commit(ciphertext, encrypted, config);
-      if (wrote) return config;
-      await sleep(50 * (attempt + 1));
+  async mutate(
+    mutate: (config: AIModelsConfig) => void,
+  ): Promise<AIModelsConfig> {
+    return this.write(null, mutate);
+  }
+
+  /**
+   * {@link mutate}, but only while the stored ciphertext is the one named by
+   * `expectedDigest` ({@link aiModelsDocDigest}). The digest is compared
+   * before decrypting, on every attempt, so a write that lands between the
+   * caller's read and this commit throws {@link AiModelsDocumentChanged}
+   * instead of being merged into.
+   */
+  async mutateIfDigest(
+    expectedDigest: string,
+    mutate: (config: AIModelsConfig) => void,
+  ): Promise<AIModelsConfig> {
+    return this.write(expectedDigest, mutate);
+  }
+
+  private async write(
+    expectedDigest: string | null,
+    mutate: (config: AIModelsConfig) => void,
+  ): Promise<AIModelsConfig> {
+    let result: AIModelsConfig = emptyAiModelsConfig();
+    try {
+      await updateConfig<AIModelsConfig>(
+        this.store(() => result, expectedDigest),
+        this.cipher(),
+        configPaths.aiModels,
+        (current) => {
+          const config = current ?? emptyAiModelsConfig();
+          ensureAiModelBuckets(config);
+          mutate(config);
+          result = config;
+          return config;
+        },
+        { maxAttempts: MAX_CAS_RETRIES },
+      );
+    } catch (error) {
+      if (error instanceof ConfigConflict)
+        throw new AiModelsConfigConflictError();
+      throw error;
     }
-    throw new AiModelsConfigConflictError();
+    return result;
   }
 }

@@ -73,8 +73,6 @@ def _raw_identity_and_fresh_gate(monkeypatch: pytest.MonkeyPatch) -> None:
     monkeypatch.setattr("app.utils.logger.get_provider", lambda: DefaultLoggingProvider())
     monkeypatch.setattr(logging_fields, "_log_once_last", {})
     monkeypatch.setattr(trs, "CREDENTIAL_SAVE_RETRY_DELAY_SECONDS", 0)
-    # Importing any *_main module sets a process-wide suffix on request_id (not on scheduled_by, a bare root).
-    monkeypatch.setattr(rc, "_service_suffix", "")
 
 
 @pytest.fixture
@@ -93,7 +91,7 @@ def config() -> FakeConfigStore:
 def graph() -> MagicMock:
     g = MagicMock()
     g.update_node = AsyncMock(return_value=True)
-    g.get_document = AsyncMock(return_value=None)
+    g.get_document = AsyncMock(return_value={"isActive": True})
     g.get_edges_to_node = AsyncMock(return_value=[])
     g.get_all_orgs = AsyncMock(return_value=[])
     g.get_nodes_by_filters = AsyncMock(return_value=[])

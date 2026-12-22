@@ -46,6 +46,7 @@ from harness_core.budget.types import Cap, RunAccountRef
 from harness_core.gateway.priority_gate import PriorityGate
 from harness_core.testing import ManualClock
 from harness_core.testing.ids import SeededIds
+from tests.support.edition_defaults import raw_llm_readers_extra
 
 if TYPE_CHECKING:
     from collections.abc import Iterator
@@ -199,7 +200,7 @@ class _Config:
 def configured(monkeypatch: pytest.MonkeyPatch, world: _World) -> _Config:
     """The configuration's model factory builds the provider's own model, as ``get_generator_model`` does."""
     monkeypatch.setattr("app.utils.llm.get_generator_model", lambda *a, **k: ProviderModel(world=world))
-    monkeypatch.setattr("app.utils.llm.load_ai_models", lambda config_service: config_service.get_config("aiModels"))
+    monkeypatch.setattr("app.utils.llm.load_ai_models", lambda config_service, **_: config_service.get_config("aiModels"))
     return _Config()
 
 
@@ -384,6 +385,7 @@ RAW_LLM_READERS = {
     "app/harness/assembly/model.py",
     "app/harness/assembly/hooks.py",
     "app/harness/assembly/loop.py",
+    *raw_llm_readers_extra(),
 }
 # Where a run's own model (and the model gateway's routes) are built; each is wrapped in the run's transport.
 RUN_MODEL_BUILDERS = {

@@ -24,6 +24,7 @@ import json
 from collections.abc import Iterable
 from typing import TYPE_CHECKING
 
+from app.config.configuration_service import delete_config_confirmed
 from app.config.constants.arangodb import Connectors
 from app.models.record_metadata import MetadataSchema, PropertyDefinition, PropertyType
 from app.modules.record_metadata.builtin import builtin_properties
@@ -238,7 +239,7 @@ class MetadataSchemaRegistry:
         # False is not an error to raise: the store reads the key back after writing it,
         # so a racer's write in between returns False too. The pointer is only a shortcut
         # (without one, get scans the versions), and the next registration rewrites it.
-        if not await self.config_service.set_config(key, {"orgId": org_id, "version": version}):
+        if not await self.config_service.update_config(key, lambda _current: {"orgId": org_id, "version": version}):
             self.config_service.logger.warning(
                 "Latest schema pointer of connector %s was not confirmed at version %s", connector_id, version,
             )
@@ -255,3 +256,14 @@ class MetadataSchemaRegistry:
 
 def _version_of(schema: MetadataSchema) -> int:
     return int(schema.schema_id.rsplit(":", 1)[1])
+
+
+async def delete_connector_schemas(config_service: "ConfigurationService", connector_id: str) -> bool:
+    """Delete every schema key of a deleted connector or KB; True when all are gone. A failed listing raises."""
+    prefix = f"{_schemas_key(connector_id)}/"
+    gone = True
+    for key in await config_service.list_keys_in_directory(prefix):
+        # A store may list its keys with a prefix of its own in front; such a key is deleted as listed.
+        if prefix in key and not await delete_config_confirmed(config_service, key):
+            gone = False
+    return gone

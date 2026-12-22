@@ -14,6 +14,8 @@ from unittest.mock import AsyncMock, MagicMock, patch
 from urllib.parse import urlparse
 
 import pytest
+
+from tests.support.config_double import bridge_cas
 from fastapi import HTTPException
 
 from app.config.constants.arangodb import MimeTypes
@@ -32,6 +34,7 @@ from app.connectors.core.registry.filters import (
 from app.connectors.sources.slack.individual.connector import _numeric_epoch_to_ms
 from app.models.blocks import ChildRecord, ChildType
 from app.models.entities import FileRecord, MessageRecord, Record, RecordGroup, RecordType
+from tests.support.edition_defaults import route_config_updates_to_set_config
 
 if TYPE_CHECKING:
     from app.connectors.sources.slack.individual.connector import (
@@ -77,6 +80,8 @@ def _make_connector() -> Any:
     config_svc.get_config = AsyncMock(return_value=None)
     config_svc.set_config = AsyncMock(return_value=True)
     config_svc.delete_config = AsyncMock(return_value=True)
+    # Writes go through compare-and-set; the double runs it over get_config/set_config above.
+    bridge_cas(config_svc)
 
     with patch.object(SlackIndividualConnector, "__init__", lambda self, *a, **kw: None):
         c = SlackIndividualConnector.__new__(SlackIndividualConnector)
@@ -2605,9 +2610,9 @@ class TestFilterOptions:
         with (
             patch.object(type(c), "_ensure_user_caches_for_filters", new=AsyncMock()),
             patch.object(type(c), "_fresh_datasource", new=AsyncMock(return_value=ds)),
+            pytest.raises(RuntimeError, match="conversations.list cache rebuild failed: bad"),
         ):
-            r2 = await c.get_filter_options("channel_ids")
-        assert r2.success is False
+            await c.get_filter_options("channel_ids")
 
     @pytest.mark.asyncio
     async def test_ensure_user_caches_for_filters_fallback(self):
@@ -4300,6 +4305,7 @@ class TestFailedPageDoesNotAdvanceCheckpoint:
         ds = MagicMock()
         ds.conversations_history = _pages(_slack_ok([root]))
         ds.conversations_replies = _pages(_slack_failure(error))
+        route_config_updates_to_set_config(c.config_service)
 
         with (
             patch.object(type(c), "_fresh_datasource", new=AsyncMock(return_value=ds)),

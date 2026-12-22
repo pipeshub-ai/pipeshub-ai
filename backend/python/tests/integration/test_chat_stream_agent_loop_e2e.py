@@ -23,14 +23,20 @@ from unittest.mock import AsyncMock, MagicMock, patch
 import pytest
 from fastapi import Request
 from fastapi.responses import StreamingResponse
+from starlette.datastructures import QueryParams
 
 from app.api.routes.chatbot import askAIStream
 from app.services.graph_db.interface.graph_db_provider import AccessCheck
 from app.web.models import WebResult
+from tests.support.ai_mode_config import resolver_ready
 from tests.support.bound_org import bound_like_auth
+from tests.support.loop_caller import loop_caller_verified  # noqa: F401 - a fixture, used by name
 
 if TYPE_CHECKING:
     from collections.abc import Iterator
+
+# These call the route handlers directly, below the route guard.
+pytestmark = pytest.mark.usefixtures("loop_caller_verified")
 
 _USER = {"orgId": "org-1", "userId": "user-1", "email": "user@corp.example"}
 
@@ -45,7 +51,7 @@ def _bound_as_auth() -> Iterator[None]:
 def _mock_request(body: dict) -> MagicMock:
     request = MagicMock(spec=Request)
     request.state.user = dict(_USER)
-    request.query_params = {"sendUserInfo": True}
+    request.query_params = QueryParams("sendUserInfo=true")
     request.json = AsyncMock(return_value=body)
     request.app.container.logger.return_value = MagicMock()
     return request
@@ -64,7 +70,14 @@ def _mock_config_service() -> AsyncMock:
         return {"providers": []}
 
     config_service.get_config.side_effect = get_config
-    return config_service
+    return resolver_ready(config_service)
+
+
+def _live_graph() -> MagicMock:
+    """A graph whose caller record is a live person, as the route checks before it runs."""
+    graph = MagicMock()
+    graph.get_user_by_user_id = AsyncMock(return_value={"_key": "user-key-1", "email": "u@example.com"})
+    return graph
 
 
 def _mock_cancellation_registry() -> AsyncMock:
@@ -202,7 +215,7 @@ class TestChatStreamAgentLoopEndToEnd:
         response = await askAIStream(
             request=request,
             retrieval_service=_mock_retrieval_service(),
-            graph_provider=MagicMock(),
+            graph_provider=_live_graph(),
             config_service=_mock_config_service(),
             cancellation_registry=_mock_cancellation_registry(),
         )
@@ -215,7 +228,7 @@ class TestChatStreamAgentLoopEndToEnd:
 
     async def test_web_search_mode_resolves_web_provider_and_completes(self):
         request = _mock_request({"query": "Latest news on the Fed rate decision", "chatMode": "web_search"})
-        config_service = AsyncMock()
+        config_service = resolver_ready(AsyncMock())
         config_service.get_config.return_value = {
             "providers": [{"provider": "serper", "isDefault": True, "configuration": {"apiKey": "x"}}]
         }
@@ -223,7 +236,7 @@ class TestChatStreamAgentLoopEndToEnd:
         response = await askAIStream(
             request=request,
             retrieval_service=_mock_retrieval_service(),
-            graph_provider=MagicMock(),
+            graph_provider=_live_graph(),
             config_service=config_service,
             cancellation_registry=_mock_cancellation_registry(),
         )
@@ -239,7 +252,7 @@ class TestChatStreamAgentLoopEndToEnd:
         response = await askAIStream(
             request=request,
             retrieval_service=_mock_retrieval_service(),
-            graph_provider=MagicMock(),
+            graph_provider=_live_graph(),
             config_service=_mock_config_service(),
             cancellation_registry=_mock_cancellation_registry(),
         )
@@ -260,7 +273,7 @@ class TestChatStreamAgentLoopEndToEnd:
         response = await askAIStream(
             request=request,
             retrieval_service=_mock_retrieval_service(),
-            graph_provider=MagicMock(),
+            graph_provider=_live_graph(),
             config_service=_mock_config_service(),
             cancellation_registry=_mock_cancellation_registry(),
         )
@@ -355,7 +368,7 @@ class TestChatStreamAgentLoopEndToEnd:
             response = await askAIStream(
                 request=request,
                 retrieval_service=_mock_retrieval_service(),
-                graph_provider=MagicMock(),
+                graph_provider=_live_graph(),
                 config_service=_mock_config_service(),
                 cancellation_registry=_mock_cancellation_registry(),
             )
@@ -428,7 +441,7 @@ class TestWebSearchCitationEndToEnd:
             response = await askAIStream(
                 request=request,
                 retrieval_service=_mock_retrieval_service(),
-                graph_provider=MagicMock(),
+                graph_provider=_live_graph(),
                 config_service=_mock_config_service(),
                 cancellation_registry=_mock_cancellation_registry(),
             )
@@ -462,7 +475,7 @@ class TestChatNonStreamingAgentLoopEndToEnd:
         response = await askAI(
             request=_non_streaming_request({"query": "What is our refund policy?", "chatMode": chat_mode}),
             retrieval_service=_mock_retrieval_service(),
-            graph_provider=MagicMock(),
+            graph_provider=_live_graph(),
             config_service=_mock_config_service(),
             cancellation_registry=_mock_cancellation_registry(),
         )
@@ -479,7 +492,7 @@ class TestChatNonStreamingAgentLoopEndToEnd:
             response = await askAI(
                 request=_non_streaming_request({"query": "hello"}),
                 retrieval_service=_mock_retrieval_service(),
-                graph_provider=MagicMock(),
+                graph_provider=_live_graph(),
                 config_service=_mock_config_service(),
                 cancellation_registry=_mock_cancellation_registry(),
             )

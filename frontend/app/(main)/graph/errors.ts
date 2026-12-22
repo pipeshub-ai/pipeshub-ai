@@ -7,6 +7,7 @@ import { ErrorType, type ProcessedError } from '@/lib/api';
  */
 export type GraphFailure =
   | 'unavailable' // 503, 5xx, network: retry, keep what is on screen
+  | 'partial' // some of a view's link groups loaded and some did not: show what came, offer a retry
   | 'not-available' // 404: "This item isn't available."
   | 'revoked' // the view's focus is no longer available and nothing on the trail is either
   | 'full' // the view holds as many nodes as it may: open a node to start another

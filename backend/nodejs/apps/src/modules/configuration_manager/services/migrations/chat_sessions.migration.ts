@@ -1,4 +1,5 @@
-import { Model } from 'mongoose';
+import { setMigrationFlag } from '../../../../libs/secrets/migrationFlag';
+import { Model, Types } from 'mongoose';
 import { Logger } from '../../../../libs/services/logger.service';
 import { KeyValueStoreService } from '../../../../libs/services/keyValueStore.service';
 import { configPaths } from '../../paths/paths';
@@ -6,8 +7,26 @@ import { Conversation } from '../../../enterprise_search/schema/conversation.sch
 import { AgentConversation } from '../../../enterprise_search/schema/agent.conversation.schema';
 import { ChatSession } from '../../../enterprise_search/schema/chat.session.schema';
 import { ChatSessionMessage } from '../../../enterprise_search/schema/chat.session.message.schema';
+import {
+  goneRecordsOf,
+  partsWithoutToolResults,
+  rowWithoutRecords,
+} from '../../../../libs/repositories/conversation/record-redaction';
+import {
+  REDACT_ROW_FIELDS,
+  withoutToolResultsOf,
+} from '../../../../libs/repositories/conversation/mongo';
+import Citation from '../../../enterprise_search/schema/citation.schema';
+import { RedactedRecord } from '../../../enterprise_search/schema/redacted.record.schema';
 
 type LegacyModel = Model<any>;
+
+/** A legacy message as the copy reads it. */
+interface CopiedMessage {
+  _id: Types.ObjectId;
+  parts?: unknown;
+  citations?: Array<{ citationId?: Types.ObjectId }>;
+}
 
 const DEFAULT_BATCH_SIZE = 10;
 /** Bounded sample used for the pre-flight schema-drift key audit. */
@@ -17,7 +36,9 @@ interface ChatSessionsMigrationFlag {
   conversationsMigrated?: boolean;
   agentConversationsMigrated?: boolean;
   migratedAt?: Partial<Record<'chat' | 'agent', string>>;
-  totals?: Partial<Record<'chat' | 'agent', { sessions: number; messages: number }>>;
+  totals?: Partial<
+    Record<'chat' | 'agent', { sessions: number; messages: number }>
+  >;
 }
 
 interface CollectionSpec {
@@ -26,6 +47,141 @@ interface CollectionSpec {
   legacyModel: LegacyModel;
   /** Actual Mongo collection name — 'agentconversations', lowercase, not 'agentConversations'. */
   legacyLabel: string;
+}
+
+/**
+ * Whether a deleted record's redaction reached this legacy chat: a redaction was requested for the record of a citation
+ * the chat names (recorded before the redaction reads any row, so a running one is seen too, whatever the copy holds),
+ * it marked such a citation, or it cleared tool results from the chat after this copy read it. Read after the copy is
+ * written, so either this sees the redaction or the redaction's pass over the copies (`redactRecordText`, which clears
+ * the legacy chat before it, and marks the citations after it) sees the copy.
+ */
+async function redactionReached(
+  legacy: LegacyModel,
+  legacyDoc: { _id: Types.ObjectId; orgId: Types.ObjectId },
+  copied: Array<CopiedMessage>,
+): Promise<boolean> {
+  const cited = copied.flatMap((m) =>
+    (m.citations ?? []).flatMap((c) =>
+      c.citationId === undefined ? [] : [c.citationId],
+    ),
+  );
+  if (
+    cited.length > 0 &&
+    (await Citation.exists({
+      _id: { $in: cited },
+      'metadata.recordDeleted': true,
+    })) !== null
+  )
+    return true;
+  const holding = copied.filter(
+    (m) => partsWithoutToolResults(m.parts) !== null,
+  );
+  if (holding.length > 0) {
+    const now = (await legacy.collection.findOne(
+      { _id: legacyDoc._id },
+      { projection: { 'messages._id': 1, 'messages.parts': 1 } },
+    )) as { messages?: Array<{ _id?: unknown; parts?: unknown }> } | null;
+    const current = new Map(
+      (now?.messages ?? []).map((m) => [String(m._id), m.parts] as const),
+    );
+    if (
+      holding.some((m) => {
+        const id = String(m._id);
+        return (
+          current.has(id) && partsWithoutToolResults(current.get(id)) === null
+        );
+      })
+    )
+      return true;
+  }
+  // A running redaction a copy with no tool results gave no sign of: its request is recorded before it reads any row.
+  if (cited.length === 0) return false;
+  const citations = await Citation.find(
+    { _id: { $in: cited } },
+    { _id: 1, metadata: 1 },
+  ).lean();
+  const records = citations.flatMap((c) => {
+    const r = (c.metadata as { recordId?: unknown } | undefined)?.recordId;
+    return typeof r === 'string' && r !== ''
+      ? [`${String(legacyDoc.orgId)}/${r}`]
+      : [];
+  });
+  return (
+    records.length > 0 &&
+    (await RedactedRecord.exists({ _id: { $in: records } })) !== null
+  );
+}
+
+/**
+ * A legacy chat the redaction reached loses, in its copied rows, what the redaction removes from rows without
+ * `sourcesRead` (`rowWithoutRecords`) for the records of its citations a redaction was requested for (recorded before
+ * any row is read); each row is cleared over what it holds now, so an answer regenerated since keeps its own.
+ */
+async function followLegacyRedaction(
+  legacy: LegacyModel,
+  legacyDoc: { _id: Types.ObjectId; orgId: Types.ObjectId },
+  copied: Array<CopiedMessage>,
+): Promise<void> {
+  if (!(await redactionReached(legacy, legacyDoc, copied))) return;
+  const rows = await ChatSessionMessage.find(
+    {
+      _id: { $in: copied.map((m) => m._id) },
+      orgId: legacyDoc.orgId,
+      sourcesRead: { $exists: false },
+    },
+    REDACT_ROW_FIELDS,
+  ).lean();
+  const linked = rows.flatMap((r) =>
+    (r.citations ?? []).flatMap((c) =>
+      c.citationId === undefined ? [] : [c.citationId],
+    ),
+  );
+  const citations =
+    linked.length === 0
+      ? []
+      : await Citation.find(
+          { _id: { $in: linked } },
+          { _id: 1, chunkIndex: 1, metadata: 1 },
+        ).lean();
+  const recordOf = (c: { metadata?: unknown }): string =>
+    String((c.metadata as { recordId?: unknown } | undefined)?.recordId);
+  const requested = new Set(
+    citations.length === 0
+      ? []
+      : (
+          await RedactedRecord.find(
+            {
+              _id: {
+                $in: citations.map(
+                  (c) => `${String(legacyDoc.orgId)}/${recordOf(c)}`,
+                ),
+              },
+            },
+            { recordId: 1 },
+          ).lean()
+        ).map((r) => r.recordId),
+  );
+  const gone = goneRecordsOf(
+    requested,
+    citations
+      .filter((c) => requested.has(recordOf(c)))
+      .map((c) => ({
+        id: String(c._id),
+        chunkIndex: c.chunkIndex,
+        metadata: c.metadata,
+      })),
+  );
+  // A row regenerated since says what its new answer read: it keeps its own text and tool results.
+  for (const row of rows)
+    await withoutToolResultsOf(
+      legacyDoc.orgId,
+      row,
+      (now) => now.sourcesRead === undefined,
+      requested.size > 0
+        ? (now) => rowWithoutRecords(now, gone, true)
+        : undefined,
+    );
 }
 
 /**
@@ -223,12 +379,15 @@ export class ChatSessionsMigration {
         }
       }
 
-      this.logger.info(`Chat sessions migration progress for ${spec.legacyLabel}`, {
-        sessionsMigrated,
-        messagesMigrated,
-        errored,
-        elapsedMs: Date.now() - startedAt,
-      });
+      this.logger.info(
+        `Chat sessions migration progress for ${spec.legacyLabel}`,
+        {
+          sessionsMigrated,
+          messagesMigrated,
+          errored,
+          elapsedMs: Date.now() - startedAt,
+        },
+      );
     }
 
     if (errored > 0) {
@@ -239,11 +398,14 @@ export class ChatSessionsMigration {
       return { sessionsMigrated, messagesMigrated, errored };
     }
 
-    this.logger.info(`✅ Chat sessions migration for ${spec.legacyLabel} complete`, {
-      sessionsMigrated,
-      messagesMigrated,
-      elapsedMs: Date.now() - startedAt,
-    });
+    this.logger.info(
+      `✅ Chat sessions migration for ${spec.legacyLabel} complete`,
+      {
+        sessionsMigrated,
+        messagesMigrated,
+        elapsedMs: Date.now() - startedAt,
+      },
+    );
 
     return { sessionsMigrated, messagesMigrated, errored };
   }
@@ -285,9 +447,8 @@ export class ChatSessionsMigration {
           `Session ${String(doc._id)} has message(s) without an _id; refusing to copy (an _id-keyed upsert would collapse them)`,
         );
       }
-      const distinctMessageIdCount = new Set(
-        messageIds.map((id) => String(id)),
-      ).size;
+      const distinctMessageIdCount = new Set(messageIds.map((id) => String(id)))
+        .size;
       if (distinctMessageIdCount !== messages.length) {
         throw new Error(
           `Session ${String(doc._id)} has duplicate message _id(s): ${messages.length} messages but only ${distinctMessageIdCount} distinct ids`,
@@ -313,9 +474,15 @@ export class ChatSessionsMigration {
         };
       });
 
+      // row-writer-exempt: copies rows from before change stamps existed; the detail serves them.
       await ChatSessionMessage.collection.bulkWrite(messageOps, {
         ordered: true,
       });
+      await followLegacyRedaction(
+        spec.legacyModel,
+        doc as { _id: Types.ObjectId; orgId: Types.ObjectId },
+        messages as CopiedMessage[],
+      );
 
       // Verify against actually stored rows rather than the bulkWrite
       // result's matched/upserted counters, which report a no-op matched
@@ -338,7 +505,12 @@ export class ChatSessionsMigration {
       }
     }
 
-    const { messages: _messages, isMigrated: _isMigrated, __v: _v, ...sessionFields } = doc;
+    const {
+      messages: _messages,
+      isMigrated: _isMigrated,
+      __v: _v,
+      ...sessionFields
+    } = doc;
     await ChatSession.collection.updateOne(
       { _id: doc._id },
       {
@@ -454,7 +626,8 @@ export class ChatSessionsMigration {
 
   private async writeFlag(flag: ChatSessionsMigrationFlag): Promise<void> {
     try {
-      await this.kvStore.set(
+      await setMigrationFlag(
+        this.kvStore,
         configPaths.chatSessionsMigration,
         JSON.stringify(flag),
       );

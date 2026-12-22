@@ -6,8 +6,8 @@ answers "retry?" and ``agents/agent_loop/error_classification`` gives user-facin
 where the latter is also imported, call this module qualified:
 ``from app.utils import error_class`` then ``error_class.classify_error(exc)``.
 
-SDK exception types (openai, anthropic, starlette, httpx, aiohttp) are looked up in
-``sys.modules`` rather than imported: an SDK that was never loaded cannot have raised.
+SDK and driver exception types (openai, anthropic, starlette, httpx, aiohttp, neo4j, redis, aiokafka, asyncpg) are looked
+up in ``sys.modules`` rather than imported: an SDK that was never loaded cannot have raised.
 """
 
 import asyncio
@@ -24,13 +24,17 @@ import weakref
 from collections.abc import Awaitable, Callable, Iterator
 
 from app.services.base_client import ServiceAuthRefusedError
-from app.services.messaging.error_classifier import CONTENT_ERRORS, extract_status_code
+from app.services.messaging.error_classifier import (
+    CONTENT_ERRORS,
+    extract_status_code,
+    is_budget_refusal,
+)
 from app.utils.log_redaction import (
     URL_PATTERN,
     redact_error_for_log,
     redact_secrets_in_text,
 )
-from app.utils.logging_fields import event_fields, log_event
+from app.utils.logging_fields import event_fields, log_event, log_once
 from app.utils.oauth_errors import (
     CLIENT_REJECTED_ERROR_CODES,
     is_permanent_grant_rejection,
@@ -79,6 +83,40 @@ def level_for(error_class: str) -> int:
     return LEVEL_BY_CLASS.get(error_class, logging.ERROR)
 
 
+MODEL_KEY_REPEAT_S = 3600.0
+
+
+def model_key_level(error_class: str | None) -> int | None:
+    """The level of a model call the provider refused as ``misconfigured`` (a 401/403 on the key): ERROR the first
+    time for the org within the hour, WARNING after. In SaaS the key is mostly the customer's own, which we cannot
+    fix; the first line still alerts in case the key is ours. None for any other class: its own level stands."""
+    if error_class != "misconfigured":
+        return None
+    from app.core.org_context import bound_org_id
+
+    return logging.ERROR if log_once(f"model_key:{bound_org_id() or '-'}", MODEL_KEY_REPEAT_S) else logging.WARNING
+
+
+def _model_key_refused(exc: BaseException) -> bool:
+    """A model provider refused the key somewhere in the chain: an OpenAI- or Anthropic-style 401/403 (LiteLLM's
+    subclass them), or the agent transport's."""
+    refusals = (*_types("openai", "AuthenticationError", "PermissionDeniedError"),
+                *_types("anthropic", "AuthenticationError", "PermissionDeniedError"))
+    transport = _types("harness_core.kernel.core.exceptions", "TransportError")
+    return any(
+        isinstance(link, refusals) or (isinstance(link, transport) and getattr(link, "status_code", None) in (401, 403))
+        for link in _chain(exc)
+    )
+
+
+def key_refusal_level(exc: BaseException, error_class: str | None = None) -> int | None:
+    """``model_key_level`` when ``exc`` is a provider's refusal of the model key, else None: for a line that forces
+    its own level (``level or logging.ERROR``) and must still follow the once-an-hour rule for a refused key."""
+    if (error_class or classify_error(exc)) == "misconfigured" and _model_key_refused(exc):
+        return model_key_level("misconfigured")
+    return None
+
+
 def _status_class(status: int) -> str:
     if isinstance(status, bool) or status < 400:
         return "internal"
@@ -117,6 +155,11 @@ def chain_has(exc: BaseException, *types: type[BaseException]) -> bool:
     return chain_link(exc, *types) is not None
 
 
+def chain_or_members_have(exc: BaseException, *types: type[BaseException]) -> bool:
+    """Whether a link of ``exc``'s chain, or of a member's chain through exception groups in it, is one of ``types``."""
+    return any(isinstance(link, types) for link in _links_and_members(exc))
+
+
 def first_leaf(exc: BaseException) -> BaseException:
     """The first exception in ``exc`` that isn't a group: what a task group's failure was."""
     while isinstance(exc, BaseExceptionGroup) and exc.exceptions:
@@ -135,7 +178,7 @@ def quotes_content(exc: BaseException) -> bool:
     # The parsing service's error message quotes the record's name, and its client copies it (ParsingClientError).
     quoting = (*CONTENT_ERRORS, *_types("pydantic", "ValidationError"),
                *_types("app.services.parsing.client", "ParsingClientError"))
-    return any(isinstance(link, quoting) for link in _links_and_members(exc))
+    return chain_or_members_have(exc, *quoting)
 
 
 def _links_and_members(exc: BaseException) -> Iterator[BaseException]:
@@ -173,6 +216,10 @@ def _classify_link(link: BaseException) -> str | None:
         return stamped
     if isinstance(link, (asyncio.CancelledError, concurrent.futures.CancelledError, RunCancelled)):
         return "cancelled"
+    # The model gateway's budget refusal (HTTP 402 by default): a limit being reached, not a malformed request and not
+    # an upstream fault, whatever status this SDK reports it with.
+    if is_budget_refusal(link, this_link_only=True):
+        return "rate_limited"
     if (
         isinstance(link, ServiceAuthRefusedError)
         or getattr(link, "code", None) == _LLM_NOT_CONFIGURED
@@ -181,6 +228,10 @@ def _classify_link(link: BaseException) -> str | None:
     ):
         return "misconfigured"
     status = extract_status_code(link)  # type: ignore[arg-type]
+    if status is None:
+        # The Microsoft Graph SDK's ODataError (Kiota) carries its HTTP status only here. Read for the log's class
+        # alone: extract_status_code also drives message retries, which this leaves as they are.
+        status = getattr(link, "response_status_code", None)
     error_code = getattr(link, "error_code", None)
     if isinstance(error_code, str) and error_code:
         if error_code.lower() in CLIENT_REJECTED_ERROR_CODES:
@@ -188,7 +239,8 @@ def _classify_link(link: BaseException) -> str | None:
         if is_permanent_grant_rejection(str(link), error_code, status=status if isinstance(status, int) else None):
             return "auth_expired"
     if isinstance(link, (TimeoutError, *_types("httpx", "TimeoutException"), *_types("aiohttp", "ServerTimeoutError"),
-                         *_types("openai", "APITimeoutError"))):
+                         *_types("openai", "APITimeoutError"), *_types("redis.exceptions", "TimeoutError"),
+                         *_types("aiokafka.errors", "KafkaTimeoutError", "RequestTimedOutError"))):
         return "timeout"
     if isinstance(link, (*OUR_BUGS, *_types("pydantic", "ValidationError"))):
         return "internal"
@@ -198,9 +250,17 @@ def _classify_link(link: BaseException) -> str | None:
         and not (status >= 500 and isinstance(link, _types("starlette.exceptions", "HTTPException")))
     ):
         return _status_class(status)
+    # A refused password or ACL (NOPERM) is our configuration, not an outage, even with a redis ConnectionError as context.
+    if isinstance(link, _types("redis.exceptions", "AuthenticationError", "AuthorizationError", "NoPermissionError")):
+        return "internal"
     if isinstance(link, (ConnectionError, socket.gaierror, *_types("httpx", "TransportError"),
                          *_types("aiohttp", "ClientConnectionError"), *_types("openai", "APIConnectionError"),
-                         *_types("neo4j.exceptions", "ServiceUnavailable", "SessionExpired"))):
+                         *_types("neo4j.exceptions", "ServiceUnavailable", "SessionExpired", "NotALeader",
+                                 "ForbiddenOnReadOnlyDatabase"),
+                         *_types("redis.exceptions", "ConnectionError"),
+                         *_types("aiokafka.errors", "KafkaConnectionError", "NodeNotReadyError"),
+                         *_types("asyncpg.exceptions", "PostgresConnectionError", "TooManyConnectionsError",
+                                 "AdminShutdownError", "CrashShutdownError", "CannotConnectNowError"))):
         return "unavailable"
     if isinstance(link, (*CONTENT_ERRORS, json.JSONDecodeError, UnicodeDecodeError)):
         return "bad_request"
@@ -490,6 +550,8 @@ def log_failure(
     try:
         include_error_text = include_error_text and not _hides_text(exc)
         cls = error_class or classify_error(exc)
+        if level is None:
+            level = key_refusal_level(exc, cls)  # every line of a refused model key, whichever call site writes it
         want = level if level is not None else level_for(cls)
         prior = _prior_level(exc)
         emitted = want if prior is None or want > prior else logging.DEBUG

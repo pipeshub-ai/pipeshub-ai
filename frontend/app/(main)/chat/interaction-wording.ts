@@ -98,6 +98,20 @@ export const scheduleToolOf = (approval: Pick<PendingApproval, 'toolName'>): Sch
 
 export const isScheduleCreate = (approval: Pick<PendingApproval, 'toolName'>): boolean => scheduleToolOf(approval) === 'create';
 
+/**
+ * `pipeshub@memory/forget_memory` (ADR-MEM-04), by its tool id or its model name. Matched whole, as the schedule
+ * tools are: another server's `forget_memory`-like tool never gets PipesHub's forget card.
+ */
+const FORGET_MEMORY_TOOLS: ReadonlySet<string> = new Set([
+  'pipeshub@memory/forget_memory',
+  'forget_memory',
+  'memory__forget_memory',
+]);
+
+/** Whether a harness approval is for PipesHub's own `forget_memory`. */
+export const isForgetMemory = (approval: Pick<PendingApproval, 'toolName'>): boolean =>
+  FORGET_MEMORY_TOOLS.has(approval.toolName);
+
 const SCHEDULE_VERBS: Readonly<Record<ScheduleTool, string>> = {
   create: 'interaction.verb.scheduleCreate',
   update: 'interaction.verb.scheduleUpdate',
@@ -171,6 +185,8 @@ export function interactionTitle(
   // ADR-SCH-03 D5: a change's card titles it with the schedule's name once it knows it (scheduleChangeWords).
   const scheduleTool = scheduleToolOf(approval);
   if (scheduleTool !== null) return scheduleTitle(t, scheduleTool);
+  // ADR-MEM-04 D2: the card's body shows the memory; its title is the app's words, never the tool's name.
+  if (isForgetMemory(approval)) return t('interaction.titleForgetMemory');
   // WP-63: a clone names its repository ("Clone github.com/o/r?", its size in the card's body); a push its branch.
   const repository = REPOSITORY_TITLES[bareTool(approval.toolName)];
   const where = masked(approval.reason?.destination);
@@ -188,6 +204,47 @@ export function interactionTitle(
   if (destination) return t('interaction.titleTo', { what, destination });
   if (app) return t('interaction.titleIn', { what, app });
   return t('interaction.title', { what });
+}
+
+/**
+ * Where the call sends, said on its card as "Goes to …" (the legacy approval card's line), masked and display-safe;
+ * undefined when the card has no such line: no destination, a web read (its reason line names the address), or a
+ * card whose title is its destination (the upload hold, a clone or a push), or PipesHub's own schedule and memory
+ * actions, which go nowhere outside the app: the destination their ask names is their own title.
+ */
+export function goesTo(approval: Pick<PendingApproval, 'toolName' | 'reason'>): string | undefined {
+  const where = masked(approval.reason?.destination)?.trim();
+  if (!where) return undefined;
+  const bare = bareTool(approval.toolName);
+  if (isWebTool(bare) || isSiteUpload(approval) || REPOSITORY_TITLES[bare] !== undefined) return undefined;
+  if (scheduleToolOf(approval) !== null || isForgetMemory(approval)) return undefined;
+  return where;
+}
+
+/** The card's title once "Goes to …" says the destination: the same words without it ("Create issue in Jira?"). */
+export function titleWithoutDestination(
+  t: TFunction,
+  approval: Pick<PendingApproval, 'toolName' | 'displayName' | 'reason'>,
+): string {
+  if (goesTo(approval) === undefined || !approval.reason) return interactionTitle(t, approval);
+  return interactionTitle(t, { ...approval, reason: { ...approval.reason, destination: undefined } });
+}
+
+// Verbs whose effect cannot be taken back, as a whole word of the tool's own name (`jira_delete_issue`,
+// `purge_cache`): "remove", "archive" or "close" can be undone, so they are not here.
+const UNDOABLE_NEVER: ReadonlySet<string> = new Set(['delete', 'destroy', 'purge', 'erase', 'wipe', 'truncate']);
+
+/**
+ * The legacy card's "Can't be undone": a delete. The harness card has no risk class from the server, so it is the
+ * calls whose effect is a delete by what they are: PipesHub's own schedule delete and memory forget, and a tool whose
+ * own name says delete, destroy, purge, erase, wipe or truncate.
+ */
+export function cannotBeUndone(approval: Pick<PendingApproval, 'toolName'>): boolean {
+  if (scheduleToolOf(approval) === 'delete' || isForgetMemory(approval)) return true;
+  return bareTool(approval.toolName)
+    .toLowerCase()
+    .split(/[^a-z]+/)
+    .some((word) => UNDOABLE_NEVER.has(word));
 }
 
 /** "Codex wants to:", or "The code task wants to:" when the engine is not named (an older server). */

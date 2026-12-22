@@ -12,6 +12,7 @@ from app.agents.toolset_store import (
     assert_public_addresses,
     find_personal_instance,
 )
+from app.api.middlewares.auth import confirmed_role
 from app.api.middlewares.caller_role import fetch_caller_role
 from app.config.configuration_service import ConfigurationService
 from app.config.constants.http_status_code import HttpStatusCode
@@ -20,6 +21,8 @@ from app.config.redaction import (
     REDACTED_PLACEHOLDER,
     hide_secrets_by_default,
 )
+from app.config.replace_unreadable import read_for_save
+from app.utils.encryption.encryption_service import SecretUnavailable
 from app.utils.user_lookup import raise_if_unavailable
 
 logger = logging.getLogger(__name__)
@@ -87,6 +90,8 @@ async def get_oauth_credentials_for_toolset(
                 own_app = (personal or {}).get("auth") or {}
                 if own_app.get("clientId") and own_app.get("clientSecret"):
                     return dict(own_app)
+        except SecretUnavailable:
+            raise
         except Exception as e:
             if logger:
                 logger.warning(f"Could not fetch instance to get oauthConfigId: {e}")
@@ -167,6 +172,8 @@ async def get_toolset_by_id(
             logger.warning(f"Not using personal toolset instance {instance_id}: {e}")
             return None
         return personal
+    except SecretUnavailable:
+        raise
     except Exception as e:
         logger.error(f"Failed to fetch toolset instance '{instance_id}': {e}", exc_info=True)
         return None
@@ -179,7 +186,8 @@ async def check_user_is_admin(
     config_service: ConfigurationService,
 ) -> bool:
     """Whether the caller is an org admin, from the live role Node reports for the
-    caller's own token.
+    caller's own token. When Node gives no answer this raises the sign-in 503: "not an
+    administrator" would be wrong for an administrator during a Node blip.
 
     ``user_id``/``org_id`` stay for the edition seam's signature; the token identifies
     the user, so no other user's status can be checked instead.
@@ -187,7 +195,7 @@ async def check_user_is_admin(
     del user_id, org_id
     if request is None:
         return False
-    return (await fetch_caller_role(request, config_service)).is_admin
+    return confirmed_role(await fetch_caller_role(request, config_service)).is_admin
 
 
 async def resolve_inherited_from_org_id(
@@ -229,7 +237,9 @@ async def load_instances_for_mutation(
     The whole list is written back, so a store that can't be read must fail the
     mutation rather than read as no instances and be overwritten."""
     try:
-        instances_data = await config_service.get_config(DEFAULT_TOOLSET_INSTANCES_PATH, default=[], raise_on_error=True)
+        instances_data = await read_for_save(
+            config_service, DEFAULT_TOOLSET_INSTANCES_PATH, default=[], raise_on_error=True,
+        )
         if not isinstance(instances_data, list):
             raise HTTPException(
                 status_code=HttpStatusCode.INTERNAL_SERVER_ERROR.value,

@@ -29,7 +29,7 @@ from harness_core.kernel.durable.delegation import (
 from harness_core.kernel.durable.ports import ModelCall
 from harness_core.kernel.durable.routing import RoutedModelPort
 from harness_core.kernel.durable.slots import PRE_RUN_SLOT_PREFIX
-from harness_core.kernel.durable.transcript import PlainImportedHistory
+from harness_core.kernel.durable.transcript import NoNoteResolver, PlainImportedHistory
 from harness_core.kernel.fold import RunState
 from harness_core.logs import HarnessLog
 from harness_core.memories.memory import InMemoryMemorySource
@@ -53,6 +53,7 @@ from harness_core.testing.contracts.durable_ports import (
     GateCase,
     ImportedHistoryContract,
     InputRendererContract,
+    NoteResolverContract,
     PostRunStepContract,
     PreRunGateContract,
     PreRunStepContract,
@@ -297,6 +298,12 @@ class TestPlainImportedHistory(ImportedHistoryContract):
     @pytest.fixture
     def imported_history(self) -> PlainImportedHistory:
         return PlainImportedHistory()
+
+
+class TestNoNoteResolver(NoteResolverContract):
+    @pytest.fixture
+    def note_resolver(self) -> tuple[NoNoteResolver, dict[str, str]]:  # type: ignore[override]
+        return NoNoteResolver(), {}
 
 
 # ---- DP10 TurnShaper, DP11 ResponseReview, DP15 ContextHost ----

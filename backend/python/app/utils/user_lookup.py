@@ -18,6 +18,7 @@ from app.core import org_context
 from app.utils import error_class
 from app.utils.jwt import mint_service_token
 from app.utils.logger import create_logger
+from app.utils.request_context import inject_request_headers
 from app.utils.user_messages import DATABASE_UNREACHABLE
 
 if TYPE_CHECKING:
@@ -44,6 +45,16 @@ def register_caller_node_ensurer(ensure: Callable[[str, str], Awaitable[bool]]) 
 
 def caller_node_ensurer() -> Callable[[str, str], Awaitable[bool]] | None:
     return _ensurer.get("caller_node")
+
+
+def user_lookup_scope(org_id: str | None) -> dict[str, str]:
+    """Keyword arguments a caller that knows the asking organisation adds to a user lookup
+    (``get_caller_user``, ``get_user_by_user_id``): that organisation, so the lookup finds the person's user in it. A
+    person in two organisations has a user in each with the same user id; read without it, the lookup could return
+    the other organisation's, whose grants are not this one's. With no organisation it adds nothing.
+
+    Callers use the one ``app.edition_config`` exports, which an edition may replace."""
+    return {"org_id": org_id} if org_id else {}
 
 
 async def get_caller_user(
@@ -91,7 +102,7 @@ def connectors_user_node_ensurer(config_service: ConfigurationService) -> Callab
             base = (endpoints.get("connectors") or {}).get("endpoint") or DefaultEndpoints.CONNECTOR_ENDPOINT.value
             async with httpx.AsyncClient(timeout=_ENSURE_TIMEOUT_SECONDS) as client:
                 response = await client.post(
-                    f"{base.rstrip('/')}{USER_NODE_ENSURE_PATH}", headers={"Authorization": f"Bearer {token}"}
+                    f"{base.rstrip('/')}{USER_NODE_ENSURE_PATH}", headers=inject_request_headers({"Authorization": f"Bearer {token}"})
                 )
             response.raise_for_status()
             return bool(response.json().get("written"))
@@ -154,9 +165,34 @@ async def check_record_access_or_503(
         raise _database_unreachable(e) from e
 
 
+async def check_agent_permission_or_503(
+    graph_provider: IGraphDBProvider, agent_id: str, user_key: str, org_id: str
+) -> dict[str, Any] | None:
+    """The caller's access to the agent, or None when they have none; a failed read the store could not answer is a 503."""
+    return await await_or_503(graph_provider.check_agent_permission(agent_id, user_key, org_id, raise_on_error=True))
+
+
+async def get_agent_or_503(graph_provider: IGraphDBProvider, agent_id: str, org_id: str | None = None) -> dict[str, Any] | None:
+    """The live agent, or None when there is none; a failed read the store could not answer is a 503."""
+    return await await_or_503(graph_provider.get_agent(agent_id, org_id, raise_on_error=True))
+
+
+async def get_template_or_503(graph_provider: IGraphDBProvider, template_id: str, user_key: str) -> dict[str, Any] | None:
+    """The template with the user's access, or None; a failed read the store could not answer is a 503."""
+    return await await_or_503(graph_provider.get_template(template_id, user_key, raise_on_error=True))
+
+
 def raise_if_unavailable(cause: BaseException) -> None:
     """Raise the 503 (with Retry-After) for a failure the store could not answer just now (``error_class.retry_later``), so
-    the web app asks again by itself; any other failure returns, for the caller's own 500."""
+    the web app asks again by itself; any other failure returns, for the caller's own 500. An ``HTTPException`` is already
+    an answer: a 503 is raised as it is, so one that names its cause (``CONFIG_UNREADABLE``, ``CONFIG_STORE_UNAVAILABLE``)
+    keeps it, and any other is returned for the caller to raise."""
+    if isinstance(cause, HTTPException):
+        if cause.status_code == HttpStatusCode.SERVICE_UNAVAILABLE.value:
+            if cause.__cause__ is not None:
+                error_class.mark_error(cause.__cause__, hide_text=True)  # the store's text can quote what was sent
+            raise cause
+        return
     if error_class.retry_later(cause):
         raise _database_unreachable(cause) from cause
 
@@ -169,6 +205,15 @@ async def await_or_503[T](op: Awaitable[T]) -> T:
     except Exception as e:
         raise_if_unavailable(e)
         raise
+
+
+async def read_or_503[T](read: Awaitable[T]) -> T:
+    """The answer of a graph read none of the helpers above makes (an access check that also weighs chat content,
+    say), with a failed read a 503 as theirs is."""
+    try:
+        return await read
+    except Exception as e:
+        raise _database_unreachable(e) from e
 
 
 def _database_unreachable(cause: BaseException) -> HTTPException:

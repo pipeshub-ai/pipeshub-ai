@@ -15,7 +15,10 @@ import { harnessHttpCode } from '@/lib/contracts/harness/codes';
 /** Why a transient failure happened, as the card words it. */
 export type SendRetryReason = 'restarting' | 'offline' | 'server';
 
-export type SendFailure = { retry: true; reason: SendRetryReason } | { retry: false; code: string | null };
+export type SendFailure =
+  | { retry: true; reason: SendRetryReason }
+  /** `message`: the server's readable reason, for a code the card has no words of its own for. */
+  | { retry: false; code: string | null; message?: string };
 
 /** What one attempt came to: sent (with the server's answer), or failed. */
 export type SendAttempt<T> = { sent: T } | { failed: SendFailure };
@@ -23,7 +26,7 @@ export type SendAttempt<T> = { sent: T } | { failed: SendFailure };
 /** The outcome of a whole send: sent, refused, given up after the retries (the card offers Try again), or dropped. */
 export type SendOutcome<T> =
   | { sent: T }
-  | { refused: string | null }
+  | { refused: string | null; message?: string }
   | { stopped: SendRetryReason }
   /** The card was answered elsewhere or closed while this send waited: nothing more to do. */
   | { cancelled: true };
@@ -33,7 +36,7 @@ export type CardSendState =
   | { phase: 'retrying'; reason: SendRetryReason }
   | { phase: 'stopped'; reason: SendRetryReason; retry: () => void }
   /** A question's refusal (approvals keep theirs on the card, as `errorCode`). */
-  | { phase: 'refused'; code: string | null };
+  | { phase: 'refused'; code: string | null; message?: string };
 
 /** A send that ended because the person stopped it or sent something else: nothing for the card to say. */
 export const SEND_ABORTED = 'aborted';
@@ -43,14 +46,19 @@ const REVISION_CONFLICT = harnessHttpCode('REVISION_CONFLICT');
 /**
  * Transient or permanent, from the HTTP status and the server's code. No status: the request got no answer. A 5xx
  * is the server's own trouble; a 502/503/504 is what a restart or a service that is not up yet answers. A run that
- * moved under the decision (an older server's 409) is read again by a retry, as DECIDE409 always did.
+ * moved under the decision (an older server's 409) is read again by a retry, as DECIDE409 always did. A refusal
+ * carries the server's readable `message`, so the card can say it when it has no words of its own for the code.
  */
-export function sendFailureOf(status: number | undefined | null, code: string | null | undefined): SendFailure {
+export function sendFailureOf(
+  status: number | undefined | null,
+  code: string | null | undefined,
+  message?: string | null,
+): SendFailure {
   if (status === undefined || status === null || status === 0) return { retry: true, reason: 'offline' };
   if (status === 502 || status === 503 || status === 504) return { retry: true, reason: 'restarting' };
   if (status >= 500) return { retry: true, reason: 'server' };
   if (code === REVISION_CONFLICT) return { retry: true, reason: 'server' };
-  return { retry: false, code: code ?? null };
+  return { retry: false, code: code ?? null, ...(message ? { message } : {}) };
 }
 
 /**
@@ -153,8 +161,9 @@ export async function sendCard<T>(
     const { failed } = out;
     if (failed.retry === false) {
       running.delete(key);
-      put(key, options.keepRefusal ? { phase: 'refused', code: failed.code } : null);
-      return { refused: failed.code };
+      const said = failed.message ? { message: failed.message } : {};
+      put(key, options.keepRefusal ? { phase: 'refused', code: failed.code, ...said } : null);
+      return { refused: failed.code, ...said };
     }
     if (tries >= delays.length) {
       running.delete(key);

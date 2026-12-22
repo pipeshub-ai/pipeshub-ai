@@ -535,7 +535,7 @@ class TestCollectionRole:
         mock_graph_provider.get_user_kb_permission = AsyncMock(return_value="FILEORGANIZER")
         result = await service._get_permissions("uk1", "o1", "kb1", "app")
         assert (result.role, result.collectionRole) == ("READER", "FILEORGANIZER")
-        mock_graph_provider.get_user_kb_permission.assert_awaited_once_with("kb1", "uk1")
+        mock_graph_provider.get_user_kb_permission.assert_awaited_once_with("kb1", "uk1", org_id="o1")
 
     @pytest.mark.asyncio
     async def test_inside_a_folder_it_is_still_the_collection_role(self, service, mock_graph_provider) -> None:
@@ -544,7 +544,7 @@ class TestCollectionRole:
         mock_graph_provider.get_user_kb_permission = AsyncMock(return_value="FILEORGANIZER")
         result = await service._get_permissions("uk1", "o1", "f1", "folder")
         assert (result.role, result.collectionRole) == ("READER", "FILEORGANIZER")
-        mock_graph_provider.get_user_kb_permission.assert_awaited_once_with("kb1", "uk1")
+        mock_graph_provider.get_user_kb_permission.assert_awaited_once_with("kb1", "uk1", org_id="o1")
 
     @pytest.mark.asyncio
     async def test_a_node_of_another_org_has_none(self, service, mock_graph_provider) -> None:

@@ -7,13 +7,19 @@ from app.services.vector_db.models import SearchFailureKind
 from redis.exceptions import (
     AuthenticationError,
     AuthorizationError,
+    ResponseError,
 )
 from redis.exceptions import ConnectionError as RedisConnectionError
 from redis.exceptions import TimeoutError as RedisTimeoutError
 
+# How a server that fails a query past its TIMEOUT says so (``search-on-timeout FAIL`` on Redis, valkey-search always): a ResponseError.
+_SERVER_TIMEOUT_TEXTS = ("Timeout limit was reached", "Search operation cancelled due to timeout")
+
 
 def classify_redis_search_error(error: BaseException) -> SearchFailureKind | None:
     if isinstance(error, RedisTimeoutError):
+        return SearchFailureKind.TIMEOUT
+    if isinstance(error, ResponseError) and any(text in str(error) for text in _SERVER_TIMEOUT_TEXTS):
         return SearchFailureKind.TIMEOUT
     # redis-py derives both from ConnectionError; a wrong password is not transient.
     if isinstance(error, (AuthenticationError, AuthorizationError)):
@@ -44,7 +50,7 @@ class FilterFieldNotIndexed(NonRetryableError):
 class IndexBackfilling(RuntimeError):
     """The index is still reading documents that were already in Redis (after ``FT.CREATE`` or ``FT.ALTER``, or while loading a dump).
 
-    A search over it sees only some of them, so a delete or a payload write built on one would report success and leave the rest.
+    A search over it sees only some of them (a search that filters on a field kept by exclusion is refused for the same reason), so a delete or a payload write built on one would report success and leave the rest.
     Retry once ``FT.INFO`` reports ``indexing`` 0; nothing was changed.
     """
 

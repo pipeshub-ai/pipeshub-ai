@@ -2,8 +2,8 @@
 #
 # Generic high-availability preset for managed Kubernetes (EKS / GKE / AKS /
 # OpenShift / Rancher / on-prem). The chart's own defaults already encode HA
-# topology (3 app replicas + 3-node Mongo replicaset + 3 Kafka + 3 Zookeeper +
-# 3 Qdrant); this file pins them explicitly and adds the storage + ingress
+# topology (2 app replicas + 3-node Mongo replicaset + Redis master and replica as
+# the message broker + 3 Qdrant); this file pins them explicitly and adds the storage + ingress
 # placeholders you MUST fill in for your environment.
 #
 # Required overrides (cannot be defaulted; pick what fits your cluster):
@@ -66,23 +66,20 @@
 # ----- App image -----
 image:
   repository: pipeshubai/pipeshub-ai
-  # Empty runs the chart's appVersion; set image.digest from the release notes.
+  # Empty runs the chart's appVersion, slim build (image.variant in values.yaml); set image.digest from the
+  # release notes.
   tag: ""
   pullPolicy: IfNotPresent
 
 # The durable agent harness (Beta) runs on every preset and stays idle until an org admin turns it on in Labs;
 # --set agentHarness.enabled=false runs none of it (docs/agent-harness-v2/FLAGS.md).
-# ----- App scaling: HA with HPA -----
+# ----- App pods: two, for HA -----
+preset: cloud
 replicaCount: 2
-autoscaling:
-  enabled: true
-  minReplicas: 2
-  maxReplicas: 10
-  targetCPUAverageValue: 700m  # one core, not a share of the request: Node is one thread (values.yaml)
-  targetMemoryUtilizationPercentage: 80
 podDisruptionBudget:
   enabled: true
-  minAvailable: 1
+  maxUnavailable: 1
+  minAvailable: null
 
 # ----- App resources -----
 resources:
@@ -197,11 +194,15 @@ redis:
     enabled: true
     # password via --set or external secrets.
 
-# ----- Kafka + Zookeeper: 2 brokers / 3-node ZK ensemble -----
+# ----- Message broker: Redis Streams on the Redis master + replica above -----
+# For Kafka instead: --set messageBroker.type=kafka. A release that already runs Kafka must keep it:
+# upgrade with --set messageBroker.type=kafka (moving it to Redis is not supported yet).
+messageBroker:
+  type: redis
+
+# ----- Kafka + Zookeeper (messageBroker.type=kafka only): 2 brokers / 3-node ZK ensemble -----
 # Zookeeper stays at 3 — quorum requires an odd number; 2 nodes cannot elect a leader.
 # Kafka RF=2/minISR=1: one broker can fail without data loss.
-messageBroker:
-  type: kafka
 
 kafka:
   replicaCount: 2

@@ -8,6 +8,7 @@ import type {
   ForkOrigin,
   ModelInfo,
   ReasoningEffort,
+  SharedByInfo,
   SharedWithEntry,
   ConversationsListResponse,
 } from '@/chat/types';
@@ -46,6 +47,8 @@ export interface AgentListRecord {
   /** Collection-qualified id, e.g. `agentInstances/<uuid>` */
   _id: string;
   name: string;
+  /** The agent's @mention handle, where the edition has handles. */
+  handle?: string;
   description: string;
   models: string[];
   /** True when `models` is empty; the agent uses the organization's default LLM at chat time. */
@@ -173,6 +176,10 @@ export interface AgentMcpServer {
   /** Absent on attachments saved before it existed — those use exactly `tools`. */
   allTools?: boolean;
   tools: AgentMcpTool[];
+  /** `false` when the person viewing may not use this server: chat leaves it out, the builder still shows it. */
+  usableByViewer?: false;
+  /** Why it can't be used here, when the edition says: a short code the edition sets. */
+  unusableReason?: string;
 }
 
 /**
@@ -476,6 +483,11 @@ export interface AgentConversationDetailApi {
   forkedFrom?: ForkOrigin;
   forks?: ForkChild[];
   access: { isOwner: boolean; accessLevel: string };
+  /** For a chat shared with the caller: who shared it. */
+  sharedBy?: SharedByInfo;
+  /** The project the conversation belongs to, and whether the project's members may read it. */
+  projectId?: string;
+  projectVisibility?: 'private' | 'project';
   /** Optional: present when the API returns paginated messages. */
   pagination?: ConversationPagination;
   /** Durable sessions only: the run still in flight, or `null`. */
@@ -562,6 +574,11 @@ export interface AgentRunAdmissionInput {
   recordIds?: string[];
   filters?: Record<string, unknown>;
   appliedFilters?: Record<string, unknown>;
+  /** The turn's date bounds, as on a chat request. */
+  createdAfter?: string;
+  createdBefore?: string;
+  modifiedAfter?: string;
+  modifiedBefore?: string;
   attachments?: Array<{
     recordId: string;
     recordName?: string;

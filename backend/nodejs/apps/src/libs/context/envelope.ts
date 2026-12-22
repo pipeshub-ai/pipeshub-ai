@@ -16,7 +16,7 @@ import {
 } from './orgContext';
 import { AsyncLocalStorage } from 'node:async_hooks';
 import { Logger } from '../services/logger.service';
-import { metricsBackend } from '../services/telemetry/telemetry-impl';
+import { emitPlatformEvent } from '../platform-events';
 import {
   ENVELOPE_REQUEST_ID,
   sanitizeRootId,
@@ -77,20 +77,6 @@ export interface Inbox {
     fn: () => Promise<T>,
   ): Promise<T>;
 }
-
-/** pipeshub_consumer_inbox_errors_total{op}: inbox reads or writes that failed; the message ran as if new. */
-const inboxErrors = metricsBackend.createCounter({
-  name: 'pipeshub_consumer_inbox_errors_total',
-  help: 'Consumer inbox reads or writes that failed; the message was processed as if new (at-least-once)',
-  labelNames: ['op'],
-});
-
-/** pipeshub_consumer_inbox_skipped_total{consumer}: deliveries of an event the group had already finished. */
-const inboxSkipped = metricsBackend.createCounter({
-  name: 'pipeshub_consumer_inbox_skipped_total',
-  help: 'Redelivered or replayed broker messages acknowledged without running the handler again',
-  labelNames: ['consumer'],
-});
 
 /** pipeshub_envelope_unverified_total{topic}: ctx present but no key configured */
 export const envelopeUnverified = new Map<string, number>();
@@ -496,6 +482,37 @@ export function withEventId<T extends Record<string, unknown>>(
 }
 
 /**
+ * A message a producer hands over as JSON text (several topics are published that way), as the object to sign: only
+ * while signing is on and only for an event shape (`payload` an object). Null otherwise, and then the text is sent as
+ * it is. The producer signs only objects, so without this a text message never carries a signature and every consumer
+ * that enforces the envelope drops it.
+ */
+export function signableText(value: unknown): Record<string, unknown> | null {
+  if (typeof value !== 'string' || !signEnabled()) return null;
+  let parsed: unknown;
+  try {
+    parsed = JSON.parse(value);
+  } catch {
+    return null;
+  }
+  if (parsed === null || typeof parsed !== 'object' || Array.isArray(parsed))
+    return null;
+  const payload = (parsed as { payload?: unknown }).payload;
+  if (payload === null || typeof payload !== 'object' || Array.isArray(payload))
+    return null;
+  // A ctx the text already carries is never kept: only a signature made now may count as one (see isSigned).
+  const event = { ...(parsed as Record<string, unknown>) };
+  delete event.ctx;
+  delete event.org_ctx;
+  return event;
+}
+
+/** Whether `signMessage` signed the message (a message it could not sign comes back without `ctx`). */
+export function isSigned(message: Record<string, unknown>): boolean {
+  return message.ctx !== undefined && message.ctx !== null;
+}
+
+/**
  * Producer hook: sign when `ENVELOPE_SIGN` is on, and give every message an event id (a UUID at publish).
  * Signing adds integrity, not identity: a signed message carries the id in `ctx.eventId`, any other leaves with a
  * top-level `eventId`, so consumers can tell a redelivery of an event from a new event.
@@ -624,7 +641,7 @@ const deliveryStorage = new AsyncLocalStorage<Delivery>();
 
 /** Counts and logs (at most every 30 s) an inbox call that failed; the message runs as if new. */
 export function inboxFailed(op: string, consumer: string, e: unknown): void {
-  inboxErrors.inc({ op });
+  emitPlatformEvent('consumer.inbox.failed', { operation: op });
   logLoud(
     `inbox-${op}:${consumer}`,
     'consumer inbox call failed: the message is processed as if new',
@@ -633,7 +650,7 @@ export function inboxFailed(op: string, consumer: string, e: unknown): void {
 }
 
 function skipped(d: Delivery, topic: string): void {
-  inboxSkipped.inc({ consumer: d.consumer });
+  emitPlatformEvent('consumer.delivery.skipped', { consumer: d.consumer });
   Logger.getInstance().info(
     'broker message already processed by this consumer group: acknowledged without running it again',
     { component: 'Envelope', topic, consumer: d.consumer, eventId: d.eventId },

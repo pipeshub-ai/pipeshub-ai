@@ -222,7 +222,7 @@ export function recallCandidates(
     currentRecallable(entries, subject, policy),
     query,
   );
-  // The admission store decides whether the audience is shared, and memoryPin then drops every `user` memory: the
+  // The admission store decides whether the audience is shared, and the shared pin drops every `user` memory: the
   // window also keeps the best that a shared pin can hold, or personal memories crowd the conversation's out.
   let shareable = 0;
   return ranked.filter((entry, rank) => {
@@ -304,9 +304,9 @@ export interface MemoryPin {
 }
 
 /**
- * The pin for the run's context. In a shared context (SS2) the actor's
- * personal memories stay out (ARCHITECTURE 4.9) and their writes go to the
- * conversation. Null when there is nothing to pin.
+ * The pin for the run's context. `shared`: a shared context (SS2), or a chat anyone besides its owner reads now (shared
+ * with someone, or open to its project), as the history rule decides it. There the actor's personal memories stay out
+ * (ARCHITECTURE 4.9) and their writes go to the conversation. Null when there is nothing to pin.
  */
 export function memoryPin(
   admission: MemoryAdmission | undefined,
@@ -325,6 +325,26 @@ export function memoryPin(
   const write = MEMORY_SCOPES.filter((scope) => scopes.has(scope));
   if (recalled.length === 0 && write.length === 0) return null;
   return { recalled, writeScopes: write };
+}
+
+/**
+ * The run's pin for each audience its context may turn out to have. Whether a context is shared is read inside the
+ * admission store's transaction (it can change up to the commit), so the memory module decides both pins and the
+ * store keeps the one for the audience it reads; it never computes one.
+ */
+export interface MemoryPins {
+  personal: MemoryPin | null;
+  shared: MemoryPin | null;
+}
+
+export function memoryPins(
+  admission: MemoryAdmission | undefined,
+): MemoryPins | undefined {
+  if (admission === undefined) return undefined;
+  return {
+    personal: memoryPin(admission, false),
+    shared: memoryPin(admission, true),
+  };
 }
 
 export const newestFirst = (a: MemoryEntry, b: MemoryEntry): number => {

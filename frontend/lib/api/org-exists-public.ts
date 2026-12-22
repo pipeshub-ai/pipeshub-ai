@@ -1,6 +1,6 @@
 import { publicAuthClient } from '@/lib/api/public-auth-client';
 
-/** Response body from GET /api/v1/org/exists — strict `{ exists: boolean }`. */
+/** Response body from GET /api/v1/org/exists. */
 export interface OrgExistsResponse {
   exists: boolean;
 }

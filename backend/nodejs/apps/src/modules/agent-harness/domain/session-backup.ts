@@ -22,6 +22,10 @@ export const SESSION_BACKUP_COVERAGE: Readonly<
 > = {
   chatSessions: { copy: 'session' },
   chatSessionMessages: { copy: 'session' },
+  chatAnswerClosures: {
+    excluded:
+      "the reader check's closures of the chat's answer versions, made from their labels: a restored chat's reads make them again, and hide what they cannot make (PostgreSQL keeps none)",
+  },
   citations: { copy: 'session' },
   conversations: { copy: 'session' },
   agentconversations: { copy: 'session' },
@@ -33,6 +37,10 @@ export const SESSION_BACKUP_COVERAGE: Readonly<
   sessionEvents: { copy: 'session' },
   agentSessionForks: { copy: 'session' },
   agentJournalPayloads: { copy: 'session' },
+  agentJournalRecordRefs: {
+    excluded:
+      "the journal's record index, rebuilt from the restored journal: an archive leaves its streams' counters unmarked, so the deleted-record sweep indexes them again (a ref copied beside an event a redaction rewrote meanwhile could be missing)",
+  },
   agentWorkspaceManifests: { copy: 'session' },
   agentWorkspaceHeads: { copy: 'session' },
   agentWorkspaceWriters: { copy: 'session' },

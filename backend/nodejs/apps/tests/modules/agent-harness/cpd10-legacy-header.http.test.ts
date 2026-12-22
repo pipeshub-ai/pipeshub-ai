@@ -45,6 +45,7 @@ import type { HarnessRolloutSettings } from '../../../src/modules/agent-harness/
 import type { ControlPlanePin, ResolvedTurn } from '../../../src/modules/control-plane';
 import { UserActivities } from '../../../src/modules/auth/schema/userActivities.schema';
 import * as cmController from '../../../src/modules/configuration_manager/controller/cm_controller';
+import * as cmUtil from '../../../src/modules/configuration_manager/utils/util';
 import {
   createAgentConversationalRouter,
   createConversationalRouter,
@@ -63,6 +64,10 @@ import { legacyWorld, RESOLVED_TURN_VECTOR, type LegacyWorld, type LegacyWorldOp
 import { registerUpstreams } from '../../../src/libs/http/upstream-call';
 import { registerAppUpstreams } from '../../../src/modules/tokens_manager/config/config';
 import { SLACK_CALLER_WITHOUT_ACCOUNT_REFUSED } from '../../support/edition-defaults';
+import { CONVERSATION_TYPES } from '../../../src/modules/enterprise_search/services/conversation/conversation.types';
+import { MongoUserDirectory } from '../../../src/modules/user_management/services/user-directory.service';
+import { realGuards } from '../enterprise_search/helpers/guarded-chat';
+import { turnDeps } from '../enterprise_search/helpers/turn-deps';
 
 const JWT_SECRET = 'cpd10-jwt-secret';
 const SCOPED_SECRET = 'cpd10-scoped-secret';
@@ -172,9 +177,7 @@ async function startQueryService(proxied: Proxied[]): Promise<Server> {
         headers: req.headers,
         body: raw === '' ? {} : (JSON.parse(raw) as Record<string, unknown>),
       });
-      if (path.endsWith('/internal/service-account')) {
-        res.writeHead(200, { 'content-type': 'application/json' }).end(JSON.stringify({ isServiceAccount: true }));
-      } else if (path.endsWith('/stream')) {
+      if (path.endsWith('/stream')) {
         res.writeHead(200, { 'content-type': 'text/event-stream' });
         res.end(`event: complete\ndata: ${JSON.stringify({ answer: 'ok', citations: [], confidence: 'High' })}\n\n`);
       } else {
@@ -216,6 +219,8 @@ async function startRig(mode: ControlPlanePin, options: RigOptions = {}): Promis
   sinon.stub(Org, 'find').callsFake((() => query([{ _id: new Types.ObjectId(ORG) }])) as never);
   sinon.stub(Org, 'findOne').callsFake((() => query({ _id: new Types.ObjectId(ORG), accountType: 'business' })) as never);
   sinon.stub(cmController, 'getSlackBotStore').resolves({ configs: [{ agentId: AGENT }] } as never);
+  // The org has a chat model; with none, every send is refused as setup required.
+  sinon.stub(cmUtil, 'readStoredAiModelsConfig').resolves({ llm: [{ modelKey: 'm1', configuration: { model: 'gpt-test' } }] });
   // Sam linked their Slack account to their PipesHub account; the bot's other member linked none.
   const slackLinks = new InMemorySlackUserLinks();
   await slackLinks.upsert({ orgId: ORG, workspaceId: SLACK_TEAM, slackUserId: 'U0SAM', teamId: SLACK_TEAM, userId: USER, email: SLACK_EMAIL, slackName: 'Sam' });
@@ -239,6 +244,11 @@ async function startRig(mode: ControlPlanePin, options: RigOptions = {}): Promis
   container.bind('AppConfig').toConstantValue(appConfig);
   registerAppUpstreams(appConfig);
   container.bind('KeyValueStoreService').toConstantValue({ get: async () => null });
+  // The conversation routes' guards and the turn handlers' dependencies, bound as the chat container binds them.
+  container.bind(CONVERSATION_TYPES.ConversationGuards).toConstantValue(realGuards());
+  container
+    .bind(CONVERSATION_TYPES.ConversationTurnDeps)
+    .toConstantValue(turnDeps({ users: new MongoUserDirectory(), appConfig }));
   container.bind('AuthMiddleware').toConstantValue(
     new AuthMiddleware(quiet, tokens, () => ({ verifyAccessToken: async (token: string) => jwt.verify(token, JWT_SECRET) }) as never),
   );
@@ -586,12 +596,6 @@ describe('CPD-10: X-PipesHub-Resolved on the legacy chat proxies (the real app c
         sub: USER,
       },
       {
-        name: 'an OAuth client-credentials token: the identity is the one the token acts as',
-        request: () => ({ path: `/api/v1/agents/${AGENT}/conversations/stream`, token: clientCredentialsToken(), body: AGENT_TURN }),
-        proxiedTo: `/api/v1/agent/${AGENT}/chat/stream`,
-        sub: SERVICE_IDENTITY,
-      },
-      {
         name: 'Slack internal, the assistant, a workspace member with an account: the stand-in session Node mints',
         request: () => ({ path: '/api/v1/conversations/internal/stream', token: slackToken(SLACK_EMAIL, 'U0SAM'), body: { query: 'q', chatMode: 'agent' } }),
         proxiedTo: `/api/v1/agent/${PLACEHOLDER}/chat/stream`,
@@ -636,10 +640,38 @@ describe('CPD-10: X-PipesHub-Resolved on the legacy chat proxies (the real app c
         expect(calls.map((call) => call.path)).to.deep.equal([site.proxiedTo]);
         const turn = await verifiedAsTheQueryServiceWould(rig, calls[0]!);
         expect(turn.org).to.equal(ORG);
-        if (site.sub !== '') expect(turn.sub).to.equal(site.sub);
-        else expect(turn.sub, 'the scoped token’s own user, not the bot’s').to.match(/^[0-9a-f]{24}$/).and.not.equal(USER);
+        expect(turn.sub).to.equal(site.sub);
         expect(turn.cid).to.equal(calls[0]!.body['conversationId']);
         expect(calls[0]!.headers[RESOLVED_TURN_HEADER]).to.not.equal(FOREIGN_HEADER[RESOLVED_TURN_HEADER]);
+      });
+    }
+
+    // An agent answers as the person asking: with no person there is no turn, and nothing is proxied or written.
+    for (const refused of [
+      {
+        name: 'an OAuth client-credentials token',
+        path: 'stream',
+        token: () => clientCredentialsToken(),
+        status: 403,
+      },
+      {
+        name: 'a Slack member without an account, a service-account agent',
+        path: 'internal/stream',
+        token: () => slackToken(SERVICE_EMAIL, 'U0BOTUSER'),
+        status: 401,
+      },
+    ]) {
+      it(`${refused.name} is refused before anything is proxied`, async () => {
+        rig = await startRig('on');
+        const reply = await rig.send(
+          `/api/v1/agents/${AGENT}/conversations/${refused.path}`,
+          refused.token(),
+          AGENT_TURN,
+          FOREIGN_HEADER,
+        );
+        expect(reply.status, await reply.text()).to.equal(refused.status);
+        expect(rig.proxied).to.deep.equal([]);
+        expect(rig.store.sessions).to.deep.equal([]);
       });
     }
 

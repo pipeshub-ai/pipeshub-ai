@@ -44,13 +44,17 @@ import { HarnessConflictError } from '../../../src/modules/agent-harness/domain/
 import {
   HarnessRun,
   StoreClock,
+  TurnRowFields,
 } from '../../../src/modules/agent-harness/domain/execution';
+import { RunAdmissionService } from '../../../src/modules/agent-harness/application/run-admission-service';
+import { PINNED_HISTORY_FEATURE } from '../../../src/modules/agent-harness/domain/run-spec';
 import {
   conflictCode,
   ContractBackend,
   contractClock,
   ContractHarness,
   createContractHarness,
+  admittedHistory,
   describeExecutionStoreContract,
   START,
   TranscriptProbe,
@@ -62,11 +66,29 @@ import {
 import { describeJournalTailContract } from './support/journal-tail-contract';
 import { describeControlPlaneLivenessContract } from './support/control-plane-liveness-contract';
 import { describeWorkerFeatureSightingsContract } from './support/worker-feature-sightings-contract';
-import { describeCollaboratorTurnsContract } from './support/collaborator-turns-contract';
+import {
+  CollaboratorBackend,
+  describeCollaboratorTurnsContract,
+} from './support/collaborator-turns-contract';
+import { describeMemoryAdmissionContract } from './support/memory-admission-contract';
+import { PgMemoryStore } from '../../../src/libs/repositories/agent-harness/memory/pg';
+
+/** Each memory store method takes the org as its first argument. */
+const MEMORY_ORG_ARGS = {
+  get: 0,
+  byIds: 0,
+  list: 0,
+  update: 0,
+  delete: 0,
+  eraseSession: 0,
+  eraseUser: 0,
+  eraseOrg: 0,
+  eraseAgent: 0,
+};
 import { PgHarnessSessionRoles } from '../../../src/libs/repositories/agent-harness/session-roles/pg';
 import { newObjectId } from '../../../src/libs/repositories/ids';
 import { describePendingReapsContract } from './support/pending-reaps-contract';
-import { position, turnStarted } from './support/journal-fixtures';
+import { position, turnStarted, workerEvent } from './support/journal-fixtures';
 import { PgJournalTail } from '../../../src/libs/repositories/agent-harness/journal-tail/pg';
 import { PgControlPlaneLiveness } from '../../../src/libs/repositories/agent-harness/control-plane-liveness/pg';
 import { PgPendingReaps } from '../../../src/libs/repositories/agent-harness/pending-reaps/pg';
@@ -74,8 +96,16 @@ import { PgRunState } from '../../../src/libs/repositories/agent-harness/run-sta
 import { PgRunStatusReader } from '../../../src/libs/repositories/agent-harness/run-status/pg';
 import { PgWorkerFeatureSightings } from '../../../src/libs/repositories/agent-harness/worker-feature-sightings/pg';
 import { pgActiveOrgIds } from '../../../src/libs/repositories/agent-harness/active-orgs/pg';
-import { HARNESS_ENABLED } from './support/rollout';
-import { agentDefinition } from './support/agent-definition';
+import { pgEngineRunsServed } from '../../../src/libs/repositories/agent-harness/engine-runs-probe/pg';
+import { PgJournalDurabilityProbe } from '../../../src/libs/repositories/agent-harness/journal-durability-probe/pg';
+import {
+  currentJournalCapability,
+  JournalCapability,
+  recordJournalCapability,
+} from '../../../src/modules/agent-harness/config';
+import { fixedRollout, HARNESS_ENABLED } from './support/rollout';
+import { agentDefinition, grantingAccess } from './support/agent-definition';
+import { testModelAccess } from './support/model-access';
 import { testCipher, testRunKeys } from './support/data-protection';
 import {
   PgStack,
@@ -210,6 +240,14 @@ for (const bin of pgBins()) {
               ),
             );
           },
+          unrank: async (orgId, runId) => {
+            await stack.admin((c) =>
+              c.query(
+                `UPDATE harness.runs SET doc = doc - 'priorityClass' - 'priorityRank' WHERE org_id = $1 AND run_id = $2`,
+                [orgId, runId],
+              ),
+            );
+          },
           admissionStore: scopedStore(new PgRunAdmissionStore({
             sessions: new PgHarnessChatSessionRepository(),
             history: new PgHarnessHistorySource(),
@@ -276,7 +314,7 @@ for (const bin of pgBins()) {
 
       describeChildRunContract('postgres', (clock) => pgBackend(clock));
 
-      describeCollaboratorTurnsContract('postgres', (clock) => {
+      const pgCollaborators = (clock: StoreClock): CollaboratorBackend => {
         const base = pgBackend(clock);
         return {
           ...base,
@@ -307,6 +345,15 @@ for (const bin of pgBins()) {
               ),
             );
           },
+          openToProject: async (orgId, sessionId) => {
+            await stack.admin((c) =>
+              c.query(
+                `UPDATE conversation.chat_sessions SET project_id = $3::conversation.oid24, project_visibility = 'project'
+                  WHERE org_id = $1 AND id = $2`,
+                [orgId, sessionId, newObjectId()],
+              ),
+            );
+          },
           messages: async (sessionId) =>
             (
               await stack.admin((c) =>
@@ -320,7 +367,12 @@ for (const bin of pgBins()) {
               ...(row.sender_id !== null ? { senderId: row.sender_id } : {}),
             })),
         };
-      });
+      };
+      describeCollaboratorTurnsContract('postgres', pgCollaborators);
+      // The PostgreSQL admission store's own shared decision (a shared context, a chat others read), not the in-memory one.
+      describeMemoryAdmissionContract('postgres admission and memory', pgCollaborators, async () =>
+        scopedStore(new PgMemoryStore(), MEMORY_ORG_ARGS),
+      );
 
       describe('PostgreSQL execution invariants', () => {
         let h: ContractHarness;
@@ -718,6 +770,7 @@ for (const bin of pgBins()) {
             const parent = await r.claim(run, 'worker-p', 30_000);
             const spawned = await new ChildRunService({
               runs: b.executionStore,
+              inputs: b.inputs,
               children: b.childRuns!,
               journals: new JournalService(b.payloads, testCipher()),
             }).spawn(
@@ -880,6 +933,43 @@ for (const bin of pgBins()) {
           );
         });
 
+        it('engine runs are served once a worker showing the engine feature was seen, on a ready deployment', async () => {
+          const names = ['DOC_STORE', 'AGENT_HARNESS_RELAY_ENABLED', 'AGENT_HARNESS_WORKER_ENABLED'];
+          const saved = names.map((name) => process.env[name]);
+          const journal = currentJournalCapability();
+          try {
+            recordJournalCapability(null);
+            process.env.AGENT_HARNESS_WORKER_ENABLED = 'false';
+            expect(await pgEngineRunsServed()).to.equal(false);
+            process.env.DOC_STORE = 'postgres';
+            process.env.AGENT_HARNESS_RELAY_ENABLED = 'true';
+            process.env.AGENT_HARNESS_WORKER_ENABLED = 'true';
+            await new PgWorkerFeatureSightings().saw(['executor_engine']);
+            expect(await pgEngineRunsServed()).to.equal(true);
+          } finally {
+            names.forEach((name, i) => {
+              if (saved[i] === undefined) delete process.env[name];
+              else process.env[name] = saved[i];
+            });
+            recordJournalCapability(journal);
+          }
+        });
+
+        it('the journal is durable on PostgreSQL only when every harness store is there', async () => {
+          const recorded: JournalCapability[] = [];
+          const record = (capability: JournalCapability) => recorded.push(capability);
+          expect(await new PgJournalDurabilityProbe(undefined, record).probe()).to.deep.equal({
+            'journal.durable': true,
+          });
+          expect(
+            await new PgJournalDurabilityProbe(() => ['memory'], record).probe(),
+          ).to.deep.equal({ 'journal.durable': false });
+          expect(recorded).to.deep.equal([
+            { durable: true, reason: 'postgres' },
+            { durable: false, reason: 'postgres_incomplete' },
+          ]);
+        });
+
         it('the active orgs are every org not deleted, read as the jobs role', async () => {
           const live = hexOrg();
           const gone = hexOrg();
@@ -898,6 +988,164 @@ for (const bin of pgBins()) {
           const orgs = await pgActiveOrgIds();
           expect(orgs).to.include(live);
           expect(orgs).not.to.include(gone);
+        });
+      });
+
+      describe("a run whose host pinned its earlier turns, as admission on PostgreSQL stores it", () => {
+        const PINNED = [
+          { role: 'user_query', content: 'what do our plans say?' },
+          { role: 'bot_response', content: 'The public plan lists three themes.', _ref: 'row-2', _ver: 'v1' },
+        ];
+        let clock: ReturnType<typeof contractClock>;
+        let backend: ReturnType<typeof pgBackend>;
+        let orgId: string;
+        let owner: string;
+        let host: string;
+        let rows: TurnRowFields;
+
+        beforeEach(async () => {
+          clock = contractClock();
+          backend = pgBackend(clock);
+          await backend.reset!();
+          orgId = hexOrg();
+          owner = hexOrg();
+          host = hexOrg();
+          rows = { question: { authorUserId: host }, answer: { requestedBy: host }, basis: { readers: [owner] } };
+        });
+
+        const send = async (
+          sessionId: string | undefined,
+          query: string,
+          pinnedHistory?: Array<Record<string, unknown>>,
+          turnRows?: TurnRowFields,
+        ) => {
+          const outcome = await new RunAdmissionService({
+            store: backend.admissionStore,
+            rollout: fixedRollout(() => ({ ...HARNESS_ENABLED, harnessMajor: 2 as const })),
+            clock,
+            agentAccess: grantingAccess((agentKey) => agentDefinition({ agentKey })),
+            modelAccess: testModelAccess(),
+          }).submit({
+            orgId,
+            actorId: owner,
+            ...(sessionId !== undefined ? { sessionId } : {}),
+            idempotencyKey: `k-${query}`,
+            deadlineMs: 9_000,
+            input: { query, recordIds: [], filters: {}, attachments: [], model: { chatMode: 'auto' } },
+            ...(pinnedHistory !== undefined ? { pinnedHistory } : {}),
+            ...(turnRows !== undefined ? { turnRows } : {}),
+          });
+          if (outcome.route !== 'durable') expect.fail('expected durable');
+          return outcome.admission;
+        };
+
+        const answer = async (run: HarnessRun, text: string): Promise<void> => {
+          const h = createContractHarness(backend, clock);
+          const claimed = await h.claim(run, `worker-${run.runId}`);
+          await h.service.commit({
+            commandId: `complete-${run.runId}`,
+            orgId: run.orgId,
+            runId: run.runId,
+            workerId: `worker-${run.runId}`,
+            attemptId: `attempt-worker-${run.runId}`,
+            fence: claimed.fence,
+            events: [
+              workerEvent(
+                'x.pipeshub.answer.finalized',
+                { outcome: 'answered', answer: text, partTexts: [text], citations: [], confidence: null },
+                { critical: false },
+              ),
+            ],
+            legacyEvents: [],
+            transition: { status: 'completed', outcome: 'answer' },
+            outbox: [],
+          });
+        };
+
+        const messages = async (sessionId: string) =>
+          (
+            await inOrg(orgId, () => getConversationRepository().listMessages(sessionId, { orgId }))
+          ).map((row) => row.dto as unknown as Record<string, unknown>);
+
+        /** A first turn, answered, for the pinned turn to follow. */
+        const firstTurn = async (): Promise<string> => {
+          const first = await send(undefined, 'first');
+          await answer(first.run, 'One.');
+          return first.sessionId;
+        };
+
+        it("a new conversation's first pinned turn carries exactly the pinned turns, and its question names its run without host fields", async () => {
+          const first = await send(undefined, 'and the budget?', PINNED, { answer: rows.answer });
+          expect(first.run.requires?.features).to.include(PINNED_HISTORY_FEATURE);
+          expect(await admittedHistory(backend, first.run)).to.deep.equal(PINNED);
+          const question = (await messages(first.sessionId)).find((row) => row['_id'] === first.run.userMessageKey);
+          expect(question).to.include({ runId: first.run.runId });
+        });
+
+        it("a pinned turn's question carries the host's fields; its run keeps those for its answer, which carries them", async () => {
+          const sessionId = await firstTurn();
+          const pinned = await send(sessionId, 'and the budget?', PINNED, rows);
+          expect(pinned.run.requires?.features).to.include(PINNED_HISTORY_FEATURE);
+          expect(pinned.run.turnRows).to.deep.equal({ answer: rows.answer, basis: rows.basis });
+          expect((await backend.executionStore.get(orgId, pinned.run.runId))?.turnRows).to.deep.equal({
+            answer: rows.answer,
+            basis: rows.basis,
+          });
+          const question = (await messages(sessionId)).find((row) => row['_id'] === pinned.run.userMessageKey);
+          // The run that answers it, as the classic loop names it on a question.
+          expect(question).to.include({
+            messageType: 'user_query',
+            content: 'and the budget?',
+            authorUserId: host,
+            runId: pinned.run.runId,
+          });
+          await answer(pinned.run, 'Four.');
+          const reply = (await messages(sessionId)).find(
+            (row) => row['runId'] === pinned.run.runId && row['messageType'] === 'bot_response',
+          );
+          expect(reply).to.include({
+            messageType: 'bot_response',
+            content: 'Four.',
+            requestedBy: host,
+            inReplyTo: pinned.run.userMessageKey,
+          });
+        });
+
+        it("an unpinned turn's fields are never stored: not on its question, its run or its answer", async () => {
+          const sessionId = await firstTurn();
+          const unpinned = await send(sessionId, 'two', undefined, rows);
+          expect(unpinned.run).to.not.have.property('turnRows');
+          expect(await backend.executionStore.get(orgId, unpinned.run.runId)).to.not.have.property('turnRows');
+          await answer(unpinned.run, 'Two.');
+          const own = (await messages(sessionId)).filter(
+            (r) => r['runId'] === unpinned.run.runId || r['_id'] === unpinned.run.userMessageKey,
+          );
+          expect(own.map((r) => r['messageType'])).to.deep.equal(['user_query', 'bot_response']);
+          for (const row of own) {
+            expect(row['authorUserId'] ?? null).to.equal(null);
+            expect(row['requestedBy'] ?? null).to.equal(null);
+            expect(row['inReplyTo'] ?? null).to.equal(null);
+          }
+        });
+
+        it('a pinned turn with fields for its question only: its run keeps none', async () => {
+          const sessionId = await firstTurn();
+          const pinned = await send(sessionId, 'three', PINNED, { question: { authorUserId: host } });
+          expect(pinned.run).to.not.have.property('turnRows');
+          expect(await backend.executionStore.get(orgId, pinned.run.runId)).to.not.have.property('turnRows');
+        });
+
+        it('a pinned run whose pinned turns give earlier tool results is marked so; one whose turns give none is not', async () => {
+          const sessionId = await firstTurn();
+          const [question, reply] = PINNED as unknown as [Record<string, unknown>, Record<string, unknown>];
+          const given = await send(sessionId, 'three', [
+            question,
+            { ...reply, tool_results: [{ tool_name: 'search', result: 'three themes' }] },
+          ]);
+          expect(given.run.earlierResults).to.equal(true);
+          await answer(given.run, 'Three.');
+          const none = await send(sessionId, 'four', PINNED);
+          expect(none.run).to.not.have.property('earlierResults');
         });
       });
     },

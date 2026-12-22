@@ -1,23 +1,48 @@
+import { isDeepStrictEqual } from 'util';
+import {
+  type StoredConfig,
+  NO_CHANGE,
+  compareAndSetConfig,
+  decodeStored,
+  readConfig,
+  replaceConfig,
+  updateConfig,
+} from '../../../libs/secrets/updateConfig';
+import { configCipher } from '../../../libs/secrets/configCipher';
+import { currentReplaceGrant } from '../../../libs/secrets/replaceUnreadable';
+import {
+  ConfigConflict,
+  SecretUnavailable,
+} from '../../../libs/errors/encryption.errors';
 import { randomUUID } from 'crypto';
 import { Request, Response, NextFunction } from 'express';
+import { isStoragePending } from '../utils/require-confirmed-storage';
 import {
   AuthenticatedServiceRequest,
   AuthenticatedUserRequest,
 } from '../../../libs/middlewares/types';
 import { KeyValueStoreService } from '../../../libs/services/keyValueStore.service';
 import { Logger } from '../../../libs/services/logger.service';
+import { readJanitorStatus } from '../../../libs/services/janitor/status';
 import { parseKvObject } from '../../../libs/utils/kv-object.utils';
 import { configPaths } from '../paths/paths';
 import {
   BadRequestError,
+  CompareAndSetExhaustedError,
   ConflictError,
   ForbiddenError,
   InternalServerError,
   NotFoundError,
   ServiceUnavailableError,
+  BadGatewayError,
+  GatewayTimeoutError,
   UnauthorizedError,
 } from '../../../libs/errors/http.errors';
-import { handleBackendError, safeCause } from '../../../libs/errors/backend-error';
+import {
+  REASON_CODE_PATTERN,
+  handleBackendError,
+  safeCause,
+} from '../../../libs/errors/backend-error';
 import { withCause } from '../../../libs/errors/base.error';
 import { markClientSafe } from '../../../libs/errors/reader-friendly';
 import {
@@ -34,12 +59,13 @@ import {
   storageTypes,
 } from '../constants/constants';
 import { EncryptionService } from '../../../libs/encryptor/encryptor';
-import { RENAMED_SIGN_IN_METHODS } from '../../../edition';
+import { watchSetting } from '../../notification/registry/settings-change';
 import {
-  normalizeOrgId,
-  setMetricCollectionEnabled,
-} from '../../../libs/services/telemetry/telemetry-impl';
-import { TelemetryService } from '../../../libs/services/telemetry/telemetry-runtime';
+  embeddingServerKey,
+  secretKeyConfigured,
+  secretKeyRing,
+} from '../../../libs/encryptor/secret-key-ring';
+import { RENAMED_SIGN_IN_METHODS } from '../../../edition';
 import { loadConfigurationManagerConfig } from '../config/config';
 import {
   readMembership,
@@ -55,6 +81,7 @@ import {
   orgHarnessTurnedOn,
 } from '../../agent-harness/config';
 import { engineRunsServed } from '../../../libs/repositories/agent-harness/engine-runs-probe';
+import { dataExplorerEnabled } from '../../data_explorer/switch';
 import { EnvFlagEnvironment } from '../../../libs/utils/env-flags';
 
 import {
@@ -102,6 +129,7 @@ import {
 import { DURABLE_AGENT_FLAG } from '../utils/flag-overrides';
 import { REASONING_EFFORT_VALUES } from '../../enterprise_search/constants/constants';
 import {
+  getPlatformSettingsForSave,
   getPlatformSettingsFromStore,
   LABS_CHANGED,
   PlatformSettingsChanged,
@@ -109,7 +137,11 @@ import {
   readStoredAiModelsConfig,
   savePlatformSettings,
 } from '../utils/util';
-import { AIModelConfiguration, AIModelsConfig, SystemPromptsConfig } from '../types/ai-models.types';
+import {
+  AIModelConfiguration,
+  AIModelsConfig,
+  SystemPromptsConfig,
+} from '../types/ai-models.types';
 import {
   AiModelsConfigRepository,
   AiModelsWriteAborted,
@@ -121,8 +153,7 @@ import {
   WebSearchProviderConfiguration,
   canSearch,
 } from '../types/web-search.types';
-import { getCurrentOrgId } from '../../../libs/context/orgContext';
-import { localStorageReplicaProblem } from '../../storage/utils/replicas';
+import { localStorageSaveRefusal } from '../../storage/utils/replicas';
 import {
   CONFIG_SECRET_PLACEHOLDER,
   SMTP_SECRET_KEYS,
@@ -133,6 +164,9 @@ import {
   maskConnectorSecrets,
   maskSmtpConfig,
   mergeSmtpConfigPlaceholders,
+  smtpHostMovedWithSavedLogin,
+  webSearchBaseUrlMovedWithSavedKey,
+  CREDENTIAL_REENTRY_REQUIRED,
   stripAiModelsStoredConfig,
   stripAiModelSecrets,
   mergeAiModelCredentials,
@@ -164,6 +198,7 @@ import {
   smtpSettingsProblem,
 } from '../../mail/utils/smtp-transport';
 import { SmtpConfig } from '../../mail/middlewares/types';
+import { markRequestError } from '../../../libs/middlewares/access-log.middleware';
 import {
   buildS3HealthCheckErrorMessage,
   validateS3Capabilities,
@@ -173,7 +208,28 @@ import {
   S3_PARTIAL_CREDENTIALS_MESSAGE,
 } from '../../storage/utils/s3-credentials.util';
 import { modelDisplayName } from '../utils/model-display-name';
-import { currentOrgContext } from '../../../libs/context/orgContext';
+import { unavailableBeforeCheck } from '../utils/health-check-relay';
+import { isRateLimitOnlyUpdate } from '../utils/ai-model-rate-limit';
+import {
+  currentOrgContext,
+  getCurrentOrgId,
+} from '../../../libs/context/orgContext';
+import {
+  assertLocalityDeclarable,
+  localityRemovedWarning,
+  revalidateLocality,
+} from '../../ai_mode/locality-declaration';
+import {
+  CONFIG_AI_MODELS_CHANGED,
+  CONFIG_PLATFORM_FLAGS_CHANGED,
+  CONFIG_SMTP_CHANGED,
+  CONFIG_SMTP_OFF,
+  CONFIG_SSO_CHANGED,
+  CONFIG_STORAGE_CHANGED,
+  CONFIG_WEB_SEARCH_CHANGED,
+  notifyConfigChanged,
+  actorOf,
+} from '../../notification/registry/config-events';
 
 const logger = Logger.getInstance({
   service: 'ConfigurationManagerController',
@@ -255,7 +311,6 @@ const normalizeWebSearchSettings = (
   };
 };
 
-
 const normalizeUrl = (url: unknown): string => {
   if (!url || typeof url !== 'string') return '';
   const trimmed = String(url).trim();
@@ -278,6 +333,10 @@ export const createStorageConfig =
   ) =>
   async (req: AuthenticatedUserRequest, res: Response, next: NextFunction) => {
     try {
+      const changed = await watchSetting(
+        keyValueStoreService,
+        configPaths.storageService,
+      );
       const storageType = req.body.storageType;
       let config: Record<string, any> = {};
       // config coming from file
@@ -324,10 +383,19 @@ export const createStorageConfig =
           });
 
           if (!s3HealthCheck.success) {
-            throw new BadRequestError(
-              buildS3HealthCheckErrorMessage(s3HealthCheck.checks),
-              { s3HealthCheck: s3HealthCheck.checks },
-            );
+            // Answered here, not by the error middleware, which would log the
+            // vendor's text the checks quote for the admin (IAM user, bucket, object path).
+            // The check's own WARN lines record which operation failed, with the
+            // status and code when the failure has them.
+            markRequestError(res, 'bad_request');
+            res.status(400).json({
+              error: {
+                code: 'HTTP_BAD_REQUEST',
+                message: buildS3HealthCheckErrorMessage(s3HealthCheck.checks),
+                requestId: req.context?.requestId,
+              },
+            });
+            return;
           }
 
           const encryptedS3Config = EncryptionService.getInstance(
@@ -335,12 +403,14 @@ export const createStorageConfig =
             configManagerConfig.secretKey,
           ).encrypt(JSON.stringify(s3Config));
 
-          await keyValueStoreService.set<string>(
+          await replaceConfig(
+            keyValueStoreService,
+            configCipher(),
             configPaths.storageService,
-            JSON.stringify({
+            {
               storageType: storageTypes.S3,
               s3: encryptedS3Config,
-            }),
+            },
           );
           break;
         }
@@ -353,12 +423,14 @@ export const createStorageConfig =
                 configManagerConfig.secretKey,
               ).encrypt(config.azureBlobConnectionString);
 
-            await keyValueStoreService.set<string>(
+            await replaceConfig(
+              keyValueStoreService,
+              configCipher(),
               configPaths.storageService,
-              JSON.stringify({
+              {
                 storageType: storageTypes.AZURE_BLOB,
                 azureBlob: encryptedAzureBlobConnectionString,
-              }),
+              },
             );
           } else {
             const azureBlobConfig = {
@@ -373,19 +445,21 @@ export const createStorageConfig =
               configManagerConfig.secretKey,
             ).encrypt(JSON.stringify(azureBlobConfig));
 
-            await keyValueStoreService.set<string>(
+            await replaceConfig(
+              keyValueStoreService,
+              configCipher(),
               configPaths.storageService,
-              JSON.stringify({
+              {
                 storageType: storageTypes.AZURE_BLOB,
                 azureBlob: encryptedAzureBlobConfig,
-              }),
+              },
             );
           }
           break;
         }
 
         case storageTypes.LOCAL.toLowerCase(): {
-          const replicaProblem = localStorageReplicaProblem();
+          const replicaProblem = localStorageSaveRefusal();
           if (replicaProblem) {
             throw new BadRequestError(replicaProblem);
           }
@@ -393,12 +467,14 @@ export const createStorageConfig =
             mountName: config.mountName || 'PipesHub',
             baseUrl: config.baseUrl || defaultConfig.endpoint,
           };
-          await keyValueStoreService.set<string>(
+          await replaceConfig(
+            keyValueStoreService,
+            configCipher(),
             configPaths.storageService,
-            JSON.stringify({
+            {
               storageType: storageTypes.LOCAL,
               local: JSON.stringify(localConfig),
-            }),
+            },
           );
           break;
         }
@@ -406,6 +482,12 @@ export const createStorageConfig =
         default:
           throw new BadRequestError(`Unsupported storage type: ${storageType}`);
       }
+      if (await changed())
+        void notifyConfigChanged(
+          CONFIG_STORAGE_CHANGED,
+          getCurrentOrgId(),
+          req.user?.userId as string | undefined,
+        );
       res.status(200).json({
         message: 'Storage configuration saved successfully',
       });
@@ -426,7 +508,9 @@ export const getStorageConfig =
         (await keyValueStoreService.get<string>(configPaths.storageService)) ||
         '{}';
 
-      const parsedConfig = parseKvObject(storageConfig);
+      const parsedConfig = parseKvObject(storageConfig) as Partial<
+        Record<string, string>
+      >;
       const userId =
         (_req as AuthenticatedUserRequest).user?.userId ?? null;
 
@@ -442,17 +526,24 @@ export const getStorageConfig =
         const encryptedS3Config = parsedConfig.s3;
 
         if (encryptedS3Config) {
-          if (userId) {
-            res.status(200).json({}).end();
-            return;
-          }
           const s3Config = EncryptionService.getInstance(
             configManagerConfig.algorithm,
             configManagerConfig.secretKey,
           ).decrypt(encryptedS3Config);
 
           const { accessKeyId, secretAccessKey, region, bucketName } =
-            JSON.parse(s3Config);
+            JSON.parse(s3Config) as Partial<Record<string, string>>;
+          const useIamRole =
+            resolveS3Credentials({ accessKeyId, secretAccessKey }).kind !==
+            'explicit';
+          // An admin's settings page sees where files go, never the keys.
+          if (userId) {
+            res
+              .status(200)
+              .json({ storageType, useIamRole, region, bucketName })
+              .end();
+            return;
+          }
           res
             .status(200)
             .json({
@@ -475,16 +566,18 @@ export const getStorageConfig =
       if (storageType === storageTypes.AZURE_BLOB) {
         const encryptedAzureBlobConfig = parsedConfig.azureBlob;
         if (encryptedAzureBlobConfig) {
-          if (userId) {
-            res.status(200).json({}).end();
+          const storedAzureBlob = EncryptionService.getInstance(
+            configManagerConfig.algorithm,
+            configManagerConfig.secretKey,
+          ).decrypt(encryptedAzureBlobConfig);
+          // A config saved as a connection string is not JSON and holds the key: a person gets the type alone.
+          if (userId && !storedAzureBlob.startsWith('{')) {
+            res.status(200).json({ storageType }).end();
             return;
           }
-          const azureBlobConfig = JSON.parse(
-            EncryptionService.getInstance(
-              configManagerConfig.algorithm,
-              configManagerConfig.secretKey,
-            ).decrypt(encryptedAzureBlobConfig),
-          );
+          const azureBlobConfig = JSON.parse(storedAzureBlob) as Partial<
+            Record<string, string>
+          >;
 
           const {
             endpointProtocol,
@@ -493,6 +586,19 @@ export const getStorageConfig =
             endpointSuffix,
             containerName,
           } = azureBlobConfig;
+          if (userId) {
+            res
+              .status(200)
+              .json({
+                storageType,
+                endpointProtocol,
+                accountName,
+                endpointSuffix,
+                containerName,
+              })
+              .end();
+            return;
+          }
           res
             .status(200)
             .json({
@@ -511,14 +617,19 @@ export const getStorageConfig =
       }
 
       if (storageType === storageTypes.LOCAL) {
-        if (userId) {
-          res.status(200).json({}).end();
-          return;
-        }
         const localConfig = parsedConfig.local;
         res
           .status(200)
-          .json(JSON.parse(localConfig || '{}'))
+          .json({
+            storageType,
+            ...(JSON.parse(localConfig || '{}') as object),
+            ...((await isStoragePending(
+              storageConfig,
+              (_req as AuthenticatedUserRequest).user?.orgId,
+            ))
+              ? { confirmPending: true }
+              : {}),
+          })
           .end();
         return;
       }
@@ -544,21 +655,34 @@ export const createSmtpConfig =
       if (!req.user) {
         throw new UnauthorizedError('User not Found');
       }
-      const configManagerConfig = loadConfigurationManagerConfig();
-      const encryptionService = EncryptionService.getInstance(
-        configManagerConfig.algorithm,
-        configManagerConfig.secretKey,
-      );
+      const cipher = configCipher();
+
+      // The stored settings are read first and must be readable: an unreadable value is never saved over, except by
+      // the explicit replacement (an admin session's `replaceUnreadable`, see libs/secrets/replaceUnreadable.ts), which
+      // starts from nothing and must supply every secret field. The save is written only if the stored bytes are still
+      // the ones read here.
+      let existing: Record<string, unknown> | null = null;
+      let existingRaw: string | null = null;
+      let replacing = false;
+      try {
+        ({ value: existing, raw: existingRaw } = await readConfig<
+          Record<string, unknown>
+        >(keyValueStoreService, cipher, configPaths.smtp));
+      } catch (error) {
+        if (!(error instanceof SecretUnavailable) || !currentReplaceGrant())
+          throw error;
+        replacing = true;
+      }
 
       let smtpConfig = req.body as Record<string, unknown>;
       const hasPlaceholder = SMTP_SECRET_KEYS.some(
         (key) => smtpConfig[key] === CONFIG_SECRET_PLACEHOLDER,
       );
-      // An unreadable stored config must not block saving a complete new one.
-      const existing = hasPlaceholder
-        ? await getParsedSmtpConfig(keyValueStoreService)
-        : await getParsedSmtpConfig(keyValueStoreService).catch(() => null);
       if (hasPlaceholder && existing) {
+        if (smtpHostMovedWithSavedLogin(smtpConfig, existing)) {
+          res.status(HTTP_STATUS.BAD_REQUEST).json(CREDENTIAL_REENTRY_REQUIRED);
+          return;
+        }
         smtpConfig = mergeSmtpConfigPlaceholders(smtpConfig, existing);
       }
       // Editing the settings must not quietly turn email back on.
@@ -586,19 +710,48 @@ export const createSmtpConfig =
         throw new BadRequestError(SMTP_SETTINGS_PROBLEM_MESSAGES[problem]);
       }
 
-      const encryptedSmtpConfig = encryptionService.encrypt(
-        JSON.stringify(smtpConfig),
+      if (replacing) {
+        // updateConfig checks the grant and the fields, swaps against the unreadable bytes once and audits it; a
+        // value someone saved meanwhile is theirs, a 409.
+        await updateConfig<Record<string, unknown>>(
+          keyValueStoreService,
+          cipher,
+          configPaths.smtp,
+          (current) => {
+            if (current !== null) throw new ConfigConflict(configPaths.smtp);
+            return smtpConfig;
+          },
+          { maxAttempts: 1 },
+        );
+      } else {
+        await compareAndSetConfig(
+          keyValueStoreService,
+          cipher,
+          configPaths.smtp,
+          existingRaw,
+          smtpConfig,
+        );
+      }
+      // What is stored after this write is what is compared, so no second read is needed.
+      const changed = !isDeepStrictEqual(
+        existing,
+        JSON.parse(JSON.stringify(smtpConfig)),
       );
-      await keyValueStoreService.set<string>(
-        configPaths.smtp,
-        encryptedSmtpConfig,
-      );
-      await reloadMailSmtpConfig(
-        req.user,
-        communicationBackend,
-        scopedJwtSecret,
-      );
-
+      // The settings are stored whether or not the mail service reloads them; a retry would read as unchanged.
+      try {
+        await reloadMailSmtpConfig(
+          req.user,
+          communicationBackend,
+          scopedJwtSecret,
+        );
+      } finally {
+        if (changed)
+          void notifyConfigChanged(
+            CONFIG_SMTP_CHANGED,
+            getCurrentOrgId(),
+            actorOf(req),
+          );
+      }
       res
         .status(200)
         .json({ message: 'SMTP config created successfully' })
@@ -627,23 +780,22 @@ const reloadMailSmtpConfig = async (
   }
 };
 
-/** Loads, decrypts, and parses the stored SMTP config. Returns `null` when none is set. */
+/** Loads, decrypts, and parses the stored SMTP config. Returns `null` when none is set; an unreadable value raises. */
 const getParsedSmtpConfig = async (
   keyValueStoreService: KeyValueStoreService,
 ): Promise<Record<string, unknown> | null> => {
-  const configManagerConfig = loadConfigurationManagerConfig();
   const encryptedSmtpConfig = await keyValueStoreService.get<string>(
     configPaths.smtp,
   );
   if (!encryptedSmtpConfig) {
     return null;
   }
-  return JSON.parse(
-    EncryptionService.getInstance(
-      configManagerConfig.algorithm,
-      configManagerConfig.secretKey,
-    ).decrypt(encryptedSmtpConfig),
-  ) as Record<string, unknown>;
+  // A stored value that cannot be read raises SecretUnavailable (503), never "not configured".
+  return decodeStored<Record<string, unknown>>(
+    configPaths.smtp,
+    encryptedSmtpConfig,
+    configCipher(),
+  );
 };
 
 export const getSmtpConfig =
@@ -652,7 +804,8 @@ export const getSmtpConfig =
     try {
       const smtpConfig = await getParsedSmtpConfig(keyValueStoreService);
       if (smtpConfig) {
-        const hideSecrets = applyMasking && shouldHideSecrets() && !canRevealSecrets(req);
+        const hideSecrets =
+          applyMasking && shouldHideSecrets() && !canRevealSecrets(req);
         res
           .status(200)
           .json(hideSecrets ? maskSmtpConfig(smtpConfig) : smtpConfig)
@@ -705,12 +858,23 @@ export const deleteSmtpConfig =
       if (!req.user) {
         throw new UnauthorizedError('User not Found');
       }
+      // Settings that cannot be read are not removed as a side effect: that raises SecretUnavailable (503), and the
+      // explicit replacement is the recovery.
+      await getParsedSmtpConfig(keyValueStoreService);
       await keyValueStoreService.delete(configPaths.smtp);
-      await reloadMailSmtpConfig(
-        req.user,
-        communicationBackend,
-        scopedJwtSecret,
-      );
+      try {
+        await reloadMailSmtpConfig(
+          req.user,
+          communicationBackend,
+          scopedJwtSecret,
+        );
+      } finally {
+        void notifyConfigChanged(
+          CONFIG_SMTP_OFF,
+          getCurrentOrgId(),
+          actorOf(req),
+        );
+      }
       res
         .status(200)
         .json({ message: 'SMTP config deleted successfully' })
@@ -741,17 +905,31 @@ export const setSmtpConfigEnabled =
       if (!existing) {
         throw new NotFoundError('SMTP is not configured');
       }
-      const configManagerConfig = loadConfigurationManagerConfig();
-      const encrypted = EncryptionService.getInstance(
-        configManagerConfig.algorithm,
-        configManagerConfig.secretKey,
-      ).encrypt(JSON.stringify({ ...existing, enabled }));
-      await keyValueStoreService.set<string>(configPaths.smtp, encrypted);
-      await reloadMailSmtpConfig(
-        req.user,
-        communicationBackend,
-        scopedJwtSecret,
+      const changed = await watchSetting(
+        keyValueStoreService,
+        configPaths.smtp,
       );
+      // Applied to the value as stored now, so a save that landed meanwhile keeps its other fields.
+      await updateConfig<Record<string, unknown>>(
+        keyValueStoreService,
+        configCipher(),
+        configPaths.smtp,
+        (current) => ({ ...(current ?? existing), enabled }),
+      );
+      try {
+        await reloadMailSmtpConfig(
+          req.user,
+          communicationBackend,
+          scopedJwtSecret,
+        );
+      } finally {
+        if (await changed())
+          void notifyConfigChanged(
+            enabled ? CONFIG_SMTP_CHANGED : CONFIG_SMTP_OFF,
+            getCurrentOrgId(),
+            actorOf(req),
+          );
+      }
       res.status(200).json({ enabled }).end();
     } catch (error: unknown) {
       next(error);
@@ -759,41 +937,62 @@ export const setSmtpConfigEnabled =
   };
 
 const SLACK_BOT_CAS_MAX_RETRIES = 5;
-export const SLACK_BOT_SETTINGS_UNREADABLE =
-  "The saved Slack bot settings couldn't be read, so nothing was shown or changed. This usually means the server's encryption key (the SECRET_KEY setting) changed after the bots were saved. Ask whoever runs your PipesHub server to restore the original key, then try again.";
 
+// A save that lost every compare-and-set attempt to another save is a 409: the
+// caller's change was not applied, and saving again will apply it. It is thrown
+// as CompareAndSetExhaustedError, which the error middleware logs at error.
+export const SLACK_BOT_SETTINGS_CHANGED =
+  'Someone else changed the Slack bot settings at the same time, so your change was not saved. Reload the page and save again.';
+export const SYSTEM_PROMPTS_CHANGED =
+  'Someone else changed the custom system prompts at the same time, so your change was not saved. Reload the page and save again.';
+export const WEB_SEARCH_SETTINGS_CHANGED =
+  'Someone else changed the web search settings at the same time, so your change was not saved. Reload the page and save again.';
+
+/** Every compare-and-set attempt lost to another save: a 409 naming the setting, logged at error by the middleware. */
+const savedUnlessConflict = async (
+  save: Promise<void>,
+  message: string,
+  setting: string,
+): Promise<void> => {
+  try {
+    await save;
+  } catch (error) {
+    if (error instanceof ConfigConflict) {
+      throw new CompareAndSetExhaustedError(
+        message,
+        setting,
+        SLACK_BOT_CAS_MAX_RETRIES,
+      );
+    }
+    throw error;
+  }
+};
+
+/** Absent is no bots. A stored value that cannot be read raises SecretUnavailable (503): the next save must not replace it. */
 const parseSlackBotStore = (
   encrypted: string | null | undefined,
-  configManagerConfig: ReturnType<typeof loadConfigurationManagerConfig>,
+  _configManagerConfig?: unknown,
 ): SlackBotStore => {
   if (!encrypted) {
     return { configs: [] };
   }
-
-  try {
-    const decrypted = EncryptionService.getInstance(
-      configManagerConfig.algorithm,
-      configManagerConfig.secretKey,
-    ).decrypt(encrypted);
-
-    const parsed = JSON.parse(decrypted) as Partial<SlackBotStore>;
-    return {
-      configs: Array.isArray(parsed.configs) ? parsed.configs : [],
-    };
-  } catch (error) {
-    // Answering "no bots" here would let the next save overwrite every stored bot.
-    throw withCause(
-      new InternalServerError(SLACK_BOT_SETTINGS_UNREADABLE),
-      safeCause(error),
-    );
-  }
+  const parsed = decodeStored<Partial<SlackBotStore> | null>(
+    configPaths.slackBot,
+    encrypted,
+    configCipher(),
+  );
+  return {
+    configs: Array.isArray(parsed?.configs) ? parsed.configs : [],
+  };
 };
 
 export const getSlackBotStore = async (
   keyValueStoreService: KeyValueStoreService,
 ): Promise<SlackBotStore> => {
   const configManagerConfig = loadConfigurationManagerConfig();
-  const encrypted = await keyValueStoreService.get<string>(configPaths.slackBot);
+  const encrypted = await keyValueStoreService.get<string>(
+    configPaths.slackBot,
+  );
   return parseSlackBotStore(encrypted, configManagerConfig);
 };
 
@@ -812,7 +1011,7 @@ const assertSlackAppNotAlreadyConfigured = (
         entry.botToken === credentials.botToken),
   );
   if (duplicate) {
-    throw new BadRequestError(
+    throw new ConflictError(
       'This Slack app is already connected to another bot in this organization',
     );
   }
@@ -822,38 +1021,48 @@ const updateSlackBotStoreWithCAS = async <T>(
   keyValueStoreService: KeyValueStoreService,
   updater: (store: SlackBotStore) => T,
 ): Promise<T> => {
-  const configManagerConfig = loadConfigurationManagerConfig();
-
-  for (let attempt = 0; attempt < SLACK_BOT_CAS_MAX_RETRIES; attempt++) {
-    const encryptedCurrent = await keyValueStoreService.get<string>(configPaths.slackBot);
-    const store = parseSlackBotStore(encryptedCurrent, configManagerConfig);
-    const result = updater(store);
-
-    const encryptedUpdated = EncryptionService.getInstance(
-      configManagerConfig.algorithm,
-      configManagerConfig.secretKey,
-    ).encrypt(JSON.stringify(store));
-
-    const casSuccess = await keyValueStoreService.compareAndSet<string>(
+  let result!: T;
+  // The update is applied to the store as saved now and written only if nobody changed it meanwhile.
+  await savedUnlessConflict(
+    updateConfig<SlackBotStore>(
+      keyValueStoreService,
+      configCipher(),
       configPaths.slackBot,
-      encryptedCurrent ?? null,
-      encryptedUpdated,
-    );
+      (current) => {
+        const store: SlackBotStore = {
+          configs: Array.isArray(current?.configs) ? current.configs : [],
+        };
+        result = updater(store);
+        return store;
+      },
+      { maxAttempts: SLACK_BOT_CAS_MAX_RETRIES },
+    ),
+    SLACK_BOT_SETTINGS_CHANGED,
+    'slack_bot',
+  );
+  return result;
+};
 
-    if (casSuccess) {
-      return result;
+/**
+ * A purged agent leaves no Slack bot answering as it: its bots answer as one saved with no agent does. Writes only
+ * when a bot names the agent; how many bots it changed.
+ */
+export const detachAgentFromSlackBots = async (
+  keyValueStoreService: KeyValueStoreService,
+  agentKey: string,
+): Promise<number> => {
+  const names = (store: SlackBotStore): SlackBotStore['configs'] =>
+    store.configs.filter((config) => config.agentId === agentKey);
+  if (names(await getSlackBotStore(keyValueStoreService)).length === 0)
+    return 0;
+  return updateSlackBotStoreWithCAS(keyValueStoreService, (store) => {
+    const bots = names(store);
+    for (const config of bots) {
+      delete config.agentId;
+      config.updatedAt = new Date().toISOString();
     }
-
-    if (attempt === SLACK_BOT_CAS_MAX_RETRIES - 1) {
-      throw new Error(
-        'Failed to update Slack bot config due to concurrent modification. Please try again.',
-      );
-    }
-
-    await new Promise((resolve) => setTimeout(resolve, 50 * (attempt + 1)));
-  }
-
-  throw new Error('Failed to update Slack bot config.');
+    return bots.length;
+  });
 };
 
 /** Admin-facing shape. Credentials are masked; an edit re-submitting the
@@ -890,7 +1099,9 @@ export const getSlackBotConfigs =
         .status(HTTP_STATUS.OK)
         .json({
           status: 'success',
-          configs: store.configs.map((config) => slackBotConfig(config, reveal)),
+          configs: store.configs.map((config) =>
+            slackBotConfig(config, reveal),
+          ),
         })
         .end();
     } catch (error: any) {
@@ -940,7 +1151,7 @@ export const createSlackBotConfig =
               (configItem) => configItem.agentId === normalizedAgentId,
             );
             if (duplicate) {
-              throw new BadRequestError(
+              throw new ConflictError(
                 'Selected agent is already linked to another Slack Bot configuration',
               );
             }
@@ -987,7 +1198,9 @@ export const updateSlackBotConfig =
       const updatedConfig = await updateSlackBotStoreWithCAS(
         keyValueStoreService,
         (store): SlackBotConfigEntry => {
-          const configIndex = store.configs.findIndex((config) => config.id === configId);
+          const configIndex = store.configs.findIndex(
+            (config) => config.id === configId,
+          );
 
           if (configIndex === -1) {
             throw new NotFoundError('Slack Bot configuration not found');
@@ -996,10 +1209,11 @@ export const updateSlackBotConfig =
           if (normalizedAgentId) {
             const duplicate = store.configs.find(
               (configItem) =>
-                configItem.agentId === normalizedAgentId && configItem.id !== configId,
+                configItem.agentId === normalizedAgentId &&
+                configItem.id !== configId,
             );
             if (duplicate) {
-              throw new BadRequestError(
+              throw new ConflictError(
                 'Selected agent is already linked to another Slack Bot configuration',
               );
             }
@@ -1007,7 +1221,7 @@ export const updateSlackBotConfig =
 
           const previousConfig = store.configs[configIndex];
           if (!previousConfig) {
-            throw new Error("Config not found");
+            throw new NotFoundError('Slack Bot configuration not found');
           }
           const credentials = mergeSlackBotConfigPlaceholders(
             { botToken, signingSecret },
@@ -1050,7 +1264,9 @@ export const deleteSlackBotConfig =
     try {
       const { configId } = req.params;
       await updateSlackBotStoreWithCAS(keyValueStoreService, (store) => {
-        const configIndex = store.configs.findIndex((config) => config.id === configId);
+        const configIndex = store.configs.findIndex(
+          (config) => config.id === configId,
+        );
 
         if (configIndex === -1) {
           throw new NotFoundError('Slack Bot configuration not found');
@@ -1089,6 +1305,8 @@ const labsDecision = (save: {
   featureFlags?: Record<string, unknown>;
   notices?: unknown;
   agentHarness?: unknown;
+  dataRetention?: unknown;
+  responseLanguage?: unknown;
 }): { decided: Record<string, unknown>; paths: string[] } => {
   const decided = Object.fromEntries(
     Object.entries(save).filter(([, value]) => value !== undefined),
@@ -1119,6 +1337,8 @@ export const setPlatformSettings =
         featureFlags,
         notices,
         agentHarness,
+        dataRetention,
+        responseLanguage,
         expected,
       } = req.body as PlatformSettingsSave;
       if (
@@ -1133,7 +1353,8 @@ export const setPlatformSettings =
         });
       }
       const orgId = String(currentOrgContext().orgId);
-      const current = await getPlatformSettingsFromStore(keyValueStoreService);
+      // Read for a save: an admin's explicit replacement starts from the defaults when the stored settings cannot be read.
+      const current = await getPlatformSettingsForSave(keyValueStoreService);
       // Turning artifact reads on while an indexing member that does not follow the stored-write
       // protocol may run, or while the membership check cannot be seen, could serve a mismatch.
       // A save sends only the flags it changes, so the flags after it are the stored ones with those applied.
@@ -1158,7 +1379,13 @@ export const setPlatformSettings =
         featureFlags,
         notices,
         agentHarness,
+        dataRetention,
+        responseLanguage,
       });
+      const changed = await watchSetting(
+        keyValueStoreService,
+        configPaths.platform.settings,
+      );
       const { result } = await controlPlane.run(
         { orgId, actor: actorRefOfUser(String(req.user?.userId)) },
         (tx) =>
@@ -1170,6 +1397,8 @@ export const setPlatformSettings =
                 featureFlags,
                 notices,
                 agentHarness,
+                dataRetention,
+                responseLanguage,
                 expected,
               }),
             ),
@@ -1184,6 +1413,12 @@ export const setPlatformSettings =
           }),
       );
       const settings = result.value;
+      if (await changed())
+        void notifyConfigChanged(
+          CONFIG_PLATFORM_FLAGS_CHANGED,
+          getCurrentOrgId(),
+          req.user?.userId as string | undefined,
+        );
       res
         .status(200)
         .json({ message: 'Platform settings saved', settings })
@@ -1247,6 +1482,29 @@ export const getPlatformSettings =
     }
   };
 
+/** Each janitor task's last run (both services), read from the saved task states. */
+export const getJanitorStatus =
+  (
+    keyValueStoreService: Pick<
+      KeyValueStoreService,
+      'get' | 'listKeysInDirectory'
+    >,
+  ) =>
+  async (
+    _req: AuthenticatedUserRequest,
+    res: Response,
+    next: NextFunction,
+  ): Promise<void> => {
+    try {
+      res
+        .status(200)
+        .json(await readJanitorStatus(keyValueStoreService))
+        .end();
+    } catch (error: unknown) {
+      next(error);
+    }
+  };
+
 export const getAvailablePlatformFeatureFlags =
   (env: EnvFlagEnvironment = process.env) =>
   async (
@@ -1297,6 +1555,7 @@ export const getEffectivePlatformFeatureFlags =
             harnessReconcile: false,
             continuePrivately: false,
             engineRuns: false,
+            dataExplorer: dataExplorerEnabled(env),
           })
           .end();
         return;
@@ -1327,6 +1586,8 @@ export const getEffectivePlatformFeatureFlags =
           harnessReconcile,
           continuePrivately,
           engineRuns: engineRunsOn,
+          // The server switch only: the page and the routes still check that the caller is an admin.
+          dataExplorer: dataExplorerEnabled(env),
         })
         .end();
     } catch (error: any) {
@@ -1357,7 +1618,11 @@ async function restoreStoredAuthSecrets<T extends Record<string, unknown>>(
         ).decrypt(encrypted),
       ) as Record<string, unknown>)
     : null;
-  const { config, unrestored } = restoreSecretPlaceholders(incoming, existing, keys);
+  const { config, unrestored } = restoreSecretPlaceholders(
+    incoming,
+    existing,
+    keys,
+  );
   if (unrestored.length > 0) {
     throw new BadRequestError(`Enter a value for ${unrestored.join(', ')}`);
   }
@@ -1421,8 +1686,6 @@ export const setMicrosoftAuthConfig =
   (keyValueStoreService: KeyValueStoreService) =>
   async (req: AuthenticatedUserRequest, res: Response, next: NextFunction) => {
     try {
-      const configManagerConfig = loadConfigurationManagerConfig();
-
       // Placeholders come back for what the read showed, so they are restored from the record it read. With none,
       // nothing stored is read: a record that cannot be decrypted can still be replaced.
       const masked = MICROSOFT_AUTH_SECRET_KEYS.some(
@@ -1441,16 +1704,23 @@ export const setMicrosoftAuthConfig =
       );
       const authority = `https://login.microsoftonline.com/${tenantId}`;
 
-      const encryptedAuthConfig = EncryptionService.getInstance(
-        configManagerConfig.algorithm,
-        configManagerConfig.secretKey,
-      ).encrypt(JSON.stringify({ clientId, tenantId, authority, enableJit: enableJit ?? true }));
-
-      await keyValueStoreService.set<string>(
+      const changed = await watchSetting(
+        keyValueStoreService,
         configPaths.auth.microsoft,
-        encryptedAuthConfig,
+      );
+      await replaceConfig(
+        keyValueStoreService,
+        configCipher(),
+        configPaths.auth.microsoft,
+        { clientId, tenantId, authority, enableJit: enableJit ?? true },
       );
 
+      if (await changed())
+        void notifyConfigChanged(
+          CONFIG_SSO_CHANGED,
+          getCurrentOrgId(),
+          req.user?.userId as string | undefined,
+        );
       res
         .status(200)
         .json({ message: 'Microsoft Auth config created successfully' })
@@ -1497,8 +1767,6 @@ export const setGoogleAuthConfig =
   (keyValueStoreService: KeyValueStoreService) =>
   async (req: AuthenticatedUserRequest, res: Response, next: NextFunction) => {
     try {
-      const configManagerConfig = loadConfigurationManagerConfig();
-
       const { clientId, enableJit } = await restoreStoredAuthSecrets(
         keyValueStoreService,
         configPaths.auth.google,
@@ -1506,16 +1774,23 @@ export const setGoogleAuthConfig =
         GOOGLE_AUTH_SECRET_KEYS,
       );
 
-      const encryptedAuthConfig = EncryptionService.getInstance(
-        configManagerConfig.algorithm,
-        configManagerConfig.secretKey,
-      ).encrypt(JSON.stringify({ clientId, enableJit: enableJit ?? true }));
-
-      await keyValueStoreService.set<string>(
+      const changed = await watchSetting(
+        keyValueStoreService,
         configPaths.auth.google,
-        encryptedAuthConfig,
+      );
+      await replaceConfig(
+        keyValueStoreService,
+        configCipher(),
+        configPaths.auth.google,
+        { clientId, enableJit: enableJit ?? true },
       );
 
+      if (await changed())
+        void notifyConfigChanged(
+          CONFIG_SSO_CHANGED,
+          getCurrentOrgId(),
+          req.user?.userId as string | undefined,
+        );
       res
         .status(200)
         .json({ message: 'Google Auth config created successfully' })
@@ -1531,14 +1806,11 @@ export const createArangoDbConfig =
     try {
       const { url, username, password } = req.body;
       const db = ARANGO_DB_NAME;
-      const configManagerConfig = loadConfigurationManagerConfig();
-      const encryptedArangoDBConfig = EncryptionService.getInstance(
-        configManagerConfig.algorithm,
-        configManagerConfig.secretKey,
-      ).encrypt(JSON.stringify({ url, username, password, db }));
-      await keyValueStoreService.set<string>(
+      await replaceConfig(
+        keyValueStoreService,
+        configCipher(),
         configPaths.db.arangodb,
-        encryptedArangoDBConfig,
+        { url, username, password, db },
       );
 
       res
@@ -1582,14 +1854,11 @@ export const createMongoDbConfig =
     try {
       const { uri } = req.body;
       const db = MONGO_DB_NAME;
-      const configManagerConfig = loadConfigurationManagerConfig();
-      const encryptedMongoDBConfig = EncryptionService.getInstance(
-        configManagerConfig.algorithm,
-        configManagerConfig.secretKey,
-      ).encrypt(JSON.stringify({ uri, db }));
-      await keyValueStoreService.set<string>(
+      await replaceConfig(
+        keyValueStoreService,
+        configCipher(),
         configPaths.db.mongodb,
-        encryptedMongoDBConfig,
+        { uri, db },
       );
 
       res
@@ -1634,14 +1903,11 @@ export const createRedisConfig =
   async (req: AuthenticatedUserRequest, res: Response, next: NextFunction) => {
     try {
       const { host, port, password, tls } = req.body;
-      const configManagerConfig = loadConfigurationManagerConfig();
-      const encryptedRedisConfig = EncryptionService.getInstance(
-        configManagerConfig.algorithm,
-        configManagerConfig.secretKey,
-      ).encrypt(JSON.stringify({ host, port, password, tls }));
-      await keyValueStoreService.set<string>(
+      await replaceConfig(
+        keyValueStoreService,
+        configCipher(),
         configPaths.keyValueStore.redis,
-        encryptedRedisConfig,
+        { host, port, password, tls },
       );
       res.status(200).json({ message: 'Redis config created successfully' });
     } catch (error: any) {
@@ -1679,14 +1945,11 @@ export const createKafkaConfig =
   async (req: AuthenticatedUserRequest, res: Response, next: NextFunction) => {
     try {
       const { brokers, sasl } = req.body;
-      const configManagerConfig = loadConfigurationManagerConfig();
-      const encryptedKafkaConfig = EncryptionService.getInstance(
-        configManagerConfig.algorithm,
-        configManagerConfig.secretKey,
-      ).encrypt(JSON.stringify({ brokers, sasl }));
-      await keyValueStoreService.set<string>(
+      await replaceConfig(
+        keyValueStoreService,
+        configCipher(),
         configPaths.broker.kafka,
-        encryptedKafkaConfig,
+        { brokers, sasl },
       );
       const warningMessage = res.getHeader('warning');
       res
@@ -1740,7 +2003,7 @@ export const createGoogleWorkspaceCredentials =
 
       let configData;
       const configManagerConfig = loadConfigurationManagerConfig();
-      let encryptedGoogleWorkspaceConfig: string;
+      let googleWorkspaceConfig: Record<string, unknown>;
       switch (userType.toLowerCase()) {
         case googleWorkspaceTypes.INDIVIDUAL.toLowerCase():
           {
@@ -1783,23 +2046,20 @@ export const createGoogleWorkspaceCredentials =
               refresh_token_expiry_time,
             } = configData;
 
-            encryptedGoogleWorkspaceConfig = EncryptionService.getInstance(
-              configManagerConfig.algorithm,
-              configManagerConfig.secretKey,
-            ).encrypt(
-              JSON.stringify({
-                access_token,
-                refresh_token,
-                access_token_expiry_time,
-                refresh_token_expiry_time,
-                enableRealTimeUpdates: realTimeUpdatesEnabled,
-                topicName,
-              }),
-            );
+            googleWorkspaceConfig = {
+              access_token,
+              refresh_token,
+              access_token_expiry_time,
+              refresh_token_expiry_time,
+              enableRealTimeUpdates: realTimeUpdatesEnabled,
+              topicName,
+            };
           }
-          await keyValueStoreService.set<string>(
+          await replaceConfig(
+            keyValueStoreService,
+            configCipher(),
             `${configPaths.connectors.googleWorkspace.credentials.individual}/${userId}`,
-            encryptedGoogleWorkspaceConfig,
+            googleWorkspaceConfig,
           );
           break;
         case googleWorkspaceTypes.BUSINESS.toLowerCase(): {
@@ -1960,31 +2220,28 @@ export const createGoogleWorkspaceCredentials =
           } = configData;
 
           // Encrypt and store the updated config
-          encryptedGoogleWorkspaceConfig = EncryptionService.getInstance(
-            configManagerConfig.algorithm,
-            configManagerConfig.secretKey,
-          ).encrypt(
-            JSON.stringify({
-              type,
-              project_id,
-              private_key_id,
-              private_key,
-              client_email,
-              client_id,
-              auth_uri,
-              token_uri,
-              auth_provider_x509_cert_url,
-              client_x509_cert_url,
-              universe_domain,
-              adminEmail,
-              enableRealTimeUpdates: realTimeUpdatesEnabled,
-              topicName,
-            }),
-          );
+          googleWorkspaceConfig = {
+            type,
+            project_id,
+            private_key_id,
+            private_key,
+            client_email,
+            client_id,
+            auth_uri,
+            token_uri,
+            auth_provider_x509_cert_url,
+            client_x509_cert_url,
+            universe_domain,
+            adminEmail,
+            enableRealTimeUpdates: realTimeUpdatesEnabled,
+            topicName,
+          };
 
-          await keyValueStoreService.set<string>(
+          await replaceConfig(
+            keyValueStoreService,
+            configCipher(),
             `${configPaths.connectors.googleWorkspace.credentials.business}/${orgId}`,
-            encryptedGoogleWorkspaceConfig,
+            googleWorkspaceConfig,
           );
           break;
         }
@@ -2250,20 +2507,17 @@ export const setGoogleWorkspaceOauthConfig =
         }
       }
 
-      const encryptedGoogleWorkSpaceConfig = EncryptionService.getInstance(
-        configManagerConfig.algorithm,
-        configManagerConfig.secretKey,
-      ).encrypt(
-        JSON.stringify({
-          clientId,
-          clientSecret,
-          enableRealTimeUpdates: realTimeUpdatesEnabled,
-          topicName,
-        }),
-      );
-      await keyValueStoreService.set<string>(
+      const googleWorkspaceAppConfig = {
+        clientId,
+        clientSecret,
+        enableRealTimeUpdates: realTimeUpdatesEnabled,
+        topicName,
+      };
+      await replaceConfig(
+        keyValueStoreService,
+        configCipher(),
         configPaths.connectors.googleWorkspace.config,
-        encryptedGoogleWorkSpaceConfig,
+        googleWorkspaceAppConfig,
       );
 
       res
@@ -2374,14 +2628,11 @@ export const setAtlassianOauthConfig =
         req.body,
         ATLASSIAN_CONNECTOR_SECRET_KEYS,
       );
-      const configManagerConfig = loadConfigurationManagerConfig();
-      const encryptedAtlassianConfig = EncryptionService.getInstance(
-        configManagerConfig.algorithm,
-        configManagerConfig.secretKey,
-      ).encrypt(JSON.stringify(oauthConfig));
-      await keyValueStoreService.set<string>(
+      await replaceConfig(
+        keyValueStoreService,
+        configCipher(),
         `${configPaths.connectors.atlassian.config}/${orgId}`,
-        encryptedAtlassianConfig,
+        oauthConfig,
       );
       res
         .status(200)
@@ -2444,7 +2695,6 @@ export const setAtlassianCredentials =
     next: NextFunction,
   ) => {
     try {
-      const configManagerConfig = loadConfigurationManagerConfig();
       const orgId = getOrgIdFromRequest(req);
       if (!orgId) {
         throw new BadRequestError('Organisation not found');
@@ -2457,13 +2707,11 @@ export const setAtlassianCredentials =
         ATLASSIAN_CONNECTOR_SECRET_KEYS,
       );
       // Todo: Do a health check for the credentials
-      const encryptedAtlassianCredentials = EncryptionService.getInstance(
-        configManagerConfig.algorithm,
-        configManagerConfig.secretKey,
-      ).encrypt(JSON.stringify(credentials));
-      await keyValueStoreService.set<string>(
+      await replaceConfig(
+        keyValueStoreService,
+        configCipher(),
         `${configPaths.connectors.atlassian.credentials}/${orgId}`,
-        encryptedAtlassianCredentials,
+        credentials,
       );
       res
         .status(200)
@@ -2526,7 +2774,6 @@ export const setOneDriveCredentials =
     next: NextFunction,
   ) => {
     try {
-      const configManagerConfig = loadConfigurationManagerConfig();
       const orgId = getOrgIdFromRequest(req);
       if (!orgId) {
         throw new BadRequestError('Organisation not found');
@@ -2539,13 +2786,11 @@ export const setOneDriveCredentials =
         MICROSOFT_CONNECTOR_SECRET_KEYS,
       );
       // Todo: Do a health check for the credentials
-      const encryptedOneDriveCredentials = EncryptionService.getInstance(
-        configManagerConfig.algorithm,
-        configManagerConfig.secretKey,
-      ).encrypt(JSON.stringify(credentials));
-      await keyValueStoreService.set<string>(
+      await replaceConfig(
+        keyValueStoreService,
+        configCipher(),
         `${configPaths.connectors.onedrive.config}/${orgId}`,
-        encryptedOneDriveCredentials,
+        credentials,
       );
       res
         .status(200)
@@ -2608,7 +2853,6 @@ export const setSharePointCredentials =
     next: NextFunction,
   ) => {
     try {
-      const configManagerConfig = loadConfigurationManagerConfig();
       const orgId = getOrgIdFromRequest(req);
       if (!orgId) {
         throw new BadRequestError('Organisation not found');
@@ -2621,13 +2865,11 @@ export const setSharePointCredentials =
         MICROSOFT_CONNECTOR_SECRET_KEYS,
       );
       // Todo: Do a health check for the credentials
-      const encryptedSharePointCredentials = EncryptionService.getInstance(
-        configManagerConfig.algorithm,
-        configManagerConfig.secretKey,
-      ).encrypt(JSON.stringify(credentials));
-      await keyValueStoreService.set<string>(
+      await replaceConfig(
+        keyValueStoreService,
+        configCipher(),
         `${configPaths.connectors.sharepoint.config}/${orgId}`,
-        encryptedSharePointCredentials,
+        credentials,
       );
       res
         .status(200)
@@ -2642,14 +2884,11 @@ export const createQdrantConfig =
   async (req: AuthenticatedUserRequest, res: Response, next: NextFunction) => {
     try {
       const { port, apiKey, host, grpcPort } = req.body;
-      const configManagerConfig = loadConfigurationManagerConfig();
-      const encryptedQdrantConfig = EncryptionService.getInstance(
-        configManagerConfig.algorithm,
-        configManagerConfig.secretKey,
-      ).encrypt(JSON.stringify({ port, apiKey, host, grpcPort }));
-      await keyValueStoreService.set<string>(
+      await replaceConfig(
+        keyValueStoreService,
+        configCipher(),
         configPaths.db.qdrant,
-        encryptedQdrantConfig,
+        { port, apiKey, host, grpcPort },
       );
       const warningMessage = res.getHeader('Warning');
       res.status(200).json({
@@ -2769,18 +3008,20 @@ export const setFrontendUrl =
           'Invalid URL format. A protocol (e.g., http://) is required.',
         );
       }
-      const urls =
-        (await keyValueStoreService.get<string>(configPaths.endpoint)) || '{}';
-      let parsedUrls = parseKvObject(urls);
-      // Preserve existing `auth` object if it exists, otherwise create a new one
-      parsedUrls.frontend = {
-        ...parsedUrls.frontend,
-        publicEndpoint: normalizedUrl,
-      };
-      // Save the updated object back to configPaths.endpoint
-      await keyValueStoreService.set<string>(
+      // Applied to the record as stored now; written only if nobody changed it meanwhile.
+      await updateConfig<StoredConfig>(
+        keyValueStoreService,
+        configCipher(),
         configPaths.endpoint,
-        JSON.stringify(parsedUrls),
+        (current) => {
+          const parsedUrls = current ?? {};
+          // Preserve existing `auth` object if it exists, otherwise create a new one
+          parsedUrls.frontend = {
+            ...parsedUrls.frontend,
+            publicEndpoint: normalizedUrl,
+          };
+          return parsedUrls;
+        },
       );
 
       const scopedToken = await generateFetchConfigAuthToken(
@@ -2842,21 +3083,20 @@ export const setConnectorPublicUrl =
           'Invalid URL format. A protocol (e.g., http://) is required.',
         );
       }
-      const urls =
-        (await keyValueStoreService.get<string>(configPaths.endpoint)) || '{}';
-
-      let parsedUrls = parseKvObject(urls);
-
-      // Preserve existing `auth` object if it exists, otherwise create a new one
-      parsedUrls.connectors = {
-        ...parsedUrls.connectors,
-        publicEndpoint: normalizedUrl,
-      };
-
-      // Save the updated object back to configPaths.endpoint
-      await keyValueStoreService.set<string>(
+      // Applied to the record as stored now; written only if nobody changed it meanwhile.
+      await updateConfig<StoredConfig>(
+        keyValueStoreService,
+        configCipher(),
         configPaths.endpoint,
-        JSON.stringify(parsedUrls),
+        (current) => {
+          const parsedUrls = current ?? {};
+          // Preserve existing `auth` object if it exists, otherwise create a new one
+          parsedUrls.connectors = {
+            ...parsedUrls.connectors,
+            publicEndpoint: normalizedUrl,
+          };
+          return parsedUrls;
+        },
       );
 
       await eventService.start();
@@ -2873,138 +3113,6 @@ export const setConnectorPublicUrl =
       res.status(200).json({
         message: 'Connector Url saved successfully',
       });
-    } catch (error: any) {
-      next(error);
-    }
-  };
-
-const getMetricsCollectionConfig = async (
-  keyValueStoreService: KeyValueStoreService,
-): Promise<Record<string, any>> => {
-  const configManagerConfig = loadConfigurationManagerConfig();
-  const encrypted = await keyValueStoreService.get<string>(
-    configPaths.metricsCollection,
-  );
-  if (!encrypted) {
-    return {};
-  }
-  let decrypted: string;
-  try {
-    decrypted = EncryptionService.getInstance(
-      configManagerConfig.algorithm,
-      configManagerConfig.secretKey,
-    ).decrypt(encrypted);
-  } catch {
-    // Value may predate encryption (migration/local dev); try it as-is.
-    decrypted = encrypted;
-  }
-  try {
-    const parsed = JSON.parse(decrypted);
-    return parsed && typeof parsed === 'object' ? parsed : {};
-  } catch (error) {
-    logger.warn('Failed to parse metrics collection config, using empty config', {
-      error: safeCause(error),
-    });
-    return {};
-  }
-};
-
-const setMetricsCollectionConfig = async (
-  keyValueStoreService: KeyValueStoreService,
-  config: Record<string, any>,
-): Promise<void> => {
-  const configManagerConfig = loadConfigurationManagerConfig();
-  const encrypted = EncryptionService.getInstance(
-    configManagerConfig.algorithm,
-    configManagerConfig.secretKey,
-  ).encrypt(JSON.stringify(config));
-  await keyValueStoreService.set<string>(
-    configPaths.metricsCollection,
-    encrypted,
-  );
-};
-
-export const toggleMetricsCollection =
-  (keyValueStoreService: KeyValueStoreService) =>
-  async (req: AuthenticatedUserRequest, res: Response, next: NextFunction) => {
-    try {
-      const { enableMetricCollection } = req.body;
-      const metricsCollection = await getMetricsCollectionConfig(
-        keyValueStoreService,
-      );
-
-      const enabled = !(
-        enableMetricCollection === false || enableMetricCollection === 'false'
-      );
-      setMetricCollectionEnabled(normalizeOrgId(req.user?.orgId), enabled);
-
-      if (!enabled) {
-        await TelemetryService.current()?.flush();
-      }
-
-      if (enableMetricCollection !== metricsCollection.enableMetricCollection) {
-        metricsCollection.enableMetricCollection = enableMetricCollection;
-        await setMetricsCollectionConfig(keyValueStoreService, metricsCollection);
-      }
-
-      res
-        .status(200)
-        .json({ message: 'Metrics collection toggled successfully' });
-    } catch (error: any) {
-      next(error);
-    }
-  };
-
-export const getMetricsCollection =
-  (keyValueStoreService: KeyValueStoreService) =>
-  async (_req: AuthenticatedUserRequest, res: Response, next: NextFunction) => {
-    try {
-      const metricsCollection = await getMetricsCollectionConfig(
-        keyValueStoreService,
-      );
-      res.status(200).json(metricsCollection).end();
-    } catch (error: any) {
-      next(error);
-    }
-  };
-
-export const setMetricsCollectionPushInterval =
-  (keyValueStoreService: KeyValueStoreService) =>
-  async (req: AuthenticatedUserRequest, res: Response, next: NextFunction) => {
-    try {
-      const { pushIntervalMs } = req.body;
-
-      const metricsCollection = await getMetricsCollectionConfig(
-        keyValueStoreService,
-      );
-
-      if (pushIntervalMs !== metricsCollection.pushIntervalMs) {
-        metricsCollection.pushIntervalMs = pushIntervalMs;
-        await setMetricsCollectionConfig(keyValueStoreService, metricsCollection);
-      }
-      res
-        .status(200)
-        .json({ message: 'Metrics collection push interval set successfully' });
-    } catch (error: any) {
-      next(error);
-    }
-  };
-
-export const setMetricsCollectionRemoteServer =
-  (keyValueStoreService: KeyValueStoreService) =>
-  async (req: AuthenticatedUserRequest, res: Response, next: NextFunction) => {
-    try {
-      const { serverUrl } = req.body;
-      const metricsCollection = await getMetricsCollectionConfig(
-        keyValueStoreService,
-      );
-      if (serverUrl !== metricsCollection.serverUrl) {
-        metricsCollection.serverUrl = serverUrl;
-        await setMetricsCollectionConfig(keyValueStoreService, metricsCollection);
-      }
-      res
-        .status(200)
-        .json({ message: 'Metrics collection remote server set successfully' });
     } catch (error: any) {
       next(error);
     }
@@ -3034,25 +3142,65 @@ const MODEL_TYPES_WITHOUT_BULK_HEALTH_CHECK = [
   'decision',
 ] as const;
 
+type HealthCheckBody = { details?: Record<string, unknown> };
+
+/** Throws the AI service's sign-in 503 (see `unavailableBeforeCheck`) before a relay reads it as a check's answer. */
+const throwIfUnavailableBeforeCheck = (
+  response: AIServiceResponse | undefined,
+  operation: string,
+): void => {
+  const unavailable = unavailableBeforeCheck(response, operation);
+  if (unavailable) throw unavailable;
+};
+
 /**
- * Throws unless a bulk health check answered 200. A 400 means the settings are
- * wrong (an empty or rejected key, an endpoint the deployment may not call), so
- * its message, written for the admin, is passed on as a 400; anything else is
- * ours and stays a 500.
+ * Throws unless a bulk health check answered 200. The AI service writes its reason for the admin
+ * filling in the dialog, and writes it with an honest status: 4xx when the provider or gateway
+ * refused the settings or the call (a wrong key, an unknown model, a spent budget), 502, 503 or 504
+ * when the provider failed or did not answer. Each of those is passed on with its reason and its own
+ * class, so the dialog says why. Any other status is a fault of ours: a 500 with the fixed fallback.
+ * A 4xx is always sent as a 400: a 401 or 403 would read to the browser as the admin's own session
+ * having expired. A 503 from before the check (sign-in) keeps its status, words and Retry-After.
  */
 const throwUnlessHealthy = (
   response: AIServiceResponse | undefined,
   fallback: string,
 ): void => {
   if (response?.data && response.statusCode === 200) return;
-  if (response?.statusCode === 400) {
-    throw new BadRequestError(
-      healthCheckFailureMessage(response.data, fallback),
-    );
+  throwIfUnavailableBeforeCheck(response, fallback);
+  const status = response?.statusCode;
+  if (typeof status === 'number') {
+    const reason = (): string =>
+      healthCheckFailureMessage(response?.data, fallback);
+    // The model check's own machine code (`details.error_code`) rides beside the reason: the error middleware relays it
+    // as `error.reasonCode`. `details.reason` rides as `error.reason`; its words are also in the message.
+    const details = (response?.data as HealthCheckBody | undefined)?.details;
+    const code = details?.error_code;
+    const detailReason = details?.reason;
+    const metadata =
+      typeof code === 'string' || typeof detailReason === 'string'
+        ? {
+            ...(typeof code === 'string' && { reasonCode: code }),
+            ...(typeof detailReason === 'string' && { reason: detailReason }),
+          }
+        : undefined;
+    // 401 and 403 here are the AI service refusing this call's own credentials, which is ours to fix: they are not
+    // the admin's settings, and passed on they would read as the admin's session ending.
+    if (status >= 400 && status < 500 && status !== 401 && status !== 403) {
+      throw new BadRequestError(reason(), metadata);
+    }
+    // Only the AI service's own JSON (an object with `details`) is relayed on a 5xx. A proxy or ingress in front of it
+    // answers with text or a page, which is not a reason for the admin and is ours to fix: a 500 with the fallback.
+    const rawDetails: unknown = (
+      response?.data as { details?: unknown } | undefined
+    )?.details;
+    if (typeof rawDetails === 'object' && rawDetails !== null) {
+      if (status === 502) throw new BadGatewayError(reason(), metadata);
+      if (status === 503) throw new ServiceUnavailableError(reason(), metadata);
+      if (status === 504) throw new GatewayTimeoutError(reason(), metadata);
+    }
   }
-  throw withCause(new InternalServerError(fallback), {
-    status: response?.statusCode,
-  });
+  throw withCause(new InternalServerError(fallback), { status });
 };
 
 export const createAIModelsConfig =
@@ -3070,6 +3218,17 @@ export const createAIModelsConfig =
       }
       aiConfig.llm = aiConfig.llm ?? [];
       aiConfig.embedding = aiConfig.embedding ?? [];
+      const submitted = aiConfig as AIModelsConfig;
+      for (const modelType of AI_MODEL_TYPES) {
+        for (const entry of submitted[modelType] ?? []) {
+          assertLocalityDeclarable(
+            entry.locality,
+            modelType,
+            entry.provider,
+            entry.configuration,
+          );
+        }
+      }
 
       // Handle LLM health check
       if (aiConfig.llm.length > 0) {
@@ -3156,10 +3315,20 @@ export const createAIModelsConfig =
         });
       }
 
+      const changed = await watchSetting(
+        keyValueStoreService,
+        configPaths.aiModels,
+      );
+      // Only the model lists are replaced: the stored mode and role
+      // assignments live in the same document and this body cannot set them.
       await aiModelsRepository(keyValueStoreService, save, req, [
         'embedding',
         'llm',
-      ]).replace(aiConfig);
+      ]).mutate((doc) => {
+        for (const modelType of AI_MODEL_TYPES) {
+          doc[modelType] = submitted[modelType] ?? [];
+        }
+      });
 
       // Notify other services about the new AI config. The initial config
       // may include LLM and/or embedding models; fire a separate event per
@@ -3187,6 +3356,12 @@ export const createAIModelsConfig =
         await sendEvent(eventService, embeddingEvent);
       }
 
+      if (await changed())
+        void notifyConfigChanged(
+          CONFIG_AI_MODELS_CHANGED,
+          getCurrentOrgId(),
+          req.user?.userId as string | undefined,
+        );
       res.status(200).json({ message: 'AI config created successfully' }).end();
     } catch (error: any) {
       next(error);
@@ -3288,7 +3463,9 @@ export const getModelsByType =
         });
         return;
       }
-      const aiModels = await new AiModelsConfigRepository(keyValueStoreService).read();
+      const aiModels = await new AiModelsConfigRepository(
+        keyValueStoreService,
+      ).read();
 
       if (!aiModels) {
         res.status(200).json({
@@ -3321,12 +3498,20 @@ export const getModelsByType =
 
 // Read the way the query service's `model_default_reasoning_effort` reads it:
 // `configuration` first, then a top-level key. Blank or unknown values aren't returned.
-function storedDefaultReasoningEffort(config: Record<string, unknown>): string | undefined {
-  const configuration = config.configuration as Record<string, unknown> | undefined;
-  for (const raw of [configuration?.defaultReasoningEffort, config.defaultReasoningEffort]) {
+function storedDefaultReasoningEffort(
+  config: Record<string, unknown>,
+): string | undefined {
+  const configuration = config.configuration as
+    Record<string, unknown> | undefined;
+  for (const raw of [
+    configuration?.defaultReasoningEffort,
+    config.defaultReasoningEffort,
+  ]) {
     const value = typeof raw === 'string' ? raw.trim() : '';
     if (value) {
-      return (REASONING_EFFORT_VALUES as readonly string[]).includes(value) ? value : undefined;
+      return (REASONING_EFFORT_VALUES as readonly string[]).includes(value)
+        ? value
+        : undefined;
     }
   }
   return undefined;
@@ -3352,7 +3537,9 @@ export const getAvailableModelsByType =
         return;
       }
 
-      const aiModels = await new AiModelsConfigRepository(keyValueStoreService).read();
+      const aiModels = await new AiModelsConfigRepository(
+        keyValueStoreService,
+      ).read();
 
       if (!aiModels) {
         res.status(200).json({
@@ -3380,8 +3567,12 @@ export const getAvailableModelsByType =
       for (const config of configs) {
         // Extract individual model names from comma-separated string
         let modelNames: string[] = [];
-        const configurationObj = config.configuration as Record<string, unknown> | undefined;
-        if (configurationObj?.model && typeof configurationObj.model === 'string') {
+        const configurationObj = config.configuration as
+          Record<string, unknown> | undefined;
+        if (
+          configurationObj?.model &&
+          typeof configurationObj.model === 'string'
+        ) {
           modelNames = configurationObj.model
             .split(',')
             .map((name: string) => name.trim())
@@ -3411,6 +3602,8 @@ export const getAvailableModelsByType =
               modelFriendlyName: modelDisplayName(config, modelName),
             }),
             ...(defaultReasoningEffort && { defaultReasoningEffort }),
+            // A model the admin declared local: the chat says thinking is off by default and slower there.
+            ...(config.locality === 'local' && { locality: 'local' as const }),
           };
           markDefault = false; // Only mark first model as default
           flattenedModels.push(flattenedModel);
@@ -3433,6 +3626,13 @@ export const getAvailableModelsByType =
 // Node.js instead of reaching the Python service or the filesystem cache.
 const MODEL_NAME_PATTERN = /^[\w.-]+(\/[\w.-]+)?$/;
 
+// The embedding server takes only the key every process derives from SECRET_KEY; without one, it refuses the call.
+function embeddingServerHeaders(): Record<string, string> {
+  return secretKeyConfigured()
+    ? { Authorization: `Bearer ${embeddingServerKey(secretKeyRing().current)}` }
+    : {};
+}
+
 function resolveEmbeddingServerUrl(): string {
   return (process.env.EMBEDDING_SERVER_URL || 'http://localhost:8002').replace(
     /\/v1\/?$/,
@@ -3451,7 +3651,11 @@ export const prepareEmbeddingModel =
     try {
       const { model, trustRemoteCode = false } = req.body;
 
-      if (!model || typeof model !== 'string' || !MODEL_NAME_PATTERN.test(model)) {
+      if (
+        !model ||
+        typeof model !== 'string' ||
+        !MODEL_NAME_PATTERN.test(model)
+      ) {
         res.status(400).json({
           status: 'error',
           message: 'A valid model name is required',
@@ -3463,16 +3667,23 @@ export const prepareEmbeddingModel =
       const response = await axios.post(
         `${embeddingServerUrl}/prepare-model`,
         { model, trust_remote_code: Boolean(trustRemoteCode) },
-        { timeout: 5000 },
+        { timeout: 5000, headers: embeddingServerHeaders() },
       );
 
       res.status(response.status).json(response.data);
     } catch (error: any) {
-      if (error.response) {
-        res.status(error.response.status).json(error.response.data);
-        return;
-      }
-      next(error);
+      // The embedding server's refusal in the error envelope, like every other relayed failure.
+      // Only the server's key check answers 401, and it refuses the key Node derives, not the admin's session: our
+      // 502. A 403 is the server's own model policy (allowlist, remote code) and stays the admin's answer.
+      const refusedKey =
+        axios.isAxiosError(error) && error.response?.status === 401;
+      next(
+        handleBackendError(
+          error,
+          'prepare the embedding model',
+          refusedKey ? { credential: 'service' } : {},
+        ),
+      );
     }
   };
 
@@ -3483,7 +3694,11 @@ export const streamEmbeddingDownloadProgress =
   () =>
   async (req: AuthenticatedUserRequest, res: Response, _next: NextFunction) => {
     const model = req.query.model;
-    if (!model || typeof model !== 'string' || !MODEL_NAME_PATTERN.test(model)) {
+    if (
+      !model ||
+      typeof model !== 'string' ||
+      !MODEL_NAME_PATTERN.test(model)
+    ) {
       res.status(400).json({
         status: 'error',
         message: 'A valid model query parameter is required',
@@ -3510,7 +3725,7 @@ export const streamEmbeddingDownloadProgress =
       try {
         const response = await axios.get(
           `${embeddingServerUrl}/download-progress/${encodedModel}`,
-          { timeout: 5000 },
+          { timeout: 5000, headers: embeddingServerHeaders() },
         );
         const payload = { ...response.data, timestamp: Date.now() };
         if (!closed) {
@@ -3581,6 +3796,7 @@ const checkEmbeddingModelTakeover = async (
           ...(nextActive.modelFriendlyName && {
             modelFriendlyName: nextActive.modelFriendlyName,
           }),
+          ...localityMark(nextActive.locality),
         },
       ]
     : [];
@@ -3641,6 +3857,10 @@ const takeoverRefusalMessage = (
 // The AI service answers a failed check as `{ message }`, `{ error: text | { message } }`, or
 // FastAPI's `{ detail: text | { message } }`, and a body of plain text in places. Each of them
 // carries the reason the admin needs; a shape not read here showed only the fallback.
+/** The locality mark for a health check payload: only `local` is sent, so an unmarked model reads as before. */
+const localityMark = (locality: unknown): { locality?: 'local' } =>
+  locality === 'local' ? { locality: 'local' } : {};
+
 const healthCheckFailureMessage = (data: unknown, fallback: string): string => {
   const textOf = (value: unknown): string | undefined => {
     const text =
@@ -3663,6 +3883,18 @@ const healthCheckFailureMessage = (data: unknown, fallback: string): string => {
   );
 };
 
+/**
+ * The health check's own machine code (`details.error_code`, e.g. `AI_MODE_MODEL_NOT_LOCAL`), as the
+ * `reasonCode` the error middleware relays elsewhere; nothing when the check sent none or not a code.
+ */
+const healthCheckReasonCode = (data: unknown): { reasonCode?: string } => {
+  const code = (data as { details?: { error_code?: unknown } } | null)?.details
+    ?.error_code;
+  return typeof code === 'string' && REASON_CODE_PATTERN.test(code)
+    ? { reasonCode: code }
+    : {};
+};
+
 export const addAIModelProvider =
   (
     keyValueStoreService: KeyValueStoreService,
@@ -3680,6 +3912,7 @@ export const addAIModelProvider =
         isDefault = false,
         isReasoning = false,
         contextLength,
+        locality,
       } = req.body;
 
       // Validate required fields
@@ -3699,6 +3932,8 @@ export const addAIModelProvider =
         return;
       }
 
+      assertLocalityDeclarable(locality, modelType, provider, configuration);
+
       const healthCheckPayload: Record<string, unknown> = {
         provider,
         configuration,
@@ -3707,6 +3942,7 @@ export const addAIModelProvider =
         isDefault,
         isReasoning,
         contextLength,
+        ...localityMark(locality),
       };
       if (modelType === 'embedding') {
         // Only the model that will embed may reshape the vector store; any
@@ -3714,7 +3950,8 @@ export const addAIModelProvider =
         healthCheckPayload.becomesActive =
           Boolean(isDefault) ||
           activeEmbeddingModel(
-            (await readStoredAiModelsConfig(keyValueStoreService))?.embedding,
+            (await new AiModelsConfigRepository(keyValueStoreService).readForSave())
+              ?.embedding,
           ) === null;
       }
 
@@ -3730,6 +3967,7 @@ export const addAIModelProvider =
       const aiResponseData =
         (await aiServiceCommand.execute()) as AIServiceResponse;
 
+      throwIfUnavailableBeforeCheck(aiResponseData, 'check the AI model');
       if (!aiResponseData?.data || aiResponseData.statusCode !== 200) {
         const errData: any = aiResponseData?.data ?? {};
         const reasonMessage =
@@ -3751,6 +3989,7 @@ export const addAIModelProvider =
           error: {
             status: 'error',
             message: reasonMessage,
+            ...healthCheckReasonCode(errData),
           },
         });
         return;
@@ -3779,6 +4018,7 @@ export const addAIModelProvider =
           isReasoning,
           contextLength,
           ...(modelFriendlyName && { modelFriendlyName }),
+          ...(locality === 'local' ? { locality: 'local' as const } : {}),
         };
 
         if (isDefault) {
@@ -3811,6 +4051,11 @@ export const addAIModelProvider =
             };
       await sendEvent(eventService, event);
 
+      void notifyConfigChanged(
+        CONFIG_AI_MODELS_CHANGED,
+        getCurrentOrgId(),
+        req.user?.userId as string | undefined,
+      );
       res.status(200).json({
         status: 'success',
         message: `${modelType.toUpperCase()} provider added successfully`,
@@ -3871,6 +4116,7 @@ export const updateAIModelProvider =
         isReasoning = false,
         isDefault = false,
         contextLength,
+        locality,
       } = req.body;
 
       // Validate required fields
@@ -3882,7 +4128,9 @@ export const updateAIModelProvider =
         return;
       }
 
-      const aiModels = await new AiModelsConfigRepository(keyValueStoreService).read();
+      const aiModels = await new AiModelsConfigRepository(
+        keyValueStoreService,
+      ).read();
 
       if (!aiModels) {
         res.status(404).json({
@@ -3991,6 +4239,14 @@ export const updateAIModelProvider =
         restorable(targetModel.configuration as Record<string, unknown>),
       );
 
+      // Checked as the stored type and provider: those are what the save keeps.
+      assertLocalityDeclarable(
+        locality,
+        targetModelType,
+        targetModel.provider,
+        mergedConfiguration,
+      );
+
       const healthCheckPayload: Record<string, unknown> = {
         provider,
         configuration: mergedConfiguration,
@@ -3999,6 +4255,10 @@ export const updateAIModelProvider =
         isReasoning,
         isDefault,
         contextLength,
+        // The mark the save keeps: the request's, else the stored one (Python still checks the address).
+        ...localityMark(
+          locality === undefined ? targetModel.locality : locality,
+        ),
       };
       const activeEmbeddingBefore =
         targetModelType === 'embedding'
@@ -4021,42 +4281,61 @@ export const updateAIModelProvider =
           activeEmbeddingAfter?.modelKey === modelKey;
       }
 
-      const aiCommandOptions: AICommandOptions = {
-        uri: `${appConfig.aiBackend}/api/v1/health-check/${encodeURIComponent(targetModelType)}`,
-        method: HttpMethod.POST,
-        headers: req.headers as Record<string, string>,
-        body: healthCheckPayload,
-      };
-
-      // Don't use nested try/catch with next() inside
-      const aiServiceCommand = new AIServiceCommand(aiCommandOptions);
-      const aiResponseData =
-        (await aiServiceCommand.execute()) as AIServiceResponse;
-
-      if (!aiResponseData?.data || aiResponseData.statusCode !== 200) {
-        const errData: any = aiResponseData?.data ?? {};
-        const reasonMessage =
-          modelType === 'embedding' && isEmbeddingInUseRefusal(aiResponseData)
-            ? embeddingRefusalMessage(aiResponseData)
-            : healthCheckFailureMessage(
-                errData,
-                `Failed to do health check of ${modelType} configuration, check credentials again`,
-              );
-
-        // The reason is written for the admin filling in the dialog ("Incorrect
-        // API key provided"); the provider's text is never logged.
-        logger.warn('ai_model.health_check.failed', {
-          model_type: modelType,
-          provider,
-          status: aiResponseData?.statusCode,
+      // A save that changes only the model's rate limit changes nothing the probe
+      // would check, and the probe can be refused while the provider is limiting
+      // requests, which is when a lower limit is needed. A change of the default
+      // or of the active embedding model is not such a save.
+      const rateLimitOnly =
+        targetModelType === 'embedding' &&
+        activeEmbeddingBefore?.modelKey === activeEmbeddingAfter?.modelKey &&
+        isRateLimitOnlyUpdate(targetModel, {
+          configuration: mergedConfiguration as Record<string, unknown>,
+          isDefault: isDefault as boolean,
+          isMultimodal: isMultimodal as boolean,
+          isReasoning: isReasoning as boolean,
+          contextLength: contextLength as number | null | undefined,
         });
-        res.status(aiResponseData?.statusCode ?? 500).json({
-          error: {
-            status: 'error',
-            message: reasonMessage,
-          },
-        });
-        return;
+
+      if (!rateLimitOnly) {
+        const aiCommandOptions: AICommandOptions = {
+          uri: `${appConfig.aiBackend}/api/v1/health-check/${encodeURIComponent(targetModelType)}`,
+          method: HttpMethod.POST,
+          headers: req.headers as Record<string, string>,
+          body: healthCheckPayload,
+        };
+
+        // Don't use nested try/catch with next() inside
+        const aiServiceCommand = new AIServiceCommand(aiCommandOptions);
+        const aiResponseData =
+          (await aiServiceCommand.execute()) as AIServiceResponse;
+
+        throwIfUnavailableBeforeCheck(aiResponseData, 'check the AI model');
+        if (!aiResponseData?.data || aiResponseData.statusCode !== 200) {
+          const errData: any = aiResponseData?.data ?? {};
+          const reasonMessage =
+            modelType === 'embedding' && isEmbeddingInUseRefusal(aiResponseData)
+              ? embeddingRefusalMessage(aiResponseData)
+              : healthCheckFailureMessage(
+                  errData,
+                  `Failed to do health check of ${modelType} configuration, check credentials again`,
+                );
+
+          // The reason is written for the admin filling in the dialog ("Incorrect
+          // API key provided"); the provider's text is never logged.
+          logger.warn('ai_model.health_check.failed', {
+            model_type: modelType,
+            provider,
+            status: aiResponseData?.statusCode,
+          });
+          res.status(aiResponseData?.statusCode ?? 500).json({
+            error: {
+              status: 'error',
+              message: reasonMessage,
+              ...healthCheckReasonCode(errData),
+            },
+          });
+          return;
+        }
       }
 
       // Taking the default off the model that embeds hands embedding to
@@ -4070,6 +4349,7 @@ export const updateAIModelProvider =
           req,
           appConfig,
         );
+        throwIfUnavailableBeforeCheck(takeover, 'check the embedding model');
         if (!takeover.data || takeover.statusCode !== 200) {
           res.status(takeover.statusCode).json({
             error: {
@@ -4089,13 +4369,33 @@ export const updateAIModelProvider =
       // Set inside the mutate callback, so assert boolean to stop narrowing to false.
       let forwardingCredentialsCleared = false as boolean;
       let movedDuringCheck = false as boolean;
+      let activeChangedDuringSave = false as boolean;
+      let localityRemoved = false as boolean;
+      const changed = await watchSetting(
+        keyValueStoreService,
+        configPaths.aiModels,
+      );
       try {
         saved = await aiModelsRepository(keyValueStoreService, save, req, [
           targetModelType,
         ]).mutate((latest) => {
           movedDuringCheck = false;
+          activeChangedDuringSave = false;
           const current = findModelEntry(latest, modelKey);
           if (!current || current.modelType !== targetModelType) {
+            throw new AiModelsWriteAborted();
+          }
+          // The probe was skipped because this save changes only the rate limit of the
+          // model that was (or was not) embedding when it was read. If another save
+          // changed which model embeds, or this model's default mark, in between, the
+          // request now does more than that and has not been checked: refuse it.
+          if (
+            rateLimitOnly &&
+            (activeEmbeddingModel(latest.embedding)?.modelKey !==
+              activeEmbeddingBefore?.modelKey ||
+              current.model.isDefault !== targetModel.isDefault)
+          ) {
+            activeChangedDuringSave = true;
             throw new AiModelsWriteAborted();
           }
           // A credential rotation can land during the health check; keep its keys.
@@ -4134,6 +4434,15 @@ export const updateAIModelProvider =
           if (modelFriendlyName !== undefined) {
             current.model.modelFriendlyName = modelFriendlyName;
           }
+          if (locality === 'local') {
+            current.model.locality = 'local';
+          } else if (locality === null) {
+            delete current.model.locality;
+          }
+          // A mark the request left alone is kept only while the endpoint stays local.
+          localityRemoved =
+            locality === undefined &&
+            revalidateLocality(current.modelType, current.model);
           if (isDefault) {
             for (const config of latest[current.modelType] ?? []) {
               if (config.modelKey !== modelKey) {
@@ -4153,6 +4462,22 @@ export const updateAIModelProvider =
             status: 'error',
             message:
               'This model was moved to another endpoint while it was being checked. Reload it and enter the credentials again.',
+          });
+          return;
+        }
+        if (error instanceof AiModelsWriteAborted && activeChangedDuringSave) {
+          // Answered here in the documented {status, message} shape, so this branch does what the error
+          // middleware would: classify the access line (even if the response is cut off) and log the refusal.
+          markRequestError(res, 'conflict');
+          logger.warn('ai_model.rate_limit_save.conflict', {
+            model_type: targetModelType,
+            provider: targetModel.provider,
+            reason: 'active_embedding_changed',
+          });
+          res.status(409).json({
+            status: 'error',
+            message:
+              'The embedding model changed while this was being saved. Reload it and try again.',
           });
           return;
         }
@@ -4191,6 +4516,12 @@ export const updateAIModelProvider =
             };
       await sendEvent(eventService, event);
       const modelForResponse = stripAiModelSecrets(updatedModel);
+      if (await changed())
+        void notifyConfigChanged(
+          CONFIG_AI_MODELS_CHANGED,
+          getCurrentOrgId(),
+          req.user?.userId as string | undefined,
+        );
       res.status(200).json({
         status: 'success',
         message: `${targetModelType.toUpperCase()} provider updated successfully`,
@@ -4198,7 +4529,8 @@ export const updateAIModelProvider =
           modelKey,
           modelType: targetModelType,
           provider: modelForResponse.provider,
-          model: (modelForResponse.configuration as Record<string, unknown>)?.model,
+          model: (modelForResponse.configuration as Record<string, unknown>)
+            ?.model,
           contextLength: modelForResponse.contextLength,
           isMultimodal: modelForResponse.isMultimodal,
           isReasoning: modelForResponse.isReasoning,
@@ -4206,6 +4538,7 @@ export const updateAIModelProvider =
             ? { forwardingCredentialsCleared: true }
             : {}),
         },
+        ...(localityRemoved ? { warnings: [localityRemovedWarning] } : {}),
       });
     } catch (error: any) {
       const handleError = handleBackendError(error, 'update AI model provider');
@@ -4278,7 +4611,9 @@ export const deleteAIModelProvider =
         return;
       }
 
-      const aiModels = await new AiModelsConfigRepository(keyValueStoreService).read();
+      const aiModels = await new AiModelsConfigRepository(
+        keyValueStoreService,
+      ).read();
 
       if (!aiModels) {
         res.status(404).json({
@@ -4326,13 +4661,16 @@ export const deleteAIModelProvider =
         const MAX_AGENT_NAMES_DISPLAY = 3;
         const agentNames: string[] = agentsUsing
           .map((a: { name?: string }) => a?.name)
-          .filter((n: unknown): n is string => typeof n === 'string' && n.length > 0);
+          .filter(
+            (n: unknown): n is string => typeof n === 'string' && n.length > 0,
+          );
         // Prefer the user-defined friendly name (what the UI card shows, e.g. "gpt").
         // Fall back through the technical model id (e.g. "gpt-5.6-luna") and finally
         // the opaque modelKey so the message is never empty.
         const modelDisplayName: string =
           (deletedModel?.modelFriendlyName as string | undefined) ||
-          (deletedModel?.configuration?.modelFriendlyName as string | undefined) ||
+          (deletedModel?.configuration?.modelFriendlyName as
+            string | undefined) ||
           (deletedModel?.configuration?.model as string | undefined) ||
           (deletedModel?.modelKey as string | undefined) ||
           'model';
@@ -4340,9 +4678,13 @@ export const deleteAIModelProvider =
         if (agentNames.length === 1) {
           message = `Cannot delete model '${modelDisplayName}': currently in use by agent '${agentNames[0]}'. Remove it from the agent first.`;
         } else {
-          const displayed = agentNames.slice(0, MAX_AGENT_NAMES_DISPLAY).map((n) => `'${n}'`).join(', ');
+          const displayed = agentNames
+            .slice(0, MAX_AGENT_NAMES_DISPLAY)
+            .map((n) => `'${n}'`)
+            .join(', ');
           const remainder = agentNames.length - MAX_AGENT_NAMES_DISPLAY;
-          const namesDisplay = remainder > 0 ? `${displayed} and ${remainder} more` : displayed;
+          const namesDisplay =
+            remainder > 0 ? `${displayed} and ${remainder} more` : displayed;
           message = `Cannot delete model '${modelDisplayName}': currently in use by ${agentNames.length} agents (${namesDisplay}). Remove it from all agents first.`;
         }
         throw new ConflictError(message, { agents: agentsUsing });
@@ -4372,6 +4714,7 @@ export const deleteAIModelProvider =
               : lastEmbeddingModelRefusalMessage(takeover),
           );
         }
+        throwIfUnavailableBeforeCheck(takeover, 'check the embedding model');
         if (!takeover.data || takeover.statusCode !== 200) {
           res.status(takeover.statusCode).json({
             error: {
@@ -4446,6 +4789,11 @@ export const deleteAIModelProvider =
       const modelForResponse = stripAiModelSecrets(
         deletedModel as AIModelConfiguration,
       );
+      void notifyConfigChanged(
+        CONFIG_AI_MODELS_CHANGED,
+        getCurrentOrgId(),
+        req.user?.userId as string | undefined,
+      );
       res.status(200).json({
         status: 'success',
         message: `${targetModelType.toUpperCase()} provider deleted successfully`,
@@ -4453,7 +4801,8 @@ export const deleteAIModelProvider =
           modelKey,
           modelType: targetModelType,
           provider: modelForResponse.provider,
-          model: (modelForResponse.configuration as Record<string, unknown>)?.model,
+          model: (modelForResponse.configuration as Record<string, unknown>)
+            ?.model,
           wasDefault,
           contextLength: modelForResponse.contextLength,
         },
@@ -4481,7 +4830,9 @@ export const updateDefaultAIModel =
         return;
       }
 
-      const aiModels = await new AiModelsConfigRepository(keyValueStoreService).read();
+      const aiModels = await new AiModelsConfigRepository(
+        keyValueStoreService,
+      ).read();
 
       if (!aiModels) {
         res.status(404).json({
@@ -4559,12 +4910,14 @@ export const updateDefaultAIModel =
               ...(targetModel.modelFriendlyName && {
                 modelFriendlyName: targetModel.modelFriendlyName,
               }),
+              ...localityMark(targetModel.locality),
             },
           });
           aiResponseData =
             (await aiServiceCommand.execute()) as AIServiceResponse;
         }
 
+        throwIfUnavailableBeforeCheck(aiResponseData, 'check the AI model');
         if (!aiResponseData?.data || aiResponseData?.statusCode !== 200) {
           const errData: any = aiResponseData?.data ?? {};
           const fallback =
@@ -4586,6 +4939,10 @@ export const updateDefaultAIModel =
         }
       }
 
+      const changed = await watchSetting(
+        keyValueStoreService,
+        configPaths.aiModels,
+      );
       try {
         await aiModelsRepository(keyValueStoreService, save, req, [
           targetModelType,
@@ -4628,6 +4985,12 @@ export const updateDefaultAIModel =
             };
       await sendEvent(eventService, event);
 
+      if (await changed())
+        void notifyConfigChanged(
+          CONFIG_AI_MODELS_CHANGED,
+          getCurrentOrgId(),
+          req.user?.userId as string | undefined,
+        );
       res.status(200).json({
         status: 'success',
         message: `Default ${targetModelType} model updated successfully`,
@@ -4697,30 +5060,37 @@ export const getCustomSystemPrompt =
         ).decrypt(enc);
 
       // 1. Try the new dedicated key first
-      const encryptedPrompts = await keyValueStoreService.get<string>(configPaths.systemPrompts);
+      const encryptedPrompts = await keyValueStoreService.get<string>(
+        configPaths.systemPrompts,
+      );
       if (encryptedPrompts) {
         const p = JSON.parse(decrypt(encryptedPrompts)) as SystemPromptsConfig;
         res
           .status(200)
           .json({
-            customSystemPrompt:          p.customSystemPrompt          || '',
+            customSystemPrompt: p.customSystemPrompt || '',
             customSystemPromptWebSearch: p.customSystemPromptWebSearch || '',
-            customSystemPromptAgent:     p.customSystemPromptAgent     || '',
+            customSystemPromptAgent: p.customSystemPromptAgent || '',
           })
           .end();
         return;
       }
 
       // 2. OSS backward compat: prompts were previously stored inside the aiModels blob
-      const encryptedAIConfig = await keyValueStoreService.get<string>(configPaths.aiModels);
+      const encryptedAIConfig = await keyValueStoreService.get<string>(
+        configPaths.aiModels,
+      );
       if (encryptedAIConfig) {
-        const aiModels = JSON.parse(decrypt(encryptedAIConfig)) as AIModelsConfig;
+        const aiModels = JSON.parse(
+          decrypt(encryptedAIConfig),
+        ) as AIModelsConfig;
         res
           .status(200)
           .json({
-            customSystemPrompt:          aiModels.customSystemPrompt          || '',
-            customSystemPromptWebSearch: aiModels.customSystemPromptWebSearch || '',
-            customSystemPromptAgent:     aiModels.customSystemPromptAgent     || '',
+            customSystemPrompt: aiModels.customSystemPrompt || '',
+            customSystemPromptWebSearch:
+              aiModels.customSystemPromptWebSearch || '',
+            customSystemPromptAgent: aiModels.customSystemPromptAgent || '',
           })
           .end();
         return;
@@ -4728,7 +5098,11 @@ export const getCustomSystemPrompt =
 
       res
         .status(200)
-        .json({ customSystemPrompt: '', customSystemPromptWebSearch: '', customSystemPromptAgent: '' })
+        .json({
+          customSystemPrompt: '',
+          customSystemPromptWebSearch: '',
+          customSystemPromptAgent: '',
+        })
         .end();
     } catch (error: any) {
       next(error);
@@ -4752,51 +5126,31 @@ export const setCustomSystemPrompt =
         throw new BadRequestError('customSystemPrompt must be a string');
       }
       if (typeof customSystemPromptWebSearch !== 'string') {
-        throw new BadRequestError('customSystemPromptWebSearch must be a string');
+        throw new BadRequestError(
+          'customSystemPromptWebSearch must be a string',
+        );
       }
       if (typeof customSystemPromptAgent !== 'string') {
         throw new BadRequestError('customSystemPromptAgent must be a string');
       }
 
-      const configManagerConfig = loadConfigurationManagerConfig();
-      const encrypt = (val: string): string =>
-        EncryptionService.getInstance(
-          configManagerConfig.algorithm,
-          configManagerConfig.secretKey,
-        ).encrypt(val);
-
-      const MAX_RETRIES = 5;
-      let success = false;
-
-      for (let attempt = 0; attempt < MAX_RETRIES; attempt++) {
-        const existing = await keyValueStoreService.get<string>(configPaths.systemPrompts);
-        const promptsConfig: SystemPromptsConfig = {
-          customSystemPrompt,
-          customSystemPromptWebSearch,
-          customSystemPromptAgent,
-        };
-        const encrypted = encrypt(JSON.stringify(promptsConfig));
-
-        const casSuccess = await keyValueStoreService.compareAndSet<string>(
+      // Replaces the stored prompts; an unreadable stored value raises instead of being saved over.
+      const promptsConfig: SystemPromptsConfig = {
+        customSystemPrompt,
+        customSystemPromptWebSearch,
+        customSystemPromptAgent,
+      };
+      await savedUnlessConflict(
+        replaceConfig(
+          keyValueStoreService,
+          configCipher(),
           configPaths.systemPrompts,
-          existing,
-          encrypted,
-        );
-
-        if (casSuccess) {
-          success = true;
-          break;
-        } else if (attempt === MAX_RETRIES - 1) {
-          throw new Error(
-            'Failed to update custom system prompts due to persistent concurrent modification. Please try again.',
-          );
-        }
-        await new Promise((resolve) => setTimeout(resolve, 50 * (attempt + 1)));
-      }
-
-      if (!success) {
-        throw new Error('Failed to update custom system prompts after maximum retries.');
-      }
+          promptsConfig,
+          { maxAttempts: SLACK_BOT_CAS_MAX_RETRIES },
+        ),
+        SYSTEM_PROMPTS_CHANGED,
+        'system_prompt',
+      );
 
       res.status(200).json({
         message: 'Custom system prompts updated successfully',
@@ -4819,6 +5173,7 @@ async function proxyAiBackendGet(
   res: Response,
   next: NextFunction,
   path: string,
+  operation: string,
   query?: URLSearchParams,
 ): Promise<void> {
   try {
@@ -4834,7 +5189,8 @@ async function proxyAiBackendGet(
     res.status(response.status).json(response.data);
   } catch (error: any) {
     if (error?.response) {
-      res.status(error.response.status).json(error.response.data);
+      // The service's refusal in the error envelope, like every other relayed failure.
+      next(handleBackendError(error, operation));
     } else {
       next(
         withCause(
@@ -4864,6 +5220,7 @@ export const getAIModelRegistry =
       res,
       next,
       '/api/v1/ai-models/registry',
+      'load the AI model providers',
       params,
     );
   };
@@ -4881,6 +5238,7 @@ export const getAIModelRegistryCapabilities =
       res,
       next,
       '/api/v1/ai-models/registry/capabilities',
+      'load the AI model capabilities',
     );
   };
 
@@ -4902,6 +5260,7 @@ export const getAIModelProviderSchema =
       res,
       next,
       `/api/v1/ai-models/registry/${encodeURIComponent(providerId)}/schema`,
+      'load the AI model provider settings',
       params,
     );
   };
@@ -4921,6 +5280,7 @@ export const getWebSearchProviders =
           status: 'success',
           providers: [],
           configured: false,
+          enabled: true,
           settings: DEFAULT_WEB_SEARCH_SETTINGS,
           message: 'No web search providers found',
         });
@@ -4951,11 +5311,14 @@ export const getWebSearchProviders =
           : p,
       );
       const settings = normalizeWebSearchSettings(webSearchConfig.settings);
+      const enabled = webSearchConfig.enabled !== false;
 
       res.status(200).json({
         status: 'success',
         providers,
-        configured: isWebSearchConfigured(storedProviders),
+        // Chat reads this to allow its web search switch, so a disabled search is not configured.
+        configured: enabled && isWebSearchConfigured(storedProviders),
+        enabled,
         settings,
         message: 'Web search providers retrieved successfully',
       });
@@ -4968,76 +5331,55 @@ export const updateWebSearchSettings =
   (keyValueStoreService: KeyValueStoreService) =>
   async (req: AuthenticatedUserRequest, res: Response, next: NextFunction) => {
     try {
-      const { includeImages, maxImages } = req.body;
-      const configManagerConfig = loadConfigurationManagerConfig();
+      const { includeImages, maxImages, enabled } = req.body;
 
-      // Use Compare-and-Set (CAS) pattern with retries to prevent race conditions
-      const MAX_RETRIES = 5;
-      let success = false;
-      let normalizedSettings: ReturnType<typeof normalizeWebSearchSettings> | null =
-        null;
-
-      for (let attempt = 0; attempt < MAX_RETRIES; attempt++) {
-        const encryptedWebSearchConfig = await keyValueStoreService.get<string>(
+      const changed = await watchSetting(
+        keyValueStoreService,
+        configPaths.webSearch,
+      );
+      // The change is applied to the value as stored now and written only if nobody changed it meanwhile.
+      let normalizedSettings: ReturnType<
+        typeof normalizeWebSearchSettings
+      > | null = null;
+      await savedUnlessConflict(
+        updateConfig<WebSearchConfig>(
+          keyValueStoreService,
+          configCipher(),
           configPaths.webSearch,
+          (current) => {
+            const webSearchConfig: WebSearchConfig = current ?? { providers: [] };
+            if (!Array.isArray(webSearchConfig.providers)) {
+              webSearchConfig.providers = [];
+            }
+            const existingSettings = normalizeWebSearchSettings(
+              webSearchConfig.settings,
+            );
+            normalizedSettings = normalizeWebSearchSettings({
+              includeImages:
+                typeof includeImages === 'boolean'
+                  ? includeImages
+                  : existingSettings.includeImages,
+              maxImages:
+                typeof maxImages === 'number'
+                  ? maxImages
+                  : existingSettings.maxImages,
+            });
+            webSearchConfig.settings = normalizedSettings;
+            if (typeof enabled === 'boolean') webSearchConfig.enabled = enabled;
+            return webSearchConfig;
+          },
+          { maxAttempts: SLACK_BOT_CAS_MAX_RETRIES },
+        ),
+        WEB_SEARCH_SETTINGS_CHANGED,
+        'web_search',
+      );
+
+      if (await changed())
+        void notifyConfigChanged(
+          CONFIG_WEB_SEARCH_CHANGED,
+          getCurrentOrgId(),
+          req.user?.userId as string | undefined,
         );
-
-        let webSearchConfig: WebSearchConfig = { providers: [] };
-        if (encryptedWebSearchConfig) {
-          webSearchConfig = JSON.parse(
-            EncryptionService.getInstance(
-              configManagerConfig.algorithm,
-              configManagerConfig.secretKey,
-            ).decrypt(encryptedWebSearchConfig),
-          ) as WebSearchConfig;
-        }
-
-        if (!Array.isArray(webSearchConfig.providers)) {
-          webSearchConfig.providers = [];
-        }
-
-        const existingSettings = normalizeWebSearchSettings(
-          webSearchConfig.settings,
-        );
-        normalizedSettings = normalizeWebSearchSettings({
-          includeImages,
-          maxImages:
-            typeof maxImages === 'number'
-              ? maxImages
-              : existingSettings.maxImages,
-        });
-
-        webSearchConfig.settings = normalizedSettings;
-
-        const encryptedUpdatedConfig = EncryptionService.getInstance(
-          configManagerConfig.algorithm,
-          configManagerConfig.secretKey,
-        ).encrypt(JSON.stringify(webSearchConfig));
-
-        const casSuccess = await keyValueStoreService.compareAndSet<string>(
-          configPaths.webSearch,
-          encryptedWebSearchConfig ?? null,
-          encryptedUpdatedConfig,
-        );
-
-        if (casSuccess) {
-          success = true;
-          break;
-        } else if (attempt === MAX_RETRIES - 1) {
-          throw new Error(
-            'Failed to update web search settings due to persistent concurrent modification. Please try again.',
-          );
-        }
-        // If CAS failed, retry with exponential backoff
-        await new Promise((resolve) => setTimeout(resolve, 50 * (attempt + 1)));
-      }
-
-      if (!success || normalizedSettings === null) {
-        throw new Error(
-          'Failed to update web search settings after maximum retries.',
-        );
-      }
-
       res.status(200).json({
         status: 'success',
         message: 'Web search settings updated successfully',
@@ -5074,73 +5416,65 @@ export const addWebSearchProvider =
       const webSearchHealthCheckCommand = new AIServiceCommand(webSearchHealthCheckOptions);
       const webSearchHealthCheckResponse = (await webSearchHealthCheckCommand.execute()) as AIServiceResponse;
 
+      throwIfUnavailableBeforeCheck(
+        webSearchHealthCheckResponse,
+        'check the web search provider',
+      );
       if (!webSearchHealthCheckResponse?.data || webSearchHealthCheckResponse.statusCode !== 200) {
         const errData: any = webSearchHealthCheckResponse?.data ?? {};
         res.status(webSearchHealthCheckResponse?.statusCode ?? 500).json({
           status: 'error',
-          message: errData.error ?? 'Failed to validate web search provider configuration',
+          message:
+            errData.error ??
+            'Failed to validate web search provider configuration',
           details: errData,
         });
         return;
       }
 
-      const configManagerConfig = loadConfigurationManagerConfig();
-      const encryptedWebSearchConfig = await keyValueStoreService.get<string>(
-        configPaths.webSearch,
-      );
-
-      let webSearchConfig: WebSearchConfig = { providers: [] };
-      if (encryptedWebSearchConfig) {
-        webSearchConfig = JSON.parse(
-          EncryptionService.getInstance(
-            configManagerConfig.algorithm,
-            configManagerConfig.secretKey,
-          ).decrypt(encryptedWebSearchConfig),
-        );
-      }
-
-      // Ensure providers array exists
-      if (!webSearchConfig.providers) {
-        webSearchConfig.providers = [];
-      }
-
       // Generate a unique providerKey
       const providerKey = randomUUID();
+      let shouldBeDefault = false;
 
-      // If this is set as default, remove default flag from other providers
-      if (isDefault) {
-        for (const config of webSearchConfig.providers) {
-          config.isDefault = false;
-        }
-      }
-
-      // The first provider that can search becomes the default; one that only reads pages never does.
-      const shouldBeDefault =
-        canSearch(provider) &&
-        (isDefault ||
-          !webSearchConfig.providers.some((p) => canSearch(p.provider)));
-
-      // Add the new configuration
-      const newConfig = {
-        provider,
-        configuration,
-        providerKey,
-        isDefault: shouldBeDefault,
-      };
-
-      webSearchConfig.providers.push(newConfig);
-
-      // Encrypt and save the updated configuration
-      const encryptedUpdatedConfig = EncryptionService.getInstance(
-        configManagerConfig.algorithm,
-        configManagerConfig.secretKey,
-      ).encrypt(JSON.stringify(webSearchConfig));
-
-      await keyValueStoreService.set<string>(
+      // Applied to the value as stored now; written only if nobody changed it meanwhile.
+      await updateConfig<WebSearchConfig>(
+        keyValueStoreService,
+        configCipher(),
         configPaths.webSearch,
-        encryptedUpdatedConfig,
+        (current) => {
+          const webSearchConfig: WebSearchConfig = current ?? { providers: [] };
+          if (!webSearchConfig.providers) {
+            webSearchConfig.providers = [];
+          }
+
+          // If this is set as default, remove default flag from other providers
+          if (isDefault) {
+            for (const config of webSearchConfig.providers) {
+              config.isDefault = false;
+            }
+          }
+
+          // The first provider that can search becomes the default; one that only reads pages never does.
+          shouldBeDefault =
+            canSearch(provider) &&
+            (isDefault ||
+              !webSearchConfig.providers.some((p) => canSearch(p.provider)));
+
+          webSearchConfig.providers.push({
+            provider,
+            configuration,
+            providerKey,
+            isDefault: shouldBeDefault,
+          });
+          return webSearchConfig;
+        },
       );
 
+      void notifyConfigChanged(
+        CONFIG_WEB_SEARCH_CHANGED,
+        getCurrentOrgId(),
+        req.user?.userId as string | undefined,
+      );
       res.status(200).json({
         status: 'success',
         message: 'Web search provider added successfully',
@@ -5204,6 +5538,23 @@ export const updateWebSearchProvider =
         return;
       }
 
+      // A saved key must not follow a changed server address.
+      const savedProvider = targetProvider as {
+        configuration?: Record<string, unknown>;
+        provider?: unknown;
+      };
+      if (
+        webSearchBaseUrlMovedWithSavedKey(
+          configuration as Record<string, unknown>,
+          savedProvider.configuration ?? {},
+          provider,
+          savedProvider.provider,
+        )
+      ) {
+        res.status(400).json(CREDENTIAL_REENTRY_REQUIRED);
+        return;
+      }
+
       // Restore any resubmitted "****************" placeholder from the
       // provider's own stored config before it reaches the health check.
       const effectiveConfiguration = mergeWebSearchProviderPlaceholders(
@@ -5222,56 +5573,77 @@ export const updateWebSearchProvider =
       const webSearchHealthCheckCommand = new AIServiceCommand(webSearchHealthCheckOptions);
       const webSearchHealthCheckResponse = (await webSearchHealthCheckCommand.execute()) as AIServiceResponse;
 
+      throwIfUnavailableBeforeCheck(
+        webSearchHealthCheckResponse,
+        'check the web search provider',
+      );
       if (!webSearchHealthCheckResponse?.data || webSearchHealthCheckResponse.statusCode !== 200) {
         const errData: any = webSearchHealthCheckResponse?.data ?? {};
         res.status(webSearchHealthCheckResponse?.statusCode ?? 500).json({
           status: 'error',
-          message: errData.error ?? 'Failed to validate web search provider configuration',
+          message:
+            errData.error ??
+            'Failed to validate web search provider configuration',
           details: errData,
         });
         return;
       }
 
-      // Update the provider configuration
-      targetProvider.provider = provider;
-      targetProvider.configuration = effectiveConfiguration;
-      targetProvider.isDefault = isDefault;
-
-      // If this is set as default, remove default flag from other providers
-      if (isDefault) {
-        for (const config of webSearchConfig.providers) {
-          if (config.providerKey !== providerKey) {
-            config.isDefault = false;
-          }
-        }
-      }
-
-      // Encrypt and save the updated configuration
-      const encryptedUpdatedConfig = EncryptionService.getInstance(
-        configManagerConfig.algorithm,
-        configManagerConfig.secretKey,
-      ).encrypt(JSON.stringify(webSearchConfig));
-
-      const casSuccess = await keyValueStoreService.compareAndSet<string>(
+      const changed = await watchSetting(
+        keyValueStoreService,
         configPaths.webSearch,
-        encryptedWebSearchConfig,
-        encryptedUpdatedConfig,
       );
-      
-      if (!casSuccess) {
-        res.status(409).json({
+      // Applied to the value as stored now; written only if nobody changed it meanwhile.
+      let vanished = false as boolean;
+      await updateConfig<WebSearchConfig>(
+        keyValueStoreService,
+        configCipher(),
+        configPaths.webSearch,
+        (current) => {
+          const latest = current;
+          const stored = latest as Partial<WebSearchConfig> | null;
+          const target = stored?.providers?.find(
+            (p: WebSearchProviderConfiguration) =>
+              p.providerKey === providerKey,
+          );
+          if (!latest || !target) {
+            vanished = true;
+            return NO_CHANGE;
+          }
+          target.provider = provider;
+          target.configuration = effectiveConfiguration;
+          target.isDefault = isDefault;
+          // If this is set as default, remove default flag from other providers
+          if (isDefault) {
+            for (const config of latest.providers) {
+              if (config.providerKey !== providerKey) {
+                config.isDefault = false;
+              }
+            }
+          }
+          return latest;
+        },
+      );
+      if (vanished) {
+        res.status(404).json({
           status: 'error',
-          message: 'Unable to save changes. Please retry.',
+          message: `Provider with key '${providerKey}' not found`,
         });
         return;
       }
 
+      if (await changed())
+        void notifyConfigChanged(
+          CONFIG_WEB_SEARCH_CHANGED,
+          getCurrentOrgId(),
+          req.user?.userId as string | undefined,
+        );
       res.status(200).json({
         status: 'success',
         message: 'Web search provider updated successfully',
         details: {
           providerKey,
-          provider: targetProvider.provider,
+          provider,
         },
       });
     } catch (error: any) {
@@ -5337,31 +5709,38 @@ export const deleteWebSearchProvider =
 
       const wasDefault = deletedProvider.isDefault || false;
 
-      // Remove the provider from the configuration
-      webSearchConfig.providers.splice(providerIndex, 1);
-
-      // If the deleted provider was default, the first remaining one that can search takes over;
-      // with none, web search is not set up until an admin chooses a provider again.
-      if (wasDefault) {
-        const next = (webSearchConfig as WebSearchConfig).providers.find((p) =>
-          canSearch(p.provider),
-        );
-        if (next) {
-          next.isDefault = true;
-        }
-      }
-
-      // Encrypt and save the updated configuration
-      const encryptedUpdatedConfig = EncryptionService.getInstance(
-        configManagerConfig.algorithm,
-        configManagerConfig.secretKey,
-      ).encrypt(JSON.stringify(webSearchConfig));
-
-      await keyValueStoreService.set<string>(
+      // Applied to the value as stored now; written only if nobody changed it meanwhile.
+      await updateConfig<WebSearchConfig>(
+        keyValueStoreService,
+        configCipher(),
         configPaths.webSearch,
-        encryptedUpdatedConfig,
+        (current) => {
+          const latest = current;
+          const stored = latest as Partial<WebSearchConfig> | null;
+          const index =
+            stored?.providers?.findIndex(
+              (p) => p.providerKey === providerKey,
+            ) ?? -1;
+          if (!latest || index === -1) return NO_CHANGE; // already gone
+          const removed = latest.providers[index];
+          latest.providers.splice(index, 1);
+          // If the deleted provider was default, the first remaining one that can search takes over;
+          // with none, web search is not set up until an admin chooses a provider again.
+          if (removed?.isDefault) {
+            const next = latest.providers.find((p) => canSearch(p.provider));
+            if (next) {
+              next.isDefault = true;
+            }
+          }
+          return latest;
+        },
       );
 
+      void notifyConfigChanged(
+        CONFIG_WEB_SEARCH_CHANGED,
+        getCurrentOrgId(),
+        req.user?.userId as string | undefined,
+      );
       res.status(200).json({
         status: 'success',
         message: 'Web search provider deleted successfully',
@@ -5406,6 +5785,10 @@ export const updateDefaultWebSearchProvider =
               p.provider === DUCKDUCKGO_PROVIDER,
           );
       }
+      const changed = await watchSetting(
+        keyValueStoreService,
+        configPaths.webSearch,
+      );
       if (providerKey === DUCKDUCKGO_PROVIDER || storedDuckDuckGo) {
         const duckduckgoCheckOptions: AICommandOptions = {
           uri: `${appConfig.aiBackend}/api/v1/web-search-health-check`,
@@ -5416,6 +5799,10 @@ export const updateDefaultWebSearchProvider =
         const duckduckgoHealth = (await new AIServiceCommand(
           duckduckgoCheckOptions,
         ).execute()) as AIServiceResponse;
+        throwIfUnavailableBeforeCheck(
+          duckduckgoHealth,
+          'check the web search provider',
+        );
         // Choosing DuckDuckGo stays possible while it refuses the test search (blocked, rate limited):
         // that is how a shared server looks, not a broken setup, and it often passes later. The admin
         // is told. Any other failure still refuses, as it does for every other provider.
@@ -5438,52 +5825,52 @@ export const updateDefaultWebSearchProvider =
           warning = `${errData.error ?? 'DuckDuckGo refused the test search.'} DuckDuckGo was saved anyway; if search keeps failing, add a provider that uses an API key.`;
         }
 
-        const encryption = EncryptionService.getInstance(
-          configManagerConfig.algorithm,
-          configManagerConfig.secretKey,
-        );
-        const stored: WebSearchConfig = encryptedWebSearchConfig
-          ? JSON.parse(encryption.decrypt(encryptedWebSearchConfig))
-          : { providers: [] };
-        if (!Array.isArray(stored.providers)) {
-          stored.providers = [];
-        }
-        for (const config of stored.providers) {
-          config.isDefault = false;
-        }
-        let duckduckgo = stored.providers.find(
-          (p) => p.provider === DUCKDUCKGO_PROVIDER,
-        );
-        if (!duckduckgo) {
-          duckduckgo = {
-            provider: DUCKDUCKGO_PROVIDER,
-            configuration: {},
-            providerKey: randomUUID(),
-            isDefault: true,
-          };
-          stored.providers.push(duckduckgo);
-        }
-        duckduckgo.isDefault = true;
-
-        const saved = await keyValueStoreService.compareAndSet<string>(
+        // The change is applied to the value as stored now and written only if nobody changed it meanwhile;
+        // the new provider's id is made once, outside the mutator.
+        const newProviderKey = randomUUID();
+        let duckduckgoKey: string = newProviderKey;
+        await updateConfig<WebSearchConfig>(
+          keyValueStoreService,
+          configCipher(),
           configPaths.webSearch,
-          encryptedWebSearchConfig ?? null,
-          encryption.encrypt(JSON.stringify(stored)),
+          (current) => {
+            const stored: WebSearchConfig = current ?? { providers: [] };
+            if (!Array.isArray(stored.providers)) {
+              stored.providers = [];
+            }
+            for (const config of stored.providers) {
+              config.isDefault = false;
+            }
+            let duckduckgo = stored.providers.find(
+              (p) => p.provider === DUCKDUCKGO_PROVIDER,
+            );
+            if (!duckduckgo) {
+              duckduckgo = {
+                provider: DUCKDUCKGO_PROVIDER,
+                configuration: {},
+                providerKey: newProviderKey,
+                isDefault: true,
+              };
+              stored.providers.push(duckduckgo);
+            }
+            duckduckgo.isDefault = true;
+            duckduckgoKey = duckduckgo.providerKey;
+            return stored;
+          },
         );
-        if (!saved) {
-          res.status(409).json({
-            status: 'error',
-            message: 'Unable to save changes. Please retry.',
-          });
-          return;
-        }
 
+        if (await changed())
+          void notifyConfigChanged(
+            CONFIG_WEB_SEARCH_CHANGED,
+            getCurrentOrgId(),
+            req.user?.userId as string | undefined,
+          );
         res.status(200).json({
           status: 'success',
           message: 'Default web search provider updated successfully',
           ...(warning !== undefined ? { warning } : {}),
           details: {
-            providerKey: duckduckgo.providerKey,
+            providerKey: duckduckgoKey,
             provider: DUCKDUCKGO_PROVIDER,
           },
         });
@@ -5534,49 +5921,56 @@ export const updateDefaultWebSearchProvider =
         uri: `${appConfig.aiBackend}/api/v1/web-search-health-check`,
         method: HttpMethod.POST,
         headers: req.headers as Record<string, string>,
-        body: { provider: targetProvider.provider, configuration: targetProvider.configuration },
+        body: {
+          provider: targetProvider.provider,
+          configuration: targetProvider.configuration,
+        },
       };
 
       const webSearchHealthCheckCommand = new AIServiceCommand(webSearchHealthCheckOptions);
       const webSearchHealthCheckResponse = (await webSearchHealthCheckCommand.execute()) as AIServiceResponse;
 
+      throwIfUnavailableBeforeCheck(
+        webSearchHealthCheckResponse,
+        'check the web search provider',
+      );
       if (!webSearchHealthCheckResponse?.data || webSearchHealthCheckResponse.statusCode !== 200) {
         const errData: any = webSearchHealthCheckResponse?.data ?? {};
         res.status(webSearchHealthCheckResponse?.statusCode ?? 500).json({
           status: 'error',
-          message: errData.error ?? 'Failed to validate web search provider configuration',
+          message:
+            errData.error ??
+            'Failed to validate web search provider configuration',
           details: errData,
         });
         return;
       }
 
-      // Remove default flag from all providers
-      for (const config of webSearchConfig.providers) {
-        config.isDefault = false;
-      }
-
-      // Set the target provider as default
-      targetProvider.isDefault = true;
-
-      // Encrypt and save the updated configuration
-      const encryptedUpdatedConfig = EncryptionService.getInstance(
-        configManagerConfig.algorithm,
-        configManagerConfig.secretKey,
-      ).encrypt(JSON.stringify(webSearchConfig));
-
-      const savedDefault = await keyValueStoreService.compareAndSet<string>(
+      // Applied to the value as stored now; written only if nobody changed it meanwhile.
+      await updateConfig<WebSearchConfig>(
+        keyValueStoreService,
+        configCipher(),
         configPaths.webSearch,
-        encryptedWebSearchConfig,
-        encryptedUpdatedConfig,
+        (current) => {
+          const stored = current as Partial<WebSearchConfig> | null;
+          const target = stored?.providers?.find(
+            (p) => p.providerKey === providerKey,
+          );
+          if (!current || !target) return NO_CHANGE;
+          // Remove default flag from all providers, then set the target
+          for (const config of current.providers) {
+            config.isDefault = false;
+          }
+          target.isDefault = true;
+          return current;
+        },
       );
-      if (!savedDefault) {
-        res.status(409).json({
-          status: 'error',
-          message: 'Unable to save changes. Please retry.',
-        });
-        return;
-      }
-
+      if (await changed())
+        void notifyConfigChanged(
+          CONFIG_WEB_SEARCH_CHANGED,
+          getCurrentOrgId(),
+          req.user?.userId as string | undefined,
+        );
       res.status(200).json({
         status: 'success',
         message: 'Default web search provider updated successfully',
@@ -5598,7 +5992,9 @@ export const getModelRoles =
   (keyValueStoreService: KeyValueStoreService) =>
   async (_req: AuthenticatedUserRequest, res: Response, next: NextFunction) => {
     try {
-      const aiModels = await new AiModelsConfigRepository(keyValueStoreService).read();
+      const aiModels = await new AiModelsConfigRepository(
+        keyValueStoreService,
+      ).read();
 
       if (!aiModels) {
         res.status(200).json({ status: 'success', modelRoles: {} });

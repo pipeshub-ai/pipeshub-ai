@@ -55,7 +55,7 @@ export function DeleteProjectDialog({
               <Text size="2">{t('chat.projects.deleteDialog.membersLoseAccess')}</Text>
             </li>
             <li>
-              <Text size="2">{t('chat.projects.deleteDialog.chatsKept')}</Text>
+              <Text size="2">{t('chat.projects.deleteDialog.chatsDeleted')}</Text>
             </li>
           </ul>
           <Flex gap="2" justify="end">

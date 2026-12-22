@@ -30,6 +30,8 @@ export function orgRow(d: NeutralDoc): Row {
     on_boarding_status: str(d.onBoardingStatus),
     is_deleted: d.isDeleted ?? false,
     deleted_by_user: str(d.deletedByUser),
+    // the erase progress is not carried: a moved organisation's deactivation and erase run again, from its delete time
+    deleted_at: d.deletedAt ?? null,
     admin_role_guard_at: d.adminRoleGuardAt ?? null,
     signup_channel: str(d.signupChannel),
     signup_referrer_domain: str(d.signupReferrerDomain),

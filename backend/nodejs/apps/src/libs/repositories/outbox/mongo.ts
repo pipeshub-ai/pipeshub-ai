@@ -1,5 +1,6 @@
 import type { QueryFilter, Types } from 'mongoose';
 import { escapeRegExp } from '../../../utils/escape-regexp';
+import { withRequestIdHeader } from '../../context/request-context';
 import { sessionOf } from '../mongo';
 import { toPlain } from '../plain';
 import type { Tx } from '../uow';
@@ -9,9 +10,27 @@ import type {
   ClaimOptions,
   NewOutboxEvent,
   OutboxEventRow,
+  OutboxInsertStream,
   OutboxRepository,
   OutboxStatus,
 } from './types';
+
+/** Only that a row was inserted, never the row: the claim reads it, as it would on a tick. */
+const INSERTS = [
+  { $match: { operationType: 'insert' } },
+  { $project: { _id: 1 } },
+];
+
+/**
+ * New outbox rows, from every application instance. A change stream only
+ * carries committed writes, so a row written in a transaction arrives once it
+ * can be claimed.
+ */
+export const openOutboxInserts = (): OutboxInsertStream => {
+  const db = OutboxEvent.db.db;
+  if (!db) throw new Error('MongoDB is not connected');
+  return db.collection(OutboxEvent.collection.collectionName).watch(INSERTS);
+};
 
 /**
  * The ids of the org's events, as the PostgreSQL copy assigns them (`eventOrgOf`): the value is JSON text, so a text match
@@ -45,7 +64,38 @@ const DELETE_BATCH = 500;
 export class MongoOutboxRepository implements OutboxRepository {
   async append(event: NewOutboxEvent, tx?: Tx): Promise<void> {
     const session = sessionOf(tx);
-    await OutboxEvent.create([event], session ? { session } : {});
+    await OutboxEvent.create(
+      [{ ...event, headers: withRequestIdHeader(event.headers) }],
+      session ? { session } : {},
+    );
+  }
+
+  async appendMany(events: readonly NewOutboxEvent[], tx?: Tx): Promise<void> {
+    if (events.length === 0) return;
+    const session = sessionOf(tx);
+    await OutboxEvent.insertMany(
+      events.map((event) => ({
+        ...event,
+        headers: withRequestIdHeader(event.headers),
+      })),
+      { ordered: true, ...(session ? { session } : {}) },
+    );
+  }
+
+  async eraseTopicForOrg(
+    orgId: string,
+    topic: string,
+    limit: number,
+  ): Promise<number> {
+    if (limit <= 0) return 0;
+    const batch: Types.ObjectId[] = [];
+    for await (const id of orgEventIds(orgId, { topic })) {
+      batch.push(id);
+      if (batch.length >= limit) break;
+    }
+    if (batch.length === 0) return 0;
+    return (await OutboxEvent.deleteMany({ topic, _id: { $in: batch } }))
+      .deletedCount;
   }
 
   async claimNext(opts: ClaimOptions): Promise<OutboxEventRow | null> {

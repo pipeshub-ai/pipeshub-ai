@@ -6,6 +6,7 @@ import { Theme } from '@radix-ui/themes';
 import en from '@/lib/i18n/locales/en-US.json';
 
 let pathname = '/workspace/general';
+vi.mock('@/app/(main)/components/getting-started/getting-started-card', () => ({ GettingStartedCard: () => null }));
 vi.mock('next/navigation', () => ({
   usePathname: () => pathname,
 }));
@@ -27,6 +28,12 @@ vi.mock('@/lib/store/user-store', () => ({
 }));
 
 let flagsState: { flags: Record<string, boolean> | null } = { flags: {} };
+// The plans card waits for the license status; these tests read it as Community Edition.
+vi.mock('@/app/(main)/workspace/license/use-current-plan', async (importOriginal) => ({
+  ...(await importOriginal<typeof import('@/app/(main)/workspace/license/use-current-plan')>()),
+  useCurrentPlan: () => 'community',
+}));
+
 vi.mock('@/lib/store/feature-flags-store', () => ({
   useFeatureFlagsStore: (selector: (s: typeof flagsState) => unknown) => selector(flagsState),
   selectFeatureFlagsLoaded: (s: typeof flagsState) => s.flags !== null,
@@ -64,6 +71,7 @@ const LOCKED = [
   { label: NAV.scim, href: '/workspace/enterprise/scim' },
   { label: NAV.usage, href: '/workspace/enterprise/usage' },
   { label: NAV.auditLogs, href: '/workspace/enterprise/audit-logs' },
+  { label: NAV.agentActivity, href: '/workspace/enterprise/agent-activity' },
 ];
 
 // A link's name may start with its icon's ligature text ("history Audit logs").
@@ -110,7 +118,7 @@ describe('WorkspaceSidebar — Enterprise Edition pages', () => {
     expect(before(linkTo(NAV.tenants), linkTo(NAV.scim))).toBe(true);
   });
 
-  it('lists Groups, Tenants and SCIM under Overview, Audit logs last under Security, and Usage before Developer settings', () => {
+  it('lists Groups, Tenants and SCIM under Overview, Audit logs then Agent activity last under Security, and Usage before Developer settings', () => {
     renderSidebar();
 
     // The section and its one item share a name; the header is the one outside a link.
@@ -120,7 +128,7 @@ describe('WorkspaceSidebar — Enterprise Edition pages', () => {
       header(SECTIONS.overview), linkTo(NAV.groups), linkTo(NAV.tenants), linkTo(NAV.scim),
       header(SECTIONS.ai), linkTo(NAV.aiModels), linkTo(NAV.prompts), linkTo(NAV.webSearch),
       header(SECTIONS.integrations), linkTo(NAV.connectors), linkTo(NAV.actions), linkTo(NAV.mcpServers), linkTo(NAV.bots),
-      header(SECTIONS.security), linkTo(NAV.authentication), linkTo(NAV.serviceAccounts), linkTo(NAV.mcpAccess), linkTo(NAV.auditLogs),
+      header(SECTIONS.security), linkTo(NAV.authentication), linkTo(NAV.serviceAccounts), linkTo(NAV.mcpAccess), linkTo(NAV.auditLogs), linkTo(NAV.agentActivity),
       header(SECTIONS.system), linkTo(NAV.mail), linkTo(NAV.services),
       usageSection, linkTo(NAV.usage),
       header(SECTIONS.developerSettings),

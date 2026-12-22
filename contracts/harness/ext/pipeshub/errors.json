@@ -179,6 +179,17 @@
       }
     },
     {
+      "code": "APPROVAL_NOT_POSSIBLE",
+      "status": 409,
+      "retryable": false,
+      "group": "conflict",
+      "meaning": "An approval of a call the worker said approving can't make run here (interaction.explained notApprovable), whatever its scope or edits.",
+      "nextAction": {
+        "kind": "change_request",
+        "text": "This action can't run from this chat. Choose Deny, or do it where everyone who reads the answer can open what it used."
+      }
+    },
+    {
       "code": "EDIT_HAS_SECRET",
       "status": 422,
       "retryable": false,
@@ -524,10 +535,10 @@
       "status": 409,
       "retryable": false,
       "group": "conflict",
-      "meaning": "The run's engine needs a sandbox runtime this server does not offer: gVisor (runsc) on a production install (policy/release.json engineIsolation); an admin installs it.",
+      "meaning": "The run's engine needs a sandbox runtime this server does not offer: gVisor (runsc) at or above the release floor on a production install (policy/release.json engineIsolation); an admin installs or upgrades it.",
       "nextAction": {
         "kind": "ask_admin",
-        "text": "Coding engines need a sandbox runtime this server does not have. Ask your admin to install it."
+        "text": "Coding engines need a sandbox runtime this server does not have. Ask your admin to install or upgrade it."
       }
     },
     {
@@ -946,6 +957,17 @@
       "nextAction": {
         "kind": "reload",
         "text": "This memory was already reviewed. Reload to see its current state."
+      }
+    },
+    {
+      "code": "MEMORY_FORGET_NOT_APPROVED",
+      "status": 403,
+      "retryable": false,
+      "group": "memory",
+      "meaning": "A run's forget has no approval of exactly that call by the run's own person (ADR-MEM-04 D3).",
+      "nextAction": {
+        "kind": "internal",
+        "text": "Nothing to do: the agent is told the memory was not forgotten, and the person can delete it on the Memories page."
       }
     },
     {

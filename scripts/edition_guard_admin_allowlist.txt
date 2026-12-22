@@ -25,6 +25,7 @@ page connectors/team -- upstream workspace page: the team's connectors
 page developer-settings/oauth2 -- upstream workspace page: OAuth 2 developer settings
 page developer-settings/personal-access-tokens -- upstream workspace page: a person's access tokens
 page enterprise -- upstream workspace page: what the Enterprise Edition adds; it reads only and changes no setting
+page enterprise/agent-activity -- upstream workspace page: a locked placeholder
 page enterprise/audit-logs -- upstream workspace page: a locked placeholder
 page enterprise/scim -- upstream workspace page: a locked placeholder
 page enterprise/usage -- upstream workspace page: a locked placeholder
@@ -61,7 +62,11 @@ page approvals -- a page slot that renders not found here (config-pages.ts); no 
 page memories -- a person's own memories, with their own switch to turn memory off
 page schedules -- a person's own schedules
 
+# Pages the licence check adds
+page license -- setup, not a control: where an admin starts a trial, buys a licence or enters the licence key that turns on the paid features, and sees when it ends
+
 # Sections of the run policy layer: the shared contract every pin folds; here the release and the deployment set them
+section aiMode -- the AI mode a run is pinned and narrowed by; folded from the AI models page and the deployment's floor, never set in a stored layer
 section access -- who may use the harness, engines and models; unset here, so every member may
 section approvals -- per-call approval rules; the deployment's rules and the built-in defaults set them here
 section budgets -- the per-run spend backstop the release sets

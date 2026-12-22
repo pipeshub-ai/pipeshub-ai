@@ -165,9 +165,30 @@ describe('what this module writes reaches the client', () => {
     expect(headers['retry-after']).to.equal('5')
   })
 
+  it("passes another Node service's 400 sentence, read from its own error body", () => {
+    const sentence = 'This document cannot be versioned'
+    const mapped = handleBackendError(
+      { response: { status: 400, data: { error: { code: 'HTTP_BAD_REQUEST', message: sentence } } } },
+      'save this file',
+    )
+    const { status, message } = sendThroughMiddleware(mapped)
+
+    expect(status).to.equal(400)
+    expect(message).to.equal(sentence)
+  })
+
   it('passes a sentence another service wrote for the reader', () => {
     const detail = "We couldn't confirm your sign-in just now. Please try again in a few seconds."
     const mapped = handleBackendError({ statusCode: 503, data: { detail } }, 'upload file')
+
+    expect(sendThroughMiddleware(mapped).message).to.equal(detail)
+  })
+
+  it('passes the sentence for a personal-connector limit that could not be checked', () => {
+    // Without it the reader sees "briefly unavailable" instead of being told to try again.
+    const detail =
+      "We couldn't check the limit on personal connectors just now, so this one was not added. Please try again in a moment."
+    const mapped = handleBackendError({ statusCode: 503, data: { detail } }, 'create connector')
 
     expect(sendThroughMiddleware(mapped).message).to.equal(detail)
   })
@@ -189,6 +210,7 @@ describe('what this module writes reaches the client', () => {
     // An embedding provider account with no credit: "briefly unavailable, try again" would be wrong advice.
     "Search can't run because the embedding model's provider account is out of credit. An admin can add credit with the provider, or choose another embedding model in Workspace > AI Models.",
     "Search is busy right now because the embedding model's provider is limiting requests, so no results are shown. Please try again in a minute.",
+    "Search can't run because the embedding model's provider refused the request. If your search is very long, try a shorter one; otherwise, an admin can check the embedding model in Workspace > AI Models.",
   ]) {
     it(`passes search's sentence for a vector store that did not answer: ${message}`, () => {
       // Search sends it as `message` in its own body, not as `detail`.

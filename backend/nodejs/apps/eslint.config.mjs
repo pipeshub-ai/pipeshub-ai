@@ -1,6 +1,22 @@
 import eslint from '@eslint/js';
 import tseslint from 'typescript-eslint';
 import eslintPluginPrettier from 'eslint-plugin-prettier/recommended';
+import { domainBoundaryConfig } from './eslint.boundaries.mjs';
+
+const SHARP_IMPORT = {
+  name: 'sharp',
+  message:
+    'Import sharp from src/libs/utils/image.utils so decoding stays limited to JPEG, PNG, WebP and GIF.',
+};
+
+const TELEMETRY_IMPORT = {
+  // The OpenTelemetry library is not the usage telemetry plug-in; which files may
+  // import it is checked by tests/architecture/telemetry-is-a-plugin.test.ts.
+  group: ['*telemetry*', '!@opentelemetry'],
+  caseSensitive: false,
+  message:
+    'Application code must not import telemetry: emit a platform event (src/libs/platform-events) and let the plug-in in src/plugins/telemetry listen.',
+};
 
 export default tseslint.config(
   // Base recommended rules
@@ -72,6 +88,8 @@ export default tseslint.config(
       '@typescript-eslint/no-confusing-void-expression': 'warn',
       '@typescript-eslint/prefer-nullish-coalescing': 'warn',
       '@typescript-eslint/prefer-optional-chain': 'warn',
+      // New in typescript-eslint 8.73 (strictTypeChecked); warn until the existing findings are worked through.
+      '@typescript-eslint/no-unsafe-class-instance-assignment': 'warn',
 
       // --- Keep explicit types — we WANT them (compiled-language style) ---
       '@typescript-eslint/no-inferrable-types': 'off',
@@ -126,22 +144,42 @@ export default tseslint.config(
   // sharp's loader allowlist is applied when image.utils is imported.
   // Every other file must go through that module so a new decode site
   // cannot skip it.
+  //
+  // Telemetry is a plug-in (src/plugins/telemetry) that an image can be built
+  // without. Application code announces platform events and never imports it;
+  // only the generated plug-in list may name it.
+  //
+  // One rule holds both restrictions: a later block replaces an earlier
+  // block's options for the same rule instead of adding to them.
   {
     files: ['src/**/*.ts'],
-    ignores: ['src/libs/utils/image.utils.ts'],
+    ignores: [
+      'src/libs/utils/image.utils.ts',
+      'src/plugins/telemetry/**',
+      'src/plugins/telemetry-push/**',
+      'src/plugins.generated.ts',
+    ],
     rules: {
       'no-restricted-imports': [
         'error',
-        {
-          paths: [
-            {
-              name: 'sharp',
-              message:
-                'Import sharp from src/libs/utils/image.utils so decoding stays limited to JPEG, PNG, WebP and GIF.',
-            },
-          ],
-        },
+        { paths: [SHARP_IMPORT], patterns: [TELEMETRY_IMPORT] },
       ],
+    },
+  },
+  {
+    files: ['src/libs/utils/image.utils.ts'],
+    rules: {
+      'no-restricted-imports': ['error', { patterns: [TELEMETRY_IMPORT] }],
+    },
+  },
+  {
+    files: [
+      'src/plugins/telemetry/**/*.ts',
+      'src/plugins/telemetry-push/**/*.ts',
+      'src/plugins.generated.ts',
+    ],
+    rules: {
+      'no-restricted-imports': ['error', { paths: [SHARP_IMPORT] }],
     },
   },
 
@@ -164,6 +202,29 @@ export default tseslint.config(
       '@typescript-eslint/no-dynamic-delete': 'off',
     },
   },
+
+  // A plain Error thrown while handling a request is answered as a 500 "Something went wrong on PipesHub's side", even
+  // when the caller's request or the data it named is the cause. Controllers throw an HttpError subclass
+  // (BadRequestError, NotFoundError, ConflictError, ...) instead; a genuine server fault is disabled on its line,
+  // with the reason.
+  {
+    files: ['src/**/controller/**/*.ts', 'src/**/controllers/**/*.ts'],
+    rules: {
+      'no-restricted-syntax': [
+        'error',
+        {
+          // `throw Error('...')` without `new` builds the same plain Error.
+          selector:
+            "ThrowStatement > :matches(NewExpression, CallExpression)[callee.name='Error']",
+          message:
+            'A plain Error becomes a 500 with the infrastructure sentence. Throw the HttpError subclass for the status (libs/errors/http.errors.ts), or disable this line with the reason when it is a server fault.',
+        },
+      ],
+    },
+  },
+
+  // Domain folders must not import the HTTP layer, schemas or controllers
+  domainBoundaryConfig,
 
   // Ignore patterns
   {

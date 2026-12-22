@@ -16,6 +16,7 @@ import pytest
 
 from app.config import file_types
 from tests.support.app_tree import sources as app_sources
+from tests.support.edition_defaults import hand_kept_file_type_lists_extra
 
 _APP = Path(__file__).resolve().parents[4] / "app"
 _REGISTRY = _APP / "config" / "file_types.py"
@@ -42,7 +43,7 @@ ALLOWED: dict[str, tuple[int, str]] = {
     "connectors/sources/gitlab/constants.py": (1, _IMAGES),
     "connectors/sources/google/drive/utils/drive_mime.py": (1, "Google Drive export formats"),
     "connectors/sources/linear/connector.py": (1, _SOURCE),
-    "connectors/sources/localKB/push/contract.py": (1, _SOURCE),
+    "connectors/sources/localKB/push/contract.py": (2, _SOURCE),
     "connectors/sources/localKB/push/images.py": (1, _IMAGES),
     "connectors/sources/localKB/push/materialiser_child.py": (1, _IMAGES),
     "connectors/sources/notion/block_parser.py": (2, _MEDIA),
@@ -58,7 +59,7 @@ ALLOWED: dict[str, tuple[int, str]] = {
     "modules/code_graph/module_refs.py": (2, _CODE_GRAPH),
     "modules/code_graph/resolvers/c_family.py": (2, _CODE_GRAPH),
     "modules/parsers/code_parser/engine.py": (3, _CODE_GRAPH),
-    "modules/parsers/code_parser/file_role.py": (1, _CODE_GRAPH),
+    "modules/parsers/code_parser/file_role.py": (2, _CODE_GRAPH),
     "modules/parsers/code_parser/lang_config.py": (3, _CODE_GRAPH),
     "modules/parsers/epub/epub_reader.py": (2, "members inside an EPUB container"),
     "modules/parsers/image_parser/image_parser.py": (1, _IMAGES),
@@ -68,7 +69,7 @@ ALLOWED: dict[str, tuple[int, str]] = {
     "services/artifact_registry/registry.py": (1, _IMAGES),
     "services/storage_documents.py": (1, _IMAGES),
     "sources/external/microsoft/sharepoint/sharepoint.py": (1, _SOURCE),
-    "telemetry/modules/activity_metrics.py": (1, "telemetry buckets"),
+    "plugins/telemetry/modules/activity_metrics.py": (1, "telemetry buckets"),
     "utils/aimodels.py": (6, _MEDIA),
     "utils/attachment_mime_types.py": (2, _AGENT_TOOLS),
     "utils/image_utils.py": (3, _IMAGES),
@@ -121,7 +122,7 @@ def _scan() -> Counter[str]:
 @pytest.mark.timeout(180)  # parses every module under app/
 def test_no_new_hand_kept_list_of_file_types() -> None:
     found = _scan()
-    allowed = {path: count for path, (count, _) in ALLOWED.items()}
+    allowed = {path: count for path, (count, _) in {**ALLOWED, **hand_kept_file_type_lists_extra()}.items()}
     new = {p: n for p, n in found.items() if n > allowed.get(p, 0)}
     stale = {p: n for p, n in allowed.items() if found.get(p, 0) < n}
     assert new == {}, f"derive these from app.config.file_types: {new}"

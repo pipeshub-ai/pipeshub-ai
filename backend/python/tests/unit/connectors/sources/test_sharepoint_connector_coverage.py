@@ -18,6 +18,7 @@ from app.connectors.core.registry.filters import FilterCollection
 from app.connectors.sources.microsoft.common.msgraph_client import RecordUpdate
 from app.connectors.sources.microsoft.sharepoint_online.connector import (
     DRIVE_CHECKPOINT,
+    NOT_REINDEXED,
     ListPermissionScope,
     SharePointConnector,
     SiteMetadata,
@@ -28,6 +29,9 @@ from app.connectors.sources.microsoft.sharepoint_online.everyone_groups import (
 )
 from app.models.entities import RecordType
 from app.models.permission import EntityType
+from tests.unit.connectors.sources.microsoft.source_accounts_stub import (
+    stub_source_accounts,
+)
 
 MODULE = "app.connectors.sources.microsoft.sharepoint_online.connector"
 
@@ -35,6 +39,7 @@ MODULE = "app.connectors.sources.microsoft.sharepoint_online.connector"
 def _make_connector(*, return_dep: bool = False):
     logger = logging.getLogger("test.sharepoint")
     dep = MagicMock()
+    dep.skips_permission_writes = AsyncMock(return_value=False)
     dep.org_id = "org-sp-1"
     dep.on_new_app_users = AsyncMock()
     dep.on_new_user_groups = AsyncMock()
@@ -48,7 +53,7 @@ def _make_connector(*, return_dep: bool = False):
     dsp = MagicMock()
     cs = MagicMock()
     cs.get_config = AsyncMock()
-    c = SharePointConnector(logger, dep, dsp, cs, "conn-sp-1", "team", "test-user-id")
+    c = stub_source_accounts(SharePointConnector(logger, dep, dsp, cs, "conn-sp-1", "team", "test-user-id"))
     c.rate_limiter = AsyncMock()
     c.rate_limiter.__aenter__ = AsyncMock(return_value=None)
     c.rate_limiter.__aexit__ = AsyncMock(return_value=None)
@@ -376,6 +381,7 @@ class TestSharePointCreateConnector:
     @pytest.mark.asyncio
     async def test_create_connector(self):
         processor = MagicMock()
+        processor.skips_permission_writes = AsyncMock(return_value=False)
         processor.org_id = "org-1"
         connector = await SharePointConnector.create_connector(
             logger=logging.getLogger("test"),
@@ -1530,6 +1536,7 @@ class TestSharePointRunSyncMultiBatch:
         c.client = MagicMock()
         c.msgraph_client = MagicMock()
         c._sync_users = AsyncMock()  # the users are not what this run test is about
+        c._prepare_created_by = AsyncMock()  # its KV mark is not what this test is about
 
         def _site(suffix: str):
             site = MagicMock()
@@ -1596,6 +1603,7 @@ class TestSharePointProcessSitePages:
         c.indexing_filters.is_enabled = MagicMock(return_value=True)
         page = MagicMock()
         page.id = "page-1"
+        page.web_url = "https://contoso.sharepoint.com/sites/test/SitePages/page-1.aspx"
         page.title = "Template"
         page.name = "template"
         page.e_tag = "e1"
@@ -1609,11 +1617,12 @@ class TestSharePointProcessSitePages:
         pages_response.odata_next_link = None
         c.client.sites.by_site_id.return_value.pages.get = AsyncMock(return_value=pages_response)
         c._pass_page_date_filters = MagicMock(return_value=True)
+        # Not stored: nothing to remove. A stored one would leave PipesHub (test_sharepoint_filter_changes_behaviour).
+        c.data_entities_processor.get_record_by_external_id = AsyncMock(return_value=None)
         collected = []
         async for item in c._process_site_pages("site-1", "Site A"):
             collected.append(item)
         assert collected == [DRIVE_CHECKPOINT]
-        c.data_entities_processor.get_record_by_external_id.assert_not_awaited()
 
     @pytest.mark.asyncio
     async def test_non_access_error_swallowed_by_outer_handler(self):
@@ -1644,6 +1653,7 @@ class TestSharePointProcessSitePages:
         c.indexing_filters.is_enabled = MagicMock(return_value=True)
         page = MagicMock()
         page.id = "page-1"
+        page.web_url = "https://contoso.sharepoint.com/sites/test/SitePages/page-1.aspx"
         page.title = "Updated"
         page.name = "updated"
         page.e_tag = "etag-new"
@@ -1686,6 +1696,7 @@ class TestSharePointProcessSitePages:
         c.indexing_filters.is_enabled = MagicMock(return_value=True)
         page = MagicMock()
         page.id = "page-1"
+        page.web_url = "https://contoso.sharepoint.com/sites/test/SitePages/page-1.aspx"
         page.title = "Home"
         page.name = "home"
         page.e_tag = "etag-1"
@@ -1766,7 +1777,7 @@ class TestSharePointSearchCursorDecode:
 
 class TestSharePointCheckUpdatedFileRecordDeleted:
     @pytest.mark.asyncio
-    async def test_deleted_item_returns_none(self):
+    async def test_deleted_item_is_removed_not_reindexed(self):
         c = _make_connector()
         c.client = MagicMock()
         record = MagicMock()
@@ -1776,7 +1787,14 @@ class TestSharePointCheckUpdatedFileRecordDeleted:
         item = MagicMock()
         item.deleted = MagicMock()
         c._safe_api_call = AsyncMock(return_value=item)
-        assert await c._check_and_fetch_updated_file_record(record, []) is None
+        c._handle_record_updates = AsyncMock()
+        with patch(
+            "app.connectors.sources.microsoft.sharepoint_online.connector.remove_contents_first", new=AsyncMock(),
+        ) as removed:
+            assert await c._check_and_fetch_updated_file_record(record, []) is NOT_REINDEXED
+        # The record alone, once nothing is stored under it: no cascade through stored children.
+        assert removed.await_args.args[2] == [record]
+        c._handle_record_updates.assert_not_awaited()
 
 
 class TestSharePointDocumentLibraryFilterBranches:

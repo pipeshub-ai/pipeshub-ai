@@ -15,7 +15,7 @@ import {
   InvalidClientError,
   InvalidRedirectUriError,
 } from '../../../../src/libs/errors/oauth.errors'
-import { NotFoundError, BadRequestError } from '../../../../src/libs/errors/http.errors'
+import { NotFoundError, BadRequestError, ConflictError } from '../../../../src/libs/errors/http.errors'
 import { ALLOWED_CUSTOM_REDIRECT_URIS, PAT_APP_CLIENT_ID_PREFIX, SERVICE_TOKEN_APP_CLIENT_ID_PREFIX, FIRST_PARTY_DEVICE_CLIENT_ID } from '../../../../src/modules/oauth_provider/constants/constants'
 import { Users } from '../../../../src/modules/user_management/schema/users.schema'
 import { createMockLogger, createSnakeCaseLogKeyGuard } from '../../../helpers/mock-logger'
@@ -887,6 +887,70 @@ describe('OAuthAppService', () => {
     })
   })
 
+  // RFC 6749 §4.4: the client credentials grant MUST only be used by confidential clients.
+  describe('client_credentials is for confidential clients only', () => {
+    it('refuses to create a public client that allows client_credentials', async () => {
+      const createStub = sinon.stub(OAuthApp, 'create')
+
+      const error = await service
+        .createApp(fakeOrgId, fakeUserId, true, {
+          name: 'Nightly export',
+          allowedScopes: ['org:read'],
+          allowedGrantTypes: [OAuthGrantType.CLIENT_CREDENTIALS],
+          tokenIdentityUserId: new Types.ObjectId().toString(),
+          isConfidential: false,
+        })
+        .then(() => expect.fail('Should have thrown'), (e: unknown) => e)
+
+      expect(error).to.be.instanceOf(BadRequestError)
+      expect((error as Error).message).to.contain('confidential')
+      expect(createStub.called).to.equal(false)
+    })
+
+    it('still creates a public authorization_code client', async () => {
+      const createStub = sinon
+        .stub(OAuthApp, 'create')
+        .resolves({ _id: new Types.ObjectId(), slug: 'x', allowedScopes: ['org:read'] } as any)
+
+      await service.createApp(fakeOrgId, fakeUserId, false, {
+        name: 'A CLI',
+        allowedScopes: ['org:read'],
+        allowedGrantTypes: [OAuthGrantType.AUTHORIZATION_CODE],
+        redirectUris: ['https://example.com/cb'],
+        isConfidential: false,
+      })
+
+      expect((createStub.firstCall.args[0] as any).isConfidential).to.equal(false)
+    })
+
+    it('refuses to add client_credentials to a public client', async () => {
+      const app = {
+        _id: fakeAppId,
+        isConfidential: false,
+        allowedGrantTypes: [OAuthGrantType.AUTHORIZATION_CODE],
+        allowedScopes: ['org:read'],
+        tokenIdentityUserId: new Types.ObjectId(),
+        save: sinon.stub().resolves(),
+      }
+      sinon.stub(OAuthApp, 'findOne').resolves(app as any)
+      sinon.stub(Users, 'findOne').returns({
+        select: sinon.stub().returns({
+          lean: sinon.stub().returns({ exec: sinon.stub().resolves({ isDisabled: false }) }),
+        }),
+      } as any)
+
+      const error = await service
+        .updateApp(fakeAppId, fakeOrgId, fakeUserId, true, {
+          allowedGrantTypes: [OAuthGrantType.CLIENT_CREDENTIALS],
+        })
+        .then(() => expect.fail('Should have thrown'), (e: unknown) => e)
+
+      expect(error).to.be.instanceOf(BadRequestError)
+      expect((error as Error).message).to.contain('confidential')
+      expect(app.save.called).to.equal(false)
+    })
+  })
+
   describe('updateApp', () => {
 
     /**
@@ -1102,6 +1166,7 @@ describe('OAuthAppService', () => {
       expect(mockApp.isDeleted).to.be.true
       expect(mockApp.deletedBy).to.deep.equal(new Types.ObjectId(fakeUserId))
       expect(mockApp.status).to.equal(OAuthAppStatus.REVOKED)
+      expect((mockApp as Record<string, unknown>).clientSecretEncrypted).to.equal('')
       expect(mockApp.save.calledTwice).to.be.true
     })
 
@@ -1162,6 +1227,40 @@ describe('OAuthAppService', () => {
       expect(result).to.have.property('clientSecret')
       expect(mockEncryptionService.encrypt.called).to.be.true
       expect(mockApp.save.calledOnce).to.be.true
+      expect(mockOAuthTokenService.revokeAllTokensForApp.calledOnceWithExactly('cid')).to.be.true
+    })
+
+    it('keeps the new secret, never the old one, and returns none when revocation fails', async () => {
+      const mockApp = {
+        _id: new Types.ObjectId(fakeAppId),
+        slug: 'test',
+        clientId: 'cid',
+        clientSecretEncrypted: 'old-encrypted',
+        name: 'Test',
+        redirectUris: [],
+        allowedGrantTypes: [],
+        allowedScopes: [],
+        status: OAuthAppStatus.ACTIVE,
+        isConfidential: true,
+        accessTokenLifetime: 3600,
+        refreshTokenLifetime: 2592000,
+        createdAt: new Date(),
+        updatedAt: new Date(),
+        save: sinon.stub().resolves(),
+      }
+      sinon.stub(OAuthApp, 'findOne').resolves(mockApp as any)
+      mockOAuthTokenService.revokeAllTokensForApp.rejects(new Error('redis down'))
+
+      let thrown: unknown
+      try {
+        await service.regenerateSecret(fakeAppId, fakeOrgId, fakeUserId)
+      } catch (error) {
+        thrown = error
+      }
+      expect((thrown as Error)?.message).to.equal('redis down')
+      // Restoring the old secret would revive it, and could undo a concurrent rotation.
+      expect(mockApp.clientSecretEncrypted).to.not.equal('old-encrypted')
+      expect(mockApp.save.calledOnce).to.be.true
     })
 
     it('should throw NotFoundError when app not found', async () => {
@@ -1220,7 +1319,7 @@ describe('OAuthAppService', () => {
       expect(mockApp.status).to.equal(OAuthAppStatus.ACTIVE)
     })
 
-    it('should throw BadRequestError when already suspended', async () => {
+    it('should throw ConflictError when already suspended', async () => {
       sinon.stub(OAuthApp, 'findOne').resolves({
         _id: new Types.ObjectId(fakeAppId),
         status: OAuthAppStatus.SUSPENDED,
@@ -1229,7 +1328,7 @@ describe('OAuthAppService', () => {
         await service.suspendApp(fakeAppId, fakeOrgId, fakeUserId)
         expect.fail('Should have thrown')
       } catch (error) {
-        expect(error).to.be.instanceOf(BadRequestError)
+        expect(error).to.be.instanceOf(ConflictError)
       }
     })
   })
@@ -1271,7 +1370,7 @@ describe('OAuthAppService', () => {
       }
     })
 
-    it('should throw BadRequestError when already active', async () => {
+    it('should throw ConflictError when already active', async () => {
       sinon.stub(OAuthApp, 'findOne').resolves({
         _id: new Types.ObjectId(fakeAppId),
         status: OAuthAppStatus.ACTIVE,
@@ -1280,12 +1379,25 @@ describe('OAuthAppService', () => {
         await service.activateApp(fakeAppId, fakeOrgId, fakeUserId)
         expect.fail('Should have thrown')
       } catch (error) {
-        expect(error).to.be.instanceOf(BadRequestError)
+        expect(error).to.be.instanceOf(ConflictError)
       }
     })
   })
 
   describe('verifyClientCredentials', () => {
+    it('refuses a missing secret as invalid_client before any lookup', async () => {
+      const findOne = sinon.stub(OAuthApp, 'findOne')
+      for (const secret of [undefined, '']) {
+        try {
+          await service.verifyClientCredentials('cid', secret as any)
+          expect.fail('should have thrown')
+        } catch (error) {
+          expect(error).to.be.instanceOf(InvalidClientError)
+        }
+      }
+      expect(findOne.called).to.be.false
+    })
+
     it('should return app when credentials match', async () => {
       const secret = 'test-secret'
       const mockApp = {
@@ -1317,6 +1429,23 @@ describe('OAuthAppService', () => {
       } catch (error) {
         expect(error).to.be.instanceOf(InvalidClientError)
       }
+    })
+
+    it('should refuse an app with no stored secret as invalid_client, without decrypting', async () => {
+      sinon.stub(OAuthApp, 'findOne').resolves({
+        _id: new Types.ObjectId(),
+        clientId: 'cid',
+        clientSecretEncrypted: '',
+        status: OAuthAppStatus.ACTIVE,
+      } as any)
+      mockEncryptionService.decrypt.resetHistory()
+      try {
+        await service.verifyClientCredentials('cid', 'any-secret')
+        expect.fail('Should have thrown')
+      } catch (error) {
+        expect(error).to.be.instanceOf(InvalidClientError)
+      }
+      expect(mockEncryptionService.decrypt.called).to.equal(false)
     })
 
     // Without the guard, hashing an absent secret throws a TypeError, which the endpoints answer as their own failure.
@@ -1838,7 +1967,7 @@ describe('OAuthAppService - branch coverage', () => {
       }
     })
 
-    it('should throw BadRequestError when already suspended', async () => {
+    it('should throw ConflictError when already suspended', async () => {
       sinon.stub(OAuthApp, 'findOne').resolves({
         _id: { toString: () => 'app-1' },
         status: OAuthAppStatus.SUSPENDED,
@@ -1849,7 +1978,7 @@ describe('OAuthAppService - branch coverage', () => {
         await service.suspendApp(VALID_APP_ID, VALID_ORG_ID, VALID_USER_ID)
         expect.fail('Should have thrown')
       } catch (error) {
-        expect(error).to.be.instanceOf(BadRequestError)
+        expect(error).to.be.instanceOf(ConflictError)
         expect((error as Error).message).to.include('already suspended')
       }
     })
@@ -1886,7 +2015,7 @@ describe('OAuthAppService - branch coverage', () => {
       }
     })
 
-    it('should throw BadRequestError when already active', async () => {
+    it('should throw ConflictError when already active', async () => {
       sinon.stub(OAuthApp, 'findOne').resolves({
         _id: { toString: () => 'app-1' },
         status: OAuthAppStatus.ACTIVE,
@@ -1897,7 +2026,7 @@ describe('OAuthAppService - branch coverage', () => {
         await service.activateApp(VALID_APP_ID, VALID_ORG_ID, VALID_USER_ID)
         expect.fail('Should have thrown')
       } catch (error) {
-        expect(error).to.be.instanceOf(BadRequestError)
+        expect(error).to.be.instanceOf(ConflictError)
         expect((error as Error).message).to.include('already active')
       }
     })

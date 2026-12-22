@@ -15,6 +15,7 @@ from fastapi.routing import APIRoute
 # app.api.routes.search import each other, so importing a router first would fail.
 import app.edition_config  # noqa: F401
 from app.api.middlewares.auth import AUTH_POLICY_ATTR, AuthPolicy
+from app.edition import KNOWLEDGE_HUB_BROWSE_SERVICE_SCOPES
 
 # Routers mounted by query_main and connectors_main. EE routers are None in CE;
 # the EE build must run these tests against its own routers too.
@@ -49,10 +50,6 @@ _ROUTERS = {
 
 # Every route that admits a service token, with the scopes it admits.
 _SERVICE_TOKEN_ROUTES = {
-    ("agent", "POST", "/{agent_id}/chat/stream"): {"conversation:create"},
-    ("agent", "GET", "/{agent_id}/internal/service-account"): {"conversation:create"},
-    # The Slack bot's durable admission of a service-account agent (P1b C-5).
-    ("agent", "GET", "/{agent_id}/run-definition"): {"conversation:create"},
     # Node's agent-erasure sweeper (H5): an agent's tombstone, before it erases the agent's memories.
     ("agent", "GET", "/{agent_id}/internal/deletion"): {"agent:erase"},
     # WP-51: the usage report and budget notices name agents by key, for the token's org only.
@@ -63,6 +60,7 @@ _SERVICE_TOKEN_ROUTES = {
     # Node's classification approver routing (OWD-15): whether a team of the token's org has an admin besides the
     # requester. A count only, org from the token.
     ("control_plane_drivers", "GET", "/directory/teams/{teamId}/owners"): {"directory:read"},
+    ("agent", "GET", "/{agent_id}/readiness"): {"conversation:create"},
     ("chatbot", "POST", "/chat/attachments/upload"): {"conversation:create"},
     ("chatbot", "POST", "/chat/attachments/permissions"): {"conversation:permissions"},
     ("chatbot", "DELETE", "/chat/attachments/permissions"): {"conversation:permissions"},
@@ -70,6 +68,8 @@ _SERVICE_TOKEN_ROUTES = {
     ("chatbot", "DELETE", "/chat/artifacts/permissions"): {"conversation:permissions"},
     # Node's erasure job (E7): a deleted conversation's artifacts, discarded drafts.
     ("chatbot", "POST", "/chat/artifacts/erase"): {"conversation:erase"},
+    # ...and a record delete's artifacts: those made from the record, or by a run that read it, lose their content.
+    ("chatbot", "POST", "/chat/artifacts/redact"): {"conversation:erase"},
     # ...and the chat attachments its messages carried (QA15-F4).
     ("chatbot", "POST", "/chat/attachments/erase"): {"conversation:erase"},
     # Node's unsent-upload collector (CLEANUP-G5): the token's org's uploads waiting for a message, and marking
@@ -105,6 +105,14 @@ _SERVICE_TOKEN_ROUTES = {
     ("entity", "POST", "/api/v1/entity/internal/user-node"): {"entity:user:ensure"},
     ("extraction", "POST", "/api/v1/extract/entities"): {"document:classify"},
 }
+# The knowledge hub's two browse routes admit the edition's browse scopes; none here (app/edition.py).
+_SERVICE_TOKEN_ROUTES.update(
+    {
+        ("knowledge_hub", "GET", path): set(KNOWLEDGE_HUB_BROWSE_SERVICE_SCOPES)
+        for path in ("/api/v1/knowledge-hub/nodes", "/api/v1/knowledge-hub/nodes/{parent_type}/{parent_id}")
+        if KNOWLEDGE_HUB_BROWSE_SERVICE_SCOPES
+    }
+)
 
 
 def _mounted_routes() -> list[tuple[str, APIRoute]]:

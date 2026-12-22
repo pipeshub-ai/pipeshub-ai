@@ -8,6 +8,8 @@ import { deriveUserActionSecret } from '../utils/jwtKeys';
 import jwt, { SignOptions } from 'jsonwebtoken';
 import { Request } from 'express';
 import { isMcpRelay, relayKey } from '../middlewares/mcp-relay';
+import { TOKEN_CLASS, TOKEN_CLASS_CLAIM } from './token-class';
+import { sessionNow } from '../utils/session-clock';
 
 interface TokenPayload extends Record<string, any> {}
 
@@ -102,13 +104,16 @@ export class AuthTokenService {
     return isMcpRelay(req, this.relayVerificationKey);
   }
 
+  /** The claims of a regular token signed with this service's key; throws when it does not verify. */
+  private verifiedRegular(token: string): TokenPayload {
+    return jwt.verify(token, this.jwtVerificationKey, {
+      algorithms: this.jwtAlgorithms,
+    }) as TokenPayload;
+  }
+
   async verifyToken(token: string): Promise<TokenPayload> {
     try {
-      const decoded = jwt.verify(token, this.jwtVerificationKey, {
-        algorithms: this.jwtAlgorithms,
-      }) as TokenPayload;
-
-      return decoded;
+      return this.verifiedRegular(token);
     } catch (error) {
       // Not logged here: the layer that answers the 401 logs it once, with this cause.
       throw withCause(new UnauthorizedError('Invalid token'), error);
@@ -120,15 +125,10 @@ export class AuthTokenService {
     scope: string,
     audience?: string,
   ): Promise<TokenPayload> {
+    // A user-action scope verifies only with the user-action key; any other
+    // scope verifies with the scoped key.
     const keys = isUserActionScope(scope)
-      ? [
-          this.userActionVerificationKey,
-          // Accepts user-held tokens signed with the raw key before the key split.
-          // Remove once the longest of those has expired everywhere: the deploy of
-          // this change plus REFRESH_TOKEN_EXPIRY / EMAIL_VERIFIED_TOKEN_EXPIRY
-          // (both 30d by default).
-          this.scopedJwtVerificationKey,
-        ]
+      ? [this.userActionVerificationKey]
       : [this.scopedJwtVerificationKey];
     return settled(() =>
       this.withScope(
@@ -168,7 +168,35 @@ export class AuthTokenService {
     payload: TokenPayload,
     expiresIn: SignOptions['expiresIn'] = '7d',
   ): string {
-    return jwt.sign(payload, this.jwtSecret, { expiresIn } as SignOptions);
+    // A session-style token starts its session now, on the shared session clock that session endings are recorded on,
+    // unless the caller says it continues an earlier one (`sst`).
+    return jwt.sign({ sst: sessionNow(), ...payload }, this.jwtSecret, {
+      expiresIn,
+    } as SignOptions);
+  }
+
+  /**
+   * The run's copy of an app session token: the same claims, issue time and expiry, marked as a run's. Undefined
+   * for any other bearer, and for one that does not verify, so nothing is ever minted from a forged token.
+   */
+  runTokenFor(bearer: string): string | undefined {
+    let claims: unknown;
+    try {
+      claims = this.verifiedRegular(bearer);
+    } catch {
+      return undefined;
+    }
+    if (
+      claims === null ||
+      typeof claims !== 'object' ||
+      (claims as TokenPayload)[TOKEN_CLASS_CLAIM] !== TOKEN_CLASS.session
+    ) {
+      return undefined;
+    }
+    return jwt.sign(
+      { ...(claims as TokenPayload), [TOKEN_CLASS_CLAIM]: TOKEN_CLASS.run },
+      this.jwtSecret,
+    );
   }
 
   generateScopedToken(

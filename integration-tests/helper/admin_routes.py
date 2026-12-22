@@ -23,6 +23,7 @@ from __future__ import annotations
 
 import ast
 import re
+import unicodedata
 from dataclasses import dataclass, replace
 from pathlib import Path
 
@@ -32,16 +33,24 @@ PYTHON_APP = REPO / "backend" / "python" / "app"
 
 # Every middleware that refuses a signed-in member for not being an org admin.
 # userAdminOrSelfCheck is left out on purpose: members pass it for their own id.
-ADMIN_MIDDLEWARES = frozenset({"userAdminCheck"})
+# platformAdminCheck (config.ts) guards instance-wide figures; a member never passes it.
+ADMIN_MIDDLEWARES = frozenset({"userAdminCheck", "platformAdminCheck"})
 
 _METHODS = ("get", "post", "put", "patch", "delete")
 _ROUTE_CALL = re.compile(r"\brouter\s*\.\s*(get|post|put|patch|delete|use)\s*\(")
 _FACTORY = re.compile(r"export\s+(?:function\s+|const\s+)(create\w+Router)\b")
 # The prefix is a string literal or the name of a string constant. The router may be
-# handed through one wrapper that decides whether it serves (``whenHarnessSwitchedOn``):
-# it is still mounted at that prefix.
+# handed through one wrapper that decides whether it serves (``whenHarnessSwitchedOn``),
+# or builds it on first use (``lazy(() => createXRouter(...))``): it is still mounted
+# at that prefix.
 _MOUNT = re.compile(
-    r"\bapp\.use\(\s*(?:'([^']+)'|([A-Z][A-Z0-9_]*))\s*,\s*(?:\w+\(\s*)?(create\w+Router)\s*\(", re.S)
+    r"\bapp\.use\(\s*(?:'([^']+)'|([A-Z][A-Z0-9_]*))\s*,\s*"
+    r"(?:\w+\(\s*(?:\(\s*\)\s*=>\s*)?)?(create\w+Router)\s*\(", re.S)
+# A plug-in mounts one router through its context and fills it with a factory of the routes module it imports the
+# prefix constant from: every ``create*Router`` of that module is mounted at that prefix.
+_PLUGIN_MOUNT = re.compile(r"\bctx\.useRouter\(\s*([A-Z][A-Z0-9_]*)\s*,")
+_HANDED = re.compile(r"\b(serve\w+With)\(\s*(create\w+Router)\b")
+_IMPORT = re.compile(r"\bimport\s*\{([^}]*)\}\s*from\s*'(\.[^']+)'", re.S)
 _PATH_CONST = re.compile(r"\b(?:export\s+)?const\s+([A-Z][A-Z0-9_]*)\s*=\s*'([^']+)'\s*;")
 _CONST_ARRAY = re.compile(r"\bconst\s+(\w+)\s*=\s*\[")
 _STRING = re.compile(r"""^\s*(['"`])(.*?)\1\s*$""", re.S)
@@ -128,8 +137,9 @@ def router_mounts(node_src: Path = NODE_SRC) -> dict[str, set[str]]:
     """Router factory name -> every prefix the app mounts it at.
 
     Most routers are mounted in ``app.ts``, but a module may mount its own on
-    the app it is handed, so every source file is read. A prefix may be a
-    string constant; one that cannot be resolved is not recorded.
+    the app it is handed, and a plug-in mounts its own through its context,
+    so every source file is read. A prefix may be a string constant; one that
+    cannot be resolved is not recorded.
     """
     sources = _sources(node_src)
     constants = _path_constants(sources)
@@ -148,7 +158,42 @@ def router_mounts(node_src: Path = NODE_SRC) -> dict[str, set[str]]:
             prefix = match.group(1) or constants.get(match.group(2))
             if prefix is not None:
                 mounts.setdefault(match.group(3), set()).add(prefix)
+    for path in sources:
+        text = path.read_text(encoding="utf-8")
+        if "ctx.useRouter(" not in text:
+            continue
+        imported = {name.strip(): module for names, module in _IMPORT.findall(text) for name in names.split(",")}
+        for name in _PLUGIN_MOUNT.findall(_strip_comments(text)):
+            routes_module = (path.parent / f"{imported[name]}.ts") if name in imported else None
+            if name not in constants or routes_module is None or not routes_module.is_file():
+                continue
+            for factory in _FACTORY.findall(routes_module.read_text(encoding="utf-8")):
+                mounts.setdefault(factory, set()).add(constants[name])
+    # A plug-in may hand its own factory to a function of such a routes module (``serve...With(createXRouter``),
+    # which builds the router the module's plug-in mounts in place of the module's own (``replaced_router_factories``):
+    # the handed factory is mounted where the module's are.
+    for factory, own in _handoffs(sources):
+        mounts.setdefault(factory, set()).update(mounts.get(own, set()))
     return mounts
+
+
+def _handoffs(sources: list[Path]) -> list[tuple[str, str]]:
+    """(handed factory, routes module factory it replaces) for each ``serve...With(createXRouter`` in the tree."""
+    pairs = []
+    for path in sources:
+        text = _strip_comments(path.read_text(encoding="utf-8"))
+        imported = {name.strip(): module for names, module in _IMPORT.findall(text) for name in names.split(",")}
+        for called, factory in _HANDED.findall(text):
+            routes_module = (path.parent / f"{imported[called]}.ts") if called in imported else None
+            if routes_module is None or not routes_module.is_file():
+                continue
+            pairs += [(factory, own) for own in _FACTORY.findall(routes_module.read_text(encoding="utf-8")) if own != factory]
+    return pairs
+
+
+def replaced_router_factories(node_src: Path = NODE_SRC) -> set[str]:
+    """Router factories a handed one replaces: the tree no longer serves their routes."""
+    return {own for _factory, own in _handoffs(_sources(node_src))}
 
 
 def _join(prefix: str, path: str) -> str:
@@ -228,6 +273,7 @@ def admin_routes_in_file(
 def discover_admin_routes(node_src: Path = NODE_SRC) -> list[DiscoveredRoute]:
     """Every admin-gated route the Node API serves, with its full path."""
     mounts = router_mounts(node_src)
+    replaced = replaced_router_factories(node_src)
     routes: list[DiscoveredRoute] = []
     unmounted: list[str] = []
     for path in _sources(node_src):
@@ -236,6 +282,8 @@ def discover_admin_routes(node_src: Path = NODE_SRC) -> list[DiscoveredRoute]:
             continue
         # Each router has its own prefix, so a file holding several is read router by router.
         for factory, start, end in _factory_spans(_strip_comments(text)):
+            if factory in replaced:
+                continue
             found = admin_routes_in_file(path, "", (start, end))
             if not found:
                 continue
@@ -274,7 +322,12 @@ def _names_called(node: ast.AST) -> set[str]:
             func = child.func
             if isinstance(func, ast.Name):
                 called.add(func.id)
-            elif isinstance(func, ast.Attribute):
+            elif isinstance(func, ast.Attribute) and (
+                func.attr in PYTHON_ADMIN_CHECKS
+                or (isinstance(func.value, ast.Name) and func.value.id in ("self", "cls"))
+            ):
+                # Another object's method that shares a name with a function here
+                # (graph_provider.get_agent vs the get_agent route) is not that function.
                 called.add(func.attr)
     return called
 
@@ -291,6 +344,67 @@ def _route_decorator(fn: ast.AST) -> tuple[str, str] | None:
         ):
             return deco.func.attr.upper(), deco.args[0].value
     return None
+
+
+# A line that starts a decorator, and the line that starts the def or class a decorator list ends at.
+_PY_DECORATOR_START = re.compile(r"[ \t\f]*@")
+_PY_DEF_START = re.compile(r"[ \t\f]*(?:async\s+)?(?:def|class)\b")
+# An attribute call of an HTTP method, as _route_decorator reads one. Whitespace, line continuations, comments and the
+# parenthesis that closes ``@(router.get)(...)`` may sit between the parts. Possessive, so a failed try never backtracks.
+_PY_METHOD_CALL = re.compile(r"\.(?:\s|\\|#[^\n]*+)*+(?:get|post|put|patch|delete)(?:\s|\\|#[^\n]*+|\))*+\(")
+
+
+def _block_may_route(block: list[str]) -> bool:
+    text = "\n".join(block)
+    if not text.isascii():
+        # Python reads identifiers in NFKC form (a fullwidth ``ｇｅｔ`` is ``get``); ASCII text is already in it.
+        text = unicodedata.normalize("NFKC", text)
+    return bool(_PY_METHOD_CALL.search(text))
+
+
+def _may_be_in_a_string(block: list[str]) -> bool:
+    """Whether the line after ``block`` may sit inside a string. Only a triple-quoted string, or a backslash that ends
+    the line before it, carries a string across lines; a def-like line inside one does not end the decorator list."""
+    return block[-1].endswith("\\") or any('"""' in line or "'''" in line for line in block)
+
+
+def _may_declare_route(text: str) -> bool:
+    """False only for a file whose decorators call no HTTP method: such a file has no route. Whatever the scan cannot
+    rule out (text that merely looks like a decorator, or a def-like line that may sit in a string)
+    only makes the file parsed.
+
+    One pass over the lines: each decorator list, from its first ``@`` line to its def or class (or the end of the
+    file), is searched once, so lines that look like decorators but lead nowhere are not rescanned.
+    """
+    block: list[str] = []
+    for line in text.split("\n"):  # not splitlines(): a form feed would split a line
+        if block and _PY_DEF_START.match(line):
+            if _block_may_route(block) or _may_be_in_a_string(block):
+                return True
+            block = []
+        elif block or _PY_DECORATOR_START.match(line):
+            block.append(line)
+    return _block_may_route(block)
+
+
+def discover_python_routes(app_root: Path = PYTHON_APP, prefilter: bool = True) -> dict[str, str]:
+    """``"<file under app>::<handler>"`` -> ``"<METHOD> <path>"`` for every FastAPI route handler.
+
+    Only files whose decorators call an HTTP method are parsed (``_may_declare_route``): the tree holds large generated
+    modules with none, and parsing them all ran past the unit-test timeout.
+    """
+    found: dict[str, str] = {}
+    for path in sorted(app_root.rglob("*.py")):
+        if "/tests/" in str(path):
+            continue
+        text = path.read_text(encoding="utf-8-sig")
+        if prefilter and not _may_declare_route(text):
+            continue
+        for node in ast.walk(ast.parse(text)):
+            route = _route_decorator(node)
+            if route:
+                found[f"{path.relative_to(app_root).as_posix()}::{node.name}"] = f"{route[0]} {route[1]}"
+    return found
 
 
 def discover_python_admin_handlers(app_root: Path = PYTHON_APP) -> dict[str, str]:

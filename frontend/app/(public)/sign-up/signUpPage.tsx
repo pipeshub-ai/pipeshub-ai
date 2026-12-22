@@ -4,11 +4,14 @@ import React, { useState, useEffect } from 'react';
 import { useRouter } from 'next/navigation';
 import { Flex, Text, TextField, Button, Spinner, Select, AlertDialog, Box } from '@radix-ui/themes';
 import { useTranslation } from 'react-i18next';
-import { useAuthStore, GuestGuard } from '@/config';
+import { useAuthStore, GuestGuard, useSignUpNotice } from '@/config';
 import { isValidEmail, validatePassword } from '@/lib/utils/validators';
 import { toast } from '@/lib/store/toast-store';
 import { LoadingScreen } from '@/app/components/ui/auth-guard';
 import { getOrgExists } from '@/lib/api/org-exists-public';
+import type { OrgExistsAnswer } from './sign-up-notice';
+import { getUserFacingErrorMessage } from '@/lib/api/api-error';
+import { apiErrorStatus } from '@/lib/api/caught-api-error';
 import { fetchAndSetCurrentUser } from '@/lib/auth/hydrate-user';
 import { useAuthWideLayout } from '@/lib/hooks/use-breakpoint';
 import { useLanguageStore, type Language } from '@/lib/store/language-store';
@@ -45,22 +48,26 @@ export default function SignUpPage() {
   const [loading, setLoading] = useState(false);
   const [errors, setErrors] = useState<Record<string, string>>({}); 
   const [showConfirmDialog, setShowConfirmDialog] = useState(false);
+  const [orgAnswer, setOrgAnswer] = useState<OrgExistsAnswer>(undefined);
+  const notice = useSignUpNotice(orgAnswer, loading);
 
   useEffect(() => {
     if (!isHydrated) return;
     let cancelled = false;
 
     void getOrgExists()
-      .then(({ exists }) => {
+      .then((answer) => {
         if (cancelled) return;
-        if (exists) {
+        if (answer.exists) {
           router.replace('/login');
           return;
         }
+        setOrgAnswer(answer);
         setOrgAllowsSignUp(true);
       })
       .catch(() => {
         if (cancelled) return;
+        setOrgAnswer(null);
         setOrgAllowsSignUp(true);
       });
 
@@ -119,24 +126,17 @@ export default function SignUpPage() {
         firstName: firstName.trim(),
         lastName: lastName.trim(),
         registeredName: registeredName.trim(),
+        contactOptOut: notice.contactOptOut,
       });
     } catch (err: unknown) {
-      type HttpErr = {
-        response?: { data?: { error?: { message?: string }; message?: string }; status?: number };
-        message?: string;
-      };
-      const error = err as HttpErr;
-      const msg =
-        error?.response?.data?.error?.message ??
-        error?.response?.data?.message ??
-        error?.message ??
-        t('auth.signUp.failToast');
+      const msg = getUserFacingErrorMessage(err, t('auth.signUp.failToast'));
 
       toast.dismiss(toastId);
       toast.error(msg);
 
+      // 409 is the conflict status; the English check is the fallback for a duplicate refused with another one.
       if (
-        error?.response?.status === 409 ||
+        apiErrorStatus(err) === 409 ||
         msg.toLowerCase().includes('already exists') ||
         msg.toLowerCase().includes('already registered')
       ) {
@@ -158,7 +158,8 @@ export default function SignUpPage() {
       else void fetchAndSetCurrentUser();
       toast.dismiss(toastId);
       toast.success(t('auth.signUp.successToast'));
-      router.push('/onboarding');
+      // Setup happens when an action needs it, not in a wizard up front.
+      router.push('/');
     } catch {
       // The account exists; only the automatic sign-in failed.
       toast.dismiss(toastId);
@@ -415,6 +416,8 @@ export default function SignUpPage() {
                     </Select.Content>
                   </Select.Root>
                 </Flex>
+
+                {notice.node}
 
                 {/* Submit */}
                 <Button

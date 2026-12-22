@@ -19,6 +19,8 @@ from dataclasses import dataclass, field
 from typing import TYPE_CHECKING, Any
 
 from app.core.org_context import bound_org_id
+from app.modules.retrieval.turn_filters import TURN_TIME_RANGE_STATE_KEY
+from app.utils.record_access import knowledge_reader_of
 
 if TYPE_CHECKING:
     from collections.abc import Mapping, MutableMapping
@@ -36,6 +38,12 @@ class KnowledgePrincipal:
     user_info: Mapping[str, Any] = field(default_factory=dict[str, Any])
     user_email: str = ""
     is_service_account: bool = False
+    # Whose grants the reads are checked under when not ``user_id``: a service-account agent's own identity.
+    knowledge_user_id: str = ""
+
+    @property
+    def reader_id(self) -> str:
+        return self.knowledge_user_id or self.user_id
 
 
 @dataclass(frozen=True, slots=True)
@@ -50,6 +58,8 @@ class PinnedKnowledge:
     universal: bool = False
     # Whether the run has knowledge at all, as its pin decided; unset, any source in the scope.
     has_knowledge: bool | None = None
+    # The turn's dates (``turn_filters``), which every search of the call keeps.
+    time_range: Mapping[str, int] | None = None
 
 
 @dataclass(frozen=True, slots=True)
@@ -103,6 +113,7 @@ class KnowledgeCall:
                 user_info=dict(getattr(context, "user_info", None) or {}),
                 user_email=str(getattr(context, "user_email", "") or ""),
                 is_service_account=bool(getattr(context, "is_service_account", False)),
+                knowledge_user_id=knowledge_reader_of(context),
             ),
             PinnedKnowledge(
                 filters=dict(getattr(context, "filters", None) or state.get("filters") or {}),
@@ -111,6 +122,7 @@ class KnowledgeCall:
                 kb=tuple(getattr(context, "kb", None) or state.get("kb") or ()),
                 universal=bool(state.get("is_placeholder_agent", False)),
                 has_knowledge=bool(getattr(context, "has_knowledge", state.get("has_knowledge", False))),
+                time_range=state.get(TURN_TIME_RANGE_STATE_KEY),
             ),
             KnowledgeModel(
                 llm=getattr(context, "llm", None),
@@ -136,6 +148,7 @@ class KnowledgeCall:
                 user_info=dict(state.get("user_info") or {}),
                 user_email=str(state.get("user_email") or ""),
                 is_service_account=bool(state.get("is_service_account", False)),
+                knowledge_user_id=str(state.get("knowledge_user_id") or ""),
             ),
             PinnedKnowledge(
                 filters=dict(state.get("filters") or {}),
@@ -144,6 +157,7 @@ class KnowledgeCall:
                 kb=tuple(state.get("kb") or ()),
                 universal=bool(state.get("is_placeholder_agent", False)),
                 has_knowledge=bool(state.get("has_knowledge", False)),
+                time_range=state.get(TURN_TIME_RANGE_STATE_KEY),
             ),
             KnowledgeModel(
                 llm=state.get("llm"),
@@ -188,6 +202,8 @@ class SearchRequest:
     modified_before: str | None = None
     entity_ids: list[str] | None = None
     response_format: str | None = None
+    # The tool's ``people`` argument, [{person, roles}], resolved for the call's principal (``ops/people_args``).
+    people: list[dict[str, Any]] | None = None
 
 
 @dataclass(frozen=True, slots=True)
@@ -198,6 +214,8 @@ class FetchRequest:
     max_blocks: int | None = None
     start_block_sent: bool = False
     query: str | None = None
+    # Read each record from its start in reading order (a Private-mode fetch's ``mode="full"``).
+    whole_record: bool = False
 
 
 class KnowledgeService:
@@ -209,6 +227,7 @@ class KnowledgeService:
         fixed: dict[str, Any] = {
             "org_id": principal.org_id,
             "user_id": principal.user_id,
+            "knowledge_user_id": principal.reader_id,
             "user_email": principal.user_email,
             "user_info": dict(principal.user_info),
             "is_service_account": principal.is_service_account,
@@ -222,6 +241,7 @@ class KnowledgeService:
                 else bool(scope.agent_knowledge or scope.apps or scope.kb or scope.universal)
             ),
             "is_placeholder_agent": scope.universal,
+            TURN_TIME_RANGE_STATE_KEY: dict(scope.time_range) if scope.time_range else None,
             "retrieval_service": backends.retrieval,
             "graph_provider": backends.graph,
             "config_service": backends.config_service,
@@ -244,9 +264,15 @@ class KnowledgeService:
         return session
 
     async def search(self, call: KnowledgeCall, request: SearchRequest) -> str | list[Part]:
+        from app.agents.actions.knowledge_graph.ops.people_args import (
+            people_clauses_or_answer,
+        )
         from app.agents.actions.knowledge_graph.ops.search import execute_search
 
         state = self._state(call)
+        people, answer = await people_clauses_or_answer(state, request.people)  # type: ignore[arg-type]
+        if answer is not None:
+            return answer
         return await execute_search(
             state,  # type: ignore[arg-type]  # a ChatState-shaped mapping
             query=request.query,
@@ -257,6 +283,7 @@ class KnowledgeService:
             modified_before=request.modified_before,
             entity_ids=request.entity_ids,
             response_format=request.response_format,
+            people=people,
         )
 
     async def fetch(self, call: KnowledgeCall, request: FetchRequest) -> ToolOutput:
@@ -270,7 +297,7 @@ class KnowledgeService:
         context = _ReadContext(
             tool_state=state,
             org_id=call.principal.org_id,
-            user_id=call.principal.user_id,
+            user_id=call.principal.reader_id,
             user_info=dict(call.principal.user_info),
             graph_provider=self._backends.graph,
             retrieval_service=self._backends.retrieval,
@@ -302,6 +329,7 @@ class KnowledgeService:
             max_blocks=request.max_blocks,
             start_block_sent=request.start_block_sent,
             query=request.query,
+            whole_record=request.whole_record,
         )
         if mapper is not mapper_in:
             state["citation_ref_mapper"] = mapper

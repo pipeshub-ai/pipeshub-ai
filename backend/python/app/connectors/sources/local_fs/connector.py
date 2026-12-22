@@ -46,10 +46,10 @@ from app.connectors.core.base.connector.connector_service import (
     BaseConnector,
     ConnectorSyncSkippedError,
 )
-from app.connectors.core.constants import ConnectorErrorCodes
 from app.connectors.core.base.data_processor.data_source_entities_processor import (
     DataSourceEntitiesProcessor,
 )
+from app.connectors.core.base.data_processor.record_pages import iter_record_pages
 from app.connectors.core.base.data_store.data_store import DataStoreProvider
 from app.connectors.core.base.error.stream_errors import (
     internal_service_status,
@@ -59,6 +59,7 @@ from app.connectors.core.base.sync_point.sync_point import (
     SyncPoint,
     generate_record_sync_point_key,
 )
+from app.connectors.core.constants import ConnectorErrorCodes
 from app.connectors.core.interfaces.connector.apps import App
 from app.connectors.core.registry.connector_builder import (
     CommonFields,
@@ -93,7 +94,9 @@ from app.services.notification.types import (
     NotificationSeverity,
     NotificationType,
 )
+from app.utils.encryption.encryption_service import SecretUnavailable
 from app.utils.filename_utils import sanitize_filename_for_content_disposition
+from app.utils.http_client_events import aiohttp_tracing
 from app.utils.jwt import generate_jwt
 from app.utils.time_conversion import get_epoch_timestamp_in_ms, parse_timestamp
 from app.utils.user_messages import action_failed
@@ -566,6 +569,8 @@ class LocalFsConnector(BaseConnector):
             data_store_provider=data_store_provider,
         )
 
+    full_sync_deletes_unseen = True
+
     def full_sync_coverage(self) -> FullSyncCoverage:
         """A full run that could not look up the stored record of a file it could not hash has not
         named everything it keeps, so it unlinks nothing."""
@@ -592,6 +597,8 @@ class LocalFsConnector(BaseConnector):
                     "Local FS: sync_root_path not configured; complete setup in the app or CLI."
                 )
             return True
+        except SecretUnavailable:
+            raise
         except Exception as e:
             self.logger.error("Local FS init failed: %s", e, exc_info=True)
             return False
@@ -1229,7 +1236,7 @@ class LocalFsConnector(BaseConnector):
             if storage_token is None:
                 storage_token = await self._storage_token()
             if session is None:
-                async with aiohttp.ClientSession(timeout=timeout) as owned_session:
+                async with aiohttp.ClientSession(**aiohttp_tracing("storage"), timeout=timeout) as owned_session:
                     await self._execute_storage_delete_request(
                         owned_session, storage_url, storage_token, document_id,
                     )
@@ -1371,7 +1378,9 @@ class LocalFsConnector(BaseConnector):
     ) -> tuple[User, str]:
         owner_id = self.created_by
 
-        owner = await self.data_entities_processor.get_user_by_user_id(user_id=owner_id)
+        owner = await self.data_entities_processor.get_user_by_user_id(
+            user_id=owner_id, org_id=self.data_entities_processor.org_id
+        )
         if not owner:
             raise HTTPException(
                 status_code=HttpStatusCode.BAD_REQUEST.value,
@@ -1867,7 +1876,7 @@ class LocalFsConnector(BaseConnector):
 
         timeout = LOCAL_FS_STORAGE_HTTP_TIMEOUT
         try:
-            async with aiohttp.ClientSession(timeout=timeout) as session:
+            async with aiohttp.ClientSession(**aiohttp_tracing("storage"), timeout=timeout) as session:
                 async with session.get(
                     buffer_url,
                     headers={"Authorization": f"Bearer {storage_token}"},
@@ -1941,7 +1950,7 @@ class LocalFsConnector(BaseConnector):
         }
         timeout = aiohttp.ClientTimeout(total=LOCAL_FS_CONTENT_HTTP_TIMEOUT_SECONDS)
         try:
-            async with aiohttp.ClientSession(timeout=timeout) as session:
+            async with aiohttp.ClientSession(**aiohttp_tracing("storage"), timeout=timeout) as session:
                 async with session.post(
                     f"{base_url}{LOCAL_FS_CONTENT_ROUTE}",
                     json=payload,
@@ -2139,22 +2148,13 @@ class LocalFsConnector(BaseConnector):
         crawl did not find its file — but the absence of anything further is
         not evidence, and callers must not read it as any.
         """
-        status_filters = [status.value for status in ProgressStatus]
         stale: List[str] = []
         listed: dict[str, Record] = {}
-        offset = 0
-        while True:
-            # Every record, trash included: the retire path decides what a trashed
-            # one needs, and a listing that hid it would leave it behind for good.
-            records = await self.data_entities_processor.get_records_by_status(
-                self.connector_id,
-                status_filters,
-                limit=FULL_SYNC_RESET_BATCH_SIZE,
-                offset=offset,
-                visibility=RecordVisibility.ALL,
-            )
-            if not records:
-                break
+        # Every record, trash included: the retire path decides what a trashed
+        # one needs, and a listing that hid it would leave it behind for good.
+        async for records in iter_record_pages(
+            self.data_entities_processor.get_records_by_status, self.connector_id, None, page_size=FULL_SYNC_RESET_BATCH_SIZE, visibility=RecordVisibility.ALL,
+        ):
             for record in records:
                 external_id = getattr(record, "external_record_id", None)
                 if not external_id:
@@ -2162,7 +2162,6 @@ class LocalFsConnector(BaseConnector):
                 if external_id not in seen_external_ids:
                     stale.append(external_id)
                     listed[external_id] = record
-            offset += len(records)
 
         if not stale:
             return [], []
@@ -2454,7 +2453,7 @@ class LocalFsConnector(BaseConnector):
                 self.config_service, "localfs", self.connector_id, self.logger
             )
             timeout = aiohttp.ClientTimeout(total=LOCAL_FS_PULL_HTTP_TIMEOUT_SECONDS)
-            async with aiohttp.ClientSession(timeout=timeout) as session:
+            async with aiohttp.ClientSession(**aiohttp_tracing("storage"), timeout=timeout) as session:
                 while True:
                     try:
                         batch = await self._pull_with_retry(

@@ -74,6 +74,7 @@ def _registry(store: _Store) -> tuple[CollectionRegistry, list[float]]:
     )
     now = [0.0]
     registry._index_retry._clock = lambda: now[0]
+    registry._index_retry._jitter = 0.0  # exact times below; jitter has its own test
     registry._indexed._clock = lambda: now[0]
     return registry, now
 
@@ -206,13 +207,30 @@ async def test_a_store_out_of_reach_on_the_read_creates_nothing_and_leaves_the_f
     assert registry.fence_ready("records") is False
 
 
-async def test_a_read_that_fails_for_another_reason_falls_back_to_creating_everything() -> None:
+async def test_a_read_that_fails_for_another_reason_sends_nothing_to_an_existing_collection() -> None:
+    # Re-sent without its placement, an index that exists on disk would move to memory, so an existing collection
+    # whose indexes cannot be read gets no creates; the backoff tries again.
+    store = _Store()
+    store.read_error = ValueError("unexpected reply")
+    registry, now = _registry(store)
+    await registry.ensure_collection(CTX, embedding_size=8)
+    assert store.created == []
+    assert registry.fence_ready("records") is False
+    store.read_error = None
+    now[0] += 3600
+    await registry._retry_payload_indexes("records")
+    assert set(store.created) == ALL
+    assert registry.fence_ready("records")
+
+
+async def test_a_new_collection_whose_read_fails_still_gets_every_index_with_its_placement() -> None:
     store = _Store()
     store.read_error = ValueError("unexpected reply")
     registry, _ = _registry(store)
-    await registry.ensure_collection(CTX, embedding_size=8)
+    await registry._ensure_payload_indexes("records", new_collection=True)
     assert set(store.created) == ALL
-    assert registry.fence_ready("records")
+    schemas = [c.kwargs["field_schema"] for c in store.vdb.create_index.await_args_list]
+    assert all(s.get("on_disk") is True for s in schemas if s.get("type") == "keyword")
 
 
 async def test_a_failing_fence_is_retried_after_its_backoff_in_the_background_not_on_every_write() -> None:
@@ -272,7 +290,7 @@ async def test_each_failed_retry_doubles_the_wait() -> None:
 
 def test_the_backoff_is_capped_and_cleared_by_a_success() -> None:
     now = [0.0]
-    backoff = _IndexRetryBackoff(base_seconds=60, max_seconds=900, clock=lambda: now[0])
+    backoff = _IndexRetryBackoff(base_seconds=60, max_seconds=900, clock=lambda: now[0], jitter=0.0)
     for _ in range(10):
         backoff.failed("c")
     assert not backoff.due("c")

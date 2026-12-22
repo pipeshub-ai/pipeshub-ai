@@ -1,14 +1,14 @@
 'use client';
 
+import { CardGridSkeleton } from '@/app/components/data-display/page-skeletons';
 import React, { useMemo } from 'react';
 import { Box, Flex, Grid, Heading, Text, TextField } from '@radix-ui/themes';
 import { MaterialIcon } from '@/app/components/ui/MaterialIcon';
-import { LottieLoader } from '@/app/components/ui/lottie-loader';
 import type { ActionCatalogItem } from '../types';
 import { ActionCard, type ActionCardCta } from './action-card';
 import { useIsMobile } from '@/lib/hooks/use-is-mobile';
 import { pagePaddingX } from '@/app/components/ui/responsive';
-import { MOBILE_PAGE_PADDING_TOP, PAGE_PADDING_TOP } from '@/app/(main)/workspace/components/settings-page-container';
+import { PAGE_PADDING_TOP, usePagePaddingTop } from '@/app/(main)/workspace/components/settings-page-container';
 import { SegmentedTabs } from '@/app/components/ui/segmented-tabs';
 
 interface SegmentedTab {
@@ -37,6 +37,7 @@ export interface ActionsCatalogLayoutProps {
   onCardClick?: (item: ActionCatalogItem) => void;
   isLoading?: boolean;
   loadingLabel: string;
+  /** Empty: no empty state, for a page that already says why there is nothing (a note above the list). */
   emptyLabel: string;
   /** When set, tab chip counts use these values (e.g. server filterCounts for my-toolsets). */
   tabCountsOverride?: Record<string, number> | null;
@@ -80,6 +81,7 @@ export function ActionsCatalogLayout({
   preFilteredCatalog = false,
 }: ActionsCatalogLayoutProps) {
   const isMobile = useIsMobile();
+  const pagePaddingTop = usePagePaddingTop(PAGE_PADDING_TOP);
   const tabFiltered = useMemo(() => {
     if (preFilteredCatalog) return items;
     if (tabFilterMode === 'orgInstances') {
@@ -145,7 +147,7 @@ export function ActionsCatalogLayout({
       style={{
         width: '100%',
         height: '100%',
-        paddingTop: isMobile ? MOBILE_PAGE_PADDING_TOP : PAGE_PADDING_TOP,
+        paddingTop: pagePaddingTop,
         paddingBottom: 64,
         paddingInline: pagePaddingX(100),
         overflowY: 'auto',
@@ -201,14 +203,8 @@ export function ActionsCatalogLayout({
       ) : null}
 
       {isLoading ? (
-        <Flex
-          align="center"
-          justify="center"
-          style={{ width: '100%', flex: 1 }}
-        >
-          <LottieLoader variant="loader" size={48} showLabel label={loadingLabel} />
-        </Flex>
-      ) : filtered.length === 0 ? (
+        <CardGridSkeleton columns={{ initial: '1', sm: '2', md: '3', lg: '3' }}  label={loadingLabel} />
+      ) : filtered.length === 0 && !emptyLabel ? null : filtered.length === 0 ? (
         <Flex
           direction="column"
           align="center"

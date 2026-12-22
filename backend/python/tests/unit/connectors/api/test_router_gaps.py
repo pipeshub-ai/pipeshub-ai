@@ -33,6 +33,8 @@ from typing import Any
 from unittest.mock import AsyncMock, MagicMock, patch
 
 import pytest
+
+from tests.support.config_double import bridge_cas
 from fastapi import HTTPException
 from fastapi.responses import Response, StreamingResponse
 
@@ -44,8 +46,9 @@ from app.config.constants.arangodb import (
     OriginTypes,
 )
 from app.config.constants.http_status_code import HttpStatusCode
-from app.utils.user_messages import action_failed
+from app.utils.user_messages import action_failed, not_found
 from app.connectors.api.router import (
+    RECORD_FIELDS_ANSWERED_AS_NULL,
     _check_connector_not_locked,
     _check_oauth_name_conflict,
     _clean_schema_for_response,
@@ -376,10 +379,10 @@ class TestReindexSingleRecordGaps:
         assert exc_info.value.status_code == 500
 
     @pytest.mark.asyncio
-    async def test_json_decode_error_uses_default_depth(self):
-        """When request.json() fails with JSONDecodeError, depth defaults to 0."""
+    async def test_an_empty_body_uses_default_depth(self):
+        """An empty body is no body: depth defaults to 0 (a malformed one is 400, test_router_body_errors.py)."""
         req = _mock_request()
-        req.json = AsyncMock(side_effect=json.JSONDecodeError("e", "doc", 0))
+        req.json = AsyncMock(side_effect=json.JSONDecodeError("e", "", 0))
         gp = AsyncMock()
         gp.reindex_single_record = AsyncMock(return_value={
             "success": True,
@@ -418,9 +421,9 @@ class TestReindexSingleRecordGaps:
 
 class TestReindexRecordGroupGaps:
     @pytest.mark.asyncio
-    async def test_json_decode_error_uses_default_depth(self):
+    async def test_an_empty_body_uses_default_depth(self):
         req = _mock_request()
-        req.json = AsyncMock(side_effect=json.JSONDecodeError("e", "doc", 0))
+        req.json = AsyncMock(side_effect=json.JSONDecodeError("e", "", 0))
         gp = AsyncMock()
         gp.get_document = AsyncMock(return_value=None)
         gp.reindex_record_group_records = AsyncMock(return_value={
@@ -669,7 +672,7 @@ class TestPrepareConnectorConfigGaps:
         """When config_service returns a non-list for oauth configs, it resets to [] and raises 404."""
         from app.connectors.api.router import _prepare_connector_config
 
-        config_service = AsyncMock()
+        config_service = bridge_cas(AsyncMock())
         # Return a non-list for oauth configs
         config_service.get_config = AsyncMock(return_value="not-a-list")
 
@@ -694,7 +697,7 @@ class TestPrepareConnectorConfigGaps:
     async def test_oauth_config_id_not_found_raises_404(self):
         from app.connectors.api.router import _prepare_connector_config
 
-        config_service = AsyncMock()
+        config_service = bridge_cas(AsyncMock())
         config_service.get_config = AsyncMock(return_value=[])
 
         with pytest.raises(HTTPException) as exc_info:
@@ -718,7 +721,7 @@ class TestPrepareConnectorConfigGaps:
     async def test_oauth_type_no_base_url_uses_fallback(self):
         from app.connectors.api.router import _prepare_connector_config
 
-        config_service = AsyncMock()
+        config_service = bridge_cas(AsyncMock())
         config_service.get_config = AsyncMock(
             return_value={"frontend": {"publicEndpoint": "http://example.com"}}
         )
@@ -732,7 +735,7 @@ class TestPrepareConnectorConfigGaps:
                 "config": {
                     "auth": {
                         "schemas": {"OAUTH": {"redirectUri": "callback"}},
-                        "oauthConfigs": {"OAUTH": {"authorizeUrl": "http://auth", "tokenUrl": "http://token", "scopes": ["read"]}},
+                        "oauthConfigs": {"OAUTH": {"authorizeUrl": "https://auth", "tokenUrl": "https://token", "scopes": ["read"]}},
                     }
                 }
             },
@@ -752,7 +755,7 @@ class TestPrepareConnectorConfigGaps:
         """When oauth_config_id found but auth key missing, it should be created."""
         from app.connectors.api.router import _prepare_connector_config
 
-        config_service = AsyncMock()
+        config_service = bridge_cas(AsyncMock())
         config_service.get_config = AsyncMock(
             return_value=[{"_id": "oid-1", "orgId": "o1"}]
         )
@@ -836,7 +839,7 @@ class TestGetConnectorInstanceConfigGaps:
             "createdBy": "user-1", "authType": "OAUTH",
         })
         config_service = MagicMock()
-        config_service.get_config = AsyncMock(return_value=None)
+        config_service.get_config = AsyncMock(return_value=None)  # nothing stored: the empty form
 
         container = MagicMock()
         container.logger = MagicMock(return_value=logging.getLogger("test"))
@@ -857,11 +860,11 @@ class TestGetConnectorInstanceConfigGaps:
             "type": "GOOGLE_DRIVE", "name": "My Drive", "scope": "personal",
             "createdBy": "user-1", "authType": "OAUTH",
         })
-        config_service = AsyncMock()
+        config_service = bridge_cas(AsyncMock())
         config_service.get_config = AsyncMock(return_value={
             "auth": {
-                "authorizeUrl": "http://auth",
-                "tokenUrl": "http://token",
+                "authorizeUrl": "https://auth",
+                "tokenUrl": "https://token",
                 "scopes": ["read"],
                 "oauthConfigs": {"some": "data"},
                 "clientId": "abc",
@@ -962,7 +965,7 @@ class TestStreamRecordOrgMismatch:
 
         req = _mock_request(graph_provider=gp, container=container)
 
-        config_service = AsyncMock()
+        config_service = bridge_cas(AsyncMock())
         with pytest.raises(HTTPException) as exc_info:
             await stream_record(req, "rec-1", graph_provider=gp, config_service=config_service)
         assert exc_info.value.status_code == HttpStatusCode.NOT_FOUND.value
@@ -1009,7 +1012,12 @@ class TestGetRecordByIdGaps:
 
         result = await get_record_by_id("rec-1", req, graph_provider=gp)
         # No revision on the record, so no stage states (main #3270).
-        assert result == {**await access.check_record_access_with_details("user-1", "org-1", "rec-1"), "stageStates": []}
+        expected = await access.check_record_access_with_details("user-1", "org-1", "rec-1")
+        assert result == {
+            **expected,
+            "record": {**dict.fromkeys(RECORD_FIELDS_ANSWERED_AS_NULL), **expected["record"]},
+            "stageStates": [],
+        }
 
 
 # ============================================================================
@@ -1022,8 +1030,8 @@ class TestCleanSchemaForResponse:
         schema = {
             "_oauth_configs": {"some": "data"},
             "auth": {
-                "authorizeUrl": "http://auth",
-                "tokenUrl": "http://token",
+                "authorizeUrl": "https://auth",
+                "tokenUrl": "https://token",
                 "scopes": ["read"],
                 "oauthConfigs": {"OAUTH": {}},
                 "schemas": {"OAUTH": {"redirectUri": "/callback"}},
@@ -1333,7 +1341,7 @@ class TestConvertBufferToPdfStreamBodyEdgeCases:
         with pytest.raises(HTTPException) as exc_info:
             await convert_buffer_to_pdf_stream(resp, "file.pptx", "pptx")
         assert exc_info.value.status_code == HttpStatusCode.INTERNAL_SERVER_ERROR.value
-        assert "not bytes" in exc_info.value.detail
+        assert exc_info.value.detail == action_failed("open this file")
 
     @pytest.mark.asyncio
     async def test_response_empty_body_raises(self):
@@ -1356,7 +1364,7 @@ class TestCreateOrUpdateOAuthConfigGaps:
     async def test_no_logger_uses_default(self):
         from app.connectors.api.router import _create_or_update_oauth_config
 
-        config_service = AsyncMock()
+        config_service = bridge_cas(AsyncMock())
         config_service.get_config = AsyncMock(return_value=[])
         config_service.set_config = AsyncMock()
 
@@ -1387,7 +1395,7 @@ class TestCreateOrUpdateOAuthConfigGaps:
             "orgId": "o1",
             "config": {"clientId": "old"},
         }
-        config_service = AsyncMock()
+        config_service = bridge_cas(AsyncMock())
         config_service.get_config = AsyncMock(return_value=[existing])
         config_service.set_config = AsyncMock()
 
@@ -1413,7 +1421,7 @@ class TestCreateOrUpdateOAuthConfigGaps:
         from app.connectors.api.router import _create_or_update_oauth_config
 
         existing = {"_id": "existing-id", "userId": "u1", "orgId": "org-other", "config": {}}
-        config_service = AsyncMock()
+        config_service = bridge_cas(AsyncMock())
         config_service.get_config = AsyncMock(return_value=[existing])
         config_service.set_config = AsyncMock()
 
@@ -1436,14 +1444,14 @@ class TestCreateOrUpdateOAuthConfigGaps:
         assert result == "new-id"
 
     @pytest.mark.asyncio
-    async def test_exception_returns_none(self):
+    async def test_a_failed_store_read_raises(self):
         from app.connectors.api.router import _create_or_update_oauth_config
 
-        config_service = AsyncMock()
+        config_service = bridge_cas(AsyncMock())
         config_service.get_config = AsyncMock(side_effect=RuntimeError("boom"))
 
-        with patch(f"{_ROUTER}._get_oauth_field_names_from_registry", return_value=["clientId"]):
-            result = await _create_or_update_oauth_config(
+        with pytest.raises(RuntimeError), patch(f"{_ROUTER}._get_oauth_field_names_from_registry", return_value=["clientId"]):
+            await _create_or_update_oauth_config(
                 connector_type="GOOGLE_DRIVE",
                 auth_config={"clientId": "abc"},
                 instance_name="Config",
@@ -1454,7 +1462,6 @@ class TestCreateOrUpdateOAuthConfigGaps:
                 base_url="",
                 logger=logging.getLogger("test"),
             )
-        assert result is None
 
 
 # ============================================================================
@@ -1467,7 +1474,7 @@ class TestGetOAuthConfigsFromEtcd:
     async def test_returns_list(self):
         from app.connectors.api.router import _get_oauth_configs_from_etcd
 
-        config_service = AsyncMock()
+        config_service = bridge_cas(AsyncMock())
         config_service.get_config = AsyncMock(return_value=[{"_id": "c1"}])
         result = await _get_oauth_configs_from_etcd("GOOGLE_DRIVE", config_service)
         assert result == [{"_id": "c1"}]
@@ -1476,7 +1483,7 @@ class TestGetOAuthConfigsFromEtcd:
     async def test_non_list_returns_empty(self):
         from app.connectors.api.router import _get_oauth_configs_from_etcd
 
-        config_service = AsyncMock()
+        config_service = bridge_cas(AsyncMock())
         config_service.get_config = AsyncMock(return_value="not-a-list")
         result = await _get_oauth_configs_from_etcd("GOOGLE_DRIVE", config_service)
         assert result == []
@@ -1562,7 +1569,7 @@ class TestUpdateFiltersSyncConfigGaps:
         }
         registry.update_connector_instance = AsyncMock(return_value={"_key": "c1"})
 
-        config_service = AsyncMock()
+        config_service = bridge_cas(AsyncMock())
         config_service.get_config = AsyncMock(return_value=None)  # No existing config
         config_service.set_config = AsyncMock()
 
@@ -1584,7 +1591,7 @@ class TestUpdateFiltersSyncConfigGaps:
         assert result["success"] is True
 
     @pytest.mark.asyncio
-    async def test_update_returns_none_raises_500(self):
+    async def test_update_returning_none_answers_404(self):
         from app.connectors.api.router import update_connector_instance_filters_sync_config
 
         registry = AsyncMock()
@@ -1594,7 +1601,7 @@ class TestUpdateFiltersSyncConfigGaps:
         }
         registry.update_connector_instance = AsyncMock(return_value=None)
 
-        config_service = AsyncMock()
+        config_service = bridge_cas(AsyncMock())
         config_service.get_config = AsyncMock(return_value={"sync": {}, "filters": {}})
         config_service.set_config = AsyncMock()
 
@@ -1614,7 +1621,8 @@ class TestUpdateFiltersSyncConfigGaps:
                     with patch(f"{_ROUTER}._trim_connector_config", side_effect=lambda x: x):
                         with pytest.raises(HTTPException) as exc_info:
                             await update_connector_instance_filters_sync_config("c1", req)
-                        assert exc_info.value.status_code == HttpStatusCode.INTERNAL_SERVER_ERROR.value
+                        assert exc_info.value.status_code == HttpStatusCode.NOT_FOUND.value
+                        assert exc_info.value.detail == not_found("This connector")
 
     @pytest.mark.asyncio
     async def test_generic_exception_raises_500(self):
@@ -1711,7 +1719,7 @@ class TestCreateConnectorInstanceBetaGaps:
         gp = AsyncMock()
         gp.get_account_type = AsyncMock(side_effect=RuntimeError("db error"))
 
-        config_service = AsyncMock()
+        config_service = bridge_cas(AsyncMock())
         container = MagicMock()
         container.logger = MagicMock(return_value=logging.getLogger("test"))
         container.config_service = MagicMock(return_value=config_service)
@@ -1827,7 +1835,7 @@ class TestCreateConnectorInstanceConfigAuthMissing:
         gp = AsyncMock()
         gp.get_account_type = AsyncMock(return_value="individual")
 
-        config_service = AsyncMock()
+        config_service = bridge_cas(AsyncMock())
         config_service.set_config = AsyncMock()
 
         container = MagicMock()
@@ -2726,7 +2734,7 @@ class TestGetConnectorInstanceConfigAdditional:
         })
         config_service = MagicMock()
         config_service.get_config = AsyncMock(return_value={
-            "auth": {"clientId": "abc", "authorizeUrl": "http://auth"},
+            "auth": {"clientId": "abc", "authorizeUrl": "https://auth"},
             "sync": {"interval": 60},
             "filters": {},
             "credentials": "secret",
@@ -2863,7 +2871,7 @@ class TestGetConnectorSchemaSuccess:
         from app.connectors.api.router import get_connector_schema
         registry = AsyncMock()
         registry.get_connector_metadata = AsyncMock(return_value={
-            "config": {"auth": {"authorizeUrl": "http://auth"}, "sync": {}}
+            "config": {"auth": {"authorizeUrl": "https://auth"}, "sync": {}}
         })
         req = _mock_request(connector_registry=registry)
 
@@ -2941,9 +2949,10 @@ class TestUpdateConnectorInstanceNameSuccess:
         with pytest.raises(HTTPException) as exc_info:
             await update_connector_instance_name("c1", req)
         assert exc_info.value.status_code == HttpStatusCode.NOT_FOUND.value
+        assert exc_info.value.detail == not_found("This connector")
 
     @pytest.mark.asyncio
-    async def test_update_fails_raises_500(self):
+    async def test_update_of_a_gone_connector_answers_404(self):
         from app.connectors.api.router import update_connector_instance_name
 
         registry = AsyncMock()
@@ -2960,7 +2969,8 @@ class TestUpdateConnectorInstanceNameSuccess:
         with patch(f"{_ROUTER}.check_beta_connector_access", new_callable=AsyncMock):
             with pytest.raises(HTTPException) as exc_info:
                 await update_connector_instance_name("c1", req)
-            assert exc_info.value.status_code == HttpStatusCode.INTERNAL_SERVER_ERROR.value
+            assert exc_info.value.status_code == HttpStatusCode.NOT_FOUND.value
+            assert exc_info.value.detail == not_found("This connector")
 
 
 # ============================================================================
@@ -3026,7 +3036,7 @@ class TestBuildOAuthFlowConfig:
     @pytest.mark.asyncio
     async def test_direct_auth_config(self):
         from app.connectors.api.router import _build_oauth_flow_config
-        auth_config = {"authorizeUrl": "http://auth", "clientId": "abc"}
+        auth_config = {"authorizeUrl": "https://auth", "clientId": "abc"}
         result = await _build_oauth_flow_config(
             auth_config=auth_config,
             connector_type="SLACK",
@@ -3034,13 +3044,13 @@ class TestBuildOAuthFlowConfig:
             config_service=AsyncMock(),
             logger=logging.getLogger("test"),
         )
-        assert result["authorizeUrl"] == "http://auth"
+        assert result["authorizeUrl"] == "https://auth"
         assert result["clientId"] == "abc"
 
     @pytest.mark.asyncio
     async def test_shared_oauth_config_not_found_raises_404(self):
         from app.connectors.api.router import _build_oauth_flow_config
-        config_service = AsyncMock()
+        config_service = bridge_cas(AsyncMock())
         config_service.get_config = AsyncMock(return_value=[])  # empty list
 
         with pytest.raises(HTTPException) as exc_info:
@@ -3056,10 +3066,10 @@ class TestBuildOAuthFlowConfig:
     @pytest.mark.asyncio
     async def test_shared_oauth_config_found(self):
         from app.connectors.api.router import _build_oauth_flow_config
-        config_service = AsyncMock()
+        config_service = bridge_cas(AsyncMock())
         config_service.get_config = AsyncMock(return_value=[
-            {"_id": "oid-1", "orgId": "o1", "authorizeUrl": "http://auth",
-             "tokenUrl": "http://token", "config": {"clientId": "xyz"},
+            {"_id": "oid-1", "orgId": "o1", "authorizeUrl": "https://auth",
+             "tokenUrl": "https://token", "config": {"clientId": "xyz"},
              "scopes": {"team_sync": ["read"]}}
         ])
 
@@ -3070,7 +3080,7 @@ class TestBuildOAuthFlowConfig:
             config_service=config_service,
             logger=logging.getLogger("test"),
         )
-        assert result["authorizeUrl"] == "http://auth"
+        assert result["authorizeUrl"] == "https://auth"
         assert result["clientId"] == "xyz"
         assert result["scopes"] == ["read"]
 
@@ -3158,7 +3168,7 @@ class TestConvertBufferToPdfStreamAdditional:
         with pytest.raises(HTTPException) as exc_info:
             await convert_buffer_to_pdf_stream(12345, "file.pptx", "pptx")
         assert exc_info.value.status_code == HttpStatusCode.INTERNAL_SERVER_ERROR.value
-        assert "Unsupported buffer type" in exc_info.value.detail
+        assert exc_info.value.detail == action_failed("open this file")
 
     @pytest.mark.asyncio
     async def test_file_like_buffer(self):
@@ -3208,7 +3218,7 @@ class TestCleanSchemaForResponseAdditional:
 
 class TestStreamRecordAccessDenied:
     @pytest.mark.asyncio
-    async def test_no_access_raises_403(self):
+    async def test_no_access_raises_404(self) -> None:
         gp = AsyncMock()
         gp.get_document = AsyncMock(return_value={"_key": "org-1"})
         record = _mock_record(org_id="org-1")
@@ -3216,11 +3226,11 @@ class TestStreamRecordAccessDenied:
         InMemoryRecordAccess().user("user-1", "org-1").record("rec-1", "org-1").serve(gp)
 
         req = _mock_request(graph_provider=gp)
-        config_service = AsyncMock()
+        config_service = bridge_cas(AsyncMock())
 
         with pytest.raises(HTTPException) as exc_info:
             await stream_record(req, "rec-1", graph_provider=gp, config_service=config_service)
-        assert exc_info.value.status_code == HttpStatusCode.FORBIDDEN.value
+        assert exc_info.value.status_code == HttpStatusCode.NOT_FOUND.value
 
     @pytest.mark.asyncio
     async def test_record_not_found_raises_404(self):
@@ -3229,7 +3239,7 @@ class TestStreamRecordAccessDenied:
         gp.get_record_by_id = AsyncMock(return_value=None)
 
         req = _mock_request(graph_provider=gp)
-        config_service = AsyncMock()
+        config_service = bridge_cas(AsyncMock())
 
         with pytest.raises(HTTPException) as exc_info:
             await stream_record(req, "rec-1", graph_provider=gp, config_service=config_service)
@@ -3242,7 +3252,7 @@ class TestStreamRecordAccessDenied:
         gp.get_record_by_id = AsyncMock(return_value=_mock_record())
 
         req = _mock_request(graph_provider=gp)
-        config_service = AsyncMock()
+        config_service = bridge_cas(AsyncMock())
 
         with pytest.raises(HTTPException) as exc_info:
             await stream_record(req, "rec-1", graph_provider=gp, config_service=config_service)
@@ -3259,7 +3269,7 @@ class TestPrepareConnectorConfigOAuth:
     async def test_oauth_type_with_base_url(self):
         from app.connectors.api.router import _prepare_connector_config
 
-        config_service = AsyncMock()
+        config_service = bridge_cas(AsyncMock())
         config_service.get_config.return_value = {"frontend": {"publicEndpoint": "http://myapp.com"}}
 
         result = await _prepare_connector_config(
@@ -3271,7 +3281,7 @@ class TestPrepareConnectorConfigOAuth:
                 "config": {
                     "auth": {
                         "schemas": {"OAUTH": {"redirectUri": "callback"}},
-                        "oauthConfigs": {"OAUTH": {"authorizeUrl": "http://auth", "tokenUrl": "http://token", "scopes": ["read"]}},
+                        "oauthConfigs": {"OAUTH": {"authorizeUrl": "https://auth", "tokenUrl": "https://token", "scopes": ["read"]}},
                     }
                 }
             },
@@ -3284,13 +3294,13 @@ class TestPrepareConnectorConfigOAuth:
             logger=logging.getLogger("test"),
         )
         assert "http://myapp.com" in result["auth"]["redirectUri"]
-        assert result["auth"]["authorizeUrl"] == "http://auth"
+        assert result["auth"]["authorizeUrl"] == "https://auth"
 
     @pytest.mark.asyncio
     async def test_non_oauth_keeps_all_fields(self):
         from app.connectors.api.router import _prepare_connector_config
 
-        config_service = AsyncMock()
+        config_service = bridge_cas(AsyncMock())
 
         result = await _prepare_connector_config(
             config={"auth": {"clientId": "abc", "apiKey": "xyz"}},
@@ -3603,10 +3613,10 @@ class TestReindexSingleRecordGapsCoverage:
         assert exc_info.value.status_code == 500
 
     @pytest.mark.asyncio
-    async def test_json_decode_error_uses_default_depth(self):
-        """When request.json() fails with JSONDecodeError, depth defaults to 0."""
+    async def test_an_empty_body_uses_default_depth(self):
+        """An empty body is no body: depth defaults to 0 (a malformed one is 400, test_router_body_errors.py)."""
         req = _mock_request()
-        req.json = AsyncMock(side_effect=json.JSONDecodeError("e", "doc", 0))
+        req.json = AsyncMock(side_effect=json.JSONDecodeError("e", "", 0))
         gp = AsyncMock()
         gp.reindex_single_record = AsyncMock(return_value={
             "success": True,
@@ -3645,9 +3655,9 @@ class TestReindexSingleRecordGapsCoverage:
 
 class TestReindexRecordGroupGapsCoverage:
     @pytest.mark.asyncio
-    async def test_json_decode_error_uses_default_depth(self):
+    async def test_an_empty_body_uses_default_depth(self):
         req = _mock_request()
-        req.json = AsyncMock(side_effect=json.JSONDecodeError("e", "doc", 0))
+        req.json = AsyncMock(side_effect=json.JSONDecodeError("e", "", 0))
         gp = AsyncMock()
         gp.get_document = AsyncMock(return_value=None)
         gp.reindex_record_group_records = AsyncMock(return_value={
@@ -3896,7 +3906,7 @@ class TestPrepareConnectorConfigGapsCoverage:
         """When config_service returns a non-list for oauth configs, it resets to [] and raises 404."""
         from app.connectors.api.router import _prepare_connector_config
 
-        config_service = AsyncMock()
+        config_service = bridge_cas(AsyncMock())
         # Return a non-list for oauth configs
         config_service.get_config = AsyncMock(return_value="not-a-list")
 
@@ -3921,7 +3931,7 @@ class TestPrepareConnectorConfigGapsCoverage:
     async def test_oauth_config_id_not_found_raises_404(self):
         from app.connectors.api.router import _prepare_connector_config
 
-        config_service = AsyncMock()
+        config_service = bridge_cas(AsyncMock())
         config_service.get_config = AsyncMock(return_value=[])
 
         with pytest.raises(HTTPException) as exc_info:
@@ -3945,7 +3955,7 @@ class TestPrepareConnectorConfigGapsCoverage:
     async def test_oauth_type_no_base_url_uses_fallback(self):
         from app.connectors.api.router import _prepare_connector_config
 
-        config_service = AsyncMock()
+        config_service = bridge_cas(AsyncMock())
         config_service.get_config = AsyncMock(
             return_value={"frontend": {"publicEndpoint": "http://example.com"}}
         )
@@ -3959,7 +3969,7 @@ class TestPrepareConnectorConfigGapsCoverage:
                 "config": {
                     "auth": {
                         "schemas": {"OAUTH": {"redirectUri": "callback"}},
-                        "oauthConfigs": {"OAUTH": {"authorizeUrl": "http://auth", "tokenUrl": "http://token", "scopes": ["read"]}},
+                        "oauthConfigs": {"OAUTH": {"authorizeUrl": "https://auth", "tokenUrl": "https://token", "scopes": ["read"]}},
                     }
                 }
             },
@@ -3979,7 +3989,7 @@ class TestPrepareConnectorConfigGapsCoverage:
         """When oauth_config_id found but auth key missing, it should be created."""
         from app.connectors.api.router import _prepare_connector_config
 
-        config_service = AsyncMock()
+        config_service = bridge_cas(AsyncMock())
         config_service.get_config = AsyncMock(
             return_value=[{"_id": "oid-1", "orgId": "o1"}]
         )
@@ -4063,7 +4073,7 @@ class TestGetConnectorInstanceConfigGapsCoverage:
             "createdBy": "user-1", "authType": "OAUTH",
         })
         config_service = MagicMock()
-        config_service.get_config = AsyncMock(return_value=None)
+        config_service.get_config = AsyncMock(return_value=None)  # nothing stored: the empty form
 
         container = MagicMock()
         container.logger = MagicMock(return_value=logging.getLogger("test"))
@@ -4084,11 +4094,11 @@ class TestGetConnectorInstanceConfigGapsCoverage:
             "type": "GOOGLE_DRIVE", "name": "My Drive", "scope": "personal",
             "createdBy": "user-1", "authType": "OAUTH",
         })
-        config_service = AsyncMock()
+        config_service = bridge_cas(AsyncMock())
         config_service.get_config = AsyncMock(return_value={
             "auth": {
-                "authorizeUrl": "http://auth",
-                "tokenUrl": "http://token",
+                "authorizeUrl": "https://auth",
+                "tokenUrl": "https://token",
                 "scopes": ["read"],
                 "oauthConfigs": {"some": "data"},
                 "clientId": "abc",
@@ -4189,7 +4199,7 @@ class TestStreamRecordOrgMismatchCoverage:
 
         req = _mock_request(graph_provider=gp, container=container)
 
-        config_service = AsyncMock()
+        config_service = bridge_cas(AsyncMock())
         with pytest.raises(HTTPException) as exc_info:
             await stream_record(req, "rec-1", graph_provider=gp, config_service=config_service)
         assert exc_info.value.status_code == HttpStatusCode.NOT_FOUND.value
@@ -4236,7 +4246,12 @@ class TestGetRecordByIdGapsCoverage:
 
         result = await get_record_by_id("rec-1", req, graph_provider=gp)
         # No revision on the record, so no stage states (main #3270).
-        assert result == {**await access.check_record_access_with_details("user-1", "org-1", "rec-1"), "stageStates": []}
+        expected = await access.check_record_access_with_details("user-1", "org-1", "rec-1")
+        assert result == {
+            **expected,
+            "record": {**dict.fromkeys(RECORD_FIELDS_ANSWERED_AS_NULL), **expected["record"]},
+            "stageStates": [],
+        }
 
 
 # ============================================================================
@@ -4249,8 +4264,8 @@ class TestCleanSchemaForResponseCoverage:
         schema = {
             "_oauth_configs": {"some": "data"},
             "auth": {
-                "authorizeUrl": "http://auth",
-                "tokenUrl": "http://token",
+                "authorizeUrl": "https://auth",
+                "tokenUrl": "https://token",
                 "scopes": ["read"],
                 "oauthConfigs": {"OAUTH": {}},
                 "schemas": {"OAUTH": {"redirectUri": "/callback"}},
@@ -4560,7 +4575,7 @@ class TestConvertBufferToPdfStreamBodyEdgeCasesCoverage:
         with pytest.raises(HTTPException) as exc_info:
             await convert_buffer_to_pdf_stream(resp, "file.pptx", "pptx")
         assert exc_info.value.status_code == HttpStatusCode.INTERNAL_SERVER_ERROR.value
-        assert "not bytes" in exc_info.value.detail
+        assert exc_info.value.detail == action_failed("open this file")
 
     @pytest.mark.asyncio
     async def test_response_empty_body_raises(self):
@@ -4583,7 +4598,7 @@ class TestCreateOrUpdateOAuthConfigGapsCoverage:
     async def test_no_logger_uses_default(self):
         from app.connectors.api.router import _create_or_update_oauth_config
 
-        config_service = AsyncMock()
+        config_service = bridge_cas(AsyncMock())
         config_service.get_config = AsyncMock(return_value=[])
         config_service.set_config = AsyncMock()
 
@@ -4614,7 +4629,7 @@ class TestCreateOrUpdateOAuthConfigGapsCoverage:
             "orgId": "o1",
             "config": {"clientId": "old"},
         }
-        config_service = AsyncMock()
+        config_service = bridge_cas(AsyncMock())
         config_service.get_config = AsyncMock(return_value=[existing])
         config_service.set_config = AsyncMock()
 
@@ -4640,7 +4655,7 @@ class TestCreateOrUpdateOAuthConfigGapsCoverage:
         from app.connectors.api.router import _create_or_update_oauth_config
 
         existing = {"_id": "existing-id", "userId": "u1", "orgId": "org-other", "config": {}}
-        config_service = AsyncMock()
+        config_service = bridge_cas(AsyncMock())
         config_service.get_config = AsyncMock(return_value=[existing])
         config_service.set_config = AsyncMock()
 
@@ -4663,14 +4678,14 @@ class TestCreateOrUpdateOAuthConfigGapsCoverage:
         assert result == "new-id"
 
     @pytest.mark.asyncio
-    async def test_exception_returns_none(self):
+    async def test_a_failed_store_read_raises(self):
         from app.connectors.api.router import _create_or_update_oauth_config
 
-        config_service = AsyncMock()
+        config_service = bridge_cas(AsyncMock())
         config_service.get_config = AsyncMock(side_effect=RuntimeError("boom"))
 
-        with patch(f"{_ROUTER}._get_oauth_field_names_from_registry", return_value=["clientId"]):
-            result = await _create_or_update_oauth_config(
+        with pytest.raises(RuntimeError), patch(f"{_ROUTER}._get_oauth_field_names_from_registry", return_value=["clientId"]):
+            await _create_or_update_oauth_config(
                 connector_type="GOOGLE_DRIVE",
                 auth_config={"clientId": "abc"},
                 instance_name="Config",
@@ -4681,7 +4696,6 @@ class TestCreateOrUpdateOAuthConfigGapsCoverage:
                 base_url="",
                 logger=logging.getLogger("test"),
             )
-        assert result is None
 
 
 # ============================================================================
@@ -4694,7 +4708,7 @@ class TestGetOAuthConfigsFromEtcdCoverage:
     async def test_returns_list(self):
         from app.connectors.api.router import _get_oauth_configs_from_etcd
 
-        config_service = AsyncMock()
+        config_service = bridge_cas(AsyncMock())
         config_service.get_config = AsyncMock(return_value=[{"_id": "c1"}])
         result = await _get_oauth_configs_from_etcd("GOOGLE_DRIVE", config_service)
         assert result == [{"_id": "c1"}]
@@ -4703,7 +4717,7 @@ class TestGetOAuthConfigsFromEtcdCoverage:
     async def test_non_list_returns_empty(self):
         from app.connectors.api.router import _get_oauth_configs_from_etcd
 
-        config_service = AsyncMock()
+        config_service = bridge_cas(AsyncMock())
         config_service.get_config = AsyncMock(return_value="not-a-list")
         result = await _get_oauth_configs_from_etcd("GOOGLE_DRIVE", config_service)
         assert result == []
@@ -4789,7 +4803,7 @@ class TestUpdateFiltersSyncConfigGapsCoverage:
         }
         registry.update_connector_instance = AsyncMock(return_value={"_key": "c1"})
 
-        config_service = AsyncMock()
+        config_service = bridge_cas(AsyncMock())
         config_service.get_config = AsyncMock(return_value=None)  # No existing config
         config_service.set_config = AsyncMock()
 
@@ -4811,7 +4825,7 @@ class TestUpdateFiltersSyncConfigGapsCoverage:
         assert result["success"] is True
 
     @pytest.mark.asyncio
-    async def test_update_returns_none_raises_500(self):
+    async def test_update_returning_none_answers_404(self):
         from app.connectors.api.router import update_connector_instance_filters_sync_config
 
         registry = AsyncMock()
@@ -4821,7 +4835,7 @@ class TestUpdateFiltersSyncConfigGapsCoverage:
         }
         registry.update_connector_instance = AsyncMock(return_value=None)
 
-        config_service = AsyncMock()
+        config_service = bridge_cas(AsyncMock())
         config_service.get_config = AsyncMock(return_value={"sync": {}, "filters": {}})
         config_service.set_config = AsyncMock()
 
@@ -4841,7 +4855,8 @@ class TestUpdateFiltersSyncConfigGapsCoverage:
                     with patch(f"{_ROUTER}._trim_connector_config", side_effect=lambda x: x):
                         with pytest.raises(HTTPException) as exc_info:
                             await update_connector_instance_filters_sync_config("c1", req)
-                        assert exc_info.value.status_code == HttpStatusCode.INTERNAL_SERVER_ERROR.value
+                        assert exc_info.value.status_code == HttpStatusCode.NOT_FOUND.value
+                        assert exc_info.value.detail == not_found("This connector")
 
     @pytest.mark.asyncio
     async def test_generic_exception_raises_500(self):
@@ -4938,7 +4953,7 @@ class TestCreateConnectorInstanceBetaGapsCoverage:
         gp = AsyncMock()
         gp.get_account_type = AsyncMock(side_effect=RuntimeError("db error"))
 
-        config_service = AsyncMock()
+        config_service = bridge_cas(AsyncMock())
         container = MagicMock()
         container.logger = MagicMock(return_value=logging.getLogger("test"))
         container.config_service = MagicMock(return_value=config_service)
@@ -5054,7 +5069,7 @@ class TestCreateConnectorInstanceConfigAuthMissingCoverage:
         gp = AsyncMock()
         gp.get_account_type = AsyncMock(return_value="individual")
 
-        config_service = AsyncMock()
+        config_service = bridge_cas(AsyncMock())
         config_service.set_config = AsyncMock()
 
         container = MagicMock()
@@ -5953,7 +5968,7 @@ class TestGetConnectorInstanceConfigAdditionalCoverage:
         })
         config_service = MagicMock()
         config_service.get_config = AsyncMock(return_value={
-            "auth": {"clientId": "abc", "authorizeUrl": "http://auth"},
+            "auth": {"clientId": "abc", "authorizeUrl": "https://auth"},
             "sync": {"interval": 60},
             "filters": {},
             "credentials": "secret",
@@ -6090,7 +6105,7 @@ class TestGetConnectorSchemaSuccessCoverage:
         from app.connectors.api.router import get_connector_schema
         registry = AsyncMock()
         registry.get_connector_metadata = AsyncMock(return_value={
-            "config": {"auth": {"authorizeUrl": "http://auth"}, "sync": {}}
+            "config": {"auth": {"authorizeUrl": "https://auth"}, "sync": {}}
         })
         req = _mock_request(connector_registry=registry)
 
@@ -6168,9 +6183,10 @@ class TestUpdateConnectorInstanceNameSuccessCoverage:
         with pytest.raises(HTTPException) as exc_info:
             await update_connector_instance_name("c1", req)
         assert exc_info.value.status_code == HttpStatusCode.NOT_FOUND.value
+        assert exc_info.value.detail == not_found("This connector")
 
     @pytest.mark.asyncio
-    async def test_update_fails_raises_500(self):
+    async def test_update_of_a_gone_connector_answers_404(self):
         from app.connectors.api.router import update_connector_instance_name
 
         registry = AsyncMock()
@@ -6187,7 +6203,8 @@ class TestUpdateConnectorInstanceNameSuccessCoverage:
         with patch(f"{_ROUTER}.check_beta_connector_access", new_callable=AsyncMock):
             with pytest.raises(HTTPException) as exc_info:
                 await update_connector_instance_name("c1", req)
-            assert exc_info.value.status_code == HttpStatusCode.INTERNAL_SERVER_ERROR.value
+            assert exc_info.value.status_code == HttpStatusCode.NOT_FOUND.value
+            assert exc_info.value.detail == not_found("This connector")
 
 
 # ============================================================================
@@ -6253,7 +6270,7 @@ class TestBuildOAuthFlowConfigCoverage:
     @pytest.mark.asyncio
     async def test_direct_auth_config(self):
         from app.connectors.api.router import _build_oauth_flow_config
-        auth_config = {"authorizeUrl": "http://auth", "clientId": "abc"}
+        auth_config = {"authorizeUrl": "https://auth", "clientId": "abc"}
         result = await _build_oauth_flow_config(
             auth_config=auth_config,
             connector_type="SLACK",
@@ -6261,13 +6278,13 @@ class TestBuildOAuthFlowConfigCoverage:
             config_service=AsyncMock(),
             logger=logging.getLogger("test"),
         )
-        assert result["authorizeUrl"] == "http://auth"
+        assert result["authorizeUrl"] == "https://auth"
         assert result["clientId"] == "abc"
 
     @pytest.mark.asyncio
     async def test_shared_oauth_config_not_found_raises_404(self):
         from app.connectors.api.router import _build_oauth_flow_config
-        config_service = AsyncMock()
+        config_service = bridge_cas(AsyncMock())
         config_service.get_config = AsyncMock(return_value=[])  # empty list
 
         with pytest.raises(HTTPException) as exc_info:
@@ -6283,10 +6300,10 @@ class TestBuildOAuthFlowConfigCoverage:
     @pytest.mark.asyncio
     async def test_shared_oauth_config_found(self):
         from app.connectors.api.router import _build_oauth_flow_config
-        config_service = AsyncMock()
+        config_service = bridge_cas(AsyncMock())
         config_service.get_config = AsyncMock(return_value=[
-            {"_id": "oid-1", "orgId": "o1", "authorizeUrl": "http://auth",
-             "tokenUrl": "http://token", "config": {"clientId": "xyz"},
+            {"_id": "oid-1", "orgId": "o1", "authorizeUrl": "https://auth",
+             "tokenUrl": "https://token", "config": {"clientId": "xyz"},
              "scopes": {"team_sync": ["read"]}}
         ])
 
@@ -6297,7 +6314,7 @@ class TestBuildOAuthFlowConfigCoverage:
             config_service=config_service,
             logger=logging.getLogger("test"),
         )
-        assert result["authorizeUrl"] == "http://auth"
+        assert result["authorizeUrl"] == "https://auth"
         assert result["clientId"] == "xyz"
         assert result["scopes"] == ["read"]
 
@@ -6385,7 +6402,7 @@ class TestConvertBufferToPdfStreamAdditionalCoverage:
         with pytest.raises(HTTPException) as exc_info:
             await convert_buffer_to_pdf_stream(12345, "file.pptx", "pptx")
         assert exc_info.value.status_code == HttpStatusCode.INTERNAL_SERVER_ERROR.value
-        assert "Unsupported buffer type" in exc_info.value.detail
+        assert exc_info.value.detail == action_failed("open this file")
 
     @pytest.mark.asyncio
     async def test_file_like_buffer(self):
@@ -6435,7 +6452,7 @@ class TestCleanSchemaForResponseAdditionalCoverage:
 
 class TestStreamRecordAccessDeniedCoverage:
     @pytest.mark.asyncio
-    async def test_no_access_raises_403(self):
+    async def test_no_access_raises_404(self) -> None:
         gp = AsyncMock()
         gp.get_document = AsyncMock(return_value={"_key": "org-1"})
         record = _mock_record(org_id="org-1")
@@ -6443,11 +6460,11 @@ class TestStreamRecordAccessDeniedCoverage:
         InMemoryRecordAccess().user("user-1", "org-1").record("rec-1", "org-1").serve(gp)
 
         req = _mock_request(graph_provider=gp)
-        config_service = AsyncMock()
+        config_service = bridge_cas(AsyncMock())
 
         with pytest.raises(HTTPException) as exc_info:
             await stream_record(req, "rec-1", graph_provider=gp, config_service=config_service)
-        assert exc_info.value.status_code == HttpStatusCode.FORBIDDEN.value
+        assert exc_info.value.status_code == HttpStatusCode.NOT_FOUND.value
 
     @pytest.mark.asyncio
     async def test_record_not_found_raises_404(self):
@@ -6456,7 +6473,7 @@ class TestStreamRecordAccessDeniedCoverage:
         gp.get_record_by_id = AsyncMock(return_value=None)
 
         req = _mock_request(graph_provider=gp)
-        config_service = AsyncMock()
+        config_service = bridge_cas(AsyncMock())
 
         with pytest.raises(HTTPException) as exc_info:
             await stream_record(req, "rec-1", graph_provider=gp, config_service=config_service)
@@ -6469,7 +6486,7 @@ class TestStreamRecordAccessDeniedCoverage:
         gp.get_record_by_id = AsyncMock(return_value=_mock_record())
 
         req = _mock_request(graph_provider=gp)
-        config_service = AsyncMock()
+        config_service = bridge_cas(AsyncMock())
 
         with pytest.raises(HTTPException) as exc_info:
             await stream_record(req, "rec-1", graph_provider=gp, config_service=config_service)
@@ -6486,7 +6503,7 @@ class TestPrepareConnectorConfigOAuthCoverage:
     async def test_oauth_type_with_base_url(self):
         from app.connectors.api.router import _prepare_connector_config
 
-        config_service = AsyncMock()
+        config_service = bridge_cas(AsyncMock())
         config_service.get_config.return_value = {"frontend": {"publicEndpoint": "http://myapp.com"}}
 
         result = await _prepare_connector_config(
@@ -6498,7 +6515,7 @@ class TestPrepareConnectorConfigOAuthCoverage:
                 "config": {
                     "auth": {
                         "schemas": {"OAUTH": {"redirectUri": "callback"}},
-                        "oauthConfigs": {"OAUTH": {"authorizeUrl": "http://auth", "tokenUrl": "http://token", "scopes": ["read"]}},
+                        "oauthConfigs": {"OAUTH": {"authorizeUrl": "https://auth", "tokenUrl": "https://token", "scopes": ["read"]}},
                     }
                 }
             },
@@ -6511,13 +6528,13 @@ class TestPrepareConnectorConfigOAuthCoverage:
             logger=logging.getLogger("test"),
         )
         assert "http://myapp.com" in result["auth"]["redirectUri"]
-        assert result["auth"]["authorizeUrl"] == "http://auth"
+        assert result["auth"]["authorizeUrl"] == "https://auth"
 
     @pytest.mark.asyncio
     async def test_non_oauth_keeps_all_fields(self):
         from app.connectors.api.router import _prepare_connector_config
 
-        config_service = AsyncMock()
+        config_service = bridge_cas(AsyncMock())
 
         result = await _prepare_connector_config(
             config={"auth": {"clientId": "abc", "apiKey": "xyz"}},

@@ -28,9 +28,10 @@ import {
   mapPgError,
 } from './errors';
 import { kyselyOn } from './kysely';
+import { Logger } from '../services/logger.service';
 import { TAG_RE, lintSql } from './lint';
 import { LockKey, lockKeyArgs } from './lock-keys';
-import { metrics } from './metrics';
+import { emitPlatformEvent } from '../platform-events';
 
 export type Isolation = 'read_committed' | 'repeatable_read' | 'serializable';
 export type Pooler =
@@ -52,6 +53,10 @@ export interface PgClient {
 /** The slice of `pg.Pool` the runtime uses. */
 export interface PgPool {
   connect(): Promise<PgClient>;
+  /** node-postgres' own counts, when the pool has them: open, open and unused, callers waiting. */
+  totalCount?: number;
+  idleCount?: number;
+  waitingCount?: number;
 }
 
 export interface UowOptions {
@@ -177,6 +182,8 @@ class Attempt {
 
 export class Tx {
   private active = true;
+  /** @internal run by the runtime after COMMIT, outside the unit; dropped when the attempt rolls back */
+  readonly committedHooks: Array<() => void | Promise<void>> = [];
   constructor(
     private readonly client: PgClient,
     private readonly run: Attempt,
@@ -196,6 +203,15 @@ export class Tx {
   }
 
   /**
+   * Run `fn` once this unit has committed, after its connection is released; never if it rolls back, nor for an
+   * attempt that a retry replaces. An async `fn` is awaited before the unit returns, so what it records is in place
+   * when the caller answers. A throw or rejection is logged, not raised.
+   */
+  afterCommit(fn: () => void | Promise<void>): void {
+    this.committedHooks.push(fn);
+  }
+
+  /**
    * Run `fn` so that a failure inside it can be caught without aborting the transaction (a duplicate key that is
    * handled, a timeout on one optional statement). Rolls back to the savepoint and rethrows when `fn` throws.
    */
@@ -203,11 +219,14 @@ export class Tx {
     if (!/^[a-z_][a-z0-9_]{0,40}$/.test(name))
       throw new UowUsageError(`bad savepoint name '${name}'`);
     await this.exec({ text: `SAVEPOINT ${name}` });
+    const hooks = this.committedHooks.length;
     try {
       const out = await fn();
       await this.exec({ text: `RELEASE SAVEPOINT ${name}` });
       return out;
     } catch (e) {
+      // what the rolled-back work announced did not happen
+      this.committedHooks.length = hooks;
       try {
         await this.exec({ text: `ROLLBACK TO SAVEPOINT ${name}` });
         await this.exec({ text: `RELEASE SAVEPOINT ${name}` });
@@ -338,7 +357,10 @@ export class PgRuntime {
   }
 
   private countMissing(e: unknown): never {
-    if (e instanceof MissingOrgContext) metrics.orgContextMissing.inc();
+    if (e instanceof MissingOrgContext)
+      emitPlatformEvent('db.unit_of_work.refused', {
+        reason: 'org_context_missing',
+      });
     throw e;
   }
 
@@ -388,10 +410,11 @@ export class PgRuntime {
       const run = new Attempt();
       try {
         const out = await this.attempt(pool, b, opts, run, fn);
-        metrics.uow.observe(
-          { service, outcome: 'commit' },
-          secondsSince(started),
-        );
+        emitPlatformEvent('db.unit_of_work.completed', {
+          service,
+          outcome: 'commit',
+          durationSeconds: secondsSince(started),
+        });
         return out;
       } catch (e) {
         const lostEarly =
@@ -402,17 +425,20 @@ export class PgRuntime {
         if (isRetryable(e) && retries < MAX_RETRIES) {
           const code = (e as SerializationFailure | DeadlockDetected)
             .sqlstate as string;
-          metrics.retries.inc({ code });
+          emitPlatformEvent('db.unit_of_work.retried', { cause: code });
           await this.sleep(backoff(retries++));
         } else if (lostEarly && connRetries < 1) {
           connRetries++;
-          metrics.retries.inc({ code: 'connection' });
+          emitPlatformEvent('db.unit_of_work.retried', {
+            cause: 'connection',
+          });
           await this.sleep(backoff(0));
         } else {
-          metrics.uow.observe(
-            { service, outcome: outcomeOf(e) },
-            secondsSince(started),
-          );
+          emitPlatformEvent('db.unit_of_work.completed', {
+            service,
+            outcome: outcomeOf(e),
+            durationSeconds: secondsSince(started),
+          });
           throw e;
         }
       }
@@ -433,9 +459,19 @@ export class PgRuntime {
     } catch (e) {
       throw mapPgError(e);
     }
-    metrics.poolWait.observe({}, secondsSince(waited));
+    emitPlatformEvent('db.connection.acquired', {
+      waitSeconds: secondsSince(waited),
+    });
+    if (pool.totalCount !== undefined) {
+      emitPlatformEvent('db.pool.sampled', {
+        total: pool.totalCount,
+        idle: pool.idleCount ?? 0,
+        waiting: pool.waitingCount ?? 0,
+      });
+    }
     let destroy = false;
     let tx: Tx | undefined;
+    let out: T;
     // The pool detaches its own handler while a client is checked out; a connection killed between two statements
     // would otherwise be an uncaught 'error' event. The next statement reports the loss.
     const onClientError = (): void => {
@@ -458,7 +494,7 @@ export class PgRuntime {
         run.startedAt = row?.ts;
         if (leaked !== 'none') {
           destroy = true;
-          metrics.roleLeak.inc();
+          emitPlatformEvent('db.connection.session_role_leaked');
           throw new SessionRoleLeak(String(leaked));
         }
         if (opts.lineage) {
@@ -479,13 +515,12 @@ export class PgRuntime {
         b.requestId,
       );
       const unit = tx;
-      const out = await unitStorage.run(unit, () => fn(unit));
+      out = await unitStorage.run(unit, () => fn(unit));
       if (opts.write) await this.confirmStillOpen(client, run);
       run.commitSent = true;
       const done = await client.query({ text: 'COMMIT' });
       // COMMIT of an aborted transaction answers ROLLBACK without an error: the writes are gone
       if (done.command === 'ROLLBACK') throw new FailedTransaction();
-      return out;
     } catch (e) {
       const mapped = mapPgError(e, run.commitSent);
       if (mapped instanceof ConnectionLost || run.broken) destroy = true;
@@ -502,6 +537,18 @@ export class PgRuntime {
       client.removeListener?.('error', onClientError);
       client.release(destroy || undefined);
     }
+    // the unit has committed: a failing hook is logged, never the unit's failure (a caller would retry and write twice)
+    for (const hook of tx.committedHooks) {
+      try {
+        await hook();
+      } catch (e) {
+        Logger.getInstance({ service: 'PgUow' }).warn(
+          'uow.after_commit_failed',
+          { error_type: e instanceof Error ? e.name : typeof e },
+        );
+      }
+    }
+    return out;
   }
 
   /**
@@ -589,10 +636,12 @@ export class PgRuntime {
       return await tx.exec(st);
     } finally {
       const site = /pipeshub:(\S+)/.exec(st.text)?.[1] ?? 'untagged';
-      metrics.query.observe(
-        { service: tx.service, site, class: tx.opts.write ? 'write' : 'read' },
-        secondsSince(t0),
-      );
+      emitPlatformEvent('db.query.completed', {
+        service: tx.service,
+        site,
+        access: tx.opts.write ? 'write' : 'read',
+        durationSeconds: secondsSince(t0),
+      });
     }
   }
 

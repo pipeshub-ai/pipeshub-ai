@@ -38,7 +38,7 @@
                       margin: 0 0 32px 0;
                     "
                   >
-                    <div>Hi {{name}},</div>
+                    <div>{{#if name}}Hi {{name}},{{else}}Hi,{{/if}}</div>
                     <div>Use the one-time passcode below to finish signing in
                       to your {{productName}} account.</div>
                   </div>

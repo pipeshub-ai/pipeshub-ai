@@ -22,6 +22,8 @@ export interface PlatformSettingsPayload {
   /** Only the flags an admin changed; the rest follow their release default. */
   featureFlagOverrides?: Record<string, boolean>;
   notices?: { durableAgentDefault?: DurableDefaultNotice };
+  /** English language name agents answer in; '' leaves agents to their own prompt. Absent on older servers. */
+  responseLanguage?: string;
 }
 
 /** What a save sends: only what changed. A flag set to its release default follows that default again. */
@@ -29,8 +31,10 @@ export interface PlatformSettingsChanges {
   fileUploadMaxSizeBytes?: number;
   featureFlags?: Record<string, boolean>;
   notices?: { durableAgentDefault: DurableDefaultChoice };
+  /** '' clears the language. */
+  responseLanguage?: string;
   /** What the page showed for each setting sent (UX2): the server refuses a save over someone else's newer choice. */
-  expected?: { featureFlags?: Record<string, boolean>; fileUploadMaxSizeBytes?: number };
+  expected?: { featureFlags?: Record<string, boolean>; fileUploadMaxSizeBytes?: number; responseLanguage?: string };
 }
 
 /** The server's reason code when someone else changed a setting this save decides (UX2). */
@@ -53,6 +57,8 @@ export interface AvailableFlag {
   key: string;
   label: string;
   description: string;
+  /** Translation key of the description, shown instead of it; its text can include `{{description}}`. */
+  descriptionKey?: string;
   defaultEnabled: boolean;
   /** Labs shows these only after "Show advanced feature flags" is opened. */
   advanced?: boolean;
@@ -66,12 +72,28 @@ export interface AvailableFlagsResponse {
   flags: AvailableFlag[];
 }
 
+/** Something the server says about a save it kept, such as a part it could not finish; `message` is written for the admin. */
+export interface SaveWarning {
+  code: string;
+  message: string;
+}
+
 // ========================================
 // Helpers
 // ========================================
 
 export const bytesToMb = (bytes: number): number => Math.round(bytes / BYTES_PER_MB);
 export const mbToBytes = (mb: number): number => mb * BYTES_PER_MB;
+
+/** The warnings in a save's response: none when the field is missing or not a list, and entries without a code or message are skipped. */
+export function readSaveWarnings(body: unknown): SaveWarning[] {
+  const warnings: unknown = (body as { warnings?: unknown } | null | undefined)?.warnings;
+  if (!Array.isArray(warnings)) return [];
+  return warnings.filter(
+    (warning): warning is SaveWarning =>
+      typeof warning?.code === 'string' && typeof warning.message === 'string' && warning.message !== '',
+  );
+}
 
 // ========================================
 // API
@@ -84,9 +106,11 @@ export const LabsApi = {
     return data;
   },
 
-  /** POST /platform/settings — records only what is sent */
-  async saveSettings(changes: PlatformSettingsChanges): Promise<void> {
-    await apiClient.post(SETTINGS_URL, changes, { suppressErrorToast: true });
+  /** POST /platform/settings — records only what is sent. `replaceUnreadable` overwrites settings that cannot be read. */
+  async saveSettings(changes: PlatformSettingsChanges, replaceUnreadable = false): Promise<SaveWarning[]> {
+    const body = replaceUnreadable ? { ...changes, replaceUnreadable: true } : changes;
+    const response = await apiClient.post(SETTINGS_URL, body, { suppressErrorToast: true });
+    return readSaveWarnings(response?.data);
   },
 
   /** GET /platform/feature-flags/available — list of toggleable flags */

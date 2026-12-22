@@ -37,7 +37,7 @@ type LogFields = Record<string, string | number | boolean | null>;
 
 /**
  * Transport events for support: ids and counters only, never message text.
- * The frontend has no telemetry sink; the console is where these are read.
+ * The frontend sends these nowhere; the console is where they are read.
  */
 export const durableStreamLog = {
   info(event: string, fields: LogFields): void {
@@ -279,12 +279,13 @@ export async function followDurableRun(
 
       const { error } = attempt;
       const status = error instanceof StreamError ? error.status : undefined;
+      const kind = error instanceof StreamError ? error.kind : undefined;
       if (status === 404) {
         await finishFromConversation(base, target, callbacks);
         clearSaved(runId);
         return;
       }
-      if (status === 401 || error?.message === STREAM_ERROR_MESSAGES.sessionExpired) {
+      if (status === 401 || kind === 'sessionExpired') {
         durableStreamLog.warn('stream.terminal_error', { ...ids, reason: 'session_expired', lastEventId });
         callbacks.onError?.(new Error(STREAM_ERROR_MESSAGES.sessionExpired));
         return;

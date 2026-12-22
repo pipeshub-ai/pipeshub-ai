@@ -45,10 +45,15 @@ def publications_over(
         counted.listings[found.id] = counted.listings.get(found.id, 0) + 1
         return {f"v-{rid}": rid for rid in containers[found.id]}
 
+    async def published_records(org_id: str, publication: object, found: Container, cap: int) -> dict[str, str]:
+        # These tests are about what a publication decides; its creator reads the whole container here.
+        return await service.container_records(org_id, found, cap)
+
     service.enabled = enabled  # type: ignore[method-assign]
     service.principal = principal  # type: ignore[method-assign]
     service.container = container  # type: ignore[method-assign]
     service.container_records = container_records  # type: ignore[method-assign]
+    service.published_records = published_records  # type: ignore[method-assign]
     return service
 
 

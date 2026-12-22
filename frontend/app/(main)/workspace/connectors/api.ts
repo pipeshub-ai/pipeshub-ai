@@ -15,6 +15,7 @@ import type {
   ConnectorStatsResponse,
   ConnectionCheckResponse,
   PermissionStatus,
+  ConnectorDeletionStatus,
   PermissionFilter,
   PermissionFilterMode,
   ReindexStage,
@@ -176,6 +177,8 @@ export const ConnectorsApi = {
     authType: string;
     config: { auth: Record<string, unknown> };
     baseUrl?: string;
+    /** Explicit replacement of stored settings that cannot be read; the server accepts it only from an admin session. */
+    replaceUnreadable?: boolean;
   }) {
     const { data } = await apiClient.post(BASE_URL, payload);
     revalidateSwrNamespace(SWR_NS.teamConnectorLists);
@@ -192,11 +195,13 @@ export const ConnectorsApi = {
     return parseDeleteConnectorInstanceBody(data ?? null, connectorId);
   },
 
-  /** Update connector instance name */
+  /** Update connector instance name. The inline rename words a refusal beside the field, so it raises no toast. */
   async updateConnectorInstanceName(connectorId: string, instanceName: string) {
-    const { data } = await apiClient.put(`${BASE_URL}/${connectorId}/name`, {
-      instanceName,
-    });
+    const { data } = await apiClient.put(
+      `${BASE_URL}/${connectorId}/name`,
+      { instanceName },
+      { suppressErrorToast: true }
+    );
     revalidateSwrNamespace(SWR_NS.teamConnectorLists);
     return data;
   },
@@ -217,6 +222,8 @@ export const ConnectorsApi = {
     payload: {
       auth: Record<string, unknown>;
       baseUrl: string;
+      /** Explicit replacement of stored settings that cannot be read; the server accepts it only from an admin session. */
+      replaceUnreadable?: boolean;
     }
   ) {
     const { data } = await apiClient.put(
@@ -225,6 +232,8 @@ export const ConnectorsApi = {
     );
     // The panel saves auth without bumping the catalog, so the cards' configs are refreshed here.
     revalidateSwrNamespace(SWR_NS.connectorConfigs);
+    // Signing an app in changes what the list says about it.
+    revalidateSwrNamespace(SWR_NS.teamConnectorLists);
     return data;
   },
 
@@ -354,6 +363,8 @@ export const ConnectorsApi = {
       contextGroupPath?: string[];
       /** Exclude repository options under these parent containers */
       excludeContextGroupPath?: string[];
+      /** Saved values to look up instead of listing options (their labels, and `missing`) */
+      ids?: string[];
     }
   ): Promise<FilterOptionsResponse> {
     // Filter-option lookups can hit very large upstreams (e.g. GitLab orgs
@@ -484,13 +495,17 @@ export const ConnectorsApi = {
     if (params.oauthError) {
       query.error = params.oauthError;
     }
-    const { data } = await apiClient.get<ConnectorOAuthCallbackRaw>('/api/v1/connectors/oauth/callback', {
-      params: query,
-      suppressErrorToast: true,
-    });
-    // The desktop app completes OAuth here even when the instance panel was closed meanwhile.
-    revalidateSwrNamespace(SWR_NS.connectorConfigs);
-    return data ?? {};
+    try {
+      const { data } = await apiClient.get<ConnectorOAuthCallbackRaw>('/api/v1/connectors/oauth/callback', {
+        params: query,
+        suppressErrorToast: true,
+      });
+      return data ?? {};
+    } finally {
+      // The desktop app completes OAuth here even when the instance panel was closed meanwhile.
+      // After a failure too: a failed sign-in can mark the connector signed out.
+      revalidateSwrNamespace(SWR_NS.connectorConfigs);
+    }
   },
 
   // ── Vector store (admin) ──
@@ -543,6 +558,14 @@ export const ConnectorsApi = {
       `${BASE_URL}/${encodeURIComponent(connectorId)}/permissions/explain`,
       { params: { userId, recordId }, suppressErrorToast: true }
     );
+    return data;
+  },
+
+  /** How far a removal has got; a 404 means the connector is gone, or the caller may not remove it. */
+  async getDeletionStatus(connectorId: string): Promise<ConnectorDeletionStatus> {
+    const { data } = await apiClient.get<ConnectorDeletionStatus>(`${BASE_URL}/${connectorId}/deletion`, {
+      suppressErrorToast: true,
+    });
     return data;
   },
 

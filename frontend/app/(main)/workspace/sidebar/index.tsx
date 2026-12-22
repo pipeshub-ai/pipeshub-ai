@@ -1,17 +1,19 @@
 'use client';
 
+import { GettingStartedCard } from '@/app/(main)/components/getting-started/getting-started-card';
 import { useState, type MouseEvent } from 'react';
 import { usePathname } from 'next/navigation';
 import { useTranslation } from 'react-i18next';
 import { Badge, Box, Flex, Text } from '@radix-ui/themes';
 import { SidebarBase } from '@/app/components/sidebar';
 import { MaterialIcon } from '@/app/components/ui/MaterialIcon';
+import { SidebarVersionLine } from '@/app/(main)/workspace/general/version/version-section';
 import { ICON_SIZE_DEFAULT } from '@/app/components/sidebar';
 import { WorkspaceSidebarItem } from './sidebar-item';
 import { SectionHeader } from './section-header';
 import { CollapsibleSection } from './collapsible-section';
 import { SidebarHeaderActions } from '@/app/(main)/chat/sidebar/header';
-import { useUserStore, selectIsAdmin } from '@/lib/store/user-store';
+import { useUserStore, selectIsAdmin, selectRefreshedIsAdmin } from '@/lib/store/user-store';
 import {
   useFeatureFlagsStore,
   selectMcpEnabled,
@@ -25,7 +27,7 @@ import {
 } from '@/lib/store/feature-flags-store';
 import { YourConnectorsIcon } from '@/app/components/ui/your-connectors-icon';
 import { BetaBadge } from '@/app/components/ui/beta-badge';
-import { useIsMobile } from '@/lib/hooks/use-is-mobile';
+import { useIsBelowDesktop } from '@/lib/hooks/use-is-mobile';
 import { useEnterprisePrompt } from '@/lib/hooks/use-enterprise-prompt';
 import { settingsScopeFor } from './settings-scope';
 import { useMobileSidebarStore } from '@/lib/store/mobile-sidebar-store';
@@ -83,6 +85,7 @@ const BUILT_IN_SECURITY_ITEMS: NavItem[] = [
 ];
 
 const BUILT_IN_SYSTEM_ITEMS: NavItem[] = [
+  { icon: 'key', labelKey: 'workspace.sidebar.nav.license', route: '/workspace/license', adminOnly: true },
   { icon: 'mail', labelKey: 'workspace.sidebar.nav.mail', route: '/workspace/mail', adminOnly: true },
   { icon: 'manage_accounts', labelKey: 'workspace.sidebar.nav.services', route: '/workspace/services', adminOnly: true },
 ];
@@ -95,7 +98,7 @@ const BUILT_IN_PERSONAL_ITEMS: NavItem[] = [
   { icon: '', labelKey: 'workspace.sidebar.nav.yourConnectors', route: '/workspace/connectors/personal', customIcon: <YourConnectorsIcon size={ICON_SIZE_DEFAULT} color="var(--slate-11)" /> },
   { icon: 'bolt', labelKey: 'workspace.sidebar.nav.yourActions', route: '/workspace/actions/personal', requiresFlag: 'actions' },
   { icon: 'device_hub', labelKey: 'workspace.sidebar.nav.yourMcpServers', route: '/workspace/mcp-servers/personal', requiresFlag: 'mcp' },
-  { icon: 'psychology', labelKey: 'workspace.sidebar.nav.yourSkills', route: '/workspace/skills/personal', requiresFlag: 'skills', beta: true },
+  { icon: 'psychology', labelKey: 'workspace.sidebar.nav.yourSkills', route: '/workspace/skills/personal', requiresFlag: 'skills' },
   { icon: 'archive', labelKey: 'workspace.sidebar.nav.archivedChats', route: '/workspace/archived-chats' },
 ];
 
@@ -151,6 +154,8 @@ export default function WorkspaceSidebar() {
   const rawPathname = usePathname();
   const { t } = useTranslation();
   const isAdmin = useUserStore(selectIsAdmin);
+  // The version line asks the server only once this session's profile load confirms the role.
+  const refreshedIsAdmin = useUserStore(selectRefreshedIsAdmin);
   const openSupport = useSupportDialogStore((s) => s.open);
   const openFeedback = useFeedbackDialogStore((s) => s.open);
   const mcpEnabled = useFeatureFlagsStore(selectMcpEnabled);
@@ -161,7 +166,7 @@ export default function WorkspaceSidebar() {
   const agentHarnessResumeEnabled = useFeatureFlagsStore(selectAgentHarnessResumeEnabled);
   const engineRunsEnabled = useFeatureFlagsStore(selectEngineRunsEnabled);
   const showEnterprise = useEnterprisePrompt();
-  const isMobile = useIsMobile();
+  const isMobile = useIsBelowDesktop();
   const isMobileOpen = useMobileSidebarStore((s) => s.isOpen);
   const closeMobileSidebar = useMobileSidebarStore((s) => s.close);
 
@@ -178,9 +183,14 @@ export default function WorkspaceSidebar() {
     ? { icon: 'settings', labelKey: 'workspaceMenu.workspaceSettings', href: '/workspace/general/' }
     : { icon: 'person', labelKey: 'workspaceMenu.personalSettings', href: '/workspace/profile/' };
 
-  const [isPeopleExpanded, setIsPeopleExpanded] = useState(
-    PEOPLE_ROUTES.some((route) => pathname.startsWith(route))
-  );
+  const isPeopleChildActive = PEOPLE_ROUTES.some((route) => pathname.startsWith(route));
+  const [isPeopleExpanded, setIsPeopleExpanded] = useState(isPeopleChildActive);
+  // Arriving on a People page opens People, so the selected row is never hidden in it; a manual collapse stays.
+  const [wasOnPeoplePage, setWasOnPeoplePage] = useState(isPeopleChildActive);
+  if (isPeopleChildActive !== wasOnPeoplePage) {
+    setWasOnPeoplePage(isPeopleChildActive);
+    if (isPeopleChildActive) setIsPeopleExpanded(true);
+  }
 
   const flagEnabled: Record<FeatureFlagGate, boolean> = {
     mcp: mcpEnabled,
@@ -216,7 +226,6 @@ export default function WorkspaceSidebar() {
     }
     return false;
   };
-  const isPeopleChildActive = PEOPLE_ROUTES.some((route) => pathname.startsWith(route));
 
   const visibleOverviewItems = OVERVIEW_ITEMS.filter(isNavItemVisible);
   const visiblePeopleItems = PEOPLE_SUB_ITEMS;
@@ -249,11 +258,14 @@ export default function WorkspaceSidebar() {
     <SidebarBase
       header={isMobile ? <WorkspaceSidebarMobileHeader title={t(isPersonalScope ? 'workspaceMenu.personalSettings' : 'workspaceMenu.workspaceSettings')} /> : undefined}
       footer={
-        showEnterprise && !isPersonalScope ? (
-          <Box onClick={closeDrawerOnLinkTap}>
-            <EnterpriseSidebarEntry isActive={isActive(ENTERPRISE_OVERVIEW_ROUTE)} />
-          </Box>
-        ) : undefined
+        <>
+          <GettingStartedCard />
+          {showEnterprise && !isPersonalScope ? (
+            <Box onClick={closeDrawerOnLinkTap}>
+              <EnterpriseSidebarEntry isActive={isActive(ENTERPRISE_OVERVIEW_ROUTE)} />
+            </Box>
+          ) : null}
+        </>
       }
       footerHeight="auto"
       isMobile={isMobile}
@@ -315,7 +327,6 @@ export default function WorkspaceSidebar() {
                 label={t('workspace.sidebar.sections.people')}
                 isExpanded={isPeopleExpanded}
                 onToggle={() => setIsPeopleExpanded((prev) => !prev)}
-                hasActiveChild={isPeopleChildActive}
               >
                 {visiblePeopleItems.map((item) => (
                   <WorkspaceSidebarItem
@@ -399,6 +410,9 @@ export default function WorkspaceSidebar() {
             onClick={openFeedback}
           />
         </Flex>
+
+        {/* The version and commit this install runs, for admins (nothing for anyone else). */}
+        {!isPersonalScope && <SidebarVersionLine isAdmin={refreshedIsAdmin === true} />}
       </Flex>
     </SidebarBase>
   );

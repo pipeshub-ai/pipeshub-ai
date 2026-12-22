@@ -11,7 +11,7 @@ import { getIndexStatusIcon } from '@/lib/utils/index-status-icon';
 import { KnowledgeHubApi, KnowledgeBaseApi } from '@/knowledge-base/api';
 import type { KnowledgeHubNode } from '@/knowledge-base/types';
 import { ProjectApi } from '@/chat/project-api';
-import { toast } from '@/lib/store/toast-store';
+import { toastApiFailure } from '@/lib/api/error-toast';
 import { useKbStreamUpload } from '../hooks/use-kb-stream-upload';
 
 const FILES_LIST_LIMIT = 100;
@@ -132,7 +132,7 @@ export function FilesCard({
     return kbId;
   }, [linkedKnowledgeBaseId, projectId, onKbCreated]);
 
-  const { uploadFiles } = useKbStreamUpload({ getKbId });
+  const { uploadFiles } = useKbStreamUpload({ getKbId, projectId });
 
   const handleFilesSelected = useCallback(
     (fileList: FileList | null) => {
@@ -161,8 +161,8 @@ export function FilesCard({
       try {
         await KnowledgeBaseApi.deleteRecord(recordId);
         setItems((prev) => prev.filter((i) => i.id !== recordId));
-      } catch {
-        toast.error(t('chat.projects.workspace.removeFile'));
+      } catch (error) {
+        toastApiFailure(error, t('chat.projects.workspace.removeFileFailed'));
       } finally {
         setDeletingId(null);
       }

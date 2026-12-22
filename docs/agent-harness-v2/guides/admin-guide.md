@@ -47,11 +47,23 @@ server has gVisor ([gVisor](#gvisor)).
 `HARNESS_ENGINE_RUNS`.
 While live workers run none (the switch is off, or the sandbox broker
 could not be reached when the worker started), the coding-engine pickers grey every engine with `ENGINE_RUNS_OFF`:
-admins read the switch to set, everyone else to ask their admin. `ENGINE_SANDBOX_MISSING` is only for a broker that
+admins read the fix in the setup checklist (below), everyone else that their admin can finish setup. `ENGINE_SANDBOX_MISSING` is only for a broker that
 reports no engine sandbox on the deployment (Helm today). Pinned by
 `backend/nodejs/apps/tests/modules/agent-harness/engine-runs-off.test.ts`.
 
-To see every check at once, run the readiness check in the app container:
+To see every check at once on Compose, run `./install.sh --doctor` on the server. It asks the running app's readiness
+check (below) inside the app container, through the compose files the install uses, and prints one line per check
+with its fix: `✓` ok, `✗` action needed, `?` could not be read, `–` Claude Code while its image is missing (it is built
+from your own `claude` binary with `./install.sh --add-claude-code`, see [Which engines and how they run](#which-engines-and-how-they-run)). A fix is a
+server command only where the installer has it (`./install.sh --enable-engines`, `./install.sh --install-gvisor`,
+`./install.sh --add-claude-code`);
+otherwise it is an app page or this guide. It changes nothing, needs no Python on the host and never prints a
+credential, and exits 0 when engines are ready, 1 when not and 2 when the app could not be asked (not running, still
+starting, or a release without the check, which `./install.sh --upgrade` fixes). `--enable-engines`, an install and
+`--upgrade` run it at the end while engines are on; there it only informs and never fails the run. Pinned by
+`deployment/docker-compose/tests/engines_installer_test.sh` (EN-38 to EN-46).
+
+The check itself runs in the app container:
 
 ```bash
 docker compose exec pipeshub-ai sh -c 'cd /app/backend && node dist/scripts/engine-readiness.js'   # --org <orgId>, --json, --cached
@@ -66,6 +78,18 @@ secret. The `GET /api/v1/agent-harness/model-accounts/coding-engine` answer carr
 admin's names the installer command, anyone else's the guide, and an admin's `?fresh=1` asks the broker again
 instead of reusing its answer of the last 30 seconds. Pinned by
 `backend/nodejs/apps/tests/modules/agent-harness/engine-setup.test.ts` and `engine-setup.http.test.ts`.
+
+In the app, Workspace → **AI settings** opens with the same checks as a checklist while engines are not ready: one
+row per check, each failing one with its fix (the command with **Copy command**, **Add model**, **Turn on** in Labs,
+or the guide), and **Re-check**, which reads them with `?fresh=1`. Once every check passes it folds to one line. One
+card per engine says **Ready**, **Needs setup** (naming the checks) or **Off for your org**; ACP engines with no
+signed profile here are listed apart, collapsed. While the harness is on and no engine is ready, admins see a
+one-line banner across Workspace linking to the checklist; dismissed, it comes back only when another check fails
+(kept per org in that browser). Everyone else reads one sentence, in the pickers and in a run that fails on setup:
+"Coding engines aren't set up yet. Your admin can finish setup in AI settings." Pinned by
+`frontend/app/(main)/workspace/ai-access/__tests__/engine-setup-checklist.test.tsx`,
+`frontend/app/(main)/workspace/ai-accounts/__tests__/engine-setup-member.test.tsx` and
+`frontend/app/(main)/workspace/__tests__/engine-setup-banner.test.tsx`.
 
 ### Switches
 
@@ -91,8 +115,10 @@ release's behaviour on upgrade, true runs the hardened defaults; `install.sh` wr
 ### gVisor
 
 The release requires gVisor (`runsc`) for coding engines: `engineProfile.isolationMin` is `gvisor` in
-`contracts/harness/core/policy/release.json`. Without `runsc` an engine run is refused (`gvisor_unavailable`) and
-admins see "Coding engines need the gVisor sandbox runtime on this server". `run_code` and every other feature keep
+`contracts/harness/core/policy/release.json`, at release 20261130.0 or later and outside the known-bad range of the
+December 2026 escape chain (`engineIsolation.gvisor`). Without such a `runsc` an engine run is refused
+(`gvisor_unavailable`) and admins see "Coding engines need the gVisor sandbox runtime, release 20261130.0 or later, on
+this server". `run_code` and every other feature keep
 working. `./install.sh --enable-engines` installs it with the rest of what engines need, and
 `./install.sh --install-gvisor` installs it alone ([GVISOR.md](../../../deployment/docker-compose/GVISOR.md)).
 
@@ -117,6 +143,13 @@ model and pick their own coding engine under **My AI accounts**, add their own k
 The released engines are listed in `backend/python/harness_engines/allowlist.json`: opencode, Codex, Claude Code,
 and the ACP agents (`acp-opencode`, `acp-gemini`) from `backend/python/harness_engines/acp_agents.json`. ACP
 engines run only when an org ceiling names them (`opted_in` in `backend/python/harness_core/engines/profiles.py`).
+
+PipesHub does not ship Claude Code. Whoever runs the server builds its image from their own `claude` binary with
+`./install.sh --add-claude-code` (it takes the newest version in `~/.local/share/claude/versions/`, or the path you
+give it). The binary must be one of the Claude Code versions PipesHub tested; the allowlist pins each one by the
+sha256 of its binary, and the installer lists them when yours is not one (install one with `claude install VERSION`).
+New conversations use the newest tested version built on the server, and a conversation keeps the version it started
+on.
 
 Workspace → **AI settings** (`/workspace/ai-access`) holds **Default coding engine for the org** and **Hand long work
 to the coding engine** (`backend/nodejs/apps/tests/modules/agent-harness/engpick-coding-engine.http.test.ts`).
@@ -233,7 +266,7 @@ Every run uses the release's run settings:
 |---|---|---|
 | **Runs at once** | For the whole organization, for each person | 200 and 10 |
 | **Tool results** | Longest tool result read in full, the search detail agents may use, the default | Each executor's own cap (64,000 characters in the built-in loop, 24,000 in an engine); concise |
-| **Waiting for people** | How long a run waits for an answer; allow answers for the whole conversation | `HARNESS_WAIT_FOR_PERSON_DAYS` (7 days); on |
+| **Waiting for people** | How long a run waits for an answer; allow answers for the whole conversation | `HARNESS_WAIT_FOR_PERSON_DAYS` (7 days); a wait for tool approvals only expires sooner, `HARNESS_APPROVAL_WAIT_HOURS` (8 hours), and the run goes on without the call; on |
 | **Recovery** | Resume interrupted runs | On |
 | **Sandbox resources** | CPUs, memory, processes, scratch space, largest input file | The engine's template; `HARNESS_INPUT_MAX_MB` (100 MiB) |
 | **What conversations show** | Model reasoning, terminal output | On |

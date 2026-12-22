@@ -17,8 +17,19 @@ from http import HTTPStatus
 from typing import TYPE_CHECKING, Any
 
 from app.agents.actions.knowledge_graph.listing_citations import cite_listed_records
-from app.agents.actions.knowledge_graph.navigator import cursor_keeps_to
-from app.agents.actions.knowledge_graph.views import CITE_NOTE, PREPARING
+from app.agents.actions.knowledge_graph.navigator import (
+    cursor_keeps_to,
+    cursor_page_held_to_dates,
+)
+from app.agents.actions.knowledge_graph.ops.time_range import (
+    records_only,
+    time_range_to_kh_filters,
+)
+from app.agents.actions.knowledge_graph.views import (
+    CITE_NOTE,
+    PREPARING,
+    unnamed_sources_note,
+)
 from app.config.constants.arangodb import FOLDER_MIME_TYPES
 from app.connectors.sources.localKB.api.knowledge_hub_models import (
     KnowledgeHubNodesResponse,
@@ -39,7 +50,14 @@ from app.exceptions.graph_db_exceptions import PermissionVerificationUnavailable
 from app.models.entities import RecordType
 from app.modules.demo_data.chat import excluded_app_ids
 from app.modules.retrieval.selection_scope import unavailable_message
-from app.services.graph_db.interface.graph_db_provider import ALLOWED_FILTER_KEYS
+from app.modules.retrieval.turn_filters import (
+    TURN_DATES_NOTE,
+    turn_window,
+    unwindowed_cursor,
+    window_cursor,
+)
+from app.services.graph_db.interface.graph_db_provider import SCOPE_CARRIED_FILTER_KEYS
+from app.utils.record_access import knowledge_user_id_of
 
 if TYPE_CHECKING:
     from collections.abc import Awaitable, Callable, Mapping
@@ -114,6 +132,12 @@ def _next_page_hint(page: int) -> str:
     return f"(More items follow: call again with page={page + 1}.)"
 
 
+def _more_matches_hint(response: KnowledgeHubNodesResponse, page: int) -> str:
+    next_cursor = getattr(getattr(response, "pagination", None), "nextCursor", None)
+    call = f'cursor="{next_cursor}"' if next_cursor else f"page={page + 1}"
+    return f"(Later pages may hold more matches: call again with {call}.)"
+
+
 def _render_flat_text(
     response: KnowledgeHubNodesResponse,
     query: str | None,
@@ -121,8 +145,12 @@ def _render_flat_text(
     cite_refs: "Mapping[str, str] | None" = None,
     *,
     page: int = 1,
+    more_matches: bool | None = None,
 ) -> str:
     """Render list_files output in the same flat-text grammar as navigate().
+
+    ``more_matches`` is set when the items were narrowed after the page was read (the turn's people): no total is
+    shown, and when the page read had more after it, the next page is offered as one that may hold more matches.
 
     `shortener` is the TEMPORARY token-savings `RecordIdShortener` (see
     `app.utils.chat_helpers`) — when supplied, every printed id becomes a
@@ -139,6 +167,8 @@ def _render_flat_text(
     items = response.items or []
     if not items and getattr(response, "preparing", None) is True:
         return PREPARING
+    if not items and more_matches:
+        return f"No matching items on this page. {_more_matches_hint(response, page)}"
     if not items:
         if query:
             return f'No items found matching "{query}".'
@@ -171,7 +201,11 @@ def _render_flat_text(
 
     lines.append("")
     total = getattr(response, "total", None)
-    if total and total > len(items):
+    if more_matches is not None:
+        if more_matches:
+            lines.append(_more_matches_hint(response, page))
+            lines.append("")
+    elif total and total > len(items):
         remaining = total - len(items)
         lines.append(f"({remaining} more items — increase page or limit to see them)")
         lines.append("")
@@ -201,7 +235,14 @@ def _bound_as_selection(filters: dict[str, Any]) -> dict[str, Any]:
         if bound["recordGroups"] or bound["records"]:
             for key, ids in selection.items():
                 ids.extend(i for i in bound[key] if i not in ids)
-    bounded = {key: filters[key] for key in ALLOWED_FILTER_KEYS if key in filters}
+    from app.services.graph_db.interface.graph_db_provider import (
+        PEOPLE_FILTER_KEY,
+        STRICT_SCOPE_FILTER_KEY,
+    )
+
+    # The turn's people (and how strictly they hold) carry over: the nodes listed are still held to them.
+    kept = (*SCOPE_CARRIED_FILTER_KEYS, PEOPLE_FILTER_KEY, STRICT_SCOPE_FILTER_KEY)
+    bounded = {key: filters[key] for key in kept if key in filters}
     return {**bounded, **selection, "kb": []}
 
 
@@ -272,6 +313,10 @@ class ScopedListing:
     note: str | None = None
     in_selection: bool = False
     connector_ids: tuple[str, ...] = ()
+    # The turn's dates as ``fetch`` passes them (``created_at``, ``updated_at``); a cursor issued outside them must not resume.
+    dates: tuple[dict[str, int | None] | None, dict[str, int | None] | None] | None = None
+    # A root listing (sources alone), which the dates do not bound.
+    root: bool = False
 
 
 async def plan_listing(
@@ -295,12 +340,13 @@ async def plan_listing(
     logger_instance = state.get("logger", logger)
     graph_provider = state.get("graph_provider")
     org_id = bound_org_id() or ""
-    user_id = state.get("user_id", "")
+    user_id = knowledge_user_id_of(state)
 
     if not graph_provider:
         return False, "Graph provider not available."
 
     from app.agents.actions.knowledge_graph.ops.scope import (
+        OUTSIDE_FILTERS_MESSAGE,
         SELECTION_OUTSIDE_MESSAGE,
         browsable_app_ids,
         ids_within_scope,
@@ -314,6 +360,7 @@ async def plan_listing(
         has_selection,
         resolve_request_scopes,
         resolve_user_key,
+        selection_scopes,
     )
 
     # Input normalization
@@ -383,12 +430,21 @@ async def plan_listing(
     # narrower, and the listing service knows nothing of it.
     bound_user_key: str | None = None
     partial_ids: set[str] = set()
+    row_scoped = False
     parent_id: str | None = None
     parent_type: str | None = None
-    if selection_search or any(key in filters for key in ALLOWED_FILTER_KEYS):
-        bound_user_key = await resolve_user_key(graph_provider, user_id)
+    carried = any(key in filters for key in SCOPE_CARRIED_FILTER_KEYS)
+    if selection_search or carried:
+        bound_user_key = await resolve_user_key(graph_provider, user_id, org_id)
         if not bound_user_key:
             return False, "User not found."
+    else:
+        # No scope key in the request: a scope an edition adds (``extra_request_scopes``) may still bound the rows, as it does in a search.
+        key_or_none = await resolve_user_key(graph_provider, user_id, org_id)
+        if key_or_none:
+            _, extra = await resolve_request_scopes(graph_provider, key_or_none, org_id, filters)
+            if extra:
+                bound_user_key, row_scoped = key_or_none, True
     if selection_search:
         # Every row is checked against the selection and the bounds below;
         # a source the call names only narrows where the search starts.
@@ -411,7 +467,7 @@ async def plan_listing(
                 state, graph_provider, bound_user_key, org_id, source_ids_norm[0],
             )
             if refusal:
-                return False, refusal
+                return refusal == OUTSIDE_FILTERS_MESSAGE, refusal
             start = source_ids_norm[0]
         if start:
             # The start node bounds the search; its app may not be a touched one.
@@ -423,19 +479,30 @@ async def plan_listing(
             if info is None:
                 return False, SELECTION_OUTSIDE_MESSAGE
             parent_id, parent_type = start, info["nodeType"]
-    elif bound_user_key:
-        _, bounds = await resolve_request_scopes(graph_provider, bound_user_key, org_id, filters)
+    elif bound_user_key and carried:
+        _, all_bounds = await resolve_request_scopes(graph_provider, bound_user_key, org_id, filters)
+        # A scope an edition adds decides by ``admits`` alone: it names no sources to narrow by, so every listed row is
+        # checked against it below (``inside``) instead.
+        bounds = selection_scopes(all_bounds)
+        row_scoped = len(bounds) != len(all_bounds)
         if not use_connector_ids and bounds:
             use_connector_ids = sorted(bounds[0].connector_ids)
         for bound in bounds:
             use_connector_ids = [sid for sid in use_connector_ids if sid in bound.connector_ids]
-        if not use_connector_ids:
+        # Only row scopes (no selection naming sources): list every source the person reads; each row is checked below.
+        only_row_scopes = row_scoped and not bounds
+        if not use_connector_ids and not only_row_scopes:
             return True, _render_flat_text(KnowledgeHubNodesResponse(success=True, items=[]), query)
         # Sources a bound reaches only through some of its folders or files.
         partial_ids = {sid for sid in use_connector_ids if any(sid not in b.app_ids for b in bounds)}
         if partial_ids and not query and not flatten:
             # A root listing names sources, and a partly shared one lies
             # outside its own bound: list what the bound names instead.
+            from app.modules.agents.privacy.ledger import NAMED_STATE_KEY
+
+            # The copy below shares this set, so what the listing names reaches the request state.
+            if not isinstance(state.get(NAMED_STATE_KEY), set):
+                state[NAMED_STATE_KEY] = set()
             listing = await list_selected_nodes(
                 {**state, "filters": _bound_as_selection(filters)}, graph_provider, user_id, org_id,
                 cursor=cursor,
@@ -448,6 +515,9 @@ async def plan_listing(
         flattened: bool | None = True
     else:
         flattened = _wants_flat_listing(query, matched, wants_contents=wants_contents, single_source=single_source)
+    if flattened is False and row_scoped and not use_connector_ids:
+        # The root names only sources, which a row scope does not admit: list what is inside them.
+        flattened = True
     if flattened is False and wants_contents:
         # The root holds only sources: listed by record type it is empty.
         node_types = record_types = None
@@ -459,6 +529,13 @@ async def plan_listing(
         excluded_app_ids=excluded_app_ids(state),
         config_service=state.get("config_service"),
     )
+    # The turn's dates hold every record listed, in the service's query. A root listing names only the sources,
+    # which are not records: the dates are not theirs to meet.
+    root = flattened is False and parent_id is None
+    created_at, updated_at = (None, None) if root else records_only(*time_range_to_kh_filters(turn_window(state)))
+    dates = {
+        **({"created_at": created_at} if created_at else {}), **({"updated_at": updated_at} if updated_at else {}),
+    }
 
     async def fetch(service_page: int, service_limit: int, service_cursor: str | None = None) -> KnowledgeHubNodesResponse:
         return await service.get_nodes(
@@ -477,10 +554,11 @@ async def plan_listing(
             connector_ids=use_connector_ids or None,
             flattened=flattened,
             cursor=service_cursor,
+            **dates,
         )
 
     inside = None
-    if bound_user_key and (partial_ids or selection_search):
+    if bound_user_key and (partial_ids or selection_search or row_scoped):
         key = bound_user_key
 
         async def inside(ids: list[str]) -> set[str]:
@@ -490,6 +568,8 @@ async def plan_listing(
         fetch=fetch, inside=inside, query=query, note=note,
         in_selection=selection_search and parent_id is None,
         connector_ids=tuple(use_connector_ids),
+        dates=(created_at, updated_at) if dates else None,
+        root=root,
     )
 
 
@@ -515,6 +595,12 @@ async def execute_list_files(
     """
     if not state:
         return False, "Tool state not initialized."
+    # A cursor printed in a dated turn names its dates (the selection's too): one from other dates, or none, would
+    # resume a listing of another set.
+    try:
+        cursor = unwindowed_cursor(cursor, turn_window(state))
+    except ValueError as exc:
+        return False, str(exc)
 
     try:
         planned = await plan_listing(
@@ -552,21 +638,70 @@ async def execute_list_files(
             ):
                 # The cursor's own filters decide the page, so one issued for wider sources must not resume here.
                 return False, _NOT_THIS_LISTING_CURSOR
+            turn_dates = turn_window(state)
+            if (
+                cursor and turn_dates and response.success
+                and not cursor_page_held_to_dates(response, *time_range_to_kh_filters(turn_dates), root=planned.root)
+            ):
+                # Nor one issued outside the turn's dates, whatever this call would list.
+                return False, _NOT_THIS_LISTING_CURSOR
 
+        from app.agents.actions.knowledge_graph.ops.turn_people import (
+            ids_by_turn_people,
+            turn_people_clauses,
+        )
+        from app.modules.agents.context.named_sources import nameable_source_ids
+        from app.modules.agents.privacy.ledger import note_named
         from app.modules.agents.qna.chat_state import remember_record_ids
+        nameable = nameable_source_ids(state)
+        unnamed_sources = 0
+        if nameable is not None and response.items:
+            # A source the run may not name is left out, and counted.
+            kept = [
+                item for item in response.items
+                if getattr(item.nodeType, "value", str(item.nodeType)) != NodeType.APP.value or item.id in nameable
+            ]
+            unnamed_sources = len(response.items) - len(kept)
+            response.items = kept
+        people_filtered = turn_people_clauses(state) is not None
+        if people_filtered:
+            # The turn's people hold for each file; the folders and sources that lead to them stay.
+            # shortcut: they are applied to the page the hub read (page numbers up to 50, at most 200 rows), not
+            # pushed into get_nodes, so the hub's total counts files outside them: it is not shown, and a next
+            # page is offered as one that may hold more matches.
+            more_pages = bool(
+                (getattr(response, "total", None) or 0) > len(response.items or [])
+                or getattr(getattr(response, "pagination", None), "hasNext", False)
+            )
+            held = await ids_by_turn_people(state, graph_provider, org_id, [item.id for item in response.items or []])
+            response.items = [item for item in response.items or [] if held is None or item.id in held]
         fetchable = _record_ids_in_items(response.items)
         remember_record_ids(
             state,
             fetchable,
             names={item.id: item.name for item in response.items or []},
         )
+        # Containers are named too: folders' parents, record groups, collections, apps.
+        note_named(state, nodes=[item.id for item in response.items or [] if item.id and item.id not in fetchable])
         # The listing states only names, so that is all a citation to one quotes.
         cite_refs = await cite_listed_records(state, graph_provider, org_id, dict.fromkeys(fetchable, ""))
 
         from app.utils.chat_helpers import get_record_id_shortener_if_enabled
         record_id_shortener = get_record_id_shortener_if_enabled(state)
 
-        text = _render_flat_text(response, planned.query, record_id_shortener, cite_refs, page=page)
+        pagination = getattr(response, "pagination", None)
+        if pagination is not None and getattr(pagination, "nextCursor", None):
+            pagination.nextCursor = window_cursor(pagination.nextCursor, turn_window(state))
+        text = _render_flat_text(
+            response, planned.query, record_id_shortener, cite_refs, page=page,
+            more_matches=more_pages if people_filtered else None,
+        )
+        if unnamed_sources:
+            text = f"{text}\n{unnamed_sources_note(unnamed_sources)}"
+        completed = response.success and not (not response.items and getattr(response, "preparing", None) is True)
+        if planned.dates and completed and len(response.items or []) < 3:
+            # "No items" inside the dates is not "no items"; a failed or unfinished read looked at nothing.
+            text = f"{text}\n{TURN_DATES_NOTE}"
         return True, "\n".join(part for part in (planned.note, text, hint) if part)
 
     except Exception as exc:

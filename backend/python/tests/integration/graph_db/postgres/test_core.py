@@ -6,17 +6,21 @@ Needs a migrated database: PG_CORE_URL (a `pipeshub_connectors_login` DSN), PG_P
 from __future__ import annotations
 
 import asyncio
+import os
 import uuid
 from typing import TYPE_CHECKING
 
+import asyncpg
 import pytest
 
+import app.core.db.uow as uow
 from app.core.org_context import MissingOrgContext, SystemContextNotAllowed
-from app.services.graph_db.conditions import Cond
+from app.services.graph_db.conditions import Cond, EdgeSpec
 from app.services.graph_db.postgres.base import (
     TransactionClosed,
     TransactionOrgMismatch,
 )
+from tests.support import plan_gate
 
 if TYPE_CHECKING:
     from collections.abc import AsyncIterator
@@ -170,6 +174,11 @@ CALLS = [
     ("check_collection_has_document", ("things", "k"), {}),
     ("check_edge_exists", ("x", "y", "belongsTo"), {}),
     ("update_edge", ("things/x", "things/y", {"v": 1}, "belongsTo"), {}),
+    ("update_nodes_if", ("things", {"k": {"v": 1}}, [Cond("v", "is_null")]), {}),
+    ("delete_nodes_if", ("things", ["k"]), {}),
+    ("keys_with_edges", ("things", ["k"]), {}),
+    ("edge_neighbors", ("things", ["k"]), {"match": EdgeSpec()}),
+    ("list_node_collections", (), {}),
 ]
 
 
@@ -209,6 +218,42 @@ async def test_a_keyset_page_needs_a_key_order(pg_provider, orgs, org_ctx) -> No
         with pytest.raises(ValueError, match="after_key"):
             await pg_provider.get_documents_paginated("things", sort_field="v", after_key="k1", raise_on_error=True)
         assert [d["_key"] for d in await pg_provider.get_documents_paginated("things", sort_field="v")] == ["k2", "k1"]
+
+
+@pytest.mark.pg_table_lock           # analyses graph.nodes
+async def test_a_page_of_records_walks_the_key_order_and_stops_at_its_limit(pg_provider, pg_db, orgs, org_ctx, monkeypatch) -> None:
+    """A partial records index that leads with org_id alone is smaller than the primary key; given ``coll = 'records'`` the planner scanned it and
+    sorted every document of the org by id (a disk sort under OFFSET paging). The page must walk (org_id, coll, id) and stop at offset + limit."""
+    a, _ = orgs
+    n = 3000
+    with org_ctx(a):
+        await pg_provider.batch_upsert_nodes(
+            [{"_key": f"r{i:05d}", "orgId": a, "indexingStatus": "COMPLETED", "recordGroupId": f"g{i % 7}", "pad": "x" * 600} for i in range(n)], "records")
+        await pg_provider.batch_upsert_nodes([{"_key": f"t{i:05d}", "orgId": a} for i in range(8 * n)], "things")    # records are a minority, as in a live graph
+    con = await asyncpg.connect(os.environ["PG_ADMIN_URL"])
+    try:
+        await con.execute("ANALYZE graph.nodes")
+    finally:
+        await con.close()
+    sent: list[tuple[str, tuple]] = []
+    real = uow.Tx._run
+
+    async def run(self, op, sql, *args, internal=False):  # noqa: ANN202
+        if "pipeshub:graph.get_documents_paginated */" in (sql or ""):
+            sent.append((sql, args))
+        return await real(self, op, sql, *args, internal=internal)
+    monkeypatch.setattr(uow.Tx, "_run", run)
+    with org_ctx(a):
+        page = await pg_provider.get_documents_paginated("records", skip=200, limit=50, filters={"indexingStatus": "COMPLETED", "orgId": a}, raise_on_error=True)
+        assert [d["_key"] for d in page] == [f"r{i:05d}" for i in range(200, 250)]
+        sql, args = sent[-1]
+
+        async def explain(tx) -> str:
+            return await tx._con.fetchval("EXPLAIN (ANALYZE, BUFFERS, FORMAT JSON) " + sql, *args)
+        plan = await pg_db.run(explain, custom_plan=True)
+    assert not [x["Node Type"] for x in plan_gate.nodes(plan) if x["Node Type"] in ("Sort", "Incremental Sort")], plan
+    read = sum(s.get("Actual Rows", 0) for s in plan_gate.scans(plan, "nodes"))
+    assert read <= 250, (read, plan_gate.unkeyed(plan, "nodes", r"\bcoll = "))
 
 
 async def test_a_transaction_commits_or_rolls_back_as_a_whole(pg_provider, orgs, org_ctx) -> None:

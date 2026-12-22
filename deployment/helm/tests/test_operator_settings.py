@@ -53,7 +53,8 @@ IMAGE_LINE = re.compile(r"^\s+(?:-\s+)?image:\s*\"?([^\"\s]+)\"?\s*$", re.M)
 def compose_env(service: str) -> dict[str, str]:
     raw = yaml.safe_load(COMPOSE.read_text(encoding="utf-8"))["services"][service]["environment"]
     if isinstance(raw, list):
-        return dict(entry.split("=", 1) for entry in raw)
+        # A bare NAME passes the variable only when it is set: it carries no value to read here.
+        return dict(entry.split("=", 1) for entry in raw if "=" in entry)
     return {k: str(v) for k, v in raw.items()}
 
 
@@ -165,3 +166,23 @@ class HelmSettings(unittest.TestCase):
 
 if __name__ == "__main__":
     unittest.main()
+
+
+@unittest.skipUnless(shutil.which("helm"), "helm is not on PATH")
+class ConnectorSyncStaleWindow(unittest.TestCase):
+    """How long a connector may show "syncing" with no progress before another app pod repairs it."""
+
+    @classmethod
+    def setUpClass(cls) -> None:
+        subprocess.run(["helm", "dependency", "build", "."], cwd=CHART, check=True, capture_output=True, timeout=120)
+
+    def _app_env(self, *args: str) -> dict[str, Any]:
+        return container_env(workloads(helm(*VARIANTS["broker-dind"], *args))["ci-pipeshub-ai"], "pipeshub-ai")
+
+    def test_the_app_gets_the_30_minute_default(self) -> None:
+        self.assertEqual(self._app_env().get("CONNECTOR_SYNC_STALE_AFTER_SEC"), "1800")
+
+    def test_the_value_follows_the_setting(self) -> None:
+        env = self._app_env("--set", "config.connectorSyncStaleAfterSec=3600")
+        self.assertEqual(env.get("CONNECTOR_SYNC_STALE_AFTER_SEC"), "3600")
+

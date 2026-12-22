@@ -9,6 +9,9 @@ import { MaterialIcon } from '@/app/components/ui/MaterialIcon';
 import { ConnectorIcon } from '@/app/components/ui';
 import { WorkspaceRightPanel } from '@/app/(main)/workspace/components/workspace-right-panel';
 import { useToastStore } from '@/lib/store/toast-store';
+import { StoredSettingsBanner } from '@/app/components/stored-settings-banner';
+import { claimStoredSettingsError, type StoredSettingsErrorKind } from '@/lib/api/stored-settings-error';
+import { toastApiFailure } from '@/lib/api';
 import {
   useFeatureFlagsStore,
   selectActionsEnabled,
@@ -107,6 +110,8 @@ function PersonalActionsPageContent() {
   const [searchQuery, setSearchQuery] = useState('');
   const [debouncedCatalogSearch, setDebouncedCatalogSearch] = useState('');
   const [isLoading, setIsLoading] = useState(true);
+  // As on the team page: actions that cannot be read are one note, not a toast over "no actions match".
+  const [storedSettingsError, setStoredSettingsError] = useState<StoredSettingsErrorKind | null>(null);
   const [configureToolset, setConfigureToolset] = useState<BuilderSidebarToolset | null>(null);
   /** Adding a personal action of this type. */
   const [setupRow, setSetupRow] = useState<RegistryToolsetRow | null>(null);
@@ -119,6 +124,7 @@ function PersonalActionsPageContent() {
     typeListPage,
     setTypeListPage,
     typeListInstances,
+    typeListStoredSettingsError,
     typeListPagination,
     typeListFilterCounts,
     typeListLoading,
@@ -195,8 +201,12 @@ function PersonalActionsPageContent() {
       setMyToolsets(myRes);
       if (filterCounts) setCatalogTabCounts(filterCounts);
       else setCatalogTabCounts(null);
-    } catch {
-      addToast({ variant: 'error', title: t('workspace.actions.loadError') });
+      setStoredSettingsError(null);
+    } catch (error: unknown) {
+      const kind = claimStoredSettingsError(error);
+      setStoredSettingsError(kind);
+      if (kind) setMyToolsets([]);
+      else toastApiFailure(error, t('workspace.actions.loadError'));
     } finally {
       setIsLoading(false);
     }
@@ -420,6 +430,7 @@ function PersonalActionsPageContent() {
           scope="personal"
           registryRow={typeRegistryRow}
           instances={typeListInstances}
+          storedSettingsError={typeListStoredSettingsError}
           isLoading={typeListLoading}
           listRefreshing={typeListRefreshing}
           onBack={handleBackFromType}
@@ -502,11 +513,14 @@ function PersonalActionsPageContent() {
             : null
         }
         leadingSection={
-          <ApiActionsSection
-            manage={false}
-            searchQuery={searchQuery}
-            filter={API_ACTION_FILTER_BY_TAB[catalogTab]}
-          />
+          <>
+            <StoredSettingsBanner kind={storedSettingsError} />
+            <ApiActionsSection
+              manage={false}
+              searchQuery={searchQuery}
+              filter={API_ACTION_FILTER_BY_TAB[catalogTab]}
+            />
+          </>
         }
         itemsHeading={t('workspace.actions.appsHeading')}
         items={items}
@@ -515,7 +529,8 @@ function PersonalActionsPageContent() {
         onCardClick={handleCardClick}
         isLoading={isLoading}
         loadingLabel={t('workspace.actions.loading')}
-        emptyLabel={t('workspace.actions.empty')}
+        // The note above already says why the list is empty.
+        emptyLabel={storedSettingsError ? '' : t('workspace.actions.empty')}
       />
 
       {setupPanel}

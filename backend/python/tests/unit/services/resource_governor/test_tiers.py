@@ -104,9 +104,9 @@ def _service_reader(extension: str, mime_type: str) -> file_types.Tier | None:
 
 class TestReaderTier:
     @pytest.mark.parametrize(("reader", "raised_cells", "raised_extensions"), [
-        # In-process `classify` already is the labels' reader; the service reads 72 label pairs heavier.
+        # In-process `classify` already is the labels' reader; the service reads 76 label pairs heavier.
         (_in_process_reader, 0, set()),
-        (_service_reader, 72, _LIGHT_TEXT - {"htm"} | {"bash", "sh"}),
+        (_service_reader, 76, _LIGHT_TEXT - {"htm"} | {"bash", "markdown", "sh"}),
     ], ids=["in-process", "service"])
     def test_every_cell_is_heavy_exactly_when_its_labels_or_its_reader_are(
         self, reader, raised_cells: int, raised_extensions: set[str],

@@ -1,10 +1,10 @@
 'use client';
 
+import { CardGridSkeleton } from '@/app/components/data-display/page-skeletons';
 import { useMemo, useState, type ReactNode } from 'react';
 import { useTranslation } from 'react-i18next';
 import { Box, Flex, Heading, Text, TextField } from '@radix-ui/themes';
 import { MaterialIcon } from '@/app/components/ui/MaterialIcon';
-import { LottieLoader } from '@/app/components/ui/lottie-loader';
 import { useIsMobile } from '@/lib/hooks/use-is-mobile';
 import { lower } from '@/lib/utils/safe';
 import { pagePaddingX } from '@/app/components/ui/responsive';
@@ -39,6 +39,10 @@ interface McpServersLayoutProps {
   onEdit?: (instance: McpMyServerEntry) => void;
   onAdd: (template: McpServerTemplate) => void;
   footer?: ReactNode;
+  /** Notes under the header, such as why the list could not be read. */
+  notice?: ReactNode;
+  /** The list could not be read: no "no servers yet", which would claim there are none. */
+  listUnavailable?: boolean;
 }
 
 /** The servers this person has, with their status, then the catalog to discover more in. */
@@ -63,6 +67,8 @@ export function McpServersLayout({
   onEdit,
   onAdd,
   footer,
+  notice,
+  listUnavailable = false,
 }: McpServersLayoutProps) {
   const { t } = useTranslation();
   const isMobile = useIsMobile();
@@ -120,13 +126,13 @@ export function McpServersLayout({
         </Flex>
       </Flex>
 
+      {notice}
+
       {isLoading ? (
-        <Flex align="center" justify="center" style={{ width: '100%', flex: 1 }}>
-          <LottieLoader variant="loader" size={48} showLabel label={t('workspace.mcpServers.loading')} />
-        </Flex>
+        <CardGridSkeleton variant="mcp" count={16} minCardWidth={240} gap="3"  label={t('workspace.mcpServers.loading')} />
       ) : (
         <>
-          {instances.length === 0 ? (
+          {instances.length === 0 && listUnavailable ? null : instances.length === 0 ? (
             <Flex
               direction="column"
               align="center"

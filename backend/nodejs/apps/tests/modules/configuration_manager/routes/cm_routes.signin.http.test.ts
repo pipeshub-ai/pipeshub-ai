@@ -49,7 +49,7 @@ const chain = (result: unknown) => {
 };
 
 const session = (userId: string, role: 'admin' | 'member') =>
-  jwt.sign({ userId, orgId: ORG, email: `${userId}@example.invalid`, role, iat: now() - 3600 }, JWT_SECRET, { expiresIn: '3h' });
+  jwt.sign({ userId, orgId: ORG, email: `${userId}@example.invalid`, role, iat: now() - 3600, sst: (now() - 3600) * 1000 }, JWT_SECRET, { expiresIn: '3h' });
 
 const oauthAccess = (userId: string, scope: string) =>
   jwt.sign(
@@ -121,6 +121,11 @@ describe('Sign-in settings routes over HTTP with the real AuthMiddleware', funct
     const kv = {
       get: async (k: string) => store.get(k) ?? null,
       set: async (k: string, v: string) => { writes.push(k); store.set(k, v); },
+      // The secret-bearing settings are written by compare-and-set (updateConfig).
+      compareAndSet: async (k: string, expected: string | null, v: string) => {
+        if ((store.get(k) ?? null) !== expected) return false;
+        writes.push(k); store.set(k, v); return true;
+      },
       delete: async (k: string) => { writes.push(`delete ${k}`); store.delete(k); },
     };
 

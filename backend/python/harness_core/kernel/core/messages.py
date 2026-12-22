@@ -197,6 +197,9 @@ class UserMessage(BaseModel):
     # the per-call copy only. Layers read it instead of matching their own
     # header text, which a person's question could contain too.
     compacted_by: str | None = Field(default=None, exclude_if=lambda v: v is None)
+    # A resolved note's references (``harness_core.context.notes``), on the per-call copy only: a trace sink records
+    # these in place of the text, which the journal never holds either. Never serialised.
+    note_refs: tuple[str, ...] | None = Field(default=None, exclude=True)
 
 
 class ProviderState(BaseModel):
@@ -232,6 +235,9 @@ class AssistantMessage(BaseModel):
     # The context layer that shortened this message, on the per-call copy
     # only (see `UserMessage.compacted_by`).
     compacted_by: str | None = Field(default=None, exclude_if=lambda v: v is None)
+    # As `UserMessage.pinned`: no context layer drops, summarises or shortens it (an earlier turn's answer whose
+    # history has its own compaction rule). Left out of every dump when unset.
+    pinned: bool = Field(default=False, exclude_if=lambda v: not v)
 
     @field_validator("content", mode="before")
     @classmethod

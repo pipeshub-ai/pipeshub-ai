@@ -11,10 +11,12 @@ import { primaryHttpDocumentationUrl } from '@/app/(main)/agents/agent-builder/c
 import { EXTERNAL_LINKS } from '@/lib/constants/external-links';
 import { useBrand } from '@/lib/branding';
 import { ToolsetInstanceRowCard } from './toolset-instance-row-card';
-import { useIsMobile } from '@/lib/hooks/use-is-mobile';
+import { useIsBelowDesktop } from '@/lib/hooks/use-is-mobile';
 import { pagePaddingX } from '@/app/components/ui/responsive';
 import { MOBILE_PAGE_PADDING_TOP, PAGE_PADDING_TOP } from '@/app/(main)/workspace/components/settings-page-container';
 import { SegmentedTabs } from '@/app/components/ui/segmented-tabs';
+import { StoredSettingsBanner } from '@/app/components/stored-settings-banner';
+import type { StoredSettingsErrorKind } from '@/lib/api/stored-settings-error';
 
 export type ActionInstanceAuthTab = 'all' | 'authenticated' | 'not_authenticated';
 
@@ -61,6 +63,10 @@ export interface ActionTypeDetailsLayoutProps {
   instanceFilter?: ActionTypeInstanceFilter | null;
   /** Server-paginated instance list (type detail). */
   pagination?: ActionTypeDetailsPagination | null;
+  /** The stored instances cannot be read: the banner replaces the empty state, and nothing can be added over them. */
+  storedSettingsError?: StoredSettingsErrorKind | null;
+  /** Admin: the banner's "Replace stored settings" (opens the add form in replace mode). */
+  onReplaceStoredSettings?: () => void;
 }
 
 export function ActionTypeDetailsLayout({
@@ -79,8 +85,10 @@ export function ActionTypeDetailsLayout({
   canManageInstance,
   instanceFilter,
   pagination = null,
+  storedSettingsError = null,
+  onReplaceStoredSettings,
 }: ActionTypeDetailsLayoutProps) {
-  const isMobile = useIsMobile();
+  const isMobile = useIsBelowDesktop();
   const { t } = useTranslation();
   const brand = useBrand();
   const scopeBackLabel =
@@ -253,7 +261,13 @@ export function ActionTypeDetailsLayout({
             </Text>
           </button>
           {onAddInstance ? (
-            <Button variant="solid" size="2" onClick={onAddInstance} style={{ cursor: 'pointer' }}>
+            <Button
+              variant="solid"
+              size="2"
+              onClick={onAddInstance}
+              disabled={storedSettingsError === 'unreadable'}
+              style={{ cursor: 'pointer' }}
+            >
               <MaterialIcon name="add" size={16} color="white" />
               {addInstanceLabel ?? t('workspace.actions.typeDetail.addInstance')}
             </Button>
@@ -282,7 +296,9 @@ export function ActionTypeDetailsLayout({
         </Flex>
       ) : null}
 
-      {isLoading && instances.length === 0 ? (
+      {storedSettingsError ? (
+        <StoredSettingsBanner kind={storedSettingsError} onReplace={onReplaceStoredSettings} />
+      ) : isLoading && instances.length === 0 ? (
         <Flex align="center" justify="center" gap="3" style={{ paddingTop: 80 }}>
           <Spinner size="2" style={{ color: 'var(--gray-11)' }} />
           <Text size="2" style={{ color: 'var(--gray-11)' }}>

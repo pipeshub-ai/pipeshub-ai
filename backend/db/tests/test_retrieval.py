@@ -251,17 +251,53 @@ def test_vrid_orgs_names_the_orgs_holding_a_vrid_for_the_indexing_role_only(rdb)
             c.execute(q, ([a],))                                          # no other service can read across orgs
 
 
-def test_the_connectors_role_has_no_privilege_on_the_vector_tables_but_reads_the_catalog(rdb):
+CONNECTORS_GRANTS = sorted([*((f"retrieval.{t}", p) for t in ("points", "point_text", "postings") for p in ("SELECT", "DELETE")),
+                           ("retrieval.points", "UPDATE"),                                  # the delete's row lock (FOR UPDATE) needs it
+                           ("retrieval.point_groups", "SELECT"), ("retrieval.group_members", "SELECT"),
+                           ("retrieval.point_tombstones", "SELECT"), ("retrieval.point_tombstones", "INSERT"),
+                           ("retrieval.lexical_df_delta", "INSERT"), ("retrieval.lexical_term_delta", "INSERT")])
+
+
+def test_the_connectors_role_reads_and_deletes_its_orgs_points_for_the_cleanup_sweeps_and_inserts_none(rdb):
+    """The orphan-point sweep and the org purge run in the connectors service: they scroll an org's points and delete them in the shape
+    of writes.delete_batch. It holds nothing else on the vector tables, and row security keeps it to its org."""
     cluster, name = rdb
     with cluster.admin(name) as c:
         tables = [r[0] for r in c.execute("SELECT format('%I.%I', schemaname, tablename) FROM pg_tables WHERE schemaname = 'retrieval'")]
-        held = [(t, p) for t in tables for p in ("SELECT", "INSERT", "UPDATE", "DELETE")
-                if c.execute("SELECT has_table_privilege('pipeshub_connectors', %s, %s)", (t, p)).fetchone()[0]]
-    assert held == []
-    with connect_as(cluster, name, "pipeshub_connectors_login") as c, uow(c, "pipeshub_connectors", ORG_A):
-        c.execute("SELECT * FROM retrieval.collection_list()").fetchall()                  # the health check
-        with pytest.raises(pg.InsufficientPrivilege):
-            c.execute("SELECT count(*) FROM retrieval.points")
+        held = sorted((t, p) for t in tables for p in ("SELECT", "INSERT", "UPDATE", "DELETE")
+                      if c.execute("SELECT has_table_privilege('pipeshub_connectors', %s, %s)", (t, p)).fetchone()[0])
+    assert held == CONNECTORS_GRANTS
+    adopt(cluster, name, ORG_A)
+    adopt(cluster, name, ORG_B)
+    a, a2, b = ("c0000000-0000-0000-0000-00000000000a", "c0000000-0000-0000-0000-0000000000a2", "c0000000-0000-0000-0000-00000000000b")
+    with connect_as(cluster, name, "pipeshub_indexing_login") as c:
+        with uow(c, "pipeshub_indexing", ORG_A):
+            put(c, ORG_A, a)
+            put(c, ORG_A, a2)
+        with uow(c, "pipeshub_indexing", ORG_B):
+            put(c, ORG_B, b)
+    with connect_as(cluster, name, "pipeshub_connectors_login") as c:
+        with uow(c, "pipeshub_connectors", ORG_A):
+            c.execute("SELECT * FROM retrieval.collection_list()").fetchall()              # the health check
+            rows = c.execute("SELECT p.point_sk, p.point_id::text FROM retrieval.points p LEFT JOIN retrieval.point_text x USING (org_id, point_sk) "
+                             "LEFT JOIN retrieval.point_groups g ON g.org_id = p.org_id AND g.collection_id = p.collection_id AND g.group_key = p.group_key "
+                             "WHERE NOT EXISTS (SELECT 1 FROM retrieval.point_tombstones t WHERE t.org_id = p.org_id AND t.point_sk = p.point_sk) "
+                             "ORDER BY p.point_sk FOR UPDATE OF p").fetchall()
+            assert sorted(r[1] for r in rows) == [a, a2]                                   # its org's points only
+            sk = {pid: s for s, pid in rows}
+            assert c.execute("DELETE FROM retrieval.points WHERE org_id = %s AND point_sk = %s", (ORG_A, sk[a])).rowcount == 1
+            c.execute("DELETE FROM retrieval.point_text WHERE org_id = %s AND point_sk = %s", (ORG_A, sk[a]))
+            c.execute("DELETE FROM retrieval.postings WHERE org_id = %s AND point_sk = %s", (ORG_A, sk[a]))
+            c.execute("INSERT INTO retrieval.point_tombstones (org_id, point_sk) VALUES (%s, %s)", (ORG_A, sk[a2]))   # HNSW safe mode
+            c.execute("INSERT INTO retrieval.lexical_df_delta (org_id, collection_id, space_id, term, d) VALUES (%s, 1, 1, -1, -1)", (ORG_A,))
+            assert c.execute("DELETE FROM retrieval.points WHERE org_id = %s", (ORG_B,)).rowcount == 0          # another org: not seen
+        with uow(c, "pipeshub_connectors", ORG_A), pytest.raises(pg.InsufficientPrivilege):
+            put(c, ORG_A, "c0000000-0000-0000-0000-0000000000a3")                           # writes no point
+        with uow(c, "pipeshub_connectors", ORG_A), pytest.raises(pg.InsufficientPrivilege):
+            c.execute("INSERT INTO retrieval.point_text (org_id, point_sk, payload) VALUES (%s, 1, '{}')", (ORG_A,))
+    with cluster.admin(name) as c:
+        assert c.execute("SELECT org_id, point_id::text FROM retrieval.points WHERE point_id IN (%s, %s, %s) ORDER BY 1",
+                         (a, a2, b)).fetchall() == [(ORG_A, a2), (ORG_B, b)]
 
 
 def test_the_collection_stamp_is_set_once_and_read_by_every_service(rdb):
@@ -488,23 +524,25 @@ def test_a_fold_keeps_no_frequency_row_for_a_term_that_has_no_postings_left(rdb)
 
 def bm25_reference(cluster, name, org, terms, weights, groups=None, leg=10) -> list[tuple[int, float]]:
     """The exhaustive answer, computed here from the rows: every posting of every query term summed per point, the points whose group is in
-    ``groups`` (None: all), best first and the older point first on a tie."""
+    ``groups`` (None: all), best first and the lower point id first on a tie."""
     import math
 
     with cluster.admin(name) as c:
         n = c.execute("SELECT coalesce(sum(n_points), 0) FROM retrieval.collection_stats WHERE org_id = %s", (org,)).fetchone()[0] + \
             c.execute("SELECT coalesce(sum(d), 0) FROM retrieval.lexical_df_delta WHERE org_id = %s AND term = -1", (org,)).fetchone()[0]
-        rows = c.execute("SELECT q.term, q.point_sk, q.w, p.group_key FROM retrieval.postings q JOIN retrieval.points p USING (org_id, point_sk) "
+        rows = c.execute("SELECT q.term, q.point_sk, q.w, p.group_key, p.point_id FROM retrieval.postings q JOIN retrieval.points p USING (org_id, point_sk) "
                          "WHERE q.org_id = %s AND q.term = ANY(%s)", (org, list(terms))).fetchall()
     df: dict[int, int] = {}
     for t, *_ in rows:
         df[t] = df.get(t, 0) + 1
     score: dict[int, float] = {}
-    for t, sk, w, g in rows:
+    ids: dict[int, object] = {}
+    for t, sk, w, g, point_id in rows:
         if groups is None or g in groups:
             f = sum(qw for qt, qw in zip(terms, weights, strict=True) if qt == t) * (math.log(max(n, df[t]) + 1) - math.log(df[t] + 0.5))
             score[sk] = score.get(sk, 0.0) + f * w
-    return sorted(score.items(), key=lambda kv: (-kv[1], kv[0]))[:leg]
+            ids[sk] = point_id
+    return sorted(score.items(), key=lambda kv: (-kv[1], ids[kv[0]]))[:leg]
 
 
 def corpus(c, org: str, points: int = 400) -> list[int]:
@@ -596,14 +634,14 @@ def test_a_large_collection_is_answered_exactly_by_pruning_and_by_scoring_narrow
     check_against_reference(cluster, name, ORG_A, queries[:1], (((None, None, None, None), None), ((None, None, None, ["g0", "g1"]), {"g0", "g1"})), (10,))
 
 
-def postings_scanned(cluster, name, org, terms, arms=(None, None, None, None)) -> tuple[list, int]:
-    """A search's answer (leg 10; the whole org unless ``arms`` are given) and the rows its scans of the postings returned, table and index.
+def postings_scanned(cluster, name, org, terms, arms=(None, None, None, None), leg: int = 10) -> tuple[list, int]:
+    """A search's answer (leg 10 unless ``leg`` is given; the whole org unless ``arms`` are given) and the rows its scans of the postings returned, table and index.
     Sequential scans are off: on a collection this small the planner may read a term's postings by scanning the whole table, which says
     nothing about the rows the search asks for (a large one reads them by index)."""
     with connect_as(cluster, name, "pipeshub_query_login") as c, uow(c, "pipeshub_query", org):
         c.execute("SET LOCAL enable_seqscan = off")
         got = c.execute("SELECT point_sk, score FROM retrieval.search_sparse(1::smallint, %s::bigint[], %s::real[], %s::text[], %s::text[], %s::text[], "
-                        "%s::text[], NULL, 10)", (list(terms), [1.0] * len(terms), *arms)).fetchall()
+                        "%s::text[], NULL, %s)", (list(terms), [1.0] * len(terms), *arms, leg)).fetchall()
         read = c.execute("SELECT sum(pg_stat_get_xact_tuples_returned(c.oid))::int FROM pg_class c "
                          "WHERE c.relnamespace = 'retrieval'::regnamespace AND c.relname LIKE 'postings%%'").fetchone()[0]
         return got, read
@@ -801,18 +839,25 @@ def searched_and_probed(cluster, name, org) -> tuple[list, int]:
 
 
 def test_a_full_answer_in_final_order_ends_the_search_and_a_narrowing_that_admits_nothing_answers_nothing(rdb):
-    """No term left out: the candidates come in the answer's order, ties by point, so the first p_leg that pass are the answer and the
-    search stops there instead of checking every tied candidate; a tombstoned first candidate (its posting still there) is skipped."""
+    """No term left out: the candidates come best score first, so once p_leg of them pass, a candidate that scores below the last of them
+    ends the search instead of checking the rest. One that scores the same may still enter (a lower point id), so a tie at the cut is
+    checked in full, and the lowest id of it is the answer; a tombstoned point (its posting still there) is skipped."""
     cluster, name = rdb
     adopt(cluster, name, ORG_A)
     sks = tied_corpus(cluster, name, ORG_A, 3000)
+    by_id = [sk for _, sk in sorted(zip(ids_of(cluster, name, ORG_A, sks), sks, strict=True))]
     got, probed = searched_and_probed(cluster, name, ORG_A)
-    assert got == [(sks[0],)] and probed < 50                       # one window of candidates checked, not 3,000
+    assert got == [(by_id[0],)] and probed == 128 + 3000             # every score ties: the first pass's 128 do not decide, then each once
     assert search(cluster, name, ORG_A, (9,), must=["nobody"], leg=1) == []
     with cluster.admin(name) as c:
-        c.execute("INSERT INTO retrieval.point_tombstones (org_id, point_sk) VALUES (%s, %s)", (ORG_A, sks[0]))
+        c.execute("INSERT INTO retrieval.point_tombstones (org_id, point_sk) VALUES (%s, %s)", (ORG_A, by_id[0]))
+    got, _ = searched_and_probed(cluster, name, ORG_A)
+    assert got == [(by_id[1],)]                                     # the next live point by id
+    with connect_as(cluster, name, "pipeshub_indexing_login") as c, uow(c, "pipeshub_indexing", ORG_A):
+        c.execute("UPDATE retrieval.postings SET w = 2.0 - point_sk * 1e-5 WHERE org_id = %s", (ORG_A,))     # no two scores alike now
     got, probed = searched_and_probed(cluster, name, ORG_A)
-    assert got == [(sks[1],)] and probed < 50                       # the next live point, still from the first window
+    best = next(sk for sk in sks if sk != by_id[0])
+    assert got == [(best,)] and probed < 50                         # the best live score, from the first window: not 3,000 checked
 
 
 def test_a_search_that_admits_nothing_reads_its_candidates_in_windows_of_bounded_size(rdb):
@@ -980,6 +1025,106 @@ def test_the_lexical_search_goes_over_every_point_exactly_when_the_best_ones_may
     assert [r[0] for r in search(cluster, name, ORG_A, (5,), leg=points)] == sks                      # whole org: best first, in one pass
 
 
+def falling_ids(n: int) -> list[str]:
+    """Point ids that fall as the write order rises: the last point written has the lowest id, so a tie broken by point_sk (the write
+    order) keeps the highest ids and one broken by point id the lowest."""
+    return [f"{n - i:08x}-0000-4000-8000-000000000000" for i in range(n)]
+
+
+def ids_of(cluster, name, org, sks) -> list[str]:
+    with cluster.admin(name) as c:
+        by_sk = dict(c.execute("SELECT point_sk, point_id::text FROM retrieval.points WHERE org_id = %s AND point_sk = ANY(%s)", (org, list(sks))))
+    return [by_sk[sk] for sk in sks]
+
+
+@pytest.mark.parametrize("arms", [(None, None, None, None), (None, None, None, ["gt"])], ids=["summed", "scored-directly"])
+def test_a_tie_cut_by_the_leg_keeps_the_lowest_point_ids_whatever_order_they_were_written_in(rdb, arms):
+    """Two better points, then 700 tied ones written in falling id order. The leg cuts inside the tie, also where the tie is wider than the
+    first pass (128 rows per row of the leg): the answer is the better two and then the lowest ids of the tie, the reference's, both when
+    every posting is summed and when the points the arms admit are scored directly."""
+    cluster, name = rdb
+    adopt(cluster, name, ORG_A)
+    with connect_as(cluster, name, "pipeshub_indexing_login") as c, uow(c, "pipeshub_indexing", ORG_A):
+        for i in range(2):
+            write_terms(c, ORG_A, f"f0000000-0000-4000-8000-00000000000{i}", "gt", {5: 2.0})
+        for point_id in falling_ids(700):
+            write_terms(c, ORG_A, point_id, "gt", {5: 1.0})
+        delta(c, ORG_A, 702)
+    ties = sorted(falling_ids(700))
+    for leg in (1, 2, 3, 7, 702):                       # 3 and 7: one and five rows of the tie, out of 700, past a first pass of 384 and 896
+        got = search(cluster, name, ORG_A, (5,), arms=arms, leg=leg)
+        want = bm25_reference(cluster, name, ORG_A, (5,), [1.0], None, leg)
+        assert [r[0] for r in got] == [r[0] for r in want], leg
+        assert ids_of(cluster, name, ORG_A, [r[0] for r in got])[2:] == ties[:max(leg - 2, 0)], leg
+
+
+def test_a_tie_cut_by_the_leg_in_a_large_collection_keeps_the_lowest_point_ids_when_terms_are_left_out(rdb):
+    """Over 200,000 postings, so the common terms stay out of the candidates: 600 points tied at the top (the same postings), written in
+    falling id order. Legs of 1 and 3 cut inside the tie, which is wider than their first pass (128 and 384 rows): the answer is the lowest
+    ids of the tie, the reference's, and the search still reads far fewer postings than the query's terms hold."""
+    cluster, name = rdb
+    adopt(cluster, name, ORG_A)
+    big_corpus(cluster, name, ORG_A)
+    with connect_as(cluster, name, "pipeshub_indexing_login") as c, uow(c, "pipeshub_indexing", ORG_A):
+        for point_id in falling_ids(600):
+            write_terms(c, ORG_A, point_id, "gt", {1: 2.0, 7: 50.0})
+        delta(c, ORG_A, 600)
+    terms = (1, 2, 3, 4, 5, 6, 7)
+    ties = sorted(falling_ids(600))
+    for leg in (1, 3, 10):
+        got, read = postings_scanned(cluster, name, ORG_A, terms, leg=leg)
+        want = bm25_reference(cluster, name, ORG_A, terms, [1.0] * 7, None, leg)
+        assert [r[0] for r in got] == [r[0] for r in want], leg
+        assert ids_of(cluster, name, ORG_A, [r[0] for r in got]) == ties[:leg], leg
+        assert read < 20_000, (leg, read)                # of over 216,000: the tie is read in full, the common terms are not
+
+
+def test_choosing_the_path_reads_a_wide_arms_groups_only_until_it_admits_too_many_points(rdb):
+    """A reader whose arm holds 100,000 groups of one point each among 2,000,000 membership rows, the other arms empty as the service sends
+    them: choosing the path counts the arm's points only up to the most the direct path takes (100,000 / 20 terms = 5,000). Under one
+    UNION ALL of the arms the count read every key of the arm (a bitmap) before its limit applied. The answer is the reference's."""
+    cluster, name = rdb
+    adopt(cluster, name, ORG_A)
+    with cluster.admin(name) as c:
+        c.execute("INSERT INTO retrieval.points (org_id, collection_id, space_id, point_id, group_key, embedding, embedding_dim, lex_terms) "
+                  "SELECT %s, 1, 1, md5('wide' || i)::uuid, 'w' || i, %s::ext.halfvec, 4, '{}' FROM generate_series(1, 100000) i", (ORG_A, VEC))
+        c.execute("INSERT INTO retrieval.postings (org_id, collection_id, space_id, term, point_sk, w) "
+                  "SELECT org_id, 1, 1, 1 + point_sk %% 20, point_sk, 0.5 + (point_sk %% 13) * 0.1 FROM retrieval.points "
+                  "WHERE org_id = %s AND point_sk %% 3 = 0", (ORG_A,))
+        c.execute("INSERT INTO retrieval.group_members SELECT %s, 1, CASE WHEN i %% 20 = 0 THEN 'w' || i / 20 ELSE 'o' || i END, 1, "
+                  "CASE WHEN i %% 20 = 0 THEN 'wide' ELSE 'm' || (i %% 3) END FROM generate_series(1, 2000000) i", (ORG_A,))
+        delta(c, ORG_A, 100000)
+        c.execute("ANALYZE retrieval.points, retrieval.postings, retrieval.group_members")      # not vacuumed: as after a load
+    terms = tuple(range(1, 21))
+    with connect_as(cluster, name, "pipeshub_query_login") as c, uow(c, "pipeshub_query", ORG_A):
+        got = c.execute("SELECT point_sk, score FROM retrieval.search_sparse(1::smallint, %s::bigint[], %s::real[], '{wide}', '{}', '{}', '{}', "
+                        "NULL, 10)", (list(terms), [1.0] * 20)).fetchall()
+        read = c.execute("SELECT sum(pg_stat_get_xact_tuples_returned(c.oid))::int FROM pg_class c WHERE c.relkind = 'i' "
+                         "AND c.relnamespace = 'retrieval'::regnamespace AND c.relname LIKE 'group_members%%'").fetchone()[0]     # keys read by index
+    want = bm25_reference(cluster, name, ORG_A, terms, [1.0] * 20, {f"w{i}" for i in range(1, 100001)}, 10)
+    assert [r[0] for r in got] == [r[0] for r in want]
+    assert [r[1] for r in got] == pytest.approx([r[1] for r in want], rel=1e-5, abs=1e-6)
+    assert read < 10_000                                    # 5,001 keys to count, a probe per candidate after; the whole arm is 100,000
+
+
+def test_downgrading_the_arm_by_arm_count_restores_the_previous_search_and_an_upgrade_brings_it_back(rdb):
+    cluster, name = rdb
+    url = cluster.url(name, "pipeshub_migrate")
+
+    def arm_by_arm() -> tuple:
+        with cluster.admin(name) as a:
+            return (a.execute(f"SELECT prosrc LIKE '%%FOR v_i IN 1..3 LOOP%%' FROM pg_proc WHERE oid = '{SPARSE}'::regprocedure").fetchone()[0],
+                    a.execute(f"SELECT count(*) FROM kernel.function_registry WHERE proc = '{SPARSE}'::regprocedure").fetchone()[0])
+
+    assert arm_by_arm() == (True, 1)
+    r = run_migrate(url, "downgrade", "retrieval_0010", PG_MIGRATE_ALLOW_DOWNGRADE="1")
+    assert r.returncode == 0, r.stdout
+    assert arm_by_arm() == (False, 1)
+    r = run_migrate(url)
+    assert r.returncode == 0, r.stdout
+    assert arm_by_arm() == (True, 1)
+
+
 SPARSE = "retrieval.search_sparse(smallint, bigint[], real[], text[], text[], text[], text[], text[], int)"
 
 
@@ -1010,6 +1155,38 @@ def test_downgrading_the_cheaper_lexical_search_keeps_the_function_and_an_upgrad
     assert [r[0] for r in search(cluster, name, ORG_A, (5,))] == [sk]                  # the query role can still call it
 
 
+def test_downgrading_the_tie_order_restores_the_previous_search_and_an_upgrade_brings_it_back(rdb):
+    """retrieval_0012 replaces the lexical search's body: a downgrade puts the one before it back (retrieval_0011's: ties broken by point_sk,
+    the reader's points counted arm by arm), with its registry row and grants and no catalog violation, and an upgrade from there installs
+    the point id order again."""
+    cluster, name = rdb
+    url = cluster.url(name, "pipeshub_migrate")
+
+    def state() -> tuple:
+        with cluster.admin(name) as a:
+            return (a.execute("SELECT count(*) FROM pg_proc WHERE pronamespace = 'retrieval'::regnamespace AND proname = 'search_sparse'").fetchone()[0],
+                    a.execute(f"SELECT count(*) FROM kernel.function_registry WHERE proc = '{SPARSE}'::regprocedure").fetchone()[0],
+                    a.execute(f"SELECT prosrc LIKE '%%v_pids%%' FROM pg_proc WHERE oid = '{SPARSE}'::regprocedure").fetchone()[0],
+                    a.execute(f"SELECT prosrc LIKE '%%FOR v_i IN 1..3 LOOP%%' FROM pg_proc WHERE oid = '{SPARSE}'::regprocedure").fetchone()[0],
+                    a.execute(f"SELECT has_function_privilege('pipeshub_query', '{SPARSE}', 'EXECUTE')").fetchone()[0],
+                    a.execute("SELECT count(*) FROM kernel.rls_violations").fetchone()[0])
+
+    adopt(cluster, name, ORG_A)
+    with connect_as(cluster, name, "pipeshub_indexing_login") as c, uow(c, "pipeshub_indexing", ORG_A):
+        sks = [write_terms(c, ORG_A, point_id, "g1", {5: 1.0}) for point_id in falling_ids(3)]
+        delta(c, ORG_A, 3)
+    assert state() == (1, 1, True, True, True, 0)
+    assert [r[0] for r in search(cluster, name, ORG_A, (5,), leg=1)] == [sks[-1]]          # the lowest id, written last
+    r = run_migrate(url, "downgrade", "retrieval_0011", PG_MIGRATE_ALLOW_DOWNGRADE="1")
+    assert r.returncode == 0, r.stdout
+    assert state() == (1, 1, False, True, True, 0)
+    assert [r[0] for r in search(cluster, name, ORG_A, (5,), leg=1)] == [sks[0]]           # retrieval_0011: the first written
+    r = run_migrate(url)
+    assert r.returncode == 0, r.stdout
+    assert state() == (1, 1, True, True, True, 0)
+    assert [r[0] for r in search(cluster, name, ORG_A, (5,), leg=1)] == [sks[-1]]
+
+
 def test_a_space_check_is_written_and_read_by_its_own_org_only_and_the_lock_classes_are_registered(rdb):
     cluster, name = rdb
     adopt(cluster, name, ORG_A)
@@ -1028,7 +1205,7 @@ def test_a_space_check_is_written_and_read_by_its_own_org_only_and_the_lock_clas
     with connect_as(cluster, name, "pipeshub_node_login") as c, uow(c, "pipeshub_node", ORG_A), pytest.raises(pg.InsufficientPrivilege):
         c.execute("SELECT 1 FROM retrieval.space_checks")
     with cluster.admin(name) as c:
-        assert {r[0] for r in c.execute("SELECT class_id FROM kernel.lock_keys")} >= {7361, 7362, 7363, 7366, 7370}
+        assert {r[0] for r in c.execute("SELECT class_id FROM kernel.lock_keys")} >= {7361, 7362, 7363, 7366, 7367, 7370}
 
 
 def test_an_upgrade_without_pgvector_stops_with_a_message_and_changes_nothing(db):

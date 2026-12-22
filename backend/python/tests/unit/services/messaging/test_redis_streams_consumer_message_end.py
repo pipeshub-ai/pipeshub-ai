@@ -4,6 +4,7 @@ Each row drives one delivery through the real loop or PEL drain, with a mocked R
 """
 
 import asyncio
+import contextlib
 import json
 import logging
 from collections.abc import Awaitable, Callable, Iterator
@@ -18,6 +19,7 @@ from app.services.messaging.config import RedisStreamsConfig, StreamMessage
 from app.services.messaging.redis_streams.consumer import RedisStreamsConsumer
 from app.utils.logger import log_record_fields
 from app.utils.structured_logging import DefaultLoggingProvider
+from tests.support.log_capture import assert_not_logged
 
 LOGGER = "test.p8.redis_consumer"
 TOPIC = "entity-events"
@@ -173,9 +175,22 @@ class TestNewReads:
         assert end["size_bytes"] == len(value)
         assert all(SEEDED not in r.getMessage() for r in caplog.records)
 
-    async def test_not_an_object_is_retried_as_before(self, caplog) -> None:
-        await _deliver(_consumer(_handler()), ("1-0", {"value": "[1, 2]"}))
-        assert _row(_one_end(caplog)) == ("failure", "retry", "unparseable", 1, logging.WARNING)
+    # A list encoded twice decodes to a list too.
+    @pytest.mark.parametrize("value", ["[1, 2]", "[]", "42", "0", "true", "false", json.dumps("[1]"), json.dumps([SEEDED])])
+    async def test_json_that_is_not_an_object_is_dead_lettered_on_the_first_delivery(self, caplog, value) -> None:
+        tracker, handler = _Tracker(), _handler()
+        c = _consumer(handler, retry_manager=tracker)
+        await _deliver(c, ("1-0", {"value": value}))
+        end = _one_end(caplog)
+        assert _row(end) == ("failure", "dead_letter", "unparseable", 1, logging.ERROR)
+        assert end["size_bytes"] == len(value) and "error_class" not in end
+        c.redis.xack.assert_awaited_once_with(TOPIC, "g", "1-0")
+        assert tracker.counts == {} and handler.calls == []
+        assert_not_logged(caplog.records, SEEDED)
+
+    async def test_no_handler_is_reported_before_the_shape_of_the_value(self, caplog) -> None:
+        await _deliver(_consumer(None, _Tracker()), ("1-0", {"value": "[1, 2]"}))
+        assert _row(_one_end(caplog)) == ("failure", "dead_letter", "no_handler", 1, logging.ERROR)
 
     async def test_rejected_envelope_shows_the_claimed_org_and_its_code(self, caplog) -> None:
         body = envelope.sign(KEY, TOPIC, {"orgId": "org_a"}, CTX, event_type="orgUpdated")
@@ -310,3 +325,43 @@ class TestPendingEntries:
         await _drain(c, claimed=[("1-0", _signed())])
         end = _one_end(caplog)
         assert (end["disposition"], end["reason"]) == ("retry", "exception")
+
+
+    async def test_a_message_given_up_on_keeps_its_error_when_the_cleanup_is_cancelled(self, caplog) -> None:
+        # The ack took it: a cancellation while its retry count is cleared must not leave it without the ERROR.
+        tracker = _Tracker({"1-0": 3})
+        tracker.clear = AsyncMock(side_effect=asyncio.CancelledError())
+        c = _consumer(_handler(), retry_manager=tracker)
+        with contextlib.suppress(asyncio.CancelledError):
+            await _drain(c, claimed=[("1-0", _signed())])
+        end = _one_end(caplog)
+        assert (end["disposition"], end["reason"], end["level"]) == ("dead_letter", "attempts_exhausted", logging.ERROR)
+
+
+class TestConsumedEvent:
+    """Each delivery is also announced as ``message.consumed`` (see message_log)."""
+
+    async def test_a_delivery_is_announced_with_the_lag_its_entry_id_gives(self) -> None:
+        import time
+
+        from tests.support.platform_event_capture import event_calls
+
+        entry_id = f"{int(time.time() * 1000) - 3000}-0"
+        with event_calls("message.consumed") as consumed:
+            await _deliver(_consumer(_handler()), (entry_id, _signed(event_type="newRecord")))
+
+        facts = consumed.call_args.kwargs
+        assert consumed.call_count == 1
+        assert (facts["broker"], facts["topic"], facts["message_type"], facts["outcome"]) == ("redis", TOPIC, "newRecord", "success")
+        assert 3000 <= facts["lag_ms"] < 60_000 and facts["duration_seconds"] >= 0
+        assert set(facts) == {"broker", "topic", "message_type", "outcome", "duration_seconds", "lag_ms"}
+
+    async def test_an_unreadable_entry_has_an_unknown_type_and_is_not_a_success(self) -> None:
+        from tests.support.platform_event_capture import event_calls
+
+        with event_calls("message.consumed") as consumed:
+            await _deliver(_consumer(_handler()), ("1-0", {"value": "{not json " + SEEDED}))
+
+        facts = consumed.call_args.kwargs
+        assert facts["message_type"] == "unknown" and facts["outcome"] != "success"
+        assert SEEDED not in repr(facts)

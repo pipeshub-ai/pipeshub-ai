@@ -342,7 +342,7 @@ class TestSideBySideStatements:
 
     def test_a_part_that_loses_words_keeps_the_table_whole(self, monkeypatch: pytest.MonkeyPatch) -> None:
         # A part whose grid holds under 90% of the words in its box would drop text the whole table kept.
-        monkeypatch.setattr(opencv_layout_analyzer, "_reextract_grid_for_bbox", lambda *_a: [["Cash", "1"], ["Total", "2"]])
+        monkeypatch.setattr(opencv_layout_analyzer, "_reextract_grid_and_spans", lambda *_a: ([["Cash", "1"], ["Total", "2"]], None))
         tables = [r for r in _split(right_top=153, right_step=12.5) if r.type == LayoutRegionType.TABLE]
         assert [r.table_grid for r in tables] == [[["x", "y"]]]
 

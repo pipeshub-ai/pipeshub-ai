@@ -40,6 +40,7 @@ _SHARE_ROLES = {"OWNER", "ORGANIZER"}
 USERS: dict[str, dict[str, Any]] = {
     "alice": {"userId": "u-alice", "orgId": "org-1", "email": "alice@acme.test"},
     "bob": {"userId": "u-bob", "orgId": "org-1", "email": "bob@acme.test"},
+    "carol": {"userId": "u-carol", "orgId": "org-1", "email": "carol@acme.test"},
     "mallory": {"userId": "u-mallory", "orgId": "org-2", "email": "mallory@evil.test"},
 }
 
@@ -89,6 +90,11 @@ class InMemoryGraph:
     def add_edge(self, collection: str, edge: dict[str, Any]) -> None:
         self.edges.setdefault(collection, []).append(copy.deepcopy(edge))
 
+    def add_apps(self, *keys: str, org_id: str = "org-1") -> None:
+        """The org's connectors or collections, by key: a knowledge source an agent is given must be one."""
+        for key in keys:
+            self.add_node("apps", {"_key": key, "orgId": org_id})
+
     def add_agent(self, key: str, owner: str, *, share_with_org: bool = False, **fields: Any) -> None:  # noqa: ANN401 - a JSON value, model response or caller callable of any shape
         self.add_node(AGENTS, {
             "_key": key, "name": f"Agent {key}", "createdBy": user_key(owner),
@@ -133,8 +139,13 @@ class InMemoryGraph:
         return [(a, k) for m, a, k in self.calls if m == method]
 
     # -- IGraphDBProvider surface used by the agent routes -------------------
+    async def get_user_team_roles(self, user_key: str, org_id: str) -> list[dict[str, Any]]:
+        # Nobody here is in a team. Not recorded: the recorded call lists are of the agent's own reads and writes.
+        return []
+
     async def get_user_by_user_id(
-        self, user_id: str, *, raise_on_error: bool = False, **_: Any,  # noqa: ANN401 - a JSON value, model response or caller callable of any shape
+        self, user_id: str, *, raise_on_error: bool = False, org_id: str | None = None,
+        **_: Any,  # noqa: ANN401 - a JSON value, model response or caller callable of any shape
     ) -> dict[str, Any] | None:
         try:
             self._enter("get_user_by_user_id", user_id)
@@ -144,7 +155,7 @@ class InMemoryGraph:
                 raise
             return None
         for doc in self.nodes.get(USERS_COLL, {}).values():
-            if doc.get("userId") == user_id:
+            if doc.get("userId") == user_id and (org_id is None or doc.get("orgId") == org_id):
                 return copy.deepcopy(doc)
         return None
 
@@ -174,6 +185,16 @@ class InMemoryGraph:
                 out.append({f: view.get(f) for f in return_fields} if return_fields else view)
         return out
 
+    async def get_records_by_record_ids(
+        self, record_ids: list[str], org_id: str, visibility: str = "LIVE", *, raise_on_error: bool = False,
+    ) -> list[dict]:
+        self._enter("get_records_by_record_ids", record_ids, org_id)
+        return [
+            {**copy.deepcopy(doc), "id": doc["_key"]} for doc in self.nodes.get("records", {}).values()
+            if doc["_key"] in record_ids and doc.get("orgId") == org_id
+            and (visibility != "LIVE" or doc.get("isDeleted") is not True)
+        ]
+
     async def get_org_apps(
         self, org_id: str, *, active_only: bool = True, app_type: str | None = None, raise_on_error: bool = False,
         app_ids: list[str] | None = None,
@@ -186,7 +207,7 @@ class InMemoryGraph:
             and (app_ids is None or doc["_key"] in app_ids)
         ]
 
-    async def check_agent_permission(self, agent_id: str, user_id: str, org_id: str) -> dict | None:
+    async def check_agent_permission(self, agent_id: str, user_id: str, org_id: str, transaction: str | None = None, *, raise_on_error: bool = False) -> dict | None:
         self._enter("check_agent_permission", agent_id, user_id, org_id)
         agent = self.nodes.get(AGENTS, {}).get(agent_id)
         if agent is None or agent.get("isDeleted"):
@@ -208,7 +229,7 @@ class InMemoryGraph:
                     }
         return None
 
-    async def get_agent(self, agent_id: str, org_id: str | None = None, transaction: str | None = None) -> dict | None:
+    async def get_agent(self, agent_id: str, org_id: str | None = None, transaction: str | None = None, *, raise_on_error: bool = False) -> dict | None:
         self._enter("get_agent", agent_id, org_id)
         agent = self.nodes.get(AGENTS, {}).get(agent_id)
         if agent is None or agent.get("isDeleted"):
@@ -321,17 +342,26 @@ class InMemoryGraph:
     # templates
     async def get_user_connector_instances(
         self, collection: str, user_id: str, org_id: str, team_scope: str, personal_scope: str,
-        transaction: str | None = None,
+        transaction: str | None = None, *, apply_access_limit: bool = False, raise_on_error: bool = False,
     ) -> list[dict]:
         """As the providers answer: the org's team-scoped connectors, and the user's own personal ones; a failed read
-        is no connectors, as the real providers answer it."""
+        is no connectors unless ``raise_on_error``, as the real providers answer it. With ``apply_access_limit``, only
+        those whose limit admits the user, as the real queries weigh it (membership read from the user's org here)."""
         try:
             self._enter("get_user_connector_instances", collection, user_id, org_id)
         except Exception:
+            if raise_on_error:
+                raise
             return []
+        member_of = {u.get("orgId") for u in USERS.values() if u["userId"] == user_id}
+
+        def admitted(doc: dict[str, Any]) -> bool:
+            limit = doc.get("accessLimit")
+            return (not apply_access_limit or limit is None or (limit == "CREATOR" and doc.get("createdBy") == user_id)
+                    or (limit == "ORG" and doc.get("orgId") in member_of))
         return [
             copy.deepcopy(doc) for doc in self.nodes.get(collection, {}).values()
-            if doc.get("orgId") == org_id
+            if doc.get("orgId") == org_id and admitted(doc)
             and (doc.get("scope") == team_scope or (doc.get("scope") == personal_scope and doc.get("createdBy") == user_id))
         ]
 
@@ -344,11 +374,11 @@ class InMemoryGraph:
                 return perm.get("role")
         return None
 
-    async def get_all_agent_templates(self, user_id: str, transaction: str | None = None) -> list[dict]:
+    async def get_all_agent_templates(self, user_id: str, transaction: str | None = None, *, raise_on_error: bool = False) -> list[dict]:
         self._enter("get_all_agent_templates", user_id)
         return [copy.deepcopy(t) for k, t in self.nodes.get(TEMPLATES, {}).items() if self._template_role(k, user_id)]
 
-    async def get_template(self, template_id: str, user_id: str, transaction: str | None = None) -> dict | None:
+    async def get_template(self, template_id: str, user_id: str, transaction: str | None = None, *, raise_on_error: bool = False) -> dict | None:
         self._enter("get_template", template_id, user_id)
         role = self._template_role(template_id, user_id)
         if role is None:
@@ -473,6 +503,14 @@ class InMemoryGraph:
             {f: d.get(f) for f in return_fields} if return_fields else copy.deepcopy(d) for d in docs
         ]
 
+    async def update_node(self, key: str, collection: str, updates: dict, transaction: str | None = None) -> bool:
+        self._enter("update_node", key, collection, updates)
+        current = self.nodes.get(collection, {}).get(key)
+        if current is None:
+            return False
+        current.update(copy.deepcopy(updates))
+        return True
+
     async def batch_create_edges(self, edges: list[dict], collection: str, transaction: str | None = None) -> bool:
         self._enter("batch_create_edges", edges, collection)
         for edge in edges:
@@ -500,9 +538,17 @@ class InMemoryGraph:
         ]
         return before - len(self.edges[collection])
 
-    async def get_edges_from_node(self, node_id: str, edge_collection: str, transaction: str | None = None) -> list[dict]:
-        self._enter("get_edges_from_node", node_id, edge_collection)
+    async def get_edges_from_node(
+        self, node_id: str, edge_collection: str, transaction: str | None = None, *, raise_on_error: bool = False,
+    ) -> list[dict]:
+        self._enter("get_edges_from_node", node_id, edge_collection, **({"raise_on_error": True} if raise_on_error else {}))
         return copy.deepcopy(self.edges_from(edge_collection, node_id))
+
+    async def get_edges_to_node(
+        self, node_id: str, edge_collection: str, transaction: str | None = None, *, raise_on_error: bool = False,
+    ) -> list[dict]:
+        self._enter("get_edges_to_node", node_id, edge_collection, raise_on_error=raise_on_error)
+        return copy.deepcopy(self.edges_to(edge_collection, node_id))
 
     async def get_edges_from_node_with_target_name(
         self, node_id: str, edge_collection: str, transaction: str | None = None, *, raise_on_error: bool = False,

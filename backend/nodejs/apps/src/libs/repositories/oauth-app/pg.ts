@@ -35,6 +35,7 @@ import {
   type NewOAuthApp,
   type OAuthAppDto,
   type OAuthAppPatch,
+  type OAuthAppRetentionRow,
   type OAuthAppRepository,
   type OrgAppListQuery,
   type OwnedAppListQuery,
@@ -72,6 +73,7 @@ interface AppRow {
   knowledge_limit: KnowledgeLimit | null;
   is_deleted: boolean;
   deleted_by: string | null;
+  deleted_at: string | null;
   version: number;
   created_at: Date;
   updated_at: Date;
@@ -79,7 +81,7 @@ interface AppRow {
 
 const COLS = `id, slug, client_id, client_secret_encrypted, name, description, org_id, created_by, token_identity_user_id, redirect_uris,
   allowed_grant_types, allowed_scopes, status, logo_url, homepage_url, privacy_policy_url, terms_of_service_url, is_confidential, is_dynamic,
-  access_token_lifetime, refresh_token_lifetime, knowledge_limit, is_deleted, deleted_by, version, created_at, updated_at, owner_format`;
+  access_token_lifetime, refresh_token_lifetime, knowledge_limit, is_deleted, deleted_by, deleted_at, version, created_at, updated_at, owner_format`;
 
 /** The optional text fields of the stored row: a NULL column is a key left out, as an unset field was. */
 const OPTIONAL: Array<[keyof AppRow, keyof OAuthAppDto]> = [
@@ -117,6 +119,7 @@ export function appDto(r: AppRow): OAuthAppDto {
   };
   for (const [col, key] of OPTIONAL) if (r[col] !== null) o[key] = r[col];
   if (r.knowledge_limit !== null) o.knowledgeLimit = r.knowledge_limit;
+  if (r.deleted_at !== null) o.deletedAt = Number(r.deleted_at);
   return o as unknown as OAuthAppDto;
 }
 
@@ -137,6 +140,7 @@ const PATCH: Record<string, [string, boolean]> = {
   status: ['status', false],
   isDeleted: ['is_deleted', false],
   deletedBy: ['deleted_by', false],
+  deletedAt: ['deleted_at', false],
   tokenIdentityUserId: ['token_identity_user_id', false],
 };
 
@@ -343,10 +347,22 @@ export class PgOAuthAppRepository implements OAuthAppRepository, Importable {
       sets.push(`updated_at = ${p.add(new Date())}`);
       if (arrays) sets.push('version = version + 1');
       // saved only over the limit the caller read: the row is locked, so the comparison and the write cannot be split
-      const stale =
+      let stale =
         opts && 'overKnowledgeLimit' in opts
           ? ` AND knowledge_limit IS NOT DISTINCT FROM ${p.add(opts.overKnowledgeLimit === undefined || opts.overKnowledgeLimit === null ? null : JSON.stringify(opts.overKnowledgeLimit))}::jsonb`
           : '';
+      if (opts?.overClientCredentials !== undefined) {
+        stale += ` AND COALESCE('client_credentials' = ANY(allowed_grant_types), false) = ${p.add(opts.overClientCredentials)}::boolean`;
+      }
+      if (opts?.overAllowedScopes !== undefined) {
+        stale += ` AND allowed_scopes = ${p.add(opts.overAllowedScopes)}::text[]`;
+      }
+      if (opts?.overAllowedGrantTypes !== undefined) {
+        stale += ` AND allowed_grant_types = ${p.add(opts.overAllowedGrantTypes)}::text[]`;
+      }
+      if (opts?.overTokenIdentityUserId !== undefined) {
+        stale += ` AND token_identity_user_id IS NOT DISTINCT FROM ${p.add(opts.overTokenIdentityUserId)}::text`;
+      }
       const { rows } = await k.query<AppRow>(
         fill(
           `/* pipeshub:oauth.app_update_owned */ UPDATE oauth.apps SET @{M0} WHERE @{M1}@{M2} RETURNING @{M3}`,
@@ -434,13 +450,15 @@ export class PgOAuthAppRepository implements OAuthAppRepository, Importable {
   findLiveAllowedScopes(clientId: string): Promise<{
     allowedScopes: string[];
     knowledgeLimit?: KnowledgeLimit;
+    clientSecretEncrypted: string;
   } | null> {
     return this.byClient(
       clientId,
-      'allowed_scopes, knowledge_limit',
+      'allowed_scopes, knowledge_limit, client_secret_encrypted',
       true,
       (r) => ({
         allowedScopes: r.allowed_scopes,
+        clientSecretEncrypted: r.client_secret_encrypted,
         ...(r.knowledge_limit !== null && {
           knowledgeLimit: r.knowledge_limit,
         }),
@@ -448,6 +466,7 @@ export class PgOAuthAppRepository implements OAuthAppRepository, Importable {
     ) as Promise<{
       allowedScopes: string[];
       knowledgeLimit?: KnowledgeLimit;
+      clientSecretEncrypted: string;
     } | null>;
   }
 
@@ -575,19 +594,19 @@ export class PgOAuthAppRepository implements OAuthAppRepository, Importable {
   async softDeleteActingAsCreator(
     orgId: string,
     userId: string,
-    deletedBy: string,
+    deletedBy: string | null,
   ): Promise<void> {
     const user = oidOf(userId);
-    const by = oidOf(deletedBy);
-    if (!user || !by) return;
+    const by = deletedBy === null ? null : oidOf(deletedBy);
+    if (!user || (deletedBy !== null && !by)) return;
     await inOrgUnit(orgId, undefined, true, (k) =>
       k.query(
         fill(
-          `/* pipeshub:oauth.app_soft_delete_acting_as_creator */ UPDATE oauth.apps SET is_deleted = true, status = 'revoked', deleted_by = $3, updated_at = $4
-           WHERE @{M0}`,
+          `/* pipeshub:oauth.app_soft_delete_acting_as_creator */ UPDATE oauth.apps SET is_deleted = true, status = 'revoked', deleted_by = $3, updated_at = $4,
+           deleted_at = $5, client_secret_encrypted = '' WHERE @{M0}`,
           { M0: ACTING_AS_CREATOR },
         ),
-        [k.orgId, user, by, new Date()],
+        [k.orgId, user, by, new Date(), Date.now()],
       ),
     );
   }
@@ -600,7 +619,7 @@ export class PgOAuthAppRepository implements OAuthAppRepository, Importable {
         id: string;
         client_secret_encrypted: string;
       }>(
-        `/* pipeshub:oauth.app_client_secrets */ SELECT id, client_secret_encrypted FROM oauth.apps WHERE org_id = $1 ORDER BY id`,
+        `/* pipeshub:oauth.app_client_secrets */ SELECT id, client_secret_encrypted FROM oauth.apps WHERE org_id = $1 AND client_secret_encrypted <> '' ORDER BY id`,
         [k.orgId],
       );
       return rows.map((r) => ({
@@ -643,5 +662,47 @@ export class PgOAuthAppRepository implements OAuthAppRepository, Importable {
         [k.orgId, from, to, new Date()],
       ),
     );
+  }
+
+  async pageForRetention(
+    orgId: string,
+    q: { after?: string; limit: number },
+  ): Promise<OAuthAppRetentionRow[]> {
+    return inOrgUnit(orgId, undefined, false, async (k) => {
+      const { rows } = await k.query<{
+        id: string;
+        client_id: string;
+        is_deleted: boolean;
+        is_dynamic: boolean;
+        deleted_at: string | null;
+        created_at: Date;
+        updated_at: Date;
+      }>(
+        `/* pipeshub:oauth.app_page_for_retention */ SELECT id, client_id, is_deleted, is_dynamic, deleted_at, created_at, updated_at FROM oauth.apps
+           WHERE org_id = $1 AND id > $2::text ORDER BY id LIMIT $3`,
+        [k.orgId, q.after ?? '', q.limit],
+      );
+      return rows.map((r) => ({
+        id: r.id,
+        clientId: r.client_id,
+        isDeleted: r.is_deleted,
+        isDynamic: r.is_dynamic,
+        ...(r.deleted_at !== null && { deletedAt: Number(r.deleted_at) }),
+        createdAt: r.created_at,
+        updatedAt: r.updated_at,
+      }));
+    });
+  }
+
+  async hardDelete(orgId: string, id: string): Promise<boolean> {
+    const appId = oidOf(id);
+    if (appId === undefined) return false;
+    return inOrgUnit(orgId, undefined, true, async (k) => {
+      const { rowCount } = await k.query(
+        `/* pipeshub:oauth.app_hard_delete */ DELETE FROM oauth.apps WHERE org_id = $1 AND id = $2::text`,
+        [k.orgId, appId],
+      );
+      return rowCount === 1;
+    });
   }
 }

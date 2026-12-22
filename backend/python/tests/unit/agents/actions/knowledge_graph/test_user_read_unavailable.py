@@ -68,9 +68,9 @@ async def test_the_user_key_lookup_raises_then_answers() -> None:
     store = Store()
     store.down = True
     with pytest.raises(PermissionVerificationUnavailableError):
-        await _get_user_key(store, "u1")
+        await _get_user_key(store, "u1", "org-1")
     store.down = False
-    assert await _get_user_key(store, "u1") == "ukey"
+    assert await _get_user_key(store, "u1", "org-1") == "ukey"
 
 
 @pytest.mark.parametrize("call", [

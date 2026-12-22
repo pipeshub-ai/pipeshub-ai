@@ -12,7 +12,9 @@ so a name is never confirmed to someone who could not read what it holds.
 from __future__ import annotations
 
 import asyncio
+import difflib
 import logging
+import re
 from dataclasses import dataclass
 from typing import TYPE_CHECKING
 
@@ -28,6 +30,8 @@ from app.modules.code_graph.synced_commit import LAST_SYNCED_COMMIT
 from .ops import RecordAccess, _unwrap, repo_names
 
 if TYPE_CHECKING:
+    from collections.abc import Awaitable, Callable, Sequence
+
     from app.services.graph_db.interface.graph_db_provider import IGraphDBProvider
 
 logger = logging.getLogger(__name__)
@@ -42,6 +46,7 @@ __all__ = [
     "repo_for_record",
     "repo_not_found_message",
     "resolve_code_repo",
+    "suggest_code_repos",
 ]
 
 # Every git connector files code under `<repo id>-code-repository`
@@ -53,6 +58,12 @@ _CODE_GROUP_SUFFIX = "-code-repository"
 # a handful of files answers "can this caller read the repo".
 _ACCESS_SAMPLE = 5
 _ACCESS_CONCURRENCY = 8
+
+# A not-found answer names at most this many close readable repos; a few more are access-checked
+# so an unreadable near miss does not crowd out a readable one.
+_SUGGESTIONS = 3
+_SUGGESTION_POOL = 8
+_SUGGESTION_CUTOFF = 0.75
 
 
 @dataclass(frozen=True)
@@ -101,14 +112,10 @@ async def _readable(
     gate: asyncio.Semaphore,
 ) -> bool:
     async with gate:
-        records = await graph_provider.get_records_by_record_group(
-            record_group_id=repo.group_id, connector_id=repo.connector_id,
-            org_id=org_id, depth=0, limit=_ACCESS_SAMPLE,
-        ) or []
-        ids = [
-            getattr(r, "id", None) for r in records
-            if getattr(r, "record_type", None) == RecordType.CODE_FILE
-        ]
+        # Raises on a failed read: a repo is never dropped from the list because the graph did not answer.
+        ids = await graph_provider.sample_record_ids_in_group(
+            repo.group_id, repo.connector_id, org_id, RecordType.CODE_FILE.value, _ACCESS_SAMPLE,
+        )
         return bool(await access.readable(ids))
 
 
@@ -174,16 +181,63 @@ def _matches(repo: CodeRepo, wanted: str) -> bool:
     return wanted in (name, repo.group_id.casefold()) or name.endswith("/" + wanted)
 
 
-def repo_not_found_message(repo: str | None, record_id: str | None = None) -> str:
+def _folds_to(repo: CodeRepo, wanted: str) -> bool:
+    """`_matches` with names folded, so `django/django` finds `django__django`."""
+    connector, sep, rest = wanted.strip().partition(":")
+    if sep and connector.casefold() == repo.connector_name.casefold():
+        wanted = rest
+    key, name = _fold(wanted), _fold(repo.name)
+    return bool(key) and (name == key or name.endswith("/" + key))
+
+
+def repo_not_found_message(
+    repo: str | None, record_id: str | None = None, suggestions: Sequence[str] = (),
+) -> str:
     """What a caller is told when *repo* (or *record_id*, given no repo) names nothing readable.
 
-    Built from the caller's own input, never from an exception.
+    Built from the caller's own input and *suggestions*, which must hold only repos it can read.
     """
     if not (repo or "").strip():
         if record_id:
             return f"record_id {record_id!r} is not an indexed code file you can read."
         return "Give `repo`, e.g. `acme/shop` -- pipeshub_code_repos lists them."
-    return f"No indexed repository you can read matches {repo!r}. pipeshub_code_repos lists the ones you can."
+    names = list(dict.fromkeys(suggestions))[:_SUGGESTIONS]
+    hint = f" Did you mean {' or '.join(map(repr, names))}?" if names else ""
+    return (f"No indexed repository you can read matches {repo!r}.{hint} "
+            "pipeshub_code_repos lists the ones you can.")
+
+
+def _fold(name: str) -> str:
+    """``astropy/astropy``, ``astropy__astropy`` and ``Astropy-Astropy`` fold to one key."""
+    return re.sub(r"[/_\-]+", "/", name.strip().strip("/").casefold())
+
+
+async def suggest_code_repos(
+    graph_provider: "IGraphDBProvider", org_id: str, user_id: str, repo: str,
+) -> list[CodeRepo]:
+    """Readable repos whose names are close to *repo*, closest first; for a not-found answer only.
+
+    Only the closest few candidates pay for an access check, and an unreadable one is never returned.
+    """
+    if not _fold(repo or ""):
+        return []
+    candidates = await _candidates(graph_provider, org_id, user_id)
+    # A ``<connector>:`` qualifier names that connector's repos, as in `_matches`.
+    connector, sep, rest = (repo or "").strip().partition(":")
+    if sep and any(r.connector_name.casefold() == connector.casefold() for r in candidates):
+        candidates = [r for r in candidates if r.connector_name.casefold() == connector.casefold()]
+        repo = rest
+    wanted = _fold(repo or "")
+    if not wanted:
+        return []
+    by_key: dict[str, list[CodeRepo]] = {}
+    for r in candidates:
+        by_key.setdefault(_fold(r.name), []).append(r)
+    close = difflib.get_close_matches(wanted, by_key, n=_SUGGESTION_POOL, cutoff=_SUGGESTION_CUTOFF)
+    # The budget is repos, not keys: one name synced by many connectors would otherwise check them all.
+    pool = [r for key in close for r in by_key[key]][:_SUGGESTION_POOL]
+    readable = {r.group_id for r in await _keep_readable(graph_provider, org_id, user_id, pool)}
+    return [r for r in pool if r.group_id in readable]
 
 
 def ambiguous_repo_message(repo: str, names: list[str]) -> str:
@@ -195,18 +249,33 @@ def ambiguous_repo_message(repo: str, names: list[str]) -> str:
 
 async def matching_code_repos(
     graph_provider: "IGraphDBProvider", org_id: str, user_id: str, repo: str,
+    keep: "Callable[[list[CodeRepo]], Awaitable[list[CodeRepo]]] | None" = None,
 ) -> list[CodeRepo]:
     """The readable repos *repo* names: ``owner/name``, ``name`` or ``<connector>:owner/name``.
 
-    An exact name wins over suffix matches; a blank name matches nothing.
+    An exact name wins over suffix matches; a blank name matches nothing. With no match, a name
+    that folds (``django/django`` -> ``django__django``) to exactly one readable repo is that repo.
+    ``keep`` (a connected app's knowledge limit) drops repos before either choice, so a repo
+    it drops neither wins nor makes a folded name ambiguous.
     """
     if not (repo or "").strip():
         return []
+
+    async def readable(repos: list[CodeRepo]) -> list[CodeRepo]:
+        found = await _keep_readable(graph_provider, org_id, user_id, repos)
+        return await keep(found) if keep and found else found
+
     # Only the repos the name picks pay for an access check.
-    named = [r for r in await _candidates(graph_provider, org_id, user_id) if _matches(r, repo)]
-    matches = await _keep_readable(graph_provider, org_id, user_id, named)
+    candidates = await _candidates(graph_provider, org_id, user_id)
+    named = [r for r in candidates if _matches(r, repo)]
+    matches = await readable(named)
     exact = [r for r in matches if r.name.casefold() == repo.strip().strip("/").casefold()]
-    return exact or matches
+    if exact or matches:
+        return exact or matches
+    # A folded name is a guess, so it answers only when it picks exactly one readable repo.
+    folded = [r for r in candidates if _folds_to(r, repo)]
+    folded = await readable(folded)
+    return folded if len(folded) == 1 else []
 
 
 async def resolve_code_repo(
@@ -219,7 +288,8 @@ async def resolve_code_repo(
     """
     matches = await matching_code_repos(graph_provider, org_id, user_id, repo)
     if not matches:
-        raise RepoNotFoundError(repo_not_found_message(repo))
+        suggestions = await suggest_code_repos(graph_provider, org_id, user_id, repo)
+        raise RepoNotFoundError(repo_not_found_message(repo, suggestions=[r.name for r in suggestions]))
     if len(matches) > 1:
         raise AmbiguousRepoNameError(repo, sorted(r.qualified for r in matches))
     return matches[0]

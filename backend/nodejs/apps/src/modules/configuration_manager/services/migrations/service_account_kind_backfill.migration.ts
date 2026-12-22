@@ -1,12 +1,12 @@
+import { setMigrationFlag } from '../../../../libs/secrets/migrationFlag';
+import { readConfig } from '../../../../libs/secrets/updateConfig';
 import { Logger } from '../../../../libs/services/logger.service';
 import { KeyValueStoreService } from '../../../../libs/services/keyValueStore.service';
 import { EncryptionService } from '../../../../libs/encryptor/encryptor';
-import { storedCiphertext } from '../../../../libs/vault/versioned-secret-documents';
 import { configPaths } from '../../paths/paths';
-import { Users } from '../../../user_management/schema/users.schema';
-
-/** How many accounts are read from Mongo before the next page. */
-const BATCH_SIZE = 100;
+import { forEnumeratedOrg } from '../../../../libs/context/orgContext';
+import { getIdentityPort } from '../../../../libs/repositories/identity';
+import { getUserRepository } from '../../../../libs/repositories/user';
 
 /**
  * Upper bound on one staged document. The store holds it as a single value,
@@ -93,10 +93,8 @@ export class ServiceAccountKindBackfillMigration {
     private readonly logger: Logger,
     private readonly kvStore: KeyValueStoreService,
     /**
-     * The connector service's ConfigurationService encrypts every key outside
-     * an exact-match exclusion list, and `/migrations/...` keys are not on it.
-     * These must match its SECRET_KEY-derived key for it to read what we stage.
-     * Same contract as `ChatKbFiltersMigration`, in the other direction.
+     * The connector service's SECRET_KEY-derived key: the state is staged encrypted, the form an earlier release
+     * reads (see writeState), and read in either form.
      */
     private readonly encryptionAlgorithm: string,
     private readonly encryptionSecretKey: string,
@@ -113,16 +111,24 @@ export class ServiceAccountKindBackfillMigration {
     // window gets no usable event and nothing else would ever correct it.
     const userIds: string[] = [];
     const disabledUserIds: string[] = [];
-    const cursor = Users.find({ kind: 'service', isDeleted: false })
-      .select('_id isDisabled')
-      .batchSize(BATCH_SIZE)
-      .lean()
-      .cursor();
-
-    for await (const account of cursor) {
-      const userId = String(account._id);
-      userIds.push(userId);
-      if (account.isDisabled === true) disabledUserIds.push(userId);
+    // Through the repositories, one organisation at a time, so the accounts are read from the document store in use.
+    const identity = getIdentityPort();
+    const users = getUserRepository();
+    for (
+      let orgId = await identity.nextOrgId(null, false);
+      orgId !== null;
+      orgId = await identity.nextOrgId(orgId, false)
+    ) {
+      const org = orgId;
+      const accounts = await forEnumeratedOrg(
+        org,
+        'service-account-kind-backfill',
+        () => users.listServiceAccounts(org),
+      );
+      for (const account of accounts) {
+        userIds.push(account._id);
+        if (account.isDisabled === true) disabledUserIds.push(account._id);
+      }
       if (userIds.length > MAX_STAGED_ACCOUNTS) {
         this.logger.error(
           'More service accounts than one staged document can hold; nothing staged',
@@ -193,17 +199,15 @@ export class ServiceAccountKindBackfillMigration {
 
   private async readState(): Promise<ServiceAccountKindState | null> {
     try {
-      const raw = await this.kvStore.get<string>(
+      const { value } = await readConfig<ServiceAccountKindState>(
+        this.kvStore,
+        EncryptionService.getInstance(
+          this.encryptionAlgorithm,
+          this.encryptionSecretKey,
+        ),
         configPaths.serviceAccountKindBackfill,
       );
-      if (raw === null || raw === '') return null;
-      // the bare ciphertext as the store hands it back, or a quoted one an older reader returned as stored
-      const ciphertext = storedCiphertext(raw);
-      const plaintext = EncryptionService.getInstance(
-        this.encryptionAlgorithm,
-        this.encryptionSecretKey,
-      ).decrypt(ciphertext);
-      return JSON.parse(plaintext) as ServiceAccountKindState;
+      return value;
     } catch (error) {
       // Not being able to read the state is a reason to stage again, not a
       // reason to stop: the connector service's write is an idempotent stamp.
@@ -215,13 +219,14 @@ export class ServiceAccountKindBackfillMigration {
   }
 
   private async writeState(state: ServiceAccountKindState): Promise<void> {
+    // Encrypted and JSON-quoted, the form an earlier release's connector service reads; this release reads both.
+    // shortcut: kept encrypted so a rollback reads it; write it plain in a later release.
     const ciphertext = EncryptionService.getInstance(
       this.encryptionAlgorithm,
       this.encryptionSecretKey,
     ).encrypt(JSON.stringify(state));
-    // The connector service's store JSON-decodes whatever it reads before
-    // decrypting it, so the ciphertext goes in quoted, as it writes its own.
-    await this.kvStore.set<string>(
+    await setMigrationFlag(
+      this.kvStore,
       configPaths.serviceAccountKindBackfill,
       JSON.stringify(ciphertext),
     );

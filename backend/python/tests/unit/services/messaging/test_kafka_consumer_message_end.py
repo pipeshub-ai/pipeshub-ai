@@ -18,6 +18,7 @@ from app.services.messaging.kafka.config.kafka_config import KafkaConsumerConfig
 from app.services.messaging.kafka.consumer.consumer import KafkaMessagingConsumer
 from app.utils.logger import log_record_fields
 from app.utils.structured_logging import DefaultLoggingProvider
+from tests.support.log_capture import assert_not_logged
 
 LOGGER = "test.p8.kafka_consumer"
 TOPIC = "entity-events"
@@ -179,6 +180,36 @@ class TestDeliveries:
         assert _row(end) == ("failure", "dead_letter", "unparseable", 1, logging.ERROR)
         assert all("SEEDED" not in r.getMessage() for r in caplog.records)
 
+    # With a tracker: without one every failure is committed as dead_letter, retryable or not.
+    @pytest.mark.parametrize(
+        "value",
+        [b"null", b"[1, 2]", b"[]", b"42", b"0", b"true", b"false", json.dumps("[1]").encode(), json.dumps([SEEDED]).encode()],
+    )
+    async def test_json_that_is_not_an_object_is_dead_lettered_on_the_first_delivery(self, caplog, value) -> None:
+        tracker, handler = _Tracker(), _handler()
+        c = _consumer(handler, tracker)
+        await _deliver(c, _record(value))
+        end = _one_end(caplog)
+        assert _row(end) == ("failure", "dead_letter", "unparseable", 1, logging.ERROR)
+        assert end["size_bytes"] == len(value) and "error_class" not in end
+        c.consumer.commit.assert_awaited_once_with({TP: 8})
+        assert tracker.counts == {} and handler.calls == []
+        assert_not_logged(caplog.records, SEEDED)
+
+    async def test_an_empty_object_is_dead_lettered_on_the_first_delivery(self, caplog) -> None:
+        tracker, handler = _Tracker(), _handler()
+        c = _consumer(handler, tracker)
+        await _deliver(c, _record(b"{}"))
+        end = _one_end(caplog)
+        assert _row(end) == ("failure", "dead_letter", "unparseable", 1, logging.ERROR)
+        assert end["error_type"] == "ValidationError"
+        c.consumer.commit.assert_awaited_once_with({TP: 8})
+        assert tracker.counts == {} and handler.calls == []
+
+    async def test_no_handler_with_a_falsy_message_is_reported_as_no_handler(self, caplog) -> None:
+        await _deliver(_consumer(None, _Tracker()), _record(b"[]"))
+        assert _row(_one_end(caplog)) == ("failure", "retry", "no_handler", 1, logging.WARNING)
+
     async def test_rejected_envelope(self, caplog) -> None:
         body = envelope.sign(KEY, TOPIC, {"orgId": "org_a"}, CTX, event_type="orgUpdated")
         body["payload"] = body["payload"].replace("org_a", "org_b")
@@ -237,7 +268,7 @@ class TestDeliveries:
             await _deliver(c, _record(_signed()))
         end = _one_end(caplog)
         assert (end["disposition"], end["reason"], end["error_class"], end["level"]) == (
-            "retry", "exception", "internal", logging.ERROR,
+            "retry", "exception", "internal", logging.WARNING,  # read again: the dead-letter line is the ERROR
         )
 
     async def test_cancellation_during_the_commit_is_a_retry_not_an_ack(self, caplog) -> None:
@@ -245,6 +276,13 @@ class TestDeliveries:
         c.consumer.commit = AsyncMock(side_effect=asyncio.CancelledError())
         await _deliver(c, _record(_signed()))
         assert _row(_one_end(caplog)) == ("failure", "retry", "cancelled", 1, logging.INFO)
+
+    async def test_a_message_given_up_on_keeps_its_error_when_the_commit_is_cancelled(self, caplog) -> None:
+        # The retried attempts were WARNINGs: the dead-letter line is written before the commit, so it is never lost.
+        c = _consumer(_handler(False), retry_manager=_Tracker({f"{TOPIC}-0-7": 2}))
+        c.consumer.commit = AsyncMock(side_effect=asyncio.CancelledError())
+        await _deliver(c, _record(_signed()))
+        assert _row(_one_end(caplog)) == ("failure", "dead_letter", "handler_false", 3, logging.ERROR)
 
     async def test_repeated_errors_outside_the_handler_are_given_up_on(self, caplog) -> None:
         c = _consumer(_handler(), _Tracker())
@@ -261,3 +299,34 @@ class TestDeliveries:
         end = _one_end(caplog)
         assert _row(end) == ("failure", "retry", "cancelled", 1, logging.INFO)
         assert len(handler.calls) == 1
+
+
+class TestConsumedEvent:
+    """Each delivery is also announced as ``message.consumed`` (see message_log)."""
+
+    async def test_a_delivery_is_announced_with_its_topic_type_outcome_and_lag(self) -> None:
+        import time
+
+        from tests.support.platform_event_capture import event_calls
+
+        record = _record(_signed())
+        record.timestamp = int(time.time() * 1000) - 5000
+        with event_calls("message.consumed") as consumed:
+            await _deliver(_consumer(_handler()), record)
+
+        facts = consumed.call_args.kwargs
+        assert consumed.call_count == 1
+        assert (facts["broker"], facts["topic"], facts["message_type"], facts["outcome"]) == ("kafka", TOPIC, "orgUpdated", "success")
+        assert 5000 <= facts["lag_ms"] < 60_000 and facts["duration_seconds"] >= 0
+        assert set(facts) == {"broker", "topic", "message_type", "outcome", "duration_seconds", "lag_ms"}
+
+    async def test_a_delivery_given_up_on_is_a_dead_letter_and_a_missing_timestamp_gives_no_lag(self) -> None:
+        from tests.support.platform_event_capture import event_calls
+
+        with event_calls("message.consumed") as consumed:
+            await _deliver(_consumer(_handler(raises=RuntimeError(SEEDED))), _record(_signed()))
+
+        facts = consumed.call_args_list[0].kwargs
+        # no retry manager: the consumer settles a failed message instead of reading it again
+        assert (facts["outcome"], facts["lag_ms"]) == ("dead_letter", None)
+        assert SEEDED not in repr(facts)

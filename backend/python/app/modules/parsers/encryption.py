@@ -71,6 +71,20 @@ def has_encrypted_package(content: bytes | memoryview) -> bool:
         return False
 
 
+def ole_stream_names(content: bytes | memoryview) -> frozenset[str] | None:
+    """The stream names in an OLE compound file's directory, or None when *content* is not a readable one.
+
+    Never raises, and reads the same bounded part of *content* as ``has_encrypted_package``.
+    """
+    view = memoryview(content)
+    if len(view) < _HEADER_SIZE or bytes(view[:8]) != _CFBF_MAGIC:
+        return None
+    try:
+        return frozenset(_directory_stream_names(view))
+    except (struct.error, ValueError, IndexError, OverflowError):
+        return None
+
+
 def raise_if_password_protected_office(
     content: object, *, extension: str | None = None, mime_type: str | None = None
 ) -> None:

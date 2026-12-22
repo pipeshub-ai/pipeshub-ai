@@ -161,8 +161,9 @@ async def _recover(graph, user_key: str, org: str, connector: str) -> tuple[set[
     )
     from app.connectors.core.base.data_store.graph_data_store import GraphDataStore
     from app.models.entities import AppUser
+    from tests.support.in_memory_config import InMemoryConfigService
 
-    processor = DataSourceEntitiesProcessor(logging.getLogger("recovery-it"), GraphDataStore(logging.getLogger("recovery-it"), graph), MagicMock())
+    processor = DataSourceEntitiesProcessor(logging.getLogger("recovery-it"), GraphDataStore(logging.getLogger("recovery-it"), graph), InMemoryConfigService())
     processor.org_id = org
     processor.messaging_producer = MagicMock(send_message=AsyncMock(return_value=True), send_messages=AsyncMock(return_value=[]))
     app_user = AppUser(app_name=Connectors.ONEDRIVE, connector_id=connector, source_user_id="src-recover",
@@ -173,6 +174,8 @@ async def _recover(graph, user_key: str, org: str, connector: str) -> tuple[set[
 
     await processor.on_new_app_users([app_user])
     linked = await links()
+    # the address comes with each link: which account an address was linked to is compared by address
+    assert [u.email for u in await processor.get_app_user_links(connector)] == [f"{user_key}@example.com"]
     await processor.withdraw_app_user_access(connector, [SimpleNamespace(id=user_key)])
     withdrawn = await links()
     await processor.on_new_app_users([app_user])  # the next listing shows the user again
@@ -189,6 +192,8 @@ async def test_neo4j_a_withdrawn_user_gets_the_link_back_when_the_next_listing_s
         q = graph.client.execute_query
         await q("CREATE (:Organization {id: $o, isActive: true})", parameters={"o": org})
         await q("CREATE (:User {id: $u, orgId: $o, email: $e, isActive: true})", parameters={"u": user, "o": org, "e": f"{user}@example.com"})
+        # app users are written for an existing connector only
+        await q("CREATE (:App {id: $a, type: 'ONEDRIVE', orgId: $o})", parameters={"a": connector, "o": org})
         assert await _recover(graph, user, org, connector) == ({user}, set(), {user})
     finally:
         await graph.disconnect()

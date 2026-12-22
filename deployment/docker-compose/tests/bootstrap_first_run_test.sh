@@ -123,6 +123,11 @@ case "$method $path" in
     printf '{"message":"ok","token":{"id":"t1","name":"agent-bootstrap","accessToken":"%s"}}' "${FIXTURE_PAT}" >"$body_out"
     printf '201'
     ;;
+  "GET /api/v1/configurationManager/ai-models/registry?capability=embedding")
+    write_hdr 200
+    printf '{"success":true,"providers":[{"providerId":"default","modelName":"BAAI/bge-large-en-v1.5"}]}' >"$body_out"
+    printf '200'
+    ;;
   "PUT /api/v1/org/onboarding-status")
     write_hdr 200
     printf '{"status":"configured"}' >"$body_out"
@@ -284,7 +289,8 @@ for needle in \
   "METHOD=POST PATH=/api/v1/userAccount/authenticate" \
   "METHOD=POST PATH=/api/v1/configurationManager/ai-models/providers" \
   "METHOD=POST PATH=/api/v1/personal-access-tokens" \
-  "METHOD=PUT PATH=/api/v1/org/onboarding-status"
+  "METHOD=PUT PATH=/api/v1/org/onboarding-status" \
+  "METHOD=GET PATH=/api/v1/configurationManager/ai-models/registry"
  do
   if grep -q "$needle" "$CURL_LOG"; then
     pass "called $needle"
@@ -297,6 +303,11 @@ if grep -q '"accountType":"individual"' "$CURL_LOG"; then
   pass "org body includes accountType"
 else
   fail "org body includes accountType"
+fi
+if grep -q '"modelType":"embedding","provider":"default","configuration":{"model":"BAAI/bge-large-en-v1.5"}' "$CURL_LOG"; then
+  pass "built-in embedding model saved"
+else
+  fail "built-in embedding model saved"
 fi
 if grep -q '"status":"configured"' "$CURL_LOG"; then
   pass "onboarding status configured"
@@ -352,6 +363,13 @@ if grep -q '"connectorType":"Demo"' "$CURL_LOG" && grep -q '"scope":"team"' "$CU
 else
   fail "Demo connector created as a team connector"
 fi
+for system in GitHub Jira Slack "Google Drive" ServiceNow Zendesk Confluence Gmail Salesforce Linear; do
+  if grep -q "\"instanceName\":\"Acme Corp demo data:.*${system}" "$CURL_LOG"; then
+    pass "Demo connector name lists $system"
+  else
+    fail "Demo connector name lists $system"
+  fi
+done
 if grep -q '"type":"sync"' "$CURL_LOG"; then
   pass "sync toggled on"
 else
@@ -407,7 +425,7 @@ for case in "weak:weakpass" "long:$long_pw" "separator:$sep_pw"; do
   fi
 done
 
-echo "== PIPESHUB_DEMO_PERSONAS=1 creates Alice and Bob before the connector =="
+echo "== PIPESHUB_DEMO_PERSONAS=1 creates the sign-in personas before the connector =="
 bindir="$TMP_ROOT/bin-persona"
 CURL_LOG="$TMP_ROOT/persona.log"; export CURL_LOG
 : >"$CURL_LOG"
@@ -422,10 +440,16 @@ else
   fail "persona path exit 0"
   cat "$out"
 fi
-if [[ "$(grep -c 'METHOD=POST PATH=/api/v1/users/' "$CURL_LOG")" == "2" ]]; then
-  pass "two persona users created"
+if [[ "$(grep -c 'METHOD=POST PATH=/api/v1/users/' "$CURL_LOG")" == "5" ]]; then
+  pass "five persona users created"
 else
-  fail "two persona users created"
+  fail "five persona users created"
+fi
+if grep -q 'Personas: alice@acme-demo.example, bob@acme-demo.example, chioma@acme-demo.example, raj@acme-demo.example, tobias@acme-demo.example can sign in' "$out" \
+   && grep -q 'pricing strategy for 2026?" — only Bob' "$out"; then
+  pass "closing hint names every persona and the restricted question"
+else
+  fail "closing hint names every persona and the restricted question"
 fi
 if grep -q '"email":"alice@acme-demo.example"' "$CURL_LOG" && grep -q '"email":"bob@acme-demo.example"' "$CURL_LOG" \
    && grep -q '"fullName":"Alice Chen"' "$CURL_LOG" && grep -q '"password":"Persona1!"' "$CURL_LOG"; then

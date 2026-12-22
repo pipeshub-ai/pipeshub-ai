@@ -70,11 +70,12 @@ from sharepoint_behaviour_fakes import (
     user_grant,
 )
 
-from app.config.constants.arangodb import AppStatus, CollectionNames
+from app.config.constants.arangodb import AppStatus, CollectionNames, ProgressStatus
 from app.connectors.core.base.connector.connector_service import ConnectorInitError
 from app.connectors.core.base.sync_point.sync_point import (
     generate_record_sync_point_key,
 )
+from app.connectors.core.registry.filters import FilterCollection
 from app.connectors.core.sync import sync_runner
 from app.connectors.core.sync.full_sync_coverage import FullSyncSeen
 from app.connectors.core.sync.sync_runner import run_sync_task
@@ -96,6 +97,7 @@ from app.models.entities import (
     SourcePerson,
 )
 from app.models.permission import EntityType, PermissionType
+from app.utils.user_errors import CONNECTOR_OFF
 
 GROUPS_DELTA = "/v1.0/groups/delta"
 PAGES = f"/v1.0/sites/{SITE_ID}/pages"
@@ -1591,7 +1593,8 @@ async def run_full_sync(connector: SharePointConnector, db: FakeRecordsDb, check
     The fake db notes each record, record group and user group written, as the real processor does
     (a record also notes its record group), and what the connector notes kept.
     """
-    checkpoints.sync_points.clear()
+    for key in [k for k, v in checkpoints.sync_points.items() if not v.get("keepOnFullSync")]:
+        del checkpoints.sync_points[key]
     before = stored_nodes(db)
     seen = FullSyncSeen()
 
@@ -1631,7 +1634,8 @@ async def run_full_sync(connector: SharePointConnector, db: FakeRecordsDb, check
         collection: str, filters: dict[str, Any], return_fields: list[str] | None = None, **_: object,
     ) -> list[dict[str, Any]]:
         if collection == RECORD_GROUPS:
-            nodes = [group.to_arango_base_record_group() for group in db.record_groups.values()]
+            nodes = [{**group.to_arango_base_record_group(), "isDeletedAtSource": group.is_deleted_at_source}
+                     for group in db.record_groups.values()]
         elif collection == USER_GROUPS:
             nodes = [{"externalGroupId": k, "connectorId": connector.connector_id} for k in db.user_groups]
         else:
@@ -1854,7 +1858,8 @@ class TestFullSyncUnlinksOnlyWhatIsGone:
 
         unlinked = await run_full_sync(seeded, db, checkpoints)
 
-        assert unlinked == self.REALLY_GONE
+        # Libraries chosen under In leave out the site's pages, which are in neither.
+        assert unlinked == self.REALLY_GONE | {"records/pg1", "records/pg2"}
         assert OPS_DRIVE in db.kept_record_groups
 
     async def test_an_unlisted_library_answering_403_is_kept(self, seeded, api, db, checkpoints) -> None:
@@ -2207,3 +2212,138 @@ class TestFullSyncUnlinksOnlyWhatIsGone:
         assert db.user_groups[f"{OPS_ID}-6"] == ["ana@contoso.com"], "never rewritten emptier"
         assert seeded.full_sync_coverage().complete is False, "a retry is owed; the sweep unlinks nothing this time"
         assert unlinked == {f"{RECORDS}/i-old", f"{RECORDS}/pg-old"}, "Graph's 404 still deletes them"
+
+
+OFF = ProgressStatus.AUTO_INDEX_OFF.value
+MANUAL_INDEXING = {"enable_manual_sync": {"operator": "is", "value": True, "type": "boolean"}}
+
+
+class TestIndexingSwitchesReachUnchangedRecords:
+    """A sync applies the indexing switches saved now to records it stored unindexed before.
+
+    The save decides indexing again for a record stored AUTO_INDEX_OFF, but an unchanged item only had its
+    permissions replaced, so turning Enable Manual Indexing off left every record synced before unindexed.
+    """
+
+    async def test_an_unchanged_file_stored_unindexed_is_saved_once_indexing_is_allowed(self, connector, api, db) -> None:
+        seed_file(db, connector, "i1", "plan.pdf", etag="e1", xor="h1").indexing_status = OFF
+        delta_pages(api, {None: page([file_item("i1", "plan.pdf", etag="e1", xor="h1")], delta_link=delta_url("d1"))})
+        serve_item(api, "i1", [])
+        connector.indexing_filters = FilterCollection()
+
+        await sync_site(connector)
+
+        (saved,), = db.record_batches
+        assert saved.external_record_id == "i1" and saved.indexing_status != OFF, "the save decides indexing again"
+        assert [r.external_record_id for r, _ in db.permission_updates] == ["i1"], "stored grants are still replaced"
+        assert db.content_updates == [] and db.metadata_updates == []
+
+    async def test_an_unchanged_file_parked_while_the_connector_was_off_is_saved_once_indexing_is_allowed(
+        self, connector, api, db,
+    ) -> None:
+        # The requeue on enable leaves a parked record to this full sync when the indexing filters changed while the
+        # connector was off, so this save is its only indexing event.
+        stored = seed_file(db, connector, "i1", "plan.pdf", etag="e1", xor="h1")
+        stored.indexing_status, stored.reason = OFF, CONNECTOR_OFF
+        delta_pages(api, {None: page([file_item("i1", "plan.pdf", etag="e1", xor="h1")], delta_link=delta_url("d1"))})
+        serve_item(api, "i1", [])
+        connector.indexing_filters = FilterCollection()
+
+        await sync_site(connector)
+
+        (saved,), = db.record_batches
+        assert saved.external_record_id == "i1" and saved.indexing_status != OFF, "the save decides indexing again"
+
+    async def test_an_unchanged_file_the_requeue_already_queued_is_not_saved_again(self, connector, api, db) -> None:
+        seed_file(db, connector, "i1", "plan.pdf", etag="e1", xor="h1").indexing_status = ProgressStatus.QUEUED.value
+        delta_pages(api, {None: page([file_item("i1", "plan.pdf", etag="e1", xor="h1")], delta_link=delta_url("d1"))})
+        serve_item(api, "i1", [])
+        connector.indexing_filters = FilterCollection()
+
+        await sync_site(connector)
+
+        assert db.record_batches == [], "its indexing event is already sent"
+
+    async def test_an_unchanged_file_stays_unsaved_while_manual_indexing_is_on(self, connector, api, db) -> None:
+        seed_file(db, connector, "i1", "plan.pdf", etag="e1", xor="h1").indexing_status = OFF
+        delta_pages(api, {None: page([file_item("i1", "plan.pdf", etag="e1", xor="h1")], delta_link=delta_url("d1"))})
+        serve_item(api, "i1", [])
+        connector.indexing_filters = FilterCollection.from_dict(MANUAL_INDEXING)
+
+        await sync_site(connector)
+
+        assert db.record_batches == []
+        assert db.records["i1"].indexing_status == OFF
+
+    async def test_an_unchanged_file_already_indexed_is_not_saved_again(self, connector, api, db) -> None:
+        seed_file(db, connector, "i1", "plan.pdf", etag="e1", xor="h1").indexing_status = ProgressStatus.COMPLETED.value
+        delta_pages(api, {None: page([file_item("i1", "plan.pdf", etag="e1", xor="h1")], delta_link=delta_url("d1"))})
+        serve_item(api, "i1", [])
+        connector.indexing_filters = FilterCollection()
+
+        await sync_site(connector)
+
+        assert db.record_batches == [], "only a record left unindexed is saved again"
+
+    async def test_a_documents_switch_turned_off_keeps_an_unchanged_file_unsaved(self, connector, api, db) -> None:
+        seed_file(db, connector, "i1", "plan.pdf", etag="e1", xor="h1").indexing_status = OFF
+        delta_pages(api, {None: page([file_item("i1", "plan.pdf", etag="e1", xor="h1")], delta_link=delta_url("d1"))})
+        serve_item(api, "i1", [])
+        connector.indexing_filters = FilterCollection.from_dict(
+            {"documents": {"operator": "is", "value": False, "type": "boolean"}}
+        )
+
+        await sync_site(connector)
+
+        assert db.record_batches == []
+
+    async def test_a_renamed_file_stored_unindexed_is_saved_after_its_metadata_update(self, connector, api, db) -> None:
+        seed_file(db, connector, "i1", "plan.pdf", etag="e1", xor="h1").indexing_status = OFF
+        delta_pages(api, {None: page([file_item("i1", "plan-final.pdf", etag="e2", xor="h1")], delta_link=delta_url("d1"))})
+        serve_item(api, "i1", [])
+        connector.indexing_filters = FilterCollection()
+
+        await sync_site(connector)
+
+        assert [r.record_name for r in db.metadata_updates] == ["plan-final.pdf"]
+        (saved,), = db.record_batches
+        assert saved.record_name == "plan-final.pdf" and saved.indexing_status != OFF
+
+    async def test_an_edited_file_stored_unindexed_is_indexed_by_its_content_update_alone(self, connector, api, db) -> None:
+        seed_file(db, connector, "i1", "plan.pdf", etag="e1", xor="h1").indexing_status = OFF
+        delta_pages(api, {None: page([file_item("i1", "plan.pdf", etag="e2", xor="h2")], delta_link=delta_url("d1"))})
+        serve_item(api, "i1", [])
+        connector.indexing_filters = FilterCollection()
+
+        await sync_site(connector)
+
+        assert [r.external_record_id for r in db.content_updates] == ["i1"]
+        assert db.content_updates[0].indexing_status != OFF
+        assert db.record_batches == [], "the content update already asks for indexing"
+
+    async def test_an_unchanged_page_stored_unindexed_is_saved_once_pages_are_indexed(self, connector, api, db) -> None:
+        serve_site(api)
+        await connector._get_all_sites()
+        seed_page(db, connector, "pg1", "Home", etag="pe1").indexing_status = OFF
+        api.on("GET", PAGES, page([site_page("pg1", "Home")]))
+        delta_pages(api, {None: page([], delta_link=delta_url("d1"))})
+        connector.indexing_filters = FilterCollection()
+
+        await sync_site(connector)
+
+        saved = [r for batch in db.record_batches for r in batch if r.external_record_id == "pg1"]
+        assert len(saved) == 1 and saved[0].indexing_status != OFF
+
+    async def test_an_unchanged_page_stays_unsaved_while_pages_are_not_indexed(self, connector, api, db) -> None:
+        serve_site(api)
+        await connector._get_all_sites()
+        seed_page(db, connector, "pg1", "Home", etag="pe1").indexing_status = OFF
+        api.on("GET", PAGES, page([site_page("pg1", "Home")]))
+        delta_pages(api, {None: page([], delta_link=delta_url("d1"))})
+        connector.indexing_filters = FilterCollection.from_dict(
+            {"pages": {"operator": "is", "value": False, "type": "boolean"}}
+        )
+
+        await sync_site(connector)
+
+        assert not [r for batch in db.record_batches for r in batch if r.external_record_id == "pg1"]
