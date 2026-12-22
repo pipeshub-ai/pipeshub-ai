@@ -21,12 +21,14 @@ normaliser, so the two agree on what counts as one address.
 from __future__ import annotations
 
 import re
+import unicodedata
 from dataclasses import dataclass, field
 from typing import TYPE_CHECKING
 from urllib.parse import SplitResult, urlsplit, urlunsplit
 
 from markdown_it import MarkdownIt
 from markdown_it.common import html_re
+from markdown_it.common.utils import normalizeReference
 
 from app.config.constants.arangodb import RecordRelations
 from app.connectors.core.interfaces.connector.addresses import (
@@ -181,16 +183,20 @@ def _walk_text(body: object, texts: list[str], urls: list[str], depth: int = 0) 
 # Links, images, emphasis and entities stay text: mentions_in reads addresses and keys from the raw link syntax, and
 # their label and delimiter scans are what makes a run of "[" or "![" cost quadratic time. Without them the scan is
 # linear, so one long body cannot stall the event loop this runs on. Autolinks stay on: "<" bounds their scan, and an
-# autolink outranks a code span that starts inside it ("<https://x/a`b`c>" is one address).
+# autolink outranks a code span that starts inside it ("<https://x/a`b`c>" is one address). Reference definitions are
+# read, so a reference link can close the labels around it; markdown_prose keeps their addresses.
 class _SourceLinkText(MarkdownIt):
-    """An autolink's text is its address as written: the stock text is percent-decoded ("spec%20v2" reads as
-    "spec v2"), which would cut the address mentions_in reads at the space."""
+    """An autolink's text and a definition's address are as written: the stock ones are percent-decoded or -encoded
+    ("spec%20v2" reads as "spec v2"), which would cut or change the address mentions_in reads."""
 
     def normalizeLinkText(self, link: str) -> str:
         return link
 
+    def normalizeLink(self, url: str) -> str:
+        return url
 
-_MARKDOWN = _SourceLinkText("commonmark").disable(["link", "image", "reference", "emphasis", "entity"])
+
+_MARKDOWN = _SourceLinkText("commonmark").disable(["link", "image", "emphasis", "entity"])
 # GitHub's limit on an issue or pull request body. Longer text is cut to it before parsing: markdown-it-py's scan
 # grows faster than linearly on a long run of "<" or "[", and this bounds it to a fraction of a second.
 MAX_MARKDOWN_CHARS = 65536
@@ -259,6 +265,7 @@ class _LinkScan:
     src: str
     budget: int  # how much more text the link tails may read, so tails that never close cost a few passes at most
     images: list[bool] = field(default_factory=list)
+    starts: list[int] = field(default_factory=list)  # where each open label's text starts
     inactive_below: int = 0
 
 
@@ -279,8 +286,33 @@ def _link_label_open(state: StateInline, silent: bool) -> bool:  # noqa: FBT001 
         at = pos - 2
         while image and at >= 0 and src[at] == "\\":
             at -= 1
-        _scan_of(state).images.append(image and (pos - 2 - at) % 2 == 0)
+        scan = _scan_of(state)
+        scan.images.append(image and (pos - 2 - at) % 2 == 0)
+        scan.starts.append(pos + 1)
     return False
+
+
+# A link label: at most 999 characters and no unescaped bracket (CommonMark).
+_REFERENCE_LABEL = re.compile(r"(?:[^\[\]\\]|\\.){0,999}+")
+
+
+def _reference_end(state: StateInline, start: int, pos: int) -> int | None:
+    """Where a reference link ("[b][ref]", "[b][]", "[b]") whose text runs from ``start`` to the "]" at ``pos`` ends, or
+    None when its label names no definition in the body."""
+    references = state.env.get("references")
+    if not references:
+        return None
+    src, end = state.src, state.posMax
+    after = pos + 1
+    if after < end and src[after] == "[":
+        label = _REFERENCE_LABEL.match(src, after + 1, end)
+        if label.end() < end and src[label.end()] == "]":
+            after = label.end() + 1
+            if label.end() > label.start():
+                return after if normalizeReference(label.group()) in references else None
+    if not _REFERENCE_LABEL.fullmatch(src, start, pos):
+        return None
+    return after if normalizeReference(src[start:pos]) in references else None
 
 
 def _link_destination(state: StateInline, silent: bool) -> bool:  # noqa: FBT001 - markdown-it calls a rule so
@@ -294,14 +326,20 @@ def _link_destination(state: StateInline, silent: bool) -> bool:  # noqa: FBT001
     if not scan.images:
         return False
     image = scan.images.pop()
+    start = scan.starts.pop()
     active = image or len(scan.images) >= scan.inactive_below
     scan.inactive_below = min(scan.inactive_below, len(scan.images))
-    if not active or not src.startswith("](", pos) or scan.budget <= 0:
+    if not active or scan.budget <= 0:
         return False
-    tail_end, read_to = _link_tail_end(src, pos, state.posMax)
-    scan.budget -= read_to - pos
+    tail_end = None
+    if src.startswith("](", pos):
+        tail_end, read_to = _link_tail_end(src, pos, state.posMax)
+        scan.budget -= read_to - pos
     if tail_end is None:
-        return False
+        # As CommonMark does, a "]" with no inline tail closes a reference link if its label names a definition.
+        tail_end = _reference_end(state, start, pos)
+        if tail_end is None:
+            return False
     if not image:
         scan.inactive_below = len(scan.images)
     state.pending += src[pos:tail_end]
@@ -340,6 +378,105 @@ def _html_inline(state: StateInline, silent: bool) -> bool:  # noqa: FBT001 - ma
     return True
 
 
+# GFM's extended autolinks, as cmark-gfm's autolink extension finds them: GitHub links a bare "http://", "https://" or
+# "www." address to the next space or "<", so a backtick in it opens no code span ("https://x/a` and `K-1`" leaves K-1
+# code). Outside any open label only, and the address stays text for mentions_in.
+_URL_RUN = re.compile(r"[^ \t\n\v\f\r<]*+")
+_URL_TRAILING = frozenset("?!.,:*_~'\"")
+_SCHEMES = frozenset({"http", "https"})
+_MAX_UNDERSCORED_DOTS = 10
+
+
+def _ascii_alpha(char: str) -> bool:
+    return char.isascii() and char.isalpha()
+
+
+def _host_char(char: str) -> bool:
+    if char.isascii():
+        return char.isalnum()
+    return not char.isspace() and unicodedata.category(char)[0] not in "PS"
+
+
+def _valid_domain(src: str, at: int, end: int, *, need_dot: bool) -> bool:
+    """cmark-gfm's check: a host character first, and no "_" in the last two segments unless the host has more than
+    ten dots (its bound on the scan)."""
+    if at >= end or not _host_char(src[at]):
+        return False
+    dots = last = before_last = 0
+    while at < end:
+        char = src[at]
+        if char == "\\" and at + 1 < end:
+            at += 1
+            char = src[at]
+        if char == "_":
+            last += 1
+        elif char == ".":
+            before_last, last = last, 0
+            dots += 1
+        elif char != "-" and not _host_char(char):
+            break
+        at += 1
+    if (before_last or last) and dots <= _MAX_UNDERSCORED_DOTS:
+        return False
+    return dots > 0 or not need_dot
+
+
+def _autolink_end(src: str, start: int, end: int) -> int:
+    """cmark-gfm's trim of an address's end: trailing punctuation, a ")" that closes nothing in it, an entity-like
+    "&name;"."""
+    opening, closing = src.count("(", start, end), src.count(")", start, end)
+    while end > start:
+        char = src[end - 1]
+        if char == ")":
+            if closing <= opening:
+                break
+            closing -= 1
+            end -= 1
+        elif char in _URL_TRAILING:
+            end -= 1
+        elif char == ";":
+            at = end - 2
+            while at > start and _ascii_alpha(src[at]):
+                at -= 1
+            end = at if at < end - 2 and src[at] == "&" else end - 1
+        else:
+            break
+    return end
+
+
+def _bare_url(state: StateInline, silent: bool) -> bool:  # noqa: FBT001 - markdown-it calls a rule so
+    src, pos, end = state.src, state.pos, state.posMax
+    if src[pos] == ":":
+        if not src.startswith("://", pos):
+            return False
+        # The scheme is the whole run of letters before the ":" ("xhttps://" is none).
+        pending = state.pending
+        at = len(pending)
+        while at > 0 and len(pending) - at <= len("https") and _ascii_alpha(pending[at - 1]):
+            at -= 1
+        if pending[at:].lower() not in _SCHEMES or (at > 0 and _ascii_alpha(pending[at - 1])):
+            return False
+        domain, need_dot = pos + 3, False
+    elif src.startswith("www.", pos):
+        if pos > 0 and src[pos - 1] not in "*_~( \t\n\v\f\r":
+            return False
+        domain, need_dot = pos, True
+    else:
+        return False
+    scan = state.env.get("_links")
+    if scan is not None and scan.src is src and scan.images:
+        return False
+    if not _valid_domain(src, domain, end, need_dot=need_dot):
+        return False
+    link_end = _autolink_end(src, pos, _URL_RUN.match(src, domain, end).end())
+    if not silent:
+        state.pending += src[pos:link_end]
+    state.pos = link_end
+    return True
+
+
+_MARKDOWN.inline.add_terminator_char("w")
+_MARKDOWN.inline.ruler.before("backticks", "bare_url", _bare_url)
 _MARKDOWN.inline.ruler.before("backticks", "link_label_open", _link_label_open)
 _MARKDOWN.inline.ruler.before("backticks", "link_destination", _link_destination)
 _MARKDOWN.inline.ruler.at("html_inline", _html_inline)
@@ -389,17 +526,19 @@ def markdown_prose(text: str) -> str:
     HTML comments are left out; links stay in their Markdown form, which ``mentions_in`` reads. Issue templates ship
     example links in comments, and pasted logs carry addresses and key-shaped words ("UTF-8"); neither is something
     the author meant to point at."""
-    # Accepted gap: GFM's extended autolink takes a bare URL that ends in a backtick ("https://x.example/a`") whole, so
-    # no code span opens there; this parser has no bare-URL autolink and opens one, so prose up to the next backtick
-    # is dropped. Such URLs are rare, and the cost is a missed mention, never a wrong one.
     parts: list[str] = []
     # Line endings as the parser reads them before the cut, so a "\r\n" body keeps as much text as a "\n" one.
     text = text.replace("\r\n", "\n").replace("\r", "\n")
-    for token in _MARKDOWN.parse(text[:MAX_MARKDOWN_CHARS]):
+    env: dict[str, object] = {}
+    for token in _MARKDOWN.parse(text[:MAX_MARKDOWN_CHARS], env):
         if token.type == "inline":
             parts.append(_inline_prose(token.children or []))
         elif token.type == "html_block":
             parts.append(_without_comments(token.content))
+    # A reference definition renders as nothing, but the links that use it point at its address.
+    references = env.get("references")
+    if isinstance(references, dict):
+        parts.extend(ref["href"] for ref in references.values() if isinstance(ref, dict) and ref.get("href"))
     return "\n".join(parts)
 
 
