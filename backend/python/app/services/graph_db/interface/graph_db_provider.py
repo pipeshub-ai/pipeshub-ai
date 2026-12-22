@@ -9742,8 +9742,11 @@ class IGraphDBProvider(ABC):
                 return task.result()
             except Exception as e:
                 busy = listing_busy(e)
-                outlasts = its_deadline is not None and (deadline is None or deadline > max(its_deadline, time.monotonic()))
-                if busy is None or not busy.timed_out or not outlasts:
+                # The database's own limit says the same before that deadline: another run would only meet it again.
+                now = time.monotonic()
+                ended_by_its_deadline = its_deadline is not None and now >= its_deadline
+                outlasts = deadline is None or deadline > now
+                if busy is None or not busy.timed_out or not ended_by_its_deadline or not outlasts:
                     raise
 
     async def _kh_v3_scoped_start_access(

@@ -214,14 +214,37 @@ async def test_a_joiner_under_the_same_deadline_does_not_ask_again(monkeypatch: 
         nonlocal calls
         calls += 1
         await asyncio.sleep(0)
+        over.append(request_deadline_module.request_deadline() + 1e-9)
         raise KnowledgeHubListingBusy(timed_out=True)
 
-    ticks = iter(range(10_000))
-    clock = SimpleNamespace(monotonic=lambda: next(ticks) ** 2 * 1e-6)  # each read comes later after the one before it than the last did
+    ticks, over = iter(range(10_000)), []
+    # Each read comes later after the one before it than the last did, until the deadline has just passed.
+    clock = SimpleNamespace(monotonic=lambda: over[0] if over else next(ticks) ** 2 * 1e-6)
     monkeypatch.setattr(request_deadline_module, "time", clock)
     monkeypatch.setattr(graph_db_provider, "time", clock)
     with deadline_after(30):
         results = await asyncio.gather(*(p._kh_v3_shared(("grantees", "u1"), compute) for _ in range(2)), return_exceptions=True)
+    assert all(isinstance(r, KnowledgeHubListingBusy) for r in results)
+    assert calls == 1
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("second_deadline", [60, None], ids=["later-deadline", "no-deadline"])
+async def test_a_shared_lookup_the_database_ended_before_the_first_deadline_is_not_asked_again(second_deadline: float | None) -> None:
+    p = provider(FakeClient())
+    calls = 0
+
+    async def compute() -> None:
+        nonlocal calls
+        calls += 1
+        await asyncio.sleep(0)
+        raise KnowledgeHubListingBusy(timed_out=True)  # the statement's own limit on the server, long before 30 s
+
+    async def browse(seconds: float | None) -> None:
+        with deadline_after(seconds):
+            await p._kh_v3_shared(("grantees", "u1"), compute)
+
+    results = await asyncio.gather(browse(30), browse(second_deadline), return_exceptions=True)
     assert all(isinstance(r, KnowledgeHubListingBusy) for r in results)
     assert calls == 1
 
