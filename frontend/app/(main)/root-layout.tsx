@@ -1,6 +1,9 @@
 'use client'
 
 import { IconFontScript } from '@/app/components/ui/icon-font-script';
+import '@/app/components/ui/shimmer-clock';
+import '@/app/components/ui/surface-morph';
+import { LoaderMark } from '@/app/components/ui/loader-mark';
 import React, { Suspense, useEffect, useState } from "react"
 import { usePathname } from "next/navigation"
 import { Flex, Box, Text } from "@radix-ui/themes"
@@ -28,7 +31,7 @@ import { LicenseBanners } from '@/app/components/license-notices/license-banners
 import { UpdateBanner } from '@/app/components/update-notice/update-banner'
 import { AuthHydrator } from '@/lib/store/auth-hydrator'
 import { OrgUrlCleaner } from '@/lib/navigation'
-import { useUserStore, selectIsProfileInitialized } from '@/lib/store/user-store'
+import { useUserStore, selectNeedsFullName } from '@/lib/store/user-store'
 import { FullNameDialog } from './components/full-name-dialog'
 import { AppLayoutExtras, BrandProvider } from '@/config'
 import { ServerUrlGuard } from '@/app/components/electron/server-url-setup'
@@ -88,6 +91,24 @@ export default function RootLayout({
         <IconFontScript />
       </head>
       <body style={{ backgroundColor: 'var(--surface-raised)' }}>
+        {/* In the page's first HTML, before any script runs: the page loader, already moving, so a reload never
+            shows a blank screen. The app's loading screen takes its place on the first render, on the same clock. */}
+        {!mounted && (
+          <div
+            aria-hidden
+            style={{
+              position: 'fixed',
+              inset: 0,
+              zIndex: 2147483647,
+              display: 'flex',
+              alignItems: 'center',
+              justifyContent: 'center',
+              backgroundColor: 'var(--olive-1)',
+            }}
+          >
+            <LoaderMark size={64} />
+          </div>
+        )}
         <I18nextProvider i18n={i18n}>
           <BrandProvider>
             <ThemeProvider>
@@ -138,12 +159,8 @@ function AppLayout({
   const chatRail = isChatRailPath(usePathname())
 
   // ── Full-name guard ────────────────────────────────────────────────────────
-  const profile = useUserStore((s) => s.profile)
-  const isProfileInitialized = useUserStore(selectIsProfileInitialized)
+  const showFullNameDialog = useUserStore(selectNeedsFullName)
   const updateProfile = useUserStore((s) => s.updateProfile)
-
-  const showFullNameDialog =
-    isProfileInitialized && (!profile?.fullName || profile.fullName.trim() === '')
 
   const handleFullNameSuccess = (savedFullName: string) => {
     updateProfile({ fullName: savedFullName })

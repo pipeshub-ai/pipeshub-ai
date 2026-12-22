@@ -668,7 +668,7 @@ function UsersPageContent() {
         minWidth: '220px',
         render: (user) => (
           <AvatarCell
-            name={user.name || user.email || '-'}
+            name={user.name || user.email || '—'}
             email={user.name ? user.email : undefined}
             isSelf={currentUser?.id === user.id || currentUser?.email === user.email}
             profilePicture={user.profilePicture}
@@ -701,7 +701,7 @@ function UsersPageContent() {
         render: (user) => (
           <Text size="2" style={{ color: 'var(--slate-11)' }}>
             {/* An invitation nobody accepted has no activity or join date yet. */}
-            {user.hasLoggedIn && user.updatedAtTimestamp ? formatDate(user.updatedAtTimestamp) : '-'}
+            {user.hasLoggedIn && user.updatedAtTimestamp ? formatDate(user.updatedAtTimestamp) : '—'}
           </Text>
         ),
       },
@@ -712,7 +712,7 @@ function UsersPageContent() {
         width: '130px',
         render: (user) => (
           <Text size="2" style={{ color: 'var(--slate-11)' }}>
-            {user.hasLoggedIn && user.createdAtTimestamp ? formatDate(user.createdAtTimestamp) : '-'}
+            {user.hasLoggedIn && user.createdAtTimestamp ? formatDate(user.createdAtTimestamp) : '—'}
           </Text>
         ),
       },

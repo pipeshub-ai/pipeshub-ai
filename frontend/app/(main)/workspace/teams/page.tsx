@@ -395,7 +395,7 @@ function TeamsPageContent() {
               textOverflow: 'ellipsis',
             }}
           >
-            {team.description || '-'}
+            {team.description || '—'}
           </Text>
         ),
       },
@@ -418,7 +418,7 @@ function TeamsPageContent() {
         render: (team) => {
           const creator = team.createdByUser;
           if (!creator) {
-            return <Text size="2" style={{ color: 'var(--slate-11)' }}>-</Text>;
+            return <Text size="2" style={{ color: 'var(--slate-11)' }}>—</Text>;
           }
           const currentUserId = (profile?.userId ?? currentUser?.id ?? '').trim();
           return (
@@ -438,7 +438,7 @@ function TeamsPageContent() {
         width: '140px',
         render: (team) => (
           <Text size="2" style={{ color: 'var(--slate-11)' }}>
-            {team.createdAtTimestamp ? formatDate(team.createdAtTimestamp) : '-'}
+            {team.createdAtTimestamp ? formatDate(team.createdAtTimestamp) : '—'}
           </Text>
         ),
       },

@@ -4,7 +4,7 @@ import { useState, useRef, useEffect, type ReactNode } from 'react';
 import { useRouter, useSearchParams } from 'next/navigation';
 import { buildChatHref } from '@/chat/build-chat-url';
 import { ChatStarIcon } from '@/app/components/ui/chat-star-icon';
-import { Box, Flex, TextField, VisuallyHidden } from '@radix-ui/themes';
+import { Flex, TextField, VisuallyHidden } from '@radix-ui/themes';
 import { MaterialIcon } from '@/app/components/ui/MaterialIcon';
 import { useTranslation } from 'react-i18next';
 import { Conversation } from '@/chat/types';
@@ -22,6 +22,7 @@ import { SidebarItem } from './sidebar-item';
 import { ChatItemMenu } from './chat-item-menu';
 import { DeleteChatDialog, MoveToProjectDialog } from './dialogs';
 import { Spinner } from '@/app/components/ui/spinner';
+import { ListSkeleton } from '@/app/components/ui/list-skeleton';
 import { toast, useToastStore } from '@/lib/store/toast-store';
 import { toastApiFailure } from '@/lib/api/error-toast';
 import { exportConversation } from '@/chat/utils/export-conversation';
@@ -768,23 +769,8 @@ export function StartChatButton({ onClick }: { onClick: () => void }) {
   );
 }
 
-/**
- * Loading skeleton for a chat item.
- */
-export function ChatItemSkeleton() {
-  return (
-    <SidebarItem
-      label={
-        <Box
-          style={{
-            height: 'var(--space-4)',
-            backgroundColor: 'var(--slate-4)',
-            borderRadius: 'var(--radius-1)',
-            width: '75%',
-            animation: 'shimmer-pulse 2s cubic-bezier(0.4, 0, 0.6, 1) infinite',
-          }}
-        />
-      }
-    />
-  );
+/** Loading rows for chats: the shared sidebar-row list skeleton, as the other chat lists use. */
+export function ChatItemSkeleton({ count = 1 }: { count?: number }) {
+  const { t } = useTranslation();
+  return <ListSkeleton variant="sidebar-row" count={count} statusLabel={t('nav.loadingChats')} />;
 }

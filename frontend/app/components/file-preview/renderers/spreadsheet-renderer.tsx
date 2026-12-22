@@ -4,6 +4,8 @@ import React, { useEffect, useMemo, useRef, useCallback, useReducer, memo } from
 import { Box, Flex, Text } from '@radix-ui/themes';
 import * as XLSX from 'xlsx';
 import { useThemeAppearance } from '@/app/components/theme-provider';
+import { PreviewLoader } from '../preview-loader';
+import { pressable } from '@/app/components/ui/pressable';
 import type { PreviewCitation } from '../types';
 
 // ─── Constants ──────────────────────────────────────────────────────
@@ -657,9 +659,7 @@ export function SpreadsheetRenderer({ fileUrl, fileName, fileType, citations, ac
   // ── Loading state ───────────────────────────────────────────────
   if (state.loading) {
     return (
-      <Flex align="center" justify="center" style={{ height: '100%', padding: 'var(--space-6)' }}>
-        <Text size="2" color="gray">Loading spreadsheet...</Text>
-      </Flex>
+      <PreviewLoader label="Loading spreadsheet…" />
     );
   }
 
@@ -893,7 +893,7 @@ function SheetTabs({
         return (
           <Box
             key={name}
-            onClick={() => onSelect(name)}
+            {...pressable(() => onSelect(name))} aria-pressed={isActive}
             style={{
               padding: '6px 16px',
               fontSize: '12px',

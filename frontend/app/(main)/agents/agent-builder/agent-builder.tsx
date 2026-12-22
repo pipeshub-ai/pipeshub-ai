@@ -12,7 +12,7 @@ import {
   type Edge,
   type Node,
 } from '@xyflow/react';
-import { Box, Flex, Text, Button, Dialog, Callout, VisuallyHidden, IconButton } from '@radix-ui/themes';
+import { Box, Flex, Text, Button, Dialog, Callout, VisuallyHidden, IconButton, Tooltip } from '@radix-ui/themes';
 import { AgentPublishIncompleteError, AgentsApi } from '../api';
 import { extractAgentConfigFromFlow } from './extract-agent-config';
 import { useAgentBuilderData } from './hooks/use-agent-builder-data';
@@ -24,6 +24,7 @@ import { ExportAgentDialog } from '../components/export-agent-dialog';
 import { ImportNeedsChoice } from '../components/import-needs-choice';
 import { clearImportResult, readImportResult, type ImportResult } from '../config-transfer';
 import { AgentBuilderSidebar } from './components/agent-builder-sidebar';
+import { PaletteResizeHandle, usePaletteWidth } from './components/palette-resize-handle';
 import { serviceAgentKnowledgeOptions } from './sidebar-utils';
 import { AgentBuilderCanvas } from './components/agent-builder-canvas';
 import { SubAgentModelsProvider } from './components/sub-agent-models';
@@ -33,6 +34,7 @@ import { AgentToolsetCredentialsDialog } from './components/agent-toolset-creden
 import { AgentVersionsPanel } from './components/agent-versions-panel';
 import { useFeatureFlagsStore, selectAgentHarnessOn } from '@/lib/store/feature-flags-store';
 import { VersionNoteDialog } from './components/version-note-dialog';
+import { ConfirmationDialog } from '@/app/(main)/workspace/components/confirmation-dialog';
 import { hasUnpublishedChanges, nextVersionNumber } from './versions';
 import { useWorkspaceDrawerNestedModalHost } from '@/workspace/components/workspace-right-panel';
 import type { BuilderSidebarToolset } from '@/app/(main)/toolsets/api';
@@ -65,7 +67,6 @@ import { touchTarget } from '@/app/components/ui/responsive';
 import { useIsBelowDesktop, useIsMobile } from '@/lib/hooks/use-is-mobile';
 
 /** Palette width: comfortable for labels; chrome matches `SecondaryPanel` / chat sidebars. */
-const AGENT_BUILDER_SIDEBAR_WIDTH = 332;
 
 const SVC_ACCT_TOOLSET_BLOCK_TOAST_MS = 9000;
 
@@ -410,6 +411,8 @@ export function AgentBuilder({ agentKey }: { agentKey: string | null }) {
   const initOnce = useRef(false);
   // Declared before first use (the reset effect below) so the ref is never read ahead of its declaration.
   const historyGuardActive = useRef(false);
+  /** Where the person was heading when asked about unsaved changes; null while nothing is asked. */
+  const [leavingTo, setLeavingTo] = useState<'back' | 'agents' | null>(null);
   useEffect(() => {
     initOnce.current = false;
     historyGuardActive.current = false;
@@ -672,20 +675,26 @@ export function AgentBuilder({ agentKey }: { agentKey: string | null }) {
       // Guard against re-entry: the history.back() below queues another
       // popstate that would fire before Next.js unmounts the page.
       if (!historyGuardActive.current) return;
-      const confirmed = window.confirm(t('agentBuilder.unsavedChangesConfirm'));
-      if (confirmed) {
-        // User chose to leave: clear flag and go back past the guard entry.
-        historyGuardActive.current = false;
-        window.history.back();
-      } else {
-        // User chose to stay: re-push the guard so the next back press is caught too.
-        window.history.pushState(null, '');
-      }
+      // Put the guard back, so the next back press is caught too, and ask.
+      window.history.pushState(null, '');
+      setLeavingTo('back');
     };
 
     window.addEventListener('popstate', handler);
     return () => window.removeEventListener('popstate', handler);
-  }, [isDirty, t]);
+  }, [isDirty]);
+
+  const leaveUnsaved = () => {
+    const to = leavingTo;
+    setLeavingTo(null);
+    if (to === 'agents') {
+      router.push('/agents/');
+      return;
+    }
+    // Past the guard entry and this page's own. The flag comes off first: this fires popstate as well.
+    historyGuardActive.current = false;
+    window.history.go(-2);
+  };
 
   // Clear the back-stack sentinel when the page becomes clean
   // (e.g., after a successful save or full undo). Without this,
@@ -1121,18 +1130,22 @@ export function AgentBuilder({ agentKey }: { agentKey: string | null }) {
 
   const handleGoBack = useCallback(() => {
     if (isDirty) {
-      const confirmed = window.confirm(t('agentBuilder.unsavedChangesConfirm'));
-      if (!confirmed) return;
+      setLeavingTo('agents');
+      return;
     }
     router.push('/agents/');
-  }, [isDirty, router, t]);
+  }, [isDirty, router]);
 
   const nextPublish = nextVersionNumber(loadedAgent?.versioning);
+  // Desktop palette width, dragged or keyed at its edge and kept between visits.
+  const [paletteWidth, setPaletteWidth] = usePaletteWidth();
+  const [paletteResizing, setPaletteResizing] = useState(false);
   const palette = (
     <AgentBuilderSidebar
-      open={isMobile || sidebarOpen}
+      open={isMobile || !isBelowDesktop || sidebarOpen}
       inSheet={isMobile}
-      width={isBelowDesktop ? '100%' : AGENT_BUILDER_SIDEBAR_WIDTH}
+      onHide={isMobile ? undefined : () => togglePalette(false)}
+      width={isBelowDesktop ? '100%' : paletteWidth}
       loading={loading}
       nodeTemplates={nodeTemplates}
       availableSkills={availableSkills}
@@ -1169,13 +1182,29 @@ export function AgentBuilder({ agentKey }: { agentKey: string | null }) {
       }
     />
   );
+  // Hides or shows the palette and moves focus to the control that undoes it, as the chat sidebar does.
+  const togglePalette = (open: boolean) => {
+    setSidebarOpen(open);
+    requestAnimationFrame(() =>
+      document.querySelector<HTMLElement>(`[data-palette-toggle="${open ? 'hide' : 'show'}"]`)?.focus()
+    );
+  };
   // Phones: a bottom sheet. Tablets: floats over the canvas instead of squeezing it.
   const paletteSlot = isMobile ? (
     <MobileBottomSheet open={sidebarOpen} onOpenChange={setSidebarOpen} title={t('agentBuilder.palette')}>
       {palette}
     </MobileBottomSheet>
   ) : !isBelowDesktop ? (
-    palette
+    // Desktop: stays mounted and slides its width shut, so hiding and showing it is one motion, not a jump.
+    <Box
+      className="agent-builder-palette-slide"
+      data-resizing={paletteResizing || undefined}
+      inert={!sidebarOpen}
+      style={{ width: sidebarOpen ? paletteWidth : 0 }}
+    >
+      {palette}
+      <PaletteResizeHandle width={paletteWidth} onResize={setPaletteWidth} onDraggingChange={setPaletteResizing} />
+    </Box>
   ) : sidebarOpen ? (
     <Box
       style={{
@@ -1184,7 +1213,7 @@ export function AgentBuilder({ agentKey }: { agentKey: string | null }) {
         bottom: 0,
         left: 0,
         zIndex: 10,
-        width: `min(${AGENT_BUILDER_SIDEBAR_WIDTH}px, 85vw)`,
+        width: `min(${paletteWidth}px, 85vw)`,
         display: 'flex',
         boxShadow: 'var(--shadow-4)',
       }}
@@ -1198,6 +1227,7 @@ export function AgentBuilder({ agentKey }: { agentKey: string | null }) {
       <Flex direction="column" style={{ height: '100%', minHeight: 0, overflow: 'hidden' }}>
         <AgentBuilderHeader
           agentName={agentName}
+          onOpenInChat={loadedAgent ? () => router.push(buildChatHref({ agentId: loadedAgent._key })) : undefined}
           onAgentNameChange={setAgentName}
           agentNameError={agentNameError}
           agentNameInputRef={agentNameInputRef}
@@ -1374,7 +1404,7 @@ export function AgentBuilder({ agentKey }: { agentKey: string | null }) {
             >
               <AgentBuilderCanvas
                 sidebarOpen={sidebarOpen}
-                sidebarWidth={AGENT_BUILDER_SIDEBAR_WIDTH}
+                sidebarWidth={paletteWidth}
                 nodes={nodes}
                 edges={edges}
                 onNodesChange={onNodesChange}
@@ -1436,6 +1466,23 @@ export function AgentBuilder({ agentKey }: { agentKey: string | null }) {
               </Flex>
             </Flex>
           ) : null}
+          {/* The palette hides from its own header; this brings it back, where it was. */}
+          {!isMobile && !sidebarOpen ? (
+            <Tooltip content={t('agentBuilder.showPalette')} side="right">
+              <IconButton
+                type="button"
+                variant="surface"
+                color="gray"
+                size="2"
+                aria-label={t('agentBuilder.showPalette')}
+                data-palette-toggle="show"
+                onClick={() => togglePalette(true)}
+                style={{ position: 'absolute', top: 12, left: 12, zIndex: 10, boxShadow: 'var(--shadow-2)' }}
+              >
+                <MaterialIcon name="left_panel_open" size={18} />
+              </IconButton>
+            </Tooltip>
+          ) : null}
           {isMobile && !sidebarOpen ? (
             <IconButton
               type="button"
@@ -1458,43 +1505,6 @@ export function AgentBuilder({ agentKey }: { agentKey: string | null }) {
           ) : null}
         </Flex>
 
-        {!isMobile || loadedAgent ? (
-          <Flex
-            align="center"
-            justify="between"
-            px="4"
-            py="3"
-            gap="3"
-            wrap="wrap"
-            style={{
-              borderTop: '1px solid var(--olive-3)',
-              flexShrink: 0,
-              background: 'var(--olive-1)',
-              fontFamily: 'Manrope, sans-serif',
-            }}
-          >
-            {isMobile ? null : (
-              <Button variant="soft" color="gray" onClick={() => setSidebarOpen((s) => !s)}>
-                <Flex align="center" gap="2">
-                  <MaterialIcon
-                    name={sidebarOpen ? 'arrow_back' : 'arrow_forward'}
-                    size={18}
-                    color="var(--slate-11)"
-                  />
-                  {sidebarOpen ? t('agentBuilder.hidePalette') : t('agentBuilder.showPalette')}
-                </Flex>
-              </Button>
-            )}
-            {loadedAgent ? (
-              <Button variant="soft" color="green" onClick={() => router.push(buildChatHref({ agentId: loadedAgent._key }))}>
-                <Flex align="center" gap="2">
-                  <MaterialIcon name="chat" size={18} />
-                  {t('agentBuilder.openInChat')}
-                </Flex>
-              </Button>
-            ) : null}
-          </Flex>
-        ) : null}
       </Flex>
 
       {/* ── Delete node dialog ── */}
@@ -1508,7 +1518,7 @@ export function AgentBuilder({ agentKey }: { agentKey: string | null }) {
           </Text>
           <Flex gap="2" justify="end">
             <Dialog.Close>
-              <Button variant="soft" color="gray">
+              <Button variant="outline" color="gray">
                 {t('action.cancel')}
               </Button>
             </Dialog.Close>
@@ -1534,7 +1544,7 @@ export function AgentBuilder({ agentKey }: { agentKey: string | null }) {
           </Text>
           <Flex gap="2" justify="end">
             <Dialog.Close>
-              <Button variant="soft" color="gray">
+              <Button variant="outline" color="gray">
                 {t('action.cancel')}
               </Button>
             </Dialog.Close>
@@ -1701,6 +1711,17 @@ export function AgentBuilder({ agentKey }: { agentKey: string | null }) {
           </Flex>
         </Dialog.Content>
       </Dialog.Root>
+      <ConfirmationDialog
+        open={leavingTo !== null}
+        onOpenChange={(open) => !open && setLeavingTo(null)}
+        size="compact"
+        returnFocus
+        title={t('workspace.general.discardDialog.title')}
+        message={t('agentBuilder.unsavedChangesConfirm')}
+        confirmLabel={t('workspace.general.discardDialog.confirm')}
+        cancelLabel={t('workspace.general.discardDialog.cancel')}
+        onConfirm={leaveUnsaved}
+      />
     </ReactFlowProvider>
   );
 }

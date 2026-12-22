@@ -17,6 +17,7 @@ import {
   Button,
 } from '@radix-ui/themes';
 import { MaterialIcon } from '@/app/components/ui/MaterialIcon';
+import { Fold } from '@/app/components/ui/fold';
 import { BetaBadge } from '@/app/components/ui/beta-badge';
 import {
   ConfirmationDialog,
@@ -234,7 +235,7 @@ function AdvancedFlagsAccordion({
           />
         </Flex>
       </button>
-      {open && (
+      <Fold open={open}>
         <Flex
           direction="column"
           gap="5"
@@ -246,7 +247,7 @@ function AdvancedFlagsAccordion({
         >
           {flags.map(renderRow)}
         </Flex>
-      )}
+      </Fold>
     </Flex>
   );
 }
@@ -548,7 +549,7 @@ export default function LabsPage() {
         <Text size="2" role="alert" style={{ color: 'var(--slate-11)' }}>
           {t('workspace.labs.loadError')}
         </Text>
-        <Button variant="soft" onClick={() => {
+        <Button variant="soft" color="gray" onClick={() => {
           setLoading(true);
           setReloads((n) => n + 1);
         }}>

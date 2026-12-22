@@ -11,6 +11,11 @@ import { useIsBelowDesktop } from '@/lib/hooks/use-is-mobile';
 import { useSetupRequiredStore } from '@/lib/store/setup-required-store';
 import { useUsersStore } from '@/app/(main)/workspace/users/store';
 import { useSetupProgress, type SetupStepId, type SetupStepSpec } from './setup-status';
+import { HEADER_HEIGHT, FOOTER_HEIGHT } from '@/app/components/sidebar/constants';
+
+// Below this window height the open list would cover the chat list and reach the navigation: it starts shut there.
+// Its touch-size rows below desktop make it taller there.
+const isShortWindow = (belowDesktop: boolean) => window.innerHeight < (belowDesktop ? 900 : 760);
 
 // Per person: hiding the finished list and having seen the spotlight are each one person's choice.
 const hiddenKey = (userId: string) => `pipeshub:setup-list:hidden:${userId}`;
@@ -45,7 +50,8 @@ export function SetupList() {
   const { steps } = useSetupProgress(isAdmin);
   const [open, setOpen] = useState(true);
   const [hidden, setHidden] = useState(true);
-  const [spotlight, setSpotlight] = useState(false);
+  // 'closing' while it fades out; false once gone.
+  const [spotlight, setSpotlight] = useState<'on' | 'closing' | false>(false);
   const ref = useRef<HTMLDivElement>(null);
   // Below desktop the rail is a drawer: there is nothing steady to spotlight.
   const belowDesktop = useIsBelowDesktop();
@@ -53,13 +59,62 @@ export function SetupList() {
   useEffect(() => {
     if (!userId) return;
     setHidden(readFlag(hiddenKey(userId)));
-    setSpotlight(!readFlag(spotlitKey(userId)));
+    setSpotlight(readFlag(spotlitKey(userId)) ? false : 'on');
   }, [userId]);
+
+  useEffect(() => {
+    if (userId && isShortWindow(belowDesktop)) setOpen(false);
+  }, [userId, belowDesktop]);
+
+  // Open on a short window it covers the navigation above it: a click elsewhere or Escape folds it away again.
+  useEffect(() => {
+    if (!open || spotlight) return;
+    if (!isShortWindow(belowDesktop)) return;
+    const onPointer = (e: PointerEvent) => {
+      const el = ref.current;
+      const to = e.target as Element | null;
+      // A dialog or panel a step opened is not "elsewhere".
+      if (el && to && !el.contains(to) && !to.closest?.('[role=dialog]')) setOpen(false);
+    };
+    const onKey = (e: KeyboardEvent) => {
+      if (e.key === 'Escape' && ref.current?.contains(document.activeElement)) setOpen(false);
+    };
+    window.addEventListener('pointerdown', onPointer, true);
+    window.addEventListener('keydown', onKey);
+    return () => {
+      window.removeEventListener('pointerdown', onPointer, true);
+      window.removeEventListener('keydown', onKey);
+    };
+  }, [open, spotlight, belowDesktop]);
+
+  // The lists above scroll their last rows (such as "More") out from under the card: the rail pads them by its height.
+  const shown = isAdmin && !!userId && !!steps && !(hidden && steps.every((s) => s.done));
+  useLayoutEffect(() => {
+    const el = ref.current;
+    const column = el?.closest<HTMLElement>('[data-rail-column]');
+    if (!shown || !el || !column) return;
+    const set = () => column.style.setProperty('--rail-overlay', `${el.offsetHeight + 8}px`);
+    set();
+    const observer = new ResizeObserver(set);
+    observer.observe(el);
+    return () => {
+      observer.disconnect();
+      column.style.removeProperty('--rail-overlay');
+    };
+  }, [shown]);
 
   const endSpotlight = useCallback(() => {
     if (userId) writeFlag(spotlitKey(userId));
-    setSpotlight(false);
+    const still = window.matchMedia?.('(prefers-reduced-motion: reduce)').matches;
+    setSpotlight((s) => (s && !still ? 'closing' : false));
   }, [userId]);
+
+  useEffect(() => {
+    if (spotlight !== 'closing') return;
+    // The fade-out's length (globals.css .setup-spotlight[data-closing]).
+    const id = window.setTimeout(() => setSpotlight(false), 200);
+    return () => window.clearTimeout(id);
+  }, [spotlight]);
 
   if (!isAdmin || !userId || !steps) return null;
   const doneCount = steps.filter((s) => s.done).length;
@@ -83,30 +138,46 @@ export function SetupList() {
 
   return (
     <>
+      {/* Takes no room in the rail: the card floats over the foot of the chat list, above the org button, so the
+          list keeps its height and nothing in the rail starts scrolling because of it. */}
+      <div style={{ position: 'relative', height: 0 }}>
       <Box
         ref={ref}
         role="region"
         className="no-scrollbar"
         aria-label={t('setupList.title')}
         style={{
-          margin: '0 var(--space-2) var(--space-1)',
+          position: 'absolute',
+          left: 'var(--space-2)',
+          right: 'var(--space-2)',
+          bottom: 0,
+          zIndex: 2,
+          boxShadow: '0 -12px 16px var(--olive-1)',
           padding: 'var(--space-3)',
-          // The rail's footer does not shrink: uncapped, a short window pushes the list and the menu under it off screen.
-          maxHeight: 'clamp(96px, calc(100dvh - 480px), 480px)',
+          // It floats over the rail, so it may grow up over the navigation but never under the rail's header.
+          maxHeight: `calc(100dvh - ${HEADER_HEIGHT + FOOTER_HEIGHT + 8}px)`,
           overflowY: 'auto',
           border: '1px solid var(--olive-3)',
           borderRadius: 'var(--radius-2)',
           background: 'var(--olive-2)',
         }}
       >
-        <Flex align="start" justify="between" gap="2">
+        <Flex align={open || complete ? 'start' : 'center'} justify="between" gap="2">
           <Box style={{ minWidth: 0 }}>
             <Text as="div" size="2" weight="medium" style={{ color: 'var(--slate-12)' }}>
               {complete ? t('setupList.completeTitle') : t('setupList.title')}
+              {/* Shut, it is one row: the count stands in for the sentence. */}
+              {!open && !complete && (
+                <Text as="span" size="1" weight="regular" aria-hidden style={{ color: 'var(--slate-11)', marginLeft: 'var(--space-2)' }}>
+                  {doneCount}/{steps.length}
+                </Text>
+              )}
             </Text>
-            <Text as="div" size="1" style={{ color: 'var(--slate-11)', marginTop: 2 }}>
-              {complete ? t('setupList.completeSubtitle') : t('setupList.subtitle', { done: doneCount, total: steps.length })}
-            </Text>
+            {(open || complete) && (
+              <Text as="div" size="1" style={{ color: 'var(--slate-11)', marginTop: 2 }}>
+                {complete ? t('setupList.completeSubtitle') : t('setupList.subtitle', { done: doneCount, total: steps.length })}
+              </Text>
+            )}
           </Box>
           {complete ? (
             <IconButton
@@ -132,7 +203,13 @@ export function SetupList() {
               aria-expanded={open}
               onClick={() => setOpen((v) => !v)}
             >
-              <MaterialIcon name={open ? 'expand_more' : 'expand_less'} size={18} color="var(--slate-11)" />
+              <MaterialIcon
+                name="expand_more"
+                size={18}
+                color="var(--slate-11)"
+                className="setup-list-chevron"
+                style={{ transform: open ? undefined : 'rotate(180deg)' }}
+              />
             </IconButton>
           )}
         </Flex>
@@ -156,9 +233,12 @@ export function SetupList() {
           />
         </Box>
 
-        {open && !complete && (
-          <Flex direction="column" gap="1" mt="2" asChild>
-            <ul style={{ listStyle: 'none', margin: 0, padding: 0 }}>
+        {!complete && (
+          // Folds open and shut rather than jumping; shut, its rows are out of the tab order.
+          <div className="setup-list-fold" data-open={open || undefined} inert={!open || undefined}>
+          <div>
+          <Flex direction="column" gap="1" asChild>
+            <ul style={{ listStyle: 'none', margin: 'var(--space-2) 0 0', padding: 0 }}>
               {steps.map((step) => {
                 const waiting = step.after !== undefined && !steps.find((s) => s.id === step.after)?.done;
                 return (
@@ -169,11 +249,13 @@ export function SetupList() {
                       onClick={() => go(step)}
                       style={{
                         display: 'flex',
-                        alignItems: 'flex-start',
+                        // One line sits in the middle of the row; with a hint under it, the icon stays by the first line.
+                        alignItems: step.id === next?.id ? 'flex-start' : 'center',
                         gap: 'var(--space-2)',
                         width: '100%',
-                        minHeight: 44,
-                        padding: 'var(--space-2)',
+                        // Touch size only where fingers are used: at 44px the six rows outgrow the rail on a laptop.
+                        minHeight: belowDesktop ? 44 : 32,
+                        padding: '6px var(--space-2)',
                         border: 'none',
                         borderRadius: 'var(--radius-1)',
                         cursor: 'pointer',
@@ -184,6 +266,7 @@ export function SetupList() {
                         name={step.done ? 'check_circle' : 'radio_button_unchecked'}
                         size={18}
                         color={step.done ? 'var(--accent-11)' : 'var(--slate-11)'}
+                        style={{ marginTop: step.id === next?.id ? 1 : 0, flexShrink: 0 }}
                       />
                       <span style={{ minWidth: 0, flex: 1 }}>
                         <Text
@@ -215,10 +298,13 @@ export function SetupList() {
               })}
             </ul>
           </Flex>
+          </div>
+          </div>
         )}
       </Box>
-      {spotlight && !belowDesktop && open && !complete && next && (
-        <SetupSpotlight target={ref} onStart={() => go(next)} onLater={endSpotlight} />
+      </div>
+      {spotlight && !belowDesktop && !complete && next && (
+        <SetupSpotlight target={ref} closing={spotlight === 'closing'} onStart={() => go(next)} onLater={endSpotlight} />
       )}
     </>
   );
@@ -231,10 +317,12 @@ export function SetupList() {
  */
 function SetupSpotlight({
   target,
+  closing,
   onStart,
   onLater,
 }: {
   target: React.RefObject<HTMLDivElement | null>;
+  closing: boolean;
   onStart: () => void;
   onLater: () => void;
 }) {
@@ -278,30 +366,35 @@ function SetupSpotlight({
   }, [shown]);
 
   if (!rect) return null;
-  const pad = 6;
-  const hole = { left: rect.left - pad, top: rect.top - pad, width: rect.width + pad * 2, height: rect.height + pad * 2 };
+  // The hole is the list itself; its ring is drawn just outside, so it does not reach into the chats above.
+  const hole = { left: rect.left, top: rect.top, width: rect.width, height: rect.height };
   const block = { position: 'fixed' as const, zIndex: 180 };
   // Beside the list where the window is wide enough; above it on a narrow one.
-  const beside = hole.left + hole.width + 14 + 320 <= window.innerWidth;
+  const beside = hole.left + hole.width + 16 + 320 <= window.innerWidth;
 
   return createPortal(
-    <div role="dialog" aria-labelledby="setup-spotlight-title">
+    <div role="dialog" aria-labelledby="setup-spotlight-title" className="setup-spotlight" data-closing={closing || undefined}>
       <div
         aria-hidden
+        className="setup-spotlight-dim"
         style={{
           ...block,
           ...hole,
-          borderRadius: 'calc(var(--radius-2) + 6px)',
-          boxShadow: '0 0 0 100vmax rgba(0, 0, 0, 0.55), 0 0 0 2px var(--accent-9)',
+          borderRadius: 'var(--radius-2)',
+          boxShadow: '0 0 0 2px var(--accent-9), 0 0 0 100vmax rgba(0, 0, 0, 0.55)',
           pointerEvents: 'none',
         }}
       />
       <Box
         ref={coachRef}
+        className="setup-spotlight-coach"
         style={{
           ...block,
+          // It grows out of the list: from the left when beside it, from below when above it.
+          ...({ '--coach-from': beside ? 'translateX(-8px)' : 'translateY(8px)' } as React.CSSProperties),
+          transformOrigin: beside ? 'left bottom' : 'center bottom',
           ...(beside
-            ? { left: hole.left + hole.width + 14, bottom: Math.max(12, window.innerHeight - (hole.top + hole.height)) }
+            ? { left: hole.left + hole.width + 16, bottom: Math.max(12, window.innerHeight - (hole.top + hole.height)) }
             : { left: 'var(--space-3)', right: 'var(--space-3)', bottom: window.innerHeight - hole.top + 14 }),
           maxWidth: 320,
           padding: 'var(--space-4)',
@@ -317,10 +410,10 @@ function SetupSpotlight({
           {t('setupList.spotlight.body')}
         </Text>
         <Flex gap="2" mt="4" justify="end" wrap="wrap">
-          <Button size="3" variant="outline" color="gray" onClick={onLater}>
+          <Button size="2" variant="outline" color="gray" onClick={onLater}>
             {t('setupList.spotlight.later')}
           </Button>
-          <Button ref={startRef} size="3" onClick={onStart}>
+          <Button ref={startRef} size="2" onClick={onStart}>
             {t('setupList.spotlight.start')}
           </Button>
         </Flex>

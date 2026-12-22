@@ -644,10 +644,13 @@
     "bulkDeleteBody": "Das kann nicht rückgängig gemacht werden. Alle ausgewählten Elemente werden dauerhaft gelöscht.",
     "bulkDeleteConfirm_one": "{{count}} Element löschen",
     "bulkDeleteConfirm_other": "{{count}} Elemente löschen",
-    "replaceFileSupports": "Unterstützt: nur {{fileType}}",
+    "replaceFileLimits": "Nur .{{extension}}-Dateien, bis {{maxMb}} MB",
+    "currentFile": "Aktuelle Datei",
+    "newFile": "Neue Datei",
     "folderDetails": "Ordnerdetails"
   },
   "table": {
+    "clearSelection": "Auswahl aufheben",
     "fileName": "Dateiname",
     "resizeColumn": "Breite der Spalte {{column}} ändern",
     "name": "Name",
@@ -1045,7 +1048,8 @@
     "askAboutPaste": "Fragen Sie zum eingefügten Inhalt...",
     "hints": {
       "sources": "Mit @ eine Sammlung oder App durchsuchen",
-      "commands": "Mit / Befehle anzeigen"
+      "commands": "Mit / Befehle anzeigen",
+      "sourcesAndCommands": "Mit @ eine Sammlung oder App durchsuchen, mit / Befehle anzeigen"
     },
     "quick": "Schnell",
     "listening": "Zuhören...",
@@ -5117,7 +5121,7 @@
           "label": "Handlungsbedarf ({{count}})",
           "none": "Es besteht kein Handlungsbedarf.",
           "warning": "{{items}} Elemente in {{container}} sind verborgen. Das Synchronisierungskonto kann die Berechtigungen dieses Containers nicht lesen.",
-          "fix": "Lösung: Geben Sie dem Synchronisierungskonto in {{vendor}} die Berechtigung {{permission}} und wählen Sie dann „Berechtigungen jetzt synchronisieren“.",
+          "fix": "Lösung: Geben Sie dem Synchronisierungskonto in {{vendor}} die Berechtigung {{permission}} und wählen Sie dann „Sync now“.",
           "showAll": "{{count}} weitere anzeigen",
           "warningNoContainer": "Einige Elemente sind verborgen, weil das Synchronisierungskonto ihre Berechtigungen nicht lesen kann.",
           "rebuild": "Der Berechtigungsindex dieses Konnektors muss vollständig neu aufgebaut werden. Bis dahin prüft die Suche jedes Ergebnis, sodass dadurch nichts verborgen wird.",
@@ -6258,26 +6262,18 @@
         "connectors": "Konnektoren",
         "toolsets": "Aktionen"
       },
-      "typeSelector": {
-        "connectorLabel": "Konnektor-Typ",
-        "toolsetLabel": "Aktionstyp",
-        "loading": "Wird geladen…"
-      },
       "scope": {
         "team": "Team",
         "personal": "Persönlich"
       },
       "loading": "Wird geladen…",
       "search": {
-        "placeholder": "Apps suchen…"
+        "placeholder": "Apps oder Dienste suchen…"
       },
       "empty": {
-        "title": "Keine OAuth-Apps für {{typeLabel}}",
-        "connectorDescription": "Fügen Sie eine OAuth-App hinzu, damit Konnektoren dieses Typs sich mit Ihren Zugangsdaten authentifizieren können.",
-        "connectorDescriptionPersonal": "Fügen Sie eine OAuth-App hinzu, damit sich dieser Konnektor-Typ in Ihrem Namen authentifizieren kann.",
-        "toolsetDescription": "Fügen Sie eine OAuth-App hinzu, damit Aktionen dieses Typs sich mit Ihren Zugangsdaten authentifizieren können.",
-        "noSearchResults": "Keine OAuth-Apps entsprechen Ihrer Suche.",
-        "addButton": "OAuth-App hinzufügen"
+        "title": "Noch keine OAuth-Apps",
+        "description": "Fügen Sie eine hinzu, damit sich Konnektoren und Aktionen mit Ihren eigenen Zugangsdaten anmelden können.",
+        "noSearchResults": "Keine OAuth-Apps entsprechen Ihrer Suche."
       },
       "form": {
         "titleCreate": "OAuth-App hinzufügen für {{typeName}}",
@@ -6314,16 +6310,27 @@
         "successMessage": "OAuth-App „{{name}}“ wurde gelöscht."
       },
       "errors": {
+        "load": "Die OAuth-Apps konnten nicht geladen werden.",
         "loadTypes": "Verfügbare OAuth-App-Typen konnten nicht geladen werden.",
-        "loadConnectors": "Konnektor-OAuth-Apps konnten nicht geladen werden.",
-        "loadToolsets": "Aktions-OAuth-Apps konnten nicht geladen werden.",
         "deleteGeneric": "OAuth-App konnte nicht gelöscht werden."
       },
       "card": {
         "default": "Standard",
         "locked": "Gesperrt",
-        "edit": "Bearbeiten",
-        "delete": "Löschen"
+        "inheritedStatus": "Nur lesend",
+        "managedByParent": "Von der Plattformadministration eingerichtet. Nur sie kann die App ändern."
+      },
+      "usedFor": "Verwendet für",
+      "kind": {
+        "connector": "Konnektor",
+        "action": "Aktion"
+      },
+      "appCount_one": "{{count}} App",
+      "appCount_other": "{{count}} Apps",
+      "picker": {
+        "description": "Wählen Sie den Dienst, bei dem sich diese App anmeldet.",
+        "search": "Dienste suchen…",
+        "none": "Keine Dienste entsprechen Ihrer Suche."
       }
     },
     "personalAccessTokens": {
@@ -6480,6 +6487,7 @@
         "createTitle": "Neuer Skill",
         "reviewTitle": "Vorschlag prüfen und bearbeiten",
         "bodyHint": "Beschreiben Sie die Anweisungen, die der Agent bei der Verwendung dieses Skills befolgen soll. Verwenden Sie Markdown-Überschriften, Listen und Codeblöcke.",
+        "metadataHint": "Alle Felder auf diesem Tab sind optional.",
         "bodySourceMode": "Als Markdown-Quelltext angezeigt: Dieser Text enthält Formatierungen, die der Editor ändern würde (z. B. eine Tabelle, ein Bild, eine Aufgabenliste oder HTML). Er wird genau so gespeichert, wie er geschrieben ist.",
         "uploading": "Wird hochgeladen: {{percent}} %",
         "creating": "Wird erstellt…",
@@ -7194,7 +7202,7 @@
     "remove": "Entfernen",
     "palette": "Palette",
     "addToCanvas": "Zur Arbeitsfläche hinzufügen",
-    "paletteDragHint": "Auf die Arbeitsfläche ziehen",
+    "paletteDragHint": "Ziehen Sie einen Block auf die Arbeitsfläche oder zeigen Sie darauf und klicken Sie auf +",
     "paletteTapHint": "Tippen Sie auf +, um einen Block zur Arbeitsfläche hinzuzufügen",
     "loadingAgent": "Agent wird geladen…",
     "agentLoadFailedTitle": "Dieser Agent konnte nicht geladen werden",
@@ -7452,6 +7460,7 @@
     "dropOnlyOneToolGroup": "Nur eine {{type}}-Toolgruppe ist erlaubt. Entfernen Sie zuerst den vorhandenen Knoten.",
     "dropDuplicateConnector": "{{name}} ist diesem Agenten bereits hinzugefügt",
     "dropDuplicateKB": "{{name}} ist diesem Agenten bereits hinzugefügt",
+    "dropDuplicateModel": "{{name}} ist diesem Agenten bereits hinzugefügt",
     "toolsetStatusAuthenticated": "Authentifiziert und einsatzbereit",
     "toolsetStatusNeedsAuth": "Konfiguriert — zur Authentifizierung anmelden",
     "toolsetStatusRegistry": "Registry-Eintrag — nicht für Ihren Arbeitsbereich konfiguriert",
@@ -9193,7 +9202,6 @@
         "noSyscallFilter": "Coding-Engines laufen auf gVisor ohne dessen eigenen Systemaufruf-Filter — eine Schutzschicht weniger.",
         "syscallFilterGuide": "So schalten Sie ihn ein"
       },
-      "orgDescription": "Die Engine, an die Chats im Agent-Modus Code- und Dateiarbeit übergeben, wenn eine Person keine andere gewählt hat.",
       "setup": {
         "title": "Engine-Einrichtung",
         "count": "{{ok}} von {{total}} bereit",

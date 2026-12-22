@@ -194,12 +194,7 @@ export default function SingleProvider({
                 disabled={!password || !email.trim() || !isValidEmail(email.trim())}
                 loading={auth.loading}
                 loadingLabel={t('auth.common.signingIn')}
-                style={{
-                  flex: 1,
-                  backgroundColor: 'var(--accent-9)',
-                  color: 'white',
-                  fontWeight: 500,
-                }}
+                style={{ flex: 1, fontWeight: 500 }}
               >
                 {t('auth.common.signIn')}
               </LoadingButton>

@@ -390,7 +390,7 @@ export function InstanceManagementPanel() {
               </AlertDialog.Description>
               <Flex gap="3" justify="end" mt="4">
                 <AlertDialog.Cancel>
-                  <Button variant="soft" color="gray" disabled={deleteBusy}>
+                  <Button variant="outline" color="gray" disabled={deleteBusy}>
                     {t('workspace.connectors.removeInstanceDialog.cancel')}
                   </Button>
                 </AlertDialog.Cancel>

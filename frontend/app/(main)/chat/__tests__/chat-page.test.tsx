@@ -559,7 +559,7 @@ describe('Chat page — opening a conversation', () => {
 
     renderPage('conversationId=conv-1');
 
-    expect(screen.getByRole('status').textContent).toBe('Loading');
+    expect(screen.getByRole('status').textContent).toBe('Loading…');
     await waitFor(() => expect(fetchConversation).toHaveBeenCalledWith('conv-1', undefined, undefined, expect.anything()));
 
     await act(async () => resolve(conversationDetail()));
@@ -891,9 +891,12 @@ describe('Chat page — opening a conversation', () => {
 
     await waitFor(() => expect(fetchConversation).toHaveBeenCalled());
     expect(screen.queryByRole('textbox', { name: 'Message composer' })).toBeNull();
+    // Its empty box holds the place, so nothing moves when the chat arrives.
+    expect(screen.getByTestId('composer-skeleton')).toBeTruthy();
 
     await act(async () => finishLoading(conversationDetail({ isOwner: false })));
     await screen.findByText('You get 25 days a year.');
+    expect(screen.queryByTestId('composer-skeleton')).toBeNull();
     expect(screen.queryByRole('textbox', { name: 'Message composer' })).toBeNull();
   });
 
@@ -904,9 +907,12 @@ describe('Chat page — opening a conversation', () => {
 
     await waitFor(() => expect(fetchConversation).toHaveBeenCalled());
     expect(screen.queryByRole('textbox', { name: 'Message composer' })).toBeNull();
+    // Its empty box holds the place, so nothing moves when the chat arrives.
+    expect(screen.getByTestId('composer-skeleton')).toBeTruthy();
 
     await act(async () => finishLoading(conversationDetail({ isOwner: true })));
     expect(await screen.findByRole('textbox', { name: 'Message composer' })).toBeTruthy();
+    expect(screen.queryByTestId('composer-skeleton')).toBeNull();
   });
 
   describe('access views from the server', () => {

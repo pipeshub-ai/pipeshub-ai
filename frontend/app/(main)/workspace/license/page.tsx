@@ -5,7 +5,6 @@ import { Trans, useTranslation } from 'react-i18next';
 import { useRouter } from 'next/navigation';
 import { Badge, Box, Button, Callout, Flex, Heading, Link, Text, TextArea } from '@radix-ui/themes';
 import { MaterialIcon } from '@/app/components/ui/MaterialIcon';
-import { LottieLoader } from '@/app/components/ui/lottie-loader';
 import { useToastStore } from '@/lib/store/toast-store';
 import { useUserStore, selectIsAdmin, selectIsProfileInitialized } from '@/lib/store/user-store';
 import { revalidateSwrNamespace, SWR_NS } from '@/lib/api/swr-cache';
@@ -15,6 +14,7 @@ import { LicenseApi, licenseErrorReason } from './api';
 import type { InstallResult, LicenseStatusView, LicenseView } from './types';
 import { BuyFlow, CheckoutReturn, DevelopmentFlow, SubscriptionPanel, TrialFlow } from './procurement-flows';
 import { installErrorMessage, STATUS_COLOR, statusLabel, typeLabel, upgradeGraceEnd } from './license-text';
+import { ShimmerBar, SrLabel } from '@/app/components/data-display/page-skeletons';
 
 /** Where an admin asks for more time on a key: sales can issue one for any term. */
 const SALES_EMAIL = 'sales@pipeshub.com';
@@ -171,9 +171,24 @@ export default function LicensePage() {
 
   if (!view && !loadFailed) {
     return (
-      <Flex align="center" justify="center" style={{ height: '100%', width: '100%' }}>
-        <LottieLoader variant="loader" size={48} showLabel />
-      </Flex>
+      <Box style={{ height: '100%', overflowY: 'auto' }}>
+        <SettingsPageContainer maxWidth={760}>
+          {/* aria-busy with a plain label, not role="status": the checkout notice below is the page's status. */}
+          <Flex direction="column" gap="5" aria-busy="true" style={{ position: 'relative' }}>
+            <SrLabel />
+            <Box>
+              <Heading size="5" weight="medium" style={{ color: 'var(--slate-12)' }}>
+                {t('workspace.license.title')}
+              </Heading>
+              <Text size="2" style={{ color: 'var(--slate-11)', marginTop: 'var(--space-1)', display: 'block' }}>
+                {t('workspace.license.subtitle')}
+              </Text>
+            </Box>
+            <ShimmerBar width="100%" height={160} radius="var(--radius-2)" />
+            <ShimmerBar width="100%" height={120} radius="var(--radius-2)" delay={100} />
+          </Flex>
+        </SettingsPageContainer>
+      </Box>
     );
   }
 

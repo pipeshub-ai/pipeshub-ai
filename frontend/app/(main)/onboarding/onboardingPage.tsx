@@ -384,12 +384,6 @@ function OnboardingPageInner() {
                 variant="solid"
                 disabled={!isLlmCompleted || submitting || isFinishing}
                 onClick={handleFinishOnboarding}
-                style={{
-                  cursor: !isLlmCompleted || submitting || isFinishing ? 'not-allowed' : 'pointer',
-                  backgroundColor:
-                    !isLlmCompleted || submitting || isFinishing ? 'var(--gray-4)' : 'var(--accent-9)',
-                  color: !isLlmCompleted || submitting || isFinishing ? 'var(--gray-11)' : 'white',
-                }}
                 title={!isLlmCompleted ? t('onboarding.nav.saveLlmFirst') : undefined}
               >
                 {submitting || isFinishing ? (
@@ -430,12 +424,6 @@ function OnboardingPageInner() {
                         : t('onboarding.nextDisabledEmbeddingHintNoRegistryDefault')
                       : undefined
                   }
-                  style={{
-                    cursor: isMiddleNextEnabled ? 'pointer' : 'not-allowed',
-                    backgroundColor: isMiddleNextEnabled ? 'var(--accent-9)' : 'var(--gray-4)',
-                    color: isMiddleNextEnabled ? 'white' : 'var(--gray-9)',
-                    opacity: 1,
-                  }}
                 >
                   {t('onboarding.nav.next')}
                   <span className="material-icons-outlined" style={{ fontSize: '16px' }}>

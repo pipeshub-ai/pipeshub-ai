@@ -374,7 +374,6 @@ function StatusActionButton({
         appearance: 'none',
         margin: 0,
         font: 'inherit',
-        outline: 'none',
         display: 'flex',
         alignItems: 'center',
         gap: 4,

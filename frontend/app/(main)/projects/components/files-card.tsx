@@ -13,6 +13,7 @@ import type { KnowledgeHubNode } from '@/knowledge-base/types';
 import { ProjectApi } from '@/chat/project-api';
 import { toastApiFailure } from '@/lib/api/error-toast';
 import { useKbStreamUpload } from '../hooks/use-kb-stream-upload';
+import { ListSkeleton } from '@/app/components/ui/list-skeleton';
 
 const FILES_LIST_LIMIT = 100;
 
@@ -193,12 +194,12 @@ export function FilesCard({
             <Tooltip content={t('chat.projects.workspace.uploadFiles')}>
               <IconButton
                 size="1"
-                variant="soft"
-                radius="large"
+                variant="ghost"
+                color="gray"
                 aria-label={t('chat.projects.workspace.uploadFiles')}
                 onClick={() => fileInputRef.current?.click()}
               >
-                <MaterialIcon name="upload_file" size={14} color="var(--accent-11)" />
+                <MaterialIcon name="upload_file" size={16} color="var(--gray-11)" />
               </IconButton>
             </Tooltip>
           </>
@@ -206,13 +207,11 @@ export function FilesCard({
       </Flex>
 
       {loadError ? (
-        <Text size="2" style={{ color: '#ef4444' }}>
+        <Text size="2" style={{ color: 'var(--red-11)' }}>
           {t('chat.projects.workspace.failedToLoadFiles', { defaultValue: 'Failed to load files' })}
         </Text>
       ) : isLoading ? (
-        <Text size="2" style={{ color: 'var(--slate-11)' }}>
-          {t('common.loading', { defaultValue: 'Loading…' })}
-        </Text>
+        <ListSkeleton variant="menu-row" count={3} />
       ) : items.length === 0 ? (
         <Text size="2" style={{ color: 'var(--slate-11)' }}>
           {t('chat.projects.workspace.noFiles')}
@@ -302,7 +301,7 @@ export function FilesCard({
             <Flex gap="2" justify="end">
               <LoadingButton
                 type="button"
-                variant="soft"
+                variant="outline"
                 color="gray"
                 size="2"
                 onClick={() => setPendingRemove(null)}

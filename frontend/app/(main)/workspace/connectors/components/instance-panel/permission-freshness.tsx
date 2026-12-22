@@ -3,7 +3,7 @@
 import { useId, useState } from 'react';
 import useSWR from 'swr';
 import { useTranslation } from 'react-i18next';
-import { Box, Button, Flex, Heading, Text } from '@radix-ui/themes';
+import { Button, Callout, Flex, Text } from '@radix-ui/themes';
 import { MaterialIcon } from '@/app/components/ui/MaterialIcon';
 import { Select, SelectContent, SelectItem, SelectTrigger } from '@/app/components/ui/Select';
 import { selectIsAdmin, useUserStore } from '@/lib/store/user-store';
@@ -46,37 +46,91 @@ function Row({ label, children }: { label: string; children: React.ReactNode }) 
   );
 }
 
-/** Whole minutes as the largest clean unit, so the sentence reads "within 6 hours", not "360 minutes". */
-function useSpan() {
-  const { t } = useTranslation();
-  return (minutes: number) => {
-    if (minutes >= 1440 && minutes % 1440 === 0) return t('workspace.connectors.access.span.days', { count: minutes / 1440 });
-    if (minutes >= 60 && minutes % 60 === 0) return t('workspace.connectors.access.span.hours', { count: minutes / 60 });
-    return t('workspace.connectors.access.span.minutes', { count: Math.max(1, Math.round(minutes)) });
-  };
-}
-
-/** Admin-only card on a connector's Overview: how fast permission changes reach PipesHub, and what is waiting or needs a person. */
-export function PermissionFreshness({
-  instance,
-  onSyncNow,
-  syncBusy = false,
-}: {
-  instance: ConnectorInstance;
-  onSyncNow?: () => void;
-  syncBusy?: boolean;
-}) {
-  const { t, i18n } = useTranslation();
-  const span = useSpan();
-  const uid = useId();
+/** The admin-only permission status of a team connector; Overview and Settings share it through SWR's cache. */
+function usePermissionStatus(instance: ConnectorInstance) {
   const isAdmin = useUserStore(selectIsAdmin) === true;
   const id = isAdmin && instance.scope === 'team' ? instance._key : undefined;
-  const { data, error, isLoading, mutate } = useSWR<PermissionStatus>(
+  const swr = useSWR<PermissionStatus>(
     id ? ['connector-permission-status', id] : null,
     () => ConnectorsApi.getPermissionStatus(id as string),
     { refreshInterval: REFRESH_MS }
   );
+  return { id, ...swr };
+}
+
+/**
+ * Admin-only notice on a connector's Overview, shown only when permissions need someone: folders hidden while an
+ * update finishes, or items hidden because the sync account cannot read their permissions. When all is current it
+ * renders nothing; the last sync and its time are on the connector card, and "Sync now" is in Records status.
+ */
+export function PermissionFreshness({ instance }: { instance: ConnectorInstance }) {
+  const { t } = useTranslation();
+  const { id, data } = usePermissionStatus(instance);
   const [showAll, setShowAll] = useState(false);
+
+  // shortcut: a failed status read stays quiet, since it is nothing an admin can act on here; surface it if reads start failing for real
+  if (!id || !data) return null;
+  const k = (key: string, o?: Record<string, unknown>) => t(`workspace.connectors.access.${key}`, o);
+  const { pending, warnings, attention, state } = data;
+  const problems = attention.length + warnings.length;
+  const pendingFine = !pending.unreadable && state !== 'overflow' && pending.roots === 0;
+  if (pendingFine && problems === 0) return null;
+  const shown = showAll ? warnings : warnings.slice(0, MAX_WARNINGS);
+
+  return (
+    <Callout.Root color="amber" variant="surface" size="1" data-testid="permission-freshness" aria-label={k('refresh.label')} role="region">
+      <Callout.Icon>
+        <Icon name="lock_clock" color="var(--amber-11)" />
+      </Callout.Icon>
+      <Flex direction="column" gap="3" style={{ minWidth: 0 }}>
+        {!pendingFine && (
+          <Row label={k('pending.label')}>
+            <Text size="2">
+              {pending.unreadable ? k('pending.unknown')
+                : state === 'overflow' ? k('pending.overflow')
+                  : k('pending.some', { count: pending.roots })}
+            </Text>
+          </Row>
+        )}
+        {problems > 0 && (
+          <Row label={k('attention.label', { count: problems })}>
+            <Flex asChild direction="column" gap="2" style={{ listStyle: 'none', margin: 0, padding: 0 }}>
+              <ul>
+                {attention.map((code) => (
+                  <li key={code}>
+                    <Text size="2">{k(`attention.${ATTENTION_KEY[code] ?? 'other'}`)}</Text>
+                  </li>
+                ))}
+                {shown.map((w, i) => (
+                  <li key={`${w.code}-${i}`}>
+                    <Text size="2">
+                      {w.container && w.items ? k('attention.warning', { items: w.items, container: w.container }) : k('attention.warningNoContainer')}
+                      {w.fix?.permission && w.fix?.vendor && ` ${k('attention.fix', { permission: w.fix.permission, vendor: w.fix.vendor })}`}
+                    </Text>
+                  </li>
+                ))}
+              </ul>
+            </Flex>
+            {warnings.length > MAX_WARNINGS && !showAll && (
+              <Button size="1" variant="ghost" style={{ alignSelf: 'start', minHeight: 44 }} onClick={() => setShowAll(true)}>
+                {k('attention.showAll', { count: warnings.length - MAX_WARNINGS })}
+              </Button>
+            )}
+          </Row>
+        )}
+      </Flex>
+    </Callout.Root>
+  );
+}
+
+/**
+ * Admin-only "How search checks access" field for a connector's Settings tab. Hidden while it cannot change anything:
+ * faster search is blocked on this deployment and the connector is not set to it.
+ */
+export function PermissionFilterSetting({ instance }: { instance: ConnectorInstance }) {
+  const { t } = useTranslation();
+  const uid = useId();
+  const { id, data, mutate } = usePermissionStatus(instance);
   const [savingMode, setSavingMode] = useState(false);
   const [saveFailed, setSaveFailed] = useState(false);
   /** The server's reason and reference for a failed change; the call is quiet, so it is read only here. */
@@ -85,11 +139,10 @@ export function PermissionFreshness({
   const [refused, setRefused] = useState<PermissionFilter['blockers'] | null>(null);
   const [saved, setSaved] = useState(false);
 
-  if (!id) return null;
+  const filter = data?.filter;
+  const blocked = (filter?.blockers.length ?? 0) > 0;
+  if (!id || !filter || (blocked && filter.mode !== 'scopes')) return null;
   const k = (key: string, o?: Record<string, unknown>) => t(`workspace.connectors.access.${key}`, o);
-  const when = (iso: string) =>
-    new Intl.DateTimeFormat(i18n.language, { dateStyle: 'medium', timeStyle: 'short' }).format(new Date(iso));
-  const headingId = `${uid}-h`;
   const filterLabelId = `${uid}-filter`;
   const filterHelpId = `${uid}-filter-help`;
 
@@ -100,7 +153,7 @@ export function PermissionFreshness({
     setRefused(null);
     setSaved(false);
     try {
-      await ConnectorsApi.setPermissionFilter(id as string, mode);
+      await ConnectorsApi.setPermissionFilter(id, mode);
       setSaved(true);
       await mutate();
     } catch (e) {
@@ -115,157 +168,41 @@ export function PermissionFreshness({
     }
   };
 
-  const body = () => {
-    if (isLoading) {
-      return <Text size="2" role="status" style={{ color: 'var(--gray-11)' }}>{k('loading')}</Text>;
-    }
-    if (error || !data) {
-      // The read is quiet, so the reason the server gave is shown with the card's own sentence.
-      const detail = error ? serverReason(error) : '';
-      return (
-        <Flex align="center" gap="3" wrap="wrap" role="alert">
-          <Flex direction="column" gap="1">
-            <Text size="2" color="red">{k('loadError')}</Text>
-            {detail && <Text size="2" color="red">{detail}</Text>}
-          </Flex>
-          <Button size="2" variant="soft" style={{ minHeight: 44 }} onClick={() => void mutate()}>
-            {k('retry')}
-          </Button>
-        </Flex>
-      );
-    }
-    const { lastPermissionSync: last, pending, warnings, attention, state } = data;
-    const refresh =
-      state === 'running' ? 'running'
-        : state === 'never' ? 'never'
-          : last.outcome === 'failed' ? 'failed'
-            : last.outcome === 'stopped' || last.outcome === 'skipped' ? 'incomplete'
-              : 'succeeded';
-    const shown = showAll ? warnings : warnings.slice(0, MAX_WARNINGS);
-    const filter = data.filter;
-    const blocked = (filter?.blockers.length ?? 0) > 0;
-    const problems = attention.length + warnings.length;
-
-    return (
-      <Flex direction="column" gap="4">
-        <Flex align="center" justify="between" gap="3" wrap="wrap">
-          <Text size="2">
-            {data.reachWithinMinutes
-              ? k('reach', { connector: instance.name, interval: span(data.reachWithinMinutes) })
-              : k('reachUnknown', { connector: instance.name })}
-          </Text>
-          {onSyncNow && (
-            <Button size="1" variant="soft" className="touch-hit" style={{ cursor: syncBusy ? 'default' : 'pointer' }} onClick={onSyncNow} disabled={syncBusy} aria-busy={syncBusy}>
-              {k('syncNow')}
-            </Button>
-          )}
-        </Flex>
-
-        <Row label={k('refresh.label')}>
-          <Flex gap="2" align="start">
-            {(refresh === 'failed' || refresh === 'incomplete') && <Icon name="error" color="var(--red-11)" />}
-            <Text size="2" color={refresh === 'failed' ? 'red' : undefined}>
-              {k(`refresh.${refresh}`, { when: last.finishedAt ? when(last.finishedAt) : '' })}
-            </Text>
-          </Flex>
-        </Row>
-
-        <Row label={k('pending.label')}>
-          {pending.unreadable ? (
-            <Text size="2">{k('pending.unknown')}</Text>
-          ) : state === 'overflow' ? (
-            <Text size="2">{k('pending.overflow')}</Text>
-          ) : pending.roots === 0 ? (
-            <Text size="2">{k('pending.none')}</Text>
-          ) : (
-            <Text size="2">{k('pending.some', { count: pending.roots })}</Text>
-          )}
-        </Row>
-
-        {filter && (
-          <Flex direction="column" gap="1">
-            <Text size="1" weight="medium" id={filterLabelId} style={{ color: 'var(--gray-11)' }}>{k('filter.label')}</Text>
-            <Select value={filter.mode} onValueChange={(v) => void chooseMode(v as PermissionFilterMode)} disabled={savingMode}>
-              <SelectTrigger aria-labelledby={filterLabelId} aria-describedby={filterHelpId} aria-busy={savingMode} style={{ minHeight: 44, alignSelf: 'start' }} />
-              <SelectContent>
-                {FILTER_MODES.map((mode) => (
-                  <SelectItem key={mode} value={mode} disabled={mode === 'scopes' && blocked && filter.mode !== 'scopes'}>
-                    {k(`filter.mode.${mode}`)}
-                  </SelectItem>
-                ))}
-              </SelectContent>
-            </Select>
-            <Flex direction="column" gap="1" id={filterHelpId}>
-              <Text size="2">{k(`filter.effective.${filter.effective}`, { connector: instance.name })}</Text>
-              {filter.blockers.map((code) => (
-                <Text size="2" key={code} style={{ color: 'var(--gray-11)' }}>{k(`filter.blocker.${code}`)}</Text>
-              ))}
-              {!blocked && filter.mode === 'scopes' && filter.effective === 'legacy' && (
-                <Text size="2" style={{ color: 'var(--gray-11)' }}>{k('filter.waiting', { connector: instance.name })}</Text>
+  return (
+    <Flex direction="column" gap="2" data-testid="permission-filter-setting">
+      <Text size="2" weight="medium" id={filterLabelId} style={{ color: 'var(--gray-12)' }}>{k('filter.label')}</Text>
+      <Select value={filter.mode} onValueChange={(v) => void chooseMode(v as PermissionFilterMode)} disabled={savingMode}>
+        <SelectTrigger aria-labelledby={filterLabelId} aria-describedby={filterHelpId} aria-busy={savingMode} style={{ minHeight: 44, alignSelf: 'start' }} />
+        <SelectContent>
+          {FILTER_MODES.map((mode) => (
+            <SelectItem key={mode} value={mode} disabled={mode === 'scopes' && blocked && filter.mode !== 'scopes'}>
+              {k(`filter.mode.${mode}`)}
+            </SelectItem>
+          ))}
+        </SelectContent>
+      </Select>
+      <Flex direction="column" gap="1" id={filterHelpId}>
+        <Text size="1" weight="medium" style={{ color: 'var(--gray-11)' }}>{k(`filter.effective.${filter.effective}`, { connector: instance.name })}</Text>
+        {filter.blockers.map((code) => (
+          <Text size="1" key={code} style={{ color: 'var(--gray-11)' }}>{k(`filter.blocker.${code}`)}</Text>
+        ))}
+        {!blocked && filter.mode === 'scopes' && filter.effective === 'legacy' && (
+          <Text size="1" style={{ color: 'var(--gray-11)' }}>{k('filter.waiting', { connector: instance.name })}</Text>
+        )}
+        {saved && <Text size="1" role="status" style={{ color: 'var(--gray-11)' }}>{k('filter.applies')}</Text>}
+        {saveFailed && (
+          <Flex direction="column" gap="1" role="alert">
+            {refused
+              ? refused.map((code) => <Text size="1" color="red" key={code}>{k(`filter.blocker.${code}`)}</Text>)
+              : (
+                <>
+                  <Text size="1" color="red">{k('filter.saveError')}</Text>
+                  {saveDetail && <Text size="1" color="red">{saveDetail}</Text>}
+                </>
               )}
-              {saved && <Text size="2" role="status" style={{ color: 'var(--gray-11)' }}>{k('filter.applies')}</Text>}
-              {saveFailed && (
-                <Flex direction="column" gap="1" role="alert">
-                  {refused
-                    ? refused.map((code) => <Text size="2" color="red" key={code}>{k(`filter.blocker.${code}`)}</Text>)
-                    : (
-                      <>
-                        <Text size="2" color="red">{k('filter.saveError')}</Text>
-                        {saveDetail && <Text size="2" color="red">{saveDetail}</Text>}
-                      </>
-                    )}
-                </Flex>
-              )}
-            </Flex>
           </Flex>
         )}
-
-        <Row label={k('attention.label', { count: problems })}>
-          {problems === 0 ? (
-            <Text size="2">{k('attention.none')}</Text>
-          ) : (
-            <Flex asChild direction="column" gap="2" style={{ listStyle: 'none', margin: 0, padding: 0 }}>
-              <ul>
-                {attention.map((code) => (
-                  <li key={code}>
-                    <Flex gap="2" align="start">
-                      <Icon name="warning" color="var(--amber-11)" />
-                      <Text size="2">{k(`attention.${ATTENTION_KEY[code] ?? 'other'}`)}</Text>
-                    </Flex>
-                  </li>
-                ))}
-                {shown.map((w, i) => (
-                  <li key={`${w.code}-${i}`}>
-                    <Flex gap="2" align="start">
-                      <Icon name="warning" color="var(--amber-11)" />
-                      <Text size="2">
-                        {w.container && w.items ? k('attention.warning', { items: w.items, container: w.container }) : k('attention.warningNoContainer')}
-                        {w.fix?.permission && w.fix?.vendor && ` ${k('attention.fix', { permission: w.fix.permission, vendor: w.fix.vendor })}`}
-                      </Text>
-                    </Flex>
-                  </li>
-                ))}
-              </ul>
-            </Flex>
-          )}
-          {warnings.length > MAX_WARNINGS && !showAll && (
-            <Button size="1" variant="ghost" style={{ alignSelf: 'start', minHeight: 44 }} onClick={() => setShowAll(true)}>
-              {k('attention.showAll', { count: warnings.length - MAX_WARNINGS })}
-            </Button>
-          )}
-        </Row>
       </Flex>
-    );
-  };
-
-  return (
-    <Box asChild>
-      <section aria-labelledby={headingId} data-testid="permission-freshness">
-        <Flex direction="column" gap="3">
-          <Heading as="h3" id={headingId} size="3">{k('title')}</Heading>
-          {body()}
-        </Flex>
-      </section>
-    </Box>
+    </Flex>
   );
 }

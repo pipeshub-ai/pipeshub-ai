@@ -363,7 +363,7 @@ function GroupsPageContent() {
         width: '140px',
         render: (group) => (
           <Text size="2" style={{ color: 'var(--slate-11)' }}>
-            {group.createdAt ? formatDate(group.createdAt) : '-'}
+            {group.createdAt ? formatDate(group.createdAt) : '—'}
           </Text>
         ),
       },

@@ -564,7 +564,13 @@ export function KbGridView({
       >
         {showCheckbox && onSelectAll && (
           <Text as="label" size="1" style={{ display: 'inline-flex', alignItems: 'center', gap: 'var(--space-2)', marginBottom: 'var(--space-3)', color: 'var(--neutral-11)', cursor: 'pointer' }}>
-            <Checkbox size="1" checked={allSelected} onCheckedChange={onSelectAll} style={{ cursor: 'pointer' }} />
+            <Checkbox
+              size="1"
+              // "Some" when part of the page is selected; clicking it then selects the whole page
+              checked={allSelected ? true : items.some((item) => selectedItems.has(item.id)) ? 'indeterminate' : false}
+              onCheckedChange={onSelectAll}
+              style={{ cursor: 'pointer' }}
+            />
             {t('table.selectAll')}
           </Text>
         )}

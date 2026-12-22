@@ -275,7 +275,7 @@ function KbDataTableBody({
         <AlertSquareIcon size={56} color="var(--red-11)" />
         <Text size="2" color="red" role="alert">{error}</Text>
         {onRefresh && errorRetryable && (
-          <Button onClick={onRefresh} variant="soft" size="2">
+          <Button onClick={onRefresh} variant="soft" color="gray" size="2">
             <MaterialIcon name="refresh" size={16} />
             {t('action.tryAgain')}
           </Button>
@@ -446,10 +446,6 @@ function KbDataTableBody({
                   <Button
                     variant="solid"
                     size="2"
-                    style={{
-                      backgroundColor: 'var(--accent-9)',
-                      color: 'white'
-                    }}
                     onClick={onUpload}
                   >
                     <MaterialIcon name="upload" size={16} />
@@ -470,10 +466,6 @@ function KbDataTableBody({
                 <Button
                   variant="solid"
                   size="2"
-                  style={{
-                    backgroundColor: 'var(--accent-9)',
-                    color: 'white'
-                  }}
                   onClick={onGoToCollection}
                 >
                   {t('kb.goToCollections')}

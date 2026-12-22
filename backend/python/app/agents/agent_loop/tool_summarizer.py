@@ -198,6 +198,22 @@ _FETCH_FAILURES = {
 }
 
 
+# Failures the summary tells the model in their own text, which may be the site's: the person reads these instead.
+_PERSON_SEARCH_FAILURES = {**_WEB_SEARCH_FAILURES, "upstream_error": "The search engines gave no usable answer"}
+_PERSON_FETCH_FAILURES = {
+    **_FETCH_FAILURES,
+    "upstream_error": "The site answered with an error",
+    "unsupported_content_type": "The page isn't a kind of file that can be read",
+    "no_text": "The page has no text to read",
+}
+
+
+def web_failure_reason(payload: dict[str, Any], *, search: bool) -> str | None:
+    """A failed web call's reason in the step card's fixed words; None for a failure they don't cover, whose own
+    text may be a site's or a provider's."""
+    return (_PERSON_SEARCH_FAILURES if search else _PERSON_FETCH_FAILURES).get(str(payload.get("error_type") or ""))
+
+
 def _failure(parsed: dict[str, Any], reasons: dict[str, str], prefix: str) -> str:
     reason = reasons.get(str(parsed.get("error_type") or ""))
     return f"{prefix}: {reason or parsed.get('error') or 'Unknown error'}"

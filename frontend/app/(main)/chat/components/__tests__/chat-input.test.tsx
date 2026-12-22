@@ -2312,27 +2312,25 @@ describe('ChatInput — rotating hints', () => {
     vi.restoreAllMocks();
   });
 
-  it('teaches @ for sources and / for commands, one at a time, then starts over', async () => {
+  it('teaches @ for sources and / for commands in one hint after the placeholder, then starts over', async () => {
     renderInput({ useWorkspacePlaceholder: true });
     await act(async () => {});
-    expect(shown()).toBe('Ask or search anything on Acme...');
+    expect(shown()).toBe('Ask or search anything in Acme...');
     next();
-    expect(shown()).toBe('Type @ to search a collection or app');
+    expect(shown()).toBe('Type @ to search a collection or app, or / to see commands');
     next();
-    expect(shown()).toBe('Type / to see commands');
-    next();
-    expect(shown()).toBe('Ask or search anything on Acme...');
+    expect(shown()).toBe('Ask or search anything in Acme...');
   });
 
   it('keeps the box named by its placeholder while the hint changes', async () => {
     renderInput({ useWorkspacePlaceholder: true });
     await act(async () => {});
     next();
-    expect(screen.getByRole('textbox', { name: 'Ask or search anything on Acme...' })).toBeTruthy();
+    expect(screen.getByRole('textbox', { name: 'Ask or search anything in Acme...' })).toBeTruthy();
     // Assistive tech hears every hint, the drawn one being hidden from it.
-    const box = screen.getByRole('textbox', { name: 'Ask or search anything on Acme...' });
+    const box = screen.getByRole('textbox', { name: 'Ask or search anything in Acme...' });
     const described = document.getElementById(box.getAttribute('aria-describedby') ?? '');
-    expect(described?.textContent).toBe('Type @ to search a collection or app. Type / to see commands');
+    expect(described?.textContent).toBe('Type @ to search a collection or app, or / to see commands');
     expect(document.querySelector('.chat-placeholder-shimmer')?.className).toContain('chat-placeholder-rise');
   });
 
@@ -2357,7 +2355,7 @@ describe('ChatInput — rotating hints', () => {
     next();
     expect(shown()).toBe('Type @ to search a collection or app');
     next();
-    expect(shown()).toBe('Ask or search anything on Acme...');
+    expect(shown()).toBe('Ask or search anything in Acme...');
   });
 
   it('stops while the box holds text, and starts again from the placeholder once it is empty', async () => {
@@ -2369,9 +2367,9 @@ describe('ChatInput — rotating hints', () => {
     expect(shown()).toBe(null);
     next();
     fireEvent.change(box, { target: { value: '' } });
-    expect(shown()).toBe('Ask or search anything on Acme...');
+    expect(shown()).toBe('Ask or search anything in Acme...');
     next();
-    expect(shown()).toBe('Type @ to search a collection or app');
+    expect(shown()).toBe('Type @ to search a collection or app, or / to see commands');
   });
 
   it('has no @ hint where @ does not name sources (an agent chat)', async () => {
@@ -2389,11 +2387,9 @@ describe('ChatInput — rotating hints', () => {
     renderInput({ useWorkspacePlaceholder: true });
     await act(async () => {});
     next();
-    expect(shown()).toBe('Type @ to search a collection or app');
+    expect(shown()).toBe('Type @ to search a collection or app, or / to see commands');
     next();
     expect(shown()).toBe('Type @ to ask one of your agents');
-    next();
-    expect(shown()).toBe('Type / to see commands');
     cleanup();
 
     input.mockImplementation((opts) => ({ ...plain(opts), hints: { list: ['Type @ to notify a teammate'], only: true } }));
@@ -2423,14 +2419,14 @@ describe('ChatInput — placeholder', () => {
     renderInput({ useWorkspacePlaceholder: true });
     expect(field('Ask anything...')).toBeTruthy();
     await act(async () => {});
-    expect(field('Ask or search anything on Acme...')).toBeTruthy();
+    expect(field('Ask or search anything in Acme...')).toBeTruthy();
   });
 
   it('falls back to the registered name, and to "Ask anything..." while no name is known', async () => {
     org.value = { org: { shortName: '', registeredName: 'Acme Corp' }, logoUrl: null };
     renderInput({ useWorkspacePlaceholder: true });
     await act(async () => {});
-    expect(field('Ask or search anything on Acme Corp...')).toBeTruthy();
+    expect(field('Ask or search anything in Acme Corp...')).toBeTruthy();
     cleanup();
     org.value = { org: null, logoUrl: null };
     renderInput({ useWorkspacePlaceholder: true });
@@ -2460,10 +2456,10 @@ describe('ChatInput — placeholder', () => {
     renderInput({ useWorkspacePlaceholder: true, onUploadFile: vi.fn(() => new Promise<AttachmentRef>(() => {})) });
     await act(async () => {});
     const longText = Array.from({ length: 200 }, (_, i) => `Line ${i}`).join('\n');
-    fireEvent.paste(field('Ask or search anything on Acme...'), { clipboardData: { items: [], getData: () => longText } });
+    fireEvent.paste(field('Ask or search anything in Acme...'), { clipboardData: { items: [], getData: () => longText } });
     expect(field('Ask about the pasted content...')).toBeTruthy();
     fireEvent.change(field('Ask about the pasted content...'), { target: { value: 'Summarise it' } });
-    expect(field('Ask or search anything on Acme...')).toBeTruthy();
+    expect(field('Ask or search anything in Acme...')).toBeTruthy();
   });
 
   const longPaste = () => ({ clipboardData: { items: [], getData: () => Array.from({ length: 200 }, (_, i) => `Line ${i}`).join('\n') } });
@@ -2477,13 +2473,13 @@ describe('ChatInput — placeholder', () => {
     store.setActiveSlot(slotId);
     renderInput({ useWorkspacePlaceholder: true, onUploadFile: pendingUpload() });
     await act(async () => {});
-    fireEvent.paste(field('Ask or search anything on Acme...'), longPaste());
+    fireEvent.paste(field('Ask or search anything in Acme...'), longPaste());
     act(() => {
       useCommandStore.getState().dispatch('showEditQuery', { messageId: 'msg-3', text: 'Original question' });
     });
     fireEvent.change(screen.getByDisplayValue('Original question'), { target: { value: '' } });
     expect(screen.queryByPlaceholderText('Ask about the pasted content...')).toBeNull();
-    expect(field('Ask or search anything on Acme...')).toBeTruthy();
+    expect(field('Ask or search anything in Acme...')).toBeTruthy();
   });
 
   it('regenerate mode never switches to the paste text', async () => {
@@ -2495,7 +2491,7 @@ describe('ChatInput — placeholder', () => {
     holdQuestionCard(slotId);
     renderInput({ useWorkspacePlaceholder: true, onUploadFile: pendingUpload() });
     await act(async () => {});
-    fireEvent.paste(field('Ask or search anything on Acme...'), longPaste());
+    fireEvent.paste(field('Ask or search anything in Acme...'), longPaste());
     act(() => {
       useCommandStore.getState().dispatch('showRegenBar', { messageId: 'msg-7', text: 'Plan it' });
     });
@@ -2506,14 +2502,14 @@ describe('ChatInput — placeholder', () => {
     org.value = { org: { shortName: 'Acme' }, logoUrl: null };
     renderInput({ useWorkspacePlaceholder: true, onUploadFile: pendingUpload() });
     await act(async () => {});
-    fireEvent.paste(field('Ask or search anything on Acme...'), longPaste());
+    fireEvent.paste(field('Ask or search anything in Acme...'), longPaste());
     expect(field('Ask about the pasted content...')).toBeTruthy();
 
     fireEvent.click(screen.getByText('apps').closest('button') as HTMLButtonElement);
     fireEvent.click(screen.getByText('Toggle panel size'));
     expect(screen.getByRole('dialog', { name: 'Expanded panel' })).toBeTruthy();
     expect(screen.queryByPlaceholderText('Ask about the pasted content...')).toBeNull();
-    expect(field('Ask or search anything on Acme...')).toBeTruthy();
+    expect(field('Ask or search anything in Acme...')).toBeTruthy();
   });
 
   it('the collapsed KB dock keeps its own text and never asks for the workspace', async () => {

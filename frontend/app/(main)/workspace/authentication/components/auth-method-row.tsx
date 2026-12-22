@@ -60,7 +60,7 @@ export function AuthMethodRow({
   const showConfigureButton = isConfigurable;
 
   // ── Badge colour ─────────────────────────────────────────
-  const badgeColor = isConfigured ? 'green' : 'orange';
+  const badgeColor = isConfigured ? 'green' : 'gray';
   const badgeLabel = isConfigured ? t('workspace.authentication.badges.configured') : t('workspace.authentication.badges.notConfigured');
   const badge = isConfigurable ? (
     <Badge color={badgeColor} variant="soft" size="1">
@@ -159,6 +159,7 @@ export function AuthMethodRow({
         {(() => {
           const toggle = (
             <Switch
+              aria-label={meta.label}
               color="jade"
               size="2"
               checked={state.enabled}

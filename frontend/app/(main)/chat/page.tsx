@@ -57,6 +57,7 @@ import { useNotificationStore } from '@/app/(main)/notifications/store';
 import { usePendingChatStore } from '@/lib/store/pending-chat-store';
 import { useSidebarWidthStore } from '@/lib/store/sidebar-width-store';
 import { SidebarExpandButton } from '@/app/components/sidebar/sidebar-expand-button';
+import { pressable } from '@/app/components/ui/pressable';
 import { useIsMobile, useIsBelowDesktop } from '@/lib/hooks/use-is-mobile';
 import { Flex, Box, Text, Tooltip, IconButton, Button } from '@radix-ui/themes';
 import { useTranslation } from 'react-i18next';
@@ -72,6 +73,7 @@ import { BackgroundAgentsButton, BackgroundAgentsHost, useBackgroundAgentsOpen }
 import { ChatGrantsButton } from './components/chat-grants';
 import { isCommandKey } from '@/lib/utils/platform';
 import { LottieLoader } from '@/app/components/ui/lottie-loader';
+import { ComposerSkeleton, ConversationSkeletonColumn } from './components/message-area/conversation-skeleton';
 import { EmptyState } from '@/app/components/ui/empty-state';
 import { LoadingButton } from '@/app/components/ui/loading-button';
 import { useGitHubStars } from '@/app/components/workspace-menu/hooks/use-github-stars';
@@ -1510,6 +1512,8 @@ function ChatContent() {
   const showChatInput =
     conversationAccess.showComposer &&
     !(conversationAccess.isOwner === null && (showInitialLoading || showLoading));
+  // Its empty box holds the place meanwhile, so nothing moves when the composer arrives.
+  const showComposerSkeleton = conversationAccess.showComposer && !showChatInput;
 
   // ── Split-pane layout: chat left | drag handle | preview right ────────────
   // Desktop only: on phones and tablets the two columns leave the document too narrow.
@@ -1691,7 +1695,7 @@ function ChatContent() {
         ...chatContentColumnStyle(),
         paddingLeft: undefined,
         paddingRight: undefined,
-        paddingTop: showChatInput ? 'var(--space-3)' : undefined,
+        paddingTop: showChatInput || showComposerSkeleton ? 'var(--space-3)' : undefined,
         paddingBottom: 'var(--space-4)',
         // Its padding passes touches and clicks to the list under it, as the dock's gutters do; only what is in it
         // takes them (globals.css), so on a phone the strip above the box scrolls the chat.
@@ -1711,6 +1715,7 @@ function ChatContent() {
         />
       )}
       {showChatInput && <ChatInputWrapper />}
+      {showComposerSkeleton && <ComposerSkeleton />}
       {conversationAccess.readOnlyNote && (
         <SharedReadOnlyNote ownerName={sharedByName} onNewChat={() => useCommandStore.getState().dispatch('newChat')} />
       )}
@@ -1780,18 +1785,29 @@ function ChatContent() {
         temporaryToggle={
           !agentId && !projectId && (showNewChatView || activeSlotIsTemporaryChat) ? (
             activeSlotIsTemporaryChat ? (
-              <Button variant="outline" color="gray" size="2" onClick={closeTemporaryChat}>
-                <MaterialIcon name="visibility_off" size={16} />
-                {t('chat.temporaryChatClose')}
+              // On: a state chip in the temporary chat's orange, saying what this is; its × closes it.
+              <Button
+                variant="soft"
+                color="orange"
+                size="1"
+                radius="full"
+                aria-label={t('chat.temporaryChatClose')}
+                onClick={closeTemporaryChat}
+                style={{ margin: 0, paddingInline: '8px 6px', gap: 4 }}
+              >
+                <MaterialIcon name="history_toggle_off" size={14} color="currentColor" />
+                {t('chat.temporaryChat')}
+                <MaterialIcon name="close" size={14} color="currentColor" />
               </Button>
             ) : (
               <Tooltip content={t('chat.temporaryChatTooltip')}>
                 <IconButton
                   variant="ghost"
                   color="gray"
-                  size="2"
+                  size="1"
                   aria-label={t('chat.temporaryChatToggleAria')}
                   aria-pressed={false}
+                  style={{ margin: 0 }}
                   onClick={() => {
                     const store = useChatStore.getState();
                     let slotId = store.activeSlotId;
@@ -1803,7 +1819,7 @@ function ChatContent() {
                     writeTemporaryChatSession(store.slots[slotId]?.convId ?? null);
                   }}
                 >
-                  <MaterialIcon name="visibility_off" size={20} />
+                  <MaterialIcon name="history_toggle_off" size={16} color="var(--text-secondary)" />
                 </IconButton>
               </Tooltip>
             )
@@ -1838,14 +1854,7 @@ function ChatContent() {
         }}
       >
         {(showInitialLoading || showLoading) && !keepOwnList ? (
-          <Flex
-            direction="column"
-            align="center"
-            justify="center"
-            style={{ flex: 1, width: '100%' }}
-          >
-            <LottieLoader variant="loader" size={48} showLabel />
-          </Flex>
+          <ConversationSkeletonColumn />
         ) : showLoadFailed ? (
           <Flex role="alert" style={{ flex: 1, minHeight: 0, width: '100%' }}>
             <EmptyState
@@ -1908,7 +1917,7 @@ function ChatContent() {
                       align="center"
                       gap="2"
                       style={{ marginBottom: 'var(--space-4)', cursor: 'pointer' }}
-                      onClick={() => router.push(`/projects/?projectId=${encodeURIComponent(projectId)}`)}
+                      {...pressable(() => router.push(`/projects/?projectId=${encodeURIComponent(projectId)}`))}
                     >
                       <MaterialIcon
                         name="folder"
@@ -1923,7 +1932,7 @@ function ChatContent() {
                   </>
                 ) : activeSlotIsTemporaryChat ? (
                   <Flex direction="column" align="center" gap="2" style={{ textAlign: 'center', marginBottom: 'var(--space-5)' }}>
-                    <MaterialIcon name="visibility_off" size={isMobile ? 40 : 48} color="var(--orange-11)" />
+                    <MaterialIcon name="history_toggle_off" size={isMobile ? 40 : 48} color="var(--orange-11)" />
                     <Text size="4" weight="medium" style={{ color: 'var(--text-primary)' }}>
                       {t('chat.temporaryChat')}
                     </Text>

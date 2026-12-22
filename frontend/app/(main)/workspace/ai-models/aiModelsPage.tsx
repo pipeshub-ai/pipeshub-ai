@@ -13,6 +13,7 @@ import {
 } from '@/app/components/stored-settings-banner';
 import { SettingsPageContainer } from '@/app/(main)/workspace/components/settings-page-container';
 import { ProviderGrid, ModelRolesSection } from './components';
+import { Fold } from '@/app/components/ui/fold';
 import { ModeCardRow } from './components/ai-mode';
 import { useAiModelsManager } from './hooks/use-ai-models-manager';
 import { useAiMode } from './hooks/use-ai-mode';
@@ -82,9 +83,9 @@ export default function AIModelsPage() {
                 configuredModels={manager.configuredModels}
                 overrideSpecs={AI_MODE_OVERRIDE_SPECS}
               />
-              {manager.capabilitySection === 'text_generation' ? (
+              <Fold open={manager.capabilitySection === 'text_generation'}>
                 <ModelRolesSection configuredModels={manager.configuredModels} />
-              ) : null}
+              </Fold>
             </>
           )
         }

@@ -365,7 +365,7 @@
     "nav": {
       "prev": "Prev",
       "next": "Next",
-      "enterPipeshub": "Enter Pipeshub",
+      "enterPipeshub": "Enter PipesHub",
       "finishing": "Finishing…",
       "finishFailed": "Couldn't finish setup. Check your connection and try again.",
       "finishFailedTitle": "Couldn't finish setup",
@@ -616,7 +616,7 @@
     "replaceFile": "Replace file",
     "uploadData": "Upload data",
     "moveFolder": "Move folder",
-    "moveFolderLocation": "Move folder location",
+    "moveFolderLocation": "Move to a folder",
     "shareCollection": "Share collection",
     "confirmDelete": "Are you sure you want to delete this item?",
     "confirmDeleteMultiple": "Are you sure you want to delete {{count}} items?",
@@ -644,10 +644,13 @@
     "bulkDeleteBody": "This can't be undone. Every selected item will be permanently deleted.",
     "bulkDeleteConfirm_one": "Delete {{count}} item",
     "bulkDeleteConfirm_other": "Delete {{count}} items",
-    "replaceFileSupports": "Supports: only {{fileType}}",
+    "replaceFileLimits": ".{{extension}} files only, up to {{maxMb}} MB",
+    "currentFile": "Current file",
+    "newFile": "New file",
     "folderDetails": "Folder details"
   },
   "table": {
+    "clearSelection": "Clear selection",
     "fileName": "File name",
     "resizeColumn": "Resize {{column}} column",
     "name": "Name",
@@ -1041,11 +1044,12 @@
     "heyUser": "Hey, {{name}} 👋",
     "heyUserDefaultName": "there",
     "askAnything": "Ask anything...",
-    "askOrSearchWorkspace": "Ask or search anything on {{workspace}}...",
+    "askOrSearchWorkspace": "Ask or search anything in {{workspace}}...",
     "askAboutPaste": "Ask about the pasted content...",
     "hints": {
       "sources": "Type @ to search a collection or app",
-      "commands": "Type / to see commands"
+      "commands": "Type / to see commands",
+      "sourcesAndCommands": "Type @ to search a collection or app, or / to see commands"
     },
     "sendMessage": "Send message",
     "quick": "Quick",
@@ -1224,7 +1228,7 @@
     "viewAgent": "View agent",
     "viewAgentTooltipIndividual": "View-only: you can’t change this agent’s configuration, but you can connect tools with your own sign-in so they work in your chats with this agent.",
     "viewAgentTooltipServiceAccount": "View-only: this organization service agent is locked. You can look around, but nothing here can be edited or reconfigured.",
-    "askInContext": "Ask in '{{title}}' anything…",
+    "askInContext": "Ask about {{title}}…",
     "askAnythingInContext": "Ask anything in \"{{title}}\"",
     "expandTable": "Expand table",
     "fullTableView": "Full table view",
@@ -3909,7 +3913,7 @@
       "cityDescription": "Company's city",
       "cityPlaceholder": "e.g. San Francisco",
       "postalCode": "Zip/postal code",
-      "postalCodeDescription": "Write your company's postal code",
+      "postalCodeDescription": "Company's postal code",
       "postalCodePlaceholder": "e.g. 94107",
       "dataCollection": "Data collection settings",
       "enableDataCollection": "Enable",
@@ -5103,7 +5107,7 @@
           "label": "Needs attention ({{count}})",
           "none": "Nothing needs attention.",
           "warning": "{{items}} items in {{container}} are hidden. The sync account cannot read this container's permissions.",
-          "fix": "Fix: give the sync account {{permission}} in {{vendor}}, then choose Sync permissions now.",
+          "fix": "Fix: give the sync account {{permission}} in {{vendor}}, then choose Sync now.",
           "showAll": "Show {{count}} more",
           "warningNoContainer": "Some items are hidden because the sync account cannot read their permissions.",
           "rebuild": "This connector's permission index needs a full rebuild. Until then search checks each result, so nothing is hidden by it.",
@@ -6136,7 +6140,7 @@
     "tenants": {
       "title": "Tenants",
       "subtitle": "Create and manage tenant organizations on this deployment",
-      "createTenant": "Create Tenant",
+      "createTenant": "Create tenant",
       "searchPlaceholder": "Search tenants...",
       "emptyTitle": "No tenants created yet",
       "emptyDescription": "Tenants are separate organisations that you manage on this platform.",
@@ -6147,21 +6151,21 @@
       "columns": {
         "name": "Name",
         "domain": "Domain",
-        "contactEmail": "Contact Email",
-        "accountType": "Account Type",
-        "createdOn": "Created On"
+        "contactEmail": "Contact email",
+        "accountType": "Account type",
+        "createdOn": "Created on"
       },
       "actions": {
         "tenantDetails": "Details",
-        "viewUsers": "View Users",
-        "viewUserGroups": "User Groups",
+        "viewUsers": "View users",
+        "viewUserGroups": "User groups",
         "delete": "Delete",
         "deleteError": "Failed to delete tenant",
         "deleteSuccess": "Tenant deleted",
         "deleteSystemTooltip": "This tenant cannot be deleted"
       },
       "groups": {
-        "title": "User Groups",
+        "title": "User groups",
         "subtitle": "Manage user groups for this tenant",
         "backToTenants": "Back to Tenants",
         "emptyTitle": "No user groups yet",
@@ -6170,20 +6174,20 @@
         "noSearchResultsHint": "Try adjusting or clearing the search above"
       },
       "create": {
-        "title": "Create Tenant",
-        "accountTypeLabel": "Account Type",
-        "registeredNameLabel": "Registered Name",
+        "title": "Create tenant",
+        "accountTypeLabel": "Account type",
+        "registeredNameLabel": "Registered name",
         "registeredNamePlaceholder": "e.g. Acme Inc.",
-        "shortNameLabel": "Short Name",
+        "shortNameLabel": "Short name",
         "shortNamePlaceholder": "e.g. Acme",
-        "contactEmailLabel": "Contact Email",
+        "contactEmailLabel": "Contact email",
         "contactEmailPlaceholder": "e.g. admin@acme.com",
-        "submit": "Create Tenant",
+        "submit": "Create tenant",
         "cancel": "Cancel",
         "successTitle": "Tenant created!",
         "successDescription": "Tenant was created successfully",
         "errorGeneric": "Failed to create tenant",
-        "inheritanceTitle": "Configuration Inheritance",
+        "inheritanceTitle": "Configuration inheritance",
         "inheritanceDescription": "Enable to inherit settings from your organisation. Disable to let the tenant manage its own settings.",
         "inheritance": {
           "aiModels": "AI Models",
@@ -6191,15 +6195,15 @@
           "aiModelsHintOff": "Tenant must configure their own AI models",
           "smtp": "Email (SMTP)",
           "authentication": "Authentication",
-          "prompts": "System Prompts",
-          "platformSettings": "Platform Settings",
+          "prompts": "System prompts",
+          "platformSettings": "Platform settings",
           "connectors": "Connectors",
           "toolsets": "Toolsets"
         }
       },
       "invite": {
         "title": "Invite users",
-        "send": "Send Invite",
+        "send": "Send invite",
         "cancel": "Cancel",
         "tenantLabel": "Tenant",
         "emailLabel": "Invite to",
@@ -6211,19 +6215,19 @@
         "errorGeneric": "Failed to send invite"
       },
       "detail": {
-        "registeredNameLabel": "Registered Name",
-        "shortNameLabel": "Short Name",
-        "contactEmailLabel": "Contact Email",
+        "registeredNameLabel": "Registered name",
+        "shortNameLabel": "Short name",
+        "contactEmailLabel": "Contact email",
         "domainLabel": "Domain",
-        "accountTypeLabel": "Account Type",
-        "inheritanceTitle": "Configuration Inheritance",
+        "accountTypeLabel": "Account type",
+        "inheritanceTitle": "Configuration inheritance",
         "inheritanceDescription": "When enabled, the tenant uses your organisation's settings instead of its own."
       },
       "edit": {
-        "edit": "Edit Tenant",
+        "edit": "Edit tenant",
         "save": "Save changes",
         "cancel": "Cancel",
-        "deleteButton": "Delete Tenant",
+        "deleteButton": "Delete tenant",
         "deleteTitle": "Delete tenant '{{name}}'",
         "deleteDescription": "Are you sure you want to delete this tenant?",
         "deleteConfirmInputLabel": "Type \"{{name}}\" to confirm",
@@ -6244,26 +6248,18 @@
         "connectors": "Connectors",
         "toolsets": "Actions"
       },
-      "typeSelector": {
-        "connectorLabel": "Connector Type",
-        "toolsetLabel": "Action Type",
-        "loading": "Loading..."
-      },
       "scope": {
         "team": "Team",
         "personal": "Personal"
       },
       "loading": "Loading...",
       "search": {
-        "placeholder": "Search apps..."
+        "placeholder": "Search apps or services…"
       },
       "empty": {
-        "title": "No OAuth Apps for {{typeLabel}}",
-        "connectorDescription": "Add an OAuth app to allow connectors of this type to authenticate using your credentials.",
-        "connectorDescriptionPersonal": "Add an OAuth app to allow this connector type to authenticate on your behalf.",
-        "toolsetDescription": "Add an OAuth app to allow actions of this type to authenticate using your credentials.",
-        "noSearchResults": "No OAuth apps match your search.",
-        "addButton": "Add OAuth app"
+        "title": "No OAuth apps yet",
+        "description": "Add one so connectors and actions can sign in with your own credentials.",
+        "noSearchResults": "No OAuth apps match your search."
       },
       "form": {
         "titleCreate": "Add OAuth app for {{typeName}}",
@@ -6300,16 +6296,27 @@
         "successMessage": "OAuth app \"{{name}}\" has been deleted."
       },
       "errors": {
+        "load": "The OAuth apps could not be loaded.",
         "loadTypes": "Could not load available OAuth app types.",
-        "loadConnectors": "Could not load connector OAuth apps.",
-        "loadToolsets": "Could not load action OAuth apps.",
         "deleteGeneric": "Failed to delete OAuth app."
       },
       "card": {
         "default": "Default",
         "locked": "Locked",
-        "edit": "Edit",
-        "delete": "Delete"
+        "inheritedStatus": "Read-only",
+        "managedByParent": "Set up by your platform administrator. Only they can change it."
+      },
+      "usedFor": "Used for",
+      "kind": {
+        "connector": "Connector",
+        "action": "Action"
+      },
+      "appCount_one": "{{count}} app",
+      "appCount_other": "{{count}} apps",
+      "picker": {
+        "description": "Choose the service this app signs in to.",
+        "search": "Search services…",
+        "none": "No services match your search."
       }
     },
     "personalAccessTokens": {
@@ -6486,6 +6493,7 @@
         "createTitle": "New skill",
         "reviewTitle": "Review & edit candidate",
         "bodyHint": "Write the instructions the agent will follow when using this skill. Use markdown headings, lists, and code blocks.",
+        "metadataHint": "All fields on this tab are optional.",
         "bodySourceMode": "Shown as markdown source: this text has formatting the rich editor would change (such as a table, an image, a task list or HTML). It is saved exactly as written.",
         "uploading": "Uploading {{percent}}%",
         "creating": "Creating…",
@@ -7194,7 +7202,7 @@
     "remove": "Remove",
     "palette": "Palette",
     "addToCanvas": "Add to canvas",
-    "paletteDragHint": "Drag blocks to the canvas",
+    "paletteDragHint": "Drag a block to the canvas, or point at it and click +",
     "paletteTapHint": "Tap + to add a block to the canvas",
     "loadingAgent": "Loading agent…",
     "agentLoadFailedTitle": "Couldn't load this agent",
@@ -7455,6 +7463,7 @@
     "dropOnlyOneToolGroup": "Only one {{type}} tool group is allowed. Remove the existing node first.",
     "dropDuplicateConnector": "{{name}} is already added to this agent",
     "dropDuplicateKB": "{{name}} is already added to this agent",
+    "dropDuplicateModel": "{{name}} is already added to this agent",
     "dropDuplicateSkill": "{{name}} is already added to this agent",
     "toolsetStatusAuthenticated": "Authenticated and ready to use",
     "toolsetStatusNeedsAuth": "Configured — sign in to authenticate",
@@ -9193,7 +9202,6 @@
         "noSyscallFilter": "Coding engines run on gVisor without its own syscall filter — one layer of defence short.",
         "syscallFilterGuide": "how to turn it on"
       },
-      "orgDescription": "The engine Agent-mode chats hand code and file work to when a person has not chosen one.",
       "setup": {
         "title": "Engine setup",
         "count": "{{ok}} of {{total}} ready",

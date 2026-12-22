@@ -658,10 +658,13 @@
     "bulkDeleteTitle_other": "删除 {{count}} 个项目？",
     "bulkDeleteBody": "此操作无法撤消。所有选中的项目都将被永久删除。",
     "bulkDeleteConfirm_other": "删除 {{count}} 个项目",
-    "replaceFileSupports": "支持：仅 {{fileType}}",
+    "replaceFileLimits": "仅支持 .{{extension}} 文件，最大 {{maxMb}} MB",
+    "currentFile": "当前文件",
+    "newFile": "新文件",
     "folderDetails": "文件夹详情"
   },
   "table": {
+    "clearSelection": "清除选择",
     "fileName": "文件名",
     "resizeColumn": "调整“{{column}}”列宽",
     "name": "名称",
@@ -1063,7 +1066,8 @@
     "askAboutPaste": "就粘贴的内容提问…",
     "hints": {
       "sources": "输入 @ 搜索集合或应用",
-      "commands": "输入 / 查看命令"
+      "commands": "输入 / 查看命令",
+      "sourcesAndCommands": "输入 @ 搜索集合或应用，输入 / 查看命令"
     },
     "sendMessage": "发送消息",
     "quick": "快速",
@@ -5193,7 +5197,7 @@
           "label": "需要处理（{{count}}）",
           "none": "没有需要处理的事项。",
           "warning": "{{container}} 中有 {{items}} 个项目被隐藏。同步账户无法读取此容器的权限。",
-          "fix": "解决办法：在 {{vendor}} 中为同步账户授予 {{permission}} 权限，然后选择“立即同步权限”。",
+          "fix": "解决办法：在 {{vendor}} 中为同步账户授予 {{permission}} 权限，然后选择“Sync now”。",
           "showAll": "再显示 {{count}} 项",
           "warningNoContainer": "同步账户无法读取部分项目的权限，因此这些项目被隐藏。",
           "rebuild": "此连接器的权限索引需要完整重建。在此之前，搜索会逐条检查结果，因此不会因此隐藏任何内容。",
@@ -5833,6 +5837,7 @@
         "createTitle": "新建技能",
         "reviewTitle": "审核并编辑候选技能",
         "bodyHint": "编写智能体使用此技能时要遵循的指令。可使用 Markdown 标题、列表和代码块。",
+        "metadataHint": "此标签页中的所有字段均为可选。",
         "bodySourceMode": "以 Markdown 源码显示：此文本包含编辑器会更改的格式（如表格、图片、任务列表或 HTML）。将按原样保存。",
         "uploading": "正在上传 {{percent}}%",
         "creating": "正在创建…",
@@ -6599,26 +6604,18 @@
         "connectors": "连接器",
         "toolsets": "操作"
       },
-      "typeSelector": {
-        "connectorLabel": "连接器类型",
-        "toolsetLabel": "操作类型",
-        "loading": "正在加载…"
-      },
       "scope": {
         "team": "团队",
         "personal": "个人"
       },
       "loading": "正在加载…",
       "search": {
-        "placeholder": "搜索应用…"
+        "placeholder": "搜索应用或服务…"
       },
       "empty": {
-        "title": "{{typeLabel}} 暂无 OAuth 应用",
-        "connectorDescription": "添加一个 OAuth 应用，允许此类型的连接器使用您的凭据进行身份验证。",
-        "connectorDescriptionPersonal": "添加一个 OAuth 应用，允许此连接器类型代表您进行身份验证。",
-        "toolsetDescription": "添加一个 OAuth 应用，允许此类型的操作使用您的凭据进行身份验证。",
-        "noSearchResults": "没有符合您搜索条件的 OAuth 应用。",
-        "addButton": "添加 OAuth 应用"
+        "title": "暂无 OAuth 应用",
+        "description": "添加一个，让连接器和操作使用您自己的凭据登录。",
+        "noSearchResults": "没有符合您搜索条件的 OAuth 应用。"
       },
       "form": {
         "titleCreate": "为 {{typeName}} 添加 OAuth 应用",
@@ -6647,8 +6644,8 @@
       "card": {
         "default": "默认",
         "locked": "已锁定",
-        "edit": "编辑",
-        "delete": "删除"
+        "inheritedStatus": "只读",
+        "managedByParent": "由平台管理员设置，只有平台管理员可以更改。"
       },
       "delete": {
         "title": "删除“{{name}}”？",
@@ -6661,10 +6658,21 @@
         "successMessage": "OAuth 应用“{{name}}”已删除。"
       },
       "errors": {
+        "load": "无法加载 OAuth 应用。",
         "loadTypes": "加载可用的 OAuth 应用类型失败。",
-        "loadConnectors": "加载连接器 OAuth 应用失败。",
-        "loadToolsets": "加载操作 OAuth 应用失败。",
         "deleteGeneric": "删除 OAuth 应用失败。"
+      },
+      "usedFor": "用途",
+      "kind": {
+        "connector": "连接器",
+        "action": "操作"
+      },
+      "appCount_one": "{{count}} 个应用",
+      "appCount_other": "{{count}} 个应用",
+      "picker": {
+        "description": "选择此应用要登录的服务。",
+        "search": "搜索服务…",
+        "none": "没有符合您搜索条件的服务。"
       }
     },
     "serviceAccounts": {
@@ -7166,7 +7174,7 @@
     "remove": "移除",
     "palette": "面板",
     "addToCanvas": "添加到画布",
-    "paletteDragHint": "将区块拖动到画布上",
+    "paletteDragHint": "将区块拖动到画布上，或将指针悬停在区块上并点击 +",
     "paletteTapHint": "点按 + 将区块添加到画布",
     "loadingAgent": "正在加载智能体…",
     "agentLoadFailedTitle": "无法加载此智能体",
@@ -7243,6 +7251,7 @@
     "dropOnlyOneToolGroup": "仅允许一个 {{type}} 工具组。请先移除现有节点。",
     "dropDuplicateConnector": "{{name}} 已添加到此智能体",
     "dropDuplicateKB": "{{name}} 已添加到此智能体",
+    "dropDuplicateModel": "{{name}} 已添加到此智能体",
     "dropDuplicateSkill": "{{name}} 已添加到此智能体",
     "coreNodeTitle": "智能体",
     "coreNodeBadge": "核心",
@@ -9131,7 +9140,6 @@
         "noSyscallFilter": "编码引擎在 gVisor 上运行，但未启用其自身的系统调用过滤器——少了一层防护。",
         "syscallFilterGuide": "如何开启"
       },
-      "orgDescription": "成员未选择其他引擎时，代理模式聊天将代码和文件工作交给的引擎。",
       "setup": {
         "title": "引擎设置",
         "count": "{{total}} 项中 {{ok}} 项就绪",

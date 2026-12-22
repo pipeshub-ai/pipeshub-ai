@@ -205,7 +205,7 @@ function ServiceAccountsPageContent() {
             <Text size="2" style={{ color: 'var(--red-11)', textAlign: 'center' }}>
               {error}
             </Text>
-            <Button size="2" variant="soft" onClick={() => void fetchAccounts()}>
+            <Button size="2" variant="soft" color="gray" onClick={() => void fetchAccounts()}>
               {t('workspace.serviceAccounts.retry')}
             </Button>
           </Flex>

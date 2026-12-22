@@ -2,9 +2,10 @@
 
 import React, { useState, useCallback, useEffect, useRef } from 'react';
 import { useRouter } from 'next/navigation';
-import { Flex, Box, Text, IconButton, Popover, Tooltip, DropdownMenu } from '@radix-ui/themes';
+import { Flex, Box, Text, IconButton, Popover, Tooltip, DropdownMenu, TextArea } from '@radix-ui/themes';
 import { useTranslation } from 'react-i18next';
 import { MaterialIcon } from '@/app/components/ui/MaterialIcon';
+import { pressable } from '@/app/components/ui/pressable';
 import { IconMenuItem } from '@/app/components/ui/icon-menu-item';
 import { ICON_SIZES } from '@/lib/constants/icon-sizes';
 import { stripMarkdownAndCitations } from '@/lib/utils/formatters';
@@ -544,17 +545,13 @@ export function MessageActions({
               onCloseAutoFocus={(event) => { event.preventDefault(); moreRef.current?.focus(); }}
               style={{
                 padding: '12px 14px',
-                borderRadius: '10px',
-                border: '1px solid var(--gray-a4)',
-                background: 'var(--color-background)',
                 width: 'min(360px, calc(100vw - 32px))',
                 maxWidth: '360px',
-                boxShadow: '0 2px 12px rgba(0, 0, 0, 0.06), 0 1px 3px rgba(0, 0, 0, 0.04)',
                 overflow: 'hidden',
               }}
             >
               {likeShowOther ? (
-                <Flex direction="column" gap="2">
+                <Flex direction="column" gap="2" className="question-step-enter">
                   <Flex align="center" gap="1">
                     <IconButton
                       variant="ghost"
@@ -581,28 +578,15 @@ export function MessageActions({
                     </IconButton>
                   </Flex>
                   <Box style={{ position: 'relative' }}>
-                    <textarea
+                    <TextArea
                       value={likeComment}
                       onChange={(e) => setLikeComment(e.target.value)}
                       placeholder={t('chat.feedbackOtherPlaceholder', 'Add specific details...')}
                       rows={3}
                       autoFocus
-                      style={{
-                        width: '100%',
-                        padding: '10px 36px 10px 12px',
-                        borderRadius: '8px',
-                        border: '1px solid var(--gray-a5)',
-                        background: 'var(--gray-a2)',
-                        color: 'var(--slate-12)',
-                        fontSize: '13px',
-                        lineHeight: '1.5',
-                        fontFamily: 'inherit',
-                        resize: 'none',
-                        outline: 'none',
-                        boxSizing: 'border-box',
-                      }}
-                      onFocus={(e) => { e.target.style.borderColor = 'var(--gray-a7)'; }}
-                      onBlur={(e) => { e.target.style.borderColor = 'var(--gray-a5)'; }}
+                      size="2"
+                      resize="none"
+                      style={{ width: '100%', paddingRight: 'var(--space-6)' }}
                     />
                     <IconButton
                       variant="solid"
@@ -695,17 +679,13 @@ export function MessageActions({
               onCloseAutoFocus={(event) => { event.preventDefault(); moreRef.current?.focus(); }}
               style={{
                 padding: '12px 14px',
-                borderRadius: '10px',
-                border: '1px solid var(--gray-a4)',
-                background: 'var(--color-background)',
                 width: 'min(360px, calc(100vw - 32px))',
                 maxWidth: '360px',
-                boxShadow: '0 2px 12px rgba(0, 0, 0, 0.06), 0 1px 3px rgba(0, 0, 0, 0.04)',
                 overflow: 'hidden',
               }}
             >
               {dislikeShowOther ? (
-                <Flex direction="column" gap="2">
+                <Flex direction="column" gap="2" className="question-step-enter">
                   <Flex align="center" gap="1">
                     <IconButton
                       variant="ghost"
@@ -732,28 +712,15 @@ export function MessageActions({
                     </IconButton>
                   </Flex>
                   <Box style={{ position: 'relative' }}>
-                    <textarea
+                    <TextArea
                       value={dislikeComment}
                       onChange={(e) => setDislikeComment(e.target.value)}
                       placeholder={t('chat.feedbackDislikeOtherPlaceholder', 'Please describe the issue...')}
                       rows={3}
                       autoFocus
-                      style={{
-                        width: '100%',
-                        padding: '10px 36px 10px 12px',
-                        borderRadius: '8px',
-                        border: '1px solid var(--gray-a5)',
-                        background: 'var(--gray-a2)',
-                        color: 'var(--slate-12)',
-                        fontSize: '13px',
-                        lineHeight: '1.5',
-                        fontFamily: 'inherit',
-                        resize: 'none',
-                        outline: 'none',
-                        boxSizing: 'border-box',
-                      }}
-                      onFocus={(e) => { e.target.style.borderColor = 'var(--gray-a7)'; }}
-                      onBlur={(e) => { e.target.style.borderColor = 'var(--gray-a5)'; }}
+                      size="2"
+                      resize="none"
+                      style={{ width: '100%', paddingRight: 'var(--space-6)' }}
                     />
                     <IconButton
                       variant="solid"
@@ -1139,7 +1106,7 @@ function CopyOption({ label, onClick }: CopyOptionProps) {
 
   return (
     <Box
-      onClick={onClick}
+      {...pressable(onClick)}
       onMouseEnter={() => setIsHovered(true)}
       onMouseLeave={() => setIsHovered(false)}
       style={{
@@ -1204,7 +1171,7 @@ function FeedbackChip({ label, selected, onClick }: FeedbackChipProps) {
             ? 'var(--gray-a3)'
             : 'transparent',
         cursor: 'pointer',
-        transition: 'all 0.12s ease',
+        transition: 'background-color 120ms ease, border-color 120ms ease',
         userSelect: 'none',
         font: 'inherit',
         }}
@@ -1215,7 +1182,7 @@ function FeedbackChip({ label, selected, onClick }: FeedbackChipProps) {
           style={{
             color: selected ? 'var(--accent-11)' : 'var(--slate-12)',
             whiteSpace: 'nowrap',
-            fontSize: '13px',
+            fontSize: '14px',
           }}
         >
           {label}

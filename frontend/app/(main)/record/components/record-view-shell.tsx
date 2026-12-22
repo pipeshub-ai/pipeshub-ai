@@ -658,7 +658,7 @@ export function RecordViewShell({ recordId }: RecordViewShellProps) {
                   </Text>
                 </Flex>
                 {hasDownloadableFile && (
-                  <Button variant="solid" color="jade" size="3" onClick={handleDownload}>
+                  <Button variant="solid" size="2" onClick={handleDownload}>
                     <MaterialIcon name="download" size={18} />
                     {t('recordView.download')}
                   </Button>
@@ -724,14 +724,14 @@ export function RecordViewShell({ recordId }: RecordViewShellProps) {
                       padding: '2px var(--space-2)',
                     }}
                   >
-                    <Text size="1" weight="medium" style={{ color: 'var(--gray-11)', textTransform: 'uppercase', letterSpacing: '0.04em' }}>
+                    <Text size="1" weight="medium" style={{ color: 'var(--gray-11)' }}>
                       {recordDetails?.record.recordType ?? ''}
                     </Text>
                   </Box>
                 </Flex>
 
                 {webUrl ? (
-                  <Button variant="solid" color="jade" size="3" onClick={handleOpenExternal}>
+                  <Button variant="solid" size="2" onClick={handleOpenExternal}>
                     <MaterialIcon name="open_in_new" size={18} />
                     {t('recordView.openExternal')}
                   </Button>

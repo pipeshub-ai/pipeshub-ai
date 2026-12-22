@@ -6,7 +6,7 @@
  */
 import React from 'react';
 import { afterEach, describe, expect, it, vi } from 'vitest';
-import { cleanup, fireEvent, render, screen, within } from '@testing-library/react';
+import { act, cleanup, fireEvent, render, screen, within } from '@testing-library/react';
 import { Theme } from '@radix-ui/themes';
 
 import '@/lib/__tests__/test-i18n';
@@ -106,9 +106,107 @@ describe('EntityDataTable at phone width', () => {
     mockWidth(false);
     renderTable();
     expect(screen.queryByRole('list')).toBeNull();
-    const tableRows = screen.getAllByRole('row');
+    const [header, ...tableRows] = screen.getAllByRole('row');
     expect(tableRows).toHaveLength(2);
-    expect(screen.getByText('Date Joined')).toBeTruthy();
+    expect(within(header).getAllByRole('columnheader').map((c) => c.textContent)).toEqual(
+      expect.arrayContaining(['User', 'Role', 'Date Joined']),
+    );
     expect(within(tableRows[0]).getByText('1 Jan 2026')).toBeTruthy();
+  });
+});
+
+/**
+ * TABLEBEHAV: desktop rows behave like a product table.
+ * TB-1 shift-click selects a range; TB-2 Escape clears; TB-3 a reload shows the skeleton in place of the rows;
+ * TB-4 select-all is indeterminate when some rows are selected; TB-5 a click that ends a text selection
+ * does not open the row.
+ */
+describe('EntityDataTable behaviours', () => {
+  const three: Row[] = [...rows, { id: 'u3', name: 'Grace Hopper', role: 'Member', joined: '3 Mar 2026' }];
+
+  it('TB-1 shift-click selects every row from the last clicked box', () => {
+    mockWidth(false);
+    const { onSelectionChange } = renderTable({ data: three });
+    fireEvent.click(screen.getByRole('checkbox', { name: 'Ada Lovelace' }));
+    expect(onSelectionChange).toHaveBeenLastCalledWith(new Set(['u1']));
+    fireEvent.click(screen.getByRole('checkbox', { name: 'Grace Hopper' }), { shiftKey: true });
+    // selectedIds is controlled and still empty here, so the range is anchor..target set to "selected"
+    expect(onSelectionChange).toHaveBeenLastCalledWith(new Set(['u1', 'u2', 'u3']));
+  });
+
+  it('TB-2 Escape inside the table clears the selection', () => {
+    mockWidth(false);
+    const { onSelectionChange } = renderTable({ selectedIds: new Set(['u1']) });
+    fireEvent.keyDown(screen.getAllByRole('row')[1], { key: 'Escape' });
+    expect(onSelectionChange).toHaveBeenLastCalledWith(new Set());
+  });
+
+  it('TB-3 a reload shows the skeleton in place of the rows, marked busy', () => {
+    mockWidth(false);
+    renderTable({ isLoading: true });
+    expect(screen.queryByText('Ada Lovelace')).toBeNull();
+    expect(screen.getByRole('table').getAttribute('aria-busy')).toBe('true');
+  });
+
+  it('TB-4 select-all shows "some" when part of the page is selected', () => {
+    mockWidth(false);
+    renderTable({ selectedIds: new Set(['u1']) });
+    expect(screen.getByRole('checkbox', { name: 'Select all' }).getAttribute('data-state')).toBe('indeterminate');
+  });
+
+  it('TB-5 a click that ends a text selection does not open the row', () => {
+    mockWidth(false);
+    const { onRowClick } = renderTable();
+    const spy = vi.spyOn(window, 'getSelection').mockReturnValue({ toString: () => 'Admin' } as Selection);
+    fireEvent.click(screen.getByText('Admin'));
+    expect(onRowClick).not.toHaveBeenCalled();
+    spy.mockRestore();
+    fireEvent.click(screen.getByText('Admin'));
+    expect(onRowClick).toHaveBeenCalledWith(rows[0]);
+  });
+});
+
+describe('column resizing', () => {
+  // jsdom has no PointerEvent; without it the pointer events below carry no button or clientX
+  if (typeof window.PointerEvent === 'undefined') {
+    (window as unknown as { PointerEvent: typeof MouseEvent }).PointerEvent = class extends MouseEvent {};
+  }
+  afterEach(() => window.localStorage.clear());
+
+  it('trades width between the two columns either side of an edge, stops at the minimum, saves it, and double-click resets', () => {
+    mockWidth(false);
+    // jsdom lays nothing out: the columns' widths on screen are given
+    const onScreen: Record<string, number> = { name: 400, role: 112, joined: 130 };
+    const spy = vi.spyOn(HTMLElement.prototype, 'getBoundingClientRect').mockImplementation(function (this: HTMLElement) {
+      return { width: onScreen[this.dataset.colKey ?? ''] ?? 0 } as DOMRect;
+    });
+    renderTable();
+    const cell = (key: string) => document.querySelector<HTMLElement>(`[data-col-key="${key}"]`)!;
+    const edges = screen.getAllByRole('separator', { hidden: true });
+    // An edge between each pair of columns; none after the last, whose neighbour is the actions column
+    expect(edges).toHaveLength(2);
+    const drag = (dx: number) => {
+      fireEvent.pointerDown(edges[0], { button: 0, clientX: 100 });
+      act(() => {
+        window.dispatchEvent(new PointerEvent('pointermove', { clientX: 100 + dx }));
+        window.dispatchEvent(new PointerEvent('pointerup'));
+      });
+    };
+
+    drag(50);
+    expect(cell('name').style.flex).toBe('1 1 450px');
+    expect(cell('role').style.width).toBe('62px');
+    expect(cell('joined').style.width).toBe('130px');
+
+    // Role stops at the 56px floor, however far the pointer goes
+    drag(500);
+    expect(cell('name').style.flex).toBe('1 1 456px');
+    expect(cell('role').style.width).toBe('56px');
+    expect(Object.values(JSON.parse(window.localStorage.getItem('pipeshub.table.columnWidths.name,role,joined')!))).toEqual([456, 56, 130]);
+
+    fireEvent.doubleClick(edges[0]);
+    expect(cell('role').style.width).toBe('112px');
+    expect(window.localStorage.getItem('pipeshub.table.columnWidths.name,role,joined')).toBeNull();
+    spy.mockRestore();
   });
 });

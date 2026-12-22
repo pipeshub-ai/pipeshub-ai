@@ -45,6 +45,7 @@ import {
   isValidOAuthRedirectUri,
   redirectUriProblemMessage,
 } from '../redirect-uri-validation';
+import { AnimatedTabsList } from '@/app/components/ui/animated-tabs-list';
 
 const GRANT_OPTIONS: { value: OAuthGrantTypeValue; labelKey: string }[] = [
   {
@@ -1024,7 +1025,7 @@ export function ManageOAuthApplicationPanel({
               setActiveTab(v as 'general' | 'scopes' | 'granular' | 'advanced')
             }
           >
-            <Tabs.List
+            <AnimatedTabsList
               style={{
                 borderBottom: '1px solid var(--olive-3)',
                 marginBottom: 'var(--space-3)',
@@ -1042,7 +1043,7 @@ export function ManageOAuthApplicationPanel({
               <Tabs.Trigger value="advanced">
                 {t('workspace.oauth2.manageApplication.tabAdvanced')}
               </Tabs.Trigger>
-            </Tabs.List>
+            </AnimatedTabsList>
 
             {!isCreator && (
               <Text as="p" size="2" style={{ color: 'var(--slate-11)', marginBottom: 'var(--space-3)' }}>

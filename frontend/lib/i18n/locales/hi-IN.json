@@ -644,10 +644,13 @@
     "bulkDeleteBody": "इसे पूर्ववत नहीं किया जा सकता। सभी चुने गए आइटम स्थायी रूप से हटा दिए जाएंगे।",
     "bulkDeleteConfirm_one": "{{count}} आइटम हटाएं",
     "bulkDeleteConfirm_other": "{{count}} आइटम हटाएं",
-    "replaceFileSupports": "समर्थित: केवल {{fileType}}",
+    "replaceFileLimits": "केवल .{{extension}} फ़ाइलें, {{maxMb}} MB तक",
+    "currentFile": "वर्तमान फ़ाइल",
+    "newFile": "नई फ़ाइल",
     "folderDetails": "फ़ोल्डर का विवरण"
   },
   "table": {
+    "clearSelection": "चयन हटाएँ",
     "fileName": "फ़ाइल नाम",
     "resizeColumn": "{{column}} कॉलम का आकार बदलें",
     "name": "नाम",
@@ -1045,7 +1048,8 @@
     "askAboutPaste": "चिपकाई गई सामग्री के बारे में पूछें...",
     "hints": {
       "sources": "किसी संग्रह या ऐप में खोजने के लिए @ लिखें",
-      "commands": "कमांड देखने के लिए / लिखें"
+      "commands": "कमांड देखने के लिए / लिखें",
+      "sourcesAndCommands": "किसी संग्रह या ऐप में खोजने के लिए @ लिखें, या कमांड देखने के लिए /"
     },
     "sendMessage": "संदेश भेजें",
     "quick": "त्वरित",
@@ -5107,7 +5111,7 @@
           "label": "ध्यान देने योग्य ({{count}})",
           "none": "किसी चीज़ पर ध्यान देने की ज़रूरत नहीं है।",
           "warning": "{{container}} में {{items}} आइटम छिपे हैं। सिंक खाता इस कंटेनर की अनुमतियाँ नहीं पढ़ सकता।",
-          "fix": "समाधान: {{vendor}} में सिंक खाते को {{permission}} अनुमति दें, फिर \"अभी अनुमतियाँ सिंक करें\" चुनें।",
+          "fix": "समाधान: {{vendor}} में सिंक खाते को {{permission}} अनुमति दें, फिर \"Sync now\" चुनें।",
           "showAll": "{{count}} और दिखाएँ",
           "warningNoContainer": "कुछ आइटम छिपे हैं क्योंकि सिंक खाता उनकी अनुमतियाँ नहीं पढ़ सकता।",
           "rebuild": "इस कनेक्टर के अनुमति इंडेक्स को पूरी तरह फिर से बनाना होगा। तब तक खोज हर परिणाम की जाँच करती है, इसलिए इससे कुछ छिपा नहीं है।",
@@ -6248,26 +6252,18 @@
         "connectors": "कनेक्टर्स",
         "toolsets": "एक्शन्स"
       },
-      "typeSelector": {
-        "connectorLabel": "कनेक्टर प्रकार",
-        "toolsetLabel": "एक्शन प्रकार",
-        "loading": "लोड हो रहा है…"
-      },
       "scope": {
         "team": "टीम",
         "personal": "व्यक्तिगत"
       },
       "loading": "लोड हो रहा है…",
       "search": {
-        "placeholder": "ऐप्स खोजें…"
+        "placeholder": "ऐप्स या सेवाएँ खोजें…"
       },
       "empty": {
-        "title": "{{typeLabel}} के लिए कोई OAuth ऐप नहीं",
-        "connectorDescription": "इस प्रकार के कनेक्टर्स को आपके क्रेडेंशियल से प्रमाणित करने के लिए एक OAuth ऐप जोड़ें।",
-        "connectorDescriptionPersonal": "इस कनेक्टर प्रकार को आपकी ओर से प्रमाणित करने के लिए एक OAuth ऐप जोड़ें।",
-        "toolsetDescription": "इस प्रकार के एक्शन्स को आपके क्रेडेंशियल से प्रमाणित करने के लिए एक OAuth ऐप जोड़ें।",
-        "noSearchResults": "आपकी खोज से मेल खाता कोई OAuth ऐप नहीं है।",
-        "addButton": "OAuth ऐप जोड़ें"
+        "title": "अभी कोई OAuth ऐप नहीं",
+        "description": "एक जोड़ें ताकि कनेक्टर्स और एक्शन्स आपके अपने क्रेडेंशियल से साइन इन कर सकें।",
+        "noSearchResults": "आपकी खोज से मेल खाता कोई OAuth ऐप नहीं है।"
       },
       "form": {
         "titleCreate": "{{typeName}} के लिए OAuth ऐप जोड़ें",
@@ -6304,16 +6300,27 @@
         "successMessage": "OAuth ऐप «{{name}}» हटा दी गई।"
       },
       "errors": {
+        "load": "OAuth ऐप्स लोड नहीं हो सके।",
         "loadTypes": "उपलब्ध OAuth ऐप प्रकार लोड करने में विफल।",
-        "loadConnectors": "कनेक्टर OAuth ऐप्स लोड करने में विफल।",
-        "loadToolsets": "एक्शन OAuth ऐप्स लोड करने में विफल।",
         "deleteGeneric": "OAuth ऐप हटाने में विफल।"
       },
       "card": {
         "default": "डिफ़ॉल्ट",
         "locked": "लॉक",
-        "edit": "संपादित करें",
-        "delete": "हटाएँ"
+        "inheritedStatus": "केवल पढ़ना",
+        "managedByParent": "इसे प्लेटफ़ॉर्म एडमिन ने सेट किया है। केवल वही इसे बदल सकते हैं।"
+      },
+      "usedFor": "किसके लिए",
+      "kind": {
+        "connector": "कनेक्टर",
+        "action": "कार्य"
+      },
+      "appCount_one": "{{count}} ऐप",
+      "appCount_other": "{{count}} ऐप्स",
+      "picker": {
+        "description": "वह सेवा चुनें जिसमें यह ऐप साइन इन करता है।",
+        "search": "सेवाएँ खोजें…",
+        "none": "आपकी खोज से मेल खाती कोई सेवा नहीं है।"
       }
     },
     "personalAccessTokens": {
@@ -6486,6 +6493,7 @@
         "createTitle": "नई Skill",
         "reviewTitle": "उम्मीदवार की समीक्षा और संपादन",
         "bodyHint": "वे निर्देश लिखें जिनका एजेंट इस skill का उपयोग करते समय पालन करेगा। markdown शीर्षक, सूचियाँ और कोड ब्लॉक उपयोग करें।",
+        "metadataHint": "इस टैब के सभी फ़ील्ड वैकल्पिक हैं।",
         "bodySourceMode": "markdown स्रोत के रूप में दिखाया गया: इस पाठ में ऐसा फ़ॉर्मेटिंग है जिसे एडिटर बदल देगा (जैसे तालिका, चित्र, कार्य सूची या HTML)। इसे ठीक वैसे ही सहेजा जाता है जैसे लिखा गया है।",
         "uploading": "अपलोड हो रहा है {{percent}}%",
         "creating": "बनाया जा रहा है…",
@@ -7194,7 +7202,7 @@
     "remove": "हटाएं",
     "palette": "पैलेट",
     "addToCanvas": "कैनवास में जोड़ें",
-    "paletteDragHint": "कैनवास पर खींचें",
+    "paletteDragHint": "ब्लॉक को कैनवास पर खींचें, या उस पर पॉइंटर ले जाकर + पर क्लिक करें",
     "paletteTapHint": "कैनवास में ब्लॉक जोड़ने के लिए + पर टैप करें",
     "loadingAgent": "एजेंट लोड हो रहा है…",
     "agentLoadFailedTitle": "यह एजेंट लोड नहीं हो सका",
@@ -7455,6 +7463,7 @@
     "dropOnlyOneToolGroup": "केवल एक {{type}} टूल समूह की अनुमति है। पहले मौजूदा नोड हटाएं।",
     "dropDuplicateConnector": "{{name}} पहले से ही इस एजेंट में जोड़ा गया है",
     "dropDuplicateKB": "{{name}} पहले से ही इस एजेंट में जोड़ा गया है",
+    "dropDuplicateModel": "{{name}} पहले से ही इस एजेंट में जोड़ा गया है",
     "dropDuplicateSkill": "{{name}} पहले से इस एजेंट में जोड़ी गई है",
     "toolsetStatusAuthenticated": "प्रमाणित और उपयोग के लिए तैयार",
     "toolsetStatusNeedsAuth": "कॉन्फ़िगर किया गया — प्रमाणित करने के लिए साइन इन करें",
@@ -9193,7 +9202,6 @@
         "noSyscallFilter": "कोडिंग इंजन gVisor पर उसके अपने सिस्टम-कॉल फ़िल्टर के बिना चल रहे हैं — सुरक्षा की एक परत कम।",
         "syscallFilterGuide": "इसे कैसे चालू करें"
       },
-      "orgDescription": "वह इंजन जिसे एजेंट मोड की चैट कोड और फ़ाइल का काम सौंपती हैं, जब किसी व्यक्ति ने कोई दूसरा इंजन नहीं चुना हो।",
       "setup": {
         "title": "इंजन सेटअप",
         "count": "{{total}} में से {{ok}} तैयार",
