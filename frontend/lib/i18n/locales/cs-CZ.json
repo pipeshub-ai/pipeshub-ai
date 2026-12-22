@@ -12290,6 +12290,15 @@
     "copy": "Kopírovat",
     "copied": "Zkopírováno",
     "otherInstalls": "Instalovali jste jinak, například přes Helm? Postupujte podle pokynů k aktualizaci v poznámkách k vydání.",
-    "dismiss": "Zavřít"
+    "dismiss": "Zavřít",
+    "upgradeNow": "Aktualizovat nyní",
+    "confirmUpgrade": "PipesHub se během aktualizace restartuje a na několik minut nebude dostupný.",
+    "confirm": "Aktualizovat na {{latest}}",
+    "cancel": "Zrušit",
+    "requested": "Aktualizace na {{latest}} je vyžádána. Čeká se na pomocníka pro aktualizace na serveru…",
+    "upgrading": "Probíhá aktualizace na {{latest}}. PipesHub se za několik minut restartuje a tato stránka se znovu připojí sama.",
+    "upgradeFailed": "Aktualizace na {{latest}} selhala a nic nebylo vráceno zpět. Než se vrátíte k předchozí verzi, přečtěte si soubor .pipeshub-upgrade.log ve složce instalace: uvádí, která verze běžela a co se pokazilo.",
+    "upgradeRefused": "Pomocník pro aktualizace na serveru aktualizaci na {{latest}} odmítl.",
+    "requestFailed": "Aktualizaci se nepodařilo vyžádat. Zkuste to znovu, nebo místo toho spusťte příkaz pro aktualizaci."
   }
 }
