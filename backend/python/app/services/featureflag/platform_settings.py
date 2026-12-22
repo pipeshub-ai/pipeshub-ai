@@ -181,14 +181,7 @@ async def read_platform_feature_flag(
             )
             raise
         fallback = safe if fail_closed else default
-        logger.error(
-            "Failed to read %s for feature flag %s; using %s: %s",
-            PLATFORM_SETTINGS_KEY,
-            flag_name,
-            fallback,
-            e,
-            exc_info=True,
-        )
+        _log_stand_in({flag_name: fallback}, e)
         return fallback
 
 
@@ -203,6 +196,19 @@ def _flags_from_settings(settings: object, defaults: Mapping[str, bool]) -> dict
         name: bool(normalized[str(name).upper()]) if str(name).upper() in normalized else default
         for name, default in defaults.items()
     }
+
+
+def _log_stand_in(fallback: Mapping[str, object], e: Exception) -> None:
+    """One line for a failed settings read: the flags asked for and what stood in for them."""
+    fields = {"flags": ",".join(fallback), "fallback": ",".join(f"{k}={v}" for k, v in fallback.items())}
+    if error_class.logged_level(e) is not None:
+        # The store read already logged it at its level, with the text: this line says what stood in, at WARNING
+        # (log_failure would drop it to DEBUG as already logged).
+        log_event(logger, "feature_flags.read_failed", level=logging.WARNING, outcome="failure",
+                  error_class=error_class.classify_error(e), error_type=type(e).__name__, **fields)
+        return
+    # The defaults stand in: a store outage is a WARNING, anything else (a bug) an ERROR with its stack.
+    error_class.log_failure(logger, "feature_flags.read_failed", e, **fields)
 
 
 async def read_platform_feature_flags(
@@ -243,13 +249,7 @@ async def read_platform_feature_flags(
         if any(safe[name] == "refuse" for name in held):
             raise
         fallback = {name: safe[name] if name in held else default for name, default in defaults.items()}
-        logger.error(
-            "Failed to read %s for feature flags %s; using %s: %s",
-            PLATFORM_SETTINGS_KEY,
-            ", ".join(defaults),
-            fallback,
-            type(e).__name__,
-        )
+        _log_stand_in(fallback, e)
         return fallback
 
 

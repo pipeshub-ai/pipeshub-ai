@@ -1,6 +1,7 @@
 import ast
 import asyncio  # noqa: F401
 import json
+import logging
 import os
 from collections.abc import Collection
 from datetime import datetime
@@ -320,7 +321,14 @@ class EncryptedKeyValueStore(KeyValueStore[T], Generic[T]):
             # Raised for the caller that asked to handle it; logged only when answered as None.
             if raise_on_error:
                 raise
-            self.logger.error("Failed to get config %s: %s", key, type(e).__name__)
+            # Imported here, as in ConfigurationService: at top level error_class cycles back to the config modules.
+            from app.utils.error_class import log_failure, retry_later
+
+            # A store that cannot answer is a WARNING (the caller gets None); anything else is ERROR.
+            log_failure(
+                self.logger, "config.read_failed", e, include_error_text=False, config_path=key,
+                level=logging.WARNING if retry_later(e) else logging.ERROR,
+            )
             return None
 
     def _decode_value(self, key: str, stored: object) -> T | None:

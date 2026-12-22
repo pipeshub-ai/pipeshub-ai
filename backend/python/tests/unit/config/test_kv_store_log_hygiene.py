@@ -25,6 +25,8 @@ from app.utils.encryption.encryption_service import (
     EncryptionService,
     SecretUnavailable,
 )
+from app.utils.logger import log_record_fields
+from tests.support.log_capture import assert_not_logged
 from tests.unit.config.test_configuration_service import _build_service
 from tests.unit.config.test_encrypted_store_behaviour import (
     ETCD3_CLIENT,
@@ -58,8 +60,8 @@ class _Capture(logging.Handler):
 
     @property
     def text(self) -> str:
-        # Formatted with tracebacks: logger.exception() output counts too.
-        return "\n".join(self._formatter.format(r) for r in self.records)
+        # Formatted with tracebacks: logger.exception() output counts too; and with the fields (config_path, ...).
+        return "\n".join(f"{self._formatter.format(r)} {log_record_fields(r)}" for r in self.records)
 
 
 @pytest.fixture
@@ -92,7 +94,7 @@ def _env(monkeypatch) -> None:
 def _assert_clean(captured: _Capture, *keys: str) -> None:
     text = captured.text
     assert captured.records, "nothing was logged; the test would pass vacuously"
-    assert SENTINEL not in text
+    assert_not_logged(captured.records, SENTINEL)  # message, fields and stack, case ignored
     for key in keys:
         assert key in text
 

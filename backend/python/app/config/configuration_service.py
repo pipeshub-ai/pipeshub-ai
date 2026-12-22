@@ -500,7 +500,15 @@ class ConfigurationService:
             self._warn_unreadable(key, e)
             raise
         except Exception as e:
-            self.logger.error("❌ Failed to get config %s: %s", key, type(e).__name__)
+            # Imported here: at top level it cycles (error_class -> base_client -> jwt -> this module).
+            from app.utils.error_class import log_failure, retry_later
+
+            # A store that cannot answer is a WARNING; anything else is ERROR. A caller that logs the raised
+            # error again with log_failure gets DEBUG: the failure has its one line here.
+            log_failure(
+                self.logger, "config.read_failed", e, include_error_text=False, config_path=key,
+                level=logging.WARNING if retry_later(e) else logging.ERROR,
+            )
             if raise_on_error:
                 if isinstance(e, ConnectionError) and not isinstance(e, ConfigStoreUnavailable):
                     raise ConfigStoreUnavailable.caused_by(key, e, read=True) from e
