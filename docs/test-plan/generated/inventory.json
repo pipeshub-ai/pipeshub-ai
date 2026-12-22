@@ -3,7 +3,7 @@
  "componentMap": "docs/test-plan/data/components.json",
  "harnessTestFiles": 2160,
  "claimedTestFiles": 4623,
- "claimedTests": 50708,
+ "claimedTests": 50709,
  "claimedFilesByLevel": {
   "cohesion": 64,
   "component": 41,
@@ -18083,7 +18083,7 @@
    "name": "Legacy query path (today's loop)",
    "status": "built (reference and kill-switch target)",
    "files": 985,
-   "tests": 21040,
+   "tests": 21041,
    "filesByLevel": {
     "contract": 7,
     "integration": 3,
@@ -18098,7 +18098,7 @@
     "integration-docker": 25,
     "live": 39,
     "replay": 7,
-    "unit": 20859
+    "unit": 20860
    },
    "markers": {
     "ai_agents": 6,
@@ -21141,7 +21141,7 @@
      "path": "backend/python/tests/unit/agents/adapter/test_prompt_builder.py",
      "level": "unit",
      "markers": [],
-     "tests": 117
+     "tests": 118
     },
     {
      "path": "backend/python/tests/unit/agents/adapter/test_prompt_invariants.py",
