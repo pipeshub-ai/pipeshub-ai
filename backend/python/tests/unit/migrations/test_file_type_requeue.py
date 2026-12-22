@@ -23,6 +23,7 @@ from app.migrations.file_type_requeue.migration import (
 )
 from app.models.entities import FileRecord, RecordType
 from app.utils.time_conversion import get_epoch_timestamp_in_ms
+from tests.support.config_double import bridge_cas_class
 
 FTNS = ProgressStatus.FILE_TYPE_NOT_SUPPORTED.value
 OCTET = "application/octet-stream"
@@ -97,6 +98,7 @@ class FakeGraph:
         return self.records[key].indexing_status
 
 
+@bridge_cas_class
 class FakeConfig:
     def __init__(self, values: dict[str, Any] | None = None, *, fail: set[str] | None = None) -> None:
         self.values = dict(values or {})

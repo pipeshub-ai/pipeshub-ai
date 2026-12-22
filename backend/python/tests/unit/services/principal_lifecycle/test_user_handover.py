@@ -35,6 +35,8 @@ async def test_restore_gives_back_everything_the_heir_left_alone() -> None:
     g, kv = _with_skill(_world()), FakeKv({})
     await _delete(g, kv)
     assert {i["id"] for i in kv.keys[KEY]["items"]} == {"kb-1", "kb-private", "ag-1", "ag-svc", "ag-bound", "tp-1", "org-1_mine"}
+    held = g.docs["agentSkills"]["org-1_mine"]["updatedAtTimestamp"]
+    assert held > 5  # the move to the heir was a new save
 
     assert await give_back_handover(g, kv, ORG, "u1", "uk") == 7
 
@@ -47,7 +49,7 @@ async def test_restore_gives_back_everything_the_heir_left_alone() -> None:
     assert all(g.docs["agentInstances"][k]["createdBy"] == "uk" for k in ("ag-1", "ag-svc", "ag-bound"))
     assert g.docs["agentTemplates"]["tp-1"]["createdBy"] == "uk"
     assert g.docs["agentSkills"]["org-1_mine"]["createdBy"] == "uk"
-    assert g.docs["agentSkills"]["org-1_mine"]["updatedAtTimestamp"] == 5
+    assert g.docs["agentSkills"]["org-1_mine"]["updatedAtTimestamp"] > held  # and so is giving it back
     assert g.edge("permission", "users", "uk", "agentSkills", "org-1_mine")["role"] == "OWNER"
     assert KEY not in kv.keys
 

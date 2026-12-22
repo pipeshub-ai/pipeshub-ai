@@ -148,7 +148,8 @@ describe('General settings page', () => {
 
     expect(screen.getByDisplayValue('Acme Inc')).toBeTruthy();
     expect(screen.queryByRole('switch')).toBeNull();
-    expect(api.get.mock.calls.map(([url]) => url).sort()).toEqual(['/api/v1/org', '/api/v1/org/logo']);
+    // The version section reads the build info on every install; nothing else beyond the org's fields.
+    expect(api.get.mock.calls.map(([url]) => url).sort()).toEqual(['/api/v1/build-info', '/api/v1/org', '/api/v1/org/logo']);
     // Nothing is unsaved yet: the save bar is put away.
     expect(screen.getByRole('button', { name: /save/i }).closest('[inert]')).not.toBeNull();
 

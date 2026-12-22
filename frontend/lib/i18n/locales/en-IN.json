@@ -1,5 +1,11 @@
 {
   "resetPassword": {
+    "join": {
+      "title": "Join your team",
+      "subtitle": "Choose a password to finish setting up your account.",
+      "doneTitle": "You're in",
+      "doneBody": "Your account is ready. Sign in and ask anything: answers come with their sources, from what you already have access to."
+    },
     "failure": {
       "missingTokenMessage": "This page is only accessible from a password-reset email link. Please use the Forgot password option on the sign-in page.",
       "inviteExpiredMessage": "This invite link has expired. Please ask your organization admin to send you a new invite.",
@@ -3922,6 +3928,21 @@
         "title": "Plan",
         "description": "Open source and self-hosted. Business adds permission sync and SAML sign-in; Enterprise Edition adds multi-tenancy, SCIM provisioning, audit logs and more.",
         "descriptionPro": "Business includes permission sync and SAML sign-in; the {{license}} page shows what this installation's key covers. Enterprise Edition adds multi-tenancy, SCIM provisioning, audit logs and more."
+      },
+      "version": {
+        "title": "Version",
+        "description": "Share these with support when you report a problem.",
+        "product": {
+          "community": "PipesHub Community Edition",
+          "enterprise": "PipesHub Enterprise Edition"
+        },
+        "version": "Version",
+        "commit": "Commit",
+        "notSet": "Not set",
+        "copy": "Copy version and commit",
+        "copied": "Version and commit copied",
+        "copyFailed": "Couldn't copy. Select the text instead.",
+        "readFailed": "Couldn't read the version this server runs now."
       }
     },
     "mcpAccess": {
@@ -5474,6 +5495,7 @@
         "other": "{{name}} is added, but it isn't working yet. See below for why.",
         "dismiss": "Done"
       },
+      "unavailable": "MCP servers are temporarily unavailable because the settings store can't be reached. Nothing was changed. Try again in a moment.",
       "searchYourServers": "Search your servers",
       "categories": {
         "communication": "Communication",
@@ -6522,7 +6544,9 @@
         "previewCut": "Showing the first 200 KB. Download the file to see all of it.",
         "previewError": "Couldn't open the file",
         "removeTitle": "Delete {{path}}?",
-        "removeBody": "This removes {{path}} from the skill. Earlier versions in the skill's history keep it."
+        "removeBody": "This removes {{path}} from the skill. Earlier versions in the skill's history keep it.",
+        "downloadWarnTitle": "Download {{path}}?",
+        "downloadAnyway": "Download"
       },
       "versions": {
         "empty": "No version history yet.",
@@ -6550,15 +6574,16 @@
         "preview": "Preview",
         "previewError": "Failed to preview this skill",
         "confirmImport": "Import skill",
+        "confirmWithoutRefused": "Import without these files",
         "source": "Source: {{source}}",
         "nameHint": "Lowercase kebab-case. Change this if the original name is already a built-in skill (for example pptx).",
         "nameInvalid": "Name must be lowercase letters, numbers, and single hyphens.",
         "originalName": "Original name: {{name}}",
         "resourceCount_one": "{{count}} resource",
         "resourceCount_other": "{{count}} resources",
-        "skippedBinary_one": "{{count}} file wasn't imported. See the warnings.",
-        "skippedBinary_other": "{{count}} files weren't imported. See the warnings.",
-        "filesLabel": "Files in the package"
+        "filesLabel": "Files in the package",
+        "refusedTitle": "Files that can't be imported",
+        "refusedNote": "Nothing is imported unless you import the skill without these files."
       },
       "candidates": {
         "title": "Pending skill candidates",
@@ -6591,16 +6616,29 @@
         "sampleArguments": "Sample arguments",
         "tryIt": "Try it",
         "saveFirst": "Save your changes to try them.",
-        "share": "Who can use it",
-        "shareDescription": "A shared command shows in the / menu of everyone it is shared with, with its author's name.",
-        "sharePersonal": "Only you",
-        "shareTeam": "Team: {{team}}",
-        "shareOrg": "Everyone in your organization",
-        "shareError": "Saved, but the command could not be shared. Try again.",
         "problemShadowed": "Hidden by the built-in /{{name}}. Rename it to use it.",
         "shadowedTitle": "Some commands are hidden by built-in commands",
         "shadowedBody": "PipesHub now has built-in commands with these names, so the built-in runs instead. Rename these to use them:",
         "shadowedDismiss": "Got it"
+      },
+      "sharing": {
+        "title": "Share {{name}}",
+        "share": "Share",
+        "owner": "Owner",
+        "editor": "Editor",
+        "editorDescription": "Can change its content and files",
+        "viewer": "Viewer",
+        "viewerDescription": "Can read and use it",
+        "org": "Everyone in your organization",
+        "orgDescription": "Lets everyone in the organization find and use this skill.",
+        "orgOff": "No access",
+        "orgError": "Could not change the organization's access. Try again.",
+        "sharedBy": "Shared by {{author}} · {{role}}",
+        "formerMember": "a former member",
+        "viewerReadOnly": "Shared with you by {{author}} to read and use. Only its owner or an editor can change it.",
+        "editorNotice": "Shared with you by {{author}} as an editor. Only its owner can share or delete it.",
+        "filterAll": "All",
+        "filterShared": "Shared with me"
       },
       "scan": {
         "findingsTitle": "What the scanner found",
@@ -8375,6 +8413,7 @@
     "somethingWentWrong": "Something went wrong",
     "serverBusy": "The server is busy",
     "connectedServiceProblem": "Problem with a connected service",
+    "settingsUnreadable": "Stored settings can't be read",
     "accessDeniedDescription": "You don't have permission to do this. Ask your workspace admin for access.",
     "invalidRequestDescription": "Some of the details aren't valid. Check them and try again.",
     "notFoundDescription": "It may have been moved or deleted. Refresh the page and try again.",
@@ -8982,6 +9021,28 @@
     "fileTooLarge": "Each file must be 5 MB or smaller.",
     "tooManyFiles": "You can attach up to 5 files.",
     "filesTotalTooLarge": "Files can total up to 8 MB."
+  },
+  "storedSettings": {
+    "unreadable": "These settings are saved but can't be read, so nothing was changed. The server's SECRET_KEY is probably not the one they were saved with: restore that key to get them back.",
+    "unreadableMember": "These settings are saved but can't be read, so nothing was changed. Ask your admin to check the server's SECRET_KEY.",
+    "conflict": "Someone else changed this. Reload and try again.",
+    "badge": "Can't be read",
+    "replace": "Replace stored settings",
+    "replaceHint": "Can't restore the key? Replace the settings instead: you enter every secret again, the old values are overwritten for good, and the audit log records it.",
+    "replacing": "You're replacing the stored settings. Enter every required secret again, because the old values can't be read.",
+    "replaceHintNoSecrets": "Can't restore the key? Replace the settings instead: you choose every setting again, the old values are overwritten for good, and the audit log records it.",
+    "replacingNoSecrets": "You're replacing the stored settings. Check every setting before you save, because the old values can't be read.",
+    "replaceRequired": "Required to replace the stored settings",
+    "replacePickType": "Choose the action to set up again.",
+    "replacePickTypePlaceholder": "Choose an action",
+    "deleteUnreadable": "Delete unreadable servers",
+    "deleteUnreadableHint": "Can't restore the key? Delete the servers that can't be read, then add them again. Their credentials are deleted too, and the audit log records each deletion.",
+    "deleteUnreadableConfirm": "Delete every MCP server whose stored settings can't be read? Servers that can be read are not touched. Agents that use a deleted server lose it.",
+    "deletedUnreadable_one": "Deleted {{count}} server that couldn't be read. Add it again to use it.",
+    "deletedUnreadable_other": "Deleted {{count}} servers that couldn't be read. Add them again to use them.",
+    "deletedUnreadableAgents_one": "{{count}} agent lost a deleted server. Add the server again, then attach it to this agent:",
+    "deletedUnreadableAgents_other": "{{count}} agents lost a deleted server. Add the server again, then attach it to these agents:",
+    "dismiss": "Dismiss"
   },
   "aiAccounts": {
     "common": {
@@ -11856,6 +11917,278 @@
       "showDetails": "Show details"
     }
   },
+  "setupRequired": {
+    "emailOff": {
+      "title": "Email isn't set up",
+      "body": "This server can't send email yet, so no link or code can go out. Ask your PipesHub admin to turn on email."
+    },
+    "llm": {
+      "title": "Connect an AI model to continue",
+      "body": "PipesHub needs an AI model before it can answer or run an agent.",
+      "action": "Connect a model"
+    },
+    "embedding": {
+      "title": "Confirm the embedding model to continue",
+      "body": "It makes your files searchable. The built-in model needs no key, and it is hard to change once files are indexed.",
+      "action": "Review embeddings",
+      "lockedTitle": "Embedding model isn't set up",
+      "lockedBody": "It is set once for the whole installation. Ask the installation's administrator to add one."
+    },
+    "storage": {
+      "title": "Choose file storage to continue",
+      "body": "Uploaded and synced files need a place to be kept.",
+      "action": "Choose storage"
+    },
+    "smtp": {
+      "title": "Turn on email to continue",
+      "body": "PipesHub sends its emails through your own mail server.",
+      "action": "Turn on email"
+    },
+    "held": "Your question is saved: “{{question}}”",
+    "ready": "Ready to ask",
+    "managed": {
+      "title": "This isn't set up yet",
+      "body": "It is managed by another administrator. Ask them to set it up."
+    },
+    "member": {
+      "title": "Workspace setup isn't finished",
+      "body": "Ask your workspace admin to finish setting up the workspace."
+    },
+    "askAgain": "Ask it now",
+    "dismiss": "Dismiss"
+  },
+  "storageSettings": {
+    "title": "Storage",
+    "keysSaved": "Keys are saved but never shown. Enter them again to save a change."
+  },
+  "setupList": {
+    "title": "Set up PipesHub",
+    "subtitle": "{{done}} of {{total}} done. Most steps take a minute.",
+    "completeTitle": "You're all set",
+    "completeSubtitle": "Everything here can be changed in Settings.",
+    "progress": "Setup progress",
+    "collapse": "Collapse setup steps",
+    "expand": "Show setup steps",
+    "hide": "Hide setup list",
+    "doneSuffix": "(done)",
+    "needsEmail": "Needs email",
+    "steps": {
+      "model": {
+        "label": "Connect an AI model",
+        "hint": "Nothing can answer until one is connected."
+      },
+      "embeddings": {
+        "label": "Choose embeddings",
+        "hint": "What makes your records searchable."
+      },
+      "storage": {
+        "label": "Choose file storage",
+        "hint": "Where uploaded files are kept."
+      },
+      "app": {
+        "label": "Connect your first app",
+        "hint": "So answers come from your own company's work."
+      },
+      "mail": {
+        "label": "Turn on email",
+        "hint": "Invites and password resets are sent by email."
+      },
+      "invite": {
+        "label": "Invite your team",
+        "hint": "PipesHub gets better the more of your team uses it."
+      }
+    },
+    "spotlight": {
+      "title": "Finish setting up first",
+      "body": "A few steps and PipesHub can answer from your team’s own knowledge. This list keeps your place.",
+      "start": "Let’s start",
+      "later": "Look around first"
+    }
+  },
+  "setupChat": {
+    "memberWelcome": "Ask about your team's docs, tickets and conversations. Answers come with their sources, and you only see what you already have access to.",
+    "title": "Set up PipesHub",
+    "close": "Close setup",
+    "closeFailed": "Couldn't close the setup chat",
+    "notNow": "Not now",
+    "modelSaved": "{{name}} is connected",
+    "lines": {
+      "hello": "Welcome to PipesHub. I'll set up the rest with you here, one step at a time. It takes about five minutes, and the list on the left keeps your place if you leave.",
+      "model": {
+        "ask": "First, the AI model that answers. PipesHub runs on your own server, so it uses a provider and key you bring, or a model you host yourself. Nothing can answer until one is connected.",
+        "done": "Your AI model is connected and will answer from now on."
+      },
+      "embeddings": {
+        "ask": "Next, the embedding model. It lets me search your documents by meaning, not just by matching words. The system-provided one runs on this server and needs no key.",
+        "done": "Done. Search is set up.",
+        "skip": "Fine. It stays on the list until an embedding model is added."
+      },
+      "storage": {
+        "ask": "Then storage: where the files I index are kept. This server's own disk works out of the box, or point me at your S3 bucket.",
+        "done": "Storage is set."
+      },
+      "app": {
+        "ask": "Now your first app. That's where answers come from, so pick the place your team actually works.",
+        "done": "Your app is connected, and I'm reading it now. Anything indexed turns up in answers as it lands.",
+        "skip": "Fine. Until an app is connected I can only answer from files you upload. It stays on the list for when you're ready."
+      },
+      "mail": {
+        "ask": "Then email. Invites and password resets go out through your own mail server, so it needs one before anyone else can join.",
+        "done": "Email is on.",
+        "skip": "Email can wait, but invites can't go out without it."
+      },
+      "invite": {
+        "ask": "Last, your team. Invite them and they'll get an email to join.",
+        "askNoMail": "Last, your team. Email isn't on yet, so turn it on first; then you can invite people.",
+        "done": "Your team is invited. They'll show as pending in Settings, Users until they join.",
+        "skip": "No problem. You can invite people any time from Settings, Users."
+      },
+      "end": "That's the setup. Anything you put off is still on the list on the left. Ask me anything below, and I'll answer from what you connected, with every source cited."
+    },
+    "card": {
+      "eyebrow": "Setting up",
+      "model": {
+        "question": "Which AI model should answer?",
+        "hint": "You'll paste a key next, or the address of a model you host."
+      },
+      "embeddings": {
+        "question": "Which embedding model should search use?",
+        "hint": "The default needs no key. A provider's asks for one.",
+        "default": "Default (system provided)"
+      },
+      "storage": {
+        "question": "Where should files be kept?",
+        "hint": "It can't be changed once set up.",
+        "local": "This server (local)",
+        "s3": "Amazon S3",
+        "localNote": "Kept on this server. Nothing to set up",
+        "s3Note": "A bucket in your AWS account",
+        "azureBlob": "Azure Blob Storage",
+        "azureBlobNote": "A container in your Azure account"
+      },
+      "app": {
+        "question": "Which app should I read first?",
+        "hint": "You can connect more any time from Connectors.",
+        "action": "Choose an app"
+      },
+      "mail": {
+        "question": "Set up your mail server?",
+        "hint": "You'll need the SMTP server, its port and a sender address.",
+        "action": "Set up email"
+      },
+      "invite": {
+        "question": "Bring in your team?",
+        "hint": "They get an email with a link to join.",
+        "hintNoMail": "Email isn't on yet, so invites can't be sent until it is.",
+        "action": "Invite people"
+      }
+    }
+  },
+  "gettingStarted": {
+    "title": "Getting started",
+    "complete": "All done",
+    "progress": "{{done}} of {{total}} done",
+    "hide": "Hide Getting started",
+    "startTour": "Start tour",
+    "doneSuffix": "Done",
+    "dismiss": "Dismiss the guide",
+    "steps": {
+      "ask": {
+        "label": "Ask your first question",
+        "description": "Ask about your work in plain words. Every answer shows the sources it used."
+      },
+      "connector": {
+        "label": "Add your first connector",
+        "description": "Connect an app your team works in, so answers come from your own work."
+      },
+      "askConnector": {
+        "label": "Ask a connector directly",
+        "description": "Name a connector with @ and the answer reads only that app."
+      },
+      "skill": {
+        "label": "Use your first skill",
+        "description": "A skill is a saved way of working. Add one with / and the answer follows it."
+      },
+      "createProject": {
+        "label": "Create a project",
+        "description": "A home for one piece of work, with its chats, files and instructions kept together."
+      },
+      "instructions": {
+        "label": "Add files and instructions",
+        "description": "Every chat in the project starts with them, so you never paste the same context twice."
+      },
+      "askProject": {
+        "label": "Ask inside a project",
+        "description": "Answers use the project’s files and instructions first."
+      },
+      "upload": {
+        "label": "Upload your first file",
+        "description": "Add the PDFs, decks and notes that live outside your apps, so answers can draw on them too."
+      },
+      "collection": {
+        "label": "Create your first collection",
+        "description": "Gather the files on one topic in one place you can keep current."
+      },
+      "askCollection": {
+        "label": "Ask within a collection",
+        "description": "Point a question at one collection and the answer uses only those files."
+      },
+      "createAgent": {
+        "label": "Create your first agent",
+        "description": "Describe a task you repeat, and set up an agent that does it."
+      },
+      "callAgent": {
+        "label": "Ask your agent",
+        "description": "Give your agent a task in a chat with it."
+      },
+      "approveAction": {
+        "label": "Approve its first action",
+        "description": "It asks before it acts, so you see exactly what it is about to do."
+      },
+      "createSchedule": {
+        "label": "Create your first schedule",
+        "description": "Pick a task to run on its own, every day or at a time you choose."
+      },
+      "runSchedule": {
+        "label": "Run it once",
+        "description": "Try your schedule now instead of waiting for its time."
+      }
+    },
+    "guides": {
+      "ask": "Ask anything about your work.\nThe answer shows the sources it used.",
+      "connector": "Pick an app your team works in to connect it.",
+      "askConnector": "Type @ and pick a connector to ask it directly.",
+      "skill": "Type / and pick a skill to add it to your question.",
+      "createProject": "Click New project to start one.",
+      "instructions": "Add files and write instructions here. Collections and connectors you add are used too.",
+      "askProject": "Ask here. Answers start from this project's files and instructions.",
+      "upload": "Use New to upload a file to this collection.",
+      "collection": "Use + to make a collection for one topic.",
+      "askCollection": "Type @ and pick a collection. The answer uses only its files.",
+      "createAgent": "Click New agent to set one up.",
+      "callAgent": "Open one of your agents and ask it something.",
+      "createProjectName": "Name your project and say what it is for.",
+      "openProject": "Open a project to add its files and instructions.",
+      "createFirst": "Start with New project.",
+      "createAgentFirst": "Create an agent first, with New agent.",
+      "openProjectAsk": "Open your project to ask in it.",
+      "openCollection": "Open a collection first, then use New to upload a file.",
+      "createCollectionFirst": "Make a collection with + first, then upload files into it.",
+      "createSchedule": "Click New schedule to set one up.",
+      "runSchedule": "Click Run now to try this schedule.",
+      "createScheduleFirst": "Create a schedule first, with New schedule."
+    },
+    "back": "Back",
+    "goals": {
+      "answers": "Get answers from your work",
+      "projects": "Work in projects",
+      "knowledge": "Set up your knowledge base",
+      "agents": "Build an agent",
+      "automate": "Automate a routine task"
+    },
+    "completeHint": "You know your way around.",
+    "open": "Open: {{step}}"
+  },
   "updateNotice": {
     "available": "PipesHub {{latest}} is available. You're on {{current}}.",
     "whatsNew": "What's new",
@@ -11866,6 +12199,15 @@
     "copy": "Copy",
     "copied": "Copied",
     "otherInstalls": "Installed another way, such as with Helm? Follow the upgrade steps in the release notes.",
-    "dismiss": "Dismiss"
+    "dismiss": "Dismiss",
+    "upgradeNow": "Upgrade now",
+    "confirmUpgrade": "PipesHub restarts during the upgrade and is unavailable for a few minutes.",
+    "confirm": "Upgrade to {{latest}}",
+    "cancel": "Cancel",
+    "requested": "Upgrade to {{latest}} requested. Waiting for the upgrade helper on the server…",
+    "upgrading": "Upgrading to {{latest}}. PipesHub restarts in a few minutes, and this page reconnects on its own.",
+    "upgradeFailed": "The upgrade to {{latest}} failed, and nothing was rolled back. Read .pipeshub-upgrade.log in the install folder before going back: it names the release that was running and what went wrong.",
+    "upgradeRefused": "The server's upgrade helper refused the upgrade to {{latest}}.",
+    "requestFailed": "The upgrade could not be requested. Try again, or run the upgrade command instead."
   }
 }

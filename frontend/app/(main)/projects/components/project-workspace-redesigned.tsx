@@ -780,28 +780,30 @@ export function ProjectWorkspaceRedesigned({ projectId }: ProjectWorkspaceRedesi
           }}
         >
           <Flex direction="column" gap="4">
-            <ProjectSettingsPanel
-              project={project}
-              canEdit={canEdit}
-              isOwner={isOwner}
-              expandedSection={expandedSetupSection}
-              onExpandedSectionChange={setExpandedSetupSection}
-              instructionsDraft={instructionsDraft}
-              isEditingInstructions={isEditingInstructions}
-              isSavingInstructions={isSavingInstructions}
-              onInstructionsDraftChange={setInstructionsDraft}
-              onStartEditInstructions={() => setIsEditingInstructions(true)}
-              onCancelEditInstructions={() => {
-                setInstructionsDraft(project.instructions ?? '');
-                setIsEditingInstructions(false);
-              }}
-              onSaveInstructions={() => void handleSaveInstructions()}
-              onKbCreated={handleKbCreated}
-              onConnectorsChange={(patch) => void handleConnectorsChange(patch)}
-              onCollectionsChange={(patch) => void handleCollectionsChange(patch)}
-              onToolsChange={handleToolsChange}
-              onOpenShare={() => setShareOpen(true)}
-            />
+            <Box data-tour="project-side">
+              <ProjectSettingsPanel
+                project={project}
+                canEdit={canEdit}
+                isOwner={isOwner}
+                expandedSection={expandedSetupSection}
+                onExpandedSectionChange={setExpandedSetupSection}
+                instructionsDraft={instructionsDraft}
+                isEditingInstructions={isEditingInstructions}
+                isSavingInstructions={isSavingInstructions}
+                onInstructionsDraftChange={setInstructionsDraft}
+                onStartEditInstructions={() => setIsEditingInstructions(true)}
+                onCancelEditInstructions={() => {
+                  setInstructionsDraft(project.instructions ?? '');
+                  setIsEditingInstructions(false);
+                }}
+                onSaveInstructions={() => void handleSaveInstructions()}
+                onKbCreated={handleKbCreated}
+                onConnectorsChange={(patch) => void handleConnectorsChange(patch)}
+                onCollectionsChange={(patch) => void handleCollectionsChange(patch)}
+                onToolsChange={handleToolsChange}
+                onOpenShare={() => setShareOpen(true)}
+              />
+            </Box>
             <ChatDefaultsCard />
             <AboutCard project={project} isOwner={isOwner} onOpenShare={() => setShareOpen(true)} />
           </Flex>
