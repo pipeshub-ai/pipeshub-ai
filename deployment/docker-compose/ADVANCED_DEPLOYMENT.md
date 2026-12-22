@@ -691,6 +691,28 @@ finding. `docker-compose.build.neo4j.yml` and `docker-compose.prod-legacy.yml` r
 `REDIS_PASSWORD`, `QDRANT_API_KEY` or `MONGO_PASSWORD`. `./install.sh --upgrade` fills in any that an older `.env` lacks and says which; MongoDB's and the graph
 database's passwords are the exception, because those stores keep theirs on their volume.
 
+#### The app's own store logins
+
+A new install signs the app in to MongoDB and ArangoDB with logins of its own, not as the stores' administrators, and
+adds the logins a move to PostgreSQL uses apart from the app's. The `mongodb-users`, `arango-users` and `neo4j-users`
+services write them at each start from `.env`, before the app starts; a changed password takes a restart.
+
+| Store | App login | Other login | What the app's login may do |
+|---|---|---|---|
+| MongoDB | `MONGO_APP_USERNAME` (`pipeshub_app`), `MONGO_APP_PASSWORD` | the administrator (`MONGO_USERNAME`) | `readWrite` and `collMod` on `MONGO_DB_NAME`; nothing on `admin` or any other database |
+| ArangoDB | `ARANGO_APP_USERNAME` (`pipeshub_app`), `ARANGO_APP_PASSWORD` | `pipeshub_fencer` (`ARANGO_FENCER_PASSWORD`), `_system` access to set the server's read-only mode; `root` | read and write `ARANGO_DB_NAME`, which `arango-users` creates; no access to `_system` |
+| Neo4j | `neo4j` (unchanged) | `pipeshub_migrator` (`NEO4J_MIGRATOR_PASSWORD`) | Neo4j Community has no roles: both may do everything. The migrator can end the app's connections and still sign in. |
+
+An existing MongoDB user keeps its roles when `mongodb-users` runs again, so taking `readWrite` away (as a move to
+PostgreSQL does) lasts across restarts.
+
+`./install.sh --upgrade` keeps an existing install's app on the administrator's logins and says so.
+`./install.sh --upgrade --store-users` generates the passwords, and the next start creates the logins and moves the
+app to them; the data stays where it is. Run it before a move to PostgreSQL. To go back, empty `MONGO_APP_USERNAME`,
+`MONGO_APP_PASSWORD`, `ARANGO_APP_USERNAME` and `ARANGO_APP_PASSWORD` in `.env` and restart. An app image from before
+this release cannot use the ArangoDB login (it asks `_system` for its database), so go back before you roll such an
+image back. `tests/store_users_test.sh` checks all of this on real containers.
+
 **Upgrading a manual (`cp env.template .env`) install:** set the missing values, each from `openssl rand -hex 24`,
 then `docker compose up -d`. Redis, Qdrant and Kafka take the new value on restart, and no data is lost. etcd moves to
 TLS by itself.

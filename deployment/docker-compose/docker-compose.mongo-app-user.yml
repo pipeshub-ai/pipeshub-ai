@@ -3,8 +3,9 @@
 # PostgreSQL the tool then takes that user's write role away, so MongoDB itself refuses any later write from the API; a rollback
 # gives it back. Without this file the API and the tool share the administrator login, and only the store fence refuses those writes.
 #
-# Create the user once before you list this file in PIPESHUB_COMPOSE_OVERRIDES (the migration guide has the command), with
-# MONGO_APP_PASSWORD in .env.
+# docker-compose.yml now signs the API in as that user by itself once MONGO_APP_USERNAME and MONGO_APP_PASSWORD are in .env
+# (./install.sh --upgrade --store-users), and its mongodb-users service creates the user. This file is still needed for the
+# MIGRATE_MONGO_URI line, when the migration tool runs in the app's container.
 services:
   pipeshub-ai:
     environment:

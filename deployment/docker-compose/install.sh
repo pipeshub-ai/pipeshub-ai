@@ -209,6 +209,7 @@ FLAG_BUILD=false
 FLAG_NO_PULL=false
 OFFLINE_BUNDLE="${PIPESHUB_OFFLINE_BUNDLE:-}"
 FLAG_ROTATE_SIGNING_SECRETS=false
+FLAG_STORE_USERS=false
 FLAG_SKIP_GVISOR=false
 FLAG_INSTALL_GVISOR=false
 FLAG_ENABLE_ENGINES=false
@@ -256,6 +257,11 @@ Options:
                        in-flight service token stops working. Requires an
                        existing .env. Combine with --upgrade to rotate during
                        an image refresh. Pass --yes to skip the confirm prompt.
+      --store-users    Give the app its own MongoDB and ArangoDB logins (no administrator rights), and
+                       add the logins a move to PostgreSQL uses apart from it (an ArangoDB fencer, a
+                       Neo4j migrator). A new install has them; an existing one keeps the app on the
+                       administrator's login until this is passed (with --upgrade). Writes the
+                       passwords to .env; the *-users services create the logins at the next start
       --skip-gvisor    Do not install gVisor (runsc); sandboxes use hardened runc
       --install-gvisor Install gVisor without asking, also under --yes (it edits
                        /etc/docker/daemon.json and reloads Docker; --yes alone never does)
@@ -362,6 +368,7 @@ while [[ $# -gt 0 ]]; do
     --reconfigure)       FLAG_RECONFIGURE=true ;;
     --upgrade)           FLAG_UPGRADE=true ;;
     --rotate-signing-secrets) FLAG_ROTATE_SIGNING_SECRETS=true ;;
+    --store-users)       FLAG_STORE_USERS=true ;;
     --skip-gvisor)       FLAG_SKIP_GVISOR=true ;;
     --install-gvisor)    FLAG_INSTALL_GVISOR=true ;;
     --enable-engines)    FLAG_ENABLE_ENGINES=true ;;
@@ -483,6 +490,38 @@ heal_regenerable_credentials() {
     info "Generated ${key} in ${ENV_FILE} (SEC-D-06, ADR-KEY-02)."
   done
 }
+
+# The stores' own logins (mongodb-users, arango-users and neo4j-users in docker-compose.yml): the app's, with no administrator
+# rights, and the ArangoDB fencer's and Neo4j migrator's that a move to PostgreSQL uses apart from it. A store whose volume is not
+# created yet gets them; an existing one only when asked (--store-users), so an upgrade keeps the app on the administrator's login
+# it ran with. A saved value is always kept. Sets the variables; prints nothing.
+store_user_password() { # args: key generate(true|false) -> the saved value; else a new one when asked; else nothing
+  local v
+  v="$(_unquote "$(existing_or_new "$1" "")")"
+  [[ -n "$v" || "$2" != true ]] || v="$(gen_secret 16)"
+  printf '%s' "$v"
+}
+store_user_credentials() { # args: asked(true|false) mongo_password; reads PROJECT_NAME, DATA_STORE
+  local mongo=false arango=false neo4j=false
+  if [[ -n "$(_unquote "$2")" ]]; then   # without it MongoDB checks no login (ensure_mongo_root_user adds one first)
+    mongo="$1"; volume_exists "${PROJECT_NAME}_mongodb_data" || mongo=true
+  fi
+  case "${DATA_STORE:-}" in
+    arangodb) arango="$1"; volume_exists "${PROJECT_NAME}_arango_data" || arango=true ;;
+    neo4j) neo4j="$1"; volume_exists "${PROJECT_NAME}_neo4j_data" || neo4j=true ;;
+  esac
+  MONGO_APP_PASSWORD="$(store_user_password MONGO_APP_PASSWORD "$mongo")"
+  ARANGO_APP_PASSWORD="$(store_user_password ARANGO_APP_PASSWORD "$arango")"
+  ARANGO_FENCER_PASSWORD="$(store_user_password ARANGO_FENCER_PASSWORD "$arango")"
+  NEO4J_MIGRATOR_PASSWORD="$(store_user_password NEO4J_MIGRATOR_PASSWORD "$neo4j")"
+  # A password saved without its name (the opt-in Compose file of an earlier release named the user pipeshub_app by default).
+  MONGO_APP_USERNAME="$(_unquote "$(get_existing_val MONGO_APP_USERNAME "")")"
+  [[ -z "$MONGO_APP_PASSWORD" || -n "$MONGO_APP_USERNAME" ]] || MONGO_APP_USERNAME=pipeshub_app
+  ARANGO_APP_USERNAME="$(_unquote "$(get_existing_val ARANGO_APP_USERNAME "")")"
+  [[ -z "$ARANGO_APP_PASSWORD" || -n "$ARANGO_APP_USERNAME" ]] || ARANGO_APP_USERNAME=pipeshub_app
+}
+STORE_USER_ENV_KEYS=(MONGO_APP_USERNAME MONGO_APP_PASSWORD ARANGO_APP_USERNAME ARANGO_APP_PASSWORD ARANGO_FENCER_PASSWORD
+                     NEO4J_MIGRATOR_PASSWORD)
 
 # SEC-D-08: the host address the app port is published on. Docker's published ports bypass ufw and firewalld, so
 # keeping the app on this machine has to be the bind address. An explicit choice wins; otherwise a public URL means other
@@ -4360,6 +4399,7 @@ if ! ${SKIP_WIZARD:-false}; then
   else
     NEO4J_PASSWORD="$(get_existing_val NEO4J_PASSWORD "$(gen_secret 16)")";  ARANGO_PASSWORD=""
   fi
+  store_user_credentials "$FLAG_STORE_USERS" "$MONGO_PASSWORD"
 
   success "Secrets ready (existing values preserved; new ones generated for any that were missing)."
 
@@ -4481,10 +4521,17 @@ DATA_STORE=${DATA_STORE}
 ARANGO_DB_NAME=es
 ARANGO_USERNAME=root
 ARANGO_PASSWORD=${ARANGO_PASSWORD}
+# The app's own login (no access to _system) and the fencer a move to PostgreSQL uses; arango-users creates both. Empty: the app
+# signs in as root (an install from before them; ./install.sh --upgrade --store-users sets them).
+ARANGO_APP_USERNAME=${ARANGO_APP_USERNAME}
+ARANGO_APP_PASSWORD=${ARANGO_APP_PASSWORD}
+ARANGO_FENCER_PASSWORD=${ARANGO_FENCER_PASSWORD}
 
 # Neo4j (active when DATA_STORE=neo4j)
 NEO4J_USERNAME=neo4j
 NEO4J_PASSWORD=${NEO4J_PASSWORD}
+# A login apart from the app's, for a move to PostgreSQL (neo4j-users creates pipeshub_migrator).
+NEO4J_MIGRATOR_PASSWORD=${NEO4J_MIGRATOR_PASSWORD}
 NEO4J_DATABASE=neo4j
 # Neo4j memory. The heap, page cache and transaction memory are derived from NEO4J_MEMORY_LIMIT when
 # Neo4j starts (at least 3977M). Set one of the three below only to pin it; the rest is derived from what
@@ -4535,6 +4582,10 @@ $(optional_env_line PG_SHM "$PG_SHM" "1g")
 # ── MongoDB ──────────────────────────────────────────────────────────────────
 MONGO_USERNAME=${MONGO_USERNAME}
 MONGO_PASSWORD=${MONGO_PASSWORD}
+# The app's own login, readWrite on its database only; mongodb-users creates it. Empty: the app signs in as the administrator
+# above (an install from before it; ./install.sh --upgrade --store-users sets it).
+MONGO_APP_USERNAME=${MONGO_APP_USERNAME}
+MONGO_APP_PASSWORD=${MONGO_APP_PASSWORD}
 # If MongoDB crash-loops with a segfault (exit 139) on a newer host kernel, try
 # the rseq tunable first so the supported MongoDB version can stay pinned.
 $(optional_env_line MONGO_GLIBC_TUNABLES "$MONGO_GLIBC_TUNABLES" "glibc.pthread.rseq=1")
@@ -4829,6 +4880,16 @@ if ${SKIP_WIZARD:-false}; then
     info "Agent harness: AGENT_HARNESS_WORKER_ENABLED=${AGENT_HARNESS_WORKER_ENABLED} written to ${ENV_FILE}."
   fi
   heal_regenerable_credentials
+  store_user_credentials "$FLAG_STORE_USERS" "$(env_unquoted MONGO_PASSWORD)"
+  _added=""
+  for _k in "${STORE_USER_ENV_KEYS[@]}"; do
+    [[ -n "${!_k}" && "$(_unquote "$(get_existing_val "$_k" "")")" != "${!_k}" ]] || continue
+    persist_env_var "$_k" "${!_k}"
+    [[ "$_k" != *_PASSWORD ]] || _added+=" $_k"
+  done
+  [[ -z "$_added" ]] || info "Generated${_added} in ${ENV_FILE}: the stores' own logins are written at this start."
+  [[ -n "$MONGO_APP_PASSWORD" || -n "${MONGO_URI:-}" ]] || \
+    info "The app signs in to its stores as their administrator; ./install.sh --upgrade --store-users gives it logins of its own."
   # An .env from before SEC-D-08 has no bind address; that install published the port on every interface, and keeps
   # doing so under the compatibility profile (Compose reads unset as 0.0.0.0). A hardened install applies the rule a
   # fresh install follows, writes it down, and says what changed and how to open it again.

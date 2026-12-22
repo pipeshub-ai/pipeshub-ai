@@ -3474,6 +3474,8 @@ docker_shim() { # dir
     printf '  "--version "*) echo "Docker version 27.0.0"; exit 0 ;;\n'
     printf '  "compose version") echo "2.29.0"; exit 0 ;;\n'
     printf '  "info "*) exit 0 ;;\n'
+    # DOCKER_SHIM_VOLUMES (unset: every volume exists) lists the volume names, without the project, that exist.
+    printf '  "volume inspect") [ -z "${DOCKER_SHIM_VOLUMES+x}" ] && exit 0; for v in $DOCKER_SHIM_VOLUMES; do case "$3" in *"_$v") exit 0 ;; esac; done; exit 1 ;;\n'
     printf 'esac\n'
     printf 'case " $* " in\n'
     printf '  *" image inspect "*ai.pipeshub.capabilities*) echo "${DOCKER_SHIM_CAPABILITIES-%s}"; exit 0 ;;\n' "$caps"
@@ -3482,6 +3484,80 @@ docker_shim() { # dir
   } >"$1/bin/docker"
   chmod +x "$1/bin/docker"
 }
+
+echo "== The stores' own logins: a new install has them, an upgrade only with --store-users =="
+(
+  work="$TMP_ROOT/store-users"; mkdir -p "$work"
+  docker_shim "$work/docker"; PATH="$work/docker/bin:$PATH"
+  cp "$INNER_INSTALLER" "$work/install.sh"
+  cp "$COMPOSE_DIR/docker-compose.yml" "$COMPOSE_DIR/env.template" "$work/"
+  val() { grep "^$1=" "$work/.env" | tail -1 | cut -d= -f2-; }
+  run() { # volumes-that-exist args...
+    local vols="$1"; shift
+    (cd "$work" && DOCKER_SHIM_VOLUMES="$vols" bash ./install.sh --yes --print-env-only "$@" >"$work/out.txt" 2>&1)
+  }
+  hex32() { [[ "$1" =~ ^[0-9a-f]{32}$ ]]; }
+  rm -f "$work/.env"
+  run "" && pass "a new install exits 0" || fail "a new install exits 0"
+  check_exact "a new install gives the app a MongoDB login of its own" "$(val MONGO_APP_USERNAME)" "pipeshub_app"
+  hex32 "$(val MONGO_APP_PASSWORD)" && pass "with a random password" || fail "with a random password"
+  [[ "$(val MONGO_APP_PASSWORD)" != "$(val MONGO_PASSWORD)" ]] && pass "not the administrator's" || fail "not the administrator's"
+  hex32 "$(val NEO4J_MIGRATOR_PASSWORD)" && pass "a Neo4j install gets a migrator login" || fail "a Neo4j install gets a migrator login"
+  check_exact "and no ArangoDB logins" "$(val ARANGO_APP_USERNAME)$(val ARANGO_APP_PASSWORD)$(val ARANGO_FENCER_PASSWORD)" ""
+  for k in MONGO_APP_PASSWORD NEO4J_MIGRATOR_PASSWORD; do
+    grep -qF "$(val "$k")" "$work/out.txt" && fail "$k is not printed" || pass "$k is not printed"
+  done
+  kept="$(val MONGO_APP_PASSWORD):$(val NEO4J_MIGRATOR_PASSWORD)"
+  run "mongodb_data neo4j_data"
+  check_exact "a re-run keeps them" "$(val MONGO_APP_PASSWORD):$(val NEO4J_MIGRATOR_PASSWORD)" "$kept"
+  run "mongodb_data neo4j_data" --reconfigure
+  check_exact "--reconfigure keeps them" "$(val MONGO_APP_PASSWORD):$(val NEO4J_MIGRATOR_PASSWORD)" "$kept"
+  # An ArangoDB install: the app's login and the fencer.
+  rm -f "$work/.env"
+  (cd "$work" && DOCKER_SHIM_VOLUMES="" PIPESHUB_GRAPH_DB=arangodb bash ./install.sh --yes --print-env-only >"$work/out.txt" 2>&1)
+  if [[ "$(val DATA_STORE)" == arangodb ]]; then
+    check_exact "a new ArangoDB install gives the app a login of its own" "$(val ARANGO_APP_USERNAME)" "pipeshub_app"
+    hex32 "$(val ARANGO_APP_PASSWORD)" && hex32 "$(val ARANGO_FENCER_PASSWORD)" && pass "and a fencer, with random passwords" \
+      || fail "and a fencer, with random passwords"
+    check_exact "and no Neo4j migrator" "$(val NEO4J_MIGRATOR_PASSWORD)" ""
+  else
+    pass "an ArangoDB install (skipped: PIPESHUB_GRAPH_DB=arangodb was not taken)"
+  fi
+  # An install from before the logins: its volumes exist, its .env has none.
+  base='IMAGE_TAG=0.6.0-slim\nSECRET_KEY=abc\nMONGO_PASSWORD=m\nREDIS_PASSWORD=r\nNEO4J_PASSWORD=n\nAPP_PORT=3000\nPROJECT_NAME=testproj\nDATA_STORE=neo4j\nCOMPOSE_PROFILES=graph-neo4j,sandbox\n'
+  printf "$base" >"$work/.env"
+  run "mongodb_data neo4j_data" && pass "an older install re-runs" || fail "an older install re-runs"
+  check_exact "it keeps the app on the administrator's login" "$(val MONGO_APP_USERNAME)$(val MONGO_APP_PASSWORD)$(val NEO4J_MIGRATOR_PASSWORD)" ""
+  check "and says how to change that" "$(cat "$work/out.txt")" "--upgrade --store-users"
+  run "mongodb_data neo4j_data" --store-users
+  check_exact "--store-users gives the app its MongoDB login" "$(val MONGO_APP_USERNAME)" "pipeshub_app"
+  hex32 "$(val MONGO_APP_PASSWORD)" && hex32 "$(val NEO4J_MIGRATOR_PASSWORD)" && pass "and the migrator's, with random passwords" \
+    || fail "and the migrator's, with random passwords"
+  check "and names the keys it wrote" "$(cat "$work/out.txt")" "Generated MONGO_APP_PASSWORD NEO4J_MIGRATOR_PASSWORD in"
+  check_exact "the administrator's password is unchanged" "$(val MONGO_PASSWORD)" "m"
+  kept="$(val MONGO_APP_PASSWORD)"
+  run "mongodb_data neo4j_data" --store-users
+  check_exact "a second --store-users keeps the password" "$(val MONGO_APP_PASSWORD)" "$kept"
+  check_exact "and writes each key once" "$(grep -c '^MONGO_APP_PASSWORD=' "$work/.env"):$(grep -c '^MONGO_APP_USERNAME=' "$work/.env")" "1:1"
+  # The opt-in file of an earlier release set only MONGO_APP_PASSWORD; the name it used is written beside it.
+  printf "${base}MONGO_APP_PASSWORD=handset\n" >"$work/.env"
+  run "mongodb_data neo4j_data"
+  check_exact "a saved app password gets the name pipeshub_app" "$(val MONGO_APP_USERNAME):$(val MONGO_APP_PASSWORD)" "pipeshub_app:handset"
+  # An install whose MongoDB has no administrator password yet checks no login: no app login until it has one.
+  printf "${base/MONGO_PASSWORD=m/MONGO_PASSWORD=}" >"$work/.env"
+  run "mongodb_data neo4j_data" --store-users
+  check_exact "no app login while MongoDB has no administrator password" "$(val MONGO_APP_PASSWORD)" ""
+  # What Compose renders from these .env files.
+  if [[ -n "$REAL_DOCKER" ]] && "$REAL_DOCKER" compose version >/dev/null 2>&1; then
+    uri() { printf "$1" >"$work/r.env"; "$REAL_DOCKER" compose --env-file "$work/r.env" -f "$work/docker-compose.yml" config pipeshub-ai 2>/dev/null | sed -n 's/^ *MONGO_URI: //p'; }
+    req='SECRET_KEY=x\nREDIS_PASSWORD=r\nQDRANT_API_KEY=q\nKAFKA_PASSWORD=k\n'
+    check "without app logins the app signs in as the administrator" "$(uri "${req}MONGO_PASSWORD=m\n")" "mongodb://admin:m@mongodb"
+    check "with them, as its own login" "$(uri "${req}MONGO_PASSWORD=m\nMONGO_APP_USERNAME=pipeshub_app\nMONGO_APP_PASSWORD=a\n")" "mongodb://pipeshub_app:a@mongodb"
+    check "an external MONGO_URI still wins" "$(uri "${req}MONGO_URI=mongodb://ext\nMONGO_APP_USERNAME=pipeshub_app\nMONGO_APP_PASSWORD=a\n")" "mongodb://ext"
+  else
+    pass "the rendered MONGO_URI (skipped: no docker compose here)"
+  fi
+)
 
 echo "== Root wrapper: a standalone install has the helper scripts --ai-mode cpu runs =="
 (

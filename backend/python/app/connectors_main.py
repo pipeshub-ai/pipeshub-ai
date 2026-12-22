@@ -2233,15 +2233,11 @@ async def graph_db_health_check(request: Request) -> JSONResponse:
             arangodb_config = await config_service.get_config(
                 config_node_constants.ARANGODB.value
             )
-            username = arangodb_config["username"]
-            password = arangodb_config["password"]
+            from app.health.health import arango_server_version
 
             client = await container.arango_client()
             # python-arango is synchronous; offload so the event loop stays free.
-            sys_db = await asyncio.to_thread(
-                client.db, "_system", username=username, password=password
-            )
-            await asyncio.to_thread(sys_db.version)
+            await asyncio.to_thread(arango_server_version, client, arangodb_config)
 
             return JSONResponse(
                 status_code=200,

@@ -7,7 +7,7 @@ Tests cover:
 - connect: success, failure
 - disconnect: with session, without session
 - _check_response_for_errors: dict error, list with errors, no errors
-- database_exists: found, not found
+- database_exists: found, not found (asked through the database itself, never _system)
 - create_database: success, conflict, failure
 - get_document: found, not found, error
 - create_document: success, conflict, error
@@ -232,6 +232,22 @@ class TestConnect:
             assert result is True
 
     @pytest.mark.asyncio
+    async def test_connect_asks_through_the_database_not_system(self, client) -> None:
+        mock_session = MagicMock()
+        mock_session.get.return_value = MockResponse(200, json_data={"version": "3.12.4"})
+        with patch.object(client, "_get_session", new_callable=AsyncMock, return_value=mock_session):
+            assert await client.connect() is True
+        assert mock_session.get.call_args.args[0] == "http://localhost:8529/_db/test_db/_api/version"
+
+    @pytest.mark.asyncio
+    async def test_connect_before_the_database_exists(self, client) -> None:
+        # an administrator's login on a new server: the provider creates the database next
+        mock_session = MagicMock()
+        mock_session.get.return_value = MockResponse(404)
+        with patch.object(client, "_get_session", new_callable=AsyncMock, return_value=mock_session):
+            assert await client.connect() is True
+
+    @pytest.mark.asyncio
     async def test_connect_failure(self, client):
         mock_resp = MockResponse(401)
         mock_session = MagicMock()
@@ -364,31 +380,26 @@ class TestCheckResponseForErrors:
 
 
 class TestDatabaseExists:
-    @pytest.mark.asyncio
-    async def test_database_exists_true(self, client):
-        mock_resp = MockResponse(200, json_data={"result": ["_system", "test_db"]})
-        mock_session = MagicMock()
-        mock_session.get.return_value = mock_resp
+    """Asked through the database itself: the application's own login has no access to _system, where the list lives."""
 
-        with patch.object(client, "_get_session", new_callable=AsyncMock, return_value=mock_session):
+    @staticmethod
+    def _session(status: int) -> MagicMock:
+        mock_session = MagicMock()
+        mock_session.get.return_value = MockResponse(status, json_data={"result": {"name": "test_db"}})
+        return mock_session
+
+    @pytest.mark.asyncio
+    async def test_database_exists_true(self, client) -> None:
+        session = self._session(200)
+        with patch.object(client, "_get_session", new_callable=AsyncMock, return_value=session):
             assert await client.database_exists("test_db") is True
+        assert session.get.call_args.args[0] == "http://localhost:8529/_db/test_db/_api/database/current"
 
     @pytest.mark.asyncio
-    async def test_database_exists_false(self, client):
-        mock_resp = MockResponse(200, json_data={"result": ["_system"]})
-        mock_session = MagicMock()
-        mock_session.get.return_value = mock_resp
-
-        with patch.object(client, "_get_session", new_callable=AsyncMock, return_value=mock_session):
-            assert await client.database_exists("nonexistent") is False
-
-    @pytest.mark.asyncio
-    async def test_database_exists_error_status(self, client):
-        mock_resp = MockResponse(500)
-        mock_session = MagicMock()
-        mock_session.get.return_value = mock_resp
-
-        with patch.object(client, "_get_session", new_callable=AsyncMock, return_value=mock_session):
+    @pytest.mark.parametrize("status", [404, 401, 500])
+    async def test_database_missing_or_refused(self, client, status) -> None:
+        # 404: absent (as an administrator sees it); 401: absent or not this login's (ArangoDB does not say which)
+        with patch.object(client, "_get_session", new_callable=AsyncMock, return_value=self._session(status)):
             assert await client.database_exists("test_db") is False
 
 
