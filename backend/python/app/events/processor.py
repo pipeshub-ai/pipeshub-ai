@@ -163,6 +163,7 @@ from app.utils.libreoffice_convert import (
     convert_with_libreoffice,
 )
 from app.utils.llm import (
+    LLMUnavailableError,
     any_model_reads_images,
     get_embedding_model_config,
     get_llm,
@@ -419,9 +420,19 @@ class Processor:
             if record is None:
                 raise RecordDeletedError(record_id)
 
-            _ , config = await self._get_llm_for_role(
-                "indexing", reasoning_effort="low", sdk_retries=INDEXING_SDK_RETRIES,
-            )
+            try:
+                _, config = await self._get_llm_for_role(
+                    "indexing", reasoning_effort="low", sdk_retries=INDEXING_SDK_RETRIES,
+                )
+            except (IndexingError, LLMUnavailableError):
+                raise  # an outage, no model at all, or a placement refusal keeps its own answer
+            except Exception as e:
+                # An indexing model that cannot be built reads no images; a configured model that does may still.
+                log_failure(
+                    self.logger, "image.indexing_model_unbuilt", e, level=logging.WARNING, include_error_text=False,
+                    record_id=record_id,
+                )
+                config = {}
             is_multimodal_llm = bool(config.get("isMultimodal")) or await self._any_model_reads_images(record_id)
 
             embedding_config = await get_embedding_model_config(self.config_service)

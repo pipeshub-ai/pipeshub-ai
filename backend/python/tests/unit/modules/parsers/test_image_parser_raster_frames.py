@@ -10,7 +10,7 @@ import pytest
 from PIL import Image
 
 from app.exceptions.indexing_exceptions import DocumentProcessingError
-from app.modules.ocr.limits import MAX_PAGE_MPIXELS_ENV
+from app.modules.ocr.limits import MAX_PAGE_MPIXELS_ENV, MAX_PAGES_ENV
 from app.modules.parsers.image_parser.image_parser import ImageParser
 from app.modules.transformers.image_description import (
     DEFAULT_MAX_IMAGES_PER_RECORD,
@@ -125,6 +125,21 @@ def test_a_frame_over_the_page_pixel_cap_is_skipped_and_the_rest_keep_their_page
     result = parser.parse_image(_encoded("TIFF", [small, big, small]), "tiff")
 
     assert [b.citation_metadata.page_number for b in result.blocks] == [1, 3]
+
+
+def test_frames_stop_at_the_ocr_page_cap_whether_or_not_they_are_kept(
+    parser: ImageParser, monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """A TIFF of frames over the pixel cap is not walked to its end: the walk stops at the page cap the OCR route
+    stops at, counting skipped frames too."""
+    monkeypatch.setenv(MAX_PAGE_MPIXELS_ENV, "1")
+    monkeypatch.setenv(MAX_PAGES_ENV, "2")
+    small = Image.new("RGB", (40, 30), _COLOURS[0])
+    big = Image.new("RGB", (1200, 1000), _COLOURS[1])  # 1.2 MP
+    with pytest.raises(DocumentProcessingError):
+        parser.parse_image(_encoded("TIFF", [big, big, small]), "tiff")
+    result = parser.parse_image(_encoded("TIFF", [big, small, small]), "tiff")
+    assert [b.citation_metadata.page_number for b in result.blocks] == [2]
 
 
 def test_a_picture_with_every_frame_over_the_cap_is_a_processing_error(

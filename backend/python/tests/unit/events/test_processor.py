@@ -20,7 +20,8 @@ from app.config.constants.arangodb import (
     ProgressStatus,
 )
 from app.events.processor import Processor, convert_record_dict_to_record
-from app.exceptions.indexing_exceptions import DocumentProcessingError, RecordDeletedError
+from app.exceptions.indexing_exceptions import AISettingsUnavailableError, DocumentProcessingError, RecordDeletedError
+from app.utils.llm import LLMNotConfiguredError, LLMUnavailableError
 from app.services.docling.client import DoclingParseError
 from app.models.entities import RecordType
 from app.services.messaging.config import IndexingEvent, PipelineEvent, PipelineEventData
@@ -435,6 +436,49 @@ class TestProcessImage:
 
         parser.parse_image.assert_called_once()
         gp.update_node.assert_not_awaited()
+
+    @pytest.mark.asyncio
+    async def test_an_indexing_model_that_cannot_be_built_leaves_the_image_to_a_model_that_reads_images(self) -> None:
+        """A default model whose entry cannot be built (an empty model name) reads no images; it must not fail the
+        record when another configured model reads them."""
+        proc, _, gp, config_service = _make_processor()
+        gp.get_document.return_value = {"_key": "rec-1", "mimeType": "image/png", "recordType": "FILE"}
+        config_service.get_config = AsyncMock(return_value={"llm": [
+            {"provider": "openAI", "isDefault": True, "configuration": {"model": ""}},
+            {"provider": "anthropic", "isMultimodal": True, "configuration": {"model": "vision"}},
+        ]})
+        parser = MagicMock()
+        parser.parse_image.side_effect = RuntimeError("parsed")
+        proc.parsers = {"png": parser}
+
+        with patch("app.events.processor.get_llm_for_role", new_callable=AsyncMock) as mock_llm:
+            mock_llm.side_effect = ValueError("model name is empty")
+            with patch("app.events.processor.get_embedding_model_config", new_callable=AsyncMock) as mock_emb:
+                mock_emb.return_value = {"isMultimodal": False}
+                with pytest.raises(Exception, match="parsed"):
+                    await _collect(proc.process_image("rec-1", b"img", "vr-1"))
+
+        parser.parse_image.assert_called_once()
+
+    @pytest.mark.parametrize("error", [
+        AISettingsUnavailableError("settings store down"), LLMNotConfiguredError(), LLMUnavailableError("down"),
+    ])
+    @pytest.mark.asyncio
+    async def test_an_outage_or_a_missing_model_still_fails_the_image(self, error: Exception) -> None:
+        """Only a model that cannot be built counts as one that reads no images; an outage is retried, and no model
+        at all keeps its own answer."""
+        proc, _, gp, _ = _make_processor()
+        gp.get_document.return_value = {"_key": "rec-1", "mimeType": "image/png", "recordType": "FILE"}
+        parser = MagicMock()
+        proc.parsers = {"png": parser}
+
+        with patch("app.events.processor.get_llm_for_role", new_callable=AsyncMock, side_effect=error):
+            with pytest.raises(Exception) as err:
+                await _collect(proc.process_image("rec-1", b"img", "vr-1"))
+
+        # A provider outage reaches the retry as the cause of the processor's catch-all, as every outage does.
+        assert isinstance(err.value, type(error)) or isinstance(err.value.__cause__, type(error))
+        parser.parse_image.assert_not_called()
 
     @pytest.mark.parametrize(("image_type", "mime"), [("bmp", "application/octet-stream"), ("tiff", None)])
     @pytest.mark.asyncio

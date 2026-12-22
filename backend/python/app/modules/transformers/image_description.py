@@ -30,6 +30,7 @@ from __future__ import annotations
 
 import asyncio
 import hashlib
+import logging
 from typing import TYPE_CHECKING, Any
 
 from app.exceptions.indexing_exceptions import AISettingsUnavailableError
@@ -38,8 +39,6 @@ from app.utils.env_utils import env_int
 from app.utils.image_utils import is_decorative_image, read_image_dimensions
 
 if TYPE_CHECKING:
-    import logging
-
     from langchain_core.language_models.chat_models import BaseChatModel
 
     from app.config.configuration_service import ConfigurationService
@@ -127,21 +126,22 @@ class ImageDescriber:
 
         A record that cannot be described is still a record worth indexing, and
         the query side degrades to whatever text it does have. An ``AISettingsUnavailableError``
-        (the AI settings could not be read) is raised: the record is retried, never
+        (the AI settings could not be read) or an ``LLMUnavailableError`` met while resolving the model that reads
+        images is raised: the record is retried, never
         stored as complete without its image text. A model a placement rule refuses reads no images; the record is
         indexed without their descriptions, as before.
         With *budget_s*, descriptions not finished that many seconds after the
         first vision call starts are skipped.
         """
+        from app.utils.error_class import log_failure
+        from app.utils.llm import LLMUnavailableError
+
         try:
             return await self._annotate(block_containers, inherited or {}, budget_s)
-        except AISettingsUnavailableError:
+        except (AISettingsUnavailableError, LLMUnavailableError):
             raise
-        except Exception:
-            self.logger.warning(
-                "Image description failed for this record; indexing continues without it",
-                exc_info=True,
-            )
+        except Exception as exc:
+            log_failure(self.logger, "image_describer.record_failed", exc, level=logging.WARNING, include_error_text=False)
             return 0
 
     async def _annotate(
@@ -309,18 +309,22 @@ class ImageDescriber:
         indexing model is text-only still gets its pictures read by its vision model.
         """
         from app.utils.aimodels import INDEXING_SDK_RETRIES
-        from app.utils.llm import get_vision_llm
+        from app.utils.error_class import log_failure
+        from app.utils.llm import LLMUnavailableError, get_vision_llm
 
         try:
             found = await get_vision_llm(
                 self.config_service, reasoning_effort="low", sdk_retries=INDEXING_SDK_RETRIES,
             )
-        except AISettingsUnavailableError:
-            raise
-        except Exception:
+        except (AISettingsUnavailableError, LLMUnavailableError):
+            raise  # an outage: the record is retried, never stored without its image text
+        except Exception as exc:
             # A placement refusal (``ModelNotAllowedError``) is an IndexingError too, but it refuses only this optional
-            # reader: the record's text is still indexed.
-            self.logger.warning("Could not resolve the model that reads images", exc_info=True)
+            # reader: the record's text is still indexed. The error's text can carry a model's configuration.
+            log_failure(
+                self.logger, "image_describer.vision_model_unresolved", exc, level=logging.WARNING,
+                include_error_text=False,
+            )
             return None
         return found[0] if found else None
 

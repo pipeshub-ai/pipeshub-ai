@@ -29,6 +29,8 @@ from app.modules.transformers.image_description import (
     ImageDescriber,
     harvest_descriptions,
 )
+from app.utils.llm import LLMUnavailableError
+from tests.support.log_capture import failure_line
 from tests.support.loop_clock import virtual_loop_time
 
 
@@ -152,6 +154,30 @@ class TestAnnotate:
             await describer.annotate(container)
 
         assert container.blocks[0].image_metadata is None
+
+    async def test_a_model_provider_outage_fails_the_record_for_a_retry(self) -> None:
+        """A provider that cannot be reached is an outage too, not "no model reads images"."""
+        describer = ImageDescriber(logging.getLogger("test"), MagicMock())
+        container = _container(_image_block(0))
+
+        with patch(
+            "app.utils.llm.get_vision_llm", new=AsyncMock(side_effect=LLMUnavailableError("provider down")),
+        ), pytest.raises(LLMUnavailableError):
+            await describer.annotate(container)
+
+        assert container.blocks[0].image_metadata is None
+
+    async def test_a_model_that_cannot_be_built_is_logged_once_without_its_text(
+        self, caplog: pytest.LogCaptureFixture,
+    ) -> None:
+        describer = ImageDescriber(logging.getLogger("test.describer"), MagicMock())
+        with patch(
+            "app.utils.llm.get_vision_llm", new=AsyncMock(side_effect=RuntimeError("key sk-secret-123 rejected")),
+        ), caplog.at_level(logging.DEBUG, logger="test.describer"):
+            assert await describer.annotate(_container(_image_block(0))) == 0
+
+        failure_line(caplog.records, "image_describer.vision_model_unresolved", "internal", logging.WARNING,
+                     "sk-secret-123")
 
     async def test_unreadable_ai_settings_reach_the_describer_from_the_settings_read(self) -> None:
         """The same outage raised where it starts, the settings read under the vision-model rule."""

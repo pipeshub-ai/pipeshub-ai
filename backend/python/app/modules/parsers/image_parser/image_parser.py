@@ -141,21 +141,23 @@ class ImageParser:
         """Each frame of a TIFF (its pages), or the first frame of anything else, as (page number, data URI fitted for
         indexing).
 
-        Frames stop at the number of images one record may have described, or once the record's image budget is
-        used. A frame whose header holds more pixels than a page may (``OCR_MAX_PAGE_MPIXELS``, as on the OCR route)
+        Frames stop at the number of images one record may have described, once the record's image budget is
+        used, or at the OCR route's page cap (``OCR_MAX_PAGES``), skipped frames included. A frame whose header holds more pixels than a page may (``OCR_MAX_PAGE_MPIXELS``, as on the OCR route)
         is skipped before it is decoded: a small file can decode to gigabytes. A damaged later frame keeps the frames
         read before it; a picture with no frame read is a processing error."""
         from PIL import Image, ImageSequence
 
         cap = env_int(MAX_IMAGES_ENV_VAR, DEFAULT_MAX_IMAGES_PER_RECORD, lo=1, hi=1_000)
-        max_pixels = limits_from_env().max_page_mpixels * 1_000_000
+        limits = limits_from_env()
+        max_pixels = limits.max_page_mpixels * 1_000_000
         frames: list[tuple[int, str]] = []
         kept = page = 0
         try:
             with Image.open(io.BytesIO(content)) as image:
                 # A TIFF's frames are pages (scans, faxes); a GIF's are an animation, read by its first frame.
                 for page, frame in enumerate(ImageSequence.Iterator(image) if image.format == "TIFF" else (image,), 1):
-                    if len(frames) >= cap or kept >= INDEX_RECORD_IMAGE_BYTES:
+                    # Skipped frames count toward the page cap, as on the OCR route: a TIFF of over-cap frames ends.
+                    if len(frames) >= cap or kept >= INDEX_RECORD_IMAGE_BYTES or page > limits.max_pages:
                         self.logger.info("Image has more frames than are kept; kept the first %d", len(frames))
                         break
                     if frame.width * frame.height > max_pixels:

@@ -11,6 +11,7 @@ from enum import Enum
 from http import HTTPStatus
 from io import BytesIO
 from logging import Logger
+from pathlib import PurePosixPath
 from typing import AsyncGenerator, Awaitable, Callable, Dict, List, Optional, Set, Tuple
 from urllib.parse import parse_qsl, unquote, urldefrag, urljoin, urlparse, urlunparse
 
@@ -3893,7 +3894,17 @@ class WebConnector(BaseConnector):
             return url
 
     def _determine_mime_type(self, url: str, content_type: str) -> Tuple[MimeTypes, Optional[str]]:
-        """Determine MIME type and extension from URL and content-type header."""
+        """Determine MIME type and extension from URL and content-type header.
+
+        A URL suffix the served type is also known by (``.tif`` for TIFF, ``.jpg`` for JPEG) is the extension: the
+        file-type filter matches extensions exactly and offers each of them."""
+        mime_type, extension = self._mime_type_and_default_extension(url, content_type)
+        suffix = PurePosixPath(urlparse(url).path.lower()).suffix
+        if suffix and FILE_MIME_TYPES.get(suffix) == mime_type:
+            return mime_type, suffix.lstrip('.')
+        return mime_type, extension
+
+    def _mime_type_and_default_extension(self, url: str, content_type: str) -> Tuple[MimeTypes, Optional[str]]:
         # First, try to get from content-type header
         if content_type:
             content_type_lower = content_type.lower()

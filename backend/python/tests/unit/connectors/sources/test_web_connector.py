@@ -582,6 +582,21 @@ class TestWebConnectorMimeType:
         connector = _make_connector()
         assert connector._determine_mime_type(url, "") == (mime, ext)
 
+    @pytest.mark.parametrize(
+        ("url", "content_type", "mime", "ext"),
+        [("https://example.com/scan.tif", "image/tiff", MimeTypes.TIFF, "tif"),
+         ("https://example.com/scan.TIF?v=2", "image/tiff", MimeTypes.TIFF, "tif"),
+         ("https://example.com/photo.jpg", "image/jpeg", MimeTypes.JPEG, "jpg"),
+         ("https://example.com/scan", "image/tiff", MimeTypes.TIFF, "tiff"),
+         ("https://example.com/scan.tif", "image/png", MimeTypes.PNG, "png")],
+    )
+    def test_a_url_suffix_the_served_type_is_known_by_is_the_extension(
+        self, url: str, content_type: str, mime: MimeTypes, ext: str,
+    ) -> None:
+        """The file-type filter matches extensions exactly and offers .tif and .jpg beside .tiff and .jpeg, so a
+        /scan.tif served as image/tiff keeps tif; a suffix that names another type than the one served does not."""
+        assert _make_connector()._determine_mime_type(url, content_type) == (mime, ext)
+
     def test_determine_mime_type_docx_from_url(self):
         connector = _make_connector()
         mime, ext = connector._determine_mime_type("https://example.com/file.docx", "")
