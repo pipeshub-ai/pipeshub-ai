@@ -36,12 +36,12 @@ MAX_OVER_MEAN = 1.35
 # does not hold, so both stay out of nightly shards and core. slack_sim takes about
 # two hours and runs on dispatch only; box_sim, jira_sim and
 # google_drive_workspace_sim fit no shard either and are dispatch-only too.
-# The live servicenow, gitlab, zendesk and google_drive_individual suites need a vendor
+# The live servicenow, gitlab, zendesk, google_drive_individual and taskade suites need a vendor
 # account that is up and signed in; a lapsed one failed every test of the suite each night.
 # They run on dispatch, and the nightly runs servicenow_sim, gitlab_sim and zendesk_sim instead.
 HELD_OUT_CONNECTORS = frozenset({
     "cifs", "snowflake", "slack_sim", "box_sim", "jira_sim", "google_drive_workspace_sim",
-    "servicenow", "gitlab", "zendesk", "google_drive_individual",
+    "servicenow", "gitlab", "zendesk", "google_drive_individual", "taskade",
 })
 
 # Suites with a job of their own, named after their marker. "demo" must start on

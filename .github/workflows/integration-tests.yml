@@ -54,6 +54,7 @@ on:
             - local_fs_sim
             - google_drive_workspace
             - google_drive_individual
+            - taskade
             - gmail_workspace
             - gmail_individual
             - gcs
@@ -574,6 +575,8 @@ jobs:
       SERVICENOW_TEST_PERSONA_INACTIVE_PASSWORD: ${{ secrets.SERVICENOW_TEST_PERSONA_INACTIVE_PASSWORD }}
       LINEAR_TEST_API_TOKEN: ${{ secrets.LINEAR_TEST_API_TOKEN }}
       LINEAR_TEST_TEAM_IDS: ${{ secrets.LINEAR_TEST_TEAM_IDS }}
+      TASKADE_TEST_API_TOKEN: ${{ secrets.TASKADE_TEST_API_TOKEN }}
+      TASKADE_TEST_WORKSPACE_ID: ${{ secrets.TASKADE_TEST_WORKSPACE_ID }}
       # GitHub Teams. Secret names may not start with GITHUB_ (reserved by Actions),
       # hence the GH_ prefix. The token is a classic PAT — not fine-grained, which
       # cannot reach GraphQL, used by the code-file timestamp backfill.
@@ -665,10 +668,10 @@ jobs:
       # Shard 6 also starts the Drupal Wiki simulator for drupal_wiki_sim.
       # box_sim, jira_sim, google_drive_workspace_sim and slack_sim do not fit
       # any shard and run on dispatch only. So do the live servicenow, gitlab,
-      # zendesk and google_drive_individual suites: they need a vendor account
+      # zendesk, google_drive_individual and taskade suites: they need a vendor account
       # that is up and signed in, and a lapsed one failed ~400 tests a night.
       # The *_sim suites cover the first three on the nightly;
-      # google_drive_individual has no simulator suite yet.
+      # google_drive_individual and taskade have no simulator suite yet.
       # Rebalance with scripts/shard_balance.py when a suite grows, and keep
       # CONNECTOR_SHARDS in scripts/pr_changes.py the same as these lines.
       CONN_SHARD_1: "nextcloud or bookstack or bookstack_sim or mariadb or minio or web or local_fs or local_fs_sim or github or sharepoint"
@@ -1328,7 +1331,7 @@ jobs:
             connectors-4) MARKERS="$CONN_SHARD_4" ;;
             connectors-5) MARKERS="$CONN_SHARD_5" ;;
             connectors-6) MARKERS="$CONN_SHARD_6" ;;
-            core)         MARKERS="integration and not ($CONN_SHARD_1) and not ($CONN_SHARD_2) and not ($CONN_SHARD_3) and not ($CONN_SHARD_4) and not ($CONN_SHARD_5) and not ($CONN_SHARD_6) and not zendesk and not servicenow and not gitlab and not google_drive_individual and not storage and not cifs and not snowflake and not box_sim and not jira_sim and not google_drive_workspace_sim and not slack_sim and not demo and not ai_agents and not parsing_page_ocr" ;;
+            core)         MARKERS="integration and not ($CONN_SHARD_1) and not ($CONN_SHARD_2) and not ($CONN_SHARD_3) and not ($CONN_SHARD_4) and not ($CONN_SHARD_5) and not ($CONN_SHARD_6) and not zendesk and not servicenow and not gitlab and not google_drive_individual and not taskade and not storage and not cifs and not snowflake and not box_sim and not jira_sim and not google_drive_workspace_sim and not slack_sim and not demo and not ai_agents and not parsing_page_ocr" ;;
             demo)         MARKERS="demo" ;;
             parsing_page_ocr) MARKERS="parsing_page_ocr" ;;
             parsing_page_ocr_container) MARKERS="parsing_page_ocr" ;;
@@ -1540,7 +1543,7 @@ jobs:
             connectors-4) MARKERS="$CONN_SHARD_4" ;;
             connectors-5) MARKERS="$CONN_SHARD_5" ;;
             connectors-6) MARKERS="$CONN_SHARD_6" ;;
-            core)         MARKERS="integration and not ($CONN_SHARD_1) and not ($CONN_SHARD_2) and not ($CONN_SHARD_3) and not ($CONN_SHARD_4) and not ($CONN_SHARD_5) and not ($CONN_SHARD_6) and not zendesk and not servicenow and not gitlab and not google_drive_individual and not storage and not cifs and not snowflake and not box_sim and not jira_sim and not google_drive_workspace_sim and not slack_sim and not demo and not ai_agents and not parsing_page_ocr" ;;
+            core)         MARKERS="integration and not ($CONN_SHARD_1) and not ($CONN_SHARD_2) and not ($CONN_SHARD_3) and not ($CONN_SHARD_4) and not ($CONN_SHARD_5) and not ($CONN_SHARD_6) and not zendesk and not servicenow and not gitlab and not google_drive_individual and not taskade and not storage and not cifs and not snowflake and not box_sim and not jira_sim and not google_drive_workspace_sim and not slack_sim and not demo and not ai_agents and not parsing_page_ocr" ;;
             demo)         MARKERS="demo" ;;
             parsing_page_ocr) MARKERS="parsing_page_ocr" ;;
             parsing_page_ocr_container) MARKERS="parsing_page_ocr" ;;

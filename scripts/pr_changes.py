@@ -567,6 +567,8 @@ CONNECTOR_TEST_MARKERS: dict[str, tuple[str, ...]] = {
     "cifs": (),
     # Marked snowflake, which no shard selects: it needs a live account.
     "snowflake": (),
+    # Marked taskade, which no shard selects: a live account, on dispatch only.
+    "taskade": (),
     # Marked slack_sim, which no shard selects: it runs on dispatch only.
     "slack": (),
 }
