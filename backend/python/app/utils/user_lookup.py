@@ -18,6 +18,7 @@ from app.core import org_context
 from app.utils import error_class
 from app.utils.jwt import mint_service_token
 from app.utils.logger import create_logger
+from app.utils.request_context import inject_request_headers
 from app.utils.user_messages import DATABASE_UNREACHABLE
 
 if TYPE_CHECKING:
@@ -101,7 +102,7 @@ def connectors_user_node_ensurer(config_service: ConfigurationService) -> Callab
             base = (endpoints.get("connectors") or {}).get("endpoint") or DefaultEndpoints.CONNECTOR_ENDPOINT.value
             async with httpx.AsyncClient(timeout=_ENSURE_TIMEOUT_SECONDS) as client:
                 response = await client.post(
-                    f"{base.rstrip('/')}{USER_NODE_ENSURE_PATH}", headers={"Authorization": f"Bearer {token}"}
+                    f"{base.rstrip('/')}{USER_NODE_ENSURE_PATH}", headers=inject_request_headers({"Authorization": f"Bearer {token}"})
                 )
             response.raise_for_status()
             return bool(response.json().get("written"))

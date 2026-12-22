@@ -78,6 +78,9 @@ After changing a type's `upload`, `upload_mime`, mimes or extensions, run `pytho
 **Making a type indexable or routed bumps `REGISTRY_VERSION`.**
 Set the type's `since` (indexable) or `route_since` (dispatch branch) to the new version. The file-type requeue migration (`app/migrations/file_type_requeue/`) runs once per version and takes back records the gate refused before. `test_the_registry_version_is_the_one_that_made_the_newest_type_indexable` (`test_registry_invariants.py`) checks that the version equals the highest `since` or `route_since`.
 
+**A signed envelope (`.p7m`) is not a type of its own.**
+An entry with `envelope` is a signature around another file. `inside_envelope` reads the type of the file it holds from the rest of the name (`contract.pdf.p7m`, or an upload stored as `contract.pdf` with the extension `p7m`), and `gate_decision` and `parser_identity` judge that type. The indexer unwraps the bytes in `EventProcessor._dispatch_event` (`app/modules/parsers/signed_envelope.py`) before it picks a reader, so the envelope entry itself stays not indexable and has no route. The signature is not checked. An envelope whose name does not say what it holds is refused. Its extension is in `EXTENSION_ADDED_IN`, so the requeue takes back the ones refused before. Pinned by `tests/unit/config/file_types/test_signed_envelope.py` and `tests/unit/events/test_events_signed_envelope.py`.
+
 **Parse tier and kind follow the reader the labels select, not the extension.**
 `tier` and `kind` first ask `labels_route` which in-process reader the extension and mime select. Only labels that select no reader fall back to extension, then mime, then heavy. A CSV sent as `application/vnd.ms-excel` is read by the XLS reader, so it is heavy. Pinned by `test_labels_follow_the_reader.py`. [docs/indexing-service.md](../../../../docs/indexing-service.md) explains how the tier picks a parse pool.
 

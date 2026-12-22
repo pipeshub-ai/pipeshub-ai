@@ -9,6 +9,8 @@ import { ThemeProvider, ThemeScript } from "../components/theme-provider"
 import { SWRConfig } from "swr"
 import { axiosFetcher } from "@/lib/api"
 import { UploadProgressTracker } from "../components/upload-progress-tracker"
+import { SetupRequiredCard } from "./components/setup-required-card"
+import { SetupPanel } from "./components/setup-panel"
 import { ToastContainer } from "../components/feedback"
 import { I18nextProvider, useTranslation } from 'react-i18next'
 import i18n from '@/lib/i18n/config'
@@ -18,11 +20,11 @@ import { OrgProfileInitializer } from './components/org-profile-initializer'
 import { ElectronLocalSyncBootstrap } from './components/electron-local-sync-bootstrap'
 import { UserBackgroundSurvey } from "./components/surveys/user-background"
 import { OnboardingTour } from "./components/tours/onboarding"
-import { useOnboardingRedirect } from "./onboarding/use-onboarding-redirect"
 import { useAppliedSidebarWidth } from "@/lib/store/sidebar-width-store"
 import { AuthGuard } from '@/app/components/ui/auth-guard'
 import { HealthGate } from '@/app/components/ui/health-gate'
 import { LicenseBanners } from '@/app/components/license-notices/license-banners'
+import { UpdateBanner } from '@/app/components/update-notice/update-banner'
 import { AuthHydrator } from '@/lib/store/auth-hydrator'
 import { OrgUrlCleaner } from '@/lib/navigation'
 import { useUserStore, selectIsProfileInitialized } from '@/lib/store/user-store'
@@ -147,7 +149,6 @@ function AppLayout({
   }
   // ──────────────────────────────────────────────────────────────────────────
 
-  useOnboardingRedirect()
   // The Needs you count for the badge, the menu dot and the Jobs page; after NotificationProvider opens its socket.
   useInboxLive()
 
@@ -236,6 +237,7 @@ function AppLayout({
           {/* Mobile hamburger — fixed top-left, only on routes with a mobile sidebar. */}
           <MobileMenuButton key="app-mobile-menu-anchor" />
           <LicenseBanners key="license-banners" />
+          <UpdateBanner key="update-banner" />
           <Box
             key="app-main-scroll"
             data-app-main-scroll
@@ -248,6 +250,9 @@ function AppLayout({
         </Flex>
 
         <UploadProgressTracker key="upload-progress-tracker" />
+        {/* What a refused action needs when no chat composer is on screen to show it. */}
+        <SetupRequiredCard key="setup-required-card" floating />
+        <SetupPanel key="setup-panel" />
         {/* Full-name guard — blocks access until the user sets their full name */}
         <FullNameDialog
           key="full-name-dialog"

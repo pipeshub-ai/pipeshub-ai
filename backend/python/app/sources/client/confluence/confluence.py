@@ -260,12 +260,17 @@ class ConfluenceClient(IClient):
         config_service: ConfigurationService,
         connector_instance_id: Optional[str] = None,
         resilience: Optional[ResiliencePolicy] = None,
+        *,
+        public_only: bool = True,
     ) -> "ConfluenceClient":
         """Build ConfluenceClient using configuration service
         Args:
             logger: Logger instance
             config_service: Configuration service instance
             resilience: The connector's rate limit and retry policy, applied to every request
+            public_only: Send requests to public addresses only. The default is strict: a
+                caller that builds a client for a team connector passes
+                ``public_only_for_scope(scope)`` (see ``app.connectors.core.address_policy``)
         Returns:
             ConfluenceClient instance
         """
@@ -371,6 +376,8 @@ class ConfluenceClient(IClient):
         else:
             raise ValueError(f"Invalid auth type: {auth_type}")
 
+        if public_only:
+            client.require_public_addresses()
         return cls(client)
 
     @classmethod

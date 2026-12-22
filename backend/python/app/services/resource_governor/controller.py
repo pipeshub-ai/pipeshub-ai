@@ -58,6 +58,7 @@ from app.services.resource_governor.models import (
     ResourceSnapshot,
     merge_cooldown_causes,
 )
+from app.services.resource_governor.pod_memory import ProbeMemoryView
 from app.services.resource_governor.policy import (
     CPU_BRAKE_PRESSURE_AVG10,
     CPU_BRAKE_THROTTLED_RATIO,
@@ -793,11 +794,14 @@ class ResourceGovernor:
         )
 
     def _note_idle(self, snapshot: ResourceSnapshot) -> None:
-        used = snapshot.mem_working_set_raw_bytes
-        if used is None:
-            used = snapshot.mem_working_set_bytes
+        # Not the host's shortfall: a record refused against an idle figure that held it would be refused for good.
+        used = snapshot.mem_own_bytes
         if used is not None and (self._idle_bytes is None or used < self._idle_bytes):
             self._idle_bytes = used
+
+    def memory_view(self) -> ProbeMemoryView:
+        """The probe this governor samples, as the pod memory guard's view of the cgroup."""
+        return ProbeMemoryView(self._probe)
 
     def refusal_memory(self) -> tuple[int, int] | None:
         """``(limit, idle)`` in bytes for refusing a record no installation of this size can parse: the cgroup's

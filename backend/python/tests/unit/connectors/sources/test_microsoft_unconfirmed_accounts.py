@@ -518,3 +518,19 @@ def test_the_read_cap_must_be_a_positive_whole_number(monkeypatch: pytest.Monkey
 def test_the_read_cap_defaults_to_a_bounded_number(monkeypatch: pytest.MonkeyPatch) -> None:
     monkeypatch.delenv(LOOKUPS_ENV, raising=False)
     assert lookups_per_sync() == account_check.DEFAULT_LOOKUPS_PER_SYNC
+
+
+@pytest.mark.parametrize("failure", ["stored users", "withdrawal"])
+@pytest.mark.asyncio
+async def test_a_sharepoint_run_that_could_not_read_or_withdraw_an_account_is_not_complete(failure: str) -> None:
+    w = World("sharepoint", ["a", "off"])
+    w.list(["a"], complete=True, disabled=("off",))
+    if failure == "stored users":
+        w.c.data_entities_processor.get_app_user_links.side_effect = RuntimeError("store unavailable")
+    else:
+        w.c.data_entities_processor.withdraw_app_user_access.side_effect = RuntimeError("store unavailable")
+
+    await w.c._sync_users()
+
+    assert ("stored users" if failure == "stored users" else "withdrawal of deleted or disabled accounts") in [
+        p.split(":")[0] for p in w.c._health.problems]

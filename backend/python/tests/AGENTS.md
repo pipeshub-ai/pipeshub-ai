@@ -32,13 +32,14 @@ flowchart LR
 | `support/log_capture.py` | `assert_not_logged`, `assert_text_free`, `failure_line`, `logged_line`, `assert_not_logged_mock` |
 | `support/graph_read_errors.py` | Graph errors whose text carries a host, a query and content, and their `SENTINELS` |
 | `support/eventually.py` | `until(predicate)` and `done_without_waiting(coro)`: wait without a fixed sleep |
+| `support/descriptors.py` | `open_under(folder)`: this process's open descriptors under one folder, for a no-leak check (the whole process's count moves with other tests' threads) |
 | `support/page_ocr_model.py`, `support/page_ocr_fixtures.py` | A configured multimodal model whose answer per page a test chooses (`ai_config`, `fake_vlm`), and the PDFs with pages without a text layer that the page OCR tests and the cost job use |
 | `support/knowledge_fetch.py` | The knowledge-graph fetch suites' shared setup: stored records, a stand-in context (Cloud or cpu), the fetch run end to end, and readers of what it showed |
 | `support/` (the rest) | Shared fakes and worlds: graph, vector, Redis, Kafka, config, LLM server, storage |
 | `hang_dump.py` | Keeps the `faulthandler_timeout` stack dump armed through a failed test's teardown |
 | `unit/core/test_org_context_guards.py`, `org_context_baseline.json` | Per-file ratchet over all of `app/`: direct org reads and bare `create_task` |
 | `unit/schema/` | Schema parity and no-new-field checks across the graph backends |
-| `unit/test_sys_modules_guard.py`, `unit/test_log_capture_support.py`, `unit/test_fresh_module.py`, `unit/test_knowledge_fetch_support.py`, `unit/test_page_ocr_model_support.py`, `unit/modules/parsers/test_page_ocr_fixtures.py` | Tests of the helpers above |
+| `unit/test_sys_modules_guard.py`, `unit/test_log_capture_support.py`, `unit/test_fresh_module.py`, `unit/test_descriptors_support.py`, `unit/test_knowledge_fetch_support.py`, `unit/test_page_ocr_model_support.py`, `unit/modules/parsers/test_page_ocr_fixtures.py` | Tests of the helpers above |
 | `integration/` | Real services; each folder's tests skip when their service is missing |
 | `permissions/`, `perf/`, `evals/` | Permission conformance (`permission-conformance.yml`), benchmarks (`perf-*.yml`), answer-quality evals (`evals/README.md`) |
 
@@ -75,6 +76,7 @@ flowchart LR
 | `live_smoke` | Deselected in `python-spend-redis`; runs in `spend-nightly.yml` |
 | `latency` | An absolute wall-clock budget of a real model: the advisory `latency` job of `local-cpu-models.yml` reports it and never fails; the blocking job runs `-m "not latency"`. Check behaviour under a time budget on a fake clock in a unit test instead |
 | `arango_only`, `neo4j_only` | Collected for one graph backend only |
+| `graph_free` | A GitLab simulator test with no `world` (set by `integration/gitlab_simulated/conftest.py`); the Neo4j `gitlab` job of `backend-matrix.yml` selects it, the ArangoDB job does not |
 | `redis_restart` | By hand; deselected in CI |
 
 A test that needs longer than the shard's 60 s carries `@pytest.mark.timeout(N)`.

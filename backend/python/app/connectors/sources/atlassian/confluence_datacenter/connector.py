@@ -28,6 +28,7 @@ from app.config.constants.arangodb import (
 )
 from app.config.constants.http_status_code import HttpStatusCode
 from app.connectors.core.constants import IconPaths
+from app.connectors.core.address_policy import public_only_for_scope
 from app.connectors.core.base.connector.connector_service import BaseConnector
 from app.connectors.core.base.connector.source_user_listing import SourceUserListing
 from app.connectors.core.base.data_processor.data_source_entities_processor import (
@@ -398,7 +399,8 @@ class ConfluenceDataCenterConnector(ConfluenceDataCenterPermissionsMixin, Conflu
             self.external_client = await ExternalConfluenceClient.build_from_services(
                 logger=self.logger,
                 config_service=self.config_service,
-                connector_instance_id=self.connector_id
+                connector_instance_id=self.connector_id,
+                public_only=public_only_for_scope(self.scope),
             )
 
             # Initialize data source
@@ -462,11 +464,13 @@ class ConfluenceDataCenterConnector(ConfluenceDataCenterPermissionsMixin, Conflu
             data = response.json() or {}
             source_user_id = data.get("userKey") or data.get("key")
             email = (data.get("email") or "").strip()
-            if not email and data.get("username"):
-                # Data Center usually omits email on /user/current; the profile call carries it
-                detail = await datasource.get_user_v1(username=data["username"])
-                if detail and detail.status == HttpStatusCode.SUCCESS.value:
-                    email = ((detail.json() or {}).get("email") or "").strip()
+            if not email:
+                # Data Center usually omits email on /user/current; the profile call carries it. Without an answer
+                # to it the email is unknown, not hidden: no id is passed, so the link is left as it is.
+                detail = await datasource.get_user_v1(username=data["username"]) if data.get("username") else None
+                if not detail or detail.status != HttpStatusCode.SUCCESS.value:
+                    return
+                email = ((detail.json() or {}).get("email") or "").strip()
         except Exception as e:
             self.logger.debug("Could not read the authenticated Confluence account: %s", e)
             return

@@ -212,6 +212,11 @@ class TestOnlyCitationsChange:
         assert replayable_answer(answer) == replayed
         assert replayable_answer(replayed) == replayed
 
+    @pytest.mark.parametrize("target", ["REF1", "#ref1", "ref_1", "ref 1", "Citation ID: ref1"])
+    def test_a_link_to_a_loosely_written_id_of_an_earlier_turn_keeps_only_its_words(self, target: str) -> None:
+        # Left as it was, this turn's filter would read the target as this turn's ref1, another source.
+        assert replayable_answer(f"See [the guide]({target}) for the cap.") == "See the guide for the cap."
+
     def test_an_unclosed_fence_keeps_the_rest_as_code(self) -> None:
         answer = f"Text [1]({_LINK}).\n```\ncode [1]({_LINK})"
         assert replayable_answer(answer) == f"Text.\n```\ncode [1]({_LINK})"

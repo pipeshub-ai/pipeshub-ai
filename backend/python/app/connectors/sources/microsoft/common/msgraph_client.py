@@ -559,7 +559,8 @@ class MSGraphClient:
             return response
 
         except Exception as ex:
-            self.logger.error(f"Error fetching delta response for URL {url}: {ex}")
+            # The caller logs what it does with the failure (a 410 means list again in full).
+            self.logger.debug(f"Error fetching delta response for URL {url}: {ex}")
             raise
 
 
@@ -612,7 +613,8 @@ class MSGraphClient:
                 return response
 
         except Exception as ex:
-            self.logger.error(f"Error fetching delta response for URL {url}: {ex}")
+            # The caller logs what it does with the failure (a 410 means list again in full).
+            self.logger.debug(f"Error fetching delta response for URL {url}: {ex}")
             raise ex
 
     async def get_groups_delta_response(self, url: str) -> dict:

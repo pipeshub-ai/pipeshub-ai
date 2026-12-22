@@ -78,6 +78,10 @@ from app.connectors.sources.microsoft.sharepoint_online.container_tracker import
 )
 from app.models.entities import FileRecord, RecordGroupType, RecordType, SourcePerson
 from app.models.permission import EntityType, PermissionType
+from tests.support.harness_edition import default_harness_edition  # noqa: F401 - the fixture, used by name
+
+# The connector as it is with no source metadata reader: these tests count every request a sync makes.
+pytestmark = pytest.mark.usefixtures("default_harness_edition")
 
 MODULE = "app.connectors.sources.microsoft.onedrive.connector"
 CONNECTOR_ID = "onedrive-1"

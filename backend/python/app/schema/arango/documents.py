@@ -230,7 +230,21 @@ app_schema = {
             # app.services.messaging.kafka.handlers.entity: rewritten while a user-link pass runs, left to go stale after it.
             "userLinkStartedAtTimestamp": {"type": ["number", "null"]},
             "lastSyncOutcome": {"type": ["string", "null"]},
+            # The boot resume licence whose start event began the last run: a second delivery of the same event finds its own token
+            # here (app.connectors.core.sync.resume_claim.begin_licence) and is dropped.
+            "bootResumeToken": {"type": ["string", "null"]},
+            # Which clock lastSyncStartedAtTimestamp is on ("pod": written before the process knew the claim store's clock; "store"), and the
+            # same start on the store's clock once known, and the start it was made for (app.connectors.core.sync.resume_claim).
+            "syncStartClock": {"type": ["string", "null"]},
+            "syncStartedAtStore": {"type": ["number", "null"]},
+            "syncStartedAtStoreFor": {"type": ["number", "null"]},
+            # Which clock the running row's heartbeat (updatedAtTimestamp) is on, and a reader's note of a pod-clock heartbeat and the store's time then
+            # (app.connectors.core.sync.resume_claim).
+            "syncHeartbeatClock": {"type": ["string", "null"]},
+            "syncHeartbeatSeen": {"type": ["number", "null"]},
+            "syncHeartbeatSeenAt": {"type": ["number", "null"]},
             "lastSyncSummary": {"type": ["string", "null"]},
+            "failedSyncsInARow": {"type": ["number", "null"]},
             # What the connector's admin has to do (JSON text, see ActionItem); null when nothing.
             "actionItems": {"type": ["string", "null"]},
             "queuedAtTimestamp": {"type": ["number", "null"]},
@@ -366,9 +380,9 @@ app_schema = {
     "message": "Document does not match the app schema.",
 }
 
-# Raised by one with every change to ``app_schema``; applied as ``RECORD_SCHEMA_GENERATION`` is (see below).
+# Raised by one with every change to ``app_schema`` (8: bootResumeToken; 9: syncStartClock, syncStartedAtStore (the round-14 rule); 10: + syncStartedAtStoreFor, syncHeartbeatClock, syncHeartbeatSeen, syncHeartbeatSeenAt; 11: + failedSyncsInARow); applied as ``RECORD_SCHEMA_GENERATION`` is (see below).
 # tests/unit/schema/test_record_schema_generation.py pins a hash of the rule to this number.
-APP_SCHEMA_GENERATION = 7
+APP_SCHEMA_GENERATION = 11
 app_schema["rule"]["$comment"] = f"pipeshub-app-schema gen={APP_SCHEMA_GENERATION}"
 
 # Record schema for ArangoDB
@@ -1027,6 +1041,8 @@ code_file_record_schema={
             # type_definition | generated -- see parsers/code_parser/file_role.py
             "fileRole": {"type": ["string", "null"]},
             "commitSha": {"type": ["string", "null"]},
+            # Set by a connector that found the file over its download limit without reading it; every write replaces it.
+            "sourceOverSizeLimit": {"type": ["boolean", "null"]},
             # The record's connector and record group, copied from it, so a path is looked up within one repo.
             "connectorId": {"type": ["string", "null"]},
             "recordGroupId": {"type": ["string", "null"]},
@@ -1080,6 +1096,8 @@ block_schema = {
             "referencedNames": {"type": ["array", "null"], "items": {"type": "string"}},
             # `specifier:name` of the library calls the block makes, rewritten by each edge build.
             "externalRefs": {"type": ["array", "null"], "items": {"type": "string"}},
+            # the build generation that wrote externalRefs: a build writes the list only over an equal or older one
+            "externalRefsGeneration": {"type": ["number", "null"]},
             "createdAtTimestamp": {"type": ["number", "null"]},
             "updatedAtTimestamp": {"type": ["number", "null"]},
         },

@@ -27,7 +27,10 @@ from neo4j import (
 from neo4j.exceptions import (
     ClientError,
     ConnectionAcquisitionTimeoutError,
+    DatabaseUnavailable,
+    ForbiddenOnReadOnlyDatabase,
     Neo4jError,
+    NotALeader,
     ServiceUnavailable,
     SessionExpired,
     TransientError,
@@ -111,6 +114,11 @@ def lost_to_a_delete(error: BaseException) -> bool:
             and (error.message or "").startswith("Unable to load "))
 
 
+def is_leader_switch(error: BaseException) -> bool:
+    """The cluster is electing a new leader: the member refused the statement before running it."""
+    return isinstance(error, (NotALeader, ForbiddenOnReadOnlyDatabase))
+
+
 async def _until_no_conflict(run: Callable[[], Awaitable[_T]]) -> _T:
     """Run a statement that commits on its own, sending it again while it loses
     a conflict: nothing of it landed. In an explicit transaction the conflict
@@ -171,7 +179,7 @@ def describe_neo4j_error(error: Exception) -> tuple[str | None, str, dict[str, o
         cls = "timeout"
     elif isinstance(gql_status, str) and gql_status.startswith("22"):
         cls = "bad_request"  # a data exception: a value the caller passed (the code may still say Statement.SyntaxError)
-    elif _is_pool_exhausted(error) or (
+    elif _is_pool_exhausted(error) or is_leader_switch(error) or (
             isinstance(code, str) and code.startswith("Neo.TransientError.")):
         cls = "unavailable"
     else:
@@ -936,10 +944,15 @@ class Neo4jClient:
                 return await self._run_autocommit(
                     query, parameters, plain=plain, timeout=timeout, bulk=marked, notices=notices
                 )
-            except (ServiceUnavailable, SessionExpired) as first:
+            except (ServiceUnavailable, SessionExpired, NotALeader, DatabaseUnavailable) as first:
                 # One dead connection is not a dead driver: the pool opens a
                 # fresh connection for the retry, so try that before doing
-                # anything to the driver other coroutines are using.
+                # anything to the driver other coroutines are using. A moved
+                # leader or a database briefly offline refused it before it ran.
+                # An IN TRANSACTIONS statement may have committed batches first:
+                # running it again would apply them twice.
+                if isinstance(first, (NotALeader, DatabaseUnavailable)) and COMMITS_IN_BATCHES.search(query):
+                    raise
                 log_event(self.logger, "db.query.retry", level=logging.WARNING, backend="neo4j", op="execute_query",
                           reason="connection_lost", error_type=type(first).__name__)
                 try:

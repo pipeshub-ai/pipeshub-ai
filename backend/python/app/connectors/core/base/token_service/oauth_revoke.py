@@ -8,10 +8,10 @@ from __future__ import annotations
 from typing import TYPE_CHECKING, Any
 from urllib.parse import urlsplit
 
+from app import platform_events
 from app.connectors.core.base.token_service.oauth_service import OAuthProvider
 from app.connectors.core.base.user_access import METHOD_OAUTH
 from app.services.janitor.switches import VENDOR_REVOKE, load_switches
-from app.telemetry.modules.sync_cleanup_metrics import record_vendor_revoke
 from app.utils.oauth_config import (
     carry_oauth_url_settings,
     get_oauth_config,
@@ -174,7 +174,7 @@ async def _revoke_logged(
         logger.warning("vendor_revoke connector=%s failed: %s", connector_id, type(exc).__name__)
         outcome = "failed"
     logger.info("vendor_revoke connector=%s outcome=%s", connector_id, outcome)
-    record_vendor_revoke(provider_name, outcome)
+    platform_events.emit("connector.vendor_grant.revoked", provider=provider_name, outcome=outcome)
 
 
 def _connector_tokens(config: dict[str, Any]) -> list[tuple[object, str]]:

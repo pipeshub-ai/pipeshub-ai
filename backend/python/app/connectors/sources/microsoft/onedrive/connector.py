@@ -35,6 +35,7 @@ from app.config.constants.arangodb import (
     OriginTypes,
     ProgressStatus,
 )
+from app.connectors.core.address_policy import public_only_for_scope
 from app.connectors.core.base.source_metadata import (
     ItemMetadata,
     apply_source_metadata,
@@ -2541,6 +2542,7 @@ class OneDriveConnector(OneDrivePermissionsMixin, BaseConnector):
                 record_id=record.id,
                 file_name=record.record_name,
                 connector=self.display_name,
+                public_only=public_only_for_scope(self.scope),
             ),
             filename=record.record_name,
             mime_type=record.mime_type,
@@ -2563,7 +2565,7 @@ class OneDriveConnector(OneDrivePermissionsMixin, BaseConnector):
     @classmethod
     @override
     def auth_save_problem(
-        cls, auth_config: dict[str, Any], stored_auth_config: dict[str, Any] | None
+        cls, auth_config: dict[str, Any], stored_auth_config: dict[str, Any] | None, *, public_only: bool = True
     ) -> str | None:
         """New connectors sign in with a certificate; one already signing in with a client secret keeps it."""
         if (stored_auth_config or {}).get("clientSecret"):

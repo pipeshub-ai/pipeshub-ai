@@ -30,6 +30,7 @@ from app.services.notification.types import (
 
 if TYPE_CHECKING:
     from app.connectors.core.base.connector.connector_service import BaseConnector
+    from app.connectors.sources.microsoft.sharepoint_online.sync_health import SyncHealth
 
 UNCONFIRMED_SYNCS_BEFORE_CLOSE = 3
 ACCOUNT_CHECK_KEY = "unconfirmed-accounts"
@@ -61,6 +62,7 @@ async def withdraw_unconfirmed_accounts(
     disabled: set[str],
     *,
     complete: bool,
+    health: "SyncHealth | None" = None,
 ) -> bool:
     """Withdraw the stored accounts that are gone or disabled, by this sync's listing (``listed``, with ``disabled``
     among them) or by a read of the account (``lookup``: ``gone``, ``disabled`` or ``present``; raises when it fails),
@@ -68,12 +70,15 @@ async def withdraw_unconfirmed_accounts(
     whole; an empty ``listed`` with ``complete`` False is a listing that failed.
 
     Returns whether the listing can be trusted: it was complete and every stored account it does not list was
-    confirmed gone."""
+    confirmed gone. ``health``, when given, records what this call could not read or store, so the run is not
+    reported complete."""
     processor, log = connector.data_entities_processor, connector.logger
     try:
         stored = await processor.get_app_user_links(connector.connector_id)
     except Exception as e:
         log.error(f"Could not read the stored users; no user loses access this run: {e}")
+        if health is not None:
+            health.skipped("stored users", e)
         return False
     try:
         state = await sync_point.read_sync_point(ACCOUNT_CHECK_KEY) or {}
@@ -113,6 +118,8 @@ async def withdraw_unconfirmed_accounts(
             status = await lookup(sid)
         except Exception as e:
             trusted = False
+            if health is not None:
+                health.note(e)
             if not isinstance(e, (ODataError, EmptyGraphAnswer)):
                 # Not an answer from Microsoft (no client, a transport failure): kept, and not counted.
                 log.error(f"Could not read user {sid}; keeping the access: {e}")
@@ -166,6 +173,8 @@ async def withdraw_unconfirmed_accounts(
             # close then: a close comes only from a failed read).
             log.error(f"Withdrawing {len(lost)} gone or disabled account(s) failed; tried again next sync: {e}",
                       exc_info=True)
+            if health is not None:
+                health.skipped("withdrawal of deleted or disabled accounts", e)
             if state is not None:
                 still_owed = pending - {u.source_user_id for u in lost}
                 await _save(sync_point, log, new_state if saved_ok else saved_state,
