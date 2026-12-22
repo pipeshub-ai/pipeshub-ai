@@ -7,7 +7,6 @@ import asyncio
 import hashlib
 import sqlite3
 import threading
-import time
 from pathlib import Path
 from types import SimpleNamespace
 from unittest.mock import AsyncMock, patch
@@ -1310,21 +1309,21 @@ def test_a_wait_bound_to_a_removed_repository_ends_at_once_while_the_replacement
     status = repo.request_commit()
     repo.wait_commit(status["requestedEpoch"], 30, status["incarnation"])
     replacement = _replace(KEY, 0)
-    release = threading.Event()
+    release, let_go = threading.Event(), threading.Event()
     real = store.Repo._run_builds
 
     def held(self, run):
         release.wait(30)
+        let_go.set()
         return real(self, run)
 
     try:
         with patch.object(store.Repo, "_run_builds", held):
             replacement.store([{"path": "z.py", "sha256": sha("z = 1\n"), "content": "z = 1\n"}])
             replacement.request_commit()  # its build is held running
-            started = time.monotonic()
             with pytest.raises(FileNotFoundError):
                 repo.wait_commit(status["requestedEpoch"] + 5, None, status["incarnation"])
-            assert time.monotonic() - started < 5
+            assert not let_go.is_set()  # it ended while the replacement's build was still held
     finally:
         release.set()
 
