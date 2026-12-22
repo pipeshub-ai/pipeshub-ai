@@ -2,8 +2,8 @@
  "generatedBy": "scripts/harness_test_inventory.py",
  "componentMap": "docs/test-plan/data/components.json",
  "harnessTestFiles": 2168,
- "claimedTestFiles": 4634,
- "claimedTests": 50761,
+ "claimedTestFiles": 4642,
+ "claimedTests": 50823,
  "claimedFilesByLevel": {
   "cohesion": 64,
   "component": 41,
@@ -18,7 +18,7 @@
   "live": 6,
   "perf": 3,
   "replay": 17,
-  "unit": 3850
+  "unit": 3858
  },
  "components": [
   {
@@ -24761,15 +24761,15 @@
    "id": "FEC",
    "name": "Frontend chat surfaces",
    "status": "built",
-   "files": 697,
-   "tests": 6793,
+   "files": 703,
+   "tests": 6835,
    "filesByLevel": {
     "e2e-browser": 81,
-    "unit": 616
+    "unit": 622
    },
    "testsByLevel": {
     "e2e-browser": 355,
-    "unit": 6438
+    "unit": 6480
    },
    "markers": {},
    "unmatchedTestGlobs": [],
@@ -24887,7 +24887,7 @@
      "path": "frontend/app/(main)/chat/__tests__/chat-page.test.tsx",
      "level": "unit",
      "markers": [],
-     "tests": 99
+     "tests": 102
     },
     {
      "path": "frontend/app/(main)/chat/__tests__/chat-share-adapter.test.ts",
@@ -25452,6 +25452,12 @@
      "level": "unit",
      "markers": [],
      "tests": 7
+    },
+    {
+     "path": "frontend/app/(main)/chat/__tests__/streaming-setup-required.test.ts",
+     "level": "unit",
+     "markers": [],
+     "tests": 6
     },
     {
      "path": "frontend/app/(main)/chat/__tests__/streaming-slot.test.ts",
@@ -27302,6 +27308,24 @@
      "tests": 5
     },
     {
+     "path": "frontend/app/(main)/chat/setup-chat/__tests__/setup-step-card.test.tsx",
+     "level": "unit",
+     "markers": [],
+     "tests": 9
+    },
+    {
+     "path": "frontend/app/(main)/chat/setup-chat/__tests__/transcript.test.ts",
+     "level": "unit",
+     "markers": [],
+     "tests": 7
+    },
+    {
+     "path": "frontend/app/(main)/chat/setup-chat/__tests__/use-setup-chat.test.tsx",
+     "level": "unit",
+     "markers": [],
+     "tests": 8
+    },
+    {
      "path": "frontend/app/(main)/chat/sidebar/__tests__/agent-scoped-chat-sidebar.test.tsx",
      "level": "unit",
      "markers": [],
@@ -27608,12 +27632,6 @@
      "tests": 11
     },
     {
-     "path": "frontend/app/(main)/chat/utils/__tests__/no-model-toast.test.ts",
-     "level": "unit",
-     "markers": [],
-     "tests": 2
-    },
-    {
      "path": "frontend/app/(main)/chat/utils/__tests__/node-mentions.test.ts",
      "level": "unit",
      "markers": [],
@@ -27653,7 +27671,7 @@
      "path": "frontend/app/(main)/chat/utils/__tests__/queued-send.test.ts",
      "level": "unit",
      "markers": [],
-     "tests": 15
+     "tests": 16
     },
     {
      "path": "frontend/app/(main)/chat/utils/__tests__/quoted-selection.test.ts",
@@ -27848,6 +27866,12 @@
      "tests": 61
     },
     {
+     "path": "frontend/lib/api/__tests__/setup-required.test.ts",
+     "level": "unit",
+     "markers": [],
+     "tests": 6
+    },
+    {
      "path": "frontend/lib/api/__tests__/shared-get.test.ts",
      "level": "unit",
      "markers": [],
@@ -27875,7 +27899,13 @@
      "path": "frontend/lib/api/__tests__/toast-api-failure.test.ts",
      "level": "unit",
      "markers": [],
-     "tests": 18
+     "tests": 19
+    },
+    {
+     "path": "frontend/lib/api/__tests__/upload-setup-required.test.ts",
+     "level": "unit",
+     "markers": [],
+     "tests": 2
     },
     {
      "path": "frontend/lib/api/__tests__/user-facing-message.test.ts",
@@ -28314,6 +28344,12 @@
      "level": "unit",
      "markers": [],
      "tests": 11
+    },
+    {
+     "path": "frontend/lib/store/__tests__/setup-chat-store.test.ts",
+     "level": "unit",
+     "markers": [],
+     "tests": 1
     },
     {
      "path": "frontend/lib/store/__tests__/sidebar-width-store.test.ts",
@@ -28963,15 +28999,15 @@
    "id": "FEA",
    "name": "Frontend workspace and admin surfaces",
    "status": "built",
-   "files": 404,
-   "tests": 3024,
+   "files": 406,
+   "tests": 3044,
    "filesByLevel": {
     "e2e-browser": 16,
-    "unit": 388
+    "unit": 390
    },
    "testsByLevel": {
     "e2e-browser": 56,
-    "unit": 2968
+    "unit": 2988
    },
    "markers": {},
    "unmatchedTestGlobs": [],
@@ -29890,7 +29926,7 @@
      "path": "frontend/app/(main)/workspace/components/__tests__/workspace-right-panel-mobile.test.tsx",
      "level": "unit",
      "markers": [],
-     "tests": 1
+     "tests": 2
     },
     {
      "path": "frontend/app/(main)/workspace/connectors/__tests__/connectors-api-cache.test.ts",
@@ -29998,7 +30034,7 @@
      "path": "frontend/app/(main)/workspace/connectors/components/__tests__/vector-store-actions.test.tsx",
      "level": "unit",
      "markers": [],
-     "tests": 5
+     "tests": 6
     },
     {
      "path": "frontend/app/(main)/workspace/connectors/components/authenticate-tab/__tests__/authenticate-tab.test.tsx",
@@ -30100,7 +30136,7 @@
      "path": "frontend/app/(main)/workspace/connectors/components/instance-panel/__tests__/overview-tab.test.tsx",
      "level": "unit",
      "markers": [],
-     "tests": 23
+     "tests": 26
     },
     {
      "path": "frontend/app/(main)/workspace/connectors/components/instance-panel/__tests__/permission-freshness.test.tsx",
@@ -30289,6 +30325,12 @@
      "tests": 2
     },
     {
+     "path": "frontend/app/(main)/workspace/connectors/utils/__tests__/user-access-mode.test.ts",
+     "level": "unit",
+     "markers": [],
+     "tests": 3
+    },
+    {
      "path": "frontend/app/(main)/workspace/developer-settings/oauth2/components/__tests__/client-credentials-knowledge-limit.test.tsx",
      "level": "unit",
      "markers": [],
@@ -30437,6 +30479,12 @@
      "level": "unit",
      "markers": [],
      "tests": 1
+    },
+    {
+     "path": "frontend/app/(main)/workspace/general/version/__tests__/version-section.test.tsx",
+     "level": "unit",
+     "markers": [],
+     "tests": 12
     },
     {
      "path": "frontend/app/(main)/workspace/groups/__tests__/group-delete-confirm-reset.test.tsx",

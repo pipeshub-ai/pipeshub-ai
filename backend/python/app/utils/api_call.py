@@ -36,6 +36,13 @@ _MAX_ATTEMPTS = 3
 # Who these calls go to, as ``http.client.request.completed`` names it: a service of this product, by a signed route.
 _UPSTREAM = "internal_api"
 _MAX_RETRY_WAIT_SECONDS = 15
+# A call is held to account for a connection that does not finish and a read that stalls. A body written to a spool file
+# (a file being indexed) has no overall limit: a large file from a slow but steady source must finish. A body read into
+# memory keeps the 300 s overall limit the session's default used to give it.
+_CALL_CONNECT_S = 30.0
+_CALL_SOCK_CONNECT_S = 10.0
+_CALL_SOCK_READ_S = 120.0
+_CALL_TOTAL_S = 300.0
 
 
 class ResponseTooLargeError(NonRetryableError):
@@ -90,7 +97,8 @@ async def read_limited(response: aiohttp.ClientResponse, max_bytes: int | None, 
 
 
 async def _read_spooled(
-    response: aiohttp.ClientResponse, max_bytes: int | None, size_hint: int | None, digest: str | None = None
+    response: aiohttp.ClientResponse, max_bytes: int | None, size_hint: int | None, digest: str | None = None,
+    *, deadline: float | None = None,
 ) -> object:
     """The body as bytes below the spool threshold, else a ``SpoolHandle`` of the file it was written to.
 
@@ -104,13 +112,33 @@ async def _read_spooled(
     try:
         await sink.begin(declared)
         total = 0
-        async for chunk in response.content.iter_chunked(_LIMITED_READ_CHUNK):
+        chunks = response.content.iter_chunked(_LIMITED_READ_CHUNK).__aiter__()
+        while True:
+            # Held in memory (below the threshold, or a spool that could not be opened), the body keeps the overall
+            # limit, the wait for its next chunk and for its end included. A body in the spool file has none, so a large
+            # file from a slow but steady source finishes.
+            in_memory = deadline is not None and sink.handle is None
+            try:
+                if in_memory:
+                    async with asyncio.timeout_at(deadline):
+                        chunk = await anext(chunks)
+                else:
+                    chunk = await anext(chunks)
+            except StopAsyncIteration:
+                break
             total += len(chunk)
             if max_bytes is not None and total > max_bytes:
                 raise ResponseTooLargeError(max_bytes)
             if digest is not None:
                 await asyncio.to_thread(hashed.update, chunk)
+            # Before the write, which may move the body to the spool file: past its limit it never gets there.
+            if in_memory and asyncio.get_running_loop().time() > deadline:  # type: ignore[operator]
+                raise TimeoutError
             await sink.write(chunk)
+            # And after it, while the body is still in memory: a spool that could not be opened falls back to memory
+            # inside the write, and an end already received is read next without a wait the limit could cut.
+            if deadline is not None and sink.handle is None and asyncio.get_running_loop().time() > deadline:
+                raise TimeoutError
         if declared is not None and total != declared:
             raise aiohttp.ClientPayloadError(f"The body ended after {total} of {declared} bytes")
         if digest is not None:
@@ -160,6 +188,16 @@ class ApiCallError(Exception):
         self.connector_paused = connector_paused
 
 
+class ApiCallTimedOut(ApiCallError):
+    """The connection or a read stalled past its limit. A download to the spool (indexing) is not retried here: retries
+    seconds apart would only stall again, and the record handler hands the record back to try later. Any other call keeps
+    the retries it always had (``retryable``), since its caller has no later try of its own."""
+
+    def __init__(self, message: str, *, retryable: bool) -> None:
+        super().__init__(message)
+        self.retryable = retryable
+
+
 def _source_reason(headers: object, body: str) -> str | None:
     """The detail of an answer marked as the source's refusal, else None."""
     if not hasattr(headers, "get") or headers.get(SOURCE_REFUSAL_HEADER) is None:
@@ -181,6 +219,8 @@ def _should_retry(exc: BaseException) -> bool:
     # log spam and delays the real failure surfacing to the caller.
     if isinstance(exc, (aiohttp.ClientPayloadError, ContentMismatchError)):
         return False
+    if isinstance(exc, ApiCallTimedOut):
+        return exc.retryable
     if isinstance(exc, ApiCallError):
         status = exc.status_code
         if status is None:
@@ -245,8 +285,15 @@ async def _call_once(
     route: str, token: str, max_bytes: int | None, *, spool_body: bool, size_hint: int | None, held: list[SpoolHandle],
     raw_body: bool = False,
 ) -> dict:
+    # A body read into memory is held to the overall limit from the call's start even when the session has none (a
+    # download to the spool): an error body, a JSON body, or a body the spool could not take.
+    deadline = asyncio.get_running_loop().time() + _CALL_TOTAL_S
     try:
-        async with aiohttp.ClientSession() as session:
+        timeout = aiohttp.ClientTimeout(
+            total=None if spool_body else _CALL_TOTAL_S,
+            connect=_CALL_CONNECT_S, sock_connect=_CALL_SOCK_CONNECT_S, sock_read=_CALL_SOCK_READ_S,
+        )
+        async with aiohttp.ClientSession(timeout=timeout) as session:
             url = route
 
             headers = inject_request_headers({
@@ -263,7 +310,8 @@ async def _call_once(
                         if response.status == HttpStatusCode.PAYLOAD_TOO_LARGE.value and max_bytes is not None:
                             # The connectors service refused a capped type before relaying it.
                             raise ResponseTooLargeError(max_bytes)
-                        error_text = await response.text()
+                        async with asyncio.timeout_at(deadline):
+                            error_text = await response.text()
                         raise ApiCallError(
                             f"API call to {url} failed with status {response.status}: {error_text}",
                             status_code=response.status,
@@ -277,14 +325,15 @@ async def _call_once(
                     digest = _declared_digest(response.headers)  # said by a sender that knows what the body must be (a stored file): checked as it is read
 
                     if spool_body and not is_json:
-                        data = await _read_spooled(response, max_bytes, size_hint, digest)
+                        data = await _read_spooled(response, max_bytes, size_hint, digest, deadline=deadline)
                         if isinstance(data, SpoolHandle):
                             held.append(data)
                         return {"is_json": False, "data": data}
 
                     if max_bytes is not None or digest is not None:
                         # Held to a size, or to what its sender says it hashes to: the body is read in chunks, refused once it passes the size, and checked.
-                        body = await read_limited(response, max_bytes, digest)
+                        async with asyncio.timeout_at(deadline):
+                            body = await read_limited(response, max_bytes, digest)
                         if is_json:
                             try:
                                 return {"is_json": True, "data": json.loads(body)}
@@ -293,15 +342,17 @@ async def _call_once(
                         return {"is_json": False, "data": body}
 
                     if response.status == HttpStatusCode.SUCCESS.value and is_json:
-                        try:
-                            data = await response.json()
-                            return {"is_json": True, "data": data}
-                        except ValueError:
-                            # A file served as JSON is not always JSON: Kafka's protocol schemas and
-                            # tsconfig.json carry // comments. Hand over its bytes as for any file.
-                            return {"is_json": False, "data": await response.read()}
+                        async with asyncio.timeout_at(deadline):
+                            try:
+                                data = await response.json()
+                                return {"is_json": True, "data": data}
+                            except ValueError:
+                                # A file served as JSON is not always JSON: Kafka's protocol schemas and
+                                # tsconfig.json carry // comments. Hand over its bytes as for any file.
+                                return {"is_json": False, "data": await response.read()}
                     else:
-                        data = await response.read()
+                        async with asyncio.timeout_at(deadline):
+                            data = await response.read()
                         return {"is_json": False, "data": data}
     except aiohttp.ClientPayloadError:
         # Server committed to 200/chunked and then died mid-stream. Don't
@@ -312,6 +363,10 @@ async def _call_once(
     except (ApiCallError, ResponseTooLargeError, SpoolFull, SpoolBodyTooLarge, ContentMismatchError):
         # Re-raise unwrapped; the generic handler below would hide status_code or the size refusal.
         raise
+    except TimeoutError as e:
+        # aiohttp's connect and read limits (ServerTimeoutError, ConnectionTimeoutError) and the overall limit. A call
+        # made to the spool is not retried here wherever its body was held: its caller hands the record back instead.
+        raise ApiCallTimedOut(f"API call to {route} timed out: {type(e).__name__}", retryable=not spool_body) from e
     except Exception as e:
         raise ApiCallError(f"Failed to make API call to {route}: {e}") from e
 

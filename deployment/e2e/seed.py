@@ -114,6 +114,22 @@ def add_model(token: str, model_type: str, model: str) -> str:
     return str(key)
 
 
+def add_builtin_embedding(token: str) -> None:
+    # Uploads are refused until an embedding model is saved; the built-in one needs no key.
+    if has_default(token, "embedding"):
+        return
+    registry, _ = call("GET", "/api/v1/configurationManager/ai-models/registry?capability=embedding", token=token)
+    name = next((p.get("modelName") for p in (registry or {}).get("providers") or [] if p.get("providerId") == "default"), None)
+    if not name:
+        raise SeedError("the registry names no built-in embedding model")
+    call("POST", "/api/v1/configurationManager/ai-models/providers", {
+        "modelType": "embedding",
+        "provider": "default",
+        "configuration": {"model": name},
+        "isDefault": True,
+    }, token=token, timeout=600)
+
+
 def set_flags(token: str, wanted: dict[str, bool]) -> None:
     current, _ = call("GET", "/api/v1/configurationManager/platform/settings", token=token)
     current = current or {}
@@ -336,6 +352,8 @@ def seed() -> None:
     if not state.get("embeddingKey") and os.environ.get("E2E_SEED_EMBEDDING", "1") == "1":
         state["embeddingKey"] = add_model(token, "embedding", "e2e-embedding")
         save_state(state)
+    elif not state.get("embeddingKey"):
+        add_builtin_embedding(token)
     if not state.get("agentKey"):
         answer = create_agent(token)
         agent = (answer or {}).get("agent") or answer or {}
