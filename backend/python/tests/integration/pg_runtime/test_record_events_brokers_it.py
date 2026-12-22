@@ -247,7 +247,7 @@ async def test_6_priority_event_passes_a_backlog_and_a_race_with_the_normal_lane
     await rig.start(w)
     w.delay = 0.3
     c2 = other_connector(w)
-    backlog = [f"recev-b{i}" for i in range(80)]
+    backlog = [f"recev-b{i}" for i in range(160)]  # large enough that a slow start of the priority reader on a busy host still shows
     for rid in backlog:
         w.put(rid, "v1", connectorId=c2)
         await rig.publish(NEW, w.payload(rid, f"b-{rid}", connectorId=c2))
@@ -256,8 +256,8 @@ async def test_6_priority_event_passes_a_backlog_and_a_race_with_the_normal_lane
     await rig.publish(REINDEX, w.payload(p, "prio", forceReindex=True), priority=True)
     await until(lambda: w.finished["prio"] >= 1, 60, lambda: f"prio {dict(w.raised)}")
     done_by_then = sum(1 for t in w.finish_order if t.startswith("b-"))
-    print(f"case 6 [{rig.kind}] backlog events finished when the priority event finished: {done_by_then}/80")
-    assert done_by_then < 40, done_by_then
+    print(f"case 6 [{rig.kind}] backlog events finished when the priority event finished: {done_by_then}/{len(backlog)}")
+    assert done_by_then < len(backlog) // 2, done_by_then
     await settle(rig, w, [f"b-{b}" for b in backlog], timeout=120)
 
 

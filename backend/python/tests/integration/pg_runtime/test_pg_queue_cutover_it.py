@@ -33,7 +33,7 @@ async def test_null_lane_rows_and_laned_rows_drain_exactly_once_in_key_order(run
             for i in range(8):
                 await _old_publish(q, topic, group, key, i)
         live = await q.claim(group, [topic], "c-live", 4, 3600)          # a claim still held
-        expired = await q.claim(group, [topic], "c-exp", 4, 0.05)        # a consumer that died: lease expires
+        expired = await q.claim(group, [topic], "c-exp", 4, 3600)        # a consumer that died: its lease is expired below
         retry = await q.claim(group, [topic], "c-r", 4, 3600)
         for d in retry:
             await q.nack(group, d, 0, "x")
@@ -42,7 +42,7 @@ async def test_null_lane_rows_and_laned_rows_drain_exactly_once_in_key_order(run
             await q.dead(group, d, "boom")
         for key in keys:                       # after: the new producer, same keys, with lanes
             await q.publish(topic, [(key, json.dumps({"payload": {"recordId": f"{key}#new{i}"}})) for i in range(3)], [f"cutover-o/{key}"] * 3)
-        async with await q._write() as tx:     # the "live" holder died too
+        async with await q._write() as tx:     # "c-exp" died, and the "live" holder too: their leases run out
             await tx.execute("UPDATE platform.queue_deliveries SET locked_until = now() - interval '1 second' WHERE group_id=$1 AND status='claimed'", group)
         seen = []
         for _ in range(200):
