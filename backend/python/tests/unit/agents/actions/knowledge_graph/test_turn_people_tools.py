@@ -43,7 +43,7 @@ from app.agents.actions.knowledge_graph.ops.fetch import execute_fetch_record
 from app.agents.actions.knowledge_graph.ops.people_args import PeopleArgs
 from app.agents.actions.knowledge_graph.ops.scope import (
     NODE_NOT_FOUND_MESSAGE,
-    OUTSIDE_FILTERS_MESSAGE,
+    OUTSIDE_PEOPLE_FILTER_MESSAGE,
     ids_outside_scope,
     ids_within_scope,
     list_selected_nodes,
@@ -261,7 +261,7 @@ class TestFetchRecord:
         assert f"content of {DOM_REC}" in str(output.data)
         assert f"content of {ROB_REC}" not in str(output.data)
         # A record the user can read that the turn's people leave out is said to be outside the filters.
-        assert "outside the filters" in str(output.data) and ROB_REC in str(output.data)
+        assert "outside the people filter" in str(output.data) and ROB_REC in str(output.data)
         assert "author" not in str(output.data).lower()
 
     async def test_a_filter_naming_nobody_reads_nothing(self) -> None:
@@ -405,7 +405,7 @@ class TestNavigate:
             "app.agents.actions.knowledge_graph.navigator.GraphNavigator.navigate", new=AsyncMock(return_value=view),
         ):
             ok, text = await KnowledgeGraph(state=state).navigate(node_id=ROB_REC)
-        assert (ok, text) == (True, OUTSIDE_FILTERS_MESSAGE)
+        assert (ok, text) == (True, OUTSIDE_PEOPLE_FILTER_MESSAGE)
 
 
 class TestNavigateAndLookupTextKeepToThePeople:
@@ -485,7 +485,7 @@ class TestNavigateById:
             return await KnowledgeGraph(state=state).navigate(node_id=node_id)
 
     async def test_a_record_outside_the_people_is_refused_before_listing(self) -> None:
-        assert await self._open(DOMINIC, ROB_REC) == (True, OUTSIDE_FILTERS_MESSAGE)
+        assert await self._open(DOMINIC, ROB_REC) == (True, OUTSIDE_PEOPLE_FILTER_MESSAGE)
 
     async def test_a_record_the_user_cannot_open_reads_as_not_found(self) -> None:
         state = _kg_state(DOMINIC)
@@ -505,7 +505,7 @@ class TestNavigateById:
         ):
             ok, text = await KnowledgeGraph(state=state).navigate(node_id="OPS-12")
         # The person can open it, so the answer is the one a read by id gets; it still names nothing.
-        assert (ok, text) == (True, OUTSIDE_FILTERS_MESSAGE)
+        assert (ok, text) == (True, OUTSIDE_PEOPLE_FILTER_MESSAGE)
         assert ROB_REC not in text and "runbook" not in text
 
 

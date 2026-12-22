@@ -80,7 +80,7 @@ from .ops.record_query import work_guide as _record_work_guide
 from .ops.results import result_text, search_result_summary
 from .ops.scope import (
     NODE_NOT_FOUND_MESSAGE,
-    OUTSIDE_FILTERS_MESSAGE,
+    OUTSIDE_FILTERS_MESSAGES,
     _has_selection,
     browsable_app_ids,
     ids_by_turn_dates,
@@ -88,6 +88,7 @@ from .ops.scope import (
     ids_refused_by_turn_filters,
     ids_within_scope,
     navigation_nameable_ids,
+    outside_filters_message,
     resolve_scope,
     selection_browse_refusal,
     turn_dates_of,
@@ -660,7 +661,7 @@ class KnowledgeGraph:
                             state, graph_provider, user_key, org_id, [match.id for match in result.matches],
                         )
                         if refused:
-                            return True, OUTSIDE_FILTERS_MESSAGE
+                            return True, outside_filters_message(state)
                     if (
                         connection_sources_of(state.get("filters")) is not None
                         or turn_people_clauses(state) is not None
@@ -672,7 +673,7 @@ class KnowledgeGraph:
 
         refusal = await selection_browse_refusal(state, graph_provider, user_key, org_id, node_id)
         if refusal:
-            return refusal == OUTSIDE_FILTERS_MESSAGE, refusal
+            return refusal in OUTSIDE_FILTERS_MESSAGES, refusal
 
         navigator = GraphNavigator(
             graph_provider=graph_provider,
@@ -735,7 +736,7 @@ class KnowledgeGraph:
                 # The turn's people and dates hold for the node opened too. The listing opened it as the reader; the
                 # person the run acts for may not open it, and then it reads as not there.
                 refused = await ids_refused_by_turn_filters(state, graph_provider, user_key, org_id, current)
-                return (True, OUTSIDE_FILTERS_MESSAGE) if refused else (False, NODE_NOT_FOUND_MESSAGE)
+                return (True, outside_filters_message(state)) if refused else (False, NODE_NOT_FOUND_MESSAGE)
             if turn_people_clauses(state) is not None and view.pagination is not None:
                 # shortcut: the people are applied to the page the listing read (at most 200 rows, page numbers up to
                 # 50), not pushed into get_nodes, so its totals and positions count records outside them. They are not
@@ -965,7 +966,7 @@ class KnowledgeGraph:
         )
         text, emitted = render_lookup_result_with_ids(result, record_id_shortener, cite_refs)
         if outside_filters:
-            text = "\n".join([*filter(None, [text]), *(f"{ident}: {OUTSIDE_FILTERS_MESSAGE}" for ident in outside_filters)])
+            text = "\n".join([*filter(None, [text]), *(f"{ident}: {outside_filters_message(state)}" for ident in outside_filters)])
         remember_record_ids(
             state,
             emitted,
