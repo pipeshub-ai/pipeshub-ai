@@ -6728,6 +6728,55 @@ class TestOnMessageAbandoned:
         else:
             handler._trigger_next_queued_duplicate.assert_not_awaited()
 
+    @pytest.mark.parametrize(("held", "marked"), [(True, False), (False, True)])
+    @pytest.mark.asyncio
+    async def test_a_queued_record_another_delivery_holds_is_left_to_it(self, held, marked) -> None:
+        """A QUEUED record can already be the next delivery's (a dead-lettered PostgreSQL row lets it run, and it writes
+        IN_PROGRESS only after its download): held, it is left alone; free, the lease is taken for the write and given
+        back."""
+        handler = _make_handler()
+        gp = handler.event_processor.graph_provider
+        gp.get_document = AsyncMock(return_value={"_key": "r1", "indexingStatus": ProgressStatus.QUEUED.value})
+        gp.update_node = AsyncMock(return_value=True)
+        gp.write_attempt_start = attempt_start_via(gp)
+        gp.compare_and_set_indexing_status = AsyncMock(return_value=["r1"])
+        handler._trigger_next_queued_duplicate = AsyncMock()
+        handler.record_leases = MagicMock(
+            bound=True, claim=AsyncMock(return_value=None if held else "mine-1"), release=AsyncMock()
+        )
+
+        await handler.on_message_abandoned(self._message(), reason="download stalled: handed back 201 times", attempts=1)
+
+        assert gp.compare_and_set_indexing_status.await_count == (1 if marked else 0)
+        if marked:
+            handler.record_leases.release.assert_awaited_once_with("r1", "mine-1")
+        else:
+            handler._trigger_next_queued_duplicate.assert_not_awaited()
+            handler.record_leases.release.assert_not_awaited()
+
+    @pytest.mark.parametrize("step_that_fails", ["status_write", "intent_clear"])
+    @pytest.mark.asyncio
+    async def test_the_next_queued_copy_gets_its_turn_even_when_a_step_after_the_swap_fails(self, step_that_fails) -> None:
+        """Once the swap to FAILED is made the record is terminal: a status write that wrote nothing, or an intent clear
+        that raised, must not leave its copies parked until the stranded-record sweep."""
+        handler = _make_handler()
+        gp = handler.event_processor.graph_provider
+        gp.get_document = AsyncMock(
+            return_value={"_key": "r1", "indexingStatus": ProgressStatus.QUEUED.value, "virtualRecordId": "v1"}
+        )
+        gp.update_node = AsyncMock(return_value=step_that_fails != "status_write")
+        gp.write_attempt_start = attempt_start_via(gp)
+        gp.compare_and_set_indexing_status = AsyncMock(return_value=["r1"])
+        handler._trigger_next_queued_duplicate = AsyncMock()
+        if step_that_fails == "intent_clear":
+            handler._clear_intent = AsyncMock(side_effect=ConnectionError("store restarting"))
+        else:
+            handler._RecordEventHandler__update_document_status = AsyncMock(return_value=None)
+
+        await handler.on_message_abandoned(self._message(), reason="download stalled: handed back 201 times", attempts=1)
+
+        handler._trigger_next_queued_duplicate.assert_awaited_once_with("r1", "v1")
+
     @pytest.mark.asyncio
     async def test_a_record_never_admitted_says_the_server_was_busy_not_that_it_failed(self) -> None:
         from app.services.messaging.consumer_concurrency import (

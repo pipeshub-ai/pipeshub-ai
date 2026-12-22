@@ -931,10 +931,12 @@ class PgMessagingConsumer(IMessagingConsumer):
     async def _abandon(
         self, d: Delivery, parsed: StreamMessage | None, reason: str, *, claim_first: bool = False, user_reason: str | None = None
     ) -> None:
-        _note_settled("dead_letter")
+        # Settled as a dead letter only once the write is made: a write that raised or lost the claim settled nothing.
         if claim_first:
             with _queue_write("dead_letter_failed"):
                 dead = await self.queue.dead(self.config.group_id, d, reason)
+            if dead:
+                _note_settled("dead_letter")
             if not dead:
                 timing.note(disposition="retry", reason="claim_lost")
                 self._handback_log["claim_lost"] = self._handback_log.get("claim_lost", 0) + 1
@@ -956,6 +958,8 @@ class PgMessagingConsumer(IMessagingConsumer):
         )
         with _queue_write("dead_letter_failed"):
             dead = await self.queue.dead(self.config.group_id, d, reason)
+        if dead:
+            _note_settled("dead_letter")
         # A newer claim of the row (this one expired) is not this delivery's to settle; in a record's run its index.end says it.
         if not timing.note(**({"disposition": "dead_letter"} if dead else {"disposition": "retry", "reason": "claim_lost"})):
             # An expected outcome was logged once at INFO when the handler raised it.

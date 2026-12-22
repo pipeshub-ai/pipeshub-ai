@@ -545,7 +545,7 @@ async def test_a_body_in_memory_is_held_to_the_overall_limit_after_its_last_writ
     held: dict[str, float] = {}
     read_spooled = api_call._read_spooled
 
-    async def with_a_deadline_ahead(*args, deadline=None, **kwargs):  # noqa: ANN002, ANN003, ANN202
+    async def with_a_deadline_ahead(*args, deadline=None, **kwargs):  # noqa: ANN202
         held["deadline"] = asyncio.get_running_loop().time() + 1.0  # the body is local and arrives at once: within it
         return await read_spooled(*args, deadline=held["deadline"], **kwargs)
 

@@ -763,6 +763,7 @@ class RecordEventHandler(BaseEventService):
             return
 
         claim: str | None = None
+        failed_set = False  # the swap to FAILED was made: the record's queued copies are due their turn
         try:
             record = await self.event_processor.graph_provider.get_document(
                 record_id,
@@ -798,7 +799,21 @@ class RecordEventHandler(BaseEventService):
             # finish it, and the stale scan would hand it back with a fresh retry budget, for ever.
             if current_status in self._IN_FLIGHT_STATUSES:
                 claim = await self._claim_if_orphaned(record_id)
-            orphaned = claim is not None
+            elif current_status == ProgressStatus.QUEUED.value and self.record_leases is not None and self.record_leases.bound:
+                # A QUEUED record can already be another delivery's (a PostgreSQL row dead-lettered on its claim lets the
+                # record's next message run, and it writes IN_PROGRESS only after its download): held, it is not ours to fail.
+                claim = await self._claim_if_orphaned(record_id)
+                if claim is None:
+                    self.logger.log(
+                        logging.DEBUG if quiet else logging.INFO,
+                        "Discarded message for record %s after %d attempt(s); another delivery holds it, leaving it "
+                        "QUEUED: %s",
+                        record_id,
+                        attempts,
+                        reason,
+                    )
+                    return
+            orphaned = claim is not None and current_status in self._IN_FLIGHT_STATUSES
             if (
                 message.eventType == EventTypes.UPDATE_RECORD.value
                 and current_status == ProgressStatus.COMPLETED.value
@@ -843,6 +858,7 @@ class RecordEventHandler(BaseEventService):
                 )
                 return
 
+            failed_set = True
             # The record is ours now (nothing else can swap out of FAILED), so
             # fill in the remaining fields through the usual writer, which also
             # preserves a completed extraction and mirrors parsingStatus.
@@ -877,9 +893,6 @@ class RecordEventHandler(BaseEventService):
             # FAILED is terminal, so this may have been the repo's last file:
             # without asking here, the repo waits for an unrelated change.
             await self._request_code_edge_build_if_repo_drained(record_id, record)
-            # Its queued copies were parked behind it, whether it was in flight or handed back QUEUED (a hand-back that
-            # reached the backstop): FAILED is terminal, so the next one gets its turn.
-            await self._trigger_next_queued_duplicate(record_id, record.get("virtualRecordId"))
         except Exception as e:
             self.logger.error(
                 "Error while marking record %s FAILED after its message was "
@@ -890,6 +903,11 @@ class RecordEventHandler(BaseEventService):
                 exc_info=True,
             )
         finally:
+            if failed_set:
+                # Its queued copies were parked behind it, whether it was in flight or handed back QUEUED (a hand-back
+                # that reached the backstop): FAILED is terminal, so the next one gets its turn, even when a step after
+                # the swap failed. It handles its own failures.
+                await self._trigger_next_queued_duplicate(record_id, record.get("virtualRecordId"))
             if claim is not None and self.record_leases is not None:
                 await self.record_leases.release(record_id, claim)
 

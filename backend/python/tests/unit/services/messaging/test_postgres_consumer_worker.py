@@ -313,6 +313,31 @@ async def test_a_stall_given_up_at_the_backstop_is_dead_lettered_on_its_claim_be
         assert consumer.disposition_sink.on_message_abandoned.await_args.kwargs["user_reason"] is not None
 
 
+@pytest.mark.parametrize("claim_first", [True, False])
+@pytest.mark.parametrize("written", [True, False])
+async def test_a_delivery_is_settled_as_a_dead_letter_only_once_the_write_is_made(claim_first: bool, written: bool) -> None:
+    """message.consumed must not say dead_letter for a write that lost the claim (the row is another consumer's)."""
+    import json
+    from unittest.mock import AsyncMock, MagicMock
+
+    from app.services.messaging.postgres import consumer as pg
+    from app.services.messaging.postgres.queue import Delivery
+
+    consumer = PgMessagingConsumer(MagicMock(), CFG)
+    consumer.disposition_sink = None
+    consumer.queue = MagicMock(dead=AsyncMock(return_value=written))
+    value = json.dumps({"eventType": "newRecord", "payload": {"recordId": "r1"}})
+    box = ["unsettled"]
+    token = pg._settled.set(box)
+    try:
+        await consumer._abandon(Delivery(topic="t", message_id=1, attempts=1, value=value, key=None), None, "gave up",
+                                claim_first=claim_first)
+    finally:
+        pg._settled.reset(token)
+
+    assert box == (["dead_letter"] if written else ["unsettled"])
+
+
 async def test_a_delivery_whose_record_lease_is_not_renewed_is_cancelled_and_redone() -> None:
     """The heartbeat used to ignore the result of renewing: a delivery whose lease lapsed went on writing."""
     from app.services.messaging.postgres.consumer import RecordHeld
