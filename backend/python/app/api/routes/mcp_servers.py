@@ -2589,7 +2589,7 @@ async def get_instance_tools(request: Request, instance_id: str, *, cached: bool
 async def credential_setter_is_admin(request: Request) -> bool:
     from app.api.routes.toolsets import credential_setter_is_admin as setter_is_admin
 
-    return await setter_is_admin(request)
+    return await setter_is_admin(request, check=_check_user_is_admin)
 
 
 async def _require_mcp_agent_edit_access(agent_key: str, request: Request) -> dict[str, Any]:

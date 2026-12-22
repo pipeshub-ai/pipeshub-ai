@@ -10,6 +10,7 @@ import pytest
 from fastapi import HTTPException
 
 from app.utils.env_flags import CONTROL_PLANE_CREDENTIALS
+from tests.support.agent_admin import caller_administers_the_org
 from tests.support.bound_org import bind_test_org
 
 OAUTH_APP_SAVE_FAILED = "Failed to save the OAuth app. Please try again."
@@ -7290,6 +7291,10 @@ class TestPrepareToolsetAuthConfigFullCoverage:
 
 
 class TestAgentScopedToolsets:
+    @pytest.fixture(autouse=True)
+    def _caller_administers_the_org(self) -> Iterator[AsyncMock]:
+        yield from caller_administers_the_org()
+
     def test_get_agent_auth_path(self) -> None:
         from app.api.routes.toolsets import _get_agent_auth_path
         assert _get_agent_auth_path("inst-1", "agent-1") == "/services/toolsets/inst-1/agent-1"

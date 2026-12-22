@@ -44,6 +44,7 @@ from app.api.routes.mcp_servers import (
     handle_oauth_callback,
     remove_credentials,
 )
+from tests.support.agent_admin import caller_administers_the_org
 from tests.support.bound_org import bind_test_org
 
 
@@ -1975,6 +1976,11 @@ class TestSignInAsksForTheServersScopesAndNamesIt:
 class TestTheSignInStateBelongsToItsInitiator:
     """SEC-13: a state value in the wrong hands can't cancel the sign-in, and an agent's
     sign-in is saved only while the caller can still edit the agent."""
+
+    @pytest.fixture(autouse=True)
+    def _caller_administers_the_org(self) -> Iterator[AsyncMock]:
+        yield from caller_administers_the_org()
+
 
     _helpers = TestHandleOauthCallback()
 

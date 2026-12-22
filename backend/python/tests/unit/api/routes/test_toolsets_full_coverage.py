@@ -10,6 +10,7 @@ from fastapi import HTTPException
 
 from app.utils.env_flags import CONTROL_PLANE_CREDENTIALS
 from app.utils.user_messages import action_failed
+from tests.support.agent_admin import caller_administers_the_org
 from tests.support.bound_org import bind_test_org
 
 
@@ -1294,6 +1295,10 @@ class TestGetInstanceOAuthAuthorizationUrl:
 # handle_toolset_oauth_callback — lines 2301-2429
 # ===================================================================
 class TestHandleToolsetOAuthCallbackFlows:
+    @pytest.fixture(autouse=True)
+    def _caller_administers_the_org(self) -> Iterator[AsyncMock]:
+        yield from caller_administers_the_org()
+
 
     @pytest.fixture(autouse=True)
     def jira_setup_check(self) -> Iterator[MagicMock]:
@@ -2011,6 +2016,10 @@ class TestResolveAgentMalformedUser:
 # Agent credential endpoints — lines 3100-3102, 3137-3139, 3163-3170
 # ===================================================================
 class TestAgentCredentialEndpointErrors:
+    @pytest.fixture(autouse=True)
+    def _caller_administers_the_org(self) -> Iterator[AsyncMock]:
+        yield from caller_administers_the_org()
+
 
     @pytest.mark.asyncio
     async def test_authenticate_agent_set_config_failure(self):

@@ -11,7 +11,7 @@ from __future__ import annotations
 
 import importlib
 import json
-from typing import Any
+from typing import TYPE_CHECKING, Any
 from unittest.mock import AsyncMock, MagicMock, patch
 
 import pytest
@@ -25,7 +25,11 @@ from app.api.routes import toolsets
 from app.modules.agents.service import agent_service as service_module
 from app.modules.agents.service.agent_service import AgentService
 from app.modules.agents.service.models import AgentActor, AgentPatch
+from tests.support.bound_org import bind_test_org
 from tests.support.config_service import FakeConfigurationService
+
+if TYPE_CHECKING:
+    from collections.abc import Iterator
 
 
 def _confirmations() -> Any:  # noqa: ANN401
@@ -232,3 +236,9 @@ class TestConfirmingAnAgent:
             with pytest.raises(HTTPException) as caught:
                 await toolsets.list_agents_awaiting_confirmation(_request(_config()))
         assert caught.value.status_code == 403
+
+
+@pytest.fixture(autouse=True)
+def _bound_org() -> Iterator[str]:
+    """The auth middleware binds the verified token's org; these tests call the route functions directly."""
+    yield from bind_test_org(ORG)

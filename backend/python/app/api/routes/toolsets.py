@@ -3791,17 +3791,20 @@ async def _require_agent_edit_access(
 _SETTER_IS_ADMIN = "agent_credential_setter_is_admin"
 
 
-async def credential_setter_is_admin(request: Request) -> bool:
+async def credential_setter_is_admin(
+    request: Request, check: Callable[[str, Request, ConfigurationService], Awaitable[bool]] | None = None,
+) -> bool:
     """Whether the caller saving a service account agent's credential administers the org: the live role, read
     once per request. Stored on the credential as ``setByAdmin``, so a record says who set it, not which build
-    saved it. A role that cannot be read raises (``check_user_is_admin``)."""
+    saved it. A role that cannot be read raises (``check_user_is_admin``). ``check`` is the calling route
+    module's own admin check."""
     known = getattr(request.state, _SETTER_IS_ADMIN, None)
     if isinstance(known, bool):
         return known
     config_service = getattr(request.app.state, "config_service", None)
     if config_service is None:
         return False
-    is_admin = bool(await _check_user_is_admin(_get_user_context(request)["user_id"], request, config_service))
+    is_admin = bool(await (check or _check_user_is_admin)(_get_user_context(request)["user_id"], request, config_service))
     setattr(request.state, _SETTER_IS_ADMIN, is_admin)
     return is_admin
 
@@ -3883,7 +3886,7 @@ async def get_agent_tool_confirmation(agent_key: str, request: Request) -> dict[
     config_service = request.app.state.config_service
     try:
         confirmation = (
-            await agent_tool_confirmation.read_confirmation(config_service, _get_user_context(request)["org_id"], agent_key)
+            await agent_tool_confirmation.read_confirmation(config_service, current_org_id(), agent_key)
             if agent.get("isServiceAccount") else None
         )
     except Exception as e:
@@ -3912,7 +3915,7 @@ async def confirm_agent_tools(agent_key: str, request: Request) -> dict[str, Any
     user_context = _get_user_context(request)
     try:
         confirmation = await agent_tool_confirmation.confirm(
-            request.app.state.config_service, user_context["org_id"], agent_key, user_context["user_id"], reason="confirm",
+            request.app.state.config_service, current_org_id(), agent_key, user_context["user_id"], reason="confirm",
         )
     except Exception as e:
         raise HTTPException(
@@ -3930,7 +3933,7 @@ async def list_agents_awaiting_confirmation(request: Request) -> dict[str, Any]:
             detail="Only an organization admin can list the agents waiting for confirmation.",
         )
     user_context = _get_user_context(request)
-    org_id = user_context["org_id"]
+    org_id = current_org_id()
     graph_provider = _get_graph_provider(request)
     try:
         user = await get_user_or_503(graph_provider, user_context["user_id"])
