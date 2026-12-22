@@ -21,6 +21,7 @@ from typing import TYPE_CHECKING
 from urllib.parse import urlsplit
 
 import httpx  # type: ignore
+from httpx._utils import get_environment_proxies  # type: ignore
 from requests.adapters import HTTPAdapter
 
 from app.utils.logging_fields import log_event
@@ -140,8 +141,13 @@ class ReadOnlyGuard:
         return _ReadOnlyTransport(self, inner or httpx.AsyncHTTPTransport())
 
     def httpx_client(self, **kwargs: object) -> httpx.AsyncClient:
-        """An ``httpx.AsyncClient`` whose every request passes this guard."""
-        return httpx.AsyncClient(transport=self.httpx_transport(), **kwargs)  # type: ignore[arg-type]
+        """An ``httpx.AsyncClient`` whose every request passes this guard, by its pool or by the proxy the environment
+        names (HTTPS_PROXY, NO_PROXY): httpx reads those only when it builds the transport itself, so the proxy
+        transports are built here, each behind the guard."""
+        proxies = get_environment_proxies() if kwargs.get("trust_env", True) else {}
+        mounts = {pattern: None if url is None else self.httpx_transport(httpx.AsyncHTTPTransport(proxy=url))
+                  for pattern, url in proxies.items()}
+        return httpx.AsyncClient(transport=self.httpx_transport(), mounts=mounts, **kwargs)  # type: ignore[arg-type]
 
     def requests_adapter(self, inner: HTTPAdapter | None = None) -> HTTPAdapter:
         """A requests adapter that checks each request, then sends it through ``inner`` (a new pool by default)."""

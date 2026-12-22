@@ -81,7 +81,8 @@ async def assert_every_client_refuses_writes(
     for client in [c for c in census.httpx_clients if not sign_in(c)]:
         for method, url in writes:
             request = httpx.Request(method, url)
-            transport = client._transport  # its own transport: a closed client still shows how it would send
+            # The transport it would pick for this URL (its pool, a mount, a proxy); a closed client still shows it.
+            transport = client._transport_for_url(request.url)
             with pytest.raises(SourceWriteRefused):
                 if isinstance(client, httpx.AsyncClient):
                     await transport.handle_async_request(request)  # type: ignore[union-attr]

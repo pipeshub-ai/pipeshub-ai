@@ -41,11 +41,13 @@ from app.sources.client.box.box import (
 )
 from app.sources.client.http.read_only import (
     ReadOnlyGuard,
+    _ReadOnlyTransport,
     SourceWriteRefused,
     reads_only,
 )
 from app.sources.client.microsoft.send_safe_middleware import credential_graph_adapter
 from app.sources.external.box.box import BoxDataSource
+from tests.support.log_capture import assert_not_logged_mock
 from tests.support.read_only_census import (
     ClientCensus,
     assert_every_client_refuses_writes,
@@ -334,8 +336,8 @@ class TestReadsStillGoOut:
     def test_a_refusal_logs_no_query(self, guard) -> None:
         with pytest.raises(SourceWriteRefused):
             guard.check("DELETE", "https://api.box.com/2.0/files/1?sig=secret")
-        assert guard.logger.log.called
-        assert "secret" not in str(guard.logger.log.call_args) + str(guard.refused)
+        assert_not_logged_mock(guard.logger, "secret")
+        assert "secret" not in str(guard.refused)
 
     def test_an_operation_fails_only_for_a_refusal_made_while_it_ran(self, guard) -> None:
         with pytest.raises(SourceWriteRefused):
@@ -410,6 +412,13 @@ class TestTheCensusFindsEveryUnguardedClient:
         with pytest.raises(AssertionError):
             await assert_every_client_refuses_writes(census, monkeypatch)
 
+    async def test_a_guarded_client_with_an_unguarded_mount(self, guard, monkeypatch: pytest.MonkeyPatch) -> None:
+        census = ClientCensus().watch(monkeypatch)
+        httpx.AsyncClient(transport=guard.httpx_transport(),
+                          mounts={"https://graph.microsoft.com": httpx.AsyncHTTPTransport()})
+        with pytest.raises((AssertionError, pytest.fail.Exception)):
+            await assert_every_client_refuses_writes(census, monkeypatch)
+
     async def test_the_guarded_clients_pass(self, guard, monkeypatch: pytest.MonkeyPatch) -> None:
         census = ClientCensus().watch(monkeypatch)
         credential_graph_adapter(_Credential(), read_only=guard)  # type: ignore[arg-type]
@@ -419,3 +428,29 @@ class TestTheCensusFindsEveryUnguardedClient:
             BoxCCGConfig(client_id="c", client_secret="s", enterprise_id="1", read_only=guard))
         await client.get_client().create_client()
         assert await assert_every_client_refuses_writes(census, monkeypatch) >= 4
+
+
+class TestTheGuardedClientKeepsTheEnvironmentProxy:
+    """httpx ignores HTTPS_PROXY when it is given a transport: the guarded client must still route through the proxy,
+    with the guard in front of the proxy's transport too."""
+
+    async def test_a_proxied_request_goes_through_a_guarded_proxy_transport(
+        self, guard, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        monkeypatch.setenv("HTTPS_PROXY", "http://proxy.example:3128")
+        monkeypatch.setenv("NO_PROXY", "internal.example")
+        url = httpx.URL("https://contoso.sharepoint.com/_api/web/lists")
+        async with guard.httpx_client() as client:
+            transport = client._transport_for_url(url)
+            assert isinstance(transport, _ReadOnlyTransport)
+            assert transport._inner is not client._transport._inner  # the proxy's transport, not the direct pool
+            with pytest.raises(SourceWriteRefused):
+                await transport.handle_async_request(httpx.Request("POST", url))
+            assert client._transport_for_url(httpx.URL("https://internal.example/x")) is client._transport
+
+    async def test_without_a_proxy_it_uses_its_guarded_pool(self, guard, monkeypatch: pytest.MonkeyPatch) -> None:
+        for name in ("HTTPS_PROXY", "https_proxy", "HTTP_PROXY", "http_proxy", "ALL_PROXY", "all_proxy"):
+            monkeypatch.delenv(name, raising=False)
+        async with guard.httpx_client() as client:
+            assert client._transport_for_url(httpx.URL("https://contoso.sharepoint.com/x")) is client._transport
+            assert isinstance(client._transport, _ReadOnlyTransport)
