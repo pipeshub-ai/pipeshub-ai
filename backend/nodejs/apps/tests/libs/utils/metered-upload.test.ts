@@ -153,14 +153,20 @@ describe('SEC-C-08: metered multipart uploads', () => {
 });
 
 describe('SEC-C-08: one person streams at most two workspace uploads at once', function () {
-  // The test imports the harness composition; cold, in a fresh mocha worker, that alone takes about 10 s.
+  let Container: typeof import('inversify').Container;
+  let composition: typeof import('../../../src/modules/agent-harness/composition');
+  let routes: typeof import('../../../src/modules/agent-harness/transport/session-routes');
+  // The harness composition, imported cold in a fresh mocha worker, took about 10 s, and more than the test's whole 20 s
+  // on a busy runner: it is imported here, under its own limit, so the test's limit times only the uploads.
+  before(async function () {
+    this.timeout(120_000);
+    ({ Container } = await import('inversify'));
+    composition = await import('../../../src/modules/agent-harness/composition');
+    routes = await import('../../../src/modules/agent-harness/transport/session-routes');
+  });
   this.timeout(20_000);
   it('a third upload while two are still arriving is refused with a plain 429; the first two finish', async () => {
-    const { Container } = await import('inversify');
-    const composition = await import('../../../src/modules/agent-harness/composition');
-    const { createChatHarnessSessionRouter, UPLOADS_IN_FLIGHT_PER_PERSON } = await import(
-      '../../../src/modules/agent-harness/transport/session-routes'
-    );
+    const { createChatHarnessSessionRouter, UPLOADS_IN_FLIGHT_PER_PERSON } = routes;
     const container = new Container();
     container.bind('AuthMiddleware').toConstantValue({
       authenticate: (req: { user?: unknown }, _res: unknown, next: () => void) => {
