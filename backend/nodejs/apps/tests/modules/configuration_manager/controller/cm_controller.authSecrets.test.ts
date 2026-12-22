@@ -1,3 +1,4 @@
+import { casViaSet } from '../../../helpers/mock-kv-store';
 import 'reflect-metadata'
 import { expect } from 'chai'
 import sinon from 'sinon'
@@ -27,6 +28,7 @@ function store(stored: Record<string, unknown> | null): any {
   return {
     get: sinon.stub().resolves(stored ? `encrypted:${JSON.stringify(stored)}` : null),
     set: sinon.stub().resolves(),
+    compareAndSet: casViaSet(),
   }
 }
 
@@ -151,13 +153,14 @@ describe('sign-in provider secrets', () => {
           values[path] ? `encrypted:${JSON.stringify(values[path])}` : null,
         ),
         set: sinon.stub().resolves(),
+        compareAndSet: casViaSet(),
       }
     }
 
     it('serves the Azure AD settings while Microsoft has none', async () => {
       const res = response()
       const kvs = storeByPath({ [configPaths.auth.azureAD]: { clientId: 'az-id', tenantId: 't' } })
-      await getMicrosoftAuthConfig(kvs, false)(request(), res, sinon.stub())
+      await getMicrosoftAuthConfig(kvs, false)(request(), res, sinon.stub() as any)
       expect(res.json.firstCall.args[0]).to.deep.equal({ clientId: 'az-id', tenantId: 't' })
     })
 
@@ -167,7 +170,7 @@ describe('sign-in provider secrets', () => {
         [configPaths.auth.microsoft]: { tenantId: 'common' },
         [configPaths.auth.azureAD]: { clientId: 'az-id', tenantId: 't' },
       })
-      await getMicrosoftAuthConfig(kvs, false)(request(), res, sinon.stub())
+      await getMicrosoftAuthConfig(kvs, false)(request(), res, sinon.stub() as any)
       expect(res.json.firstCall.args[0]).to.include({ clientId: 'az-id' })
     })
 
@@ -177,24 +180,25 @@ describe('sign-in provider secrets', () => {
         [configPaths.auth.microsoft]: { clientId: 'ms-id', tenantId: 't' },
         [configPaths.auth.azureAD]: { clientId: 'az-id', tenantId: 't' },
       })
-      await getMicrosoftAuthConfig(kvs, false)(request(), res, sinon.stub())
+      await getMicrosoftAuthConfig(kvs, false)(request(), res, sinon.stub() as any)
       expect(res.json.firstCall.args[0]).to.include({ clientId: 'ms-id' })
       expect(kvs.get.calledWith(configPaths.auth.azureAD)).to.equal(false)
     })
 
     it('answers an empty object when neither is set up', async () => {
       const res = response()
-      await getMicrosoftAuthConfig(storeByPath({}), false)(request(), res, sinon.stub())
+      await getMicrosoftAuthConfig(storeByPath({}), false)(request(), res, sinon.stub() as any)
       expect(res.json.firstCall.args[0]).to.deep.equal({})
     })
 
-    it('saves typed values over a stored record that cannot be decrypted', async () => {
-      const kvs = { get: sinon.stub().rejects(new Error('cannot decrypt')), set: sinon.stub().resolves() }
+    it('reads no stored record to restore typed values, and still writes nothing over one it cannot read', async () => {
+      const kvs = { get: sinon.stub().rejects(new Error('cannot decrypt')), set: sinon.stub().resolves(), compareAndSet: casViaSet() }
       const next = sinon.stub()
       await setMicrosoftAuthConfig(kvs as any)(request({}, { clientId: 'new-id', tenantId: 'new-tenant' }), response(), next)
-      expect(next.called, String(next.firstCall?.args[0])).to.equal(false)
-      expect(kvs.set.firstCall.args[0]).to.equal(configPaths.auth.microsoft)
-      expect(written(kvs)).to.include({ clientId: 'new-id', tenantId: 'new-tenant' })
+      // The write compares against what is stored: a record that cannot be read is replaced only by the explicit recovery.
+      expect(next.calledOnce).to.equal(true)
+      expect(kvs.get.alwaysCalledWith(configPaths.auth.microsoft)).to.equal(true)
+      expect(kvs.set.called).to.equal(false)
     })
   })
 })

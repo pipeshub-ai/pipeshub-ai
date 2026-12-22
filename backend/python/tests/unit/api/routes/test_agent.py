@@ -2763,6 +2763,47 @@ class TestDeleteAgent:
                 "a1", "k1", "o1", transaction="txn-1"
             )
 
+    @pytest.mark.asyncio
+    async def test_names_who_it_was_shared_with_read_before_the_delete(self) -> None:
+        import json
+
+        from app.api.routes.agent import delete_agent
+
+        services = self._services({"name": "Helper"})
+        graph = services["graph_provider"]
+        order: list[str] = []
+        graph.get_edges_to_node = AsyncMock(side_effect=lambda *_a, **_k: order.append("read") or [
+            {"_from": "users/k1"}, {"_from": "users/k2"}, {"from_collection": "teams", "from_id": "t1"},
+        ])
+        graph.get_document = AsyncMock(side_effect=lambda key, _c: {"userId": f"user-{key}"})
+        graph.delete_agent = AsyncMock(side_effect=lambda *_a, **_k: order.append("delete") or True)
+
+        with patch("app.api.routes.agent.get_services", new_callable=AsyncMock, return_value=services), \
+             patch("app.api.routes.agent._get_user_context", return_value={"userId": "u1", "orgId": "o1"}), \
+             patch("app.api.routes.agent._get_user_document", new_callable=AsyncMock, return_value={"email": "a@b.com", "_key": "k1"}):
+            body = json.loads((await delete_agent(MagicMock(), "a1")).body)
+
+        assert (body["notifyUsers"], body["notifyTeams"], body["name"]) == (["user-k1", "user-k2"], ["t1"], "Helper")
+        assert order == ["read", "delete"]
+
+    @pytest.mark.asyncio
+    async def test_still_deletes_when_who_it_was_shared_with_cannot_be_read(self) -> None:
+        import json
+
+        from app.api.routes.agent import delete_agent
+
+        services = self._services({"name": "Helper"})
+        services["graph_provider"].get_edges_to_node = AsyncMock(side_effect=RuntimeError("store down"))
+
+        with patch("app.api.routes.agent.get_services", new_callable=AsyncMock, return_value=services), \
+             patch("app.api.routes.agent._get_user_context", return_value={"userId": "u1", "orgId": "o1"}), \
+             patch("app.api.routes.agent._get_user_document", new_callable=AsyncMock, return_value={"email": "a@b.com", "_key": "k1"}):
+            response = await delete_agent(MagicMock(), "a1")
+
+        assert response.status_code == 200
+        assert "notifyUsers" not in json.loads(response.body)
+        services["graph_provider"].delete_agent.assert_awaited_once()
+
     @staticmethod
     def _services(agent: dict) -> dict:
         services = {"graph_provider": AsyncMock(), "logger": MagicMock(), "config_service": resolver_ready(MagicMock())}
