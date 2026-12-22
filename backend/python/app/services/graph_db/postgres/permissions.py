@@ -975,6 +975,12 @@ class PermissionsMixin(PgBase):
                                     op="get_accessible_virtual_record_ids")
             return {}
 
+    async def _app_members_need_no_check(self, org_id: str, connector_id: str) -> bool:
+        """Whether a record of this connector that the read admits as a set (a member of an app that opens everything, a record the walk
+        down from its app reaches) is admitted as read, without asking the access check. Extension point: a subclass may require every
+        candidate of a connector to be checked."""
+        return True
+
     async def get_accessible_virtual_record_copies(self, user_id: str, org_id: str, filters: dict[str, list[str]] | None = None,
                                                    time_range: dict[str, int] | None = None, *, exclude_app_ids: frozenset[str] = frozenset()) -> dict[str, tuple[str, ...]]:
         """See ``IGraphDBProvider.get_accessible_virtual_record_copies``: the records ``get_accessible_virtual_record_ids`` reads and decides,
@@ -1094,7 +1100,10 @@ class PermissionsMixin(PgBase):
         kept, below, members = await self._db.run(candidates, isolation="repeatable_read", custom_plan=True, jobs=current_or_system().kind == "system")
         # What the arms of the access check admit in a set (a member of a collection or of an app that opens everything; a record the walk down from
         # its own app takes) is admitted here; the rest, which only a grant, a declared group or a seed can open, is checked one chunk at a time.
-        ok = {c["id"] for c in kept if c["plain"] and ((c["id"], c["app"]) in members or c["id"] in below.get(c["app"], ()))}
+        # An app whose records must each be checked (``_app_members_need_no_check``) has none admitted in a set.
+        trusted = {a for a in {c["app"] for c in kept} if await self._app_members_need_no_check(org_id, a)}
+        ok = {c["id"] for c in kept if c["app"] in trusted and c["plain"]
+              and ((c["id"], c["app"]) in members or c["id"] in below.get(c["app"], ()))}
         left = [c for c in kept if c["id"] not in ok]
         for i in range(0, len(left), _CHECK_CHUNK):
             rows = await self._kh_v3_accessible_rows(user_key, org_id, [c["id"] for c in left[i:i + _CHECK_CHUNK]], [], access=access, transaction=None)
