@@ -250,6 +250,31 @@ async def test_a_failed_batch_whose_requeue_also_fails_still_lets_the_walk_go_on
     assert connector.reindex_records.await_count == 2
 
 
+async def test_a_superseded_batch_whose_requeue_fails_lets_the_walk_go_on_and_fails_the_run() -> None:
+    from app.connectors.services.event_service import ReindexBatchesFailed
+
+    graph = AsyncMock(get_document=AsyncMock(side_effect=[{**IDLE, "status": AppStatus.SYNCING.value}, IDLE]))
+    graph.get_records_by_status = AsyncMock(side_effect=[[_record(f"a{i}") for i in range(100)], [_record("b0")]])
+    cause = ConnectionError("store down")
+    graph.get_typed_records_batch = AsyncMock(side_effect=cause)
+    refused, _, _ = _processor(unchanged=True)
+    seen: list[str] = []
+
+    async def reindex_records(records: list) -> None:
+        seen.append(records[0].id)
+        if records[0].id == "a0":
+            await _write(refused)
+
+    service = SimpleNamespace(graph_provider=graph, logger=MagicMock())
+    with pytest.raises(ReindexBatchesFailed) as raised:
+        await EventService._reindex_batches(
+            service, SimpleNamespace(reindex_records=reindex_records, data_entities_processor=MagicMock()),
+            "drive", "c5", "o1", None, None, 0, None, ["FAILED"],
+        )
+    assert seen == ["a0", "b0"]
+    assert raised.value.failed_batches == 1 and raised.value.__cause__ is cause
+
+
 @pytest.mark.parametrize("superseded", [False, True])
 async def test_a_record_the_connector_withheld_is_not_requeued_by_the_batch_recovery(superseded: bool) -> None:
     """A record the connector left NOT_STARTED on purpose (GitHub: an issue that moved) stays unqueued this round,

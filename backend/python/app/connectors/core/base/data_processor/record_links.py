@@ -184,7 +184,7 @@ def _walk_text(body: object, texts: list[str], urls: list[str], depth: int = 0) 
 # their label and delimiter scans are what makes a run of "[" or "![" cost quadratic time. Without them the scan is
 # linear, so one long body cannot stall the event loop this runs on. Autolinks stay on: "<" bounds their scan, and an
 # autolink outranks a code span that starts inside it ("<https://x/a`b`c>" is one address). Reference definitions are
-# read, so a reference link can close the labels around it; markdown_prose keeps their addresses.
+# read, so a reference link can close the labels around it; markdown_prose keeps the addresses of those a link uses.
 class _SourceLinkText(MarkdownIt):
     """An autolink's text and a definition's address are as written: the stock ones are percent-decoded or -encoded
     ("spec%20v2" reads as "spec v2"), which would cut or change the address mentions_in reads."""
@@ -309,10 +309,19 @@ def _reference_end(state: StateInline, start: int, pos: int) -> int | None:
         if label.end() < end and src[label.end()] == "]":
             after = label.end() + 1
             if label.end() > label.start():
-                return after if normalizeReference(label.group()) in references else None
+                return _used_reference(state, normalizeReference(label.group()), after)
     if not _REFERENCE_LABEL.fullmatch(src, start, pos):
         return None
-    return after if normalizeReference(src[start:pos]) in references else None
+    return _used_reference(state, normalizeReference(src[start:pos]), after)
+
+
+def _used_reference(state: StateInline, key: str, after: int) -> int | None:
+    """``after`` when ``key`` names a definition, which is then noted as used: only the addresses of definitions a link
+    uses are rendered, so markdown_prose keeps no other."""
+    if key not in state.env["references"]:
+        return None
+    state.env.setdefault("_used_references", set()).add(key)
+    return after
 
 
 def _link_destination(state: StateInline, silent: bool) -> bool:  # noqa: FBT001 - markdown-it calls a rule so
@@ -335,14 +344,16 @@ def _link_destination(state: StateInline, silent: bool) -> bool:  # noqa: FBT001
     if src.startswith("](", pos):
         tail_end, read_to = _link_tail_end(src, pos, state.posMax)
         scan.budget -= read_to - pos
-    if tail_end is None:
+    reference = tail_end is None
+    if reference:
         # As CommonMark does, a "]" with no inline tail closes a reference link if its label names a definition.
         tail_end = _reference_end(state, start, pos)
         if tail_end is None:
             return False
     if not image:
         scan.inactive_below = len(scan.images)
-    state.pending += src[pos:tail_end]
+    # A reference link's "[ref]" renders as nothing, so it is not prose: only an inline tail's address is kept.
+    state.pending += "]" if reference else src[pos:tail_end]
     state.pos = tail_end
     return True
 
@@ -537,8 +548,10 @@ def markdown_prose(text: str) -> str:
             parts.append(_without_comments(token.content))
     # A reference definition renders as nothing, but the links that use it point at its address.
     references = env.get("references")
+    used = env.get("_used_references") or set()
     if isinstance(references, dict):
-        parts.extend(ref["href"] for ref in references.values() if isinstance(ref, dict) and ref.get("href"))
+        parts.extend(ref["href"] for key, ref in references.items()
+                     if key in used and isinstance(ref, dict) and ref.get("href"))
     return "\n".join(parts)
 
 

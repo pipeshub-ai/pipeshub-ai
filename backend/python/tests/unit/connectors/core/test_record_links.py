@@ -469,6 +469,14 @@ class TestMarkdownProse:
         related = mentions_in(markdown_prose("See [spec][1]\n\n[1]: https://docs.example.com/spec%20v2"))
         assert [r.weburl for r in related] == ["https://docs.example.com/spec%20v2"]
 
+    @pytest.mark.parametrize("body", ["[fix][`PROJ-1`]\n\n[`PROJ-1`]: /x", "[fix][PROJ-1]\n\n[proj-1]: /x"])
+    def test_a_reference_links_label_is_not_prose(self, body: str) -> None:
+        assert markdown_prose(body).split() == ["[fix]", "/x"]
+
+    def test_a_definition_no_link_uses_keeps_no_address(self) -> None:
+        body = "See [spec][1]\n\n[1]: https://docs.example.com/a\n[2]: https://docs.example.com/b"
+        assert [r.weburl for r in mentions_in(markdown_prose(body))] == ["https://docs.example.com/a"]
+
     @pytest.mark.parametrize("unit", ["[a]: /x\n", "[a][b] ", "[[a]", "https://", " www.a"])
     def test_definitions_references_and_bare_urls_cost_linear_time(self, unit: str) -> None:
         def cost(chars: int) -> float:

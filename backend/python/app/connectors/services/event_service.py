@@ -1818,22 +1818,27 @@ class EventService:
                         batch_error = error
             if stamp.tripped:
                 self.logger.info(f"A sync of {connector_id} ran during this reindex batch; its newer writes stand over the batch's")
-                # A refused write can stop the connector before it publishes the rest of the batch: what is still
-                # NOT_STARTED is reindexed as stored, which is the sync's newer state.
-                await EventService._requeue_not_started(self, connector, records, withheld)
             elif batch_error is not None:
                 # One batch that fails (a source call, a lookup the connector makes) must not leave every later batch
                 # unvisited. Its records still NOT_STARTED are reindexed as stored, and the run still ends as failed.
                 failed_batches += 1
                 first_error = first_error or batch_error
+            if stamp.tripped or batch_error is not None:
+                # A refused write can stop the connector before it publishes the rest of the batch: what is still
+                # NOT_STARTED is reindexed as stored, which after a sync is the sync's newer state.
                 requeued: int | None = None
                 try:
                     requeued = await EventService._requeue_not_started(self, connector, records, withheld)
                 except Exception as requeue_error:
+                    if batch_error is None:
+                        # Records left NOT_STARTED with no event: the run must not end as complete.
+                        failed_batches += 1
+                        first_error = first_error or requeue_error
                     error_class.log_failure(
                         self.logger, "reindex.batch_requeue_failed", requeue_error, include_error_text=False,
                         connector_id=connector_id, records=len(records),
                     )
+            if batch_error is not None:
                 error_class.log_failure(
                     self.logger, "reindex.batch_failed", batch_error, include_error_text=False,
                     connector_id=connector_id, records=len(records), requeued=requeued,
