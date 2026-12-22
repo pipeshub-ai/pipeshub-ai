@@ -1,5 +1,6 @@
 """The Taskade connector against a fake Taskade API: what a sync writes, what it streams, and how it fails."""
 
+import asyncio
 import logging
 
 import httpx
@@ -441,15 +442,106 @@ class TestStream:
         assert processor.reindexed == [processor.records["p1"]]
         assert "Edited after the sync" in await _body(await connector.stream_record(processor.records["p1"]))
 
+    @pytest.mark.asyncio
+    async def test_a_reindex_asked_for_while_a_sync_reads_the_project_is_read_after_it(
+        self, connector: TaskadeConnector, processor: FakeProcessor, taskade: FakeTaskade, monkeypatch
+    ) -> None:
+        real, ask = taskade.handler, {"next": False}
+
+        async def handler(request: httpx.Request) -> httpx.Response:
+            response = real(request)
+            if ask["next"] and request.url.path.endswith("/projects/p1/tasks/t4/note"):
+                ask["next"] = False
+                taskade.notes["p1/t1"] = "Edited while the sync read the project"
+                await connector.reindex_records([processor.records["p1"]])
+            return response
+
+        monkeypatch.setattr(taskade, "handler", handler)
+        await connector.init()
+        await connector.run_sync()
+        ask["next"] = True
+        await connector.run_sync()
+
+        assert ask["next"] is False
+        body = await _body(await connector.stream_record(processor.records["p1"]))
+        assert "Edited while the sync read the project" in body
+
+    @pytest.mark.asyncio
+    async def test_a_live_read_that_outlasts_its_download_serves_the_retry(
+        self, connector: TaskadeConnector, processor: FakeProcessor, taskade: FakeTaskade, config: FakeConfigService
+    ) -> None:
+        await connector.init()
+        await connector.run_sync()
+        restarted = build_connector(processor, config)
+        await restarted.init()
+        taskade.requests.clear()
+
+        both = await asyncio.gather(*(restarted.stream_record(processor.records["p1"]) for _ in range(2)))
+        assert [await _body(response) for response in both] == [ROADMAP, ROADMAP]
+        assert await _body(await restarted.stream_record(processor.records["p1"])) == ROADMAP
+        assert taskade.paths().count("projects/p1/tasks") == 1
+
+    @pytest.fixture
+    async def indexed_from_an_edit(self, connector: TaskadeConnector, processor: FakeProcessor, taskade: FakeTaskade,
+                                   config: FakeConfigService) -> TaskadeConnector:
+        """A restarted instance whose index of p1 was built from an edit made after the sync."""
+        await connector.init()
+        await connector.run_sync()
+        restarted = build_connector(processor, config)
+        await restarted.init()
+        taskade.notes["p1/t4"] = "Edited after the sync"
+        assert "Edited after the sync" in await _body(await restarted.stream_record(processor.records["p1"]))
+        for record in processor.records.values():
+            record.indexing_status = ProgressStatus.COMPLETED.value
+        return restarted
+
+    @pytest.mark.asyncio
+    async def test_an_edit_undone_before_the_next_sync_does_not_stay_in_the_index(
+        self, indexed_from_an_edit: TaskadeConnector, processor: FakeProcessor, taskade: FakeTaskade
+    ) -> None:
+        revision = processor.records["p1"].external_revision_id
+        del taskade.notes["p1/t4"]
+        await indexed_from_an_edit.run_sync()
+
+        assert processor.records["p1"].external_revision_id == revision
+        assert [record.external_record_id for record in processor.reindexed] == ["p1"]
+        assert await _body(await indexed_from_an_edit.stream_record(processor.records["p1"])) == ROADMAP
+
+        await indexed_from_an_edit.run_sync()
+        assert len(processor.reindexed) == 1
+
+    @pytest.mark.asyncio
+    async def test_an_edit_that_stays_is_indexed_once_by_its_new_revision(
+        self, indexed_from_an_edit: TaskadeConnector, processor: FakeProcessor
+    ) -> None:
+        revision = processor.records["p1"].external_revision_id
+        await indexed_from_an_edit.run_sync()
+
+        assert processor.records["p1"].external_revision_id != revision
+        assert processor.reindexed == []
+
+    @pytest.mark.asyncio
+    async def test_a_project_still_being_indexed_is_settled_by_a_later_sync(
+        self, indexed_from_an_edit: TaskadeConnector, processor: FakeProcessor, taskade: FakeTaskade
+    ) -> None:
+        del taskade.notes["p1/t4"]
+        processor.records["p1"].indexing_status = ProgressStatus.IN_PROGRESS.value
+        await indexed_from_an_edit.run_sync()
+        assert processor.reindexed == []
+
+        processor.records["p1"].indexing_status = ProgressStatus.COMPLETED.value
+        await indexed_from_an_edit.run_sync()
+        assert [record.external_record_id for record in processor.reindexed] == ["p1"]
+
     def test_the_kept_content_is_bounded_by_size(self, connector: TaskadeConnector, monkeypatch) -> None:
         from app.connectors.sources.taskade import connector as module
 
         monkeypatch.setattr(module, "_CACHE_TOTAL_BYTES", 10)
-        connector._remember("a", "r1", "12345")
-        connector._remember("b", "r2", "12345")
-        connector._remember("c", "r3", "12345")
+        connector._remember("a", "r1", "12345", 0)
+        connector._remember("b", "r2", "12345", 0)
+        connector._remember("c", "r3", "12345", 0)
         assert list(connector._content_cache) == ["b", "c"] and connector._cache_bytes == 10
-        connector._remember("b", "r4", "123")
+        connector._remember("b", "r4", "123", 0)
         assert list(connector._content_cache) == ["c", "b"] and connector._cache_bytes == 8
 
 

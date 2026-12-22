@@ -16,6 +16,7 @@ from unittest.mock import AsyncMock
 
 import httpx
 
+from app.config.constants.arangodb import ProgressStatus
 from app.connectors.sources.taskade.connector import TaskadeConnector
 
 CONNECTOR_ID = "taskade-connector-1"
@@ -147,11 +148,19 @@ class FakeProcessor:
             self.groups[group.external_group_id] = group
             self.group_grants[group.external_group_id] = grants
 
-    async def on_new_records(self, records: list[tuple[Any, Any]], **kwargs: object) -> None:
+    async def on_new_records(self, records: list[tuple[Any, Any]], **kwargs: object) -> list[Any]:
+        """Returns what it saved. As the real one does, an unchanged record keeps its stored indexing status and
+        a new or changed one is stored NOT_STARTED."""
         for record, grants in records:
+            stored = self.records.get(record.external_record_id)
+            if stored is not None and stored.external_revision_id == record.external_revision_id:
+                record.indexing_status = stored.indexing_status
+            elif record.indexing_status == ProgressStatus.QUEUED.value:
+                record.indexing_status = ProgressStatus.NOT_STARTED.value
             self.records[record.external_record_id] = record
             self.record_grants[record.external_record_id] = grants
             self.record_writes.append(record.external_record_id)
+        return [record for record, _ in records]
 
     async def on_new_app_users(self, users: list[Any]) -> None:
         self.app_users.extend(users)
@@ -167,8 +176,9 @@ class FakeProcessor:
 
 
 class FakeTxStore:
-    async def get_user_by_user_id(self, user_id: str, raise_on_error: bool = False) -> dict[str, Any] | None:
-        return {"email": CREATOR_EMAIL} if user_id == CREATOR_ID else None
+    async def get_user_by_user_id(self, user_id: str, raise_on_error: bool = False,
+                                  org_id: str | None = None) -> dict[str, Any] | None:
+        return {"email": CREATOR_EMAIL} if user_id == CREATOR_ID and org_id == "org-1" else None
 
 
 class FakeDataStore:

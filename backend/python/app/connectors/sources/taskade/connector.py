@@ -7,6 +7,8 @@ The API has no updated-since filter and returns no edit times, so every run list
 reads its tasks; the revision is a hash of the project's content, so an unchanged project is not indexed again.
 """
 
+import asyncio
+import weakref
 from collections import OrderedDict
 from collections.abc import Awaitable
 from io import BytesIO
@@ -210,10 +212,17 @@ class TaskadeConnector(BaseConnector):
         self._skipped: list[str] = []
         self._token: Optional[str] = None
         self._retired_clients: list[TaskadeClient] = []
-        # project id -> (revision, Markdown) built by the last sync, so indexing streams it without a second
-        # paced read of every task note. In memory and bounded by size; a miss reads the project again.
-        self._content_cache: OrderedDict[str, tuple[str, str]] = OrderedDict()
+        # project id -> (record revision, Markdown to stream for it), built by the last sync or live read, so
+        # indexing needs no second paced read of every task note. In memory and bounded by size; a miss reads
+        # the project again.
+        self._content_cache: OrderedDict[str, tuple[Optional[str], str]] = OrderedDict()
         self._cache_bytes = 0
+        # project id -> reindexes asked for: a read that began before one is not kept for it.
+        self._reindexes: dict[str, int] = {}
+        # Projects streamed live at another revision than their record's; the next sync settles them.
+        self._diverged: set[str] = set()
+        # One live read per project at a time: a download retried after a stall waits for the read under way.
+        self._stream_locks: weakref.WeakValueDictionary[str, asyncio.Lock] = weakref.WeakValueDictionary()
 
     @classmethod
     async def create_connector(
@@ -393,13 +402,31 @@ class TaskadeConnector(BaseConnector):
                     await self._skip(f"project {project_id}", e)
                     continue
                 if len(batch) >= _BATCH_SIZE:
-                    await self.data_entities_processor.on_new_records(batch)
+                    await self._write_records(batch)
                     written += len(batch)
                     batch = []
             if batch:
-                await self.data_entities_processor.on_new_records(batch)
+                await self._write_records(batch)
                 written += len(batch)
         return written
+
+    async def _write_records(self, batch: "list[tuple[Record, list[Permission]]]") -> None:
+        """Write the records, and index again a project whose index holds an edit that was since undone.
+
+        Indexing that read a project live can have read an edit made after the sync. When the edit is undone before
+        the next sync, the revision is the stored one again, so the save alone would keep that edit in the index.
+        """
+        saved = await self.data_entities_processor.on_new_records(batch)
+        # One still being indexed is looked at again on the next sync.
+        settled = [
+            record for record in saved
+            if record.external_record_id in self._diverged
+            and record.indexing_status != ProgressStatus.IN_PROGRESS.value
+        ]
+        undone = [record for record in settled if record.indexing_status == ProgressStatus.COMPLETED.value]
+        if undone:
+            await self.data_entities_processor.reindex_existing_records(undone)
+        self._diverged.difference_update(record.external_record_id for record in settled)
 
     async def _write_group(self, external_id: str, name: Optional[str], parent_id: Optional[str]) -> None:
         now = get_epoch_timestamp_in_ms()
@@ -422,9 +449,10 @@ class TaskadeConnector(BaseConnector):
     ) -> FileRecord:
         project_id = str(project["id"])
         title = str(project.get("name") or "").strip() or f"Untitled project {project_id}"
+        asked = self._reindexes.get(project_id, 0)
         markdown, body = await self._project_content(data_source, project_id, title)
         revision = content_revision(body)
-        self._remember(project_id, revision, markdown)
+        self._remember(project_id, revision, markdown, asked)
         record = FileRecord(
             id=new_record_id(self.connector_id, project_id),
             org_id=self.data_entities_processor.org_id,
@@ -522,7 +550,11 @@ class TaskadeConnector(BaseConnector):
         reason = error if isinstance(error, TaskadeSourceError) else f"{type(error).__name__} after retries"
         self.logger.warning("Skipping Taskade %s: %s", what, reason)
 
-    def _remember(self, project_id: str, revision: str, markdown: str) -> None:
+    def _remember(self, project_id: str, revision: Optional[str], markdown: str, asked: int) -> None:
+        """Keep the Markdown for indexing, unless a reindex was asked for since ``asked`` was read: it wants a
+        read that began after it."""
+        if asked != self._reindexes.get(project_id, 0):
+            return
         self._forget(project_id)
         size = len(markdown.encode("utf-8"))
         if size > _CACHE_MAX_BYTES:
@@ -571,16 +603,25 @@ class TaskadeConnector(BaseConnector):
 
     async def stream_record(self, record: Record, user_id: Optional[str] = None,
                             convertTo: Optional[str] = None) -> StreamingResponse:
-        if self.data_source is None:
-            raise connector_not_ready(self.display_name)
         project_id = record.external_record_id
-        cached = self._content_cache.get(project_id)
-        if cached is not None and cached[0] == record.external_revision_id:
-            return self._markdown_response(record, cached[1])
+        lock = self._stream_locks.setdefault(project_id, asyncio.Lock())
+        async with lock:
+            if self.data_source is None:
+                raise connector_not_ready(self.display_name)
+            cached = self._content_cache.get(project_id)
+            if cached is not None and cached[0] == record.external_revision_id:
+                return self._markdown_response(record, cached[1])
+            return self._markdown_response(record, await self._read_live(self.data_source, record))
+
+    async def _read_live(self, data_source: TaskadeDataSource, record: Record) -> str:
+        """The project's Markdown as it is now, kept for the record's revision: a paced read of many task notes can
+        outlast the download that asked for it, and the retry then streams what this read built."""
+        project_id = record.external_record_id
+        asked = self._reindexes.get(project_id, 0)
         try:
             # An instance that has not synced since it started reads the saved settings first.
             await self._load_settings()
-            markdown, _ = await self._project_content(self.data_source, project_id, record.record_name)
+            markdown, body = await self._project_content(data_source, project_id, record.record_name)
         except httpx.TransportError as e:
             self.logger.warning("Streaming Taskade project %s failed: %s after retries", project_id, type(e).__name__)
             raise to_stream_error(e, connector=self.display_name) from e
@@ -591,7 +632,10 @@ class TaskadeConnector(BaseConnector):
             raise map_source_status(
                 e.status_code, connector=self.display_name, retry_after=e.response.retry_after
             ) from e
-        return self._markdown_response(record, markdown)
+        if content_revision(body) != record.external_revision_id:
+            self._diverged.add(project_id)
+        self._remember(project_id, record.external_revision_id, markdown, asked)
+        return markdown
 
     @staticmethod
     def _markdown_response(record: Record, markdown: str) -> StreamingResponse:
@@ -609,7 +653,9 @@ class TaskadeConnector(BaseConnector):
     async def reindex_records(self, record_results: list[Record]) -> None:
         """Re-queue the records; indexing streams each one again, so it reads the project as it is now."""
         for record in record_results:
-            self._forget(record.external_record_id)
+            project_id = record.external_record_id
+            self._reindexes[project_id] = self._reindexes.get(project_id, 0) + 1
+            self._forget(project_id)
         if record_results:
             await self.data_entities_processor.reindex_existing_records(record_results)
 
@@ -658,6 +704,8 @@ class TaskadeConnector(BaseConnector):
         self._retired_clients, self.client, self.data_source, self._token = [], None, None, None
         self._content_cache.clear()
         self._cache_bytes = 0
+        self._reindexes.clear()
+        self._diverged.clear()
         for client in clients:
             try:
                 await client.get_client().close()
