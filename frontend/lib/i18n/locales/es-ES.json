@@ -1777,6 +1777,7 @@
     },
     "voiceSttNotConfigured": "Configure un modelo de voz a texto (STT) en los ajustes de Modelos de IA para habilitar la entrada por voz.",
     "voiceSttLoading": "Comprobando las funciones de voz…",
+    "voiceSttCheckFailed": "No se ha podido comprobar la entrada por voz en este momento. Inténtelo de nuevo en unos instantes.",
     "expandComposer": "Expandir el editor",
     "stopGenerating": "Detener la generación",
     "backToChat": "Volver al chat",

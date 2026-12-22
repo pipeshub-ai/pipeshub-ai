@@ -1769,6 +1769,7 @@
     },
     "voiceSttNotConfigured": "음성 입력을 사용하려면 AI 모델 설정에서 음성 인식(STT) 모델을 구성하세요.",
     "voiceSttLoading": "음성 기능을 확인하는 중…",
+    "voiceSttCheckFailed": "지금은 음성 입력을 확인할 수 없습니다. 잠시 후 다시 시도하세요.",
     "expandComposer": "입력창 펼치기",
     "stopGenerating": "생성 중지",
     "backToChat": "채팅으로 돌아가기",

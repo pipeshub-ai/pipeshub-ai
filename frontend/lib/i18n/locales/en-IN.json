@@ -1752,6 +1752,7 @@
     },
     "voiceSttNotConfigured": "Configure a Speech-to-Text (STT) model in AI models settings to enable voice input.",
     "voiceSttLoading": "Checking speech capabilities…",
+    "voiceSttCheckFailed": "Voice input could not be checked right now. Try again in a moment.",
     "expandComposer": "Expand composer",
     "stopGenerating": "Stop generating",
     "backToChat": "Back to chat",
