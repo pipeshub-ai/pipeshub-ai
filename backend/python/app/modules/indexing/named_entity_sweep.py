@@ -24,6 +24,7 @@ from app.modules.indexing.vector_membership_backfill import (
 )
 from app.modules.named_entities.sweep import DEFAULT_GRACE_MS, NamedEntitySweeper
 from app.services.messaging.utils import MessagingUtils
+from app.utils.error_class import log_failure
 
 if TYPE_CHECKING:
     from app.services.graph_db.interface.graph_db_provider import IGraphDBProvider
@@ -76,8 +77,8 @@ async def run_named_entity_sweep_loop(
                     logger.debug("named_entity_sweep: another replica holds the lease")
             except asyncio.CancelledError:
                 raise
-            except Exception:
-                logger.exception("named_entity_sweep: pass failed")
+            except Exception as e:
+                log_failure(logger, "named_entity_sweep.pass_failed", e, include_error_text=False)
             await asyncio.sleep(interval)
     finally:
         if lock is not None:
