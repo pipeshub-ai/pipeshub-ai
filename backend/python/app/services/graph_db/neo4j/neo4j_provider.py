@@ -29125,14 +29125,17 @@ class Neo4jProvider(Neo4jExplorerMixin, NamedEntityGraphMixin, IGraphDBProvider)
 
     async def org_node_kinds(self, org_id: str, node_ids: Sequence[str]) -> dict[str, str]:
         """See :meth:`IGraphDBProvider.org_node_kinds`: one seek per id and label, on the org's own nodes. An app is the
-        org's by the shared app rule (``cypher_app_in_org``), so one the orgId backfill left unstamped still counts."""
+        org's by the shared app rule (``cypher_app_in_org``), so one the orgId backfill left unstamped still counts; a
+        record or group with no orgId is the org's when its connector is."""
         ids = sorted({i for i in node_ids if i and "\x00" not in i})
-        if not ids:
+        if not ids or not org_id:
             return {}
         order = (CollectionNames.RECORDS.value, CollectionNames.RECORD_GROUPS.value, CollectionNames.APPS.value)
+        owned = (f"(n.orgId = $org_id OR (coalesce(n.orgId, '') = '' AND EXISTS {{ MATCH (kh_nc:App {{id: n.connectorId}})"
+                 f" WHERE {cypher_app_in_org('kh_nc', '$org_id')} }}))")
         parts = [
             f"""UNWIND $ids AS nid MATCH (n:{collection_to_label(coll)} {{id: nid}})
-            WHERE {cypher_app_in_org("n", "$org_id") if coll == CollectionNames.APPS.value else "n.orgId = $org_id"}
+            WHERE {cypher_app_in_org("n", "$org_id") if coll == CollectionNames.APPS.value else owned}
               AND {cypher_live_record("n")} RETURN n.id AS id, '{coll}' AS kind"""
             for coll in order
         ]

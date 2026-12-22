@@ -40,6 +40,10 @@ async def test_a_legacy_app_is_its_orgs_alone(store: GraphStore) -> None:
     await cases.check_a_legacy_app_is_its_orgs_alone(store, graph=True)
 
 
+async def test_a_node_with_no_org_id_is_its_connectors_orgs(store: GraphStore) -> None:
+    await cases.check_a_node_with_no_org_id_is_its_connectors_orgs(store, graph=True)
+
+
 async def test_an_id_with_a_nul_byte_names_nothing(store: GraphStore) -> None:
     await cases.check_an_id_with_a_nul_byte_names_nothing(store)
 

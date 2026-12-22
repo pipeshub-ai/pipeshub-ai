@@ -26233,10 +26233,15 @@ class ArangoHTTPProvider(ArangoExplorerMixin, NamedEntityGraphMixin, IGraphDBPro
 
     async def org_node_kinds(self, org_id: str, node_ids: Sequence[str]) -> dict[str, str]:
         """See :meth:`IGraphDBProvider.org_node_kinds`: each id looked up by key in each collection, in order. An app is the
-        org's by the shared app rule (``aql_app_in_org``), so one the orgId backfill left unstamped still counts."""
+        org's by the shared app rule (``aql_app_in_org``), so one the orgId backfill left unstamped still counts; a
+        record or group with no orgId is the org's when its connector is."""
         ids = sorted({i for i in node_ids if i and "\x00" not in i})
-        if not ids:
+        if not ids or not org_id:
             return {}
+        apps = CollectionNames.APPS.value
+        owned = (f'(d.orgId == @org_id OR (NOT_NULL(d.orgId, "") == "" AND IS_STRING(d.connectorId) AND LENGTH('
+                 f'FOR kh_nc IN [DOCUMENT(CONCAT("{apps}/", d.connectorId))] FILTER kh_nc != null'
+                 f' AND {aql_app_in_org("kh_nc", "@org_id")} RETURN 1) > 0))')
         rows = await self.execute_query(
             f"""
             FOR key IN @ids
@@ -26244,7 +26249,7 @@ class ArangoHTTPProvider(ArangoExplorerMixin, NamedEntityGraphMixin, IGraphDBPro
                     FOR coll IN @colls
                         LET d = DOCUMENT(CONCAT(coll, "/", key))
                         FILTER d != null AND d._key == key AND {aql_live_record("d")}
-                        FILTER coll == "{CollectionNames.APPS.value}" ? {aql_app_in_org("d", "@org_id")} : d.orgId == @org_id
+                        FILTER coll == "{apps}" ? {aql_app_in_org("d", "@org_id")} : {owned}
                         RETURN coll
                 )
                 FILTER kind != null

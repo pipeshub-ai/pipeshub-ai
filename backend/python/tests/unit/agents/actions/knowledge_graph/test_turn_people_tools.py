@@ -1084,6 +1084,112 @@ class TestRecordsTheScopeMissesUnderPeople:
         assert predicate.calls == [] and state["retrieval_service"].calls == []
 
 
+class TestTheGateReadsOncePerToolCall:
+    """One tool call runs the people gate from one read per id, however many of its checks ask (navigate and
+    fetch_record ask two or three times); the next call reads again, so a record linked since then is seen."""
+
+    async def test_one_call_reads_each_id_once(self, predicate: FakePeoplePredicate) -> None:
+        state = _unindexed_state(DOMINIC, predicate)
+        graph = state["graph_provider"]
+        with turn_people.one_tool_call():
+            for _ in range(3):
+                held = await turn_people.ids_by_turn_people(state, graph, "org-1", [Q_DOM, Q_ROB, "folder-1"])
+                assert held == {Q_DOM, "folder-1"}
+            # A new id in the same call is read once more, alone.
+            assert await turn_people.ids_by_turn_people(state, graph, "org-1", [Q_DOM, ROB_REC]) == {Q_DOM}
+        assert [ids for *_, ids in predicate.calls] == [[Q_DOM, Q_ROB], [ROB_REC]]
+        assert [sorted(c.args[1]) for c in graph.org_node_kinds.await_args_list] == [
+            sorted([Q_DOM, Q_ROB, "folder-1"]), [ROB_REC],
+        ]
+
+    async def test_the_next_call_reads_again(self, predicate: FakePeoplePredicate) -> None:
+        state = _unindexed_state(DOMINIC, predicate)
+        graph = state["graph_provider"]
+        with turn_people.one_tool_call():
+            assert await turn_people.ids_by_turn_people(state, graph, "org-1", [Q_ROB]) == set()
+        predicate.edges = {**_UNINDEXED_EDGES, Q_ROB: [("AUTHORED_BY", DOMINIC)]}  # linked between two calls
+        with turn_people.one_tool_call():
+            assert await turn_people.ids_by_turn_people(state, graph, "org-1", [Q_ROB]) == {Q_ROB}
+        assert len(predicate.calls) == 2
+
+    async def test_without_a_call_nothing_is_remembered(self, predicate: FakePeoplePredicate) -> None:
+        state = _unindexed_state(DOMINIC, predicate)
+        for _ in range(2):
+            await turn_people.ids_by_turn_people(state, state["graph_provider"], "org-1", [Q_DOM])
+        assert len(predicate.calls) == 2
+
+    async def test_a_call_remembers_per_org(self, predicate: FakePeoplePredicate) -> None:
+        # The memo is keyed by org (and, for the people, by the clauses and reader): org-1's answer is never org-2's.
+        state = _unindexed_state(DOMINIC, predicate)
+        graph = state["graph_provider"]
+        with turn_people.one_tool_call():
+            assert await turn_people.ids_by_turn_people(state, graph, "org-1", [Q_DOM]) == {Q_DOM}
+            with pytest.raises(PermissionVerificationUnavailableError), org_context.for_org("org-2", job="test"):
+                await turn_people._org_node_kinds(graph, "org-1", [Q_DOM])
+            assert await turn_people._org_node_kinds(graph, "org-2", [Q_DOM]) == {}
+
+    async def test_a_failed_read_is_not_remembered(self, predicate: FakePeoplePredicate) -> None:
+        state = _unindexed_state(DOMINIC, predicate)
+        graph = state["graph_provider"]
+        working = graph.get_record_ids_matching
+        with turn_people.one_tool_call():
+            graph.get_record_ids_matching = AsyncMock(side_effect=RuntimeError("graph down"))
+            with pytest.raises(PermissionVerificationUnavailableError):
+                await turn_people.ids_by_turn_people(state, graph, "org-1", [Q_DOM])
+            graph.get_record_ids_matching = working
+            assert await turn_people.ids_by_turn_people(state, graph, "org-1", [Q_DOM]) == {Q_DOM}
+
+    async def test_the_kinds_page_is_capped(self, predicate: FakePeoplePredicate, monkeypatch: pytest.MonkeyPatch) -> None:
+        from app.modules.retrieval.record_filter import budget
+
+        monkeypatch.setattr(budget, "page_size", lambda: 50_000)
+        graph = _unindexed_state(DOMINIC, predicate)["graph_provider"]
+        graph.org_node_kinds = AsyncMock(return_value={})
+        await turn_people._org_node_kinds(graph, "org-1", [f"id-{n}" for n in range(2500)])
+        assert [len(c.args[1]) for c in graph.org_node_kinds.await_args_list] == [1000, 1000, 500]
+
+    async def test_the_people_lookup_runs_a_bounded_number_of_batches_at_once(
+        self, predicate: FakePeoplePredicate, monkeypatch: pytest.MonkeyPatch,
+    ) -> None:
+        import asyncio
+
+        state = _unindexed_state(DOMINIC, predicate)
+        ids = [f"bulk-{n}" for n in range(1000)]
+        RECORD_NODES.update({i: _pending(i) for i in ids})
+        live = peak = 0
+
+        async def slow(record_ids: list[str], org_id: str, *, people: list[dict]) -> frozenset[str]:
+            nonlocal live, peak
+            live += 1
+            peak = max(peak, live)
+            await asyncio.sleep(0)
+            live -= 1
+            return frozenset()
+
+        state["graph_provider"].get_record_ids_matching = slow
+        try:
+            assert await turn_people._matching_turn_people(state, state["graph_provider"], "org-1", ids) == set()
+        finally:
+            for i in ids:
+                del RECORD_NODES[i]
+        assert 1 < peak <= turn_people._MATCHING_CONCURRENCY
+
+    @staticmethod
+    def _runs_as_one_call(fn: Any) -> bool:  # noqa: ANN401
+        while fn is not None:
+            if getattr(fn, "runs_as_one_tool_call", False):
+                return True
+            fn = getattr(fn, "__wrapped__", None)
+        return False
+
+    @pytest.mark.parametrize("tool", ["navigate", "lookup_record", "list_files"])
+    def test_each_tool_runs_as_one_call(self, tool: str) -> None:
+        assert self._runs_as_one_call(getattr(KnowledgeGraph, tool)), tool
+
+    def test_fetch_record_runs_as_one_call(self) -> None:
+        assert self._runs_as_one_call(execute_fetch_record)
+
+
 class TestUnindexedRecordsReachTheTools:
     async def test_fetch_record_hands_the_unindexed_record_to_the_reader(self, predicate: FakePeoplePredicate) -> None:
         fake_tool = MagicMock()

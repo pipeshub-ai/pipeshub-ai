@@ -24,6 +24,7 @@ from app.agents.actions.knowledge_graph.ops.scope import (
     turn_dates_of,
 )
 from app.agents.actions.knowledge_graph.ops.turn_people import (
+    gate_once_per_call,
     ids_by_turn_people,
     turn_people_clauses,
 )
@@ -433,6 +434,7 @@ def _showing_note(record: dict[str, Any], outcome: Any, *, whole: bool = False) 
 _PRIVATE_FETCH_LOCK_KEY = "private_fetch_lock"
 
 
+@gate_once_per_call
 async def execute_fetch_record(*, context: "AgentContext", **kwargs: Any) -> tuple["ToolOutput", Any]:  # noqa: ANN401
     """Fetch one or more records end-to-end (``_execute_fetch_record``). In a Private mode the turn's fetches run one
     at a time, so two in one response never both size their render from the same reserve."""

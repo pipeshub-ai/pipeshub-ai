@@ -269,10 +269,10 @@ def _legacy_app(key: str) -> dict[str, Any]:
 
 
 async def check_a_legacy_app_is_its_orgs_alone(store: Store, *, graph: bool) -> None:
-    """An app with no ``orgId`` (written before apps carried one, or left unstamped by the backfill) is still the org's:
-    by its one organisation link (``orgAppRelation``) or, on PostgreSQL, its partition. Org B's such app is refused to org
-    A. An unstamped app with no link is the org's on PostgreSQL (its partition) and nobody's on a graph store; one linked
-    from both orgs (graph stores only: a PostgreSQL row has one partition) names neither, so neither keeps it."""
+    """An app with no ``orgId`` (written before apps carried one, or left unstamped by the backfill) is still the org's
+    by its organisation link (``orgAppRelation``), on every store alike. Org B's such app is refused to org A. An
+    unstamped app with no link is nobody's; one linked from both orgs (graph stores only: a PostgreSQL row has one
+    partition) names neither, so neither keeps it."""
     world = unindexed_world()
     await store.load(world)
     a, b = store.org(ORG_A), store.org(ORG_B)
@@ -296,7 +296,7 @@ async def check_a_legacy_app_is_its_orgs_alone(store: Store, *, graph: bool) -> 
             held = await ids_by_turn_people(_state(store, world, ["author"]), store.provider, a, asked)
         with store.scope(ORG_B):
             b_kinds = await store.provider.org_node_kinds(b, asked)
-        ours = {mine, f"app-{a}", *([] if graph else [bare])}
+        ours = {mine, f"app-{a}"}
         assert kinds == dict.fromkeys(ours, "apps"), kinds
         assert held == ours, held
         assert b_kinds == {theirs: "apps"}, b_kinds
@@ -304,6 +304,39 @@ async def check_a_legacy_app_is_its_orgs_alone(store: Store, *, graph: bool) -> 
         for org, key in written:
             with store.scope(org):
                 await store.provider.delete_nodes([key], "apps")
+        await store.clear(world)
+
+
+async def check_a_node_with_no_org_id_is_its_connectors_orgs(store: Store, *, graph: bool) -> None:
+    """A record or record group with no ``orgId`` (an older document) is the org's when its connector is, as the
+    listings read a child with none under an org's parent; another org's such node stays refused, and so does one in
+    this org's store whose connector is another org's app (graph stores: a PostgreSQL row is in its org's partition)."""
+    world = unindexed_world()
+    await store.load(world)
+    a, b = store.org(ORG_A), store.org(ORG_B)
+    try:
+        for org, key, coll in ((ORG_A, QP, "records"), (ORG_A, f"rg-{a}", "recordGroups"), (ORG_B, QB, "records")):
+            with store.scope(org):
+                await store.provider.update_node(key, coll, {"orgId": ""})
+        asked = [QP, f"rg-{a}", QB, P1]
+        with store.scope(ORG_A):
+            kinds = await store.provider.org_node_kinds(a, asked)
+            held = await ids_by_turn_people(_state(store, world, ["author"]), store.provider, a, [f"rg-{a}", QB])
+        with store.scope(ORG_B):
+            b_kinds = await store.provider.org_node_kinds(b, asked)
+        assert kinds == {QP: "records", f"rg-{a}": "recordGroups", P1: "records"}, kinds
+        # The gate keeps the org's group; org B's record never passes for org A.
+        assert held == {f"rg-{a}"}, held
+        assert b_kinds == {QB: "records"}, b_kinds
+        if graph:
+            # Forged into org A's view: no orgId and org B's connector. Still org B's, never org A's.
+            with store.scope(ORG_A):
+                await store.provider.update_node(QP, "records", {"connectorId": f"app-{b}"})
+                assert await store.provider.org_node_kinds(a, [QP]) == {}
+                # An empty org names nothing, even a node whose orgId is empty too.
+                await store.provider.update_node(P1, "records", {"orgId": ""})
+                assert await store.provider.org_node_kinds("", [P1, QP, f"rg-{a}"]) == {}
+    finally:
         await store.clear(world)
 
 
@@ -366,6 +399,7 @@ async def check_an_id_with_a_nul_byte_names_nothing(store: Store) -> None:
 
 __all__ = [
     "check_a_legacy_app_is_its_orgs_alone",
+    "check_a_node_with_no_org_id_is_its_connectors_orgs",
     "check_org_binding",
     "check_a_node_whose_document_names_another_org_is_not_this_orgs",
     "check_a_record_flagged_deleted_with_a_non_boolean_is_live",

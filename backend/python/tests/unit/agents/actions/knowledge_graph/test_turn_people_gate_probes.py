@@ -232,3 +232,81 @@ async def test_the_gate_matches_the_reference_model(predicate: kg.FakePeoplePred
     state = kg._unindexed_state(person, predicate)
     held = await turn_people.ids_by_turn_people(state, state["graph_provider"], "org-1", ids)
     assert held == _expected(person, ids), (world, person, sorted(ids))
+
+
+# ---------------------------------------------------------------------------
+# Each tool under the turn's people shows a subset of what it shows without them (the filter only narrows)
+# ---------------------------------------------------------------------------
+
+_TOOL_FIXED = [kg.DOM_REC, kg.ROB_REC, "folder-1", kg.JIRA, "rg-1", kg.Q_DOM, kg.Q_ROB, kg.Q_OTHER_ORG, kg.Q_GONE,
+               kg.Q_STUB, kg.Q_EMPTY, kg.Q_NO_STATUS, kg.R_ORG2, kg.F_ORG2, "guessed-1"]
+
+
+def _shown(text: str, ids: list[str]) -> set[str]:
+    import re
+
+    return {i for i in ids if re.search(rf"(?<![\w-]){re.escape(i)}(?![\w-])", text)}
+
+
+async def _list_files(state: dict, ids: list[str]) -> set[str]:
+    from types import SimpleNamespace
+    from unittest.mock import patch
+
+    items = [SimpleNamespace(nodeType=SimpleNamespace(value="folder" if i in ("folder-1", kg.F_ORG2) else "record"),
+                             id=i, name=f"Name {i}") for i in ids]
+    with patch("app.connectors.sources.localKB.handlers.knowledge_hub_service.KnowledgeHubService.get_nodes",
+               new=AsyncMock(return_value=SimpleNamespace(success=True, error=None, total=len(items), items=items))):
+        ok, text = await kg.KnowledgeGraph(state=state).list_files(limit=100)
+    return _shown(text, ids) if ok else set()
+
+
+async def _navigate(state: dict, ids: list[str]) -> set[str]:
+    from unittest.mock import patch
+
+    items = [kg._item(i, "folder" if i in ("folder-1", kg.F_ORG2) else "record") for i in ids]
+    with patch("app.agents.actions.knowledge_graph.navigator.KnowledgeHubService.get_nodes",
+               new=AsyncMock(return_value=kg._hub(items))):
+        ok, text = await kg.KnowledgeGraph(state=state).navigate(limit=100)
+    return _shown(text, ids) if ok else set()
+
+
+async def _fetch_record(state: dict, ids: list[str]) -> set[str]:
+    from types import SimpleNamespace
+    from unittest.mock import MagicMock, patch
+
+    reader = MagicMock()
+    reader.coroutine = AsyncMock(return_value={"ok": False, "not_available_ids": []})
+    graph = state["graph_provider"]
+    context = SimpleNamespace(
+        model_name="gpt-4", org_id="org-1", user_id="user-1", graph_provider=graph, full_records_fetched=set(),
+        tool_state=state, is_multimodal_llm=False, context_length=128_000, query="", retrieval_service=None,
+    )
+    with patch("app.utils.fetch_full_record.create_fetch_full_record_tool", return_value=reader), patch(
+        "app.utils.chat_helpers.get_record_id_shortener_if_enabled", return_value=None,
+    ):
+        await kg.execute_fetch_record(context=context, virtual_records={}, citation_ref_mapper=MagicMock(),
+                                      record_ids=ids)
+    return set(reader.coroutine.await_args.kwargs["record_ids"]) if reader.coroutine.await_args else set()
+
+
+async def _lookup(state: dict, ids: list[str]) -> set[str]:
+    # lookup_record keeps the ids it resolved through this check (as navigate opens one and fetch_record reads one).
+    return await kg.ids_within_scope(state, state["graph_provider"], "ukey", "org-1", ids)
+
+
+@pytest.mark.parametrize("tool", [_fetch_record, _list_files, _navigate, _lookup], ids=lambda f: f.__name__[1:])
+@pytest.mark.parametrize("world", range(12))
+async def test_a_tool_under_the_people_shows_a_subset_of_what_it_shows_without_them(
+    predicate: kg.FakePeoplePredicate, world: int, tool: Any,  # noqa: ANN401
+) -> None:
+    rnd = random.Random(SEED * 1000 + world)
+    pool = [*_TOOL_FIXED, *_generate(rnd, world)]
+    ids = rnd.sample(pool, rnd.randint(1, len(pool)))
+    person = rnd.choice([kg.DOMINIC, kg.ROBERT, kg.NOBODY])
+    unfiltered = await tool(kg._unindexed_state(None, predicate), ids)
+    filtered = await tool(kg._unindexed_state(person, predicate), ids)
+    assert filtered <= unfiltered, (world, person, sorted(filtered - unfiltered))
+    # Not vacuous: an unindexed record by the person that the tool shows unfiltered is shown under the people too.
+    by_person = {i for i in unfiltered if kg.RECORD_NODES.get(i, {}).get("indexingStatus") not in (None, "COMPLETED")
+                 and _expected(person, [i]) == {i}}
+    assert by_person <= filtered, (world, person, sorted(by_person - filtered))

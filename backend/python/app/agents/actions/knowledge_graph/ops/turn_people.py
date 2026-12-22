@@ -15,14 +15,22 @@ An id the gate is asked about counts only when it names a live record, record gr
 in the graph store, org-scoped): another org's id, a trashed one or a guessed one is refused, as the tools' own checks
 refuse it. An id with a NUL byte names nothing and is refused unread.
 
+Within one tool call (``one_tool_call``, around each tool that reads by id) the gate reads each id's kind, row and
+people match once, however many of the tool's checks ask; the next call reads them again, so a record indexed or
+linked to a person since then is seen.
+
 A turn without people asks nothing here. A filter that names no readable record is a scope that admits nothing. Any
 other early answer (too broad, timed out, the access check unavailable) fails closed: the tool reports that it could
 not check, never an unfiltered answer.
 """
 from __future__ import annotations
 
+import asyncio
+import functools
 import json
-from typing import TYPE_CHECKING, Any
+from contextlib import contextmanager
+from contextvars import ContextVar
+from typing import TYPE_CHECKING, Any, TypeVar
 
 from app.agents.actions.knowledge_graph.ops.scope import search_scope
 from app.core import org_context
@@ -38,7 +46,14 @@ from app.services.graph_db.interface.graph_db_provider import (
 from app.utils.record_access import knowledge_user_id_of
 
 if TYPE_CHECKING:
-    from collections.abc import Iterable, Mapping
+    from collections.abc import (
+        Awaitable,
+        Callable,
+        Iterable,
+        Iterator,
+        Mapping,
+        Sequence,
+    )
 
     from app.services.graph_db.interface.graph_db_provider import IGraphDBProvider
 
@@ -47,6 +62,42 @@ TURN_PEOPLE_SCOPE_KEY = "_kg_turn_people_scope"
 TURN_PEOPLE_REFS_KEY = "_kg_turn_people_refs"
 
 _NOTHING_MATCHED = frozenset({Status.EMPTY_RESPONSE.value, Status.ACCESSIBLE_RECORDS_NOT_FOUND.value})
+# The most ids one ``org_node_kinds`` read takes, whatever the record-filter page is set to.
+KINDS_PAGE_MAX = 1000
+# The people lookup's batches (``RECORDS_MATCHING_MAX_IDS`` ids each) in flight at once.
+_MATCHING_CONCURRENCY = 4
+# One tool call's answers per id: (what, org[, people]) -> id -> answer (None: the store named nothing).
+_CALL_MEMO: ContextVar[dict[tuple[str, ...], dict[str, Any]] | None] = ContextVar("kg_people_gate_call", default=None)
+_F = TypeVar("_F", bound="Callable[..., Awaitable[Any]]")
+
+
+@contextmanager
+def one_tool_call() -> Iterator[None]:
+    """One tool call: inside it the gate answers each id from one read, however often the call's checks ask. Nested
+    calls share the outer one's answers."""
+    if _CALL_MEMO.get() is not None:
+        yield
+        return
+    token = _CALL_MEMO.set({})
+    try:
+        yield
+    finally:
+        _CALL_MEMO.reset(token)
+
+
+def gate_once_per_call(fn: _F) -> _F:
+    """Run ``fn`` (a tool) as ``one_tool_call``."""
+    @functools.wraps(fn)
+    async def run(*args: Any, **kwargs: Any) -> Any:  # noqa: ANN401
+        with one_tool_call():
+            return await fn(*args, **kwargs)
+    run.runs_as_one_tool_call = True  # type: ignore[attr-defined]
+    return run  # type: ignore[return-value]
+
+
+def _call_memo(*key: str) -> dict[str, Any] | None:
+    memo = _CALL_MEMO.get()
+    return None if memo is None else memo.setdefault(key, {})
 
 
 def turn_people_clauses(state: Mapping[str, Any] | None) -> list[dict] | None:
@@ -154,7 +205,6 @@ async def _matching_turn_people(
         _self_user_id,
     )
     from app.modules.retrieval.people_filter import resolve_people_refs
-    from app.services.graph_db.common.utils import RECORDS_MATCHING_MAX_IDS
 
     clauses = turn_people_clauses(state)
     if clauses is None or state is None:
@@ -172,11 +222,14 @@ async def _matching_turn_people(
                 state[TURN_PEOPLE_REFS_KEY] = (key, refs)
             if refs is None:
                 return set()
-            for start in range(0, len(record_ids), RECORDS_MATCHING_MAX_IDS):
-                found |= await graph_provider.get_record_ids_matching(
-                    record_ids[start:start + RECORDS_MATCHING_MAX_IDS], org_id, people=refs,
-                )
+            memo = _call_memo("matching", key)
+            unknown = record_ids if memo is None else [i for i in record_ids if i not in memo]
+            found = await _records_matching(graph_provider, org_id, refs, unknown) if unknown else set()
             found = await _caller_can_open(state, graph_provider, org_id, found)
+            if memo is None:
+                return found
+            memo.update({i: i in found for i in unknown})
+            found = {i for i in record_ids if memo.get(i)}
     except PermissionVerificationUnavailableError:
         raise
     except Exception as exc:
@@ -210,16 +263,55 @@ async def ids_by_people_scope(
     graph_provider: IGraphDBProvider,
     org_id: str,
     node_ids: Iterable[str],
+    *,
+    refs: Sequence[Mapping[str, Any]] | None = None,
 ) -> set[str] | None:
     """``ids_by_turn_people`` for a people scope already in hand (a search's own). ``state`` only names the
-    conversation's attachments and may be None. None for no scope (all of ``node_ids``).
+    conversation's attachments and may be None. None for no scope (all of ``node_ids``). With ``refs`` (the person
+    refs the scope was matched with) a record of the org the scope misses is asked about directly, as the turn's gate
+    asks; without them the scope alone decides. No access check: the caller applies its reader's.
 
     Raises:
-        PermissionVerificationUnavailableError: the node kinds could not be read.
+        PermissionVerificationUnavailableError: the node kinds or the people lookup could not be read.
     """
     if people is None:
         return None
-    return (await _held_by_scope(people, state, graph_provider, org_id, node_ids))[0]
+    held, missed = await _held_by_scope(people, state, graph_provider, org_id, node_ids)
+    if missed and refs:
+        held |= await _records_matching(graph_provider, org_id, list(refs), missed)
+    return held
+
+
+async def _records_matching(
+    graph_provider: IGraphDBProvider, org_id: str, refs: list[Mapping[str, Any]], record_ids: list[str],
+) -> set[str]:
+    """Of ``record_ids``, those every ref holds on (``get_record_ids_matching``), read inside ``org_id`` in bounded
+    batches, a few at once.
+
+    Raises:
+        PermissionVerificationUnavailableError: the lookup failed.
+    """
+    from app.agents.actions.knowledge_graph.ops.people_args import _org_bound
+    from app.services.graph_db.common.utils import RECORDS_MATCHING_MAX_IDS
+
+    gate = asyncio.Semaphore(_MATCHING_CONCURRENCY)
+
+    async def batch(ids: list[str]) -> frozenset[str]:
+        async with gate:
+            return await graph_provider.get_record_ids_matching(ids, org_id, people=refs)
+
+    try:
+        with _org_bound(org_id):
+            pages = await asyncio.gather(*(
+                batch(record_ids[start:start + RECORDS_MATCHING_MAX_IDS])
+                for start in range(0, len(record_ids), RECORDS_MATCHING_MAX_IDS)
+            ))
+    except PermissionVerificationUnavailableError:
+        raise
+    except Exception as exc:
+        raise PermissionVerificationUnavailableError() from exc
+    asked = set(record_ids)
+    return {i for page in pages for i in page if i in asked}
 
 
 async def _held_by_scope(
@@ -249,19 +341,24 @@ async def _held_by_scope(
             rest = [i for i in rest if i not in kept]
             kinds = await _org_node_kinds(graph_provider, org_id, rest) if rest else {}
             asked = [i for i in rest if kinds.get(i) == CollectionNames.RECORDS.value]
+            memo = _call_memo("rows", org_id)
+            unread = asked if memo is None else [i for i in asked if i not in memo]
             rows = await graph_provider.get_nodes_by_field_in(
-                CollectionNames.RECORDS.value, "id", asked,
+                CollectionNames.RECORDS.value, "id", unread,
                 return_fields=["id", "isFile", "mimeType"], raise_on_error=True,
-            ) if asked else []
+            ) if unread else []
     except PermissionVerificationUnavailableError:
         raise
     except Exception as exc:
         raise PermissionVerificationUnavailableError() from exc
-    wanted = set(asked)
+    wanted = set(unread)
     records = {
         key: row for row in rows or [] if isinstance(row, dict)
         if (key := str(row.get("id") or row.get("_key"))) in wanted
     }
+    if memo is not None:
+        memo.update({i: records.get(i) for i in unread})
+        records = {i: memo[i] for i in asked if memo.get(i) is not None}
     # This org's record groups and apps, and its folders: kept. An id this org has no live node for (another org's, a
     # trashed or a guessed one) names nothing the turn may show: refused, as the tools' own checks would refuse it.
     # Any other record is outside the people.
@@ -282,15 +379,20 @@ async def _org_node_kinds(graph_provider: IGraphDBProvider, org_id: str, node_id
     bound = org_context.bound_org_id()
     if not org_id or (bound is not None and bound != org_id):
         raise PermissionVerificationUnavailableError()
-    size = budget.page_size()
+    size = max(1, min(budget.page_size(), KINDS_PAGE_MAX))
+    memo = _call_memo("kinds", org_id)
+    unknown = node_ids if memo is None else [i for i in node_ids if i not in memo]
     found: dict[str, str] = {}
     with _org_bound(org_id):
-        for start in range(0, len(node_ids), size):
-            page = await graph_provider.org_node_kinds(org_id, node_ids[start:start + size])
+        for start in range(0, len(unknown), size):
+            page = await graph_provider.org_node_kinds(org_id, unknown[start:start + size])
             if not isinstance(page, dict):
                 raise PermissionVerificationUnavailableError()
             found.update(page)
-    return found
+    if memo is None:
+        return found
+    memo.update({i: found.get(i) for i in unknown})
+    return {i: memo[i] for i in node_ids if memo.get(i)}
 
 
 def admits_record(people: SelectionScope | None, record_id: str | None) -> bool:
@@ -299,10 +401,13 @@ def admits_record(people: SelectionScope | None, record_id: str | None) -> bool:
 
 
 __all__ = [
+    "KINDS_PAGE_MAX",
     "TURN_PEOPLE_SCOPE_KEY",
     "admits_record",
+    "gate_once_per_call",
     "ids_by_people_scope",
     "ids_by_turn_people",
+    "one_tool_call",
     "people_scope_of_checked",
     "turn_people_clauses",
     "turn_people_scope",

@@ -2558,7 +2558,9 @@ class StoragePatternMatch:
 
         filters = self.state.get("filters") or {}
         try:
-            # The turn's people bound which record may be cited, as one more scope.
+            # The turn's people bound which record may be cited, as one more scope. Its records (indexed by the time
+            # it was read) are enough: a stored file is cited only once its record is readable here, which a record
+            # still being indexed is not (``_build_accessible_view``).
             people = await turn_people_scope(self.state)
         except Exception:
             return None
