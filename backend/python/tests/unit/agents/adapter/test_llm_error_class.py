@@ -9,6 +9,7 @@ from __future__ import annotations
 import logging
 
 import pytest
+from pydantic import TypeAdapter, ValidationError
 
 from app.utils.error_class import level_for
 from harness_core.kernel.core.exceptions import TOOLS_UNSUPPORTED_CODE, TransportError
@@ -46,6 +47,16 @@ def test_a_model_that_refuses_tools_is_the_customers() -> None:
     assert llm_error_class(_bind_failure(NotImplementedError("this model does not support tools"))) == "bad_request"
 
 
-@pytest.mark.parametrize("bug", [TypeError("unexpected keyword"), KeyError("function"), AttributeError("x")])
+def _schema_validation_error() -> Exception:
+    try:
+        TypeAdapter(int).validate_python("not a number")
+    except ValidationError as e:
+        return e
+    raise AssertionError("expected a ValidationError")
+
+
+@pytest.mark.parametrize(
+    "bug", [TypeError("unexpected keyword"), KeyError("function"), AttributeError("x"), _schema_validation_error()],
+)
 def test_a_binding_that_failed_in_our_code_stays_ours(bug: Exception) -> None:
     assert llm_error_class(_bind_failure(bug)) == "internal"

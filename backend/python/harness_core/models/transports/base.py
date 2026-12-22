@@ -5,7 +5,7 @@ from abc import ABC, abstractmethod
 from collections.abc import AsyncIterator
 from typing import Any
 
-from pydantic import BaseModel
+from pydantic import BaseModel, ValidationError
 
 from harness_core.kernel.core.exceptions import TOOLS_UNSUPPORTED_CODE, TransportError
 from harness_core.kernel.core.messages import Message
@@ -43,7 +43,8 @@ def llm_error_class(exc: BaseException) -> str:
 
 # Programming errors: a binding that failed on one of these is our code, though the transport labels every
 # bind_tools failure tools_unsupported (its callers fall back to a tool-free turn either way).
-_OUR_BUGS = (TypeError, KeyError, AttributeError, NameError, AssertionError)
+# ValidationError: our tool-schema formatting raises it (gemini.py, tool_adapter.py).
+_OUR_BUGS = (TypeError, KeyError, AttributeError, NameError, AssertionError, ValidationError)
 
 
 def _caused_by_our_bug(exc: BaseException) -> bool:
