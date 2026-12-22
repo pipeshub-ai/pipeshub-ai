@@ -149,10 +149,12 @@ def expecting(*codes: str | int) -> Iterator[None]:
 _PLUMBING = ("contextlib", "asyncio.", "app.utils.graph_call_metrics", "app.utils.loop_bridge")  # wrappers around a client call, not its caller
 _LOOP = ("asyncio.events", "asyncio.base_events")  # the event loop running a task: nothing past it called this task
 _GRAPH_PROVIDERS = "app.services.graph_db."
-# Graph-provider methods that only pass a statement on (the app-lock head, retry loops, generic query entry points): a call is named
-# after whoever called them. Matched on module and name, so a same-named method elsewhere (a connector's execute_query) is a caller.
+# Graph-provider methods that only pass a statement on (the app-lock head, retry loops, generic query entry points, the knowledge
+# hub's plan, time and deadline wrappers): a call is named after whoever called them. Matched on module and name, so a same-named
+# method elsewhere (a connector's execute_query) is a caller.
 FORWARDERS = frozenset({
-    "execute_query", "_execute_hinted", "execute_aql", "_kh_query", "_run_under_app_lock",
+    "execute_query", "_execute_hinted", "execute_aql", "_run_under_app_lock",
+    "_kh_query", "_kh_run", "_kh_timed", "_kh_until_deadline",
     "_retry_write_conflicts", "_retry_clashes", "_run_idempotent_write", "_retry_idempotent_write",
 })
 
