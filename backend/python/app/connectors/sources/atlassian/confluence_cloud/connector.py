@@ -626,6 +626,8 @@ class ConfluenceConnector(ConfluenceCloudPermissionsMixin, BaseConnector):
         # _link_moved_addresses once every page and the group read are in.
         self._moved_users: dict[str, dict[str, AppUser]] = defaultdict(dict)
         self._group_read_complete = False
+        # This sync's user search read every page, under the search cap.
+        self._user_list_complete = False
         # Until one group read completes (as after a restart) no status is known, so every user waits for it.
         self._account_statuses_known = False
         # Users _sync_users held back; saved if this sync's group read finds them active.
@@ -1309,6 +1311,7 @@ class ConfluenceConnector(ConfluenceCloudPermissionsMixin, BaseConnector):
                     self._linked_users[link.email.lower()].append(link)
             self._listed_accounts = defaultdict(set)
             self._moved_users = defaultdict(dict)
+            self._user_list_complete = False
             # The user search pages by offset with no snapshot, so a user that shifts between pages is
             # skipped: it can show the authenticator present, never absent.
             listing = self._user_listing = SourceUserListing(includes_inactive=False)
@@ -1407,6 +1410,7 @@ class ConfluenceConnector(ConfluenceCloudPermissionsMixin, BaseConnector):
                     "were not added and can't be given access from Confluence"
                 )
             elif user_list_complete and seen_account_ids:
+                self._user_list_complete = True
                 await self._withdraw_users_gone_from_source(seen_account_ids)
             self.logger.info(f"✅ User sync complete. Synced: {total_synced}, Skipped (no email): {total_skipped}")
             await self._settle_authenticator(listing)
@@ -1715,6 +1719,21 @@ class ConfluenceConnector(ConfluenceCloudPermissionsMixin, BaseConnector):
         if self._group_read_complete:
             for email, ids in self._active_member_emails.items():
                 listed.setdefault(email, set()).update(ids)
+        # The reverse: an account whose email changed (permissions stay with the account ID, not the email,
+        # https://support.atlassian.com/atlassian-cloud/kb/change-atlassian-account-email-addresses/) leaves a link at
+        # its old address, which then resolves restrictions naming the account to whoever holds that address. After a
+        # complete user search and group read, a user whose one link names an account shown once, with another
+        # address, while its own address is shown with no account, holds nothing of this connector any more: its
+        # grants and link go together, by node. A failed removal raises and keeps the link for the next sync.
+        if self._user_list_complete and self._group_read_complete:
+            address_of: dict[str, set[str]] = defaultdict(set)
+            for email, ids in listed.items():
+                for account_id in ids:
+                    address_of[account_id].add(email)
+            for email, stored in sorted(self._linked_users.items()):
+                if email not in listed and len(stored) == 1 and len(address_of.get(stored[0].source_user_id, ())) == 1:
+                    await self.data_entities_processor.withdraw_user_from_connector(self.connector_id, stored[0].id)
+                    self._linked_users[email] = []
         # shortcut: an address held by two accounts on either side is left as it was, since the email upsert cannot
         # place two accounts on one address; revisit with links keyed by account.
         replaced: dict[str, tuple[AppUser, AppUser]] = {}
