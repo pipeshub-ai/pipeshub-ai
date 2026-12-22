@@ -6042,6 +6042,7 @@ class IGraphDBProvider(ABC):
         *,
         raise_on_error: bool = False,
         exclude_app_ids: frozenset[str] = frozenset(),
+        virtual_record_ids: Iterable[str] | None = None,
     ) -> dict[str, str]:
         """
         Get a mapping of virtualRecordId -> recordId for all records accessible to a user.
@@ -6052,6 +6053,11 @@ class IGraphDBProvider(ABC):
         When several accessible records carry one virtualRecordId, the smallest record id is the one
         returned (the rule ``check_access`` states), whatever grant or app reached it: readers with the
         same access are given the same record.
+        With ``virtual_record_ids``, only those virtual record ids are read: the answer equals the whole map cut
+        to them (the same filters, dates, exclusions and smallest record id, by the same strategy the whole read
+        takes), and the work starts from their records instead of from everything the user can reach. A cached
+        whole map may answer it, cut to the ids (the staleness the whole read accepts); a pinned read never
+        writes the cache, as its part of a map is not the whole. An empty set answers ``{}`` with no read.
 
         Args:
             user_id (str): The userId field value in users collection
@@ -7055,18 +7061,6 @@ class IGraphDBProvider(ABC):
         """Delete the user's own PERMISSION edges to the connector's records, record groups, user groups and roles,
         for a person the source no longer lets in (a suspended or deleted account). Grants through groups,
         teams or the organization are left alone. Returns how many edges were deleted."""
-        raise NotImplementedError
-
-    async def remove_unlinked_user_access_to_connector(
-        self,
-        connector_id: str,
-        transaction: str | None = None,
-    ) -> int:
-        """Delete every user's own PERMISSION edges to the connector's records, record groups, user groups and roles
-        when that user has no USER_APP_RELATION edge to the connector, the link checked in the same statement (a user
-        linked meanwhile, say by a verified email taking over a stub, keeps them). Before the org's All team passes
-        the connector gate, no grant may wait there for a person the connector does not link. Returns how many
-        edges were deleted."""
         raise NotImplementedError
 
     async def remove_grants_on_records_owned_by(
@@ -8116,6 +8110,19 @@ class IGraphDBProvider(ABC):
 
         Returns:
             List[str]: Agent names; empty when no agent uses the instance.
+        """
+        pass
+
+    @abstractmethod
+    async def get_agents_using_mcp_instance(
+        self,
+        instance_id: str,
+        org_id: str,
+        transaction: str | None = None
+    ) -> list[dict[str, str]]:
+        """
+        The non-deleted agents of ``org_id`` that have the MCP server instance attached, as
+        ``{"id": agent key, "name": agent name}``, one per agent. An agent of another org is never listed.
         """
         pass
 

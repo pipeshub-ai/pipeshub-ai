@@ -1,9 +1,12 @@
 import { Request, Response, NextFunction } from 'express';
 import {
+  HEADER_CHANNEL,
   HEADER_MCP_RELAY,
+  knownChannel,
   newAnonRoot,
   runWithRequestContext,
   sanitizeRootId,
+  withoutUserId,
 } from '../context/request-context';
 import { runWithInboundContext } from '../context/inbound-readers';
 import type { CallerClient } from '../platform-events/events';
@@ -46,14 +49,15 @@ declare global {
 }
 
 const resolveRequestId = (raw: string | undefined): string => {
-  const sanitized = sanitizeRootId(raw);
+  // The legacy rewrite runs before the length cap, which would otherwise cut a hashed id's random part.
+  const sanitized = sanitizeRootId(raw ? withoutUserId(raw) : raw);
   if (raw && sanitized !== raw) {
     Logger.getInstance().debug('Sanitized client-supplied x-request-id', {
       rawLength: raw.length,
       sanitized: sanitized ?? '(empty, regenerated)',
     });
   }
-  return sanitized || newAnonRoot();
+  return sanitized ?? newAnonRoot();
 };
 
 /**
@@ -103,12 +107,15 @@ export const requestContextMiddleware = (
   res.setHeader('X-Request-Id', context.requestId);
   // Bind the id for the whole request so the Logger tags every line.
   const relay = req.headers[HEADER_MCP_RELAY];
+  // The channel another service passed on: logs only, usage classification (`client`) never reads it.
+  const originChannel = knownChannel(req.get(HEADER_CHANNEL));
   // Whoever registered an inbound context reader sees the headers that arrived.
   runWithInboundContext(req.headers, 'http', () =>
     runWithRequestContext(
       {
         rootId: context.requestId,
         client: context.client,
+        ...(originChannel ? { originChannel } : {}),
         ...(typeof relay === 'string' ? { mcpRelay: relay } : {}),
       },
       () => next(),

@@ -32,6 +32,7 @@ from app.capacity.cells import (
     read_cells,
     write_cell,
 )
+from app.config.boot_keys import boot_guard
 from app.config.constants.arangodb import (
     CollectionNames,
     Connectors,
@@ -210,7 +211,6 @@ from app.utils.logger import install_log_redaction
 from app.utils.loop_lag_monitor import LoopLagMonitor, loop_lag_monitor_from_env
 from app.utils.loop_share import LoopShare
 from app.utils.process_hardening import mark_process_non_dumpable
-from app.utils.request_context import set_service_suffix
 from app.utils.spool import spool_status
 from app.utils.time_conversion import get_epoch_timestamp_in_ms
 from app.utils.user_errors import (
@@ -4654,10 +4654,13 @@ async def lifespan(app: FastAPI) -> AsyncGenerator[None, None]:
         logger.error(f"❌ Error shutting down PDF rasterization pool: {e}")
 
 
-set_service_suffix("-is")
+def _boot_store(app: FastAPI) -> object | None:
+    container = getattr(app, "container", None)
+    return container.key_value_store() if container is not None else None
+
 
 app = FastAPI(
-    lifespan=lifespan,
+    lifespan=boot_guard("indexing", lifespan, _boot_store, logging.getLogger("indexing.boot")),
     title="Vector Search API",
     description="API for semantic search and document retrieval with message consumer",
     version="1.0.0",

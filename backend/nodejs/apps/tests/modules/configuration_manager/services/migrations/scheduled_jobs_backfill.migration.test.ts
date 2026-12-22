@@ -1,3 +1,4 @@
+import { casViaSet } from '../../../../helpers/mock-kv-store';
 import 'reflect-metadata';
 import { expect } from 'chai';
 import sinon from 'sinon';
@@ -20,6 +21,7 @@ const makeLogger = () => ({
 const makeKvStore = (existingFlag: string | null = null) => ({
   get: sinon.stub().resolves(existingFlag),
   set: sinon.stub().resolves(),
+  compareAndSet: casViaSet(),
 });
 
 const makeScheduler = (overrides: Partial<any> = {}) => ({
@@ -147,11 +149,12 @@ describe('ScheduledJobsBackfillMigration', () => {
       expect(executeStub.calledOnce).to.equal(true);
     });
 
-    it('proceeds even when KV get throws (idempotency safety net)', async () => {
+    it('skips and alerts, without running, when the flag cannot be read', async () => {
       const logger = makeLogger();
       const kv = {
         get: sinon.stub().rejects(new Error('redis down')),
         set: sinon.stub().resolves(),
+        compareAndSet: casViaSet(),
       };
       const scheduler = makeScheduler();
       executeStub.resolves(okEnumerationResponse([]));
@@ -162,8 +165,9 @@ describe('ScheduledJobsBackfillMigration', () => {
         makeAppConfig(),
       );
       await m.run();
-      expect(executeStub.calledOnce).to.equal(true);
-      expect(logger.warn.called).to.equal(true);
+      expect(executeStub.called).to.equal(false);
+      expect(logger.error.calledOnce).to.equal(true);
+      expect(kv.set.called).to.equal(false);
     });
   });
 

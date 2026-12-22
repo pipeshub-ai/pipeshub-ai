@@ -59,13 +59,17 @@ WRITERS: dict[tuple[str, str, str], int] = {
     ('api/routes/parsing.py', 'dict', "'parse_pool'"): 1,  # the 429's error detail; the indexing side shows the capacity wait
     ('api/routes/parsing.py', 'dict', "'pod_memory'"): 1,  # the 429's error detail (the pod has no memory for it now); retried like the pool's
     ('api/routes/search.py', 'dict', "'ai_mode_unavailable'"): 1,  # a log field: the rewrite skipped for an unreadable mode
+    ('api/routes/skills.py', 'dict', 'r'): 2,  # why an imported package leaves a file out: the import preview's answer, never a record's
     ('api/routes/toolsets.py', 'keyword', "'auth_failed'"): 1,
     ('api/routes/toolsets.py', 'keyword', "'missing_parameters'"): 1,
     ('api/routes/toolsets.py', 'keyword', "'provider_error'"): 1,
-    ('api/routes/toolsets.py', 'keyword', "'server_error'"): 1,
+    ('api/routes/toolsets.py', 'keyword', "'server_error'"): 2,  # request-failure log fields (a store outage too); never a record's
     ('api/routes/toolsets.py', 'keyword', "'toolset_setup_error'"): 1,
     ('api/routes/toolsets.py', 'keyword', 'err_param'): 1,
     ('api/routes/toolsets.py', 'keyword', 'type(e).__name__'): 1,
+    ('config/configuration_service.py', 'dict', 'grant.reason'): 1,  # the audit line of an explicit replacement; never a record's
+    ('config/configuration_service.py', 'dict', 'unreadable.reason'): 1,  # the same audit line: why the replaced value was unreadable
+    ('config/recover_main.py', 'dict', 'reason'): 1,  # the recover command's quarantine record of an unreadable value
     ('connectors/core/base/data_processor/data_source_entities_processor.py', 'attribute', 'existing_record.reason'): 1,
     ('connectors/core/sync/resume_claim.py', 'dict', 'self.skew_reason()'): 1,  # the boot_resume component's /health reason (the pod's clock is outside the supported envelope); not a record's
     ('connectors/core/base/data_processor/data_source_entities_processor.py', 'attribute', 'reason'): 1,
@@ -79,6 +83,8 @@ WRITERS: dict[tuple[str, str, str], int] = {
     ('connectors/core/base/token_service/token_refresh_service.py', 'keyword', "'access_token_rejected'"): 1,
     ('connectors/core/base/token_service/toolset_token_refresh_service.py', 'attribute', "'adopted'"): 1,
     ('connectors/core/base/token_service/toolset_token_refresh_service.py', 'attribute', "'superseded'"): 1,
+    ('connectors/sources/gitlab/repos.py', 'attribute', 'too_large_reason()'): 1,  # a file over the size limit: metadata only, never queued (AUTO_INDEX_OFF)
+    ('connectors/sources/gitlab/repos.py', 'attribute', 'refused'): 1,  # the indexer's own "file type not supported" text, stored at sync: an outcome, not a wait
     ('connectors/services/event_service.py', 'keyword', 'admission.value'): 1,
     ('connectors/services/vector_cleanup_events.py', 'subscript', 'reason'): 1,
     ('connectors/sources/box/connector.py', 'dict', 'e.code'): 1,
@@ -413,12 +419,14 @@ WRITERS: dict[tuple[str, str, str], int] = {
     ('services/resource_governor/explain.py', 'dict', 'brake_reason(reason).value if isinstance(reason, str) else None'): 1,  # the same explanation, for the index pools
     ('services/resource_governor/explain.py', 'dict', "widest['reason']"): 1,  # the same explanation, for the widest wait
     ('services/sandbox_alerts/event.py', 'dict', 'reason'): 1,
+    ('services/vector_db/redis/redis_vector.py', 'dict', 'reason'): 1,  # a log field: why a search leg's reply was cut short (timeout, partial); never a record's
     ('sources/external/databricks/databricks.py', 'subscript', 'reason'): 1,
     ('sources/external/lumos/lumos.py', 'subscript', 'reason'): 1,
     ('sources/external/workday/workday.py', 'subscript', 'reason'): 1,
     ('utils/aimodels.py', 'attribute', 'reason if reason is not None else stt_refusal_reason(status_code)'): 1,
     ('utils/credential_refresh_log.py', 'dict', "'recursion'"): 1,
     ('utils/embedding_precision.py', 'dict', 'result.detail'): 1,
+    ('utils/encryption/encryption_service.py', 'attribute', 'reason'): 1,  # SecretUnavailable's code (decrypt_failed, ...); never a record's
     ('utils/indexing_timing.py', 'dict', 'reason'): 1,
     ('utils/spool.py', 'dict', "st.disabled_reason or 'not started'"): 1,
     ('web/errors.py', 'attribute', 'reason'): 1,

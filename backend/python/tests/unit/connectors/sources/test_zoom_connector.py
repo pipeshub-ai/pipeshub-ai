@@ -8,10 +8,11 @@ from unittest.mock import AsyncMock, MagicMock, patch
 import pytest
 from fastapi import HTTPException
 
-from app.config.constants.arangodb import Connectors, MimeTypes, ProgressStatus
+from app.config.constants.arangodb import Connectors, EntityRelations, MimeTypes, ProgressStatus
 from app.config.constants.http_status_code import HttpStatusCode
 from app.connectors.core.base.connector.connector_service import IncompleteSyncError
 from app.connectors.core.base.connector.source_user_listing import SourceUserListing
+from app.connectors.core.base.data_processor.record_people import person_links
 from app.connectors.core.registry.filters import FilterCollection, FilterOptionsResponse
 from app.connectors.sources.zoom.connector import (
     ZoomConnector,
@@ -22,7 +23,7 @@ from app.connectors.sources.zoom.connector import (
     ZoomReadError,
     ZoomUser,
 )
-from app.models.entities import MeetingRecord, OriginTypes, Record, RecordGroupType, RecordType
+from app.models.entities import MeetingRecord, OriginTypes, Record, RecordGroupType, RecordType, SourcePerson
 from app.models.permission import PermissionType
 from app.sources.client.zoom.zoom import ZoomResponse
 
@@ -2250,3 +2251,34 @@ class TestMeetingBuild:
         table = ZoomConnector._build_participants_markdown(
             [ZoomParticipant(name="`a\\b`", user_email="a@x.io", duration=60)])
         assert "| \\`a\\\\b\\` | a@x.io |" in table
+
+
+class TestMeetingHostIsOwner:
+    """The host becomes the meeting's owner, so record_people writes OWNED_BY to them."""
+
+    @staticmethod
+    def _build(host_id: str, host_user_id: str = "") -> MeetingRecord:
+        meeting = ZoomMeetingReport(
+            id=1, uuid="uuid-1", topic="Weekly sync", host_id=host_id, start_time="2026-03-30T18:00:00Z",
+        )
+        return _make_connector()._build_meeting_record(
+            meeting_obj=meeting,
+            meeting_uuid="uuid-1",
+            meeting_detail=None,
+            host_email="host@example.com",
+            record_group_id="rg-1",
+            host_user_id=host_user_id,
+        )
+
+    def test_host_is_the_owner(self) -> None:
+        rec = self._build("host-1")
+
+        assert rec.owners == [SourcePerson(source_id="host-1", email="host@example.com")]
+        assert [(link.edge_type, link.source_id, link.email) for link in person_links(rec)] == [
+            (EntityRelations.OWNED_BY, "host-1", "host@example.com"),
+        ]
+
+    def test_report_without_host_id_names_the_user_whose_report_it_is(self) -> None:
+        rec = self._build("", host_user_id="user-7")
+
+        assert rec.owners == [SourcePerson(source_id="user-7", email="host@example.com")]

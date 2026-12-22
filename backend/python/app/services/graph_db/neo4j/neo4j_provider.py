@@ -60,6 +60,7 @@ from app.services.graph_db.common.inheritance_walk import (
     Read,
     StatementTooLarge,
     WalkBounds,
+    read_pages,
     walk_inheritance,
 )
 from app.services.graph_db.common.query_shape import (
@@ -274,6 +275,7 @@ from app.services.graph_db.common.utils import (
     TRASHED_EXTERNAL_ID_PREFIX,
     EntityCandidateRows,
     PermittedEntityRows,
+    agent_refs_by_id,
     build_connector_stats_response,
     check_records_matching_ids,
     check_window_mode,
@@ -324,6 +326,7 @@ from app.services.graph_db.copy_fence import CopyFenceError
 from app.services.graph_db.dated_scope import (
     READ_BUDGET_FACTOR,
     DatedRow,
+    ReadBudgetExceeded,
     bounded_vrids,
     copies_of,
     frozen_filters,
@@ -454,6 +457,7 @@ from app.services.graph_db.vector_membership_queries import (
     can_use_membership_cleanup,
 )
 from app.utils import error_class
+from app.utils.encryption.encryption_service import SecretUnavailable
 from app.utils.env_config import env_int, env_seconds
 from app.utils.env_utils import env_bool
 from app.utils.logging_fields import log_event, shown_id
@@ -618,6 +622,27 @@ def _cypher_kh_date(v: str, source: str, ingest: str) -> str:
             f"ELSE coalesce({v}.{source}, {v}.{ingest}, 0) END")
 
 
+_APP_CHECK_CHUNK = 2000  # records of an app-level app handed to check_access at once, as on PostgreSQL
+# The non-members a whole read of an app-level app holds before it reads the app's hierarchy as one set (``app_reach``); fewer are asked of
+# check_access in one call, which costs less than reading the hierarchy.
+_APP_REACH_MIN = _APP_CHECK_CHUNK
+# A record ``r`` of the request's orgId that check_access may admit (``_kh_v3_accessible_rows``): live, not deleted at the source, not a placeholder.
+_CYPHER_APP_PLAIN = ("(coalesce(r.isDeleted, false) = false AND coalesce(r.isDeletedAtSource, false) = false"
+                     " AND coalesce(r.isPlaceholder, false) = false)")
+# check_access's open-app-member arm for such a record of the app ``$connectorId``, which the user passes the gate of: filed under the app.
+# Such a record needs no check.
+_CYPHER_APP_MEMBER = f"({_CYPHER_APP_PLAIN} AND EXISTS {{ (r)-[:BELONGS_TO]->(:App {{id: $connectorId}}) }})"
+# The same with the App read once for a whole page (``kh_app``, null when it is gone: then no record is a member): looked up for each record,
+# the App took about a sixth of the page.
+_CYPHER_APP_MEMBER_OF_KH_APP = f"({_CYPHER_APP_PLAIN} AND kh_app IS NOT NULL AND EXISTS {{ (r)-[:BELONGS_TO]->(kh_app) }})"
+# Of a non-member (``kh_member`` in scope; null for a member, computed for non-members alone): its element id, its hierarchy parents (the
+# walk from the App reaches the record when one of them is in ``app_reach``), whether check_access may admit it at all (``_CYPHER_APP_PLAIN``)
+# and whether it belongs to a record group. No arm of check_access but the seed starts from a record with no hierarchy parent that belongs to no
+# record group (the walk from the App, a declared group and below a seed all do), so only a grant on such a record could admit it.
+_CYPHER_APP_NON_MEMBER = (
+    "CASE WHEN kh_member THEN null ELSE [elementId(r), [(kh_rq)-[kh_rh:NODE_RELATION]->(r) WHERE kh_rh.relationshipType IN "
+    f"['PARENT_CHILD', 'ATTACHMENT'] | elementId(kh_rq)], {_CYPHER_APP_PLAIN}, EXISTS {{ (r)-[:BELONGS_TO]->(:RecordGroup) }}] END"
+)
 _CYPHER_APP_OPENS = "(coalesce(app.permissionModel, '') = 'APP_LEVEL' OR app.type = 'KB')"
 
 
@@ -1525,6 +1550,15 @@ def _virtual_id_map(rows: list[dict[str, Any]]) -> dict[str, str]:
     the smallest record id winning, so that readers who reach one content through different grants cite the same record.
     One row, not one per record: the driver builds and converts a record object per row, which dominated these maps' cost."""
     return smallest_per_virtual_id((rows[0].get("pairs") or []) if rows else ())
+
+
+async def _cut_or_read(cached: Awaitable[dict[str, str] | None], read: Callable[[], Awaitable[dict[str, str]]],
+                       pinned: list[str]) -> dict[str, str]:
+    """A cached whole map cut to the pinned ids, or, on a miss, ``read`` (what would fill it, read for those ids alone)."""
+    found = await cached
+    if found is None:
+        return await read()
+    return {v: found[v] for v in pinned if v in found}
 
 
 class _TransientContainers(Exception):
@@ -2570,7 +2604,10 @@ class Neo4jProvider(Neo4jExplorerMixin, NamedEntityGraphMixin, IGraphDBProvider)
         """Give the replacements a moment to come online, so a retirement can follow in the same start on a small store. A large label takes
         longer: the retirement then waits for the next start."""
         try:
-            await self.client.execute_query("CALL db.awaitIndexes($seconds)", parameters={"seconds": seconds})
+            # An index still populating when the wait ends is an answer this step expects (the server fails the procedure call):
+            # the client's record is debug, and the INFO line below is the one that says it. Any other failure keeps its level.
+            with expecting("Neo.ClientError.Procedure.ProcedureCallFailed"):
+                await self.client.execute_query("CALL db.awaitIndexes($seconds)", parameters={"seconds": seconds})
         except Exception as exc:
             error_class.log_failure(self.logger, "graph.provider.step_failed", exc, include_error_text=False, level=logging.INFO,
                                     op="_await_indexes_online", step="await_indexes_online", seconds=seconds)
@@ -10466,6 +10503,28 @@ class Neo4jProvider(Neo4jExplorerMixin, NamedEntityGraphMixin, IGraphDBProvider)
         return max(1000, cap // self._UNCOUNTED_KEY_BYTES) if cap else DEFAULT_CHUNK
 
 
+    def _admitted_payloads(self, user_key: str | None, org_id: str,
+                           held: dict[str, Any] | None = None) -> Callable[[Sequence[Sequence[Any]]], Awaitable[list[Any]]]:
+        """Of rows whose second column is a record id, those ``check_access`` admits ``user_key`` (a placeholder is not admitted),
+        asked in chunks; the user's grants are read once, into ``held["access"]`` (shared with the caller)."""
+        held = {} if held is None else held
+
+        async def decide(rows: Sequence[Sequence[Any]]) -> list[Any]:
+            if not rows or not user_key:
+                return []
+            if "access" not in held:
+                held["access"] = await self.get_knowledge_hub_access_v3(user_key, org_id)
+            access = held["access"]
+            kept: list[Any] = []
+            for start in range(0, len(rows), _APP_CHECK_CHUNK):
+                chunk = rows[start:start + _APP_CHECK_CHUNK]
+                check = await self.check_access(user_key, org_id, node_ids=[str(r[1]) for r in chunk], access=access)
+                admitted = check.node_ids - check.placeholder_ids
+                kept += [r for r in chunk if str(r[1]) in admitted]
+            return kept
+
+        return decide
+
     async def _get_virtual_ids_for_connector(
         self,
         user_id: str,
@@ -10477,6 +10536,7 @@ class Neo4jProvider(Neo4jExplorerMixin, NamedEntityGraphMixin, IGraphDBProvider)
         raise_on_error: bool = False,
         with_dates: bool = False,
         limit: int | None = None,
+        virtual_record_ids: list[str] | None = None,
     ) -> dict[str, str] | list[DatedRow]:
         """
         Get a mapping of virtualRecordId -> recordId for a specific connector with all permission paths.
@@ -10484,10 +10544,19 @@ class Neo4jProvider(Neo4jExplorerMixin, NamedEntityGraphMixin, IGraphDBProvider)
         With ``with_dates``, every row the walk reached instead, with the dates
         its time bounds read, for a shared timeline walk (``dated_scope``);
         with ``limit`` too, at most that many rows (``record_filter_readable``).
+        With ``limit``, of an app-level App at most ``limit`` records are asked of check_access; one left over raises ``ReadBudgetExceeded``.
+        With ``virtual_record_ids``, only the records of those ids, each kept when a seed is among its inheritance
+        ancestors within the walk's depth: the records the walk down from the seeds reaches, read from the records up
+        (of an app-level App, its records of those ids, each decided by ``check_access``).
 
         The records that inherit, at any depth, from a record or record group granted
         to the user, or from the App when the user passes its gate. A prefilter:
         ``check_access`` decides every hit, so it must not leave out what that admits.
+        Of an app-level App the user passes the gate of, exactly the records ``check_access``
+        admits: its records of the request's orgId, each decided by the check (it admits one
+        that belongs to the App, or sits under it by the hierarchy with no deleted hop or under
+        a group that declares its scope, and never a placeholder). A member, and read whole a record
+        the walk down the hierarchy from the App reaches, is admitted as read: what the check's own arms admit.
 
         Args:
             user_id: The userId field value
@@ -10511,6 +10580,7 @@ class Neo4jProvider(Neo4jExplorerMixin, NamedEntityGraphMixin, IGraphDBProvider)
                 "connectorId": connector_id,
                 "completedStatus": ProgressStatus.COMPLETED.value,
                 "orgShareTypes": list(ORG_SHARE_PERMISSION_TYPES),
+                "appLevel": PermissionModel.APP_LEVEL.value,
             }
 
             # Append time-range conditions
@@ -10565,7 +10635,8 @@ class Neo4jProvider(Neo4jExplorerMixin, NamedEntityGraphMixin, IGraphDBProvider)
 
             // The seeds, read by id: the walk below them is read a level at a time (`walk_inheritance`).
             UNWIND grantedNodes + grantedApps AS seed
-            RETURN collect(DISTINCT elementId(seed)) AS seeds
+            RETURN collect(DISTINCT elementId(seed)) AS seeds, caller.id AS userKey,
+                   any(app IN grantedApps WHERE coalesce(app.permissionModel, '') = $appLevel) AS appWide
             """
             parameters.update(metadata_parameters)
 
@@ -10622,10 +10693,180 @@ class Neo4jProvider(Neo4jExplorerMixin, NamedEntityGraphMixin, IGraphDBProvider)
 
             seed_rows = await self.client.execute_query(seed_query, parameters=parameters, plain=True)
             seeds = (seed_rows[0].get("seeds") if seed_rows else None) or []
-            found = await walk_inheritance(
-                seeds, read_nodes, read_children, depth=ACCESS_WALK_MAX_DEPTH,
-                bounds=await self._walk_bounds() if seeds else self._enumeration_bounds,
-            )
+            # An app-level app admits a record the walk does not reach: one that belongs to the app, or that sits under it by the
+            # hierarchy or under a group that declares its own scope (RULE-K01, RULE-K02). Of such an app, the candidates are its
+            # records of the request's orgId, and ``check_access`` decides each, so the read is what the check admits.
+            app_wide = bool(seed_rows and seed_rows[0].get("appWide"))
+            user_key = seed_rows[0].get("userKey") if app_wide else None
+            held: dict[str, Any] = {}      # the user's access context, read once for check_access and the grants below
+            decide = self._admitted_payloads(user_key, org_id, held) if app_wide else None
+            if virtual_record_ids is not None:
+                if not seeds:
+                    return {}
+
+                hops = clamp_hops(ACCESS_WALK_MAX_DEPTH)
+                inherits = "AND r.orgId = $orgId" if app_wide else f"""MATCH (r)-[:INHERIT_PERMISSIONS*0..{hops}]->(a)
+                    WHERE elementId(a) IN $seeds"""
+
+                def reached(hint: str) -> str:
+                    return f"""
+                    UNWIND $vrids AS v
+                    MATCH (r:Record {{virtualRecordId: v}})
+                    {hint}
+                    WHERE {matches}
+                    {inherits}
+                    WITH DISTINCT r
+                    RETURN r.virtualRecordId AS virtualId, r.id AS recordId{member}
+                    """
+                # Of an app-level app, as in the whole read: a member is kept as read, and only the others are asked of check_access.
+                member = f", {_CYPHER_APP_MEMBER} AS member" if decide else ""
+                pinned = {**parameters, "vrids": virtual_record_ids, "seeds": seeds}
+                rows = await self._execute_hinted(reached(_VRID_COPIES_HINT), reached(""), pinned, None,
+                                                  index=_VRID_COPIES_INDEX, warning=_VRID_COPIES_HINT_WARNING)
+                if decide is None:
+                    return smallest_per_virtual_id((r["virtualId"], r["recordId"]) for r in rows or [])
+                trusted = await self._app_members_need_no_check(org_id, connector_id)
+                kept = [(r["virtualId"], r["recordId"]) for r in rows or [] if r.get("member") and trusted]
+                asked = [(r["virtualId"], r["recordId"]) for r in rows or [] if not (r.get("member") and trusted)]
+                return smallest_per_virtual_id([*kept, *await decide(asked)])
+            if decide is not None:
+                # Read in pages, as the walk reads a parent with many children: one statement over a large app would hold every row.
+                # Each row says whether the record is a member (check_access's open-app-member arm, decided here); only the others
+                # are asked of check_access, and with a row limit at most that many of them (the read's budget).
+                trusted = await self._app_members_need_no_check(org_id, connector_id)
+                # Read whole, the row of a non-member carries its hierarchy parents and whether only a grant on it could admit it
+                # (``_CYPHER_APP_NON_MEMBER``): one only a grant could admit is left out unless the user holds that grant, and the records
+                # the walk from the App reaches (check_access's from-app arm, ``app_reach``) are admitted as one set, read once
+                # ``_APP_REACH_MIN`` non-members are left to ask. A bounded read, or an app whose members must each be checked, asks
+                # check_access of every non-member.
+                by_reach = trusted and limit is None
+                non_member = _CYPHER_APP_NON_MEMBER if by_reach else "null"
+
+                async def read_app_page(after: str, page: int) -> Read:
+                    return await read(
+                        "OPTIONAL MATCH (kh_app:App {id: $connectorId}) WITH kh_app LIMIT 1 "
+                        f"MATCH (r:Record {{connectorId: $connectorId}}) WHERE elementId(r) > $after AND r.orgId = $orgId AND {matches} "
+                        f"WITH r, kh_app ORDER BY elementId(r) LIMIT $page WITH r, {_CYPHER_APP_MEMBER_OF_KH_APP} AS kh_member "
+                        f"RETURN count(r) AS count, max(elementId(r)) AS last, collect([kh_member, {non_member}, {carried}]) AS leaves",
+                        {"after": after, "page": page},
+                    )
+
+                # The walk from the App as check_access's from-app arm takes it for an app that opens everything: down the hierarchy edges,
+                # never into a deleted node, never on below a declared group of the app (the check never walks up through one). The nodes it
+                # carries on from within ``ACCESS_WALK_MAX_DEPTH - 1`` hops (the App included) are those a child of is reached within the
+                # check's ``ACCESS_WALK_MAX_DEPTH``.
+                reach_out = (
+                    "WITH r, COUNT { (r)-[:NODE_RELATION]->() } AS d RETURN [] AS leaves, collect(CASE WHEN d > 0 AND NOT (r:RecordGroup"
+                    " AND coalesce(r.permissionModel, '') = 'RECORD_GROUP_LEVEL' AND coalesce(r.connectorId, '') = $connectorId)"
+                    " THEN [elementId(r), true, d, elementId(r)] END) AS inner"
+                )
+                reach_below = ("UNWIND $ids AS pid MATCH (p) WHERE elementId(p) = pid MATCH (p)-[kh_rh:NODE_RELATION]->(r) "
+                               "WHERE kh_rh.relationshipType IN ['PARENT_CHILD', 'ATTACHMENT'] AND NOT coalesce(r.isDeleted, false) ")
+
+                async def reach_app(_ids: Sequence[str]) -> Read:
+                    return await read(f"MATCH (r:App {{id: $connectorId}}) WITH r LIMIT 1 {reach_out}", {})
+
+                async def reach_children(ids: Sequence[str], after: str, page: int | None) -> Read:
+                    if page is None:
+                        return await read(reach_below + reach_out, {"ids": list(ids)})
+                    return await read(
+                        reach_below + "AND elementId(r) > $after WITH r ORDER BY elementId(r) LIMIT $page "
+                        + reach_out.replace("RETURN ", "RETURN count(r) AS count, max(elementId(r)) AS last, ", 1),
+                        {"ids": list(ids), "after": after, "page": page},
+                    )
+
+                async def app_reach() -> set[str]:
+                    walked = await walk_inheritance(["app"], reach_app, reach_children, depth=ACCESS_WALK_MAX_DEPTH - 1,
+                                                    bounds=await self._walk_bounds())
+                    return {str(p[0]) for p in walked}
+
+                found: list[Any] = []
+                pending: list[Any] = []
+                budget = {"verified": 0, "over": False}
+                reach: set[str] | None = None
+                granted: list[set[str] | None] = []
+
+                def in_reach(row: Sequence[Any]) -> bool:
+                    return reach is not None and bool(row[1]) and row[1][2] and any(p in reach for p in row[1][1])
+
+                # A record the set admits was read with its parents and the set in other statements, so a move in between could leave it
+                # admitted under a parent it no longer has: each is confirmed, in one statement a chunk, by check_access's own from-app walk
+                # over the hierarchy as it is now. One the walk no longer takes is asked of check_access with the rest.
+                check_hop = self._kh_v3_check_hop("kh_cc", "kh_pc", "kh_hc", grant_once=False)
+                from_app = self._kh_v3_reached("r", check_hop, "rc", child="kh_cc", parent="kh_pc", rel="kh_hc")
+                confirm = (
+                    "UNWIND $ids AS kh_id MATCH (r) WHERE elementId(r) = kh_id MATCH (app:App {id: $connectorId}) "
+                    f"WITH r, app, true AS appOpensEverything WHERE {_CYPHER_APP_PLAIN} AND r.orgId = $orgId AND r.connectorId = $connectorId "
+                    f"AND app IN {from_app} RETURN elementId(r) AS id"  # vocabulary: closed (built from constants by the check's own walk helpers)
+                )
+
+                tried: set[str] = set()      # confirmed once: one the walk refused is asked, never confirmed again
+
+                async def confirmed(rows: Sequence[Sequence[Any]]) -> set[str]:
+                    ids = [str(r[1][0]) for r in rows]
+                    tried.update(ids)
+                    out: set[str] = set()
+                    for start in range(0, len(ids), _APP_CHECK_CHUNK):
+                        got = await self.client.execute_query(
+                            confirm, parameters={**parameters, "ids": ids[start:start + _APP_CHECK_CHUNK], "grantedIds": []}, plain=True)
+                        out.update(str(g["id"]) for g in got or [])
+                    return out
+
+                def only_by_grant(row: Sequence[Any]) -> bool:
+                    return bool(row[1]) and (not row[1][2] or (not row[1][1] and not row[1][3]))
+
+                async def grants() -> set[str] | None:
+                    """The ids the user is granted, as check_access reads them; None where it reads them from the nodes (``probe``)."""
+                    if not granted:
+                        if "access" not in held:
+                            held["access"] = await self.get_knowledge_hub_access_v3(user_key, org_id)
+                        access = held["access"]
+                        granted.append(None if access.get("probe") else {str(g) for ids in access["by_connector"].values() for g in ids})
+                    return granted[0]
+
+                async def ask(*, final: bool = False) -> None:
+                    nonlocal reach
+                    full = len(pending) >= _APP_CHECK_CHUNK
+                    if by_reach and pending:
+                        if user_key and any(only_by_grant(r) for r in pending) and (held_ids := await grants()) is not None:
+                            pending[:] = [r for r in pending if not only_by_grant(r) or str(r[3]) in held_ids]
+                        # A chunk full on entry reads the walk even if the grant filter shrank it, or one such record per chunk
+                        # would keep the set from ever running.
+                        if reach is None and pending and (full or len(pending) >= _APP_REACH_MIN):
+                            reach = await app_reach()
+                        if reach is not None and (candidates := [r for r in pending if in_reach(r) and str(r[1][0]) not in tried]):
+                            sure = await confirmed(candidates)
+                            found.extend(r[2:] for r in candidates if str(r[1][0]) in sure)
+                            pending[:] = [r for r in pending if not (bool(r[1]) and str(r[1][0]) in sure)]
+                    # A chunk full on entry goes now even if the set shrank it, or each new reached record would refill it and be
+                    # confirmed alone.
+                    if pending and (final or full):
+                        found.extend(await decide([r[2:] for r in pending]))
+                        pending.clear()
+
+                async def keep(got: Read) -> None:
+                    for row in got.leaves:
+                        if trusted and row[0]:
+                            found.append(row[2:])
+                        elif limit is not None and budget["verified"] >= limit:
+                            budget["over"] = True      # a record left to ask once the budget is spent
+                        else:
+                            pending.append(row)
+                            budget["verified"] += 1
+                            if len(pending) >= min(_APP_REACH_MIN, _APP_CHECK_CHUNK):
+                                await ask()
+
+                bounds = await self._walk_bounds()
+                await read_pages(read_app_page, bounds.child_page if limit is None else min(bounds.child_page, max(1, int(limit))),
+                                 keep, done=lambda: limit is not None and (budget["over"] or len(found) >= limit))
+                await ask(final=True)
+                if budget["over"] and len(found) < limit:
+                    raise ReadBudgetExceeded()
+            else:
+                found = await walk_inheritance(
+                    seeds, read_nodes, read_children, depth=ACCESS_WALK_MAX_DEPTH,
+                    bounds=await self._walk_bounds() if seeds else self._enumeration_bounds,
+                )
 
             # Execute query
             if with_dates:
@@ -10660,11 +10901,13 @@ class Neo4jProvider(Neo4jExplorerMixin, NamedEntityGraphMixin, IGraphDBProvider)
         with_dates: bool = False,
         limit: int | None = None,
         exclude_app_ids: frozenset[str] = frozenset(),
+        virtual_record_ids: list[str] | None = None,
     ) -> dict[str, str] | list[DatedRow]:
         """
         Get a mapping of virtualRecordId -> recordId from Knowledge Bases (RecordGroups).
         With ``with_dates``, every row instead, with its dates (``dated_scope``); with ``limit`` too, at most that many.
         A KB in ``exclude_app_ids`` is left out, even when named in ``kb_ids``.
+        With ``virtual_record_ids``, only the records of those ids.
 
         Args:
             user_id: The userId field value
@@ -10706,38 +10949,67 @@ class Neo4jProvider(Neo4jExplorerMixin, NamedEntityGraphMixin, IGraphDBProvider)
             time_range_filter_clause = self._build_time_range_conditions(time_range, parameters)
 
             live_record = cypher_live_record("r")
+            direct_kbs = f"""// Direct user-KB permissions (KB is now an App node with type="KB")
+                OPTIONAL MATCH (userDoc)-[kbp:PERMISSION]->(kb:App {{type: "KB"}})
+                {kb_filter_clause}
+                // The role is read before the next match: Neo4j 5.26 cannot read it from the edge after it.
+                WITH userDoc, kb, {_kb_edge_role_ok('kbp')} AS kb_role_ok
+                WITH userDoc, kb WHERE kb_role_ok = true"""
+            team_kbs = f"""// Team-based KB permissions
+                OPTIONAL MATCH (userDoc)-[ute:PERMISSION]->(team:Teams)
+                WHERE ute.type = "USER"
+                OPTIONAL MATCH (team)-[tke:PERMISSION]->(kb:App {{type: "KB"}})
+                // Only a team and a collection of the request's organization count
+                WHERE tke.type = "TEAM" AND {cypher_team_of_org('team', '$orgId')} AND {cypher_app_in_org('kb', '$orgId')}{' AND kb.id IN $kb_ids' if kb_ids else ' AND coalesce(kb.isHidden, false) = false'} AND NOT kb.id IN $exclude_app_ids"""
+            kept = f"""WHERE {cypher_searchable_record("r")}
+                  AND {live_record}
+                  AND r.origin = "UPLOAD"
+                  {metadata_filter_clause}{time_range_filter_clause}"""
+            if virtual_record_ids is not None:
+                # From the records of the ids up: each kept when it belongs to a collection either path reaches.
+                parameters.update(metadata_parameters, vrids=virtual_record_ids)
+
+                def pinned(hint: str) -> str:
+                    return f"""
+                    {self._user_anchor("userDoc")}
+                    CALL {{
+                        WITH userDoc
+                        {direct_kbs}
+                        RETURN collect(DISTINCT kb) AS directKbs
+                    }}
+                    CALL {{
+                        WITH userDoc
+                        {team_kbs}
+                        RETURN collect(DISTINCT kb) AS teamKbs
+                    }}
+                    WITH directKbs + teamKbs AS kbs
+                    UNWIND $vrids AS v
+                    MATCH (r:Record {{virtualRecordId: v}})
+                    {hint}
+                    {kept}
+                      AND r.id IS NOT NULL
+                      AND EXISTS {{ MATCH (r)-[:BELONGS_TO]->(kb) WHERE kb IN kbs }}
+                    RETURN collect(DISTINCT [r.virtualRecordId, r.id]) AS pairs
+                    """
+                return _virtual_id_map(await self._execute_hinted(
+                    pinned(_VRID_COPIES_HINT), pinned(""), parameters, None, index=_VRID_COPIES_INDEX, warning=_VRID_COPIES_HINT_WARNING,
+                ))
             query = f"""
             {self._user_anchor("userDoc")}
 
             CALL {{
                 WITH userDoc
-                // Direct user-KB permissions (KB is now an App node with type="KB")
-                OPTIONAL MATCH (userDoc)-[kbp:PERMISSION]->(kb:App {{type: "KB"}})
-                {kb_filter_clause}
-                // The role is read before the next match: Neo4j 5.26 cannot read it from the edge after it.
-                WITH userDoc, kb, {_kb_edge_role_ok('kbp')} AS kb_role_ok
-                WITH userDoc, kb WHERE kb_role_ok = true
+                {direct_kbs}
                 OPTIONAL MATCH (r:Record)-[:BELONGS_TO]->(kb)
-                WHERE {cypher_searchable_record("r")}
-                  AND {live_record}
-                  AND r.origin = "UPLOAD"
-                  {metadata_filter_clause}{time_range_filter_clause}
+                {kept}
                 RETURN collect(DISTINCT {{virtualId: r.virtualRecordId, recordId: r.id{_DATED_PAIR_FIELDS if with_dates else ""}}}) AS directKbRecords
             }}
 
             CALL {{
                 WITH userDoc
-                // Team-based KB permissions
-                OPTIONAL MATCH (userDoc)-[ute:PERMISSION]->(team:Teams)
-                WHERE ute.type = "USER"
-                OPTIONAL MATCH (team)-[tke:PERMISSION]->(kb:App {{type: "KB"}})
-                // Only a team and a collection of the request's organization count
-                WHERE tke.type = "TEAM" AND {cypher_team_of_org('team', '$orgId')} AND {cypher_app_in_org('kb', '$orgId')}{' AND kb.id IN $kb_ids' if kb_ids else ' AND coalesce(kb.isHidden, false) = false'} AND NOT kb.id IN $exclude_app_ids
+                {team_kbs}
                 OPTIONAL MATCH (r:Record)-[:BELONGS_TO]->(kb)
-                WHERE {cypher_searchable_record("r")}
-                  AND {live_record}
-                  AND r.origin = "UPLOAD"
-                  {metadata_filter_clause}{time_range_filter_clause}
+                {kept}
                 RETURN collect(DISTINCT {{virtualId: r.virtualRecordId, recordId: r.id{_DATED_PAIR_FIELDS if with_dates else ""}}}) AS teamKbRecords
             }}
 
@@ -11018,61 +11290,50 @@ class Neo4jProvider(Neo4jExplorerMixin, NamedEntityGraphMixin, IGraphDBProvider)
             "record_group_ids": [str(rg_id) for rg_id in row.get("record_group_ids") or [] if rg_id],
         }
 
-    async def _get_kb_virtual_ids_for_kb(self, kb_id: str) -> dict[str, str]:
-        """Every completed upload in one KB, independent of user.
+    async def _get_kb_virtual_ids_for_kb(self, kb_id: str, virtual_record_ids: list[str] | None = None) -> dict[str, str]:
+        """Every completed upload in one KB, independent of user; with ``virtual_record_ids``, those of these ids only, read by them.
 
         Same record predicates as `_get_kb_virtual_ids` — a record only becomes
         searchable once indexing completes, and KB records are uploads.
         """
-        query = f"""
-        MATCH (r:Record)-[:BELONGS_TO]->(kb:App {{id: $kbId, type: "KB"}})
-        WHERE {cypher_searchable_record("r")}
+        kept = f"""{cypher_searchable_record("r")}
           AND {cypher_live_record("r")}
           AND r.origin = $uploadOrigin
           AND r.virtualRecordId IS NOT NULL
-          AND r.id IS NOT NULL
+          AND r.id IS NOT NULL"""
+        parameters = {
+            "kbId": kb_id,
+            "completedStatus": ProgressStatus.COMPLETED.value,
+            "uploadOrigin": OriginTypes.UPLOAD.value,
+        }
+        if virtual_record_ids is not None:
+            def pinned(hint: str) -> str:
+                return f"""
+                UNWIND $vrids AS v
+                MATCH (r:Record {{virtualRecordId: v}})
+                {hint}
+                WHERE {kept}
+                  AND EXISTS {{ MATCH (r)-[:BELONGS_TO]->(:App {{id: $kbId, type: "KB"}}) }}
+                RETURN collect(DISTINCT [r.virtualRecordId, r.id]) AS pairs
+                """
+            return _virtual_id_map(await self._execute_hinted(
+                pinned(_VRID_COPIES_HINT), pinned(""), {**parameters, "vrids": virtual_record_ids}, None,
+                index=_VRID_COPIES_INDEX, warning=_VRID_COPIES_HINT_WARNING,
+            ))
+        query = f"""
+        MATCH (r:Record)-[:BELONGS_TO]->(kb:App {{id: $kbId, type: "KB"}})
+        WHERE {kept}
         WITH DISTINCT r.virtualRecordId AS virtualId, r.id AS recordId
         RETURN collect([virtualId, recordId]) AS pairs
         """
-        results = await self.client.execute_query(
-            query,
-            parameters={
-                "kbId": kb_id,
-                "completedStatus": ProgressStatus.COMPLETED.value,
-                "uploadOrigin": OriginTypes.UPLOAD.value,
-            },
-            plain=True,
-        )
+        results = await self.client.execute_query(query, parameters=parameters, plain=True)
 
         return _virtual_id_map(results)
 
-    async def _get_all_virtual_ids_for_connector(self, connector_id: str) -> dict[str, str]:
-        """Every completed record of an app-level-permission connector.
-
-        These connectors have no per-record ACLs — reaching the connector means
-        reaching its records — so this supersets the per-user 8-path traversal
-        with a single scan. Only valid for
-        connectors declaring `PermissionModel.APP_LEVEL`.
-        """
-        query = """
-        MATCH (r:Record {connectorId: $connectorId})
-        WHERE (r.indexingStatus = $completedStatus OR r.hasIndexedCopy = true)
-          AND (r.isDeleted IS NULL OR r.isDeleted = false OR NOT r.isDeleted IN [true, false])
-          AND r.virtualRecordId IS NOT NULL
-          AND r.id IS NOT NULL
-        WITH DISTINCT r.virtualRecordId AS virtualId, r.id AS recordId
-        RETURN collect([virtualId, recordId]) AS pairs
-        """
-        results = await self.client.execute_query(
-            query,
-            parameters={
-                "connectorId": connector_id,
-                "completedStatus": ProgressStatus.COMPLETED.value,
-            },
-            plain=True,
-        )
-
-        return _virtual_id_map(results)
+    async def _app_members_need_no_check(self, org_id: str, connector_id: str) -> bool:
+        """Whether a member of this app-level connector (``_CYPHER_APP_MEMBER``), and a record the walk down the hierarchy from the App
+        reaches, is admitted as read, without asking check_access. Extension point: a subclass may require every candidate of a connector to be checked."""
+        return True
 
     async def _get_connector_virtual_ids_cached(
         self,
@@ -11082,19 +11343,25 @@ class Neo4jProvider(Neo4jExplorerMixin, NamedEntityGraphMixin, IGraphDBProvider)
         permission_model: str | None,
         *,
         raise_on_error: bool = False,
+        pinned: list[str] | None = None,
     ) -> dict[str, str]:
-        """One connector's map, through the cache appropriate to its ACL model.
+        """One connector's map, through the cache appropriate to its ACL model; an app-level connector's is always read live.
 
         Only valid for an unfiltered request: the cached maps carry no metadata
         filter or time range, so the caller must have ruled both out.
+        With ``pinned``, the cached map cut to those ids, or on a miss what would fill it read for them alone; nothing is written.
         """
+        cache = self.accessible_records_cache
         try:
             if permission_model == PermissionModel.APP_LEVEL.value:
-                return await self.accessible_records_cache.get_or_compute_app_connector(
-                    org_id,
-                    connector_id,
-                    lambda: self._get_all_virtual_ids_for_connector(connector_id),
-                )
+                # Not cached: the read keeps its members as read and asks check_access of the rest, so it is exact and a cached
+                # copy would have to be read again in full to stay so.
+                return await self._get_virtual_ids_for_connector(
+                    user_id, org_id, connector_id, None, raise_on_error=True,
+                    **({} if pinned is None else {"virtual_record_ids": pinned}))
+            if pinned is not None:
+                return await _cut_or_read(cache.peek_user_connector(org_id, connector_id, user_id), lambda: self._get_virtual_ids_for_connector(
+                    user_id, org_id, connector_id, None, raise_on_error=True, virtual_record_ids=pinned), pinned)
             return await self.accessible_records_cache.get_or_compute_user_connector(
                 org_id,
                 connector_id,
@@ -11107,10 +11374,19 @@ class Neo4jProvider(Neo4jExplorerMixin, NamedEntityGraphMixin, IGraphDBProvider)
                 ),
             )
         except Exception as e:
+            if permission_model == PermissionModel.APP_LEVEL.value:
+                # The walk is not this connector's strategy: it leaves out a record that only belongs to the app, so a partial answer
+                # would read as complete. The failure stands.
+                if raise_on_error:
+                    raise
+                error_class.log_failure(self.logger, "graph.provider.failed", e, include_error_text=False,
+                                        op="_get_connector_virtual_ids_cached", connector_id=connector_id)
+                return {}
             error_class.log_failure(self.logger, "graph.provider.step_failed", e, include_error_text=False,
                                     op="_get_connector_virtual_ids_cached", step="cache_lookup", connector_id=connector_id)
             return await self._get_virtual_ids_for_connector(
-                user_id, org_id, connector_id, None, raise_on_error=raise_on_error
+                user_id, org_id, connector_id, None, raise_on_error=raise_on_error,
+                **({} if pinned is None else {"virtual_record_ids": pinned}),
             )
 
     async def _get_kb_virtual_ids_cached(
@@ -11121,8 +11397,10 @@ class Neo4jProvider(Neo4jExplorerMixin, NamedEntityGraphMixin, IGraphDBProvider)
         *,
         raise_on_error: bool = False,
         exclude_app_ids: frozenset[str] = frozenset(),
+        pinned: list[str] | None = None,
     ) -> dict[str, str]:
         """KB half of the accessible map: live access check, cached contents. A KB in ``exclude_app_ids`` is left out.
+        With ``pinned``, each KB's cached map cut to those ids, or on a miss that KB read for them alone; nothing is written.
 
         Only valid for an unfiltered request — the cached per-KB maps carry no
         metadata filter or time range, so the caller must have ruled both out.
@@ -11143,6 +11421,9 @@ class Neo4jProvider(Neo4jExplorerMixin, NamedEntityGraphMixin, IGraphDBProvider)
 
             maps = await asyncio.gather(
                 *[
+                    _cut_or_read(self.accessible_records_cache.peek_kb(org_id, kb_id),
+                                 lambda kb_id=kb_id: self._get_kb_virtual_ids_for_kb(kb_id, pinned), pinned)
+                    if pinned is not None else
                     self.accessible_records_cache.get_or_compute_kb(
                         org_id, kb_id, lambda kb_id=kb_id: self._get_kb_virtual_ids_for_kb(kb_id)
                     )
@@ -11163,6 +11444,7 @@ class Neo4jProvider(Neo4jExplorerMixin, NamedEntityGraphMixin, IGraphDBProvider)
                                     op="_get_kb_virtual_ids_cached", step="cache_lookup")
             return await self._get_kb_virtual_ids(
                 user_id, org_id, kb_ids, None, raise_on_error=raise_on_error, exclude_app_ids=exclude_app_ids,
+                **({} if pinned is None else {"virtual_record_ids": pinned}),
             )
 
     async def get_accessible_connector_types(
@@ -11367,11 +11649,15 @@ class Neo4jProvider(Neo4jExplorerMixin, NamedEntityGraphMixin, IGraphDBProvider)
         *,
         raise_on_error: bool = False,
         exclude_app_ids: frozenset[str] = frozenset(),
+        virtual_record_ids: Iterable[str] | None = None,
     ) -> dict[str, str]:
         """See ``_accessible_virtual_ids``."""
+        pinned = None if virtual_record_ids is None else sorted({v for v in virtual_record_ids if v})
+        if pinned is not None and not pinned:
+            return {}
         return await self._accessible_virtual_ids(
             user_id, org_id, filters, time_range, raise_on_error=raise_on_error,
-            exclude_app_ids=exclude_app_ids,
+            exclude_app_ids=exclude_app_ids, pinned=pinned,
         )
 
     async def get_accessible_virtual_record_copies(
@@ -11413,14 +11699,19 @@ class Neo4jProvider(Neo4jExplorerMixin, NamedEntityGraphMixin, IGraphDBProvider)
             return [], False
         row_limit = READ_BUDGET_FACTOR * max(1, int(ceiling)) + 1
         tr = dict(time_range) if time_range else None
-        found = await self._accessible_virtual_ids(
-            user_id, org_id, record_filter_scope(filters, connector_ids), tr, raise_on_error=True,
-            exclude_app_ids=exclude_app_ids, copies=True, row_limit=row_limit,
-        )
+        try:
+            found = await self._accessible_virtual_ids(
+                user_id, org_id, record_filter_scope(filters, connector_ids), tr, raise_on_error=True,
+                exclude_app_ids=exclude_app_ids, copies=True, row_limit=row_limit,
+            )
+        except ReadBudgetExceeded:
+            return [], False
         if found is None:
             return [], False
         wide = gate_opens_every_record(
             await self.get_gated_apps(str(user.get("id") or user.get("_key") or ""), org_id), connector_ids, exclude_app_ids)
+        # an app whose members must each be checked is read by the connector read above alone, which asks check_access of all of them
+        wide = [a for a in wide if await self._app_members_need_no_check(org_id, a)]
         members = await bounded_vrids(
             [functools.partial(self._app_member_rows, org_id, app_id, tr, row_limit, filed=filed)
              for app_id in wide for filed in (False, True)], tr, row_limit)
@@ -11462,12 +11753,15 @@ class Neo4jProvider(Neo4jExplorerMixin, NamedEntityGraphMixin, IGraphDBProvider)
         exclude_app_ids: frozenset[str] = frozenset(),
         copies: bool = False,
         row_limit: int | None = None,
+        pinned: list[str] | None = None,
     ) -> Any:  # noqa: ANN401
         """
         Get a mapping of virtualRecordId -> recordId for all records accessible to a user.
 
         Each virtualRecordId maps to the specific recordId that the user has permission to access.
         This prevents cross-connector leakage where multiple connectors share the same virtualRecordId.
+        With ``pinned``, only those virtual record ids: from a cached map cut to them when the cache holds it, else read from their
+        records up. A pinned read never writes the cache: its part of a map is not the whole.
 
         Args:
             user_id (str): The userId field value in users collection
@@ -11577,7 +11871,7 @@ class Neo4jProvider(Neo4jExplorerMixin, NamedEntityGraphMixin, IGraphDBProvider)
 
             # A dated read inside a timeline takes its records from one walk
             # over the timeline's span, shared by all its searches (dated_scope).
-            shared = scope_for(time_range) if not use_cache else None
+            shared = scope_for(time_range) if not use_cache and pinned is None else None
 
             def connector_task(connector_id: str) -> "Awaitable[dict[str, str]]":
                 if copies and row_limit is not None:
@@ -11598,7 +11892,12 @@ class Neo4jProvider(Neo4jExplorerMixin, NamedEntityGraphMixin, IGraphDBProvider)
                 if use_cache:
                     return self._get_connector_virtual_ids_cached(
                         user_id, org_id, connector_id, app_permission_map.get(connector_id),
-                        raise_on_error=raise_on_error,
+                        raise_on_error=raise_on_error, pinned=pinned,
+                    )
+                if pinned is not None:
+                    return self._get_virtual_ids_for_connector(
+                        user_id, org_id, connector_id, metadata_filters, time_range=time_range,
+                        raise_on_error=raise_on_error, virtual_record_ids=pinned,
                     )
                 if shared is not None:
                     return read_within(
@@ -11634,7 +11933,12 @@ class Neo4jProvider(Neo4jExplorerMixin, NamedEntityGraphMixin, IGraphDBProvider)
                     )
                 if use_cache:
                     return self._get_kb_virtual_ids_cached(
-                        user_id, org_id, kb_filter, raise_on_error=raise_on_error, exclude_app_ids=exclude_app_ids,
+                        user_id, org_id, kb_filter, raise_on_error=raise_on_error, exclude_app_ids=exclude_app_ids, pinned=pinned,
+                    )
+                if pinned is not None:
+                    return kb_read(
+                        user_id, org_id, kb_filter, metadata_filters, time_range=time_range,
+                        raise_on_error=raise_on_error, virtual_record_ids=pinned,
                     )
                 if shared is not None:
                     return read_within(
@@ -13897,23 +14201,6 @@ class Neo4jProvider(Neo4jExplorerMixin, NamedEntityGraphMixin, IGraphDBProvider)
         results = await self.client.execute_query(
             query, parameters={"user_id": user_id, "connector_id": connector_id}, txn_id=transaction
         )
-        return int((results or [{}])[0].get("removed") or 0)
-
-    async def remove_unlinked_user_access_to_connector(
-        self,
-        connector_id: str,
-        transaction: str | None = None,
-    ) -> int:
-        """Delete every user's own PERMISSION edges to the connector's records, record groups, user groups and roles
-        when the user has no USER_APP_RELATION edge to the connector, checked in the same statement."""
-        query = """
-        MATCH (u:User)-[p:PERMISSION]->(n)
-        WHERE (n:Record OR n:RecordGroup OR n:Group OR n:Role) AND n.connectorId = $connector_id
-          AND NOT EXISTS { MATCH (u)-[:USER_APP_RELATION]->(:App {id: $connector_id}) }
-        DELETE p
-        RETURN count(p) AS removed
-        """
-        results = await self.client.execute_query(query, parameters={"connector_id": connector_id}, txn_id=transaction)
         return int((results or [{}])[0].get("removed") or 0)
 
     @staticmethod
@@ -24782,6 +25069,8 @@ class Neo4jProvider(Neo4jExplorerMixin, NamedEntityGraphMixin, IGraphDBProvider)
         self._kh_state_next_check = now + 60
         try:
             flag = await self.config_service.get_config(KH_LISTING_STATE_FLAG, raise_on_error=True)
+        except SecretUnavailable:
+            raise
         except Exception as e:
             error_class.log_failure(self.logger, "graph.provider.failed", e, include_error_text=False,
                                     op="_kh_listing_state_ready")
@@ -30589,13 +30878,15 @@ class Neo4jProvider(Neo4jExplorerMixin, NamedEntityGraphMixin, IGraphDBProvider)
               AND (v.orgId = $org_id)
               AND (v.isDeleted IS NULL OR v.isDeleted = false)""" + dated + """
 
+            // Two records can link each other both ways (an issue and its project): one row per neighbour and type.
+            WITH DISTINCT v, e.relationshipType AS relationshipType
             RETURN {
                 id: v.id,
                 name: v.recordName,
                 recordType: v.recordType,
                 connectorName: v.connectorName,
                 webUrl: v.webUrl,
-                relationshipType: e.relationshipType,
+                relationshipType: relationshipType,
                 indexingStatus: v.indexingStatus,
                 userRole: null
             } AS item
@@ -32203,6 +32494,29 @@ class Neo4jProvider(Neo4jExplorerMixin, NamedEntityGraphMixin, IGraphDBProvider)
 
         except Exception:
             raise
+
+    async def get_agents_using_mcp_instance(
+        self, instance_id: str, org_id: str, transaction: str | None = None,
+    ) -> list[dict[str, str]]:
+        """The live agents of ``org_id`` with this MCP server instance attached; an agent's org is its creator's."""
+        if not org_id:
+            raise ValueError("org_id is required")
+        mcp_server_label = collection_to_label(CollectionNames.AGENT_MCP_SERVERS.value)
+        agent_label = collection_to_label(CollectionNames.AGENT_INSTANCES.value)
+        user_label = collection_to_label(CollectionNames.USERS.value)
+        agent_has_mcp_server_rel = edge_collection_to_relationship(CollectionNames.AGENT_HAS_MCP_SERVER.value)
+        query = f"""
+        MATCH (server:{mcp_server_label} {{instanceId: $instance_id}})
+        MATCH (agent:{agent_label})-[:{agent_has_mcp_server_rel}]->(server)
+        WHERE (agent.isDeleted IS NULL OR agent.isDeleted = false)
+        MATCH (creator:{user_label} {{id: agent.createdBy}})
+        WHERE creator.orgId = $org_id
+        RETURN DISTINCT agent.id AS agentId, agent.name AS agentName
+        """
+        rows = await self.client.execute_query(
+            query, parameters={"instance_id": instance_id, "org_id": org_id}, txn_id=transaction,
+        )
+        return agent_refs_by_id(rows)
 
     async def check_connector_in_use(self, connector_id: str, transaction: str | None = None) -> list[str]:
         """

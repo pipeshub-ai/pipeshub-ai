@@ -11,6 +11,7 @@ import type {
   ProjectsListResult,
   UpdateProjectInput,
 } from './project-types';
+import { recordStep } from '@/app/(main)/components/getting-started/store';
 
 const PROJECTS_BASE_URL = '/api/v1/projects';
 
@@ -97,6 +98,8 @@ export const ProjectApi = {
       PROJECTS_BASE_URL,
       input,
     );
+    recordStep('createProject');
+    if (input.instructions?.trim()) recordStep(`projectInstructions:${data.project._id}`);
     return data.project;
   },
 
@@ -105,6 +108,7 @@ export const ProjectApi = {
       `${PROJECTS_BASE_URL}/${encodeURIComponent(projectId)}`,
       patch,
     );
+    if (patch.instructions?.trim()) recordStep(`projectInstructions:${projectId}`);
     return data.project;
   },
 

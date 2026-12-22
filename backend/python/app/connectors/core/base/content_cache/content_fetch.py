@@ -25,6 +25,7 @@ from collections.abc import (
     AsyncGenerator,
     Awaitable,
     Callable,
+    Collection,
     Iterable,
     Mapping,
     Sequence,
@@ -33,7 +34,9 @@ from dataclasses import dataclass, field, replace
 from typing import TYPE_CHECKING, Final
 
 from app.connectors.core.base.content_cache import layout
+from app.connectors.core.base.content_cache.git_host import is_unauthorized
 from app.connectors.core.base.content_cache.git_spawn import (
+    DEFAULT_BASIC_USER,
     FetchObservation,
     RunResult,
     UnsafeRepository,
@@ -85,6 +88,8 @@ class GitRemote:
 
     url: str
     token: str | None = field(default=None, repr=False)  # never in a log line or a traceback
+    user: str = DEFAULT_BASIC_USER  # the Basic user the token is sent under (the host's ``GitHost.basic_user``)
+    resolve: tuple[str, ...] = ()  # ``http.curloptResolve`` entries: the checked addresses git may connect to (see ``fetch_config``)
 
 
 RemoteFor = Callable[[RepoKey], Awaitable[GitRemote]]
@@ -148,7 +153,13 @@ class ContentCache:
         on_retry_end: Callable[[ChunkPlan], None] | None = None,
         tick_s: float = 0.25,
         server_timeout_s: float | Callable[[], float] = 30.0,
+        classify: Callable[..., GitFailure] = classify_failure,
+        refresh_token: Callable[[str | None], Awaitable[str | None]] | None = None,
     ) -> None:
+        """``classify``: the host's failure classifier. ``refresh_token``: renews the token after a 401 (given the token the
+        refused fetch ran with); the chunk is fetched once more with the token it returns, and a second 401 stands."""
+        self._classify = classify
+        self._refresh = refresh_token
         self.cache_dir = cache_dir
         self._remote_for = remote_for
         self._git = git_bin
@@ -238,6 +249,14 @@ class ContentCache:
                     return ChunkResult(0, (), 0, GitFailure("admission", "busy" if held else "alone"), not_our_ref=tuple(dropped))
             try:
                 outcome = await self._fetch_once(key, remote, remaining, plan, stop, members, limits, ticket, observer)
+                if self._refresh is not None and is_unauthorized(outcome.failure):
+                    try:
+                        fresh = await self._refresh(remote.token)
+                    except Exception:
+                        fresh = None
+                    if fresh and fresh != remote.token:
+                        remote = replace(remote, token=fresh)
+                        outcome = await self._fetch_once(key, remote, remaining, plan, stop, members, limits, ticket, observer)
             finally:
                 if ticket is not None and self._ledger is not None:
                     self._ledger.release(ticket)
@@ -279,7 +298,7 @@ class ContentCache:
         try:
             await self._init(staging)
             args = [
-                *fetch_config(staging, remote.url, threads=self._threads, ca_file=self._ca),
+                *fetch_config(staging, remote.url, threads=self._threads, ca_file=self._ca, resolve=remote.resolve),
                 *fsck_args(),
                 f"--git-dir={staging}",
                 "fetch",
@@ -292,7 +311,7 @@ class ContentCache:
             ]
             run = await run_git(
                 args,
-                env=fetch_env(self._home, remote.url, remote.token),
+                env=fetch_env(self._home, remote.url, remote.token, remote.user),
                 stdin=("\n".join(wanted) + "\n").encode(),
                 fsize_bytes=plan.fsize_bytes or None,
                 stop=lambda: stop.reason() is not None,
@@ -317,7 +336,7 @@ class ContentCache:
                     )
                 return _Once(ChunkResult(0, (), 0, GitFailure("stalled", run.stall)))
             if run.returncode != 0:
-                failure = classify_failure(
+                failure = self._classify(
                     run.stderr,
                     run.returncode,
                     hit_file_limit=bool(plan.fsize_bytes) and reached_file_limit(staging, plan.fsize_bytes),
@@ -478,6 +497,74 @@ class ContentCache:
                 continue
             yield Resolved("rest", retry.shas, {}, retry, "failed", failure)
 
+    # -- a commit fetched with a size filter ---------------------------------------------------------------------
+    async def present_sizes(self, key: RepoKey, shas: Iterable[str]) -> dict[str, int]:
+        """The size of each of ``shas`` that ``content.git`` holds as a blob (``cat-file --batch-check``, never a promisor
+        repository); a sha it does not hold is not in the answer. A failed check raises: absent is not "unknown"."""
+        wanted = tuple(dict.fromkeys(s for s in shas if is_sha(s)))
+        content = self.content_dir(key)
+        if not wanted or not (content / "HEAD").exists():
+            return {}
+        checked = await self._read(
+            content, ["cat-file", "--batch-check=%(objectname) %(objecttype) %(objectsize)"],
+            stdin=("\n".join(wanted) + "\n").encode(),
+        )
+        if checked.returncode != 0:
+            raise OSError("batch_check")
+        sizes: dict[str, int] = {}
+        for line in checked.stdout.decode("ascii", "replace").splitlines():
+            parts = line.split()
+            if len(parts) == 3 and parts[1] == "blob":
+                sizes[parts[0]] = int(parts[2])
+        return sizes
+
+    async def admit_staged(
+        self, key: RepoKey, staging: Path, *, members: Mapping[str, Sequence[str]] | None = None,
+        skip_packs: Collection[str] = (),
+    ) -> tuple[frozenset[str], tuple[str, ...], int]:
+        """Moves the packs a size-filtered fetch wrote in ``staging`` (a promisor repository: it is only ever read by file) into
+        ``content.git``, with a ``.members`` manifest each (the sha to its files), and returns ``(shas of every object in them,
+        the pack names, bytes)``. The packs in ``skip_packs`` (an earlier, tree-only fetch into the same staging directory)
+        stay. Only ``.pack``, ``.rev`` and ``.idx`` move: ``content.git`` stays a repository that never fetches lazily."""
+        pack_dir = staging / "objects" / "pack"
+        indexes = sorted(
+            p for p in os.listdir(pack_dir) if p.endswith(".idx") and p[: -len(".idx")] not in skip_packs
+        ) if pack_dir.is_dir() else []
+        if any(len(name) == 2 for name in os.listdir(staging / "objects")):
+            raise OSError("loose_objects")
+        content = self.content_dir(key)
+        await self._init(content)
+        target = content / "objects" / "pack"
+        try:
+            target.mkdir(exist_ok=True)
+        except FileNotFoundError:
+            raise OSError("content_gone") from None
+        arrived: set[str] = set()
+        moved: list[str] = []
+        received = 0
+        for idx in indexes:
+            # Outside a repository git 2.47 (Debian 13) segfaults in show-index unless it is told the hash; staging is always sha1.
+            listed = await run_git(
+                ["show-index", "--object-format=sha1"], env=git_env(self._home, reads=True), stdin=(pack_dir / idx).read_bytes(),
+                git_bin=self._git,
+            )
+            if listed.returncode != 0:
+                raise OSError("show_index")
+            shas = [line.split()[1] for line in listed.stdout.decode("ascii", "replace").splitlines() if line.strip()]
+            arrived.update(shas)
+            base = idx[: -len(".idx")]
+            received += (pack_dir / f"{base}.pack").stat().st_size
+            manifest = {s: list((members or {}).get(s, ())) for s in shas if s in (members or {})}
+            manifest_path = target / f"{base}{MEMBERS_SUFFIX}"
+            _write_json(manifest_path, {"version": 1, "members": merged_members(manifest_path, manifest)})
+            for suffix in _PACK_PARTS:  # the index last: git sees a pack only through it
+                part = pack_dir / f"{base}{suffix}"
+                if part.exists():
+                    os.replace(part, target / part.name)
+            moved.append(base)
+        return frozenset(arrived), tuple(moved), received
+
+
     # -- eviction -----------------------------------------------------------------------------------------------
     def pack_members(self, key: RepoKey) -> list[PackMembers]:
         """Every pack of ``content.git`` with its manifest: what a later run reads to evict packs of earlier chunks."""
@@ -576,23 +663,33 @@ class ContentCache:
         self._servers.pop(key, None)
         return None
 
-    def _drop_server(self, key: RepoKey) -> None:
-        server = self._servers.pop(key, None)
-        if server is not None:
-            kill_group(server.process.pid)
-            task = asyncio.ensure_future(server.aclose())  # reaped and its pipes closed in the background
-            self._closing.add(task)
-            task.add_done_callback(self._closing.discard)
-
-    async def restart_server(self, key: RepoKey) -> None:
+    def _drop_server(self, key: RepoKey) -> asyncio.Future[None] | None:
         server = self._servers.pop(key, None)
         if server is None:
+            return None
+        kill_group(server.process.pid)
+        task = asyncio.ensure_future(server.aclose())  # reaped and its pipes closed in the background
+        self._closing.add(task)
+        task.add_done_callback(self._closing.discard)
+        return task
+
+    async def restart_server(self, key: RepoKey) -> None:
+        if key not in self._servers:
             return
-        lock = self._locks.setdefault(key, asyncio.Lock())
-        async with lock:
-            kill_group(server.process.pid)
-            await server.aclose()
+        # The server stays tracked until the lock is held (a cancel while waiting leaves it to close()); once it is killed, its
+        # clean-up is tracked in ``_closing`` even if this wait is cancelled.
+        async with self._locks.setdefault(key, asyncio.Lock()):
+            closing = self._drop_server(key)
+            if closing is None:
+                return
+            await asyncio.shield(closing)
         self.server_restarts += 1
+
+    async def trim_servers(self, at_most: int, *, keep: RepoKey | None = None) -> None:
+        """Stops the oldest object servers until at most ``at_most`` run (``keep``'s stays): one is started per repository read,
+        and a process that reads many repositories must not keep one for each."""
+        for key in [k for k in self._servers if k != keep][: max(0, len(self._servers) - at_most)]:
+            await self.restart_server(key)
 
     async def close(self) -> None:
         for key in list(self._servers):
