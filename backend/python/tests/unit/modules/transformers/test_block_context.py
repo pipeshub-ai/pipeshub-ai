@@ -337,3 +337,34 @@ def test_pdf_headings_are_levelled_by_font_size() -> None:
     assert [chapter.heading_level, section.heading_level, minor.heading_level, other_chapter.heading_level] == [1, 2, 3, 1]
     washout = Block(index=4, type=BlockType.TEXT, data="Washout: 16 weeks.")
     assert block_contexts(None, [chapter, section, minor, washout], [])[0][4] == "1 Dosing > 1.2 Dose > Key parameters"
+
+
+def _parsed(kind: str, name: str) -> BlocksContainer:
+    if kind.startswith("json"):
+        from app.modules.parsers.json.json_parser import JSONParser
+
+        if kind == "json-array":
+            return JSONParser().parse_data([{"part": "axle", "bin": "C-2"}, {"part": "hub", "bin": "C-3"}], name)
+        return JSONParser().parse_data({"timeout": 30, "retries": 4, "db": {"host": "db-1", "port": 5432}}, name)
+    from app.modules.parsers.yaml.structural_yaml_parser import StructuralYAMLParser
+
+    text = "timeout: 30\nretries: 4\ndb:\n  host: db-1\n  port: {{ port }}\n"
+    return StructuralYAMLParser().parse_text(text, name, None).container
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("kind", ["json", "json-array", "yaml"])
+async def test_twin_copies_of_a_structured_file_embed_the_same_text(kind: str) -> None:
+    """A parser that fell back to the record name for a section (top-level JSON and YAML values) put the name in the
+    context of points a twin with another name shares."""
+    secret = "Confidential reorg plan Lisbon"
+
+    def record(name: str) -> MagicMock:
+        return MagicMock(id="rec", record_name=name, md5_hash="5d41402a", semantic_metadata=None,
+                         block_containers=_parsed(kind, name))
+
+    ext = kind.split("-")[0]
+    first, alone = await _embedded_texts(record(f"{secret}.{ext}")), await _embedded_texts(record(f"zz weekly notes.{ext}"))
+    assert first == alone
+    words = {w.casefold() for w in re.findall(r"\w+", secret)}
+    assert not words & {w.casefold() for text in first for w in re.findall(r"\w+", text)}, first

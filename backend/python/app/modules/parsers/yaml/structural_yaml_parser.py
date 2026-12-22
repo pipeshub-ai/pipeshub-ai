@@ -473,7 +473,8 @@ class StructuralYAMLParser:
             parent_index=parent.index,
             content_hash=_content_hash(text),
             citation_metadata=CitationMetadata(
-                section_title=path or ctx.record_name, line_number=anchor.number
+                # Never the record name: a copy with the same bytes shares this block's points.
+                section_title=path or None, line_number=anchor.number
             ),
         )
         ctx.blocks.append(block)
