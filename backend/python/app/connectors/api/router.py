@@ -3867,7 +3867,9 @@ async def reindex_single_record(
                         "timestamp": timestamp,
                         "payload": event_data["payload"]
                     }
-                    await kafka_service.publish_event(event_data["topic"], event)
+                    # One file a user asked for goes ahead of the connectors' backlog, on the priority topic.
+                    topic = Topic.RECORD_EVENTS_PRIORITY.value if event_data["topic"] == "record-events" else event_data["topic"]
+                    await kafka_service.publish_event(topic, event)
                     event_published = True
                     logger.info(f"✅ Published {event_data['eventType']} event for record {record_id}")
                     # Only the single-record path owns this record's status; the
