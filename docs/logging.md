@@ -372,9 +372,12 @@ the auth middleware bound.
   logged id starts its removal. The request's failure is on its own line.
   The same event, without `step`, is a connector or OAuth app route's catch-all (`op=create`, `auth_config`, `filters_sync`,
   `config`, `rename`, `toggle`, `oauth_app_create`, `oauth_app_update`, `oauth_app_delete`, with `connector_id` or
-  `connector_type`/`config_id`): `unavailable` (or `timeout` for a store that timed out) at WARNING for a store outage, and
+  `connector_type`/`config_id`; `download_link`, the record download link, with `record_id`): `unavailable` (or `timeout` for a store that timed out) at WARNING for a store outage, and
   the request answers 503, except an `op=config` save that signs the connector out or tried to write an OAuth app, which answers
   500 (a retry would skip the sign-out); `internal` at ERROR for a bug; never the store's error text.
+- `storage.download_link.refused` (WARNING, `BlobStorage.get_download_url`): storage would not sign a named S3/Azure link for
+  the record download link, so the download falls back to the stream. Fields `org_id`, `document_id` and storage's `status`;
+  never the URL or a token. A file gone from storage (404) is not logged here: the link route answers 404.
 
 ## Connector sync runs
 
