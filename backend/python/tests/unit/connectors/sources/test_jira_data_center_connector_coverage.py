@@ -39,6 +39,7 @@ from app.models.entities import (
 from app.models.permission import EntityType, Permission, PermissionType
 from app.services.graph_db.common.record_visibility import RecordVisibility
 from app.utils.api_call import ApiCallError
+from tests.support.log_capture import logged_line
 
 
 # A Jira error that names a person: a raised message must carry the status, not this.
@@ -5032,6 +5033,23 @@ class TestGetIssueWithRetryDC:
                 await conn._get_issue_with_retry("10001", fields=["summary"])
         assert len(sleep_calls) == 1
         assert sleep_calls[0] == pytest.approx(0.5)
+
+    @pytest.mark.asyncio
+    @pytest.mark.parametrize("error", [httpx.ReadTimeout(""), httpx.ConnectError("refused")])
+    async def test_the_retry_warning_names_the_error_type(self, error: Exception, caplog: pytest.LogCaptureFixture) -> None:
+        conn = _make_connector()
+        ds = MagicMock()
+        ds.get_issue_v2 = AsyncMock(side_effect=[error, _ok_resp({"key": "P-1", "fields": {}})])
+        with (
+            caplog.at_level(logging.WARNING, logger="test.jira.dc.cov"),
+            patch.object(conn, "_get_fresh_datasource", new_callable=AsyncMock, return_value=ds),
+            patch("asyncio.sleep", new_callable=AsyncMock),
+        ):
+            await conn._get_issue_with_retry("10001", fields=["summary"])
+        logged_line(
+            caplog.records, logging.WARNING,
+            "Transient transport error fetching issue 10001 (attempt 1/3)", type(error).__name__, str(error),
+        )
 
     @pytest.mark.asyncio
     async def test_process_issue_blockgroups_uses_retry_internally(self):
