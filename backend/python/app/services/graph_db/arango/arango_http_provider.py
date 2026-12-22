@@ -26240,7 +26240,8 @@ class ArangoHTTPProvider(ArangoExplorerMixin, NamedEntityGraphMixin, IGraphDBPro
             return {}
         apps = CollectionNames.APPS.value
         owned = (f'(d.orgId == @org_id OR (NOT_NULL(d.orgId, "") == "" AND IS_STRING(d.connectorId) AND LENGTH('
-                 f'FOR kh_nc IN [DOCUMENT(CONCAT("{apps}/", d.connectorId))] FILTER kh_nc != null'
+                 # DOCUMENT also resolves "apps/x/<key>" to <key>: the key must be the connectorId itself, as on the other stores.
+                 f'FOR kh_nc IN [DOCUMENT(CONCAT("{apps}/", d.connectorId))] FILTER kh_nc != null AND kh_nc._key == d.connectorId'
                  f' AND {aql_app_in_org("kh_nc", "@org_id")} RETURN 1) > 0))')
         rows = await self.execute_query(
             f"""

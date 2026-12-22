@@ -140,9 +140,10 @@ async def load_entity_access_context(
         raise EntityAccessError("The conversation's limit is too large to check") from exc
     try:
         # The turn's people hold here as one more row scope, so no entity tool lists, counts or names a record outside them.
-        # The scope's records (indexed by the time it was read) are enough here: a record reaches an entity only through
-        # the entities indexing extracted from it, so one not indexed yet has none to be found by. The tools that reach
-        # a record by id ask about such a record directly (``ids_by_turn_people``).
+        # The scope holds the records indexed by the time it was read, so an entity read can leave out a record by the
+        # turn's people that is not indexed yet (person edges are written at sync), as a read without the filter might
+        # show it. That only narrows. The tools that reach a record by id ask about such a record directly
+        # (``ids_by_turn_people``).
         people = await turn_people_scope(state)
     except PermissionVerificationUnavailableError as exc:
         raise EntityAccessError("The conversation's people filter could not be checked") from exc

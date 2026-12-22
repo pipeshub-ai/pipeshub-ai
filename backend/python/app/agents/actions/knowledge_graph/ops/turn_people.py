@@ -227,7 +227,9 @@ async def _matching_turn_people(
                 state[TURN_PEOPLE_REFS_KEY] = (key, refs)
             if refs is None:
                 return set()
-            memo = _call_memo("matching", key)
+            # The answer below is cut to what the run's reader and caller can open, so they key it too. Kinds, rows and
+            # matches are kept for the whole call (fetch_record's parse wait included); access is decided again after it.
+            memo = _call_memo("matching", key, knowledge_user_id_of(state) or "", caller_user_id_of(state.get("user_info")) or "")
             unknown = record_ids if memo is None else [i for i in record_ids if i not in memo]
             found = await _records_matching(graph_provider, org_id, refs, unknown) if unknown else set()
             found = await _caller_can_open(state, graph_provider, org_id, found)

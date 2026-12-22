@@ -328,6 +328,12 @@ async def check_a_node_with_no_org_id_is_its_connectors_orgs(store: Store, *, gr
         # The gate keeps the org's group; org B's record never passes for org A.
         assert held == {f"rg-{a}"}, held
         assert b_kinds == {QB: "records"}, b_kinds
+        # A connectorId that is not an app's key (an id path naming org A's app) names no connector, on every store.
+        with store.scope(ORG_A):
+            await store.provider.update_node(QP, "records", {"connectorId": f"apps/app-{a}"})
+            assert await store.provider.org_node_kinds(a, [QP]) == {}
+            await store.provider.update_node(QP, "records", {"connectorId": f"apps/x/app-{a}"})
+            assert await store.provider.org_node_kinds(a, [QP]) == {}
         if graph:
             # Forged into org A's view: no orgId and org B's connector. Still org B's, never org A's.
             with store.scope(ORG_A):

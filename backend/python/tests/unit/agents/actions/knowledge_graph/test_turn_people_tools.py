@@ -1151,6 +1151,18 @@ class TestTheGateReadsOncePerToolCall:
             graph.get_record_ids_matching = working
             assert await turn_people.ids_by_turn_people(state, graph, "org-1", [Q_DOM]) == {Q_DOM}
 
+    async def test_a_match_kept_for_one_caller_is_not_reused_for_another(self, predicate: FakePeoplePredicate) -> None:
+        # The people lookup's answer is cut to what the run's caller can open: in one call, a run for a caller that
+        # resolves to no one (so opens nothing) must not reuse the answer kept for a run with no caller.
+        state = _unindexed_state(DOMINIC, predicate)
+        graph = state["graph_provider"]
+        known = graph.get_user_by_user_id.return_value
+        graph.get_user_by_user_id = AsyncMock(side_effect=lambda user_id, *_a, **_k: None if user_id == "ghost" else known)
+        with turn_people.one_tool_call():
+            assert await turn_people.ids_by_turn_people(state, graph, "org-1", [Q_DOM]) == {Q_DOM}
+            state["user_info"] = {**(state.get("user_info") or {}), "callerUserId": "ghost"}
+            assert Q_DOM not in await turn_people.ids_by_turn_people(state, graph, "org-1", [Q_DOM])
+
     async def test_the_kinds_page_is_capped(self, predicate: FakePeoplePredicate, monkeypatch: pytest.MonkeyPatch) -> None:
         from app.modules.retrieval.record_filter import budget
 
