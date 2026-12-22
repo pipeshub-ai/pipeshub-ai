@@ -512,6 +512,7 @@ Globs in the component map that match nothing. A test glob here names a planned 
 - `backend/nodejs/apps/tests/modules/agent-harness/admission-quotas-reason.test.ts` unit
 - `backend/nodejs/apps/tests/modules/agent-harness/admission-quotas.http.test.ts` component
 - `backend/nodejs/apps/tests/modules/agent-harness/admission-quotas.test.ts` unit
+- `backend/nodejs/apps/tests/modules/agent-harness/admitted-history-check.test.ts` unit
 - `backend/nodejs/apps/tests/modules/agent-harness/agent-access.http.test.ts` component
 - `backend/nodejs/apps/tests/modules/agent-harness/agent-not-visible-404.test.ts` unit
 - `backend/nodejs/apps/tests/modules/agent-harness/answers-only-history.mongo.itest.ts` integration
@@ -527,6 +528,7 @@ Globs in the component map that match nothing. A test glob here names a planned 
 - `backend/nodejs/apps/tests/modules/agent-harness/ga21-group-membership.mongo.itest.ts` integration
 - `backend/nodejs/apps/tests/modules/agent-harness/harness-rollout.test.ts` unit
 - `backend/nodejs/apps/tests/modules/agent-harness/host-row-fields.test.ts` unit
+- `backend/nodejs/apps/tests/modules/agent-harness/in-memory-release-claim-hold.test.ts` unit
 - `backend/nodejs/apps/tests/modules/agent-harness/inline-claim-hint.test.ts` unit
 - `backend/nodejs/apps/tests/modules/agent-harness/memory-admission.test.ts` unit
 - `backend/nodejs/apps/tests/modules/agent-harness/model-access-admission.test.ts` unit
@@ -536,16 +538,21 @@ Globs in the component map that match nothing. A test glob here names a planned 
 - `backend/nodejs/apps/tests/modules/agent-harness/org-scoped-writes.mongo.itest.ts` integration
 - `backend/nodejs/apps/tests/modules/agent-harness/pinned-history.mongo.itest.ts` integration
 - `backend/nodejs/apps/tests/modules/agent-harness/qa21-admission-races.mongo.itest.ts` integration
+- `backend/nodejs/apps/tests/modules/agent-harness/release-claim-hold.mongo-tx.test.ts` unit
 - `backend/nodejs/apps/tests/modules/agent-harness/release-keys.test.ts` unit
 - `backend/nodejs/apps/tests/modules/agent-harness/run-admission-faults.test.ts` unit
 - `backend/nodejs/apps/tests/modules/agent-harness/run-admission-service.test.ts` unit
 - `backend/nodejs/apps/tests/modules/agent-harness/run-history-claim.test.ts` unit
 - `backend/nodejs/apps/tests/modules/agent-harness/run-history-content.test.ts` unit
+- `backend/nodejs/apps/tests/modules/agent-harness/run-history-record-redaction.test.ts` unit
+- `backend/nodejs/apps/tests/modules/agent-harness/run-history-redaction.mongo.itest.ts` integration
+- `backend/nodejs/apps/tests/modules/agent-harness/run-history-redaction.pg.itest.ts` integration
 - `backend/nodejs/apps/tests/modules/agent-harness/run-history.mongo.itest.ts` integration
 - `backend/nodejs/apps/tests/modules/agent-harness/run-history.test.ts` unit
 - `backend/nodejs/apps/tests/modules/agent-harness/run-key-digest.test.ts` unit
 - `backend/nodejs/apps/tests/modules/agent-harness/scope-pin.test.ts` unit
 - `backend/nodejs/apps/tests/modules/agent-harness/support/memory-admission-contract.ts` contract
+- `backend/nodejs/apps/tests/modules/agent-harness/support/run-history-redaction-contract.ts` contract
 - `backend/nodejs/apps/tests/modules/agent-harness/worker-compat.test.ts` unit
 - `backend/nodejs/apps/tests/modules/agent-harness/worker-feature-sightings.mongo.itest.ts` integration
 - `backend/nodejs/apps/tests/modules/agent-harness/wp100-model-fallback.test.ts` unit
@@ -610,6 +617,7 @@ Globs in the component map that match nothing. A test glob here names a planned 
 - `backend/nodejs/apps/tests/modules/agent-harness/internal-routes.test.ts` unit
 - `backend/nodejs/apps/tests/modules/agent-harness/internal-transport-error.test.ts` unit
 - `backend/nodejs/apps/tests/modules/agent-harness/jobs-unit-scope.pg.itest.ts` integration
+- `backend/nodejs/apps/tests/modules/agent-harness/journal-answer-source-removed.test.ts` unit
 - `backend/nodejs/apps/tests/modules/agent-harness/journal-failover.rs3.itest.ts` integration
 - `backend/nodejs/apps/tests/modules/agent-harness/journal-history.test.ts` unit
 - `backend/nodejs/apps/tests/modules/agent-harness/journal-record-redaction.mongo.itest.ts` integration
@@ -957,6 +965,7 @@ Globs in the component map that match nothing. A test glob here names a planned 
 - `backend/python/tests/unit/harness/assembly/test_sandbox_isolation.py` unit
 - `backend/python/tests/unit/harness/assembly/test_service_account_identity.py` unit
 - `backend/python/tests/unit/harness/assembly/test_service_account_turn_scope.py` unit
+- `backend/python/tests/unit/harness/assembly/test_services_container_utils.py` unit
 - `backend/python/tests/unit/harness/assembly/test_slash3_command_assembly.py` unit
 - `backend/python/tests/unit/harness/assembly/test_smokefix_found_tool_calls.py` unit
 - `backend/python/tests/unit/harness/assembly/test_spendcont_parent.py` unit
@@ -1874,6 +1883,7 @@ Globs in the component map that match nothing. A test glob here names a planned 
 - `frontend/app/(main)/chat/__tests__/uxint0-run-keyed-approvals.test.ts` unit
 - `frontend/app/(main)/chat/components/__tests__/uxint-waiting-bar.test.tsx` unit
 - `frontend/app/(main)/chat/components/message-area/__tests__/approval-card-legacy-look.test.tsx` unit
+- `frontend/app/(main)/chat/components/message-area/__tests__/approval-card-redacted-args.test.tsx` unit
 - `frontend/app/(main)/chat/components/message-area/__tests__/approval-card-redaction.test.tsx` unit
 - `frontend/app/(main)/chat/components/message-area/__tests__/approval-card.test.tsx` unit
 - `frontend/app/(main)/chat/components/message-area/__tests__/bugsb-dont-ask-again.test.tsx` unit
@@ -3895,6 +3905,7 @@ Globs in the component map that match nothing. A test glob here names a planned 
 - `backend/python/tests/unit/api/routes/test_qa23_instance_race_replicas.py` unit
 - `backend/python/tests/unit/api/routes/test_record_access_reader.py` unit
 - `backend/python/tests/unit/api/routes/test_record_access_route.py` unit
+- `backend/python/tests/unit/api/routes/test_record_block_position.py` unit
 - `backend/python/tests/unit/api/routes/test_records_read.py` unit
 - `backend/python/tests/unit/api/routes/test_retrieve.py` unit
 - `backend/python/tests/unit/api/routes/test_review_s5_probes.py` unit
@@ -4329,6 +4340,7 @@ Globs in the component map that match nothing. A test glob here names a planned 
 - `frontend/app/(main)/chat/components/message-area/__tests__/answer-slot-inventory.test.ts` unit
 - `frontend/app/(main)/chat/components/message-area/__tests__/answer-slot-scope.test.tsx` unit
 - `frontend/app/(main)/chat/components/message-area/__tests__/approval-card-legacy-look.test.tsx` unit
+- `frontend/app/(main)/chat/components/message-area/__tests__/approval-card-redacted-args.test.tsx` unit
 - `frontend/app/(main)/chat/components/message-area/__tests__/approval-card-redaction.test.tsx` unit
 - `frontend/app/(main)/chat/components/message-area/__tests__/approval-card.test.tsx` unit
 - `frontend/app/(main)/chat/components/message-area/__tests__/artifacts-panel-unavailable.test.tsx` unit
@@ -4438,6 +4450,7 @@ Globs in the component map that match nothing. A test glob here names a planned 
 - `frontend/app/(main)/chat/components/message-area/__tests__/sec-pi-04-agent-text-isolation.test.tsx` unit
 - `frontend/app/(main)/chat/components/message-area/__tests__/selection-actions.test.tsx` unit
 - `frontend/app/(main)/chat/components/message-area/__tests__/slash1-sent-command.test.tsx` unit
+- `frontend/app/(main)/chat/components/message-area/__tests__/source-removed-notice.test.tsx` unit
 - `frontend/app/(main)/chat/components/message-area/__tests__/table-fullscreen-wrapper.test.tsx` unit
 - `frontend/app/(main)/chat/components/message-area/__tests__/tool-approval-card.test.tsx` unit
 - `frontend/app/(main)/chat/components/message-area/__tests__/use-frame-paced-text.test.tsx` unit
@@ -4480,6 +4493,7 @@ Globs in the component map that match nothing. A test glob here names a planned 
 - `frontend/app/(main)/chat/components/message-area/response-tabs/citations/__tests__/citation-connector-id.test.ts` unit
 - `frontend/app/(main)/chat/components/message-area/response-tabs/citations/__tests__/citation-popover-header.test.tsx` unit
 - `frontend/app/(main)/chat/components/message-area/response-tabs/citations/__tests__/citation-popover-link-scheme.test.tsx` unit
+- `frontend/app/(main)/chat/components/message-area/response-tabs/citations/__tests__/citation-position.test.ts` unit
 - `frontend/app/(main)/chat/components/message-area/response-tabs/citations/__tests__/citation-source-kind.test.tsx` unit
 - `frontend/app/(main)/chat/components/message-area/response-tabs/citations/__tests__/citation-source-label.test.ts` unit
 - `frontend/app/(main)/chat/components/message-area/response-tabs/citations/__tests__/citation-unavailable.test.tsx` unit
@@ -5411,6 +5425,7 @@ Globs in the component map that match nothing. A test glob here names a planned 
 - `frontend/app/(main)/chat/components/message-area/response-tabs/citations/__tests__/citation-connector-id.test.ts` unit
 - `frontend/app/(main)/chat/components/message-area/response-tabs/citations/__tests__/citation-popover-header.test.tsx` unit
 - `frontend/app/(main)/chat/components/message-area/response-tabs/citations/__tests__/citation-popover-link-scheme.test.tsx` unit
+- `frontend/app/(main)/chat/components/message-area/response-tabs/citations/__tests__/citation-position.test.ts` unit
 - `frontend/app/(main)/chat/components/message-area/response-tabs/citations/__tests__/citation-source-kind.test.tsx` unit
 - `frontend/app/(main)/chat/components/message-area/response-tabs/citations/__tests__/citation-source-label.test.ts` unit
 - `frontend/app/(main)/chat/components/message-area/response-tabs/citations/__tests__/citation-unavailable.test.tsx` unit
