@@ -34,9 +34,9 @@ def _spec(a: argparse.Namespace) -> WorldSpec:
 
 
 def read_progress(prog: Path) -> list[dict]:
-    """The entries of a progress file. A build killed in the middle of an append leaves a partial last line: it is cut off the
-    file (its chunk is written again; every write is an upsert), so the next append starts on a line of its own. A bad line
-    anywhere else is not a cut-off append, and is refused."""
+    """The entries of a progress file. A build killed in the middle of an append leaves a last line without its newline: a
+    partial entry is cut off (its chunk is written again; every write is an upsert), a complete one kept, and the file rewritten
+    so the next append starts on a line of its own. A bad line anywhere else is not a cut-off append, and is refused."""
     raw = prog.read_text()
     lines = raw.splitlines()
     out = []
@@ -46,9 +46,10 @@ def read_progress(prog: Path) -> list[dict]:
         except json.JSONDecodeError:
             if i != len(lines) - 1 or raw.endswith("\n"):
                 raise ValueError(f"{prog}: line {i + 1} is not a progress entry") from None
-            prog.write_text("".join(f"{x}\n" for x in lines[:i]))
     if not out or "spec" not in out[0]:
         raise ValueError(f"{prog} does not start with the world's spec")
+    if raw and not raw.endswith("\n"):
+        prog.write_text("".join(f"{x}\n" for x in lines[:len(out)]))
     return out
 
 

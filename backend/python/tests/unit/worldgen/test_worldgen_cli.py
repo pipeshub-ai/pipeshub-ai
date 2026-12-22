@@ -38,6 +38,16 @@ def test_a_partial_last_line_is_cut_off_and_the_complete_entries_kept(tmp_path: 
     assert prog.read_text() == "".join(f"{x}\n" for x in lines[:-1])                 # the next append starts on a line of its own
 
 
+def test_a_complete_last_entry_without_its_newline_is_kept_and_the_next_append_starts_a_line(tmp_path: Path) -> None:
+    prog = tmp_path / "progress.jsonl"
+    lines = progress(prog, SPEC)
+    prog.write_text("".join(f"{x}\n" for x in lines[:-1]) + lines[-1])              # killed after the brace, before the newline
+    assert [json.dumps(x) for x in read_progress(prog)] == lines
+    with prog.open("a") as f:                                                         # what the build's next append does
+        f.write(json.dumps({"chunk": "next", "t": 0.1, "facts": {}}) + "\n")
+    assert [x.get("chunk") for x in read_progress(prog)][-2:] == [json.loads(lines[-1])["chunk"], "next"]
+
+
 @pytest.mark.parametrize("bad", ["middle", "last-complete"])
 def test_a_bad_line_that_is_not_a_cut_off_append_is_refused(tmp_path: Path, bad: str) -> None:
     prog = tmp_path / "progress.jsonl"
