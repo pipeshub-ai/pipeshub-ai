@@ -3173,6 +3173,15 @@
   },
   {
    "method": "GET",
+   "path": "/api/v1/connectors/record/:recordId/blocks/:blockIndex",
+   "middleware": [
+    "authenticate",
+    "requireScopes",
+    "validateRequest"
+   ]
+  },
+  {
+   "method": "GET",
    "path": "/api/v1/connectors/record/:recordId/content",
    "middleware": [
     "authenticate",
@@ -4203,6 +4212,14 @@
   },
   {
    "method": "POST",
+   "path": "/api/v1/conversations/internal/records/finish",
+   "middleware": [
+    "handler",
+    "validateRequest"
+   ]
+  },
+  {
+   "method": "POST",
    "path": "/api/v1/conversations/internal/records/read",
    "middleware": [
     "handler",
@@ -4220,6 +4237,14 @@
   {
    "method": "POST",
    "path": "/api/v1/conversations/internal/records/redacted",
+   "middleware": [
+    "handler",
+    "validateRequest"
+   ]
+  },
+  {
+   "method": "POST",
+   "path": "/api/v1/conversations/internal/records/unfinished",
    "middleware": [
     "handler",
     "validateRequest"
