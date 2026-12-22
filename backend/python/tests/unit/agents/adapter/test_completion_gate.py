@@ -13,7 +13,10 @@ from app.agent_loop_lib.core.scope import RunScope, TurnScope
 from app.agent_loop_lib.core.types import Goal
 from app.agent_loop_lib.runtime.runtime import AgentRuntime
 from app.agents.agent_loop.context import AgentContext
-from app.agents.agent_loop.hooks.completion_gate import completion_gate, is_only_a_promise
+from app.agents.agent_loop.hooks.completion_gate import (
+    completion_gate,
+    is_only_a_promise,
+)
 from tests.unit.agents.adapter.support.hook_helpers import run_post_model
 
 

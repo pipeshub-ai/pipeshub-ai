@@ -1718,10 +1718,8 @@ export function describeConversationContract(fx: ConversationFixture): void {
       expect(row.title).to.equal('t2');
       expect(await repo.patchTurnSession(s._id, fx.newId(), { lastActivityAt: 3 })).to.equal(false);
       expect(await repo.patchTurnSession(fx.newId(), org, { lastActivityAt: 3 })).to.equal(false);
-      // A run that holds no lease on the chat writes nothing, on a store that keeps leases or one that refuses them.
-      const fenced = await repo
-        .patchTurnSession(s._id, org, { lastActivityAt: 4, leaseRunId: 'not-held', title: 'fenced' })
-        .catch(() => false);
+      // A run that holds no lease on the chat writes nothing.
+      const fenced = await repo.patchTurnSession(s._id, org, { lastActivityAt: 4, leaseRunId: 'not-held', title: 'fenced' });
       expect(fenced).to.equal(false);
       expect((await repo.findById(s._id))!.title).to.equal('t2');
       await repo.softDelete(s._id, actor(org, user));

@@ -127,7 +127,10 @@ async def test_ct4_a_resumed_attempt_counts_only_the_nudges_the_run_journaled() 
     """A continued turn is not a nudge: the gate's budget comes from the journaled nudge texts."""
     import hashlib
 
-    from app.agents.agent_loop.hooks.completion_gate import _EMPTY_RESPONSE_NUDGE, _PROMISE_NUDGE
+    from app.agents.agent_loop.hooks.completion_gate import (
+        _EMPTY_RESPONSE_NUDGE,
+        _PROMISE_NUDGE,
+    )
 
     def message(seq: int, text: str) -> JournalEvent:
         digest = f"sha256:{hashlib.sha256(text.encode('utf-8')).hexdigest()}"
