@@ -11,6 +11,7 @@ task's status, and startup-resumed syncs become visible.
 
 import asyncio
 import contextlib
+import dataclasses
 import functools
 import inspect
 import json
@@ -21,6 +22,7 @@ from collections.abc import Awaitable, Callable
 from typing import TYPE_CHECKING, Any
 from uuid import uuid4
 
+from app import platform_events
 from app.config.constants.arangodb import AppStatus, CollectionNames, PermissionModel
 from app.connectors.core.base.connector.connector_service import (
     ConnectorSyncSkippedError,
@@ -39,13 +41,31 @@ from app.connectors.core.base.data_store.graph_data_store import (
     is_timeout,
 )
 from app.connectors.core.constants import ConnectorStateKeys, SyncRunOutcome
+from app.connectors.core.sync.failing_streak import (
+    MAIL_AFTER_FAILED_SYNCS,
+    mail_failing_streak,
+    next_streak,
+)
 from app.connectors.core.sync.full_sync_coverage import FullSyncCoverage, FullSyncSeen
 from app.connectors.core.sync.full_sync_delete import delete_what_full_sync_missed
+from app.connectors.core.sync.resume_claim import (
+    HB_CLOCK,
+    HB_SEEN_AT,
+    HB_SEEN_VALUE,
+    coordination_now_ms,
+    heartbeat_fields,
+    heartbeat_observed_dead,
+    run_start_stamp,
+    start_clock_fields,
+)
 from app.connectors.core.sync.run_context import (
     GraphTimeoutBudget,
+    RecordOutcome,
     SyncRunStats,
     bind_run_stats,
     bind_timeout_budget,
+    close_permission_skip_scope,
+    open_permission_skip_scope,
     reset_run_stats,
     reset_run_sync_id,
     reset_timeout_budget,
@@ -62,9 +82,9 @@ from app.core.org_jobs import for_each_org
 from app.services.graph_db.interface.graph_db_provider import IGraphDBProvider
 from app.services.permissions.structure_generation import note_structure_change
 from app.services.rate_budget import RatePriority, budget_scope
-from app.telemetry.modules.activity_metrics import record_service_activity
 from app.utils import error_class
 from app.utils.logging_fields import bind_log_fields, log_event, reset_log_fields
+from app.utils.request_context import current_request_id
 from app.utils.time_conversion import get_epoch_timestamp_in_ms
 
 if TYPE_CHECKING:
@@ -107,16 +127,42 @@ def stale_sync_after_ms(logger: logging.Logger | None = None) -> int:
 
 def sync_progress_is_stale(doc: dict[str, Any], now_ms: int, logger: logging.Logger | None = None) -> bool:
     """A running status whose last heartbeat (updatedAtTimestamp) is older than ``stale_sync_after_ms``."""
-    return doc.get("status") in _RUNNING_STATUSES and int(doc.get("updatedAtTimestamp") or 0) < now_ms - stale_sync_after_ms(logger)
+    if doc.get("status") not in _RUNNING_STATUSES:
+        return False
+    updated = int(doc.get("updatedAtTimestamp") or 0)
+    if doc.get(HB_CLOCK) == "pod":
+        # Written from a pod clock: only a reader's note of this very value, a stale window old on the store's clock, says it stopped.
+        return heartbeat_observed_dead(updated, int(doc.get(HB_SEEN_VALUE) or 0), int(doc.get(HB_SEEN_AT) or 0), now_ms, stale_sync_after_ms(logger))
+    return updated < now_ms - stale_sync_after_ms(logger)
+
+
+async def observe_pod_heartbeat(graph_provider: IGraphDBProvider, connector_id: str, doc: dict[str, Any], now_ms: int) -> bool:
+    """Note, on the row, the pod-clock heartbeat a reader sees now and the store's time: the start of the observation that
+    ``sync_progress_is_stale`` and the boot resume use to declare it dead. Only while the row still shows that heartbeat (a run
+    that moves it keeps its row; the note then goes stale and a new one is made). True when written."""
+    if doc.get("status") not in _RUNNING_STATUSES or doc.get(HB_CLOCK) != "pod":
+        return False
+    updated = doc.get("updatedAtTimestamp")
+    if doc.get(HB_SEEN_VALUE) == updated and doc.get(HB_SEEN_AT):
+        return False
+    return bool(await graph_provider.update_node_fields_if_match(
+        connector_id, CollectionNames.APPS.value, {HB_SEEN_VALUE: updated, HB_SEEN_AT: now_ms},
+        {"updatedAtTimestamp": updated, "status": doc.get("status"), HB_CLOCK: "pod"},
+    ))
 
 
 async def repair_stale_sync(
     graph_provider: IGraphDBProvider, connector_id: str, doc: dict[str, Any], now_ms: int, *, owe_resync: bool = True,
+    requeue: bool = False,
 ) -> bool:
     """Mark the run ``doc`` shows as running failed and the connector IDLE, only while the stored document still shows that
-    run with that heartbeat: a sync that started or touched it since keeps it. True when the repair was written."""
+    run with that heartbeat: a sync that started or touched it since keeps it. True when the repair was written.
+
+    ``requeue``: the resume it is owed goes to the drain (QUEUED, as the capacity gate parks a start) instead of waiting for the
+    next boot. The periodic repair asks for it: no boot follows it, and the drain only re-issues a QUEUED row."""
+    queue = requeue and owe_resync
     updates: dict[str, Any] = {
-        "status": AppStatus.IDLE.value,
+        "status": AppStatus.QUEUED.value if queue else AppStatus.IDLE.value,
         "isLocked": False,
         "updatedAtTimestamp": now_ms,
         ConnectorStateKeys.LAST_SYNC_FINISHED_AT: now_ms,
@@ -124,11 +170,14 @@ async def repair_stale_sync(
         ConnectorStateKeys.LAST_SYNC_SUMMARY: None,
     }
     if doc.get("status") == AppStatus.FULL_SYNCING.value:
-        # Its prep removed the sync points; only a full sync run to the end does the cleanup it owed. The resync that
-        # serves it is asked for unless a person just stopped the sync (``owe_resync=False``).
+        # Its prep removed the sync points; only a full sync run to the end does the cleanup it owed.
         updates[ConnectorStateKeys.PENDING_FULL_SYNC] = True
-        if owe_resync:
-            updates[ConnectorStateKeys.PENDING_RESYNC] = True
+    if owe_resync:
+        # Every interrupted run is owed a resume, an incremental one too (as the start-up sweep does): a peer's resume
+        # marker must not hide it from the boot. Not asked for when a person just stopped the sync (``owe_resync=False``).
+        updates[ConnectorStateKeys.PENDING_RESYNC] = True
+    if queue:
+        updates["queuedAtTimestamp"] = now_ms
     expected = {
         "status": doc.get("status"),
         "updatedAtTimestamp": doc.get("updatedAtTimestamp"),
@@ -158,7 +207,7 @@ async def _touch_while_running(
             pass
         try:
             touched = await graph_provider.update_node_fields_if_match(
-                connector_id, CollectionNames.APPS.value, {"updatedAtTimestamp": get_epoch_timestamp_in_ms()},
+                connector_id, CollectionNames.APPS.value, {"updatedAtTimestamp": coordination_now_ms(), **heartbeat_fields()},
                 {ConnectorStateKeys.LAST_SYNC_STARTED_AT: started_at, "status": status},
             )
         except Exception as e:
@@ -248,7 +297,7 @@ async def write_app_status(
     payload: dict[str, Any] = {
         "id": connector_id,
         "status": status,
-        "updatedAtTimestamp": at_ms if at_ms is not None else get_epoch_timestamp_in_ms(),
+        "updatedAtTimestamp": at_ms if at_ms is not None else (run_start_stamp(connector_id) if run_started else coordination_now_ms()),
     }
     if is_locked is not None:
         payload["isLocked"] = is_locked
@@ -258,6 +307,9 @@ async def write_app_status(
         payload[ConnectorStateKeys.PENDING_FULL_SYNC] = False
     if run_started:
         payload[ConnectorStateKeys.LAST_SYNC_STARTED_AT] = payload["updatedAtTimestamp"]
+        payload.update(start_clock_fields(connector_id, payload["updatedAtTimestamp"]))
+    elif status in _RUNNING_STATUSES:
+        payload.update(heartbeat_fields())
     try:
         # The interface lets a store answer False instead of raising; that write did not land either.
         ensure_written(await graph_provider.batch_upsert_nodes([payload], CollectionNames.APPS.value), f"the {status} status")
@@ -340,6 +392,8 @@ def resumes_interrupted_full_sync(app: dict | None) -> bool:
 # tens of seconds; a run that gives up leaves the connector showing a sync that
 # no longer runs, and the next one refused, until the service restarts.
 _IDLE_WRITE_RETRY_DELAYS_S: tuple[float, ...] = (1.0, 2.0, 5.0, 10.0, 20.0, 30.0)
+# The lease is released after the failing-sync count and notice, so a slow graph or broker must not hold it.
+_NOTICE_TIMEOUT_S = 10.0
 
 
 async def _deleting_or_gone(graph_provider: IGraphDBProvider, connector_id: str) -> bool:
@@ -357,8 +411,8 @@ async def _write_idle(
     lease: SyncLease | None,
     org_id: str | None,
     fields: dict[str, Any],
-) -> None:
-    """The run's IDLE write, retried while the graph cannot be reached."""
+) -> bool:
+    """The run's IDLE write, retried while the graph cannot be reached; True once it is stored."""
     from app.services.cache.invalidation_hooks import notify_principals_changed
 
     delays = iter(_IDLE_WRITE_RETRY_DELAYS_S)
@@ -369,14 +423,14 @@ async def _write_idle(
             # during one let a second DELETE through the "already deleting" guard.
             if await _deleting_or_gone(graph_provider, connector_id):
                 logger.info("Not writing IDLE: the connector is being deleted")
-                return
+                return False
             # A served search reads this connector with the stamps once it is IDLE, so what the sync wrote is in the cached viewer scopes first:
             # the version moves before the status does (the call after dispose stays, for the record caches).
             await notify_principals_changed(org_id)
             # An update, not the upsert write_app_status does: it cannot create
             # the node if a delete landed since the read.
-            await graph_provider.update_node(connector_id, CollectionNames.APPS.value, fields)
-            return
+            # False when no node matched (the App went since the read): nothing was stored.
+            return await graph_provider.update_node(connector_id, CollectionNames.APPS.value, fields) is not False
         except Exception as e:
             delay = next(delays, None)
             error_class.log_failure(
@@ -384,11 +438,11 @@ async def _write_idle(
                 retry_in_s=delay,
             )
             if delay is None:
-                return
+                return False
         await asyncio.sleep(delay)
         # Someone else owns the connector now; its status is not ours to write.
         if lease is not None and lease.lost.is_set():
-            return
+            return False
 
 
 async def _finalize(
@@ -409,6 +463,7 @@ async def _finalize(
     summary: dict[str, object] | None = None,
     action_items: "list[ActionItem] | None" = None,
     access_gate: DataSourceEntitiesProcessor | None = None,
+    notice_connector: "BaseConnector | None" = None,
     superseded: bool = False,
 ) -> None:
     """Write IDLE, then release — in that order, in one detached task.
@@ -432,11 +487,11 @@ async def _finalize(
     sync runs to the end. The flag that asks for one goes in the same write as
     IDLE: the connector is never seen IDLE without it.
 
-    ``full_sync_still_requested``: the run was cut short by this service
+    ``full_sync_still_requested``: the run (full or incremental) was cut short by this service
     shutting down, not by a person stopping it or by the sync failing. The
     request it was serving is still owed, so pendingResync goes in the same
-    write, and the next boot resumes the full sync even on a MANUAL connector
-    (see ``resumes_interrupted_full_sync``). Not written when
+    write, and the next boot resumes it (a full sync even on a MANUAL connector,
+    see ``resumes_interrupted_full_sync``). Not written when
     the lease was lost: the new owner runs the connector, not the next boot.
 
     ``outcome`` goes in the same write too, with the finish time, so "last synced"
@@ -455,12 +510,10 @@ async def _finalize(
         except Exception as e:
             error_class.log_failure(logger, "sync_step.failed", e, level=logging.ERROR, step="limit_after_skips")
     owed = {ConnectorStateKeys.PENDING_FULL_SYNC: True} if full_sync_cut_short else {}
-    still_requested = (
-        {ConnectorStateKeys.PENDING_RESYNC: True}
-        if full_sync_cut_short and full_sync_still_requested
-        else {}
-    )
-    finished_at = get_epoch_timestamp_in_ms()
+    # Any run the shutdown cut short, incremental ones too: the boot resume of a connector is skipped for a window once a
+    # peer has resumed it, unless the connector is flagged as interrupted after that (see ``resume_claim``).
+    still_requested = {ConnectorStateKeys.PENDING_RESYNC: True} if full_sync_still_requested else {}
+    finished_at = coordination_now_ms()  # the store's clock: an interruption is ordered against a resume marker by it
     ended = (
         {
             ConnectorStateKeys.LAST_SYNC_FINISHED_AT: finished_at,
@@ -472,13 +525,27 @@ async def _finalize(
     )
     if isinstance(action_items, list):
         ended[ConnectorStateKeys.ACTION_ITEMS] = action_items_json(action_items)
-    if not superseded and (lease is None or not lease.lost.is_set()):
-        await _write_idle(
+    # Read first: ownership is judged after this await, right before the write.
+    streak = await _failed_syncs_in_a_row(graph_provider, logger, connector_id, outcome)
+    owns_status = not superseded and (lease is None or not lease.lost.is_set())
+    if streak is not None:
+        ended[ConnectorStateKeys.FAILED_SYNCS_IN_A_ROW] = streak
+    if owns_status:
+        written = await _write_idle(
             graph_provider, logger, connector_id, lease, org_id,
             {"status": AppStatus.IDLE.value,
              "updatedAtTimestamp": finished_at,
              **owed, **still_requested, **ended},
         )
+        # The run's connector even when another owns its disposal; `connector` is only for that.
+        sender = notice_connector or connector
+        if written and streak and streak >= MAIL_AFTER_FAILED_SYNCS and sender is not None:
+            async def notice() -> None:
+                if not await _deleting_or_gone(graph_provider, connector_id):
+                    await mail_failing_streak(sender, streak, logger)
+
+            with contextlib.suppress(Exception):  # an app that cannot be read gets no mail; the run has ended
+                await asyncio.wait_for(notice(), _NOTICE_TIMEOUT_S)
     elif owed:
         # The new owner's status is not ours to write, but the debt is: whatever
         # it runs next must be a full sync. Only ever set, so it cannot undo
@@ -883,10 +950,14 @@ async def _finish_full_sync_memberships(
     return True
 
 
-def _full_sync_coverage(connector: "BaseConnector") -> FullSyncCoverage:
+def _full_sync_coverage(connector: "BaseConnector", seen: FullSyncSeen | None = None) -> FullSyncCoverage:
     coverage = getattr(connector, "full_sync_coverage", None)
     coverage = coverage() if callable(coverage) else None
-    return coverage if isinstance(coverage, FullSyncCoverage) else FullSyncCoverage()
+    coverage = coverage if isinstance(coverage, FullSyncCoverage) else FullSyncCoverage()
+    if seen is not None and seen.has_gap and coverage.complete:
+        # Stored nodes the sync meant to keep went unnoted: the unlink would take their links.
+        return dataclasses.replace(coverage, complete=False)
+    return coverage
 
 
 def _reads_whole_source(coverage: FullSyncCoverage) -> bool:
@@ -910,7 +981,7 @@ async def _unlink_what_full_sync_missed(
     going to see. Returns False when another full sync is owed: the removal
     failed, or the sync skipped part of the source (one retry, not a chain of them).
     """
-    coverage = _full_sync_coverage(connector)
+    coverage = _full_sync_coverage(connector, seen)
     if not coverage.lists_everything:
         logger.debug("Full sync: the source lists only part of itself; nothing is unlinked")
         if not coverage.complete:
@@ -981,7 +1052,7 @@ async def _lift_access_limit(
     the limit set while the connector was unlicensed goes, and its type's permission model comes back. Not after one
     that kept stored grants for a user it could not read (``kept_unread_access``). A failure is
     logged: the limit stays, and the next sync owes another full sync (``apply_licence_gate``)."""
-    coverage = _full_sync_coverage(connector)
+    coverage = _full_sync_coverage(connector, seen)
     if not coverage.complete:
         return
     if not _reads_whole_source(coverage):
@@ -1001,6 +1072,23 @@ async def _lift_access_limit(
             logger.info("Full sync with a licence finished: the connector's access limit is lifted")
     except Exception as e:
         error_class.log_failure(logger, "sync_step.failed", e, level=logging.ERROR, step="lift_access_limit")
+
+
+async def _failed_syncs_in_a_row(
+    graph_provider: IGraphDBProvider, logger: logging.Logger, connector_id: str, outcome: SyncRunOutcome | None,
+) -> int | None:
+    """The count to store with this run's outcome, or None to leave the stored one (also when it cannot be read)."""
+    if outcome is None:
+        return None
+    if outcome is not SyncRunOutcome.FAILED:
+        return next_streak(None, outcome)
+    try:
+        read = graph_provider.get_document(connector_id, CollectionNames.APPS.value, raise_on_error=True)
+        app = await asyncio.wait_for(read, _NOTICE_TIMEOUT_S) or {}
+    except Exception as e:
+        error_class.log_failure(logger, "sync_step.failed", e, level=logging.WARNING, step="failed_syncs_read")
+        return None
+    return next_streak(app.get(ConnectorStateKeys.FAILED_SYNCS_IN_A_ROW), outcome)
 
 
 async def _finish_then_finalize(
@@ -1066,6 +1154,31 @@ def _stop_cause(lease: SyncLease | None, coordinator: SyncCoordinator | None, *,
 _START_STATUS_TRIES = 3
 
 
+def _announce_sync_end(
+    connector: "BaseConnector", connector_id: str, sync_type: str, outcome: SyncRunOutcome, *,
+    cut_short: bool, seconds: float, stats: SyncRunStats, error: BaseException | None,
+) -> None:
+    """Announce how a sync run ended; a run the connector declined to start is not one."""
+    if outcome is SyncRunOutcome.SKIPPED or not platform_events.has_listeners("connector.sync.completed"):
+        return
+    failed = outcome in (SyncRunOutcome.FAILED, SyncRunOutcome.STOPPED)
+    name = getattr(getattr(connector, "connector_name", None), "value", None)
+    platform_events.emit(
+        "connector.sync.completed",
+        org_id=getattr(getattr(connector, "data_entities_processor", None), "org_id", None),
+        connector=name if isinstance(name, str) else "unknown",
+        connector_id=connector_id,
+        sync_kind=sync_type,
+        outcome="failure" if failed else "partial" if cut_short else "success",
+        duration_seconds=seconds,
+        records_created=stats.records[RecordOutcome.NEW],
+        records_updated=stats.records[RecordOutcome.UPDATED],
+        records_deleted=stats.records[RecordOutcome.DELETED],
+        error_class=(error_class.classify_error(error) if error is not None else "cancelled") if failed else None,
+        request_id=current_request_id(),
+    )
+
+
 async def run_sync_task(
     connector: "BaseConnector",
     connector_id: str,
@@ -1109,6 +1222,8 @@ async def run_sync_task(
     # downstream processing can be correlated back to the run.
     run_sync_id = str(uuid4())
     run_sync_token = set_run_sync_id(run_sync_id)
+    # A permission write the run skips keeps it skipping to its end, whatever overlaps it (a reindex, say).
+    skip_scope_token = open_permission_skip_scope()
     run_stats = SyncRunStats()
     run_stats_token = bind_run_stats(run_stats)
     timeout_budget_token = bind_timeout_budget(GraphTimeoutBudget())
@@ -1130,7 +1245,8 @@ async def run_sync_task(
         # Until this lands the connector is still served from its stamps (`app_is_served`), and the grants this run writes are hidden from it.
         # Required: the start time is how a reindex in any process sees this run (`unless_synced_since`); a run it cannot see could have its
         # newer access overwritten by that reindex, so a run whose start is not recorded does not read the source.
-        run_started_at = get_epoch_timestamp_in_ms()
+        # The claim store's clock (or this pod's, with no store): "started after this boot" is read on one clock.
+        run_started_at = run_start_stamp(connector_id)
         for attempt in range(_START_STATUS_TRIES):
             try:
                 await write_app_status(
@@ -1152,7 +1268,7 @@ async def run_sync_task(
                 hint="every write to this connector's app document fails: re-run the schema migration or fix the document",
             )
             name = getattr(getattr(connector, "connector_name", None), "value", None)
-            record_service_activity("connector_service", "sync_start_not_recorded", connector=name if isinstance(name, str) else "unknown", status="failed")
+            platform_events.emit("connector.sync.start_not_recorded", connector=name if isinstance(name, str) else "unknown")
             connector.last_sync_summary = {"stopReason": "start_not_recorded"}
             start_failed = True
             raise not_recorded
@@ -1248,6 +1364,7 @@ async def run_sync_task(
                 # Logged, not raised: the finalizer below must still run.
                 error_class.log_failure(logger, "sync_step.failed", e, level=logging.ERROR, step="full_sync_tracking")
         reset_run_sync_id(run_sync_token)
+        close_permission_skip_scope(skip_scope_token)
         # Before the finalizer task copies the context: its writes are not the run's.
         reset_run_stats(run_stats_token)
         reset_timeout_budget(timeout_budget_token)
@@ -1274,6 +1391,10 @@ async def run_sync_task(
             "full_sync_cut_short": full_sync_cut_short or None,
             **run_stats.end_fields(),
         }
+        _announce_sync_end(
+            connector, connector_id, sync_type, outcome, cut_short=full_sync_cut_short,
+            seconds=time.monotonic() - start, stats=run_stats, error=error,
+        )
         # The run's one failure line; the task manager then logs the same exception at DEBUG.
         if error is not None:
             error_class.log_failure(logger, "sync_run.end", error, reason=stop_cause, **end_fields)
@@ -1323,6 +1444,7 @@ async def run_sync_task(
                 ),
                 outcome=outcome,
                 access_gate=_access_gate(connector),
+                notice_connector=connector,
                 summary=(
                     _failed_run_summary(connector, error) if error is not None
                     else getattr(connector, "last_sync_summary", None)

@@ -4,6 +4,12 @@ import {
   spawnDetached,
 } from '../../context/orgContext';
 import { signEnabled } from '../../context/envelope';
+import {
+  HEADER_REQUEST_ID,
+  newSystemRoot,
+  runWithRequestContext,
+  sanitizeRootId,
+} from '../../context/request-context';
 import { Logger } from '../logger.service';
 import { IMessageProducer, StreamMessage } from '../../types/messaging.types';
 import { getOutboxRepository } from '../../repositories/outbox';
@@ -378,8 +384,16 @@ export class OutboxDispatcher {
       if (!this.producer.isConnected()) {
         await this.producer.connect();
       }
+      // Under the id of the work that stored the event, so the message's envelope carries it on.
       const publish = (): Promise<void> =>
-        this.producer.publish(event.topic, message);
+        runWithRequestContext(
+          {
+            rootId:
+              sanitizeRootId(event.headers?.[HEADER_REQUEST_ID]) ??
+              newSystemRoot(),
+          },
+          () => this.producer.publish(event.topic, message),
+        );
       // Bound to the event's own org, and to nothing around it, so the producer signs it under that org alone.
       await (signed
         ? orgContextStorage.exit(() =>

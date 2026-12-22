@@ -5,6 +5,8 @@ import { useNotificationSocket } from '../websocket-manager';
 import { resetCatchUp } from '../catch-up';
 import { useNotificationStore } from '../store';
 import type { NotificationListItem } from '../api';
+import { useToastStore } from '@/lib/store/toast-store';
+import { resetChatSharedPopUpsForTests } from '../chat-shared';
 
 const authState = {
   accessToken: 'jwt-test',
@@ -241,6 +243,32 @@ describe('useNotificationSocket', () => {
       const second = connectMock.mock.results[1].value as { on: ReturnType<typeof vi.fn>; off: ReturnType<typeof vi.fn> };
       unmount();
       expect(second.off.mock.calls.length).toBe(second.on.mock.calls.length);
+    });
+  });
+
+  describe('a chat shared with you', () => {
+    it('pops up when its push arrives, and goes in the Inbox list', () => {
+      resetChatSharedPopUpsForTests();
+      useToastStore.getState().clearAll();
+      useNotificationStore.setState({ isPanelOpen: true });
+      renderHook(() => {
+        useNotificationSocket();
+      });
+      const n = {
+        _id: 'share-1',
+        type: 'chatShared',
+        status: 'unread',
+        title: 'Ann shared a chat with you',
+        message: '',
+        redirectLink: '/chat/?conversationId=c9',
+        payload: { conversationId: 'c9', sharerName: 'Ann', chatTitle: 'Q3 plan' },
+        createdAt: '2026-12-14T10:00:00.000Z',
+      } as NotificationListItem;
+      socketHandlers.get('newNotification')?.(n);
+      const shown = useToastStore.getState().toasts.filter((t) => !t.isExiting);
+      expect(shown.map((t) => t.title)).toEqual(['Ann shared a chat with you']);
+      expect(shown[0].action?.href).toBe('/chat/?conversationId=c9');
+      expect(useNotificationStore.getState().notifications.map((x) => x._id)).toContain('share-1');
     });
   });
 });

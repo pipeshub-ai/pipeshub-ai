@@ -1,5 +1,6 @@
 'use client';
 
+import { recordStep } from '@/app/(main)/components/getting-started/store';
 import { ChatApi, type StreamMessageCallbacks } from './api';
 import { useChatStore } from './store';
 import { approvalEffectOf } from './approval-preview';
@@ -95,8 +96,19 @@ export function approvalStreamCallbacks(
   slotId: string,
 ): Pick<StreamMessageCallbacks, 'onApprovalRequested' | 'onApprovalResolved' | 'onApprovalCounted' | 'onInteractionWaiting'> {
   return {
-    onInteractionWaiting: (interactionWaiting) => {
-      if (useChatStore.getState().slots[slotId]) useChatStore.getState().updateSlot(slotId, { interactionWaiting });
+    onInteractionWaiting: ({ childRunId, ...wait }) => {
+      const slot = useChatStore.getState().slots[slotId];
+      if (!slot) return;
+      // Children's waits come on the parent's stream under its run id: one source's frame must not replace another's.
+      const interactionWaits = { ...slot.interactionWaits, [childRunId ?? 'self']: wait };
+      const waits = Object.values(interactionWaits);
+      useChatStore.getState().updateSlot(slotId, {
+        interactionWaits,
+        interactionWaiting: {
+          count: waits.reduce((sum, w) => sum + w.count, 0),
+          paused: waits.some((w) => w.paused),
+        },
+      });
     },
     onApprovalRequested: (data) =>
       updateApprovals(slotId, (list, runId) => withApprovalRequested(list, { ...data, runId })),
@@ -182,6 +194,7 @@ export async function decideApproval(
     { again: () => void decideApproval(slotId, card, decision, scope, reason, edits) },
   );
   if ('cancelled' in outcome) return;
+  if ('sent' in outcome && decision === 'approved') recordStep('approveAction');
   // Counted on an ask that needs several approvals and still waits for the rest: the card stays open, with the count.
   const counted = 'sent' in outcome ? outcome.sent.awaiting : undefined;
   updateApprovals(slotId, (list) =>
@@ -254,6 +267,10 @@ export async function decideApprovals(
     { again: () => void decideApprovals(slotId, cards, decision, scope, reason) },
   );
   if ('cancelled' in outcome) return;
+  // A card someone else had already denied stays denied: then nothing here was approved.
+  if ('sent' in outcome && decision === 'approved' && ids.some((id) => (outcome.sent.decided[id] ?? decision) === 'approved')) {
+    recordStep('approveAction');
+  }
   updateApprovals(slotId, (list) =>
     list.map((a) => {
       if (!isOne(a) || a.status !== 'sending') return a;

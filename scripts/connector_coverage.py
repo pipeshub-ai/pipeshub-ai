@@ -22,7 +22,8 @@ counts as covered here. On the nightly a missing credential fails instead of
 skipping (PIPESHUB_REQUIRE_CONNECTOR_SECRETS, see
 integration-tests/helper/source_credentials.py), and the run summary names any
 suite that covered nothing. A suite no CI job runs (shard_balance.py's
-HELD_OUT_CONNECTORS) is not counted: it is there to run by hand.
+HELD_OUT_CONNECTORS) is not counted: it is there to run by hand. A connector whose live
+suite is held out still counts when its simulator suite runs.
 """
 
 from __future__ import annotations
@@ -35,11 +36,12 @@ from pathlib import Path
 
 # Loaded by path too (deployment/docker-compose/tests/release_tooling_test.sh), so scripts/ may not be on sys.path.
 sys.path.insert(0, str(Path(__file__).resolve().parent))
-from shard_balance import HELD_OUT_CONNECTORS  # noqa: E402
+from shard_balance import HELD_OUT_CONNECTORS, connector_markers, declared_markers  # noqa: E402
 
 REPO = Path(__file__).resolve().parent.parent
 FACTORY = REPO / "backend/python/app/connectors/core/factory/connector_factory.py"
 INTEGRATION = REPO / "integration-tests/connectors"
+PYTEST_INI = REPO / "integration-tests/pytest.ini"
 BASELINE = REPO / "scripts/connector_coverage_baseline.json"
 
 # A registry key and its test directory rarely match character for character.
@@ -120,17 +122,23 @@ def registered_connectors() -> dict[str, str]:
     }
 
 
+def _runs_in_ci(test_file: Path, suites: set[str]) -> bool:
+    """Whether a CI job runs `test_file`: one of its connector markers is not held out.
+
+    A file that names no connector marker goes by its directory's name."""
+    marked = set(re.findall(r"\bmark\.(\w+)", test_file.read_text(encoding="utf-8"))) & suites
+    return bool((marked or {test_file.parent.name}) - HELD_OUT_CONNECTORS)
+
+
 def tested_connectors() -> set[str]:
-    """Directories under integration-tests/connectors that hold a test."""
+    """Directories under integration-tests/connectors that hold a test a CI job runs."""
     if not INTEGRATION.is_dir():
         return set()
+    suites = connector_markers(declared_markers(PYTEST_INI.read_text(encoding="utf-8")))
     return {
         d.name
         for d in INTEGRATION.iterdir()
-        # `any(a or b)` would silently ignore b: glob returns a generator, which
-        # is truthy even when it matches nothing.
-        if d.is_dir() and d.name not in HELD_OUT_CONNECTORS
-        and (any(d.glob("*_test.py")) or any(d.glob("test_*.py")))
+        if d.is_dir() and any(_runs_in_ci(f, suites) for f in (*d.glob("*_test.py"), *d.glob("test_*.py")))
     }
 
 
@@ -173,7 +181,7 @@ def print_report(rep: dict) -> None:
             print(f"    {r['connector']}{suffix}")
         print()
     if miss:
-        print(f"  No integration test ({len(miss)}):")
+        print(f"  No integration test that CI runs ({len(miss)}):")
         for r in miss:
             print(f"    {r['connector']}")
         print()

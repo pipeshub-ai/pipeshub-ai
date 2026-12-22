@@ -277,11 +277,11 @@ pytest -m "integration and not slow" -v             # exclude slow
 
 **How CI splits this suite.** The nightly run does not run the whole suite in one
 job: `.github/workflows/integration-tests.yml` divides the connector suites across
-five shards (`CONN_SHARD_1` … `CONN_SHARD_5`), and a sixth `core` shard runs
-everything those five do not name, plus the browser tests. A seventh `demo` shard
+six shards (`CONN_SHARD_1` … `CONN_SHARD_6`), and a seventh `core` shard runs
+everything those six do not name, plus the browser tests. An eighth `demo` shard
 runs only the Acme Corp demo questions (`-m demo`) on a stack nothing else has
 indexed into, because the demo's answers are prompted differently once a
-workspace has data of its own; `core` leaves the `demo` marker out. An eighth
+workspace has data of its own; `core` leaves the `demo` marker out. A ninth
 `ai_agents` shard runs `ai_agents/` (AI model settings, Agent Builder agents
 calling tools, MCP, and the agent harness's skills, coding tool and artifacts)
 against a real model. Every test there costs model calls, so that shard runs on
@@ -312,6 +312,14 @@ well past the others. The measurements
 live in `scripts/shard_durations.json`; refresh them from a recent nightly's
 `reports-both-<shard>` artifacts (`*-results.xml`) when they look stale. The same
 check runs in CI through `python3 -m unittest discover -s scripts`.
+
+Some suites are in no shard and run only when you pick their marker in *Run workflow*
+(`HELD_OUT_CONNECTORS` in `scripts/shard_balance.py`, left out of `core` by name). Four of them, `servicenow`,
+`gitlab`, `zendesk` and `google_drive_individual`, test against a live vendor account, and one that lapses fails
+every test of the suite with no change of ours. The nightly covers the first three against simulators instead
+(`servicenow_sim`, `gitlab_sim`, `zendesk_sim`); run the live ones by hand when you change how we call the vendor.
+A connector whose only suite is held out counts as uncovered in `scripts/connector_coverage.py`, today Google
+Drive personal.
 
 **Which shards a pull request runs.** A pull request runs only the shards its
 changed files can affect. `scripts/pr_changes.py` decides, and the `changes`

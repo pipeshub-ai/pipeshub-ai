@@ -139,7 +139,8 @@ def is_selected(
         )
     except (TypeError, AttributeError):
         return False, None
-    if only_extensions is not None and str(decision.judged_extension or "").lstrip(".").lower() not in only_extensions:
+    scoped_by = decision.envelope or decision.judged_extension  # an envelope was refused as itself, whatever it holds
+    if only_extensions is not None and str(scoped_by or "").lstrip(".").lower() not in only_extensions:
         return False, None  # the extension the gate judged the record by, so the scope and the handler read the same one
     if decision.refusal == "disabled" and decision.file_type is not None:
         return False, decision.file_type.key
@@ -348,7 +349,7 @@ async def _publish(kafka_service: Any, logger: Logger, *, org_id: str, connector
 
 async def _save_entry(config_service: ConfigurationService, key: str, entry: dict[str, Any]) -> bool:
     try:
-        return bool(await config_service.set_config(key, entry))
+        return bool(await config_service.update_config(key, lambda _current: entry))
     except Exception:
         return False
 

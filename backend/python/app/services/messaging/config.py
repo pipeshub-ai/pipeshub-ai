@@ -85,6 +85,9 @@ class StreamMessage(BaseModel):
     orgId: str | None = None
     # Verified (or fallback) org of the message; set by the consumer's envelope wrapper, never serialised.
     org_ctx: Any = Field(default=None, exclude=True)
+    # Its age, when the message is past the envelope's signature age and runs anyway because the broker took it in
+    # time (envelope.fresh_when_accepted); set by the consumer's envelope wrapper, never serialised.
+    late_seconds: float | None = Field(default=None, exclude=True)
     is_final_failure: bool | None = None  # Set by consumer: True = will commit/dead-letter, False = will retry
 
 
@@ -104,6 +107,13 @@ class PipelineEventData(BaseModel):
     pages: int | None = None
     scanned: bool | None = None
     cells: int | None = None
+    # What shapes the record's memory reservation (shape_estimate): the reader that parses it (START_DOWNLOAD:
+    # the gate's; START_PARSING: the dispatch's), whether its body is a spool file, and the whole-file density
+    # counted over it (None for a binary reader, an unscanned file, or a scan that failed: ``scan_reason``).
+    reader: str | None = None
+    spooled: bool = False
+    density: float | None = None
+    scan_reason: str | None = None
 
 
 class PipelineEvent(BaseModel):
@@ -302,6 +312,12 @@ class MessagingEnvConfig:
     def max_delivery_attempts(self) -> int:
         """Max times a message can be delivered before being dead-lettered (ACK-ed and discarded)."""
         return _env_int("MAX_DELIVERY_ATTEMPTS", 3)
+
+    @property
+    def parse_drain_requeue_limit(self) -> int:
+        """How many times one record revision may be handed back, without spending an attempt, because the parsing
+        service stopped while it parsed the file. Past it the cut counts as any other failed attempt."""
+        return max(0, _env_int("PARSE_DRAIN_REQUEUE_LIMIT", 3))
 
     @property
     def message_batch_size_simple(self) -> int:
@@ -632,10 +648,12 @@ class MessagingEnvConfig:
     def fair_scheduling_parallel_partitions(self) -> bool:
         """Let one Kafka partition have several records in flight at once.
 
-        Off by default, except with ``PARSE_ADMISSION=classes``: there it resolves to on when the per-record
-        lease (``DISTRIBUTED_INDEXING_CONCURRENCY``) and fair scheduling are on, and an explicit
-        ``FAIR_SCHEDULING_PARALLEL_PARTITIONS`` of either value always wins. Ordering within a partition is not
-        needed for correctness: the record lease and the replay guards order the work of one record.
+        On by default when the per-record lease (``DISTRIBUTED_INDEXING_CONCURRENCY``) and fair scheduling
+        are on; an explicit ``FAIR_SCHEDULING_PARALLEL_PARTITIONS`` of either value always wins. Ordering within
+        a partition is not needed for correctness: the record lease and the replay guards order the work of one
+        record, as they do on Redis Streams and the Postgres broker. Off, a partition runs one record at a time,
+        so a small org's events whose connector shares a partition with a bulk sync wait behind all of it
+        whatever the fair scheduler decides.
 
         The consumer holds a partition for a record's whole
         lifetime today, so with a single-partition ``record-events`` it
@@ -652,8 +670,7 @@ class MessagingEnvConfig:
         explicit = os.getenv("FAIR_SCHEDULING_PARALLEL_PARTITIONS")
         if explicit is not None and explicit.strip():
             return explicit.strip().lower() == "true"
-        classes = os.getenv("PARSE_ADMISSION", "legacy").strip().lower() == "classes"
-        return classes and self.distributed_concurrency_enabled and self.fair_scheduling_enabled
+        return self.distributed_concurrency_enabled and self.fair_scheduling_enabled
 
     @property
     def fair_scheduling_lane_count(self) -> int:
@@ -765,6 +782,13 @@ class MessagingEnvConfig:
         connector stops until it drains. ``0`` turns reading past off.
         Redis Streams ignores it."""
         return max(0, _env_int("FAIR_SCHEDULING_MAX_REMEMBERED_POSITIONS", 200_000))
+
+    @property
+    def fair_scheduling_org_share_floor(self) -> int:
+        """The fewest buffer places an org is held to while other orgs have work: each org's share is the buffer
+        divided by the orgs with work, never less than this, and an org alone keeps this many places free for the
+        next. ``0`` turns the per-org share off."""
+        return max(0, _env_int("FAIR_SCHEDULING_ORG_SHARE_FLOOR", 100))
 
     @property
     def fair_scheduling_max_dwell_seconds(self) -> float:
@@ -880,6 +904,13 @@ class RedisStreamsConfig(RedisConfig):
         ),
     )
     max_len: int = Field(default=500000, description="Max stream length: caps streams with no consumer group; with retention_mode maxlen it caps every stream via XADD and drops unconsumed events")
+    topic_max_len: dict[str, int] = Field(
+        default_factory=dict,
+        description=(
+            "Per-topic cap applied by every XADD to that topic (approximate MAXLEN), whatever retention_mode: a topic "
+            "listed here keeps about that many entries and drops older ones, consumed or not. Topics not listed are unchanged."
+        ),
+    )
     block_ms: int = Field(default=2000, description="XREADGROUP block timeout in ms")
     batch_size: int = Field(
         default=1,

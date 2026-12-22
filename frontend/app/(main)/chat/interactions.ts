@@ -6,8 +6,8 @@
 import { approvalFromPart } from './durable-run-ui';
 import { approvalAskRules } from '@/config';
 import { EXTERNAL_POLICY_RULE, isPlanApproval } from './interaction-wording';
-import { isAskUserQuestionTool } from './utils/tool-display';
-import type { ChatSlot, MessagePart, PendingApproval } from './types';
+import { askedKey, askedQuestionOf, isAskUserQuestionTool, isRefusedQuestion } from './utils/tool-display';
+import type { AskUserQuestionPayload, ChatSlot, MessagePart, PendingApproval } from './types';
 
 /** An ask that needs several approvals, an approval counted on it, still waiting for the rest. */
 export type CountedApprovals = { counted: number; required: number };
@@ -45,12 +45,14 @@ export const openCalls = (group: ApprovalGroup): number => group.items.filter(is
  * The calls "Allow all" may cover together: the same run, child, batch (model turns before it and, WP-113, the asks
  * decided before it: only calls that waited together), tool and rule.
  * A card without its batch (an older server), an unknown effect, an ask of the org's policy webhook (G-40: decided
- * one call at a time) or of an edition rule decided on its own card, a connect pause (G-12), the run's plan (G-04: read on its
+ * one call at a time) or of an edition rule decided on its own card, an ask approving can't make run (8f), a connect pause (G-12), the run's plan (G-04: read on its
  * own plan card), or one already decided when the group formed is its own card.
  */
 function batchKey(a: PendingApproval): string | null {
   const ownCard =
     a.reason?.rule === EXTERNAL_POLICY_RULE ||
+    // 8f: an ask nobody may approve is never in an "Allow all".
+    a.reason?.notApprovable !== undefined ||
     (a.reason !== undefined && approvalAskRules.ownCard(a.reason)) ||
     isPlanApproval(a);
   if (a.afterTurns === undefined || a.kind === 'unknown_effect' || a.kind === 'connect' || ownCard) return null;
@@ -145,10 +147,24 @@ export function partAnchors(part: MessagePart): string[] {
   return part.toolCallId ? [part.toolCallId] : [];
 }
 
-/** The row a question card sits under: the call that asked it (the first, as a resume keeps only that one). */
-export function questionAnchor(parts: readonly MessagePart[] | undefined): string | null {
-  const ask = (parts ?? []).find((part) => part.type === 'tool_call' && isAskUserQuestionTool(part.toolName));
-  return ask?.toolCallId ?? null;
+/**
+ * The row a question card sits under: the call that asked it, never the reply's first ask. A call the run's rule
+ * refused (`isRefusedQuestion`) or that failed to run showed no card. Of the others, the call whose own questions
+ * are the card's (the card names no call: the same frame the legacy loop sends), else the last one, since the
+ * reply's card is its latest question; with none of those, the first call, as a resume that keeps only that one.
+ */
+export function questionAnchor(
+  parts: readonly MessagePart[] | undefined,
+  card?: Pick<AskUserQuestionPayload, 'questions'> | null,
+): string | null {
+  const asks = (parts ?? []).filter((part) => part.type === 'tool_call' && isAskUserQuestionTool(part.toolName));
+  const asked = asks.filter((part) => !isRefusedQuestion(part) && part.status !== 'failed');
+  const key = card?.questions?.length ? askedKey(card) : null;
+  const same = key === null ? [] : asked.filter((part) => {
+    const payload = askedQuestionOf(part);
+    return payload !== null && askedKey(payload) === key;
+  });
+  return (same.at(-1) ?? asked.at(-1) ?? asks[0])?.toolCallId ?? null;
 }
 
 /** One thing the reply asks, placed: `anchor` null sits after the last row. */

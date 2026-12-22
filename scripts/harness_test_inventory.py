@@ -5,13 +5,24 @@
     scripts/harness_test_inventory.py --check         # non-zero if the committed output or the gap totals
                                                       # (gap_totals.py) are stale, or a harness file is unclaimed
                                                       # (affected_tests.py --unclaimed)
+    scripts/harness_test_inventory.py --counts        # print files and tests per component, and the totals
     scripts/harness_test_inventory.py --component ADM # print one component's tests
+
+The committed files hold no counts: which test file each component claims, its level and markers, and the stale
+globs. A count changes with every test added anywhere, so two pull requests that each add one conflicted on it; a
+file's own line changes only when that file is added, moved or re-marked. The counts are one run away (--counts),
+and --check prints the totals in the CI log.
 
 The component map is data: docs/test-plan/data/components.json gives each component's source and test
 globs. This script walks the test trees, assigns every test file to the components whose globs match it,
 classifies it into a test level from its path and pytest markers, and counts test functions (Python: AST;
 TypeScript: it()/test() calls). A harness test file that no component claims is listed as unmapped, so a
 new suite cannot drop out of the trace unnoticed.
+
+A downstream build can claim files this repository does not have in docs/test-plan/data/extra-components.json,
+when it has one: ``{"components": [{"id": <an existing component id>, "source": [...], "tests": [...]}]}``. Each
+entry's globs are added to the component of that id (``load_components``); an unknown id stops the run, so a renamed
+component cannot drop the claims silently.
 
 Standard library only; it reads files and never imports or runs them.
 """
@@ -36,6 +47,7 @@ import gap_totals  # noqa: E402
 
 ROOT = Path(__file__).resolve().parent.parent
 COMPONENTS = ROOT / "docs/test-plan/data/components.json"
+EXTRA_COMPONENTS = ROOT / "docs/test-plan/data/extra-components.json"
 OUT_DIR = ROOT / "docs/test-plan/generated"
 
 TEST_ROOTS = (
@@ -79,6 +91,26 @@ class TestFile:
     markers: list[str] = field(default_factory=list)
     tests: int | None = None
     names: list[str] = field(default_factory=list)
+
+
+def load_components(root: Path = ROOT) -> dict:
+    """The component map, with the source and test globs of the optional extra map added to their components."""
+    data = json.loads((root / COMPONENTS.relative_to(ROOT)).read_text())
+    extra = root / EXTRA_COMPONENTS.relative_to(ROOT)
+    if not extra.is_file():
+        return data
+    by_id = {c["id"]: c for c in data["components"]}
+    for entry in json.loads(extra.read_text())["components"]:
+        if entry.get("id") not in by_id:
+            raise SystemExit(f"{EXTRA_COMPONENTS.relative_to(ROOT)}: unknown component id {entry.get('id')!r}")
+        unknown = set(entry) - {"id", "source", "tests"}
+        if unknown:
+            raise SystemExit(f"{EXTRA_COMPONENTS.relative_to(ROOT)}: {entry['id']} has fields other than source and tests: "
+                             f"{sorted(unknown)}")
+        comp = by_id[entry["id"]]
+        for key in ("source", "tests"):
+            comp[key] = [*comp[key], *(g for g in entry.get(key, []) if g not in comp[key])]
+    return data
 
 
 def glob_to_regex(pattern: str) -> re.Pattern[str]:
@@ -298,7 +330,7 @@ def inspect(rel: str) -> TestFile:
 
 
 def build() -> dict:
-    data = json.loads(COMPONENTS.read_text())
+    data = load_components()
     rels = walk()
     suite_modules = [p for p in (ROOT / "backend/python/harness_core/testing").rglob("*.py")]
     suite_modules += [ROOT / r for r in rels if r.endswith(".py")]
@@ -369,30 +401,60 @@ def source_paths() -> list[str]:
     return paths
 
 
-def render_md(inv: dict) -> str:
+def committed(inv: dict) -> dict:
+    """What inventory.json holds: build() without a count, so a test added to a file changes nothing unless it
+    changes that file's level or markers."""
+    return {
+        "generatedBy": inv["generatedBy"],
+        "componentMap": inv["componentMap"],
+        "components": [{
+            "id": c["id"], "name": c["name"], "status": c["status"],
+            "unmatchedTestGlobs": c["unmatchedTestGlobs"], "unmatchedSourceGlobs": c["unmatchedSourceGlobs"],
+            "testFiles": [{"path": tf["path"], "level": tf["level"], "markers": tf["markers"]} for tf in c["testFiles"]],
+        } for c in inv["components"]],
+        "unmappedHarnessTestFiles": inv["unmappedHarnessTestFiles"],
+    }
+
+
+def render_counts(inv: dict) -> str:
+    """Files and tests per component and level, and the totals: printed by --counts, never committed."""
     cols = [lv for lv in LEVELS if any(lv in c["filesByLevel"] for c in inv["components"])]
     lines = [
-        "# Test inventory per component (generated)",
+        f"{inv['claimedTestFiles']} files claimed by a component (any area), {inv['claimedTests']} test functions in them; "
+        f"{inv['harnessTestFiles']} test files in the harness areas, {len(inv['unmappedHarnessTestFiles'])} unmapped.",
+        "Cells are files/tests. A file may count for more than one component (cohesion and contract suites often do).",
         "",
-        f"Generated by `{inv['generatedBy']}` from `{inv['componentMap']}`. Do not edit by hand: change the map, then run",
-        "`python3 scripts/harness_test_inventory.py` (and `--check` in review).",
-        "",
-        f"- Test files in the harness areas: **{inv['harnessTestFiles']}**; files claimed by a component (any area): **{inv['claimedTestFiles']}**; "
-        f"test functions in them: **{inv['claimedTests']}**.",
-        f"- Unmapped harness test files: **{len(inv['unmappedHarnessTestFiles'])}** (listed at the end).",
-        "- Cells are `files/tests`. A file may count for more than one component (cohesion and contract suites often do).",
-        "- Levels come from the path and pytest markers: `integration-docker` = `-m docker`; `gate-slow` = `-m slow` outside evals;",
-        "  `fault` = `integration-tests/harness/fault`; shell scripts count as files with no test count.",
-        "",
-        "| Component | Status | Files | Tests | " + " | ".join(cols) + " |",
-        "|---|---|---|---|" + "|".join("---" for _ in cols) + "|",
+        "| Component | Files | Tests | " + " | ".join(cols) + " |",
+        "|---|---|---|" + "|".join("---" for _ in cols) + "|",
     ]
     for c in inv["components"]:
         cells = []
         for lv in cols:
             f = c["filesByLevel"].get(lv)
             cells.append(f"{f}/{c['testsByLevel'].get(lv, 0)}" if f else "–")
-        lines.append(f"| {c['id']} {c['name']} | {c['status']} | {c['files']} | {c['tests']} | " + " | ".join(cells) + " |")
+        lines.append(f"| {c['id']} {c['name']} | {c['files']} | {c['tests']} | " + " | ".join(cells) + " |")
+    return "\n".join(lines) + "\n"
+
+
+def render_md(inv: dict) -> str:
+    lines = [
+        "# Test inventory per component (generated)",
+        "",
+        f"Generated by `{inv['generatedBy']}` from `{inv['componentMap']}`. Do not edit by hand: change the map, then run",
+        "`python3 scripts/harness_test_inventory.py` (and `--check` in review).",
+        "",
+        "- It lists which test files each component claims. It holds no counts, so a test added to a file changes nothing",
+        "  here unless it changes the file's level or markers, and a test file added changes only its own line:",
+        "  `python3 scripts/harness_test_inventory.py --counts` prints files and tests per component and level, and the totals.",
+        "- Unmapped harness test files are listed at the end.",
+        "- Levels come from the path and pytest markers: `integration-docker` = `-m docker`; `gate-slow` = `-m slow` outside evals;",
+        "  `fault` = `integration-tests/harness/fault`.",
+        "",
+        "| Component | Status |",
+        "|---|---|",
+    ]
+    for c in inv["components"]:
+        lines.append(f"| {c['id']} {c['name']} | {c['status']} |")
     lines += ["", "## Stale globs", "",
               "Globs in the component map that match nothing. A test glob here names a planned suite (control-plane WPs) or a path that moved.", ""]
     for c in inv["components"]:
@@ -406,8 +468,7 @@ def render_md(inv: dict) -> str:
             lines.append("No test file yet.")
         for tf in c["testFiles"]:
             mk = f" `{','.join(tf['markers'])}`" if tf["markers"] else ""
-            n = "" if tf["tests"] is None else f" ({tf['tests']})"
-            lines.append(f"- `{tf['path']}` {tf['level']}{mk}{n}")
+            lines.append(f"- `{tf['path']}` {tf['level']}{mk}")
         lines.append("")
     lines += ["## Unmapped harness test files", ""]
     lines += [f"- `{p}`" for p in inv["unmappedHarnessTestFiles"]] or ["None."]
@@ -429,6 +490,7 @@ def main(argv: list[str] | None = None) -> int:
     ap = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     ap.add_argument("--check", action="store_true", help="fail if the committed inventory differs from a fresh run")
     ap.add_argument("--component", help="print the test files of one component id")
+    ap.add_argument("--counts", action="store_true", help="print files and tests per component, and the totals")
     args = ap.parse_args(argv)
     inv = build()
     if args.component:
@@ -439,19 +501,24 @@ def main(argv: list[str] | None = None) -> int:
                 return 0
         print(f"unknown component {args.component}", file=sys.stderr)
         return 2
-    js = json.dumps(inv, indent=1, sort_keys=False) + "\n"
+    if args.counts:
+        print(render_counts(inv), end="")
+        return 0
+    js = json.dumps(committed(inv), indent=1, sort_keys=False) + "\n"
     md = render_md(inv)
+    summary = (f"{inv['claimedTestFiles']} files, {inv['claimedTests']} tests over {len(inv['components'])} components; "
+               f"{len(inv['unmappedHarnessTestFiles'])} unmapped harness files")
     jpath, mpath = OUT_DIR / "inventory.json", OUT_DIR / "inventory.md"
     if args.check:
         stale = [p for p, body in ((jpath, js), (mpath, md)) if not p.exists() or p.read_text() != body]
         for p in stale:
             print(f"stale: {p.relative_to(ROOT)} (run scripts/harness_test_inventory.py)", file=sys.stderr)
+        print(summary)
         return 1 if stale or not generated_docs_fresh() else 0
     OUT_DIR.mkdir(parents=True, exist_ok=True)
     jpath.write_text(js)
     mpath.write_text(md)
-    print(f"{inv['claimedTestFiles']} files, {inv['claimedTests']} tests over {len(inv['components'])} components; "
-          f"{len(inv['unmappedHarnessTestFiles'])} unmapped harness files")
+    print(summary)
     return 0
 
 

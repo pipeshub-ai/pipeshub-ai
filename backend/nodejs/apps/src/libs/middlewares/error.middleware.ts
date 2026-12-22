@@ -26,7 +26,9 @@ import {
   routeTemplate,
 } from './access-log.middleware';
 import { INVALID_PATH_SEGMENT_MESSAGE } from './safe-path-params.middleware';
+import { refusalReason } from '../services/audit';
 import { isMultipartParseError, isUploadLimit } from '../utils/multer.utils';
+import { redactSecretsInText } from '../utils/log-redaction.utils';
 
 /**
  * What a reader is told when the failure is in PipesHub's own plumbing (a
@@ -66,7 +68,9 @@ function bodyParserError(error: Error): HttpError | null {
         'The request body does not match its Content-Length.',
       );
     case 'entity.too.large':
-      return new LargePayloadError('The request body is too large.');
+      return new LargePayloadError('The request body is too large.', {
+        reasonCode: 'body_too_large',
+      });
     case 'parameters.too.many':
       return new LargePayloadError('The form body has too many fields.');
     case 'encoding.unsupported':
@@ -127,6 +131,35 @@ const omitAccessNotices = (
 };
 
 const MAX_RELAYED_REASON_CHARS = 300;
+// About a sentence: what the Slack preview has room for after the fields before it.
+const SHORT_MESSAGE_MAX = 160;
+
+/**
+ * The cookie that carries the one-time code of a browser SAML sign-in to its exchange route. Named here, not imported
+ * from that route, because this folder does not depend on a module's routes; a test holds the two names together.
+ */
+export const SAML_HANDOFF_COOKIE_NAME = 'pipeshub_saml_handoff';
+
+/** The request carries the sign-in handoff cookie: an exact match on the cookie's name, never a substring. */
+const sentHandoffCookie = (cookieHeader: unknown): boolean =>
+  typeof cookieHeader === 'string' &&
+  cookieHeader
+    .split(';')
+    .some((part) => part.split('=')[0]?.trim() === SAML_HANDOFF_COOKIE_NAME);
+
+/**
+ * The request sent no bearer, no sign-in session token and no sign-in handoff cookie. Its 401 is the answer an
+ * anonymous caller is meant to get (the probe every MCP client sends before it starts OAuth), not a credential that
+ * was checked and refused.
+ */
+const sentNoCredential = (req: Request): boolean => {
+  const headers = req.headers as Request['headers'] | undefined;
+  return (
+    !headers?.authorization &&
+    !headers?.['x-session-token'] &&
+    !sentHandoffCookie(headers?.cookie)
+  );
+};
 
 export class ErrorMiddleware {
   private static logger = Logger.getInstance({ service: 'ErrorMiddleware' });
@@ -238,6 +271,16 @@ export class ErrorMiddleware {
     }
   }
 
+  /** Why, on the line itself: Slack's preview shows only the first characters, and the full error is further on. */
+  private static shortMessage(error: Error): string | undefined {
+    if (typeof error.message !== 'string' || error.message === '')
+      return undefined;
+    const text = redactSecretsInText(error.message).replace(/\s+/g, ' ').trim();
+    return text.length > SHORT_MESSAGE_MAX
+      ? `${text.slice(0, SHORT_MESSAGE_MAX - 1)}…`
+      : text;
+  }
+
   private static writeRequestError(
     error: Error,
     req: Request,
@@ -251,19 +294,27 @@ export class ErrorMiddleware {
     const errorClass = classifyRequestError(error, status);
     markRequestError(res, errorClass);
     // A refusal the route expects (a lost claim race, a role that may not write) is routine; a compare-and-set that
-    // lost every attempt is answered 409 but more likely a stuck store, so it alerts.
+    // lost every attempt is answered 409 but more likely a stuck store, so it alerts. A 401 for a request that sent
+    // no credential is routine too; a wrong submitted credential (`bad_request`), a refused token and a refusal an
+    // audit event names (a sign-in step sent without its session) stay at warn.
     const level =
       error instanceof ExpectedRefusalError
         ? 'info'
         : error instanceof CompareAndSetExhaustedError
           ? 'error'
-          : levelFor(errorClass);
+          : status === 401 &&
+              errorClass === 'auth_expired' &&
+              sentNoCredential(req) &&
+              refusalReason(error) === undefined
+            ? 'info'
+            : levelFor(errorClass);
     this.logger[level]('http.request.error', {
       method: req.method,
       route: routeTemplate(req),
       status,
       error_class: errorClass,
       error_type: error.name,
+      error_message: this.shortMessage(error),
       outcome: 'failure',
       event_name: 'http.request.error',
       error,

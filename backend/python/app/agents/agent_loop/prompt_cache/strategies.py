@@ -47,6 +47,10 @@ class CacheStrategy:
     sent_params: frozenset[str] = frozenset()
 
     def system(self, stable: str, volatile: str) -> list[SystemMessage]:
+        from app.ai_mode.cache_params import declare_shared_prefix
+
+        # A local model server may share only this block between conversations (the request's own text follows it).
+        declare_shared_prefix(stable)
         text = "\n\n".join(block for block in (stable, volatile) if block)
         return [SystemMessage(content=text)] if text else []
 

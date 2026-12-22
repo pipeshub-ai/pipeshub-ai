@@ -1,3 +1,4 @@
+import type { ReactNode } from 'react';
 import type { NotificationListItem } from './api';
 
 /** How a row shows one notification; absent fields keep the defaults. */
@@ -30,6 +31,16 @@ export interface NotificationPanelRowsOptions {
 export interface NotificationPanelRows {
   decorate(n: NotificationListItem): NotificationRowDecoration | null;
   extraAction(n: NotificationListItem): NotificationRowExtraAction | null;
+  /** Shown above the list, outside Archived: what waits on the reader (Needs you). */
+  top?: ReactNode;
+  /** A row `top` already stands for: left out of the list, so it shows once. */
+  hidden?(n: NotificationListItem): boolean;
+}
+
+/** What else waits on the reader, for the Tasks page's Needs you tab: shown above its asks, and how many it holds. */
+export interface NeedsYouExtra {
+  section: ReactNode;
+  count: number;
 }
 
 export interface NotificationSocketOptions {
@@ -53,9 +64,12 @@ export interface NotificationExtension {
    * this load, which no push reached. The extension may surface some of them; the inbox keeps all of them.
    */
   onUnreadAtStart(rows: readonly NotificationListItem[]): void;
+  /** The Tasks page's share of the Inbox's Needs you (`top`), so both list the same; read while the page shows. */
+  useNeedsYouExtra(): NeedsYouExtra;
 }
 
 const NO_PANEL_ROWS: NotificationPanelRows = { decorate: () => null, extraAction: () => null };
+const NO_NEEDS_YOU_EXTRA: NeedsYouExtra = { section: null, count: 0 };
 
 export const defaultNotificationExtension: NotificationExtension = {
   usePanelRows: () => NO_PANEL_ROWS,
@@ -63,4 +77,5 @@ export const defaultNotificationExtension: NotificationExtension = {
   onSocketConnect: () => {},
   onMissedNotifications: () => {},
   onUnreadAtStart: () => {},
+  useNeedsYouExtra: () => NO_NEEDS_YOU_EXTRA,
 };

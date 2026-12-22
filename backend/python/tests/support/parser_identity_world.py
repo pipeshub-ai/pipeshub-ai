@@ -112,8 +112,7 @@ class World:
         self.ingress.redrive = AsyncMock()
         self.ep = EventProcessor(logging.getLogger("test"), processor, graph, MagicMock(), stage_ingress=self.ingress)
         self.ep._check_duplicate_by_md5 = AsyncMock(return_value=DedupDecision())
-        self.ep._spawn_abandoned_vrid_cleanup = MagicMock()
-        self.ep._rewrite_or_delete_vrid_vectors = AsyncMock()
+        self.ep._release_abandoned_vrid = AsyncMock()
 
     async def _get(self, key: str, collection: str, **_kwargs: object) -> dict[str, Any] | None:
         if collection == "files":

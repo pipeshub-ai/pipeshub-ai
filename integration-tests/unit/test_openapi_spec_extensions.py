@@ -132,6 +132,135 @@ def test_an_extension_may_not_reopen_a_closed_object(tmp_path: Path, value: str)
         validator.merged_spec(_shared_spec(), [fragment], [])
 
 
+@pytest.mark.parametrize("closed, ok", [(True, True), (False, False)], ids=["to_a_closed_schema", "to_an_open_schema"])
+def test_a_closed_object_may_become_a_reference_only_to_a_closed_schema(tmp_path: Path, closed: bool, ok: bool) -> None:
+    """A fragment that replaces a closed object with a ``$ref`` keeps it closed when the schema it names is closed."""
+    closing = "additionalProperties: false" if closed else ""
+    fragment = _fragment(tmp_path, f"""
+        components:
+          schemas:
+            AgentCreateResponseAgent:
+              $ref: '#/components/schemas/AgentCreateResponseAgentWider'
+              type: null
+              additionalProperties: null
+              properties: null
+            AgentCreateResponseAgentWider:
+              type: object
+              {closing}
+              properties:
+                nickname:
+                  type: string
+    """)
+    if ok:
+        validator.merged_spec(_shared_spec(), [], [fragment])
+    else:
+        with pytest.raises(ValueError, match="loosens additionalProperties at components/schemas/AgentCreateResponseAgent"):
+            validator.merged_spec(_shared_spec(), [], [fragment])
+
+
+@pytest.mark.parametrize("decoded_closed, ok", [(False, False), (True, True)], ids=["decodes_to_open", "decodes_to_closed"])
+def test_a_reference_fragment_is_percent_decoded_as_the_validator_decodes_it(
+    tmp_path: Path, decoded_closed: bool, ok: bool
+) -> None:
+    """``a%25b`` names the ``a%b`` schema, as ``referencing`` resolves it when a body is checked."""
+    fragment = _fragment(tmp_path, f"""
+        components:
+          schemas:
+            AgentCreateResponseAgent:
+              $ref: '#/components/schemas/Wrapper/properties/a%25b'
+              type: null
+              additionalProperties: null
+              properties: null
+            Wrapper:
+              properties:
+                a%b:
+                  type: object
+                  additionalProperties: {'false' if decoded_closed else 'true'}
+                a%25b:
+                  type: object
+                  additionalProperties: {'true' if decoded_closed else 'false'}
+    """)
+    if ok:
+        validator.merged_spec(_shared_spec(), [], [fragment])
+    else:
+        with pytest.raises(ValueError, match="loosens additionalProperties at components/schemas/AgentCreateResponseAgent"):
+            validator.merged_spec(_shared_spec(), [], [fragment])
+
+
+@pytest.mark.parametrize(
+    "schemas, ok",
+    [
+        ("Loop: {$ref: '#/components/schemas/Loop', additionalProperties: false}", False),
+        ("Loop: {$ref: '#/components/schemas/B'}\nB: {$ref: '#/components/schemas/Loop', additionalProperties: false}", False),
+        ("Loop: {$ref: '#/components/schemas/B'}\nB: {type: object, additionalProperties: false}", True),
+    ],
+    ids=["self_cycle_with_closed_sibling", "two_step_cycle_with_closed_sibling", "chain_to_a_closed_schema"],
+)
+def test_a_reference_cycle_is_not_closed(tmp_path: Path, schemas: str, ok: bool) -> None:
+    """Draft 7 ignores keywords beside ``$ref``, so a cycle never reaches its ``additionalProperties: false`` and
+    validating a body against it recurses without end."""
+    fragment = _fragment(tmp_path, """
+        components:
+          schemas:
+            AgentCreateResponseAgent:
+              $ref: '#/components/schemas/Loop'
+              type: null
+              additionalProperties: null
+              properties: null
+""" + textwrap.indent(schemas, " " * 12) + "\n")
+    if ok:
+        validator.merged_spec(_shared_spec(), [], [fragment])
+    else:
+        with pytest.raises(ValueError, match="loosens additionalProperties at components/schemas/AgentCreateResponseAgent"):
+            validator.merged_spec(_shared_spec(), [], [fragment])
+
+
+@pytest.mark.parametrize(
+    "agent, schemas, ok",
+    [
+        ("{$ref: '#/components/schemas/Open', additionalProperties: false}", "Open: {type: object}", False),
+        ("{$ref: '#', additionalProperties: false}", "", False),
+        ("{$ref: 'other.yaml#/components/schemas/Closed', additionalProperties: false}", "", False),
+        ("{$ref: '#/components/schemas/a%25b'}", "a%b: {$ref: '#', additionalProperties: false}", False),
+        (
+            "{$ref: '#/components/schemas/Closed', additionalProperties: false}",
+            "Closed: {type: object, additionalProperties: false}",
+            True,
+        ),
+        (
+            "{$ref: '#/components/schemas/Wrapper/allOf/0', additionalProperties: false}",
+            "Wrapper: {allOf: [{type: object, additionalProperties: false}]}",
+            True,
+        ),
+        (
+            "{$ref: '#/components/schemas/Wrapper/allOf/0', additionalProperties: false}",
+            "Wrapper: {allOf: [{type: object}]}",
+            False,
+        ),
+        (
+            "{$ref: '#/components/schemas/Wrapper/allOf/x', additionalProperties: false}",
+            "Wrapper: {allOf: [{type: object, additionalProperties: false}]}",
+            False,
+        ),
+    ],
+    ids=["beside_a_ref_to_an_open_schema", "beside_a_ref_to_the_root", "beside_a_ref_to_another_file",
+         "beside_a_root_ref_reached_by_a_decoded_pointer", "beside_a_ref_to_a_closed_schema",
+         "beside_a_ref_to_a_closed_list_item", "beside_a_ref_to_an_open_list_item", "beside_a_non_numeric_list_token"],
+)
+def test_keywords_beside_a_reference_do_not_close_it(tmp_path: Path, agent: str, schemas: str, ok: bool) -> None:
+    """Draft 7 ignores keywords beside ``$ref``: only the schema the chain ends at decides, and a reference the check
+    cannot follow (``#`` itself, another document) is not closed."""
+    doc: dict[str, Any] = {"components": {"schemas": yaml.safe_load(schemas) or {}}}
+    doc["components"]["schemas"]["AgentCreateResponseAgent"] = {"type": None, "properties": None, **yaml.safe_load(agent)}
+    fragment = tmp_path / "fragment.yaml"
+    fragment.write_text(yaml.safe_dump(doc), encoding="utf-8")
+    if ok:
+        validator.merged_spec(_shared_spec(), [], [fragment])
+    else:
+        with pytest.raises(ValueError, match="loosens additionalProperties at components/schemas/AgentCreateResponseAgent"):
+            validator.merged_spec(_shared_spec(), [], [fragment])
+
+
 def test_overlays_and_fragments_merge_as_the_app_merges_them() -> None:
     target: dict[str, Any] = {"a": {"list": [1, 2], "keep": "x"}, "s": "old"}
     validator.merge_overlay(target, {"a": {"list": [2, 3]}, "s": "new"})

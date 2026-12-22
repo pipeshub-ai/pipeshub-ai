@@ -17,13 +17,28 @@ import { FakeAIBackend, FakeSSEResponse, InMemoryChatStore, settle } from '../co
 import { appConfig, delta, finalAnswer, flows, requestFor, startStream } from '../controller/streaming-flows'
 import { turnDeps } from '../helpers/turn-deps'
 import { registerUpstreams } from '../../../../src/libs/http/upstream-call'
+import { getCurrentOrgId, makeOrgContext, runWithOrgContext } from '../../../../src/libs/context/orgContext'
 import { registerAppUpstreams } from '../../../../src/modules/tokens_manager/config/config'
+import { ChatSession } from '../../../../src/modules/enterprise_search/schema/chat.session.schema'
 
 const streamSignal = (): AbortSignal | undefined => {
   const call = (globalThis.fetch as unknown as sinon.SinonStub)
     .getCalls()
     .find((c) => /\/stream$/.test(String(c.args[0])))
   return (call?.args[1] as RequestInit | undefined)?.signal ?? undefined
+}
+
+/** Holds every chat-session update from now until `release`: a run that has its answer is still saving it. */
+function holdSessionWrites(): () => void {
+  const stub = ChatSession.updateOne as unknown as sinon.SinonStub & { defaultBehavior?: { fakeFn?: (...args: unknown[]) => unknown } }
+  const inner = stub.defaultBehavior?.fakeFn
+  if (!inner) throw new Error('startStream installs the store first')
+  let release: () => void = () => undefined
+  const gate = new Promise<void>((resolve) => {
+    release = resolve
+  })
+  stub.callsFake((...args: unknown[]) => gate.then(() => inner(...args)))
+  return release
 }
 
 describe('active runs', () => {
@@ -85,14 +100,41 @@ describe('active runs', () => {
 
     it('stops every run still going, waits for them, and says how many there were', async () => {
       const stopped: string[] = []
-      trackRun(async () => {
+      const endA = trackRun(async () => {
         await settle()
         stopped.push('a')
+        endA()
       })
       trackRun(() => Promise.reject(new Error('save failed')))
       expect(await stopAllRuns(5_000)).to.equal(2)
       expect(stopped).to.deep.equal(['a'])
-      expect(await stopAllRuns(5_000), 'nothing was ended, so both are still tracked').to.equal(2)
+      expect(await stopAllRuns(5_000), 'the run whose save failed never ended, so it is still tracked').to.equal(1)
+    })
+
+    it('waits for a run that was already finishing: its stop returns at once, its end comes later (j16)', async () => {
+      const end = trackRun(() => Promise.resolve())
+      let done = false
+      const stop = stopAllRuns(5_000).then(() => {
+        done = true
+      })
+      await settle()
+      expect(done).to.equal(false)
+      end()
+      await stop
+      expect(done).to.equal(true)
+    })
+
+    it('waits at most the stop time for a run that never ends', async () => {
+      const clock = sinon.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] })
+      trackRun(() => Promise.resolve())
+      let done = false
+      void stopAllRuns(5_000).then(() => {
+        done = true
+      })
+      await clock.tickAsync(4_999)
+      expect(done).to.equal(false)
+      await clock.tickAsync(1)
+      expect(done).to.equal(true)
     })
 
     it('waits at most the stop time for a run whose stop hangs', async () => {
@@ -113,6 +155,23 @@ describe('active runs', () => {
       trackRun(stop, 'run-1')
       await stopAllRuns(5_000)
       expect(stop.firstCall.args).to.deep.equal(['shutdown'])
+    })
+  })
+
+  describe('the org a stop runs as', () => {
+    it('is the org of the request that started the run, whoever calls the stop', async () => {
+      const seen: Array<string | undefined> = []
+      const org = 'aaaaaaaaaaaaaaaaaaaaaaaa'
+      runWithOrgContext(makeOrgContext({ orgId: org, userId: 'u', kind: 'user', source: 'jwt' }), () => {
+        trackRun(() => {
+          seen.push(getCurrentOrgId())
+          return Promise.resolve()
+        }, 'run-1')
+      })
+      // a stop from another server, then a shutdown: neither has an org bound
+      await stopRun('run-1')
+      await stopAllRuns(1_000)
+      expect(seen).to.deep.equal([org, org])
     })
   })
 
@@ -199,6 +258,31 @@ describe('active runs', () => {
         expect(streamSignal()?.aborted).to.equal(true)
         expect(await stopAllRuns(5_000), 'an ended run is no longer tracked').to.equal(0)
         expect(run.res.writesAfterEnd).to.equal(0)
+      })
+
+      it('a stop while the answer is being saved waits for its last frame, and writes no restart frame (j16)', async () => {
+        const run = await startStream(flow)
+        await settle()
+        const release = holdSessionWrites()
+        run.ai.send('RUN_FINISHED', finalAnswer('All of it.'))
+        run.ai.finish()
+        await settle()
+        expect(run.res.writableEnded, 'the answer is still being saved').to.equal(false)
+
+        let stopped = false
+        const stop = stopAllRuns(5_000).then(() => {
+          stopped = true
+        })
+        await settle()
+        expect(stopped, 'the shutdown waits for the answer it found being saved').to.equal(false)
+
+        release()
+        await stop
+        expect(run.res.writableEnded, 'its last frame was written before the shutdown went on').to.equal(true)
+        expect(run.answer()?.content).to.equal('All of it.')
+        expect(run.res.eventsOf('RUN_ERROR')).to.deep.equal([])
+        expect(run.res.writesAfterEnd).to.equal(0)
+        expect(await stopAllRuns(5_000), 'an ended run is no longer tracked').to.equal(0)
       })
 
       it('a run that ends during the drain is saved as usual and ends the drain', async () => {

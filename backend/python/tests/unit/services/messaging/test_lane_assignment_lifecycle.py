@@ -298,9 +298,8 @@ class TestLaneCountChanges:
     async def test_lowering_then_raising_the_lane_count(
         self, provider: FakeRedisConnectionProvider
     ) -> None:
-        """Eight lanes down to four: entries on lanes four to seven are given a
-        new lane on their next lookup and keep the old one to settle. Up to
-        sixteen: nobody moves, and the new lanes go to new connectors."""
+        """Eight lanes down to four: the count stays at eight (lanes are opened by orgs and only ever added), so nobody
+        moves. Up to sixteen: nobody moves either, and the new lanes go to new connectors."""
         client = provider.get_client()
         await write_lane_count(client, TOPIC, 8)
         assignments = _assignments(provider, cache_seconds=0)
@@ -312,20 +311,14 @@ class TestLaneCountChanges:
         await write_lane_count(client, TOPIC, 4)
         after_lowering = {c: await assignments.lane_for(c) for c in connectors}
 
-        entries = await _map(provider)
-        for connector, lane in before.items():
-            if lane < 4:
-                assert after_lowering[connector] == lane
-                assert entries[connector].prev_lane is None
-            else:
-                assert after_lowering[connector] < 4
-                assert entries[connector].prev_lane == lane
+        assert after_lowering == before
+        assert all(entry.prev_lane is None for entry in (await _map(provider)).values())
 
         await write_lane_count(client, TOPIC, 16)
         after_raising = {c: await assignments.lane_for(c) for c in connectors}
         assert after_raising == after_lowering
         newcomer = await assignments.assign("team-new", ConnectorClass.TEAM, is_new=True)
-        assert newcomer >= 4
+        assert newcomer >= 8
 
 
 class TestLifecycleHelpers:

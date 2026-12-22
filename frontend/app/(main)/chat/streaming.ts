@@ -13,6 +13,8 @@
  *   silently — no React component subscribes to those fields.
  */
 
+import { recordAsk } from '@/app/(main)/components/getting-started/store';
+import { liveSentCommand, useCommandCatalog } from './commands';
 import { ChatApi, type StreamMessageCallbacks } from './api';
 import { pushRunCost } from './live-run-cost';
 import { approvalStreamCallbacks, seedPendingApprovals } from './approvals';
@@ -35,6 +37,7 @@ import {
   prependOlderRows,
   reconcilePendingAfterPrepend,
   threadMatchesRows,
+  ATTACHMENT_ONLY_STREAM_QUERY,
 } from './runtime';
 import {
   answersFor,
@@ -44,7 +47,9 @@ import {
 import { i18n } from '@/lib/i18n';
 import { getUserFacingErrorMessage } from '@/lib/api/api-error';
 import { toast } from '@/lib/store/toast-store';
-import { showNoModelToast } from './utils/no-model-toast';
+import { useSetupRequiredStore } from '@/lib/store/setup-required-store';
+import { lockedSetupOf, missingSetupOf } from '@/lib/api/setup-required';
+import { mentionedNodes } from '@/app/(main)/chat/utils/node-mentions';
 import {
   useFeatureFlagsStore,
   selectAgentHarnessEnabled,
@@ -52,6 +57,9 @@ import {
 } from '@/lib/store/feature-flags-store';
 import { notifyAnswerFinishedInBackground } from './utils/background-finish';
 import { hasAnyFilter } from './utils/tree-selection';
+import { hasComposerApplied } from './stores/composer-filters-store';
+import { noteDateRefusal } from './utils/date-refusal';
+import { noteQuestionsSentHere } from './utils/restore-applied-filters';
 import type { ThreadMessageLike } from '@assistant-ui/react';
 import { chatHarnessField, turnHarnessChoice } from './assistant-harness';
 import {
@@ -121,6 +129,8 @@ import {
 } from './utils/follow-dropped-run';
 import {
   holdQueue,
+  keepHeldQuestion,
+  queuedItemOf,
   refusedQueuedSend,
   requeueFirst,
 } from './utils/queued-send';
@@ -170,6 +180,10 @@ function slotIsVisible(slotId: string): boolean {
   const slot = slots[slotId];
   return activeSlotId === slotId || (slot !== undefined && chatExtension.slot.isOnScreen(slot, activeSlotId));
 }
+
+/** The viewer's own questions in this slot's conversation: the ones whose filters the composer takes back. */
+const ownQuestionIn = (slotId: string) => (message: unknown) =>
+  chatExtension.history.restoresFiltersOf(message as never, { isOwner: useChatStore.getState().slots[slotId]?.isOwner === true });
 
 /**
  * Grace period between posting a cooperative cancel and hard-aborting the
@@ -1252,6 +1266,14 @@ export async function streamMessageForSlot(
   const settleSend = (outcome: SendAttempt<true>): boolean => {
     if (sendSettled) return false;
     sendSettled = true;
+    // Here, so every way of asking counts, and a refused one does not. A card answer is not a question.
+    if ('sent' in outcome && !options?.resumeAskUserQuestion && !options?.reuseRowId) {
+      recordAsk(request.appliedFilters, {
+        projectId: slot.projectId,
+        agentId: request.agentId ?? slot.threadAgentId,
+        skill: liveSentCommand(query, useCommandCatalog.getState().commands) !== null,
+      });
+    }
     options?.onSendOutcome?.(outcome);
     return options?.onSendOutcome !== undefined;
   };
@@ -1389,7 +1411,9 @@ export async function streamMessageForSlot(
                   custom: {
                     ...session?.userRowCustom,
                     createdAt: new Date().toISOString(),
-                    ...(request.agentId && request.appliedFilters ? { appliedFilters: request.appliedFilters } : {}),
+                    ...((request.agentId || hasComposerApplied(request.appliedFilters)) && request.appliedFilters
+                      ? { appliedFilters: request.appliedFilters }
+                      : {}),
                     ...(request.attachments?.length ? { attachments: request.attachments } : {}),
                   },
                 },
@@ -1822,6 +1846,8 @@ export async function streamMessageForSlot(
                 }
                 const current = useChatStore.getState().slots[slotId];
                 if (current?.convId !== reloadId || current.messages !== settledMessages) return;
+                // As on the normal path: this device asked the latest question, so its refetch keeps later changes.
+                noteQuestionsSentHere(slotId, detail.messages, ownQuestionIn(slotId));
                 // History returns its latest page only, so pagination restarts from it.
                 useChatStore.getState().updateSlot(slotId, {
                   messages: withSearchDegraded(loadHistoricalMessages(detail.messages).messages, current.messages),
@@ -1864,6 +1890,8 @@ export async function streamMessageForSlot(
             )
           : data.conversation.messages;
 
+        // This device asked the latest question: a later refetch of it must not undo chips removed since (R1).
+        noteQuestionsSentHere(slotId, rows, ownQuestionIn(slotId));
         // Build finalized messages from API response
         const historical = loadHistoricalMessages(rows);
         const { unansweredAskUserQuestion } = historical;
@@ -2144,6 +2172,60 @@ export async function streamMessageForSlot(
         }
         if (flushTimer !== null) { clearTimeout(flushTimer); flushTimer = null; }
         cancelPendingStatus();
+        // Refused for missing setup before the answer began: the setup card holds the question, the thread stays as it was.
+        const missing = !resumeAskUserQuestion && !reuseRowId ? missingSetupOf(error) : null;
+        if (missing) {
+          // A queued question goes back to its queue, and nothing behind it goes out to be refused too.
+          const queued = queuedItemOf(request);
+          const attachments = request.attachments;
+          const mentionIds = mentionedNodes(request.appliedFilters).map((node) => node.id);
+          const { gates, codingEngine, repository } = request;
+          const turn =
+            gates || codingEngine || repository
+              ? { ...(gates ? { gates } : {}), ...(codingEngine ? { codingEngine } : {}), ...(repository ? { repository } : {}) }
+              : undefined;
+          const { held } = useSetupRequiredStore.getState();
+          // The same words with other files or sources are another question.
+          const sameAsHeld =
+            held &&
+            JSON.stringify([held.slotId, held.question, held.attachments ?? [], held.mentionIds ?? [], held.turn ?? {}]) ===
+              JSON.stringify([slotId, query, attachments ?? [], mentionIds, turn ?? {}]);
+          if (held && !sameAsHeld) keepHeldQuestion(held);
+          useSetupRequiredStore.getState().show(
+            missing,
+            queued || (query === ATTACHMENT_ONLY_STREAM_QUERY && !attachments?.length)
+              ? null
+              : {
+                  slotId,
+                  question: query,
+                  ...(attachments?.length ? { attachments } : {}),
+                  ...(mentionIds.length ? { mentionIds } : {}),
+                  ...(turn ? { turn } : {}),
+                },
+            lockedSetupOf(error),
+          );
+          useChatStore.getState().updateSlot(slotId, {
+            isStreaming: false,
+            streamingContent: '',
+            streamingQuestion: '',
+            currentStatusMessage: null,
+            streamingCitationMaps: null,
+            streamingParts: [],
+            pendingCollections: [],
+            abortController: null,
+            runId: null,
+            stopping: false,
+            durableRun: null,
+            routePending: false,
+            messages: messagesWithPreviousCard,
+          });
+          if (queued) requeueFirst(slotId, queued, i18n.t(`setupRequired.${missing[0]}.title`));
+          // What waits behind would only be refused too, and would take the held question's place.
+          holdQueue(slotId);
+          if (isNewConversation) useChatStore.getState().clearPendingConversation(slotId);
+          debugLog.flush('stream-setup-required', { slotId });
+          return;
+        }
         if (
           !resumeAskUserQuestion &&
           !reuseRowId &&
@@ -2179,7 +2261,9 @@ export async function streamMessageForSlot(
         const slotNow = useChatStore.getState().slots[slotId];
         const pendingNow = slotNow?.pendingAskUserQuestion;
         const currentMessages = slotNow?.messages ?? [];
+        const dateRefusal = noteDateRefusal(slotId, error, request.filters?.dates);
         const err =
+          dateRefusal ??
           refusedTurnText(error as { code?: string }) ??
           chatExtension.stream.refusalText?.(error) ??
           failedRowText(error, i18n.t('chatStream.errorFallback'), chatExtension.stream.knowsErrorCode);
@@ -2294,6 +2378,7 @@ export async function streamMessageForSlot(
     const pendingNow = slotNow?.pendingAskUserQuestion;
     const currentMessages = slotNow?.messages ?? [];
     const errorMessage =
+      noteDateRefusal(slotId, error, request.filters?.dates) ??
       chatExtension.stream.refusalText?.(error) ??
       failedRowText(error, i18n.t('chatStream.errorFallback'), chatExtension.stream.knowsErrorCode);
     useChatStore.getState().updateSlot(slotId, {
@@ -2409,10 +2494,7 @@ export async function streamRegenerateForSlot(
       console.warn('[streaming] Failed to fetch models for context, proceeding with defaults:', error);
     }
   }
-  if (!resolvedModel) {
-    showNoModelToast();
-    resolvedModel = { modelKey: '', modelName: '', modelFriendlyName: '' };
-  }
+  resolvedModel ??= { modelKey: '', modelName: '', modelFriendlyName: '' };
 
   const abortController = new AbortController();
   const runId = generateRunId();
@@ -2662,6 +2744,7 @@ export async function streamRegenerateForSlot(
           : await ChatApi.fetchConversation(slot.convId!));
         if (!slotIsOnRun(slotId, streamRunId)) return;
         const pendingBefore = useChatStore.getState().slots[slotId]?.pendingAskUserQuestion;
+        noteQuestionsSentHere(slotId, detail.messages, ownQuestionIn(slotId));
         const historical = loadHistoricalMessages(detail.messages);
         const { unansweredAskUserQuestion } = historical;
         const exactRegenRowId = exactAssistantRowIdForBackendMessage(historical.messages, messageId);
@@ -2857,7 +2940,9 @@ export async function streamRegenerateForSlot(
           modelFriendlyName: resolvedModel.modelFriendlyName || resolvedModel.modelName || resolvedModel.modelKey,
           chatMode: agentApiChatMode,
           tools: regenTools,
-          filters: originalFilters ?? buildAssistantApiFilters(store.settings.filters),
+          // A question stored with no scope ran on the agent's own sources: none are sent, so the server picks them,
+          // whether or not this page has loaded the agent yet.
+          ...(originalFilters ? { filters: originalFilters } : {}),
           agentCapabilities: scopedCaps,
           ...(agentRegenReasoningEffort ? { reasoningEffort: agentRegenReasoningEffort } : {}),
           ...chatHarnessField(turnHarnessChoice(useChatStore.getState().slots[slotId], store.settings.queryMode, true)),
@@ -2890,6 +2975,8 @@ export async function streamRegenerateForSlot(
         modelFriendlyName: resolvedModel.modelFriendlyName,
         chatMode,
         filters: originalFilters ?? buildAssistantApiFilters(store.settings.filters),
+        // A project question stored with no place was asked with every project source off (`noSources` in runtime.ts).
+        ...(regenProjectId && originalFilters && !hasAnyFilter(originalFilters) ? { noSources: true } : {}),
         ...(regenStreamTools !== undefined ? { agentStreamTools: regenStreamTools } : {}),
         ...(isUniversalAgent ? { agentCapabilities: regenCaps } : {}),
         ...(assistantRegenReasoningEffort ? { reasoningEffort: assistantRegenReasoningEffort } : {}),
@@ -3121,9 +3208,16 @@ function turnRouteCallbacks(
       }
       if (!slotIsOnRun(slotId, currentRunId())) return;
       const stopped = useChatStore.getState().slots[slotId]?.stopping === true;
+      // The harness admitted the turn, so the session is on it now (`durable`, as a reload reads it).
       useChatStore
         .getState()
-        .updateSlot(slotId, { durableRun, lastDurableRun: durableRun, sentRunId: durableRun.runId, routePending: false });
+        .updateSlot(slotId, {
+          durableRun,
+          lastDurableRun: durableRun,
+          sentRunId: durableRun.runId,
+          routePending: false,
+          durable: true,
+        });
       if (stopped) cancelDurableRun(durableRun);
     },
     onLegacyTurn: () => {
@@ -3318,6 +3412,7 @@ export async function followDurableRunInSlot(
     abortController,
     durableRun: resumed,
     lastDurableRun: resumed,
+    durable: true,
   });
 
   if (hasSavedDurableStream(activeRunId)) {

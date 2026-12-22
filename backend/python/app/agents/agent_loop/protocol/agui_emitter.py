@@ -40,9 +40,14 @@ from app.agent_loop_lib.events.base import EventEmitter, EventType, ToolCallStat
 from app.agents.agent_loop.protocol.agui import AGUIEventType, frame, new_id
 from app.agents.agent_loop.protocol.result_views import ResultViewBudget
 from app.agents.agent_loop.protocol.transcript_collector import serialize_tool_args
-from app.utils.streaming import parse_confidence_from_answer, strip_partial_confidence_trailer
+from app.utils.confidence_trailer import (
+    parse_confidence_from_answer,
+    strip_partial_confidence_trailer,
+)
 
 if TYPE_CHECKING:
+    from collections.abc import Callable
+
     from app.agent_loop_lib.core.context import RunContext
     from app.agent_loop_lib.events.base import AgentEvent
     from app.modules.agents.event_sink import EventSink
@@ -67,9 +72,15 @@ class AGUIEventEmitter(EventEmitter):
     a root run and any number of concurrently-spawned children never
     collide on message/tool-call bookkeeping."""
 
-    def __init__(self, event_sink: "EventSink", *, thread_id: str) -> None:
+    def __init__(
+        self, event_sink: "EventSink", *, thread_id: str,
+        text_filter: "Callable[[str, bool], str] | None" = None,
+    ) -> None:
         self._event_sink = event_sink
         self._thread_id = thread_id
+        # (text so far, whether the message ended) -> what of it may be sent; it must only ever extend what it
+        # gave before, as the frames are append-only.
+        self._text_filter = text_filter
         # (run_id, kind) -> open messageId, kind in {"text", "reasoning"}
         self._open_messages: dict[tuple[str, str], str] = {}
         # run_id -> the text messageId of its latest model call, open or ended.
@@ -221,6 +232,8 @@ class AGUIEventEmitter(EventEmitter):
             self._text_buffers[run_id] = self._text_buffers.get(run_id, "") + payload.get("delta", "")
             clean, _ = parse_confidence_from_answer(self._text_buffers[run_id])
             clean = strip_partial_confidence_trailer(clean)
+            if self._text_filter is not None:
+                clean = self._text_filter(clean, False)
             prev = self._emitted_len.get(run_id, 0)
             if len(clean) > prev:
                 new_delta = clean[prev:]
@@ -247,6 +260,8 @@ class AGUIEventEmitter(EventEmitter):
                     self._message_discarded(message_id, run_id),
                 ]
             clean, _ = parse_confidence_from_answer(raw)
+            if self._text_filter is not None:
+                clean = self._text_filter(clean, True)
             prev = self._emitted_len.pop(run_id, 0)
             frames: list[dict] = []
             if len(clean) > prev:

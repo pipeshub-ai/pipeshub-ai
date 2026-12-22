@@ -1,4 +1,6 @@
-import { asMongoSession } from '../durable-transaction/mongo';
+import { asMongoSession, asMongoTx } from '../durable-transaction/mongo';
+import { getConversationRepository } from '../../conversation';
+import { CONVERSATION_CHANGES_TOPIC } from '../../conversation/changes';
 import type { Tx } from '../../uow';
 import type { OrgDataKeys } from '../../../../modules/agent-harness/application/org-data-keys';
 import mongoose, { ClientSession, Types } from 'mongoose';
@@ -229,6 +231,7 @@ const ORG_FILTERS: Readonly<
   chatSessions: objectIdOrg,
   chatSessionMessages: objectIdOrg,
   chatAnswerClosures: objectIdOrg,
+  redactedRecords: objectIdOrg,
   conversations: objectIdOrg,
   agentconversations: objectIdOrg,
   notifications: objectIdOrg,
@@ -240,8 +243,17 @@ const ORG_FILTERS: Readonly<
   agentAdmissionQuotas: (orgId) =>
     byId({ $regex: `^\\["[a-z]+","${escapeRegExp(orgId)}"` }),
   outbox_events: (orgId) => ({
-    topic: 'agent-run-events',
-    value: { $regex: `"orgId":"${escapeRegExp(orgId)}"` },
+    $or: [
+      {
+        topic: 'agent-run-events',
+        value: { $regex: `"orgId":"${escapeRegExp(orgId)}"` },
+      },
+      // The org's conversation change rows, delivered or not: they name only its own conversations.
+      {
+        topic: CONVERSATION_CHANGES_TOPIC,
+        orderingKey: { $regex: `^conversation:${escapeRegExp(orgId)}:` },
+      },
+    ],
   }),
 };
 
@@ -321,24 +333,13 @@ export class MongoOrgData implements OrgDataStore<Tx> {
     sessionIds: readonly string[],
     txHandle: Tx | ClientSession,
   ): Promise<void> {
-    const tx = asMongoSession(txHandle);
-    if (!Types.ObjectId.isValid(orgId)) return;
-    const ids = sessionIds
-      .filter((id) => Types.ObjectId.isValid(id))
-      .map((id) => new Types.ObjectId(id));
-    if (ids.length === 0) return;
-    const at = Date.now();
-    await this.db.collection('chatSessions').updateMany(
-      { _id: { $in: ids }, orgId: new Types.ObjectId(orgId) },
-      [
-        {
-          $set: {
-            isDeleted: true,
-            erasureRequestedAt: { $ifNull: ['$erasureRequestedAt', at] },
-          },
-        },
-      ],
-      { session: tx },
+    if (sessionIds.length === 0) return;
+    // Through the repository, as on PostgreSQL, so each deletion's change row is written in the same transaction.
+    await getConversationRepository().markDeletedForErasure(
+      orgId,
+      sessionIds,
+      Date.now(),
+      asMongoTx(txHandle),
     );
   }
 
@@ -376,12 +377,11 @@ export class MongoOrgData implements OrgDataStore<Tx> {
           .limit(SESSION_BATCH)
           .toArray();
         if (batch.length === 0) break;
-        const result = await this.db
-          .collection(name)
-          .deleteMany(
-            { _id: { $in: batch.map((d) => d['_id']) } },
-            MAJORITY_WRITE,
-          );
+        const result = await this.db.collection(name).deleteMany(
+          // The org's filter again: an id of the batch is deleted only while it is still the org's.
+          { $and: [filter, { _id: { $in: batch.map((d) => d['_id']) } }] },
+          MAJORITY_WRITE,
+        );
         removed += result.deletedCount;
       }
       if (name === 'agentErasureBackfillPlans') {

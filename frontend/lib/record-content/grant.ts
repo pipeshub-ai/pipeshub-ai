@@ -28,8 +28,8 @@ export function mintGrant(recordId: string, label: string | null, owner: string)
   return grant;
 }
 
-/** True when the grant is genuine, unspent, fresh and for this record and owner; spends it. */
-export function consumeGrant(
+/** The grant when it is genuine, unspent, fresh and for this record and owner. Does not spend it. */
+export function peekGrant(
   grant: unknown,
   recordId: string,
   owner: string,
@@ -38,10 +38,21 @@ export function consumeGrant(
   if (typeof grant !== 'object' || grant === null) return null;
   if (!minted.has(grant) || spent.has(grant)) return null;
   const g = grant as Grant;
-  // A grant is used once whether or not it matches: a mismatched try must not stay usable.
-  spent.add(grant);
   if (g.recordId !== recordId || g.owner !== owner) return null;
   if (Date.now() - g.mintedAt > ttlMs) return null;
+  return g;
+}
+
+/** The same check as `peekGrant`; spends the grant. */
+export function consumeGrant(
+  grant: unknown,
+  recordId: string,
+  owner: string,
+  ttlMs: number = RECORD_CONTENT_GRANT_TTL_MS,
+): Grant | null {
+  const g = peekGrant(grant, recordId, owner, ttlMs);
+  // A grant is used once whether or not it matches: a mismatched try must not stay usable.
+  if (typeof grant === 'object' && grant !== null && minted.has(grant)) spent.add(grant);
   return g;
 }
 

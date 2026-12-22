@@ -183,8 +183,8 @@ def test_the_provider_keeps_the_config_service_callers_read_from_it() -> None:
 # ---- the methods the interface gained so that callers need not know the concrete provider ----------------------------------------------------
 
 HELPERS = ["_normalize_name", "_normalized_name_variants_lower", "_generate_upload_message", "_analyze_upload_structure", "_populate_file_destinations"]
-CALLER_METHODS = ["_get_kb_context_for_record", "_fetch_existing_file_names_in_parent", "_validate_upload_context", "get_user_app_ids",
-                  "get_user_permission_app_ids", "_create_reindex_event_payload", "delete_inherit_permissions_relation_record_group", "get_user_apps",
+CALLER_METHODS = ["_get_kb_context_for_record", "_fetch_existing_file_names_in_parent", "_validate_upload_context",
+                  "_create_reindex_event_payload", "delete_inherit_permissions_relation_record_group", "get_user_apps",
                   "delete_all_edges_for_node", "get_template", "clone_agent_template", "get_all_agent_templates", "update_agent_template",
                   "delete_agent_template", "get_all_agents", "update_agent", "delete_agent"]
 
@@ -354,3 +354,44 @@ async def test_the_reaper_raises_a_conflict_so_its_caller_runs_it_again(monkeypa
     monkeypatch.setattr(p, "_q", conflict)
     with bind(OrgContext("org-1", None, "job", "job:t", "t")), pytest.raises(SerializationConflict):
         await p.reap_stale_external_app_relations("app1", transaction="t1")
+
+
+def test_the_recent_record_keys_are_stubbed_and_not_served_on_postgres() -> None:
+    p = PostgresGraphProvider(logging.getLogger("t"), MagicMock())
+    assert "get_recent_record_keys" in unimplemented() and not p.serves("get_recent_record_keys")
+
+
+@pytest.mark.asyncio
+async def test_the_empty_name_people_list_is_the_caller_alone_on_postgres() -> None:
+    """The recent-authors list scans the caller's records (``get_recent_record_keys``), which this store refuses:
+    it answers the caller alone, never an error, and reads nothing."""
+    from app.modules.retrieval.entity_permissions import EntityAccessContext
+    from app.modules.retrieval.people_lookup import lookup_recent_people
+
+    p = PostgresGraphProvider(logging.getLogger("t"), MagicMock())
+    context = EntityAccessContext(
+        org_id="org-1", user_key="u1", app_level_app_ids=frozenset({"app-1"}), record_level_app_ids=frozenset(),
+        record_group_ids=frozenset(), app_names={},
+    )
+    caller = {"id": "u1", "name": "Ada", "isCurrentUser": True}
+    got = await lookup_recent_people(p, context, roles=("author",), limit=20, caller_nodes=[("users", "u1")], caller=caller)
+    assert got == [caller]
+
+
+# ---- the edge key: a field PARALLEL_EDGE_FIELDS names makes an edge of its own -------------------------------------------------------------
+
+def test_an_edge_field_named_for_its_collection_keys_an_edge_of_its_own(monkeypatch: pytest.MonkeyPatch) -> None:
+    from app.services.graph_db.postgres import base
+    from app.services.graph_db.postgres.base import _ekey
+
+    monkeypatch.delitem(base.PARALLEL_EDGE_FIELDS, "userAppRelation", raising=False)
+    assert _ekey("userAppRelation", {"syncState": "COMPLETED", "pinned": True}) == ""      # none named: one edge per pair
+    monkeypatch.setitem(base.PARALLEL_EDGE_FIELDS, "userAppRelation", ("pinned", "starred"))
+    assert _ekey("userAppRelation", {"syncState": "COMPLETED"}) == ""
+    assert _ekey("userAppRelation", {"pinned": None, "starred": False}) == ""             # unset is the plain edge
+    assert _ekey("userAppRelation", {"pinned": 0}) == "pinned" and _ekey("userAppRelation", {"starred": 0.0}) == "starred"   # zero is a value
+    assert _ekey("userAppRelation", {"pinned": "yes"}) == "pinned"
+    assert _ekey("userAppRelation", {"starred": True}) == "starred"
+    assert _ekey("userAppRelation", {"pinned": "yes", "starred": True}) == "pinned"        # the first one named
+    assert _ekey("belongsTo", {"pinned": "yes"}) == ""                                     # only in the collection that names it
+    assert _ekey("permission", {"type": "USER", "pinned": "yes"}) == "USER"                # the collections with keys of their own keep them
