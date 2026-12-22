@@ -22,7 +22,7 @@ from app.agents.actions.knowledge_graph.ops.outside_dates import (
 )
 from app.api.routes import search as search_route
 from app.api.routes.search import RetrieveQuery, SearchQuery, retrieve, search
-from app.modules.retrieval.selection_scope import SelectionScope
+from app.modules.retrieval.selection_scope import SelectionScope, within_connection
 from app.modules.retrieval.title_hits import UnindexedMatch
 from app.services.graph_db.interface.graph_db_provider import STRICT_SCOPE_FILTER_KEY
 from app.utils.not_indexed import not_indexed_note
@@ -105,7 +105,7 @@ class TestTheAdditiveField:
         assert body.pop("unindexedMatches") == [{
             "recordId": "r2", "recordName": "Quarterly planning", "connector": "Confluence",
             "connectorId": "conf-1", "recordType": "FILE", "indexingStatus": "QUEUED",
-            "note": not_indexed_note("QUEUED"),
+            "note": not_indexed_note("QUEUED", listing=True),
         }]
         assert body == plain
         assert "unindexedMatches" not in plain
@@ -184,9 +184,10 @@ class TestWhenTheLookupRuns:
         {"timeline": "created", "createdAfter": "2026-01-01"},
         {"filters": {"entityFilters": {"people": ["p1"]}}},
         {"filters": {"topics": ["pricing"]}},
+        {"filters": {"people": [{"roles": ["author"], "self": True}]}},
     ])
     async def test_no_lookup_when_dates_or_entities_narrow_the_search(self, body: dict) -> None:
-        """Names are not dated or tagged, so a lookup would list records outside the search."""
+        """Names are not dated, tagged or held to people, so a lookup would list records outside the search."""
         _, response, lookup = await _search(_content(), [_match()], **body)
         lookup.assert_not_awaited()
         assert "unindexedMatches" not in response
@@ -203,6 +204,55 @@ class TestWhenTheLookupRuns:
             )
         lookup.assert_not_awaited()
         assert "unindexedMatches" not in json.loads(response.body)
+
+
+class TestAFailedSearchStopsTheLookup:
+    @pytest.mark.asyncio
+    async def test_an_error_answer_cancels_the_title_lookup(self) -> None:
+        import asyncio
+
+        cancelled = asyncio.Event()
+
+        async def hanging(*_a: object, **_k: object) -> list[UnindexedMatch]:
+            await asyncio.sleep(60)
+            cancelled.set()  # reached only if the lookup ran to its end
+            return [_match()]
+
+        failed = {"searchResults": [], "records": [], "status": "error", "status_code": 500, "message": "down"}
+        retrieval = MagicMock()
+        retrieval.search_with_filters = AsyncMock(return_value=failed)
+        with patch(f"{ROUTE}._unindexed_matches", hanging):
+            response = await asyncio.wait_for(search(
+                request=_request(), body=SearchQuery(query="q", rewriteQuery=False),
+                retrieval_service=retrieval, graph_provider=MagicMock(),
+            ), timeout=5)
+        await asyncio.sleep(0)
+        # Answered at once: the 60 s lookup was stopped (cancelled before or while it ran), never awaited.
+        assert not cancelled.is_set()
+        assert "unindexedMatches" not in json.loads(response.body)
+
+
+class TestAProjectSearchByAConnectedApp:
+    """Node clamps a project's search and marks it strict; an empty result must stay empty, never the app's grant."""
+
+    @pytest.mark.asyncio
+    async def test_ranked_retrieval_searches_nothing_outside_the_project(self) -> None:
+        retrieval = MagicMock()
+        retrieval.search_with_filters = AsyncMock(return_value=_empty_200())
+        user = {"userId": "user1", "orgId": "org1", "knowledgeLimit": {"apps": ["wiki"], "recordGroups": [], "records": []}}
+        with patch(f"{ROUTE}._unindexed_matches", AsyncMock(return_value=[])):
+            await search(
+                request=_request(user),
+                body=SearchQuery(
+                    query="q", rewriteQuery=False, filters={"apps": [], "kb": [], STRICT_SCOPE_FILTER_KEY: True},
+                ),
+                retrieval_service=retrieval, graph_provider=MagicMock(),
+            )
+
+        sent = retrieval.search_with_filters.await_args.kwargs["filter_groups"]
+        assert (sent["apps"], sent["kb"]) == ([], [])
+        assert sent[STRICT_SCOPE_FILTER_KEY] is True
+        assert sent["connectionApps"] == ["wiki"]  # still the bound
 
 
 class TestTheLookupItself:
@@ -264,7 +314,11 @@ class TestTheLookupItself:
         """A limit naming only folders has no ``apps``; its apps still make the context."""
         mocks, _ = self._patches()
         scope = SelectionScope(groups={"g1": "conf-1"}, records={"r9": ("vr9", "jira-1")})
-        filter_groups = {"connectionRecordGroups": ["g1"], "connectionRecords": ["r9"], STRICT_SCOPE_FILTER_KEY: True}
+        filter_groups = {
+            # As ``within_connection`` sends a request that picked nothing: the limit is its pick and its bound.
+            "recordGroups": ["g1"], "records": ["r9"],
+            "connectionRecordGroups": ["g1"], "connectionRecords": ["r9"], STRICT_SCOPE_FILTER_KEY: True,
+        }
 
         await self._run(filter_groups, mocks, scopes=[scope])
 
@@ -272,6 +326,21 @@ class TestTheLookupItself:
         assert sorted(kwargs["source_ids"]) == ["conf-1", "jira-1"]
         assert kwargs["strict"] is True
         assert kwargs["filters"] is filter_groups  # the context still narrows to the selection
+
+    @pytest.mark.asyncio
+    async def test_a_project_search_left_with_no_source_finds_no_title_in_the_apps_grant(self) -> None:
+        """A connected app limited to some sources searches a project whose scope came to nothing: the
+        lookup must not fall back to the app's grant, or it lists titles from outside the project."""
+        mocks, _ = self._patches()
+        filter_groups = within_connection(
+            {"apps": [], "kb": [], STRICT_SCOPE_FILTER_KEY: True},
+            {"apps": ["wiki"], "recordGroups": ["g1"], "records": []},
+        )
+        scope = SelectionScope(groups={"g1": "conf-1"})
+
+        assert await self._run(filter_groups, mocks, scopes=[scope]) == []
+        mocks["get_entity_access_context"].assert_not_awaited()
+        mocks["find_unindexed_matches"].assert_not_awaited()
 
     @pytest.mark.asyncio
     async def test_an_unresolvable_selection_fails_closed(self) -> None:

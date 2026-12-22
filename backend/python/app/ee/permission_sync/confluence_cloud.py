@@ -144,10 +144,12 @@ class ConfluenceCloudPermissionsMixin:
 
             # Paginate through all groups
             while True:
-                datasource = await self._get_fresh_datasource()
-                response = await datasource.get_groups(
-                    start=start,
-                    limit=batch_size
+                # A 403 here means the account may not view groups, not that it lost Confluence: the
+                # run goes on and, with the list incomplete, removes no group or membership.
+                response = await self._read_site_listing(
+                    "group list",
+                    lambda ds, start=start: ds.get_groups(start=start, limit=batch_size),
+                    refused=(HttpStatusCode.UNAUTHORIZED.value,),
                 )
 
                 # Check response
@@ -1035,9 +1037,14 @@ class ConfluenceCloudPermissionsMixin:
                 if user:
                     return Permission(
                         email=user.email,
+                        external_id=principal_id,
                         type=permission_type,
                         entity_type=entity_type
                     )
+
+                # A stored account holds its own grants, linked to a PipesHub user or not (two accounts may share an address)
+                if await self.data_entities_processor.holds_source_account(self.connector_id, principal_id):
+                    return Permission(external_id=principal_id, type=permission_type, entity_type=entity_type)
 
                 # User not found - check if pseudo-group exists or should be created
                 if create_pseudo_group_if_missing:

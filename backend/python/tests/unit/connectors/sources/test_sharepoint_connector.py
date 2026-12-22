@@ -16,6 +16,7 @@ from app.config.constants.arangodb import (
     OriginTypes,
     ProgressStatus,
 )
+from app.connectors.core.address_policy import public_only_for_scope
 from app.connectors.core.base.connector.connector_service import ConnectorInitError
 from app.connectors.core.registry.filters import FilterCollection
 from app.connectors.sources.microsoft.sharepoint_online.connector import (
@@ -44,6 +45,9 @@ from app.models.entities import (
     SharePointPageRecord,
 )
 from app.models.permission import EntityType, Permission, PermissionType
+from tests.unit.connectors.sources.microsoft.source_accounts_stub import (
+    stub_source_accounts,
+)
 
 # ===========================================================================
 # Helpers
@@ -71,7 +75,7 @@ def _make_mock_deps():
 
 def _make_connector():
     logger, dep, dsp, cs = _make_mock_deps()
-    return SharePointConnector(logger, dep, dsp, cs, "conn-sp-1", "team", "user-1")
+    return stub_source_accounts(SharePointConnector(logger, dep, dsp, cs, "conn-sp-1", "team", "user-1"))
 
 
 # ===========================================================================
@@ -349,7 +353,7 @@ def _stub_run_sync_parts(c) -> None:
     c._sync_users = AsyncMock()
     c._prepare_created_by = AsyncMock()  # its KV mark is not what this test is about
     c._sync_user_groups = AsyncMock()
-    c._remove_deleted_sites = AsyncMock()
+    c._remove_deleted_sites = AsyncMock(return_value=[])
     c._get_site_permissions = AsyncMock(return_value=[])
     c.notify = AsyncMock()
 
@@ -380,7 +384,7 @@ def _make_connector_cov():
     dsp = MagicMock()
     cs = MagicMock()
     cs.get_config = AsyncMock()
-    return SharePointConnector(logger, dep, dsp, cs, "conn-sp-1", "team", "test-user-id")
+    return stub_source_accounts(SharePointConnector(logger, dep, dsp, cs, "conn-sp-1", "team", "test-user-id"))
 
 
 class TestSharePointSiteUrlConstruction:
@@ -696,7 +700,7 @@ def _make_mock_deps_fullcov():
 
 def _make_connector():
     logger, dep, dsp, cs = _make_mock_deps_fullcov()
-    return SharePointConnector(logger, dep, dsp, cs, "conn-sp-1", "team", "test-user-id")
+    return stub_source_accounts(SharePointConnector(logger, dep, dsp, cs, "conn-sp-1", "team", "test-user-id"))
 
 
 def _make_file_record(**overrides):
@@ -803,6 +807,7 @@ class TestStreamRecord:
                 record_id=record.id,
                 file_name=record.record_name,
                 connector=connector.display_name,
+                public_only=public_only_for_scope(connector.scope),
             )
 
     @pytest.mark.asyncio

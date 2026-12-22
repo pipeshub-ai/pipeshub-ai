@@ -18,7 +18,7 @@ from tests.support.log_capture import assert_text_free
 _TEST_SECRET_KEY = "test-secret-key-for-unit-tests"
 
 
-def _build_service(store=None, kv_store_type="etcd"):
+def _build_service(store=None, kv_store_type="etcd", extra_env=None):
     """Construct a ConfigurationService with mocked internals.
 
     We must patch several things that happen during __init__:
@@ -38,6 +38,7 @@ def _build_service(store=None, kv_store_type="etcd"):
         mock_getenv.side_effect = lambda key, default=None: {
             "SECRET_KEY": _TEST_SECRET_KEY,
             "KV_STORE_TYPE": kv_store_type,
+            **(extra_env or {}),
         }.get(key, default)
         mock_enc.return_value = MagicMock()
 
@@ -563,6 +564,65 @@ class TestCreateConfigIfAbsentTtl:
         store.create_key.assert_awaited_once_with("/k", "v", overwrite=False, ttl=None)
 
 
+class TestCompareAndSetConfig:
+    @pytest.mark.asyncio
+    async def test_a_win_evicts_the_cached_value_and_publishes(self) -> None:
+        """Not cached: a later writer's invalidation can land while this call waits for the store, and caching
+        ``new`` after it would serve the older value until the next change."""
+        store = AsyncMock()
+        store.compare_and_set = AsyncMock(return_value=True)
+        svc = _build_service(store)
+        svc.cache["/k"] = {"n": 1}
+
+        assert await svc.compare_and_set_config("/k", {"n": 1}, {"n": 2}) is True
+
+        store.compare_and_set.assert_awaited_once_with("/k", {"n": 1}, {"n": 2})
+        store.publish_change.assert_awaited_once_with("/k")
+        assert "/k" not in svc.cache
+
+    @pytest.mark.asyncio
+    async def test_a_loss_drops_the_cached_value_and_publishes_nothing(self) -> None:
+        store = AsyncMock()
+        store.compare_and_set = AsyncMock(return_value=False)
+        svc = _build_service(store)
+        svc.cache["/k"] = {"n": 1}
+
+        assert await svc.compare_and_set_config("/k", {"n": 1}, {"n": 2}) is False
+
+        assert "/k" not in svc.cache
+        store.publish_change.assert_not_awaited()
+
+    @pytest.mark.asyncio
+    async def test_a_store_failure_raises_instead_of_reading_as_a_lost_race(self) -> None:
+        store = AsyncMock()
+        store.compare_and_set = AsyncMock(side_effect=ConnectionError("down"))
+        svc = _build_service(store)
+        svc.cache["/k"] = {"n": 1}
+
+        with pytest.raises(ConnectionError):
+            await svc.compare_and_set_config("/k", {"n": 1}, {"n": 2})
+        assert svc.cache["/k"] == {"n": 1}
+
+    @pytest.mark.asyncio
+    async def test_a_read_modify_write_loop_keeps_both_writers_updates(self) -> None:
+        """What the primitive is for: two writers append to one list, and neither entry is lost."""
+        from app.config.providers.in_memory_store import InMemoryKeyValueStore
+
+        svc = _build_service(InMemoryKeyValueStore(MagicMock()))
+        await svc.set_config("/list", [])
+
+        async def append(item: str) -> None:
+            while True:
+                current = await svc.get_config("/list", use_cache=False, raise_on_error=True)
+                await asyncio.sleep(0)  # let the other writer read the same value
+                if await svc.compare_and_set_config("/list", current, [*current, item]):
+                    return
+
+        await asyncio.gather(append("a"), append("b"))
+
+        assert sorted(await svc.get_config("/list", use_cache=False)) == ["a", "b"]
+
+
 class TestUpdateConfig:
     """Tests for ConfigurationService.update_config."""
 
@@ -946,6 +1006,10 @@ class TestCacheLock:
         assert await svc.create_config_if_absent("/b", 1)
         store.create_key.return_value = False
         assert not await svc.create_config_if_absent("/b", 1)
+        store.compare_and_set = AsyncMock(return_value=True)
+        assert await svc.compare_and_set_config("/c", None, 1)
+        store.compare_and_set.return_value = False
+        assert not await svc.compare_and_set_config("/c", None, 2)
         svc._invalidation_callback("/hit")
         svc._invalidation_callback("__CLEAR_ALL__")
         svc.clear_cache()
@@ -1524,3 +1588,26 @@ class TestComponentSubscription:
         store.subscribe_changes.assert_awaited_once_with(
             svc._invalidation_callback, keys=frozenset({"/services/agentHarness/components/sandboxBroker"})
         )
+
+
+class TestSetConfigLogging:
+    async def test_a_write_logs_at_debug_only(self, caplog) -> None:
+        """a caller that writes a key per organisation every pass does not write two INFO lines each time."""
+        store = AsyncMock()
+        store.create_key = AsyncMock(return_value=True)
+        service = _build_service(store)
+        caplog.set_level(logging.DEBUG, logger="test-config")
+        assert await service.set_config("/services/test/key", {"a": 1}, keep_in_cache=False)
+        assert [r for r in caplog.records if "set_config" in r.getMessage() or "Set config" in r.getMessage()]
+        assert not [r for r in caplog.records if r.levelno >= logging.INFO]
+
+
+class TestStartupRefusesBracedKeyNamespace:
+    """Every service builds a ConfigurationService first, so a namespace Redis Cluster cannot hash stops the start here with the clear error."""
+
+    def test_a_braced_namespace_stops_the_start(self) -> None:
+        with pytest.raises(ValueError, match=r"REDIS_KEY_NAMESPACE=.*curly brace"):
+            _build_service(kv_store_type="postgres", extra_env={"REDIS_KEY_NAMESPACE": "{team}"})
+
+    def test_a_plain_namespace_starts(self) -> None:
+        assert _build_service(extra_env={"REDIS_KEY_NAMESPACE": "team-a"}) is not None

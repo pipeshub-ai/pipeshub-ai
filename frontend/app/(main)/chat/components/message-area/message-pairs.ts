@@ -48,6 +48,8 @@ export interface MessagePair {
   /** Persisted ask_user_question payload from a historical tool_call (read-only display) */
   persistedAskUserQuestion?: AskUserQuestionPayload;
   persistedAskUserQuestionAnswers?: Record<string, AskUserQuestionAnswer>;
+  /** The card was answered, but none of what was picked is readable here (it is withheld from this reader). */
+  persistedAskUserQuestionAnswerWithheld?: boolean;
   /** Persisted agent-activity transcript (absent for older / legacy-protocol messages) */
   persistedParts?: MessagePart[];
   /** The durable run that wrote this answer, when it is known. */
@@ -91,6 +93,7 @@ type AssistantCustom = {
   feedbackInfo?: { value?: 'like' | 'dislike' };
   persistedAskUserQuestion?: AskUserQuestionPayload;
   persistedAskUserQuestionAnswers?: Record<string, AskUserQuestionAnswer>;
+  persistedAskUserQuestionAnswerWithheld?: boolean;
   persistedParts?: MessagePart[];
   /** Its question card was answered and the server is still running the reply (the page was reloaded meanwhile). */
   resumesOnServer?: boolean;
@@ -278,6 +281,7 @@ export function buildMessagePairs(
         command: userMsgCustom?.command,
         persistedAskUserQuestion: metadata?.persistedAskUserQuestion,
         persistedAskUserQuestionAnswers: metadata?.persistedAskUserQuestionAnswers,
+        persistedAskUserQuestionAnswerWithheld: metadata?.persistedAskUserQuestionAnswerWithheld,
         persistedParts: metadata?.persistedParts,
         runId: messageRunId(msg.metadata?.custom) ?? undefined,
         ...(metadata?.copied === true ? { copied: true } : {}),
@@ -339,6 +343,14 @@ export function withoutFailedTurn<M extends PairMessage>(messages: readonly M[],
  * The user message that asks a failed turn again, with its attachments and knowledge scope: the scope it was sent with
  * (`resendFilters`, folders, records and groups included), not what the composer has selected since.
  */
+/** A project question stored with no place was asked with every project source turned off (`noSources`, runtime.ts). */
+export function allProjectSourcesOff(
+  slot: { projectId?: string | null; threadAgentId?: string | null } | null | undefined,
+  appliedFilters: MessagePair['appliedFilters'],
+): boolean {
+  return Boolean(slot?.projectId && !slot.threadAgentId && appliedFilters && !hasAnyFilter(appliedFilters));
+}
+
 export function retryTurnMessage(turn: RetryTurn) {
   // Reloaded turns carry only `appliedFilters`; the send path reads `collections`.
   const collections: ChatCollectionAttachment[] = turn.collections?.length

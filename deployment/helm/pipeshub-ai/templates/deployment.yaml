@@ -2,6 +2,9 @@
 {{- include "pipeshub-ai.validateRequiredSecrets" . }}
 {{- include "pipeshub-ai.validateSandbox" . }}
 {{- include "pipeshub-ai.validateStores" . }}
+{{- include "pipeshub-ai.validateMessageBroker" . }}
+{{- include "pipeshub-ai.validateRedisBroker" . }}
+{{- include "pipeshub-ai.brokerUpgradeCheck" . }}
 apiVersion: apps/v1
 kind: Deployment
 metadata:
@@ -9,8 +12,13 @@ metadata:
   labels:
     {{- include "pipeshub-ai.labels" . | nindent 4 }}
 spec:
-  {{- if not .Values.autoscaling.enabled }}
+  {{- $range := include "pipeshub-ai.replicaRange" . | fromJson }}
+  {{- if not $range.set }}
   replicas: {{ .Values.replicaCount }}
+  {{- else if not $range.chart }}
+  {{- with include "pipeshub-ai.appReplicasHeld" . }}
+  replicas: {{ . }}
+  {{- end }}
   {{- end }}
   strategy:
     type: RollingUpdate
@@ -118,7 +126,7 @@ spec:
             - name: NODE_LOG_FILES
               value: {{ .Values.logging.nodeFiles.enabled | quote }}
             {{- if .Values.metrics.enabled }}
-            # Node serves its event-loop utilization here (/metrics), the autoscaler's per-process signal.
+            # Node serves its event-loop utilization here (/metrics), for a scraper.
             - name: METRICS_PORT
               value: {{ .Values.metrics.node.port | quote }}
             {{- end }}
@@ -261,6 +269,11 @@ spec:
             - name: node-logs
               mountPath: {{ .Values.logging.nodeFiles.path | quote }}
             {{- end }}
+            {{- if include "pipeshub-ai.codeGraphScratchSize" . | trim }}
+            # The code graph's scratch tables: an ephemeral volume of their own, sized by codeGraph.scratch.
+            - name: code-graph-scratch
+              mountPath: /data/code-graph-scratch
+            {{- end }}
             {{- if .Values.persistence.enabled }}
             # Shared persistent data (uploads, local KV state, etc.). With multiple
             # replicas this PVC MUST be ReadWriteMany — validation in _helpers.tpl
@@ -285,6 +298,9 @@ spec:
               mountPath: /run/pxh-monitoring
             {{- end }}
           {{- if .Values.healthCheck.startupProbe.enabled }}
+          # Stays on /api/v1/health, which answers once Node does. Waiting here for the Python services would restart a
+          # pod whose first start (imports on a slow node, a model download) outlasts the probe's window; readiness
+          # holds the traffic back instead, and never restarts anything.
           startupProbe:
             httpGet:
               path: /api/v1/health
@@ -296,7 +312,7 @@ spec:
           {{- end }}
           readinessProbe:
             httpGet:
-              path: /api/v1/health
+              path: {{ include "pipeshub-ai.appReadinessPath" . | quote }}
               port: backend
             initialDelaySeconds: {{ .Values.healthCheck.readinessProbe.initialDelaySeconds }}
             periodSeconds: {{ .Values.healthCheck.readinessProbe.periodSeconds }}
@@ -304,7 +320,7 @@ spec:
             failureThreshold: {{ .Values.healthCheck.readinessProbe.failureThreshold }}
           livenessProbe:
             httpGet:
-              path: /api/v1/health
+              path: {{ include "pipeshub-ai.appLivenessPath" . | quote }}
               port: backend
             initialDelaySeconds: {{ .Values.healthCheck.livenessProbe.initialDelaySeconds }}
             periodSeconds: {{ .Values.healthCheck.livenessProbe.periodSeconds }}
@@ -395,6 +411,11 @@ spec:
           emptyDir: {}
         - name: tmp
           emptyDir: {}
+        {{- if include "pipeshub-ai.codeGraphScratchSize" . | trim }}
+        - name: code-graph-scratch
+          emptyDir:
+            sizeLimit: {{ include "pipeshub-ai.codeGraphScratchSize" . | trim | quote }}
+        {{- end }}
         {{- if .Values.logging.nodeFiles.enabled }}
         - name: node-logs
           emptyDir: {}

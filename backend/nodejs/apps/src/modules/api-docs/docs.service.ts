@@ -145,6 +145,12 @@ export class ApiDocsService {
     }
   }
 
+  /** Drops an overlay registered earlier, for a part of the build that brings its own in its place. */
+  static unregisterSpecOverlay(filePath: string): void {
+    const at = specOverlays.indexOf(filePath);
+    if (at !== -1) specOverlays.splice(at, 1);
+  }
+
   static clearSpecOverlays(): void {
     specOverlays.length = 0;
   }
@@ -219,7 +225,17 @@ export class ApiDocsService {
           });
         }
       }
-      this.mergedSpec = withSpecFragments(spec);
+      const merged = withSpecFragments(spec);
+      // The docs are public; service-to-service routes are not part of the API.
+      // Last, because the spec fragments add some of them.
+      this.mergedSpec = {
+        ...merged,
+        paths: Object.fromEntries(
+          Object.entries((merged.paths ?? {}) as SpecNode).filter(
+            ([p]) => !p.split('/').includes('internal'),
+          ),
+        ),
+      };
       this.logger.info('Merged OpenAPI spec loaded successfully');
     } catch (error) {
       this.logger.warn('Failed to load merged OpenAPI spec', {

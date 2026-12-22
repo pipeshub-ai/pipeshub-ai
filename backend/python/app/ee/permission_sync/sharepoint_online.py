@@ -127,6 +127,14 @@ def merge_permission(permissions: dict[tuple[str, str], Permission], permission:
         permissions[key] = permission
 
 
+class GrantsUnknown(RuntimeError):
+    """What a part grants is unknown because a read it depends on failed earlier in the run (a site's groups, a
+    group's members, the user listing), where that failure was recorded with its own class. Declared ``unavailable``
+    so this consequence never turns a SharePoint refusal into our own failure."""
+
+    log_error_class = "unavailable"
+
+
 class SharePointPermissionsMixin:
     """The permission-reading half of ``SharePointConnector``."""
 
@@ -169,7 +177,7 @@ class SharePointPermissionsMixin:
         """Raises while no disabled set is known: a member list filtered by an incomplete set could include an
         account the tenant has disabled, so what it grants is unknown and the caller keeps what is stored."""
         if self._disabled_set_unknown:
-            raise RuntimeError("the disabled accounts are not known yet; no group member list is read")
+            raise GrantsUnknown("the disabled accounts are not known yet; no group member list is read")
 
     async def _fetch_graph_group_members(self, group_id: str, *, is_owner: bool = False) -> list[dict]:
         """The enabled user accounts of an Entra group (through nested groups), or of its owners.
@@ -180,6 +188,7 @@ class SharePointPermissionsMixin:
         and role assignments.
         """
         self._require_known_disabled_set()
+        await self.source_accounts.ensure_loaded()     # a member written by address must be the account holding it now
         group = self.client.groups.by_group_id(group_id)
         builder = group.owners if is_owner else group.transitive_members
         users: list[dict] = []
@@ -194,7 +203,7 @@ class SharePointPermissionsMixin:
         while response:
             for item in response.value or []:
                 user = self._graph_member_user(item)
-                if user and user['email'].lower() not in self._inactive_emails:
+                if user and user['email'].lower() not in self._inactive_emails and self._names_current_holder(user):
                     users.append(user)
             next_link = getattr(response, 'odata_next_link', None)
             if not next_link:
@@ -238,6 +247,7 @@ class SharePointPermissionsMixin:
             return await self._convert_to_permissions(graph_permissions, site_id=site_id)
         except Exception as e:
             self.logger.warning(f"Could not read the permissions of item {item_id}: {e}")
+            self._note_unreadable(e)
             return None
 
     async def _get_list_permissions(self, site_id: str, list_id: str) -> list[Permission]:
@@ -291,6 +301,7 @@ class SharePointPermissionsMixin:
         Handles user, group and SharePoint site group permissions; site groups
         need the ``site_id`` they were synced under.
         """
+        await self.source_accounts.ensure_loaded()     # a reindex reaches here before any user sync
         permissions = []
 
 
@@ -352,12 +363,13 @@ class SharePointPermissionsMixin:
 
         return permissions
 
-    def _user_may_be_granted(self, email: str) -> bool:
-        """Whether a grant naming this user is written. Never for an account the tenant has disabled or deleted.
-        While no disabled set is known, only for a user the listing showed as active: the others are withheld
-        without failing the item, and the next run writes them once the set is known."""
+    def _user_may_be_granted(self, email: str, object_id: str | None = None) -> bool:
+        """Whether a grant naming this user is written. Never for an account the tenant has disabled or deleted,
+        nor for an earlier account that held the same address (``object_id``: the Entra id the grant names, None
+        for a SharePoint principal). While no disabled set is known, only for a user the listing showed as active:
+        the others are withheld without failing the item, and the next run writes them once the set is known."""
         email = email.lower()
-        if email in self._inactive_emails:
+        if email in self._inactive_emails or not self.source_accounts.may_grant(email, object_id):
             return False
         if self._disabled_set_unknown and email not in self._confirmed_active_emails:
             self._withheld_unknown_user = True
@@ -368,7 +380,7 @@ class SharePointPermissionsMixin:
         """A Graph identity whose grant is not written (see _user_may_be_granted)."""
         email = (getattr(user, 'additional_data', None) or {}).get("email")
         if isinstance(email, str):
-            return not self._user_may_be_granted(email)
+            return not self._user_may_be_granted(email, getattr(user, 'id', None))
         if self._disabled_set_unknown:
             # No email, so the listing cannot have shown this account active: withheld like an unlisted one.
             self._withheld_unknown_user = True
@@ -431,9 +443,9 @@ class SharePointPermissionsMixin:
         if group_id is None or not site_id:
             return []
         if site_id not in self._site_groups_read:
-            raise RuntimeError(f"the SharePoint groups of site {site_id} were not read in this run")
+            raise GrantsUnknown(f"the SharePoint groups of site {site_id} were not read in this run")
         if str(group_id) in self._unreadable_site_groups.get(site_id, set()):
-            raise RuntimeError(f"the members of SharePoint group {group_id} on site {site_id} could not be read")
+            raise GrantsUnknown(f"the members of SharePoint group {group_id} on site {site_id} could not be read")
         permissions = [Permission(
             external_id=f"{site_id}-{group_id}",
             email=None,
@@ -449,15 +461,22 @@ class SharePointPermissionsMixin:
         return permissions
 
     async def _m365_owner_permissions(self, group_id: str, role: PermissionType) -> list[Permission]:
+        await self.source_accounts.ensure_loaded()
         if group_id not in self._m365_group_owners:
             self._m365_group_owners[group_id] = await self._fetch_graph_group_members(group_id, is_owner=True)
         return [
             Permission(external_id=owner['id'], email=owner['email'], type=role, entity_type=EntityType.USER)
-            for owner in self._m365_group_owners[group_id]
+            for owner in self._m365_group_owners[group_id] if self._names_current_holder(owner)
         ]
+
+    def _names_current_holder(self, member: dict) -> bool:
+        """An expanded Graph member (``id``, ``email``) whose address its account still holds (see SourceAccounts)."""
+        email = member.get('email')
+        return isinstance(email, str) and self.source_accounts.may_grant(email, member.get('id'))
 
     async def _sharepoint_principal_permissions(self, principal: dict, role: PermissionType, site_id: str) -> list[Permission]:
         """Grants for one SharePoint principal: a role assignment's Member, or a user of an associated site group."""
+        await self.source_accounts.ensure_loaded()     # a reindex reaches here before any user sync
         login_name = principal.get('LoginName') or ''
         principal_type = principal.get('PrincipalType')
 
@@ -497,9 +516,10 @@ class SharePointPermissionsMixin:
             return []
         object_id = match.group(1)
         if await self._get_directory_object_type(object_id) == DIRECTORY_ROLE_ODATA_TYPE:
+            await self.source_accounts.ensure_loaded()
             return [
                 Permission(external_id=member['id'], email=member['email'], type=role, entity_type=EntityType.USER)
-                for member in await self._get_directory_role_member_users(object_id)
+                for member in await self._get_directory_role_member_users(object_id) if self._names_current_holder(member)
             ]
         return [Permission(external_id=object_id, email=None, type=role, entity_type=EntityType.GROUP)]
 
@@ -524,6 +544,7 @@ class SharePointPermissionsMixin:
         if role_id in self._directory_role_members:
             return self._directory_role_members[role_id]
         self._require_known_disabled_set()
+        await self.source_accounts.ensure_loaded()
         users: list[dict] = []
         members = self.client.directory_roles.by_directory_role_id(role_id).members
         async with self.rate_limiter:
@@ -532,7 +553,7 @@ class SharePointPermissionsMixin:
             for member in response.value or []:
                 user = self._graph_member_user(member)
                 if user:
-                    if user['email'].lower() not in self._inactive_emails:
+                    if user['email'].lower() not in self._inactive_emails and self._names_current_holder(user):
                         users.append(user)
                 elif 'group' in (getattr(member, 'odata_type', None) or '').lower() and getattr(member, 'id', None):
                     users.extend(await self._fetch_graph_group_members(member.id))
@@ -570,6 +591,7 @@ class SharePointPermissionsMixin:
                 f"Could not read unique permissions of {list_url}; new content is saved without inheritance "
                 f"and stored content keeps its access for this run: {e}"
             )
+            self._note_unreadable(e)
             return None
 
     async def _get_drive_sharepoint_ids(self, drive_id: str) -> object:
@@ -582,6 +604,7 @@ class SharePointPermissionsMixin:
             return getattr(drive, 'share_point_ids', None)
         except Exception as e:
             self.logger.warning(f"Could not read the SharePoint ids of drive {drive_id}: {e}")
+            self._note_unreadable(e)
             return None
 
     async def _get_library_scope(self, drive_id: str, drive: object = None) -> ListPermissionScope | None:
@@ -630,6 +653,11 @@ class SharePointPermissionsMixin:
         self._site_pages_scopes[site_id] = scope
         return scope
 
+    def _note_unreadable(self, error: BaseException) -> None:
+        """The callers skip the part as "unreadable": the run's class comes from what actually failed (the stored
+        users behind ``source_accounts`` are ours, a SharePoint refusal is the source's)."""
+        self._health.note(error)
+
     async def _get_role_assignment_grants(self, role_assignments_url: str, site_id: str) -> list[Permission] | None:
         """Grants from a SharePoint role assignments collection, or None when it, or the members of a
         group it names, can't be read."""
@@ -640,6 +668,7 @@ class SharePointPermissionsMixin:
             return await self._role_assignments_to_permissions(assignments, site_id)
         except Exception as e:
             self.logger.warning(f"Could not read role assignments {role_assignments_url}: {e}")
+            self._note_unreadable(e)
             return None
 
     async def _role_assignments_to_permissions(self, assignments: list[dict], site_id: str) -> list[Permission]:
@@ -752,7 +781,7 @@ class SharePointPermissionsMixin:
                 sharepoint_groups_with_members.extend(await self._site_groups_with_members(site))
             except Exception as site_error:
                 self._health.skipped(f"SharePoint groups of site {site.display_name or site.name}",
-                                     sanitize_azure_error(site_error))
+                                     sanitize_azure_error(site_error), cause=site_error)
         if sharepoint_groups_with_members:
             await self.data_entities_processor.on_new_user_groups(sharepoint_groups_with_members)
         self.logger.info(f"Completed SharePoint group synchronization - processed {len(sharepoint_groups_with_members)} groups")
@@ -794,7 +823,7 @@ class SharePointPermissionsMixin:
                 members = await self._site_group_member_users(site_id, str(group_id), principals)
             except Exception as member_error:
                 self._health.skipped(f"members of SharePoint group {title} on site {site_id}",
-                                     sanitize_azure_error(member_error))
+                                     sanitize_azure_error(member_error), cause=member_error)
                 self._unreadable_site_groups.setdefault(site_id, set()).add(str(group_id))
                 continue
             out.append((user_group, members))
@@ -811,6 +840,7 @@ class SharePointPermissionsMixin:
     async def _site_group_member_users(self, site_id: str, group_id: str, principals: list[dict]) -> list[AppUser]:
         """The enabled people a SharePoint group's members stand for. Raises when a member group can't be read.
         A tenant-wide claim is noted for the group (see _site_group_permissions), not expanded."""
+        await self.source_accounts.ensure_loaded()     # a reindex reaches here before any user sync
         users: list[dict] = []
         for principal in principals:
             login_name = principal.get('LoginName', '') or ''
@@ -835,7 +865,7 @@ class SharePointPermissionsMixin:
                         users.extend(await self._fetch_graph_group_members(claim_id))
             else:
                 email = principal.get('Email') or principal.get('UserPrincipalName')
-                if email and email.lower() not in self._inactive_emails:
+                if email and email.lower() not in self._inactive_emails and self.source_accounts.may_grant(email, None):
                     users.append({'id': str(principal.get('Id')), 'email': email, 'name': principal.get('Title')})
         return [
             AppUser(source_user_id=user['id'], email=user['email'], full_name=user.get('name'),

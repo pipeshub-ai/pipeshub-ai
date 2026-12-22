@@ -42,15 +42,11 @@ from enum import Enum
 from functools import wraps
 from typing import TYPE_CHECKING, Any, TypeVar
 
+from app import platform_events
 from app.core.db.errors import TooManyConnections
 from app.services.llm_gateway.limiter import CrossLoopSemaphore
 from app.services.resource_governor.feedback import get_default_downstream_feedback
-from app.services.vector_db.models import SearchFailureKind
-from app.telemetry.modules.vector_traffic_metrics import (
-    VECTOR_LANE_IN_USE,
-    VECTOR_LANE_LIMIT,
-    VECTOR_LANE_WAITING,
-)
+from app.services.vector_db.models import SearchFailureKind, VectorWriteNotCompleted
 from app.utils.indexing_workers import indexing_worker_count
 from app.utils.logging_fields import log_event
 from app.utils.loop_lag_monitor import loop_held_seconds
@@ -82,7 +78,8 @@ SLOW_CALL_ENV = "VECTOR_SLOW_CALL_SECONDS"
 DEFAULT_SLOW_CALL_SECONDS = 10.0
 
 # Lifecycle and health probes: a probe must still answer while the lane is full, and its latency is not load.
-_UNGOVERNED_OPS = frozenset({"connect", "disconnect", "close", "health_check", "memory_report"})
+# ``prepare_points`` builds a write's wire payload before the flush asks for its permit, so it takes none and is no store latency.
+_UNGOVERNED_OPS = frozenset({"connect", "disconnect", "close", "health_check", "memory_report", "prepare_points"})
 # Calls that build or rebuild an index: their failures still count, their duration says nothing about the store.
 _NO_SLOW_SIGNAL_OPS = frozenset({
     "create_collection", "delete_collection", "create_index", "reconcile_storage_layout",
@@ -145,7 +142,7 @@ def lane_gate(lane: VectorLane) -> CrossLoopSemaphore | None:
             limit = lane_limit(lane)
             _Gates.gates[lane] = CrossLoopSemaphore(limit) if limit is not None else None
             if limit is not None:
-                VECTOR_LANE_LIMIT.set(lane.value, value=float(limit))
+                platform_events.emit("vector_traffic.lane.limited", lane=lane.value, limit=limit)
             logger.info("vector_traffic.lane", extra={"lane": lane.value, "limit": limit or 0})
         return _Gates.gates[lane]
 
@@ -179,6 +176,9 @@ def transient_failure_kind(service: IVectorDBService, error: BaseException) -> S
         return SearchFailureKind.TIMEOUT
     if isinstance(error, ConnectionError):
         return SearchFailureKind.UNAVAILABLE
+    if isinstance(error, VectorWriteNotCompleted):
+        # The server stopped waiting for the shard: a slow store, which the governor must slow down for. Other statuses say nothing about load.
+        return SearchFailureKind.TIMEOUT if error.status == "wait_timeout" else None
     kind = service.transient_search_error(error)
     # A mocked service answers with a mock; only a real verdict counts.
     return kind if isinstance(kind, SearchFailureKind) else None
@@ -201,7 +201,7 @@ def report_vector_failure(service: IVectorDBService, error: BaseException) -> No
 def govern_vector_traffic(store: T, lane: VectorLane | None) -> T:
     """Admit every data call of *store* through *lane* and report its outcome, in place, and return it.
 
-    Wraps per instance like ``instrument_store``, so ``type(store)`` stays exact; applied after it, the latency
+    Wraps per instance like ``announce_store_calls``, so ``type(store)`` stays exact; applied after it, the latency
     histogram keeps measuring the store and not the wait for a permit. ``lane=None`` reports health without a limit.
     """
     for op in dir(type(store)):
@@ -261,8 +261,9 @@ def _queued(lane: VectorLane, delta: int) -> None:
 
 
 def _export_lane(lane: VectorLane, gate: CrossLoopSemaphore) -> None:
-    VECTOR_LANE_IN_USE.set(lane.value, value=float(gate.in_use))
-    VECTOR_LANE_WAITING.set(lane.value, value=float(_Gates.waiting.get(lane, 0)))
+    platform_events.emit(
+        "vector_traffic.lane.measured", lane=lane.value, in_use=gate.in_use, waiting=_Gates.waiting.get(lane, 0)
+    )
 
 
 def _upsert_batches(args: tuple[Any, ...], kwargs: dict[str, Any]) -> int:

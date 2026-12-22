@@ -1,6 +1,7 @@
 import asyncio
 import base64
 import contextlib
+import contextvars
 import logging
 import os
 import re
@@ -38,7 +39,12 @@ from app.utils.aimodels import (
     is_multimodal_llm,
 )
 from app.utils.env_config import env_int, env_positive_int
-from app.utils.error_class import log_failure
+from app.utils.error_class import (
+    classify_error,
+    key_refusal_level,
+    log_failure,
+    model_key_level,
+)
 from app.utils.is_truncated import is_truncated
 from app.utils.llm import (
     LLMUnavailableError,
@@ -230,6 +236,12 @@ class VLMOCRStrategy(OCRStrategy):
     # Number of retry attempts for page processing (excluding the initial attempt)
     MAX_RETRY_ATTEMPTS = 2
 
+    # False (the default): the first page a provider refuses for good (a ``NonRetryableError``) stops the whole
+    # document, as whole-document OCR needs. True: that page alone is given up, listed in ``refused_pages`` and
+    # left empty, and the other pages are still read. A refusal is not the unsent ``LLMUnavailableError``, which
+    # always stops the run. Declared on the class too, because tests build strategies with ``__new__``.
+    contain_page_refusals = False
+
     # Default DPI for rendering pages (configurable via RENDER_DPI env var)
     RENDER_DPI = int(os.getenv('RENDER_DPI', '200'))
 
@@ -298,16 +310,20 @@ You are a precise document OCR specialist. Convert the provided document image t
 # Output
 Return ONLY the extracted markdown. No preamble, no explanations, no commentary."""
 
-    def __init__(self, logger: logging.Logger, config: "ConfigurationService") -> None:
+    def __init__(
+        self, logger: logging.Logger, config: "ConfigurationService", *, contain_page_refusals: bool = False
+    ) -> None:
         """
         Initialize VLM OCR strategy
 
         Args:
             logger: Logger instance
             config: ConfigurationService instance
+            contain_page_refusals: keep reading the other pages when the provider refuses one (see the class attribute)
         """
         super().__init__(logger)
         self.config = config
+        self.contain_page_refusals = contain_page_refusals
         self.doc = None
         self.llm = None
         self.llm_config = None
@@ -763,6 +779,9 @@ Return ONLY the extracted markdown. No preamble, no explanations, no commentary.
         unreadable_count = 0
         # Pages not read whole (no text, or only part of it): the record's note names them.
         unreadable_pages: list[int] = []
+        # Pages the provider refused for good (only when ``contain_page_refusals``), and the class names of the failures.
+        refused_pages: list[int] = []
+        failure_classes: list[str] = []
         # A page's failed attempt that is not a provider refusal was answered or timed out on the wire: a request went out.
         retried_after_send = False
         last_unreadable: Exception | None = None
@@ -770,6 +789,7 @@ Return ONLY the extracted markdown. No preamble, no explanations, no commentary.
         def unread(page: object, page_number: int, markdown: str, error: Exception) -> dict[str, Any]:
             nonlocal unreadable_count, last_unreadable
             unreadable_pages.append(page_number)
+            failure_classes.append(type(error).__name__)
             if not markdown:
                 unreadable_count += 1
                 _without_frames(error)
@@ -781,7 +801,25 @@ Return ONLY the extracted markdown. No preamble, no explanations, no commentary.
                 "height": getattr(page, "height", None),
             }
 
-        async def process_page_with_retry(page: object, page_number: int) -> Dict[str, Any]:
+        async def process_page_with_retry(page: object, page_number: int) -> dict[str, Any]:
+            """One page, and with ``contain_page_refusals`` a refusal from any path of its call gives up that page only."""
+            try:
+                return await read_page(page, page_number)
+            except NonRetryableError as refusal:
+                if not self.contain_page_refusals:
+                    raise
+                _without_frames(refusal)
+                refused_pages.append(page_number)
+                failure_classes.append(type(refusal).__name__)
+                self._page_images.pop(page_number, None)
+                return {
+                    "page_number": page_number,
+                    "markdown": "",
+                    "width": getattr(page, "width", None),
+                    "height": getattr(page, "height", None),
+                }
+
+        async def read_page(page: object, page_number: int) -> dict[str, Any]:
             """Process page with retry logic (3 total attempts); a cut-off page is read another way instead."""
             nonlocal retried_after_send
             async with semaphore:
@@ -823,7 +861,7 @@ Return ONLY the extracted markdown. No preamble, no explanations, no commentary.
                             # One page the model cannot read must not cost the document.
                             log_failure(
                                 self.logger, "vlm_ocr.page_failed", e, include_error_text=False,
-                                page=page_number, attempts=attempt + 1,
+                                level=model_key_level(classify_error(e)), page=page_number, attempts=attempt + 1,
                             )
                             return unread(page, page_number, "", e)
                 raise AssertionError("unreachable: the last attempt returns")
@@ -901,7 +939,8 @@ Return ONLY the extracted markdown. No preamble, no explanations, no commentary.
         if pages and last_unreadable is not None and unreadable_count == len(pages):
             # Every page yielding no text at all (no rendered images, every answer a loop) is
             # systemic: an empty document would be indexed as a success. Fail the record.
-            self.logger.error("❌ VLM OCR could not read any of the %d pages", len(pages))
+            self.logger.log(key_refusal_level(last_unreadable) or logging.ERROR,
+                            "VLM OCR could not read any of the %d pages", len(pages))
             raise last_unreadable
 
         doc_markdown = "\n\n---\n\n".join([page["markdown"] for page in pages_results])
@@ -910,6 +949,8 @@ Return ONLY the extracted markdown. No preamble, no explanations, no commentary.
             "markdown": doc_markdown,
             "total_pages": len(pages),
             "unreadable_pages": sorted(unreadable_pages),
+            "refused_pages": sorted(refused_pages),
+            "failure_classes": failure_classes,
         }
 
         self.logger.info(f"✅ Completed processing {len(pages)} pages")
@@ -971,7 +1012,7 @@ Return ONLY the extracted markdown. No preamble, no explanations, no commentary.
             return None
 
         loop = asyncio.get_running_loop()
-        fut = loop.run_in_executor(None, open_and_hand_over)
+        fut = loop.run_in_executor(None, contextvars.copy_context().run, open_and_hand_over)
         try:
             opened = await asyncio.shield(fut)
         except asyncio.CancelledError:

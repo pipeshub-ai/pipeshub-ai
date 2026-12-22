@@ -1,13 +1,16 @@
 import asyncio
 import bisect
 import contextlib
+import itertools
 import json
 import logging
 import math
+import os
 import re
 import threading
 import time
 import uuid
+import weakref
 from collections import deque
 from collections.abc import Awaitable, Callable, Mapping
 from concurrent.futures import CancelledError as FuturesCancelledError
@@ -19,6 +22,8 @@ from typing import TYPE_CHECKING, Any, Optional, override
 
 from pydantic import ValidationError
 
+from app import platform_events
+from app.capacity.classes import CostClass
 from app.core.envelope import (
     EnvelopeRejected,
     ctx_of,
@@ -32,9 +37,11 @@ from app.modules.indexing.record_progress import (
     end_progress,
     new_progress,
 )
+from app.modules.parse_engine import wiring
+from app.modules.pipeline.leases import run_holding_record_lease
 from app.services.distributed.interface import IDistributedLeaseManager, IRetryTracker
+from app.services.messaging import broker_events, record_budget
 from app.services.messaging import consumer_concurrency as concurrency
-from app.services.messaging import record_budget
 from app.services.messaging.backpressure import BackpressureEpisode
 from app.services.messaging.config import (
     IndexingEvent,
@@ -50,6 +57,7 @@ from app.services.messaging.connector_off import (
     describe_connector_off,
     settle_connector_off,
 )
+from app.services.messaging.dependency_outage import OUTAGE_FIELDS
 from app.services.messaging.disposition import (
     AbandonedMessageSink,
     describe_message,
@@ -104,7 +112,6 @@ from app.services.messaging.storage_protocol import tagged
 from app.services.redis.config import ClientOptions, RedisConnectionConfig
 from app.services.redis.connection_provider_factory import get_redis_provider
 from app.services.resource_governor import ParseTier, Pool
-from app.telemetry.modules import scheduling_metrics as metrics
 from app.utils import error_class
 from app.utils import indexing_timing as timing
 from app.utils.cpu_offload import offload_if_large
@@ -125,6 +132,7 @@ if TYPE_CHECKING:
     from app.services.resource_governor import ResourceGovernor
 
 _BUSYGROUP_ERROR = "BUSYGROUP"
+_WAITS_CONSUMER_IDS = itertools.count(1)
 _STREAM_TYPE = "stream"
 # ``record-events.3`` -- a lane stream, as opposed to its base topic.
 _LANE_SUFFIX = re.compile(r"\.\d+$")
@@ -133,6 +141,28 @@ _DEFAULT_KEY_LEVEL = "__default__"
 # Pending-list inspection: held entries occupy the head of the list, so the
 # scan has to be able to page past them to find genuinely unrecovered work.
 _PENDING_SCAN_PAGE = 100
+# A heavy entry buffered here, unable to start because every heavy permit is out, is handed back to the
+# stream once it has waited this long, so a replica with free permits can take it (see __shed_heavy_overflow).
+_HEAVY_SHED_AFTER_SECONDS = 10.0
+_HEAVY_SHED_EVERY_SECONDS = 5.0
+_HEAVY_SHED_DELAY_SECONDS = 15.0
+# An entry is handed back at most this many times: past it the pod keeps it, so a fleet whose every heavy pool is out
+# does not move one entry around the stream (and behind newer work) for as long as it is saturated.
+_HEAVY_SHED_MAX_PER_ENTRY = 3
+# How long a pod's published count of free heavy permits stays readable. A pod that stopped publishing is not counted.
+_HEAVY_FREE_TTL_SECONDS = 20
+# A pod publishes again at least this often (a heartbeat), and at once whenever a heavy permit is taken or given back.
+_HEAVY_FREE_HEARTBEAT_SECONDS = 5.0
+# Entries handed to a peer are counted against its reported free permits for this long (a copy waits out its hand-back
+# delay before the peer may start it), unless the peer's report shows it has taken them.
+_HEAVY_SHED_OUTSTANDING_SECONDS = 3 * _HEAVY_SHED_DELAY_SECONDS
+# How often the age of the oldest event not yet finished is read from the broker, and the age past which it is warned about.
+_QUEUE_AGE_REFRESH_SECONDS = 15.0
+# How many unread entries each refresh looks at. A hand-back keeps the time it first queued, so an old one can sit
+# behind newer ids; the scan is bounded, so one further back than this is not seen until it is read.
+_QUEUE_AGE_UNREAD_SCAN = 100
+_QUEUE_AGE_WARN_SECONDS = 300.0
+_QUEUE_AGE_WARN_EVERY_SECONDS = 60.0
 _PENDING_SCAN_MAX_PAGES = 20
 _MESSAGE_VALUE_FIELD = "value"
 _MAIN_LOOP_OP_TIMEOUT = 5.0
@@ -255,6 +285,31 @@ def _text(value: object) -> str:
     return value.decode() if isinstance(value, bytes) else str(value)
 
 
+def _number(value: object, default: float, bad: float | None = None) -> float:
+    """A payload field read as a number: *default* when it is absent, *bad* (else *default*) when it is not a number, so a
+    malformed value never raises."""
+    if value is None or value == "":
+        return default
+    fallback = default if bad is None else bad
+    if isinstance(value, bool):
+        return fallback
+    try:
+        result = float(value)  # type: ignore[arg-type]
+    except (TypeError, ValueError):
+        return fallback
+    return result if result == result else fallback  # NaN is not a number
+
+
+def _payload_of(fields: Mapping[Any, Any]) -> dict[str, Any]:
+    """The payload of a stream entry (``{"value": json}``), or ``{}`` when it is not readable."""
+    try:
+        raw = fields.get("value", fields.get(b"value"))
+        payload = json.loads(_text(raw)).get("payload")
+        return payload if isinstance(payload, dict) else {}
+    except Exception:
+        return {}
+
+
 def _entry_order(message_id: str) -> tuple[int, ...]:
     try:
         return tuple(int(part) for part in message_id.split("-"))
@@ -288,6 +343,8 @@ class _RecordWait:
     running: bool = False
     # Last refresh that found it still pending here.
     confirmed_at: float = 0.0
+    # When the event first queued (epoch ms): a parked entry is not started, so it counts in the queue age.
+    enqueued_ms: float = 0.0
 
 
 class _RecordWaiters:
@@ -386,6 +443,8 @@ class IndexingRedisStreamsConsumer(IMessagingConsumer):
         self.stage_admission = stage_admission
         if priority_lane is not None and stage_admission is not None:
             raise ValueError("a consumer is a pipeline stage or the priority lane, not both")
+        # How long this consumer's records wait for the cluster lease, as the governor's record tick reads it; stopped in ``stop``.
+        self._unwatch_lease_wait = governor.watch_lease_wait(concurrency.HostLeaseWait(self)) if governor is not None else (lambda: None)
         # The consumer of the priority topic: reads past the backlog, on caps of its own.
         self.priority_lane = priority_lane
         # Shared by every indexing consumer in the process (see WorkerLoop); None runs a loop of
@@ -457,6 +516,14 @@ class IndexingRedisStreamsConsumer(IMessagingConsumer):
         # in the same step as the check, and a run releasing a record wakes
         # a waiter in the same step as the release (see _claim_record_or_wait).
         self._record_waits: dict[tuple[str, str], _RecordWait] = {}
+        # Names this consumer in the record-wait events: never reused, unlike id().
+        self._waits_consumer_id = next(_WAITS_CONSUMER_IDS)
+        # A consumer dropped without stop() must still leave the process's total, so its collection is
+        # announced. The finalizer runs on whatever thread a collection happens on, possibly one already
+        # inside a lock: a listener of this event only notes it.
+        weakref.finalize(
+            self, platform_events.emit, "indexing.consumer.discarded", broker="redis", consumer_id=self._waits_consumer_id,
+        ).atexit = False
         # The same waits by record, so a release finds its waiters without
         # walking every wait.
         self._record_waiters: dict[str, _RecordWaiters] = {}
@@ -506,6 +573,21 @@ class IndexingRedisStreamsConsumer(IMessagingConsumer):
         # they wait.
         # (stream, entry id), for the same reason as the in-flight set.
         self._held_entries: set[tuple[str, str]] = set()
+        self._last_heavy_shed = 0.0
+        # Free heavy permits this pod last published, when, and whether a permit moved since (see __publish_heavy_free).
+        self._heavy_free_dirty = True
+        self._heavy_free_published: tuple[int, float] = (-1, 0.0)
+        # Per peer: the free permits it last reported, how many entries this pod has handed back against that report and
+        # not yet seen it take, and when the last of them was handed back.
+        self._shed_sent: dict[str, tuple[int, int, float]] = {}
+        # Age of the oldest event of this consumer's lanes that has not started (seconds), per lane;
+        # refreshed by __refresh_queue_age and read, without blocking, by queue_age().
+        # Tasks spawned and not yet admitted at the index gate: (stream, id) -> when the event first queued (ms).
+        self._dispatched: dict[tuple[str, str], float] = {}
+        self._queue_age_bad_env_warned = False
+        self._queue_age_by_lane: dict[str, float] = {}
+        self._queue_age_read_at = 0.0
+        self._queue_age_warned_at = 0.0
         # Lanes that returned entries on the most recent read. Skipping a
         # blocked lane is only sound while some *other* lane is actually
         # producing; an idle lane is not an alternative source of work.
@@ -820,6 +902,9 @@ class IndexingRedisStreamsConsumer(IMessagingConsumer):
 
             if not self.redis:
                 await self.initialize()
+            register = getattr(self.governor, "add_waiting_source", None)
+            if callable(register):
+                register(self.queue_age)  # the health endpoint and the load signal read the oldest queued event's age
 
             self.consume_task = spawn_detached(self._consume_loop())
             if self.config.retention_mode == "after_ack":
@@ -861,6 +946,7 @@ class IndexingRedisStreamsConsumer(IMessagingConsumer):
     ) -> None:
         self.logger.info("Stopping Redis Streams consumer...")
         self.running = False
+        self._unwatch_lease_wait()
 
         if self._retention_task:
             self._retention_task.cancel()
@@ -1081,7 +1167,7 @@ class IndexingRedisStreamsConsumer(IMessagingConsumer):
             self._in_flight_record_ids.clear()
             self._record_waits.clear()
             self._record_waiters.clear()
-            metrics.forget_record_waits("redis", self)
+            platform_events.emit("indexing.consumer.stopped", broker="redis", consumer_id=self._waits_consumer_id)
 
     def _wait_for_active_futures(self) -> None:
         """Wait for all active futures to complete, bounded by ONE shared timeout.
@@ -1122,6 +1208,14 @@ class IndexingRedisStreamsConsumer(IMessagingConsumer):
 
     def _get_gate_waiter_count(self, tier: ParseTier | None = None) -> int:
         return concurrency.get_gate_waiter_count(self, tier)
+
+    def _heavy_gate_waiters(self) -> int:
+        """Tasks spawned but not yet admitted that will take an ``INDEX_HEAVY`` permit: heavy-format work waits under
+        ``ParseTier.HEAVY``, or under its cost class with ``PARSE_ADMISSION=classes`` (every class routes to the heavy
+        pool, see ``effective_index_tier``). A task a priority lane keeps counted after ``admit()`` (retained) already
+        holds its permit, so it is in the gate's ``in_use`` and not counted here."""
+        counts, retained = self.gate_waiters.view()
+        return sum(counts.get(level, 0) - retained.get(level, 0) for level in (ParseTier.HEAVY, *CostClass))
 
     def _dispatch_budget(self) -> concurrency.DispatchBudget:
         """Room to spawn tasks this turn. Per tier only with a scheduler:
@@ -1275,14 +1369,20 @@ class IndexingRedisStreamsConsumer(IMessagingConsumer):
             )
         return False
 
-    def _wait_for_record_lease(self, record_id: str, stream_name: str, message_id: str) -> None:
+    def _wait_for_record_lease(
+        self, record_id: str, stream_name: str, message_id: str, payload: Mapping[str, Any] | None = None
+    ) -> None:
         """Keep an entry whose record lease is held by another delivery (another
         replica, a pipeline stage, a retention sweep) waiting, for a delay that
         grows each time. Offered again at once, each try would hold an index
-        slot for the whole lease wait."""
+        slot for the whole lease wait.
+
+        ``payload`` is the entry's own: its dispatch tracking has ended by now, so the time it first queued (carried
+        across hand-backs) is read from it."""
         with self._in_flight_lock:
             wait = self.__park_locked(
-                stream_name, message_id, record_id, on_lease=True, now=time.monotonic()
+                stream_name, message_id, record_id, on_lease=True, now=time.monotonic(),
+                enqueued_ms=self._enqueued_ms(message_id, payload or {}),
             )
             waiting = self.__publish_waits_locked()
         retry_in = f"; retried in {wait.due_at - wait.parked_at:.0f}s" if wait is not None else ""
@@ -1301,11 +1401,12 @@ class IndexingRedisStreamsConsumer(IMessagingConsumer):
         consumers both wait), not whichever published last.
         """
         waiting = len(self._record_waits)
-        metrics.record_record_waits("redis", self, waiting)
+        platform_events.emit("indexing.record_waits.changed", broker="redis", consumer_id=self._waits_consumer_id, waiting=waiting)
         return waiting
 
     def __park_locked(
-        self, stream_name: str, message_id: str, record_id: str, *, on_lease: bool, now: float
+        self, stream_name: str, message_id: str, record_id: str, *, on_lease: bool, now: float,
+        enqueued_ms: float | None = None,
     ) -> _RecordWait | None:
         """Add or renew an entry's wait; None when the list is full. Hold _in_flight_lock."""
         key = (stream_name, message_id)
@@ -1313,7 +1414,10 @@ class IndexingRedisStreamsConsumer(IMessagingConsumer):
         if wait is None:
             if len(self._record_waits) >= _RECORD_WAIT_LIMIT:
                 return None
-            wait = _RecordWait(record_id, on_lease, now, now, parks=0)
+            wait = _RecordWait(
+                record_id, on_lease, now, now, parks=0,
+                enqueued_ms=enqueued_ms or self._dispatched.get(key) or self._enqueued_ms(message_id, {}),
+            )
             self._record_waits[key] = wait
         elif wait.record_key != record_id:
             self.__unindex_wait_locked(key, wait)
@@ -1838,6 +1942,7 @@ class IndexingRedisStreamsConsumer(IMessagingConsumer):
         reason: str,
         attempts: int,
         ack: Callable[[], Awaitable[Any]],
+        user_reason: str | None = None,
     ) -> None:
         """Give up on a message: tell the sink, then acknowledge it.
 
@@ -1858,6 +1963,7 @@ class IndexingRedisStreamsConsumer(IMessagingConsumer):
             parsed_message,
             reason=reason,
             attempts=attempts,
+            user_reason=user_reason,
         )
         try:
             await ack()
@@ -1904,6 +2010,9 @@ class IndexingRedisStreamsConsumer(IMessagingConsumer):
             # keep their ownership confirmed, or the sweep would read a long
             # pause as a failed refresh and release them.
             await self.__refresh_held_ownership()
+            # Nothing is read meanwhile, so the read phase's refresh does not run: without this the age stays at its
+            # value from before the pause and the high-age warning cannot fire however long the pause lasts.
+            await self.__refresh_queue_age()
             remaining = self.downstream_read_pause()
             await asyncio.sleep(min(_DELAY_POLL_INTERVAL_SECONDS, remaining) if remaining > 0 else _DELAY_POLL_INTERVAL_SECONDS)
         if self._downstream_backpressure_active:
@@ -2902,7 +3011,7 @@ class IndexingRedisStreamsConsumer(IMessagingConsumer):
         is recorded as confirmed, which is what ``__sweep_stale_buffered``
         judges risk by.
         """
-        metrics.refresh_record_waits("redis")
+        platform_events.emit("indexing.consumer.polled", broker="redis")
         in_flight = self._in_flight_by_stream()
         if self.redis is None or not (self._held_entries or in_flight or self._record_waits):
             return
@@ -3043,19 +3152,18 @@ class IndexingRedisStreamsConsumer(IMessagingConsumer):
         if scheduler is None:
             return
         try:
-            metrics.record_scheduler_depth(
-                "redis",
-                scheduler.pending_count,
-                {
+            platform_events.emit(
+                "indexing.scheduler.measured",
+                broker="redis",
+                pending=scheduler.pending_count,
+                active_by_level={
                     "org": scheduler.active_count_at(0),
                     "connector": scheduler.active_entity_count,
                 },
             )
-            metrics.record_lanes_paused(
-                "redis", len({stream for stream, *_r in self._deferred_entries})
-            )
+            platform_events.emit("indexing.lanes.paused_counted", broker="redis", count=len({stream for stream, *_r in self._deferred_entries}))
             for tier, count in self.gate_waiters.snapshot().items():
-                metrics.record_gate_waiters("redis", tier.value, count)
+                platform_events.emit("indexing.gate.waiters_counted", broker="redis", tier=tier.value, count=count)
         except Exception as e:
             self.logger.debug("Failed to publish scheduler metrics: %s", e)
 
@@ -3148,7 +3256,7 @@ class IndexingRedisStreamsConsumer(IMessagingConsumer):
 
         released = len(dropped) + len(stale_parked)
         if released:
-            metrics.record_dwell_exceeded("redis", released)
+            platform_events.emit("indexing.dwell.exceeded", broker="redis", count=released)
             self.logger.warning(
                 "Released %d held entry(ies) whose ownership could not be "
                 "confirmed for %.0fs, before another replica's idle claim "
@@ -3238,10 +3346,10 @@ class IndexingRedisStreamsConsumer(IMessagingConsumer):
             strict=False,
         ):
             if level == _DEFAULT_KEY_LEVEL:
-                metrics.record_missing_key("redis", field)
+                platform_events.emit("indexing.fairness_key.missed", broker="redis", key_field=field)
 
         if not self.__try_enqueue(stream_name, message_id, fields, parsed):
-            metrics.record_deferred("redis", "no_buffer_room")
+            platform_events.emit("indexing.read.deferred", broker="redis", reason="no_buffer_room")
             if not self.__buffer_has_room():
                 # Nothing left to hold it with. Left un-ACKed and untracked so
                 # the pending list keeps it and recovery picks it up later --
@@ -3383,6 +3491,9 @@ class IndexingRedisStreamsConsumer(IMessagingConsumer):
         if scheduler is None:
             return
         self.__sweep_stale_buffered()
+        await self.__publish_heavy_free()
+        await self.__shed_heavy_overflow()
+        await self.__refresh_queue_age()
         await self.__drain_deferred()
         await self.__recover_while_reading()
         await self.__retry_unhanded_when_due()
@@ -3544,6 +3655,273 @@ class IndexingRedisStreamsConsumer(IMessagingConsumer):
                     e,
                 )
 
+    def _heavy_free_key(self, consumer_name: str) -> str:
+        return f"heavy_free:{self.config.group_id}:{consumer_name}"
+
+    def __heavy_free_permits(self) -> int:
+        """Heavy records this pod could start now: the fewer of its free heavy permits (the limit less those out and those
+        already queued at the gate) and its free heavy parse slots, so a peer is not handed an entry that would only wait
+        behind its parse slots."""
+        governor = self.governor
+        if governor is None:
+            return 0
+        gate = governor.gate(Pool.INDEX_HEAVY)
+        permits = gate.limit - gate.in_use - self._heavy_gate_waiters()
+        parse = governor.gate(Pool.HEAVY_PARSE)
+        return max(0, min(permits, parse.limit - parse.in_use - parse.waiting))
+
+    async def __publish_heavy_free(self) -> None:
+        """Publish this pod's free heavy permits: at once after a heavy permit was taken or given back (a task was dispatched,
+        admitted or finished), and at least every ``_HEAVY_FREE_HEARTBEAT_SECONDS`` so the key never expires on a quiet pod."""
+        now = time.monotonic()
+        free = self.__heavy_free_permits()
+        last_free, last_at = self._heavy_free_published
+        if free == last_free and not self._heavy_free_dirty and now - last_at < _HEAVY_FREE_HEARTBEAT_SECONDS:
+            return
+        self._heavy_free_dirty = False
+        try:
+            await self.redis.set(  # type: ignore[union-attr]
+                self._heavy_free_key(self.consumer_name), free, ex=_HEAVY_FREE_TTL_SECONDS,
+            )
+            self._heavy_free_published = (free, now)
+        except asyncio.CancelledError:
+            raise
+        except Exception as error:
+            self._heavy_free_dirty = True
+            self.logger.debug("Could not publish the free heavy permits: %s", error)
+
+    async def __peer_heavy_room(self) -> tuple[dict[str, int], dict[str, frozenset[str]]]:
+        """Per other consumer in the group, the free heavy permits it published recently less the entries this pod has handed
+        back against that report and not seen it take; and, per stream, the other consumers that read it. A consumer that is
+        listed but has stopped (nothing published within the TTL), and this one, count for nothing. Never raises: unknown is
+        no room.
+
+        Readers are per stream because replicas may read different lane subsets (every one reads the base stream): a peer
+        found through a stream it shares with this pod cannot take an entry handed back to a lane it does not read."""
+        readers: dict[str, set[str]] = {}
+        try:
+            for topic in self.config.topics:
+                for consumer in await self.redis.xinfo_consumers(topic, self.config.group_id) or []:  # type: ignore[union-attr]
+                    raw = consumer.get("name", consumer.get(b"name"))
+                    name = raw.decode() if isinstance(raw, bytes) else str(raw)
+                    if name != self.consumer_name:
+                        readers.setdefault(topic, set()).add(name)
+            names = set().union(*readers.values())
+            if not names:
+                return {}, {}
+            ordered = sorted(names)
+            # One GET per peer, not MGET: on Redis Cluster the keys fall in different slots and MGET refuses them.
+            values = await asyncio.gather(*(self.redis.get(self._heavy_free_key(name)) for name in ordered))  # type: ignore[union-attr]
+            now = time.monotonic()
+            room: dict[str, int] = {}
+            for name, value in zip(ordered, values or [], strict=False):
+                try:
+                    free = max(0, int(value))
+                except (TypeError, ValueError):
+                    self._shed_sent.pop(name, None)
+                    continue
+                last_free, outstanding, at = self._shed_sent.get(name, (free, 0, now))
+                if now - at > _HEAVY_SHED_OUTSTANDING_SECONDS:
+                    outstanding = 0
+                elif free < last_free:
+                    outstanding = max(0, outstanding - (last_free - free))  # it started some of what was handed to it
+                self._shed_sent[name] = (free, outstanding, at)
+                if free - outstanding > 0:
+                    room[name] = free - outstanding
+            for name in set(self._shed_sent) - names:
+                del self._shed_sent[name]
+            return room, {topic: frozenset(peers) for topic, peers in readers.items()}
+        except asyncio.CancelledError:
+            raise
+        except Exception as error:
+            self.logger.debug("Could not read the peers' free heavy permits: %s", error)
+            return {}, {}
+
+    async def __shed_heavy_overflow(self) -> None:
+        """Hand back buffered heavy entries this process cannot start, so a peer with free permits takes them.
+
+        A held entry's ownership is refreshed for as long as it is held, so no peer's claim ever moves it, and
+        a replica whose heavy pool is braked to a couple of permits buffers more heavy entries than it can start
+        for as long as the ones running take (minutes, for a scanned document) while a peer sits idle.
+
+        Every pod publishes its free heavy permits. A pod with every permit out hands back the buffered heavy
+        entries that have waited ``_HEAVY_SHED_AFTER_SECONDS``, beyond the heavy limit less what it already
+        has queued at the gate (so not-started heavy work held here never exceeds the limit), and no more than
+        the permits its peers report free: a saturated fleet moves nothing. An entry is handed back at most
+        ``_HEAVY_SHED_MAX_PER_ENTRY`` times, and keeps the time it first queued. No attempt is counted. Never raises.
+        """
+        scheduler, governor = self._scheduler, self.governor
+        now = time.monotonic()
+        if scheduler is None or governor is None or self.redis is None:
+            return
+        if now - self._last_heavy_shed < _HEAVY_SHED_EVERY_SECONDS:
+            return
+        self._last_heavy_shed = now
+        if not scheduler.pending_count:
+            return
+        try:
+            gate = governor.gate(Pool.INDEX_HEAVY)
+            waiting = self._heavy_gate_waiters()
+            if gate.in_use + waiting < gate.limit:
+                return  # a permit is free and no spawned task is in line for it: what is buffered is about to run
+            peers, readers = await self.__peer_heavy_room()
+            room = sum(peers.values())
+            if room <= 0:
+                return  # nobody can take it
+            allowed = max(0, gate.limit - waiting)
+            kept = 0
+            wall = time.time()
+            left = dict(peers)
+            # A hand-back is routed to the entry's own lane again (_retry_topic, the producer's router): only a peer that reads that
+            # stream can take it, so each entry is charged to such a peer's report.
+            target: dict[tuple[str, str], str] = {}
+
+            def overflow(item: tuple[str, str, dict[str, str], StreamMessage, float]) -> bool:
+                nonlocal kept
+                _stream, _message_id, _fields, parsed, buffered_at = item
+                if now - buffered_at < _HEAVY_SHED_AFTER_SECONDS:
+                    return False
+                if wiring.as_tier(concurrency.dispatch_tier(self, parsed)) is not ParseTier.HEAVY:
+                    return False
+                if _number(parsed.payload.get("_retry_not_before"), 0.0) > wall:
+                    return False  # already waiting out a delay of its own
+                if _number(parsed.payload.get("_heavy_sheds"), 0.0, bad=float(_HEAVY_SHED_MAX_PER_ENTRY)) >= _HEAVY_SHED_MAX_PER_ENTRY:
+                    kept += 1
+                    return False  # moved enough: this pod keeps it
+                kept += 1
+                if kept <= allowed:
+                    return False
+                peer = next((name for name in sorted(readers.get(_stream, ())) if left.get(name, 0) > 0), None)
+                if peer is None:
+                    return False  # no peer that reads this stream has room
+                left[peer] -= 1
+                target[(_stream, _message_id)] = peer
+                return True
+
+            removed = scheduler.purge(overflow)
+            handed = 0
+            charged: dict[str, int] = {}
+            for stream_name, message_id, fields, parsed, _buffered_at in removed:
+                self._held_entries.discard((stream_name, message_id))
+                sheds = int(_number(parsed.payload.get("_heavy_sheds"), 0.0)) + 1
+
+                def sent(entry: StreamMessage = parsed, count: int = sheds, peer: str = target[(stream_name, message_id)]) -> None:
+                    charged[peer] = charged.get(peer, 0) + 1
+                    entry.payload["_heavy_sheds"] = count  # a copy is out: the original, if its ack fails, counts it too
+
+                if await self.__hand_back_entry(
+                    stream_name, message_id, parsed, _HEAVY_SHED_DELAY_SECONDS, precision=False,
+                    extra={"_heavy_sheds": sheds}, on_published=sent,
+                ):
+                    handed += 1
+                else:
+                    self.__rebuffer_failed_hand_back(stream_name, message_id, fields, parsed, _HEAVY_SHED_DELAY_SECONDS)
+            for name, taken in charged.items():  # count what went out against the report it was sized from
+                last_free, outstanding, _at = self._shed_sent[name]
+                self._shed_sent[name] = (last_free, outstanding + taken, time.monotonic())
+            if removed:
+                self.logger.info(
+                    "Handed back %d of %d buffered heavy entries this process cannot start (heavy permits %d/%d, peers' free permits %d); "
+                    "another replica may take them",
+                    handed, len(removed), gate.in_use, gate.limit, room,
+                )
+        except asyncio.CancelledError:
+            raise
+        except Exception:
+            self.logger.warning("Could not hand back buffered heavy entries; they stay buffered", exc_info=True)
+
+    @staticmethod
+    def _enqueued_ms(message_id: str, payload: Mapping[str, Any]) -> float:
+        """When the event first queued: carried across hand-backs, else the stream id's own time."""
+        carried = payload.get("_first_enqueued_ms")
+        try:
+            if carried:
+                return float(carried)
+            return float(str(message_id).split("-", 1)[0])
+        except (TypeError, ValueError):
+            return time.time() * 1000.0
+
+    def _queue_age_warn_seconds(self) -> float:
+        raw = os.getenv("INDEXING_QUEUE_AGE_WARN_SECONDS")
+        try:
+            value = float(raw) if raw else _QUEUE_AGE_WARN_SECONDS
+            if value > 0:
+                return value
+        except ValueError:
+            pass
+        if not self._queue_age_bad_env_warned:
+            self._queue_age_bad_env_warned = True
+            self.logger.warning(
+                "INDEXING_QUEUE_AGE_WARN_SECONDS=%r is not a positive number; using %.0f", raw, _QUEUE_AGE_WARN_SECONDS,
+            )
+        return _QUEUE_AGE_WARN_SECONDS
+
+    async def __refresh_queue_age(self) -> None:
+        """Read, at most every ``_QUEUE_AGE_REFRESH_SECONDS``, how long the oldest event that has not started has waited.
+
+        Not started means published and either unread by the group, held in this process's buffer, queued at
+        the index gate, or waiting for its record; an event that is running is not counted, and one handed back keeps the time it first
+        queued. A lane with none is absent. Over ``INDEXING_QUEUE_AGE_WARN_SECONDS`` (300) it logs one WARNING
+        (``indexing.queue_age_high``) a minute. Never raises.
+        """
+        now = time.monotonic()
+        if self.redis is None or now - self._queue_age_read_at < _QUEUE_AGE_REFRESH_SECONDS:
+            return
+        self._queue_age_read_at = now
+        try:
+            wall_ms = time.time() * 1000.0
+            ages: dict[str, float] = {}
+
+            def note(lane: str, enqueued_ms: float) -> None:
+                ages[lane] = max(ages.get(lane, 0.0), max(0.0, (wall_ms - enqueued_ms) / 1000.0))
+
+            scheduler = self._scheduler
+            if scheduler is not None and scheduler.pending_count:
+                def look(item: tuple[str, str, dict[str, str], StreamMessage, float]) -> bool:
+                    note(item[0], self._enqueued_ms(item[1], item[3].payload))
+                    return False
+
+                scheduler.purge(look)  # removes nothing: it only visits each buffered entry
+            for (stream, message_id), carried in tuple(self._dispatched.items()):
+                note(stream, carried if carried else self._enqueued_ms(message_id, {}))
+            for parked in tuple(self._deferred_entries):  # delivered, not started: parked for want of room in its lane
+                note(parked[0], self._enqueued_ms(parked[1], parked[3].payload if parked[3] is not None else {}))
+            with self._in_flight_lock:  # delivered, not started: waiting for its record (its dispatch tracking ended with the refusal)
+                record_waits = [(stream, wait.enqueued_ms) for (stream, _id), wait in self._record_waits.items() if not wait.running]
+            for stream, enqueued_ms in record_waits:
+                note(stream, enqueued_ms)
+            for stream in self.config.topics:
+                info = next(
+                    (g for g in await self.redis.xinfo_groups(stream) if _text(g.get("name", g.get(b"name"))) == self.config.group_id),
+                    None,
+                )
+                if info is None:
+                    continue
+                last = _text(info.get("last-delivered-id", info.get(b"last-delivered-id")) or "0-0")
+                for entry_id, fields in await self.redis.xrange(stream, min=f"({last}", max="+", count=_QUEUE_AGE_UNREAD_SCAN):
+                    note(stream, self._enqueued_ms(_text(entry_id), _payload_of(fields)))
+            self._queue_age_by_lane = ages
+        except asyncio.CancelledError:
+            raise
+        except Exception as error:
+            self.logger.debug("Could not read the queue age: %s", error)
+            return
+        if not ages:
+            return
+        lane, oldest = max(ages.items(), key=lambda item: item[1])
+        threshold = self._queue_age_warn_seconds()
+        if oldest >= threshold and now - self._queue_age_warned_at >= _QUEUE_AGE_WARN_EVERY_SECONDS:
+            self._queue_age_warned_at = now
+            self.logger.warning(
+                "indexing.queue_age_high | lane=%s oldest_not_started_s=%.0f threshold_s=%.0f heavy_waiters=%d lanes_waiting=%d",
+                lane, oldest, threshold, self._heavy_gate_waiters(), len(ages),
+            )
+
+    def queue_age(self) -> dict[str, Any]:
+        """The last-read age of the oldest event that has not started, overall and per lane (seconds). Does not block."""
+        lanes = dict(self._queue_age_by_lane)
+        return {"oldest_not_started_s": max(lanes.values()) if lanes else 0.0, "lanes": lanes}
+
     def __precision_hand_backs(self, parsed: list[StreamMessage | None], skip: set[int] | frozenset[int]) -> dict[int, float]:
         """Entries that would write vectors of the wrong precision, with how long to wait before they come back.
 
@@ -3568,21 +3946,41 @@ class IndexingRedisStreamsConsumer(IMessagingConsumer):
             self.logger.warning("Could not check a message against the embedding precision; it takes the normal path", exc_info=True)
             return None
 
-    async def __hand_back_entry(self, stream_name: str, message_id: str, message: StreamMessage | None, delay: float) -> bool:
+    async def __hand_back_entry(
+        self, stream_name: str, message_id: str, message: StreamMessage | None, delay: float, *,
+        precision: bool = True, extra: dict[str, Any] | None = None, on_published: Callable[[], None] | None = None,
+    ) -> bool:
         """Re-queue one entry with no attempt counted, then acknowledge it. A failed publish leaves it pending for recovery.
 
-        Returns whether the entry was handed back.
+        The copy carries the time the event first queued (``_first_enqueued_ms``), so its age survives the hand-back.
+        Returns whether the entry was handed back. A publish that succeeded and an acknowledgement that did not leaves
+        the original pending as well: it runs again, which is safe, because delivery here is at-least-once (a crash
+        between a finished handler and its acknowledgement redelivers it the same way) and a second run of a record
+        event serialises on ``record:<id>`` (the ``lease.record`` step) and skips a record already indexed from the same
+        bytes (``events.py`` ``_is_same_bytes_update`` / the COMPLETED checks).
         """
         if message is None or self.redis is None:
             return False
         stable_id = str(message.payload.get("_retry_tracking_id") or f"{stream_name}-{message_id}")
+        carried: dict[str, Any] = dict(counted(message.payload)) if precision else {}
+        carried.update(extra or {})
+        carried["_first_enqueued_ms"] = self._enqueued_ms(message_id, message.payload)
         try:
             await self._requeue_message(
-                stream_name, message, stable_id, retry_count=0, delay_s=delay, extra_payload=counted(message.payload),
+                stream_name, message, stable_id, retry_count=0, delay_s=delay, extra_payload=carried,
             )
+        except Exception:
+            self.logger.warning("Could not hand back %s; it stays pending", message_id, exc_info=True)
+            return False
+        if on_published is not None:
+            on_published()
+        try:
             await self.redis.xack(stream_name, self.config.group_id, message_id)  # type: ignore[union-attr]
         except Exception:
-            self.logger.warning("Could not hand back %s waiting for the embedding precision; it stays pending", message_id, exc_info=True)
+            self.logger.warning(
+                "Handed back %s but could not acknowledge the original; it may run twice (a second run is safe)",
+                message_id, exc_info=True,
+            )
             return False
         return True
 
@@ -3679,7 +4077,7 @@ class IndexingRedisStreamsConsumer(IMessagingConsumer):
             if tracking_id:
                 await self._clear_retry_tracking(str(tracking_id))
         if settled:
-            metrics.record_connector_off_settled("redis", len(settled))
+            platform_events.emit("indexing.connector_off.settled", broker="redis", count=len(settled))
             self.logger.info(
                 "Acknowledged %d queued event(s) of turned-off or removed "
                 "connectors without indexing them: %s",
@@ -3751,7 +4149,7 @@ class IndexingRedisStreamsConsumer(IMessagingConsumer):
                 if not await self.__hand_back_entry(stream_name, message_id, parsed, hand_back_delay):
                     self.__rebuffer_failed_hand_back(stream_name, message_id, fields, parsed, hand_back_delay)
                 continue
-            metrics.record_dispatch("redis", key[0] if key else "unknown")
+            platform_events.emit("indexing.record.dispatched", broker="redis", org_id=key[0] if key else "unknown")
             try:
                 await self._start_processing_task(
                     stream_name, message_id, fields, parsed, slot_key=key
@@ -3787,6 +4185,7 @@ class IndexingRedisStreamsConsumer(IMessagingConsumer):
                     # First, so a consumer held back by full gates still keeps
                     # its running entries fresh and is not taken for stopped.
                     await self.__refresh_held_ownership()
+                    await self.__refresh_queue_age()
                     await self.__retry_unhanded_when_due()
                     # Before the look at capacity: nothing awaits between here and the wait below, so any finish
                     # from now on ends that wait, and one from an earlier turn cannot.
@@ -3883,12 +4282,13 @@ class IndexingRedisStreamsConsumer(IMessagingConsumer):
                     self.logger.info("Redis Streams consumer task cancelled")
                     break
                 except Exception as e:
-                    self.logger.error("Error in consume_messages loop: %s", e)
+                    # The type and stack, not only the text: a TimeoutError or a CancelledError has none.
+                    self.logger.error("Error in consume_messages loop: %s: %s", type(e).__name__, e, exc_info=True)
                     if self.running:
                         await asyncio.sleep(1)
 
         except Exception as e:
-            self.logger.error("Fatal error in consume_messages: %s", e)
+            self.logger.error("Fatal error in consume_messages: %s: %s", type(e).__name__, e, exc_info=True)
         finally:
             active_count = self._get_active_task_count()
             self.logger.info(
@@ -3975,6 +4375,8 @@ class IndexingRedisStreamsConsumer(IMessagingConsumer):
                 concurrency.dispatch_tier(self, parsed_message),
                 parsed_message,
             )
+            self._heavy_free_dirty = True  # a task queued at the gate: one permit fewer to offer
+            self._dispatched[(stream_name, message_id)] = self._enqueued_ms(message_id, parsed_message.payload if parsed_message else {})
             processing_coro = self._process_message_wrapper(
                 stream_name,
                 message_id,
@@ -3987,6 +4389,7 @@ class IndexingRedisStreamsConsumer(IMessagingConsumer):
                 self.worker_loop,
             )
         except BaseException:
+            self._dispatched.pop((stream_name, message_id), None)
             if processing_coro is not None:
                 processing_coro.close()
             self._unmark_in_flight(message_id, stream_name)
@@ -3999,6 +4402,8 @@ class IndexingRedisStreamsConsumer(IMessagingConsumer):
             self._active_futures.add(future)
 
         def on_future_done(f: Future[bool]) -> None:
+            self._heavy_free_dirty = True  # a permit is back
+            self._dispatched.pop((stream_name, message_id), None)
             self._unmark_in_flight(message_id, stream_name)
             if slot_share is not None:
                 slot_share.finished((stream_name, message_id))
@@ -4181,6 +4586,8 @@ class IndexingRedisStreamsConsumer(IMessagingConsumer):
         delay_s: float | None = None,
         parse_enqueued_at_ms: int | None = None,
         extra_payload: dict | None = None,
+        *,
+        drop_outage: bool = False,
     ) -> None:
         """Re-publish a failed message for retry.
 
@@ -4209,6 +4616,12 @@ class IndexingRedisStreamsConsumer(IMessagingConsumer):
             raise RuntimeError("No producer available for re-queue")
 
         payload = dict(message.payload)
+        # An outage's start survives every hand-back made before a parse returned (an admission wait, a precision flip: none of them says
+        # the dependency answered, and each must not restart its bound). It is dropped by a counted failure, and by a hand-back after a
+        # parse returned (``drop_outage``), unless that hand-back is itself an outage's (``extra_payload`` sets it again).
+        if retry_count > 0 or drop_outage:
+            for outage_field in OUTAGE_FIELDS:
+                payload.pop(outage_field, None)
         payload.update(extra_payload or {})
         payload["_retry_tracking_id"] = stable_message_id
         backoff = delay_s if delay_s is not None else compute_retry_backoff_seconds(retry_count)
@@ -4331,13 +4744,16 @@ class IndexingRedisStreamsConsumer(IMessagingConsumer):
         - TRANSIENT: Don't ACK, let PEL retry
         """
         record_claim_held = False
+        record_lease_id: str | None = None  # set once this task holds the record's lease; the handler task runs in its scope
         suspect_held = False
+        attempt_token = ""
         attempt_started = False
         abandoned = False
         parsing_held = False
         indexing_held = False
         indexing_complete = False
         shutting_down = False
+        parse_returned = False  # the parse answered: an outage that preceded it is over
         acked = False
         parse_lease_pool = "parsing"
         index_lease_pool = "indexing"
@@ -4438,9 +4854,13 @@ class IndexingRedisStreamsConsumer(IMessagingConsumer):
             parsed_message.payload.get("recordId"),
             parsed_message.eventType,
             index_tier.value,
+            connector=parsed_message.payload.get("connectorName"),
+            broker="redis",
+            topic=stream_name,
+            published_at_ms=broker_events.stream_entry_ms(message_id),
         )
 
-        async def give_up(reason: str, attempts: int) -> None:
+        async def give_up(reason: str, attempts: int, user_reason: str | None = None) -> None:
             nonlocal acked, abandoned
             # Our own record lease reads as a live holder, which keeps the
             # sink from failing a record left IN_PROGRESS.
@@ -4454,6 +4874,7 @@ class IndexingRedisStreamsConsumer(IMessagingConsumer):
                     reason=reason,
                     attempts=attempts,
                     ack=lambda: self._ack_message(stream_name, message_id),
+                    user_reason=user_reason,
                 )
             except RedisAcknowledgementError:
                 # Left pending, its count intact: the next delivery decides again (noted for index.end).
@@ -4463,8 +4884,8 @@ class IndexingRedisStreamsConsumer(IMessagingConsumer):
         try:
             # Taken before any permit, so suspects queue here without holding
             # one; one that will be given up on below does not need it.
-            unfinished = await concurrency.unfinished_attempts(self, record_lock_id)
-            if 0 < unfinished < concurrency.MAX_UNFINISHED_ATTEMPTS:
+            suspect_score = await concurrency.unfinished_score(self, record_lock_id)
+            if 0 < suspect_score < concurrency.UNFINISHED_LIMIT:
                 self._suspects_waiting += 1
                 try:
                     await self._suspects.acquire()
@@ -4479,11 +4900,13 @@ class IndexingRedisStreamsConsumer(IMessagingConsumer):
                 waiter_token, concurrency.acquire_index_slot(self, index_tier, **concurrency.class_kwargs(class_ctx))
             )
             indexing_held = True
-            timeline.mark(timing.ADMITTED)
+            timeline.admit(index_admission.permit)  # the record's identity at the gate, landed when it sends its first embedding batch
             if self._slot_share is not None:
                 self._slot_share.admitted((stream_name, message_id))
             if waiter_token is not None:
                 waiter_token.admit()
+            self._heavy_free_dirty = True  # the permit is taken
+            self._dispatched.pop((stream_name, message_id), None)  # running now, no longer waiting to start
 
             if self.concurrency_manager is not None:
                 # Taken only once the local permit is held: stale-record
@@ -4524,8 +4947,12 @@ class IndexingRedisStreamsConsumer(IMessagingConsumer):
                     if self.running:
                         # Left pending, waiting with a growing delay: the holder
                         # is in another process, so no release reaches this one.
-                        self._wait_for_record_lease(record_lock_id, stream_name, message_id)
+                        self._wait_for_record_lease(record_lock_id, stream_name, message_id, parsed_message.payload)
                     return False
+
+                # From here the handler task runs as the holder of the record's lease: writes it makes through the pipeline's
+                # ``RecordLeases`` for this record run under it instead of waiting for it (see ``run_holding_record_lease``).
+                record_lease_id = str(record_lock_id)
 
                 parsed_message.payload["_processing_started_at"] = int(time.time() * 1000)
 
@@ -4535,14 +4962,19 @@ class IndexingRedisStreamsConsumer(IMessagingConsumer):
 
             # Counted only now that the record is ours: a crash while it waited
             # for a permit or for its lease was not its doing.
-            unfinished = await concurrency.start_attempt(self, record_lock_id)
+            # What a crash charges it is settled when the next process meets the attempt: by who this process was running
+            # when it died, not by who was running when this record started.
+            attempt_token = concurrency.new_attempt_token()
+            unfinished = await concurrency.start_charged_attempt(self, record_lock_id, attempt_token)
             attempt_started = True
-            if unfinished >= concurrency.MAX_UNFINISHED_ATTEMPTS:
+            if unfinished >= concurrency.UNFINISHED_LIMIT:
                 timing.note(reason="unfinished_attempts")
+                # Before this attempt was counted: the unfinished attempts the record really had, not the score divided into units.
+                earlier = max(1, await concurrency.unfinished_attempts(self, record_lock_id) - 1)
                 await give_up(
-                    f"{unfinished} earlier attempts never finished; it is likely "
+                    f"{earlier} earlier attempts never finished; it is likely "
                     "taking the indexing service down",
-                    unfinished,
+                    earlier,
                 )
                 return False
 
@@ -4570,7 +5002,7 @@ class IndexingRedisStreamsConsumer(IMessagingConsumer):
                 processing_budget: record_budget.RecordBudget | None = None
 
                 async def consume_handler_events() -> None:
-                    nonlocal download_admission, memory_admission, parsing_held, indexing_held, indexing_complete, shutting_down, parsing_admission, parse_lease_pool, class_ctx, processing_budget
+                    nonlocal download_admission, memory_admission, parsing_held, indexing_held, indexing_complete, shutting_down, parse_returned, parsing_admission, parse_lease_pool, class_ctx, processing_budget
                     event_gen = self.message_handler(parsed_message)
                     try:
                         async with (
@@ -4580,6 +5012,8 @@ class IndexingRedisStreamsConsumer(IMessagingConsumer):
                             processing_budget = armed
                             progress.attach(budget)
                             async for event in event_gen:
+                                if event.event == IndexingEvent.PARSING_COMPLETE:
+                                    parse_returned = True  # the dependency answered: an outage that preceded it is over
                                 if (
                                     event.event == IndexingEvent.START_DOWNLOAD
                                     and memory_admission is None
@@ -4613,6 +5047,7 @@ class IndexingRedisStreamsConsumer(IMessagingConsumer):
                                             event.data.size_bytes if event.data else None,
                                             timeout=wait.remaining(),
                                             kind=record_kind,
+                                            shape=concurrency.record_shape(parsed_message.payload, event.data, "download"),
                                             **concurrency.class_kwargs(class_ctx),
                                         )
                                 elif (
@@ -4650,6 +5085,7 @@ class IndexingRedisStreamsConsumer(IMessagingConsumer):
                                             self, parse_tier, size_bytes,
                                             timeout=wait.remaining(), downloaded=True,
                                             current=memory_admission, kind=record_kind,
+                                            shape=concurrency.record_shape(parsed_message.payload, event.data, "parse"),
                                             **concurrency.class_kwargs(class_ctx),
                                         )
                                         parsing_admission = await concurrency.in_phase(
@@ -4744,7 +5180,9 @@ class IndexingRedisStreamsConsumer(IMessagingConsumer):
 
                 handler_task: asyncio.Task[None] | None = None
                 try:
-                    handler_task = asyncio.create_task(consume_handler_events())
+                    handler_task = asyncio.create_task(
+                        run_holding_record_lease(record_lease_id, consume_handler_events)
+                    )
                     if renewal_task is not None:
                         done, _pending = await asyncio.wait(
                             {handler_task, renewal_task},
@@ -4823,7 +5261,8 @@ class IndexingRedisStreamsConsumer(IMessagingConsumer):
                 if not e.counts_toward_backstop:
                     # A clean run that found a dependency down, not a crash loop: its
                     # growing delay bounds how often it returns while the outage lasts.
-                    await concurrency.clear_delivery_count(self, stable_message_id)
+                    if not e.keeps_delivery_count:
+                        await concurrency.clear_delivery_count(self, stable_message_id)
                 else:
                     # Each re-queue is a fresh stream entry with a failure count of
                     # zero; only this counter stops it coming back for ever.
@@ -4835,12 +5274,13 @@ class IndexingRedisStreamsConsumer(IMessagingConsumer):
                         await give_up(
                             concurrency.backstop_give_up_reason(e, cycles, messaging_env.redis_max_deliveries),
                             cycles,
+                            user_reason=getattr(e, "give_up_user_reason", None),
                         )
                         return False
                 try:
                     await self._requeue_message(
                         stream_name, parsed_message, stable_message_id, retry_count=0, delay_s=e.delay_s,
-                        **concurrency.first_admission_kwargs(e),
+                        **concurrency.first_admission_kwargs(e), drop_outage=parse_returned,
                     )
                     await self._ack_message(stream_name, message_id)
                     acked = True
@@ -4849,6 +5289,12 @@ class IndexingRedisStreamsConsumer(IMessagingConsumer):
                     step = _requeue_step(requeue_error)
                     timing.note(disposition="retry", reason=step)
                     log_failure(self.logger, f"index.{step}", requeue_error, level=logging.WARNING, include_error_text=False)
+            return False
+        except concurrency.RecordNeedsMoreMemory as e:
+            # No retry could fit it: the record ends with the reason (its size and the limit), not a bare error name.
+            timing.note(reason="needs_more_memory", exc=e)
+            outcome = "failed"
+            await give_up(str(e), 1, user_reason=e.refusal.reason())
             return False
         except Exception as e:
             if acked:
@@ -4961,8 +5407,8 @@ class IndexingRedisStreamsConsumer(IMessagingConsumer):
                 # Any exit this process lives through finishes the attempt; only
                 # a crash leaves it counted.
                 if attempt_started:
-                    await concurrency.finish_attempt(
-                        self, record_lock_id, settled=indexing_complete or abandoned
+                    await concurrency.finish_charged_attempt(
+                        self, record_lock_id, settled=indexing_complete or abandoned, token=attempt_token
                     )
                 # Leases lost to the renewal deadline are gone from Redis
                 # already; releasing them is doomed traffic against a Redis that

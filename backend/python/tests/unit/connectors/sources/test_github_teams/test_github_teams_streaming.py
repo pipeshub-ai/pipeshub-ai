@@ -14,6 +14,10 @@ import pytest
 from fastapi import HTTPException
 
 from app.config.constants.http_status_code import HttpStatusCode
+from app.connectors.core.base.data_processor.data_source_entities_processor import (
+    ReindexSuperseded,
+)
+from app.connectors.sources.github_teams.constants import REINDEX_SKIP
 from app.connectors.sources.github_teams.streaming import StreamingHelper
 from app.models.entities import (
     CodeFileRecord,
@@ -208,6 +212,50 @@ class TestReindexRecords:
         await helper.reindex_records([ticket])
 
         c.data_entities_processor.reindex_existing_records.assert_awaited_once_with([ticket])
+
+    async def test_a_skipped_record_is_neither_upserted_nor_requeued(self) -> None:
+        c = make_mock_connector()
+        skipped, unchanged = _ticket_record(id="t-skip"), _ticket_record(id="t-same")
+        c.issues.check_and_fetch_updated_ticket_for_reindex = AsyncMock(side_effect=[REINDEX_SKIP, None])
+
+        await StreamingHelper(c).reindex_records([skipped, unchanged])
+
+        c.data_entities_processor.on_new_records.assert_not_awaited()
+        c.data_entities_processor.reindex_existing_records.assert_awaited_once_with([unchanged])
+
+    async def test_a_failed_write_of_the_changed_records_still_requeues_the_unchanged_ones(self) -> None:
+        c = make_mock_connector()
+        changed, unchanged = _ticket_record(id="t-new"), _ticket_record(id="t-same")
+        c.issues.check_and_fetch_updated_ticket_for_reindex = AsyncMock(side_effect=[(changed, []), None])
+        c.data_entities_processor.on_new_records = AsyncMock(side_effect=RuntimeError("graph down"))
+
+        with pytest.raises(RuntimeError, match="graph down"):
+            await StreamingHelper(c).reindex_records([changed, unchanged])
+
+        c.data_entities_processor.reindex_existing_records.assert_awaited_once_with([unchanged])
+
+    async def test_a_write_and_a_requeue_that_both_fail_are_both_reported(self) -> None:
+        c = make_mock_connector()
+        changed, unchanged = _ticket_record(id="t-new"), _ticket_record(id="t-same")
+        c.issues.check_and_fetch_updated_ticket_for_reindex = AsyncMock(side_effect=[(changed, []), None])
+        write = RuntimeError("graph down")
+        c.data_entities_processor.on_new_records = AsyncMock(side_effect=write)
+        c.data_entities_processor.reindex_existing_records = AsyncMock(side_effect=RuntimeError("broker down"))
+
+        with pytest.raises(RuntimeError, match="broker down") as raised:
+            await StreamingHelper(c).reindex_records([changed, unchanged])
+        assert raised.value.__cause__ is write
+
+    async def test_a_write_refused_by_a_newer_sync_requeues_nothing_itself(self) -> None:
+        # The caller requeues what is left, as the sync stored it; the copies read here are older.
+        c = make_mock_connector()
+        changed, unchanged = _ticket_record(id="t-new"), _ticket_record(id="t-same")
+        c.issues.check_and_fetch_updated_ticket_for_reindex = AsyncMock(side_effect=[(changed, []), None])
+        c.data_entities_processor.on_new_records = AsyncMock(side_effect=ReindexSuperseded("a sync ran"))
+
+        with pytest.raises(ReindexSuperseded):
+            await StreamingHelper(c).reindex_records([changed, unchanged])
+        c.data_entities_processor.reindex_existing_records.assert_not_awaited()
 
     async def test_empty_list_is_noop(self) -> None:
         c = make_mock_connector()

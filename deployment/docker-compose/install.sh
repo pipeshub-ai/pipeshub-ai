@@ -66,20 +66,23 @@ if [[ $EUID -ne 0 ]] && \
     _keep=""
     for _v in PIPESHUB_DEPLOY_TYPE PIPESHUB_GRAPH_DB PIPESHUB_BROKER PIPESHUB_KV_STORE PIPESHUB_VERSION PIPESHUB_IMAGE_SOURCE \
               PIPESHUB_NO_PULL PIPESHUB_PORT PIPESHUB_PROJECT PIPESHUB_PUBLIC_URL PIPESHUB_IMAGE PIPESHUB_COMPOSE_OVERRIDES \
-              PIPESHUB_ENV_EXTRA PIPESHUB_INSTALL_REF PIPESHUB_BLOCK_PRIVATE_ADDRESSES HEALTH_WAIT_SECS APP_MEMORY_LIMIT \
+              PIPESHUB_ENV_EXTRA PIPESHUB_INSTALL_REF PIPESHUB_BLOCK_PRIVATE_ADDRESSES PIPESHUB_WEB_FETCH_VIA_PROXY HEALTH_WAIT_SECS APP_MEMORY_LIMIT \
               APP_MEMSWAP_LIMIT APP_VERSION GIT_COMMIT IMAGE_TAG DEPLOY_TYPE DATA_STORE KV_STORE_TYPE MESSAGE_BROKER \
               COMPOSE_PROFILES QDRANT_MEMORY_LIMIT QDRANT_MEMORY_RESERVATION QDRANT_STEP_READY_SECS PIPESHUB_QDRANT_STORAGE_VERSION \
-              PG_MEMORY_LIMIT PG_SHARED_BUFFERS PG_SHM \
+              PG_MEMORY_LIMIT PG_SHARED_BUFFERS PG_EFFECTIVE_CACHE_SIZE PG_SHM \
               NEO4J_HEAP_INITIAL NEO4J_HEAP_MAX NEO4J_PAGECACHE NEO4J_MEMORY_LIMIT NEO4J_MEMORY_RESERVATION \
               MONGO_GLIBC_TUNABLES MONGO_IMAGE_TAG MONGO_CACHE_GB MONGO_MEMORY_LIMIT MONGO_MEMORY_RESERVATION SANDBOX_DOCKER_IMAGE \
-              PIPESHUB_AGENT_HARNESS PIPESHUB_HARDENED PIPESHUB_BIND_ADDRESS PIPESHUB_SANDBOX_IMAGE \
+              PIPESHUB_AGENT_HARNESS PIPESHUB_HARDENED PIPESHUB_BIND_ADDRESS PIPESHUB_SANDBOX_IMAGE OTEL_COLLECTOR_ENABLED \
               PIPESHUB_IMAGE_CAPABILITIES PIPESHUB_OFFLINE_BUNDLE PIPESHUB_IMAGE_VERIFY PIPESHUB_IMAGE_VERIFY_NO_TLOG \
               PIPESHUB_IMAGE_PUBKEY PIPESHUB_SIGNER_REPOSITORY PIPESHUB_SIGNER_WORKFLOW PIPESHUB_GVISOR \
               PIPESHUB_GVISOR_RELEASE PIPESHUB_GVISOR_BASE_URL PIPESHUB_GVISOR_BIN_DIR PIPESHUB_GVISOR_SHA512 \
               SANDBOX_MODE SANDBOX_BROKER_WAIT_SECS DOCKER_HOST MONGO_URI \
               PIPESHUB_ENGINES HARNESS_ENGINE_RUNS PIPESHUB_APP_PINNED AGENT_HARNESS_WORKER_ENABLED \
               HARNESS_ENGINE_IMAGE_REGISTRY PIPESHUB_ENGINES_WITHOUT_GVISOR ENGINES_DOCTOR_WAIT_SECS PG_MONITOR_PASSWORD \
-              PIPESHUB_PG_METRICS PG_BACKUP_EXPORTER_PORT; do
+              PIPESHUB_PG_METRICS PG_BACKUP_EXPORTER_PORT PIPESHUB_AI_MODE HF_TOKEN LOCAL_LLM_SLOTS LOCAL_LLM_CTX \
+              LOCAL_LLM_THREADS LOCAL_LLM_GID LOCAL_LLM_API_KEY_FILE LOCAL_LLM_MODEL_FILE LOCAL_LLM_MODELS_DIR \
+              LOCAL_LLM_MEMORY_LIMIT EMBEDDING_SERVER_RUNTIME EMBEDDING_SERVER_MAX_SEQ_LENGTH EMBEDDING_SERVER_RERANK_THREADS \
+              EMBEDDING_SERVER_THREADS UPDATE_CHECK PIPESHUB_UPDATE_HELPER PIPESHUB_UPDATER_RUN; do
       [[ -n "${!_v+x}" ]] && _keep="${_keep:+$_keep,}$_v"
     done
     # With nothing set the call stays plain sudo, which needs no permission to keep variables.
@@ -120,6 +123,16 @@ SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 INVOKED_DIR="$(pwd)"
 cd "$SCRIPT_DIR" || exit 1
 ENV_FILE="${SCRIPT_DIR}/.env"
+# A save of .env that failed and could not be put back leaves its copy (persist_env_var): either file may be the whole
+# one, so nothing reads or writes .env until a person has settled it. Prints what to do and succeeds when the copy is
+# there. args: [what to run afterwards]
+env_copy_left() {
+  local copy="${ENV_FILE}.pipeshub-previous"
+  [[ -e "$copy" || -L "$copy" ]] || return 1
+  printf '%s is left from a save of %s that could not be finished. Compare the two files, keep the whole one as %s, delete %s, then %s.' \
+    "$copy" "$ENV_FILE" "$ENV_FILE" "$copy" "${1:-run again}"
+}
+if _copy_steps="$(env_copy_left)"; then die "$_copy_steps"; fi
 COMPOSE_FILE="${SCRIPT_DIR}/docker-compose.yml"
 # PIPESHUB_IMAGE and PIPESHUB_COMPOSE_OVERRIDES are saved in .env when the
 # installer writes it, so later runs (--stop, --upgrade, ...) keep using them.
@@ -136,12 +149,20 @@ _unquote() {
       printf '%s' "${v%"${v##*[![:space:]]}"}" ;;
   esac
 }
-PIPESHUB_IMAGE="${PIPESHUB_IMAGE:-$(_saved_env_val PIPESHUB_IMAGE)}"
-PIPESHUB_COMPOSE_OVERRIDES="${PIPESHUB_COMPOSE_OVERRIDES:-$(_saved_env_val PIPESHUB_COMPOSE_OVERRIDES)}"
+# The repository this run was given, before the saved one fills in for it (apply_requested_image_repo).
+_ASKED_IMAGE="${PIPESHUB_IMAGE:-}"
+PIPESHUB_IMAGE="${PIPESHUB_IMAGE:-$(_unquote "$(_saved_env_val PIPESHUB_IMAGE)")}"
+PIPESHUB_COMPOSE_OVERRIDES="${PIPESHUB_COMPOSE_OVERRIDES:-$(_unquote "$(_saved_env_val PIPESHUB_COMPOSE_OVERRIDES)")}"
 # The PostgreSQL metrics exporters start wherever PostgreSQL runs; off, saved in .env, keeps them off on later runs. A name of its
 # own because sourcing .env below would put the saved value back over an exported PIPESHUB_PG_METRICS.
-PG_METRICS_CHOICE="${PIPESHUB_PG_METRICS:-$(_saved_env_val PIPESHUB_PG_METRICS)}"
+PG_METRICS_CHOICE="${PIPESHUB_PG_METRICS:-$(_unquote "$(_saved_env_val PIPESHUB_PG_METRICS)")}"
 case "$PG_METRICS_CHOICE" in ""|on|off) ;; *) die "PIPESHUB_PG_METRICS must be on or off, not '${PG_METRICS_CHOICE}'" ;; esac
+# The edge collector's switch as the caller gave it, kept for the same reason (sourcing .env would put the saved value back
+# over it) and saved below. Unset, the profile reads .env (as env_unquoted reads it) when it is derived, so a value
+# PIPESHUB_ENV_EXTRA writes counts.
+OTEL_CHOICE="${OTEL_COLLECTOR_ENABLED:-}"
+# Exported empty is no choice: unset, so a --reconfigure carries the saved value over instead of dropping it.
+[[ -n "$OTEL_CHOICE" ]] || unset OTEL_COLLECTOR_ENABLED
 # Compose reads COMPOSE_FILE from .env only when no -f is given; the installer names its files with -f, so the
 # engine steps read the admin's list here, before .env is sourced over the installer's own COMPOSE_FILE.
 SAVED_COMPOSE_FILE="$(_unquote "$(_saved_env_val COMPOSE_FILE)")"
@@ -160,9 +181,11 @@ if [[ -n "${PIPESHUB_COMPOSE_OVERRIDES:-}" ]]; then
   done
 fi
 COMPOSE_FILES=("${BASE_COMPOSE_FILES[@]}")
-# The same files, as the hints print them for an operator to paste.
-COMPOSE_FILES_SHOWN="${BASE_COMPOSE_FILES[*]}"
-APP_IMAGE_REPO="${PIPESHUB_IMAGE:-pipeshubai/pipeshub-ai}"
+# The same files, as the hints print them for an operator to paste: each shell-quoted, so a path with a space stays one.
+COMPOSE_FILES_SHOWN="$(printf '%q ' "${BASE_COMPOSE_FILES[@]}")"
+COMPOSE_FILES_SHOWN="${COMPOSE_FILES_SHOWN% }"
+DEFAULT_APP_IMAGE_REPO="pipeshubai/pipeshub-ai"
+APP_IMAGE_REPO="${PIPESHUB_IMAGE:-$DEFAULT_APP_IMAGE_REPO}"
 DEFAULT_PROJECT="pipeshub-ai"
 PROJECT_NAME="$DEFAULT_PROJECT"
 INSTALL_SEPARATE=false
@@ -202,6 +225,10 @@ ENGINES_ENV_CHANGED=false
 ENGINES_BUILT=""
 ENGINES_PULLED=""
 CLI_VERSION=""
+CLI_AI_MODE=""
+CLI_MODEL_URL=""
+CLI_MODEL_KEY_FILE=""
+CLI_MODEL_KEY=""
 
 # ── CLI argument parsing ──────────────────────────────────────────────────────
 usage() {
@@ -260,6 +287,22 @@ Options:
                        changes nothing. Exits 0 ready, 1 not ready, 2 when the app could not be
                        asked. --enable-engines, an install and --upgrade run it at the end while
                        engines are on
+      --ai-mode MODE   Hold the install to an AI mode: cpu, gpu_small or gpu_large (every model call stays on this
+                       network; an admin cannot pick a cloud model), or cloud (the admin's choice, the default).
+                       It is a floor: it replaces Cloud, but an org that has already saved a Private mode keeps it.
+                       cpu also starts a local chat model (llama.cpp, profile local-ai) and downloads its weights
+                       (about 5.2 GB; set HF_TOKEN after accepting the Gemma terms on Hugging Face). Then add it in
+                       Workspace -> AI Models as an OpenAI-compatible model at http://local-llm:8080/v1, declared
+                       local. gpu_small and gpu_large expect your own GPU model server on this network. Later
+                       runs (--reconfigure, --upgrade) keep the mode and its settings; only --ai-mode changes them.
+                       Run without sudo, the key's group must be one only you are in (or set LOCAL_LLM_GID)
+      --model-url URL  With --ai-mode: the model server on another machine of this private network
+                       (deployment/model-server), e.g. http://10.0.0.5:8080/v1. A public address or name is refused,
+                       and so are user info and numbers not written as four plain decimals. Needs python3
+                       No local model server is started on this host
+      --model-key-file PATH
+                       With --model-url: the file holding that server's key (written by install-model-server.sh;
+                       absolute, or relative to this directory)
       --stop           Stop the running stack (data preserved)
       --uninstall      Stop and remove ALL data volumes (irreversible)
       --delete-postgres  With --uninstall: also delete the PostgreSQL data volume. Without it, --yes keeps that volume and an
@@ -285,6 +328,8 @@ Environment overrides (bypass prompts in CI):
   PIPESHUB_ENV_EXTRA     file whose lines are appended to a newly written .env (no keys the
                          installer writes itself; relative paths start in this directory)
   PIPESHUB_PUBLIC_URL    public HTTPS URL (e.g. https://pipeshub.yourdomain.com)
+  PIPESHUB_UPDATE_HELPER off to skip the one-click upgrade helper (Linux with systemd as root, or macOS);
+                         the update notice then shows the upgrade command. UPDATE_CHECK=off also skips it
   PIPESHUB_BIND_ADDRESS  host address the app port is published on (default 127.0.0.1, this machine
                          only; 0.0.0.0 when a public URL is set). Saved in .env as APP_BIND_ADDRESS
   PIPESHUB_GVISOR        auto | install | skip  (gVisor for code sandboxes on a Linux Docker Engine;
@@ -296,8 +341,9 @@ Environment overrides (bypass prompts in CI):
   PIPESHUB_IMAGE_CAPABILITIES  what the app image can run, when its label cannot be read (comma list
                          sandbox-broker,secret-key-file,agent-harness; none for an image older than them)
   PIPESHUB_HARDENED      true | false  (the security profile, saved in .env; a fresh install is hardened,
-                         an upgrade from a release without it keeps that release's behaviour until
-                         PIPESHUB_HARDENED=true ./install.sh --upgrade; an existing .env keeps its choice)
+                         an upgrade from a release without it keeps that release's behaviour; an interactive
+                         --upgrade offers to switch, and PIPESHUB_HARDENED=true ./install.sh --upgrade switches
+                         without asking; an existing .env keeps its choice)
   PIPESHUB_PG_METRICS    on | off  (the PostgreSQL and PgBouncer metrics exporters; default on wherever PostgreSQL
                          runs, ports on 127.0.0.1 by default; off is saved in .env)
   PIPESHUB_ENGINES       on | off  (the wizard's default answer for coding engines, default off; saved in
@@ -327,6 +373,9 @@ while [[ $# -gt 0 ]]; do
         [[ "$CLAUDE_CODE_BINARY" == /* ]] || CLAUDE_CODE_BINARY="${INVOKED_DIR}/${CLAUDE_CODE_BINARY}"
       fi ;;
     --doctor)            FLAG_DOCTOR=true ;;
+    --ai-mode)           [[ $# -lt 2 || -z "$2" ]] && die "--ai-mode requires a mode (cpu, gpu_small, gpu_large or cloud)"; CLI_AI_MODE="$2"; shift ;;
+    --model-url)         [[ $# -lt 2 ]] && die "--model-url requires the model server's URL"; CLI_MODEL_URL="$2"; shift ;;
+    --model-key-file)    [[ $# -lt 2 ]] && die "--model-key-file requires a file"; CLI_MODEL_KEY_FILE="$2"; shift ;;
     --stop)              FLAG_STOP=true ;;
     --uninstall)         FLAG_UNINSTALL=true ;;
     --delete-postgres)   FLAG_DELETE_POSTGRES=true ;;
@@ -335,6 +384,11 @@ while [[ $# -gt 0 ]]; do
   esac
   shift
 done
+
+case "$CLI_AI_MODE" in
+  ""|cpu|gpu_small|gpu_large|cloud) ;;
+  *) die "--ai-mode must be cpu, gpu_small, gpu_large or cloud, not '${CLI_AI_MODE}'" ;;
+esac
 
 if [[ -n "$OFFLINE_BUNDLE" ]]; then
   $FLAG_BUILD && die "--offline-bundle loads release images; it cannot be combined with --build."
@@ -423,7 +477,7 @@ heal_regenerable_credentials() {
   local entry key length
   for entry in "${REGENERABLE_CREDENTIALS[@]}"; do
     key="${entry% *}"; length="${entry#* }"
-    [[ -n "$(get_existing_val "$key" "")" ]] && continue
+    [[ -n "$(env_unquoted "$key")" ]] && continue
     printf -v "$key" '%s' "$(gen_secret "$length")"
     persist_env_var "$key" "${!key}"
     info "Generated ${key} in ${ENV_FILE} (SEC-D-06, ADR-KEY-02)."
@@ -506,7 +560,7 @@ agent_harness_switch() { # -> true|false
     *) die "PIPESHUB_AGENT_HARNESS must be on or off, not '${PIPESHUB_AGENT_HARNESS}'" ;;
   esac
   local named
-  named="$(get_existing_val AGENT_HARNESS_WORKER_ENABLED "")"
+  named="$(env_unquoted AGENT_HARNESS_WORKER_ENABLED)"
   if [[ -n "$named" ]]; then echo "$named"; return; fi
   echo true
 }
@@ -527,7 +581,7 @@ agent_harness_requested() { # -> true|false
 # to it). An image without the label predates the sandbox broker: this installer then sets it up as the upstream
 # installer did (SANDBOX_MODE=docker, no broker), so a release image that is not published yet breaks nothing.
 APP_IMAGE_CAPABILITIES_LABEL="ai.pipeshub.capabilities"
-APP_IMAGE_CAPABILITIES_ALL="sandbox-broker,secret-key-file,agent-harness,engine-build-files"
+APP_IMAGE_CAPABILITIES_ALL="sandbox-broker,secret-key-file,agent-harness,engine-build-files,ai-mode,live-probes,gvisor-release-floor,ready-probes"
 
 # -> the label's list; "none" when the image has no label; "unknown" when neither the local copy nor the registry can
 # be read (an image not pulled yet with no registry access, or no buildx): this release's own list is assumed then.
@@ -567,23 +621,38 @@ security_profile_choice() { # args: env_existed(true|false) -> true|false
     *) die "PIPESHUB_HARDENED must be true or false, not '${PIPESHUB_HARDENED_REQUESTED}'" ;;
   esac
   [[ "$existed" == true ]] || { echo true; return; }
-  named="$(printf '%s' "$(get_existing_val PIPESHUB_HARDENED "")" | tr '[:upper:]' '[:lower:]')"
+  named="$(printf '%s' "$(env_unquoted PIPESHUB_HARDENED)" | tr '[:upper:]' '[:lower:]')"
   case "$named" in
     true|on|yes|1)  echo true; return ;;
     false|off|no|0) echo false; return ;;
   esac
   local mark
   for mark in SANDBOX_BROKER_COMPONENT_KEY EGRESS_PROXY_COMPONENT_KEY DOCKER_PROXY_BROKER_TOKEN APP_BIND_ADDRESS; do
-    if [[ -n "$(get_existing_val "$mark" "")" ]]; then echo true; return; fi
+    if [[ -n "$(env_unquoted "$mark")" ]]; then echo true; return; fi
   done
   echo false
+}
+
+# An upgrade on the compatibility profile offers the hardened one, default yes, when someone is there to answer. --yes
+# and a non-interactive run keep the profile (it changes what refuses API clients and iframes); PIPESHUB_HARDENED=true
+# ./install.sh --upgrade switches without asking, and PIPESHUB_HARDENED=false keeps it without asking.
+offer_hardened_profile() { # -> status 0 to switch
+  [[ -z "${PIPESHUB_HARDENED_REQUESTED:-}" ]] || return 1
+  if $FLAG_YES || [[ ! -t 0 ]]; then return 1; fi
+  local reply
+  info "This install runs the compatibility security profile. The hardened one requires a password on every bundled"
+  info "store (they are generated, and MongoDB's root user is added to its volume) and enforces the CSP; the app port"
+  info "stays where it is published now (guides/HARNESS-OFF.md)."
+  printf "\n  ${BOLD}Switch to the hardened security profile? [Y/n]: ${RESET}"
+  read -r reply || return 1
+  [[ ! "$reply" =~ ^[Nn] ]]
 }
 
 # What the profile means, said once per run where it was decided.
 explain_security_profile() { # args: hardened(true|false)
   if [[ "$1" == true ]]; then
     info "Security profile: hardened (PIPESHUB_HARDENED=true): stores require credentials, a weak SECRET_KEY is replaced,"
-    info "the app port binds 127.0.0.1 unless a public URL is set, the CSP is enforced (guides/HARNESS-OFF.md)."
+    info "a new install binds the app port to 127.0.0.1 unless a public URL is set, the CSP is enforced (guides/HARNESS-OFF.md)."
   else
     warn "Security profile: compatibility (PIPESHUB_HARDENED=false): this install keeps the behaviour of the release it"
     warn "came from: open stores stay open, the app port stays on every interface, iframes and API clients work as before."
@@ -595,13 +664,13 @@ explain_security_profile() { # args: hardened(true|false)
 # (SANDBOX_MODE=docker). On the broker it is blank, so the proxy admits the app to nothing.
 sync_docker_proxy_app_token() { # args: sandbox_mode
   if [[ "$1" == docker ]]; then
-    [[ -n "$(get_existing_val DOCKER_PROXY_TOKEN "")" ]] && return 0
+    [[ -n "$(env_unquoted DOCKER_PROXY_TOKEN)" ]] && return 0
     DOCKER_PROXY_TOKEN="$(gen_secret 32)"
     persist_env_var DOCKER_PROXY_TOKEN "$DOCKER_PROXY_TOKEN"
     info "Generated DOCKER_PROXY_TOKEN in ${ENV_FILE}: the app's credential at the Docker API proxy (SEC-A-04)."
     return 0
   fi
-  if [[ -n "$(get_existing_val DOCKER_PROXY_TOKEN "")" ]]; then
+  if [[ -n "$(env_unquoted DOCKER_PROXY_TOKEN)" ]]; then
     DOCKER_PROXY_TOKEN=""
     persist_env_var DOCKER_PROXY_TOKEN ""
     info "Cleared DOCKER_PROXY_TOKEN: on SANDBOX_MODE=${1:-(off)} the app does not reach the Docker API proxy."
@@ -653,11 +722,40 @@ pg_password_ok() {
   [[ "$1" != *[!A-Za-z0-9._~-]* ]]
 }
 
+# The KEY=value assignments of an env file, one per line, the blanks and an `export ` in front dropped (`. .env` and
+# Compose both read an indented line as an assignment). The lines inside a quoted value that runs over several lines
+# (Compose allows it) are that value's text, not assignments, and are left out.
+# With "lines" as a second argument, "FIRST LAST" for each line outside such a value instead: an assignment whose value
+# runs over several lines spans to the line that closes it. A value that never closes fails that mode. Quotes close as
+# `. .env` reads them: inside double quotes a backslash escapes the next character (\" and \\), inside single quotes
+# nothing is escaped. args: file [lines]
+env_assignments() {
+  awk -v lines="${2:-}" '
+    function closes(str, q,    i, ch) {
+      for (i = 1; i <= length(str); i++) {
+        ch = substr(str, i, 1)
+        if (q == "\"" && ch == "\\") i++
+        else if (ch == q) return i
+      }
+      return 0
+    }
+    q != "" { if (closes($0, q)) { q = ""; if (lines != "") print s, NR }; next }
+    { sub(/^[ \t]+/, ""); sub(/^export[ \t]+/, "") }
+    /^[A-Za-z_][A-Za-z0-9_]*=/ { if (lines == "") print; v = substr($0, index($0, "=") + 1); c = substr(v, 1, 1)
+      if ((c == "\047" || c == "\"") && closes(substr(v, 2), c) == 0) { q = c; s = NR; next } }
+    lines != "" { print NR, NR }
+    END { if (lines != "" && q != "") exit 1 }' "$1"
+}
+
 # A key written twice counts as its last line, as Compose and `. .env` read it (a final `KEY=` is empty).
 get_existing_val() {
   local key="$1" default="$2" val=""
   if [[ -f "$ENV_FILE" ]]; then
-    val="$(grep -E "^${key}=" "$ENV_FILE" | tail -n 1 | cut -d'=' -f2-)"
+    # Read the assignments as the carry-over below reads them (env_assignments): an `export KEY=`
+    # line counts, and a line inside a multi-line quoted value does not. Reading `^KEY=` alone
+    # missed an exported setting, so a reconfigure wrote a "# KEY=" hint in its place, and the
+    # carry-over, seeing that hint, dropped the operator's value.
+    val="$(env_assignments "$ENV_FILE" | grep -E "^${key}=" | tail -n 1 | cut -d'=' -f2-)"
   fi
   printf '%s' "${val:-$default}"
 }
@@ -671,6 +769,68 @@ env_unquoted() {
   val="$(_unquote "$(get_existing_val "$1" "")")"
   printf '%s' "${val:-${2:-}}"
 }
+
+# Given no repository, the saved one as the rest of the installer reads .env (an `export` line counts, a line inside a
+# quoted value does not), before any image is checked or --reconfigure writes .env back from it. The start-up read
+# above sees only `^PIPESHUB_IMAGE=` lines.
+if [[ -z "$_ASKED_IMAGE" ]]; then
+  PIPESHUB_IMAGE="$(env_unquoted PIPESHUB_IMAGE "")"
+  APP_IMAGE_REPO="${PIPESHUB_IMAGE:-$DEFAULT_APP_IMAGE_REPO}"
+fi
+
+# A saved value the installer generates or derives when there is none: one Compose reads as empty ("" or '') takes
+# the default as a missing one does; any other keeps its quotes, so a rewritten .env means what it did. args: key default
+existing_or_new() {
+  local val
+  val="$(get_existing_val "$1" "")"
+  [[ -n "$(_unquote "$val")" ]] || val="$2"
+  printf '%s' "$val"
+}
+
+# A value the operator typed into .env, written so that this script can source it and Compose reads the same
+# value: as it is when it is plain, otherwise in single quotes, where neither expands anything. Fails, printing
+# nothing, for a value that cannot be written that way: one with a quote, a $ or a backtick inside, a
+# backslash between double quotes, a trailing comment, or an odd number of trailing backslashes (the last one
+# escapes Compose's closing quote: "unterminated quoted value").
+sourceable_env_value() {
+  local v="$1"
+  if [[ ${#v} -ge 2 && "$v" == \'*\' ]]; then
+    v="${v:1:${#v}-2}"
+  elif [[ ${#v} -ge 2 && "$v" == \"*\" ]]; then
+    v="${v:1:${#v}-2}"
+    [[ "$v" != *\\* ]] || return 1
+  else
+    [[ "$v" != *[[:space:]]#* ]] || return 1
+    v="${v#"${v%%[![:space:]]*}"}"
+    v="${v%"${v##*[![:space:]]}"}"
+  fi
+  [[ "$v" != *[\'\"\$\`]* ]] || return 1
+  local trailing="${v##*[!\\]}"
+  (( ${#trailing} % 2 == 0 )) || return 1
+  if [[ "$v" =~ ^[A-Za-z0-9_.:/@%+=,-]*$ ]]; then printf '%s' "$v"; else printf "'%s'" "$v"; fi
+}
+
+# What follows KEY= in .env for a value read without its quotes, so that `. .env` and Compose read it back the same:
+# a plain value as it is, anything else (a space at either end too) in single quotes, unchanged. Dies, naming the key
+# and never the value, for one with a quote, $ or backtick, or an odd number of trailing backslashes (sourceable_env_value).
+env_line_value() { # args: key value
+  local v="$2" trailing
+  if [[ "$v" =~ ^[A-Za-z0-9_.:/@%+=,-]*$ ]]; then printf '%s' "$v"; return 0; fi
+  trailing="${v##*[!\\]}"
+  if [[ "$v" == *[\'\"\$\`]* ]] || (( ${#trailing} % 2 != 0 )); then
+    die "${1} cannot be written to ${ENV_FILE} so that Compose and the installer read it alike: it has a quote, \$, backtick or trailing backslash. Change it and run again."
+  fi
+  printf "'%s'" "$v"
+}
+
+
+# Keys the installer manages but leaves out of a rewritten .env on purpose (written only when set, or dropped):
+# the rewrite does not carry them over from the old .env. A key the new .env names, even as a "# KEY=" hint,
+# is the installer's too and needs no entry here.
+INSTALLER_OWNED_ENV_KEYS=(
+  PIPESHUB_IMAGE PIPESHUB_COMPOSE_OVERRIDES PIPESHUB_ENGINES HARNESS_ENGINE_RUNS
+  PIPESHUB_APP_PINNED PIPESHUB_SANDBOX_PINNED ARANGO_MEMORY_LIMIT PROJECT_NAME
+)
 
 # Render an optional knob for .env: the operator's value when one is set,
 # otherwise a commented hint. .env is rewritten from scratch whenever the wizard
@@ -725,22 +885,397 @@ optional_env_line() {
   fi
 }
 
+# Whether an address may serve a Private AI mode's model to another machine: RFC 1918, carrier-grade NAT (100.64/10)
+# or IPv6 unique-local (fc00::/7), written plainly (IPv4 as four decimal numbers without leading zeros, no IPv6 zone).
+# Loopback and link-local cannot be reached from another machine, a cloud metadata address never serves a model, and
+# anything public would leave the network. install.sh and model-server/install-model-server.sh hold the same copy.
+private_model_address() {
+  python3 -I -c '
+import ipaddress, re, sys
+text = sys.argv[1]
+try:
+    ip = ipaddress.ip_address(text)
+except ValueError:
+    sys.exit(1)
+if ip.version == 4 and not re.fullmatch(r"(0|[1-9][0-9]{0,2})(\.(0|[1-9][0-9]{0,2})){3}", text):
+    sys.exit(1)
+if ip.version == 6:
+    if getattr(ip, "scope_id", None):
+        sys.exit(1)
+    ip = ip.ipv4_mapped or ip
+private = [ipaddress.ip_network(n) for n in ("10.0.0.0/8", "100.64.0.0/10", "172.16.0.0/12", "192.168.0.0/16", "fc00::/7")]
+metadata = {ipaddress.ip_address(a) for a in ("100.100.100.200", "fd00:ec2::254")}
+sys.exit(0 if ip not in metadata and any(ip.version == n.version and ip in n for n in private) else 1)
+' "$1" 2>/dev/null
+}
+
+# Whether group $1 may read the model server's key: this user is in it, no other account is (as a member or by its
+# primary group), and it is no common group. A group that cannot be looked up counts as shared.
+# shortcut: accounts a directory service does not list (getent passwd) are not seen; ask for sudo if that matters.
+group_is_only_mine() {
+  local gid="$1" me line m accounts
+  me="$(id -un)" || return 1
+  [[ " $(id -G) " == *" ${gid} "* ]] || return 1
+  line="$(getent group "$gid" 2>/dev/null)" || return 1
+  case "${line%%:*}" in ""|users|staff|wheel|admin|adm|sudo|docker|everyone) return 1 ;; esac
+  for m in $(printf '%s' "${line##*:}" | tr ',' ' '); do [[ "$m" == "$me" ]] || return 1; done
+  accounts="$(getent passwd 2>/dev/null)" || return 1
+  printf '%s\n' "$accounts" | awk -F: -v g="$gid" -v me="$me" '$4 == g && $1 != me { o = 1 } END { exit !o }' && return 1
+  return 0
+}
+
+# Every address a host name resolves to here, one per line (nothing when it does not resolve).
+resolve_model_host() {
+  if command -v getent >/dev/null 2>&1; then getent ahosts "$1" 2>/dev/null | awk '{print $1}' | sort -u
+  elif command -v python3 >/dev/null 2>&1; then
+    python3 -c 'import socket,sys
+try: print("\n".join(sorted({a[4][0] for a in socket.getaddrinfo(sys.argv[1], None)})))
+except OSError: pass' "$1"
+  fi
+}
+
+# Why the model server URL is refused (printed), or nothing (status 0). URL parsers disagree on user info, backslashes,
+# percent-encoding and numbers not written as four plain decimals, so those are refused; the host is then read with
+# python3's urllib.parse. A name is resolved here, and every address it has must be private. The app checks the address
+# again whenever it connects; this catches a wrong URL before anything is written.
+model_url_refusal() {
+  local url="$1" host addrs a
+  host="$(python3 -I -c '
+import re, sys
+from urllib.parse import urlsplit
+def refuse(why):
+    print(why)
+    sys.exit(1)
+url = sys.argv[1]
+if not re.fullmatch(r"[\x21-\x7e]+", url) or "\\" in url or "@" in url:
+    refuse("it may hold only printable ASCII, with no space, backslash or @ (no user name or password)")
+authority = re.match(r"(?i)https?://([^/?#]*)", url)
+if authority is None:
+    refuse("it must start with http:// or https://")
+if not authority.group(1) or "%" in authority.group(1):
+    refuse("its host must be written out, with no percent-encoding or zone")
+try:
+    parts = urlsplit(url)
+    host = parts.hostname or ""
+    parts.port
+except ValueError:
+    refuse("its host or port does not parse")
+host = host[:-1] if host.endswith(".") else host
+if ":" not in host:
+    if re.fullmatch(r"0x[0-9a-f]*|[0-9]+", host.split(".")[-1]) \
+            and not re.fullmatch(r"(0|[1-9][0-9]{0,2})(\.(0|[1-9][0-9]{0,2})){3}", host):
+        refuse("write its address as four decimal numbers without leading zeros")
+    if not re.fullmatch(r"[a-z0-9_-]+(\.[a-z0-9_-]+)*", host):
+        refuse("it names no valid host")
+print(host)
+' "$url" 2>/dev/null)" || { echo "${host:-it could not be checked: python3 is needed on this host}"; return 1; }
+  if [[ "$host" == *:* || "$host" =~ ^[0-9.]+$ ]]; then
+    addrs="$host"
+  else
+    addrs="$(resolve_model_host "$host")"
+    [[ -n "$addrs" ]] || { echo "${host} does not resolve on this host, so its address cannot be checked; use its private IP"; return 1; }
+  fi
+  for a in $addrs; do
+    private_model_address "$a" || { echo "${host} is not on a private network (${a}); the model server must be reached on a private address"; return 1; }
+  done
+  return 0
+}
+
+# Whether a value can be saved in .env as written. The installer sources .env with Bash and Compose reads it as an env
+# file; unquoted, both read these characters literally. No quoting reads the same in both (Compose escapes a quote
+# inside single quotes, Bash cannot; Compose interpolates $ unquoted and in double quotes), so any other is refused.
+ENV_STORABLE_HINT="it holds a character that cannot be saved in .env as written (only letters, digits and . _ : / ? = % + , @ [ ] - are read the same by this installer and by Compose)"
+env_value_storable() { local re='^[][A-Za-z0-9._:/?=%+,@-]*$'; [[ "$1" =~ $re ]]; }
+
+# The bundled server's key file, as Compose mounts it: LOCAL_LLM_API_KEY_FILE, read from this directory (the project's)
+# when relative.
+local_llm_key_file() {
+  local f="${LOCAL_LLM_API_KEY_FILE:-./local-ai/api-key}"
+  [[ "$f" == /* ]] || f="${SCRIPT_DIR}/${f#./}"
+  printf '%s' "$f"
+}
+# What the bundled server's key file held when its container was last removed to be created again (cksum).
+LOCAL_LLM_KEY_STARTED="${SCRIPT_DIR}/local-ai/.key-started"
+
+# Whether this install runs its own model server (profile local-ai) rather than one on another machine.
+ai_mode_uses_bundled_server() {
+  local url="$CLI_MODEL_URL"
+  [[ -z "$url" && -z "$CLI_AI_MODE" ]] && url="$(_unquote "$(_saved_env_val PIPESHUB_LOCAL_LLM_URL)")"
+  [[ -z "$url" || "$url" == "http://local-llm:8080/v1" ]]
+}
+
 # The opt-in PostgreSQL profiles are not derived from a selector: keep the ones already set (in the shell or in the saved .env), and
 # postgres and postgres-migrate whenever the document-store override is in use, since it depends on services of both.
 # postgres-metrics is on wherever PostgreSQL runs (the postgres profile, or either PostgreSQL override) unless PIPESHUB_PG_METRICS=off.
 opt_in_profiles() {
-  local o have="${COMPOSE_PROFILES:-},$(_saved_env_val COMPOSE_PROFILES)"
+  local o have="${COMPOSE_PROFILES:-},$(_unquote "$(_saved_env_val COMPOSE_PROFILES)")"
   for o in postgres postgres-migrate; do
     if [[ ",${have}," == *",${o},"* || "${PIPESHUB_COMPOSE_OVERRIDES:-}" == *docker-compose.postgres-docstore.yml* ]]; then
       echo "$o"
     fi
   done
+  # The bundled local model server runs while the install is held to cpu (--ai-mode cpu).
+  if [[ "$(ai_mode_floor)" == cpu ]] && ai_mode_uses_bundled_server; then echo "local-ai"; fi
+  # The edge collector's Compose profile: its one switch is OTEL_COLLECTOR_ENABLED=1.
+  if [[ "${OTEL_CHOICE:-$(env_unquoted OTEL_COLLECTOR_ENABLED)}" == 1 ]]; then echo otel; fi
   [[ "${PG_METRICS_CHOICE:-}" == off ]] && return 0
   if [[ ",${have}," == *,postgres,* || ",${have}," == *,postgres-metrics,* \
      || "${PIPESHUB_COMPOSE_OVERRIDES:-}" == *docker-compose.postgres-docstore.yml* \
      || "${PIPESHUB_COMPOSE_OVERRIDES:-}" == *docker-compose.postgres-only.yml* ]]; then
     echo postgres-metrics
   fi
+}
+
+# The AI mode the install is held to (blank: none, the admin's choice): this run's --ai-mode, else the one saved in .env.
+# Read from the flag, not PIPESHUB_AI_MODE: the saved .env is loaded over the shell's variables.
+ai_mode_floor() {
+  case "$CLI_AI_MODE" in
+    "") _unquote "$(_saved_env_val PIPESHUB_AI_MODE)" ;;
+    cloud) ;;
+    *) printf '%s' "$CLI_AI_MODE" ;;
+  esac
+}
+
+# --model-url is checked before anything is written.
+if [[ -n "$CLI_MODEL_URL" || -n "$CLI_MODEL_KEY_FILE" ]]; then
+  case "$CLI_AI_MODE" in cpu|gpu_small|gpu_large) ;; *) die "--model-url needs --ai-mode cpu, gpu_small or gpu_large" ;; esac
+  [[ -n "$CLI_MODEL_URL" ]] || die "--model-key-file needs --model-url"
+  [[ -n "$CLI_MODEL_KEY_FILE" ]] || die "--model-url needs --model-key-file (the key install-model-server.sh wrote)"
+  [[ -r "$CLI_MODEL_KEY_FILE" && -s "$CLI_MODEL_KEY_FILE" ]] || die "cannot read the model key file ${CLI_MODEL_KEY_FILE}"
+  CLI_MODEL_KEY_FILE="$(cd "$(dirname "$CLI_MODEL_KEY_FILE")" && pwd)/$(basename "$CLI_MODEL_KEY_FILE")"
+  _refusal="$(model_url_refusal "$CLI_MODEL_URL")" || die "refusing --model-url ${CLI_MODEL_URL}: ${_refusal}"
+  env_value_storable "$CLI_MODEL_URL" || die "refusing --model-url ${CLI_MODEL_URL}: ${ENV_STORABLE_HINT}"
+  # The app sends the file's first line, as the key the server reads from its own copy. Read once: the value checked
+  # here is the one saved, whatever happens to the file meanwhile.
+  CLI_MODEL_KEY="$(head -n 1 "$CLI_MODEL_KEY_FILE" | tr -d '\r\n')"
+  [[ -n "$CLI_MODEL_KEY" ]] || die "refusing ${CLI_MODEL_KEY_FILE}: it holds no key on its first line, which is the key the app sends"
+  env_value_storable "$CLI_MODEL_KEY" || die "refusing the key in ${CLI_MODEL_KEY_FILE}: ${ENV_STORABLE_HINT}"
+fi
+
+# Write the AI mode's settings to .env (--ai-mode). cpu also gets the bundled model server: its key (only the app and
+# the server hold it), its size, and its weights, which are downloaded and checked against their pinned checksum.
+# The local model server's own user and group: not a login user's, so no user's `pkill` can stop it.
+LOCAL_LLM_SERVER_UID=10001
+# The bundled server's weights and both slots' KV cache, held in memory (it gets no swap). Measured for Gemma 4 E4B
+# Q4_0 with 2 x 8K slots, both near full: 5.6 GiB of anonymous memory.
+LOCAL_LLM_RESIDENT_MB=6144
+# -> the MB the bundled server holds for this model file. The 26B weights alone are 14,439,363,584 bytes (13,771 MiB).
+# shortcut: the 26B floor is its weights plus 2.6 GiB for the KV cache and buffers, not measured; measure it as E4B's was.
+local_llm_resident_mb() {
+  case "$1" in
+    gemma-4-26B_q4_0-it.gguf) echo 16384 ;;
+    *) echo "$LOCAL_LLM_RESIDENT_MB" ;;
+  esac
+}
+
+# The CPU embedder (OpenVINO int8 weights, a 384-token window, the cores the same-host model server and the reranker
+# leave, at least 2), for a new install only: one with no .env yet, as the security profile reads it. The runtime
+# decides the stored vectors' precision, so changing it on an existing install means re-indexing; an existing install
+# is never switched here. The embedding server also never runs more threads than its container's CPUs.
+cpu_embedder_for_new_install() { # args: env_existed(true|false; anything else counts as true) host_cores model_server_threads(on this host, 0 if none)
+  local rerank left llm="${3:-0}"
+  if [[ "$1" != false ]]; then
+    info "Embedder runtime left as it is: changing it on an existing install means re-indexing (EMBEDDING_SERVER_RUNTIME)."
+    return 0
+  fi
+  ai_mode_set_env EMBEDDING_SERVER_RUNTIME "${EMBEDDING_SERVER_RUNTIME:-openvino}"
+  ai_mode_set_env EMBEDDING_SERVER_MAX_SEQ_LENGTH "${EMBEDDING_SERVER_MAX_SEQ_LENGTH:-384}"
+  rerank="${EMBEDDING_SERVER_RERANK_THREADS:-4}"
+  ai_mode_set_env EMBEDDING_SERVER_RERANK_THREADS "$rerank"
+  [[ "$rerank" =~ ^[1-9][0-9]*$ ]] || rerank=4
+  # An unreadable model server size reserves every core, so the embedder never oversubscribes it.
+  [[ "$llm" =~ ^[0-9]+$ ]] || llm="$2"
+  # Indexing must not slow a chat turn: the model server's threads and the reranker's are left free.
+  left=$(( $2 - 10#$llm - rerank ))  # 10#: a leading zero ("08") is not octal
+  ai_mode_set_env EMBEDDING_SERVER_THREADS "${EMBEDDING_SERVER_THREADS:-$(( left > 2 ? left : 2 ))}"
+}
+
+# Writes KEY=VALUE to .env and to the shell's copy: .env was sourced with `set -a`, and Compose prefers the exported
+# value to --env-file's, so a changed setting written to .env alone would not reach this launch.
+ai_mode_set_env() { # args: key value
+  printf -v "$1" '%s' "$2"
+  export "${1?}"
+  persist_env_var "$1" "$2"
+}
+
+apply_ai_mode() { # args: env_existed(true|false), as security_profile_choice takes it
+  local mode="$CLI_AI_MODE" url="$CLI_MODEL_URL" key threads cpus key_file gid
+  if [[ -z "$mode" ]]; then
+    # No --ai-mode: the mode this install was given is applied again, with the model server it was given.
+    mode="$(ai_mode_floor)"
+    [[ -n "$mode" ]] || return 0
+    url="$(_unquote "$(_saved_env_val PIPESHUB_LOCAL_LLM_URL)")"
+    [[ "${url%/}" == "http://local-llm:8080/v1" ]] && url=""
+    # A saved URL gets the check --model-url gets (a hand edit of .env could point it anywhere), before any request.
+    # Cloud uses no model server: its stale URL is blanked below, as it always was.
+    if [[ -n "$url" && "$mode" != cloud ]]; then
+      local refusal
+      refusal="$(model_url_refusal "$url")" || die "refusing the saved PIPESHUB_LOCAL_LLM_URL ${url}: ${refusal}"
+      env_value_storable "$url" || die "refusing the saved PIPESHUB_LOCAL_LLM_URL ${url}: ${ENV_STORABLE_HINT}"
+    fi
+  fi
+  # An image from before the Private AI modes ignores the floor and calls any model: such a mode is not applied or
+  # reported on it (a cached image under --no-pull included). Cloud needs nothing of the image.
+  if [[ "$mode" != cloud ]] && ! image_can ai-mode "$(app_image_capabilities)"; then
+    die "${APP_IMAGE_REPO}:${IMAGE_TAG:-latest} predates the Private AI modes, so it would not hold model calls to local \
+models. Use a release that has them (without --no-pull, a cached image is refreshed), or --ai-mode cloud. For a mirror \
+whose image labels cannot be read, set PIPESHUB_IMAGE_CAPABILITIES."
+  fi
+  # The bundled server reads its key with this group: checked before anything is written.
+  if [[ "$mode" == cpu && -z "$url" ]]; then
+    # The key lives in a 0600 file the server reads as a Compose file secret (a read-only service takes no other kind),
+    # and in .env for the app. An existing key is kept: the file's, else the one an earlier install put in .env.
+    key_file="$(local_llm_key_file)"
+    key=""
+    [[ -s "$key_file" ]] && key="$(head -n 1 "$key_file" | tr -d '\r\n')"
+    [[ -n "$key" ]] || key="$(_unquote "$(_saved_env_val LOCAL_LLM_API_KEY)")"
+    env_value_storable "$key" || die "The local model's key (${key_file}, else LOCAL_LLM_API_KEY in .env): ${ENV_STORABLE_HINT}"
+    # The model directory and key file this launch uses are saved below, so a run without them in the shell uses the
+    # same ones. Compose reads a bare directory name as a named volume: it is saved ./NAME, the directory it means.
+    case "${LOCAL_LLM_MODELS_DIR:-/}" in /*|./*|../*) ;; *) LOCAL_LLM_MODELS_DIR="./${LOCAL_LLM_MODELS_DIR}" ;; esac
+    local v
+    for v in LOCAL_LLM_MODELS_DIR LOCAL_LLM_API_KEY_FILE; do
+      env_value_storable "${!v:-}" || die "${v} (${!v}): ${ENV_STORABLE_HINT}"
+    done
+    if [[ "$(id -u)" == 0 ]]; then
+      gid="$LOCAL_LLM_SERVER_UID"
+    else
+      gid="${LOCAL_LLM_GID:-$(id -g)}"
+      group_is_only_mine "$gid" || die "The local model's key would be readable by group ${gid}, which other accounts share, \
+which you are not in, or which cannot be checked. Re-run with sudo (the key then belongs to the model server's own \
+user, 0600), or set LOCAL_LLM_GID to a group only you are in."
+    fi
+    # No swap: a limit below what the server holds restarts it in a loop, and a host smaller than the limit takes
+    # memory from the other services or kills them. A size this cannot read is refused, so the floor always holds.
+    local limit_mb floor_mb model_file="${LOCAL_LLM_MODEL_FILE:-gemma-4-E4B_q4_0-it.gguf}"
+    floor_mb="$(local_llm_resident_mb "$model_file")"
+    limit_mb="$(_parse_mem_mb "${LOCAL_LLM_MEMORY_LIMIT:-12G}")" || die "LOCAL_LLM_MEMORY_LIMIT (${LOCAL_LLM_MEMORY_LIMIT}) \
+is not a size Compose reads (a number, then optionally b, k, m, g, t or p, with or without i and b, such as 12G or \
+12GiB). Fix it in .env or unset it (default 12G)."
+    if [[ "$limit_mb" == 0 ]]; then
+      # Compose reads 0 as no limit: nothing can restart the server for its size, but its memory may be swapped out.
+      warn "LOCAL_LLM_MEMORY_LIMIT=${LOCAL_LLM_MEMORY_LIMIT} sets no memory limit on the local model, so its weights \
+may be swapped out and answers slow to a crawl. Set a size (default 12G) to keep it in memory."
+    else
+      (( limit_mb >= floor_mb )) || die "LOCAL_LLM_MEMORY_LIMIT (${LOCAL_LLM_MEMORY_LIMIT:-12G}) is below the \
+${floor_mb} MB ${model_file} holds in memory (it gets no swap). Raise it in .env, or unset it (default 12G) for the default model."
+      (( ${TOTAL_RAM_MB:-0} == 0 || TOTAL_RAM_MB >= limit_mb )) || die "This machine has ${TOTAL_RAM_MB} MB of RAM, less \
+than the local model's LOCAL_LLM_MEMORY_LIMIT (${LOCAL_LLM_MEMORY_LIMIT:-12G}), which it keeps in memory with no swap. \
+Use a larger machine, or run the model on its own machine (deployment/model-server, --model-url)."
+    fi
+  fi
+  ai_mode_set_env PIPESHUB_AI_MODE "$(ai_mode_floor)"
+  if [[ "$mode" == cloud ]]; then
+    ai_mode_set_env PIPESHUB_LOCAL_LLM_URL ""
+    success "AI mode: cloud (the admin chooses the models)"
+    return 0
+  fi
+  # Turned on by --ai-mode; applying the saved mode again keeps whatever the admin set since.
+  [[ -n "$CLI_AI_MODE" ]] && ai_mode_set_env PIPESHUB_PRIVATE_AI_MODES true
+  if [[ -n "$url" ]]; then
+    # The app sends this key to that URL alone; .env is 0600. Without --model-key-file the saved key stays.
+    ai_mode_set_env PIPESHUB_LOCAL_LLM_URL "$url"
+    [[ -n "$CLI_MODEL_KEY" ]] && ai_mode_set_env LOCAL_LLM_API_KEY "$CLI_MODEL_KEY"
+    # The embedder still runs here on the CPU; the model server is on another machine, so it takes no core of this one.
+    [[ "$mode" == cpu ]] && cpu_embedder_for_new_install "${1:-true}" "$(getconf _NPROCESSORS_ONLN 2>/dev/null || echo 8)" 0
+    local root="${url%/}"; root="${root%/v1}"
+    if curl -fsS --max-time 5 "${root}/health" >/dev/null 2>&1; then
+      success "The model server at ${url} answers its health check"
+    else
+      warn "The model server at ${url} does not answer yet (firewall, or still loading); the app retries."
+    fi
+    success "AI mode: ${mode}, with the model server at ${url} (add it in Workspace -> AI Models as an OpenAI-compatible model at that URL, declared local)"
+    return 0
+  fi
+  if [[ "$mode" != cpu ]]; then
+    ai_mode_set_env PIPESHUB_LOCAL_LLM_URL ""
+    success "AI mode: ${mode}. Add your GPU model server in Workspace -> AI Models, declared local."
+    return 0
+  fi
+  [[ -n "$key" ]] || key="$(openssl rand -hex 32 2>/dev/null || head -c 32 /dev/urandom | od -An -tx1 | tr -d ' \n')"
+  mkdir -p "$(dirname "$key_file")"
+  (umask 077 && printf '%s\n' "$key" > "$key_file")
+  # The server runs as its own user (LOCAL_LLM_SERVER_UID), never a login user, whose shell could signal it. As root
+  # the key file goes to that user, 0600; otherwise it stays the installer's, 0640, readable by a group only the
+  # installer is in (checked above), which the server runs with.
+  if [[ "$(id -u)" == 0 ]]; then
+    chown "${LOCAL_LLM_SERVER_UID}:${gid}" "$key_file"
+    chmod 600 "$key_file"
+  else
+    chgrp "$gid" "$key_file" || die "Cannot give the local model's key file to group ${gid}."
+    chmod 640 "$key_file"
+  fi
+  ai_mode_set_env LOCAL_LLM_GID "$gid"
+  cpus="$(getconf _NPROCESSORS_ONLN 2>/dev/null || echo 8)"
+  threads=$(( cpus > 16 ? 16 : cpus ))
+  ai_mode_set_env LOCAL_LLM_API_KEY "$key"
+  ai_mode_set_env PIPESHUB_LOCAL_LLM_URL "http://local-llm:8080/v1"
+  ai_mode_set_env LOCAL_LLM_MODEL_FILE "${LOCAL_LLM_MODEL_FILE:-gemma-4-E4B_q4_0-it.gguf}"
+  ai_mode_set_env LOCAL_LLM_SLOTS "${LOCAL_LLM_SLOTS:-2}"
+  ai_mode_set_env LOCAL_LLM_CTX "${LOCAL_LLM_CTX:-16384}"
+  ai_mode_set_env LOCAL_LLM_THREADS "${LOCAL_LLM_THREADS:-$threads}"
+  [[ -n "${LOCAL_LLM_MODELS_DIR:-}" ]] && ai_mode_set_env LOCAL_LLM_MODELS_DIR "$LOCAL_LLM_MODELS_DIR"
+  [[ -n "${LOCAL_LLM_API_KEY_FILE:-}" ]] && ai_mode_set_env LOCAL_LLM_API_KEY_FILE "$LOCAL_LLM_API_KEY_FILE"
+  # The limit accepted above, kept for later runs and for a plain `docker compose up`; without the space Compose allows
+  # before the unit ("12 G"), which would break the .env this script sources.
+  [[ -n "${LOCAL_LLM_MEMORY_LIMIT:-}" ]] && ai_mode_set_env LOCAL_LLM_MEMORY_LIMIT "${LOCAL_LLM_MEMORY_LIMIT// /}"
+  cpu_embedder_for_new_install "${1:-true}" "$cpus" "${LOCAL_LLM_THREADS:-$threads}"
+  # The helper does not read .env: it is given the directory Compose mounts, in the printed command and the download.
+  local models_dir="${LOCAL_LLM_MODELS_DIR:-./local-ai/models}"
+  if $FLAG_PRINT_ENV_ONLY; then
+    info "Download the local model before starting: ${SCRIPT_DIR}/scripts/local-ai-model.sh $(printf '%q' "$models_dir") ${LOCAL_LLM_MODEL_FILE}"
+  else
+    # The server runs as its own user (10001): the weights must be readable by it, whatever this shell's umask.
+    (umask 022 && "${SCRIPT_DIR}/scripts/local-ai-model.sh" "$models_dir" \
+      "$LOCAL_LLM_MODEL_FILE") || die "The local model could not be downloaded or checked; see above. Run the install again when it can be."
+  fi
+  success "AI mode: cpu, with a local chat model at http://local-llm:8080/v1 (add it in Workspace -> AI Models, declared local)"
+}
+
+# A Private AI mode loads its models only from the model volume (app/ai_mode/prefetch.py): fetch them with the app
+# image before the stack starts, so the first embed does not fail. Skipped when the volume already holds them.
+# Exit 2 from the prefetch: the rest is there, but the saved embedding model could not be looked up (the settings
+# store is not running), so it is reported, not certified. Only a new install's store is known to hold none, so an
+# existing one says so (false): unset, the prefetch would take no stack and cover the default model.
+# Args: --build for a source install, so the fetch runs this checkout's code, not an older local image.
+manual_prefetch_command() { # the fetch an operator runs by hand, through the image's entrypoint and not held offline
+  printf "docker compose -p %s run --rm --no-deps --entrypoint /usr/local/bin/docker-entrypoint.sh -e HF_HUB_OFFLINE= -e TRANSFORMERS_OFFLINE= pipeshub-ai sh -c '%s'" \
+    "$PROJECT_NAME" "cd /app/python && python -m app.ai_mode.prefetch"
+}
+
+prefetch_private_models() {
+  local mode rc=0 new_install=false fetch="cd /app/python && python -m app.ai_mode.prefetch"
+  [[ "${_ai_mode_env_existed:-true}" != false ]] || new_install=true
+  # The service's own entrypoint starts the app whatever the command: the image's runs the command given, after it
+  # hands the model volume to the app user and drops to that user.
+  local run=(docker compose "${COMPOSE_FILES[@]}" -p "$PROJECT_NAME" --env-file "$ENV_FILE" run --rm --no-deps
+    --entrypoint /usr/local/bin/docker-entrypoint.sh "$@" -e HF_HUB_OFFLINE= -e TRANSFORMERS_OFFLINE=
+    -e "PIPESHUB_PREFETCH_NEW_INSTALL=${new_install}" pipeshub-ai sh -c)
+  mode="$(ai_mode_floor)"
+  [[ -n "$mode" && "$mode" != cloud ]] || return 0
+  "${run[@]}" "$fetch --check" >/dev/null 2>&1 || rc=$?
+  if [[ "$rc" == 0 ]]; then
+    success "AI mode ${mode}: its models are already in the model volume"
+    return 0
+  fi
+  if [[ "$rc" != 2 ]]; then
+    info "AI mode ${mode}: fetching its models into the model volume (about 3 to 5 GB, once)..."
+    rc=0
+    "${run[@]}" "$fetch" || rc=$?
+    if [[ "$rc" == 0 ]]; then
+      success "AI mode ${mode}: models fetched"
+      return 0
+    fi
+  fi
+  if [[ "$rc" == 2 ]]; then
+    warn "AI mode ${mode}: the pinned models are in the model volume, but the saved embedding model was not checked: the settings store is not running. If the app then logs ai_mode.model_missing, run the command it names."
+    return 0
+  fi
+  die "Could not fetch the AI mode's models (this needs a route to huggingface.co); the stack was not started.
+  Where huggingface.co is reachable, re-run install.sh, or run:
+    $(manual_prefetch_command)
+  Air-gapped: run '${fetch}' on a connected machine with HF_HOME set to an empty folder, copy that folder into
+  the volume ${PROJECT_NAME}_pipeshub_hf_cache, then re-run install.sh (it checks the volume and downloads nothing)."
 }
 
 # Derive the COMPOSE_PROFILES that the *currently configured* services require,
@@ -777,22 +1312,45 @@ derive_compose_profiles() {
 # Update KEY=VALUE in .env in place (replacing an existing line or appending),
 # without sed/awk so it works identically on macOS and Linux.
 persist_env_var() {
-  local key="$1" val="$2" tmp line found=false
+  local key="$1" val="$2" tmp line found=false n=0 skip=0 spans first last bak="${ENV_FILE}.pipeshub-previous" steps
+  local -a ends=()
+  # A copy left by a save that could not be put back may be the only whole .env (an EXIT trap saving after it): kept.
+  if steps="$(env_copy_left)"; then die "$steps"; fi
   [[ -f "$ENV_FILE" ]] || return 0
+  # A line inside a quoted value is that value's text (env_assignments), whatever it looks like: never replaced. A
+  # replaced assignment goes whole, with the later lines of its value. Checked before anything is written.
+  spans="$(env_assignments "$ENV_FILE" lines)" || die "${ENV_FILE} has a quoted value that never closes, so ${key} cannot be saved in it. Close the quote, then run again."
+  while read -r first last; do [[ -z "$first" ]] || ends[first]="$last"; done <<< "$spans"
   tmp="$(mktemp)"
   while IFS= read -r line || [[ -n "$line" ]]; do
+    n=$((n + 1))
+    (( n > skip )) || continue
     # Also match the commented placeholder form ("# KEY=hint") so turning a
     # documented knob on replaces its hint instead of leaving both lines.
-    if [[ "$line" == "${key}="* || "$line" == "# ${key}="* ]]; then
-      printf '%s=%s\n' "$key" "$val"; found=true
+    # An `export KEY=` line, indented or not, is the key's assignment too (`. .env` and Compose read it): replaced, not
+    # left to win over the new value.
+    if [[ -n "${ends[n]:-}" ]] && [[ "$line" == "# ${key}="* || "$line" =~ ^[[:blank:]]*(export[[:blank:]]+)?${key}= ]]; then
+      printf '%s=%s\n' "$key" "$val"; found=true; skip="${ends[n]}"
     else
       printf '%s\n' "$line"
     fi
   done < "$ENV_FILE" > "$tmp"
   $found || printf '%s=%s\n' "$key" "$val" >> "$tmp"
   # Overwrite contents rather than `mv` so the file keeps its inode, ownership,
-  # chmod 600, and any symlinks pointing at it.
-  cat "$tmp" > "$ENV_FILE" && rm -f "$tmp"
+  # chmod 600, and any symlinks pointing at it. A write cut short would leave .env partial, its secrets gone: a private
+  # copy beside it is made first and put back on a failure, and a copy that cannot be made stops the save untouched.
+  # The copy stays only when it could not be put back, for a person to settle (the check at start-up).
+  if ! (umask 077 && cp "$ENV_FILE" "$bak"); then
+    rm -f "${tmp:?}" "${bak:?}"
+    die "Could not copy ${ENV_FILE} to ${bak} before saving ${key} (is the disk full?). ${ENV_FILE} was not changed."
+  fi
+  if ! cat "$tmp" > "$ENV_FILE"; then
+    rm -f "${tmp:?}"
+    cat "$bak" > "$ENV_FILE" || die "Saving ${key} in ${ENV_FILE} failed partway, and it could not be put back: copy ${bak} over it."
+    rm -f "${bak:?}"
+    die "Saving ${key} in ${ENV_FILE} failed (is the disk full?); ${ENV_FILE} was left unchanged."
+  fi
+  rm -f "${tmp:?}" "${bak:?}"
 }
 
 # Docker Desktop VM memory in MB, or 0 when unknown. Guards against docker info
@@ -905,16 +1463,27 @@ migrate_sandbox_to_broker() {
 # gVisor (runsc) gives sandboxes their own kernel. Installed only on a Linux
 # Docker Engine this installer can administer; everywhere else sandboxes run on
 # hardened runc, which the summary labels as reduced isolation.
-# At least 20261005: older runsc, under Docker's systemd cgroup driver, hands block
-# I/O limits to systemd as strings it rejects, so no sandbox with a write bound
-# (SANDBOX_DATA_DEVICE) starts; from 20261005 it writes io.max itself, as runc does.
-GVISOR_MIN_RELEASE=20261005
-GVISOR_RELEASE="${PIPESHUB_GVISOR_RELEASE:-20261005}"
+# The release floor coding engines run on, and the releases with a published
+# sandbox escape (Dec 2026: release-20261019.0 to 20261109.0 escape to host root;
+# the systrap fixes ship in 20261130.0). Releases are YYYYMMDD.N, as runsc reports
+# them. The run-time engine floor reads the same policy data. Any floor from
+# 20261005 also lets a sandbox with a disk write bound (SANDBOX_DATA_DEVICE) start
+# under Docker's systemd cgroup driver: older runsc hands systemd block I/O limits
+# it rejects.
+# >>> generated from contracts/harness/core/policy/release.json (engineIsolation.gvisor) by contracts/harness/generate.sh; do not edit
+GVISOR_MIN_RELEASE=20261130.0
+GVISOR_KNOWN_BAD=(20261019.0-20261123.2)
+GVISOR_RELEASE_ENV=SANDBOX_RUNSC_RELEASE
+# <<< generated
+GVISOR_RELEASE="${PIPESHUB_GVISOR_RELEASE:-20261130}"
 GVISOR_BASE_URL="${PIPESHUB_GVISOR_BASE_URL:-https://storage.googleapis.com/gvisor/releases/release}"
 GVISOR_BIN_DIR="${PIPESHUB_GVISOR_BIN_DIR:-/usr/local/bin}"
 # The SHA-512 of another release's tarball, for whoever sets PIPESHUB_GVISOR_RELEASE.
 GVISOR_SHA512="${PIPESHUB_GVISOR_SHA512:-}"
 GVISOR_STATE="skip:not_checked"
+# The pinned release download_gvisor fetched and checked this run, and for which release/arch.
+GVISOR_FETCHED=""
+GVISOR_FETCHED_FOR=""
 # Registered with runsc: Docker's seccomp profile then filters each sandbox's syscalls inside gVisor's kernel too
 # (defence in depth; without it the guest has no filter of its own and may make user and network namespaces).
 GVISOR_RUNTIME_ARGS=(--oci-seccomp)
@@ -932,8 +1501,8 @@ gvisor_arch() { # args: uname -m -> gVisor's arch name, or empty
 gvisor_sha512() { # args: release arch -> the tarball's SHA-512, or empty
   if [[ -n "$GVISOR_SHA512" ]]; then echo "$GVISOR_SHA512"; return; fi
   case "$1/$2" in
-    20261005/x86_64)  echo 79869ae9a589355a46d46fdac068d9a954e741741ffe77c64e38c56ea955498c1cb04e9bce44e1cce5155333e6b76bee72347c6661bb7c78fd2fe3aad198c8fe ;;
-    20261005/aarch64) echo 1bc58be6f881264ced1df8ff61db0205531abedcace005585ac5637c5c987831062b365f99f270ef0939849f130344b84e0f1a663294406f798b8f7c8cd326ac ;;
+    20261130/x86_64)  echo 8f8f9763dc3dc7df0962ad1cd694d06542154f9b56bfc5d385d94efb698a55e5bef9835841840f173725c3a8f029c33d786f6902225dbd05edeb5984fa2c2a55 ;;
+    20261130/aarch64) echo a4b84d18a5908a9aecf9fc4267d0832d8232a7cb199bd0b29a71c7f08aace9935a2fc98f543b29ac1479524a59a2837ba5e1716d2cf81cf1d0714cb83d07c617 ;;
   esac
 }
 
@@ -989,21 +1558,61 @@ gvisor_plan() {
   echo install
 }
 
-# The release a runsc binary reports ("runsc version release-20261005.0") as
-# YYYYMMDD, or empty when it reports none.
+# The release a runsc binary reports ("runsc version release-20261130.0") as
+# YYYYMMDD.N, or empty when it reports none.
 runsc_release() { # args: runsc_path
-  "$1" --version 2>/dev/null | sed -n 's/^runsc version release-\([0-9]\{8\}\).*/\1/p' | head -n 1
+  gvisor_release_normal "$("$1" --version 2>/dev/null | sed -n 's/^runsc version release-\([0-9.]*\).*/\1/p' | head -n 1)"
 }
 
-# Download the pinned release, verify its checksum and install runsc and its
-# containerd shim into GVISOR_BIN_DIR. Binaries are moved into place only after
-# the checksum passed; Docker runs the new ones for new containers.
-fetch_gvisor() { # args: arch(uname -m) sudo_prefix("" | sudo)
-  local arch dir url sum sudo="$2"
+# A release as YYYYMMDD.N (a bare YYYYMMDD is its .0), or empty when it is not one.
+gvisor_release_normal() { # args: release
+  [[ "$1" =~ ^([0-9]{8})(\.([0-9]{1,4}))?$ ]] || return 0
+  printf '%s.%s\n' "${BASH_REMATCH[1]}" "$((10#${BASH_REMATCH[3]:-0}))"
+}
+
+# A release as one integer that sorts as the releases do; fails for a malformed one.
+gvisor_release_key() { # args: release
+  [[ "$1" =~ ^([0-9]{8})(\.([0-9]{1,4}))?$ ]] || return 1
+  echo $(( 10#${BASH_REMATCH[1]} * 10000 + 10#${BASH_REMATCH[3]:-0} ))
+}
+
+# Whether coding engines may run on a gVisor release: ok, unknown (none or
+# malformed), known_bad:<first>-<last> (a published escape) or below_minimum.
+gvisor_release_verdict() { # args: release
+  local key range
+  key="$(gvisor_release_key "$1")" || { echo unknown; return 0; }
+  for range in "${GVISOR_KNOWN_BAD[@]}"; do
+    if (( key >= $(gvisor_release_key "${range%-*}") && key <= $(gvisor_release_key "${range#*-}") )); then
+      echo "known_bad:${range}"; return 0
+    fi
+  done
+  (( key >= $(gvisor_release_key "$GVISOR_MIN_RELEASE") )) || { echo below_minimum; return 0; }
+  echo ok
+}
+
+# The verdict in words, after "gVisor <release> ".
+gvisor_release_problem() { # args: verdict
+  case "$1" in
+    unknown)       echo "reports no release this installer can read; coding engines need ${GVISOR_MIN_RELEASE} or later" ;;
+    known_bad:*)   local range="${1#known_bad:}"
+                   echo "is in ${range%-*} to ${range#*-}, releases with a published sandbox escape to the host; coding engines need ${GVISOR_MIN_RELEASE} or later" ;;
+    below_minimum) echo "is older than ${GVISOR_MIN_RELEASE}, the oldest release coding engines run on" ;;
+  esac
+}
+
+# Download the pinned release, verify its checksum and unpack runsc and its
+# containerd shim into GVISOR_FETCHED, a temporary directory, once per run:
+# nothing on the host changes, so it can run before anything is stopped.
+download_gvisor() { # args: arch(uname -m)
+  local arch dir url sum verdict
   arch="$(gvisor_arch "$1")"
   [[ -n "$arch" ]] || return 1
-  if [[ "$GVISOR_RELEASE" =~ ^[0-9]{8} ]] && (( 10#${GVISOR_RELEASE:0:8} < GVISOR_MIN_RELEASE )); then
-    warn "gVisor ${GVISOR_RELEASE} is older than ${GVISOR_MIN_RELEASE}, which sandboxes with a disk write bound need. Nothing was installed."
+  if [[ -n "${GVISOR_FETCHED:-}" && "$GVISOR_FETCHED_FOR" == "${GVISOR_RELEASE}/${arch}" && -f "${GVISOR_FETCHED}/runsc" ]]; then
+    return 0
+  fi
+  verdict="$(gvisor_release_verdict "$GVISOR_RELEASE")"
+  if [[ "$verdict" != ok ]]; then
+    warn "gVisor ${GVISOR_RELEASE} $(gvisor_release_problem "$verdict"). Nothing was installed."
     return 1
   fi
   sum="$(gvisor_sha512 "$GVISOR_RELEASE" "$arch")"
@@ -1025,11 +1634,24 @@ fetch_gvisor() { # args: arch(uname -m) sudo_prefix("" | sudo)
     warn "Could not unpack gVisor (needs tar and bzip2); nothing was installed."
     rm -rf "$dir"; return 1
   fi
-  if ! $sudo install -m 0755 "${dir}/runsc" "${dir}/containerd-shim-runsc-v1" "${GVISOR_BIN_DIR}/"; then
+  rm -f "${dir}/gvisor.tar.bz2"
+  GVISOR_FETCHED="$dir"
+  GVISOR_FETCHED_FOR="${GVISOR_RELEASE}/${arch}"
+}
+
+# download_gvisor (or what it already fetched this run), then install runsc and
+# its shim into GVISOR_BIN_DIR. Binaries are moved into place only after the
+# checksum passed; Docker runs the new ones for new containers.
+fetch_gvisor() { # args: arch(uname -m) sudo_prefix("" | sudo)
+  local sudo="$2" rc=0
+  download_gvisor "$1" || return 1
+  if ! $sudo install -m 0755 "${GVISOR_FETCHED}/runsc" "${GVISOR_FETCHED}/containerd-shim-runsc-v1" "${GVISOR_BIN_DIR}/"; then
     warn "Could not install gVisor into ${GVISOR_BIN_DIR}."
-    rm -rf "$dir"; return 1
+    rc=1
   fi
-  rm -rf "$dir"
+  rm -rf "$GVISOR_FETCHED"
+  GVISOR_FETCHED="" GVISOR_FETCHED_FOR=""
+  return "$rc"
 }
 
 # fetch_gvisor, then register the runtime in /etc/docker/daemon.json (runsc
@@ -1051,29 +1673,109 @@ install_gvisor() { # args: arch(uname -m) sudo_prefix("" | sudo)
   fi
 }
 
-# A registered runsc older than GVISOR_MIN_RELEASE cannot start a sandbox with a
-# disk write bound under Docker's systemd cgroup driver. The runsc this installer
-# put in GVISOR_BIN_DIR is replaced in place with the pinned release, its
-# registration unchanged; one installed some other way is left to its owner.
+# A registered runsc below the release floor (GVISOR_MIN_RELEASE, GVISOR_KNOWN_BAD):
+# the runsc this installer put in GVISOR_BIN_DIR is replaced in place with the
+# pinned release, its registration unchanged; one installed some other way is left
+# to its owner, and gvisor_engines_gate then refuses to turn coding engines on.
 refresh_gvisor() { # args: runtimes_json sudo_prefix("" | sudo) privilege(root|sudo|none)
-  local runtimes="$1" sudo="$2" privilege="$3" path release
-  local why="older runsc cannot start a sandbox with a disk write bound (SANDBOX_DATA_DEVICE) under Docker's systemd cgroup driver"
+  local runtimes="$1" sudo="$2" privilege="$3" path release verdict
   path="$(runsc_runtime_path "$runtimes")"
   [[ -n "$path" ]] || path="$(command -v runsc || true)"
   [[ -n "$path" ]] || return 0
   release="$(runsc_release "$path")"
-  if [[ -n "$release" ]] && (( 10#$release >= GVISOR_MIN_RELEASE )); then return 0; fi
+  verdict="$(gvisor_release_verdict "$release")"
+  [[ "$verdict" == ok ]] && return 0
   if [[ "$path" != "${GVISOR_BIN_DIR%/}/runsc" ]]; then
-    warn "Docker's runsc (${path}) is release ${release:-unknown}; gVisor ${GVISOR_MIN_RELEASE} or later is needed: ${why}. It was not installed by this script, so it is left as is: upgrade it, then re-run ./install.sh."
+    warn "Docker's runsc (${path}): gVisor ${release:-of an unknown release} $(gvisor_release_problem "$verdict"). It was not installed by this script, so it is left as is: upgrade it (GVISOR.md), then re-run ./install.sh."
     return 1
   fi
   if [[ "$privilege" == "none" ]]; then
-    warn "runsc in ${GVISOR_BIN_DIR} is release ${release:-unknown}; gVisor ${GVISOR_MIN_RELEASE} or later is needed: ${why}. Re-run ./install.sh with sudo to upgrade it."
+    warn "runsc in ${GVISOR_BIN_DIR}: gVisor ${release:-of an unknown release} $(gvisor_release_problem "$verdict"). Re-run ./install.sh with sudo to upgrade it."
     return 1
   fi
   info "Upgrading gVisor ${release:-of an unknown release} in ${GVISOR_BIN_DIR} to ${GVISOR_RELEASE}..."
   fetch_gvisor "$ARCH" "$sudo" || return 1
   success "gVisor upgraded to ${GVISOR_RELEASE}; new sandboxes run on it."
+}
+
+# The release of the runsc Docker runs, as YYYYMMDD.N (empty when it cannot be
+# read), into GVISOR_RUNSC_RELEASE and exported as GVISOR_RELEASE_ENV for the
+# sandbox broker: Docker does not report a runtime's version, so this is how the
+# run-time engine floor learns it. Read whenever the daemon registers runsc, not
+# only when this run installs or checks it: the broker offers a registered runsc
+# even when --skip-gvisor skipped the installer's own steps.
+# persist_gvisor_release writes it to .env once the run goes on.
+record_gvisor_release() {
+  local runtimes path
+  GVISOR_RUNSC_RELEASE=""
+  GVISOR_RUNSC_REGISTERED=false
+  runtimes="$(docker info --format '{{json .Runtimes}}' 2>/dev/null || true)"
+  if [[ "$runtimes" == *'"runsc"'* ]]; then
+    GVISOR_RUNSC_REGISTERED=true
+    path="$(runsc_runtime_path "$runtimes")"
+    [[ -n "$path" ]] || path="$(command -v runsc || true)"
+    [[ -n "$path" ]] && GVISOR_RUNSC_RELEASE="$(runsc_release "$path")"
+  fi
+  printf -v "$GVISOR_RELEASE_ENV" '%s' "$GVISOR_RUNSC_RELEASE"
+  export "${GVISOR_RELEASE_ENV?}"
+}
+
+# A release recorded earlier is cleared once runsc is gone, so .env never keeps
+# one the daemon no longer runs.
+persist_gvisor_release() {
+  if ${GVISOR_RUNSC_REGISTERED:-false} || [[ -n "$(get_existing_val "$GVISOR_RELEASE_ENV" "")" ]]; then
+    persist_env_var "$GVISOR_RELEASE_ENV" "$GVISOR_RUNSC_RELEASE"
+  fi
+}
+
+# Whether ensure_gvisor will replace the registered runsc with the pinned
+# release: the installer's own, with root or sudo, gVisor steps not skipped.
+gvisor_upgrades_in_place() {
+  [[ "$(gvisor_choice)" == skip ]] && return 1
+  [[ "$(runsc_runtime_path "$(docker info --format '{{json .Runtimes}}' 2>/dev/null || true)")" == "${GVISOR_BIN_DIR%/}/runsc" ]] \
+    || return 1
+  [[ "$(gvisor_privilege)" != none ]]
+}
+
+# Coding engines on a registered runsc below the release floor are refused here,
+# not only at run time: the run stops before engines are turned on, with what to
+# do. No runsc at all stays a warning (engines_warn_without_gvisor), and the
+# dev/test override (PIPESHUB_ENGINES_WITHOUT_GVISOR=true) lets the run go on.
+gvisor_engines_gate() { # args: engines_wanted(true|false) -> 0 to go on, 1 with GVISOR_GATE_REASON
+  local verdict
+  GVISOR_GATE_REASON=""
+  [[ "$1" == true ]] || return 0
+  ${GVISOR_RUNSC_REGISTERED:-false} || return 0
+  verdict="$(gvisor_release_verdict "${GVISOR_RUNSC_RELEASE:-}")"
+  [[ "$verdict" == ok ]] && return 0
+  if [[ "${PIPESHUB_ENGINES_WITHOUT_GVISOR:-}" == true ]]; then
+    warn "gVisor ${GVISOR_RUNSC_RELEASE:-of an unknown release} $(gvisor_release_problem "$verdict"). PIPESHUB_ENGINES_WITHOUT_GVISOR=true (dev and test only): coding engines run on hardened runc instead."
+    return 0
+  fi
+  GVISOR_GATE_REASON="Docker's gVisor (runsc) ${GVISOR_RUNSC_RELEASE:-of an unknown release} $(gvisor_release_problem "$verdict"). Upgrade runsc to ${GVISOR_MIN_RELEASE} or later (deployment/docker-compose/GVISOR.md) and re-run, or turn coding engines off with ./install.sh --disable-engines"
+  return 1
+}
+
+# Before anything is stopped (the Qdrant walk stops the app): a registered runsc
+# this run will not upgrade, at a release the engine floor refuses, stops the
+# run here, with the running stack untouched. One the installer upgrades in place
+# goes on, and prepare_sandbox_plane gates on the release it upgraded to.
+preflight_gvisor_engines() {
+  case "${SANDBOX_PLAN:-}" in broker|migrate) ;; *) return 0 ;; esac
+  [[ "$(engines_wanted)" == true ]] || return 0
+  record_gvisor_release
+  [[ "$(gvisor_release_verdict "${GVISOR_RUNSC_RELEASE:-}")" == ok ]] && return 0
+  if gvisor_upgrades_in_place; then
+    # The upgrade itself comes after the walk (runsc does not change before a
+    # prompt that can still be declined); its download, the step that can fail,
+    # is done and checked now.
+    download_gvisor "$ARCH" && return 0
+    # The dev/test override goes on without the upgrade, as it does on a runsc the installer does not upgrade.
+    gvisor_engines_gate true && return 0
+    refuse_gvisor_engines "the installer's gVisor needs upgrading to ${GVISOR_RELEASE} and its download failed (see above)" \
+      "Nothing was stopped or changed."
+  fi
+  gvisor_engines_gate true || refuse_gvisor_engines "${GVISOR_GATE_REASON}" "Nothing was stopped or changed."
 }
 
 # Re-registers an installed runsc with its syscall filter, keeping the
@@ -1101,18 +1803,33 @@ harden_gvisor() { # args: runtimes_json sudo_prefix("" | sudo)
   fi
 }
 
+# What this run was asked to do about gVisor: auto, install or skip.
+gvisor_choice() {
+  local choice="${PIPESHUB_GVISOR:-auto}"
+  $FLAG_INSTALL_GVISOR && choice=install
+  $FLAG_SKIP_GVISOR && choice=skip
+  echo "$choice"
+}
+
+# What this run may administer the host with: root, sudo or none.
+gvisor_privilege() {
+  if [[ $EUID -eq 0 ]]; then
+    echo root
+  elif command -v sudo >/dev/null 2>&1 && { sudo -n true 2>/dev/null || ! $FLAG_YES; }; then
+    echo sudo
+  else
+    echo none
+  fi
+}
+
 # Gathers the host facts for gvisor_plan, asks when interactive, installs.
 # Never fails the install: without gVisor sandboxes run on hardened runc.
 ensure_gvisor() { # args: sandbox_on(true|false)
-  local os=other privilege=none sudo="" plan runtimes choice="${PIPESHUB_GVISOR:-auto}"
-  $FLAG_INSTALL_GVISOR && choice=install
-  $FLAG_SKIP_GVISOR && choice=skip
+  local os=other privilege sudo="" plan runtimes choice
+  choice="$(gvisor_choice)"
   if $IS_LINUX; then os=linux; elif $IS_MACOS; then os=darwin; elif $IS_WINDOWS; then os=windows; fi
-  if [[ $EUID -eq 0 ]]; then
-    privilege=root
-  elif command -v sudo >/dev/null 2>&1 && { sudo -n true 2>/dev/null || ! $FLAG_YES; }; then
-    privilege=sudo; sudo=sudo
-  fi
+  privilege="$(gvisor_privilege)"
+  [[ "$privilege" == sudo ]] && sudo=sudo
   runtimes="$(docker info --format '{{json .Runtimes}}' 2>/dev/null || true)"
   plan="$(gvisor_plan "$choice" "$1" "$os" "$IS_WSL" "$ARCH" "$runtimes" \
     "$(docker info --format '{{.OperatingSystem}}' 2>/dev/null || true)" \
@@ -1189,12 +1906,20 @@ sandbox_isolation_label() { # args: plan gvisor_state
   fi
 }
 
+# Whether this run starts coding engines: asked for now, or already on in .env.
+engines_wanted() {
+  if ${ENGINES_REQUESTED:-false} || [[ "$(env_unquoted HARNESS_ENGINE_RUNS)" == true ]]; then echo true; else echo false; fi
+}
+
 # Before the main `up`, with the app image current: gVisor where it applies,
 # then the broker switch for an install still on docker.
 prepare_sandbox_plane() {
   case "${SANDBOX_PLAN:-}" in
     broker|migrate)
       ensure_gvisor true
+      record_gvisor_release
+      gvisor_engines_gate "$(engines_wanted)" || refuse_gvisor_engines "${GVISOR_GATE_REASON}" ""
+      persist_gvisor_release
       if [[ "$SANDBOX_PLAN" == "migrate" ]]; then
         migrate_sandbox_to_broker
       fi
@@ -1315,7 +2040,8 @@ engines_compose_files() {
   done
   (( ${#files[@]} > 0 )) || return 0
   COMPOSE_FILES=("${files[@]}")
-  COMPOSE_FILES_SHOWN="${files[*]}"
+  COMPOSE_FILES_SHOWN="$(printf '%q ' "${files[@]}")"
+  COMPOSE_FILES_SHOWN="${COMPOSE_FILES_SHOWN% }"
 }
 
 engines_compose() { docker compose "${COMPOSE_FILES[@]}" -p "$PROJECT_NAME" --env-file "$ENV_FILE" "$@"; }
@@ -1394,6 +2120,30 @@ engines_env_get() { # args: env key
   printf '%s' "$val"
 }
 
+# A refused release stops the run, but a broker started with another one would go on stamping the sandboxes it
+# starts on this runsc with that release, and adopt them once runsc is upgraded. So a running broker that reports
+# another release is first recreated, on the image it runs, with the refused one, which takes gVisor from engines.
+# A broker whose image predates the release floor (no gvisor-release-floor capability) offers gVisor whatever the
+# release: it is stopped instead.
+refuse_gvisor_engines() { # args: reason tail(what the run left as it was)
+  local image caps
+  engines_service_env sandbox-broker
+  [[ -n "$ENGINES_CID" ]] || die "Coding engines: $1.${2:+ $2}"
+  caps="$(docker inspect --format "{{ index .Config.Labels \"${APP_IMAGE_CAPABILITIES_LABEL}\" }}" "$ENGINES_CID" 2>/dev/null)" || caps=""
+  if [[ ",${caps}," != *",gvisor-release-floor,"* ]]; then
+    engines_compose stop sandbox-broker \
+      || die "Coding engines: $1. The sandbox broker runs an image that does not check the gVisor release and could not be stopped (output above): stop it (docker compose ${COMPOSE_FILES_SHOWN:-} -p ${PROJECT_NAME:-} stop sandbox-broker) until runsc is upgraded."
+    die "Coding engines: $1. Only the sandbox broker was stopped: its image does not check the gVisor release. Code execution and coding engines wait until runsc is upgraded and this installer is run again."
+  fi
+  [[ "$(engines_env_get "$ENGINES_ENV" "$GVISOR_RELEASE_ENV")" != "${GVISOR_RUNSC_RELEASE:-}" ]] || die "Coding engines: $1.${2:+ $2}"
+  persist_gvisor_release
+  image="$(docker inspect --format '{{.Image}}' "$ENGINES_CID" 2>/dev/null)" || image=""
+  if [[ -n "$image" ]] && PIPESHUB_APP_PINNED="$image" engines_compose up -d --no-deps sandbox-broker; then
+    die "Coding engines: $1. Only the sandbox broker was restarted, with ${GVISOR_RELEASE_ENV}=${GVISOR_RUNSC_RELEASE:-}, so it starts no engine on that gVisor."
+  fi
+  die "Coding engines: $1. The sandbox broker still reports another gVisor release and could not be restarted (output above): stop it (docker compose ${COMPOSE_FILES_SHOWN:-} -p ${PROJECT_NAME:-} stop sandbox-broker) until runsc is upgraded."
+}
+
 # Whether SERVICE's running container was started with KEY at another value than VALUE (a missing KEY reads as empty).
 # Not running: nothing to recreate. A failed lookup stops the run (engines_service_env).
 engines_env_differs() { # args: service key value
@@ -1407,9 +2157,14 @@ engines_env_differs() { # args: service key value
 # fails) restarts the app the way .env now says, with coding engines explicitly off, so an app still running as
 # SANDBOX_MODE=docker does not lose code execution. A successful run clears the trap first.
 engines_recover_after_move() {
-  local status=$?
+  local status=$? steps
   trap - EXIT
   (( status == 0 )) && exit 0
+  # After a save that could not be put back, .env may be partial: neither saved over the copy nor started from.
+  if steps="$(env_copy_left "run ./install.sh --upgrade (or --disable-engines) again")"; then
+    error "$steps"
+    exit "$status"
+  fi
   warn "Code execution has moved to the sandbox broker (SANDBOX_MODE=broker in ${ENV_FILE}); restarting the app that way, with coding engines off..."
   # Written and exported: Compose prefers an exported value to .env, and .env may not name the key yet.
   engines_set_env HARNESS_ENGINE_RUNS false
@@ -2168,7 +2923,7 @@ resolve_project_name() {
   fi
   local from_env=""
   if [[ -f "${ENV_FILE:-}" ]]; then
-    from_env="$(get_existing_val COMPOSE_PROJECT_NAME "")"
+    from_env="$(env_unquoted COMPOSE_PROJECT_NAME)"
   fi
   if [[ -n "$from_env" ]]; then
     printf '%s' "$from_env"
@@ -2227,6 +2982,106 @@ port_owned_by_project() {
 volume_exists() {
   # an exact lookup, not `volume ls | grep -q`: under pipefail grep's early exit can SIGPIPE docker and read as "absent"
   docker volume inspect "$1" >/dev/null 2>&1
+}
+
+# The project's mongodb container ids, one per line.
+mongo_container_ids() {
+  docker ps -aq \
+    --filter "label=com.docker.compose.project=${PROJECT_NAME}" \
+    --filter "label=com.docker.compose.service=mongodb" 2>/dev/null
+}
+
+MONGO_PROBE_WAIT_SECS=60
+
+mongo_probe_name() { printf '%s-mongodb-rs-migrate' "$PROJECT_NAME"; }
+
+stop_mongo_probe() {
+  docker stop -t 60 "$(mongo_probe_name)" >/dev/null 2>&1 || true
+  docker rm -f "$(mongo_probe_name)" >/dev/null 2>&1 || true
+}
+
+# Opens the data volume with a throwaway mongod that has no --auth and listens
+# only on its own loopback, so reading it needs neither credentials nor a port.
+start_mongo_probe() {
+  local volume="$1" image="$2" probe i
+  probe="$(mongo_probe_name)"
+  stop_mongo_probe
+  docker run -d --name "$probe" -v "${volume}:/data/db" \
+    -e "GLIBC_TUNABLES=${MONGO_GLIBC_TUNABLES:-glibc.pthread.rseq=0}" \
+    "$image" mongod --bind_ip 127.0.0.1 --wiredTigerCacheSizeGB 0.25 >/dev/null || return 1
+  for (( i = 0; i < MONGO_PROBE_WAIT_SECS; i++ )); do
+    if docker exec "$probe" mongosh --quiet --eval 'quit(db.adminCommand({ping: 1}).ok ? 0 : 1)' >/dev/null 2>&1; then
+      return 0
+    fi
+    [[ "$(docker inspect -f '{{.State.Running}}' "$probe" 2>/dev/null)" == "true" ]] || return 1
+    sleep 1
+  done
+  return 1
+}
+
+# How many users named $2 MongoDB container $1 holds in admin (it must run without --auth).
+mongo_user_count() {
+  docker exec -e PXH_MONGO_USER="$2" "$1" mongosh --quiet --eval \
+    'print(db.getSiblingDB("admin").system.users.countDocuments({user: process.env.PXH_MONGO_USER, db: "admin"}))' 2>/dev/null
+}
+
+# What this project's MongoDB volume says about its root user while .env has no MONGO_PASSWORD; prints none, user,
+# unreadable or unchecked. The hardened profile's MongoDB refuses to start with a user and no password, and no password
+# can be made for a user that exists. Asked of a running mongodb container of this project (without a password it runs
+# without --auth; one started with a password has its root user, and refuses the anonymous count), else of a throwaway
+# mongod on the volume, never both: a running mongod holds the volume. --print-env-only starts no container, so with
+# none running it answers unchecked: ensure_mongo_root_user checks at launch. Writes nothing.
+mongo_root_user_state() {
+  local volume="${PROJECT_NAME}_mongodb_data" user id image count=""
+  user="$(env_unquoted MONGO_USERNAME admin)"
+  if [[ -n "$(env_unquoted MONGO_PASSWORD)" || -n "${MONGO_URI:-}" ]] || ! volume_exists "$volume"; then
+    echo none; return 0
+  fi
+  id="$(docker ps -q --filter "label=com.docker.compose.project=${PROJECT_NAME}" \
+    --filter "label=com.docker.compose.service=mongodb" 2>/dev/null | head -1)"
+  if [[ -n "$id" ]]; then
+    count="$(mongo_user_count "$id" "$user")" || count=""
+    # The value is only tested, never printed: a non-empty root password means the volume holds the root user.
+    if [[ ! "$count" =~ ^[0-9]+$ ]] && docker inspect --format '{{range .Config.Env}}{{println .}}{{end}}' "$id" 2>/dev/null \
+         | grep -q '^MONGO_INITDB_ROOT_PASSWORD=.'; then
+      echo user; return 0
+    fi
+  elif ${FLAG_PRINT_ENV_ONLY:-false}; then
+    echo unchecked; return 0
+  else
+    image="$(docker compose "${COMPOSE_FILES[@]}" -p "$PROJECT_NAME" --env-file "$ENV_FILE" config --images mongodb 2>/dev/null | head -1)"
+    if [[ -n "$image" ]] && start_mongo_probe "$volume" "$image"; then
+      count="$(mongo_user_count "$(mongo_probe_name)" "$user")" || count=""
+    fi
+    stop_mongo_probe
+  fi
+  if [[ ! "$count" =~ ^[0-9]+$ ]]; then echo unreadable
+  elif (( count > 0 )); then echo user
+  else echo none
+  fi
+}
+
+# Whether MongoDB's start refuses an empty password, as the compose entrypoint decides it: on the hardened profile
+# unless STORE_AUTH_CHECK=warn. With warn it starts without authentication, so the installer warns and goes on too.
+mongo_auth_enforced() { # args: hardened(true|false)
+  local check
+  check="$(printf '%s' "$(env_unquoted STORE_AUTH_CHECK)" | tr '[:upper:]' '[:lower:]' | tr -d '[:space:]')"
+  [[ "$1" == true && "$check" != warn ]]
+}
+
+# Whether the bundled MongoDB would refuse to start for want of a password: it is enforced, .env has no MONGO_PASSWORD
+# (read as Compose reads it), and no external MONGO_URI replaces it.
+mongo_password_missing() {
+  [[ -z "$(env_unquoted MONGO_PASSWORD)" && -z "${MONGO_URI:-}" ]] && mongo_auth_enforced "${PIPESHUB_HARDENED:-false}"
+}
+
+# A MongoDB volume's first start creates its root user from MONGO_PASSWORD, so one without a volume yet needs only a
+# password in .env: generated as the wizard does, never shown.
+generate_mongo_password() {
+  MONGO_PASSWORD="$(gen_secret 16)"
+  export MONGO_PASSWORD
+  persist_env_var MONGO_PASSWORD "$MONGO_PASSWORD"
+  info "Generated MONGO_PASSWORD in ${ENV_FILE}: the new MongoDB volume creates its root user with it."
 }
 
 # Check if a TCP port is bound on localhost.
@@ -2430,6 +3285,28 @@ if $FLAG_DOCTOR; then
   exit "$_doctor_rc"
 fi
 
+# Every profile of the Compose files: --stop and --uninstall enable them all, or a service of a profile left out (the
+# bundled model server, the sandbox broker, web search) keeps running and holding its memory, since Compose skips a
+# disabled profile's services in `down` and in orphan removal. installer_test.sh checks it against the files.
+ALL_COMPOSE_PROFILES="graph-arango,graph-neo4j,kv-etcd,broker-kafka,sandbox,sandbox-broker,postgres,postgres-migrate,postgres-metrics,search-searxng,fetch-crawl4ai,local-ai,otel"
+
+# The one-click upgrade's host helper (scripts/pipeshub-updater.sh): it runs ./install.sh --upgrade when an admin
+# asks from the update notice. Set up after a healthy start; taken away when UPDATE_CHECK or PIPESHUB_UPDATE_HELPER
+# is off, and on --uninstall. Never fails the run: without it the notice shows the upgrade command instead.
+update_helper() { # args: [--remove | --remove-if-off] (default: set it up, or remove it when it is turned off)
+  local helper="${SCRIPT_DIR}/scripts/pipeshub-updater.sh" mode="${1:---install}" v
+  [[ -f "$helper" ]] || return 0
+  for v in "${PIPESHUB_UPDATE_HELPER:-}" "${UPDATE_CHECK:-$(_unquote "$(_saved_env_val UPDATE_CHECK)")}"; do
+    case "$(printf '%s' "$v" | tr '[:upper:]' '[:lower:]')" in off|false|0|no|disabled) mode=--remove ;; esac
+  done
+  [[ "$mode" != --remove-if-off ]] || return 0
+  if [[ "$mode" == --install ]]; then
+    bash "$helper" --install || warn "One-click upgrades could not be set up; the update notice shows the upgrade command instead."
+  else
+    bash "$helper" --remove >/dev/null 2>&1 || true
+  fi
+}
+
 if $FLAG_STOP; then
   header "Stopping PipesHub"
   if [[ -f "$ENV_FILE" ]]; then set -a; . "$ENV_FILE"; set +a; fi
@@ -2441,8 +3318,9 @@ if $FLAG_STOP; then
   # profile stays attached to the network and blocks its removal
   # ("Resource is still in use"). --remove-orphans clears containers left by a
   # previously-active profile too.
-  export COMPOSE_PROFILES="graph-arango,graph-neo4j,kv-etcd,broker-kafka,sandbox,postgres,postgres-migrate,postgres-metrics"
+  export COMPOSE_PROFILES="$ALL_COMPOSE_PROFILES"
   docker compose "${COMPOSE_FILES[@]}" -p "$PROJECT_NAME" down --remove-orphans
+  update_helper --remove-if-off
   success "PipesHub stopped (project ${PROJECT_NAME}). Data volumes are preserved."
   info "To start again: ./install.sh"
   exit 0
@@ -2459,12 +3337,18 @@ if $FLAG_UNINSTALL; then
   if [[ -f "$ENV_FILE" ]]; then set -a; . "$ENV_FILE"; set +a; fi
   PROJECT_NAME="$(resolve_project_name)"
   require_valid_project_name "$PROJECT_NAME"
+  # A one-click upgrade still running would start the stack again once this has removed it. Holding the helper's lock
+  # for this run also keeps one from starting meanwhile.
+  if [[ -f "${SCRIPT_DIR}/scripts/pipeshub-updater.sh" ]] && ! bash "${SCRIPT_DIR}/scripts/pipeshub-updater.sh" --hold "$$"; then
+    die "A one-click upgrade is running (see .pipeshub-upgrade.log); uninstall once it has finished. Nothing was changed."
+  fi
+  update_helper --remove
   # Enable ALL profiles so down -v includes every profile-gated service's
   # volume (ArangoDB, Neo4j, etcd, Kafka/Zookeeper) regardless of which
   # profile was active for this deployment.  Without this, volumes from a
   # previously-used profile (e.g. arango_data after switching to neo4j) would
   # be silently left behind.
-  export COMPOSE_PROFILES="graph-arango,graph-neo4j,kv-etcd,broker-kafka,sandbox,postgres,postgres-migrate,postgres-metrics"
+  export COMPOSE_PROFILES="$ALL_COMPOSE_PROFILES"
   # `down -v` with the postgres profile would delete the database with everything else: keep it unless asked.
   _keep_pg=false
   _pg_vol=""
@@ -2718,13 +3602,9 @@ apply_requested_tag() {
   info "Image tag: ${IMAGE_TAG:-latest} -> ${requested}"
   IMAGE_TAG="$requested"
 
-  # Persist it so a later plain --upgrade, or a direct `docker compose up`,
-  # agrees with what is actually running.
-  if grep -qE '^IMAGE_TAG=' "$ENV_FILE"; then
-    sed -i.bak -E "s|^IMAGE_TAG=.*|IMAGE_TAG=${IMAGE_TAG}|" "$ENV_FILE" && rm -f "${ENV_FILE}.bak"
-  else
-    printf 'IMAGE_TAG=%s\n' "$IMAGE_TAG" >>"$ENV_FILE"
-  fi
+  # Saved with the image source (persist_requested_image_source), once the run can no longer be refused, so a later
+  # plain --upgrade, or a direct `docker compose up`, agrees with what is actually running.
+  _REQUESTED_SOURCE_VARS+=("IMAGE_TAG=$IMAGE_TAG")
 
   # Move the sandbox image to the new tag only when it is the default
   # pipeshubai image tracking IMAGE_TAG. A value pointing anywhere else — an
@@ -2734,9 +3614,90 @@ apply_requested_tag() {
   if [[ "${SANDBOX_DOCKER_IMAGE:-}" == pipeshubai/pipeshub-sandbox:* ]]; then
     SANDBOX_DOCKER_IMAGE="pipeshubai/pipeshub-sandbox:${IMAGE_TAG}"
     if grep -qE '^SANDBOX_DOCKER_IMAGE=' "$ENV_FILE"; then
-      sed -i.bak -E "s|^SANDBOX_DOCKER_IMAGE=.*|SANDBOX_DOCKER_IMAGE=${SANDBOX_DOCKER_IMAGE}|" "$ENV_FILE" && rm -f "${ENV_FILE}.bak"
+      _REQUESTED_SOURCE_VARS+=("SANDBOX_DOCKER_IMAGE=$SANDBOX_DOCKER_IMAGE")
     fi
   fi
+  export_requested_image_source
+}
+
+# --build and PIPESHUB_IMAGE_SOURCE are likewise read only inside the wizard. Without this, `--upgrade --build` sources
+# the old IMAGE_SOURCE (or none, which means prebuilt) back out of .env, then pulls and starts the release image
+# instead of building the checkout it was asked to build.
+_REQUESTED_SOURCE_VARS=()
+apply_requested_image_source() {
+  local requested=""
+  if $FLAG_BUILD || [[ "${PIPESHUB_IMAGE_SOURCE:-}" == local ]]; then
+    requested=local
+  elif [[ "${PIPESHUB_IMAGE_SOURCE:-}" == prebuilt ]]; then
+    requested=prebuilt
+  fi
+  [[ -n "$requested" && "$requested" != "${IMAGE_SOURCE:-prebuilt}" ]] || return 0
+  # The engine steps alone never start the app on another image, so the switch would only be saved for a later run.
+  if $ENGINES_ONLY; then
+    die "Switching the image source (--build or PIPESHUB_IMAGE_SOURCE) needs a run that starts the app. Add --upgrade to this command to switch it and change the engines in one run."
+  fi
+  if [[ "$requested" == local && ! -f "${SCRIPT_DIR}/../../Dockerfile" ]]; then
+    die "Dockerfile not found at ${SCRIPT_DIR}/../../Dockerfile. Run install.sh from deployment/docker-compose/ inside the repository."
+  fi
+  # A local build is tagged "local", which no registry has: pulling it would fail and start the cached build again.
+  # Only --upgrade applies --version to a reused .env, so elsewhere the saved tag is the one that would be pulled.
+  local tag="${IMAGE_TAG:-}"
+  if $FLAG_UPGRADE; then tag="${CLI_VERSION:-${PIPESHUB_VERSION:-$tag}}"; fi
+  if [[ "$requested" == prebuilt && "$tag" == local ]]; then
+    die "This install's image tag is \"local\", which only a build makes. Pass --upgrade --version with the release to pull, e.g. --upgrade --version latest."
+  fi
+  info "Image source: ${IMAGE_SOURCE:-prebuilt} -> ${requested}"
+  _REQUESTED_SOURCE_VARS=("IMAGE_SOURCE=$requested")
+  if [[ "$requested" == local ]]; then
+    # A build has no digest to pin; Compose tags it with the service's image, where a digest is a tag Docker refuses.
+    _REQUESTED_SOURCE_VARS+=(PIPESHUB_APP_PINNED= PIPESHUB_SANDBOX_PINNED=)
+    # Compose also tags the build with IMAGE_TAG, so on a release tag it would overwrite the pulled release image, which
+    # a later switch back to prebuilt falls back to when its pull fails. A first --build tags "local" for the same reason.
+    if ! $FLAG_UPGRADE || [[ -z "${CLI_VERSION:-${PIPESHUB_VERSION:-}}" ]]; then
+      _REQUESTED_SOURCE_VARS+=(IMAGE_TAG=local)
+      if [[ "${SANDBOX_DOCKER_IMAGE:-}" == pipeshubai/pipeshub-sandbox:* ]]; then
+        _REQUESTED_SOURCE_VARS+=(SANDBOX_DOCKER_IMAGE=pipeshubai/pipeshub-sandbox:local)
+      fi
+    fi
+  fi
+  export_requested_image_source
+}
+
+# PIPESHUB_IMAGE given to a run that reuses .env: re-reading .env would hand Compose the saved repository while the
+# image checks use the new one (APP_IMAGE_REPO), so it is re-applied and saved with the image source, like a new tag.
+# After apply_requested_image_source, which starts the list afresh.
+apply_requested_image_repo() {
+  local saved
+  # Given none, the repository is the one `. .env` just read and expanded, as Compose reads it.
+  [[ -n "$_ASKED_IMAGE" ]] || APP_IMAGE_REPO="${PIPESHUB_IMAGE:-$DEFAULT_APP_IMAGE_REPO}"
+  # A saved line (an `export` one too) counts as `. .env`, just run, expanded it: what Compose runs. No line, or an
+  # empty one, is the default repository (the installer writes the line only for another one), not a change from it.
+  saved="$DEFAULT_APP_IMAGE_REPO"
+  [[ -z "$(env_unquoted PIPESHUB_IMAGE "")" ]] || saved="${PIPESHUB_IMAGE:-$DEFAULT_APP_IMAGE_REPO}"
+  [[ -n "$_ASKED_IMAGE" && "$_ASKED_IMAGE" != "$saved" ]] || return 0
+  # The engine steps alone restart the app and exit before the save, so the new repository would run without being saved.
+  if $ENGINES_ONLY; then
+    die "Changing the app image (PIPESHUB_IMAGE) needs a run that starts the app. Add --upgrade to this command to change it and the engines in one run."
+  fi
+  info "Image repository: ${saved} -> ${_ASKED_IMAGE}"
+  # The pin names a digest in the old repository, and Compose prefers it to PIPESHUB_IMAGE. A launch that pins the new
+  # repository's digest drops this entry (pin_release_images), so the save keeps that digest.
+  _REQUESTED_SOURCE_VARS+=("PIPESHUB_IMAGE=$_ASKED_IMAGE" PIPESHUB_APP_PINNED=)
+  export_requested_image_source
+}
+
+# Re-applied after every re-read of .env, which still holds the old values until the save below.
+export_requested_image_source() {
+  local kv
+  for kv in ${_REQUESTED_SOURCE_VARS[@]+"${_REQUESTED_SOURCE_VARS[@]}"}; do export "${kv%%=*}=${kv#*=}"; done
+}
+
+# Saved only once the run can no longer be refused or declined (the launch question, Qdrant's backup prompt,
+# MongoDB's checks), so a stopped run leaves .env as it was, and a later plain --upgrade does what this run did.
+persist_requested_image_source() {
+  local kv
+  for kv in ${_REQUESTED_SOURCE_VARS[@]+"${_REQUESTED_SOURCE_VARS[@]}"}; do persist_env_var "${kv%%=*}" "${kv#*=}"; done
+  _REQUESTED_SOURCE_VARS=()
 }
 
 # --upgrade always reuses the existing .env. --rotate-signing-secrets does too
@@ -2749,6 +3710,9 @@ if $FLAG_UPGRADE; then
   info "Upgrade mode — reusing existing .env."
   set -a; . "$ENV_FILE"; set +a
   SKIP_WIZARD=true
+  # Before the engine check, which reads the capabilities of the image this run will start.
+  apply_requested_image_source
+  apply_requested_image_repo
   if $FLAG_ENABLE_ENGINES; then engines_check_upgrade; fi
   apply_requested_tag
 elif $ENV_EXISTS && ! $FLAG_RECONFIGURE && ! $INSTALL_SEPARATE; then
@@ -2758,6 +3722,8 @@ elif $ENV_EXISTS && ! $FLAG_RECONFIGURE && ! $INSTALL_SEPARATE; then
   info "Existing .env found — reusing. Pass --reconfigure to overwrite."
   set -a; . "$ENV_FILE"; set +a
   SKIP_WIZARD=true
+  apply_requested_image_source
+  apply_requested_image_repo
 else
   SKIP_WIZARD=false
   if $INSTALL_SEPARATE && $ENV_EXISTS; then
@@ -2841,6 +3807,8 @@ if $ENGINES_ONLY; then
   _engines_proxy_has_token=false
   [[ -n "$(engines_env_get "$ENGINES_ENV" DOCKER_PROXY_TOKEN)" ]] && _engines_proxy_has_token=true
   engines_service_env sandbox-broker
+  _engines_broker_env="$ENGINES_ENV"
+  _engines_broker_cid="$ENGINES_CID"
   _engines_broker_registry_differs=false
   [[ -n "$ENGINES_CID" && "$(engines_env_get "$ENGINES_ENV" HARNESS_ENGINE_IMAGE_REGISTRY)" != "${HARNESS_ENGINE_IMAGE_REGISTRY:-}" ]] \
     && _engines_broker_registry_differs=true
@@ -2850,10 +3818,18 @@ if $ENGINES_ONLY; then
     [[ -n "$ENGINES_CID" ]] || _engines_plane_down=true
   done
 
+  # Before any image is built: a runsc below the release floor stops the run with
+  # nothing changed.
+  ensure_gvisor true
+  record_gvisor_release
+  gvisor_engines_gate true || refuse_gvisor_engines "${GVISOR_GATE_REASON}" "Coding engines stay as they were."
+
   engines_ensure_images || die "Coding engines: ${ENGINES_FAIL}. No setting was changed."
   if [[ -n "$ENGINES_BUILT" ]]; then success "Built ${ENGINES_BUILT}."; fi
-
-  ensure_gvisor true
+  # The broker reports the release it was started with: a recorded release it does not have restarts it below.
+  _engines_broker_release_differs=false
+  [[ -n "$_engines_broker_cid" && "$(engines_env_get "$_engines_broker_env" "$GVISOR_RELEASE_ENV")" != "${GVISOR_RUNSC_RELEASE:-}" ]] \
+    && _engines_broker_release_differs=true
 
   _engines_plane_changed=false
   _engines_broker_started=false
@@ -2902,13 +3878,19 @@ if $ENGINES_ONLY; then
   # The broker allows only the engine image names the worker asks for, and each reads HARNESS_ENGINE_IMAGE_REGISTRY when
   # it starts: a changed value restarts the broker here and the app below.
   # A proxy restart above is not a broker restart: only a broker this run started already has this registry.
-  if $_engines_broker_registry_differs && ! $_engines_broker_started; then
-    info "Restarting the sandbox broker with this HARNESS_ENGINE_IMAGE_REGISTRY..."
+  if { $_engines_broker_registry_differs || $_engines_broker_release_differs; } && ! $_engines_broker_started; then
+    if $_engines_broker_registry_differs; then
+      info "Restarting the sandbox broker with this HARNESS_ENGINE_IMAGE_REGISTRY..."
+    else
+      info "Restarting the sandbox broker with the gVisor release Docker runs (${GVISOR_RELEASE_ENV}=${GVISOR_RUNSC_RELEASE:-})..."
+    fi
     engines_compose up -d --no-deps sandbox-broker || die "$_engines_broker_line"
     wait_service_healthy sandbox-broker "$SANDBOX_BROKER_WAIT_SECS" || die "$_engines_broker_line"
     _engines_plane_changed=true
   fi
 
+  # Exported above, so Compose already started the broker with it; .env keeps it for later runs.
+  persist_gvisor_release
   engines_set_env HARNESS_ENGINE_RUNS true
   engines_set_env PIPESHUB_ENGINES on
 
@@ -3150,8 +4132,8 @@ if ! ${SKIP_WIZARD:-false}; then
   [[ "$BROKER"    == "kafka" ]] && PROFILES+=("broker-kafka")
   # Code execution. --reconfigure keeps an explicit choice; docker stays docker
   # so the launch below moves it to the broker only once the broker is healthy.
-  SANDBOX_MODE="$(get_existing_val SANDBOX_MODE "")"
-  SANDBOX_DATA_DEVICE="$(get_existing_val SANDBOX_DATA_DEVICE "$(sandbox_data_device)")"
+  SANDBOX_MODE="$(env_unquoted SANDBOX_MODE)"
+  SANDBOX_DATA_DEVICE="$(existing_or_new SANDBOX_DATA_DEVICE "$(sandbox_data_device)")"
   if [[ "$DEPLOY_TYPE" == "eval" ]]; then
     SANDBOX_MODE=""
   else
@@ -3226,7 +4208,7 @@ if ! ${SKIP_WIZARD:-false}; then
   elif $FLAG_RECONFIGURE && $ENV_EXISTS && ! ${INSTALL_SEPARATE:-false}; then
     # Keep the port this stack already publishes; the scan below would
     # otherwise treat our own listener as busy and walk to DESIRED+1.
-    DESIRED_PORT="$(get_existing_val APP_PORT "$DEFAULT_APP_PORT")"
+    DESIRED_PORT="$(env_unquoted APP_PORT "$DEFAULT_APP_PORT")"
   else
     DESIRED_PORT="$DEFAULT_APP_PORT"
   fi
@@ -3260,30 +4242,34 @@ if ! ${SKIP_WIZARD:-false}; then
   # Preserve any secrets that already exist in .env so that --reconfigure does
   # not rotate credentials for already-initialised database volumes.
   SECRET_KEY="$(get_existing_val SECRET_KEY "$(gen_secret 32)")"
-  SECRET_KEY_PREVIOUS="$(get_existing_val SECRET_KEY_PREVIOUS "")"
+  SECRET_KEY_PREVIOUS="$(existing_or_new SECRET_KEY_PREVIOUS "")"
   # SEC-D-05: a hardened install moves a weak key to SECRET_KEY_PREVIOUS (still read) and generates a new one.
   secure_secret_key "$PIPESHUB_HARDENED" || true
   # ADR-KEY-02 (SEC-D-03): the egress proxy's and the sandbox broker's own keys. They never hold SECRET_KEY.
-  EGRESS_PROXY_COMPONENT_KEY="$(get_existing_val EGRESS_PROXY_COMPONENT_KEY "$(gen_secret 32)")"
-  SANDBOX_BROKER_COMPONENT_KEY="$(get_existing_val SANDBOX_BROKER_COMPONENT_KEY "$(gen_secret 32)")"
+  EGRESS_PROXY_COMPONENT_KEY="$(existing_or_new EGRESS_PROXY_COMPONENT_KEY "$(gen_secret 32)")"
+  SANDBOX_BROKER_COMPONENT_KEY="$(existing_or_new SANDBOX_BROKER_COMPONENT_KEY "$(gen_secret 32)")"
   # The app's credential at the Docker API proxy (SEC-A-04), shared by the app and the proxy only, and held only in
   # docker mode: on the broker the proxy admits the app to nothing.
   if [[ "$SANDBOX_MODE" == docker ]]; then
-    DOCKER_PROXY_TOKEN="$(get_existing_val DOCKER_PROXY_TOKEN "$(gen_secret 32)")"
+    DOCKER_PROXY_TOKEN="$(existing_or_new DOCKER_PROXY_TOKEN "$(gen_secret 32)")"
   else
     DOCKER_PROXY_TOKEN=""
   fi
   # The sandbox broker's credential at the same proxy (R38IDENT-FU-1): the broker holds no Docker socket.
-  DOCKER_PROXY_BROKER_TOKEN="$(get_existing_val DOCKER_PROXY_BROKER_TOKEN "$(gen_secret 32)")"
+  DOCKER_PROXY_BROKER_TOKEN="$(existing_or_new DOCKER_PROXY_BROKER_TOKEN "$(gen_secret 32)")"
   # Kept across --reconfigure so a previous --rotate-signing-secrets id is not
   # dropped. A new rotate run overwrites it after the wizard writes .env.
   ROTATE_SIGNING_SECRETS="$(get_existing_val ROTATE_SIGNING_SECRETS "")"
   MONGO_USERNAME="$(get_existing_val MONGO_USERNAME "admin")"
-  MONGO_PASSWORD="$(get_existing_val MONGO_PASSWORD "$(gen_secret 16)")"
-  REDIS_PASSWORD="$(get_existing_val REDIS_PASSWORD "$(gen_secret 16)")"
-  QDRANT_API_KEY="$(get_existing_val QDRANT_API_KEY "$(gen_secret 20)")"
+  # MongoDB keeps its root user on its volume: there an empty password is left to ensure_mongo_root_user, which adds
+  # the user and writes its password. A new one here would not match the volume.
+  _mongo_pw_new="$(gen_secret 16)"
+  volume_exists "${PROJECT_NAME}_mongodb_data" && _mongo_pw_new=""
+  MONGO_PASSWORD="$(existing_or_new MONGO_PASSWORD "$_mongo_pw_new")"
+  REDIS_PASSWORD="$(existing_or_new REDIS_PASSWORD "$(gen_secret 16)")"
+  QDRANT_API_KEY="$(existing_or_new QDRANT_API_KEY "$(gen_secret 20)")"
   # Generated whatever the broker: Compose refuses to render without it (SEC-D-06), even with the Kafka profile off.
-  KAFKA_PASSWORD="$(get_existing_val KAFKA_PASSWORD "$(gen_secret 24)")"
+  KAFKA_PASSWORD="$(existing_or_new KAFKA_PASSWORD "$(gen_secret 24)")"
   # PostgreSQL profile (opt-in): kept across --reconfigure like the other credentials.
   PG_MAJOR="$(get_existing_val PG_MAJOR "18")"
   for _pg in ADMIN NODE CONNECTORS INDEXING QUERY KV JOBS MIGRATE BACKUP MONITOR; do
@@ -3315,6 +4301,7 @@ if ! ${SKIP_WIZARD:-false}; then
   QDRANT_MEMORY_RESERVATION="$(get_existing_val QDRANT_MEMORY_RESERVATION "${QDRANT_MEMORY_RESERVATION:-}")"
   PG_MEMORY_LIMIT="$(get_existing_val PG_MEMORY_LIMIT "${PG_MEMORY_LIMIT:-}")"
   PG_SHARED_BUFFERS="$(get_existing_val PG_SHARED_BUFFERS "${PG_SHARED_BUFFERS:-}")"
+  PG_EFFECTIVE_CACHE_SIZE="$(get_existing_val PG_EFFECTIVE_CACHE_SIZE "${PG_EFFECTIVE_CACHE_SIZE:-}")"
   PG_SHM="$(get_existing_val PG_SHM "${PG_SHM:-}")"
   # Qdrant's memory limit decides search speed once the index grows
   # (docs/deployment/vector-db-sizing.md); keep an operator's value.
@@ -3327,6 +4314,23 @@ if ! ${SKIP_WIZARD:-false}; then
   # Same for the private-address switch: dropping it on --reconfigure would let AI
   # model endpoints reach internal addresses again without anyone noticing.
   PIPESHUB_BLOCK_PRIVATE_ADDRESSES="$(get_existing_val PIPESHUB_BLOCK_PRIVATE_ADDRESSES "${PIPESHUB_BLOCK_PRIVATE_ADDRESSES:-}")"
+  # And for the page-fetch proxy switch: dropping it would send pages the assistant reads
+  # straight out again, past a proxy that still sees the model and search traffic.
+  PIPESHUB_WEB_FETCH_VIA_PROXY="$(get_existing_val PIPESHUB_WEB_FETCH_VIA_PROXY "${PIPESHUB_WEB_FETCH_VIA_PROXY:-}")"
+
+  # And every Private AI mode setting --ai-mode wrote or the admin set since: the mode and its switch, the model
+  # server's URL, key, key file, group and size, and the embedder the stored vectors were indexed with (changing it
+  # means re-indexing). Saved values only, so that changing the mode takes --ai-mode; apply_ai_mode applies it again.
+  AI_MODE_ENV_LINES=""
+  for _k in PIPESHUB_AI_MODE PIPESHUB_PRIVATE_AI_MODES PIPESHUB_LOCAL_LLM_URL LOCAL_LLM_API_KEY LOCAL_LLM_API_KEY_FILE \
+            LOCAL_LLM_GID LOCAL_LLM_MODEL_FILE LOCAL_LLM_MODELS_DIR LOCAL_LLM_SLOTS LOCAL_LLM_CTX LOCAL_LLM_THREADS \
+            LOCAL_LLM_MEMORY_LIMIT EMBEDDING_SERVER_RUNTIME EMBEDDING_SERVER_MAX_SEQ_LENGTH EMBEDDING_SERVER_RERANK_THREADS \
+            EMBEDDING_SERVER_THREADS; do
+    if [[ -f "$ENV_FILE" ]] && grep -qE "^${_k}=" "$ENV_FILE"; then
+      AI_MODE_ENV_LINES="${AI_MODE_ENV_LINES}${_k}=$(get_existing_val "$_k" "")"$'\n'
+    fi
+  done
+  [[ -n "$AI_MODE_ENV_LINES" ]] && AI_MODE_ENV_LINES="# ── Private AI mode (install.sh --ai-mode) ──"$'\n'"${AI_MODE_ENV_LINES}"
 
   # App container memory. An explicit APP_MEMORY_LIMIT always wins -- from the
   # environment for scripted installs, or from an existing .env so
@@ -3334,8 +4338,8 @@ if ! ${SKIP_WIZARD:-false}; then
   # install with neither derives from what this machine actually has, so a
   # 32 GB host stops being held to the 10 GB default while a small one is not
   # over-committed into the OOM/thrash the governor then has to brake around.
-  APP_MEMORY_LIMIT="$(get_existing_val APP_MEMORY_LIMIT "${APP_MEMORY_LIMIT:-}")"
-  APP_MEMSWAP_LIMIT="$(get_existing_val APP_MEMSWAP_LIMIT "${APP_MEMSWAP_LIMIT:-}")"
+  APP_MEMORY_LIMIT="$(env_unquoted APP_MEMORY_LIMIT "${APP_MEMORY_LIMIT:-}")"
+  APP_MEMSWAP_LIMIT="$(env_unquoted APP_MEMSWAP_LIMIT "${APP_MEMSWAP_LIMIT:-}")"
   if [[ -z "$APP_MEMORY_LIMIT" ]]; then
     _derived_app_mem_mb="$(recommended_app_memory_mb)"
     if [[ -n "$_derived_app_mem_mb" ]] && (( _derived_app_mem_mb > 0 )); then
@@ -3382,12 +4386,17 @@ if ! ${SKIP_WIZARD:-false}; then
     info "No public URL set."
   fi
   if [[ "$PIPESHUB_HARDENED" == true ]]; then
-    APP_BIND_ADDRESS="$(app_bind_address "${PIPESHUB_BIND_ADDRESS:-$(get_existing_val APP_BIND_ADDRESS "")}" "$FRONTEND_PUBLIC_URL")"
+    APP_BIND_ADDRESS="$(app_bind_address "${PIPESHUB_BIND_ADDRESS:-$(env_unquoted APP_BIND_ADDRESS)}" "$FRONTEND_PUBLIC_URL")"
   else
     # Compatibility: an explicit choice, else unset, which Compose publishes on every interface as before.
-    APP_BIND_ADDRESS="${PIPESHUB_BIND_ADDRESS:-$(get_existing_val APP_BIND_ADDRESS "")}"
+    APP_BIND_ADDRESS="${PIPESHUB_BIND_ADDRESS:-$(env_unquoted APP_BIND_ADDRESS)}"
   fi
   explain_bind_address "${APP_BIND_ADDRESS:-0.0.0.0}" "$APP_PORT" "$FRONTEND_PUBLIC_URL"
+  # Values read without their quotes go back in a form `. .env` and Compose read the same (the source below restores them).
+  for _k in APP_BIND_ADDRESS AGENT_HARNESS_WORKER_ENABLED APP_MEMORY_LIMIT APP_MEMSWAP_LIMIT PIPESHUB_IMAGE PIPESHUB_COMPOSE_OVERRIDES; do
+    _v="$(env_line_value "$_k" "${!_k:-}")" || exit 1
+    printf -v "$_k" '%s' "$_v"
+  done
 
   # ── 13. WRITE .env ──────────────────────────────────────────────────────────
   header "Writing .env"
@@ -3516,9 +4525,11 @@ PG_MIGRATE_PASSWORD=${PG_MIGRATE_PASSWORD}
 PG_BACKUP_PASSWORD=${PG_BACKUP_PASSWORD}
 # The login of the postgres-metrics exporters (pg_monitor only, reads no data).
 PG_MONITOR_PASSWORD='${PG_MONITOR_PASSWORD}'
-# Server memory: the container limit, shared_buffers (about a quarter of the limit) and /dev/shm for parallel index builds.
+# Server memory: the container limit, shared_buffers (about a quarter of the limit), effective_cache_size (unset: three quarters
+# of the limit) and /dev/shm for parallel index builds.
 $(optional_env_line PG_MEMORY_LIMIT "$PG_MEMORY_LIMIT" "4G")
 $(optional_env_line PG_SHARED_BUFFERS "$PG_SHARED_BUFFERS" "1GB")
+$(optional_env_line PG_EFFECTIVE_CACHE_SIZE "$PG_EFFECTIVE_CACHE_SIZE" "3GB")
 $(optional_env_line PG_SHM "$PG_SHM" "1g")
 
 # ── MongoDB ──────────────────────────────────────────────────────────────────
@@ -3549,6 +4560,11 @@ $(optional_env_line APP_MEMSWAP_LIMIT "$APP_MEMSWAP_LIMIT" "16G")
 # Set to true when organisations that don't trust each other share this deployment:
 # AI model endpoints on private or internal addresses are then refused.
 $(optional_env_line PIPESHUB_BLOCK_PRIVATE_ADDRESSES "$PIPESHUB_BLOCK_PRIVATE_ADDRESSES" "true")
+# Set to true to send pages the assistant reads, and the Web and RSS connectors' fetches,
+# through HTTP(S)_PROXY as well (see env.template).
+$(optional_env_line PIPESHUB_WEB_FETCH_VIA_PROXY "$PIPESHUB_WEB_FETCH_VIA_PROXY" "true")
+
+${AI_MODE_ENV_LINES}
 
 # ── Qdrant ───────────────────────────────────────────────────────────────────
 QDRANT_API_KEY=${QDRANT_API_KEY}
@@ -3600,6 +4616,10 @@ PIPESHUB_SIGNED_URL_CACHE_SECONDS=0
 # arguments together) before it is stopped as a runaway. Blank keeps the
 # built-in 1000000; 0 removes the limit.
 PIPESHUB_AGENT_MAX_TURN_OUTPUT_CHARS=
+# Model turns one agent chat may take before it answers (deep research has its
+# own cap). Blank keeps the built-in 15 and 30; at most 200.
+PIPESHUB_AGENT_MAX_TURNS=
+PIPESHUB_AGENT_MAX_TURNS_DEEP_RESEARCH=
 
 # ── Agent harness ────────────────────────────────────────────────────────────
 # The agent harness (Beta) and its switch (ADR-OPS-06), on by default: true starts the worker and its gateways,
@@ -3655,6 +4675,32 @@ ENVFILE
     done < "$PIPESHUB_ENV_EXTRA"
     { printf '\n# From %s\n' "$PIPESHUB_ENV_EXTRA"; cat "$PIPESHUB_ENV_EXTRA"; } >> "$ENV_FILE"
   fi
+  # Keys added to the old .env by hand (SEARXNG_SECRET, CRAWL4AI_API_TOKEN, ...) are not in the template above: carry
+  # them over, last value wins. After PIPESHUB_ENV_EXTRA, so a key set there is already in the new .env and wins.
+  if [[ -n "${_backup:-}" ]]; then
+    _carried=""
+    # A multi-line value of the old .env has a quote, so it is refused below; the lines inside it are not keys.
+    _old_lines="$(env_assignments "$_backup")"
+    _new_lines="$(env_assignments "$ENV_FILE")"
+    for _old_key in $(printf '%s\n' "$_old_lines" | grep -oE '^[A-Za-z_][A-Za-z0-9_]*=' | tr -d = | awk '!seen[$0]++'); do
+      [[ " ${INSTALLER_OWNED_ENV_KEYS[*]} " != *" ${_old_key} "* ]] || continue
+      ! grep -qE "^${_old_key}=" <<<"$_new_lines" && ! grep -qE "^# ${_old_key}=" "$ENV_FILE" || continue
+      # A name this shell already holds (PATH, UID, the installer's own FLAG_* and settings, ...): the summary sources
+      # the new .env, so the old value would replace the installer's, or stop it for a readonly name.
+      if declare -p "$_old_key" >/dev/null 2>&1; then
+        warn "${_old_key} was not carried over to the new .env (the installer uses that name itself); copy it from $(basename "$_backup") by hand if you need it."
+        continue
+      fi
+      _old_val="$(printf '%s\n' "$_old_lines" | grep -E "^${_old_key}=" | tail -1 | cut -d= -f2-)"
+      if ! _old_val="$(sourceable_env_value "$_old_val")"; then
+        # Never print the value: these are secrets.
+        warn "${_old_key} was not carried over to the new .env (its value has a quote, \$, backtick, comment or trailing backslash); copy it from $(basename "$_backup") by hand."
+        continue
+      fi
+      [[ -z "$_old_val" ]] || _carried+="${_old_key}=${_old_val}"$'\n'
+    done
+    [[ -z "$_carried" ]] || printf '\n# Kept from the previous .env\n%s' "$_carried" >> "$ENV_FILE"
+  fi
 
   success ".env written to $ENV_FILE (permissions: owner read/write only)"
 
@@ -3666,6 +4712,26 @@ if [[ -f "$ENV_FILE" ]] && ! chmod 600 "$ENV_FILE"; then
   die "Could not restrict permissions on $ENV_FILE"
 fi
 
+# ADR-OPS-07: a reused .env's security profile, decided before this run writes anything to it (the heal below writes the
+# marks security_profile_choice reads), so a refusal here leaves .env and the running services as they were.
+if ${SKIP_WIZARD:-false}; then
+  _profile="$(security_profile_choice true)"
+  if $FLAG_UPGRADE && [[ "$_profile" == false ]] && offer_hardened_profile; then _profile=true; fi
+  if [[ "$_profile" == true ]]; then
+    case "$(mongo_root_user_state)" in
+      user)
+        mongo_auth_enforced true && die "MongoDB already has a user '$(env_unquoted MONGO_USERNAME admin)' but MONGO_PASSWORD in ${ENV_FILE} is empty, and the hardened profile needs it. Nothing was changed. Set that user's password as MONGO_PASSWORD (or PIPESHUB_HARDENED=false) and run ./install.sh --upgrade again."
+        warn "MongoDB already has a user but MONGO_PASSWORD in ${ENV_FILE} is empty: STORE_AUTH_CHECK=warn starts it without"
+        warn "authentication. Set that user's password as MONGO_PASSWORD to require a login." ;;
+      unreadable)
+        mongo_auth_enforced true && die "Could not read the MongoDB volume ${PROJECT_NAME}_mongodb_data to check for its root user, which the hardened profile needs before it adds one. Nothing was changed. Check that Docker can start the MongoDB image (docker compose logs mongodb), then run ./install.sh --upgrade again."
+        warn "Could not read the MongoDB volume ${PROJECT_NAME}_mongodb_data to check for its root user; STORE_AUTH_CHECK=warn"
+        warn "lets MongoDB start without authentication. Run ./install.sh --upgrade again to add the user." ;;
+      unchecked) info "MongoDB's root user is checked when PipesHub is launched (--print-env-only starts no container)." ;;
+    esac
+  fi
+fi
+
 # Keep .env and -p in sync so later --stop / --uninstall only tear down this copy.
 persist_env_var "COMPOSE_PROJECT_NAME" "$PROJECT_NAME"
 # A .env written before the metrics login existed (reused, or --upgrade) gets its password once: the exported one, if any, as
@@ -3674,28 +4740,60 @@ persist_env_var "COMPOSE_PROJECT_NAME" "$PROJECT_NAME"
 [[ -n "$(env_unquoted PG_MONITOR_PASSWORD)" ]] || persist_env_var PG_MONITOR_PASSWORD "'${PG_MONITOR_EXPORTED:-$(gen_secret 16)}'"
 # Written here, not in the wizard's .env, so that --reconfigure (which rewrites .env) and a reused .env both keep the choice.
 [[ -z "$PG_METRICS_CHOICE" ]] || persist_env_var PIPESHUB_PG_METRICS "$PG_METRICS_CHOICE"
+[[ -z "$OTEL_CHOICE" ]] || persist_env_var OTEL_COLLECTOR_ENABLED "$OTEL_CHOICE"
 
 # ==============================================================================
 # 14. DEPLOYMENT SUMMARY
 # ==============================================================================
 header "Deployment summary"
 
+# PROJECT_NAME is this script's: a line of that name in .env must not change the -p the launch uses (.env records it
+# as COMPOSE_PROJECT_NAME, persisted above), so it is put back after the source below.
+_project_name="$PROJECT_NAME"
 # Source .env so all variables are available for display (and for launch)
 set -a; . "$ENV_FILE"; set +a
+export_requested_image_source
+PROJECT_NAME="$_project_name"
 
 # Docker requires memswap_limit >= memory (or -1 for unlimited swap); if a user
 # raises APP_MEMORY_LIMIT without also raising APP_MEMSWAP_LIMIT, that would
 # otherwise only surface as a cryptic Docker error at container start. Only
-# checked for the G/M-suffixed forms documented in env.template — anything
-# else (e.g. -1, plain byte counts) is left to Docker's own validation.
+# checked for sizes _parse_mem_mb reads — anything else (e.g. -1) is left to
+# Docker's own validation.
+# Whole MiB in a size as Compose reads it (go-units RAMInBytes): a decimal number (a fraction or exponent allowed), an
+# optional space, then optionally b, or k, m, g, t or p followed by nothing, b or ib, in any case; binary multiples; a
+# bare number is bytes. 0 means no limit and prints 0; any other size under 1 MiB prints 1. Status 1 for anything
+# Compose refuses: no number, a negative one, another suffix, or more bytes than fit in 64 bits.
+# shortcut: hexadecimal floats (0x1p4g), which Go also parses, are refused; nobody writes a memory size so.
 _parse_mem_mb() {
-  [[ "$1" =~ ^([0-9]+)[gG]$ ]] && { echo $(( ${BASH_REMATCH[1]} * 1024 )); return; }
-  [[ "$1" =~ ^([0-9]+)[mM]$ ]] && { echo "${BASH_REMATCH[1]}"; return; }
-  return 1
+  local v="$1" num sfx mul
+  [[ "$v" == *[0-9.\ ]* ]] || return 1
+  sfx="${v##*[0-9. ]}"
+  num="${v%"$sfx"}"
+  [[ "$num" == *" " ]] && num="${num% }"
+  [[ "$num" =~ ^[+-]?([0-9]+\.?[0-9]*|\.[0-9]+)([eE][+-]?[0-9]+)?$ ]] || return 1
+  sfx="$(printf '%s' "$sfx" | tr 'A-Z' 'a-z')"
+  case "$sfx" in
+    ""|b) mul=1 ;;
+    k|kb|kib) mul=1024 ;;
+    m|mb|mib) mul=1048576 ;;
+    g|gb|gib) mul=1073741824 ;;
+    t|tb|tib) mul=1099511627776 ;;
+    p|pb|pib) mul=1125899906842624 ;;
+    *) return 1 ;;
+  esac
+  awk -v n="$num" -v m="$mul" 'BEGIN {
+    b = n * m
+    if (b < 0 || b > 9223372036854775808) exit 1
+    b = int(b); mib = int(b / 1048576)
+    if (mib == 0 && b > 0) mib = 1
+    printf "%.0f\n", mib
+  }'
 }
 _app_mem_mb="$(_parse_mem_mb "${APP_MEMORY_LIMIT:-10G}")" || _app_mem_mb=""
 _app_memswap_mb="$(_parse_mem_mb "${APP_MEMSWAP_LIMIT:-16G}")" || _app_memswap_mb=""
-if [[ -n "$_app_mem_mb" && -n "$_app_memswap_mb" ]] && (( _app_memswap_mb < _app_mem_mb )); then
+# 0 is Docker's "not set" (no swap limit of its own): only a positive swap limit is compared.
+if [[ -n "$_app_mem_mb" && -n "$_app_memswap_mb" ]] && (( _app_memswap_mb != 0 && _app_memswap_mb < _app_mem_mb )); then
   die "APP_MEMSWAP_LIMIT (${APP_MEMSWAP_LIMIT:-16G}) must be >= APP_MEMORY_LIMIT (${APP_MEMORY_LIMIT:-10G}). Raise APP_MEMSWAP_LIMIT in .env (or raise both together) before launching."
 fi
 # Resolve APP_PORT from .env when wizard was skipped (upgrade / reuse)
@@ -3703,16 +4801,15 @@ APP_PORT="${APP_PORT:-3000}"
 
 # An .env from before SEC-D-06 / ADR-KEY-02 may lack a credential the hardened profile requires.
 if ${SKIP_WIZARD:-false}; then
-  # ADR-OPS-07: decided before the heal below writes the marks security_profile_choice reads, and always written
-  # down, so an upgraded install says which profile it runs.
-  _profile="$(security_profile_choice true)"
+  # ADR-OPS-07: decided above, before this run wrote to .env; always written down, so an upgraded install says which
+  # profile it runs.
   if [[ "$(get_existing_val PIPESHUB_HARDENED "")" != "$_profile" ]]; then
     persist_env_var PIPESHUB_HARDENED "$_profile"
     info "Security profile: PIPESHUB_HARDENED=${_profile} written to ${ENV_FILE}."
   fi
   PIPESHUB_HARDENED="$_profile"
   explain_security_profile "$PIPESHUB_HARDENED"
-  SECRET_KEY_PREVIOUS="$(get_existing_val SECRET_KEY_PREVIOUS "")"
+  SECRET_KEY_PREVIOUS="$(env_unquoted SECRET_KEY_PREVIOUS)"
   if secure_secret_key "$PIPESHUB_HARDENED"; then
     persist_env_var SECRET_KEY_PREVIOUS "$SECRET_KEY_PREVIOUS"
     persist_env_var SECRET_KEY "$SECRET_KEY"
@@ -3727,7 +4824,8 @@ if ${SKIP_WIZARD:-false}; then
   _harness_switch="$(agent_harness_switch)"
   if [[ "$(get_existing_val AGENT_HARNESS_WORKER_ENABLED "")" != "$_harness_switch" ]]; then
     AGENT_HARNESS_WORKER_ENABLED="$_harness_switch"
-    persist_env_var AGENT_HARNESS_WORKER_ENABLED "$AGENT_HARNESS_WORKER_ENABLED"
+    _v="$(env_line_value AGENT_HARNESS_WORKER_ENABLED "$AGENT_HARNESS_WORKER_ENABLED")" || exit 1
+    persist_env_var AGENT_HARNESS_WORKER_ENABLED "$_v"
     info "Agent harness: AGENT_HARNESS_WORKER_ENABLED=${AGENT_HARNESS_WORKER_ENABLED} written to ${ENV_FILE}."
   fi
   heal_regenerable_credentials
@@ -3741,13 +4839,11 @@ if ${SKIP_WIZARD:-false}; then
     fi
     explain_bind_address "${APP_BIND_ADDRESS:-0.0.0.0}" "$APP_PORT" "${FRONTEND_PUBLIC_URL:-}"
   elif [[ -z "${APP_BIND_ADDRESS:-}" ]]; then
-    APP_BIND_ADDRESS="$(app_bind_address "${PIPESHUB_BIND_ADDRESS:-}" "${FRONTEND_PUBLIC_URL:-}")"
+    # It published on every interface, and a public URL set in the admin UI is not in .env: moving it to 127.0.0.1
+    # could cut off the people who reach it by address, so it stays as it was, now written down.
+    APP_BIND_ADDRESS="${PIPESHUB_BIND_ADDRESS:-0.0.0.0}"
     persist_env_var APP_BIND_ADDRESS "$APP_BIND_ADDRESS"
-    if [[ "$APP_BIND_ADDRESS" == "127.0.0.1" ]]; then
-      warn "The app port was published on every interface; it is now published on 127.0.0.1 only, since no public"
-      warn "URL is set. If other machines reach this install, set APP_BIND_ADDRESS=0.0.0.0 in ${ENV_FILE} (and put"
-      warn "HTTPS in front), then run ./install.sh again."
-    fi
+    [[ "$APP_BIND_ADDRESS" == 0.0.0.0 ]] && _bind_kept=true
     explain_bind_address "$APP_BIND_ADDRESS" "$APP_PORT" "${FRONTEND_PUBLIC_URL:-}"
   fi
 fi
@@ -3905,6 +5001,9 @@ if [[ "$DATA_STORE" == "neo4j" ]]; then
   fi
 fi
 
+_ai_mode_env_existed="$ENV_EXISTS"
+${INSTALL_SEPARATE:-false} && _ai_mode_env_existed=false
+apply_ai_mode "$_ai_mode_env_existed"
 # Repair COMPOSE_PROFILES if it disagrees with the configured services. Without
 # this, reusing an .env written by an older installer (or hand-edited) can start
 # the app while leaving its graph DB / broker container down, so the health
@@ -3926,7 +5025,7 @@ if [[ ",${COMPOSE_PROFILES:-}," == *",postgres-metrics,"* ]] && ! $FLAG_PRINT_EN
   _ep_taken() { [[ "$1" == "$_ep_skip" ]] || { port_in_use "$1" 2>/dev/null && ! port_owned_by_project "$1"; }; }
   for _ep in PG_EXPORTER_PORT:9187 PGBOUNCER_EXPORTER_PORT:9127; do
     _ep_name="${_ep%%:*}"; _ep_port="${_ep#*:}"
-    [[ -z "${!_ep_name:-}" && -z "$(get_existing_val "$_ep_name" "")" ]] || continue
+    [[ -z "${!_ep_name:-}" && -z "$(env_unquoted "$_ep_name")" ]] || continue
     _ep_max=$(( _ep_port + 20 ))
     while _ep_taken "$_ep_port" && (( _ep_port < _ep_max )); do _ep_port=$(( _ep_port + 1 )); done
     # Saving a port that is still taken would keep the bind failure on every later run.
@@ -3936,6 +5035,8 @@ if [[ ",${COMPOSE_PROFILES:-}," == *",postgres-metrics,"* ]] && ! $FLAG_PRINT_EN
     if (( _ep_port != ${_ep#*:} )); then
       warn "Port ${_ep#*:} is in use; the metrics exporter uses port ${_ep_port} instead (${_ep_name} in .env)."
       persist_env_var "$_ep_name" "$_ep_port"
+      # .env was sourced above: a saved "" is exported empty and would win over the new line in this run's Compose.
+      export "${_ep_name}=${_ep_port}"
     fi
   done
 fi
@@ -3985,6 +5086,7 @@ fi
 printf "  %-22s %s\n" "Security profile:" "$([[ "${PIPESHUB_HARDENED:-false}" == true ]] && echo "hardened (PIPESHUB_HARDENED=true)" || echo "compatibility (PIPESHUB_HARDENED=false; PIPESHUB_HARDENED=true ./install.sh --upgrade to adopt)")"
 printf "  %-22s %s\n" "Local URL:"     "http://localhost:${APP_PORT}"
 printf "  %-22s %s\n" "Listens on:"    "${APP_BIND_ADDRESS:-0.0.0.0}:${APP_PORT}$(case "${APP_BIND_ADDRESS:-0.0.0.0}" in (127.0.0.1|localhost|::1) echo " (this machine only)" ;; (*) echo " (every interface, plain HTTP)" ;; esac)"
+${_bind_kept:-false} && printf "  %-22s %s\n" "" "kept as before the hardened profile (APP_BIND_ADDRESS=0.0.0.0 in .env; 127.0.0.1 keeps it on this machine)"
 if [[ -n "${FRONTEND_PUBLIC_URL:-}" ]]; then
   printf "  %-22s %s\n" "Public URL:"  "${FRONTEND_PUBLIC_URL}"
 fi
@@ -4008,17 +5110,33 @@ if $FLAG_ROTATE_SIGNING_SECRETS; then
   ROTATE_SIGNING_SECRETS="$(gen_secret 16)"
   persist_env_var ROTATE_SIGNING_SECRETS "$ROTATE_SIGNING_SECRETS"
   set -a; . "$ENV_FILE"; set +a
+  export_requested_image_source
   success "Wrote a new ROTATE_SIGNING_SECRETS id. The app will rotate secrets on next start."
 fi
 
 # --print-env-only: show the compose command and exit
 if $FLAG_PRINT_ENV_ONLY; then
+  persist_requested_image_source
   _build_flag=""
   [[ "${IMAGE_SOURCE:-prebuilt}" == "local" ]] && _build_flag=" --build"
   printf "\n"
-  info "Run the following to start PipesHub:"
-  printf "\n  ${BOLD}COMPOSE_PROFILES=%s \\\\\n    docker compose %s -p %s up -d%s${RESET}\n\n" \
-    "${COMPOSE_PROFILES:-}" "$COMPOSE_FILES_SHOWN" "$PROJECT_NAME" "$_build_flag"
+  _pf_mode="$(ai_mode_floor)"
+  if [[ -n "$_pf_mode" && "$_pf_mode" != cloud ]]; then
+    # process_monitor.sh holds the hub clients offline in a Private mode: without its models in the volume, the first embed fails.
+    info "AI mode ${_pf_mode} loads its models only from the model volume. First fetch them (needs a route to huggingface.co; about 3 to 5 GB, once):"
+    printf "\n  ${BOLD}%s${RESET}\n\n" "$(manual_prefetch_command)"
+  fi
+  # The hardened MongoDB would refuse an empty password. Without a volume yet, a password in .env is all it needs; a
+  # volume with data needs its root user added (ensure_mongo_root_user), which a plain `docker compose up` skips.
+  if mongo_password_missing && ! volume_exists "${PROJECT_NAME}_mongodb_data"; then generate_mongo_password; fi
+  if mongo_password_missing; then
+    info "Run the following to start PipesHub. It sets up MongoDB's root user first, which docker compose up does not:"
+    printf "\n  ${BOLD}cd %q && ./install.sh --upgrade${RESET}\n\n" "$SCRIPT_DIR"
+  else
+    info "Run the following to start PipesHub:"
+    printf "\n  ${BOLD}COMPOSE_PROFILES=%s \\\\\n    docker compose %s -p %s up -d%s${RESET}\n\n" \
+      "${COMPOSE_PROFILES:-}" "$COMPOSE_FILES_SHOWN" "$PROJECT_NAME" "$_build_flag"
+  fi
   success "Done (--print-env-only mode; not launching)."
   engines_pending_hint
   if $FLAG_ROTATE_SIGNING_SECRETS; then
@@ -4052,13 +5170,6 @@ fi
 MONGO_RSEQ_HEAL_TRIED=false
 MONGO_HEAL_GRACE_SECS=180
 MONGO_RSEQ_PROBE_SECS=12
-
-# The project's mongodb container ids, one per line.
-mongo_container_ids() {
-  docker ps -aq \
-    --filter "label=com.docker.compose.project=${PROJECT_NAME}" \
-    --filter "label=com.docker.compose.service=mongodb" 2>/dev/null
-}
 
 # The last exit code Docker recorded for this mongodb container, from the
 # daemon's own event log.
@@ -4118,6 +5229,20 @@ snapshot_mongo_restarts() {
   done
 }
 
+# Every container's RestartCount, running state and start time before this run starts anything. The count is a
+# lifetime one, so a container that crash-looped weeks ago would read as looping now and end the health wait early;
+# only restarts since then count. Docker resets the count when a stopped container is started, hence the state.
+_RESTART_BASELINE=""
+snapshot_restarts() {
+  local id
+  _RESTART_BASELINE=""
+  for id in $(docker ps -aq --filter "label=com.docker.compose.project=${PROJECT_NAME}" 2>/dev/null); do
+    _RESTART_BASELINE="${_RESTART_BASELINE}${id} $(docker inspect "$id" \
+      --format '{{.RestartCount}} {{.State.Running}} {{.State.StartedAt}}' 2>/dev/null || echo 0 false -)
+"
+  done
+}
+
 # Restarts accumulated since the snapshot. An id absent from the baseline is a
 # container this run created or recreated, so all of its restarts are ours.
 # Cheap -- one inspect per container, no probing -- so the healthy path can call
@@ -4137,7 +5262,7 @@ mongo_restart_delta() {
 # chose. Returns 0 when it changed something, so the caller can retry the start.
 apply_mongo_rseq_tunable() {
   if $MONGO_RSEQ_HEAL_TRIED; then return 1; fi
-  if [[ -n "$(get_existing_val MONGO_GLIBC_TUNABLES "")" ]]; then return 1; fi
+  if [[ -n "$(env_unquoted MONGO_GLIBC_TUNABLES)" ]]; then return 1; fi
   if ! mongo_rseq_crashed; then return 1; fi
 
   MONGO_RSEQ_HEAL_TRIED=true
@@ -4145,6 +5270,8 @@ apply_mongo_rseq_tunable() {
   warn "That is the known glibc rseq/TCMalloc crash on newer host kernels."
   info "Setting MONGO_GLIBC_TUNABLES=glibc.pthread.rseq=1 in .env and retrying..."
   persist_env_var MONGO_GLIBC_TUNABLES "glibc.pthread.rseq=1"
+  # The retry reads the environment first, where a sourced MONGO_GLIBC_TUNABLES="" would still be empty.
+  export MONGO_GLIBC_TUNABLES="glibc.pthread.rseq=1"
   return 0
 }
 
@@ -4154,7 +5281,6 @@ apply_mongo_rseq_tunable() {
 # start the installer offers a backup and records per-collection counts, then
 # checks them against the converted member.
 MONGO_BACKUP_DIR="${SCRIPT_DIR}/backups"
-MONGO_PROBE_WAIT_SECS=60
 
 # Redis writes every change to an append-only log. A host that loses power or crashes mid-write can leave a damaged
 # entry at its end; Redis then refuses to start ("Bad file format reading the append only file"), and all Compose
@@ -4234,7 +5360,9 @@ repair_redis_aof() {
   [[ "$reply" =~ ^([Yy]|[Yy][Ee][Ss])?$ ]] || return 1
 
   mkdir -p "$MONGO_BACKUP_DIR"
-  if ! (umask 077; docker run --rm --network none -v "${volume}:/data:ro" --entrypoint tar "$image" \
+  # --log-driver none: Docker would otherwise also keep the streamed copy in the container's log, a second, larger
+  # copy on Docker's own disk.
+  if ! (umask 077; docker run --rm --log-driver none --network none -v "${volume}:/data:ro" --entrypoint tar "$image" \
       -C /data -cf - appendonlydir >"$backup"); then
     rm -f "$backup"
     warn "Could not copy the log to ${backup}; nothing was changed. Free disk space and run install.sh again."
@@ -4272,32 +5400,6 @@ mongo_counts_js() {
 JS
 }
 
-mongo_probe_name() { printf '%s-mongodb-rs-migrate' "$PROJECT_NAME"; }
-
-stop_mongo_probe() {
-  docker stop -t 60 "$(mongo_probe_name)" >/dev/null 2>&1 || true
-  docker rm -f "$(mongo_probe_name)" >/dev/null 2>&1 || true
-}
-
-# Opens the data volume with a throwaway mongod that has no --auth and listens
-# only on its own loopback, so reading it needs neither credentials nor a port.
-start_mongo_probe() {
-  local volume="$1" image="$2" probe i
-  probe="$(mongo_probe_name)"
-  stop_mongo_probe
-  docker run -d --name "$probe" -v "${volume}:/data/db" \
-    -e "GLIBC_TUNABLES=${MONGO_GLIBC_TUNABLES:-glibc.pthread.rseq=0}" \
-    "$image" mongod --bind_ip 127.0.0.1 --wiredTigerCacheSizeGB 0.25 >/dev/null || return 1
-  for (( i = 0; i < MONGO_PROBE_WAIT_SECS; i++ )); do
-    if docker exec "$probe" mongosh --quiet --eval 'quit(db.adminCommand({ping: 1}).ok ? 0 : 1)' >/dev/null 2>&1; then
-      return 0
-    fi
-    [[ "$(docker inspect -f '{{.State.Running}}' "$probe" 2>/dev/null)" == "true" ]] || return 1
-    sleep 1
-  done
-  return 1
-}
-
 # R50OFF-FU-2: an install whose MONGO_PASSWORD was empty has no root user, and MongoDB ran without authentication.
 # The replica-set key turns authentication on, which would lock everyone out, so before anything starts MongoDB with a
 # password this creates the root user on the existing volume (through the probe, which runs without --auth) and writes
@@ -4306,9 +5408,14 @@ start_mongo_probe() {
 ensure_mongo_root_user() {
   local volume="${PROJECT_NAME}_mongodb_data" image probe user password count
   local -a compose_cmd=(docker compose "${COMPOSE_FILES[@]}" -p "$PROJECT_NAME" --env-file "$ENV_FILE")
-  [[ -z "$(get_existing_val MONGO_PASSWORD "")" ]] || return 0
+  # Compose reads .env's quotes away: MONGO_PASSWORD="" is an empty password, as an absent one is.
+  [[ -z "$(env_unquoted MONGO_PASSWORD)" ]] || return 0
   [[ -z "${MONGO_URI:-}" ]] || return 0
-  volume_exists "$volume" || return 0
+  if ! volume_exists "$volume"; then
+    # The hardened MongoDB refuses an empty password; with warn, or on the compatibility profile, it starts without one.
+    if mongo_auth_enforced "${PIPESHUB_HARDENED:-false}"; then generate_mongo_password; fi
+    return 0
+  fi
   user="${MONGO_USERNAME:-admin}"
   info "MONGO_PASSWORD is empty and MongoDB holds data: creating its root user '${user}' so it can require a login"
   info "(R50OFF-FU-2). The data is not changed."
@@ -4323,9 +5430,19 @@ ensure_mongo_root_user() {
     stop_mongo_probe
     die "Could not open the MongoDB volume ${volume} to add its root user. Nothing was changed."
   fi
-  count="$(docker exec -e PXH_MONGO_USER="$user" "$probe" mongosh --quiet --eval     'print(db.getSiblingDB("admin").system.users.countDocuments({user: process.env.PXH_MONGO_USER, db: "admin"}))'     2>/dev/null)" || count=""
-  if [[ "$count" != "0" ]]; then
+  count="$(mongo_user_count "$probe" "$user")" || count=""
+  if [[ ! "$count" =~ ^[0-9]+$ ]]; then
     stop_mongo_probe
+    # Unknown is not "a user exists": no password advice, which would stop this run from ever adding the user.
+    ! mongo_auth_enforced "${PIPESHUB_HARDENED:-false}" || die "Could not read the users on the MongoDB volume ${volume}. MONGO_PASSWORD was not changed; MongoDB and the app are stopped. Check the MongoDB image (docker logs), then run ./install.sh --upgrade again."
+    warn "Could not read the users on the MongoDB volume ${volume}: it keeps running without authentication"
+    warn "(compatibility). Run ./install.sh --upgrade again to add its root user."
+    return 0
+  fi
+  if (( count > 0 )); then
+    stop_mongo_probe
+    # The hardened MongoDB container refuses an empty password, so starting it would only fail later.
+    ! mongo_auth_enforced "${PIPESHUB_HARDENED:-false}" || die "MongoDB already has a user '${user}' but MONGO_PASSWORD in ${ENV_FILE} is empty, and the hardened profile needs it. Nothing was changed. Set that user's password as MONGO_PASSWORD (or PIPESHUB_HARDENED=false) and run ./install.sh --upgrade again."
     warn "MongoDB already has a user '${user}' but MONGO_PASSWORD in ${ENV_FILE} is empty: it keeps running without"
     warn "authentication (compatibility). Set its password as MONGO_PASSWORD and run ./install.sh --upgrade again."
     return 0
@@ -4885,6 +6002,8 @@ upgrade_qdrant_storage_locked() {
     backup=""
     warn "Not enough free space in ${MONGO_BACKUP_DIR} for a copy of ${volume} (${need:-?} KiB); upgrading without one."
     warn "A failed step leaves the volume to re-index; stop now (Ctrl-C) to free space first."
+    # A one-click upgrade's confirmation did not cover going on without a copy.
+    [[ "${PIPESHUB_UPDATER_RUN:-}" != 1 ]] || die "Stopped: a one-click upgrade does not upgrade Qdrant without a backup; free space and run ./install.sh --upgrade. Nothing was changed."
     $FLAG_YES || { printf "\n  ${BOLD}Upgrade Qdrant without a backup? [y/N]: ${RESET}"; read -r reply; [[ "$reply" =~ ^[Yy] ]] || die "Stopped; nothing was changed."; }
   elif ! $FLAG_YES; then
     printf "\n  ${BOLD}Copy %s (%s MiB) to %s first? [Y/n]: ${RESET}" "$volume" "$(( need / 1024 ))" "$backup"
@@ -4938,8 +6057,11 @@ upgrade_qdrant_storage_locked() {
   fi
   if $do_backup; then
     info "Copying ${volume} to ${backup}..."
-    if ! (umask 077; docker run --rm --network none -v "${volume}:/qdrant/storage:ro" --entrypoint tar \
-        "qdrant/qdrant:v${from}" -C /qdrant/storage -cf - . >"$backup"); then
+    # --log-driver none keeps the stream out of the container's log, which would hold a second, JSON-encoded copy
+    # on Docker's disk. -S: Qdrant's files are sparse; without it their holes are written out, many times the size
+    # du measured above.
+    if ! (umask 077; docker run --rm --log-driver none --network none -v "${volume}:/qdrant/storage:ro" \
+        --entrypoint tar "qdrant/qdrant:v${from}" -C /qdrant/storage -S -cf - . >"$backup"); then
       rm -f "$backup"
       ! $marked_here || qdrant_volume_remove "$volume" "$image" "$QDRANT_MARKER" \
         || die "The copy of ${volume} failed, and the record of ${from} written on it could not be removed. Free disk space in ${MONGO_BACKUP_DIR} and run install.sh again."
@@ -5050,7 +6172,36 @@ _USE_BUILD=false
 _is_tty=false; [[ -t 1 ]] && _is_tty=true
 _PROGRESS=(--progress "$(resolve_compose_progress "$_is_tty")")
 
-compose_up()        { docker compose "${_PROGRESS[@]}" "${COMPOSE_FILES[@]}" -p "$PROJECT_NAME" --env-file "$ENV_FILE" up -d "$@"; }
+# The bundled model server, just before the start of a real launch (once the images are verified). Compose leaves a
+# running service of a profile that is no longer selected: a launch without the bundled server removes this project's
+# local-llm container if Docker still has one, so it does not keep the model in memory. Docker is asked, not the saved
+# profiles: a --print-env-only run or a --reconfigure drops local-ai from .env with the server still running, and a
+# removal that failed must be tried again on the next launch. llama.cpp reads its key once, at start, and Compose
+# recreates a container for a changed configuration, not for a changed secret file: a server not started with this
+# key file's contents is removed, so `up` creates it again.
+prepare_local_model_server() {
+  local key_sum existing
+  if [[ ",${COMPOSE_PROFILES:-}," != *",local-ai,"* ]]; then
+    # A failed lookup is tried as a removal, which says if it fails.
+    existing="$(docker compose "${COMPOSE_FILES[@]}" -p "$PROJECT_NAME" --env-file "$ENV_FILE" --profile local-ai \
+      ps -a -q local-llm 2>/dev/null)" || existing=unknown
+    [[ -n "$existing" ]] || return 0
+    docker compose "${COMPOSE_FILES[@]}" -p "$PROJECT_NAME" --env-file "$ENV_FILE" --profile local-ai rm -f -s local-llm \
+      >/dev/null 2>&1 || warn "Could not remove the bundled model server (local-llm); remove it with docker compose rm -f -s local-llm."
+    return 0
+  fi
+  key_sum="$(cksum <"$(local_llm_key_file)" 2>/dev/null)"
+  [[ "$key_sum" != "$(cat "$LOCAL_LLM_KEY_STARTED" 2>/dev/null)" ]] || return 0
+  if docker compose "${COMPOSE_FILES[@]}" -p "$PROJECT_NAME" --env-file "$ENV_FILE" rm -f -s local-llm >/dev/null 2>&1; then
+    mkdir -p "$(dirname "$LOCAL_LLM_KEY_STARTED")" && (umask 077 && printf '%s\n' "$key_sum" >"$LOCAL_LLM_KEY_STARTED")
+  else
+    warn "Could not replace the bundled model server (local-llm) for its new key; run docker compose up -d --force-recreate local-llm."
+  fi
+}
+
+# The one-click upgrade folders exist before Compose mounts them, owned by whoever runs this, not created by Docker as root.
+compose_up()        { mkdir -p "${SCRIPT_DIR}/updates/inbox" "${SCRIPT_DIR}/updates/outbox"
+                      docker compose "${_PROGRESS[@]}" "${COMPOSE_FILES[@]}" -p "$PROJECT_NAME" --env-file "$ENV_FILE" up -d "$@"; }
 compose_logs_tail() { docker compose "${COMPOSE_FILES[@]}" -p "$PROJECT_NAME" --env-file "$ENV_FILE" logs --tail 30 2>&1 || true; }
 
 # Start the stack, healing a MongoDB rseq segfault or a damaged Redis log once if
@@ -5118,11 +6269,13 @@ should_pull_image() { # args: use_build flag_no_pull env_no_pull -> "true"|"fals
 }
 
 # Version and commit of the checkout, as build args for the image. The running
-# container has no git history, so they are read here, on the host. A value
-# already in the environment wins; a checkout without git leaves them empty.
+# container has no git history, so they are read here, on the host. The version
+# is the release tag on HEAD itself, empty for any other commit (the commit then
+# names the build). A value already in the environment wins; a checkout without
+# git leaves them empty.
 export_build_info() { # args: repo_root
   local repo_root="$1" tag
-  tag="$(git -C "$repo_root" describe --tags --abbrev=0 --match 'v*' 2>/dev/null || true)"
+  tag="$(git -C "$repo_root" describe --tags --exact-match --match 'v*' HEAD 2>/dev/null || true)"
   export APP_VERSION="${APP_VERSION:-${tag#v}}"
   export GIT_COMMIT="${GIT_COMMIT:-$(git -C "$repo_root" rev-parse HEAD 2>/dev/null || true)}"
 }
@@ -5235,13 +6388,14 @@ pin_release_image() { # args: label image_ref mode check(true|false)
 
 # The shell's copy follows: .env was sourced with `set -a`, and Compose and the engine steps (engines_app_image) prefer
 # the exported value to .env's, so a stale one would pull and launch the previous pin.
-env_file_set() { # args: key value; replaces the key's line in .env or appends it, mode 600
-  local key="$1" val="$2" tmp
-  tmp="$(mktemp "${ENV_FILE}.XXXXXX")" || return 1
-  { grep -vE "^${key}=" "$ENV_FILE" 2>/dev/null || true; printf '%s=%s\n' "$key" "$val"; } >"$tmp"
-  chmod 600 "$tmp" && mv -f "$tmp" "$ENV_FILE" || return 1
-  printf -v "$key" '%s' "$val"
-  export "${key?}"
+# persist_env_var writes .env in place, so a symlinked .env stays one and keeps its owner, and it replaces only a real
+# assignment (env_assignments). Created first when absent, as the filter this replaced did.
+env_file_set() { # args: key value; written as persist_env_var writes it, mode 600, and the shell's copy
+  [[ -f "$ENV_FILE" ]] || : >"$ENV_FILE"
+  persist_env_var "$1" "$2"
+  chmod 600 "$ENV_FILE"
+  printf -v "$1" '%s' "$2"
+  export "${1?}"
 }
 
 # Check the pulled images and pin their digests in .env. A run that did not
@@ -5261,6 +6415,10 @@ pin_release_images() { # args: pulled(true|false) with_sandbox(true|false)
   rm -f "$_COSIGN_ERR"
   env_file_set PIPESHUB_APP_PINNED "$app"
   env_file_set PIPESHUB_SANDBOX_PINNED "$sandbox"
+  # These digests are the ones to keep: a pin queued to be cleared (a changed repository) would replace them at the save.
+  local kv kept=()
+  for kv in ${_REQUESTED_SOURCE_VARS[@]+"${_REQUESTED_SOURCE_VARS[@]}"}; do [[ "$kv" == PIPESHUB_*_PINNED=* ]] || kept+=("$kv"); done
+  _REQUESTED_SOURCE_VARS=(${kept[@]+"${kept[@]}"})
 }
 
 # ── Offline bundle (R41SUPPLY-FU-7, ADR-SEC-06 D2) ───────────────────────────
@@ -5380,6 +6538,7 @@ prepare_mongo_for_launch() {
   # Baseline before anything starts, so the post-start checks below can tell a
   # crash loop from restarts this run had nothing to do with.
   snapshot_mongo_restarts
+  snapshot_restarts
 }
 
 if $_USE_BUILD; then
@@ -5387,20 +6546,27 @@ if $_USE_BUILD; then
   info "Building image from source and starting containers..."
   info "(This may take 10–30+ minutes on first run)"
   export_build_info "$(cd "${SCRIPT_DIR}/../../" && pwd)"
+  # A local build has no registry digest or release signature to pin. Cleared before any build: Compose tags the
+  # build with the service's image, and a pinned digest there is a tag Docker refuses. Written to .env only below,
+  # once the run can no longer be declined.
+  export PIPESHUB_APP_PINNED="" PIPESHUB_SANDBOX_PINNED=""
   if [[ "$SANDBOX_PLAN" == "migrate" ]]; then
     # The broker runs from the app image, so it is built before the switch.
     docker compose "${_PROGRESS[@]}" "${COMPOSE_FILES[@]}" -p "$PROJECT_NAME" --env-file "$ENV_FILE" build pipeshub-ai \
       || die "Fix the build error above and re-run install.sh."
   fi
-  # A local build has no registry digest or release signature to pin.
-  env_file_set PIPESHUB_APP_PINNED ""
-  env_file_set PIPESHUB_SANDBOX_PINNED ""
   # Before anything starts: Compose would start the pinned Qdrant on storage the walk has not yet upgraded. Before
   # MongoDB's fixes too: the walk can still be declined at its backup prompt, and MongoDB's cannot be undone.
+  preflight_gvisor_engines
   upgrade_qdrant_storage
   prepare_mongo_for_launch
+  env_file_set PIPESHUB_APP_PINNED ""
+  env_file_set PIPESHUB_SANDBOX_PINNED ""
+  persist_requested_image_source
   prepare_sandbox_plane
   if $ENGINES_REQUESTED; then engines_prepare_for_launch build; fi
+  prefetch_private_models --build
+  prepare_local_model_server
   if ! compose_up_with_mongo_heal "up --build" --build; then
     die "Fix the error above and re-run install.sh."
   fi
@@ -5447,12 +6613,17 @@ else
   # After the images are verified (a refused image must leave the running deployment and its storage untouched) and
   # before anything starts (Compose would start the pinned Qdrant on storage the walk has not yet upgraded). Before
   # MongoDB's fixes too: the walk can still be declined at its backup prompt, and MongoDB's conversion cannot be undone.
+  preflight_gvisor_engines
   upgrade_qdrant_storage
   prepare_mongo_for_launch
+  persist_requested_image_source
   prepare_sandbox_plane
   if $ENGINES_REQUESTED; then engines_prepare_for_launch; fi
+  prefetch_private_models
   info "Starting containers..."
+  prepare_local_model_server
   if ! compose_up_with_mongo_heal "up"; then
+    update_helper --remove-if-off
     die "Fix the error above and re-run install.sh."
   fi
 fi
@@ -5526,9 +6697,18 @@ sys.exit(0 if all(s.get(k) == 'healthy' for k in required) else 1)
 # OOM), 139 = segfault. Output is one indented line per offending container.
 CRASH_LOOP_THRESHOLD=4
 crash_looping_containers() {
-  local id name count exit_code
+  local id name count started base_count base_running base_started exit_code
   for id in $(docker ps -aq --filter "label=com.docker.compose.project=${PROJECT_NAME}" 2>/dev/null); do
-    count="$(docker inspect "$id" --format '{{.RestartCount}}' 2>/dev/null || echo 0)"
+    read -r count started < <(docker inspect "$id" --format '{{.RestartCount}} {{.State.StartedAt}}' 2>/dev/null \
+      || echo 0 -)
+    # A container this run created or recreated has a new id, so all of its restarts are this run's.
+    read -r base_count base_running base_started < <(printf '%s' "${_RESTART_BASELINE:-}" \
+      | awk -v i="$id" '$1==i{print $2, $3, $4; exit}') || true
+    if [[ -n "${base_started:-}" && "$started" == "$base_started" ]]; then
+      continue  # not started during this run, so none of its restarts are this run's
+    elif [[ "${base_running:-}" == true ]]; then
+      count=$(( ${count:-0} - ${base_count:-0} ))
+    fi
     if [[ "${count:-0}" -ge "$CRASH_LOOP_THRESHOLD" ]]; then
       name="$(docker inspect "$id" --format '{{.Name}}' 2>/dev/null | sed 's#^/##')"
       exit_code="$(docker inspect "$id" --format '{{.State.ExitCode}}' 2>/dev/null || echo '?')"
@@ -5719,6 +6899,9 @@ if app_service_is_running; then
   warn_container_outbound_connectivity
 fi
 
+# Set up only after a healthy start; turned off whatever happened.
+if $CONTAINER_HEALTHY; then update_helper; else update_helper --remove-if-off; fi
+
 # ==============================================================================
 # 17. FINAL STATUS BANNER
 # Ready only when services are healthy AND the app answers from the host.
@@ -5800,3 +6983,5 @@ if $READY; then
 else
   printf "${BOLD}${YELLOW}%s${RESET}\n\n" "$(printf '━%.0s' {1..64})"
 fi
+# The one-click helper reports success only for an upgrade that came up healthy.
+if [[ "${PIPESHUB_UPDATER_RUN:-}" == 1 ]] && ! $CONTAINER_HEALTHY; then exit 1; fi

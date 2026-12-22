@@ -1,10 +1,14 @@
 # src/config/configuration_service.py
 import asyncio
+import ipaddress
 import logging
 import os
+import re
 import threading
 import time
 from collections.abc import Callable
+from contextvars import ContextVar
+from urllib.parse import urlsplit, urlunsplit
 
 import dotenv
 from cachetools import LRUCache, TTLCache
@@ -16,24 +20,160 @@ from app.config.constants.service import (
 )
 from app.config.key_value_store import KeyValueStore
 from app.services.messaging.config import RedisConfig
+from app.services.redis.config import key_namespace_from_env
 from app.utils.encryption.component_key import (
     COMPONENT_DOCUMENTS,
     component_identity,
     process_cipher_key,
 )
 from app.utils.encryption.encryption_service import EncryptionService
+from app.utils.logging_fields import log_event
 
 _ = dotenv.load_dotenv(dotenv.find_dotenv(usecwd=True))
+
+# Published now and then by readers that need to know the change subscription still delivers (``change_feed_seen_at``).
+# Every process drops nothing for it: no value is stored under it.
+CHANGE_HEARTBEAT_KEY = "/system/config-change-heartbeat"
+
+# The keys ``get_config`` was asked for in this context while ``recording_reads`` is open.
+_recorded_reads: ContextVar[set[str] | None] = ContextVar("config_recorded_reads", default=None)
+
+
+class recording_reads:
+    """The keys every ``get_config`` in this context asks for (cache hits included) until the block ends: what an
+    answer computed from them depends on, so a change notification for one of them says the answer may have changed."""
+
+    def __enter__(self) -> set[str]:
+        self._keys: set[str] = set()
+        self._token = _recorded_reads.set(self._keys)
+        return self._keys
+
+    def __exit__(self, *_exc: object) -> None:
+        _recorded_reads.reset(self._token)
+
 
 # Upper bound on how long close() waits for the watch thread to hand over the
 # Pub/Sub state lock before giving up and cancelling anyway.
 _PUBSUB_LOCK_TIMEOUT_SECONDS = 5.0
 
 
+#: The endpoints document is written by the Node app with the address it listens on from its own pod ("http://localhost:3001").
+#: A pod that runs no Node (a parsing pod) reads the same document and would call itself; the chart gives such a pod the
+#: application Service's address in this variable, and these entries follow it. Pods that run Node leave it unset.
+#: A value the configuration store holds (a JSON document, or a scalar from the environment fallback).
+ConfigValue = str | int | float | bool | dict | list | None
+
+NODE_ENDPOINT_ENV = "PIPESHUB_NODE_ENDPOINT"
+NODE_SERVED_ENDPOINTS = ("nodejs", "iam", "cm", "storage", "es", "tokenBackend")
+
+
+_METADATA_ADDRESSES = frozenset({ipaddress.ip_address("fd00:ec2::254")})
+_DNS_LABEL = re.compile(r"^[A-Za-z0-9](?:[A-Za-z0-9-]{0,61}[A-Za-z0-9])?$")
+
+
+def _refusal_reason(raw: str) -> str | None:
+    """Why *raw* is not an acceptable http(s) origin, or None when it is. The text never quotes the value (it may hold a password)."""
+    # urlsplit drops tabs and newlines and trims spaces, so it would accept a string it did not parse as given.
+    if any(ord(c) <= 0x20 or ord(c) == 0x7F for c in raw):
+        return "it contains whitespace or a control character"
+    try:
+        parts = urlsplit(raw)
+        _ = parts.port  # raises on a port that is not 0-65535
+    except ValueError:
+        return "it is not a valid URL or its port is out of range"
+    if parts.scheme not in ("http", "https") or not parts.hostname:
+        return "it is not an http(s) URL with a host"
+    if "@" in parts.netloc:
+        return "it carries user information"
+    if parts.query or parts.fragment or "?" in raw or "#" in raw:
+        return "it carries a query or fragment"
+    if parts.path.strip("/"):
+        return "it carries a path"
+    if parts.netloc.endswith(":"):
+        return "it has an empty port"
+    host = parts.hostname
+    try:
+        address = ipaddress.ip_address(host)
+    except ValueError:
+        # A name. A strict check: dotted labels of letters, digits and hyphens, and a last label that is not a number
+        # (the resolver reads "2852039166", "0x7f.0.0.1" and "127.1" as IPv4 addresses, which this parser would not see).
+        labels = host.rstrip(".").split(".")
+        if not all(_DNS_LABEL.match(label) for label in labels) or len(host) > 253:
+            return "its host is not a valid name or address"
+        if labels[-1].isdigit() or re.fullmatch(r"0[xX][0-9A-Fa-f]*", labels[-1]):
+            return "its host is a non-canonical IP address form"
+        return None
+    if isinstance(address, ipaddress.IPv6Address) and address.scope_id:
+        # A zone makes the address compare unequal to its unscoped form, so the metadata check below would miss it; the
+        # chart refuses a zone too.
+        return "its IPv6 host carries a zone"
+    if isinstance(address, ipaddress.IPv6Address) and address.ipv4_mapped is not None:
+        address = address.ipv4_mapped
+    if address.is_link_local or address.is_unspecified or address.is_multicast or address in _METADATA_ADDRESSES:
+        return "its host is a link-local, unspecified, multicast or metadata address"
+    return None
+
+
+def _acceptable_node_endpoint(raw: str) -> bool:
+    return _refusal_reason(raw) is None
+
+
+def node_endpoint_override(logger: logging.Logger | None = None, announced: set[tuple[str, str]] | None = None) -> str | None:
+    """The address in ``PIPESHUB_NODE_ENDPOINT``; None when it is unset, or not an acceptable origin (warned about).
+
+    *announced* is the caller's record of what it has already logged: a refused value is warned about once, and an
+    accepted one is named once (its host, so an operator can see where the pod sends its Node calls)."""
+    raw = os.environ.get(NODE_ENDPOINT_ENV, "").strip()
+    if not raw:
+        return None
+    reason = _refusal_reason(raw)
+    if reason is not None:
+        if logger is not None and (announced is None or ("refused", raw) not in announced):
+            if announced is not None:
+                announced.add(("refused", raw))
+            # The reason is fixed text; the refused value may hold credentials and is never logged.
+            log_event(logger, "node_endpoint.override_refused", level=logging.WARNING, variable=NODE_ENDPOINT_ENV, reason=reason)
+        return None
+    url = raw.rstrip("/")
+    if logger is not None and announced is not None and ("used", url) not in announced:
+        announced.add(("used", url))
+        log_event(logger, "node_endpoint.override_used", variable=NODE_ENDPOINT_ENV, endpoint_host=urlsplit(url).netloc)
+    return url
+
+
+def _origin(url: str) -> tuple[str, str, int] | None:
+    """(scheme, host, port) of an http(s) URL without user information; None for anything else."""
+    try:
+        parts = urlsplit(url)
+        port = parts.port
+    except ValueError:
+        return None
+    if parts.scheme not in ("http", "https") or not parts.hostname or "@" in parts.netloc:
+        return None
+    return parts.scheme, parts.hostname.lower(), port or (443 if parts.scheme == "https" else 80)
+
+
+def with_node_endpoint(document: ConfigValue, url: str) -> ConfigValue:
+    """A copy of the endpoints document with the Node-served entries at ``url`` (the argument may be a cache entry)."""
+    if document is not None and not isinstance(document, dict):
+        return document
+    merged = {k: dict(v) if isinstance(v, dict) else v for k, v in (document or {}).items()}
+    for name in NODE_SERVED_ENDPOINTS:
+        entry = merged.get(name)
+        merged[name] = {**(entry if isinstance(entry, dict) else {}), "endpoint": url}
+    return merged
+
+
+
+# How stale the cached endpoints document may be when rewrite_node_served_url compares a signed URL's origin with it.
+_STORED_ORIGIN_MAX_AGE_S = 60.0
+
 class ConfigurationService:
     """Service to manage configuration using etcd or Redis store with caching."""
 
     def __init__(self, logger, key_value_store: KeyValueStore) -> None:
+        # Every service builds this at start-up, so a namespace Redis Cluster cannot hash stops the process here, whatever store it uses.
+        key_namespace_from_env()
         self.logger = logger
         self.logger.debug("🔧 Initializing ConfigurationService")
 
@@ -67,6 +207,11 @@ class ConfigurationService:
         self._cache_lock = threading.Lock()
         # When each cached value was stored (monotonic seconds), for ``max_age_seconds``.
         self._cached_at: dict[str, float] = {}
+        # Bumped whenever a key's cached copy stops being trustworthy (an invalidation, a clear, a local write or
+        # delete). A read keeps what it fetched only if nothing was bumped during its await: otherwise a slow read
+        # that started before another process saved the key would put the old value back with a fresh timestamp.
+        self._generation: dict[str, int] = {}
+        self._generation_all = 0
         self.logger.debug("📦 Initialized LRU cache with max size 1000")
 
         self.store = key_value_store
@@ -88,6 +233,8 @@ class ConfigurationService:
         self._change_subscription: object | None = None
         # Called with every changed key after the cache drops it (from the watch thread): must be quick and not block.
         self._change_listeners: list[Callable[[str], None]] = []
+        # When the change subscription last delivered anything (monotonic seconds); None: never.
+        self._change_seen_at: float | None = None
 
         # Start watching for cross-process invalidation, regardless of
         # backend: every KeyValueStore implements subscribe_changes(),
@@ -96,7 +243,51 @@ class ConfigurationService:
 
         self.logger.debug("✅ ConfigurationService initialized successfully")
 
-    async def get_config(self, key: str, default: str | int | float | bool | dict | list | None = None, use_cache: bool = False, *, raise_on_error: bool = False, keep_in_cache: bool = True, max_age_seconds: float | None = None) -> str | int | float | bool | dict | list | None:
+    async def get_config(self, key: str, default: ConfigValue = None, use_cache: bool = False, *, raise_on_error: bool = False, keep_in_cache: bool = True, max_age_seconds: float | None = None) -> ConfigValue:
+        """Get a configuration value (see ``_get_config_stored``); the Node-served endpoints follow ``PIPESHUB_NODE_ENDPOINT``."""
+        value = await self._get_config_stored(
+            key, default, use_cache=use_cache, raise_on_error=raise_on_error, keep_in_cache=keep_in_cache, max_age_seconds=max_age_seconds,
+        )
+        if key == config_node_constants.ENDPOINTS.value and getattr(self, "_sealed_endpoints_in", None) is None:
+            url = node_endpoint_override(self.logger, self._announced())
+            if url is not None:
+                return with_node_endpoint(value, url)
+        return value
+
+    def _announced(self) -> set[tuple[str, str]]:
+        announced: set[tuple[str, str]] | None = getattr(self, "_node_override_announced", None)
+        if announced is None:
+            announced = self._node_override_announced = set()
+        return announced
+
+    async def rewrite_node_served_url(self, url: str) -> str:
+        """*url* with its origin replaced by ``PIPESHUB_NODE_ENDPOINT`` when, and only when, it is the origin the Node app
+        itself signs file URLs with: the *stored* ``storage`` endpoint (``http://localhost:3001`` on local storage).
+
+        A pod that runs no Node would otherwise PUT and GET its own loopback. A URL on any other origin (an S3 or Azure
+        URL, or a host an attacker put in a reply) is returned unchanged, and nothing here follows a host it was not
+        configured with: the target is the operator's override, the trigger is the stored value."""
+        if getattr(self, "_sealed_endpoints_in", None) is not None:
+            return url
+        override = node_endpoint_override()
+        if override is None:
+            return url
+        # Bounded in age: a missed invalidation must not keep comparing against an old storage origin.
+        stored = await self._get_config_stored(
+            config_node_constants.ENDPOINTS.value, None, use_cache=True, max_age_seconds=_STORED_ORIGIN_MAX_AGE_S,
+        )
+        entry = stored.get("storage") if isinstance(stored, dict) else None
+        signed_with = entry.get("endpoint") if isinstance(entry, dict) else None
+        wanted = _origin(signed_with) if isinstance(signed_with, str) else None
+        if wanted is None or _origin(url) != wanted or _origin(override) == wanted:
+            return url
+        if any(ord(c) <= 0x20 or ord(c) == 0x7F for c in url):
+            return url  # urlsplit drops tabs and newlines and trims spaces: what it parses is not the string that was signed
+        parts, target = urlsplit(url), urlsplit(override)
+        # Rebuilt from parsed parts, never spliced by offset: only the origin changes.
+        return urlunsplit((target.scheme, target.netloc, parts.path, parts.query, parts.fragment))
+
+    async def _get_config_stored(self, key: str, default: ConfigValue = None, *, use_cache: bool = False, raise_on_error: bool = False, keep_in_cache: bool = True, max_age_seconds: float | None = None) -> ConfigValue:
         """Get configuration value with LRU cache and environment variable fallback.
 
         `use_cache=True` is safe for org-level config: writes from any process
@@ -118,6 +309,8 @@ class ConfigurationService:
         bound covers the case where the subscription that delivers them died, for
         a key that is acted on (the artifact flags).
         """
+        if (recorded := _recorded_reads.get()) is not None:
+            recorded.add(key)
         sealed_in = getattr(self, "_sealed_endpoints_in", None)
         if sealed_in is not None and key == config_node_constants.ENDPOINTS.value:
             document = await self.get_config(
@@ -128,6 +321,10 @@ class ConfigurationService:
         if not self._may_read(key):
             return default
         try:
+            with self._cache_lock:
+                read_from = self._generation_of(key)
+            # A value is as old as the moment its read began: a store that answers slowly must not make it look fresh.
+            read_started = time.monotonic()
             # Check cache first
             if use_cache:
                 with self._cache_lock:
@@ -155,14 +352,14 @@ class ConfigurationService:
                 if env_fallback is not None:
                     self.logger.debug("📦 Using environment variable fallback for a config key")
                     with self._cache_lock:
-                        self._remember(key, env_fallback)
+                        self._remember_unless_changed(key, env_fallback, read_from, read_started)
                     return env_fallback
 
                 self.logger.debug("📦 Config cache miss")
                 return default
             if keep_in_cache:
                 with self._cache_lock:
-                    self._remember(key, value)
+                    self._remember_unless_changed(key, value, read_from, read_started)
             return value
         except Exception as e:
             self.logger.error("❌ Failed to get config %s: %s", key, type(e).__name__)
@@ -177,9 +374,36 @@ class ConfigurationService:
             return default
 
     def _remember(self, key: str, value: object) -> None:
-        """Cache *value*; the caller holds ``_cache_lock``."""
+        """Cache *value* this process just wrote; the caller holds ``_cache_lock``. A read still in flight for the
+        key started before this value existed, so it must not replace it."""
+        self._bump(key)
         self.cache[key] = value
         self._cached_at[key] = time.monotonic()
+
+    def _generation_of(self, key: str) -> tuple[int, int]:
+        """The key's invalidation generation; the caller holds ``_cache_lock``."""
+        # getattr: a test double built without ``__init__`` still reads and caches.
+        return getattr(self, "_generation_all", 0), getattr(self, "_generation", {}).get(key, 0)
+
+    def _bump(self, key: str | None) -> None:
+        """Mark the key's cached copy (every key's for ``None``) as changed; the caller holds ``_cache_lock``."""
+        if key is None:
+            self._generation_all = getattr(self, "_generation_all", 0) + 1
+        else:
+            generation = self.__dict__.setdefault("_generation", {})
+            generation[key] = generation.get(key, 0) + 1
+
+    def _remember_unless_changed(
+        self, key: str, value: object, read_from: tuple[int, int], read_started: float
+    ) -> None:
+        """Cache what a read fetched, stamped with when the read began, unless the key was invalidated while it was
+        being read (the value is still returned to that caller, just not kept); the caller holds ``_cache_lock``. The
+        start stamp keeps ``max_age_seconds`` a bound on how old a value is, even when a change notification was lost
+        and the read was slow."""
+        if self._generation_of(key) != read_from:
+            return
+        self.cache[key] = value
+        self._cached_at[key] = read_started
 
     def _get_env_fallback(self, key: str) -> dict | None:
         """Get environment variable fallback for specific configuration keys"""
@@ -364,12 +588,14 @@ class ConfigurationService:
         Special keys:
         - __CLEAR_ALL__: Clears the entire cache (used after migration)
         """
+        self._change_seen_at = time.monotonic()
         try:
             if key == "__CLEAR_ALL__":
                 self.clear_cache()
                 self._log_safe("📦 Entire cache cleared via change notification")
             else:
                 with self._cache_lock:
+                    self._bump(key)
                     self.cache.pop(key, None)
                 self._log_safe("📦 Cache invalidated for key: %s" % key, level="debug")
             for listener in self._change_listeners:
@@ -380,6 +606,30 @@ class ConfigurationService:
     def add_change_listener(self, listener: Callable[[str], None]) -> None:
         """``listener(key)`` on every cross-process change notification (``__CLEAR_ALL__`` included)."""
         self._change_listeners.append(listener)
+
+    def remove_change_listener(self, listener: Callable[[str], None]) -> None:
+        """Stop calling ``listener``; a no-op for one never added. The list is replaced, not changed in place, so a
+        notification being delivered on the watch thread meanwhile finishes over the listeners it started with."""
+        self._change_listeners = [added for added in self._change_listeners if added is not listener]
+
+    def cached_at(self, key: str) -> float | None:
+        """When the cached value of ``key`` was read from the store (monotonic seconds); None when none is cached."""
+        with self._cache_lock:
+            return self._cached_at.get(key) if key in self.cache else None
+
+    def change_feed_seen_at(self) -> float | None:
+        """When the change subscription last delivered a notification, heartbeats included (monotonic seconds);
+        ``None`` when it never has: no subscription, a store that notifies no one (etcd publishes nothing of its own,
+        a PostgreSQL store without a LISTEN address), or a subscription that died."""
+        return getattr(self, "_change_seen_at", None)
+
+    async def publish_change_heartbeat(self) -> None:
+        """Publish a notification no value stands behind, so every subscribed process, this one included, sees its
+        subscription deliver (``change_feed_seen_at``). Never raises."""
+        try:
+            await self.store.publish_heartbeat(CHANGE_HEARTBEAT_KEY)
+        except Exception as e:
+            self.logger.warning("Failed to publish the change heartbeat: %s", str(e))
 
     def _log_safe(self, msg: str, level: str = "info") -> None:
         """Log a message, suppressing errors from closed file handles during shutdown."""
@@ -398,6 +648,7 @@ class ConfigurationService:
         """
         try:
             with self._cache_lock:
+                self._bump(None)
                 self.cache.clear()
                 self._cached_at.clear()
             self._log_safe("📦 In-memory configuration cache cleared")
@@ -417,7 +668,7 @@ class ConfigurationService:
         (a route, so an outage answers 503). A store that answers False without
         raising is False either way."""
         try:
-            self.logger.info("📝 set_config called for key: %s (store type: %s)", key, type(self.store).__name__)
+            self.logger.debug("set_config called for key: %s (store type: %s)", key, type(self.store).__name__)
 
             # Store in KV store
             try:
@@ -434,8 +685,9 @@ class ConfigurationService:
                     if keep_in_cache:
                         self._remember(key, value)
                     else:
+                        self._bump(key)
                         self.cache.pop(key, None)
-                self.logger.info("✅ Successfully set config for key: %s, now publishing cache invalidation", key)
+                self.logger.debug("Set config for key: %s, now publishing cache invalidation", key)
 
                 # Publish cache invalidation for other processes (Redis only)
                 await self._publish_cache_invalidation(key)
@@ -475,9 +727,29 @@ class ConfigurationService:
             # Someone else owns the value; drop any cached guess so the caller's
             # read-back sees theirs rather than ours.
             with self._cache_lock:
+                self._bump(key)
                 self.cache.pop(key, None)
             self.logger.debug("Config key %s already exists; leaving it untouched", key)
         return created
+
+    async def compare_and_set_config(
+        self, key: str, expected: str | int | float | bool | dict | list | None, new: str | int | float | bool | dict | list,  # noqa: FBT001
+    ) -> bool:
+        """Atomically replace ``key`` with ``new`` only if it still holds ``expected`` (None: the key is absent).
+
+        For read-modify-write across processes: read with ``get_config(key, use_cache=False, raise_on_error=True)``,
+        change it, then call this; False means another writer got there first, so read again and retry. Like
+        :meth:`create_config_if_absent` a store failure raises instead of answering False, which a retry loop
+        would read as "lost the race" forever.
+        """
+        swapped = await self.store.compare_and_set(key, expected, new)
+        # Evicted either way. On a win, ``new`` is not cached: a later writer's invalidation can arrive while the
+        # store call is still returning, and caching after it would serve ``new`` over that writer's value.
+        # On a loss, the value is not what the caller last read, so the cached one may be stale too.
+        self._evict(key)
+        if swapped:
+            await self._publish_cache_invalidation(key)
+        return swapped
 
     async def update_config(self, key: str, value: str | int | float | bool | dict | list) -> bool:
         """Update configuration value with optional encryption"""
@@ -535,6 +807,7 @@ class ConfigurationService:
 
     def _evict(self, key: str) -> None:
         with self._cache_lock:
+            self._bump(key)
             self.cache.pop(key, None)
 
     def _log_store_failure(self, event: str, error: Exception, key: str) -> None:
@@ -615,9 +888,9 @@ class ConfigurationService:
         except Exception as e:
             self.logger.warning("Error closing ConfigurationService: %s", str(e))
 
-    async def get_redis_config(self) -> RedisConfig:
-        """Get typed Redis connection configuration."""
-        raw = await self.get_config(config_node_constants.REDIS.value) or {}
+    async def get_redis_config(self, *, raise_on_error: bool = False) -> RedisConfig:
+        """Get typed Redis connection configuration. A failed read falls back to the environment unless ``raise_on_error``."""
+        raw = await self.get_config(config_node_constants.REDIS.value, raise_on_error=raise_on_error) or {}
         # A stored value of null (an install with no Redis writes its Redis entry from unset variables) reads as absent
         return RedisConfig(
             host=raw.get("host") or os.getenv(RedisEnv.HOST, RedisDefaults.HOST),

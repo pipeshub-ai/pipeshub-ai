@@ -47,6 +47,8 @@ class FakeRecordsDb:
         self.group_writes: list[list[str]] = []
         self.deleted: list[str] = []
         self.moves: list[tuple[str, str]] = []
+        self.retired: list[str] = []
+        self.pr_links: dict[str, list[str]] = {}
         self.reindexed: list[Record] = []
         self.fail_lookup_for: set[str] = set()
         self.fail_writes_for: set[str] = set()
@@ -54,6 +56,16 @@ class FakeRecordsDb:
         self.authenticated_as: tuple[str | None, str, str] | None = None
         # External ids per collection that the full sync in progress wrote or noted as kept.
         self.full_sync_seen: dict[str, set[str]] | None = None
+        self.content_updates: list[str] = []
+        self.kept: list[str] = []
+        self.relinks: list[str] = []
+        self.memo: dict = {}
+        self.full_sync = False
+        # Record types whose graph read fails, and whether the full sync in progress noted a gap.
+        self.fail_type_reads: set[str] = set()
+        self.full_sync_gap = False
+        # PARENT_CHILD edges (parent record id, child record id), drawn as the processor draws them.
+        self.edges: set[tuple[str, str]] = set()
 
     # ------------------------------------------------------------------ reads
 
@@ -92,7 +104,9 @@ class FakeRecordsDb:
             return AuthenticatorLinkResult(AuthenticatorLink.UNLINKED)
         return AuthenticatorLinkResult(AuthenticatorLink.LINKED, created_by, email)
 
-    async def get_record_by_external_id(self, connector_id: str, external_record_id: str) -> Record | None:
+    async def get_record_by_external_id(
+        self, connector_id: str, external_record_id: str, *, raise_on_error: bool = False,
+    ) -> Record | None:
         """A base Record, as both graph stores rebuild it: no subclass fields."""
         from app.models.entities import Record
 
@@ -101,6 +115,10 @@ class FakeRecordsDb:
 
         stored = self.records.get(external_record_id)
         return None if stored is None else Record.model_validate(stored.model_dump(include=set(Record.model_fields)))
+
+    async def get_records_by_external_ids(self, connector_id: str, external_record_ids: list[str]) -> dict[str, Record]:
+        found = {ext: await self.get_record_by_external_id(connector_id, ext) for ext in dict.fromkeys(external_record_ids)}
+        return {ext: record for ext, record in found.items() if record is not None}
 
     async def get_records_by_parent(self, connector_id: str, parent_external_record_id: str, **_: object) -> list[Record]:
         # Live children only, as the graph stores return them by default.
@@ -138,6 +156,9 @@ class FakeRecordsDb:
                     self._saw("groups", permission.external_id)
         return bool(stored)
 
+    async def skips_permission_writes(self, connector_id: str | None) -> bool:
+        return False  # licensed
+
     # ------------------------------------------------------------------ writes
 
     async def on_new_records(self, records_with_permissions: list[tuple[Record, list[Permission]]]) -> None:
@@ -155,6 +176,7 @@ class FakeRecordsDb:
                 if record.source_updated_at is None:
                     record.source_updated_at = existing.source_updated_at
             self.records[record.external_record_id] = record
+            self._draw_parent_edge(record, existing)
             self.record_permissions[record.external_record_id] = list(permissions or [])
             self._saw("records", record.external_record_id)
             self._saw("recordGroups", record.external_record_group_id)
@@ -194,12 +216,68 @@ class FakeRecordsDb:
                     for p in permissions
                 ]
 
+    async def on_record_content_update(
+        self, record: Record, permissions: list[Permission] | None = None, *, content_changed: bool = True,
+    ) -> None:
+        if not content_changed:
+            self.relinks.append(record.external_record_id)
+        else:
+            self.content_updates.append(record.external_record_id)
+        self._saw("records", record.external_record_id)
+        self.records[record.external_record_id] = record
+        if permissions is not None:
+            self.record_permissions[record.external_record_id] = list(permissions)
+
+    def full_sync_running(self, connector_id: str) -> bool:
+        return self.full_sync or self.full_sync_seen is not None
+
+    def full_sync_memo(self, connector_id: str) -> dict | None:
+        return self.memo if self.full_sync_running(connector_id) else None
+
+    async def get_records_by_record_type(self, connector_id: str, record_type: object) -> list[Record]:
+        if str(getattr(record_type, "value", record_type)) in self.fail_type_reads:
+            raise ConnectionError("graph unavailable")
+        return [r for r in self.records.values() if r.record_type == record_type]
+
+    async def get_typed_records_by_ids(self, record_ids: list[str], *, raise_on_error: bool = False) -> dict[str, Record]:
+        found = {r.id: r for r in self.records.values() if r.id in set(record_ids)}
+        if self.fail_lookup_for & {r.external_record_id for r in found.values()}:
+            raise RuntimeError("database unavailable")
+        return found
+
+    def _draw_parent_edge(self, record: Record, existing: Record | None) -> None:
+        """As the processor: a parent edge goes when the parent id changed (a move always redraws it), and
+        one is drawn from whatever record holds the parent id now."""
+        if existing is not None and existing.parent_external_record_id != record.parent_external_record_id:
+            self.edges = {e for e in self.edges if e[1] != record.id}
+        parent = self.records.get(record.parent_external_record_id or "")
+        if parent is not None:
+            self.edges.add((parent.id, record.id))
+
+    def parent_keys(self, external_record_id: str) -> set[str]:
+        record = self.records[external_record_id]
+        return {p for p, child in self.edges if child == record.id}
+
+    async def get_typed_record_by_external_id(
+        self, connector_id: str, external_record_id: str, *, raise_on_error: bool = False,
+    ) -> Record | None:
+        if external_record_id in self.fail_lookup_for:
+            raise RuntimeError(f"database unavailable for {external_record_id}")
+        return self.records.get(external_record_id)
+
     async def on_record_deleted(self, record_id: str, **_: object) -> None:
         for ext_id, record in list(self.records.items()):
             if record.id == record_id:
                 del self.records[ext_id]
                 self.record_permissions.pop(ext_id, None)
+        self.edges = {e for e in self.edges if record_id not in e}
         self.deleted.append(record_id)
+
+    async def on_records_deleted_cascade(self, record_ids: list[str], connector_id: str, **_: object) -> dict[str, Any]:
+        """The batch delete: each record as ``on_record_deleted`` removes it (children are kept, as with cascade_children=False)."""
+        for record_id in record_ids:
+            await self.on_record_deleted(record_id)
+        return {"success": True, "deleted_records": [{"record_id": r} for r in record_ids], "failed_records": []}
 
     async def on_record_group_deleted(self, external_group_id: str, connector_id: str, **_: object) -> bool:
         """The group, the groups below it, and every record in any of them."""
@@ -215,16 +293,35 @@ class FakeRecordsDb:
 
     async def on_records_moved(self, moves: list[tuple[str, Record, list[Permission]]]) -> None:
         for old_external_id, new_record, permissions in moves:
-            existing = self.records.pop(old_external_id, None)
+            existing = self.records.get(old_external_id)
+            if existing is not None and not is_live_record(existing):
+                continue  # as the processor: a record in the trash is not moved
+            self.records.pop(old_external_id, None)
             self.record_permissions.pop(old_external_id, None)
+            holder = self.records.get(new_record.external_record_id)
+            if holder is not None and existing is not None and holder.id != existing.id and is_live_record(holder):
+                self.retired.append(holder.id)  # the processor retires a live duplicate on the new id
+                # and hands its children to the moved record
+                self.edges = {(existing.id if p == holder.id else p, c) for p, c in self.edges if c != holder.id}
             if existing is not None:
+                self.edges = {e for e in self.edges if e[1] != existing.id}
                 new_record.id = existing.id
                 new_record.source_created_at = new_record.source_created_at or existing.source_created_at
                 new_record.source_updated_at = new_record.source_updated_at or existing.source_updated_at
             self.records[new_record.external_record_id] = new_record
+            self._draw_parent_edge(new_record, None)
             self.record_permissions[new_record.external_record_id] = list(permissions or [])
             self.moves.append((old_external_id, new_record.external_record_id))
             self._saw("records", new_record.external_record_id)
+
+    async def on_pr_file_changes(self, pr: Record, changes: list[Any], code_external_id: Any) -> Any:  # noqa: ANN401
+        """The MODIFIES links of a merge request: the changed files that have a live code record under the id."""
+        from app.connectors.core.base.data_processor.pr_links import Linked
+
+        ids = [code_external_id(change.path) for change in changes]
+        found = [i for i in ids if i in self.records and is_live_record(self.records[i])]
+        self.pr_links[pr.external_record_id] = found
+        return Linked(written=len(found), unmatched=len(ids) - len(found))
 
     async def reindex_existing_records(self, records: list[Record], **_: object) -> None:
         self.reindexed.extend(records)
@@ -233,12 +330,19 @@ class FakeRecordsDb:
 
     def begin_full_sync(self) -> None:
         self.full_sync_seen = {"records": set(), "recordGroups": set(), "groups": set()}
+        self.memo = {}
+        self.full_sync_gap = False
+
+    def note_full_sync_gap(self, connector_id: str) -> None:
+        if self.full_sync_running(connector_id):
+            self.full_sync_gap = True
 
     def _saw(self, collection: str, external_id: str | None) -> None:
         if self.full_sync_seen is not None and external_id:
             self.full_sync_seen[collection].add(str(external_id))
 
     def note_kept_records(self, connector_id: str, record_ids: list[str]) -> None:
+        self.kept.extend(record_ids)
         for record_id in record_ids:
             record = self.record_by_id(record_id)
             if record is not None:
@@ -261,8 +365,8 @@ class FakeRecordsDb:
         what ``run_sync_task`` unlinks after it, by external id."""
         seen = self.full_sync_seen or {}
         stored = {"records": set(self.records), "recordGroups": set(self.record_groups), "groups": set(self.user_groups)}
-        if not any(seen.values()):
-            # As the runner: a sync that wrote nothing unlinks nothing.
+        if not any(seen.values()) or self.full_sync_gap:
+            # As the runner: a sync that wrote nothing, or noted a gap (``note_full_sync_gap``), unlinks nothing.
             return {collection: set() for collection in stored}
         return {collection: ids - seen.get(collection, set()) for collection, ids in stored.items()}
 
@@ -298,8 +402,24 @@ class FakeCheckpointStore:
         return dict(point) if point else None
 
     async def update_sync_point(self, key: str, data: dict[str, Any], **_: object) -> None:
+        # As Neo4j: a property is a primitive or a list of them, never a map.
+        assert not [k for k, v in data.items() if isinstance(v, dict)], f"Neo4j stores no map in a sync point: {data}"
         self.writes.append((key, dict(data)))
         self.points[key] = {**self.points.get(key, {}), **data}
+
+    async def update_sync_point_if(self, key: str, expected: dict[str, Any], data: dict[str, Any]) -> bool:
+        """Compare-and-set as the stores do it: nothing is written for a missing point or a field that differs
+        (``None`` matches a missing field); a ``None`` in ``data`` removes that field."""
+        point = self.points.get(key)
+        if point is None or any(point.get(k) != v for k, v in expected.items()):
+            return False
+        self.writes.append((key, dict(data)))
+        merged = {**point, **{k: v for k, v in data.items() if v is not None}}
+        for k, v in data.items():
+            if v is None:
+                merged.pop(k, None)
+        self.points[key] = merged
+        return True
 
     async def delete_sync_point(self, key: str) -> None:
         self.points.pop(key, None)
@@ -336,17 +456,44 @@ class FakeDataStore:
         if collection == "recordGroups":
             nodes = [{"id": g.id, "connectorId": g.connector_id, "externalGroupId": g.external_group_id,
                       "name": g.name} for g in self.db.record_groups.values()]
+        elif collection == "codeFiles":
+            # A code file's own document: its stored path, under the group its record belongs to.
+            groups = {ext: g.id for ext, g in self.db.record_groups.items()}
+            nodes = [{"id": r.id, "connectorId": r.connector_id, "recordGroupId": groups.get(r.external_record_group_id),
+                      "filePath": r.file_path} for r in self.db.records.values() if getattr(r, "file_path", None) is not None]
         else:
             nodes = [{"id": r.id, "connectorId": r.connector_id, "externalRecordId": r.external_record_id,
                       "externalGroupId": r.external_record_group_id, "webUrl": r.weburl,
+                      "recordName": r.record_name, "externalParentId": r.parent_external_record_id,
+                      "isDeleted": bool(getattr(r, "is_deleted", False)),
                       "recordType": str(getattr(r.record_type, "value", r.record_type)),
                       "sourceCreatedAtTimestamp": r.source_created_at,
-                      "sourceLastModifiedTimestamp": r.source_updated_at} for r in self.db.records.values()]
+                      "sourceLastModifiedTimestamp": r.source_updated_at,
+                      "deleteSource": None} for r in self.db.records.values()]   # removal drops the row
         found = [n for n in nodes if all(n.get(k) == v for k, v in filters.items())]
         if return_fields:
             # `_key` is the node's id, as both graph stores answer it.
             found = [{f: n.get("id" if f == "_key" else f) for f in return_fields} for n in found]
         return found
+
+    async def get_record_group_by_external_id(self, connector_id: str, external_id: str) -> RecordGroup | None:
+        return await self.db.get_record_group_by_external_id(connector_id, external_id)
+
+    async def get_nodes_by_field_in(
+        self, collection: str, field: str, values: list[Any], return_fields: list[str] | None = None,
+        *, raise_on_error: bool = False,
+    ) -> list[dict[str, Any]]:
+        found = [n for n in await self.get_nodes_by_filters(collection, {}, None) if n.get(field) in set(values)]
+        if return_fields:
+            found = [{f: n.get("id" if f == "_key" else f) for f in return_fields} for n in found]
+        return found
+
+    async def get_record_by_key(self, key: str, *, raise_on_error: bool = False) -> dict[str, Any] | None:
+        r = self.db.record_by_id(key)
+        if r is None:
+            return None
+        return {"id": r.id, "_key": r.id, "externalRecordId": r.external_record_id, "webUrl": r.weburl,
+                "isDeleted": bool(getattr(r, "is_deleted", False)), "deleteSource": None}
 
     async def batch_update_nodes(self, patches: list[dict[str, Any]], collection: str) -> None:
         for patch in patches:
@@ -357,6 +504,8 @@ class FakeDataStore:
                 record.source_created_at = patch["sourceCreatedAtTimestamp"]
             if "sourceLastModifiedTimestamp" in patch:
                 record.source_updated_at = patch["sourceLastModifiedTimestamp"]
+            if "externalParentId" in patch:
+                record.parent_external_record_id = patch["externalParentId"]
 
 
 class FakeConfigService:

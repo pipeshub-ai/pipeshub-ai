@@ -15,8 +15,9 @@ from typing import TYPE_CHECKING, Annotated, Any, Literal
 
 from fastapi import APIRouter, Depends, HTTPException, Query, Request
 from fastapi.responses import JSONResponse, StreamingResponse
-from pydantic import BaseModel, Field, ValidationError, field_validator
+from pydantic import BaseModel, Field, ValidationError, field_validator, model_validator
 
+from app import platform_events
 from app.agents.agent_credentials import revoke_agent_credentials
 from app.agents.agent_environment import AgentEnvironmentRefused, agent_environment
 from app.agents.agent_gates import (
@@ -38,6 +39,13 @@ from app.agents.agent_loop.turn_log import log_turn_end
 from app.agents.capability_sync import CapabilitySync
 from app.agents.chat_modes.custom_instructions import resolve_custom_instructions
 from app.agents.chat_modes.policy import AgentCapabilities, resolve_agent_policy
+from app.agents.chat_modes.private_mode import (
+    AGENTS_OFF_CODE,
+    AGENTS_OFF_MESSAGE,
+    ChatProfile,
+    budget_for_model,
+    chat_profile,
+)
 from app.agents.engine_settings import (
     AgentEngineSettings,
     EngineSettingsRefused,
@@ -94,6 +102,7 @@ from app.api.routes.chatbot import (
     load_entity_vector_store,
     load_system_prompts,
     resolved_turn_or_401,
+    send_user_info_param,
 )
 from app.api.routes.control_plane_directory import directory_events, owner_team_from
 from app.config.ai_models.display import model_display_name
@@ -128,8 +137,10 @@ from app.modules.agents.capability_summary import (
 from app.modules.agents.knowledge_scope import (
     NO_KB_SELECTED_FILTER,
     admit_caller_project_collections,
+    hide_gone_nodes,
     hide_limited_names,
     hide_names_the_viewer_cannot_open,
+    keep_gone_nodes,
     keep_hidden_titles,
     project_files_knowledge,
     resolve_agent_filters,
@@ -156,6 +167,11 @@ from app.modules.retrieval.selection_scope import (
     selection_error,
     within_connection,
 )
+from app.modules.retrieval.turn_filters import (
+    TURN_TIME_RANGE_KEY,
+    request_turn_time_range,
+    validate_turn_dates,
+)
 from app.modules.transformers.blob_storage import (
     BlobStorage,  # noqa: F401 - re-exported, see above
 )
@@ -181,20 +197,23 @@ from app.services.graph_db.interface.graph_db_provider import (
     CONNECTION_BOUND_FILTER_KEYS,
     PROJECT_BOUND_FILTER_KEYS,
     SELECTION_APPS_FILTER_KEY,
+    STRICT_SCOPE_FILTER_KEY,
     IGraphDBProvider,
 )
 from app.services.model_identity.boundary import principal_from_request_user
 from app.services.model_identity.runtime import assert_identity_allowed, call_scope
 from app.services.model_identity.workload import Workload
-from app.telemetry.event_buffer import record_event
-from app.telemetry.identity import domain_from_email
-from app.telemetry.modules.schema_metrics import record_schema_rejection
+from app.services.vector_db.symbol_unit_kind import (
+    NOT_READY_MESSAGE as SCOPE_NOT_READY_MESSAGE,
+)
+from app.services.vector_db.symbol_unit_kind import is_backfilled as symbol_units_marked
 from app.utils import error_class
 from app.utils.aimodels import model_default_reasoning_effort
 from app.utils.attachment_utils import (
     keep_accessible_attachments,
     resolve_attachments,  # noqa: F401 - re-exported, see above
 )
+from app.utils.email_domain import domain_from_email
 from app.utils.llm import LLM_MISSING_FOR_CHAT, LLMNotConfiguredError
 from app.utils.logging_fields import log_event
 from app.utils.stage_timer import StageTimer
@@ -390,6 +409,13 @@ class ChatQuery(BaseModel):
     # Experiment: "summary" searches a code file by its record-summary point alone (no per-symbol
     # points); other records are searched as usual. Absent or "units": every point, as before.
     codeVectorScope: Literal["units", "summary"] | None = None
+    # The turn's date bounds on the source's own created / last-updated date ("YYYY-MM-DD" or an ISO 8601
+    # datetime with an offset): the prefetch, `search`, the timeline search and `find_records` stay inside
+    # them (`TURN_TIME_RANGE_KEY`).
+    createdAfter: str | None = Field(default=None, max_length=64)
+    createdBefore: str | None = Field(default=None, max_length=64)
+    modifiedAfter: str | None = Field(default=None, max_length=64)
+    modifiedBefore: str | None = Field(default=None, max_length=64)
     # Stop Generation: client-generated UUID identifying this run, so a
     # later `POST /chat/cancel {runId}` (`chatbot.py` — one endpoint for
     # both assistant and agent runs) can target it.
@@ -416,6 +442,7 @@ class ChatQuery(BaseModel):
     _validate_reasoning_effort = field_validator("reasoningEffort")(validate_reasoning_effort)
     _validate_run_id = field_validator("runId")(validate_run_id)
     _validate_filters = field_validator("filters")(validate_request_filters)
+    _validate_turn_dates = model_validator(mode="after")(validate_turn_dates)
 
 
 # ============================================================================
@@ -445,7 +472,7 @@ def _route_failure(request: Request, e: BaseException, action: str, *, writes_bo
     ``_parse_request_body``). Every schema rejection is counted: one of a field we compute is our drift."""
     rejection = error_class.chain_link(e, SchemaValidationError)
     if rejection is not None:
-        record_schema_rejection(rejection.collection)
+        platform_events.emit("graph.write.rejected", collection=rejection.collection)
         refused = writes_body and rejection.collection in _CALLER_DOCUMENTS
     else:
         refused = error_class.classify_error(e) == "bad_request"
@@ -509,7 +536,7 @@ def _get_user_context(request: Request) -> dict[str, Any]:
         "isServiceAccount": bool(user.get("isServiceAccount", False)),
         "isScopedToken": is_service_token(user),
         "principalKind": user.get("principalKind"),
-        "sendUserInfo": request.query_params.get("sendUserInfo", True),
+        "sendUserInfo": send_user_info_param(request),
     }
 
 
@@ -884,6 +911,7 @@ async def _resolve_turn_filters(
     retrieval_user_id: str | None = None,
     searches_knowledge: bool = True,
     admit_project_collections: bool = True,
+    strict: bool = False,
 ) -> dict[str, Any]:
     """This turn's source filters, never wider than the agent's knowledge.
 
@@ -900,9 +928,16 @@ async def _resolve_turn_filters(
     is_universal_agent = agent_id == "agentIdPlaceholder"
     # The chat extension reads the request's own filters first (a value there may not be a record selection), so the agent's sources
     # are resolved from the filters the user really chose.
+    # Under strict scope an empty list means no source. A hook that dropped one would leave a missing bucket, which the
+    # agent's sources fill, so the project's chat would search everything. Read before the hook, which may edit in place.
+    sent_empty = [key for key in ("apps", "kb") if strict and (requested_filters or {}).get(key) == []]
     resolved_request = await get_chat_extension().prepare_requested_filters(
         requested_filters, agent_id=agent_id, org_id=org_id, caller_user_id=caller_user_id, graph_provider=graph_provider, logger=logger,
     )
+    if sent_empty:
+        # A hook that returns None leaves the request as it edited it.
+        base = resolved_request if resolved_request is not None else (requested_filters or {})
+        resolved_request = {**base, **{key: [] for key in sent_empty if base.get(key) is None}}
     scope = resolve_agent_filters(
         agent_knowledge,
         dict(resolved_request) if resolved_request is not None else requested_filters,
@@ -934,6 +969,10 @@ async def _resolve_turn_filters(
             "apps=%s kb=%s",
             agent_id, org_id, caller_user_id, list(scope.dropped_app_ids), dropped_kbs,
         )
+    if strict:
+        # Before the connected app's limit is applied: a project left with no source then reaches nothing, and the
+        # limit only bounds the pick, never stands in for it (``within_connection``).
+        filters[STRICT_SCOPE_FILTER_KEY] = True
     # A turn with internal search switched off never uses the selection, so
     # one that cannot be searched must not fail it. A saved agent is bound to
     # its sources even without a selection, and a connected app to its limit.
@@ -1330,7 +1369,7 @@ async def create_agent_template(request: Request) -> JSONResponse:
         except SchemaValidationError as e:
             # The body carried a value the template schema refuses: the caller's mistake, and retrying cannot help.
             # Only the field path goes back; the collection and schema detail stay out of the answer.
-            record_schema_rejection(e.collection)
+            platform_events.emit("graph.write.rejected", collection=e.collection)
             err = e.original_error
             path = ".".join(str(p) for p in err.path) if err is not None and getattr(err, "path", None) else ""
             rejected = HTTPException(status_code=400, detail=f"Invalid agent template: {path}" if path else "Invalid agent template")
@@ -1611,7 +1650,7 @@ async def _create_from_body(
 
 
 def _write_hooks(
-    request: Request, services: dict[str, Any], body: dict[str, Any], user_key: str,
+    request: Request, services: dict[str, Any], body: dict[str, Any], user_key: str, *, keep_gone: bool = True,
 ) -> AgentWriteHooks:
     """What this API checks and adds around a save of ``body``: the MCP tools the build lets an agent attach, and
     the engine settings, role models, run gates, environment and owner team the body asks for."""
@@ -1623,6 +1662,10 @@ def _write_hooks(
         return await _agent_document_fields(request, services, org_key, agent_key, body, stored, user_key)
 
     async def keep_titles(incoming: dict[str, dict[str, Any]], stored_knowledge: list[Any]) -> None:
+        # The nodes in the trash came to the editor left out (hide_gone_nodes): put them back. A rollback writes a stored
+        # version, which no editor filtered: it stands as it is.
+        if keep_gone:
+            await keep_gone_nodes(services["graph_provider"], incoming, stored_knowledge, current_org_id())
         # A source the limit refuses this editor came to them without its saved titles: keep the stored ones.
         await keep_hidden_titles(
             services["graph_provider"], incoming, stored_knowledge, _get_user_context(request)["userId"],
@@ -1811,6 +1854,7 @@ async def get_agent(request: Request, agent_id: str) -> JSONResponse:
             services["graph_provider"], [agent.get("knowledge") or []], user_context["userId"], org_key,
             is_admin=is_request_admin(request),
         )
+        await hide_gone_nodes(services["graph_provider"], [agent.get("knowledge") or []], org_key, services["logger"])
         agent["skills"] = await _skills_as_the_caller_may_see_them(
             agent.get("skills") or [], user_doc["_key"], services["graph_provider"],
         )
@@ -1936,6 +1980,11 @@ async def get_agent_version(request: Request, agent_id: str, version: int) -> JS
                 [s for s in wire["definition"]["skills"] if isinstance(s, dict)],
                 user_doc["_key"], graph,
             )
+        # Records in the trash are left out here as in the draft and the list; the stored version keeps them.
+        wire["definition"] = copy.deepcopy(wire["definition"])
+        await hide_gone_nodes(
+            services["graph_provider"], [wire["definition"].get("knowledge") or []], current_org_id(), services["logger"],
+        )
         await _hide_frozen_names(request, services["graph_provider"], wire["definition"], user_context["userId"])
         return JSONResponse(status_code=200, content={"version": wire})
     except HTTPException:
@@ -2029,7 +2078,7 @@ async def rollback_agent_version(request: Request, agent_id: str, version: int) 
         discarded = definition_digest(agent_definition(draft)) != latest.digest
         note = _version_note(await request.body())
         try:
-            await _write_draft(request, agent_id, await _draft_body(services, target.definition, draft))
+            await _write_draft(request, agent_id, await _draft_body(services, target.definition, draft), keep_gone=False)
         except HTTPException:
             raise
         except Exception as e:
@@ -2568,7 +2617,8 @@ async def _live_mcp_listing(
     return listed
 
 
-@router.get("/", dependencies=[Depends(require_scopes(OAuthScopes.AGENT_READ))])
+# Node also lists deleted agents here to filter archived-chat search (conversation:read).
+@router.get("/", dependencies=[Depends(require_scopes(OAuthScopes.AGENT_READ, OAuthScopes.CONVERSATION_READ))])
 async def get_agents(
     request: Request,
     page: int = Query(1, ge=1, description="Page number (1-based)"),
@@ -2614,6 +2664,12 @@ async def get_agents(
             user_context["userId"],
             org_key,
             is_admin=is_request_admin(request),
+        )
+        await hide_gone_nodes(
+            services["graph_provider"],
+            [agent.get("knowledge") or [] for agent in agents if isinstance(agent, dict)],
+            org_key,
+            services["logger"],
         )
 
         creator_keys = {
@@ -2679,7 +2735,7 @@ async def get_agents(
 
 
 async def _write_draft(
-    request: Request, agent_id: str, body: dict[str, Any],
+    request: Request, agent_id: str, body: dict[str, Any], *, keep_gone: bool = True,
 ) -> tuple[dict[str, Any], dict[str, Any], str, dict[str, Any]]:
     """Writes ``body`` over the agent (the draft) through the agent service: its document, then each of its
     toolsets, knowledge, MCP servers and skills that ``body`` names, each replaced whole. Publishes nothing.
@@ -2694,7 +2750,7 @@ async def _write_draft(
     )
     try:
         result = await _agent_service(
-            services, request, hooks=_write_hooks(request, services, body, actor.user_key),
+            services, request, hooks=_write_hooks(request, services, body, actor.user_key, keep_gone=keep_gone),
         ).update(actor, agent_id, patch)
     except Exception:
         # The agent's document may already be written when a later step (a toolset, knowledge, MCP
@@ -3211,6 +3267,43 @@ async def _resolve_mcp_server_configs(
     )
 
 
+def refuse_agents_off_by_mode(profile: ChatProfile, agent_id: str) -> None:
+    """400 ``AI_MODE_AGENTS_OFF`` for a built agent's turn in an AI mode that turns agents off. The assistant
+    (``agentIdPlaceholder``) is not refused: `assistant_as_quick_search` serves it. A 400 whose ``detail.code`` names
+    the refusal is what Node relays to the web app, the REST API and MCP clients as that code (``ai-stream.ts``
+    ``refusalFrom``); a 403 reached them as ``internal_error``."""
+    if agent_id != UNIVERSAL_AGENT_ID and not profile.built_agents:
+        raise HTTPException(status_code=400, detail={"code": AGENTS_OFF_CODE, "message": AGENTS_OFF_MESSAGE})
+
+
+def assistant_as_quick_search(
+    request: Request,
+    body: dict[str, Any],
+    resolved: Any,  # noqa: ANN401 - the turn Node resolved, or None
+    *,
+    retrieval_service: Any,  # noqa: ANN401
+    graph_provider: Any,  # noqa: ANN401
+    config_service: ConfigurationService,
+    cancellation_registry: Any,  # noqa: ANN401
+) -> StreamingResponse:
+    """The assistant's agent-mode turn (the web chat's agent mode, the OpenAI-compatible API) as the quick search
+    `/chat/stream` runs, for an AI mode that serves agent chat that way."""
+    from app.api.routes.chatbot import ChatQuery as AssistantQuery
+    from app.api.routes.chatbot import _generate_chat_stream_via_agent_loop
+
+    # An agent-mode turn: the chat route runs it as a quick search (`private_mode_policy`), keeping the caller's
+    # capabilities and the workspace's agent instructions.
+    query = get_chat_extension().chat_query_model(AssistantQuery)(**{**body, "chatMode": "agent"})
+    stream = with_resolved_stages(resolved, _generate_chat_stream_via_agent_loop(
+        request=request, query_info=query, retrieval_service=retrieval_service, graph_provider=graph_provider,
+        config_service=config_service, cancellation_registry=cancellation_registry, resolved=resolved,
+    ))
+    return StreamingResponse(stream, media_type="text/event-stream", headers={
+        "Cache-Control": "no-cache", "Connection": "keep-alive",
+        "Access-Control-Allow-Origin": "*", "Access-Control-Allow-Headers": "Cache-Control",
+    })
+
+
 @router.post(
     "/{agent_id}/chat/stream",
     dependencies=[
@@ -3252,6 +3345,8 @@ async def chat_stream(request: Request, agent_id: str) -> StreamingResponse:
             request, agent_id=agent_id, conversation_id=chat_query.conversationId,
         )
         bind_resolved_stages(resolved)
+        mode_profile = await chat_profile(config_service, org_key, chat_query.modelKey)
+        refuse_agents_off_by_mode(mode_profile, agent_id)
         # Optional, and resolved here rather than in get_services: it costs a
         # vector-DB round trip, which the list/read/template routes never need.
         entity_vector_store = await load_entity_vector_store(
@@ -3271,15 +3366,23 @@ async def chat_stream(request: Request, agent_id: str) -> StreamingResponse:
             raise HTTPException(
                 status_code=409, detail=f"runId '{chat_query.runId}' is already active",
             )
+        if agent_id == UNIVERSAL_AGENT_ID and mode_profile.agent_chat_as_quick:
+            # The quick turn skips the reads below, and with them this route's live-person check.
+            _require_live_person(await get_user_or_503(graph_provider, user_context["userId"]))
+            return assistant_as_quick_search(
+                request, body, resolved, retrieval_service=retrieval_service, graph_provider=graph_provider,
+                config_service=config_service, cancellation_registry=cancellation_registry,
+            )
 
-        record_event("agent_run", {
-            "orgId": user_context.get("orgId"),
-            "userId": user_context.get("userId"),
-            "email": user_context.get("email"),
-            "domain": user_context.get("domain"),
-            "has_tools": bool(chat_query.tools),
-            "streaming": getattr(request.state, "chat_streaming", True),
-        })
+        platform_events.emit(
+            "agent.run.started",
+            org_id=user_context.get("orgId"),
+            user_id=user_context.get("userId"),
+            user_email=user_context.get("email"),
+            email_domain=user_context.get("domain"),
+            has_tools=bool(chat_query.tools),
+            streaming=getattr(request.state, "chat_streaming", True),
+        )
 
         # `chat_query.tools` is a FILTER over the agent's configured toolsets
         # (see the `None` "use every configured toolset" branch further
@@ -3451,7 +3554,11 @@ async def chat_stream(request: Request, agent_id: str) -> StreamingResponse:
 
                 # Get LLM for chat. Explicit per-request effort wins; otherwise fall back
                 # to the agent's configured default (if any).
-                effective_reasoning_effort = chat_query.reasoningEffort or agent.get("defaultReasoningEffort")
+                # In a Private mode, with no effort asked for, the mode's default applies (off on cpu and gpu_small),
+                # as on the chat route.
+                effective_reasoning_effort = mode_profile.reasoning_effort(
+                    chat_query.reasoningEffort or agent.get("defaultReasoningEffort"),
+                )
                 # Independent of each other, and both sit before the first streamed byte.
                 llm_result, system_prompts_config = await asyncio.gather(
                     get_llm_for_chat(
@@ -3473,6 +3580,11 @@ async def chat_stream(request: Request, agent_id: str) -> StreamingResponse:
                 llm = llm_result[0]
                 llm_config = llm_result[1]
                 is_multimodal_llm = llm_config.get("isMultimodal", False)
+                # The mode was budgeted for the requested model; the agent may run another (its own, or one named).
+                run_profile = mode_profile
+                run_model_key = llm_config.get("modelKey") or model_key
+                if run_model_key != chat_query.modelKey:
+                    run_profile = await budget_for_model(mode_profile, services["config_service"], run_model_key)
 
                 # Get and filter toolsets — gated on the `ENABLE_ACTIONS` platform flag:
                 # when disabled, this is forced empty so `PipesHubToolLoader` (which only
@@ -3569,7 +3681,7 @@ async def chat_stream(request: Request, agent_id: str) -> StreamingResponse:
                 if not readiness.can_send:
                     log_turn_end(
                         logger, "error", error_class="bad_request", code=readiness.blocked_code,
-                        run_id=chat_query.runId, duration_ms=round(timer.total_ms),
+                        run_id=chat_query.runId, duration_ms=round(timer.total_ms), kind="agent", user=user_context,
                         missing=sum(1 for i in readiness.unavailable_tools if i.problem != "not_authenticated"),
                         unauthenticated=sum(1 for i in readiness.unavailable_tools if i.problem == "not_authenticated"),
                     )
@@ -3616,6 +3728,13 @@ async def chat_stream(request: Request, agent_id: str) -> StreamingResponse:
                         bound=collections_allowed,
                         licensed=not open_sources_only,
                     )
+                if chat_query.codeVectorScope == "summary" and not await symbol_units_marked(config_service):
+                    log_turn_end(
+                        logger, "error", error_class="bad_request", code="code_vector_scope_not_ready",
+                        run_id=chat_query.runId, duration_ms=round(timer.total_ms),
+                    )
+                    yield _stream_error_frame(protocol, SCOPE_NOT_READY_MESSAGE, code="code_vector_scope_not_ready")
+                    return
                 caps = _parse_agent_capabilities(chat_query.agentCapabilities)
                 try:
                     filters = await _resolve_turn_filters(
@@ -3631,6 +3750,7 @@ async def chat_stream(request: Request, agent_id: str) -> StreamingResponse:
                         retrieval_user_id=knowledge_user_id,
                         searches_knowledge=caps.internal_search,
                         admit_project_collections=collections_allowed,
+                        strict=chat_query.strictScope,
                     )
                 except (SelectionTooLargeError, SelectionNotReadyError) as exc:
                     code, message = selection_error(
@@ -3639,7 +3759,7 @@ async def chat_stream(request: Request, agent_id: str) -> StreamingResponse:
                     )
                     log_turn_end(
                         logger, "error", error_class="bad_request", code=code,
-                        run_id=chat_query.runId, duration_ms=round(timer.total_ms),
+                        run_id=chat_query.runId, duration_ms=round(timer.total_ms), kind="agent", user=user_context,
                     )
                     yield _stream_error_frame(protocol, message, code=code)
                     return
@@ -3678,7 +3798,7 @@ async def chat_stream(request: Request, agent_id: str) -> StreamingResponse:
                 except SelectionTooLargeError:
                     log_turn_end(
                         logger, "error", error_class="bad_request", code="selection_too_large",
-                        run_id=chat_query.runId, duration_ms=round(timer.total_ms),
+                        run_id=chat_query.runId, duration_ms=round(timer.total_ms), kind="agent", user=user_context,
                     )
                     yield _stream_error_frame(
                         protocol, CONNECTION_LIMIT_TOO_LARGE_MESSAGE, code="selection_too_large",
@@ -3852,6 +3972,7 @@ async def chat_stream(request: Request, agent_id: str) -> StreamingResponse:
                     "enableRecordIdShortening": chat_query.enableRecordIdShortening,
                     "includeRetrievalContext": chat_query.includeRetrievalContext,
                     "keywordSearchBudget": chat_query.keywordSearchBudget,
+                    TURN_TIME_RANGE_KEY: request_turn_time_range(chat_query),
                     "codeVectorScope": chat_query.codeVectorScope,
                     "runId": chat_query.runId,
                     "resolvedFlowRules": resolved.flow if resolved is not None else None,
@@ -3890,6 +4011,7 @@ async def chat_stream(request: Request, agent_id: str) -> StreamingResponse:
                     stage_timer=timer,
                     cancellation_registry=cancellation_registry,
                     entity_vector_store=entity_vector_store,
+                    chat_profile=run_profile,
                 )
 
                 # Close the bridge with this generator so its producer task is
@@ -3901,7 +4023,7 @@ async def chat_stream(request: Request, agent_id: str) -> StreamingResponse:
                 error_code, user_message = classify_exception(exc)
                 log_turn_end(
                     logger, "error", exc=exc, code=error_code,
-                    run_id=chat_query.runId, duration_ms=round(timer.total_ms),
+                    run_id=chat_query.runId, duration_ms=round(timer.total_ms), kind="agent", user=user_context,
                 )
                 yield _stream_error_frame(protocol, user_message, error_code)
 
@@ -4080,7 +4202,7 @@ async def get_assistant_agent(
 
     try:
         # Get active connector instances accessible to the user
-        user = user_doc or await get_caller_user(graph_provider, user_id)
+        user = user_doc or await get_caller_user(graph_provider, user_id, org_id=org_id)
         if not user:
             logger.error(f"User not found: {user_id}")
             return {}, toolset_auth_by_instance
@@ -4122,27 +4244,30 @@ async def get_assistant_agent(
                 f"Error listing org knowledge bases for assistant: {e}", exc_info=True
             )
 
-        connectors = await graph_provider.get_user_apps(
-            user_id=user_key,
-        )
-        for connector in connectors:
-            connector_id = connector.get("id", "") or connector.get("_key", "")
-            connector_name = connector.get("name", "")
-            connector_type = connector.get("type", "")
+        # The connectors of this org the user passes the gate for, the same list the search's access check uses.
+        # Its own try: a failed read lists no connectors and keeps the knowledge bases listed above.
+        try:
+            connectors = await graph_provider.get_gated_apps(user_key, org_id)
+            for connector in connectors:
+                connector_id = connector.get("id", "") or connector.get("_key", "")
+                connector_name = connector.get("name", "")
+                connector_type = connector.get("type", "")
 
-            if connector_type == Connectors.KNOWLEDGE_BASE.value:
-                continue
-            # Build knowledge source entry
-            knowledge_entry = {
-                "connectorId": connector_id,
-                "name": connector_name,
-                "displayName": connector_name,
-                "type": connector_type,
-                "filtersParsed": {
-                    "records": []
+                if connector_type == Connectors.KNOWLEDGE_BASE.value:
+                    continue
+                # Build knowledge source entry
+                knowledge_entry = {
+                    "connectorId": connector_id,
+                    "name": connector_name,
+                    "displayName": connector_name,
+                    "type": connector_type,
+                    "filtersParsed": {
+                        "records": []
+                    }
                 }
-            }
-            knowledge_sources.append(knowledge_entry)
+                knowledge_sources.append(knowledge_entry)
+        except Exception as e:
+            logger.error(f"Error listing connectors for assistant: {e}", exc_info=True)
     except Exception as e:
         logger.error(f"Error fetching knowledge sources: {e}", exc_info=True)
         knowledge_sources = []

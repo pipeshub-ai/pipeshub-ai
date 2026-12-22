@@ -38,7 +38,6 @@ import {
   CREDENTIAL_REENTRY_REQUIRED,
   pickAiModelCredentials,
 } from '../utils/maskConfigSecrets';
-import { unavailableBeforeCheck } from '../utils/health-check-relay';
 import {
   aiModelsRepository,
   plainAiModelsSave,
@@ -46,6 +45,11 @@ import {
   type AiModelsSaver,
 } from '../utils/ai-models-save';
 import { EXTRA_AI_PUBLIC_CONFIG_KEYS } from '../../../edition';
+import { healthCheckModel } from '../utils/ai-model-health';
+import {
+  assertLocalityDeclarable,
+  revalidateLocality,
+} from '../../ai_mode/locality-declaration';
 
 const logger = Logger.getInstance({ service: 'AI Models Batch Controller' });
 const BATCH_CONCURRENCY = 3;
@@ -103,46 +107,6 @@ async function publishConfigured(
   } catch (error) {
     logger.error('Error sending AI model event', { error });
   }
-}
-
-async function healthCheckModel(
-  appConfig: AppConfig,
-  headers: Record<string, string>,
-  modelType: string,
-  provider: string,
-  configuration: Record<string, unknown>,
-  flags: {
-    isMultimodal: boolean;
-    isReasoning: boolean;
-    isDefault: boolean;
-    contextLength?: number | null;
-    becomesActive?: boolean;
-  },
-): Promise<{ ok: boolean; message: string; unavailable?: Error }> {
-  const options: AICommandOptions = {
-    uri: `${appConfig.aiBackend}/api/v1/health-check/${encodeURIComponent(modelType)}`,
-    method: HttpMethod.POST,
-    headers,
-    body: {
-      provider,
-      configuration,
-      modelType,
-      ...flags,
-    },
-  };
-  const response = (await new AIServiceCommand(options).execute()) as AIServiceResponse;
-  if (response?.statusCode === 200) {
-    return { ok: true, message: 'healthy' };
-  }
-  const unavailable = unavailableBeforeCheck(response, 'check the AI model');
-  if (unavailable) {
-    return { ok: false, message: unavailable.message, unavailable };
-  }
-  const data = (response?.data ?? {}) as { message?: string; error?: { message?: string } };
-  return {
-    ok: false,
-    message: data.message || data.error?.message || 'Health check failed',
-  };
 }
 
 function writeSse(res: Response, event: string, data: unknown) {
@@ -220,6 +184,7 @@ export function batchAddAIModels(
         models,
         defaultModel,
         connectionId: requestedConnectionId,
+        locality,
       } = req.body as {
         modelType: string;
         provider: string;
@@ -227,6 +192,7 @@ export function batchAddAIModels(
         models: BatchModel[];
         defaultModel?: string;
         connectionId?: string;
+        locality?: 'local';
       };
       if (!isAIModelType(modelType)) {
         res.status(400).json({
@@ -235,6 +201,7 @@ export function batchAddAIModels(
         });
         return;
       }
+      assertLocalityDeclarable(locality, modelType, provider, configuration);
       const repo = aiModelsRepository(
         keyValueStoreService,
         save,
@@ -335,6 +302,7 @@ export function batchAddAIModels(
             isReasoning: model.isReasoning,
             isDefault,
             contextLength: model.contextLength,
+            ...(locality === 'local' ? { locality } : {}),
             ...(modelType === 'embedding'
               ? { becomesActive: model.model === embeddingActiveId }
               : {}),
@@ -387,7 +355,9 @@ export function batchAddAIModels(
               ...(model.modelFriendlyName
                 ? { modelFriendlyName: model.modelFriendlyName }
                 : {}),
+              ...(locality === 'local' ? { locality } : {}),
             };
+            revalidateLocality(modelType, entry);
             bucket.push(entry);
           })
           .then(
@@ -499,6 +469,9 @@ export function rotateConnectionCredentials(
           isDefault: Boolean(sample.entry.isDefault),
           contextLength: sample.entry.contextLength,
           becomesActive: false,
+          ...(sample.entry.locality === 'local'
+            ? { locality: 'local' as const }
+            : {}),
         },
       );
       // The AI service refused before checking (its sign-in 503): relayed as that 503, not as a bad key.

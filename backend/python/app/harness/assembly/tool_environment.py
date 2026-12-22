@@ -13,12 +13,13 @@ stay in the context; nothing in it reaches the kernel, the journal or the
 from __future__ import annotations
 
 import asyncio
-from contextlib import AbstractContextManager, contextmanager
+from contextlib import AbstractContextManager, contextmanager, nullcontext
 from dataclasses import dataclass, field
 from typing import TYPE_CHECKING, Any, Literal, cast
 
 from app.agents.run_definition import ASSISTANT_AGENT_KEY
 from app.harness.classification import in_tool_call
+from app.modules.retrieval.turn_filters import TURN_TIME_RANGE_KEY
 from app.utils.run_model_scope import RunModelScope, run_model_scope
 from harness_core.driver import RunRefused
 from harness_core.logs import HarnessLog
@@ -34,6 +35,7 @@ if TYPE_CHECKING:
     from app.harness.assembly.context import AgentRef, Attachment, RunContext
     from app.harness.assembly.model import ResolvedModel
     from app.harness.assembly.services import RunServices
+    from app.harness.run_usage import RunUsageScope
 
 NO_KB_SELECTED = "NO_KB_SELECTED"
 WEB_SOURCE = "web"
@@ -96,6 +98,9 @@ class ToolEnvironment:
     # Where a chat model a tool's helper builds for itself goes (``helper_model_scope``): through the run's ledger
     # and provider slot. Set by the assembler once the run's metering is known.
     helper_models: RunModelScope | None = None
+    # What the attempt's spend is recorded and checked as (``RunUsagePort.begin``), bound around each tool call too:
+    # an engine's tool calls run on the tool gateway's tasks, not the attempt's. Set by the assembler once begun.
+    usage: RunUsageScope | None = None
 
     def __post_init__(self) -> None:
         # Every tool of this run, the engines' through the Tool Gateway included, runs in this context.
@@ -105,7 +110,7 @@ class ToolEnvironment:
         """Entered around each of the run's tool calls (``RegistryToolPort``'s ``around``), in whichever task runs
         it: a model a helper builds there is the run's (WP-49), and every model call made there is classified as
         reading the records the call reads (``in_tool_call``, WP-55)."""
-        return _tool_call(self.helper_models)
+        return _tool_call(self.helper_models, self.usage)
 
     def narrowed(self, run: RunContext) -> RunContext:
         """``run`` without the MCP servers it could not connect as servers to load. Their granted tools stay granted,
@@ -483,7 +488,8 @@ async def _turn_scope(
             bound=collections_allowed,
             licensed=not open_sources_only,
         )
-    requested = requested_filters(run.knowledge)
+    # The turn's people and types pass through, and narrow inside the agent's sources.
+    requested = {**requested_filters(run.knowledge), **run.turn_filters}
     try:
         filters = await _resolve_turn_filters(
             agent_id=agent_id,
@@ -496,6 +502,7 @@ async def _turn_scope(
             project_sources=None,
             retrieval_user_id=reader,
             admit_project_collections=collections_allowed,
+            strict=run.knowledge.strict_scope,
         )
     except (SelectionTooLargeError, SelectionNotReadyError) as exc:
         raise selection_refused(exc, agent_limit=not universal and not has_selection(requested)) from exc
@@ -511,11 +518,26 @@ async def _turn_scope(
 async def build_tool_environment(
     run: RunContext, services: RunServices, model: ResolvedModel
 ) -> ToolEnvironment:
+    await refuse_in_private_mode(run, services)
     if run.chat is not None:
         from app.harness.assembly.chat import build_chat_environment
 
         return await build_chat_environment(run, services, model)
     return await _agent_environment(run, services, model)
+
+
+async def refuse_in_private_mode(run: RunContext, services: RunServices) -> None:
+    """A durable run in a Private AI mode is refused, assistant or agent: its turn is not built the way a Private
+    mode requires (`app.agents.chat_modes.private_mode`). A mode that cannot be decided raises: nothing runs."""
+    from app.agents.chat_modes.private_mode import (
+        DURABLE_OFF_CODE,
+        DURABLE_OFF_MESSAGE,
+        chat_profile,
+    )
+    from harness_core.driver.refusal import RunRefused
+
+    if (await chat_profile(services.config_service(), run.org_id)).private:
+        raise RunRefused(DURABLE_OFF_CODE, DURABLE_OFF_MESSAGE)
 
 
 async def _agent_environment(
@@ -684,11 +706,13 @@ async def _agent_environment(
         "locale": run.locale,
         "includeRetrievalContext": run.include_retrieval_context,
         "keywordSearchBudget": run.keyword_search_budget,
+        TURN_TIME_RANGE_KEY: run.turn_time_range,
         "toolsets": toolsets,
         "mcpServers": mcp_servers,
         "mcpServerConfigs": mcp_server_configs,
         "knowledge": agent_knowledge,
-        "skills": list(run.skills) or None,
+        # The run's offer is its whole scope (`with_offered_skills`): none offered is none, not the person's own.
+        "skills": list(run.skills),
         "connector_configs": await fetch_connector_configs(config_service, connector_ids),
         "toolsetConfigs": toolset_configs,
         "conversationId": run.session_id,
@@ -771,8 +795,8 @@ async def _agent_environment(
 
 
 @contextmanager
-def _tool_call(helper_models: RunModelScope | None) -> Iterator[None]:
-    with in_tool_call():
+def _tool_call(helper_models: RunModelScope | None, usage: RunUsageScope | None) -> Iterator[None]:
+    with in_tool_call(), usage.bound() if usage is not None else nullcontext():
         if helper_models is None:
             yield
             return

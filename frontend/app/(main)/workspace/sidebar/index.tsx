@@ -6,12 +6,13 @@ import { useTranslation } from 'react-i18next';
 import { Badge, Box, Flex, Text } from '@radix-ui/themes';
 import { SidebarBase } from '@/app/components/sidebar';
 import { MaterialIcon } from '@/app/components/ui/MaterialIcon';
+import { SidebarVersionLine } from '@/app/(main)/workspace/general/version/version-section';
 import { ICON_SIZE_DEFAULT } from '@/app/components/sidebar';
 import { WorkspaceSidebarItem } from './sidebar-item';
 import { SectionHeader } from './section-header';
 import { CollapsibleSection } from './collapsible-section';
 import { SidebarHeaderActions } from '@/app/(main)/chat/sidebar/header';
-import { useUserStore, selectIsAdmin } from '@/lib/store/user-store';
+import { useUserStore, selectIsAdmin, selectRefreshedIsAdmin } from '@/lib/store/user-store';
 import {
   useFeatureFlagsStore,
   selectMcpEnabled,
@@ -83,6 +84,7 @@ const BUILT_IN_SECURITY_ITEMS: NavItem[] = [
 ];
 
 const BUILT_IN_SYSTEM_ITEMS: NavItem[] = [
+  { icon: 'key', labelKey: 'workspace.sidebar.nav.license', route: '/workspace/license', adminOnly: true },
   { icon: 'mail', labelKey: 'workspace.sidebar.nav.mail', route: '/workspace/mail', adminOnly: true },
   { icon: 'manage_accounts', labelKey: 'workspace.sidebar.nav.services', route: '/workspace/services', adminOnly: true },
 ];
@@ -95,7 +97,7 @@ const BUILT_IN_PERSONAL_ITEMS: NavItem[] = [
   { icon: '', labelKey: 'workspace.sidebar.nav.yourConnectors', route: '/workspace/connectors/personal', customIcon: <YourConnectorsIcon size={ICON_SIZE_DEFAULT} color="var(--slate-11)" /> },
   { icon: 'bolt', labelKey: 'workspace.sidebar.nav.yourActions', route: '/workspace/actions/personal', requiresFlag: 'actions' },
   { icon: 'device_hub', labelKey: 'workspace.sidebar.nav.yourMcpServers', route: '/workspace/mcp-servers/personal', requiresFlag: 'mcp' },
-  { icon: 'psychology', labelKey: 'workspace.sidebar.nav.yourSkills', route: '/workspace/skills/personal', requiresFlag: 'skills', beta: true },
+  { icon: 'psychology', labelKey: 'workspace.sidebar.nav.yourSkills', route: '/workspace/skills/personal', requiresFlag: 'skills' },
   { icon: 'archive', labelKey: 'workspace.sidebar.nav.archivedChats', route: '/workspace/archived-chats' },
 ];
 
@@ -151,6 +153,8 @@ export default function WorkspaceSidebar() {
   const rawPathname = usePathname();
   const { t } = useTranslation();
   const isAdmin = useUserStore(selectIsAdmin);
+  // The version line asks the server only once this session's profile load confirms the role.
+  const refreshedIsAdmin = useUserStore(selectRefreshedIsAdmin);
   const openSupport = useSupportDialogStore((s) => s.open);
   const openFeedback = useFeedbackDialogStore((s) => s.open);
   const mcpEnabled = useFeatureFlagsStore(selectMcpEnabled);
@@ -402,6 +406,9 @@ export default function WorkspaceSidebar() {
             onClick={openFeedback}
           />
         </Flex>
+
+        {/* The version and commit this install runs, for admins (nothing for anyone else). */}
+        {!isPersonalScope && <SidebarVersionLine isAdmin={refreshedIsAdmin === true} />}
       </Flex>
     </SidebarBase>
   );

@@ -22,6 +22,7 @@ from app.services.docling.docling_service import DoclingService
 from app.services.resource_governor.lanes import LaneWaitTimeout
 from tests.support.eventually import until
 from tests.support.log_capture import assert_not_logged, failure_line, log_record_fields
+from tests.support.service_tokens import SecretsConfig
 from tests.unit.core.test_indexing_log_once import _log_emoji
 
 if TYPE_CHECKING:
@@ -48,7 +49,7 @@ def _raising(exc: Exception) -> Callable[[httpx.Request], httpx.Response]:
 
 
 async def _docling_probe(handler: Callable[[httpx.Request], httpx.Response]) -> bool:
-    client = DoclingClient(service_url="http://docling.test")
+    client = DoclingClient(config_service=SecretsConfig(), service_url="http://docling.test")
     with patch("httpx.AsyncClient", _probe(handler)):
         return await client.health_check()
 

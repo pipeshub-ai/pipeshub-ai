@@ -11,6 +11,7 @@ import {
   type OAuthAppDto,
 } from '../../../libs/repositories/oauth-app'
 import { NotFoundError } from '../../../libs/errors/http.errors'
+import { InvalidScopeError } from '../../../libs/errors/oauth.errors';
 import {
   AdminPatListItem,
   CreatePatRequest,
@@ -22,6 +23,11 @@ import {
 import { PAT_TOKEN_PREFIX, PAT_APP_CLIENT_ID_PREFIX } from '../constants/constants'
 import { getUserRepository } from '../../../libs/repositories/user'
 import { knowledgeLimitSize } from '../types/knowledge_limit';
+import {
+  removedStockMcpScopes,
+  getAllowedScopeNamesForRole,
+} from '../config/scopes.config';
+import { isUserOrgAdmin } from '../../user_management/services/user-admin.service';
 
 const CLIENT_SECRET_BYTES = 32
 const SECONDS_PER_DAY = 86400
@@ -71,6 +77,33 @@ export class PatService {
     return this.configService.getMcpScopes()
   }
 
+  private warnedScopesVersion = false;
+
+  /**
+   * The scopes a PAT may carry: what an OAuth app registered in Developer
+   * settings may carry for the same role (`AdminOnlyScopes` for admins only),
+   * less any stock `DefaultMcpScopes` entry the operator left out of
+   * `MCP_SCOPES`. Compose always sets `MCP_SCOPES`, so it cannot act as a plain
+   * cap; removing a stock scope is how an operator narrows PATs.
+   */
+  async getAllowedScopes(isAdmin: boolean): Promise<string[]> {
+    const mcpScopes = new Set(await this.configService.getMcpScopes());
+    const removed = removedStockMcpScopes(
+      mcpScopes,
+      await this.configService.getMcpScopesVersion(),
+      (raw) => {
+        if (!this.warnedScopesVersion) {
+          this.warnedScopesVersion = true;
+          this.logger.warn(
+            'MCP_SCOPES_VERSION is not a shipped version; every stock scope missing from MCP_SCOPES is treated as removed',
+            { version: raw },
+          );
+        }
+      },
+    );
+    return getAllowedScopeNamesForRole(isAdmin).filter((s) => !removed.has(s));
+  }
+
   private async getOrCreatePatApp(
     orgId: string,
     actingUserId: string,
@@ -82,7 +115,6 @@ export class PatService {
       return existing
     }
 
-    const mcpScopes = await this.configService.getMcpScopes()
     const clientSecret = crypto.randomBytes(CLIENT_SECRET_BYTES).toString('hex')
 
     try {
@@ -101,7 +133,8 @@ export class PatService {
         createdBy: actingUserId,
         redirectUris: [],
         allowedGrantTypes: [],
-        allowedScopes: mcpScopes,
+        // Nothing checks a PAT against this (no refresh, no recheckAppScopes), so store the widest set any PAT can hold.
+        allowedScopes: getAllowedScopeNamesForRole(true),
         isConfidential: true,
         status: OAuthAppStatus.ACTIVE,
       })
@@ -132,10 +165,23 @@ export class PatService {
     fullName: string | undefined,
     request: CreatePatRequest,
   ): Promise<PatWithSecret> {
-    const mcpScopes = await this.configService.getMcpScopes()
+    // The role is read from the store, never from the request.
+    const allowedScopes = await this.getAllowedScopes(
+      await isUserOrgAdmin(userId, orgId),
+    );
     const scopes =
-      request.scopes && request.scopes.length > 0 ? request.scopes : mcpScopes
-    this.scopeValidatorService.validateScopesForApp(scopes, mcpScopes)
+      request.scopes && request.scopes.length > 0
+        ? request.scopes
+        : // The default stays the MCP set, cut to what this role may hold.
+          (await this.getDefaultScopes()).filter((s) =>
+            allowedScopes.includes(s),
+          );
+    if (scopes.length === 0) {
+      throw new InvalidScopeError(
+        'No scopes this personal access token may carry',
+      );
+    }
+    this.scopeValidatorService.validateScopesForApp(scopes, allowedScopes)
 
     const app = await this.getOrCreatePatApp(orgId, userId)
     const lifetimeSeconds = this.resolveLifetimeSeconds(

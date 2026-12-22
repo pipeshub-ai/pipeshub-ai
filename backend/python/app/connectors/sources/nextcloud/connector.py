@@ -29,6 +29,7 @@ from app.config.constants.arangodb import (
     ProgressStatus,
 )
 from app.config.constants.http_status_code import HttpStatusCode
+from app.connectors.core.address_policy import public_only_for_scope
 from app.connectors.core.constants import IconPaths
 from app.connectors.core.base.connector.connector_service import (
     BaseConnector,
@@ -685,7 +686,11 @@ class NextcloudConnector(BaseConnector):
             self.batch_size = sync_batch_size(config.get("sync"))
             try:
                 client = NextcloudRESTClientViaUsernamePassword(
-                    base_url, username, password, resilience=self.resilience
+                    base_url,
+                    username,
+                    password,
+                    resilience=self.resilience,
+                    public_only=public_only_for_scope(self.scope),
                 )
             except ValueError as e:
                 # The reason (https, '?', a blocked address) is what the person must fix.
@@ -2311,7 +2316,7 @@ class NextcloudConnector(BaseConnector):
                         self.logger.debug(f"Record not found for deletion: {file_id}")
                         continue
                     result = await self.data_entities_processor.on_records_deleted_cascade(
-                        root_ids, self.connector_id
+                        root_ids, self.connector_id, include_trashed_roots=True
                     )
                     # The graph reports a failed cascade in the result rather than raising.
                     if not result or not result.get("success") or result.get("failed_count"):

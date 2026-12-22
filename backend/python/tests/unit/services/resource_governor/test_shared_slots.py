@@ -426,3 +426,61 @@ class TestWorkersShareHeavyParseSlots:
         (governor,) = _workers(1, tmp_path, _snapshot(mem_limit_gb=20.0, mem_used_gb=19.0))
         holds = [governor.try_acquire_heavy_parse_slots() for _ in range(40)]
         assert all(hold is not None for hold in holds)
+
+
+def test_creating_a_slot_file_survives_a_system_that_answers_no_such_file_to_a_racing_create(tmp_path, monkeypatch) -> None:
+    """Where two processes create the same file at once, macOS answers one of them "no such file": the open is tried again."""
+    import errno
+    import os as _os
+
+    from app.services.resource_governor import shared_slots as ss
+
+    directory = tmp_path / "run"
+    ss.ensure_private_directory(directory)
+    dir_fd = ss._open_private_directory(directory)
+    real, calls = _os.open, []
+
+    def racing(name: str, flags: int, mode: int = 0o777, **kw: object) -> int:
+        calls.append(name)
+        if len(calls) <= 2:
+            raise FileNotFoundError(errno.ENOENT, "No such file or directory", name)
+        return real(name, flags, mode, **kw)
+
+    monkeypatch.setattr(ss.os, "open", racing)
+    try:
+        fd = ss.open_private_file(directory / "0", dir_fd=dir_fd)
+        _os.close(fd)
+    finally:
+        _os.close(dir_fd)
+    assert len(calls) == 3 and (directory / "0").exists()
+
+
+def test_a_folder_that_really_is_gone_still_fails_after_the_tries(tmp_path, monkeypatch) -> None:
+    from app.services.resource_governor import shared_slots as ss
+
+    def gone(name: str, flags: int, mode: int = 0o777, **kw: object) -> int:
+        raise FileNotFoundError(2, "No such file or directory", name)
+
+    monkeypatch.setattr(ss.os, "open", gone)
+    with __import__("pytest").raises(FileNotFoundError):
+        ss.open_private_file(tmp_path / "x")
+
+
+def test_a_short_note_write_takes_no_slot(tmp_path, monkeypatch) -> None:
+    """A note written short (a file-size limit) is a failure: no slot is taken with a partial note, and its lock is
+    let go, so another handle on the same store takes the one slot."""
+    from app.services.resource_governor import shared_slots
+
+    slots = shared_slots.SharedSlots(tmp_path / "noted", 1)
+    other = shared_slots.SharedSlots(tmp_path / "noted", 1)
+    try:
+        with monkeypatch.context() as patcher:
+            patcher.setattr(shared_slots.os, "pwrite", lambda fd, data, offset: len(data) - 1)
+            with pytest.raises(OSError):
+                slots.try_acquire_noted(1, lambda _notes: b"1.0 100 0 1")
+        hold = other.try_acquire_noted(1, lambda _notes: b"2.0 100 0 1")
+        assert hold is not None
+        hold.release()
+    finally:
+        slots.close()
+        other.close()

@@ -66,6 +66,8 @@ from app.services.graph_db.common.record_visibility import (
 from app.services.graph_db.common.utils import TRASHED_EXTERNAL_ID_PREFIX
 from app.services.graph_db.interface.graph_db_provider import MoveDestinationMissing
 
+pytestmark = pytest.mark.usefixtures("hard_delete_by_default")  # these cover the hard delete
+
 # ---------------------------------------------------------------------------
 # Constants used across tests
 # ---------------------------------------------------------------------------
@@ -1014,6 +1016,7 @@ def processor(data_store_provider):
     """Return a DataSourceEntitiesProcessor wired to the in-memory store."""
     logger = MagicMock()
     config_service = AsyncMock()
+    config_service.get_config.return_value = None    # no saved connector state
     proc = DataSourceEntitiesProcessor(logger, data_store_provider, config_service)
     proc.org_id = ORG_ID
     proc.messaging_producer = AsyncMock()

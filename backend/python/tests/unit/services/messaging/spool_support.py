@@ -10,9 +10,10 @@ from aiohttp import web
 from app.utils import spool as sp
 
 if TYPE_CHECKING:
-    from collections.abc import AsyncIterator, Callable
+    from collections.abc import AsyncIterator, Awaitable, Callable
 
 MIB = 1024 * 1024
+_CHUNK = b"x" * MIB
 
 
 @pytest.fixture
@@ -67,3 +68,27 @@ async def serve(unused_tcp_port: int) -> AsyncIterator[Callable[[str, Callable],
     yield server  # type: ignore[misc]
     for runner in runner_holder:
         await runner.cleanup()
+
+
+def sized_handler(
+    total: int, *, hits: list[int] | None = None, content_length: bool = True
+) -> Callable[[web.Request], Awaitable[web.StreamResponse]]:
+    """A loopback route that streams *total* bytes of ``x`` in pieces of at most a MiB, with or without a
+    ``Content-Length``, counting each request in *hits*."""
+
+    async def handler(request: web.Request) -> web.StreamResponse:
+        if hits is not None:
+            hits.append(1)
+        response = web.StreamResponse()
+        if content_length:
+            response.content_length = total
+        await response.prepare(request)
+        left = total
+        while left > 0:
+            part = _CHUNK[: min(left, MIB)]
+            await response.write(part)
+            left -= len(part)
+        await response.write_eof()
+        return response
+
+    return handler

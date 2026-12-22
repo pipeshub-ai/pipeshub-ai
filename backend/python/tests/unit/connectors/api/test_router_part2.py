@@ -1874,7 +1874,7 @@ class TestHandleOAuthCallback:
 
         with patch("app.connectors.api.router._get_settings_base_path", new_callable=AsyncMock, return_value="/settings/connectors"), \
              patch("app.connectors.api.router.check_beta_connector_access", new_callable=AsyncMock), \
-             patch("app.connectors.api.router._build_oauth_flow_config", new_callable=AsyncMock, return_value={"clientId": "cid"}), \
+             patch("app.connectors.api.router._build_oauth_flow_config", new_callable=AsyncMock, return_value={"clientId": "cid", "clientSecret": "cs"}), \
              patch("app.connectors.api.router.get_oauth_config", return_value=mock_oauth_config), \
              patch("app.connectors.api.router.OAuthProvider", return_value=mock_oauth_provider), \
              patch("app.connectors.api.router.get_epoch_timestamp_in_ms", return_value=1000), \
@@ -1919,7 +1919,7 @@ class TestHandleOAuthCallback:
 
         with patch("app.connectors.api.router._get_settings_base_path", new_callable=AsyncMock, return_value="/settings"), \
              patch("app.connectors.api.router.check_beta_connector_access", new_callable=AsyncMock), \
-             patch("app.connectors.api.router._build_oauth_flow_config", new_callable=AsyncMock, return_value={}), \
+             patch("app.connectors.api.router._build_oauth_flow_config", new_callable=AsyncMock, return_value={"clientId": "cid", "clientSecret": "cs"}), \
              patch("app.connectors.api.router.get_oauth_config", return_value=MagicMock()), \
              patch("app.connectors.api.router.OAuthProvider", return_value=mock_oauth_provider):
             result = await handle_oauth_callback(

@@ -191,15 +191,16 @@ export class ConversationSharing implements IConversationSharing {
     participants?: ParticipantRecorder,
   ): Promise<ConversationShareResult> {
     const userIds = normalizedIds(requestedIds);
+    // The owner already reads the chat; listed as a reader, they would make it count as read by others.
+    if (userIds.includes(identity.userId.toLowerCase())) {
+      throw new BadRequestError(
+        'You cannot share a conversation with yourself',
+      );
+    }
     if (grant.session.agentKey !== undefined) {
       if (accessLevel !== undefined && accessLevel !== 'read') {
         throw new BadRequestError(
           "Agent conversations can only be shared with 'read' access",
-        );
-      }
-      if (userIds.includes(identity.userId.toLowerCase())) {
-        throw new BadRequestError(
-          'You cannot share a conversation with yourself',
         );
       }
     }

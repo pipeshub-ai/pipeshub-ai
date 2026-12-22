@@ -16,6 +16,7 @@ from app.config.constants.arangodb import (
     OriginTypes,
     ProgressStatus,
 )
+from app.connectors.core.address_policy import public_only_for_scope
 from app.connectors.sources.microsoft.sharepoint_online.connector import (
     NOT_REINDEXED,
     SharePointConnector,
@@ -33,6 +34,9 @@ from app.models.entities import (
     SharePointPageRecord,
 )
 from app.models.permission import EntityType, Permission, PermissionType
+from tests.unit.connectors.sources.microsoft.source_accounts_stub import (
+    stub_source_accounts,
+)
 
 
 def _make_mock_deps():
@@ -64,7 +68,7 @@ def _make_mock_deps():
 
 def _make_connector():
     logger, dep, dsp, cs = _make_mock_deps()
-    return SharePointConnector(logger, dep, dsp, cs, "conn-sp-1", "team", "test-user-id")
+    return stub_source_accounts(SharePointConnector(logger, dep, dsp, cs, "conn-sp-1", "team", "test-user-id"))
 
 
 def _make_file_record(**overrides):
@@ -171,6 +175,7 @@ class TestStreamRecord:
                 record_id=record.id,
                 file_name=record.record_name,
                 connector=connector.display_name,
+                public_only=public_only_for_scope(connector.scope),
             )
 
     @pytest.mark.asyncio
@@ -1087,7 +1092,7 @@ class TestRunIncrementalSync:
         connector._sync_users = AsyncMock()
         connector._prepare_created_by = AsyncMock()  # its KV mark is not what this test is about
         connector._sync_user_groups = AsyncMock()
-        connector._remove_deleted_sites = AsyncMock()
+        connector._remove_deleted_sites = AsyncMock(return_value=[])
         connector._get_all_sites = AsyncMock(return_value=[mock_site])
         connector._get_site_permissions = AsyncMock(return_value=[])
         connector.notify = AsyncMock()

@@ -7,6 +7,7 @@ import type { AddressInfo } from 'net'
 import type { NextFunction, Request, RequestHandler, Response } from 'express'
 import { Container } from 'inversify'
 import { createConfigurationManagerRouter } from '../../../src/modules/configuration_manager/routes/cm_routes'
+import { createDataCollectionRouter } from '../../../src/plugins/telemetry/settings/data-collection.routes'
 import { auditedConfigStore, configSection } from '../../../src/modules/configuration_manager/utils/config-audit'
 import { configPaths } from '../../../src/modules/configuration_manager/paths/paths'
 import { loadConfigurationManagerConfig } from '../../../src/modules/configuration_manager/config/config'
@@ -30,6 +31,8 @@ import { FakeBackend, buildConfig } from '../tokens_manager/routes/connectors-ht
 import { CONTROL_PLANE_DEPLOYMENT_REVISION, CONTROL_PLANE_TRANSACTION } from '../../../src/modules/agent-harness/composition'
 import { testControlPlane } from '../control-plane/support/in-memory'
 import { InMemoryHeadRevisions } from '../control-plane/support/head-revisions-contract'
+import { computeDiff, diffHash, docDigest } from '../../../src/modules/ai_mode/preview'
+import * as seam from '../../../src/edition'
 
 // Every admin config write is one INFO `config.<section>.update|delete` line on the `audit` logger, with the admin as
 // `actor`, written after the store accepted it. Service-token (`/internal/`) writes, refused writes and failed writes
@@ -95,6 +98,8 @@ async function serve(kv: unknown, backendUrl: string): Promise<Served> {
   app.use(requestContextMiddleware)
   app.use(accessLog())
   app.use(express.json())
+  // As the app mounts them: the usage telemetry plug-in's Data Collection routes in front of the configuration routes.
+  app.use('/api/v1/configurationManager', createDataCollectionRouter(container))
   app.use('/api/v1/configurationManager', createConfigurationManagerRouter(container))
   app.use(ErrorMiddleware.handleError())
   const server = await new Promise<http.Server>((resolve) => {
@@ -330,6 +335,10 @@ describe('Configuration audit events', function () {
       backend.on('GET', '/api/v1/agent/web-search-usage/exa', noAgents)
       sinon.stub(userAdminService, 'isUserOrgAdmin').resolves(true)
       sinon.stub(orgUtils, 'findActiveOrgById').resolves({ accountType: 'business' } as never)
+      // The mode-card check can read a store that another build's configuration router registered process-wide: an app
+      // built by an earlier test file in this worker leaves its stub store there. This router registers none, and its
+      // in-memory store holds no inheritance, so the check answers what it would here: none.
+      sinon.stub(seam, 'aiModeCardBlockers').resolves([])
       sinon.stub(smtpTransport, 'smtpSettingsProblem').resolves(null)
       mcpStore = new MemoryKvStore()
       sinon.stub(McpAccessPolicyStore, 'store').returns(mcpStore as never)
@@ -353,10 +362,17 @@ describe('Configuration audit events', function () {
     }
 
     const update = (section: string) => `config.${section}.update`
+    // A PUT /ai-mode body whose confirmDiffHash names the change against the stored document.
+    const aiModeBody = (target: { mode: 'cloud'; overrides: Record<string, boolean> }) => {
+      const raw = kv.values.get(configPaths.aiModels) ?? null
+      const doc = raw ? JSON.parse(EncryptionService.getInstance(loadConfigurationManagerConfig().algorithm, loadConfigurationManagerConfig().secretKey).decrypt(raw)) : null
+      const diff = computeDiff(doc, { mode: 'cloud', overrides: {} }, target)
+      return { ...target, contractVersion: 1, confirmDiffHash: diffHash(diff, docDigest(raw), target) }
+    }
     const slackBot = { name: 'Ops bot', botToken: `xoxb-${SECRET}`, signingSecret: `sign-${SECRET}` }
-    // Every admin write route (AUDIT §4: 37), in an order where each finds what it needs. `path` may read the
+    // Every admin write route (AUDIT §4: 37, and the AI mode), in an order where each finds what it needs. `path` may read the
     // answer of an earlier route (the Slack bot's id). `events` is every audit line the request writes.
-    const ADMIN_WRITES: Array<{ method: string; path: string | ((ctx: Record<string, string>) => string); body?: unknown; events: string[]; keep?: (text: string, ctx: Record<string, string>) => void }> = [
+    const ADMIN_WRITES: Array<{ method: string; path: string | ((ctx: Record<string, string>) => string); body?: Record<string, unknown> | (() => unknown); events: string[]; keep?: (text: string, ctx: Record<string, string>) => void }> = [
       { method: 'POST', path: '/storageConfig', body: { storageType: 'local' }, events: [update('storage')] },
       { method: 'POST', path: '/smtpConfig', body: { host: 'smtp.acme.test', port: 587, fromEmail: 'noreply@acme.test', username: 'n5a2-user', password: SECRET }, events: [update('smtp')] },
       { method: 'PUT', path: '/smtpConfig/enabled', body: { enabled: false }, events: [update('smtp')] },
@@ -388,6 +404,8 @@ describe('Configuration audit events', function () {
       { method: 'DELETE', path: '/ai-models/providers/llm/mk-1', events: [update('ai_models')] },
       // Last of the AI model routes: a bulk save replaces the seeded models the others need.
       { method: 'POST', path: '/aiModelsConfig', body: { llm: [{ provider: 'openAI', configuration: { model: 'gpt-4o', apiKey: SECRET } }] }, events: [update('ai_models')] },
+      // The AI mode is saved in the AI models document; the body confirms the preview of the document as it is now.
+      { method: 'PUT', path: '/ai-mode', body: () => aiModeBody({ mode: 'cloud', overrides: { 'indexing.classify': false } }), events: [update('ai_models')] },
       { method: 'PUT', path: '/web-search/settings', body: { includeImages: false }, events: [update('web_search')] },
       { method: 'POST', path: '/web-search/providers', body: { provider: 'tavily', configuration: { apiKey: SECRET } }, events: [update('web_search')] },
       { method: 'PUT', path: '/web-search/providers/key-serper', body: { provider: 'serper', configuration: { apiKey: SECRET }, isDefault: true }, events: [update('web_search')] },
@@ -408,13 +426,13 @@ describe('Configuration audit events', function () {
       })
       after(() => s.close())
 
-      it('covers the 37 admin write routes', () => {
-        expect(ADMIN_WRITES).to.have.length(37)
+      it('covers the 38 admin write routes', () => {
+        expect(ADMIN_WRITES).to.have.length(38)
       })
       for (const route of ADMIN_WRITES) {
         it(`${route.method} ${typeof route.path === 'string' ? route.path : route.path({ bot: ':configId' })} -> ${route.events.join(', ')}`, async () => {
           const path = typeof route.path === 'function' ? route.path(ctx) : route.path
-          const r = await send(route.method, path, route.body)
+          const r = await send(route.method, path, typeof route.body === 'function' ? route.body() : route.body)
           const label = `${route.method} ${path} -> ${r.status} ${r.text.slice(0, 200)}`
           expect(r.status, label).to.be.oneOf([200, 201])
           const lines = audits(r.lines)

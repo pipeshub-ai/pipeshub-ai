@@ -8,17 +8,30 @@ Responsibilities:
 
 from __future__ import annotations
 
+import math
 from typing import TYPE_CHECKING
 
+import httpx
 from fastapi import HTTPException
 from fastapi.responses import StreamingResponse
 
 from app.config.constants.arangodb import MimeTypes
 from app.config.constants.http_status_code import HttpStatusCode
-from app.connectors.core.base.error.stream_errors import connector_not_ready
+from app.connectors.core.base.connector.stream_purpose import is_streaming_for_indexing
+from app.connectors.core.base.error.stream_errors import (
+    connector_not_ready,
+    map_source_status,
+    mark_connector_paused,
+)
+from app.connectors.core.work_periods import is_work_period, stream_work_period
 from app.models.entities import CodeFileRecord, Record, RecordType
 from app.utils.filename_utils import sanitize_filename_for_content_disposition
-from app.utils.streaming import create_stream_record_response
+from app.utils.streaming import (
+    create_stream_record_response,
+    stream_with_eager_first_chunk,
+)
+
+from .constants import _GITLAB_RATE_LIMIT_PACE_MAX_SECONDS
 
 if TYPE_CHECKING:
     from app.connectors.sources.gitlab.connector import GitLabConnector
@@ -45,7 +58,46 @@ class StreamingHelper:
     # Streaming dispatch
     # ------------------------------------------------------------------
 
+    def _quota_pause(self) -> HTTPException | None:
+        """A 429 that holds every record of this connector, while an answer said the account has no requests left.
+
+        Only that case: a 429 from one endpoint while requests remain says nothing about the other records.
+        ``Retry-After`` is the time to the window's reset (at most the pacing cap), so the indexer asks again then.
+        """
+        paused_for = self.c.runtime.paused_for()
+        if isinstance(paused_for, bool) or not isinstance(paused_for, (int, float)) or paused_for <= 0:
+            return None
+        # Rounded first: 60.0000000001 s of float noise must not become a 61 s wait.
+        wait = max(1, math.ceil(round(min(paused_for, _GITLAB_RATE_LIMIT_PACE_MAX_SECONDS), 3)))
+        return mark_connector_paused(
+            map_source_status(HttpStatusCode.TOO_MANY_REQUESTS.value, connector=self.c.display_name, retry_after=str(wait))
+        )
+
     async def stream_record(self, record: Record) -> StreamingResponse:
+        """Stream a record. Indexing holds the whole connector once the API quota is spent.
+
+        A person opening a file is never held: that is one request they asked for. Indexing is: while the account's
+        window has no requests left, a code file is answered with the pause at once (no call), and a refusal that
+        arrives while the quota is spent is marked as a pause of the connector, so the indexer stops asking for every
+        record until the reset instead of each waiting out the limit and going back in line.
+        """
+        if not is_streaming_for_indexing():
+            return await self._stream_record(record)
+        if record.record_type in (RecordType.CODE_FILE.value, RecordType.FILE.value):
+            pause = self._quota_pause()
+            if pause is not None:
+                raise pause
+        try:
+            return await self._stream_record(record)
+        except (HTTPException, httpx.HTTPStatusError) as exc:
+            status = exc.status_code if isinstance(exc, HTTPException) else exc.response.status_code
+            if status == HttpStatusCode.TOO_MANY_REQUESTS.value:
+                pause = self._quota_pause()
+                if pause is not None:
+                    raise pause from exc
+            raise
+
+    async def _stream_record(self, record: Record) -> StreamingResponse:
         """Build and return an HTTP streaming response for a GitLab record.
 
         - TICKET / PULL_REQUEST: serialises the full blocks container in a
@@ -70,6 +122,9 @@ class StreamingHelper:
                 headers=_blocks_download_headers(record),
             )
 
+        if is_work_period(record):
+            return await stream_work_period(c.data_entities_processor, record)
+
         if record.record_type == RecordType.PULL_REQUEST.value:
             blocks = await c.merge_requests.build_pull_request_blocks(record)
             return StreamingResponse(
@@ -80,8 +135,12 @@ class StreamingHelper:
 
         if record.record_type == RecordType.FILE.value:
             filename = record.record_name or str(record.external_record_id)
+            content = c.attachments.fetch_attachment_content(record)
+            if is_streaming_for_indexing():
+                # As for a code file: a refusal on the first read is an error here, where the pause can see it.
+                content = await stream_with_eager_first_chunk(content)
             return create_stream_record_response(
-                c.attachments.fetch_attachment_content(record),
+                content,
                 filename=filename,
                 mime_type=record.mime_type,
                 fallback_filename=f"record_{record.id}",
@@ -94,8 +153,12 @@ class StreamingHelper:
                     f"Expected CodeFileRecord for CODE_FILE stream, got {type(record).__name__}",
                 )
             filename = record.record_name or str(record.external_record_id)
+            content = c.repos._fetch_code_file_content(record)
+            if is_streaming_for_indexing():
+                # Read the first chunk here so a refusal reaches ``stream_record`` as an error, not mid-response.
+                content = await stream_with_eager_first_chunk(content)
             return create_stream_record_response(
-                c.repos._fetch_code_file_content(record),
+                content,
                 filename=filename,
                 mime_type=record.mime_type,
                 fallback_filename=f"record_{record.id}",

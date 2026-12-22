@@ -104,6 +104,13 @@ class PipelineEventData(BaseModel):
     pages: int | None = None
     scanned: bool | None = None
     cells: int | None = None
+    # What shapes the record's memory reservation (shape_estimate): the reader that parses it (START_DOWNLOAD:
+    # the gate's; START_PARSING: the dispatch's), whether its body is a spool file, and the whole-file density
+    # counted over it (None for a binary reader, an unscanned file, or a scan that failed: ``scan_reason``).
+    reader: str | None = None
+    spooled: bool = False
+    density: float | None = None
+    scan_reason: str | None = None
 
 
 class PipelineEvent(BaseModel):
@@ -302,6 +309,12 @@ class MessagingEnvConfig:
     def max_delivery_attempts(self) -> int:
         """Max times a message can be delivered before being dead-lettered (ACK-ed and discarded)."""
         return _env_int("MAX_DELIVERY_ATTEMPTS", 3)
+
+    @property
+    def parse_drain_requeue_limit(self) -> int:
+        """How many times one record revision may be handed back, without spending an attempt, because the parsing
+        service stopped while it parsed the file. Past it the cut counts as any other failed attempt."""
+        return max(0, _env_int("PARSE_DRAIN_REQUEUE_LIMIT", 3))
 
     @property
     def message_batch_size_simple(self) -> int:
@@ -880,6 +893,13 @@ class RedisStreamsConfig(RedisConfig):
         ),
     )
     max_len: int = Field(default=500000, description="Max stream length: caps streams with no consumer group; with retention_mode maxlen it caps every stream via XADD and drops unconsumed events")
+    topic_max_len: dict[str, int] = Field(
+        default_factory=dict,
+        description=(
+            "Per-topic cap applied by every XADD to that topic (approximate MAXLEN), whatever retention_mode: a topic "
+            "listed here keeps about that many entries and drops older ones, consumed or not. Topics not listed are unchanged."
+        ),
+    )
     block_ms: int = Field(default=2000, description="XREADGROUP block timeout in ms")
     batch_size: int = Field(
         default=1,

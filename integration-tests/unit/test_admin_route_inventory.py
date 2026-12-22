@@ -37,8 +37,11 @@ from helper.admin_route_table import (
     PYTHON_ADMIN_ROUTES,
     PYTHON_BEHIND_NODE_ADMIN,
     PYTHON_CONDITIONAL_ADMIN,
+    SWITCHED_OFF,
     PYTHON_CONDITIONAL_ADMIN_UNIT_ONLY,
     PYTHON_LIVE_ACCESS_ONLY,
+    NODE_REFUSAL_MESSAGE,
+    SWITCHED_OFF,
 )
 from helper.admin_routes import (
     NODE_SRC,
@@ -137,9 +140,15 @@ def test_a_malformed_admin_request_only_goes_where_a_validator_stops_it() -> Non
     path must have one.
     """
     discovered = {(r.method, r.path): r for r in discover_admin_routes()}
+    # A route this tree does not serve can write nothing, but its row must say why a stack refuses it (SWITCHED_OFF).
+    unserved = [
+        row.id for row in NODE_ADMIN_ROUTES
+        if row.key not in discovered and not any(row.path.startswith(rule.path_prefix) for rule in SWITCHED_OFF)
+    ]
+    assert not unserved, f"These rows name routes the source does not serve: {unserved}"
     unguarded = [
         row.id for row in NODE_ADMIN_ROUTES
-        if row.admin == "invalid"
+        if row.admin == "invalid" and row.key in discovered
         and "ValidationMiddleware.validate" not in discovered[row.key].after_admin
     ]
     assert not unguarded, (
@@ -274,6 +283,41 @@ def test_a_router_mounted_outside_app_ts_is_found(tmp_path: Path) -> None:
     }
 
 
+def test_a_factory_handed_to_serve_with_replaces_the_routes_module_s_own(tmp_path: Path) -> None:
+    (tmp_path / "settings").mkdir()
+    (tmp_path / "extra").mkdir()
+    _write(tmp_path, "settings/routes.ts", """
+        export const SETTINGS_MOUNT = '/api/v1/settings';
+        export function createSettingsRouter() {
+          const router = Router();
+          router.put('/value', userAdminCheck, ValidationMiddleware.validate(schema), handler);
+          return router;
+        }
+        let factory = createSettingsRouter;
+        export function serveSettingsWith(next) { factory = next; }
+    """)
+    _write(tmp_path, "settings/index.ts", """
+        import { SETTINGS_MOUNT } from './routes';
+        export function register(ctx) { ctx.useRouter(SETTINGS_MOUNT, router); }
+    """)
+    _write(tmp_path, "extra/routes.ts", """
+        export function createExtraSettingsRouter() {
+          const router = Router();
+          router.put('/value', userAdminCheck, recordChange, handler);
+          return router;
+        }
+    """)
+    _write(tmp_path, "extra/index.ts", """
+        import { serveSettingsWith } from '../settings/routes';
+        import { createExtraSettingsRouter } from './routes';
+        export function register() { serveSettingsWith(createExtraSettingsRouter); }
+    """)
+    routes = discover_admin_routes(tmp_path)
+    assert [(r.method, r.path, r.source.endswith("extra/routes.ts"), r.after_admin) for r in routes] == [
+        ("PUT", "/api/v1/settings/value", True, ("recordChange",)),
+    ]
+
+
 def test_a_router_handed_through_a_switch_is_found_at_its_prefix(tmp_path: Path) -> None:
     _write(tmp_path, "app.ts", """
         export const SWITCHED_PREFIX = '/api/v1/switched';
@@ -284,6 +328,18 @@ def test_a_router_handed_through_a_switch_is_found_at_its_prefix(tmp_path: Path)
         this.app.use('/api/v1/twice', wrap(other(createNestedRouter(container))));
     """)
     assert router_mounts(tmp_path) == {"createSwitchedRouter": {"/api/v1/switched"}}
+
+
+def test_a_router_built_on_first_use_is_found_at_its_prefix(tmp_path: Path) -> None:
+    _write(tmp_path, "boot.ts", """
+        export function mountRoutes(app, container) {
+          app.use(
+            '/api/v1/lazy',
+            lazy(() => createLazyRouter(container)),
+          );
+        }
+    """)
+    assert router_mounts(tmp_path) == {"createLazyRouter": {"/api/v1/lazy"}}
 
 
 def _conditional_rows() -> dict[str, ConditionalRoute]:
@@ -615,3 +671,18 @@ def test_the_unit_test_check_finds_only_tests_that_are_there(tmp_path: Path) -> 
         _UNIT_TESTS + "test_gone.py::test_top", "integration-tests/unit/test_x.py::test_top",
     ):
         assert _unit_test_problem(node_id, tmp_path) is not None, node_id
+
+
+def test_an_admin_probe_of_the_sso_settings_skips_while_sso_is_not_licensed() -> None:
+    """requireSamlAvailable answers the admin 403 after the admin check on a stack
+    whose licence leaves SSO out; that is the feature being off, not a refusal."""
+    rows = [r for r in NODE_ADMIN_ROUTES if r.path.endswith("/authConfig/sso")]
+    assert {r.method for r in rows} == {"GET", "POST"}
+    source = (NODE_SRC / "ee/modules/auth/routes/saml.routes.ts").read_text(encoding="utf-8")
+    not_available = re.search(r"SAML_NOT_AVAILABLE =\s*'([^']+)'", source)
+    assert not_available, "SAML_NOT_AVAILABLE is no longer a plain string in saml.routes.ts"
+    body = '{"error":{"message":"%s"}}' % not_available.group(1)
+    for row in rows:
+        assert any(rule.applies(row, 403, body) for rule in SWITCHED_OFF)
+        # The admin check's own refusal still fails the probe.
+        assert not any(rule.applies(row, 403, NODE_REFUSAL_MESSAGE) for rule in SWITCHED_OFF)

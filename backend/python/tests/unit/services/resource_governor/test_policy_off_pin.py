@@ -1,4 +1,9 @@
-"""``PARSE_LANES`` off (or unset) leaves the memory gates exactly as they were (PX-2e, T86).
+"""``PARSE_LANES`` off (or unset) leaves the memory gates exactly as they were, with one stated exception.
+
+The exception (by design, also in the default mode; docs/parse-memory-estimate.md): a record whose body is a spool file (a download at
+or above ``INDEXING_SPOOL_THRESHOLD_BYTES``) reserves the measured shaped figure of its reader instead of ``size x 4``.
+Every record below the spool threshold, and every record when no governor runs, reserves exactly as before. The
+trace below is unchanged: it calls the helpers without a ``shape``, which is the old path.
 
 ``fixtures/policy_off_trace.json`` was recorded by ``policy_off_trace`` from the sources before the
 per-kind charges existed: the working-set and cap functions over an environment grid,
@@ -34,20 +39,48 @@ EDITED = {
         # Read-only admission explain: a rule tag on the returned state, no change to any limit.
         "_with_rule", "_feedback_services", "assign:_GROWTH_HOLDS", "assign:_SHRINK_CAUSE",
         "_feedback_for", "assign:SERVICE_POOL",  # a Docling-only report brakes INDEX_HEAVY only; no memory gate reads feedback
+        "_downstream_shrink_target",  # timeouts take at least one off (TestDownstreamBrake); no memory gate reads feedback
+        "_scaled_shrink",  # new; the index shrink step the downstream and yield brakes share, yield's result unchanged
+        # Record concurrency: pure readers of the same figures (``memory_target``, ``growth_hold``); ``next_limits`` takes the pools another
+        # controller raises and answers throttles for (none by default).
+        "memory_target", "growth_hold", "assign:GROW_HOLD_RULES", "if:TYPE_CHECKING",
+        # Where a process starts when it already reads the soft memory line: `start_limits` is `warm_start_limits` below it (test_start_limits.py
+        # pins the equality), and `startup_brake` is the memory rules alone, run before the first full sample. The two recorded governor scenarios
+        # that start at 75 % (4/3 and 2/1.5) now record index_heavy 2 where the recorded sources had 7 and 5; nothing else in the trace moves.
+        "start_limits", "start_state", "startup_brake",
         "resolve_ceilings",  # two keyword arguments (cells, profile); profile="legacy" (the default) runs the old body, so the capacity-profile test pins the equality
     },
     "memory_budget.py": {
         "kind_reservation_cost",  # new; record_memory_cost itself is unchanged
-        "MemoryBudget._enqueue", "MemoryBudget.reserve", "MemoryBudget.__init__", "MemoryBudget:Expr",  # __init__: the set of ahead waiters (empty unless ahead is passed)
+        # Shape-aware reservation of a spooled record: the one stated exception to "off changes nothing". It is
+        # reached only with a `shape` argument, which the indexing consumers pass for every record; a record below the spool
+        # threshold gets the flat figure back from shaped_cost (test_shaped_reservation.py::test_below_the_spool_threshold_...).
+        # stats() lists the estimates only while something is reserved, so an idle budget reports what it did.
+        "shaped_cost", "_assumed_bytes", "MemoryBudget.track", "MemoryBudget.untrack", "MemoryBudget.try_reserve", "MemoryBudget.stats", "assign:_MAX_TRACKED_SHOWN",
+        "MemoryBudget._enqueue", "MemoryBudget.reserve", "MemoryBudget.__init__", "MemoryBudget:Expr",
+        # Exclusivity of a shaped reservation above half the budget: `exclusive` defaults to False and only shaped_cost
+        # sets it, so an unshaped reservation fits and releases as before (the consumer trace below).
+        "MemoryBudget._fits", "MemoryBudget._take", "MemoryBudget.release",  # __init__: the set of ahead waiters (empty unless ahead is passed)
         # PARSE_ADMISSION=classes: one keyword (ahead, default False); without it the queue order is unchanged (test_memory_ahead_off_is_unchanged)
     },
     "consumer_concurrency.py": {
         "reserve_record_memory", "acquire_parsing_slot",  # optional kind; no kind or no excess = the old path
         "record_parse_kind",
+        # Shape-aware reservation (intended in every mode): every new name is reached through reserve_record_memory's
+        # `shape` argument. The consumers always pass one, and shaped_cost answers the flat figure for a record below the spool
+        # threshold or not spooled; without a shape reserve_record_memory runs the old path
+        # (test_shaped_reservation.py::test_without_a_shape_nothing_changes, ::test_below_the_spool_threshold_...).
+        "class MemoryAdmission", "MemoryAdmission.exclusive", "MemoryAdmission:Expr",  # a shaped reservation's exclusivity
+        "record_shape", "_refusal_memory", "_reservation_info", "_bind_reservation", "_bind_reservation_info", "_resize_reservation",
         "wait_out_held_service",  # new; waits out a held service's pause before the parse permit and reserves nothing (test_docling_hold_recheck)
         "parse_ceiling", "parse_lease_pool",  # one heavy lease for both tiers, only with USE_PARSING_SERVICE and PARSING_SERVICE_CONCURRENCY set; otherwise unchanged
         "RequeueWithoutAttempt.pauses_consumer",  # read only by the PostgreSQL consumer's stage admission, not by a memory gate
+        "RequeueWithoutAttempt.queued_reason",  # the reason shown while queued; read by no gate
+        "RequeueWithoutAttempt.keeps_delivery_count",  # class default read only by the consumers' hand-back arm; no gate, permit or memory charge
+        "RequeueWithoutAttempt.requeue_payload",  # fields a hand-back adds to the re-published message; read only by first_admission_kwargs, no gate
         "RequeueWithoutAttempt.__init__",  # adds the level the consumer logs the hand-back at; reserves nothing
+        "RequeueWithoutAttempt.queued_reason",  # the reason a handed-back record shows while queued; reserves nothing
+        "ParseAdmissionTimeout.__init__",  # sets that text on the instance after the unchanged super().__init__; the wait and its accounting are as before (test_queued_reason_pins)
         "class ProgressRequeue", "ProgressRequeue.__init__", "ProgressRequeue.counts_toward_backstop",  # new exception, raised after the handler has unwound and its memory is released
         "class LeaseLost", "LeaseLost.give_up_label", "LeaseLost.pauses_consumer", "LeaseLost:Expr",  # new exception, raised after the handler is cancelled; reserves nothing
         "lease_guard_error",  # returns a LeaseLost (still a RuntimeError) instead of a bare RuntimeError
@@ -60,7 +93,8 @@ EDITED = {
         "class LocalPermits", "LocalPermits.__slots__", "LocalPermits.__init__", "LocalPermits:Expr",
         "assign:PHASE_GATE", "assign:PHASE_LEASE", "assign:PHASE_DOWNLOAD", "assign:PHASE_PARSE",
         "assign:_PHASES", "assign:_SLOT", "assign:_SUM",
-        "in_phase", "_counted", "at_gate", "_read_paused_for_admission", "consumer_id", "_lease_pools", "_local_permits_name", "admission_explain",
+        "Admission.permit", "class HostLeaseWait", "HostLeaseWait.__init__", "HostLeaseWait.snapshot", "HostLeaseWait:Expr",  # read-only view of a host's lease meter
+        "in_phase", "lease_meter_of", "_counted", "at_gate", "_read_paused_for_admission", "consumer_id", "_lease_pools", "_local_permits_name", "admission_explain",
         "GateWaiterToken.__slots__", "GateWaiterToken.__init__", "GateWaiterToken._backlog",
         "GateWaiterToken.enter_gate", "GateWaiterToken._leave_gate", "GateWaiterToken.admit",
         "GateWaiterToken.release",
@@ -97,11 +131,33 @@ EDITED = {
         "downstream_read_pause", "read_pausing_services", "held_pools", "held_downstream",
         # A planned stop releases the records its drain cut short and lets their attempts finish (TS2-1B): crash
         # bookkeeping in a consumer's stop and a record's way out; no gate, permit or memory charge.
-        "finish_attempt", "_finish_attempt", "assign:RELEASE_TIMEOUT_S", "class RecordTasks", "RecordTasks:Expr",
+        "finish_attempt", "assign:RELEASE_TIMEOUT_S", "class RecordTasks", "RecordTasks:Expr",
         "RecordTasks.__init__", "RecordTasks.track", "RecordTasks._cancel_and_wait", "RecordTasks.release",
+        # Crash bookkeeping, no gate, permit or memory charge: an attempt's unfinished count is read and written through its process's
+        # epoch (``unfinished_score``, ``start_charged_attempt``, ``finish_charged_attempt``) in place of the three plain wrappers
+        # (``unfinished_attempts``, ``start_attempt``, ``finish_attempt``), and a crash is charged by the records that process was running.
+        "start_attempt", "unfinished_score", "new_attempt_token", "start_charged_attempt", "finish_charged_attempt", "_finish_charged_attempt",
+        "process_epoch", "class _Epoch", "_Epoch.pid", "_Epoch.name", "_Epoch:Expr", "assign:UNFINISHED_LIMIT",
+        # A wait for capacity wrapped by a reader's own error is found again at the handler boundary and handed back,
+        # not failed as a bad file: a read of an exception's cause chain, and the existing wording as a name. No gate,
+        # permit or memory charge.
+        "admission_wait_in", "assign:NOT_ADMITTED", "ParseAdmissionTimeout.waits_for_capacity",
+        # The dispatch budget only: a light backlog leaves heavy its share of the room. No memory gate, permit or charge
+        # (test_fair_scheduling_limits.py::test_light_backlog_queued_first_leaves_room_for_heavy).
+        "_reserve_bounded_share",
     },
     "controller.py": {
         "ResourceGovernor.__init__", "ResourceGovernor._sample_once", "ResourceGovernor.stats",
+        # The memory-only look before the first full sample (policy.startup_brake): reads the probe and writes the registry, drains nothing.
+        "ResourceGovernor._startup_brake_once", "assign:STARTUP_BRAKE_STEPS",
+        # Committed memory: each reading goes to the ledger, and the gates are woken to read it (reads and a wake, nothing drained).
+        "ResourceGovernor._observe_committed",
+        # Adaptive record concurrency: all of it is behind ``record_sources`` (None = static, today's limits; the golden test pins the
+        # limits), and ``stats`` gains one read-only section, ``records``.
+        "ResourceGovernor.run", "ResourceGovernor._run_record_ticks", "ResourceGovernor.record_tick", "ResourceGovernor.record_mode",
+        "ResourceGovernor.watch_lease_wait", "ResourceGovernor._apply_record_policy", "ResourceGovernor._publish_policy",
+        "ResourceGovernor._record_stats", "ResourceGovernor._warm_start", "ResourceGovernor.gate",
+        "ResourceGovernor._record_active",  # whether the record tick answers throttles; false without record_sources, so the shared ramp keeps them
         "ResourceGovernor.try_acquire_heavy_parse_slots", "ResourceGovernor.heavy_working_set",
         # PIPESHUB_CAPACITY_PROFILE=auto only: __init__ (inputs and the container link), _sample_once (one step on the shared limits), stats (one extra key). Flag off: the branches are not taken.
         "ResourceGovernor._policy_working_set", "ResourceGovernor._measured_base_applies",
@@ -109,6 +165,9 @@ EDITED = {
         # The code sandbox yield signal: without one (every governor but indexing's) none of it runs.
         "ResourceGovernor._read_yield", "ResourceGovernor._after_yield_read", "ResourceGovernor._yield_stats",
         "ResourceGovernor.close",
+        # The lowest working set sampled, read only by a shape-aware refusal (reserve_record_memory's `shape`): no limit or admission changes.
+        # run() also tells shape_scan that a governor is running, so a spooled record's density is only counted where it is read.
+        "ResourceGovernor._note_idle", "ResourceGovernor.refusal_memory", "ResourceGovernor.run",
         # Read-only admission explain.
         "ResourceGovernor.admission_explain", "ResourceGovernor.slot_wait", "ResourceGovernor.report_memory_incident",
         "if:TYPE_CHECKING",  # Iterator, for slot_wait; YieldSignal, for the yield signal
@@ -116,6 +175,11 @@ EDITED = {
         # (_sample_once, report_memory_incident) and shown in admission_explain: no limit, state or
         # admission outcome changes. Reason: load notifications must not miss an entry a delayed read skipped.
         "ResourceGovernor._count_brake_entries",
+        # The pod memory guard's view of the probe this governor already owns: a read, no limit or admission change.
+        "ResourceGovernor.memory_view",
+        # Read-only: how long the oldest queued event has waited, registered by a consumer and shown as stats()["waiting"] (absent until
+        # a source registers). No limit, state or admission outcome changes.
+        "ResourceGovernor.add_waiting_source", "ResourceGovernor._waiting_stats",
     },
 }
 
@@ -211,7 +275,7 @@ def test_governor_limits_and_health_fields_are_unchanged(monkeypatch: pytest.Mon
     now = json.loads(json.dumps(trace.governor_trace(), default=str))
     for value in (*now.values(), *RECORDED["governor"].values()):
         value["lanes"] = {"mode": value["lanes"]["mode"]}  # the plan reads this host's CPU count
-        value["keys"] = [k for k in value["keys"] if k != "admission"]  # the read-only explain section
+        value["keys"] = [k for k in value["keys"] if k not in {"admission", "records"}]  # the read-only explain section
     assert now == RECORDED["governor"]
     for value in now.values():
         assert "heavy_working_set" not in value["keys"]
@@ -265,5 +329,27 @@ def test_governor_trace_ignores_downstream_feedback_left_by_other_tests(monkeypa
         set_default_downstream_feedback(None)
     for value in (*now.values(), *RECORDED["governor"].values()):
         value["lanes"] = {"mode": value["lanes"]["mode"]}
-        value["keys"] = [k for k in value["keys"] if k != "admission"]
+        value["keys"] = [k for k in value["keys"] if k not in {"admission", "records"}]
     assert now == RECORDED["governor"]
+
+
+def test_queued_reason_pins() -> None:
+    """The two allow-listed additions only label a hand-back: the exception's wait, message and accounting are unchanged."""
+    from app.services.messaging.consumer_concurrency import (
+        BigAdmissionTimeout,
+        ParseAdmissionTimeout,
+        RequeueWithoutAttempt,
+    )
+    from app.utils.user_errors import WAITING_FOR_PARSING_CAPACITY
+
+    assert RequeueWithoutAttempt.queued_reason is None
+    assert RequeueWithoutAttempt("x").queued_reason is None
+    plain = RequeueWithoutAttempt("no parsing parse slot within 30s")
+    timeout = ParseAdmissionTimeout("parsing", 30.0)
+    assert timeout.queued_reason == WAITING_FOR_PARSING_CAPACITY
+    assert (timeout.pool, timeout.waited, str(timeout)) == ("parsing", 30.0, "no parsing parse slot within 30s")
+    assert (timeout.counts_toward_backstop, timeout.pauses_consumer, timeout.delay_s) == (
+        plain.counts_toward_backstop, plain.pauses_consumer, plain.delay_s,
+    )
+    big = BigAdmissionTimeout("big", 30.0)
+    assert big.queued_reason == WAITING_FOR_PARSING_CAPACITY and big.counts_toward_backstop is False

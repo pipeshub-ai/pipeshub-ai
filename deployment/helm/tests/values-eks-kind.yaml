@@ -4,8 +4,6 @@ global:
   storageClass: standard
 
 replicaCount: 1
-autoscaling:
-  enabled: false
 
 nodeSelector: null
 tolerations: null

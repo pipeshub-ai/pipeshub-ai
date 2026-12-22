@@ -21,7 +21,7 @@ from enum import StrEnum
 _run_sync_id: ContextVar[str | None] = ContextVar("run_sync_id", default=None)
 
 
-def set_run_sync_id(run_sync_id: str) -> Token:
+def set_run_sync_id(run_sync_id: str | None) -> Token:
     return _run_sync_id.set(run_sync_id)
 
 

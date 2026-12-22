@@ -103,8 +103,8 @@ export interface Store {
   plain: Pick<Repos, 'activity' | 'conversation' | 'apps' | 'tokens'>;
   raw: Raw;
   newId(): string;
-  /** An organisation record, live unless `deleted`. The first one made is the install's organisation. */
-  newOrg(opts?: { deleted?: boolean }): Promise<string>;
+  /** An organisation record, live unless `deleted` (then deleted at `deletedAt`, if given). The first one made is the install's organisation. */
+  newOrg(opts?: { deleted?: boolean; deletedAt?: Date }): Promise<string>;
   installOrg(): Promise<string>;
 }
 
@@ -135,7 +135,7 @@ async function startMongo(): Promise<void> {
   for (const model of Object.values(mongoose.models)) await model.syncIndexes();
 }
 
-async function mongoOrg(opts: { deleted?: boolean } = {}): Promise<string> {
+async function mongoOrg(opts: { deleted?: boolean; deletedAt?: Date } = {}): Promise<string> {
   const id = newId();
   await Org.collection.insertOne({
     _id: oid(id),
@@ -145,13 +145,24 @@ async function mongoOrg(opts: { deleted?: boolean } = {}): Promise<string> {
     contactEmail: `owner-${uniq()}@example.com`,
     accountType: 'business',
     isDeleted: opts.deleted === true,
-    ...(opts.deleted ? { deletedAt: new Date() } : {}),
+    ...(opts.deleted ? { deletedAt: opts.deletedAt ?? new Date() } : {}),
     createdAt: new Date(),
     updatedAt: new Date(),
   } as never);
   mongoInstall ??= id;
   return id;
 }
+
+/** Where a call names its organisation; the stores of both kinds act only for the bound one, as a request binds it. */
+const CONVERSATION_ARGS = {
+  appendMessages: 1, markEphemeral: 0, markAccessRevoked: 0, listSessionAttachmentRefs: 0, softDeleteByOwner: 0,
+  softDeleteByProject: 0, softDeleteByAgent: 0, markDeletedForErasure: 0, citationIdsInUse: 0, replaceMessage: 1,
+  deleteMessages: 1, discardSession: 1, getCitations: 1,
+};
+/** The janitor's walks, which run with no organisation. */
+const CONVERSATION_CROSS_ORG = ['listPurgeable', 'listRevocationOwed', 'listUndatedDeleted', 'setDeletedAtIfUndated'];
+const PROJECT_ARGS = { create: 0, transferOwner: 0, listPurgeable: 0, purge: 0 };
+const mongoLedger = new OrgLedger();
 
 const mongoStore: Store = {
   kind: 'mongo',
@@ -166,11 +177,11 @@ const mongoStore: Store = {
   installOrg: async () => mongoInstall ?? mongoOrg(),
   repos: {
     activity: new MongoActivityRepository(),
-    conversation: new MongoConversationRepository(),
+    conversation: pgRepo(new MongoConversationRepository(), CONVERSATION_ARGS, CONVERSATION_CROSS_ORG, mongoLedger),
     apps: new MongoOAuthAppRepository(),
     tokens: new MongoOAuthTokenRepository(),
     slack: new MongoSlackThreadRepository(),
-    projects: new MongoProjectRepository(),
+    projects: scoped(new MongoProjectRepository(), mongoLedger, PROJECT_ARGS),
     users: new MongoUserRepository(),
     groups: new MongoGroupRepository(),
     documents: new MongoDocumentRepository(),
@@ -233,8 +244,8 @@ async function startPg(): Promise<void> {
 }
 
 /** A repository whose calls run as the organisation their arguments name, but `crossOrg` ones, which run with no organisation as the jobs do. */
-function pgRepo<T extends object>(repo: T, orgArgs: Record<string, number>, crossOrg: string[] = []): T {
-  const inOrgs = scoped(repo, ledger, orgArgs);
+function pgRepo<T extends object>(repo: T, orgArgs: Record<string, number>, crossOrg: string[] = [], book: OrgLedger = ledger): T {
+  const inOrgs = scoped(repo, book, orgArgs);
   return new Proxy(repo, {
     get: (target, prop, receiver) =>
       typeof prop === 'string' && crossOrg.includes(prop)
@@ -257,21 +268,18 @@ const pgStore: Store = {
   async newOrg(opts = {}) {
     const org = await world.newOrg();
     if (opts.deleted) await sql((c) => c.query('UPDATE identity.orgs SET is_deleted = true WHERE org_id = $1', [org]));
+    if (opts.deleted && opts.deletedAt) await sql((c) => c.query('UPDATE identity.orgs SET deleted_at = $2 WHERE org_id = $1', [org, opts.deletedAt]));
     return org;
   },
   installOrg: async () => pgInstall as string,
   repos: {
     activity: pgRepo(new PgActivityRepository(), { deleteForUser: 0, latestSessionEnding: 1 }, ['pageOlderThan', 'newestLiveIds', 'deleteByIds']),
-    conversation: pgRepo(new PgConversationRepository(), {
-      appendMessages: 1, markEphemeral: 0, markAccessRevoked: 0, listSessionAttachmentRefs: 0, softDeleteByOwner: 0,
-      softDeleteByProject: 0, softDeleteByAgent: 0, markDeletedForErasure: 0, citationIdsInUse: 0, replaceMessage: 1,
-      deleteMessages: 1, discardSession: 1, getCitations: 1,
-    }, ['listPurgeable', 'listRevocationOwed', 'listUndatedDeleted', 'setDeletedAtIfUndated']),
+    conversation: pgRepo(new PgConversationRepository(), CONVERSATION_ARGS, CONVERSATION_CROSS_ORG),
     apps: pgRepo(new PgOAuthAppRepository(), { hardDelete: 0 }, ['pageForRetention']),
     // by-key calls resolve their organisation themselves (the install's) when no context is set
     tokens: new PgOAuthTokenRepository(),
     slack: new PgSlackThreadRepository(),
-    projects: scoped(new PgProjectRepository(), ledger, { create: 0, transferOwner: 0, listPurgeable: 0, purge: 0 }),
+    projects: scoped(new PgProjectRepository(), ledger, PROJECT_ARGS),
     users: world.scoped(new PgUserRepository(), { ...USER_SPEC, listPurgeDue: { org: 0 }, stampDeletedAt: { org: 0 } }),
     groups: world.scoped(new PgGroupRepository(), { ...GROUP_SPEC, listPurgeDue: { org: 0 }, purgeDeleted: { org: 0 } }),
     documents: scoped(new PgDocumentRepository(), ledger, { pageUnderPrefix: 0 }),

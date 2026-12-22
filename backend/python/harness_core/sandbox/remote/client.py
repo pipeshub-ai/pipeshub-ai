@@ -20,7 +20,12 @@ from harness_core.sandbox.errors import (
 )
 from harness_core.sandbox.remote import wire
 from harness_core.sandbox.streams import ChunkChannel
-from harness_core.sandbox.types import OrgSandboxErasure, RuntimeMode, is_safe_segment
+from harness_core.sandbox.types import (
+    OrgSandboxErasure,
+    RuntimeMode,
+    gvisor_release,
+    is_safe_segment,
+)
 
 if TYPE_CHECKING:
     from collections.abc import AsyncGenerator, AsyncIterator, Mapping, Sequence
@@ -57,6 +62,8 @@ class RemoteSandboxBroker:
         self._session = session
         self._owns_session = session is None
         self._modes: frozenset[RuntimeMode] = frozenset()
+        # The broker's runsc release from its last health (``GVISOR_RELEASE``); None until one says it.
+        self._gvisor_release: str | None = None
         self._heartbeat_s = heartbeat_s
         self._handshake_s = handshake_s
         self._request_timeout_s = request_timeout_s
@@ -220,9 +227,13 @@ class RemoteSandboxBroker:
             raise SandboxError("malformed erase response")
         return OrgSandboxErasure(sandboxes, folders)
 
+    def gvisor_release(self) -> str | None:
+        return self._gvisor_release if RuntimeMode.GVISOR in self._modes else None
+
     async def health(self) -> BrokerHealth:
         health = wire.HEALTH_BODY.validate_python(await self.call("GET", wire.HEALTH))
         self._modes = health.modes
+        self._gvisor_release = gvisor_release(health)
         return health
 
 

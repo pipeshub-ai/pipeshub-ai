@@ -16,9 +16,8 @@ from logging import Logger
 from typing import TYPE_CHECKING
 
 from app.config.configuration_service import ConfigurationService
-from app.services.graph_db.arango.arango_http_provider import ArangoHTTPProvider
 from app.services.graph_db.interface.graph_db_provider import IGraphDBProvider
-from app.telemetry.modules.db_metrics import instrument_store
+from app.utils.store_timing import announce_store_calls
 
 if TYPE_CHECKING:
     from app.services.cache.interface import IAccessibleRecordsCache
@@ -90,7 +89,7 @@ class GraphDBProviderFactory:
                 logger=logger,
                 config_service=config_service,
             )
-            return instrument_store(provider, "graph")
+            return announce_store_calls(provider, "graph")
 
         # Neo4j support
         elif provider_type == "neo4j":
@@ -99,7 +98,7 @@ class GraphDBProviderFactory:
                 config_service=config_service,
                 accessible_records_cache=accessible_records_cache,
             )
-            return instrument_store(provider, "graph")
+            return announce_store_calls(provider, "graph")
 
         # PostgreSQL alone: the graph in schema `graph`, through the kernel's database runtime (opt-in: the default stays arangodb)
         elif provider_type == "postgres":
@@ -113,7 +112,7 @@ class GraphDBProviderFactory:
             check_runtime_settings()
             # Each process connects as its own service role (PG_RUNTIME_SERVICE, next to its PG_CORE_URL)
             db = await acquire_db(DbConfig.from_env(runtime_service()))
-            return instrument_store(PostgresGraphProvider(logger, db, config_service=config_service), "graph")
+            return announce_store_calls(PostgresGraphProvider(logger, db, config_service=config_service), "graph")
 
         else:
             raise ValueError(f"Unsupported graph database provider: {provider_type}. Set DATA_STORE env to 'arangodb', 'neo4j' or 'postgres'")
@@ -122,7 +121,7 @@ class GraphDBProviderFactory:
     async def _create_arango_http_provider(
         logger: Logger,
         config_service: ConfigurationService,
-    ) -> ArangoHTTPProvider:
+    ) -> IGraphDBProvider:
         """
         Create and connect an ArangoDB HTTP provider (fully async).
 
@@ -139,6 +138,9 @@ class GraphDBProviderFactory:
             ConnectionError: If unable to connect to ArangoDB
         """
         logger.debug("Creating ArangoDB HTTP provider...")
+        # The edition's class, as for Neo4j and PostgreSQL: a process built from this factory gets its overrides too.
+        from app.edition_services import ArangoHTTPProvider
+
         provider = ArangoHTTPProvider(
             logger=logger,
             config_service=config_service,

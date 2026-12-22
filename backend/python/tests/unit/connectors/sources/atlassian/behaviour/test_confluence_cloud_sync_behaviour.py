@@ -13,7 +13,7 @@ import time
 from collections.abc import Callable
 from datetime import datetime, timedelta, timezone
 from typing import Any, Optional
-from unittest.mock import AsyncMock
+from unittest.mock import AsyncMock, MagicMock
 
 import httpx
 import pytest
@@ -46,6 +46,7 @@ from app.config.constants.arangodb import (
     ProgressStatus,
 )
 from app.connectors.core.base.connector.connector_service import ConnectorInitError
+from app.connectors.core.base.connector.failure_notices import ReconnectRequiredError
 from app.connectors.core.sync.full_sync_coverage import FullSyncSeen
 from app.connectors.sources.atlassian.confluence_cloud.connector import (
     V1_EXPANSION_DEFAULT_LIMIT,
@@ -68,6 +69,7 @@ from app.models.entities import (
 from app.models.permission import EntityType, Permission, PermissionType
 from app.sources.client.confluence.confluence import ConfluenceRESTClientViaToken
 from app.sources.external.confluence.confluence import ConfluenceDataSource
+from tests.support.log_capture import assert_not_logged
 
 CONNECTOR_ID = "confluence-cloud-1"
 V2 = f"/ex/confluence/{CLOUD_ID}/wiki/api/v2"
@@ -2880,6 +2882,69 @@ class TestFoldersAboveInScopePages:
 
         assert db.records["500"].id in db.kept_records
 
+    async def _folder_with_a_page_under_it(self, api, db, checkpoints, search) -> ConfluenceConnector:
+        db.add_user("acc-ana", "ana@acme.com")
+        search.folders = [{**v1_page("500"), "type": "folder", "title": "Specs"}]
+        connector, _ = await ready_connector(db, checkpoints)
+        await connector._sync_folders("ENG")
+        assert db.records["500"].access_rule == AccessRule.STRICT
+        db.records["10"] = db.records["500"].model_copy(update={
+            "id": "page-10", "external_record_id": "10", "parent_external_record_id": "500",
+            "record_type": RecordType.CONFLUENCE_PAGE,
+        })
+        # Restricted since: a restriction does not move the folder's last modified time.
+        api.on("GET", f"{V1}/content/500/restriction", read_restricted_to("acc-ana"))
+        db.full_sync = True
+        return connector
+
+    async def test_a_full_sync_reads_again_the_access_of_a_folder_the_filters_leave_out(
+        self, api, db, checkpoints, search
+    ) -> None:
+        connector = await self._folder_with_a_page_under_it(api, db, checkpoints, search)
+        listed = search.__call__
+
+        def filtered(request: httpx.Request) -> httpx.Response:
+            cql = AtlassianApiStub.query(request).get("cql", "")
+            if cql.startswith("type=folder") and "lastModified >" in cql:
+                return json_response(search_page([]))  # the modified filter leaves the folder out
+            return listed(request)
+
+        api.on("GET", f"{V1}/content/search", filtered)
+        connector.sync_filters = type(connector.sync_filters).from_dict({
+            "modified": {"operator": "is_after", "type": "datetime", "value": {
+                "start": epoch_ms(datetime(2024, 6, 1, tzinfo=timezone.utc)),
+            }},
+        })
+
+        await connector._sync_folders("ENG")
+        await connector._remove_folders_gone(ENG)
+
+        assert db.records["500"].access_rule == AccessRule.RESTRICTED, "page 10 inherits the folder's access"
+        assert [p.email for p in db.record_permissions["500"]] == ["ana@acme.com"]
+        assert db.records["500"].is_placeholder is False
+        assert connector.full_sync_coverage().complete is True
+
+    async def test_a_folder_the_full_sync_just_wrote_is_not_read_twice(self, api, db, checkpoints, search) -> None:
+        connector = await self._folder_with_a_page_under_it(api, db, checkpoints, search)
+        reads = len(api.calls("GET", f"{V1}/content/500/restriction"))
+
+        await connector._remove_folders_gone(ENG, await connector._sync_folders("ENG"))
+
+        assert db.records["500"].access_rule == AccessRule.RESTRICTED
+        assert len(api.calls("GET", f"{V1}/content/500/restriction")) == reads + 1
+
+    async def test_a_folder_whose_access_cannot_be_read_again_keeps_the_full_sync_owed(
+        self, api, db, checkpoints, search
+    ) -> None:
+        connector = await self._folder_with_a_page_under_it(api, db, checkpoints, search)
+        api.on("GET", f"{V1}/content/500/restriction", json_response({"message": "busy"}, status=503))
+
+        await connector._remove_folders_gone(ENG)
+
+        assert db.records["500"].access_rule == AccessRule.STRICT, "kept as stored"
+        assert db.records["500"].id in db.kept_records
+        assert connector.full_sync_coverage().complete is False, "the licence limit does not lift on stale access"
+
 
 
 async def _no_licence(connector_id: str | None) -> bool:
@@ -3455,3 +3520,168 @@ class TestFullSyncUnlinksOnlyWhatIsGone:
 
         assert not [r for r, _ in db.permission_updates if r.external_record_id in ("c1", "c2")]
         assert db.records["c1"].inherit_permissions is False
+
+
+class TestRefusedSiteListing:
+    """A refused user or space list, or a rejected sign-in on the group list, means the sign-in or the site's
+    Confluence access is gone: the run fails with a reconnect notice and removes nothing. A group list refused
+    with 403 or 404 only hides the groups, and a refusal of one space's content is that space's alone."""
+
+    STORED_USER = AppUser(
+        app_name=Connectors.CONFLUENCE, connector_id=CONNECTOR_ID, source_user_id="acc-ana",
+        org_id="org-1", email="ana@acme.com", full_name="Ana",
+    )
+    LATER_STEPS = ("_sync_spaces_content", "_remove_spaces_out_of_scope",
+                   "_sync_permission_changes_from_audit_log", "_sweep_placeholder_records")
+
+    @pytest.fixture(autouse=True)
+    def _site(self, api: AtlassianApiStub, db: CloudRecordsDb, monkeypatch: pytest.MonkeyPatch) -> None:
+        db.app_users.append(self.STORED_USER)
+        api.on("GET", f"{V1}/search/user", {"results": []})
+        api.on("GET", f"{V1}/group", {"results": [], "size": 0})
+        api.on("GET", f"{V2}/spaces", {"results": [], "_links": {"base": WIKI}})
+        self.renew = AsyncMock(return_value="the refresh token was also rejected")
+        monkeypatch.setattr("app.connectors.sources.atlassian.confluence_cloud.connector.renew_access_token", self.renew, raising=False)
+
+    async def _run(self, db, checkpoints) -> tuple[ConfluenceConnector, dict[str, AsyncMock]]:
+        connector, _ = await ready_connector(db, checkpoints)
+        later = {step: AsyncMock() for step in self.LATER_STEPS}
+        for step, mock in later.items():
+            setattr(connector, step, mock)
+        await connector.run_sync()
+        return connector, later
+
+    async def _refused(self, db, checkpoints, caplog, listing: str) -> ReconnectRequiredError:
+        with caplog.at_level(logging.INFO), pytest.raises(ReconnectRequiredError) as err:
+            await self._run(db, checkpoints)
+        assert f"Confluence refused the {listing}" in str(err.value)
+        assert "nothing it could not read was removed" in str(err.value)
+        assert db.withdrawn_users == [] and db.deleted == [] and db.deleted_groups == []
+        if listing == "user list":
+            assert_not_logged(caplog.records, "User sync complete")  # a refused list is not a complete user sync
+        return err.value
+
+    async def test_a_rejected_sign_in_on_the_user_list_fails_the_run(self, api, db, checkpoints, caplog) -> None:
+        api.on("GET", f"{V1}/search/user", json_response({"message": "Unauthorized"}, status=401))
+
+        await self._refused(db, checkpoints, caplog, "user list")
+
+        self.renew.assert_awaited_once()
+        assert not api.calls("GET", f"{V2}/spaces"), "no later step runs"
+
+    async def test_a_renewed_sign_in_reads_the_user_list_again(self, api, db, checkpoints) -> None:
+        api.on("GET", f"{V1}/search/user", [json_response({"message": "Unauthorized"}, status=401), {"results": []}])
+        self.renew.return_value = None
+
+        connector, later = await self._run(db, checkpoints)
+
+        assert len(api.calls("GET", f"{V1}/search/user")) == 2
+        later["_sync_spaces_content"].assert_awaited_once()
+        await drain_notifications(connector)
+        assert connector._notification_service.sent == []
+
+    @pytest.mark.parametrize(("path", "status", "message"), [
+        (f"{V1}/search/user", 403, "Current user not permitted to use Confluence"),
+        (f"{V1}/group", 401, "Unauthorized"),
+    ])
+    async def test_a_refused_user_list_or_a_rejected_group_list_sign_in_fails_the_run(
+        self, api, db, checkpoints, caplog, path, status, message
+    ) -> None:
+        api.on("GET", path, json_response({"statusCode": status, "message": message}, status=status))
+        listing = "user list" if path.endswith("/user") else "group list"
+
+        err = await self._refused(db, checkpoints, caplog, listing)
+
+        assert f"(HTTP {status})" in str(err)
+        assert self.renew.await_count == (1 if status == 401 else 0), "only a rejected sign-in is renewed first"
+        assert f"HTTP {status}, {status}: {message}" in caplog.text, "Atlassian's reason is logged"
+
+    @pytest.mark.parametrize("status", [403, 404])
+    async def test_a_refused_group_list_is_a_problem_and_the_run_goes_on(self, api, db, checkpoints, status) -> None:
+        api.on("GET", f"{V1}/group", {"results": [{"id": "g-eng", "name": "engineering"}, {"id": "g-old", "name": "old-team"}],
+                                     "_links": {"base": WIKI}})
+        api.on_suffix("GET", "/membersByGroupId", {"results": [], "_links": {"base": WIKI}})
+        await self._run(db, checkpoints)
+
+        def first_page_then_refused(request: httpx.Request) -> httpx.Response:
+            if AtlassianApiStub.query(request).get("start") == "0":
+                return json_response({"results": [{"id": "g-eng", "name": "engineering"}],
+                                      "_links": {"base": WIKI, "next": "/rest/api/group?start=1"}})
+            return json_response({"statusCode": status, "message": "Current user may not view groups"}, status=status)
+
+        api.on("GET", f"{V1}/group", first_page_then_refused)
+        api.on("GET", f"{V1}/group/g-old/membersByGroupId", json_response({"message": "gone"}, status=404))
+        connector, later = await self._run(db, checkpoints)  # not raised: the account still uses Confluence
+        await drain_notifications(connector)
+
+        later["_sync_spaces_content"].assert_awaited_once()
+        assert f"Couldn't read the Confluence group list (HTTP {status})" in connector._sync_problems
+        (note,) = connector._notification_service.sent
+        assert "finished with problems" in note["title"] and "reconnected" not in note["title"]
+        assert db.deleted_groups == [], "a group the incomplete list did not show is kept"
+        self.renew.assert_not_awaited()
+
+    @pytest.mark.parametrize("errors", [{"permission": "denied"}, "denied", [], ["denied"], None])
+    async def test_an_unexpected_errors_shape_still_fails_the_run(self, api, db, checkpoints, caplog, errors) -> None:
+        api.on("GET", f"{V1}/search/user", json_response(
+            {"errors": errors, "statusCode": 403, "message": "Forbidden"}, status=403))
+
+        await self._refused(db, checkpoints, caplog, "user list")
+
+        assert "HTTP 403, 403: Forbidden" in caplog.text, "the top-level reason is logged when errors is not a list of objects"
+
+    async def test_a_missing_space_list_fails_the_run_with_one_reconnect_notice(
+        self, api, db, checkpoints, caplog
+    ) -> None:
+        api.on("GET", f"{V2}/spaces", json_response(
+            {"errors": [{"status": 404, "code": "NOT_FOUND", "title": "Not Found", "detail": None}]}, status=404))
+        connector, _ = await make_connector(db, checkpoints)
+        assert await connector.init() is True
+        for step in self.LATER_STEPS:
+            setattr(connector, step, AsyncMock())
+
+        with pytest.raises(ReconnectRequiredError, match="space list.*HTTP 404"):
+            await connector.run_sync()
+        await drain_notifications(connector)
+
+        assert "HTTP 404, NOT_FOUND: Not Found" in caplog.text
+        (note,) = connector._notification_service.sent
+        assert "needs to be reconnected" in note["title"]
+        assert "nothing it could not read was removed" in note["message"]
+        connector._remove_spaces_out_of_scope.assert_not_awaited()
+        assert db.withdrawn_users == [] and db.deleted == []
+        assert connector.full_sync_coverage().complete is False, "a full sync unlinks nothing it did not see"
+
+    async def test_a_refused_space_content_read_leaves_the_run_going(self, api, db, checkpoints, search) -> None:
+        api.on("GET", f"{V2}/spaces", {"results": [{"id": "77", "key": "ENG", "name": "Eng"}], "_links": {"base": WIKI}})
+        search.by_cursor[None] = json_response({"message": "Forbidden"}, status=403)
+        connector, _ = await ready_connector(db, checkpoints)
+        for step in self.LATER_STEPS[1:]:
+            setattr(connector, step, AsyncMock())
+
+        await connector.run_sync()  # not raised: one space's refusal is that space's alone
+        await drain_notifications(connector)
+
+        assert "Space ENG: couldn't read the page list (HTTP 403)" in connector._sync_problems
+        (note,) = connector._notification_service.sent
+        assert "finished with problems" in note["title"]
+        assert db.deleted == []
+
+    async def test_only_a_finished_run_clears_the_rejected_token_count(
+        self, api, db, checkpoints, monkeypatch
+    ) -> None:
+        from app.connectors.core.base.token_service.startup_service import (
+            startup_service,
+        )
+
+        service = MagicMock()
+        monkeypatch.setattr(startup_service, "get_token_refresh_service", lambda: service)
+        service.told_switched_off_recently.return_value = False
+        await self._run(db, checkpoints)
+        service.note_access_token_accepted.assert_called_once_with(CONNECTOR_ID)
+
+        service.reset_mock()
+        api.on("GET", f"{V1}/search/user", json_response({"message": "Unauthorized"}, status=401))
+        with pytest.raises(ReconnectRequiredError):
+            await self._run(db, checkpoints)
+        service.note_access_token_accepted.assert_not_called()

@@ -28,6 +28,7 @@ from app.services.graph_db.common.record_visibility import (
     aql_searchable_record,
     cypher_live_record,
     cypher_record_visibility,
+    cypher_record_visibility_flat,
     cypher_searchable_record,
     is_live_record,
     matches_visibility,
@@ -152,7 +153,10 @@ class TestVisibilityParameter:
         provider = _arango() if backend == "arango" else _neo4j()
         await getattr(provider, method)(**kwargs)
         queries = _arango_queries(provider) if backend == "arango" else _neo4j_queries(provider)
-        assert any(_expected(backend, var[backend], RecordVisibility.LIVE) in q for q in queries), queries
+        wanted = [_expected(backend, var[backend], RecordVisibility.LIVE)]
+        if backend == "neo4j":   # the same records, in the form that keeps a seek in index order (no OR)
+            wanted.append(cypher_record_visibility_flat(var[backend], RecordVisibility.LIVE))
+        assert any(w in q for w in wanted for q in queries), queries
 
     async def test_deleted_selects_only_the_trash(self, backend, method, kwargs, var) -> None:
         provider = _arango() if backend == "arango" else _neo4j()
@@ -185,12 +189,12 @@ class TestPermissionMap:
         provider = _arango()
         await provider._get_virtual_ids_for_connector("u1", "o1", "c1", raise_on_error=True)
         (query,) = _arango_queries(provider)
-        # Every grant seeds one walk, and that walk alone returns records.
-        paths = query.count("RETURN {virtualRecordId: record.virtualRecordId, recordId: record._key}")
-        assert paths == 1
+        # Every grant seeds one walk, and that walk returns records; an app-level app is read whole instead, by the other arm.
+        paths = query.count("RETURN {virtualRecordId: record.virtualRecordId, recordId: record._key")
+        assert paths == 2
         assert query.count(f"FILTER {aql_searchable_record('record')}") == paths
         assert query.count(f"FILTER {aql_live_record('record')}") == paths
-        assert query.index(aql_live_record("record")) < query.index("COLLECT virtualRecordId")
+        assert query.index(aql_live_record("record")) < query.index("RETURN DISTINCT {virtualRecordId: pair.virtualRecordId")
 
     async def test_arango_kb_map_filters_every_path(self) -> None:
         provider = _arango()

@@ -2,17 +2,16 @@ import asyncio
 import gc
 import logging
 import os
-import sys
 from collections.abc import AsyncGenerator, Awaitable, Callable
 from contextlib import asynccontextmanager
 
-import uvicorn
 from fastapi import Depends, FastAPI, HTTPException, Request
 from fastapi.encoders import jsonable_encoder
 from fastapi.exceptions import RequestValidationError
 from fastapi.responses import JSONResponse
 
 import app.utils.runtime_threads
+from app.agent_loop_lib import composition as agent_loop_composition
 from app.api.middlewares.admin_gate import require_admin_caller
 from app.api.middlewares.request_log import (
     install_request_logging,
@@ -20,9 +19,26 @@ from app.api.middlewares.request_log import (
 )
 from app.api.middlewares.websocket_auth import AuthenticateWebSockets
 from app.api.routes.chatbot import warm_up_entity_vector_store
+from app.api.routes.code_graph import router as code_graph_router
+from app.api.routes.control_plane_drivers import router as control_plane_drivers_router
+from app.api.routes.data_explorer import router as data_explorer_router
+from app.api.routes.entity_tools import router as entity_tools_router
+from app.api.routes.graph_view import router as graph_view_router
+from app.api.routes.harness import router as harness_router
+from app.api.routes.health import router as health_router
+from app.api.routes.knowledge_publications import (
+    router as knowledge_publications_router,
+)
+from app.api.routes.knowledge_search import router as knowledge_search_router
+from app.api.routes.openai_models import router as openai_models_router
+from app.api.routes.record_access import router as record_access_router
 from app.api.routes.records import router as records_router
+from app.api.routes.skills import router as skills_router
+from app.api.routes.speech import router as speech_router
+from app.api.routes.toolsets import router as toolsets_router
 from app.core.envelope import configure_from_config as configure_envelope
 from app.core.org_context import spawn_detached, system
+from app.edition import check_runtime_settings
 from app.edition_config import (
     agent_router,
     agent_sharing_router,
@@ -33,6 +49,18 @@ from app.edition_config import (
     query_extension_router,
     search_router,
 )
+from app.edition_containers import QueryAppContainer
+from app.edition_services import (
+    configure_app,
+    register_extra_toolsets,
+)
+from app.health.health import Health
+from app.modules.data_explorer.settings import enabled as data_explorer_enabled
+from app.plugins import load_plugins
+from app.services.messaging.config import get_message_broker_type
+from app.services.messaging.kafka.utils.utils import KafkaUtils
+from app.services.messaging.messaging_factory import MessagingFactory
+from app.services.messaging.utils import MessagingUtils
 from app.services.model_identity.principal import service_principal
 from app.services.model_identity.runtime import call_scope
 from app.services.model_identity.workload import Workload
@@ -42,52 +70,21 @@ from app.utils.env_flags import (
     validate_env_flags,
 )
 from app.utils.gc_startup import freeze_startup_heap
+from app.utils.llm_api_mode_store import get_llm_api_mode_store
 from app.utils.log_redaction import log_safe_validation_errors
 from app.utils.logger import install_log_redaction
-from app.utils.request_context import set_service_suffix
-from harness_core.logs import HarnessLog
-
-set_service_suffix("-qs")
-from app.agent_loop_lib import composition as agent_loop_composition  # noqa: E402 - after set_service_suffix(), like the imports around it
-from app.api.routes.code_graph import router as code_graph_router  # noqa: E402 - after set_service_suffix(), like the imports around it
-from app.api.routes.control_plane_drivers import router as control_plane_drivers_router  # noqa: E402
-from app.api.routes.data_explorer import router as data_explorer_router  # noqa: E402
-from app.api.routes.entity_tools import router as entity_tools_router  # noqa: E402 - after set_service_suffix(), like the imports around it
-from app.api.routes.graph_view import router as graph_view_router  # noqa: E402
-from app.api.routes.harness import router as harness_router  # noqa: E402 - after set_service_suffix(), like the imports around it
-from app.api.routes.health import router as health_router
-from app.api.routes.knowledge_publications import (  # noqa: E402 - after set_service_suffix(), like the imports around it
-    router as knowledge_publications_router,
-)
-from app.api.routes.knowledge_search import router as knowledge_search_router  # noqa: E402 - after set_service_suffix(), like the imports around it
-from app.api.routes.openai_models import router as openai_models_router
-from app.api.routes.record_access import router as record_access_router  # noqa: E402 - after set_service_suffix(), like the imports around it
-from app.api.routes.skills import router as skills_router
-from app.api.routes.speech import router as speech_router
-from app.api.routes.toolsets import router as toolsets_router
-from app.edition import check_runtime_settings  # noqa: E402 - like the imports around it, after set_service_suffix()
-from app.edition_containers import QueryAppContainer
-from app.edition_services import (  # noqa: E402 - like the imports around it, after set_service_suffix()
-    configure_app,
-    register_extra_toolsets,
-)
-from app.health.health import Health
-from app.modules.data_explorer.settings import enabled as data_explorer_enabled  # noqa: E402
-from app.services.messaging.config import get_message_broker_type
-from app.services.messaging.kafka.utils.utils import KafkaUtils
-from app.services.messaging.messaging_factory import MessagingFactory
-from app.services.messaging.utils import MessagingUtils
-from app.telemetry.setup import setup_telemetry
-from app.utils.llm_api_mode_store import get_llm_api_mode_store
 from app.utils.process_hardening import mark_process_non_dumpable
 from app.utils.route_template import route_template
 from app.utils.time_conversion import get_epoch_timestamp_in_ms
-from app.utils.user_lookup import (  # noqa: E402 - after set_service_suffix(), like the imports around it
+from app.utils.user_lookup import (
     connectors_user_node_ensurer,
     register_caller_node_ensurer,
 )
+from app.utils.uvicorn_launcher import run_uvicorn, worker_count
 from app.utils.validation_messages import friendly_validation_errors
 from app.utils.worker_scaling import set_process_worker_count
+from harness_core.logs import HarnessLog
+from harness_core.models.transports.prompt_cache import check_prompt_cache_settings
 
 # The legacy chat path binds its kernel seams here, not as a side effect of
 # whichever module happens to import app.agent_loop_lib first. Durable runs
@@ -95,6 +92,7 @@ from app.utils.worker_scaling import set_process_worker_count
 agent_loop_composition.install()
 # Stop at load on a store setting this edition does not run.
 check_runtime_settings()
+check_prompt_cache_settings()
 
 container = QueryAppContainer.init("query_service")
 
@@ -230,16 +228,20 @@ async def lifespan(app: FastAPI) -> AsyncGenerator[None, None]:
 
     logger = app.container.logger()
     logger.debug("🚀 Starting retrieval application")
+    # Skill files live in blob storage (graph_store.py); every service that reads or writes skills needs this.
+    from app.agents.agent_loop.skills.resource_blobs import (
+        StorageSkillResourceBlobs,
+        configure_skill_resource_blobs,
+    )
+
+    configure_skill_resource_blobs(StorageSkillResourceBlobs(app_container.config_service(), logger))
 
     await configure_envelope(app_container.config_service())
     from app.modules.indexing.replay_set import check_main_redis_eviction_policy
 
     await check_main_redis_eviction_policy(app_container.config_service(), logger, "query")
 
-    try:
-        await telemetry.bind(app_container.config_service(), logger).start()
-    except Exception as e:
-        logger.warning(f"❌ Failed to start telemetry pusher: {e}")
+    await plugin_host.start(config_service=app_container.config_service(), logger=logger)
 
     # Get the already-resolved graph_provider from container (set during initialization)
     # This avoids coroutine reuse error
@@ -304,6 +306,16 @@ async def lifespan(app: FastAPI) -> AsyncGenerator[None, None]:
     # A brand-new caller's graph user is written by the connectors service (it also registers their private
     # knowledge base's connector); this service asks it when a route finds the caller missing.
     register_caller_node_ensurer(connectors_user_node_ensurer(app_container.config_service()))
+
+    # Query embeddings are debited to the install's shared rate bucket. Reads the install secret (never creates it) and binds the
+    # store in the background: a missing secret or an unreachable store never delays start-up or fails a query.
+    from app.services.llm_gateway import rate_bucket
+    from app.services.llm_gateway.query_rate import QueryRateBinding
+
+    rate_bucket.set_home_loop(asyncio.get_running_loop())
+    query_rate = QueryRateBinding(app_container.config_service(), logger)
+    app.state.query_rate = query_rate
+    await query_rate.start()
 
     # Start all message consumers centrally
     try:
@@ -534,6 +546,10 @@ async def lifespan(app: FastAPI) -> AsyncGenerator[None, None]:
     from app.harness.inline import drain_on_termination
 
     drain_on_termination(app.state)
+    # The agent's navigate tool lists through the Knowledge Hub, and this service runs no plan keeper.
+    from app.containers.connector import kh_warm_before_serving
+
+    await kh_warm_before_serving(graph_provider, logger)
     # Each answer allocates and drops many short-lived objects; a gen-0 threshold
     # of 10,000 (default 700) makes young collections rarer while generations 1
     # and 2 keep their default ratios.
@@ -563,8 +579,7 @@ async def lifespan(app: FastAPI) -> AsyncGenerator[None, None]:
     except Exception as e:
         logger.error(f"Error stopping MCP runners: {type(e).__name__}")
 
-    if telemetry.pusher is not None:
-        await telemetry.pusher.stop()
+    await plugin_host.stop()
 
     stop_cleanup_task()
 
@@ -609,6 +624,11 @@ async def lifespan(app: FastAPI) -> AsyncGenerator[None, None]:
             await asyncio.to_thread(load_ledger.close)
     except Exception as e:
         logger.error(f"Error flushing the sandbox load ledger: {e}")
+
+    try:
+        await app.state.query_rate.close()
+    except Exception as e:
+        logger.error(f"Error stopping the embedding rate limiter binding: {type(e).__name__}")
 
     # Stop all message consumers
     try:
@@ -722,7 +742,9 @@ app.add_middleware(AuthenticateWebSockets, authenticate=authMiddleware, is_open=
 
 # Trace context and the request line — outside auth, so both see every request.
 install_request_logging(app)
-telemetry = setup_telemetry(app, service_name="query_service")
+# Plug-ins (app.plugins_manifest) add their request middleware here; started and stopped in lifespan.
+plugin_host = load_plugins("query_service")
+plugin_host.install(app)
 
 
 @app.get("/health")
@@ -797,98 +819,22 @@ _EXEC_SENTINEL = "QUERY_UVICORN_EXECED"
 
 
 def configured_worker_count() -> int:
-    """Worker count for this process, tolerant of a malformed value.
-
-    A bad value must not raise: this is read at the top of ``lifespan`` too, so a
-    ``ValueError`` there would crash the service before it serves and leave
-    process_monitor.sh restart-looping it behind an opaque traceback.
+    """Worker count for this process, tolerant of a malformed value (``worker_count``).
 
     ``WEB_CONCURRENCY`` is honoured as a fallback because uvicorn reads it whenever
     ``workers`` is left unset, which is what this module used to do.
     """
-    for var in ("QUERY_UVICORN_WORKERS", "WEB_CONCURRENCY"):
-        raw = (os.getenv(var) or "").strip()
-        if not raw:
-            continue
-        try:
-            return max(1, int(raw))
-        except ValueError:
-            logging.getLogger(__name__).warning(
-                "%s=%r is not an integer; falling back to a single worker", var, raw,
-            )
-            return 1
-    return 1
+    return worker_count("QUERY_UVICORN_WORKERS", "WEB_CONCURRENCY")
 
 
 def run(host: str | None = None, port: int | None = None, *, workers: int | None = None, reload: bool = True) -> None:
     """Run the application"""
-    import warnings
-
     from app.utils.env_utils import bind_host, bind_port
-    host = host or bind_host()
-    port = port if port is not None else bind_port(8000)
-    workers = workers or configured_worker_count()
-    if reload and workers > 1:
-        warnings.warn(
-            "QUERY_UVICORN_WORKERS>1 is not compatible with reload=True; falling back to 1 worker.",
-            RuntimeWarning,
-            stacklevel=2,
-        )
-        workers = 1
-    # Each worker re-imports this module in its own process and sizes its budgets from
-    # the env var, so publish the count actually used — otherwise run(workers=N), or the
-    # reload downgrade above, leaves the children scaling for a different number.
-    os.environ["QUERY_UVICORN_WORKERS"] = str(workers)
-    if workers > 1 and getattr(sys, "frozen", False):
-        # A PyInstaller build cannot do either half of this: sys.executable is the app
-        # binary and its bootloader ignores "-m uvicorn", and falling through to
-        # uvicorn.run(workers=N) needs multiprocessing.freeze_support(). Refuse rather
-        # than crash-loop. backend/python/Dockerfile produces such a build; no compose
-        # file uses it today.
-        logging.getLogger(__name__).warning(
-            "QUERY_UVICORN_WORKERS=%s ignored: multiple workers are unsupported in a "
-            "frozen build; serving with one worker", workers,
-        )
-        workers = 1
-        os.environ["QUERY_UVICORN_WORKERS"] = "1"
-    from app.utils.env_utils import uvicorn_worker_healthcheck_timeout
 
-    if workers > 1 and not os.getenv(_EXEC_SENTINEL):
-        # uvicorn spawns workers, and a spawned child re-imports the parent's __main__.
-        # Reached via `python -m app.query_main`, __main__ IS this module, so every child
-        # imports the whole app twice -- once as __mp_main__, once for the app string --
-        # and dies silently before serving, leaving the supervisor respawning forever.
-        # Hand off to the uvicorn CLI so __main__ is uvicorn's own module. execvp keeps
-        # the PID, so process_monitor.sh's restart-on-death loop still tracks us.
-        # The sentinel makes a second exec impossible: in a frozen build sys.executable
-        # is the app binary itself, which would otherwise re-enter here forever.
-        os.environ[_EXEC_SENTINEL] = "1"
-        argv = [
-            sys.executable, "-m", "uvicorn", "app.query_main:app",
-            "--host", host, "--port", str(port),
-            "--log-level", "info", "--no-access-log", "--workers", str(workers),
-            "--timeout-worker-healthcheck", str(uvicorn_worker_healthcheck_timeout()),
-        ]
-        try:
-            os.execvp(sys.executable, argv)
-            return  # execvp never returns; this only keeps mocked tests honest
-        except OSError:
-            # Falling through serves on a single worker, which beats not serving.
-            logging.getLogger(__name__).exception(
-                "Could not exec the uvicorn CLI (%s); continuing with one worker", argv,
-            )
-            os.environ.pop(_EXEC_SENTINEL, None)
-            workers = 1
-            os.environ["QUERY_UVICORN_WORKERS"] = "1"
-    uvicorn.run(
-        "app.query_main:app",
-        host=host,
-        port=port,
-        log_level="info",
-        access_log=False,
-        reload=reload,
-        workers=workers,
-        timeout_worker_healthcheck=uvicorn_worker_healthcheck_timeout(),
+    run_uvicorn(
+        "app.query_main:app", workers_env="QUERY_UVICORN_WORKERS", exec_sentinel=_EXEC_SENTINEL,
+        host=host or bind_host(), port=port if port is not None else bind_port(8000),
+        workers=workers or configured_worker_count(), reload=reload,
     )
 
 if __name__ == "__main__":

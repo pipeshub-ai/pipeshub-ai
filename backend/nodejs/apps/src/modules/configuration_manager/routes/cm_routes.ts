@@ -27,10 +27,6 @@ import {
   setFrontendUrl,
   getConnectorPublicUrl,
   setConnectorPublicUrl,
-  toggleMetricsCollection,
-  getMetricsCollection,
-  setMetricsCollectionPushInterval,
-  setMetricsCollectionRemoteServer,
   getAvailableModelsByType,
   addAIModelProvider,
   prepareEmbeddingModel,
@@ -95,9 +91,6 @@ import {
   googleWorkspaceConfigSchema,
   platformSettingsSchema,
   urlSchema,
-  metricsCollectionPushIntervalSchema,
-  metricsCollectionToggleSchema,
-  metricsCollectionRemoteServerSchema,
   modelTypeSchema,
   updateDefaultModelSchema,
   deleteProviderSchema,
@@ -125,6 +118,7 @@ import { FileProcessorFactory } from '../../../libs/middlewares/file_processor/f
 import { FileProcessingType } from '../../../libs/middlewares/file_processor/fp.constant';
 
 import { userAdminCheck } from '../../user_management/middlewares/userAdminCheck';
+import { addDataCollectionDefaultRoute } from './data-collection-default';
 import {
   decideSlackLinkRequest,
   inspectSlackLinkRequest,
@@ -177,6 +171,14 @@ import {
   putMcpAccessPolicy,
   putMcpAccessPolicySchema,
 } from '../../mcp/routes/mcp-access.routes';
+import {
+  aiModePreviewSchema,
+  aiModeUpdateSchema,
+  getAiMode,
+  previewAiMode,
+  updateAiMode,
+} from '../../ai_mode/ai-mode.controller';
+import { aiModeWriteGuards } from '../../../edition';
 
 export function createConfigurationManagerRouter(container: Container): Router {
   const router = Router();
@@ -1032,6 +1034,40 @@ export function createConfigurationManagerRouter(container: Container): Router {
     batchAddAIModels(adminStore, aiConfigEventService, appConfig, saveAiModels),
   );
 
+  // The AI mode: a preset over the AI models document, stored in it as `aiMode`.
+  // The same function every route uses (bound in AuthMiddleware's constructor): route guards check it by identity.
+  // eslint-disable-next-line @typescript-eslint/unbound-method
+  const authenticateAiMode = authMiddleware.authenticate;
+  router.get(
+    '/ai-mode',
+    authenticateAiMode,
+    requireScopes(OAuthScopeNames.CONFIG_READ),
+    userAdminCheck,
+    getAiMode(serviceStore),
+  );
+
+  router.post(
+    '/ai-mode/preview',
+    authenticateAiMode,
+    requireSessionAuth,
+    requireScopes(OAuthScopeNames.CONFIG_WRITE),
+    userAdminCheck,
+    ...aiModeWriteGuards,
+    ValidationMiddleware.validate(aiModePreviewSchema),
+    previewAiMode(serviceStore),
+  );
+
+  router.put(
+    '/ai-mode',
+    authenticateAiMode,
+    requireSessionAuth,
+    requireScopes(OAuthScopeNames.CONFIG_WRITE),
+    userAdminCheck,
+    ...aiModeWriteGuards,
+    ValidationMiddleware.validate(aiModeUpdateSchema),
+    updateAiMode(adminStore, saveAiModels, aiConfigEventService, appConfig),
+  );
+
   router.put(
     '/ai-models/connections/:connectionId/credentials',
     authMiddleware.authenticate,
@@ -1374,51 +1410,12 @@ export function createConfigurationManagerRouter(container: Container): Router {
     setConnectorPublicUrl(adminStore, syncEventService),
   );
 
-  // metrics collection routes
-  router.put(
-    '/metricsCollection/toggle',
-    authMiddleware.authenticate,
-    requireSessionAuth,
-    requireScopes(OAuthScopeNames.CONFIG_WRITE),
-    userAdminCheck,
-    ValidationMiddleware.validate(metricsCollectionToggleSchema),
-    toggleMetricsCollection(adminStore),
-  );
-
-  router.post(
-    '/internal/metricsCollection/toggle',
-    authMiddleware.scopedTokenValidator(TokenScopes.FETCH_CONFIG),
-    ValidationMiddleware.validate(metricsCollectionToggleSchema),
-    toggleMetricsCollection(serviceStore),
-  );
-
-  router.get(
-    '/metricsCollection',
+  // The Data Collection read a build without usage data collection answers.
+  addDataCollectionDefaultRoute(router, [
     authMiddleware.authenticate,
     requireScopes(OAuthScopeNames.CONFIG_READ),
     userAdminCheck,
-    getMetricsCollection(serviceStore),
-  );
-
-  router.patch(
-    '/metricsCollection/pushInterval',
-    authMiddleware.authenticate,
-    requireSessionAuth,
-    requireScopes(OAuthScopeNames.CONFIG_WRITE),
-    userAdminCheck,
-    ValidationMiddleware.validate(metricsCollectionPushIntervalSchema),
-    setMetricsCollectionPushInterval(adminStore),
-  );
-
-  router.patch(
-    '/metricsCollection/serverUrl',
-    authMiddleware.authenticate,
-    requireSessionAuth,
-    requireScopes(OAuthScopeNames.CONFIG_WRITE),
-    userAdminCheck,
-    ValidationMiddleware.validate(metricsCollectionRemoteServerSchema),
-    setMetricsCollectionRemoteServer(adminStore),
-  );
+  ]);
 
   return router;
 }

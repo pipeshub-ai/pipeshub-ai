@@ -37,6 +37,9 @@
   "": [
    "_REDUNDANT_PARENT"
   ],
+  "_app_member_rows": [
+   "dates"
+  ],
   "_collect_connector_taxonomy_targets": [
    "label",
    "rel"
@@ -101,6 +104,7 @@
    "label"
   ],
   "_get_kb_virtual_ids": [
+   "kept",
    "metadata_filter_clause",
    "time_range_filter_clause"
   ],
@@ -192,8 +196,7 @@
   ],
   "_kh_v3_app_seeds": [
    "_cypher_by_id(\"s\", \"Record|RecordGroup\", \"kh_gid\")",
-   "self._kh_deleted(\"s\", state=state)",
-   "self._kh_v3_row_from_app(\"s\", hop=hop, hierarchy=hierarchy)"
+   "self._kh_deleted(\"s\", state=state)"
   ],
   "_kh_v3_below_a_seed": [
    "eligible('b')",
@@ -304,6 +307,9 @@
    "parent",
    "rel"
   ],
+  "_kh_v3_reaching_app": [
+   "hop"
+  ],
   "_kh_v3_row_from_app": [
    "Neo4jProvider._kh_v3_reach_pattern(v, hop=hop, hierarchy=hierarchy)"
   ],
@@ -362,6 +368,9 @@
    "relationship_type",
    "to_label",
    "to_node_label"
+  ],
+  "_rf_branch_cypher": [
+   "label"
   ],
   "_run_under_app_lock": [
    "columns",
@@ -603,11 +612,7 @@
    "label"
   ],
   "get_documents_paginated": [
-   "\" AND \".join(where_clauses)",
-   "\", \".join( [f\"n.{field}\" for field in filters] + [\"n.id ASC\"] )",
-   "label",
-   "order_cypher",
-   "where_cypher"
+   "\" AND \".join(where_clauses)"
   ],
   "get_edge": [
    "from_label",
@@ -713,6 +718,7 @@
    "sort"
   ],
   "get_knowledge_hub_warm_samples": [
+   "collection_hidden",
    "hidden"
   ],
   "get_message_id_header_by_key": [
@@ -740,6 +746,9 @@
   ],
   "get_nodes_updated_since": [
    "\" AND \".join(conditions)"
+  ],
+  "get_recent_record_keys": [
+   "self._entity_candidate_newest"
   ],
   "get_record_by_path": [
    "curr_node",
@@ -848,6 +857,10 @@
   "page": [
    "hint"
   ],
+  "pinned": [
+   "hint",
+   "kept"
+  ],
   "placeholder_test": [
    "by_probe(self._kh_held_stub(v, state=state))",
    "has_child(v)",
@@ -868,12 +881,23 @@
   "purge_trashed_records": [
    "_cypher_by_id(\"r\", \"Record\", \"key\")"
   ],
+  "query": [
+   "dates",
+   "hint",
+   "metadata_clause"
+  ],
+  "reached": [
+   "matches"
+  ],
   "reached_stubs": [
    "_cypher_read_by_app('kh_sy')",
    "ruled",
    "self._kh_placeholder('kh_sy', state=state)",
    "stubs",
    "walked_from_app('kh_sn')"
+  ],
+  "read_app_page": [
+   "matches"
   ],
   "read_children": [
    "sorted_out",

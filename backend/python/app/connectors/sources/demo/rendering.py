@@ -110,6 +110,13 @@ _PEOPLE_LINES: dict[tuple[str, str], Lines] = {
     ("DRIVE", "FILE"): _dated,
     ("CONFLUENCE", "PAGE"): _dated,
     ("GMAIL", "MAIL"): _mail,
+    # A Linear project page shows its lead beside the status and dates.
+    ("LINEAR", "PROJECT"): lambda ctx, rec: _optional("Lead", ctx.names(rec, "lead")),
+    # A version, sprint, milestone or cycle page shows its status and dates, no people.
+    ("JIRA", "RELEASE"): lambda ctx, rec: [],
+    ("JIRA", "ITERATION"): lambda ctx, rec: [],
+    ("GITHUB", "RELEASE"): lambda ctx, rec: [],
+    ("LINEAR", "ITERATION"): lambda ctx, rec: [],
 }
 
 

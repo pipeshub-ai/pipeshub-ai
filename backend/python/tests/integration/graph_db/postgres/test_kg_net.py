@@ -15,6 +15,7 @@ import asyncpg
 import pytest
 
 from app.core.db import DbConfig, KernelDB
+from app.plugins.telemetry.modules import kg_metrics
 from app.services.graph_db.postgres.kg import backfill as bf
 from app.services.graph_db.postgres.kg import (
     bootstrap,
@@ -275,7 +276,7 @@ async def test_a_verify_that_does_not_finish_in_its_intervals_is_logged_and_rais
     monkeypatch.setattr(net, "VERIFY_BUDGET_S", 0.0)
     monkeypatch.setattr(net, "OVERDUE_INTERVALS", 0)
     raised: list[float] = []
-    monkeypatch.setattr(net, "OVERDUE", type("G", (), {"set": staticmethod(lambda *a, value: raised.append(value))})())
+    monkeypatch.setattr(kg_metrics.NET_OVERDUE, "set", type("G", (), {"set": staticmethod(lambda *a, value: raised.append(value))})().set)
     states: dict = {}
     with caplog.at_level("ERROR"):
         for _ in range(3):
@@ -288,7 +289,7 @@ async def test_a_complete_verify_sets_the_last_verified_gauge(pg_db, no_jitter, 
     p, org = prov(pg_db), new_org()
     await _enforce(p, pg_db, org)
     sets: list[tuple] = []
-    monkeypatch.setattr(net, "LAST_VERIFIED", type("G", (), {"set": staticmethod(lambda *labels, value: sets.append((labels, value)))})())
+    monkeypatch.setattr(kg_metrics.NET_LAST_VERIFIED, "set", type("G", (), {"set": staticmethod(lambda *labels, value: sets.append((labels, value)))})().set)
     before = time.time()
     assert await net.verify_due(pg_db, org, {}) == 1
     assert [labels for labels, _ in sets] == [(org, "drv")] and before <= sets[0][1] <= time.time()
@@ -562,6 +563,26 @@ async def test_a_demotion_the_worker_cannot_hear_is_still_found_in_the_change_lo
     worker = KgWorker(pg_db, orgs, dsn=None, poll_s=0.2)                        # no listener: a polling worker
     await worker.run_once()
     assert await _mode(p, org) == "legacy" and await _marks(org) == 0           # demoted from the request row, which is gone
+
+
+async def test_a_difference_seen_where_writes_are_refused_still_reaches_the_worker_and_nothing_else_is_written(pg_db) -> None:
+    from app.core.db import WritesRefused
+    from app.core.db.uow import reads_only
+    p, org = prov(pg_db), new_org()
+    await _enforce(p, pg_db, org)
+    net._ASKED.clear()
+    with reads_only():                                                          # as in the Knowledge Hub read service (refuse_writes), with a role that could write kg
+        await net.demote(pg_db, org, ["drv"], source="sample", why="seeded")
+        with pytest.raises(WritesRefused):                                      # every other write stays refused, kg's own included
+            await bf.demote(pg_db, org, "drv")
+    assert await _mode(p, org) == "enforce" and await _marks(org) == 1         # not demoted here; the request row is durable
+    assert (org, "drv") in net.DISTRUSTED                                      # and this process already answers from the walk
+
+    async def orgs() -> list[str]:
+        return [org]
+    await KgWorker(pg_db, orgs, dsn=None, poll_s=0.2).run_once()
+    assert await _mode(p, org) == "legacy" and await _marks(org) == 0
+    await net.shutdown()
 
 
 async def test_the_request_is_sent_once_a_hold_window_and_again_until_the_mode_changes(pg_db, query_db, monkeypatch) -> None:
@@ -862,7 +883,7 @@ async def test_a_change_drained_during_the_principals_check_restarts_the_scan(pg
     p, org = prov(pg_db), new_org()
     await _enforce(p, pg_db, org)
     sets: list = []
-    monkeypatch.setattr(net, "LAST_VERIFIED", type("G", (), {"set": staticmethod(lambda *labels, value: sets.append(labels))})())
+    monkeypatch.setattr(kg_metrics.NET_LAST_VERIFIED, "set", type("G", (), {"set": staticmethod(lambda *labels, value: sets.append(labels))})().set)
     real = net._principals
 
     async def drain_meanwhile(db, o) -> bool:

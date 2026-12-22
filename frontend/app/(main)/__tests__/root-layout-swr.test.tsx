@@ -38,7 +38,7 @@ vi.mock('@/app/(main)/components/org-profile-initializer', () => ({ OrgProfileIn
 vi.mock('@/app/(main)/components/electron-local-sync-bootstrap', () => ({ ElectronLocalSyncBootstrap: nothing }));
 vi.mock('@/app/(main)/components/surveys/user-background', () => ({ UserBackgroundSurvey: nothing }));
 vi.mock('@/app/(main)/components/tours/onboarding', () => ({ OnboardingTour: nothing }));
-vi.mock('@/app/(main)/onboarding/use-onboarding-redirect', () => ({ useOnboardingRedirect: () => {} }));
+vi.mock('@/app/(main)/components/setup-required-card', () => ({ SetupRequiredCard: nothing }));
 vi.mock('@/lib/store/sidebar-width-store', () => ({ useAppliedSidebarWidth: () => 240 }));
 vi.mock('@/app/components/ui/auth-guard', () => ({ AuthGuard: passthrough }));
 vi.mock('@/app/components/ui/health-gate', () => ({ HealthGate: passthrough }));
@@ -55,6 +55,8 @@ vi.mock('@/app/(main)/notifications/panel', () => ({ NotificationsPanel: nothing
 vi.mock('@/app/components/sidebar/sidebar-expand-button', () => ({ SidebarExpandButton: nothing }));
 vi.mock('@/app/components/sidebar/use-nav-hidden', () => ({ useNavHidden: () => false }));
 vi.mock('@/app/(main)/components/mobile-menu-button', () => ({ MobileMenuButton: nothing }));
+vi.mock('@/app/components/license-notices/license-banners', () => ({ LicenseBanners: nothing }));
+vi.mock('@/app/components/update-notice/update-banner', () => ({ UpdateBanner: nothing }));
 vi.mock('@/lib/harness-jobs/use-inbox-live', () => ({ useInboxLive: () => {} }));
 vi.mock('@/lib/store/language-store', () => ({ useLanguageStore: (select: (s: unknown) => unknown) => select({ language: 'en' }) }));
 

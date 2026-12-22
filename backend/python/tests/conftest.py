@@ -76,7 +76,7 @@ def _install_dotenv_filter() -> None:
 _install_dotenv_filter()
 
 # The suite exercises the real metrics backend whatever the edition default. Set before the first app import below:
-# the logger loads app.telemetry.backend, which picks the backend once, at import.
+# the logger loads app.plugins.telemetry.backend, which picks the backend once, at import.
 os.environ.setdefault("TELEMETRY_COLLECTION_FLAG", "true")
 
 # Importing this configures the root logger (INFO, a stderr handler), as it does in every service. Imported
@@ -92,6 +92,15 @@ from tests.support.stress_marker import skip_stress_tests  # noqa: E402 - after 
 pytest_plugins = ("tests.support.sys_modules_guard",)
 # Before the optional-package probes below load onnxruntime, whose uploader is native and bypasses NetworkGuard.
 disable_vendor_telemetry()
+
+# The application announces platform events; the telemetry plug-in turns them into metrics. Listening for the whole
+# session, as a running service does, lets a test read the metric an action produced. Subscribed here once: the
+# service entry modules a test imports load the plug-ins too, and find these handlers already listening.
+from app import platform_events as _platform_events  # noqa: E402 - after the flag above, which the plug-in reads at import
+from app.plugins.telemetry import listeners as _telemetry_listeners  # noqa: E402
+from app.plugins.telemetry.flag import set_collection_consent  # noqa: E402
+
+_telemetry_listeners.subscribe(_platform_events.on)
 
 # Tests never send traces to a real Opik account. Blank values (not removed ones) also stop a
 # later `load_dotenv()` from filling them in from a checkout's `.env`, and the empty config file
@@ -185,6 +194,12 @@ def _no_deployment_switch_left_behind(request: pytest.FixtureRequest) -> Iterato
             os.environ[name] = value
     if left:
         pytest.fail(f"{request.node.nodeid} left {left} in the environment for the modules after it", pytrace=False)
+
+
+@pytest.fixture(autouse=True)
+def _telemetry_consent_on() -> None:
+    # A test whose stored config switches Data Collection off would leave it off for later tests.
+    set_collection_consent(True)
 
 
 @pytest.fixture(autouse=True)
@@ -484,6 +499,22 @@ def _vrid_lease_binding_is_per_test() -> Iterator[None]:
 
 
 @pytest.fixture(autouse=True)
+def _membership_seq_is_per_test(monkeypatch: pytest.MonkeyPatch) -> Iterator[None]:
+    """The membership token store is chosen by the deployment's Redis mode, and the refused mark's graph is registered by the vector store
+    that is built. A test gets an in-memory store and no registered graph, so no test dials a Redis that is not there and none sees
+    another's mark."""
+    from app.services.vector_db import membership_seq
+    from tests.support.membership_seq import InMemoryMembershipSeq
+
+    store = InMemoryMembershipSeq()
+    monkeypatch.setattr(membership_seq, "membership_seq", lambda: store)
+    monkeypatch.setattr(membership_seq._wiring, "graph", None)
+    monkeypatch.setattr(membership_seq._wiring, "config_service", None)
+    monkeypatch.setattr(membership_seq._wiring, "no_writer_logged", False)
+    yield
+
+
+@pytest.fixture(autouse=True)
 def _scope_generation_is_per_test() -> Iterator[None]:
     """The scope generation a service resolves at start is process-wide (``scope_fields._resolved``). A test that runs a
     service's start-up with a stubbed configuration leaves it unavailable (-2), and every later test in that xdist worker
@@ -517,6 +548,16 @@ def _gone_cleanup_state_is_per_test() -> Iterator[None]:
 
 
 @pytest.fixture(autouse=True)
+def _indexing_gate_is_per_test() -> Iterator[None]:
+    """The AI-mode gate a service installs at start is process-wide (``app.modules.pipeline.ai_mode``). One a test left
+    behind, over a stubbed configuration, would make every later indexing test in the worker refuse its model steps."""
+    yield
+    module = sys.modules.get("app.modules.pipeline.ai_mode")
+    if module is not None:
+        module.reset_indexing_gate()
+
+
+@pytest.fixture(autouse=True)
 def _sse_shutdown_state_is_per_test() -> Iterator[None]:
     """sse_starlette ends every SSE stream in the process once a uvicorn server it watched saw an exit
     (``AppStatus.should_exit``, a process-wide flag nothing resets). A test that stops a server must not end a
@@ -525,6 +566,18 @@ def _sse_shutdown_state_is_per_test() -> Iterator[None]:
     sse = sys.modules.get("sse_starlette.sse")
     if sse is not None:
         sse.AppStatus.should_exit = False
+
+
+@pytest.fixture(autouse=True)
+def _tracemalloc_stops_with_its_test() -> Iterator[None]:
+    """A test that measures memory and times out between ``tracemalloc.start()`` and ``stop()`` would leave tracing on for every
+    later test of its worker, which runs them several times slower (two byte-budget tests then ran past the job's limit)."""
+    import tracemalloc
+
+    was_tracing = tracemalloc.is_tracing()
+    yield
+    if not was_tracing and tracemalloc.is_tracing():
+        tracemalloc.stop()
 
 
 @pytest.fixture(autouse=True)
@@ -697,6 +750,17 @@ def mock_graph_provider():
 
     provider = AsyncMock()
     provider.get_accessible_virtual_record_ids = AsyncMock(return_value={})
+
+    async def _copies(user_id, org_id, filters=None, time_range=None, *, exclude_app_ids=frozenset(), **typed) -> dict:
+        # Every enumerated vrid has one record here: what a test stubs on the one-record map. A test of shared
+        # virtual record ids stubs this itself.
+        found = await provider.get_accessible_virtual_record_ids(
+            user_id=user_id, org_id=org_id, filters=filters, time_range=time_range,
+            raise_on_error=True, exclude_app_ids=exclude_app_ids, **typed,
+        )
+        return {v: (r,) for v, r in found.items()}
+
+    provider.get_accessible_virtual_record_copies = AsyncMock(side_effect=_copies)
     provider.get_user_by_user_id = AsyncMock(return_value={"email": "test@example.com"})
     provider.get_records_by_record_ids = AsyncMock(return_value=[])
     provider.get_document = AsyncMock(return_value={})
@@ -735,7 +799,9 @@ def mock_vector_db_service():
     service.get_capabilities = _MagicMock(return_value=caps)
     service.get_service_name = _MagicMock(return_value="mock")
     service.transient_search_error = _MagicMock(return_value=None)
-    return service
+    from tests.support.write_batch import with_write_path_defaults
+
+    return with_write_path_defaults(service)
 
 
 @pytest.fixture
@@ -755,3 +821,32 @@ def mock_blob_store():
     return MagicMock()
 
 
+@pytest.fixture
+def hard_delete_by_default(monkeypatch: pytest.MonkeyPatch) -> None:
+    """The trash (``ENABLE_SOFT_DELETE``) is on by default; a module of hard-delete tests opts back into the old
+    default with ``pytestmark = pytest.mark.usefixtures("hard_delete_by_default")``. A test that turns the flag on
+    in its own settings still gets the trash."""
+    from app.services.featureflag.config.config import CONFIG
+    from app.services.featureflag.platform_settings import PLATFORM_FLAG_DEFAULTS
+
+    monkeypatch.setitem(PLATFORM_FLAG_DEFAULTS, CONFIG.ENABLE_SOFT_DELETE, False)
+
+
+@pytest.fixture(autouse=True)
+def skill_blobs() -> Iterator[object]:
+    """Skill files live in blob storage (`resource_blobs.py`); a test keeps them in memory. Ask for this fixture to
+    look at what was stored."""
+    from app.agents.agent_loop.skills.resource_blobs import (
+        configure_skill_resource_blobs,
+    )
+    from tests.support.skill_blobs import InMemorySkillResourceBlobs
+
+    blobs = InMemorySkillResourceBlobs()
+    configure_skill_resource_blobs(blobs)
+    yield blobs
+    configure_skill_resource_blobs(None)
+    # The shipped pack files, indexed once per process (`bundled_files`): a test that set or built the index must not
+    # hand it to the next one.
+    import app.agents.agent_loop.skills.bundled_files as bundled
+
+    bundled._index = None  # pyright: ignore[reportPrivateUsage]

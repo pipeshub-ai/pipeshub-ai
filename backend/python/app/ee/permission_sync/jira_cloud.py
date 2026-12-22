@@ -240,9 +240,11 @@ class JiraCloudPermissionsMixin:
                     "redirect_link": f"{self.site_url}/plugins/servlet/project-config/{project_key}/permissions",
                 },
             )
+            # the account id too, so the grant reaches that account's own node where the connector keeps one
             return [Permission(
                 entity_type=EntityType.USER,
                 email=jira_email,
+                external_id=self._authenticated_jira_account_id,
                 type=PermissionType.READ,
             )]
 
@@ -267,7 +269,7 @@ class JiraCloudPermissionsMixin:
         - group: Direct group permissions (e.g., "jira-software-users")
         - applicationRole: Product access (e.g., "jira-software") - resolved to associated groups
         - user: Individual user permissions (by accountId/email)
-        - anyone: All authenticated users (org-level access)
+        - anyone: Public, signed in or not; granted to the linked (licensed) Jira accounts only
         - projectRole: Project-specific roles (e.g., "Administrators", "Developers") inside that user or groups in role
         - projectLead: The project's designated lead user
         - sd.customer.portal.only: JSM portal customers (external users)
@@ -504,6 +506,7 @@ class JiraCloudPermissionsMixin:
                     grant_permissions.append(Permission(
                         entity_type=EntityType.USER,
                         email=jira_email,
+                        external_id=self._authenticated_jira_account_id,
                         type=PermissionType.READ,
                     ))
                     self.logger.info(
@@ -549,16 +552,21 @@ class JiraCloudPermissionsMixin:
                 resolved_email = user_email
 
             if resolved_email:
+                # The account id lets the processor tell a re-used address's new holder from the deleted account.
                 grant_permissions.append(Permission(
                     entity_type=EntityType.USER,
                     email=resolved_email,
+                    external_id=holder_param,
                     type=PermissionType.READ
                 ))
             else:
                 self.logger.debug(f"  {project_key}: User permission skipped - cannot resolve accountId '{holder_param}'")
 
         elif holder_type == HOLDER_TYPE_ANYONE:
-            # All authenticated users have access — handle public condition
+            # "Set the Browse spaces permission to Public ... to allow anyone to view a space and the work within it"
+            # (https://support.atlassian.com/jira-cloud-administration/docs/use-permissions-to-make-a-space-publicly-visible/).
+            # An ORG grant reaches only users who pass the connector gate, their own link to a licensed Jira account:
+            # people without an account in Jira read nothing through it, whatever signed-out visitors see.
             grant_permissions.append(Permission(
                 entity_type=EntityType.ORG,
                 external_id=ORG_SCOPE_ANYONE_AUTHENTICATED,
@@ -834,7 +842,7 @@ class JiraCloudPermissionsMixin:
                 )
 
                 if response.status != HttpStatusCode.OK.value:
-                    self.logger.error(f"Failed to fetch groups: {response.text()}")
+                    self.logger.error("Failed to fetch groups: HTTP %s", response.status)
                     fetch_failed = True
                     self._group_fetch_interrupted = response.status not in (
                         HttpStatusCode.UNAUTHORIZED.value, HttpStatusCode.FORBIDDEN.value,

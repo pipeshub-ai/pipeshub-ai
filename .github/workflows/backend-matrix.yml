@@ -56,6 +56,8 @@ on:
       - 'backend/python/app/utils/db_query_log.py'
       # The start-up backfill of a code path's scope runs against each graph store (tests/integration/graph_db/*code_path_scope*).
       - 'backend/python/app/migrations/code_path_scope_migration.py'
+      # The one-time re-index of GitLab tickets and merge requests (tests/integration/graph_db/test_gitlab_system_notes_requeue_real_backend.py).
+      - 'backend/python/app/migrations/gitlab_system_notes_requeue.py'
       - 'backend/python/app/core/org_jobs.py'
       # The startup removal of the creator-to-admin link, and the connectors whose credentials act as an admin account: their real-store tests.
       - 'backend/python/app/migrations/workspace_admin_link_migration.py'
@@ -74,6 +76,8 @@ on:
       - 'backend/python/app/connectors/core/base/data_processor/**'
       - 'backend/python/app/connectors/core/base/data_store/**'
       - 'backend/python/app/modules/transformers/**'
+      # Every model call the indexing path makes resolves the AI mode first (test_multimodal_indexing.py runs it).
+      - 'backend/python/app/ai_mode/**'
       # The paid-result cache: its retention, erasure and isolation tests run against the real storage service.
       - 'backend/python/app/services/paid_cache/**'
       # The re-purge tests bind the org context the handlers run under.
@@ -95,7 +99,7 @@ on:
       - 'backend/python/app/modules/indexing/parse_now_marker.py'
       # The parser identity the promotion of queued duplicates is judged by (graph_db/test_parser_identity_fields.py).
       - 'backend/python/app/modules/pipeline/parser_identity.py'
-      - 'backend/python/app/telemetry/backend.py'
+      - 'backend/python/app/plugins/telemetry/backend.py'
       - 'backend/python/app/utils/time_conversion.py'
       # Entity search and named-entity linking: graph_db/test_permitted_entity_records_* reads through them.
       - 'backend/python/app/modules/retrieval/**'
@@ -108,6 +112,7 @@ on:
       - 'backend/python/app/connectors/sources/linear/**'
       - 'backend/python/app/sources/client/linear/**'
       - 'backend/python/app/sources/external/linear/**'
+      - 'backend/python/app/connectors/sources/atlassian/jira_data_center/connector.py'
       - 'backend/python/app/indexing_main.py'
       # The local repository browse migration graph_db/test_local_repo_browse_real_backends.py runs on each store.
       - 'backend/python/app/migrations/local_repo_browse_migration.py'
@@ -121,6 +126,20 @@ on:
       - 'backend/python/tests/integration/messaging/**'
       - 'backend/python/tests/integration/paid_results/**'
       - 'backend/python/tests/integration/vector_db/**'
+      # test_people_lookup_real_backends.py (GET /search/people on Neo4j and ArangoDB)
+      - 'backend/python/tests/integration/graph_db/people_lookup_support.py'
+      - 'backend/python/tests/integration/graph_db/test_people_lookup_real_backends.py'
+      - 'backend/python/app/modules/retrieval/people_lookup.py'
+      - 'backend/python/app/api/routes/entity_tools.py'
+      - 'backend/python/tests/integration/coordination/**'
+      # The boot resume claim, whose real-Redis tests are in tests/integration/coordination.
+      - 'backend/python/app/connectors/core/sync/resume_claim.py'
+      - 'backend/python/app/connectors/core/sync/sync_runner.py'
+      - 'backend/python/app/connectors/services/event_service.py'
+      - 'backend/python/tests/support/resume_*.py'
+      - 'backend/python/app/connectors/core/factory/connector_factory.py'
+      - 'backend/python/app/connectors_main.py'
+      - 'backend/python/tests/support/membership_*.py'
       - 'backend/python/tests/integration/kv/**'
       # Where real-graph tests live.
       - 'backend/python/tests/integration/*.py'
@@ -137,6 +156,24 @@ on:
       - 'backend/python/tests/support/it_backends.py'
       - 'backend/python/app/modules/named_entities/**'
       - 'backend/python/app/modules/retrieval/entity_permissions.py'
+      # graph_db/test_people_{candidates,filter}_real_backends.py write the oracle's world through the provider
+      - 'backend/python/app/modules/retrieval/people_filter.py'
+      - 'backend/python/tests/unit/modules/retrieval/people_*.py'
+      - 'backend/python/app/modules/retrieval/person_roles.py'
+      # graph_db/test_agent_people_real_backends.py resolves the knowledge tools' people argument on the stores
+      - 'backend/python/app/agents/actions/knowledge_graph/ops/people.py'
+      - 'backend/python/app/agents/actions/knowledge_graph/ops/people_args.py'
+      # graph_db/test_search_with_filters_parity_real_backends.py holds the search's scope to its goldens, and
+      # graph_db/test_restricted_page_search_real_backends.py runs the search under people on the stores
+      - 'backend/python/app/modules/retrieval/retrieval_service.py'
+      - 'backend/python/app/modules/retrieval/allowed_scope.py'
+      # graph_db/test_record_filter_{oracle,driver}_real_backends.py run the record-filter engine and both its drivers
+      - 'backend/python/app/modules/retrieval/record_filter/**'
+      # graph_db/test_search_under_filters_e2e_real_backends.py runs search, grep and titles end to end
+      - 'backend/python/app/agents/actions/knowledge_graph/ops/search.py'
+      - 'backend/python/app/modules/retrieval/title_hits.py'
+      - 'backend/python/app/utils/pattern_match.py'
+      - 'backend/python/app/agents/actions/storage_search/storage_search.py'
       - 'backend/python/tests/support/record_access_contract.py'
       - 'backend/python/tests/support/knowledge_read_*.py'
       - 'backend/python/app/harness/knowledge/**'
@@ -199,6 +236,12 @@ on:
       - 'backend/python/app/modules/parsers/code_parser/**'
       - 'backend/python/app/connectors/core/base/sync_point/**'
       - 'backend/python/app/connectors/core/registry/filters.py'
+      # The pin and include entries and the guards the GitLab sync shares with GitHub's.
+      - 'backend/python/app/connectors/core/registry/code_repo_entries.py'
+      - 'backend/python/app/connectors/core/registry/code_repo_canonical.py'
+      - 'backend/python/app/connectors/core/registry/code_indexing_flags.py'
+      - 'backend/python/app/connectors/sources/github_teams/pins.py'
+      - 'backend/python/app/connectors/sources/github_teams/prune_guard.py'
       # The base connector decides the creator's token view and link the GitLab suite checks
       # (test_gitlab_sim_authenticator.py).
       - 'backend/python/app/connectors/core/base/connector/connector_service.py'
@@ -210,17 +253,22 @@ on:
       - 'backend/python/tests/unit/attempt_start.py'
       - 'backend/python/tests/unit/agents/adapter/conftest.py'
       - 'backend/python/tests/unit/agents/adapter/support/scripted_transport.py'
+      - 'backend/python/tests/unit/connectors/api/test_router_update_config.py'
       - 'backend/python/tests/unit/agents/actions/knowledge_graph/policy_fakes.py'
       - 'backend/python/tests/unit/connectors/sources/localKB/push/bodies.py'
       - 'backend/python/tests/unit/connectors/sources/localKB/push/fake_storage.py'
       - 'backend/python/tests/unit/connectors/sources/localKB/push/image_harness.py'
       - 'backend/python/tests/unit/connectors/sources/test_connector_workflow_integration.py'
+      - 'backend/python/tests/unit/migrations/test_gitlab_system_notes_requeue.py'
       - 'backend/python/tests/unit/modules/entity_resolution/conftest.py'
       - 'backend/python/tests/unit/modules/indexing/test_entity_index_rebuild.py'
+      - 'backend/python/tests/unit/modules/indexing/sweep_world.py'
+      - 'backend/python/tests/unit/modules/record_metadata/projection_world.py'
       - 'backend/python/tests/unit/agent_loop_lib/sandbox/live_fakes.py'
       - 'backend/python/tests/unit/modules/pipeline/fakes.py'
       - 'backend/python/tests/unit/modules/transformers/test_entity_vectorstore_delete.py'
       - 'backend/python/tests/unit/services/artifact_registry/fakes.py'
+      - 'backend/python/tests/unit/services/messaging/governor_test_helpers.py'
       - 'backend/python/tests/unit/services/vector_db/test_strategy_contract.py'
       - 'backend/python/tests/unit/web/qa/lab.py'
       - 'backend/python/tests/permissions/graph.py'
@@ -239,10 +287,17 @@ on:
       - 'backend/python/tests/permissions/rewrite_kit.py'
       - 'backend/python/tests/permissions/kh_layer.py'
       - 'backend/python/tests/permissions/kh_worlds.py'
+      - 'backend/python/tests/permissions/linked_readers.py'
       - 'backend/python/tests/permissions/kh_stub_worlds.py'
       - 'backend/python/tests/permissions/limit_reach.py'
+      - 'backend/python/tests/permissions/pinned_scope.py'
       - 'backend/python/tests/permissions/test_access_limit_flip.py'
       - 'backend/python/tests/permissions/test_access_limit_reach.py'
+      - 'backend/python/tests/permissions/test_app_level_search_every_path.py'
+      - 'backend/python/tests/permissions/test_app_level_read_scale.py'
+      - 'backend/python/tests/permissions/conftest.py'
+      - 'backend/python/tests/permissions/layers.py'
+      - 'backend/python/tests/permissions/test_connector_gate_by_org.py'
       - 'backend/python/tests/unit/services/cache/test_accessible_records_cache.py'
       - 'backend/python/tests/permissions/scenarios/**'
       - 'backend/python/tests/harness_replay/search.py'
@@ -328,8 +383,9 @@ jobs:
        (github.event.action != 'unlabeled' || contains(fromJSON('["ci:full","ci:db"]'), github.event.label.name)))
     needs: changes
     runs-on: ubuntu-latest
-    # One graph job per store reached 37-43 minutes; its shards take about 15 each (scripts/graph_shards.py).
-    timeout-minutes: 45
+    # One graph job per store reached 37-43 minutes; its shards take about 15 each (scripts/graph_shards.py). The boot-resume gate legs
+    # (below) have their own, longer limit: each runs alone.
+    timeout-minutes: ${{ matrix.timeout || 45 }}
 
     strategy:
       fail-fast: false
@@ -345,7 +401,7 @@ jobs:
           - suite: messaging
             backend: redis-streams
             compose: integration/docker-compose.integration.messaging.yml
-            services: redis-messaging-it
+            services: redis-messaging-it redis62-messaging-it redis-memcap-messaging-it redis62-memcap-messaging-it
             tests: tests/integration/messaging
             select: redis
           - suite: vector
@@ -363,9 +419,30 @@ jobs:
           - suite: vector
             backend: redis
             compose: integration/docker-compose.integration.vector-db.yml
-            services: redis-vector-it
-            tests: tests/integration/vector_db tests/integration/test_multimodal_indexing.py
+            services: redis-vector-it redis-coordination-it redis-coordination-floor-it
+            # tests/integration/coordination: the membership token on this Redis (its file names carry "redis", which `-k` selects)
+            tests: tests/integration/vector_db tests/integration/test_multimodal_indexing.py tests/integration/coordination
             select: redis
+          # The boot resume claim's long legs (marker resume_gate: outages of 45 to 120 s, double outages, the store that dies mid-boot with production
+          # defaults). A job each on the nightly schedule and on a manual run, never on a pull request, so neither the
+          # coordination job above nor any other leg is held to their length: measured pytest time per server is about 7 minutes
+          # of gate legs and 1.5 of the rest, with about 8 minutes of setup, against the 30 minute limit here.
+          - suite: vector
+            backend: redis · resume gate, Redis 7
+            compose: integration/docker-compose.integration.vector-db.yml
+            services: redis-coordination-it
+            tests: tests/integration/coordination
+            select: redis and not floor
+            gate_only: true
+            timeout: 30
+          - suite: vector
+            backend: redis · resume gate, Redis 6.2
+            compose: integration/docker-compose.integration.vector-db.yml
+            services: redis-coordination-floor-it
+            tests: tests/integration/coordination/test_resume_claim_redis.py
+            select: floor
+            gate_only: true
+            timeout: 30
           # Redis too: the stranded-record sweep publishes onto a real stream.
           # Qdrant too: the trash's vector cleanup runs against a real collection.
           # One job per shard of the discovered real-graph files; scripts/test_graph_shards.py checks every shard is here for both stores.
@@ -423,7 +500,8 @@ jobs:
             compose: integration/docker-compose.integration.graph-db.yml
             services: neo4j-graph-it
             tests: tests/integration/gitlab_simulated
-            select: neo4j
+            # graph_free: tests that use no graph store (the conftest marks them), so they run once, here
+            select: neo4j or graph_free
           - suite: gitlab
             backend: arangodb
             compose: integration/docker-compose.integration.graph-db.yml
@@ -439,6 +517,14 @@ jobs:
             tests: tests/integration/kv
             select: etcd or postgres
             kv_postgres: true
+          # The GitHub Teams simulator suite on the PostgreSQL graph store (a migrated database, started below; no compose
+          # file). It runs under the graph suite's path filter. The Neo4j and ArangoDB legs run it inside the graph shards.
+          - suite: graph
+            backend: postgres
+            tests: tests/integration/github_teams
+            select: postgres
+            pg: true
+            pg_db: pipeshub_github_teams
           - suite: kv
             backend: redis
             compose: integration/docker-compose.integration.kv.yml
@@ -450,7 +536,9 @@ jobs:
     env:
       # 'true' when this pull request changes code this suite covers
       # (scripts/pr_changes.py); every other event runs every suite.
-      SUITE_RUNS: ${{ needs.changes.outputs[format('matrix_{0}', matrix.suite)] }}
+      # A leg marked gate_only runs on the nightly schedule and on a manual run, not on a pull request.
+      SUITE_RUNS: ${{ (matrix.gate_only && github.event_name == 'pull_request') && 'false' || needs.changes.outputs[format('matrix_{0}', matrix.suite)] }}
+      GATE_ONLY: ${{ matrix.gate_only && 'true' || 'false' }}
       COMPOSE: ${{ matrix.compose }}
       SERVICES: ${{ matrix.services }}
       TESTS: ${{ matrix.tests }}
@@ -464,12 +552,20 @@ jobs:
       NEO4J_IT_PASSWORD: ensure-it-pass
       ARANGO_IT_URL: http://localhost:18529
       ARANGO_IT_PASSWORD: ensure-it-pass
+      # One more random schedule of the duplicate-copy hook test per run (tests/integration/test_duplicate_searchable_while_classifying_e2e.py); the run id is in the test id.
+      DUP_E2E_SEED: ${{ github.run_id }}
+      DUP_FUZZ_SEEDS: ${{ github.run_id }}
       NEO4J_TEST_URI: bolt://localhost:17687
       NEO4J_TEST_PASSWORD: ensure-it-pass
       ARANGO_TEST_URL: http://localhost:18529
       ARANGO_TEST_PASSWORD: ensure-it-pass
       REDIS_IT_HOST: localhost
       REDIS_IT_PORT: ${{ matrix.redis_port || '6389' }}
+      # Redis 6.2 without a memory limit (redis62-messaging-it): the stream-retention latency test holds a few hundred MB in it.
+      REDIS62_IT_PORT: '6392'
+      # The Redis that runs at its memory limit with no eviction (redis-memcap-messaging-it): the stream-retention lease test fills it.
+      REDIS_MEMCAP_IT_PORT: '6390'
+      REDIS62_MEMCAP_IT_PORT: '6391'
       QDRANT_IT_HOST: localhost
       QDRANT_IT_PORT: '6343'
       KAFKA_IT_BOOTSTRAP: localhost:29192
@@ -480,6 +576,12 @@ jobs:
       QDRANT_GRPC_PORT: '6334'
       OPENSEARCH_HOST: localhost
       REDIS_VECTOR_HOST: localhost
+      # The coordination tests (membership token) run on a Redis of their own, redis-coordination-it (host port 6401): they change its
+      # memory limit and eviction policy. COORDINATION_REDIS_DISPOSABLE says the server may be changed and emptied of the test's keys.
+      REDIS_RUNTIME_TEST_URL: localhost:6401
+      # The oldest supported Redis (6.2), redis-coordination-floor-it: the boot resume claim's scripts run on it too.
+      REDIS_FLOOR_TEST_URL: localhost:6402
+      COORDINATION_REDIS_DISPOSABLE: '1'
 
     steps:
       - name: Checkout code
@@ -524,8 +626,8 @@ jobs:
         working-directory: backend/nodejs/apps
         run: npm ci --ignore-scripts
 
-      - name: Start and migrate PostgreSQL (the kv suite's PostgreSQL case)
-        if: env.SUITE_RUNS == 'true' && matrix.kv_postgres
+      - name: Start and migrate PostgreSQL (the kv suite's PostgreSQL case, the GitHub Teams PostgreSQL leg)
+        if: env.SUITE_RUNS == 'true' && (matrix.kv_postgres || matrix.pg)
         env:
           IMAGE: pgvector/pgvector:0.8.7-pg17-bookworm@sha256:b513c48566e4777cd3370451400000c78eda6a08131d68f4c31d4a76f27bd8fd
         run: |
@@ -535,12 +637,12 @@ jobs:
           python -m venv "$RUNNER_TEMP/migrate-venv"
           "$RUNNER_TEMP/migrate-venv/bin/pip" install --require-hashes --no-deps -r backend/db/requirements.lock
           # an assignment, not eval "$(...)": a failing helper fails the step instead of leaving the variables empty
-          vars=$(PREPARE_PG_PYTHON="$RUNNER_TEMP/migrate-venv/bin/python" PG_ADMIN_URL=postgresql://postgres@127.0.0.1:5442/postgres scripts/prepare_pg_test_db.sh pipeshub_kv)
+          vars=$(PREPARE_PG_PYTHON="$RUNNER_TEMP/migrate-venv/bin/python" PG_ADMIN_URL=postgresql://postgres@127.0.0.1:5442/postgres scripts/prepare_pg_test_db.sh "${{ matrix.pg_db || 'pipeshub_kv' }}")
           eval "$vars"
           for v in PG_CORE_URL PG_NODE_URL PG_POOLER PG_RUNTIME_SERVICE; do test -n "${!v}"; echo "$v=${!v}" >> "$GITHUB_ENV"; done
 
       - name: Start ${{ matrix.backend }}
-        if: env.SUITE_RUNS == 'true'
+        if: env.SUITE_RUNS == 'true' && matrix.compose
         working-directory: deployment/docker-compose
         run: |
           files=()
@@ -560,7 +662,15 @@ jobs:
           fi
           # shellcheck disable=SC2086
           # redis_restart tests restart their own AOF container; they are run by hand (see the marker in pytest.ini).
-          pytest $TESTS -m "integration and not redis_restart" -k "$SELECT" -v -rs --timeout=300 --junitxml="$REPORT"
+          # The people filter's generated worlds: 3 per pull request, 200 fresh ones each night.
+          # A stress test skips unless asked for, and a skip fails the next step: test_people_lookup_real_backends.py::test_broad_prefix_at_scale is one.
+          if [ "$GITHUB_EVENT_NAME" = schedule ]; then export PEOPLE_WORLD_SEEDS=200 PEOPLE_WORLD_SEED_BASE=$((GITHUB_RUN_ID % 1000000)); fi
+          # The boot-resume long legs (marker resume_gate) run only in the gate_only legs, on the nightly schedule and by hand: no
+          # other leg selects them, so none is held to their length.
+          MARKS="integration and not redis_restart and not stress and not resume_gate"
+          TIMEOUT=300
+          if [ "$GATE_ONLY" = true ]; then MARKS="integration and resume_gate"; TIMEOUT=1500; fi
+          pytest $TESTS -m "$MARKS" -k "$SELECT" -v -rs --timeout=$TIMEOUT --junitxml="$REPORT"
 
       - name: Fail if anything skipped
         if: env.SUITE_RUNS == 'true'
@@ -587,7 +697,7 @@ jobs:
           EOF
 
       - name: Dump service logs
-        if: failure() && env.SUITE_RUNS == 'true'
+        if: failure() && env.SUITE_RUNS == 'true' && matrix.compose
         working-directory: deployment/docker-compose
         run: |
           files=()
@@ -595,7 +705,7 @@ jobs:
           docker compose "${files[@]}" logs --no-color --timestamps
 
       - name: Tear down
-        if: always() && env.SUITE_RUNS == 'true'
+        if: always() && env.SUITE_RUNS == 'true' && matrix.compose
         working-directory: deployment/docker-compose
         run: |
           files=()

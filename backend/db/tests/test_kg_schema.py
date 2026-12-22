@@ -105,11 +105,12 @@ def test_the_records_carry_the_three_counter_triggers(rdb):
     cluster, name = rdb
     with connect(cluster, name) as c:
         rows = {tuple(r) for r in c.execute("SELECT tgname, tgfoid::regprocedure::text FROM pg_trigger WHERE tgrelid = 'kg.records'::regclass AND NOT tgisinternal")}
-        assert rows == {(f"kg_records_{kind}_{ev}", fn) for ev in ("insert", "update", "delete") for kind, fn in (("count", "kg.count_change()"), ("mark", "kg.write_mark()"))}
+        assert rows == {(f"kg_records_{kind}_{ev}", fn) for ev in ("insert", "update", "delete")
+                        for kind, fn in (("count", "kg.count_change()"), ("mark", "kg.write_mark()"), ("depth", "kg.depth_stale()"))}
         assert c.execute("SELECT count(*) FROM kernel.trigger_exemptions WHERE proc = 'kg.count_change()'::regprocedure").fetchone()[0] == 1
         # kg_0034: the write marks of kg.links too, by the same reviewed function
         links = {tuple(r) for r in c.execute("SELECT tgname, tgfoid::regprocedure::text FROM pg_trigger WHERE tgrelid = 'kg.links'::regclass AND NOT tgisinternal")}
-        assert links == {(f"kg_links_mark_{ev}", "kg.write_mark()") for ev in ("insert", "update", "delete")}
+        assert links == {(f"kg_links_{kind}_{ev}", fn) for ev in ("insert", "update", "delete") for kind, fn in (("mark", "kg.write_mark()"), ("depth", "kg.depth_stale()"))}
         assert c.execute("SELECT count(*) FROM kernel.trigger_exemptions WHERE proc = 'kg.write_mark()'::regprocedure").fetchone()[0] == 1
         # a restore keeps no counter row: the worker counts the restored connectors whole again
         assert [tuple(r) for r in c.execute("SELECT tgname, tgfoid::regprocedure::text FROM pg_trigger WHERE tgrelid = 'kg.counts'::regclass AND NOT tgisinternal")] == \

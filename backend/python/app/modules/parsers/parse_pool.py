@@ -204,6 +204,15 @@ class _Job:
     cancelled: threading.Event = field(default_factory=threading.Event)
 
 
+# The parse workers now running a job: their memory is not free for another (``busy_worker_pids``).
+_busy: set[int] = set()
+
+
+def busy_worker_pids() -> frozenset[int]:
+    """The process ids of the parse workers now running a job, in this process's pools."""
+    return frozenset(_busy)
+
+
 class _Worker:
     """One parse worker process and the two pipes to it."""
 
@@ -242,14 +251,21 @@ class _Worker:
     def send(self, obj: object) -> None:
         # Blocks until the worker has read it, which it is always doing here: a
         # worker is sent a job only while it waits for one.
-        parse_worker.write_frame(self._requests, obj)
+        header, payload = parse_worker.encode_frame(obj)  # one that cannot be pickled sends nothing, marks nothing busy
+        _busy.add(self.process.pid)
+        self._requests.write(header)
+        self._requests.write(payload)
+        self._requests.flush()
 
     def reply_ready(self, timeout: float) -> bool:
         """True once a reply (or the end of a dead worker's pipe) can be read."""
         return bool(self._reply_poller.poll(timeout * 1000))
 
     def receive(self) -> object:
-        return pickle.loads(parse_worker.read_frame(self._replies))
+        try:
+            return pickle.loads(parse_worker.read_frame(self._replies))
+        finally:
+            _busy.discard(self.process.pid)
 
     def alive(self) -> bool:
         return self.process.poll() is None
@@ -258,6 +274,7 @@ class _Worker:
         # SIGKILL skips the worker's atexit, so a process pool it started would
         # live on orphaned, holding its memory. The group outlives a worker that
         # already died, so this also reaches the children of a crashed one.
+        _busy.discard(self.process.pid)
         with suppress(OSError):
             os.killpg(self.process.pid, signal.SIGKILL)
         with suppress(OSError):
@@ -293,6 +310,9 @@ class _Lane:
     def __init__(self, pool: _ParsePool) -> None:
         self._pool = pool
         self._worker: _Worker | None = None
+        # Held while a job runs and while an idle worker is dropped, so a worker is never stopped under a job and
+        # never stopped twice: ``retire_idle`` only takes it without waiting.
+        self._lock = threading.Lock()
 
     def serve(self) -> None:
         jobs = self._pool.jobs
@@ -300,19 +320,34 @@ class _Lane:
             try:
                 job = jobs.get(timeout=IDLE_SECONDS)
             except queue.Empty:
-                self._drop_worker()
+                with self._lock:
+                    self._drop_worker()
                 continue
             if job is None:
-                self._drop_worker()
+                with self._lock:
+                    self._drop_worker()
                 return
             if not job.future.set_running_or_notify_cancel():
                 continue
-            try:
-                result = self._run(job)
-            except BaseException as exc:  # handed to the waiting caller
-                job.future.set_exception(exc)
-            else:
-                job.future.set_result(result)
+            with self._lock:
+                try:
+                    result = self._run(job)
+                except BaseException as exc:  # handed to the waiting caller
+                    job.future.set_exception(exc)
+                else:
+                    job.future.set_result(result)
+
+    def retire_idle(self) -> int:
+        """Stop this lane's worker if it is idle: 1 if one was stopped. Never waits for a lane that holds a job."""
+        if not self._lock.acquire(blocking=False):
+            return 0
+        try:
+            if self._worker is None:
+                return 0
+            self._drop_worker()
+            return 1
+        finally:
+            self._lock.release()
 
     def _drop_worker(self) -> None:
         worker, self._worker = self._worker, None
@@ -466,9 +501,10 @@ class _ParsePool:
         self.jobs: queue.Queue[_Job | None] = queue.Queue()
         self.closed = threading.Event()
         self._submit_lock = threading.Lock()
+        self._lanes = [self._make_lane() for _ in range(workers)]
         self._threads = [
-            threading.Thread(target=self._make_lane().serve, name=f"parse-pool-{i}", daemon=True)
-            for i in range(workers)
+            threading.Thread(target=lane.serve, name=f"parse-pool-{i}", daemon=True)
+            for i, lane in enumerate(self._lanes)
         ]
         for started, thread in enumerate(self._threads):
             try:
@@ -481,6 +517,9 @@ class _ParsePool:
 
     def _make_lane(self) -> _Lane:
         return _Lane(self)
+
+    def retire_idle(self) -> int:
+        return sum(lane.retire_idle() for lane in self._lanes)
 
     def enqueue(self, job: _Job) -> None:
         with self._submit_lock:
@@ -787,6 +826,14 @@ def _run_blocking(
             return lane._run(job)
         finally:
             lane._drop_worker()
+
+
+def retire_idle_parse_workers() -> int:
+    """Stop every idle worker of the default pools (the 60 s timer's own stop, now); workers running a job are left alone.
+    The class and lane pools keep their own accounting and are not touched: 0 for them."""
+    with _State.lock:
+        pools = [_State.pool, _State.interactive_pool, *_State.dedicated.values()]
+    return sum(pool.retire_idle() for pool in pools if isinstance(pool, _ParsePool))
 
 
 def shutdown_parse_pool() -> bool:
