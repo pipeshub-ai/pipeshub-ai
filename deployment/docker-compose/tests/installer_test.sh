@@ -333,7 +333,7 @@ check "sandbox image is profile-gated" "$compose" 'profiles: ["sandbox"]'
 check "eval skip slackbot env is wired" "$compose" "PIPESHUB_SKIP_SLACKBOT"
 echo "== Installer: standalone MongoDB converts before the stack starts =="
 # The conversion itself runs against Docker in mongodb_replset_test.sh.
-_migrate_line="$(grep -n '^ *migrate_mongo_to_replset$' "$INNER_INSTALLER" | head -1 | cut -d: -f1)"
+_migrate_line="$(grep -n '^ *migrate_mongo_to_replset$' "$INNER_INSTALLER" | sed -n 1p | cut -d: -f1)"
 _start_line="$(grep -n 'compose_up_with_mongo_heal "up"' "$INNER_INSTALLER" | tail -1 | cut -d: -f1)"
 if [[ -n "$_migrate_line" && -n "$_start_line" && "$_migrate_line" -lt "$_start_line" ]]; then
   pass "installer converts MongoDB before compose up"
@@ -534,7 +534,7 @@ eval "$(extract_fn crash_looping_containers "$INNER_INSTALLER")"
 )
 # The checks above eval the functions on their own; the script runs top to bottom, so the order matters too.
 snap_def="$(grep -n '^snapshot_restarts()' "$INNER_INSTALLER" | cut -d: -f1)"
-first_call="$(grep -n '^  prepare_mongo_for_launch$' "$INNER_INSTALLER" | head -1 | cut -d: -f1)"
+first_call="$(grep -n '^  prepare_mongo_for_launch$' "$INNER_INSTALLER" | sed -n 1p | cut -d: -f1)"
 if [[ -n "$snap_def" && -n "$first_call" && "$snap_def" -lt "$first_call" ]]; then pass "snapshot_restarts is defined before the launch uses it"; else fail "snapshot_restarts is defined before the launch uses it ($snap_def vs $first_call)"; fi
 resets="$(grep -c '^_RESTART_BASELINE=""' "$INNER_INSTALLER")"
 check_exact "the baseline is reset once, before the snapshot, not after the stack starts" "$resets" "1"
@@ -599,7 +599,7 @@ out="$(redis_aof_case "$damaged" false "yes")"
 check "an explicit yes repairs the log" "$out" "rc=0"
 out="$(redis_aof_case "$damaged" false "")"
 check "accepting repairs the log" "$out" "rc=0"
-check "the log is copied before it is cut" "$(grep -n 'entrypoint tar\|--fix' <<<"$out" | head -1)" "--entrypoint tar"
+check "the log is copied before it is cut" "$(grep -n 'entrypoint tar\|--fix' <<<"$out" | sed -n 1p)" "--entrypoint tar"
 check "the copy mounts the volume read-only" "$out" "pipeshub-ai_redis_data:/data:ro"
 check "the copy's container keeps no log of the stream" "$(grep 'entrypoint tar' <<<"$out")" "--log-driver none"
 check "--fix is answered yes" "$out" "fix-stdin=y"
@@ -1617,7 +1617,7 @@ check "the sudo re-exec keeps an exported monitoring password" "$_kept" "PG_MONI
     "MONGO_PASSWORD=m" "COMPOSE_PROFILES=graph-neo4j" "COMPOSE_PROJECT_NAME=testproj" "PIPESHUB_COMPOSE_OVERRIDES='my extra.yml'" >"$work/.env"
   run_logged --upgrade --print-env-only; rc=$?
   check_exact "--upgrade with an overrides path holding a space exits 0" "$rc" "0"
-  printed="$(grep -E '^ +docker compose .* up -d' "$work/out.txt" | head -1)"
+  printed="$(grep -E '^ +docker compose .* up -d' "$work/out.txt" | sed -n 1p)"
   printf '#!/usr/bin/env bash\nprintf "%%s\\n" "$@" >"$DOCKER_LOG"\n' >"$work/bin/docker"
   (cd "$TMP_ROOT" && PATH="$work/bin:$PATH" DOCKER_LOG="$work/args.log" bash -c "$printed") \
     && pass "the printed start command runs" || fail "the printed start command runs: $printed"
@@ -2724,8 +2724,8 @@ echo "== A reused .env honours --build and PIPESHUB_IMAGE_SOURCE (--print-env-on
 
 # Order, which the --print-env-only runs above cannot reach.
 upgrade_block="$(awk '/^if \$FLAG_UPGRADE; then$/{p=1} p{print} p&&/^elif /{exit}' "$INNER_INSTALLER")"
-src_at="$(grep -n 'apply_requested_image_source' <<<"$upgrade_block" | head -1 | cut -d: -f1)"
-eng_at="$(grep -n 'engines_check_upgrade' <<<"$upgrade_block" | head -1 | cut -d: -f1)"
+src_at="$(grep -n 'apply_requested_image_source' <<<"$upgrade_block" | sed -n 1p | cut -d: -f1)"
+eng_at="$(grep -n 'engines_check_upgrade' <<<"$upgrade_block" | sed -n 1p | cut -d: -f1)"
 if [[ -n "$src_at" && -n "$eng_at" && "$src_at" -lt "$eng_at" ]]; then pass "--upgrade --build --enable-engines checks the build it asked for"
 else fail "--upgrade --build --enable-engines checks the build it asked for ($src_at $eng_at)"; fi
 # Each launch branch saves the switch only after Qdrant's backup prompt and MongoDB's checks, which can still stop the run.
@@ -2735,8 +2735,8 @@ calls="$(grep -c '^ *persist_requested_image_source$' "$INNER_INSTALLER")"
 check_exact "and only there and in --print-env-only" "$calls" "3"
 check "the switch survives the summary's re-read of .env" \
   "$(grep -A2 '^# Source .env so all variables are available for display' "$INNER_INSTALLER" | tail -1)" "export_requested_image_source"
-pin_at="$(grep -n 'export PIPESHUB_APP_PINNED="" PIPESHUB_SANDBOX_PINNED=""' "$INNER_INSTALLER" | head -1 | cut -d: -f1)"
-build_at="$(grep -n 'build pipeshub-ai' "$INNER_INSTALLER" | head -1 | cut -d: -f1)"
+pin_at="$(grep -n 'export PIPESHUB_APP_PINNED="" PIPESHUB_SANDBOX_PINNED=""' "$INNER_INSTALLER" | sed -n 1p | cut -d: -f1)"
+build_at="$(grep -n 'build pipeshub-ai' "$INNER_INSTALLER" | sed -n 1p | cut -d: -f1)"
 if [[ -n "$pin_at" && -n "$build_at" && "$pin_at" -lt "$build_at" ]]; then pass "the app pin is cleared before any build"; else fail "the app pin is cleared before any build ($pin_at vs $build_at)"; fi
 
 echo "== App image capabilities: an image without the label is set up as upstream did (published before the broker) =="
@@ -3397,7 +3397,7 @@ echo "== In-tree installer: probe requests are bounded by the step's deadline (s
   out="$( (set -e; HANG=1; run_qdrant_step vol 1.17.1 img) >/dev/null 2>&1; echo "rc=$?")"
   check_exact "a Qdrant that never answers still ends the step at its deadline" "$out" "rc=1"
   (( SECONDS - start <= 4 )) && pass "within the deadline, not the requests' own time" || fail "within the deadline, not the requests' own time"
-  past="$(awk '$1 > $2 || $1 <= 0' "$SLEEPS" | head -1)"
+  past="$(awk '$1 > $2 || $1 <= 0' "$SLEEPS" | sed -n 1p)"
   [[ -z "$past" ]] && pass "no wait between tries runs past the deadline" || fail "no wait between tries runs past the deadline ($past)"
   # Every request, checked against the time left when it was made: each must carry a timeout, of at most that (one
   # second of slack: the two readings of SECONDS can fall either side of a second boundary).
@@ -3414,7 +3414,7 @@ echo "== In-tree installer: probe requests are bounded by the step's deadline (s
 echo "== The Qdrant walk runs after image verification and before anything starts =="
 (
   pull_pin="$(grep -n 'pin_release_images "\$_DO_PULL"' "$INNER_INSTALLER" | cut -d: -f1)"
-  pull_up="$(grep -n 'compose_up_with_mongo_heal "up"' "$INNER_INSTALLER" | head -1 | cut -d: -f1)"
+  pull_up="$(grep -n 'compose_up_with_mongo_heal "up"' "$INNER_INSTALLER" | sed -n 1p | cut -d: -f1)"
   build_up="$(grep -n 'compose_up_with_mongo_heal "up --build"' "$INNER_INSTALLER" | cut -d: -f1)"
   walks="$(grep -n '^ *upgrade_qdrant_storage$' "$INNER_INSTALLER" | cut -d: -f1 | tr '\n' ' ')"
   set -- $walks
@@ -3520,7 +3520,7 @@ EOF
   # directory in .env. The model is already there (as on an air-gapped host) and a stand-in sha256sum answers the
   # pinned checksum, so no 5 GB file is needed. A docker stand-in answers the checks and refuses to pull, run or start
   # anything, so the install stops at the next step (the model volume's prefetch) with nothing started.
-  pinned="$(sed -n 's/.*MODEL_SHA256="\([0-9a-f]\{64\}\)".*/\1/p' "$dest/scripts/local-ai-model.sh" | head -1)"
+  pinned="$(sed -n 's/.*MODEL_SHA256="\([0-9a-f]\{64\}\)".*/\1/p' "$dest/scripts/local-ai-model.sh" | sed -n 1p)"
   models="$work/models"; mkdir -p "$models" "$work/run"; : >"$models/gemma-4-E4B_q4_0-it.gguf"
   real_sha="$(command -v sha256sum 2>/dev/null || true)"
   printf '#!/bin/sh\ncase "$1" in *.gguf) echo "%s  $1" ;; *) [ -n "%s" ] && exec "%s" "$1"; exec shasum -a 256 "$1" ;; esac\n' \
@@ -4305,7 +4305,7 @@ ai_keys='^(PIPESHUB_AI_MODE|PIPESHUB_PRIVATE_AI_MODES|PIPESHUB_LOCAL_LLM_URL|LOC
   work="$TMP_ROOT/model-helper"; mkdir -p "$work/bin" "$work/scripts"
   cp "$COMPOSE_DIR/scripts/local-ai-model.sh" "$work/scripts/"
   helper="$work/scripts/local-ai-model.sh"
-  pinned="$(sed -n 's/.*MODEL_SHA256="\([0-9a-f]\{64\}\)".*/\1/p' "$helper" | head -1)"
+  pinned="$(sed -n 's/.*MODEL_SHA256="\([0-9a-f]\{64\}\)".*/\1/p' "$helper" | sed -n 1p)"
   printf '#!/bin/sh\ncase "$1" in *partial*|*.gguf) [ "$(head -c 7 "$1")" = weights ] && echo "%s  $1" || echo "0  $1" ;; esac\n' \
     "$pinned" >"$work/bin/sha256sum"
   cat >"$work/bin/curl" <<'STUB'
@@ -4369,7 +4369,7 @@ PY
     || fail "the local model server's entrypoint is read"
   starts() { # args: file content -> "started" or the refusal
     printf '%b' "$1" >"$work/key"
-    sh -c "${script//\/run\/secrets\/local_llm_api_key/$work/key}" llama-server 2>&1 | head -1
+    sh -c "${script//\/run\/secrets\/local_llm_api_key/$work/key}" llama-server 2>&1 | sed -n 1p
   }
   script="${script//exec \/app\/llama-server/echo started}"
   check_exact "a generated key starts the server" "$(starts '0123456789abcdef0123456789abcdef\n')" "started"
@@ -4501,7 +4501,7 @@ echo "== In-tree installer: prefetch_private_models (real function, stubbed Dock
   out="$(FLOOR=cpu; CHECK_RC=1; : >"$CALLS"; ( prefetch_private_models --build ) 2>&1)"
   check "--build reaches compose run" "$(cat "$CALLS")" "docker-entrypoint.sh --build -e HF_HUB_OFFLINE="
   env_only="$(grep -n '^if \$FLAG_PRINT_ENV_ONLY; then' "$INNER_INSTALLER" | tail -1 | cut -d: -f1)"
-  first="$(grep -n -E '^  prefetch_private_models( --build)?$' "$INNER_INSTALLER" | head -1 | cut -d: -f1)"
+  first="$(grep -n -E '^  prefetch_private_models( --build)?$' "$INNER_INSTALLER" | sed -n 1p | cut -d: -f1)"
   [[ -n "$env_only" && -n "$first" && "$env_only" -lt "$first" ]] && pass "--print-env-only stops before any fetch" \
     || fail "--print-env-only stops before any fetch"
 )

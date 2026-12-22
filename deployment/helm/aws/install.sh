@@ -122,7 +122,7 @@ release_hardened() {
     echo true; return
   fi
   given="$(helm get values "${RELEASE}" --namespace "${NAMESPACE}" -o yaml 2>/dev/null \
-    | sed -n 's/^hardened:[[:space:]]*"\{0,1\}\([A-Za-z0-9]*\)"\{0,1\}[[:space:]]*$/\1/p' | head -n 1)"
+    | sed -n 's/^hardened:[[:space:]]*"\{0,1\}\([A-Za-z0-9]*\)"\{0,1\}[[:space:]]*$/\1/p' | sed -n 1p)"
   case "$(printf '%s' "$given" | tr '[:upper:]' '[:lower:]')" in
     true|1|yes|on) echo true ;;
     *) echo false ;;
@@ -230,7 +230,7 @@ fi
 # so every signed-in query request fails with 503 until the key exists.
 # By label: deploy/<name> can resolve to a Redis pod, whose labels its selector also matches.
 app_pod="$(kubectl get pods -n "${NAMESPACE}" -l "app.kubernetes.io/instance=${RELEASE},app.kubernetes.io/component=main" \
-  --field-selector=status.phase=Running -o name | head -1)"
+  --field-selector=status.phase=Running -o name | sed -n 1p)"
 if [[ -z "${app_pod}" ]] \
   || ! kubectl exec -i -n "${NAMESPACE}" "${app_pod}" -c pipeshub-ai -- sh -c 'cd /app/python && python3 -' <<'PY'; then
 import asyncio, logging, os

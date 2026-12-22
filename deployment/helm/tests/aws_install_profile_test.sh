@@ -48,6 +48,7 @@ check "an existing release given false keeps false" false "$(run true 'hardened:
 check "a nested key named hardened is not the switch" false "$(run true $'foo:\n  hardened: true' "")"
 check "PIPESHUB_HARDENED=true adopts it on an existing release" true "$(run true "" true)"
 check "PIPESHUB_HARDENED=off keeps a new release on compatibility" false "$(run false "" off)"
+# pipefail-ok: only the first three characters are compared, and the status of an argument's substitution is unused.
 check "a value that is not a boolean is refused" "DIE" "$(run false "" maybe | head -c3)"
 
 echo "aws_install_profile_test: ${passed} passed, ${failed} failed"

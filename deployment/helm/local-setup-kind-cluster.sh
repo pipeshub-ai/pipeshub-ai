@@ -93,7 +93,7 @@ fi
 echo "Docker: running"
 echo ""
 
-if kind get clusters | grep -q "^${CLUSTER_NAME}$"; then
+if kind get clusters | grep "^${CLUSTER_NAME}$" >/dev/null; then
   echo "Cluster '${CLUSTER_NAME}' already exists, reusing it."
 else
   echo "Creating Kubernetes cluster..."
@@ -127,7 +127,8 @@ generate_hex() {
   if command -v openssl >/dev/null 2>&1; then
     openssl rand -hex "$((length / 2))"
   else
-    tr -dc 'a-f0-9' </dev/urandom | head -c "${length}"
+    # tr never ends: head stops it, and under pipefail its SIGPIPE status would end this set -e script.
+    ( set +o pipefail; tr -dc 'a-f0-9' </dev/urandom | head -c "${length}" )
   fi
 }
 
@@ -144,7 +145,7 @@ read_k8s_secret() {
 
 namespace_has_stateful_pvcs() {
   kubectl get pvc -n "${NAMESPACE}" -o name 2>/dev/null \
-    | grep -qE 'mongodb|neo4j|redis'
+    | grep -E 'mongodb|neo4j|redis' >/dev/null
 }
 
 reset_namespace_for_fresh_install() {
