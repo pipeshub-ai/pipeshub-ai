@@ -1662,6 +1662,118 @@ class TestFetchUsersPhases:
         connector.data_entities_processor.withdraw_app_user_access.assert_not_awaited()
 
     @staticmethod
+    def _moving_connector(stored: list[AppUser], listed_ids: set[str]) -> tuple[JiraConnector, MagicMock]:
+        """``_linking_connector`` after a complete user read listing ``listed_ids``, with the withdrawal and the reread
+        queue recorded in call order."""
+        connector, calls = TestFetchUsersPhases._linking_connector(stored)
+        calls.attach_mock(AsyncMock(return_value=2), "withdraw")
+        calls.attach_mock(AsyncMock(), "save")
+        connector.data_entities_processor.withdraw_user_from_connector = calls.withdraw
+        connector.issues_sync_point.update_sync_point = calls.save
+        connector._listed_account_ids = set(listed_ids)
+        connector._seen_account_ids = set(listed_ids)
+        return connector, calls
+
+    @staticmethod
+    def _person(sid: str, email: str, node: str | None = None) -> AppUser:
+        return AppUser(app_name=Connectors.JIRA, connector_id="c", source_user_id=sid, email=email, full_name=sid,
+                       **({"id": node} if node else {}))
+
+    @pytest.mark.asyncio
+    async def test_an_account_that_moved_to_another_address_leaves_nothing_at_the_old_one(self) -> None:
+        """X, linked at a@x.com, now shows b@x.com and nobody shows a@x.com: the user at a@x.com loses X's grants and
+        link by node (queued reread first, before the link at b@x.com), and X no longer counts as linked at a@x.com.
+        An unrelated user keeps hers."""
+        p = self._person
+        x_before, other = p("X", "a@x.com", "node-a"), p("U", "u@x.com", "node-u")
+        connector, calls = self._moving_connector([x_before, other], {"X", "U"})
+        listed = [p("X", "b@x.com"), p("U", "u@x.com")]
+
+        await connector._link_app_users(listed)
+
+        assert [c[0] for c in calls.mock_calls] == ["save", "withdraw", "link"]
+        calls.withdraw.assert_awaited_once_with("conn-jira-cov", "node-a")
+        assert json.loads(calls.save.await_args.args[1]["accounts"]) == ["X"]
+        calls.remove.assert_not_awaited()
+        calls.link.assert_awaited_once_with(listed)
+        assert connector._stored_app_users == [other]
+        assert connector._grant_directory({}) == {}  # nothing resolves X to a@x.com later this run
+
+    @pytest.mark.asyncio
+    async def test_a_guest_whose_account_moved_to_another_address_is_withdrawn_the_same_way(self) -> None:
+        """The user at a@x.com is a guest (no org membership), so only the store's links show it; X now shows b@x.com:
+        the guest's grants and link go by node, as a member's would."""
+        p = self._person
+        other = p("U", "u@x.com", "node-u")
+        connector, calls = self._moving_connector([other], {"X", "U"})
+        connector.data_entities_processor.get_app_user_links = AsyncMock(return_value=[
+            SimpleNamespace(id="node-u", source_user_id="U", email="u@x.com"),
+            SimpleNamespace(id="node-guest", source_user_id="X", email="a@x.com"),
+        ])
+        listed = [p("X", "b@x.com"), p("U", "u@x.com")]
+
+        await connector._link_app_users(listed)
+
+        assert [c[0] for c in calls.mock_calls] == ["save", "withdraw", "link"]
+        calls.withdraw.assert_awaited_once_with("conn-jira-cov", "node-guest")
+        assert connector._stored_app_users == [other]
+
+    @pytest.mark.asyncio
+    async def test_an_account_that_moved_is_not_acted_on_after_a_user_read_cut_short(self) -> None:
+        p = self._person
+        stored = [p("X", "a@x.com", "node-a")]
+        connector, calls = self._moving_connector(list(stored), {"X"})
+        connector._user_read_unfinished = True
+
+        await connector._link_app_users([p("X", "b@x.com")])
+
+        calls.withdraw.assert_not_awaited()
+        assert connector._stored_app_users == stored
+
+    @pytest.mark.asyncio
+    async def test_a_failed_withdrawal_of_the_old_address_is_retried_and_later_passes_take_nothing(self) -> None:
+        p = self._person
+        x_before = p("X", "a@x.com", "node-a")
+        connector, calls = self._moving_connector([x_before], {"X"})
+        calls.withdraw.side_effect = GraphQueryError("graph down")
+        listed = [p("X", "b@x.com")]
+
+        with pytest.raises(GraphQueryError):
+            await connector._link_app_users(listed)
+        calls.link.assert_not_awaited()  # the link at a@x.com is still stored: the next pass finds it
+
+        calls.withdraw.side_effect = None
+        connector._stored_app_users = [x_before]
+        await connector._link_app_users(listed)
+        calls.withdraw.assert_awaited_with("conn-jira-cov", "node-a")
+        assert calls.withdraw.await_count == 2
+
+        for _ in range(2):  # the store now links X at b@x.com only
+            connector._stored_app_users = [p("X", "b@x.com", "node-b")]
+            await connector._link_app_users(listed)
+        assert calls.withdraw.await_count == 2
+
+    @pytest.mark.asyncio
+    @pytest.mark.parametrize(("stored", "listed"), [
+        ([("X", "a")], [("X", "a"), ("X", "b")]),        # the old address still listed, with the account too
+        ([("X", "a")], [("Y", "a"), ("X", "b")]),        # the old address listed with another account
+        ([("X", "a")], [("X", "b"), ("X", "c")]),        # the account listed at two addresses
+        ([("X", "a")], [("U", "u")]),                    # the account not listed
+        ([("X", "a"), ("Z", "a")], [("X", "b")]),        # two links at the old address
+        ([("X", "a"), ("X", "c")], [("X", "c")]),        # linked twice: c may be an email filled from its stored link
+    ], ids=["still_listed", "listed_with_another", "listed_twice", "not_listed", "shared_old_address", "linked_twice"])
+    async def test_shapes_that_prove_no_move_withdraw_nothing(
+        self, stored: list[tuple[str, str]], listed: list[tuple[str, str]],
+    ) -> None:
+        p = self._person
+        stored_users = [p(sid, f"{a}@x.com", f"node-{sid}-{a}") for sid, a in stored]
+        connector, calls = self._moving_connector(list(stored_users), {sid for sid, _ in listed})
+
+        await connector._link_app_users([p(sid, f"{a}@x.com") for sid, a in listed])
+
+        calls.withdraw.assert_not_awaited()
+
+    @staticmethod
     def _fresh_link_pass(get_all_app_users: AsyncMock) -> tuple[JiraConnector, MagicMock]:
         """A connector instance that has run no sync (nothing in memory), for a link pass whose user read is real."""
         connector = _make_connector()
@@ -1703,6 +1815,20 @@ class TestFetchUsersPhases:
         assert [c[0] for c in calls.mock_calls] == ["remove", "link"]
         calls.remove.assert_awaited_once_with("conn-jira-cov", "node-d")
         assert [u.source_user_id for u in calls.link.await_args.args[0]] == ["new"]
+
+    @pytest.mark.asyncio
+    async def test_a_link_pass_withdraws_the_address_an_account_moved_from(self) -> None:
+        """Between syncs too: the listing shows "new" at d@x.com, its stored link is at e@x.com, which nobody shows."""
+        stored = AppUser(id="node-e", app_name=Connectors.JIRA, connector_id="c", source_user_id="new", email="e@x.com", full_name="d")
+        connector, calls = self._fresh_link_pass(AsyncMock(return_value=[stored]))
+        calls.attach_mock(AsyncMock(return_value=1), "withdraw")
+        connector.data_entities_processor.withdraw_user_from_connector = calls.withdraw
+
+        await connector._link_users_groups_and_roles()
+
+        assert [c[0] for c in calls.mock_calls] == ["withdraw", "link"]
+        calls.withdraw.assert_awaited_once_with("conn-jira-cov", "node-e")
+        calls.remove.assert_not_awaited()
 
     @pytest.mark.asyncio
     async def test_a_link_pass_whose_read_of_the_stored_links_fails_links_nobody(self) -> None:
