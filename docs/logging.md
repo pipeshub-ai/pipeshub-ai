@@ -957,8 +957,10 @@ which every Postgres graph provider runs through) write one record per call that
   Neo4j transaction timeouts and Postgres 57014/55P03 are `timeout`; Postgres 22xxx, 54xxx, 23502 and 23514, and Neo4j data
   exceptions (GQL status 22xxx), are `bad_request` (a value or a size a caller handles), even when our own parameter caused them.
 - **`caller` and `[file:line]`** are the first frame past the client and the provider forwarders (`db_query_log.FORWARDERS`: the
-  app-lock head, the write-conflict retry loops, `execute_query`): a provider method such as `batch_create_edges`, never
-  `_run_under_app_lock`, or the service code that called `execute_query`. The per-statement graph metrics use the same name, so a
+  app-lock head, the write-conflict retry loops, the knowledge hub's `_kh_query` and the wrappers under it, `execute_query`): a
+  provider method such as `batch_create_edges`, never `_run_under_app_lock`, or the service code that called `execute_query`. A
+  knowledge-hub statement whose plan this process has not made yet runs in a task of its own, with `caller=unknown` unless its
+  context carries a caller. The per-statement graph metrics use the same name, so a
   wait for the app lock has no name of its own: it shows in the server time of the method that took it. In a Postgres provider
   transaction the statement runs in another task, so `_Txn.run` finds the caller while its stack is live and hands it over; the
   unit's own `begin` and `prologue` there have `caller=unknown`.
