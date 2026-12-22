@@ -98,7 +98,7 @@ class ReadOnlyHandler(BaseMiddleware):
 
     @override
     async def send(self, request: httpx.Request, transport: httpx.AsyncBaseTransport) -> httpx.Response:
-        self._guard.check(request.method, str(request.url), httpx_body(request))
+        self._guard.check(request.method, str(request.url), httpx_body(request), request.headers)
         return cast("httpx.Response", await super().send(request, transport))  # pyright: ignore[reportUnknownMemberType]
 
 

@@ -144,6 +144,69 @@ class TestGraphWritesAreRefused:
         await _refused(client.request_adapter.send_primitive_async(info, "bytes", {}), guard, sent)
 
 
+OVERRIDES = ["X-HTTP-Method-Override", "X-HTTP-Method", "X-Method-Override", "x-http-method"]
+
+
+def _batch(body: str | bytes) -> RequestInformation:
+    info = RequestInformation(M.POST, f"{GRAPH}/$batch")
+    info.set_stream_content(body.encode() if isinstance(body, str) else body, "application/json")
+    return info
+
+
+class TestAmbiguousRequestsAreRefused:
+    """A request a server could read as a write is refused, whichever reading the server takes."""
+
+    @pytest.mark.parametrize("body", [
+        '{"requests":[{"id":"1","method":"GET","method":"DELETE","url":"/drives/d/items/i"}]}',
+        '{"requests":[{"id":"1","method":"DELETE","method":"GET","url":"/drives/d/items/i"}]}',
+        '{"requests":[{"id":"1","method":"PATCH","url":"/x","body":{}}],"requests":[{"id":"1","method":"GET","url":"/me"}]}',
+        '{"requests":[{"id":"1","method":"GET","url":"/me","headers":{"a":"1","a":"2"}}]}',
+    ], ids=["method-write-last", "method-write-first", "two-request-lists", "nested-duplicate"])
+    async def test_a_batch_with_a_duplicate_key(self, body: str, guard, sent) -> None:
+        client = _graph(guard, sent)
+        await _refused(client.request_adapter.send_primitive_async(_batch(body), "bytes", {}), guard, sent)
+
+    @pytest.mark.parametrize("header", OVERRIDES)
+    async def test_a_batch_get_that_carries_a_method_override(self, header: str, guard, sent) -> None:
+        body = {"requests": [{"id": "1", "method": "GET", "url": "/drives/d/items/i", "headers": {header: "DELETE"}}]}
+        client = _graph(guard, sent)
+        await _refused(client.request_adapter.send_primitive_async(_batch(json.dumps(body)), "bytes", {}), guard, sent)
+
+    async def test_a_batch_that_is_not_utf8(self, guard, sent) -> None:
+        body = json.dumps({"requests": [{"id": "1", "method": "GET", "url": "/me"}]}).encode("utf-16")
+        client = _graph(guard, sent)
+        await _refused(client.request_adapter.send_primitive_async(_batch(body), "bytes", {}), guard, sent)
+
+    @pytest.mark.parametrize("header", OVERRIDES)
+    async def test_a_graph_get_or_search_that_carries_a_method_override(self, header: str, guard, sent) -> None:
+        client = _graph(guard, sent)
+        info = RequestInformation(M.GET, f"{GRAPH}/drives/d/items/i")
+        info.headers.add(header, "DELETE")
+        await _refused(client.request_adapter.send_primitive_async(info, "bytes", {}), guard, sent)
+        guard.start_run()
+        search = RequestInformation(M.POST, f"{GRAPH}/search/query")
+        search.headers.add(header, "DELETE")
+        search.set_stream_content(b"{}", "application/json")
+        await _refused(client.request_adapter.send_primitive_async(search, "bytes", {}), guard, sent)
+
+    @pytest.mark.parametrize("header", OVERRIDES)
+    async def test_a_sharepoint_rest_get_that_carries_a_method_override(self, header: str, guard, sent) -> None:
+        async with guard.httpx_client() as client:
+            client._transport._inner = httpx.MockTransport(sent.httpx)
+            url = "https://contoso.sharepoint.com/_api/web/lists/getbytitle('x')/items(1)"
+            await _refused(client.get(url, headers={header: "DELETE", "IF-MATCH": "*"}), guard, sent)
+
+    async def test_a_box_get_that_carries_a_method_override(self, guard) -> None:
+        _, holder, network = await _box(guard)
+        session = holder.network_session.network_client.requests_session  # type: ignore[union-attr]
+        _box_refused(lambda: session.get("https://api.box.com/2.0/files/1",
+                                         headers={"X-HTTP-Method-Override": "DELETE"}), guard, network)
+
+    def test_a_batch_of_gets_with_ordinary_inner_headers_still_reads(self) -> None:
+        body = {"requests": [{"id": "1", "method": "GET", "url": "/me", "headers": {"ConsistencyLevel": "eventual"}}]}
+        assert reads_only("POST", f"{GRAPH}/$batch", json.dumps(body).encode())
+
+
 class TestSharePointRestWritesAreRefused:
     @pytest.mark.parametrize("send", [
         lambda c, u: c.send(httpx.Request("POST", u)),

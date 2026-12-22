@@ -25,6 +25,8 @@ from requests.adapters import HTTPAdapter
 from app.utils.logging_fields import log_event
 
 if TYPE_CHECKING:
+    from collections.abc import Mapping
+
     from requests import PreparedRequest, Response
 
 READ_METHODS = frozenset({"GET", "HEAD"})
@@ -43,19 +45,41 @@ class SourceWriteRefused(RuntimeError):
     """A request that could change the source, refused before it was sent."""
 
 
+# Headers that ask a server to run another method than the one sent. A request carrying one is never a read.
+METHOD_OVERRIDES = frozenset({"x-http-method-override", "x-http-method", "x-method-override"})
+
+
+def _overrides_method(headers: Mapping[str, str] | None) -> bool:
+    return any(str(name).strip().lower() in METHOD_OVERRIDES for name in (headers or {}))
+
+
+def _unique_keys(pairs: list[tuple[str, object]]) -> dict[str, object]:
+    """A JSON object with a key twice reads differently on first-wins and last-wins servers: refuse it."""
+    keys = [key for key, _ in pairs]
+    if len(set(keys)) != len(keys):
+        raise ValueError("duplicate key")
+    return dict(pairs)
+
+
 def _batch_reads_only(body: bytes | None) -> bool:
-    """Whether a Graph JSON batch holds only GET requests. A body that cannot be read or parsed does not."""
+    """Whether a Graph JSON batch holds only GET requests with no method override. A body that is not strict UTF-8
+    JSON with unique keys does not."""
     try:
-        requests = json.loads(body or b"").get("requests")
+        requests = json.loads((body or b"").decode("utf-8"), object_pairs_hook=_unique_keys).get("requests")
     except (ValueError, AttributeError):
         return False
     return isinstance(requests, list) and bool(requests) and all(
-        isinstance(r, dict) and str(r.get("method", "")).upper() == "GET" for r in requests
+        isinstance(r, dict) and str(r.get("method", "")).upper() == "GET"
+        and isinstance(r.get("headers", {}), dict) and not _overrides_method(r.get("headers"))
+        for r in requests
     )
 
 
-def reads_only(method: str, url: str, body: bytes | None) -> bool:
-    """Whether this request only reads: GET or HEAD, or one of ``READ_ONLY_POSTS`` (a batch of GETs only)."""
+def reads_only(method: str, url: str, body: bytes | None, headers: Mapping[str, str] | None = None) -> bool:
+    """Whether this request only reads: GET or HEAD, or one of ``READ_ONLY_POSTS`` (a batch of GETs only), and
+    carries no method override."""
+    if _overrides_method(headers):
+        return False
     verb = (method or "").upper()
     if verb in READ_METHODS:
         return True
@@ -76,9 +100,10 @@ class ReadOnlyGuard:
         self.logger = logger or _logger
         self.refused: list[str] = []
 
-    def check(self, method: str, url: str, body: bytes | None = None) -> None:
+    def check(self, method: str, url: str, body: bytes | None = None,
+              headers: Mapping[str, str] | None = None) -> None:
         """Raise ``SourceWriteRefused`` unless the request only reads. The query is never logged: it may sign."""
-        if reads_only(method, url, body):
+        if reads_only(method, url, body, headers):
             return
         parts = urlsplit(url)
         verb = (method or "").upper()
@@ -122,7 +147,7 @@ class _ReadOnlyTransport(httpx.AsyncBaseTransport):
         self._guard, self._inner = guard, inner
 
     async def handle_async_request(self, request: httpx.Request) -> httpx.Response:
-        self._guard.check(request.method, str(request.url), httpx_body(request))
+        self._guard.check(request.method, str(request.url), httpx_body(request), request.headers)
         return await self._inner.handle_async_request(request)
 
     async def aclose(self) -> None:
@@ -138,7 +163,8 @@ class _ReadOnlyAdapter(HTTPAdapter):
 
     def send(self, request: PreparedRequest, *args: object, **kwargs: object) -> Response:  # type: ignore[override]
         body = request.body.encode() if isinstance(request.body, str) else request.body
-        self._guard.check(request.method or "", request.url or "", body if isinstance(body, bytes) else None)
+        self._guard.check(request.method or "", request.url or "", body if isinstance(body, bytes) else None,
+                          request.headers)
         return self._inner.send(request, *args, **kwargs)  # type: ignore[arg-type]
 
     def close(self) -> None:
