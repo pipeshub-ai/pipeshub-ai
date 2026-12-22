@@ -1122,6 +1122,19 @@ def _with_title(title: str | None, text: str) -> str:
     return f"{title}: {text}" if title else text
 
 
+def _own_record_name(record: object) -> str | None:
+    """The record's name, for a record whose points no other record can share; else None.
+
+    A copy with the same content (md5) takes its twin's virtual record and points (``app/events/dedup.py``), so a point of
+    a record that has an md5 may serve records with other names: its context is built from the content alone.
+    shortcut: names only records with no md5; once each record has its own points, every record can be named.
+    """
+    if getattr(record, "md5_hash", "unknown") is not None:
+        return None
+    name = getattr(record, "record_name", None)
+    return name if isinstance(name, str) else None
+
+
 def _indexed_text(document: Document) -> str:
     """What the dense vector embeds: the text, led by its context line when it has one."""
     context = document.metadata.get(_INDEX_CONTEXT)
@@ -5177,7 +5190,7 @@ class VectorStore(Transformer):
             full = getattr(record, "block_containers", None)
             full = full if isinstance(full, BlocksContainer) else block_containers
             await to_thread_in(
-                _RECORD_CPU, _add_index_context, documents_to_embed, getattr(record, "record_name", None), full, self.model_window,
+                _RECORD_CPU, _add_index_context, documents_to_embed, _own_record_name(record), full, self.model_window,
             )
 
             # Record summary (only on fresh full index, not reconciliation/partial update)

@@ -1,5 +1,6 @@
-"""The context a block is indexed under: its record's title, the headings above it and, for a table row,
-its table's caption and the column names its text leaves out.
+"""The context a block is indexed under: the headings above it, for a table row its table's caption or sheet and
+the column names its text leaves out, and its record's title when the caller passes one (only for a record whose
+points no other record shares; see ``vectorstore._own_record_name``).
 
 A terse block ("Washout: 16 weeks.", a key-parameters row) names neither the record nor the subject it
 belongs to, so a search for "washout period of <drug> in study <id>" matched only its record's title and
@@ -22,11 +23,19 @@ if TYPE_CHECKING:
 
 SEPARATOR = " > "
 _HEADING_MARK = re.compile(r"^(#{1,6})\s+(\S.*)$")
-_WORDS = re.compile(r"\W+")
+_TOKENS = re.compile(r"\w+")
 
 
-def _key(text: str) -> str:
-    return _WORDS.sub("", text.casefold())
+def _tokens(text: str) -> list[str]:
+    # An apostrophe joins its word ("Investigator's" and "Investigators" are one token).
+    return _TOKENS.findall(text.casefold().replace("'", "").replace("\u2019", ""))
+
+
+def _repeats(part: str, title: list[str]) -> bool:
+    """*part* is a run of whole words of the title ("Dose" is not in "Overdose guidance", "1" not in "SAL-157")."""
+    words = _tokens(part)
+    n = len(words)
+    return bool(n) and any(title[i:i + n] == words for i in range(len(title) - n + 1))
 
 
 def _heading(block: Block) -> tuple[int | None, str] | None:
@@ -35,10 +44,14 @@ def _heading(block: Block) -> tuple[int | None, str] | None:
     if getattr(block, "type", None) != BlockType.TEXT or not isinstance(data, str):
         return None
     first = data[:512].strip().split("\n", 1)[0].strip()
+    level = getattr(block, "heading_level", None)
     heading = getattr(block, "sub_type", None) == BlockSubType.HEADING
-    marked = _HEADING_MARK.match(first) if heading or getattr(block, "format", None) == DataFormat.MARKDOWN else None
+    marked = _HEADING_MARK.match(first) if heading or isinstance(level, int) or getattr(block, "format", None) == DataFormat.MARKDOWN else None
+    text = marked.group(2).strip() if marked else first
+    if isinstance(level, int) and not isinstance(level, bool) and text:
+        return level, text
     if marked:
-        return len(marked.group(1)), marked.group(2).strip()
+        return len(marked.group(1)), text
     if heading and first:
         return None, first
     return None
@@ -53,7 +66,8 @@ def block_contexts(
     changed blocks, and the heading above one is usually not among them.
     """
     title = record_name.strip() if isinstance(record_name, str) else ""
-    seen = {_key(title)} if title else set()
+    title_words = _tokens(title)
+    groups_by_index = {g.index: g for g in groups if getattr(g, "index", None) is not None}
     tables = {g.index: g for g in groups if getattr(g, "index", None) is not None and getattr(g, "type", None) == GroupType.TABLE}
     stack: list[tuple[int, str]] = []
     by_block: dict[int, str] = {}
@@ -62,11 +76,17 @@ def block_contexts(
         cited = getattr(getattr(block, "citation_metadata", None), "section_title", None)
         path = [cited.strip()] if isinstance(cited, str) and cited.strip() else [text for _, text in stack]
         parts = [title] if title else []
-        parts += [p for p in path if _key(p) and not any(_key(p) in s for s in seen)]
+        parts += [p for p in path if _tokens(p) and not _repeats(p, title_words)]
         table = tables.get(getattr(block, "parent_index", None)) if getattr(block, "type", None) == BlockType.TABLE_ROW else None
         if table is not None:
             meta = getattr(table, "table_metadata", None)
-            captions = [c.strip() for c in [*((meta.captions or []) if meta else []), getattr(table, "name", None)]
+            # A spreadsheet table keeps its sheet and headers in its data, and sits in a SHEET group.
+            tdata = getattr(table, "data", None)
+            tdata = tdata if isinstance(tdata, dict) else {}
+            parent = groups_by_index.get(getattr(table, "parent_index", None))
+            sheet = tdata.get("sheet_name") or (
+                getattr(parent, "name", None) if getattr(parent, "type", None) == GroupType.SHEET else None)
+            captions = [c.strip() for c in dict.fromkeys([*((meta.captions or []) if meta else []), getattr(table, "name", None), sheet])
                         if isinstance(c, str) and c.strip()]
             by_group.setdefault(table.index, SEPARATOR.join(parts + captions))
             data = getattr(block, "data", None)
@@ -74,8 +94,8 @@ def block_contexts(
             row = row if isinstance(row, str) else ""
             # Most parsers already write "Header: value" rows; only what the row leaves out is added.
             parts += [c for c in captions if c not in row]
-            missing = [c.strip() for c in ((meta.column_names or []) if meta else [])
-                       if isinstance(c, str) and c.strip() and c.strip() not in row]
+            headers = (meta.column_names if meta else None) or tdata.get("column_headers") or []
+            missing = [c.strip() for c in headers if isinstance(c, str) and c.strip() and c.strip() not in row]
             if missing:
                 parts.append(", ".join(missing))
         index = getattr(block, "index", None)

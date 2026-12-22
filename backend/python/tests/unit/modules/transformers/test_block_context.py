@@ -2,7 +2,8 @@
 
 from __future__ import annotations
 
-from unittest.mock import AsyncMock, MagicMock
+import re
+from unittest.mock import AsyncMock, MagicMock, patch
 
 import pytest
 from langchain_core.documents import Document
@@ -86,8 +87,9 @@ def test_no_title_and_no_heading_gives_no_context() -> None:
 
 
 def _record(blocks: list[Block], groups: list[BlockGroup] | None = None, name: str = "Saltrimab brochure SAL-157") -> MagicMock:
-    return MagicMock(id="rec-1", virtual_record_id="vr-1", org_id="org-1", record_name=name, semantic_metadata=None,
-                     block_containers=BlocksContainer(blocks=blocks, block_groups=groups or []))
+    # No md5: no copy can share its points, so its name may lead them.
+    return MagicMock(id="rec-1", virtual_record_id="vr-1", org_id="org-1", record_name=name, md5_hash=None,
+                     semantic_metadata=None, block_containers=BlocksContainer(blocks=blocks, block_groups=groups or []))
 
 
 @pytest.mark.asyncio
@@ -170,3 +172,156 @@ async def test_dense_and_sparse_embed_the_context_but_the_point_stores_only_the_
     assert point.payload["page_content"] == "Washout: 16 weeks."
     assert vsmod._INDEX_CONTEXT not in point.payload["metadata"]
     assert point.id == vsmod.deterministic_point_id(plain.metadata, plain.page_content), "the point id does not move"
+
+
+# --- Round 5: the product's own parsers, spreadsheets, shared points, the token budget ------------------------------
+
+_CHAPTERS_MD = (
+    "# Chapter 1 Dosing\n\nIntro.\n\n## 1.2 Saltrimab dose\n\nWeekly.\n\n### 1.2.1 Key parameters\n\n- Washout: 16 weeks.\n\n"
+    "# Appendix B Safety\n\n| Parameter | Value |\n|---|---|\n| SAEs | 3 |\n\n## B.1 Deaths\n### B.1.1 Listing\n\nNone reported.\n"
+)
+
+
+def _paths(container: BlocksContainer, name: str | None = "Brochure") -> tuple[dict[int, str], list[Block]]:
+    by_block, _ = block_contexts(name, container.blocks, container.block_groups)
+    return by_block, container.blocks
+
+
+def test_the_markdown_parser_keeps_each_heading_level() -> None:
+    """A heading followed by a list, table or another heading is emitted on its own; it must keep its level, or the path
+    drops its parents or keeps a parent from another chapter."""
+    from app.modules.parsers.markdown.markdown_to_blocks import (
+        convert_markdown_to_blocks,
+    )
+
+    by_block, blocks = _paths(convert_markdown_to_blocks(_CHAPTERS_MD))
+    washout = next(b.index for b in blocks if b.data == "Washout: 16 weeks.")
+    row = next(b.index for b in blocks if b.type == BlockType.TABLE_ROW)
+    # The parser merges a heading into the paragraph after it; that block's own heading is in its text.
+    listing = next(b.index for b in blocks if b.data == "### B.1.1 Listing\nNone reported.")
+    assert by_block[washout] == "Brochure > Chapter 1 Dosing > 1.2 Saltrimab dose > 1.2.1 Key parameters"
+    assert by_block[row] == "Brochure > Appendix B Safety"
+    assert by_block[listing] == "Brochure > Appendix B Safety > B.1 Deaths"
+    assert all("#" not in str(b.data) for b in blocks if b.sub_type == BlockSubType.HEADING), "the level is not in the text"
+
+
+def test_the_html_parser_keeps_each_heading_level() -> None:
+    from app.modules.parsers.html_parser.html_to_blocks import HtmlToBlocksConverter
+
+    html = ("<h1>Chapter 1 Dosing</h1><p>Intro.</p><h2>1.2 Saltrimab dose</h2><p>Weekly.</p><h3>1.2.1 Key parameters</h3>"
+            "<ul><li>Washout: 16 weeks.</li></ul><h1>Appendix B Safety</h1><table><tr><th>Parameter</th><th>Value</th></tr>"
+            "<tr><td>SAEs</td><td>3</td></tr></table>")
+    by_block, blocks = _paths(HtmlToBlocksConverter().convert(html))
+    washout = next(b.index for b in blocks if isinstance(b.data, str) and "Washout" in b.data)
+    row = next(b.index for b in blocks if b.type == BlockType.TABLE_ROW)
+    assert by_block[washout] == "Brochure > Chapter 1 Dosing > 1.2 Saltrimab dose > 1.2.1 Key parameters"
+    assert by_block[row] == "Brochure > Appendix B Safety"
+
+
+def test_a_docling_section_header_carries_its_level() -> None:
+    """DOCX and PDF go through Docling, whose section headers carry a level; without it they were plain text."""
+    from app.utils.converters.docling_doc_to_blocks import heading_level_of
+
+    assert heading_level_of({"label": "section_header", "level": 2}) == 2
+    assert heading_level_of({"label": "section_header"}) == 1
+    assert heading_level_of({"label": "title"}) == 0
+    assert heading_level_of({"label": "text"}) is None
+    blocks = [Block(index=0, type=BlockType.TEXT, format=DataFormat.TXT, data="Dosing", heading_level=1),
+              Block(index=1, type=BlockType.TEXT, format=DataFormat.TXT, data="Key parameters", heading_level=2),
+              Block(index=2, type=BlockType.TEXT, format=DataFormat.TXT, data="Washout: 16 weeks.")]
+    assert block_contexts(None, blocks, [])[0][2] == "Dosing > Key parameters"
+
+
+def test_a_heading_is_dropped_only_when_it_repeats_the_title_on_token_boundaries() -> None:
+    blocks = [_md(0, "## Dose\nx"), _md(1, "250 mg")]
+    assert block_contexts("Overdose guidance SAL-157", blocks, [])[0][1] == "Overdose guidance SAL-157 > Dose"
+    blocks = [_md(0, "## 1\nx"), _md(1, "250 mg")]
+    assert block_contexts("Overdose guidance SAL-157", blocks, [])[0][1] == "Overdose guidance SAL-157 > 1"
+    blocks = [_md(0, "# Saltrimab Investigator's Brochure (SAL-157)\nx"), _md(1, "250 mg")]
+    assert block_contexts("Saltrimab Investigators Brochure (SAL-157) [011].md", blocks, [])[0][1] == (
+        "Saltrimab Investigators Brochure (SAL-157) [011].md")
+
+
+def test_a_spreadsheet_row_gets_its_sheet_name_and_headers() -> None:
+    """The Excel, xls and CSV parsers keep the sheet on a SHEET group and the headers in the table's data."""
+    sheet = BlockGroup(index=0, name="Spares", type=GroupType.SHEET, data={"sheet_name": "Spares", "table_count": 1})
+    table = BlockGroup(index=1, name=None, type=GroupType.TABLE, parent_index=0,
+                       table_metadata=TableMetadata(num_of_rows=1, num_of_cols=3, num_of_cells=3),
+                       data={"column_headers": ["Part", "Bin", "Unit cost"], "sheet_name": "Spares", "sheet_number": 1})
+    row = Block(index=0, type=BlockType.TABLE_ROW, parent_index=1,
+                data={"row_natural_language_text": "Rosemere bearing is kept in B-14 at 4.20.", "sheet_name": "Spares"})
+    csv_table = BlockGroup(index=2, type=GroupType.TABLE, data={"column_headers": ["Part", "Bin"]})
+    csv_row = Block(index=1, type=BlockType.TABLE_ROW, parent_index=2, data={"row_natural_language_text": "Part: Axle, Bin: C-2"})
+    by_block, by_group = block_contexts("registry.xlsx", [row, csv_row], [sheet, table, csv_table])
+    assert by_block[0] == "registry.xlsx > Spares > Part, Bin, Unit cost"
+    assert by_block[1] == "registry.xlsx", "headers already in the row are not repeated"
+    assert by_group[1] == "registry.xlsx > Spares"
+
+
+async def _embedded_texts(record: MagicMock) -> list[str]:
+    vs = _make_vectorstore()
+    vs.get_embedding_model_instance = AsyncMock(return_value=False)
+    vs._create_embeddings = AsyncMock()
+    await vs.index_documents(record.block_containers, "org-1", record.id, "vr-1", record=record)
+    return sorted(vsmod._indexed_text(d) for d in vs._create_embeddings.call_args[0][0])
+
+
+@pytest.mark.asyncio
+async def test_a_point_twin_copies_can_share_carries_no_record_name() -> None:
+    """A copy with the same bytes takes its twin's points, so a point of a record that can have twins is embedded
+    from its content alone, never under the record's name."""
+    def container() -> BlocksContainer:
+        return BlocksContainer(blocks=[_md(0, "## Key parameters"), _md(1, "Washout: 16 weeks.")], block_groups=[])
+
+    first = MagicMock(id="rec-a", record_name="Confidential reorg plan Lisbon.md", md5_hash="5d41402a",
+                      semantic_metadata=None, block_containers=container())
+    alone = MagicMock(id="rec-b", record_name="zz weekly notes.md", md5_hash="5d41402a",
+                      semantic_metadata=None, block_containers=container())
+    shared, own = await _embedded_texts(first), await _embedded_texts(alone)
+    assert shared == own
+    words = {w.casefold() for w in re.findall(r"\w+", "Confidential reorg plan Lisbon.md")}
+    assert not words & {w.casefold() for text in shared for w in re.findall(r"\w+", text)}
+    assert "Key parameters\nWashout: 16 weeks." in shared
+
+
+@pytest.mark.asyncio
+async def test_a_record_that_cannot_have_twins_keeps_its_name() -> None:
+    record = MagicMock(id="rec-c", record_name="Saltrimab brochure SAL-157", md5_hash=None, semantic_metadata=None,
+                       block_containers=BlocksContainer(blocks=[_md(0, "Washout: 16 weeks.")], block_groups=[]))
+    assert await _embedded_texts(record) == ["Saltrimab brochure SAL-157\nWashout: 16 weeks."]
+
+
+def test_batches_are_sized_with_the_context() -> None:
+    """A provider bounded by characters or tokens sees the context too: without it a batch could pass its budget."""
+    meta = {"blockType": "text", "blockIndex": 0, "isBlockGroup": False, vsmod._INDEX_CONTEXT: "word " * 40}
+    docs = [Document(page_content="Washout: 16 weeks.", metadata=dict(meta)) for _ in range(4)]
+    one = len(vsmod._indexed_text(docs[0]))
+    assert [len(b) for _, b in vsmod._batch_documents_by_size(docs, 10, one * 2)] == [2, 2]
+    tokens = vsmod._token_len(vsmod._indexed_text(docs[0]))
+    assert [len(b) for _, b in vsmod._batch_documents_by_tokens(docs, 10, tokens * 2)] == [2, 2]
+
+
+@pytest.mark.asyncio
+async def test_a_repacked_batch_counts_the_context() -> None:
+    from app.services.llm_gateway.rate_bucket import RepackNeeded
+
+    vs = _make_vectorstore()
+    doc = Document(page_content="Washout: 16 weeks.", metadata={vsmod._INDEX_CONTEXT: "word " * 40})
+    seen: list[int] = []
+
+    def parts(items: list, limit: int, dimension: str, *, tokens_of: object) -> list:
+        seen.extend(tokens_of(d) for d in items)
+        return []
+
+    with patch.object(vsmod.embed_admission, "repack_parts", side_effect=parts):
+        await vs._embed_repacked([doc], [None], RepackNeeded(10, "tokens"), "rec-1", "c", None, None, MagicMock())
+    assert seen == [vsmod._token_len(vsmod._indexed_text(doc))]
+
+
+def test_an_image_description_gets_the_context() -> None:
+    doc = Document(page_content="A bar chart of enrolment by site.", metadata={"blockType": "image", "blockIndex": 1,
+                                                                             "isBlockGroup": False})
+    container = BlocksContainer(blocks=[_md(0, "## Enrolment"), Block(index=1, type=BlockType.IMAGE, data={"uri": "x"})],
+                                block_groups=[])
+    vsmod._add_index_context([doc], None, container, None)
+    assert doc.metadata[vsmod._INDEX_CONTEXT] == "Enrolment"
