@@ -4113,7 +4113,7 @@ class IndexingKafkaConsumer(IMessagingConsumer):
                 settling = True
                 await self.__commit_if_appropriate(
                     message, parsed_message, success=False, is_terminal_error=True,
-                    in_flight=in_flight,
+                    in_flight=in_flight, before_abandon=release_own_record_lease,
                 )
                 return False
 

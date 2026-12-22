@@ -371,6 +371,17 @@ async def _run(consumer: IndexingKafkaConsumer, record_id: str, offset: int = 0)
 
 
 class TestKafkaConsumer:
+    async def test_a_record_with_no_handler_is_given_up_after_its_lease_is_let_go(self, tracker) -> None:
+        sink = Sink()
+        consumer = _kafka_consumer(tracker, sink, Indexer(tracker))
+        consumer.message_handler = None
+        consumer.concurrency_manager = _record_lease_manager(sink)
+
+        assert await _run(consumer, "r1") is False
+
+        assert [record for record, _ in sink.abandoned] == ["r1"]
+        assert sink.lease_released_first == [True]
+
     async def test_a_record_whose_last_attempt_fails_is_given_up_after_its_lease_is_let_go(self, tracker) -> None:
         sink = Sink()
         consumer = _kafka_consumer(tracker, sink, Indexer(tracker, fail={"r1": ConnectionError("stream read timed out")}))
