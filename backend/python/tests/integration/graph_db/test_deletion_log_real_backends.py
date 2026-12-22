@@ -48,12 +48,6 @@ async def graph(request: pytest.FixtureRequest, monkeypatch: pytest.MonkeyPatch)
         yield store
 
 
-def _skip_unrouted(provider: Any, primitive: str) -> None:  # noqa: ANN401
-    if type(provider).__name__ == "ArangoHTTPProvider" and primitive in ("delete_record", "delete_record_by_external_id"):
-        pytest.skip("ArangoDB routes these by connector and refuses JIRA records: "
-                    "test_deletion_log_arango_real_backends.py runs them on a Drive record its user owns")
-
-
 def _connector(org: str) -> str:
     return f"conn-{org}"
 
@@ -158,13 +152,21 @@ NO_TRANSACTION: dict[str, tuple[Callable[..., Awaitable[list[str]]], Callable[..
 }
 
 
-@pytest.mark.parametrize("caller_txn", [False, True], ids=["own", "caller"])
-@pytest.mark.parametrize("primitive", sorted([*PRIMITIVES, *NO_TRANSACTION]))
+def _on_every_store(primitives: dict[str, Any]) -> list[tuple[str, str]]:
+    """(store, primitive) for each primitive the store takes on these records. The CI jobs fail on a skip, so the others are not collected."""
+    #: ArangoDB routes these by connector and refuses JIRA records: test_deletion_log_arango_real_backends.py runs them on a Drive record its user owns
+    routed = {"delete_record", "delete_record_by_external_id"}
+    return [(store, primitive) for store in ("neo4j", "arango", "postgres")
+            for primitive in sorted(set(primitives) - (routed if store == "arango" else set()))]
+
+
+@pytest.mark.parametrize(("graph", "primitive", "caller_txn"), [
+    pytest.param(store, primitive, caller_txn, id=f"{store}-{primitive}-{'caller' if caller_txn else 'own'}")
+    for store, primitive in _on_every_store({**PRIMITIVES, **NO_TRANSACTION}) for caller_txn in (False, True)
+    if not (caller_txn and primitive in NO_TRANSACTION)
+], indirect=["graph"])
 async def test_every_delete_primitive_logs_each_record_it_removes(graph, primitive: str, caller_txn: bool) -> None:
     provider, org = graph
-    if caller_txn and primitive in NO_TRANSACTION:
-        pytest.skip(f"{primitive} takes no caller transaction")
-    _skip_unrouted(provider, primitive)
     setup, delete = {**PRIMITIVES, **NO_TRANSACTION}[primitive]
     keys = await setup(provider, org)
     since = int(time.time() * 1000) - 5_000
@@ -182,10 +184,9 @@ async def test_every_delete_primitive_logs_each_record_it_removes(graph, primiti
             assert since <= row["deletedAt"] <= int(time.time() * 1000) + 5_000
 
 
-@pytest.mark.parametrize("primitive", sorted(PRIMITIVES))
+@pytest.mark.parametrize(("graph", "primitive"), _on_every_store(PRIMITIVES), indirect=["graph"])
 async def test_a_rolled_back_delete_leaves_no_row(graph, primitive: str) -> None:
     provider, org = graph
-    _skip_unrouted(provider, primitive)
     setup, delete = PRIMITIVES[primitive]
     keys = await setup(provider, org)
     since = int(time.time() * 1000) - 5_000

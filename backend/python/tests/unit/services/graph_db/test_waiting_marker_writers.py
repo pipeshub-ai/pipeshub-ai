@@ -131,7 +131,8 @@ GENERIC_WRITERS_WITHOUT_MARKING = {
     "create_edges_if_absent": "edges", "create_taxonomy_node_if_absent": "taxonomy nodes", "ensure_app_membership": "edges",
     "ensure_taxonomy_hierarchy_edge": "edges", "increment_node_field": "counters on named non-status fields",
     "migrate_legacy_relation_edge": "edges", "move_taxonomy_edges": "edges", "update_edge": "edges",
-    "update_sync_point_if": "sync points", "upsert_sync_point": "sync points",
+    "update_sync_point_if": "sync points", "upsert_sync_point": "sync points", "_upsert_sync_point_once": "sync points",
+    "create_sync_point_if_absent": "sync points",
     "upsert_authenticated_as": "authenticatedAs edges; the collection names the account's node, which it updates with nothing",
     "_aql_log_removed": "the deletion log row of a removed document (deletionLog, never a record)",
     "_aql_remove_record_values": "the tombstone of a removed record's resolved values (recordValues, never a record); "

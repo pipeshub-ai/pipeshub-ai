@@ -61,7 +61,7 @@ READS = {
         "/services/aiEndpointCaps": ("app/ai_mode/caps.py::CapsStore.all", "get_config(ENDPOINT_CAPS_KEY"),
         "/services/secretKeys": ("app/api/middlewares/auth.py::isJwtTokenValid", "config_node_constants.SECRET_KEYS.value"),  # parsing and extraction routes; policy_store.py::IdentityPolicyStore.pseudonym_key (pseudonyms)
         "/services/aiGateway/identityPolicy": ("app/services/model_identity/policy_store.py::IdentityPolicyStore._load", "config_node_constants.AI_GATEWAY_IDENTITY_POLICY.value"),  # routes/parsing.py::_parse_file, routes/extraction.py::classify
-        "/services/metricsCollection": ("app/telemetry/pusher.py::MetricsPusher._load_config", "get_config(METRICS_CONFIG_KEY"),  # embedding, docling (pusher bound at start)
+        "/services/metricsCollection": ("app/plugins/telemetry_push/pusher.py::MetricsPusher._load_config", "get_config(METRICS_CONFIG_KEY"),  # embedding, docling (the push plug-in binds the pusher at start; loaded from app/plugins_manifest.py, not imported)
         "/migrations/etcd_to_redis": ("app/config/configuration_service.py::ConfigurationService._start_watch.watch_worker", "_migration_completed(migration_flag_key)"),  # every ConfigurationService
         # parsing and extraction bind the fleet breaker at start (fleet_redis.bind_service_fleet): created if absent, then read
         "/services/indexing/spendGuard/hmacKey": ("app/services/llm_gateway/fleet_breaker.py::load_install_secret", "get_config(INSTALL_HMAC_KEY_PATH"),
@@ -96,7 +96,7 @@ READS = {
         "/services/aiEndpointCaps": ("app/ai_mode/caps.py::CapsStore.all", "get_config(ENDPOINT_CAPS_KEY"),
         "/services/aiGateway/identityPolicy": ("app/services/model_identity/policy_store.py::IdentityPolicyStore._load", "config_node_constants.AI_GATEWAY_IDENTITY_POLICY.value"),
         "/services/namedEntities": ("app/modules/named_entities/domain/config.py::load_named_entity_config", "config_node_constants.NAMED_ENTITIES.value"),
-        "/services/metricsCollection": ("app/telemetry/pusher.py::MetricsPusher._load_config", "get_config(METRICS_CONFIG_KEY"),
+        "/services/metricsCollection": ("app/plugins/telemetry_push/pusher.py::MetricsPusher._load_config", "get_config(METRICS_CONFIG_KEY"),
         "/services/platform/settings": ("app/services/featureflag/platform_settings.py::read_platform_feature_flags", "PLATFORM_SETTINGS_KEY"),  # pipeline stages
         "/services/file_types/config": ("app/services/messaging/kafka/handlers/record.py::RecordEventHandler._disabled_file_types", "get_config(file_types.FILE_TYPES_CONFIG_KEY"),  # the record event handler
         "/migrations/kh_listing_state_v1": ("app/services/graph_db/neo4j/neo4j_provider.py::Neo4jProvider._kh_listing_state_ready", "get_config(KH_LISTING_STATE_FLAG"),
@@ -109,6 +109,10 @@ READS = {
         # the record index backfill (app/scripts/record_index_backfill.py, run in indexing's environment): the catalog, and its checkpoints
         "/services/recordIndex/catalog/*": ("app/modules/record_index/stores.py::ConfigCatalogStore.load", "CATALOG_ROOT"),
         "/services/recordIndex/backfill/*": ("app/modules/record_index/stores.py::ConfigCheckpointStore.load", "self._key(org_id, connector_id)"),
+        # the record index projector (indexing_main.py runs it): the catalog it projects with, the coverage it marks, its own state (platform_0026)
+        "/services/attributeCatalog/*": ("app/modules/attributes/catalog_store.py::GenerationalCatalogStore._pointer", "self._scope_dir(org_id, scope) + _POINTER"),
+        "/services/attributeCoverage/*": ("app/modules/attributes/coverage.py::CoverageStore.load", "_key(org_id, connector_id)"),
+        "/services/recordIndex/projector/*": ("app/modules/record_index/projector_state.py::ConfigProjectorState._get", "get_config(key"),
         # points repair (indexing_main.py runs it per org): its cursor, read and written (platform_0018), and whether the org's erase was asked for
         "/services/indexing/pointsRepair/*": ("app/modules/indexing/points_repair.py::repair_completed_without_points", "get_config(state_key(org_id)"),
         "/services/janitor/orgPurge/requested/*": ("app/services/principal_lifecycle/purge_results.py::org_purge_requested", "get_config(org_requested_key(org_id)"),
@@ -161,6 +165,8 @@ NOT_READ = {
                  "/services/recordIndex/catalog": "the root of the catalog's keys: the keys under it are in READS",
                  "/services/recordIndex/backfill": "the root of the backfill checkpoints: the keys under it are in READS"},
     "kv": {**_COMMON_NOT_READ,
+           "/services/attributeCatalog/*": "the attribute catalog v2: written by the connectors service, read by query and indexing",
+           "/services/attributeCoverage/*": "attribute coverage: written by the connectors service's syncs and indexing's projector",
            "state:*": "runtime locks, leases and retry counters: the message consumers (connectors, indexing, query)",
            "/services/recordIndex/*": "the record index's attribute catalog and backfill checkpoints: the connectors service, query and indexing",
            "/services/scopeFields*": "register_scope_generation runs in connectors_main, indexing_main and query_main only",

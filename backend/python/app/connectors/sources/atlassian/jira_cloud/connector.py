@@ -5558,6 +5558,8 @@ class JiraConnector(JiraCloudPermissionsMixin, BaseConnector):
             weburl=f"{atlassian_domain}/browse/{issue_key}" if atlassian_domain else None,
             source_created_at=created_at,
             source_updated_at=updated_at,
+            # Chunk reads stamp the issue's `updated`; source_updated_at may be held back below (_leave_changed).
+            source_version=updated_at,
             created_at=created_at,
             updated_at=updated_at,
             inherit_permissions=True,
@@ -7636,6 +7638,7 @@ class JiraConnector(JiraCloudPermissionsMixin, BaseConnector):
                 weburl=record.weburl if hasattr(record, 'weburl') else None,
                 source_created_at=issue_data["created_at"],
                 source_updated_at=current_updated_at,
+                source_version=current_updated_at,
                 created_at=issue_data["created_at"],
                 updated_at=current_updated_at,
                 preview_renderable=False,

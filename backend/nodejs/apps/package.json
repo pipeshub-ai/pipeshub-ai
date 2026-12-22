@@ -85,7 +85,7 @@
     "@modelcontextprotocol/sdk": "^1.32.2",
     "@node-saml/node-saml": "^5.2.0",
     "@node-saml/passport-saml": "^5.1.1",
-    "@pipeshub-ai/mcp": "4.11.0",
+    "@pipeshub-ai/mcp": "5.0.0",
     "@qdrant/js-client-rest": "^1.20.0",
     "@slack/bolt": "^5.1.0",
     "@socket.io/redis-adapter": "^8.3.0",

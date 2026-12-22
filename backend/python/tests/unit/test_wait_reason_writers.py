@@ -21,10 +21,11 @@ from app.utils import user_errors
 APP = Path(__file__).resolve().parents[2] / "app"
 FRONTEND = Path(__file__).resolve().parents[4] / "frontend" / "lib" / "utils"
 
-# Trees whose ``reason`` is not a record's field (agent tools, the harness, connector API replies, telemetry) or that exist
-# in one build only.
+# Trees whose ``reason`` is not a record's field (agent tools, the harness, connector API replies, telemetry, the platform
+# events' field descriptions) or that exist in one build only.
 NOT_RECORDS = (
-    "agents/", "agent_loop_lib/", "harness/", "control_plane/", "toolsets/", "telemetry", "connectors/sources/localKB/",
+    "agents/", "agent_loop_lib/", "harness/", "control_plane/", "toolsets/", "telemetry", "plugins/telemetry/",
+    "platform_events/catalog.py", "connectors/sources/localKB/",
     "connectors/api/", "sandbox/", "capacity/", "core/", "utils/query_decompose", "utils/streaming", "utils/chat_helpers",
     "modules/retrieval",
     "ee/",  # a separately licensed tree: its writers sit outside this shared inventory
@@ -134,6 +135,7 @@ WRITERS: dict[tuple[str, str, str], int] = {
     ('migrations/gitlab_system_notes_requeue.py', 'keyword', "'switched_off'"): 1,
     ('models/entities.py', 'dict', 'self.reason'): 1,
     ('models/entities.py', 'keyword', "arango_base_record.get('reason')"): 2,
+    ('modules/code_graph/edge_build_runner.py', 'dict', 'type(exc).__name__'): 1,  # a log field (the exception class of a build that is waiting for memory or disk), never a record's; not shown
     ('modules/code_graph/edge_build_runner.py', 'keyword', 'str(exc)'): 1,
     ('modules/indexing/connector_off_events.py', 'dict', 'CONNECTOR_OFF'): 1,
     ('modules/indexing/connector_off_events.py', 'dict', "written_fields['reason']"): 1,
@@ -414,6 +416,7 @@ WRITERS: dict[tuple[str, str, str], int] = {
     ('services/vector_db/opensearch/record_index.py', 'dict', "'mapping'"): 1,  # a log field: why the record index writer refused to start; never a record's
     ('services/vector_db/pgvector/pgvector.py', 'dict', "'not_connected'"): 1,  # a log field: why the store has no record index writer yet
     ('services/vector_db/pgvector/record_index.py', 'dict', "'schema_not_migrated'"): 1,  # a log field: why the record index writer refused to start
+    ('services/vector_db/redis/redis_vector.py', 'dict', 'reason'): 1,  # a log field: why a search leg's reply was cut short (timeout, partial); never a record's
     ('sources/external/databricks/databricks.py', 'subscript', 'reason'): 1,
     ('sources/external/lumos/lumos.py', 'subscript', 'reason'): 1,
     ('sources/external/workday/workday.py', 'subscript', 'reason'): 1,

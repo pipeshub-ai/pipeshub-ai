@@ -659,6 +659,27 @@ async def test_a_definition_that_turns_row_only_while_a_page_is_written_is_out_o
     assert TEAM.key not in str((await _docs(writer, "r1"))["r1"]) and TEAM.key not in str(graph.rv["r1"])
 
 
+async def test_every_page_in_flight_when_a_definition_turns_row_only_is_rebuilt() -> None:
+    built: list[str] = []
+    both_built = asyncio.Event()
+
+    async def hold_both(step: str, **_: Any) -> None:  # noqa: ANN401
+        if step == "page.built":
+            built.append(step)
+            if len(built) == 2:
+                catalog.flip(TEAM.key, row_only=True)
+                both_built.set()
+            await asyncio.wait_for(both_built.wait(), 5)
+
+    graph, writer, _, catalog, projector = _rig(steps=hold_both, page_size=1)
+    for key in ("r1", "r2"):
+        graph.put(key, CONN, **_claims("secret"))
+    report = await projector.run_connector(ORG, CONN)
+    assert report.rebuilt_pages == 2
+    for key, doc in (await _docs(writer, "r1", "r2")).items():
+        assert TEAM.key not in str(doc) and TEAM.key not in str(graph.rv[key])
+
+
 async def test_a_page_built_from_reads_too_old_is_not_written_and_is_read_again() -> None:
     aged = {"done": False}
 

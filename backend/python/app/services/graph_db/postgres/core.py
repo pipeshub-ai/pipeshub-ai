@@ -577,7 +577,7 @@ class CoreMixin(PgBase):
         return await self._q(go, None, write=True)
 
     async def compare_and_set_nodes(self, collection: str, field: str, rows: Sequence[tuple[str, Mapping[str, Any], Any]]) -> list[str]:
-        """The rows are locked first, in id order and a statement of their own, as in ``update_nodes_if``; the trigger of graph_0042 bumps a
+        """The rows are locked first, in id order and a statement of their own, as in ``update_nodes_if``; the trigger of graph_0043 bumps a
         record's attrRev and changedAt in the UPDATE."""
         org = current_org_id()
         if not rows:

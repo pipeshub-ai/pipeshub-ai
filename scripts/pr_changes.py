@@ -246,8 +246,11 @@ INTEGRATION_HELPERS = (
     f"{PYTHON}/tests/permissions/linked_readers.py",
     f"{PYTHON}/tests/permissions/kh_stub_worlds.py",
     f"{PYTHON}/tests/permissions/limit_reach.py",
+    f"{PYTHON}/tests/permissions/pinned_scope.py",
     f"{PYTHON}/tests/permissions/test_access_limit_flip.py",
     f"{PYTHON}/tests/permissions/test_access_limit_reach.py",
+    f"{PYTHON}/tests/permissions/test_app_level_search_every_path.py",
+    f"{PYTHON}/tests/permissions/test_app_level_read_scale.py",
     # The connector gate cost test (tests/integration/connector_gate_cost) reuses the permission suite's stores and worlds.
     f"{PYTHON}/tests/permissions/conftest.py",
     f"{PYTHON}/tests/permissions/layers.py",

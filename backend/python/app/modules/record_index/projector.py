@@ -378,7 +378,9 @@ class RecordIndexProjector:
     async def _page(self, org_id: str, connector_id: str, epoch: int, catalog: _Catalog, rows: Sequence[Mapping[str, Any]],
                     report: ProjectReport, *, repair: bool, cid: str) -> None:
         async with self._slots:
-            snapshot = catalog
+            # The page's own copy: a page beside it that finds the catalog changed replaces the shared one's epochs, and this
+            # page would compare the reload with those instead of the ones it wrote with.
+            snapshot = _Catalog(catalog.definitions, catalog.epochs)
             for attempt in range(MAX_PAGE_REBUILDS + 1):
                 await self._write_page(org_id, connector_id, epoch, snapshot, rows, report,
                                        repair=repair or attempt > 0, cid=cid)

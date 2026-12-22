@@ -324,6 +324,15 @@ class _ArangoDriver(_Driver):
     async def has_collection(self, name: str, **_: object) -> bool:
         return True
 
+    async def collection_exists(self, name: str, **_: object) -> bool:
+        return True
+
+    async def ensure_persistent_index(self, collection: str, fields: list[str], **_: object) -> bool:
+        return True
+
+    async def ensure_ttl_index(self, collection_name: str, field: str, expire_after_s: int, **_: object) -> None:
+        return None
+
     async def get_graph(self, graph_name: str) -> dict | None:
         # GET /_api/gharial/{graph} as ArangoDB answers it (and None for 404, as the client maps it).
         if graph_name != GraphNames.KNOWLEDGE_GRAPH.value:
