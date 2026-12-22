@@ -336,12 +336,12 @@ def early(words: list[str]) -> bool:
         for k, a in enumerate(args):
             a = _unquote(a)
             count = None
-            if a in ("-n", "--lines") and k + 1 < len(args):
+            if a in ("-n", "--lines", "-c", "--bytes") and k + 1 < len(args):
                 count = _unquote(args[k + 1])
-            elif re.fullmatch(r"-n.+|--lines=.+", a):
-                count = re.sub(r"^(-n|--lines=)", "", a)
+            elif re.fullmatch(r"-[nc].+|--(?:lines|bytes)=.+", a):
+                count = re.sub(r"^(-[nc]|--(?:lines|bytes)=)", "", a)
             if count is not None and re.fullmatch(r"-\d+", count):
-                return False  # all but the last lines: reads to the end
+                return False  # all but the last lines or bytes: reads to the end
         return True
     if name == "sed":
         scripts, it = [], iter(args)
@@ -445,7 +445,7 @@ FLAGGED = [
 PASSED = [
     "a | grep -x b >/dev/null", 'x="$(cmd | sed -n 1p)"', "a || grep -q b file", "grep -q b file",
     "sh -c 'pgrep x | head -1'", "a | awk -F: '$1 == g { o = 1 } END { exit !o }'", "# a | grep -q b",
-    "echo '|grep -q'", "a | sed 's/q/x/'", "a | sed -n 's/^v=//p'", "a | head -n -3", "a | while read -r x; do :; done",
+    "echo '|grep -q'", "a | sed 's/q/x/'", "a | sed -n 's/^v=//p'", "a | head -n -3", "a | head -c -3", "a | head --bytes=-3", "a | while read -r x; do :; done",
     "a | grep -c b", "a | grep -o q", "( set +o pipefail; tr -dc a </dev/urandom | head -c 8 )",
     "x=$( set +o pipefail; tr -dc a </dev/urandom | head -c 8 )", "read -r x < <(a | head -1)", "diff <(a | head -1) f",
     "# pipefail-ok: only the first bytes matter\na | head -c 3", "cat <<EOF\na | grep -q b\nEOF\nb", "x=${y//a|b/c}",
