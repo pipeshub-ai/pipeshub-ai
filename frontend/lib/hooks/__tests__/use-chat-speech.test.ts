@@ -347,10 +347,57 @@ describe('useChatSpeechSynthesis', () => {
     rerender();
     expect(result.current.usingServerTts).toBe(false);
     expect(result.current.isSpeaking).toBe(true);
-    expect(result.current.stop).toBe(speaking.stop);
+    act(() => result.current.stop());
+    expect(speaking.stop).toHaveBeenCalledTimes(1);
 
     mockedBrowserTts.mockReturnValue(makeTtsResult('browser')); // the playback ended
     rerender();
+    expect(result.current.usingServerTts).toBe(true);
+  });
+
+  it('a playback asked of the browser stays with it when the check answers before it starts speaking', () => {
+    const failed = { hasStt: false, hasTts: false, tts: null, stt: null, isLoading: false, error: new Error('503'), checkFailed: true };
+    const browser = makeTtsResult('browser');
+    const server = makeTtsResult('server');
+    mockedConfig.mockReturnValue(failed);
+    mockedBrowserTts.mockReturnValue(browser);
+    mockedServerTts.mockReturnValue(server);
+    const { result, rerender } = renderHook(() => useChatSpeechSynthesis());
+
+    act(() => result.current.speak('hello'));
+    expect(browser.speak).toHaveBeenCalledWith('hello');
+
+    // The retry succeeds before the browser reports that it is speaking.
+    mockedConfig.mockReturnValue({
+      ...failed, hasTts: true, tts: { provider: 'openAI', model: 'tts-1' }, error: null, checkFailed: false,
+    });
+    rerender();
+    expect(result.current.usingServerTts).toBe(false);
+    act(() => result.current.stop());
+    expect(browser.stop).toHaveBeenCalledTimes(1);
+    expect(server.stop).not.toHaveBeenCalled();
+
+    // Stopped: the next playback uses the server.
+    expect(result.current.usingServerTts).toBe(true);
+    act(() => result.current.speak('again'));
+    expect(server.speak).toHaveBeenCalledWith('again');
+  });
+
+  it('a playback that ends hands the next one to the server', () => {
+    const failed = { hasStt: false, hasTts: false, tts: null, stt: null, isLoading: false, error: new Error('503'), checkFailed: true };
+    mockedConfig.mockReturnValue(failed);
+    const onEnd = vi.fn();
+    const { result, rerender } = renderHook(() => useChatSpeechSynthesis({ onEnd }));
+    act(() => result.current.speak('hello'));
+    mockedConfig.mockReturnValue({
+      ...failed, hasTts: true, tts: { provider: 'openAI', model: 'tts-1' }, error: null, checkFailed: false,
+    });
+    rerender();
+    expect(result.current.usingServerTts).toBe(false);
+
+    const browserOptions = mockedBrowserTts.mock.calls.at(-1)?.[0] as { onEnd: () => void };
+    act(() => browserOptions.onEnd());
+    expect(onEnd).toHaveBeenCalledTimes(1);
     expect(result.current.usingServerTts).toBe(true);
   });
 });
