@@ -477,8 +477,11 @@ export function SpreadsheetRenderer({ fileUrl, fileName, fileType, citations, ac
   // We prefer the currently-selected sheet; otherwise scan other sheets
   // for a row with matching __rowNum so cross-sheet citations still work.
   const findSheetForRow = useCallback(
-    (rowNum: number): string | null => {
+    (rowNum: number, preferredSheet?: string): string | null => {
       if (!state.workbookData) return null;
+      if (preferredSheet && state.workbookData[preferredSheet]?.data.some((r) => r.__rowNum === rowNum)) {
+        return preferredSheet;
+      }
       const current = state.workbookData[state.selectedSheet];
       if (current?.data.some((r) => r.__rowNum === rowNum)) {
         return state.selectedSheet;
@@ -544,7 +547,7 @@ export function SpreadsheetRenderer({ fileUrl, fileName, fileType, citations, ac
 
     const rowNum = citation.paragraphNumbers[0] + rowOffset;
 
-    const targetSheet = findSheetForRow(rowNum);
+    const targetSheet = findSheetForRow(rowNum, citation.sheetName);
     if (targetSheet && targetSheet !== state.selectedSheet) {
       // Switch sheet first — effect will re-run once selectedSheet updates
       dispatch({ type: 'SET_SELECTED_SHEET', sheet: targetSheet });

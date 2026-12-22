@@ -100,6 +100,7 @@ export function useCitationActions(): CitationCallbacks {
               content: c.content,
               pageNumbers: c.pageNum,
               paragraphNumbers: c.blockNum,
+              sheetName: c.sheetName,
               boundingBox: c.boundingBox,
             }))
         : [];

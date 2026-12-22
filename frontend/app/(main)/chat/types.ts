@@ -1513,6 +1513,7 @@ export interface CitationApiResponse {
       mimeType: string;
       pageNum?: number[];
       blockNum?: number[];
+      sheetName?: string;
       extension: string;
       previewRenderable: boolean;
       orgId: string;
@@ -1559,6 +1560,7 @@ export interface SSEChunkCitation {
     extension: string;
     mimeType: string;
     blockNum?: number[];
+    sheetName?: string;
     webUrl?: string;
     previewRenderable: boolean;
     hideWeburl: boolean;

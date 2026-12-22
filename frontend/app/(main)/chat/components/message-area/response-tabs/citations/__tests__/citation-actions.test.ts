@@ -100,6 +100,15 @@ describe('building citation maps from a saved answer', () => {
     expect(maps.sourcesOrder).toEqual(['r2', 'r1']);
     expect(maps.citations['streaming-1'].pageNum).toBeUndefined();
   });
+
+  it('keeps the cited worksheet name from saved and streamed citations', () => {
+    const saved = buildCitationMapsFromApi([apiCitation('c1', 1, 'r1', { sheetName: 'February' })]);
+    expect(saved.citations.c1.sheetName).toBe('February');
+    const streamed = buildCitationMapsFromStreaming([
+      { chunkIndex: 1, content: 'a', citationType: 'x', metadata: { recordId: 'r1', recordName: 'a.xlsx', sheetName: 'February' } },
+    ] as unknown as StreamingCitationData[]);
+    expect(streamed.citations['streaming-1'].sheetName).toBe('February');
+  });
 });
 
 describe('small citation helpers', () => {
@@ -207,6 +216,24 @@ describe('clicking a citation', () => {
       });
       expect(preview()?.citations?.map((c) => c.id)).toEqual(['c1', 'c3']);
       expect(api.sent.find((r) => r.url.includes('/stream/'))?.config.params).toEqual({ textLayer: 'true' }); // the viewer asks for the OCR text layer; the server sends the original when there is none
+    });
+
+    it('keeps the cited worksheet on preview citations', async () => {
+      const xlsxMime = 'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet';
+      fakeApi({
+        [`GET ${KB}/record/r1`]: { status: 200, data: { record: { mimeType: xlsxMime, recordName: 'report.xlsx', previewRenderable: true } } },
+        [`GET ${KB}/stream/record/r1`]: { status: 200, data: new Blob(['xlsx'], { type: xlsxMime }) },
+      });
+      const sheetMaps: CitationMaps = {
+        citations: { c1: citation({ citationId: 'c1', chunkIndex: 1, blockNum: [7], sheetName: 'February', mimeType: xlsxMime, extension: 'xlsx' }) },
+        sources: {},
+        sourcesOrder: [],
+        citationsOrder: { 1: 'c1' },
+      };
+      await actions().onPreview(sheetMaps.citations.c1, sheetMaps);
+      expect(preview()?.citations).toEqual([
+        expect.objectContaining({ id: 'c1', paragraphNumbers: [7], sheetName: 'February' }),
+      ]);
     });
 
     it('asks for a PDF conversion of a slide deck', async () => {
