@@ -3727,6 +3727,16 @@ async def start_kafka_consumers(
             producer=retry_producer,
             record_event_service=record_event_handler,
         )
+        # Before any consumer starts: a record handled with the leases unbound is guarded by a lock of this process only.
+        pipeline_runtime = await _resolve_pipeline_runtime(app_container)
+        # A stage writes the stored record under the record's exclusivity lease, as its re-index does.
+        pipeline_runtime.record_leases.bind(concurrency_manager)
+        record_event_handler.record_leases = pipeline_runtime.record_leases  # lets the abandon sink tell a dead holder from a live one
+        # Records that share a virtual record serialise their vector writes and stray sweep on one lease of that virtual record.
+        from app.modules.transformers.vectorstore import VectorStore
+
+        VectorStore.vrid_leases = pipeline_runtime.record_leases
+
         await record_kafka_consumer.start(record_message_handler)  # type: ignore[arg-type]
         logger.info("✅ Record message consumer started")
 
@@ -3800,14 +3810,6 @@ async def start_kafka_consumers(
 
         # Pipeline stages: one consumer per stage topic, each on its own permits and
         # cluster lease pool, so stage work (classification, entities, ...) never holds an indexing permit.
-        pipeline_runtime = await _resolve_pipeline_runtime(app_container)
-        # A stage writes the stored record under the record's exclusivity lease, as its re-index does.
-        pipeline_runtime.record_leases.bind(concurrency_manager)
-        record_event_handler.record_leases = pipeline_runtime.record_leases  # lets the abandon sink tell a dead holder from a live one
-        # Records that share a virtual record serialise their vector writes and stray sweep on one lease of that virtual record.
-        from app.modules.transformers.vectorstore import VectorStore
-
-        VectorStore.vrid_leases = pipeline_runtime.record_leases
         pipeline_runtime.queued_copies.bind_copies_promoted(
             record_event_handler.request_code_edge_builds_for_copies
         )
