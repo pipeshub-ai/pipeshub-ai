@@ -25,7 +25,7 @@ from typing import TYPE_CHECKING
 if TYPE_CHECKING:
     from collections.abc import Iterator
 
-__all__ = ["deadline_after", "knowledge_hub_deadline_seconds", "search_deadline_seconds", "seconds_left"]
+__all__ = ["deadline_after", "knowledge_hub_deadline_seconds", "request_deadline", "search_deadline_seconds", "seconds_left"]
 
 _DEADLINE: ContextVar[float | None] = ContextVar("request_deadline", default=None)
 
@@ -76,6 +76,12 @@ def deadline_after(seconds: float | None) -> Iterator[None]:
         yield
     finally:
         _DEADLINE.reset(token)
+
+
+def request_deadline() -> float | None:
+    """When the current deadline is, on ``time.monotonic``'s clock, or ``None`` when no deadline is set. Two callers under one
+    deadline read the same value, which ``seconds_left`` added to the clock does not give."""
+    return _DEADLINE.get()
 
 
 def seconds_left() -> float | None:

@@ -17,7 +17,9 @@ import pytest
 
 from app.connectors.sources.localKB.api.knowledge_hub_router import _handle_get_nodes
 from app.exceptions.graph_db_exceptions import KnowledgeHubListingBusy
+from app.services.graph_db.interface import graph_db_provider
 from app.services.graph_db.neo4j.neo4j_provider import Neo4jProvider
+from app.utils import request_deadline as request_deadline_module
 from app.utils.request_deadline import deadline_after, seconds_left
 
 TEXT = "MATCH (a:App) RETURN a"
@@ -171,6 +173,57 @@ async def test_a_shared_lookup_ended_by_the_first_requests_deadline_still_answer
     assert len(client.calls) == 1  # one lookup for both, and its planning goes on
     client.release.set()
     assert await second == []
+
+
+@pytest.mark.asyncio
+async def test_a_request_that_joined_a_shared_lookup_is_answered_at_its_own_earlier_deadline() -> None:
+    p = provider(FakeClient())
+    release = asyncio.Event()
+    calls = 0
+
+    async def compute() -> list[str]:
+        nonlocal calls
+        calls += 1
+        await release.wait()
+        return ["g1"]
+
+    async def browse(seconds: float | None) -> list[str]:
+        with deadline_after(seconds):
+            return await p._kh_v3_shared(("grantees", "u1"), compute)
+
+    first = asyncio.create_task(browse(30))
+    await asyncio.sleep(0)
+    with pytest.raises(KnowledgeHubListingBusy) as busy:
+        await asyncio.wait_for(browse(0.05), 5)  # the bound only stops a broken build from hanging
+    assert busy.value.timed_out
+    third = asyncio.create_task(browse(None))
+    await asyncio.sleep(0)
+    release.set()
+    assert await first == await third == ["g1"]  # the lookup went on for the others
+    assert calls == 1
+
+
+@pytest.mark.asyncio
+async def test_a_joiner_under_the_same_deadline_does_not_ask_again(monkeypatch: pytest.MonkeyPatch) -> None:
+    """One request's parallel reads share its deadline: the lookup that deadline ended is over for all of them, however
+    far the clock moved between two reads of it."""
+    p = provider(FakeClient())
+    calls = 0
+
+    async def compute() -> None:
+        nonlocal calls
+        calls += 1
+        await asyncio.sleep(0)
+        raise KnowledgeHubListingBusy(timed_out=True)
+
+    ticks = iter(range(10_000))
+    clock = SimpleNamespace(monotonic=lambda: next(ticks) ** 2 * 1e-6)  # each read comes later after the one before it than the last did
+    monkeypatch.setattr(request_deadline_module, "time", clock)
+    monkeypatch.setattr(graph_db_provider, "time", clock)
+    with deadline_after(30):
+        results = await asyncio.gather(*(p._kh_v3_shared(("grantees", "u1"), compute) for _ in range(2)), return_exceptions=True)
+    assert all(isinstance(r, KnowledgeHubListingBusy) for r in results)
+    assert calls == 1
 
 
 @pytest.mark.asyncio
