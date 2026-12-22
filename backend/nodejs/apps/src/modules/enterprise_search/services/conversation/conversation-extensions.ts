@@ -27,6 +27,7 @@ import { schemaExtensions } from '../../../../edition-schemas';
 import { defaultListSelect } from '../../schema/schema-extensions';
 import type { EditionSessionUpdate } from '../../../../libs/repositories/conversation';
 import type { Tx } from '../../../../libs/repositories/uow';
+import { tellSharedUsersOnceDeleted } from './sharing/shared-chat-notices';
 
 /** What the AI backend is told about one earlier tool call. */
 export interface PreviousToolResult {
@@ -450,7 +451,10 @@ const defaults = (): ConversationExtensions => ({
   history: { toolResult: () => undefined },
   events: {
     turnCompleted: () => Promise.resolve(),
-    conversationDeleted: () => Promise.resolve(),
+    conversationDeleted: (req, grant) => {
+      tellSharedUsersOnceDeleted(req, grant.session);
+      return Promise.resolve();
+    },
     conversationRenamed: () => Promise.resolve(),
     conversationForked: () => Promise.resolve(),
   },

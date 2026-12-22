@@ -29,6 +29,7 @@ jobs:
     timeout-minutes: 10
     permissions:
       contents: read
+      actions: read
       issues: write
     env:
       IMAGE: pipeshubai/pipeshub-ai
@@ -45,26 +46,46 @@ jobs:
           [ -n "$version" ] || { echo "::error::no release tag found"; exit 1; }
           wrong=()
           unread=()
-          for tag in "$version" "${version}-slim" latest slim; do
-            # One version per platform; every platform must carry the release's.
-            if ! found="$(docker buildx imagetools inspect "${IMAGE}:${tag}" --format '{{json .Image}}' \
-                | python3 -I -c 'import json,sys
+          check() { # args: tag... -> each into wrong or unread unless it carries $version on every platform
+            local tag found
+            for tag in "$@"; do
+              if ! found="$(docker buildx imagetools inspect "${IMAGE}:${tag}" --format '{{json .Image}}' \
+                  | python3 -I -c 'import json,sys
           d = json.load(sys.stdin)
           imgs = d.values() if "config" not in d else [d]
           print(" ".join(sorted({(i.get("config", {}).get("Labels") or {}).get("org.opencontainers.image.version") or "(none)" for i in imgs})))')"; then
-              unread+=("${IMAGE}:${tag}")
-              continue
-            fi
-            echo "${IMAGE}:${tag} -> ${found}"
-            [ "$found" = "$version" ] || wrong+=("\`${IMAGE}:${tag}\` says \`${found}\`")
+                unread+=("${IMAGE}:${tag}")
+                continue
+              fi
+              echo "${IMAGE}:${tag} -> ${found}"
+              [ "$found" = "$version" ] || wrong+=("\`${IMAGE}:${tag}\` says \`${found}\`")
+            done
+          }
+          check "$version" "${version}-slim"
+          # :latest and :slim move last, after the gates and signing: until both version tags say this release, the
+          # release may still be on its way, and the rolling tags naming the one before are expected.
+          # They move seconds after the version tags, in the same step: while a release run is still going, not yet.
+          # Filtered by the server, one status at a time, so an old run still going is never past a page limit.
+          busy=0
+          for st in queued in_progress waiting pending requested; do
+            n="$(gh run list --repo "$GITHUB_REPOSITORY" --workflow release-publish.yml --status "$st" --limit 1 --json status --jq length)"
+            busy=$((busy + n))
           done
+          if [ "${#unread[@]}" -eq 0 ] && [ "${#wrong[@]}" -eq 0 ]; then
+            if [ "$busy" = 0 ]; then check latest slim; else unread+=("${IMAGE}:latest" "${IMAGE}:slim"); fi
+          fi
           if [ "${#wrong[@]}" -eq 0 ]; then
             # Not read is not verified: the run fails, without an issue, as a registry error may clear by the next run.
             if [ "${#unread[@]}" -gt 0 ]; then
-              echo "::error::could not read $(printf '%s ' "${unread[@]}")- not checked; a missing tag stays red until it is published"
+              echo "::error::not checked: $(printf '%s ' "${unread[@]}")(a release still publishing, or a registry error); red until they can be checked"
               exit 1
             fi
             echo "Every tag says ${version}."
+            # An issue an earlier run opened is closed: the tags it named are right now.
+            open="$(gh issue list --repo "$GITHUB_REPOSITORY" --state open --search "\"$TITLE\" in:title" --json number,title \
+              --limit 100 --jq '[.[] | select(.title == env.TITLE)][0].number // empty')"
+            [ -z "$open" ] || gh issue close "$open" --repo "$GITHUB_REPOSITORY" \
+              --comment "Every tag now says ${version} (${GITHUB_SERVER_URL}/${GITHUB_REPOSITORY}/actions/runs/${GITHUB_RUN_ID})." >/dev/null
             exit 0
           fi
           body="$(printf '%s\n' \
@@ -73,7 +94,8 @@ jobs:
             "An image the release workflow did not build for this version carries no version or another one, and the same build argument sets the APP_VERSION the app reads: installs of an image with none get no update notice and no one-click upgrade. Most likely they were pushed by hand, or \`latest\`/\`slim\` still point at an earlier release." \
             "Republish through the release workflow, not by hand: see \`deployment/docker-compose/RELEASE.md\`, When a gate fails." "" \
             "Found by ${GITHUB_SERVER_URL}/${GITHUB_REPOSITORY}/actions/runs/${GITHUB_RUN_ID}")"
-          open="$(gh issue list --repo "$GITHUB_REPOSITORY" --state open --search "\"$TITLE\" in:title" --json number --jq '.[0].number // empty')"
+          open="$(gh issue list --repo "$GITHUB_REPOSITORY" --state open --search "\"$TITLE\" in:title" --json number,title \
+              --limit 100 --jq '[.[] | select(.title == env.TITLE)][0].number // empty')"
           if [ -n "$open" ]; then
             gh issue comment "$open" --repo "$GITHUB_REPOSITORY" --body "$body" >/dev/null
           else

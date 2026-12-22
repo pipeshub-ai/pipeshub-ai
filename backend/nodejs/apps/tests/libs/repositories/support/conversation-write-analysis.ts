@@ -74,11 +74,12 @@ const TABLES = CONVERSATION_TABLES.join('|');
 
 const TABLE = `(?:"?conversation"?\\s*\\.\\s*)?"?(?:${TABLES})"?(?![\\w])`;
 /**
- * SQL that writes a conversation table: any case, optional schema, optional quotes, spread over lines. An `UPDATE`
- * counts only with its `SET`, so prose that says "update chat_sessions" is not a write. Run it on `sqlText`.
+ * SQL that writes a conversation table: any case, optional schema, optional quotes, spread over lines, any target of a
+ * `TRUNCATE` list. An `UPDATE` counts only with its `SET`, so prose that says "update chat_sessions" is not a write.
+ * Run it on `sqlText`.
  */
 export const SQL_WRITE = new RegExp(
-  `\\b(?:(?:insert\\s+into|delete\\s+from|truncate(?:\\s+table)?|merge\\s+into|copy)\\s+(?:only\\s+)?${TABLE}|update\\s+(?:only\\s+)?${TABLE}(?:\\s+(?:as\\s+)?(?!set\\b)(?:\\w+|"(?:[^"]|"")+"))?\\s+set\\b)`,
+  `\\b(?:(?:insert\\s+into|delete\\s+from|merge\\s+into|copy)\\s+(?:only\\s+)?${TABLE}|truncate(?:\\s+table)?\\s+(?:(?:only\\s+)?[\\w."]+\\s*\\*?\\s*,\\s*)*(?:only\\s+)?${TABLE}|update\\s+(?:only\\s+)?${TABLE}(?:\\s+(?:as\\s+)?(?!set\\b)(?:\\w+|"(?:[^"]|"")+"))?\\s+set\\b)`,
   'i',
 );
 /** A conversation table named in a string (a qualified `citations`, or any other table by its own name). */
@@ -88,6 +89,10 @@ const SQL_TABLE = new RegExp(`(?:"?conversation"?\\s*\\.\\s*"?(?:${TABLES})\\b)|
  * that also steps over double-quoted identifiers, so a comment marker inside a literal (`'--'`), a quote inside a
  * comment or an apostrophe inside an identifier (`"owner's"`) is read as the server reads it.
  */
+/** The dollar-quote delimiter that starts at `i`, if one does (`$1`, a parameter, is not one). */
+const dollarQuote = (text: string, i: number): string | undefined =>
+  text[i] === '$' && !/[\w$]/.test(text[i - 1] ?? '') ? /^\$(?:[A-Za-z_][A-Za-z0-9_]*)?\$/.exec(text.slice(i))?.[0] : undefined;
+
 export const sqlText = (text: string): string => {
   let out = '';
   for (let i = 0; i < text.length; ) {
@@ -105,6 +110,14 @@ export const sqlText = (text: string): string => {
       while (j < text.length && !(text[j] === '"' && text[j + 1] !== '"')) j += text[j] === '"' ? 2 : 1;
       out += text.slice(i, j + 1);
       i = j + 1;
+    } else if (dollarQuote(text, i) !== undefined) {
+      // A dollar-quoted literal (`$$…$$`, `$tag$…$tag$`): its body is skipped whole, quotes and all, unless it is the
+      // code of a `DO` block, which the server runs: that body is read as SQL too.
+      const tag = dollarQuote(text, i)!;
+      const end = text.indexOf(tag, i + tag.length);
+      const body = text.slice(i + tag.length, end < 0 ? text.length : end);
+      i = end < 0 ? text.length : end + tag.length;
+      out += /\bdo(?:\s+language\s+\w+)?\s*$/i.test(out) ? ` ${sqlText(body)} ` : "''";
     } else if (text[i] === "'") {
       // A doubled quote is one quote inside the literal.
       let j = i + 1;
@@ -230,7 +243,21 @@ export class ConversationWriteAnalysis {
       const spec = node.moduleSpecifier;
       if (spec === undefined || !ts.isStringLiteral(spec)) return;
       const target = this.resolvedModule(spec);
-      if (target === undefined || !isSchemaModule(target)) return;
+      if (target === undefined) return;
+      if (!isSchemaModule(target)) {
+        // Through a module that re-exports a model: the names resolve, past every re-export, to the model itself.
+        const targetModule = this.checker.getSymbolAtLocation(spec);
+        const names = clause
+          ? this.importedModelNames(clause, true)
+          : ts.isExportDeclaration(node) && node.exportClause && ts.isNamedExports(node.exportClause)
+            ? node.exportClause.elements.filter((e) => !e.isTypeOnly && ts.isIdentifier(e.name) && this.isModelValue(e.name)).map((e) => e.name.text)
+            : // `export * from` or `export * as ns from` a module that carries a model, however deep
+              ts.isExportDeclaration(node) && !node.isTypeOnly && targetModule && this.moduleExportsModel(targetModule, node, new Set())
+              ? [node.exportClause && ts.isNamespaceExport(node.exportClause) ? `* as ${node.exportClause.name.text}` : '*']
+              : [];
+        if (names.length > 0) found(`import of a conversation model through ${spec.text} (${names.join(', ')})`);
+        return;
+      }
       const names = clause ? this.importedModelNames(clause) : ['(re-export)'];
       if (ts.isExportDeclaration(node) || names.length > 0) found(`import of a conversation model (${names.join(', ')})`);
       return;
@@ -262,18 +289,72 @@ export class ConversationWriteAnalysis {
     }
   }
 
-  private importedModelNames(clause: ts.ImportClause): string[] {
+  /** Whether the module a namespace import names exports a conversation model value. */
+  private exportsModel(id: ts.Identifier): boolean {
+    const symbol = this.checker.getSymbolAtLocation(id);
+    const module = symbol && symbol.flags & ts.SymbolFlags.Alias ? this.checker.getAliasedSymbol(symbol) : symbol;
+    return module !== undefined && this.moduleExportsModel(module, id, new Set());
+  }
+
+  /** Whether `module` exports a conversation model value, directly or inside a namespace it exports (`export * as`). */
+  private moduleExportsModel(module: ts.Symbol, at: ts.Node, seen: Set<ts.Symbol>): boolean {
+    if (!(module.flags & ts.SymbolFlags.Module) || seen.has(module)) return false;
+    seen.add(module);
+    return [...this.runtimeExports(module, new Set())].some((value) =>
+      value.flags & ts.SymbolFlags.Module
+        ? this.moduleExportsModel(value, at, seen)
+        : (value.flags & ts.SymbolFlags.Value) !== 0 && this.isModelType(this.checker.getTypeOfSymbolAtLocation(value, at)),
+    );
+  }
+
+  /**
+   * What a module gives at run time, resolved to the symbols themselves: its own exports and named re-exports (a
+   * type-only one gives nothing), and through each value `export * from` what that module gives at run time. A symbol
+   * that reaches it only through an `export type *`, however many stars down, gives no value.
+   */
+  private runtimeExports(module: ts.Symbol, seen: Set<ts.Symbol>): Set<ts.Symbol> {
+    const out = new Set<ts.Symbol>();
+    if (seen.has(module)) return out;
+    seen.add(module);
+    const own = module.declarations ?? [];
+    // A file module, or a `namespace` declared inside one: an export is its own when it is written inside it.
+    const inside = (d: ts.Declaration): boolean =>
+      own.some((m) => m.getSourceFile() === d.getSourceFile() && (ts.isSourceFile(m) || (d.pos >= m.pos && d.end <= m.end)));
+    const files = new Set(own.filter(ts.isSourceFile));
+    for (const e of this.checker.getExportsOfModule(module)) {
+      const declarations = e.declarations ?? [];
+      // Only what this module itself declares or names; a star-exported symbol is counted through its star below.
+      if (!declarations.some(inside)) continue;
+      if (declarations.some((d) => ts.isTypeOnlyImportOrExportDeclaration(d))) continue;
+      out.add(e.flags & ts.SymbolFlags.Alias ? this.checker.getAliasedSymbol(e) : e);
+    }
+    for (const file of files)
+      for (const statement of file.statements) {
+        if (!ts.isExportDeclaration(statement) || statement.exportClause || statement.isTypeOnly) continue;
+        const target = statement.moduleSpecifier && this.checker.getSymbolAtLocation(statement.moduleSpecifier);
+        if (target) for (const value of this.runtimeExports(target, seen)) out.add(value);
+      }
+    return out;
+  }
+
+  /** Whether `id` names, past any re-export, a conversation model value (not a type). */
+  private isModelValue(id: ts.Identifier): boolean {
+    const symbol = this.checker.getSymbolAtLocation(id);
+    if (symbol === undefined) return false;
+    const aliased = symbol.flags & ts.SymbolFlags.Alias ? this.checker.getAliasedSymbol(symbol) : symbol;
+    return (aliased.flags & ts.SymbolFlags.Value) !== 0 && this.isModelType(this.checker.getTypeOfSymbolAtLocation(aliased, id));
+  }
+
+  /** `throughOtherModule`: a namespace import counts only when the module it names exports a model. */
+  private importedModelNames(clause: ts.ImportClause, throughOtherModule = false): string[] {
     const names: string[] = [];
     const add = (id: ts.Identifier): void => {
-      const symbol = this.checker.getSymbolAtLocation(id);
-      if (symbol === undefined) return;
-      const aliased = symbol.flags & ts.SymbolFlags.Alias ? this.checker.getAliasedSymbol(symbol) : symbol;
-      if (!(aliased.flags & ts.SymbolFlags.Value)) return;
-      if (this.isModelType(this.checker.getTypeOfSymbolAtLocation(aliased, id))) names.push(id.text);
+      if (this.isModelValue(id)) names.push(id.text);
     };
     if (clause.name) add(clause.name);
     const bindings = clause.namedBindings;
-    if (bindings && ts.isNamespaceImport(bindings)) names.push(`* as ${bindings.name.text}`);
+    if (bindings && ts.isNamespaceImport(bindings) && (!throughOtherModule || this.exportsModel(bindings.name)))
+      names.push(`* as ${bindings.name.text}`);
     if (bindings && ts.isNamedImports(bindings)) {
       for (const element of bindings.elements) if (!element.isTypeOnly) add(element.name);
     }
@@ -302,7 +383,7 @@ export class ConversationWriteAnalysis {
     if (ts.isBindingElement(node)) {
       const key = node.propertyName ?? node.name;
       const holder = node.parent.parent;
-      if (ts.isIdentifier(key) && WRITE_METHODS.has(key.text) && ts.isVariableDeclaration(holder) && holder.initializer) {
+      if ((ts.isIdentifier(key) || ts.isStringLiteralLike(key)) && WRITE_METHODS.has(key.text) && ts.isVariableDeclaration(holder) && holder.initializer) {
         const target = this.conversationTarget(holder.initializer);
         if (target !== undefined) found(`${key.text} taken off ${target}`);
       }
@@ -344,7 +425,10 @@ export class ConversationWriteAnalysis {
     }
     if (this.isWholeString(node)) {
       const text = this.constantText(node);
-      if (text !== undefined && SQL_WRITE.test(sqlText(text))) found('SQL write to a conversation table');
+      // Every write head, each naming its table, so a reader of the findings can tell which tables it writes (a
+      // statement can write more than one: `WITH c AS (DELETE FROM a …) DELETE FROM b …`).
+      const sql = text === undefined ? '' : sqlText(text);
+      for (const write of sql.matchAll(new RegExp(SQL_WRITE.source, 'gi'))) found(`SQL write: ${write[0].replace(/\s+/g, ' ')}`);
     }
   }
 
@@ -380,7 +464,7 @@ export class ConversationWriteAnalysis {
     if (direct !== undefined) return direct;
     if (ts.isObjectLiteralExpression(value)) {
       for (const p of value.properties) {
-        if (!ts.isPropertyAssignment(p) || !ts.isIdentifier(p.name)) continue;
+        if (!ts.isPropertyAssignment(p) || !(ts.isIdentifier(p.name) || ts.isStringLiteralLike(p.name))) continue;
         if (p.name.text === 'into' || p.name.text === 'coll') {
           const into = this.pipelineTarget(p.initializer);
           if (into !== undefined) return into;
