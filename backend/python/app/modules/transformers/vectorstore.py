@@ -4809,12 +4809,16 @@ class VectorStore(Transformer):
 
             # ── Text blocks ──
             repo_record = (getattr(record, "connector_name", None), getattr(record, "record_type", None))
+            # True when the no-point rule below is the whole reason nothing is embedded: every block is text it drops.
+            only_unpointed_repo_text = False
             if text_blocks and is_repo_file_without_points(
                     *repo_record, getattr(record, "record_name", None), getattr(record, "external_record_id", None)):
                 if is_reconciliation or not is_fresh_vrid(virtual_record_id):
                     # Points an earlier index wrote for them go too.
                     await self.delete_blocks_by_ids(
                         {b.id for b in text_blocks}, virtual_record_id, collection_name, org_id=org_id)
+                only_unpointed_repo_text = len(text_blocks) == len(blocks) and not class_groups and not any(
+                    str(getattr(g.type, "value", g.type)).lower() in ("table", "view") for g in block_groups)
                 text_blocks = []
             if text_blocks:
                 try:
@@ -5085,7 +5089,10 @@ class VectorStore(Transformer):
                 )
 
             if not documents_to_embed:
-                self.logger.warning("No documents to embed after filtering by block type")
+                # A repo catalog or font-metrics file gets no points on purpose: routine. Any other record that ends
+                # here lost content (an image without a description, a table without a summary) and keeps the warning.
+                log_no_documents = self.logger.info if only_unpointed_repo_text else self.logger.warning
+                log_no_documents("No documents to embed after filtering by block type")
                 if block_ids_to_delete:
                     await self.delete_blocks_by_ids(block_ids_to_delete, virtual_record_id, collection_name, org_id=org_id)
                 await self._cleanup_orphaned_embeddings_if_needed(
