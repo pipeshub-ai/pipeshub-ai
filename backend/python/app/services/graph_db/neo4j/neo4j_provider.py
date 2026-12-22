@@ -24100,8 +24100,10 @@ class Neo4jProvider(Neo4jExplorerMixin, NamedEntityGraphMixin, IGraphDBProvider)
         grant order, and the stamp those scopes belong to: ``(stampedAt, generation)``
         of a fresh connector, read BEFORE the grants so a restamp that starts later
         shows as a different stamp to whoever compares; None when not fresh.
-        A collection opens everything it holds, so no grant of one is read."""
-        rows = await self.client.execute_query(
+        A collection opens everything it holds, so no grant of one is read.
+        Costly to plan, and a flat listing asks it for several connectors at once:
+        through ``_kh_query``, so one request plans it and the plan is kept."""
+        rows = await self._kh_query(
             f"""
             CALL () {{
                 OPTIONAL MATCH (kh_m:KhScopeMeta {{connectorId: $connector_id}})
@@ -24121,7 +24123,7 @@ class Neo4jProvider(Neo4jExplorerMixin, NamedEntityGraphMixin, IGraphDBProvider)
                    stampedAt, generation, fresh
             """,
             parameters={"user_key": user_key, "connector_id": connector_id},
-            txn_id=transaction, plain=True,
+            txn_id=transaction,
         )
         row = (rows or [{}])[0]
         out: dict[str, str | None] = {}
@@ -27813,6 +27815,11 @@ class Neo4jProvider(Neo4jExplorerMixin, NamedEntityGraphMixin, IGraphDBProvider)
                     samples.append({"userId": user["userId"], "orgId": app_org, "appId": row["appId"], **place})
                     break
         return samples
+
+    async def kh_warm_flat_reads(self, user_key: str, app_id: str) -> None:
+        """See the interface: the grants of a flat listing, one text for every user and connector. The keeper has no request
+        deadline, so the wait is bounded here as a request's is; past it the planning goes on and the browses are not held up."""
+        await asyncio.wait_for(self._kh_v3_connector_grant_scopes(user_key, app_id, None), self._KH_PLAN_WAIT_S)
 
     async def kh_scope_restamp_stale(self, org_id: str) -> list[dict[str, Any]]:
         """Stamp every connector of the org without a fresh stamp of this version, one by one, when the listing is enabled.
