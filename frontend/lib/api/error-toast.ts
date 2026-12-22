@@ -1,5 +1,5 @@
 import { i18n } from '@/lib/i18n';
-import { isToastActive, toast, useToastStore } from '@/lib/store/toast-store';
+import { isToastActive, toast } from '@/lib/store/toast-store';
 import { ErrorType, getUserFacingErrorMessage, ProcessedError } from './api-error';
 import { getStoredSettingsErrorKind, isStoredSettingsErrorShownInline } from './stored-settings-error';
 import {
@@ -10,6 +10,7 @@ import {
   markApiErrorToast,
   markErrorToasted,
 } from './error-description';
+import { missingSetupOf } from './setup-required';
 
 export { asSentence };
 
@@ -34,12 +35,6 @@ const ERROR_TOAST_MAP: Record<ErrorType, ErrorToastConfig | null> = {
   [ErrorType.TIMEOUT_ERROR]: { titleKey: 'timedOut' },
   [ErrorType.UNKNOWN_ERROR]: { titleKey: 'somethingWentWrong' },
 };
-
-/** Whether the "stored settings can't be read" error is on screen, so a toast saying a setting is missing would contradict it. */
-export function isSettingsUnreadableToastOpen(): boolean {
-  const title = i18n.t('errorToast.settingsUnreadable');
-  return useToastStore.getState().toasts.some((t) => t.title === title && !t.isExiting);
-}
 
 export function showErrorToast(error: ProcessedError, deferred = false): void {
   const config = ERROR_TOAST_MAP[error.type];
@@ -115,7 +110,8 @@ export function showErrorToast(error: ProcessedError, deferred = false): void {
  * Returns the id of the toast that shows the failure, if one does.
  */
 export function toastApiFailure(error: unknown, title: string, fallback?: string): string | undefined {
-  if (isUntoldFailure(error)) return undefined;
+  // The setup card already says what is wrong.
+  if (isUntoldFailure(error) || missingSetupOf(error)) return undefined;
   const shownId = errorToastIdOf(error);
   if (shownId && isToastActive(shownId)) {
     toast.update(shownId, { title });

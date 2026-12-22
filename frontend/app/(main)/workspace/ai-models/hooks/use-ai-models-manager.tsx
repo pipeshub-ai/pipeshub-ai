@@ -258,6 +258,7 @@ export function useAiModelsManager({
     replacing,
     startReplace: () => setReplacing(true),
     cancelReplace: () => setReplacing(false),
+    dialogOpen,
     dialogs,
   };
 }

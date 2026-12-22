@@ -63,14 +63,16 @@ export const SmtpApi = {
    * this doesn't require admin — safe for any authenticated user (e.g. a
    * member deciding whether the Invite button should be enabled).
    */
-  async isConfigured(): Promise<boolean> {
+  async isConfigured(onUnknown?: () => void, onLocked?: () => void): Promise<boolean> {
     try {
-      const { data } = await apiClient.get<{ configured: boolean }>(
+      const { data } = await apiClient.get<{ configured: boolean; locked?: boolean }>(
         SMTP_STATUS_URL,
         { suppressErrorToast: true }
       );
+      if (data?.locked) onLocked?.();
       return !!data?.configured;
     } catch {
+      onUnknown?.();
       return false;
     }
   },

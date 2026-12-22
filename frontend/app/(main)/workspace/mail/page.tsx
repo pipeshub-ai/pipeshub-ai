@@ -1,7 +1,8 @@
 'use client';
 
 import { MailSkeleton } from '@/app/(main)/workspace/components/settings-skeletons';
-import React, { useState, useEffect, useCallback } from 'react';
+import React, { useState, useEffect, useCallback, useRef } from 'react';
+import { useSetupRequiredStore } from '@/lib/store/setup-required-store';
 import { useTranslation } from 'react-i18next';
 import { useRouter } from 'next/navigation';
 import {
@@ -90,9 +91,11 @@ export default function MailPage() {
     setIsConfigured(!!config?.inherited || (!!config?.host && !!config?.fromEmail));
   }, []);
 
+  const asked = useRef(false);
   // ── Save SMTP config ──────────────────────────────────────
   const handleSave = useCallback(
     async (config: SmtpConfig) => {
+      asked.current = useSetupRequiredStore.getState().missing.includes('smtp');
       await SmtpApi.saveSmtpConfig(config, { replaceUnreadable: replacing });
     },
     [replacing],
@@ -106,6 +109,8 @@ export default function MailPage() {
     setSettingsError(null);
     setSmtpConfig(config);
     setIsConfigured(!!config?.inherited || (!!config?.host && !!config?.fromEmail));
+    // A save never turns email back on, so a card that was asking for it stays.
+    if (asked.current && config?.enabled === false) useSetupRequiredStore.getState().show(['smtp']);
     addToast({
       variant: 'success',
       title: t('workspace.mail.toasts.saved'),
