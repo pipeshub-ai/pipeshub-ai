@@ -1988,7 +1988,9 @@ async def lifespan(app: FastAPI) -> AsyncGenerator[None, None]:
     )
     # Finishes the cross-connector link work a save left owed, and stores the link keys of records saved before
     # them; one replica leads.
-    from app.connectors.core.base.data_processor.link_jobs import run_link_reconcile_loop
+    from app.connectors.core.base.data_processor.link_jobs import (
+        run_link_reconcile_loop,
+    )
     app.state.link_reconcile_task = spawn_detached(
         run_link_reconcile_loop(app_container, graph_provider), name="link_reconcile",
     )

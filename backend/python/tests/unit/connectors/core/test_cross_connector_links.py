@@ -15,11 +15,26 @@ from unittest.mock import AsyncMock, MagicMock
 
 import pytest
 
-from app.config.constants.arangodb import CollectionNames, Connectors, MimeTypes, OriginTypes, RecordRelations
-from app.connectors.core.base.data_processor import data_source_entities_processor as processor_module
-from app.connectors.core.base.data_processor.data_source_entities_processor import DataSourceEntitiesProcessor
+from app.config.constants.arangodb import (
+    CollectionNames,
+    Connectors,
+    MimeTypes,
+    OriginTypes,
+    RecordRelations,
+)
+from app.connectors.core.base.data_processor import (
+    data_source_entities_processor as processor_module,
+)
+from app.connectors.core.base.data_processor.data_source_entities_processor import (
+    DataSourceEntitiesProcessor,
+)
 from app.connectors.core.base.data_processor.link_phase2 import LinkRunner, LinkWork
-from app.models.entities import FileRecord, MessageRecord, RecordType, RelatedExternalRecord
+from app.models.entities import (
+    FileRecord,
+    MessageRecord,
+    RecordType,
+    RelatedExternalRecord,
+)
 
 JIRA = "https://acme.atlassian.net/browse/PA-1718"
 PAGE = "https://acme.atlassian.net/wiki/spaces/ENG/pages/4242/Release+plan"
