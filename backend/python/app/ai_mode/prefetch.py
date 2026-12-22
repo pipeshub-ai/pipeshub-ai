@@ -367,14 +367,16 @@ def _docling_disk_directory() -> tuple[str, str] | None:
     return (directory, "image") if directory is not None else None
 
 
-def _load_docling(directory: str) -> bool | None:
-    """Loads Docling's PDF pipeline from *directory* in a child process, with downloads off: whether it loaded, or
-    ``None`` when it did not finish within ``DOCLING_LOAD_TIMEOUT_SECONDS``. The child's output is not shown: the
-    model loader's text can quote file content."""
+def _load_docling(directory: str | None) -> bool | None:
+    """Loads Docling's PDF pipeline from *directory* (the model cache when ``None``) in a child process, with downloads
+    off: whether it loaded, or ``None`` when it did not finish within ``DOCLING_LOAD_TIMEOUT_SECONDS``. The child's
+    output is not shown: the model loader's text can quote file content."""
     env = {**os.environ, "HF_HUB_OFFLINE": "1", "TRANSFORMERS_OFFLINE": "1"}
+    # The child starts in another directory: a relative path would name a different directory there.
+    where = [] if directory is None else [os.path.abspath(directory)]
     try:
         done = subprocess.run(
-            [sys.executable, "-m", "app.modules.parsers.pdf.docling_models", "load", directory],
+            [sys.executable, "-m", "app.modules.parsers.pdf.docling_models", "load", *where],
             cwd=Path(__file__).resolve().parents[2], env=env, capture_output=True, timeout=DOCLING_LOAD_TIMEOUT_SECONDS,
             check=False,
         )
@@ -400,7 +402,9 @@ def docling_load_problem() -> str | None:
             f"Docling's PDF models in {directory} (DOCLING_ARTIFACTS_PATH) {what}: a file there is damaged or "
             f"unreadable, and Docling reads that directory only. To fix: {docling_fix()}"
         )
-    if all(_cached(repo, revision, f) for repo, (revision, files) in DOCLING_FILES.items() for f in files):
+    # The parser falls back to the cache copy at run time: it must load, not only be there.
+    cached = all(_cached(repo, revision, f) for repo, (revision, files) in DOCLING_FILES.items() for f in files)
+    if cached and _load_docling(None):
         print(  # noqa: T201 - CLI
             f"NOTE Docling's PDF models in the image's directory {directory} {what}; the copy in the model cache "
             "(HF_HOME) is used instead. Pull the app image again to repair it",
@@ -409,7 +413,7 @@ def docling_load_problem() -> str | None:
         return None
     return (
         f"Docling's PDF models in the image's directory {directory} {what}: a file there is damaged, and the model "
-        f"cache (HF_HOME) has no copy to use instead. To fix: pull the app image again, or set "
+        f"cache (HF_HOME) has no copy that loads to use instead. To fix: pull the app image again, or set "
         f"PIPESHUB_DOCLING_MODELS_DIR=off and run: {PREFETCH_COMMAND}"
     )
 

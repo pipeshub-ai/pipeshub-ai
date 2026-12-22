@@ -970,9 +970,60 @@ def test_a_damaged_image_directory_with_the_models_in_the_cache_passes_with_a_no
     """The parser falls back to the cache when the image's directory does not load, so the install still works."""
     _fill(hub)
     _bake_docling(baked)
-    monkeypatch.setattr(prefetch, "_load_docling", lambda directory: False, raising=False)
+    calls: list[str | None] = []
+    monkeypatch.setattr(prefetch, "_load_docling", lambda directory: calls.append(directory) or directory is None, raising=False)
     assert prefetch.main(["--check"]) == 0
     assert "the copy in the model cache (HF_HOME) is used instead" in capsys.readouterr().err
+    assert calls == [str(baked), None]  # the cache copy is loaded, not only found
+
+
+def test_a_damaged_image_directory_and_a_cache_copy_that_does_not_load_fail_the_check(hub, baked, monkeypatch, capsys) -> None:
+    """Every cached file is there, but the copy does not load: the parser's run-time fallback would fail too."""
+    _fill(hub)
+    _bake_docling(baked)
+    monkeypatch.setattr(prefetch, "_load_docling", lambda directory: False, raising=False)
+    assert prefetch.main(["--check"]) == 1
+    err = capsys.readouterr().err
+    assert "has no copy that loads to use instead" in err and "is used instead" not in err
+
+
+def test_the_load_child_gets_an_absolute_directory(hub, baked, monkeypatch) -> None:
+    """The child starts in backend/python: a relative directory would name another directory there."""
+    seen: list[list[str]] = []
+
+    def run(cmd: list[str], **kwargs: object) -> subprocess.CompletedProcess:
+        seen.append(cmd)
+        return subprocess.CompletedProcess(cmd, 0, b"", b"")
+
+    monkeypatch.setattr(subprocess, "run", run)
+    monkeypatch.chdir(baked.parent)
+    assert prefetch._load_docling(baked.name) is True
+    assert prefetch._load_docling(None) is True
+    assert seen[0][-1] == str(baked) and seen[1][-1] == "load"
+
+
+@pytest.mark.parametrize("env", ["DOCLING_ARTIFACTS_PATH", "PIPESHUB_DOCLING_MODELS_DIR"])
+def test_a_directory_setting_is_read_as_docling_reads_it(baked, monkeypatch, env: str) -> None:
+    """Docling expands `~` (its pipelines call expanduser) and opens a relative path from the working directory:
+    the check reads the same directory, as an absolute path every caller and child can use."""
+    from app.modules.parsers.pdf import docling_models
+
+    monkeypatch.setenv("HOME", str(baked.parent))
+    monkeypatch.setenv(env, f"~/{baked.name}")
+    read = docling_models.operator_artifacts_path if env == "DOCLING_ARTIFACTS_PATH" else docling_models.models_dir_setting
+    assert read() == str(baked)
+    monkeypatch.chdir(baked.parent)
+    monkeypatch.setenv(env, baked.name)
+    assert read() == str(baked)
+
+
+def test_a_complete_operator_directory_named_with_a_tilde_is_not_missing(hub, baked, monkeypatch) -> None:
+    _fill(hub)
+    _drop_docling_from_cache(hub)
+    _bake_docling(baked)
+    monkeypatch.setenv("HOME", str(baked.parent))
+    monkeypatch.setenv("DOCLING_ARTIFACTS_PATH", f"~/{baked.name}")
+    assert prefetch.missing() == []
 
 
 def test_a_damaged_operators_directory_fails_the_check_whatever_the_cache_holds(hub, baked, monkeypatch, capsys) -> None:
