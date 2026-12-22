@@ -825,7 +825,56 @@ class TestSyncUsersFromProjectsGroups:
         assert len(warnings) == 1
         fields = warnings[0].kwargs["extra"]
         assert (fields["skipped"], fields["members"], fields["admin_token"]) == (1, 2, False)
+        assert fields["inactive"] == 0
         assert_not_logged_mock(c.logger, "pub@example.com")
+
+    async def test_inactive_members_are_counted_apart_from_the_email_less(self) -> None:
+        """A blocked account and an awaiting membership are not "skipped without email": they are in ``inactive``."""
+        c = make_mock_connector()
+        c._gitlab_user_id = None
+        c.creator_email = None
+        c._is_admin = False
+        hidden = SimpleNamespace(id=5, username="noemail", name="No Email", public_email="", state="active")
+        shown = SimpleNamespace(id=6, username="pub", name="Pub", public_email="pub@example.com", state="active")
+        blocked = SimpleNamespace(id=7, username="gone", name="Gone", public_email="", state="blocked")
+        awaiting = SimpleNamespace(
+            id=8, username="wait", name="Wait", public_email="wait@example.com", state="active",
+            membership_state="awaiting",
+        )
+        members = {5: hidden, 6: shown, 7: blocked, 8: awaiting}
+        users = UsersSync(c)
+        c.data_entities_processor.on_new_app_users = AsyncMock()
+        c.data_entities_processor.migrate_group_to_user_by_external_id = AsyncMock()
+
+        await users._sync_users_from_projects_groups(members, dict(members))
+
+        warnings = [
+            call for call in c.logger.log.call_args_list
+            if call.args[:2] == (logging.WARNING, "gitlab.users.skipped_without_email")
+        ]
+        assert len(warnings) == 1
+        fields = warnings[0].kwargs["extra"]
+        assert (fields["skipped"], fields["inactive"], fields["members"]) == (1, 2, 4)
+
+    async def test_no_warning_when_only_inactive_members_are_left_out(self) -> None:
+        """Not linking an account that cannot use GitLab is intended, so it raises no missing-email warning."""
+        c = make_mock_connector()
+        c._gitlab_user_id = None
+        c.creator_email = None
+        c._is_admin = False
+        shown = SimpleNamespace(id=6, username="pub", name="Pub", public_email="pub@example.com", state="active")
+        blocked = SimpleNamespace(id=7, username="gone", name="Gone", public_email="", state="blocked")
+        members = {6: shown, 7: blocked}
+        users = UsersSync(c)
+        c.data_entities_processor.on_new_app_users = AsyncMock()
+        c.data_entities_processor.migrate_group_to_user_by_external_id = AsyncMock()
+
+        await users._sync_users_from_projects_groups(members, dict(members))
+
+        assert not [
+            call for call in c.logger.log.call_args_list
+            if call.args[1:2] == ("gitlab.users.skipped_without_email",)
+        ]
 
     async def test_no_warning_when_every_member_has_an_email(self) -> None:
         c = make_mock_connector()
