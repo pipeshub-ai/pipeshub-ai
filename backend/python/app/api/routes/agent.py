@@ -3006,7 +3006,7 @@ async def get_agent_readiness(request: Request, agent_id: str) -> AgentReadiness
 
             # As in the run: a server this person wasn't given is left out, never reported or waited on.
             unusable_mcp_server_ids = await unusable_agent_mcp_server_ids(
-                mcp_servers, config_service, org_key, user_context["userId"],
+                mcp_servers, config_service, org_key, user_context["userId"], agent=agent,
             )
             mcp_servers = [s for s in mcp_servers if s.get("instanceId") not in unusable_mcp_server_ids]
         return await compute_agent_readiness(
