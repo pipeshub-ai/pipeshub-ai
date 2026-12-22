@@ -275,6 +275,11 @@ class ClassifyStage:
                 waited_for="vector or graph database", output=classified,
             )
         except EntityLookupUnavailableError as exc:
+            if is_budget_refusal(exc):
+                # The lookup embeds the names first, and the gateway refused that call for budget (``run_lookup`` raises
+                # this error from the refusal). A retry is refused the same way and spends an attempt: wait for the budget
+                # as below, keeping the classification already paid for.
+                return StageResult.paused_for_budget(output=classified)
             # Nothing is written yet; resolution runs again on the retry.
             return StageResult(outcome=StageOutcome.RETRY, reason=f"Entity resolution could not run: {exc}")
         except StoredRecordMissing:
