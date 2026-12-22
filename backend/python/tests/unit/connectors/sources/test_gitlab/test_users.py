@@ -18,7 +18,11 @@ import pytest
 
 from app.connectors.core.base.connector.failure_notices import ReconnectRequiredError
 from app.connectors.sources.gitlab.users import UsersSync, _filter_op_val, _note_member
-from tests.support.log_capture import assert_event_absent, assert_not_logged_mock, logged_line
+from tests.support.log_capture import (
+    assert_event_absent,
+    assert_not_logged_mock,
+    logged_line,
+)
 
 from .conftest import make_mock_connector
 
