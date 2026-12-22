@@ -146,6 +146,9 @@ async def is_current(tx: Tx, org: str, app_id: str) -> bool:
 # Everything :func:`current_apps` and :func:`serving_apps` ask, in one statement: per connector its state and whether a restamp job hides it whole, and for the org the
 # principals' copy, whether a row of the log cannot be read, the connectors the log is waiting on, and which of those kg knows and which link across connectors. Read
 # together they are one state of kg in any unit (five to seven statements read at read committed could each see another).
+# The org's kg write epoch (kg_0034): the sum of its write marks, the kg.counts rows under app_sk 0 and facet 0 (marks, not counts: no connector has key 0). Two snapshots that
+# read the same sum saw the same committed writes to kg.records and kg.links. It is read here too, so that a check needs no statement of its own for it (``Tx.kg_epoch``).
+EPOCH_SQL = "(SELECT coalesce(sum(m.n), 0)::bigint FROM kg.counts m WHERE m.org_id = $1 AND m.app_sk = 0 AND m.facet = 0)"
 STATE = r"""/* pipeshub:kg.serving_state */ WITH a AS MATERIALIZED (SELECT k.id, k.sk, s.mode, s.cross_app, s.code_epoch, s.verified_at FROM kg.projection_state s
         JOIN kg.node_keys k ON k.org_id = s.org_id AND k.sk = s.app_sk WHERE s.org_id = $1 AND k.coll = 1 AND k.id = ANY($2::text[])),
     pend AS MATERIALIZED (SELECT DISTINCT app_id FROM kg.graph_changes WHERE org_id = $1),
@@ -155,11 +158,13 @@ SELECT (SELECT coalesce(json_agg(json_build_object('id', a.id, 'mode', a.mode, '
             'fenced', EXISTS (SELECT 1 FROM kg.restamp_queue q WHERE q.org_id = $1 AND q.app_sk = a.sk AND q.kind = 'app' AND q.fenced))), '[]')::text FROM a) AS apps,
     (SELECT p.backfill_cursor FROM kg.projection_state p WHERE p.org_id = $1 AND p.app_sk = 0) AS principals,
     EXISTS (SELECT 1 FROM kg.graph_changes WHERE org_id = $1 AND EXISTS (SELECT 1 FROM unnest(ends) AS e WHERE e IS NULL OR e !~ '^[1-8]:[\s\S]+$' OR length(e) > 258)) AS poison,
-    ARRAY(SELECT app_id FROM pend) AS pending, ARRAY(SELECT id FROM seen) AS known, ARRAY(SELECT id FROM seen WHERE cross_app) AS linked"""
+    ARRAY(SELECT app_id FROM pend) AS pending, ARRAY(SELECT id FROM seen) AS known, ARRAY(SELECT id FROM seen WHERE cross_app) AS linked, """ + EPOCH_SQL + " AS epoch"
 
 
 async def _state(tx: Tx, org: str, app_ids: list[str]) -> tuple[dict[str, dict[str, Any]], Any]:
     row = await tx.fetchrow(STATE, org, sorted(set(app_ids)))
+    if getattr(tx, "snapshot", False):
+        tx.kg_epoch = row["epoch"]
     return {a["id"]: a for a in json.loads(row["apps"])}, row
 
 

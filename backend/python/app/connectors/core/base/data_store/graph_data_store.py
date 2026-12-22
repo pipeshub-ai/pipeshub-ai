@@ -6,7 +6,7 @@ import inspect
 import logging
 import random
 import re
-from collections.abc import Awaitable, Callable, Collection, Iterator
+from collections.abc import Awaitable, Callable, Collection, Iterator, Mapping
 from contextlib import asynccontextmanager, suppress
 from logging import Logger
 from typing import Any, AsyncContextManager, Optional, TypeVar
@@ -1044,6 +1044,14 @@ class GraphTransactionStore(TransactionStore):
     ) -> None:
         await self.graph_provider.replace_record_entity_relations(
             record_id, to_collections, origin, edges, transaction=self.txn, keep_edge_types=keep_edge_types,
+        )
+
+    async def replace_records_entity_relations(
+        self, edges_by_record: Mapping[str, list[dict]], to_collections: list[str], origin: str,
+        *, keep_edge_types: Collection[str] = (),
+    ) -> None:
+        await self.graph_provider.replace_records_entity_relations(
+            edges_by_record, to_collections, origin, transaction=self.txn, keep_edge_types=keep_edge_types,
         )
 
     async def delete_edges_by_relationship_types(
@@ -2511,7 +2519,7 @@ _HARMLESS_WRITERS = frozenset({
     # clears a record's entityRelations edges to one entity collection: never a hierarchy, group, inherit or grant edge
     "delete_record_entity_relations",
     # the same, replaced together with the links that follow
-    "replace_record_entity_relations",
+    "replace_record_entity_relations", "replace_records_entity_relations",
     # which knowledge base a user calls their default: a field of the user node, never an edge or an access rule
     "name_default_knowledge_base",
     # an empty write that only locks the app document

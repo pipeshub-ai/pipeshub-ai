@@ -944,9 +944,8 @@ async def check_pattern_match_eligible(
 ) -> bool:
     """Return True when storage is local (pattern match only works on local)."""
     try:
-        storage_cfg = await config_service.get_config(
-            config_node_constants.STORAGE.value
-        )
+        # Cached: asked several times per chat, and a storage change invalidates the key in every process.
+        storage_cfg = await config_service.get_config(config_node_constants.STORAGE.value, use_cache=True)
         return is_local_storage(storage_cfg)
     except SecretUnavailable:
         raise
@@ -2064,7 +2063,9 @@ async def run_pattern_match(
     batched: list[dict] | None = None
     try:
         try:
-            resolved = await asyncio.gather(*(storage_tool._resolve_connector_path(cid) for cid in connector_ids))
+            # One after another: only the first reads the records root (the rest find it kept), and a task per
+            # connector would cost more than the lookups.
+            resolved = [await storage_tool._resolve_connector_path(cid) for cid in connector_ids]
             dirs = {cid: d for cid, (d, _err) in zip(connector_ids, resolved) if d}
             for cid in connector_ids:
                 if cid not in dirs:

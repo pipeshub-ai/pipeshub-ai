@@ -10,7 +10,7 @@ from __future__ import annotations
 import logging
 from collections import OrderedDict
 from contextvars import ContextVar
-from functools import cache
+from functools import cache, partial
 from typing import TYPE_CHECKING, Any, Literal, NamedTuple, Optional
 
 from app import edition
@@ -283,9 +283,9 @@ async def _platform_flag(
     Resolution order (first hit wins):
     0. the stages a pinned run is bound to (``bind_pinned_stages``)
     1. ``config_service`` — live read of the platform settings the Labs UI writes,
-       via the shared ``read_platform_feature_flag`` helper (``use_cache=False``,
-       so flipping the flag in Labs takes effect on the next request instead of
-       after a service restart)
+       via the shared ``read_platform_feature_flag`` helper, from the config cache:
+       a save in Labs invalidates the key in every process, so a flip still takes
+       effect on the next request (uncached, a chat read the settings about a dozen times)
     2. ``FeatureFlagService`` — only reachable in services that wire an
        ``EtcdProvider`` (the connectors service); the query service does not, which
        is why the ``config_service`` read above is the primary path
@@ -295,7 +295,8 @@ async def _platform_flag(
     if pinned is not None:
         return pinned
     if config_service is not None:
-        return await read_platform_feature_flag(
+        cached = partial(read_platform_feature_flag, use_cache=True)
+        return await cached(
             flag, config_service, fail_closed=fail_closed, on_unreadable=on_unreadable
         )
 
@@ -473,7 +474,7 @@ async def knowledge_graph_flags(
         else:
             try:
                 settings = await config_service.get_config(
-                    PLATFORM_SETTINGS_KEY, default={}, use_cache=False, raise_on_error=True,
+                    PLATFORM_SETTINGS_KEY, default={}, use_cache=True, raise_on_error=True,
                 )
             except Exception as e:
                 error_class.log_failure(

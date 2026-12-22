@@ -146,6 +146,7 @@ async def _status(call: Awaitable[Any]) -> int:
 async def test_mcp_gate_with_the_settings_unreadable_is_503_not_disabled(config: ConfigurationService) -> None:
     await config.set_config(PLATFORM_SETTINGS_KEY, {"featureFlags": {"ENABLE_MCP": True}})
     _down(config, PLATFORM_SETTINGS_KEY)
+    config.clear_cache()  # the gate reads through the cache; the write above left the settings in it
     raised = await _assert_503(mcp_servers._require_mcp_enabled(_request(config)))
     assert isinstance(raised.__cause__, ConnectionError)
     assert error_class._hides_text(raised.__cause__)
@@ -154,6 +155,7 @@ async def test_mcp_gate_with_the_settings_unreadable_is_503_not_disabled(config:
 async def test_api_toolsets_gate_with_the_settings_unreadable_is_503_not_disabled(config: ConfigurationService) -> None:
     await config.set_config(PLATFORM_SETTINGS_KEY, {"featureFlags": {"ENABLE_API_TOOLSETS": True}})
     _down(config, PLATFORM_SETTINGS_KEY)
+    config.clear_cache()
     await _assert_503(api_toolsets._require_enabled(_request(config)))
 
 
@@ -164,6 +166,7 @@ async def test_gates_keep_their_fallback_for_a_failure_that_is_not_an_outage(
     """Retrying cannot fix these, so they are not a 503: MCP stays fail-closed, API toolsets keep their default (off)."""
     await config.set_config(PLATFORM_SETTINGS_KEY, {"featureFlags": {"ENABLE_MCP": True, "ENABLE_API_TOOLSETS": True}})
     config.kv.raise_for[PLATFORM_SETTINGS_KEY] = error
+    config.clear_cache()
     assert await _status(mcp_servers._require_mcp_enabled(_request(config))) == 403
     assert await _status(api_toolsets._require_enabled(_request(config))) == 403
 
@@ -503,6 +506,7 @@ async def test_callers_outside_http_still_answer_softly_when_the_store_is_down(
     await config.set_config(personal, PERSONAL)
     for key in (PLATFORM_SETTINGS_KEY, get_mcp_instance_path("m1"), personal):
         _down(config, key)
+    config.clear_cache()  # the flags read through the cache; the writes above left the settings in it
     exc, value = await _outcome(call(config))
     assert exc is None, f"raised {exc!r}"
     assert value == expected

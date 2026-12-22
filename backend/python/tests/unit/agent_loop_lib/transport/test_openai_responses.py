@@ -7,7 +7,9 @@ Chat Completions parser -- is what turns a real answer into an AssistantMessage.
 
 from __future__ import annotations
 
+import random
 from types import SimpleNamespace
+from typing import TYPE_CHECKING
 
 import pytest
 
@@ -22,6 +24,9 @@ from app.agent_loop_lib.transport.openai_responses import (
     stop_reason_from_responses,
 )
 from app.agents.agent_loop.converters import MALFORMED_TOOL_CALL_ARGS_KEY
+
+if TYPE_CHECKING:
+    from collections.abc import AsyncIterator
 
 
 def _function_call(name="search", args='{"q": "x"}', call_id="call_1"):
@@ -204,12 +209,56 @@ class TestRawEvent:
 
 class TestSDKDrift:
     def test_sse_decoder_is_where_we_import_it_from(self) -> None:
-        """`SSEDecoder` is a private SDK symbol. This pin makes an `openai`
-        upgrade that moves or renames it fail the build rather than the
-        stream."""
+        """`SSEDecoder` is a private SDK symbol and the oracle of
+        `TestSSEData`. This pin makes an `openai` upgrade that moves or renames
+        it fail the build."""
         from openai._streaming import SSEDecoder
 
         assert hasattr(SSEDecoder(), "aiter_bytes")
+
+
+class TestSSEData:
+    """`_sse_data` must read every stream as the SDK's `SSEDecoder` does."""
+
+    @staticmethod
+    async def _chunks(parts: list[bytes]) -> AsyncIterator[bytes]:
+        for part in parts:
+            yield part
+
+    @staticmethod
+    def _split(raw: bytes, rng: random.Random) -> list[bytes]:
+        cuts = sorted(rng.sample(range(1, len(raw)), min(len(raw) - 1, rng.randint(0, 12)))) if len(raw) > 1 else []
+        return [raw[a:b] for a, b in zip([0, *cuts], [*cuts, len(raw)])]
+
+    async def _both(self, parts: list[bytes]) -> tuple[list[bytes], list[bytes]]:
+        from openai._streaming import SSEDecoder
+
+        from harness_core.models.transports.openai import _sse_data
+
+        sdk = [sse.data.encode() async for sse in SSEDecoder().aiter_bytes(self._chunks(parts))]
+        ours = [data async for data in _sse_data(self._chunks(parts))]
+        return sdk, ours
+
+    @pytest.mark.asyncio
+    async def test_random_streams_and_splits_read_the_same(self) -> None:
+        rng = random.Random(7)
+        # No `id:` line: after one, the SDK reads a chunk ending CR CR followed by one starting LF as three line ends
+        # (the spec says two) and emits an empty event, which the transport's JSON parse would then fail on.
+        lines = [
+            b'event: response.output_text.delta', b'data: {"delta":"h\xc3\xa9"}', b"data: [DONE]", b": keep-alive",
+            b"data:no-space", b"data", b"event:", b"retry: 10", b"retry: x", b"field: ignored", b"",
+        ]
+        for _ in range(3000):
+            ending = rng.choice([b"\n", b"\r\n", b"\r"])
+            body = b"".join(rng.choice(lines) + rng.choice([ending, ending, b"\n", b"\r\n", b"\r"]) for _ in range(rng.randint(0, 14)))
+            parts = self._split(body, rng)
+            sdk, ours = await self._both(parts)
+            assert ours == sdk, (body, parts)
+
+    @pytest.mark.asyncio
+    async def test_a_crlf_split_across_chunks_is_one_line_end(self) -> None:
+        sdk, ours = await self._both([b'data: {"a":1}\r', b"\n\r", b"\n", b'data: {"b":2}\r\n\r\n'])
+        assert ours == sdk == [b'{"a":1}', b'{"b":2}']
 
     def test_streaming_response_helper_is_public_api(self) -> None:
         from openai.resources.responses import AsyncResponses

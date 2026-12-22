@@ -4597,6 +4597,8 @@ GOVERNOR_HEAVY_PARSE_WORKING_SET_GB=
 # Uncomment to pin the query worker count. Left unset so WEB_CONCURRENCY,
 # which uvicorn honours by default, still applies if you use it.
 # QUERY_UVICORN_WORKERS=1
+# Questions one query worker answers at once; the rest wait their turn. 0: no limit.
+# QUERY_MAX_TURNS_PER_WORKER=40
 
 INDEXING_UVICORN_WORKERS=1
 PARSING_UVICORN_WORKERS=1

@@ -15910,6 +15910,11 @@
      "markers": []
     },
     {
+     "path": "backend/python/tests/unit/agent_loop_lib/transport/test_openai_raw_chat_stream.py",
+     "level": "unit",
+     "markers": []
+    },
+    {
      "path": "backend/python/tests/unit/agent_loop_lib/transport/test_openai_responses.py",
      "level": "unit",
      "markers": []
@@ -17550,6 +17555,11 @@
      "markers": []
     },
     {
+     "path": "backend/python/tests/unit/agents/adapter/test_spend_callbacks_transport.py",
+     "level": "unit",
+     "markers": []
+    },
+    {
      "path": "backend/python/tests/unit/agents/adapter/test_sse_bridge.py",
      "level": "unit",
      "markers": []
@@ -18633,6 +18643,11 @@
     },
     {
      "path": "backend/python/tests/unit/api/middlewares/test_token_policy.py",
+     "level": "unit",
+     "markers": []
+    },
+    {
+     "path": "backend/python/tests/unit/api/middlewares/test_turn_gate.py",
      "level": "unit",
      "markers": []
     },

@@ -320,6 +320,12 @@ class LookupsMixin(PgBase):
         if any(x is None for x in status_filters or []):
             raise ValueError("status_filters holds a None: pass None or [] for any status")
         org = current_org_id()
+        if record_group_id and len(record_group_id) <= 200 and len(after_key or "") <= 200 and (limit is None or limit > 0):
+            try:
+                return await self._records_of_group(org, org_id, connector_id, status_filters, limit, record_group_id, is_placeholder, after_key,
+                                                    exclude_statuses, attr, _vis_code(visibility), transaction)
+            except Exception as e:
+                raise GraphQueryError(f"Could not list records for connector {connector_id}") from e
         try:
             rows = await self._lrows("""/* pipeshub:graph.get_records_by_status */ SELECT r.doc AS rec, ty.doc AS typ FROM (
                   SELECT n.org_id, n.id, n.doc FROM graph.nodes n
@@ -339,6 +345,33 @@ class LookupsMixin(PgBase):
         except Exception as e:
             raise GraphQueryError(f"Could not list records for connector {connector_id}") from e
         return [_typed(r["rec"], r["typ"]) for r in rows]
+
+    async def _records_of_group(self, org: str, org_id: str, connector_id: str, status_filters: list[str] | None, limit: int | None, group_id: str,
+                                is_placeholder: bool | None, after_key: str | None, exclude_statuses: list[str] | None, attr: str, vis: int,
+                                transaction: str | None) -> list[Record]:
+        """``get_records_by_status`` of one record group: the group's records in id order, a page at a time (graph.records_page_by_group of
+        graph_0044), each kept or not by the same rules, until ``limit`` are kept or the group ends."""
+        out: list[Record] = []
+        after, page = after_key or "", 1000 if limit is None else min(1000, max(limit, 100))
+        while True:
+            rows = await self._lrows("""/* pipeshub:graph.get_records_by_status_in_group */ SELECT p.node_id AS id, p.doc AS rec, ty.doc AS typ,
+                  ty.doc IS NOT NULL AND p.doc->>'orgId' = $4 AND p.doc->>'connectorId' = $5
+                    AND (coalesce(cardinality($6::text[]), 0) = 0 OR p.doc->>$10::text = ANY($6::text[])) AND ($11::int = 0 OR (coalesce(p.doc->'isDeleted', 'null'::jsonb) <> 'true'::jsonb) = ($11::int = 1))
+                    AND ($7::boolean IS NULL OR (coalesce(p.doc->'isPlaceholder', 'null'::jsonb) = 'true'::jsonb) = $7)
+                    AND ($8::text[] IS NULL OR NOT coalesce(p.doc->>'indexingStatus', '') = ANY($8::text[])) AS keep
+                FROM graph.records_page_by_group($1, $2, $3) p
+                LEFT JOIN LATERAL (SELECT t.doc FROM graph.edges e JOIN graph.nodes t ON t.org_id = e.org_id AND t.coll = e.to_coll AND t.id = e.to_id
+                  WHERE e.org_id = $9 AND e.coll = 'isOfType' AND e.from_coll = 'records' AND e.from_id = p.node_id LIMIT 1) ty ON true
+                ORDER BY p.node_id""", group_id, after, page, org_id, connector_id, list(dict.fromkeys(status_filters or [])), is_placeholder,
+                                     exclude_statuses, org, attr, vis, transaction=transaction)
+            for r in rows:
+                if r["keep"]:
+                    out.append(_typed(r["rec"], r["typ"]))
+                    if limit is not None and len(out) == limit:
+                        return out
+            if len(rows) < page:
+                return out
+            after = rows[-1]["id"]
 
     async def get_records_by_weburls(self, weburls: list[str], org_id: str, per_address: int = 2, transaction: str | None = None, *, include_deleted: bool = False) -> list[dict[str, Any]]:
         if not weburls or not org_id:
@@ -392,10 +425,15 @@ class LookupsMixin(PgBase):
         """Live records of the org with the same md5 (any connector), other than ``record_key``."""
         org = current_org_id()
         try:
+            ids = await self._md5_candidates(md5_checksum, transaction)
+            if ids is not None and not ids:
+                return []
             rows = await self._lrows("""/* pipeshub:graph.find_duplicate_records */ SELECT doc FROM graph.nodes n WHERE n.org_id = $1 AND n.coll = 'records'
                 AND n.doc->>'md5Checksum' = $2 AND n.id <> $3 AND n.doc->>'orgId' = $4 AND coalesce((n.doc->>'isDeleted')::boolean, false) = false
-                AND ($5::text IS NULL OR n.doc->>'recordType' = $5) AND ($6::bigint IS NULL OR (n.doc->>'sizeInBytes')::bigint = $6)""",
-                                    org, md5_checksum, record_key, org_id, record_type, size_in_bytes, transaction=transaction)
+                AND ($5::text IS NULL OR n.doc->>'recordType' = $5) AND ($6::bigint IS NULL OR (n.doc->>'sizeInBytes')::bigint = $6)
+                __NARROW__""".replace("__NARROW__", "AND n.id = ANY($7::text[])" if ids is not None else ""),
+                                    org, md5_checksum, record_key, org_id, record_type, size_in_bytes, *([ids] if ids is not None else []),
+                                    transaction=transaction)
             return [_rec(r["doc"]) for r in rows]
         except Exception as e:
             error_class.log_failure(self.logger, "graph.provider.failed", e, include_error_text=False,
@@ -551,6 +589,37 @@ class LookupsMixin(PgBase):
                                     op="get_parent_record_ids_by_relation_type", record_id=record_id)
             return []
 
+    async def get_node_relations_batch(self, record_ids: list[str], relation_types: list[str], transaction: str | None = None,
+                                       limit_per_direction: int | None = None) -> dict[str, dict[str, list[dict[str, Any]]]]:
+        """Both edge directions of every record in one statement (the interface's default reads once per record, type and direction)."""
+        out: dict[str, dict[str, list[dict[str, Any]]]] = {rid: {"parents": [], "children": []} for rid in record_ids}
+        if not record_ids or not relation_types:
+            return out
+        org = current_org_id()
+        try:
+            rows = await self._lrows("""/* pipeshub:graph.get_node_relations_batch */ SELECT a.anchor, x.outgoing, x.other, x.doc FROM unnest($2::text[]) a(anchor)
+                CROSS JOIN LATERAL (
+                  (SELECT true AS outgoing, e.to_id AS other, e.doc FROM graph.edges e WHERE e.org_id = $1 AND e.coll IN ('nodeRelations', 'recordLinks')
+                     AND e.from_coll = 'records' AND e.from_id = a.anchor AND e.to_coll = 'records' AND e.doc->>'relationshipType' = ANY($3::text[]) LIMIT $4)
+                  UNION ALL
+                  (SELECT false, e.from_id, e.doc FROM graph.edges e WHERE e.org_id = $1 AND e.coll IN ('nodeRelations', 'recordLinks')
+                     AND e.to_coll = 'records' AND e.to_id = a.anchor AND e.from_coll = 'records' AND e.doc->>'relationshipType' = ANY($3::text[]) LIMIT $4)) x""",
+                                     org, list(out), list(relation_types), limit_per_direction, transaction=transaction)
+        except Exception as e:
+            # No per-record fallback: when the pool or the database is short, hundreds of single reads only make it worse.
+            error_class.log_failure(self.logger, "graph.provider.failed", e, include_error_text=False, op="get_node_relations_batch")
+            return out
+        for r in rows:
+            d = _doc(r["doc"])
+            table = "parentTable" if r["outgoing"] else "childTable"
+            out[r["anchor"]]["parents" if r["outgoing"] else "children"].append({
+                "record_id": r["other"], "relationType": d.get("relationshipType"), table: d.get(f"{table}Name") or "",
+                "sourceColumn": d.get("sourceColumn") or "", "targetColumn": d.get("targetColumn") or "",
+                "confidenceScore": d.get("confidenceScore") or "", "isHumanApproved": d.get("isHumanApproved") or False,
+                "reasoning": d.get("reasoning") or "", "subCategory": d.get("subCategory") or "",
+                "relationDescription": d.get("relationDescription") or ""})
+        return out
+
     async def get_address_links_batch(self, record_ids: list[str], org_id: str, limit_per_record: int | None = None,
                                       transaction: str | None = None) -> dict[str, dict[str, list[str]]]:
         """Per record: the live records that link to it (``mentioned_in``) and that it links to (``links_to``) by URL or key, ids sorted."""
@@ -621,7 +690,7 @@ class LookupsMixin(PgBase):
         depth = max(1, min(int(max_depth), 20))
         org = current_org_id()
         try:
-            rows = await self._lrows("""/* pipeshub:graph.get_record_parent_adjacency_closure */ WITH RECURSIVE
+            closure = """/* pipeshub:graph.get_record_parent_adjacency_closure */ WITH RECURSIVE
                 anc(id, d) AS (SELECT r.id, 0 FROM graph.nodes r WHERE r.org_id = $1 AND r.coll = 'records' AND r.id = ANY($2::text[]) AND r.doc->>'orgId' = $3
                   UNION SELECT p.id, anc.d + 1 FROM anc JOIN graph.edges e ON e.org_id = $1 AND e.coll = 'nodeRelations' AND e.doc->>'relationshipType' IN ('PARENT_CHILD', 'ATTACHMENT') AND e.to_coll = 'records' AND e.to_id = anc.id AND e.from_coll = 'records'
                   JOIN graph.nodes p ON p.org_id = $1 AND p.coll = 'records' AND p.id = e.from_id AND p.doc->>'orgId' = $3 WHERE anc.d < $4),
@@ -631,7 +700,9 @@ class LookupsMixin(PgBase):
                   LEFT JOIN graph.nodes a ON a.org_id = $1 AND a.coll = 'apps' AND a.id = up.id
                 WHERE up.d = 0 OR (g.id IS NOT NULL AND g.doc->>'orgId' = $3) OR a.id IS NOT NULL
                 UNION SELECT r.doc->>'connectorId' FROM graph.nodes r WHERE r.org_id = $1 AND r.coll = 'records' AND r.id = ANY($2::text[])
-                  AND r.doc->>'orgId' = $3 AND r.doc->>'connectorId' IS NOT NULL""", org, list(record_ids), org_id, depth, transaction=transaction)
+                  AND r.doc->>'orgId' = $3 AND r.doc->>'connectorId' IS NOT NULL"""
+            # One plan per server connection: planned each time, it cost 6.5 ms against 2.6 ms to run.
+            rows = await self._q(lambda tx: tx.fetch(closure, org, list(record_ids), org_id, depth), transaction, generic_plan=True)
             keys = [r["id"] for r in rows]
             keys += [k for k in record_ids if k not in set(keys)]
             det = await self._lrows("""/* pipeshub:graph.get_record_parent_adjacency_detail */ SELECT k.id,
@@ -823,8 +894,35 @@ class LookupsMixin(PgBase):
                 WHERE r.org_id = $1 AND r.coll = 'records' AND r.id = $3 AND g.org_id = $1 AND g.coll = 'recordGroups' AND g.id = $4
                 ON CONFLICT (org_id, coll, from_coll, from_id, to_coll, to_id, ekey) DO UPDATE SET doc = EXCLUDED.doc""", org, coll, record_id, record_group_id, props)
 
+        async def joined(tx: Tx) -> int:
+            # One statement where no group is left: its writes are rows of different collections or directions, so its parts cannot meet. $6 and $7 pick
+            # the inherit and browse parts; a part not picked matches no row.
+            edge = "link" if inherit else "unlink" if inherit is not None else "keep"
+            root = "root" if browse_root else "unroot" if browse_root is False else "keep"
+            return int(await tx.fetchval("""/* pipeshub:graph.link_record_to_group_joined */ WITH
+                b AS (INSERT INTO graph.edges (org_id, coll, from_coll, from_id, to_coll, to_id, ekey, doc)
+                  SELECT $1, 'belongsTo', 'records', r.id, 'recordGroups', g.id, '', $4::jsonb FROM graph.nodes r, graph.nodes g
+                  WHERE r.org_id = $1 AND r.coll = 'records' AND r.id = $2 AND g.org_id = $1 AND g.coll = 'recordGroups' AND g.id = $3
+                  ON CONFLICT (org_id, coll, from_coll, from_id, to_coll, to_id, ekey) DO UPDATE SET doc = EXCLUDED.doc RETURNING 1),
+                i AS (INSERT INTO graph.edges (org_id, coll, from_coll, from_id, to_coll, to_id, ekey, doc)
+                  SELECT $1, 'inheritPermissions', 'records', r.id, 'recordGroups', g.id, '', $4::jsonb FROM graph.nodes r, graph.nodes g
+                  WHERE $6::text = 'link' AND r.org_id = $1 AND r.coll = 'records' AND r.id = $2 AND g.org_id = $1 AND g.coll = 'recordGroups' AND g.id = $3
+                  ON CONFLICT (org_id, coll, from_coll, from_id, to_coll, to_id, ekey) DO UPDATE SET doc = EXCLUDED.doc RETURNING 1),
+                u AS (DELETE FROM graph.edges WHERE $6::text = 'unlink' AND org_id = $1 AND coll = 'inheritPermissions' AND from_coll = 'records' AND from_id = $2
+                  AND to_coll = 'recordGroups' AND to_id = $3 RETURNING 1),
+                t AS (INSERT INTO graph.edges (org_id, coll, from_coll, from_id, to_coll, to_id, ekey, doc)
+                  SELECT $1, 'nodeRelations', 'recordGroups', g.id, 'records', r.id, '', $5::jsonb FROM graph.nodes r, graph.nodes g
+                  WHERE $7::text = 'root' AND r.org_id = $1 AND r.coll = 'records' AND r.id = $2 AND g.org_id = $1 AND g.coll = 'recordGroups' AND g.id = $3
+                  ON CONFLICT (org_id, coll, from_coll, from_id, to_coll, to_id, ekey) DO UPDATE SET doc = EXCLUDED.doc RETURNING 1),
+                x AS (DELETE FROM graph.edges e WHERE $7::text = 'unroot' AND e.org_id = $1 AND e.coll = 'nodeRelations'
+                  AND e.doc->>'relationshipType' IN ('PARENT_CHILD', 'ATTACHMENT') AND e.from_coll = 'recordGroups' AND e.from_id = $3 AND e.to_coll = 'records'
+                  AND e.to_id = $2 RETURNING 1)
+                SELECT (SELECT count(*) FROM u)""", org, record_id, record_group_id, props, _j(browse), edge, root))
+
         async def go(tx: Tx) -> int:
             removed = 0
+            if record_group_id and not leaving_group_id:
+                return await joined(tx)
             if leaving_group_id:
                 removed = await tx.fetchval("""/* pipeshub:graph.link_record_to_group_leave */ WITH d AS (DELETE FROM graph.edges WHERE org_id = $1
                     AND coll IN ('belongsTo', 'inheritPermissions') AND from_coll = 'records' AND from_id = $2 AND to_coll = 'recordGroups' AND to_id = $3
@@ -1133,13 +1231,22 @@ class LookupsMixin(PgBase):
 
     async def find_next_queued_duplicate(self, record_id: str, transaction: str | None = None, *, raise_on_error: bool = False) -> dict | None:
         """A queued, live record with the same md5 (and the same size when the reference has one) in the reference record's own org; none when the
-        reference has no md5 or no org (the comparison is then null and matches nothing). Reads the md5 by document field, which no index covers: a scan of the org's records."""
+        reference has no md5 or no org (the comparison is then null and matches nothing). The candidates come from the md5 index (graph_0043)."""
         org = current_org_id()
         try:
+            md5 = await self._q(lambda tx: tx.fetchval("""/* pipeshub:graph.find_next_queued_duplicate_ref */ SELECT doc->>'md5Checksum' FROM graph.nodes
+                WHERE org_id = $1 AND coll = 'records' AND id = $2""", org, record_id), transaction)
+            if md5 is None:
+                return None
+            ids = await self._md5_candidates(md5, transaction)
+            if ids is not None and not ids:
+                return None
             d = await self._one("""/* pipeshub:graph.find_next_queued_duplicate */ SELECT n.doc FROM graph.nodes r JOIN graph.nodes n ON n.org_id = r.org_id AND n.coll = 'records'
                 AND n.doc->>'md5Checksum' = r.doc->>'md5Checksum' AND n.doc->>'orgId' = r.doc->>'orgId' AND n.id <> r.id AND n.doc->>'indexingStatus' = 'QUEUED'
                 AND coalesce((n.doc->>'isDeleted')::boolean, false) = false AND n.doc->>'refreshIntentId' IS NULL AND (r.doc->>'sizeInBytes' IS NULL OR n.doc->>'sizeInBytes' = r.doc->>'sizeInBytes')
-                WHERE r.org_id = $1 AND r.coll = 'records' AND r.id = $2 ORDER BY n.id LIMIT 1""", org, record_id, transaction=transaction)
+                __NARROW__
+                WHERE r.org_id = $1 AND r.coll = 'records' AND r.id = $2 ORDER BY n.id LIMIT 1""".replace("__NARROW__", "AND n.id = ANY($3::text[])" if ids is not None else ""), org, record_id, *([ids] if ids is not None else []),
+                                transaction=transaction)
             return _arango(d, "records") if d else None
         except Exception as e:
             if raise_on_error:

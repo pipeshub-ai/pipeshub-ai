@@ -137,6 +137,22 @@ class TestGetConfig:
         assert await unbounded.get_config("/settings", use_cache=True) == "flag-off"
 
     @pytest.mark.asyncio
+    @pytest.mark.parametrize("key", ["/services/platform/settings", "org-1/services/platform/settings"])
+    async def test_cached_labs_settings_are_read_again_after_a_minute_with_no_bound_asked(self, key: str) -> None:
+        """The chat path reads the Labs flags from the cache; a lost invalidation must not keep a flag flipped for ever."""
+        store = AsyncMock()
+        store.get_key = AsyncMock(side_effect=["flag-off", "flag-on"])
+        svc = _build_service(store)
+        clock = [0.0]
+
+        with patch("app.config.configuration_service.time.monotonic", side_effect=lambda: clock[0]):
+            assert await svc.get_config(key, use_cache=True) == "flag-off"
+            clock[0] = 59.0
+            assert await svc.get_config(key, use_cache=True) == "flag-off"
+            clock[0] = 61.0
+            assert await svc.get_config(key, use_cache=True) == "flag-on"
+
+    @pytest.mark.asyncio
     async def test_an_invalidation_drops_the_entry_at_once(self) -> None:
         store = AsyncMock()
         store.get_key = AsyncMock(side_effect=["old", "new"])
@@ -165,6 +181,38 @@ class TestGetConfig:
         result = await svc.get_config("/unknown/key", default="fallback")
 
         assert result == "fallback"
+
+    @pytest.mark.asyncio
+    async def test_an_absent_key_is_remembered_until_invalidated_or_a_minute_old(self) -> None:
+        """A cached read of a key no one set is not a store read every time; a write's invalidation drops it, and a
+        cache that never expires (this etcd service) trusts it for a minute."""
+        store = AsyncMock()
+        store.get_key = AsyncMock(side_effect=[None, None, "set", "set"])
+        svc = _build_service(store)
+        clock = [1000.0]
+
+        with patch("app.config.configuration_service.time.monotonic", side_effect=lambda: clock[0]):
+            assert await svc.get_config("/org/settings", default={}, use_cache=True) == {}
+            assert await svc.get_config("/org/settings", default={}, use_cache=True) == {}
+            assert store.get_key.await_count == 1
+            clock[0] += 61
+            assert await svc.get_config("/org/settings", default={}, use_cache=True) == {}
+            assert store.get_key.await_count == 2
+            svc.cache.pop("/org/settings")  # what a write's invalidation does
+            assert await svc.get_config("/org/settings", default={}, use_cache=True) == "set"
+            assert await svc.get_config("/org/settings", default={}, use_cache=True) == "set"
+            assert store.get_key.await_count == 3
+
+    @pytest.mark.asyncio
+    async def test_a_failed_cached_read_is_not_remembered_as_absent(self) -> None:
+        store = AsyncMock()
+        store.get_key = AsyncMock(side_effect=[ConnectionError("down"), "set"])
+        svc = _build_service(store)
+
+        assert await svc.get_config("/org/settings", default={}, use_cache=True) == {}
+        assert "/org/settings" not in svc.cache
+        assert await svc.get_config("/org/settings", default={}, use_cache=True) == "set"
+        assert store.get_key.await_count == 2
 
     @pytest.mark.asyncio
     async def test_store_exception_returns_default(self):
