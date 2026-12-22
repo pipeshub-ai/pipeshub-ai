@@ -1402,8 +1402,7 @@ export interface ConversationRepository {
 
   /**
    * A turn's terminal write: only the fields `patch` names, while the session is not deleted (and, with
-   * `leaseRunId`, while that run still holds its lease). False when nothing matched. A store that keeps no leases
-   * refuses a `leaseRunId`.
+   * `leaseRunId`, while that run still holds its lease). False when nothing matched.
    */
   patchTurnSession(
     id: string,

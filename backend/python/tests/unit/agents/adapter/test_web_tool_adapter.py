@@ -6,7 +6,7 @@ plain success/failure handling."""
 
 from __future__ import annotations
 
-from typing import Any
+from typing import TYPE_CHECKING, Any
 
 from langchain_core.tools import StructuredTool
 from pydantic import BaseModel
@@ -18,6 +18,9 @@ from app.agents.agent_loop.web_tool_adapter import (
 )
 from app.utils.chat_helpers import CitationRefMapper
 from tests.unit.agents.adapter.conftest import make_context
+
+if TYPE_CHECKING:
+    from app.agent_loop_lib.tools.base import ToolOutput
 
 
 class _WebSearchArgs(BaseModel):
@@ -252,7 +255,7 @@ class TestWebToolAdapterFailureReason:
     """The person reads why a web call failed, in fixed words, never the provider's or the site's text."""
 
     @staticmethod
-    async def _fail(tool: StructuredTool, name: str, **payload: Any) -> Any:
+    async def _fail(tool: StructuredTool, name: str) -> ToolOutput:
         context = make_context(tool_state={"citation_ref_mapper": CitationRefMapper()})
         return await WebToolAdapter(tool, "dynamic", name, context).execute(query="x")
 
