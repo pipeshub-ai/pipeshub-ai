@@ -705,6 +705,70 @@ class TestASiteFilterEntryThatNamesNoSite:
         assert [missing in n["message"] for n in site_notices(synced)] == [True, False, True]
 
 
+class TestARemovalTheStoreLeftUndone:
+    """The store's delete of a site or library leaves it stored: the run fails, and the next run removes it."""
+
+    @staticmethod
+    def refuse_once(db: Any, monkeypatch: pytest.MonkeyPatch, group_id: str) -> None:  # noqa: ANN401
+        delete = db.on_record_group_deleted
+        refused: set[str] = set()
+
+        async def flaky(external_group_id: str, connector_id: str, **kwargs: object) -> bool:
+            if external_group_id == group_id and group_id not in refused:
+                refused.add(group_id)
+                return False
+            return await delete(external_group_id, connector_id, **kwargs)
+
+        monkeypatch.setattr(db, "on_record_group_deleted", flaky)
+
+    async def test_a_site_the_filter_excludes(
+        self, synced: Any, api: Any, db: Any, monkeypatch: pytest.MonkeyPatch,  # noqa: ANN401
+    ) -> None:
+        delta_pages(api, {"d1": page([], delta_link=delta_url("d1"))})
+        set_filters(synced, site_ids=sites("in", SITE_ID))
+        self.refuse_once(db, monkeypatch, OPS_ID)
+
+        with pytest.raises(SharePointSyncIncomplete):
+            await synced.run_sync()
+        assert OPS_ID in db.record_groups
+
+        await synced.run_sync()
+
+        assert OPS_ID not in db.record_groups
+
+    async def test_a_site_gone_at_the_source(
+        self, synced: Any, api: Any, db: Any, monkeypatch: pytest.MonkeyPatch,  # noqa: ANN401
+    ) -> None:
+        delta_pages(api, {"d1": page([], delta_link=delta_url("d1"))})
+        api.on("GET", "/v1.0/sites", page([]))
+        api.on("GET", f"/v1.0/sites/{OPS_ID}", graph_error(404, "itemNotFound"))
+        self.refuse_once(db, monkeypatch, OPS_ID)
+
+        with pytest.raises(SharePointSyncIncomplete):
+            await synced.run_sync()
+        assert OPS_ID in db.record_groups
+
+        await synced.run_sync()
+
+        assert OPS_ID not in db.record_groups
+
+    async def test_a_library_gone_at_the_source(
+        self, synced: Any, api: Any, db: Any, monkeypatch: pytest.MonkeyPatch,  # noqa: ANN401
+    ) -> None:
+        delta_pages(api, {"d1": page([], delta_link=delta_url("d1"))})
+        api.on("GET", drive_path(OPS_ID), page([]))
+        api.on("GET", f"/v1.0/drives/{OPS_DRIVE}", graph_error(404, "itemNotFound"))
+        self.refuse_once(db, monkeypatch, OPS_DRIVE)
+
+        with pytest.raises(SharePointSyncIncomplete):
+            await synced.run_sync()
+        assert OPS_DRIVE in db.record_groups
+
+        await synced.run_sync()
+
+        assert OPS_DRIVE not in db.record_groups
+
+
 async def filter_applied_hours_ago(connector: Any, hours: float) -> None:  # noqa: ANN401
     at = int(datetime.now(timezone.utc).timestamp() * 1000 - hours * 3_600_000)
     await connector.drive_delta_sync_point.update_sync_point(

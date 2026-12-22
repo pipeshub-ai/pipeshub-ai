@@ -271,6 +271,82 @@ class TestARecordTheListingLeftOutThatCannotBeProbed:
         assert checkpoints.values_for(PERMISSION_RESCAN_SYNC_POINT_KEY)["at"] == before
 
 
+    async def test_a_file_not_read_again_keeps_the_next_runs_unconfirmed_until_it_is(
+        self, synced, api, checkpoints, monkeypatch: pytest.MonkeyPatch  # noqa: F811
+    ) -> None:
+        """With Graph reporting sharing changes, a run after a full listing reads delta only. A token saved past a
+        left-out file whose read failed would let that run confirm every permission without reading the file."""
+        monkeypatch.setattr(synced, "_report_missing_graph_permission", AsyncMock(return_value=False))
+        delta_pages(api, {
+            None: page([root_item(), file_item("i1", "plan.pdf"), file_item("i2", "budget.pdf")],
+                       delta_link=delta_url("d2")),
+            "d2": page([], delta_link=delta_url("d3")),
+        })
+        # Ops's changes, read by its token
+        api.on("GET", f"/v1.0/sites/{SITE_ID}/drives/{OPS_DRIVE}/root/delta", page([], delta_link=delta_url("o2", OPS_DRIVE)))
+        probe = f"/v1.0/drives/{DRIVE_ID}/items/i-old"
+        api.on("GET", probe, graph_error(503, "serviceNotAvailable"))
+        await synced._forget_library(SITE_ID, DRIVE_ID)  # this run lists the library in full
+        await confirmed_hours_ago(synced, 0.5)
+        before = checkpoints.values_for(PERMISSION_RESCAN_SYNC_POINT_KEY)["at"]
+
+        await synced.run_sync()
+        first = len(api.calls("GET", probe))
+        await synced.run_sync()
+
+        assert first and len(api.calls("GET", probe)) > first, "the second run reads the file again"
+        assert checkpoints.values_for(PERMISSION_RESCAN_SYNC_POINT_KEY)["at"] == before
+
+
+class TestAReindexAppliesWhatItReads:
+    """A reindex writes a file's or a page's permissions as the sync does: replaced, never only added to. Past the
+    bound one it cannot read loses its access; inside the bound it keeps what is stored."""
+
+    @pytest.mark.parametrize(("hours", "withdrawn"), [(1.5, False), (2.5, True)])
+    async def test_an_unchanged_file_whose_permissions_cannot_be_read(
+        self, synced, db, monkeypatch: pytest.MonkeyPatch, hours: float, withdrawn: bool
+    ) -> None:
+        assert db.inherit_edges["i1"] is True
+        await confirmed_hours_ago(synced, hours)
+        monkeypatch.setattr(synced, "_drive_item_access", AsyncMock(return_value=None))
+
+        await synced.reindex_records([db.records["i1"]])
+
+        assert db.inherit_edges["i1"] is not withdrawn
+        assert any(r.external_record_id == "i1" for r, _ in db.permission_updates) is withdrawn
+
+    async def test_an_edited_file_has_its_grants_replaced(
+        self, synced, api, db, monkeypatch: pytest.MonkeyPatch  # noqa: F811
+    ) -> None:
+        """The reindex's own write (on_new_records) only adds grants, so one revoked at the source would stay."""
+        api.on("GET", f"/v1.0/drives/{DRIVE_ID}/items/i1", file_item("i1", "plan.pdf", etag="e2", xor="h2"))
+        await confirmed_hours_ago(synced, 2.5)
+        monkeypatch.setattr(synced, "_drive_item_access", AsyncMock(return_value=None))
+        db.permission_updates.clear()
+
+        await synced.reindex_records([db.records["i1"]])
+
+        assert [(r.external_record_id, r.inherit_permissions, grants) for r, grants in db.permission_updates] == [
+            ("i1", False, [])
+        ]
+
+    @pytest.mark.parametrize(("hours", "withdrawn"), [(1.5, False), (2.5, True)])
+    async def test_an_edited_page_whose_permissions_cannot_be_read(
+        self, synced, api, db, monkeypatch: pytest.MonkeyPatch, hours: float, withdrawn: bool  # noqa: F811
+    ) -> None:
+        api.on("GET", f"{PAGES}/pg1", site_page("pg1", "Home", etag="pe2"))
+        await confirmed_hours_ago(synced, hours)
+        monkeypatch.setattr(synced, "_get_page_access", AsyncMock(return_value=None))
+        monkeypatch.setattr(synced, "_get_page_permissions", AsyncMock(return_value=[]))
+        db.permission_updates.clear()
+
+        await synced.reindex_records([db.records["pg1"]])
+
+        assert [(r.external_record_id, r.inherit_permissions) for r, _ in db.permission_updates] == (
+            [("pg1", False)] if withdrawn else []
+        )
+
+
 class TestAReindexJudgesFreshnessItself:
     @pytest.mark.parametrize(("hours", "left_over", "stale"), [(0.5, True, False), (2.5, False, True)])
     async def test_it_reads_the_stored_confirmation_not_the_last_run_s_flag(
