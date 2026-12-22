@@ -120,9 +120,10 @@ done < <(compose_download_files "$DEST/docker-compose.yml")
 installer_download_files() { # args: the installer -> the scripts it runs beside it, one per line
   grep -oE '/scripts/[A-Za-z0-9_.-]+\.sh' "$1" | sed 's|^/||' | sort -u
 }
-# Every released copy of each helper, as "path sha256" (append a line when a helper changes; never remove one, since an
-# older release's installer downloads its own copy). The installer runs a helper (the model download checks the
-# model's checksum), so a downloaded helper that is none of these is never made executable or run.
+# Every copy of each helper that a release or an earlier main commit shipped, as "path sha256" (append a line when a
+# helper changes; never remove one, since an installer from that release or commit, PIPESHUB_REF included, downloads
+# its own copy). The installer runs a helper (the model download checks the model's checksum), so a downloaded helper
+# that is none of these is never made executable or run.
 HELPER_SHA256S="
 scripts/local-ai-model.sh 6a060f21fb1b9a6b47a41f0010b06a099b0c7fe66eef74cce219b8bdcd713b82
 scripts/local-ai-model.sh 43658905de27380bf9055a63adbee996f2f0848169c6e9fffe03cd347258fd23
