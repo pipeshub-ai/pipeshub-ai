@@ -1581,7 +1581,7 @@ class TestOtherOrgsHoldPoints:
 
 class TestPostIndexResyncFailure:
     """A resync that cannot run asks the per-connector backfill to walk the record's connector again, once: not for a store
-    outage (one WARNING per record with no traceback, and the stale marker is what is redone), not while a walk is already
+    outage (one WARNING per record with no traceback, and one queued sync of that virtual record), not while a walk is already
     pending, and not for a connector the backfill gave up on. Anything else stays an ERROR."""
 
     def _vectorstore(self, vdb: MagicMock, app: dict | None = None) -> "tuple[VectorStore, AsyncMock]":
@@ -1628,6 +1628,83 @@ class TestPostIndexResyncFailure:
         assert lines[0].exc_info is None and not getattr(lines[0], "exc_text", None)
         assert lines[0].virtual_record_id == "vr-1" and lines[0].record_id == "rec-1"
         gp.update_node.assert_not_awaited()
+
+    @staticmethod
+    def _bind_publisher(monkeypatch: pytest.MonkeyPatch, send_event: AsyncMock) -> None:
+        import asyncio
+
+        from app.modules.pipeline.publisher import DeferredPublisher
+        from app.modules.transformers.vectorstore import VectorStore
+
+        publisher = DeferredPublisher()
+        publisher.bind(MagicMock(send_event=send_event), asyncio.get_running_loop())
+        monkeypatch.setattr(VectorStore, "membership_sync_publisher", publisher)
+
+    @pytest.mark.asyncio
+    async def test_a_store_outage_queues_one_sync_of_the_virtual_record(self, monkeypatch: pytest.MonkeyPatch) -> None:
+        from app.services.vector_db.filters import org_for_filter
+
+        send_event = AsyncMock(return_value=True)
+        self._bind_publisher(monkeypatch, send_event)
+        vdb = AsyncMock()
+        vdb.set_payload = AsyncMock(side_effect=TimeoutError("Deadline Exceeded"))
+        vs, gp = self._vectorstore(vdb)
+
+        await vs._resync_membership_after_write("vr-1", "rec-1")
+
+        send_event.assert_awaited_once_with(
+            "record-events", "syncVectorMembership",
+            {"virtualRecordId": "vr-1", "orgId": org_for_filter(), "connectorId": "c1"}, "vr-1",
+        )
+        gp.update_node.assert_not_awaited()
+
+    @pytest.mark.asyncio
+    async def test_a_graph_outage_still_queues_the_sync_without_a_connector(self, monkeypatch: pytest.MonkeyPatch) -> None:
+        send_event = AsyncMock(return_value=True)
+        self._bind_publisher(monkeypatch, send_event)
+        vs, gp = self._vectorstore(AsyncMock())
+        gp.get_records_by_virtual_record_id = AsyncMock(side_effect=TimeoutError("graph"))
+        gp.get_document = AsyncMock(side_effect=TimeoutError("graph"))
+
+        await vs._resync_membership_after_write("vr-1", "rec-1")
+
+        send_event.assert_awaited_once()
+        assert send_event.await_args.args[2]["virtualRecordId"] == "vr-1"
+        assert send_event.await_args.args[2]["connectorId"] is None
+
+    @pytest.mark.asyncio
+    async def test_a_failure_that_is_not_an_outage_queues_no_sync(self, monkeypatch: pytest.MonkeyPatch) -> None:
+        send_event = AsyncMock(return_value=True)
+        self._bind_publisher(monkeypatch, send_event)
+        vdb = AsyncMock()
+        vdb.set_payload = AsyncMock(side_effect=ValueError("bad payload"))
+        vs, _gp = self._vectorstore(vdb)
+
+        await vs._resync_membership_after_write("vr-1", "rec-1")
+
+        send_event.assert_not_awaited()
+
+    @pytest.mark.asyncio
+    @pytest.mark.parametrize(
+        "send_event",
+        [AsyncMock(side_effect=ConnectionError("broker down")), AsyncMock(return_value=False)],
+        ids=["the broker is down", "the broker refused it"],
+    )
+    async def test_a_sync_that_cannot_be_queued_is_an_error_and_does_not_fail_the_index(
+        self, monkeypatch: pytest.MonkeyPatch, caplog: pytest.LogCaptureFixture, send_event: AsyncMock
+    ) -> None:
+        import logging
+
+        self._bind_publisher(monkeypatch, send_event)
+        vdb = AsyncMock()
+        vdb.set_payload = AsyncMock(side_effect=TimeoutError("Deadline Exceeded"))
+        vs, _gp = self._vectorstore(vdb)
+
+        with caplog.at_level(logging.DEBUG, logger="test.resync"):
+            await vs._resync_membership_after_write("vr-1", "rec-1")
+
+        errors = [r for r in caplog.records if r.levelno == logging.ERROR]
+        assert [r.getMessage() for r in errors] == ["membership.sync_queue_failed"]
 
     @pytest.mark.asyncio
     async def test_any_other_failure_stays_an_error_and_also_asks_for_a_repair(self, caplog: pytest.LogCaptureFixture) -> None:
