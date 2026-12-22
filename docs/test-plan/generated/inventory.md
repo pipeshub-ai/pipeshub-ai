@@ -1715,6 +1715,7 @@ Globs in the component map that match nothing. A test glob here names a planned 
 - `backend/nodejs/apps/tests/modules/agent-harness/memory-ranking.test.ts` unit
 - `backend/nodejs/apps/tests/modules/agent-harness/memory-routes.test.ts` unit
 - `backend/nodejs/apps/tests/modules/agent-harness/memory-service.test.ts` unit
+- `backend/nodejs/apps/tests/modules/agent-harness/memory-store-standalone.mongo.itest.ts` integration
 - `backend/nodejs/apps/tests/modules/agent-harness/memory-store.mongo.itest.ts` integration
 - `backend/nodejs/apps/tests/modules/agent-harness/memory-store.pg.itest.ts` integration
 - `backend/nodejs/apps/tests/modules/agent-harness/memory-store.test.ts` unit

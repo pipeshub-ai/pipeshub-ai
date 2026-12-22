@@ -3612,7 +3612,9 @@
    "ttlMs": "number"
   },
   "AgentHarnessMemoryStore": {
-   "class": "MongoMemoryStore"
+   "class": "MongoMemoryStore",
+   "repairAfterMs": "number",
+   "transactions": "boolean"
   },
   "AgentHarnessNextRuns": {
    "class": "NextRunService",

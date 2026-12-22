@@ -179,6 +179,17 @@ The worker's `NodeMemorySource.forget` calls it with the interaction id and dige
   `unbury(…, {buriedBy})` close it at the cause. A set, not the last memory: two memories of one fact deleted at once
   would otherwise let an acceptance of the first lift the tombstone after the second's bury replaced its name. A
   delete is also conditional on the content it read (`MemoryStore.delete(…, {content})`), for every delete path.
+- **A rejection that loses to an acceptance takes back only its own mark** (#8284). It lifted the whole tombstone, so
+  a delete of the same fact from another memory, even one made after the acceptance, came back unburied.
+  `MemoryStore.withdrawBury` removes only that memory from `memoryIds` and lifts the tombstone once it names none.
+- **Corrections on a standalone MongoDB** (#8284). Accepting a correction retires the memory it replaces in the same
+  transaction. A supported install may run MongoDB standalone (`REPLICA_SET_AVAILABLE=false`: an external standalone
+  server on Compose, `mongodb.architecture=standalone` on Helm), and the memory routes do not check for a replica set,
+  so `MongoMemoryStore` takes the move in steps there (`correctInSteps`). The replaced memory moves first, stamped
+  `retiringSince`. Then the correction moves, only while it is as read, and a loss puts the memory back. Then the stamp
+  goes. A crash in between leaves the memory hidden behind its correction, never current beside an accepted one, and a
+  read after `REPAIR_AFTER_MS` finishes or undoes the move. A correction deleted before it was accepted gives back what
+  it hid. `memory-store-standalone.mongo.itest.ts` holds the contract, the races and the crashes on this path.
 - **The end-to-end case** runs in the journey runner (`memory.forget`), not as a Playwright harness spec: the runner
   drives the decisions through the same routes the chat uses and reads the person's memories back, which is what the
   case asserts.

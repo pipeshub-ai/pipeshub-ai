@@ -8181,6 +8181,11 @@
      "markers": []
     },
     {
+     "path": "backend/nodejs/apps/tests/modules/agent-harness/memory-store-standalone.mongo.itest.ts",
+     "level": "integration",
+     "markers": []
+    },
+    {
      "path": "backend/nodejs/apps/tests/modules/agent-harness/memory-store.mongo.itest.ts",
      "level": "integration",
      "markers": []
