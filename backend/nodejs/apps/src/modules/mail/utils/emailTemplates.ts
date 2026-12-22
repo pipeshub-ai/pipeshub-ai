@@ -3,8 +3,12 @@ import Handlebars from 'handlebars';
 import fs from 'fs';
 import { getBrandConfig } from '../../../libs/branding';
 const cwd = process.cwd();
-export const loadTemplate = (path: string): string => fs.readFileSync(`${cwd}/${path}`, 'utf8');
+export const loadTemplate = (path: string): string =>
+  fs.readFileSync(`${cwd}/${path}`, 'utf8');
 
+const notificationTemplate = loadTemplate(
+  'src/modules/mail/views/layouts/notification/notification.hbs',
+);
 const loginTemplate = loadTemplate(
   'src/modules/mail/views/layouts/user/login.hbs',
 );
@@ -66,10 +70,12 @@ const footerTemplate = loadTemplate(
   'src/modules/mail/views/partials/footer.hbs',
 );
 const headTemplate = loadTemplate('src/modules/mail/views/partials/head.hbs');
-const taskTableTemplate = loadTemplate('src/modules/mail/views/partials/taskTable.hbs');
+const taskTableTemplate = loadTemplate(
+  'src/modules/mail/views/partials/taskTable.hbs',
+);
 
 Handlebars.registerHelper(
-  "checkIfLengthLT5",
+  'checkIfLengthLT5',
   function (this: any, str: string | null, options: Handlebars.HelperOptions) {
     if (!str) {
       return options.inverse(this);
@@ -79,11 +85,11 @@ Handlebars.registerHelper(
     } else {
       return options.inverse(this);
     }
-  }
+  },
 );
 
 Handlebars.registerHelper(
-  "checkIfLengthGTE5",
+  'checkIfLengthGTE5',
   function (this: any, str: string | null, options: Handlebars.HelperOptions) {
     if (!str) {
       return options.fn(this);
@@ -93,14 +99,13 @@ Handlebars.registerHelper(
     } else {
       return options.inverse(this);
     }
-  }
+  },
 );
 
 Handlebars.registerPartial('header', headerTemplate);
 Handlebars.registerPartial('footer', footerTemplate);
 Handlebars.registerPartial('head', headTemplate);
 Handlebars.registerPartial('tasktable', taskTableTemplate);
-
 
 // Every brand field is template data, so a build's own partials can use more of them.
 // A field the caller set explicitly wins over the brand default.
@@ -110,7 +115,10 @@ function withBrand(
   return { ...getBrandConfig(), ...templateData };
 }
 
-export const compileTemplate = (template: string, templateData:Record<string,any>): string => {
+export const compileTemplate = (
+  template: string,
+  templateData: Record<string, any>,
+): string => {
   if (!templateData) {
     throw new Error(`Invalid templateData ${JSON.stringify(templateData)}`);
   }
@@ -118,10 +126,16 @@ export const compileTemplate = (template: string, templateData:Record<string,any
   return compiledTemplate(addStyling(withBrand(templateData)));
 };
 
-export const loginWithOTPRequest = (templateData: Record<string,any>): string => compileTemplate(loginTemplate, templateData);
-export const suspiciousLoginAttempt = (templateData: Record<string,any>): string => compileTemplate(suspiciousLoginTemplate, templateData);
-export const resetPassword = (templateData: Record<string,any>): string => compileTemplate(resetPasswordTemplate, templateData);
-export const resetEmail = (templateData: Record<string,any>): string => compileTemplate(resetEmailTemplate, templateData);
+export const loginWithOTPRequest = (
+  templateData: Record<string, any>,
+): string => compileTemplate(loginTemplate, templateData);
+export const suspiciousLoginAttempt = (
+  templateData: Record<string, any>,
+): string => compileTemplate(suspiciousLoginTemplate, templateData);
+export const resetPassword = (templateData: Record<string, any>): string =>
+  compileTemplate(resetPasswordTemplate, templateData);
+export const resetEmail = (templateData: Record<string, any>): string =>
+  compileTemplate(resetEmailTemplate, templateData);
 // A security notice must still go out to a person who never set a name, or
 // whose org has no name on file: the template greets them generically and
 // leaves the org out. Only the new address is essential to the notice.
@@ -251,3 +265,7 @@ export const feedbackReceived = (
 ): string => compileTemplate(feedbackReceivedTemplate, templateData);
 export const feedbackCopy = (templateData: Record<string, unknown>): string =>
   compileTemplate(feedbackCopyTemplate, templateData);
+/** The one layout every registry notification mail uses: a title, a message and an optional button. */
+// eslint-disable-next-line @typescript-eslint/no-explicit-any -- same data type as every template here
+export const notification = (templateData: Record<string, any>): string =>
+  compileTemplate(notificationTemplate, templateData);

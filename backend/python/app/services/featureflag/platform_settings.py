@@ -60,12 +60,17 @@ UNLISTED_FLAG_DEFAULTS: dict[str, bool] = {
 
 
 def platform_flag_default(flag_name: str) -> bool:
-    """A Labs flag's release default (``PLATFORM_FLAG_DEFAULTS``); a flag the table does not list is a
-    ``KeyError``: every reader takes its default from the one table, never from a literal of its own (UX2)."""
+    """A Labs flag's release default (``PLATFORM_FLAG_DEFAULTS``, then the flags this build adds through
+    ``extra_platform_flag_defaults`` in ``app/edition.py``); a flag no table lists is a ``KeyError``: every reader
+    takes its default from these tables, never from a literal of its own (UX2)."""
+    from app import edition
+
     name = str(flag_name).upper()
     if name in UNLISTED_FLAG_DEFAULTS:
         return UNLISTED_FLAG_DEFAULTS[name]
-    return PLATFORM_FLAG_DEFAULTS[name]
+    if name in PLATFORM_FLAG_DEFAULTS:
+        return PLATFORM_FLAG_DEFAULTS[name]
+    return edition.extra_platform_flag_defaults()[name]
 
 
 async def read_platform_feature_flag(
@@ -143,14 +148,15 @@ async def read_platform_feature_flags(
         if raise_on_error and error_class.retry_later(e):
             raise
         fallback = {name: False if fail_closed or name in closed_on_failure else default for name, default in defaults.items()}
-        logger.error(
-            "Failed to read %s for feature flags %s; using %s: %s",
-            PLATFORM_SETTINGS_KEY,
-            ", ".join(defaults),
-            fallback,
-            e,
-            exc_info=True,
-        )
+        fields = {"flags": ",".join(defaults), "fallback": ",".join(f"{k}={v}" for k, v in fallback.items())}
+        if error_class.logged_level(e) is not None:
+            # The store read already logged it at its level, with the text: this line says what stood in, at WARNING
+            # (log_failure would drop it to DEBUG as already logged).
+            log_event(logger, "feature_flags.read_failed", level=logging.WARNING, outcome="failure",
+                      error_class=error_class.classify_error(e), error_type=type(e).__name__, **fields)
+            return fallback
+        # The defaults stand in: a store outage is a WARNING, anything else (a bug) an ERROR with its stack.
+        error_class.log_failure(logger, "feature_flags.read_failed", e, **fields)
         return fallback
 
 

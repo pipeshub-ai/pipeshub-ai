@@ -230,6 +230,33 @@ class TestUnshare:
         assert graph.edges[("key-owner", ARTIFACT_ID)]["role"] == "OWNER"
 
     @pytest.mark.asyncio
+    async def test_only_readers_who_lose_access_are_told(self) -> None:
+        graph = FakeGraph(
+            edges={
+                ("key-bob", ARTIFACT_ID): {"role": "READER", "grantedVia": ARTIFACT_SHARE_GRANT},
+                ("key-carol", ARTIFACT_ID): {"role": "READER", "grantedVia": ARTIFACT_SHARE_GRANT, "chatGranted": True},
+            }
+        )
+        notifications = AsyncMock()
+
+        await _service(graph, notifications).unshare(_actor(), ARTIFACT_ID, ["bob", "carol", "owner"])
+
+        kwargs = notifications.publish_notification.await_args.kwargs
+        assert kwargs["type"] is NotificationType.ARTIFACT_UNSHARED
+        assert kwargs["recipient_user_ids"] == ["bob"]
+        assert kwargs["message"] == "report.pdf"
+        assert kwargs.get("redirect_link") is None
+
+    @pytest.mark.asyncio
+    async def test_unsharing_someone_without_a_direct_share_tells_no_one(self) -> None:
+        graph = FakeGraph(edges={("key-carol", ARTIFACT_ID): {"role": "READER"}})
+        notifications = AsyncMock()
+
+        await _service(graph, notifications).unshare(_actor(), ARTIFACT_ID, ["carol", "bob"])
+
+        notifications.publish_notification.assert_not_awaited()
+
+    @pytest.mark.asyncio
     async def test_a_reader_cannot_unshare(self) -> None:
         graph = FakeGraph(edges={("key-bob", ARTIFACT_ID): {"role": "READER", "grantedVia": ARTIFACT_SHARE_GRANT}})
         with pytest.raises(AccessDeniedError):

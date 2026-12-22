@@ -17,6 +17,11 @@ from typing import TYPE_CHECKING, Any, TypeVar
 
 from app.core.org_context import spawn_detached
 from app.services.resource_governor import shape_scan
+from app.services.resource_governor.committed_memory import (
+    CommittedMemory,
+    ReservationLedger,
+    committed_declared_gb,
+)
 from app.services.resource_governor.container_link import auto_inputs as _auto_inputs
 from app.services.resource_governor.download_ahead import (
     HEAVY_DOWNLOAD_AHEAD,
@@ -53,6 +58,7 @@ from app.services.resource_governor.models import (
     ResourceSnapshot,
     merge_cooldown_causes,
 )
+from app.services.resource_governor.pod_memory import ProbeMemoryView
 from app.services.resource_governor.policy import (
     CPU_BRAKE_PRESSURE_AVG10,
     CPU_BRAKE_THROTTLED_RATIO,
@@ -118,7 +124,7 @@ from app.services.resource_governor.yield_signal import YieldState
 
 if TYPE_CHECKING:
     import logging
-    from collections.abc import Awaitable, Callable, Iterator
+    from collections.abc import Awaitable, Callable, Iterator, Mapping
     from collections.abc import Set as AbstractSet
     from pathlib import Path
 
@@ -283,9 +289,12 @@ class ResourceGovernor:
         self._shared_bound: dict[Pool, int] = {}  # per index pool: the limit the shared ramp last gave this process (auto profile only)
         self._policy_read: PolicyRead | None = None
         self._incident_pending = False
+        # What admitted records are still to add to the reading: every gate reserves into it, the record tick reads it.
+        self._committed: CommittedMemory = ReservationLedger(committed_declared_gb(), worker_count=self._worker_count)
+        self._committed.observe(initial_snapshot, self._clock())  # what the cgroup holds before any record of this process, and the room admission starts from
         if record_sources is not None:
             warm = self._start_limits
-            self._record = RecordTick(record_sources, memory=record_memory, configs={
+            self._record = RecordTick(record_sources, memory=record_memory, committed=self._committed, configs={
                 pool: PoolConfig(
                     initial=warm.get(pool),
                     floor=pressure_floor(pool, ceiling_for(pool, self._ceilings), self._worker_count),
@@ -328,6 +337,8 @@ class ResourceGovernor:
         # Threads waiting on the shared heavy-parse slots (slot_wait()).
         self._slot_waiting = 0
         self._slot_wait_lock = threading.Lock()
+        # Readers of how long the oldest queued event has waited (see ``add_waiting_source``).
+        self._waiting_sources: list[Callable[[], Mapping[str, Any]]] = []
 
         # Records too big for the count limits reserve their memory here.
         self.memory_budget = MemoryBudget()
@@ -445,6 +456,8 @@ class ResourceGovernor:
                 rate_limiter=self._rate_limiters.get(pool),
                 clock=self._clock,
                 warm_start=self._warm_start(pool),
+                committed=self._committed,
+                floor=pressure_floor(pool, ceiling_for(pool, self._ceilings), self._worker_count) if pool in RECORD_POOLS else 0,
             )
             self._gates[pool] = created
             return created
@@ -525,6 +538,28 @@ class ResourceGovernor:
             with self._slot_wait_lock:
                 self._slot_waiting -= 1
 
+    def add_waiting_source(self, source: Callable[[], Mapping[str, Any]]) -> None:
+        """Register a reader of how long the oldest event this process owes work on has waited.
+
+        ``source`` returns ``{"oldest_not_started_s": seconds or None, ...}`` and must not block: it
+        is called from ``stats()``, which the health endpoint and the load signal read. Read-only:
+        nothing here changes a limit or an admission.
+        """
+        if source not in self._waiting_sources:
+            self._waiting_sources.append(source)
+
+    def _waiting_stats(self) -> dict[str, Any]:
+        """The ``waiting`` block of ``stats()``: the oldest of every source's age. Empty with no source."""
+        oldest: float | None = None
+        for source in list(self._waiting_sources):
+            try:
+                age = source().get("oldest_not_started_s")
+            except Exception:
+                continue  # a reader that fails shows nothing; it cannot fail the health read
+            if isinstance(age, (int, float)) and not isinstance(age, bool) and (oldest is None or age > oldest):
+                oldest = float(age)
+        return {"oldest_not_started_s": oldest}
+
     @property
     def heavy_working_set(self) -> HeavyWorkingSet:
         """The working set a heavy permit assumes as of the last sample, and where it came from."""
@@ -599,7 +634,7 @@ class ResourceGovernor:
                                 log_failure,  # imported here: the lane child processes import this module and must print nothing
                             )
 
-                            log_failure(self._logger, "governor.startup_look", exc, note="keeping previous limits")
+                            log_failure(self._logger, "governor.startup_look", exc, include_error_text=False, note="keeping previous limits")
                     delay /= STARTUP_BRAKE_STEPS + 1
                 first = False
                 await self._sleep(delay)
@@ -759,11 +794,14 @@ class ResourceGovernor:
         )
 
     def _note_idle(self, snapshot: ResourceSnapshot) -> None:
-        used = snapshot.mem_working_set_raw_bytes
-        if used is None:
-            used = snapshot.mem_working_set_bytes
+        # Not the host's shortfall: a record refused against an idle figure that held it would be refused for good.
+        used = snapshot.mem_own_bytes
         if used is not None and (self._idle_bytes is None or used < self._idle_bytes):
             self._idle_bytes = used
+
+    def memory_view(self) -> ProbeMemoryView:
+        """The probe this governor samples, as the pod memory guard's view of the cgroup."""
+        return ProbeMemoryView(self._probe)
 
     def refusal_memory(self) -> tuple[int, int] | None:
         """``(limit, idle)`` in bytes for refusing a record no installation of this size can parse: the cgroup's
@@ -774,6 +812,14 @@ class ResourceGovernor:
         if not limit or limit <= 0 or self._idle_bytes is None:
             return None
         return int(limit), int(self._idle_bytes)
+
+    def _observe_committed(self, snapshot: ResourceSnapshot, now: float) -> None:
+        """Hand the ledger a reading, and wake the gates: it may have opened room for a record the ledger refused."""
+        self._committed.observe(snapshot, now)
+        with self._gates_lock:
+            gates = list(self._gates.values())
+        for gate in gates:
+            gate.wake()
 
     async def _startup_brake_once(self) -> None:
         """One look before the first full sample: shrink by the memory rules alone (``policy.startup_brake``).
@@ -788,6 +834,7 @@ class ResourceGovernor:
         # A peek commits nothing (no CPU counter, no baseline calibration): the first full sample reads exactly what it would have without the looks.
         peek = getattr(self._probe, "peek", None) or self._probe.snapshot
         snapshot = await asyncio.to_thread(peek)
+        self._observe_committed(snapshot, now)
         changed: list[tuple[Pool, int, int]] = []
         with self._state_lock:
             current = self._registry.snapshot()
@@ -811,6 +858,7 @@ class ResourceGovernor:
         snapshot = await asyncio.to_thread(self._probe.snapshot)
         self.memory_budget.limit = free_memory_share_bytes(snapshot, self._worker_count)
         self._note_idle(snapshot)
+        self._observe_committed(snapshot, now)
         lanes = self._lanes
         if lanes is not None:
             try:
@@ -1301,6 +1349,7 @@ class ResourceGovernor:
             },
             **({"capacity": self._container.stats()} if self._container is not None else {}),
             "records": self._record_stats(),
+            **({"waiting": self._waiting_stats()} if self._waiting_sources else {}),
         }
 
     def _record_stats(self) -> dict[str, Any]:

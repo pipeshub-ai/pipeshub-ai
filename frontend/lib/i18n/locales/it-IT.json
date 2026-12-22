@@ -30,6 +30,12 @@
       "newPasswordPlaceholder": "Inserisci la nuova password",
       "confirmPasswordLabel": "Conferma password*",
       "confirmPasswordPlaceholder": "Conferma la password"
+    },
+    "join": {
+      "title": "Unisciti al tuo team",
+      "subtitle": "Scegli una password per completare la configurazione del tuo account.",
+      "doneTitle": "Ci sei",
+      "doneBody": "Il tuo account è pronto. Accedi e chiedi quello che vuoi: le risposte arrivano con le loro fonti, tra ciò a cui hai già accesso."
     }
   },
   "agents": {
@@ -434,8 +440,7 @@
     "inboxUnread": "Posta in arrivo, {{count}} non letti",
     "inboxTooltip": "Posta in arrivo: cosa è successo e cosa richiede la tua attenzione",
     "home": "Home",
-    "needsYou": "Richiede te",
-    "jobs": "Job",
+    "tasks": "Attività",
     "jobsWorkingAria_one": "{{count}} job in corso",
     "jobsWorkingAria_other": "{{count}} job in corso",
     "jobsWorkingAria_many": "{{count}} job in corso"
@@ -517,7 +522,8 @@
       "titleAgent": "{{name}} ha condiviso una chat con un agente con te",
       "body": "Ora puoi aprire \"{{chat}}\".",
       "bodyNoTitle": "Ora puoi aprirla da \"{{place}}\".",
-      "someone": "Un collega"
+      "someone": "Un collega",
+      "open": "Apri chat"
     },
     "loadFailed": "Impossibile caricare le notifiche",
     "updateFailed": "Impossibile aggiornare la notifica",
@@ -601,7 +607,11 @@
     "sortDescending": "Decrescente",
     "otherMembers": "Altri membri",
     "otherMembersNote": "Non ci sono contributi recenti di queste persone nei contenuti a cui puoi accedere qui.",
-    "authorsMore": "Sono mostrate le prime {{count}} persone. Digita un nome per trovarne altre."
+    "authorsMore": "Sono mostrate le prime {{count}} persone. Digita un nome per trovarne altre.",
+    "modifier": "Ultima modifica di",
+    "modifiers": "Ultimi editor",
+    "modifiersNone": "Nessuna persona che ha modificato per ultima corrisponde. Digita più del nome.",
+    "modifiersLimit": "Puoi filtrare per al massimo {{max}} persone. Vengono usate solo le prime {{max}}."
   },
   "form": {
     "leaveBlankToKeep": "Lascia vuoto per mantenere il valore esistente.",
@@ -793,7 +803,8 @@
     "redo": "Ripeti",
     "discard": "Scarta",
     "showDetails": "Mostra dettagli",
-    "clearAll": "Cancella tutto"
+    "clearAll": "Cancella tutto",
+    "discardChanges": "Scarta modifiche"
   },
   "units": {
     "bytes": "Byte",
@@ -890,6 +901,7 @@
     "emptyCollection": "Questa raccolta è vuota",
     "addFirstItem": "Aggiungi il primo elemento per iniziare",
     "folderEmpty": "Questa cartella è vuota",
+    "emptyPageMore": "Nessun elemento in questa pagina. Potrebbero essercene altri.",
     "itemStats": "Hai {{collections}} raccolte e {{files}} file in questa cartella della raccolta",
     "searchPlaceholder": "es.: Documenti vendite",
     "searchMinChars": "Per la ricerca servono almeno 2 caratteri",
@@ -899,6 +911,7 @@
     "noRecords": "Nessun record trovato",
     "collectionsLoadFailed": "Non è stato possibile caricare le tue raccolte. Controlla la connessione, poi seleziona {{action}}.",
     "searchEmptyHint": "Non è stato trovato ciò che stai cercando. Prova a cercare qualcos'altro.",
+    "filtersUnread": "Alcuni filtri non si sono potuti ancora verificare. Questo elenco si carica non appena è possibile, oppure cancella i filtri per vedere tutto.",
     "adjustFiltersHint": "Seleziona un'origine diversa o modifica i filtri",
     "addFromCollectionsHint": "Puoi aggiungere i file o le cartelle aziendali dalle Raccolte",
     "addFilesHint": "Aggiungi i tuoi file o cartelle",
@@ -983,7 +996,9 @@
     "uploadExtrasNotice": "Indicizza prima questi file",
     "uploadExtrasNoticeEnterprise": "La scelta dei caricamenti da indicizzare per primi fa parte dell'Enterprise Edition.",
     "replaceFileWrongType": "Scegli un file .{{extension}} per sostituire questo.",
-    "authorFilterEmptyHint": "Nessun contenuto degli autori scelti corrisponde a questi filtri. Scegli altri autori o cancella i filtri."
+    "authorFilterEmptyHint": "Nessun contenuto degli autori scelti corrisponde a questi filtri. Scegli altri autori o cancella i filtri.",
+    "modifierFilterEmptyHint": "Nessun contenuto modificato per ultimo dalle persone scelte corrisponde a questi filtri. Scegli altre persone o cancella i filtri.",
+    "peopleFilterEmptyHint": "Nessun contenuto corrisponde insieme a questi autori e a questi ultimi editor. Cambia la scelta o cancella i filtri."
   },
   "connectorTypes": {
     "slack": "Slack",
@@ -2341,7 +2356,7 @@
       "buttonWithCount_one": "Filtri, {{count}} impostato",
       "buttonWithCount_other": "Filtri, {{count}} impostati",
       "buttonWithCount_many": "Filtri, {{count}} impostati",
-      "tooltip": "Filtri: rispondi solo in base agli autori che scegli",
+      "tooltip": "Filtri: rispondi solo in base alle persone e alle date che scegli",
       "title": "Rispondi solo in base a",
       "helper": "Si applica alla tua prossima domanda e resta finché non lo rimuovi.",
       "author": "Autore",
@@ -2356,24 +2371,47 @@
       "setCount_other": "{{count}} impostati",
       "setCount_many": "{{count}} impostati",
       "peopleMinChars": "Digita almeno 2 lettere per trovare persone.",
-      "peopleNone": "Nessun autore corrispondente",
-      "peopleError": "Impossibile caricare le persone. Riprova.",
+      "peopleNone": "Nessuna persona corrisponde. Scrivi più del nome.",
+      "peopleTypeMore": "Nessuna persona corrisponde. Scrivi almeno 3 lettere per cercare una parte del nome.",
+      "peopleError": "Impossibile caricare le persone.",
       "unnamedPerson": "Persona senza nome",
       "otherPeople": "Persone",
-      "peopleLimit_one": "Puoi scegliere al massimo {{count}} autore.",
-      "peopleLimit_other": "Puoi scegliere al massimo {{count}} autori.",
-      "peopleLimit_many": "Puoi scegliere al massimo {{count}} autori.",
       "searchPeople": "Cerca persone",
       "groupPeople": "Persone",
       "cleared": "Filtri cancellati",
-      "clearedDescription": "La tua prossima domanda non è più limitata per autore.",
+      "clearedDescription": "La tua prossima domanda non è più limitata per persona o data.",
       "removeChip": "Rimuovi {{name}}",
       "selectedCount_one": "{{count}} selezionato",
       "selectedCount_other": "{{count}} selezionati",
       "selectedCount_many": "{{count}} selezionati",
       "groupOtherMembers": "Altri membri",
       "otherMembersNote": "Non ci sono contributi recenti di queste persone nei contenuti a cui puoi accedere qui.",
-      "peopleMore": "Sono mostrate le prime {{count}} persone. Digita un nome per trovarne altre."
+      "peopleMore": "Sono mostrate le prime {{count}} persone. Digita un nome per trovarne altre.",
+      "dateCreated": "Data di creazione",
+      "dateModified": "Ultimo aggiornamento",
+      "dateRange": "da {{from}} a {{to}}",
+      "noEditorNote": "Le fonti che non registrano chi le ha modificate per ultimo vengono escluse finché Ultima modifica di è impostato.",
+      "peopleLimit_one": "Puoi scegliere fino a {{count}} persone.",
+      "peopleLimit_other": "Puoi scegliere fino a {{count}} persone.",
+      "anyone": "Chiunque",
+      "anyDate": "Qualsiasi data",
+      "anyValue": "Qualsiasi",
+      "valueAndMore_one": "{{first}} e altri {{count}}",
+      "valueAndMore_other": "{{first}} e altri {{count}}",
+      "backToFilters": "Torna ai filtri",
+      "showAll": "Mostra tutto in {{kind}}",
+      "clearDate": "Cancella data",
+      "searchIn": "Cerca in {{kind}}",
+      "tryAgain": "Riprova",
+      "rowLabel": "{{kind}}: {{value}}",
+      "dateGroup": "Data",
+      "dateOp_on": "il",
+      "dateOp_before": "prima del",
+      "dateOp_after": "dopo il",
+      "dateRefused": "Questo filtro data non può essere usato. Modificalo o rimuovilo e invia di nuovo.",
+      "dateRefusedFuture": "Una data non può iniziare nel futuro. Scegli oggi o un giorno precedente e invia di nuovo.",
+      "peopleLimit_many": "Puoi scegliere fino a {{count}} persone.",
+      "valueAndMore_many": "{{first}} e altri {{count}}"
     },
     "quickFilters": {
       "tab": "Filtri rapidi",
@@ -2519,7 +2557,8 @@
         "pending": "In attesa",
         "expired": "Scaduto",
         "deactivated": "Disattivato",
-        "blocked": "Bloccato"
+        "blocked": "Bloccato",
+        "inactive": "Inattivo"
       },
       "invite": {
         "title": "Invita utenti",
@@ -3570,7 +3609,7 @@
           "CAPS_TOO_LOW": "I server dei modelli locali sono troppo piccoli per questa modalità.",
           "SETTINGS_LOCKED": "Le impostazioni dei modelli AI di questa area di lavoro sono gestite altrove e qui sono di sola lettura.",
           "PRIVATE_ENDPOINTS_BLOCKED": "La policy degli endpoint dei modelli blocca gli indirizzi di rete privati.",
-          "BELOW_DEPLOYMENT_FLOOR": "Questo deployment è impostato su una modalità Privata, quindi questa modalità non può essere scelta."
+          "BELOW_DEPLOYMENT_FLOOR": "Questo server è stato installato per richiedere una modalità Privata, quindi qui non si possono scegliere i Modelli cloud. Solo chi gestisce il server può cambiarlo."
         },
         "liveness": {
           "live": "Immediato",
@@ -3587,7 +3626,7 @@
         "errors": {
           "AI_MODE_NOT_AVAILABLE": "Le modalità private non sono attive per questo deployment.",
           "AI_MODE_CONTRACT_MISMATCH": "Le impostazioni delle modalità del server sono cambiate. Ricarica la pagina e riprova.",
-          "AI_MODE_BELOW_DEPLOYMENT_FLOOR": "Questo deployment non consente quella modalità.",
+          "AI_MODE_BELOW_DEPLOYMENT_FLOOR": "Questo server è stato installato per richiedere una modalità Privata, quindi qui non si possono scegliere i Modelli cloud. Solo chi gestisce il server può cambiarlo.",
           "AI_MODE_CARD_BLOCKED": "Questa modalità non può ancora essere scelta.",
           "AI_MODE_SETTINGS_LOCKED": "Le impostazioni dei modelli AI di questa area di lavoro sono gestite altrove e qui sono di sola lettura.",
           "AI_MODE_DIFF_CHANGED": "Le impostazioni dei modelli AI sono cambiate dopo questa anteprima. Esamina le modifiche aggiornate e conferma di nuovo.",
@@ -3705,7 +3744,8 @@
             "keepMax": "Risultati conservati",
             "sparseList": "Elenchi di ricerca per parole chiave"
           }
-        }
+        },
+        "howToChange": "Come cambiarlo"
       },
       "locality": {
         "label": "In esecuzione su questa rete (locale)",
@@ -4080,6 +4120,21 @@
         "title": "Piano",
         "description": "Open source e self-hosted. Business aggiunge sincronizzazione delle autorizzazioni e accesso SAML; Enterprise Edition aggiunge multi-tenancy, provisioning SCIM, log di audit e altro.",
         "descriptionPro": "Business include sincronizzazione delle autorizzazioni e accesso SAML; la pagina {{license}} mostra cosa copre la chiave di questa installazione. Enterprise Edition aggiunge multi-tenancy, provisioning SCIM, log di audit e altro."
+      },
+      "version": {
+        "title": "Versione",
+        "description": "Comunicali al supporto quando segnali un problema.",
+        "product": {
+          "community": "PipesHub Community Edition",
+          "enterprise": "PipesHub Enterprise Edition"
+        },
+        "version": "Versione",
+        "commit": "Commit",
+        "notSet": "Non impostata",
+        "copy": "Copia versione e commit",
+        "copied": "Versione e commit copiati",
+        "copyFailed": "Impossibile copiare. Seleziona il testo.",
+        "readFailed": "Impossibile leggere la versione in uso ora sul server."
       }
     },
     "mcpAccess": {
@@ -4283,6 +4338,7 @@
         "saveSuccessDescription": "Puoi modificare il limite in futuro",
         "languageSaveSuccess": "Lingua delle risposte salvata",
         "languageSaveSuccessDescription": "Le nuove risposte la useranno dal prossimo messaggio",
+        "saveWarning": "Salvato, con un avviso",
         "saveError": "Impossibile aggiornare le impostazioni di Labs",
         "discardSuccess": "Modifiche scartate",
         "discardSuccessDescription": "Le tue modifiche sono state annullate"
@@ -4707,6 +4763,9 @@
             "retrying": "Nuovo tentativo",
             "failed": "Non riuscito",
             "too_large": "Troppo grande",
+            "partial": "Creato in parte",
+            "waiting_on_memory": "In attesa di memoria",
+            "deferred_disk": "In attesa di spazio su disco",
             "unknown": "Sconosciuto"
           }
         },
@@ -5468,6 +5527,8 @@
         "apiToken": "Token API",
         "credentialsHeading": "Credenziali (facoltative)",
         "credentialsHint": "Aggiungile ora oppure accedi in seguito dalla pagina del server.",
+        "credentialsHeadingRequired": "Credenziali",
+        "credentialsHintRequired": "Sono necessarie per salvare questo server.",
         "multiEnvIncomplete": "Compila tutte le variabili d'ambiente richieste oppure lasciale tutte vuote per connetterti in seguito.",
         "oauthPairRequired": "Inserisci sia il client ID sia il client secret, oppure lasciali entrambi vuoti.",
         "timeoutsHeading": "Timeout",
@@ -5701,6 +5762,12 @@
         "addedSignIn": "{{name}} è stato aggiunto. Accedi dall'elenco per usarne gli strumenti.",
         "emptyBuilder": "Ancora nessun server MCP. Aggiungine uno per dare a questo agente strumenti da app come Linear, Slack o GitHub.",
         "noAddedMatch": "Nessuno dei tuoi server corrisponde."
+      },
+      "authModes": {
+        "none": "Nessuna autenticazione",
+        "apiToken": "Token API",
+        "oauth": "OAuth 2.0",
+        "headers": "Intestazione personalizzata"
       }
     },
     "bots": {
@@ -5950,7 +6017,9 @@
         "previewCut": "Vengono mostrati i primi 200 KB. Scarica il file per vederlo tutto.",
         "previewError": "Impossibile aprire il file",
         "removeTitle": "Eliminare {{path}}?",
-        "removeBody": "{{path}} verrà rimosso dalla skill. Le versioni precedenti nella cronologia della skill lo mantengono."
+        "removeBody": "{{path}} verrà rimosso dalla skill. Le versioni precedenti nella cronologia della skill lo mantengono.",
+        "downloadWarnTitle": "Scaricare {{path}}?",
+        "downloadAnyway": "Scarica"
       },
       "versions": {
         "empty": "Ancora nessuna cronologia delle versioni.",
@@ -5978,6 +6047,7 @@
         "preview": "Anteprima",
         "previewError": "Impossibile visualizzare l'anteprima di questa skill",
         "confirmImport": "Importa skill",
+        "confirmWithoutRefused": "Importa senza questi file",
         "source": "Origine: {{source}}",
         "nameHint": "Minuscolo in kebab-case. Modificalo se il nome originale è già quello di una skill integrata (ad esempio pptx).",
         "nameInvalid": "Il nome deve contenere lettere minuscole, numeri e trattini singoli.",
@@ -5985,10 +6055,9 @@
         "resourceCount_one": "{{count}} risorsa",
         "resourceCount_other": "{{count}} risorse",
         "resourceCount_many": "{{count}} risorse",
-        "skippedBinary_one": "{{count}} file non è stato importato. Vedi gli avvisi.",
-        "skippedBinary_other": "{{count}} file non sono stati importati. Vedi gli avvisi.",
-        "skippedBinary_many": "{{count}} file non sono stati importati. Vedi gli avvisi.",
-        "filesLabel": "File nel pacchetto"
+        "filesLabel": "File nel pacchetto",
+        "refusedTitle": "File che non è possibile importare",
+        "refusedNote": "Non viene importato nulla a meno che tu non importi la skill senza questi file."
       },
       "candidates": {
         "title": "Skill candidate in attesa",
@@ -6021,16 +6090,29 @@
         "sampleArguments": "Argomenti di esempio",
         "tryIt": "Provalo",
         "saveFirst": "Salva le modifiche per provarle.",
-        "share": "Chi può usarlo",
-        "shareDescription": "Un comando condiviso appare nel menu / di tutti coloro con cui è condiviso, con il nome dell'autore.",
-        "sharePersonal": "Solo tu",
-        "shareTeam": "Team: {{team}}",
-        "shareOrg": "Tutti nella tua organizzazione",
-        "shareError": "Salvato, ma non è stato possibile condividere il comando. Riprova.",
         "problemShadowed": "Nascosto dal comando integrato /{{name}}. Rinominalo per usarlo.",
         "shadowedTitle": "Alcuni comandi sono nascosti da comandi integrati",
         "shadowedBody": "PipesHub ora ha comandi integrati con questi nomi, quindi viene eseguito quello integrato. Rinominali per usarli:",
         "shadowedDismiss": "Ho capito"
+      },
+      "sharing": {
+        "title": "Condividi {{name}}",
+        "share": "Condividi",
+        "owner": "Proprietario",
+        "editor": "Editor",
+        "editorDescription": "Può modificarne contenuto e file",
+        "viewer": "Lettore",
+        "viewerDescription": "Può leggerla e usarla",
+        "org": "Tutti nella tua organizzazione",
+        "orgDescription": "Consente a tutti nell'organizzazione di trovare e usare questa skill.",
+        "orgOff": "Nessun accesso",
+        "orgError": "Impossibile modificare l'accesso dell'organizzazione. Riprova.",
+        "sharedBy": "Condivisa da {{author}} · {{role}}",
+        "formerMember": "un ex membro",
+        "viewerReadOnly": "Condivisa con te da {{author}} per leggerla e usarla. Solo il proprietario o un editor può modificarla.",
+        "editorNotice": "Condivisa con te da {{author}} come editor. Solo il proprietario può condividerla o eliminarla.",
+        "filterAll": "Tutte",
+        "filterShared": "Condivise con me"
       },
       "scan": {
         "findingsTitle": "Cosa ha trovato lo scanner",
@@ -6250,7 +6332,20 @@
         "title": "La ricerca web non è ancora configurata.",
         "description": "Scegli un provider qui sotto per attivarla. Fino ad allora, le persone della tua organizzazione non possono cercare sul web in chat."
       },
-      "loadError": "Impossibile caricare le impostazioni di ricerca web."
+      "loadError": "Impossibile caricare le impostazioni di ricerca web.",
+      "providersHeading": "Provider di ricerca web",
+      "providersSubtitle": "Configura i provider che preferisci, poi scegline uno come predefinito",
+      "providerDescriptions": {
+        "duckduckgo": "Gratuito, senza chiave API",
+        "serper": "API veloce di Google Search con un piano gratuito generoso",
+        "tavily": "API di ricerca ottimizzata per l'AI",
+        "exa": "API di ricerca web neurale",
+        "brave": "Indice web indipendente con una propria API",
+        "searxng": "Metamotore di ricerca self-hosted, senza chiave API",
+        "firecrawl": "Cerca e legge le pagine, anche sui siti ricchi di JavaScript",
+        "keenable": "API di ricerca web; funziona senza chiave, con una chiave i limiti di richieste aumentano",
+        "crawl4ai": "Lettore di pagine self-hosted per siti ricchi di JavaScript"
+      }
     },
     "profile": {
       "subtitle": "Gestisci qui tutti i dettagli del tuo profilo personale",
@@ -7267,7 +7362,7 @@
     "systemPromptLabel": "Prompt di sistema",
     "startMessageLabel": "Messaggio iniziale",
     "modelSection": "Modello",
-    "toolsetsSection": "Set di strumenti",
+    "toolsetsSection": "Azioni",
     "mcpServersSection": "Server MCP",
     "skillsSection": "Skill",
     "noSkillsAvailable": "Nessuna skill disponibile",
@@ -8416,6 +8511,12 @@
       "mismatch": "Le password non corrispondono."
     }
   },
+  "dateRangePicker": {
+    "on": "Il",
+    "before": "Prima",
+    "after": "Dopo",
+    "between": "Tra"
+  },
   "filterDropdown": {
     "selectedCount": "{{count}} selezionati",
     "is": "è",
@@ -8599,6 +8700,9 @@
       "building": "Il grafo è in costruzione, quindi ciò che vedi potrebbe essere incompleto.",
       "retrying": "La costruzione del grafo ha riscontrato un problema e sta riprovando.",
       "failed": "L'ultima costruzione del grafo non è riuscita, quindi questa vista potrebbe non essere aggiornata.",
+      "partial": "Una parte del grafo è ancora in costruzione; alcuni collegamenti potrebbero mancare.",
+      "waiting_on_memory": "Il grafo è in attesa di memoria sull'host, quindi ciò che vedi potrebbe essere incompleto.",
+      "deferred_disk": "Il grafo è in attesa di spazio su disco sull'host, quindi ciò che vedi potrebbe essere incompleto.",
       "unknown": "Impossibile leggere lo stato di questo grafo."
     },
     "empty": {
@@ -11997,5 +12101,298 @@
       "hideDetails": "Nascondi dettagli",
       "showDetails": "Mostra dettagli"
     }
+  },
+  "setupRequired": {
+    "emailOff": {
+      "title": "L'email non è configurata",
+      "body": "Questo server non può ancora inviare email, quindi nessun link o codice può partire. Chiedi all'amministratore di PipesHub di attivare l'email."
+    },
+    "llm": {
+      "title": "Collega un modello AI per continuare",
+      "body": "PipesHub ha bisogno di un modello AI per poter rispondere o eseguire un agente.",
+      "action": "Collega un modello"
+    },
+    "embedding": {
+      "title": "Conferma il modello di embedding per continuare",
+      "body": "Rende i tuoi file ricercabili. Il modello integrato non richiede chiavi ed è difficile da cambiare dopo l'indicizzazione dei file.",
+      "action": "Rivedi gli embedding",
+      "lockedTitle": "Il modello di embedding non è configurato",
+      "lockedBody": "Si imposta una sola volta per l'intera installazione. Chiedi all'amministratore dell'installazione di aggiungerne uno."
+    },
+    "storage": {
+      "title": "Scegli l'archiviazione dei file per continuare",
+      "body": "I file caricati e sincronizzati hanno bisogno di un posto dove essere conservati.",
+      "action": "Scegli l'archiviazione"
+    },
+    "smtp": {
+      "title": "Attiva l'email per continuare",
+      "body": "PipesHub invia le sue email tramite il tuo server di posta.",
+      "action": "Attiva l'email"
+    },
+    "held": "La tua domanda è salvata: “{{question}}”",
+    "ready": "Pronto per chiedere",
+    "managed": {
+      "title": "Non è ancora configurato",
+      "body": "È gestito da un altro amministratore. Chiedigli di configurarlo."
+    },
+    "member": {
+      "title": "La configurazione dello spazio di lavoro non è completa",
+      "body": "Chiedi all'amministratore dello spazio di lavoro di completare la configurazione."
+    },
+    "askAgain": "Chiedi ora",
+    "dismiss": "Chiudi"
+  },
+  "storageSettings": {
+    "title": "Archiviazione",
+    "keysSaved": "Le chiavi sono salvate ma non vengono mai mostrate. Inseriscile di nuovo per salvare una modifica."
+  },
+  "setupList": {
+    "title": "Configura PipesHub",
+    "subtitle": "{{done}} di {{total}} completati. La maggior parte dei passaggi richiede un minuto.",
+    "completeTitle": "È tutto pronto",
+    "completeSubtitle": "Tutto ciò che trovi qui può essere modificato nelle Impostazioni.",
+    "progress": "Avanzamento della configurazione",
+    "collapse": "Comprimi i passaggi di configurazione",
+    "expand": "Mostra i passaggi di configurazione",
+    "hide": "Nascondi l'elenco di configurazione",
+    "doneSuffix": "(fatto)",
+    "needsEmail": "Richiede l'email",
+    "steps": {
+      "model": {
+        "label": "Collega un modello AI",
+        "hint": "Nessuno può rispondere finché non ne è collegato uno."
+      },
+      "embeddings": {
+        "label": "Scegli gli embedding",
+        "hint": "Ciò che rende ricercabili i tuoi record."
+      },
+      "storage": {
+        "label": "Scegli l'archiviazione dei file",
+        "hint": "Dove vengono conservati i file caricati."
+      },
+      "app": {
+        "label": "Collega la tua prima app",
+        "hint": "Così le risposte arrivano dal lavoro della tua azienda."
+      },
+      "mail": {
+        "label": "Attiva l'email",
+        "hint": "Gli inviti e i reset della password vengono inviati via email."
+      },
+      "invite": {
+        "label": "Invita il tuo team",
+        "hint": "PipesHub migliora quanto più il tuo team lo usa."
+      }
+    },
+    "spotlight": {
+      "title": "Prima completa la configurazione",
+      "body": "Pochi passaggi e PipesHub potrà rispondere con le conoscenze del tuo team. Questo elenco tiene traccia di dove sei arrivato.",
+      "start": "Iniziamo",
+      "later": "Prima dai un'occhiata in giro"
+    }
+  },
+  "setupChat": {
+    "memberWelcome": "Chiedi dei documenti, dei ticket e delle conversazioni del tuo team. Le risposte arrivano con le loro fonti e vedi solo ciò a cui hai già accesso.",
+    "title": "Configura PipesHub",
+    "close": "Chiudi la configurazione",
+    "closeFailed": "Impossibile chiudere la chat di configurazione",
+    "notNow": "Non ora",
+    "modelSaved": "{{name}} è collegato",
+    "lines": {
+      "hello": "Benvenuto in PipesHub. Configuro il resto con te qui, un passaggio alla volta. Servono circa cinque minuti e l'elenco a sinistra tiene traccia di dove sei se esci.",
+      "model": {
+        "ask": "Prima di tutto, il modello AI che risponde. PipesHub funziona sul tuo server, quindi usa un provider e una chiave che porti tu, oppure un modello che ospiti tu stesso. Nessuno può rispondere finché non ne è collegato uno.",
+        "done": "Il tuo modello AI è collegato e d'ora in poi risponderà."
+      },
+      "embeddings": {
+        "ask": "Poi, il modello di embedding. Mi permette di cercare nei tuoi documenti per significato, non solo per parole corrispondenti. Quello fornito dal sistema funziona su questo server e non richiede chiavi.",
+        "done": "Fatto. La ricerca è configurata.",
+        "skip": "Va bene. Resta nell'elenco finché non viene aggiunto un modello di embedding."
+      },
+      "storage": {
+        "ask": "Poi l'archiviazione: dove vengono conservati i file che indicizzo. Il disco di questo server funziona subito, oppure puntami al tuo bucket S3.",
+        "done": "L'archiviazione è impostata."
+      },
+      "app": {
+        "ask": "Ora la tua prima app. È da lì che arrivano le risposte, quindi scegli il posto in cui il tuo team lavora davvero.",
+        "done": "La tua app è collegata e la sto leggendo ora. Tutto ciò che viene indicizzato compare nelle risposte man mano che arriva.",
+        "skip": "Va bene. Finché non è collegata un'app posso rispondere solo dai file che carichi. Resta nell'elenco per quando sarai pronto."
+      },
+      "mail": {
+        "ask": "Poi l'email. Gli inviti e i reset della password partono dal tuo server di posta, quindi ne serve uno prima che altri possano unirsi.",
+        "done": "L'email è attiva.",
+        "skip": "L'email può aspettare, ma senza di essa gli inviti non possono partire."
+      },
+      "invite": {
+        "ask": "Infine, il tuo team. Invitalo e riceverà un'email per unirsi.",
+        "askNoMail": "Infine, il tuo team. L'email non è ancora attiva: attivala prima, poi potrai invitare le persone.",
+        "done": "Il tuo team è stato invitato. Comparirà come in attesa in Impostazioni, Utenti finché non si unisce.",
+        "skip": "Nessun problema. Puoi invitare persone in qualsiasi momento da Impostazioni, Utenti."
+      },
+      "end": "La configurazione è finita. Tutto ciò che hai rimandato è ancora nell'elenco a sinistra. Chiedimi qualsiasi cosa qui sotto e risponderò da ciò che hai collegato, citando ogni fonte."
+    },
+    "card": {
+      "eyebrow": "Configurazione in corso",
+      "model": {
+        "question": "Quale modello AI deve rispondere?",
+        "hint": "Subito dopo incollerai una chiave, o l'indirizzo di un modello che ospiti tu."
+      },
+      "embeddings": {
+        "question": "Quale modello di embedding deve usare la ricerca?",
+        "hint": "Quello predefinito non richiede chiavi. Quello di un provider ne chiede una.",
+        "default": "Predefinito (fornito dal sistema)"
+      },
+      "storage": {
+        "question": "Dove devono essere conservati i file?",
+        "hint": "Non si può cambiare dopo la configurazione.",
+        "local": "Questo server (locale)",
+        "s3": "Amazon S3",
+        "localNote": "Su questo server. Niente da configurare",
+        "s3Note": "Un bucket nel tuo account AWS",
+        "azureBlob": "Azure Blob Storage",
+        "azureBlobNote": "Un contenitore nel tuo account Azure"
+      },
+      "app": {
+        "question": "Quale app devo leggere per prima?",
+        "hint": "Puoi collegarne altre in qualsiasi momento da Connettori.",
+        "action": "Scegli un'app"
+      },
+      "mail": {
+        "question": "Configuriamo il tuo server di posta?",
+        "hint": "Ti serviranno il server SMTP, la sua porta e un indirizzo mittente.",
+        "action": "Configura l'email"
+      },
+      "invite": {
+        "question": "Vuoi portare il tuo team?",
+        "hint": "Riceveranno un'email con un link per unirsi.",
+        "hintNoMail": "L'email non è ancora attiva, quindi gli inviti non possono essere inviati finché non lo è.",
+        "action": "Invita persone"
+      }
+    }
+  },
+  "gettingStarted": {
+    "title": "Per iniziare",
+    "complete": "Tutto fatto",
+    "progress": "{{done}} di {{total}} completati",
+    "hide": "Nascondi Per iniziare",
+    "startTour": "Avvia il tour",
+    "doneSuffix": "Fatto",
+    "dismiss": "Chiudi la guida",
+    "steps": {
+      "ask": {
+        "label": "Fai la tua prima domanda",
+        "description": "Chiedi del tuo lavoro con parole semplici. Ogni risposta mostra le fonti usate."
+      },
+      "connector": {
+        "label": "Aggiungi il primo connettore",
+        "description": "Collega un’app del tuo team, così le risposte vengono dal vostro lavoro."
+      },
+      "askConnector": {
+        "label": "Chiedi a un connettore",
+        "description": "Indica un connettore con @ e la risposta leggerà solo quell’app."
+      },
+      "skill": {
+        "label": "Usa la tua prima skill",
+        "description": "Una skill è un modo di lavorare salvato. Aggiungila con /."
+      },
+      "createProject": {
+        "label": "Crea un progetto",
+        "description": "Un posto per un lavoro, con chat, file e istruzioni insieme."
+      },
+      "instructions": {
+        "label": "Aggiungi file e istruzioni",
+        "description": "Ogni chat del progetto parte da queste, così non incolli due volte lo stesso contesto."
+      },
+      "askProject": {
+        "label": "Chiedi dentro un progetto",
+        "description": "Le risposte usano prima i file e le istruzioni del progetto."
+      },
+      "upload": {
+        "label": "Carica il primo file",
+        "description": "Aggiungi PDF, presentazioni e note che stanno fuori dalle tue app, così le risposte possono usarli."
+      },
+      "collection": {
+        "label": "Crea la prima raccolta",
+        "description": "Riunisci i file di un argomento in un posto che puoi tenere aggiornato."
+      },
+      "askCollection": {
+        "label": "Chiedi in una raccolta",
+        "description": "Rivolgi una domanda a una raccolta e la risposta userà solo quei file."
+      },
+      "createAgent": {
+        "label": "Crea il primo agente",
+        "description": "Descrivi un’attività che ripeti e configura un agente che la svolga."
+      },
+      "callAgent": {
+        "label": "Chiedi al tuo agente",
+        "description": "Affida un compito al tuo agente in una chat con lui."
+      },
+      "approveAction": {
+        "label": "Approva la sua prima azione",
+        "description": "Chiede prima di agire, così vedi esattamente cosa sta per fare."
+      },
+      "createSchedule": {
+        "label": "Crea la tua prima pianificazione",
+        "description": "Scegli un compito che parta da solo, ogni giorno o all'ora che scegli."
+      },
+      "runSchedule": {
+        "label": "Eseguila una volta",
+        "description": "Prova subito la pianificazione invece di aspettare il suo orario."
+      }
+    },
+    "guides": {
+      "ask": "Chiedi qualsiasi cosa sul tuo lavoro.\nLa risposta mostra le fonti usate.",
+      "connector": "Scegli un’app del tuo team per collegarla.",
+      "askConnector": "Digita @ e scegli un connettore per chiedergli direttamente.",
+      "skill": "Digita / e scegli una skill per la tua domanda.",
+      "createProject": "Fai clic su Nuovo progetto per crearne uno.",
+      "instructions": "Aggiungi file e scrivi istruzioni qui. Si usano anche le raccolte e i connettori che aggiungi.",
+      "askProject": "Chiedi qui. Le risposte partono dai file e dalle istruzioni di questo progetto.",
+      "upload": "Usa Nuovo per caricare un file in questa raccolta.",
+      "collection": "Usa + per creare una raccolta su un argomento.",
+      "askCollection": "Digita @ e scegli una raccolta. La risposta userà solo i suoi file.",
+      "createAgent": "Fai clic su Nuovo agente per configurarne uno.",
+      "callAgent": "Apri uno dei tuoi agenti e chiedigli qualcosa.",
+      "createProjectName": "Dai un nome al progetto e di' a cosa serve.",
+      "openProject": "Apri un progetto per aggiungere file e istruzioni.",
+      "createFirst": "Inizia da Nuovo progetto.",
+      "createAgentFirst": "Prima crea un agente con Nuovo agente.",
+      "openProjectAsk": "Apri il tuo progetto per chiedere lì.",
+      "openCollection": "Apri prima una raccolta, poi usa Nuovo per caricare un file.",
+      "createCollectionFirst": "Crea prima una raccolta con +, poi caricaci i file.",
+      "createSchedule": "Fai clic su Nuova pianificazione per crearne una.",
+      "runSchedule": "Fai clic su Esegui ora per provare questa pianificazione.",
+      "createScheduleFirst": "Crea prima una pianificazione con Nuova pianificazione."
+    },
+    "back": "Indietro",
+    "goals": {
+      "answers": "Ottieni risposte dal tuo lavoro",
+      "projects": "Lavora nei progetti",
+      "knowledge": "Prepara la tua base di conoscenza",
+      "agents": "Crea un agente",
+      "automate": "Automatizza un compito ricorrente"
+    },
+    "completeHint": "Ora sai come muoverti.",
+    "open": "Apri: {{step}}"
+  },
+  "updateNotice": {
+    "available": "PipesHub {{latest}} è disponibile. Stai usando la {{current}}.",
+    "whatsNew": "Novità",
+    "howToUpgrade": "Come aggiornare",
+    "hideSteps": "Nascondi passaggi",
+    "comparePlans": "Confronta i piani",
+    "composeSteps": "Prima fai un backup dei dati. Poi esegui questo comando nella cartella che contiene install.sh:",
+    "copy": "Copia",
+    "copied": "Copiato",
+    "otherInstalls": "Hai installato in un altro modo, ad esempio con Helm? Segui i passaggi di aggiornamento nelle note di rilascio.",
+    "dismiss": "Chiudi",
+    "upgradeNow": "Aggiorna ora",
+    "confirmUpgrade": "PipesHub si riavvia durante l'aggiornamento e resta non disponibile per qualche minuto.",
+    "confirm": "Aggiorna alla {{latest}}",
+    "cancel": "Annulla",
+    "requested": "Aggiornamento alla {{latest}} richiesto. In attesa dell'assistente di aggiornamento sul server…",
+    "upgrading": "Aggiornamento alla {{latest}} in corso. PipesHub si riavvia tra qualche minuto e questa pagina si ricollega da sola.",
+    "upgradeFailed": "L'aggiornamento alla {{latest}} non è riuscito e non è stato annullato nulla. Prima di tornare indietro, leggi .pipeshub-upgrade.log nella cartella di installazione: indica la versione in esecuzione e cosa non ha funzionato.",
+    "upgradeRefused": "L'assistente di aggiornamento sul server ha rifiutato l'aggiornamento alla {{latest}}.",
+    "requestFailed": "Non è stato possibile richiedere l'aggiornamento. Riprova, oppure esegui il comando di aggiornamento."
   }
 }

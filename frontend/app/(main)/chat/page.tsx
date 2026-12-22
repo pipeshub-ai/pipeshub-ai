@@ -4,7 +4,7 @@ import React, { useEffect, useCallback, useLayoutEffect, useRef, useMemo, useSta
 import { useSearchParams, useRouter } from 'next/navigation';
 import { AssistantRuntimeProvider, useExternalStoreRuntime, useAui } from '@assistant-ui/react';
 import { DemoSuggestions, MessageList, ChatInputWrapper, SearchResultsView, ContinuePrivately, forkMode } from './components';
-import { CHAT_TOP_FADE_INSET, ChatFrameTopContext } from './components/message-area/chat-top-bar';
+import { CHAT_TOP_FADE_HEIGHT_PX, CHAT_TOP_FADE_INSET, ChatFrameTopContext } from './components/message-area/chat-top-bar';
 import { AgentNotFound } from './components/agent-not-found';
 import { useDemoDataActive, useDemoDataStatus } from '@/app/(main)/workspace/connectors/demo-data/use-demo-data';
 import { DemoDataRemovalNotice } from '@/app/(main)/workspace/connectors/demo-data/components';
@@ -42,6 +42,7 @@ import {
   AgentsApi,
   buildAgentChatToolGroups,
   buildAgentChatMcpGroups,
+  buildAgentChatUnusableMcpServers,
   extractAgentKnowledgeDefaults,
   extractAgentKnowledgeConnectors,
   extractAgentKnowledgeCollectionRows,
@@ -109,6 +110,10 @@ import { engineKinds } from '@/chat/sandbox-commands';
 import { agentGatesOf } from '@/app/(main)/agents/agent-gates';
 import { chatPreviewProps } from './preview-props';
 import { scheduleOriginOf } from './schedule-origin';
+import { useSetupChat } from './setup-chat/use-setup-chat';
+import { SetupConversation } from './setup-chat/setup-conversation';
+import { SetupStepCard } from './setup-chat/setup-step-card';
+import { MemberWelcome } from './member-welcome';
 
 /** Empties the agent fields the chat page fills from the agent detail. */
 function clearAgentContext(): void {
@@ -252,6 +257,8 @@ function ChatContent() {
   const agentId = rawAgentParam?.trim() ? rawAgentParam : null;
   /** The agent in the link does not exist or is not the person's to open. */
   const [agentGone, setAgentGone] = useState(false);
+  /** The address's agent when the server refused it to this person (a 403 or 404), for the `newChat` command. */
+  const refusedAgentIdRef = useRef<string | null>(null);
   const projectsEnabled = useFeatureFlagsStore(selectProjectsEnabled);
   const continuePrivatelyServed = useFeatureFlagsStore(selectContinuePrivatelyEnabled);
   const apiActionsEnabled = useFeatureFlagsStore(selectApiToolsetsEnabled);
@@ -388,6 +395,9 @@ function ChatContent() {
           : null;
       const rawAgentInUrl = urlParams?.get('agentId');
       const agentIdInUrl = rawAgentInUrl?.trim() ? rawAgentInUrl : null;
+      // A chat shared with someone may belong to an agent they can't open: that agent's new chat could only fail,
+      // so New chat opens a plain one. A transient failure keeps the agent.
+      const agentRefused = agentIdInUrl !== null && agentIdInUrl === refusedAgentIdRef.current;
       const rawProjectInUrl = urlParams?.get('projectId');
       const projectIdInUrl = !agentIdInUrl && rawProjectInUrl?.trim() ? rawProjectInUrl : null;
 
@@ -407,7 +417,7 @@ function ChatContent() {
       if (embedded) return;
 
       // 2–3. Sync URL: stay on agent/project new-chat when scoped, else main home
-      if (agentIdInUrl) {
+      if (agentIdInUrl && !agentRefused) {
         const href = buildChatHref({ agentId: agentIdInUrl });
         window.history.replaceState(null, '', href);
         router.replace(href);
@@ -471,6 +481,9 @@ function ChatContent() {
     unavailable: agentUnavailable,
     error: agentDetailError,
   } = useAgentDetail(agentId);
+  useEffect(() => {
+    refusedAgentIdRef.current = agentUnavailable && isGoneError(agentDetailError) ? agentId : null;
+  }, [agentId, agentUnavailable, agentDetailError]);
 
   // Opening an existing chat: a chat shared with the user may belong to an agent they cannot
   // open, and the chat itself loads without it, so only a new agent chat reports the failure.
@@ -528,6 +541,7 @@ function ChatContent() {
           toolCatalogFullNames: [...toolFullNames, ...apiActionGroups.flatMap((g) => g.fullNames)],
           toolGroups: [...buildAgentChatToolGroups(agent), ...apiActionGroups],
           mcpGroups: buildAgentChatMcpGroups(agent),
+          unusableMcpServers: buildAgentChatUnusableMcpServers(agent),
           connectors,
           kbIds,
           knowledgeCollectionRows: collectionRows,
@@ -1195,6 +1209,7 @@ function ChatContent() {
   /** Profile from GET /api/v1/users/:id — auth-store `user` is often null (not persisted with tokens). */
   const profile = useUserStore((s) => s.profile);
   const isAdmin = useUserStore(selectIsAdmin);
+  const setupChat = useSetupChat(!embedded);
   const demoDataActive = useDemoDataActive();
   // Unknown reads as shown, as before the switch existed.
   const demoHidden = useDemoDataStatus()?.include === false;
@@ -1373,6 +1388,16 @@ function ChatContent() {
     activeSlotMsgCount === 0 &&
     !activeSlotIsStreaming
   );
+  // Search mode: show the results view once a query is submitted, so empty and failed
+  // searches show their state instead of falling back to the welcome screen.
+  const mode = useChatStore((s) => s.settings.mode);
+  const hasSearchQuery = useChatStore((s) => s.searchQuery !== '');
+  const isSearching = useChatStore((s) => s.isSearching);
+  const showSearchView = mode === 'search' && (hasSearchQuery || isSearching) && !conversationId;
+
+  // Sending a message leaves the new-chat view, so the normal chat takes over.
+  const showSetupChat =
+    setupChat.visible && showNewChatView && !showSearchView && !agentId && !projectId && !activeSlotIsTemporaryChat && !embedded;
 
   // Show loading state when slot exists but hasn't loaded history yet
   const showLoading = hasActiveSlot && !activeSlotIsInitialized;
@@ -1392,13 +1417,6 @@ function ChatContent() {
   const showChatInput =
     conversationAccess.showComposer &&
     !(conversationAccess.isOwner === null && (showInitialLoading || showLoading));
-
-  // Search mode: show the results view once a query is submitted, so empty and failed
-  // searches show their state instead of falling back to the welcome screen.
-  const mode = useChatStore((s) => s.settings.mode);
-  const hasSearchQuery = useChatStore((s) => s.searchQuery !== '');
-  const isSearching = useChatStore((s) => s.isSearching);
-  const showSearchView = mode === 'search' && (hasSearchQuery || isSearching) && !conversationId;
 
   // ── Split-pane layout: chat left | drag handle | preview right ────────────
   // Desktop only: on phones and tablets the two columns leave the document too narrow.
@@ -1585,6 +1603,15 @@ function ChatContent() {
       <chatSlots.ComposerBanners slotId={activeSlotId} hasMessages={activeSlotMsgCount > 0} />
       {/* Docked at the bottom on every view, a new chat included, so the composer
           does not move when the first message is sent. */}
+      {showSetupChat && setupChat.current && (
+        <SetupStepCard
+          step={setupChat.current}
+          mailDone={setupChat.mailDone}
+          locked={setupChat.steps?.find((s) => s.id === setupChat.current)?.locked}
+          onSkip={setupChat.skip}
+          onSaved={setupChat.refresh}
+        />
+      )}
       {showChatInput && <ChatInputWrapper />}
       {conversationAccess.readOnlyNote && (
         <SharedReadOnlyNote ownerName={sharedByName} onNewChat={() => useCommandStore.getState().dispatch('newChat')} />
@@ -1752,6 +1779,14 @@ function ChatContent() {
               <SearchResultsView />
             </Box>
           </Flex>
+        ) : showSetupChat ? (
+          <Box style={{ flex: 1, minHeight: 0, width: '100%', overflowY: 'auto', display: 'flex', flexDirection: 'column', alignItems: 'center' }}>
+            {/* Pinned to the foot, as a chat's newest line is. */}
+            {/* Clear of the floating header's fade, or a short screen leaves the title under it. */}
+            <Box style={{ ...chatContentColumnStyle(), marginTop: 'auto', paddingTop: CHAT_TOP_FADE_HEIGHT_PX, paddingBottom: 'var(--space-4)' }}>
+              <SetupConversation lines={setupChat.lines} onClose={() => void setupChat.close()} />
+            </Box>
+          </Box>
         ) : showNewChatView ? (
           <Flex
             direction="column"
@@ -1828,6 +1863,7 @@ function ChatContent() {
                       <Text size="4" weight="medium" style={{ color: 'var(--text-primary)' }}>
                         {t('chat.greeting')}
                       </Text>
+                      <MemberWelcome />
                     </Box>
                   </>
                 )}
@@ -2063,6 +2099,7 @@ function ChatContent() {
       )}
 
       {backgroundAgentsShown.value && isMobile && <BackgroundAgentsHost isMobile open={backgroundAgentsShown.open} />}
+
 
       {/* File Preview - slide-over panel (attachments and file chips), as in All records */}
       {panelPreviewProps && (

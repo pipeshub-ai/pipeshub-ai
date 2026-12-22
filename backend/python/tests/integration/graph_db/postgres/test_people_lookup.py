@@ -68,6 +68,10 @@ async def test_prefix_returns_only_readable_people(store: Store) -> None:
     await cases.check_prefix_returns_only_readable_people(store)
 
 
+async def test_members_listed_after_linked_people(store: Store) -> None:
+    await cases.check_members_listed_after_linked_people(store)
+
+
 async def test_outsider_only_for_readers_of_p2(store: Store) -> None:
     await cases.check_outsider_only_for_readers_of_p2(store)
 
@@ -122,6 +126,11 @@ async def test_any_order_probe_decides_as_the_ordered_one(store: Store) -> None:
 async def test_by_key_walk_and_email_pages(store: Store) -> None:
     """A by-key window resumes after the last id of the one before, never capped; the email read pages by keyset."""
     await cases.check_by_key_walk_and_email_pages(store)
+
+
+async def test_a_time_range_holds_every_window(store: Store) -> None:
+    """The turn's dates bound the candidates before the cap, window and offset in every mode; other orgs stay out."""
+    await cases.check_time_range_holds_every_window(store)
 
 
 async def test_three_copies_order(store: Store) -> None:

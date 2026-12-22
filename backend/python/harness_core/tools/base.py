@@ -143,7 +143,9 @@ class ToolParameter:
     "object", "properties": {...}}`` for an array of objects); ignored for
     other types.
 
-    ``max_items`` caps the length of an ``ARRAY`` parameter (``maxItems``).
+    ``max_items`` caps the length of an ``ARRAY`` parameter. ``validate`` enforces it; ``to_schema`` does not
+    send it as ``maxItems``, because some models read that keyword as an argument name and send ``maxItems``
+    itself, which ``validate`` then refuses as unexpected. State the cap in the description instead.
 
     ``properties``/``required_properties`` describe the field schema for
     ``ParameterType.OBJECT`` parameters — each value in ``properties`` is
@@ -439,8 +441,6 @@ class Tool(ABC):
             }
             if param.items is not None:
                 prop["items"] = param.items
-            if param.max_items is not None:
-                prop["maxItems"] = param.max_items
             if param.properties is not None:
                 prop["properties"] = param.properties
                 if param.required_properties:

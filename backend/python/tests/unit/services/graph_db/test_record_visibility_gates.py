@@ -189,12 +189,12 @@ class TestPermissionMap:
         provider = _arango()
         await provider._get_virtual_ids_for_connector("u1", "o1", "c1", raise_on_error=True)
         (query,) = _arango_queries(provider)
-        # Every grant seeds one walk, and that walk alone returns records.
-        paths = query.count("RETURN {virtualRecordId: record.virtualRecordId, recordId: record._key}")
-        assert paths == 1
+        # Every grant seeds one walk, and that walk returns records; an app-level app is read whole instead, by the other arm.
+        paths = query.count("RETURN {virtualRecordId: record.virtualRecordId, recordId: record._key")
+        assert paths == 2
         assert query.count(f"FILTER {aql_searchable_record('record')}") == paths
         assert query.count(f"FILTER {aql_live_record('record')}") == paths
-        assert query.index(aql_live_record("record")) < query.index("COLLECT virtualRecordId")
+        assert query.index(aql_live_record("record")) < query.index("RETURN DISTINCT {virtualRecordId: pair.virtualRecordId")
 
     async def test_arango_kb_map_filters_every_path(self) -> None:
         provider = _arango()

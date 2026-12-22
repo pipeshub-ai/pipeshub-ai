@@ -1,4 +1,8 @@
 import { Router } from 'express';
+import {
+  requireChatModelForFiles,
+  requireFileSetup,
+} from '../../enterprise_search/utils/default-chat-model';
 import { Container } from 'inversify';
 import { AuthMiddleware } from '../../../libs/middlewares/auth.middleware';
 import {
@@ -272,10 +276,17 @@ export function createKnowledgeBaseRouter(
       maxFilesAllowed: 1,
       isMultipleFilesAllowed: false,
       strictFileUpload: false,
+      rejectEmptyFiles: true,
     }),
     // Validate multipart form data after file processing
     validateMultipartFormData,
     ValidationMiddleware.validate(updateRecordSchema),
+    // A new file is indexed like an upload; a rename needs nothing.
+    (req, res, next) =>
+      (req.body as { fileBuffer?: unknown }).fileBuffer
+        ? requireFileSetup(keyValueStoreService)(req, res, next)
+        : next(),
+    requireChatModelForFiles(keyValueStoreService),
     updateRecord(keyValueStoreService, appConfig),
   );
 
@@ -320,6 +331,7 @@ export function createKnowledgeBaseRouter(
     '/reindex/record/:recordId',
     authMiddleware.authenticate,
     requireScopes(OAuthScopeNames.KB_WRITE),
+    requireFileSetup(keyValueStoreService),
     ValidationMiddleware.validate(reindexRecordSchema),
     reindexRecord(appConfig),
   );
@@ -329,6 +341,7 @@ export function createKnowledgeBaseRouter(
     '/reindex/record-group/:recordGroupId',
     authMiddleware.authenticate,
     requireScopes(OAuthScopeNames.KB_WRITE),
+    requireFileSetup(keyValueStoreService),
     ValidationMiddleware.validate(reindexRecordGroupSchema),
     reindexRecordGroup(appConfig),
   );
@@ -389,6 +402,7 @@ export function createKnowledgeBaseRouter(
     '/:kbId/upload',
     authMiddleware.authenticate,
     requireScopes(OAuthScopeNames.KB_UPLOAD),
+    requireFileSetup(keyValueStoreService),
     // File processing middleware (dynamic max size)
     ...createDynamicBufferUpload({
       fieldName: 'files',
@@ -405,6 +419,8 @@ export function createKnowledgeBaseRouter(
     validateMultipartFormData,
     // Validation middleware
     ValidationMiddleware.validate(uploadRecordsSchema),
+
+    requireChatModelForFiles(keyValueStoreService),
 
     // Upload handler
     uploadRecords(keyValueStoreService, appConfig),

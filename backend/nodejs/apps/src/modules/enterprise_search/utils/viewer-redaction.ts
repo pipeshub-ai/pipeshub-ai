@@ -39,7 +39,7 @@ import { AIServiceCommand } from '../../../libs/commands/ai_service/ai.service.c
 import { Logger } from '../../../libs/services/logger.service';
 import { apiStoredRecords } from './internal-record-fields';
 import {
-  accessCheckBreaker,
+  accessCheckBreakers,
   CheckOutcome,
   timeoutOutcome,
 } from './access-check-breaker';
@@ -54,7 +54,9 @@ import {
   cardStubsOf,
   holdsSteps,
   idOf as idOfValue,
+  namedByAsker,
   othersTextPart,
+  readAsServiceAgent,
   readerView,
   rowAuthorOf,
   unlabelledAnswers,
@@ -105,6 +107,22 @@ class AccessCheckDeadline extends Error {
   constructor() {
     super('the read ran past its deadline');
     this.name = 'AccessCheckDeadline';
+  }
+}
+
+/** The query service answered that the check is unavailable (503): it ran out of its own budget, or its graph failed. */
+class AccessCheckUnavailable extends Error {
+  constructor() {
+    super('record access returned 503');
+    this.name = 'AccessCheckUnavailable';
+  }
+}
+
+/** The query service refused this request (a 4xx): about this reader or request, not the service's health. */
+class AccessCheckRefused extends Error {
+  constructor(status: number) {
+    super(`record access returned ${String(status)}`);
+    this.name = 'AccessCheckRefused';
   }
 }
 
@@ -376,6 +394,9 @@ const askAccess = async (
           },
     timeoutMs: left,
   }).execute();
+  if (response.statusCode === 503) throw new AccessCheckUnavailable();
+  if (response.statusCode >= 400 && response.statusCode < 500)
+    throw new AccessCheckRefused(response.statusCode);
   if (response.statusCode !== 200) {
     throw new Error(`record access returned ${String(response.statusCode)}`);
   }
@@ -426,7 +447,7 @@ const askAccess = async (
  * time, asking only what `known` has not already settled (and adding the answer to
  * it), with the ids that are deleted said apart and how long the answers hold.
  * `timeoutMs` is one deadline for the whole read, never one per query. Fails closed:
- * an error, the deadline, or the breaker (`accessCheckBreaker`) leaves the new ones
+ * an error, the deadline, or the viewer's org's breaker (`accessCheckBreakers`) leaves the new ones
  * unknown, which nothing treats as readable.
  *
  * With `provenance`, this is a display pass, never a verdict: run only after the
@@ -560,8 +581,9 @@ const askReadable = async (
   );
   if (known.askNoOne === true || deadline <= Date.now()) return giveUp();
   const display = opts.provenance === true;
-  if (display && !accessCheckBreaker.isClosed()) return giveUp();
-  const ticket = display ? undefined : accessCheckBreaker.allow();
+  const breaker = accessCheckBreakers.for(viewer.orgId);
+  if (display && !breaker.isClosed()) return giveUp();
+  const ticket = display ? undefined : breaker.allow();
   if (!display && ticket === undefined) {
     logger.debug(
       'Viewer access check not asked while it keeps failing; redacting every source',
@@ -673,7 +695,11 @@ const askReadable = async (
     // A timeout is seen in the turn of the event loop its timer fired in: this is how late it fired.
     outcome = isTimeout(error)
       ? timeoutOutcome(leftAtSend, Date.now() - deadline)
-      : 'failed';
+      : error instanceof AccessCheckUnavailable
+        ? 'unavailable'
+        : error instanceof AccessCheckRefused
+          ? 'refused'
+          : 'failed';
     if (display) {
       logger.info('Viewer provenance read skipped', { outcome });
       return giveUp();
@@ -685,9 +711,7 @@ const askReadable = async (
     return giveUp();
   } finally {
     const change =
-      ticket === undefined
-        ? undefined
-        : accessCheckBreaker.record(ticket, outcome);
+      ticket === undefined ? undefined : breaker.record(ticket, outcome);
     if (change === 'opened') {
       logger.warn(
         'Viewer access check keeps failing; reads hide sourced answers without asking for 15 s',
@@ -747,6 +771,16 @@ interface PartEntry {
  */
 const isJobCard = (part: PartEntry | null): boolean =>
   part?.type === 'sub_agent' && !!part.runId && part.parentRunId !== undefined;
+/** A job card as anyone but its asker reads it: that it ran and how it ended, never the task its run gave it. */
+const jobCardOf = (part: PartEntry): PartEntry => {
+  const {
+    goal: _goal,
+    codeTaskGoal: _codeTaskGoal,
+    codeTaskHandoff: _handoff,
+    ...card
+  } = part as PartEntry & Record<string, unknown>;
+  return { ...card, parts: [] };
+};
 export interface ViewerMessage {
   _id?: unknown;
   messageType?: string;
@@ -870,6 +904,19 @@ export interface RedactOptions<M> {
    * conversation being read). Never for the history sent to the model.
    */
   provenance?: boolean;
+  /**
+   * Judge the viewer's own answer a service agent's run wrote as any other: with what the run read as the agent, and
+   * the agent's own knowledge in its turn's question filters. The history sent to the model does, where such an answer
+   * goes by its label (`unemptiedServiceAnswers`).
+   */
+  agentReadsCount?: boolean;
+  /**
+   * The rows are an agent's chat: what its questions' filters name that their asker did not name with @ is the agent's
+   * own knowledge (`namedByAsker`), which the run only narrowed its search to. The viewer's own answer is judged without
+   * it, as a service agent's is: a run never read past what its asker (or the agent) could open, so the asker has lost
+   * nothing they can't open now. What the answer names itself, a source named with @, and a file still count.
+   */
+  agentChat?: boolean;
 }
 
 /**
@@ -1199,6 +1246,8 @@ export const redactMessagesFor = async <M extends ViewerMessage>(
   // citation that cannot be read at all (its row is gone) is unknown, never "record-free".
   const usedBy = (
     m: M,
+    // What a service agent's run read as the agent (`readAsServiceAgent`): not the viewer's to have lost.
+    agentRead?: ReadonlySet<string>,
   ): { ids: string[]; urls: string[]; unknown: boolean; denied: boolean } => {
     const ids: string[] = [];
     const urls: string[] = [];
@@ -1230,6 +1279,7 @@ export const redactMessagesFor = async <M extends ViewerMessage>(
       }
       const id = recordIdOf(c);
       const url = webUrlOf(c);
+      if (id !== undefined && agentRead?.has(id) === true) continue;
       if (id !== undefined) ids.push(id);
       else if (url !== undefined) {
         if (!readable.unmatched.has(url)) urls.push(url);
@@ -1240,6 +1290,7 @@ export const redactMessagesFor = async <M extends ViewerMessage>(
     for (const e of m.referenceData ?? []) {
       if (!e) continue;
       const id = e.recordId ?? refMeta(e) ?? '';
+      if (id !== '' && agentRead?.has(id) === true) continue;
       if (id !== '') ids.push(id);
       else if (
         (e.webUrl ?? '') !== '' &&
@@ -1260,30 +1311,57 @@ export const redactMessagesFor = async <M extends ViewerMessage>(
   const turnDeps: Array<{ ids: string[]; urls: string[]; denied: boolean }> = [
     { ids: [], urls: [], denied: false },
   ];
+  // The same, with only the sources the asker named with @ among the questions' filters (`namedByAsker`).
+  const namedDeps: Array<{ ids: string[]; urls: string[]; denied: boolean }> = [
+    { ids: [], urls: [], denied: false },
+  ];
   let turn = 0;
+  const addTo = (
+    into: typeof turnDeps,
+    { ids, urls, denied }: (typeof turnDeps)[number],
+  ): void => {
+    const deps = into[turn] ?? { ids: [], urls: [], denied: false };
+    deps.ids.push(...ids);
+    deps.urls.push(...urls);
+    deps.denied ||= denied;
+    into[turn] = deps;
+  };
   for (const m of messages) {
     if (startsTurn(m)) {
       turn += 1;
       turnDeps[turn] = { ids: [], urls: [], denied: false };
+      namedDeps[turn] = { ids: [], urls: [], denied: false };
     }
     if (m.messageType === 'user_query') {
-      const { ids, urls, denied } = usedBy(m);
-      const deps = turnDeps[turn] ?? { ids: [], urls: [], denied: false };
-      deps.ids.push(...ids);
-      deps.urls.push(...urls);
-      deps.denied ||= denied;
-      turnDeps[turn] = deps;
+      const all = usedBy(m);
+      const named = usedBy({
+        ...m,
+        appliedFilters: namedByAsker(m.appliedFilters),
+      });
+      addTo(turnDeps, all);
+      addTo(namedDeps, { ...named, denied: named.denied || all.denied });
     }
     turnOf.push(turn);
   }
   const verdictOf = (m: M, t: number): HiddenMarker | null => {
-    const own = usedBy(m);
-    const ids = [...own.ids, ...(turnDeps[t]?.ids ?? [])];
-    const urls = [...own.urls, ...(turnDeps[t]?.urls ?? [])];
+    // A service agent's run searches as the agent, and its users read what it found: the viewer's own answer of one is
+    // judged without what its label says the run read as the agent. In an agent's chat (`agentChat`), or on a service
+    // agent's answer, the viewer's own answer is judged without the agent's own knowledge in its turn's question
+    // filters. Sources the asker named with @, files, and anything else the answer names still count.
+    const agentRead =
+      opts.agentReadsCount !== true && !isOthers(m)
+        ? readAsServiceAgent(m)
+        : undefined;
+    const own = usedBy(m, agentRead);
+    const named =
+      agentRead !== undefined || (opts.agentChat === true && !isOthers(m));
+    const deps = (named ? namedDeps : turnDeps)[t];
+    const ids = [...own.ids, ...(deps?.ids ?? [])];
+    const urls = [...own.urls, ...(deps?.urls ?? [])];
     // A settled denial hides the answer whatever else could not be checked.
     if (
       own.denied ||
-      turnDeps[t]?.denied === true ||
+      deps?.denied === true ||
       ids.some((id) => readable.asked.has(`i:${id}`) && !ok(id)) ||
       urls.some((u) => readable.asked.has(`u:${u}`) && !okUrl(u))
     )
@@ -1391,9 +1469,10 @@ export const redactMessagesFor = async <M extends ViewerMessage>(
  * Of an answer, it says that steps were left out (`activityWithheld`) when the stored row had any, before they are
  * cut. A call that waited on its asker's approval card is the card's line (`cardStubsOf`), never the line its run closed
  * with for the asker alone (`withoutWaitingLine`), and its text names no run of the asker's. The tools the asker could
- * not use, with the offer to connect them, are the asker's (`unavailableTools`).
+ * not use, with the offer to connect them, are the asker's (`unavailableTools`). A copy of the row for anyone else (a
+ * fork, a Compare branch) is cut by it too: the copy is its reader's own chat, which no later read cuts. It changes `view`.
  */
-const withoutOthersSteps = (
+export const withoutOthersSteps = (
   view: Record<string, unknown>,
   messageType: string | undefined,
   stored: object = view,
@@ -1418,7 +1497,7 @@ const withoutOthersSteps = (
         )
         .flatMap((part) =>
           isJobCard(part)
-            ? [{ ...part, parts: [] }]
+            ? [jobCardOf(part as PartEntry)]
             : (othersTextPart(stored, part) as Array<PartEntry | null>).map(
                 (text) =>
                   text && 'notFound' in text
@@ -1436,7 +1515,7 @@ const withoutOthersSteps = (
 const TURN_READ_ROWS = 50;
 const TURN_READ_STEPS = 10;
 /** How long a read that names no deadline of its own waits for the turns it reads: as long as a read's access check. */
-const TURN_READ_TIMEOUT_MS = 2_500;
+const TURN_READ_TIMEOUT_MS = 5_500;
 
 /** Rows of a chat before a place in it, newest first. */
 export type RowsBefore = (
@@ -1471,6 +1550,8 @@ export interface TurnViewOptions {
   deadline?: number;
   /** Add the viewer's display provenance to the shown citations (`RedactOptions.provenance`): a read, never history. */
   provenance?: boolean;
+  /** The rows are an agent's chat (`RedactOptions.agentChat`). */
+  agentChat?: boolean;
 }
 
 const turnReadDeadline = (opts: TurnViewOptions): number =>
@@ -1595,6 +1676,7 @@ export const redactWithTurns = async <M extends object>(
       ...(opts.fresh && { fresh: opts.fresh }),
       ...(leadUnknown && { leadUnknown }),
       ...(opts.provenance === true && { provenance: true }),
+      ...(opts.agentChat === true && { agentChat: true }),
     });
   const placed = msgs.every(
     (m) => seqOf(m) !== undefined && sessionOf(m) !== undefined,
@@ -1930,6 +2012,7 @@ export const historyForModel = async <M extends ViewerMessage>(
     await redactMessagesFor(appConfig, viewer, messages, () => viewer.userId, {
       known,
       timeoutMs: HISTORY_CHECK_TIMEOUT_MS,
+      agentReadsCount: true,
     })
   ).map((m) =>
     (m as { answerHidden?: unknown }).answerHidden !== undefined
@@ -1991,7 +2074,12 @@ export const redactConversationFor = async <C extends { messages?: unknown }>(
       // The answers no label decided alone pass the per-record view, each with its turn (its question's sources
       // count); questions, notes and cards are shaped for the reader where the frame is built.
       perRecordFor: unlabelledAnswers,
-      perRecordView: async <R extends object>(list: R[], known: Readable) =>
+      perRecordView: async <R extends object>(
+        list: R[],
+        known: Readable,
+        _appConfig: AppConfig | undefined,
+        view: { agentChat: boolean },
+      ) =>
         redactWithTurns(
           appConfig,
           viewer,
@@ -2006,6 +2094,7 @@ export const redactConversationFor = async <C extends { messages?: unknown }>(
               m._id !== undefined &&
               fresh.has((m._id as { toString(): string }).toString()),
             provenance: true,
+            ...view,
           },
         ),
     },

@@ -18,6 +18,8 @@ from app.agents.actions.knowledge_graph.ops.entity_discovery import (
     NAMED_ENTITIES_DISABLED_MSG,
 )
 from app.agents.actions.knowledge_graph.ops.entity_filters import (
+    dated_cursor,
+    dates_note,
     limited_scope_note,
     load_entity_access_context,
 )
@@ -59,6 +61,7 @@ from app.modules.retrieval.entity_permissions import (
     readable_spellings,
 )
 from app.modules.retrieval.provenance import graph_record_refs, note_retrieved_by
+from app.modules.retrieval.turn_filters import turn_window, unwindowed_cursor
 from app.utils.chat_helpers import (
     get_record_id_shortener_if_enabled,
     resolve_frontend_url,
@@ -200,7 +203,9 @@ async def execute_find_records_by_value(
         given["source_ids"] = wanted_sources
     bounded_limit = min(max(1, limit or _DEFAULT_LIMIT), _MAX_LIMIT)
     try:
-        resume = _parse_resume(cursor)
+        # A cursor is a place in one window's hits: in another it would skip the hits before it. Read before anything is
+        # loaded, so a bad cursor costs no reads. The window is the turn's, as the context below holds it.
+        resume = _parse_resume(unwindowed_cursor(cursor, turn_window(state)))
     except ValueError as exc:
         return False, str(exc)
     org_id = state.get("org_id") or ""
@@ -210,11 +215,16 @@ async def execute_find_records_by_value(
     ids = [shortener.resolve(item) if shortener is not None else item for item in asked_ids]
     caveats = ""
     try:
-        context = await load_entity_access_context(state)
+        # The turn's dates hold the name's link and every matched record, in the store's query.
+        context = await load_entity_access_context(state, turn_dates=True)
+        window = dict(context.time_range) if context.time_range else None
         if name:
             linked, failure, caveats = await _link_name(state, graph, context, name, kinds)
             if failure:
-                return False, failure
+                # A name that links to nothing inside the dates may link outside them; a slow or failed lookup, or a
+                # name that could not be read, says nothing of the dates.
+                unresolved = failure.startswith(_UNLINKED_PREFIX)
+                return False, " ".join(filter(None, (failure, dates_note(context) if unresolved else "")))
             ids.extend(linked)
             # Later pages list the same entities without linking the name again.
             given["entity_ids"] = list(dict.fromkeys([*asked_ids, *linked]))
@@ -226,7 +236,7 @@ async def execute_find_records_by_value(
             if rest:
                 raw["kinds"] = rest
         resolver = EntityFilterResolver(graph)
-        match = await resolver.match(org_id, raw)
+        match = await resolver.match(org_id, raw, time_range=window)
         if not match.error and not match.constrained:
             return False, NOTHING_TO_MATCH_MSG
         sources = context.app_ids & set(wanted_sources) if wanted_sources else context.app_ids
@@ -236,7 +246,7 @@ async def execute_find_records_by_value(
             if not sources:
                 # As a value nobody mentions answers below.
                 return True, NO_SOURCE_MSG if wanted_sources else NO_MATCH_MSG
-            match = await resolver.match(org_id, raw, limit=_SCAN_LIMIT)
+            match = await resolver.match(org_id, raw, limit=_SCAN_LIMIT, time_range=window)
             if match.error == TOO_BROAD_MESSAGE:
                 # Too many matches to list: count within the user's readable records,
                 # so "too many" is never decided by records they cannot read.
@@ -245,9 +255,10 @@ async def execute_find_records_by_value(
                 # selection filter); rows are still gated by the page walk below.
                 readable = await graph.get_accessible_virtual_record_ids(
                     user_id, org_id, {"apps": sorted(context.app_ids)}, raise_on_error=True,
+                    **({"time_range": window} if window else {}),
                 )
                 match = await resolver.match(
-                    org_id, raw, within=list(dict.fromkeys(readable.values())), limit=_SCAN_LIMIT,
+                    org_id, raw, within=list(dict.fromkeys(readable.values())), limit=_SCAN_LIMIT, time_range=window,
                 )
                 if match.error == TOO_BROAD_MESSAGE:
                     return False, TOO_MANY_RECORDS_MSG
@@ -282,9 +293,10 @@ async def execute_find_records_by_value(
         # One reply whatever stopped the walk: any other would say the value is
         # mentioned in records this user cannot read.
         if cursor:
-            return True, " ".join(filter(None, (NO_FURTHER_RECORDS_MSG, unconverted)))
+            return True, " ".join(filter(None, (NO_FURTHER_RECORDS_MSG, unconverted, dates_note(context))))
         return True, " ".join(filter(None, (
             NO_MATCH_MSG, unconverted, _percent_hint(percent_min, percent_max), limited_scope_note(context),
+            dates_note(context),
         )))
 
     record_ids = [r["_key"] for r in records]
@@ -319,16 +331,21 @@ async def execute_find_records_by_value(
     lines.append("")
     if next_cursor is not None:
         more = "More records may match" if budget_spent else "More records match"
-        lines.append(f"{more}: {_continue_call(given, bounded_limit, next_cursor)}")
+        lines.append(f"{more}: {_continue_call(given, bounded_limit, dated_cursor(next_cursor, context))}")
     elif cursor:
         lines.append("That was the last page.")
     else:
         lines.append(f"That is all {len(records)}.")
+    if note := dates_note(context):
+        lines.append(note)
     lines.append(
         f"Next: {_read_hint(record_ids[:_MAX_READ_HINT_IDS], shortener)}, or "
         "knowledgegraph__navigate(node_id=...) to see where a record sits."
     )
     return True, "\n".join(lines)
+
+
+_UNLINKED_PREFIX = "name was not used: "
 
 
 async def _link_name(
@@ -366,7 +383,7 @@ async def _link_name(
     options = [*result.namesakes, *result.unchecked]
     ids = "; ".join(f'{linking.names.get(c.entity_id, c.name)}: "{c.entity_id}"' for c in options)
     return [], (
-        f"name was not used: {unlinked_line(result, linking.names).removeprefix('- ')} "
+        f"{_UNLINKED_PREFIX}{unlinked_line(result, linking.names).removeprefix('- ')} "
         + (f"To use one, pass its id as entity_ids: {ids}." if ids else "Or pass entity_ids an entity search returned.")
     ), ""
 

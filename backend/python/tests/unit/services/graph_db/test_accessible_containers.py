@@ -165,8 +165,8 @@ class TestRequestedScopeIds:
         assert requested_scope_ids(filters) is None
 
     def test_union_is_ordered_apps_first_and_deduplicated(self):
-        """Order matters to the record-id path: a VRID shared by two scoped
-        apps resolves to the one queried first."""
+        """The scope keeps the caller's order, apps first, without repeats. (Which record a file shared by two scoped apps maps to is the
+        smallest record id, not the app queried first.)"""
         got = requested_scope_ids({"kb": ["k1", "a1"], "apps": ["a2", "a1"]})
         assert got == ("a2", "a1", "k1")
 

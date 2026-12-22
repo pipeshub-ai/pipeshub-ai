@@ -46,7 +46,7 @@ func TestHandwritten_ErrorResponses(t *testing.T) {
 	_, err = s.KnowledgeBase.GetRecordByID(ctx, noUUID, nil, nil)
 	requireStatus(t, 404, err)
 	_, err = s.Connector.GetRecordContent(ctx, operations.GetRecordContentRequest{RecordID: noUUID})
-	requireStatus(t, 403, err)
+	requireStatus(t, 404, err)
 	// ENABLE_SOFT_DELETE is off on the CI app (the default), so the trash refuses.
 	_, err = s.KnowledgeBase.ListTrash(ctx, noUUID, nil, nil, nil)
 	requireStatus(t, 403, err)
@@ -78,6 +78,8 @@ func TestHandwritten_ErrorResponses(t *testing.T) {
 	requireStatus(t, 404, err)
 	_, err = s.OAuthConfiguration.GetOAuthConfig(ctx, "Jira", noUUID, nil)
 	requireStatus(t, 404, err)
+	_, err = s.ConnectorOAuth.HandleOAuthCallback(ctx, "sdk-test-code", "sdk-test-state", nil, nil)
+	requireStatus(t, 400, err)
 
 	_, err = s.OAuthProvider.OauthToken(ctx, components.OAuthTokenRequest{
 		GrantType:    components.GrantTypeClientCredentials,

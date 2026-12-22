@@ -17,6 +17,12 @@
     }
   },
   "resetPassword": {
+    "join": {
+      "title": "加入你的團隊",
+      "subtitle": "設定一組密碼以完成帳戶設定。",
+      "doneTitle": "你已加入",
+      "doneBody": "你的帳戶已準備就緒。登入後隨意提問：答案會附上來源，且只來自你已有權限的內容。"
+    },
     "failure": {
       "missingTokenMessage": "此頁面只能透過密碼重設電子郵件連結存取。請使用登入頁面上的「忘記密碼」選項。",
       "inviteExpiredMessage": "此邀請連結已過期。請聯絡您的組織管理員重新發送邀請。",
@@ -425,8 +431,7 @@
     "inboxUnread": "收件匣，{{count}} 則未讀",
     "inboxTooltip": "收件匣：發生了什麼，以及需要你處理的事",
     "home": "首頁",
-    "needsYou": "待你處理",
-    "jobs": "任務",
+    "tasks": "任務",
     "jobsWorkingAria_other": "{{count}} 項任務進行中"
   },
   "artifacts": {
@@ -506,7 +511,8 @@
       "titleAgent": "{{name}} 與你共用了一個代理程式聊天",
       "body": "你現在可以開啟「{{chat}}」。",
       "bodyNoTitle": "你現在可以在「{{place}}」中開啟它。",
-      "someone": "一位同事"
+      "someone": "一位同事",
+      "open": "開啟對話"
     },
     "loadFailed": "載入通知失敗",
     "updateFailed": "無法更新通知",
@@ -590,7 +596,11 @@
     "sortDescending": "降冪",
     "otherMembers": "其他成員",
     "otherMembersNote": "你在此可存取的近期內容中沒有他們的內容。",
-    "authorsMore": "顯示前 {{count}} 人。輸入姓名以尋找其他人。"
+    "authorsMore": "顯示前 {{count}} 人。輸入姓名以尋找其他人。",
+    "modifier": "最後修改者",
+    "modifiers": "修改者",
+    "modifiersNone": "沒有符合的最後修改者。請輸入更多姓名。",
+    "modifiersLimit": "最多可依 {{max}} 人篩選，僅使用前 {{max}} 人。"
   },
   "form": {
     "leaveBlankToKeep": "留白即保留現有的值。",
@@ -778,7 +788,8 @@
     "redo": "重做",
     "discard": "捨棄",
     "showDetails": "查看詳細資料",
-    "clearAll": "全部清除"
+    "clearAll": "全部清除",
+    "discardChanges": "捨棄變更"
   },
   "units": {
     "bytes": "位元組",
@@ -875,6 +886,7 @@
     "emptyCollection": "此集合是空的",
     "addFirstItem": "新增您的第一個項目以開始使用",
     "folderEmpty": "此資料夾是空的",
+    "emptyPageMore": "此頁沒有項目，後面可能還有。",
     "itemStats": "此集合資料夾內共有 {{collections}} 個集合、{{files}} 個檔案",
     "searchPlaceholder": "例如：銷售文件",
     "searchMinChars": "搜尋至少需要 2 個字元",
@@ -884,6 +896,7 @@
     "noRecords": "找不到記錄",
     "collectionsLoadFailed": "無法載入您的集合。請檢查網路連線，然後選取「{{action}}」。",
     "searchEmptyHint": "找不到您要尋找的內容。請嘗試搜尋其他項目。",
+    "filtersUnread": "部分篩選條件暫時無法檢查。可檢查後此清單會立即載入，也可以清除篩選條件查看全部內容。",
     "adjustFiltersHint": "請選擇其他來源或調整篩選條件",
     "addFromCollectionsHint": "您可以從集合中新增公司的檔案或資料夾",
     "addFilesHint": "新增您的檔案或資料夾",
@@ -962,7 +975,9 @@
     "uploadExtrasNotice": "優先索引這些檔案",
     "uploadExtrasNoticeEnterprise": "選擇先為哪些上傳檔案建立索引屬於企業版。",
     "replaceFileWrongType": "請選擇一個 .{{extension}} 檔案來取代此檔案。",
-    "authorFilterEmptyHint": "所選作者的內容中沒有符合這些篩選條件的。請選擇其他作者或清除篩選條件。"
+    "authorFilterEmptyHint": "所選作者的內容中沒有符合這些篩選條件的。請選擇其他作者或清除篩選條件。",
+    "modifierFilterEmptyHint": "所選人員最後修改的內容中沒有符合這些篩選條件的。請選擇其他人員或清除篩選條件。",
+    "peopleFilterEmptyHint": "沒有同時符合所選作者和最後修改者的內容。請變更選擇或清除篩選條件。"
   },
   "connectorTypes": {
     "slack": "Slack",
@@ -2282,7 +2297,7 @@
     "composerFilters": {
       "button": "篩選",
       "buttonWithCount_other": "篩選，已設定 {{count}} 項",
-      "tooltip": "篩選：僅根據你選擇的作者回答",
+      "tooltip": "篩選：僅根據您選擇的人員和日期回答",
       "title": "僅根據以下內容回答",
       "helper": "套用於你的下一個問題，在你移除前持續有效。",
       "author": "作者",
@@ -2293,20 +2308,43 @@
       "people_other": "{{count}} 人",
       "setCount_other": "已設定 {{count}} 項",
       "peopleMinChars": "至少輸入 2 個字元來尋找人員。",
-      "peopleNone": "沒有符合的作者",
-      "peopleError": "無法載入人員。請再試一次。",
+      "peopleNone": "沒有相符的人員。請輸入更多姓名。",
+      "peopleTypeMore": "沒有相符的人員。輸入至少 3 個字元可搜尋姓名的一部分。",
+      "peopleError": "無法載入人員。",
       "unnamedPerson": "未命名人員",
       "otherPeople": "人員",
-      "peopleLimit_other": "最多可以選擇 {{count}} 位作者。",
       "searchPeople": "搜尋人員",
       "groupPeople": "人員",
       "cleared": "篩選已清除",
-      "clearedDescription": "您的下一個問題不再受作者限制。",
+      "clearedDescription": "您的下一個問題不再受人員或日期限制。",
       "removeChip": "移除 {{name}}",
       "selectedCount_other": "已選取 {{count}} 項",
       "groupOtherMembers": "其他成員",
       "otherMembersNote": "你在此可存取的近期內容中沒有他們的內容。",
-      "peopleMore": "顯示前 {{count}} 人。輸入姓名以尋找其他人。"
+      "peopleMore": "顯示前 {{count}} 人。輸入姓名以尋找其他人。",
+      "dateCreated": "建立日期",
+      "dateModified": "上次更新",
+      "dateRange": "{{from}} 至 {{to}}",
+      "noEditorNote": "設定「最後修改者」後，未記錄最後修改者的來源將被排除。",
+      "peopleLimit_one": "最多可選擇 {{count}} 人。",
+      "peopleLimit_other": "最多可選擇 {{count}} 人。",
+      "anyone": "任何人",
+      "anyDate": "任何時間",
+      "anyValue": "任意",
+      "valueAndMore_one": "{{first}} 及另外 {{count}} 項",
+      "valueAndMore_other": "{{first}} 及另外 {{count}} 項",
+      "backToFilters": "返回篩選",
+      "showAll": "顯示 {{kind}} 中的全部",
+      "clearDate": "清除日期",
+      "searchIn": "在{{kind}}中搜尋",
+      "tryAgain": "重試",
+      "rowLabel": "{{kind}}：{{value}}",
+      "dateGroup": "日期",
+      "dateOp_on": "等於",
+      "dateOp_before": "早於",
+      "dateOp_after": "晚於",
+      "dateRefused": "無法使用該日期篩選。請修改或清除後重新傳送。",
+      "dateRefusedFuture": "日期不能從未來開始。請選擇今天或更早的日期後重新傳送。"
     },
     "quickFilters": {
       "tab": "快速篩選",
@@ -2452,7 +2490,8 @@
         "pending": "待處理",
         "expired": "已過期",
         "deactivated": "已停用",
-        "blocked": "已封鎖"
+        "blocked": "已封鎖",
+        "inactive": "非使用中"
       },
       "invite": {
         "title": "邀請使用者",
@@ -3472,7 +3511,7 @@
           "CAPS_TOO_LOW": "本機模型伺服器對此模式來說太小。",
           "SETTINGS_LOCKED": "此工作區的 AI 模型設定由其他地方管理，在這裡為唯讀。",
           "PRIVATE_ENDPOINTS_BLOCKED": "模型端點政策封鎖了私人網路位址。",
-          "BELOW_DEPLOYMENT_FLOOR": "此部署已設為私人模式，因此無法選擇此模式。"
+          "BELOW_DEPLOYMENT_FLOOR": "此伺服器安裝時要求使用私人模式，因此這裡無法選擇雲端模型。只有執行該伺服器的人可以變更。"
         },
         "liveness": {
           "live": "即時",
@@ -3489,7 +3528,7 @@
         "errors": {
           "AI_MODE_NOT_AVAILABLE": "此部署未開啟私有模式。",
           "AI_MODE_CONTRACT_MISMATCH": "伺服器的模式設定已變更。請重新載入頁面後再試。",
-          "AI_MODE_BELOW_DEPLOYMENT_FLOOR": "此部署不允許該模式。",
+          "AI_MODE_BELOW_DEPLOYMENT_FLOOR": "此伺服器安裝時要求使用私人模式，因此這裡無法選擇雲端模型。只有執行該伺服器的人可以變更。",
           "AI_MODE_CARD_BLOCKED": "暫時無法選擇此模式。",
           "AI_MODE_SETTINGS_LOCKED": "此工作區的 AI 模型設定由其他地方管理，在這裡為唯讀。",
           "AI_MODE_DIFF_CHANGED": "自此預覽以來 AI 模型設定已變更。請檢視更新後的變更並再次確認。",
@@ -3607,7 +3646,8 @@
             "keepMax": "保留結果數",
             "sparseList": "關鍵字搜尋清單"
           }
-        }
+        },
+        "howToChange": "如何變更"
       },
       "locality": {
         "label": "在此網路上執行（本機）",
@@ -3980,6 +4020,21 @@
         "title": "方案",
         "description": "開放原始碼，自行託管。Business 新增權限同步和 SAML 登入；企業版新增多租戶、SCIM 佈建、稽核記錄等。",
         "descriptionPro": "Business 包含權限同步和 SAML 登入；「{{license}}」頁面會顯示此安裝的金鑰涵蓋哪些內容。企業版另外提供多租戶、SCIM 佈建、稽核記錄等。"
+      },
+      "version": {
+        "title": "版本",
+        "description": "回報問題時，請將這些資訊提供給支援團隊。",
+        "product": {
+          "community": "PipesHub Community Edition",
+          "enterprise": "PipesHub Enterprise Edition"
+        },
+        "version": "版本",
+        "commit": "提交",
+        "notSet": "未設定",
+        "copy": "複製版本和提交",
+        "copied": "已複製版本和提交",
+        "copyFailed": "無法複製，請手動選取文字。",
+        "readFailed": "無法讀取伺服器目前執行的版本。"
       }
     },
     "mcpAccess": {
@@ -4183,6 +4238,7 @@
         "saveSuccessDescription": "您日後仍可變更此限制",
         "languageSaveSuccess": "回覆語言已儲存",
         "languageSaveSuccessDescription": "從下一則訊息起，新的回答將使用該語言",
+        "saveWarning": "已儲存，但有一則警告",
         "saveError": "更新實驗室設定失敗",
         "discardSuccess": "已捨棄編輯",
         "discardSuccessDescription": "您的變更已還原"
@@ -4604,6 +4660,9 @@
             "retrying": "重試中",
             "failed": "失敗",
             "too_large": "過大",
+            "partial": "部分已建立",
+            "waiting_on_memory": "等待記憶體",
+            "deferred_disk": "等待磁碟空間",
             "unknown": "未知"
           }
         },
@@ -5354,6 +5413,8 @@
         "apiToken": "API 權杖",
         "credentialsHeading": "憑證（選填）",
         "credentialsHint": "現在新增，或稍後在伺服器頁面登入。",
+        "credentialsHeadingRequired": "憑證",
+        "credentialsHintRequired": "儲存此伺服器前必須填寫。",
         "multiEnvIncomplete": "請填寫所有必要的環境變數，或全部留白以便稍後連線。",
         "oauthPairRequired": "請同時輸入用戶端 ID 和用戶端密鑰，或兩者皆留白。",
         "timeoutsHeading": "逾時",
@@ -5580,6 +5641,12 @@
         "addedSignIn": "已新增 {{name}}。在清單中登入後即可使用它的工具。",
         "emptyBuilder": "還沒有 MCP 伺服器。新增一個，讓這個代理使用 Linear、Slack 或 GitHub 等應用程式的工具。",
         "noAddedMatch": "你的伺服器中沒有符合項目。"
+      },
+      "authModes": {
+        "none": "不需驗證",
+        "apiToken": "API 權杖",
+        "oauth": "OAuth 2.0",
+        "headers": "自訂標頭"
       }
     },
     "bots": {
@@ -5823,7 +5890,9 @@
         "previewCut": "僅顯示前 200 KB。下載檔案即可查看全部內容。",
         "previewError": "無法開啟檔案",
         "removeTitle": "刪除 {{path}}？",
-        "removeBody": "這會從技能中移除 {{path}}。技能歷程中的早期版本仍保留該檔案。"
+        "removeBody": "這會從技能中移除 {{path}}。技能歷程中的早期版本仍保留該檔案。",
+        "downloadWarnTitle": "要下載 {{path}} 嗎？",
+        "downloadAnyway": "下載"
       },
       "versions": {
         "empty": "尚無版本歷程。",
@@ -5851,13 +5920,15 @@
         "preview": "預覽",
         "previewError": "預覽此技能失敗",
         "confirmImport": "匯入技能",
+        "confirmWithoutRefused": "不含這些檔案匯入",
         "source": "來源：{{source}}",
         "nameHint": "使用小寫加連字號。如果原始名稱已是內建技能（例如 pptx），請改用其他名稱。",
         "nameInvalid": "名稱只能包含小寫字母、數字和單一連字號。",
         "originalName": "原始名稱：{{name}}",
         "resourceCount_other": "{{count}} 個資源",
-        "skippedBinary_other": "有 {{count}} 個檔案未匯入。請查看警告。",
-        "filesLabel": "套件中的檔案"
+        "filesLabel": "套件中的檔案",
+        "refusedTitle": "無法匯入的檔案",
+        "refusedNote": "除非不含這些檔案匯入技能，否則不會匯入任何內容。"
       },
       "candidates": {
         "title": "待審核的技能候選項目",
@@ -5896,16 +5967,29 @@
         "sampleArguments": "範例引數",
         "tryIt": "試用",
         "saveFirst": "儲存變更後即可試用。",
-        "share": "誰可以使用",
-        "shareDescription": "分享的指令會顯示在所有分享對象的 / 選單中，並附上作者名稱。",
-        "sharePersonal": "僅限你自己",
-        "shareTeam": "團隊：{{team}}",
-        "shareOrg": "你組織中的所有人",
-        "shareError": "已儲存，但無法分享該指令。請再試一次。",
         "problemShadowed": "被內建的 /{{name}} 隱藏。請重新命名後再使用。",
         "shadowedTitle": "部分指令被內建指令隱藏",
         "shadowedBody": "PipesHub 現已內建同名指令，因此會執行內建指令。請重新命名以下指令後再使用：",
         "shadowedDismiss": "知道了"
+      },
+      "sharing": {
+        "title": "共用 {{name}}",
+        "share": "共用",
+        "owner": "擁有者",
+        "editor": "編輯者",
+        "editorDescription": "可以變更其內容和檔案",
+        "viewer": "檢視者",
+        "viewerDescription": "可以閱讀和使用",
+        "org": "組織中的所有人",
+        "orgDescription": "讓組織中的所有人都能找到並使用此技能。",
+        "orgOff": "無存取權",
+        "orgError": "無法變更組織的存取權。請再試一次。",
+        "sharedBy": "由 {{author}} 共用 · {{role}}",
+        "formerMember": "一位前成員",
+        "viewerReadOnly": "{{author}} 已與你共用，供閱讀和使用。只有其擁有者或編輯者可以變更。",
+        "editorNotice": "{{author}} 已以編輯者身分與你共用。只有其擁有者可以共用或刪除。",
+        "filterAll": "全部",
+        "filterShared": "與我共用"
       },
       "scan": {
         "findingsTitle": "掃描器發現的內容",
@@ -6125,7 +6209,20 @@
         "title": "網路搜尋尚未設定。",
         "description": "請在下方選擇一個供應商來開啟。在此之前，組織中的任何人都無法在聊天中搜尋網路。"
       },
-      "loadError": "無法載入網頁搜尋設定。"
+      "loadError": "無法載入網頁搜尋設定。",
+      "providersHeading": "網頁搜尋提供者",
+      "providersSubtitle": "設定您需要的提供者，然後選擇一個作為預設",
+      "providerDescriptions": {
+        "duckduckgo": "免費，不需 API 金鑰",
+        "serper": "快速的 Google 搜尋 API，免費額度充裕",
+        "tavily": "為 AI 最佳化的搜尋 API",
+        "exa": "基於神經網路的網頁搜尋 API",
+        "brave": "擁有自有 API 的獨立網頁索引",
+        "searxng": "自行託管的元搜尋，不需 API 金鑰",
+        "firecrawl": "搜尋並讀取網頁，包括大量使用 JavaScript 的網站",
+        "keenable": "網頁搜尋 API；不需金鑰即可使用，提供金鑰可提高速率限制",
+        "crawl4ai": "適用於大量使用 JavaScript 網站的自行託管網頁閱讀器"
+      }
     },
     "profile": {
       "subtitle": "在此管理您所有的個人資料詳細內容",
@@ -7128,7 +7225,7 @@
     "systemPromptLabel": "系統提示詞",
     "startMessageLabel": "開始訊息",
     "modelSection": "模型",
-    "toolsetsSection": "工具組",
+    "toolsetsSection": "動作",
     "mcpServersSection": "MCP 伺服器",
     "skillsSection": "技能",
     "noSkillsAvailable": "沒有可用的技能",
@@ -8196,6 +8293,12 @@
       "mismatch": "兩次輸入的密碼不一致。"
     }
   },
+  "dateRangePicker": {
+    "on": "當天",
+    "before": "之前",
+    "after": "之後",
+    "between": "之間"
+  },
   "filterDropdown": {
     "selectedCount": "已選取 {{count}} 項",
     "is": "等於",
@@ -8375,6 +8478,9 @@
       "building": "圖譜正在建置，目前顯示的內容可能不完整。",
       "retrying": "圖譜建置發生問題，正在重試。",
       "failed": "上一次圖譜建置失敗，此檢視可能已過時。",
+      "partial": "圖的一部分仍在建立中，部分連結可能遺失。",
+      "waiting_on_memory": "圖正在等待主機記憶體，因此所見內容可能不完整。",
+      "deferred_disk": "圖正在等待主機磁碟空間，因此所見內容可能不完整。",
       "unknown": "無法讀取此圖譜的狀態。"
     },
     "empty": {
@@ -9061,8 +9167,8 @@
       "label": "費用",
       "spent": "已花費 {{spent}}",
       "spentOf": "已花費 {{spent}}，上限 {{cap}}",
-      "tokens": "{{tokens}} 個權杖",
-      "tokensOf": "{{tokens}} / {{cap}} 個權杖",
+      "tokens": "{{tokens}} 個權杖（快取的輸入以較低比例計算）",
+      "tokensOf": "{{tokens}} / {{cap}} 個權杖（快取的輸入以較低比例計算）",
       "exhausted": "預算已用完"
     },
     "child": {
@@ -11672,5 +11778,298 @@
       "hideDetails": "隱藏詳細資料",
       "showDetails": "顯示詳細資料"
     }
+  },
+  "setupRequired": {
+    "emailOff": {
+      "title": "電子郵件尚未設定",
+      "body": "此伺服器還無法寄送電子郵件，因此無法寄出連結或驗證碼。請請你的 PipesHub 管理員開啟電子郵件。"
+    },
+    "llm": {
+      "title": "連接 AI 模型以繼續",
+      "body": "PipesHub 需要先有 AI 模型，才能回答問題或執行代理程式。",
+      "action": "連接模型"
+    },
+    "embedding": {
+      "title": "確認嵌入模型以繼續",
+      "body": "它讓你的檔案可被搜尋。內建模型不需要金鑰，檔案建立索引後很難更換。",
+      "action": "檢視嵌入模型",
+      "lockedTitle": "尚未設定嵌入模型",
+      "lockedBody": "嵌入模型由整個安裝統一設定一次。請安裝管理員新增。"
+    },
+    "storage": {
+      "title": "選擇檔案儲存空間以繼續",
+      "body": "上傳和同步的檔案需要一個存放位置。",
+      "action": "選擇儲存空間"
+    },
+    "smtp": {
+      "title": "開啟電子郵件以繼續",
+      "body": "PipesHub 透過您自己的郵件伺服器寄送電子郵件。",
+      "action": "開啟電子郵件"
+    },
+    "held": "你的問題已儲存：「{{question}}」",
+    "ready": "可以提問了",
+    "managed": {
+      "title": "尚未設定",
+      "body": "此項目由其他管理員管理。請對方進行設定。"
+    },
+    "member": {
+      "title": "工作區尚未完成設定",
+      "body": "請管理員完成工作區設定。"
+    },
+    "askAgain": "立即提問",
+    "dismiss": "關閉"
+  },
+  "storageSettings": {
+    "title": "儲存空間",
+    "keysSaved": "金鑰已儲存但不會顯示。要儲存變更，請重新輸入。"
+  },
+  "setupList": {
+    "title": "設定 PipesHub",
+    "subtitle": "已完成 {{done}}/{{total}}。大多數步驟只需一分鐘。",
+    "completeTitle": "全部完成",
+    "completeSubtitle": "這裡的一切都可以在設定中變更。",
+    "progress": "設定進度",
+    "collapse": "收合設定步驟",
+    "expand": "顯示設定步驟",
+    "hide": "隱藏設定清單",
+    "doneSuffix": "（已完成）",
+    "needsEmail": "需要電子郵件",
+    "steps": {
+      "model": {
+        "label": "連接 AI 模型",
+        "hint": "連接模型之前，無法回答任何問題。"
+      },
+      "embeddings": {
+        "label": "選擇嵌入模型",
+        "hint": "讓你的紀錄可被搜尋。"
+      },
+      "storage": {
+        "label": "選擇檔案儲存空間",
+        "hint": "上傳檔案的存放位置。"
+      },
+      "app": {
+        "label": "連接第一個應用程式",
+        "hint": "讓回答來自你公司自己的工作。"
+      },
+      "mail": {
+        "label": "開啟電子郵件",
+        "hint": "邀請和密碼重設會透過電子郵件寄出。"
+      },
+      "invite": {
+        "label": "邀請你的團隊",
+        "hint": "團隊用得越多，PipesHub 越好用。"
+      }
+    },
+    "spotlight": {
+      "title": "先完成設定",
+      "body": "只需幾個步驟，PipesHub 就能根據團隊的知識回答問題。這份清單會記住你的進度。",
+      "start": "開始",
+      "later": "先看看"
+    }
+  },
+  "setupChat": {
+    "memberWelcome": "詢問團隊的文件、工單和對話。答案會附上來源，你只會看到自己已有權限的內容。",
+    "title": "設定 PipesHub",
+    "close": "關閉設定",
+    "closeFailed": "無法關閉設定對話",
+    "notNow": "暫不",
+    "modelSaved": "{{name}} 已連接",
+    "lines": {
+      "hello": "歡迎使用 PipesHub。剩下的設定我會在這裡和你一步步完成。大約需要五分鐘；如果中途離開，左側的清單會記住你的進度。",
+      "model": {
+        "ask": "首先是負責回答的 AI 模型。PipesHub 執行在你自己的伺服器上，所以它使用你提供的服務商和金鑰，或你自己託管的模型。連接模型之前，無法回答任何問題。",
+        "done": "你的 AI 模型已連接，從現在起由它來回答。"
+      },
+      "embeddings": {
+        "ask": "接下來是嵌入模型。它讓我能依含義搜尋你的文件，而不只是比對字詞。系統提供的嵌入模型執行在這台伺服器上，不需要金鑰。",
+        "done": "完成。搜尋已設定好。",
+        "skip": "好的。在新增嵌入模型之前，它會一直保留在清單中。"
+      },
+      "storage": {
+        "ask": "然後是儲存空間：我索引的檔案存放在哪裡。這台伺服器自己的磁碟開箱即用，你也可以指定你的 S3 儲存貯體。",
+        "done": "儲存空間已設定好。"
+      },
+      "app": {
+        "ask": "現在連接你的第一個應用程式。回答都來自這裡，所以請選擇你的團隊真正工作的地方。",
+        "done": "你的應用程式已連接，我正在讀取。索引好的內容一到就會出現在回答中。",
+        "skip": "好的。連接應用程式之前，我只能根據你上傳的檔案回答。它會留在清單中，等你準備好再說。"
+      },
+      "mail": {
+        "ask": "然後是電子郵件。邀請和密碼重設透過你自己的郵件伺服器寄出，所以在其他人加入之前需要先設定一個。",
+        "done": "電子郵件已開啟。",
+        "skip": "電子郵件可以稍後再設，但沒有它就無法寄出邀請。"
+      },
+      "invite": {
+        "ask": "最後是你的團隊。邀請他們，他們會收到一封加入郵件。",
+        "askNoMail": "最後是你的團隊。電子郵件還沒有開啟，請先開啟電子郵件，之後就可以邀請成員了。",
+        "done": "已邀請你的團隊。他們加入之前，會在「設定 > 使用者」中顯示為待處理。",
+        "skip": "沒關係。你可以隨時在「設定 > 使用者」中邀請成員。"
+      },
+      "end": "設定完成。你延後的步驟仍在左側清單中。在下方隨意問我，我會根據你連接的內容回答，並註明每個來源。"
+    },
+    "card": {
+      "eyebrow": "正在設定",
+      "model": {
+        "question": "由哪個 AI 模型來回答？",
+        "hint": "接下來你需要貼上金鑰，或填寫你自己託管的模型位址。"
+      },
+      "embeddings": {
+        "question": "搜尋使用哪個嵌入模型？",
+        "hint": "預設模型不需要金鑰，服務商的模型需要。",
+        "default": "預設（系統提供）"
+      },
+      "storage": {
+        "question": "檔案存放在哪裡？",
+        "hint": "設定後無法變更。",
+        "local": "本伺服器（本機）",
+        "s3": "Amazon S3",
+        "localNote": "儲存在本伺服器，無需設定",
+        "s3Note": "您 AWS 帳戶中的儲存貯體",
+        "azureBlob": "Azure Blob Storage",
+        "azureBlobNote": "您 Azure 帳戶中的容器"
+      },
+      "app": {
+        "question": "我先讀取哪個應用程式？",
+        "hint": "你可以隨時在「連接器」中連接更多應用程式。",
+        "action": "選擇應用程式"
+      },
+      "mail": {
+        "question": "設定你的郵件伺服器？",
+        "hint": "你需要 SMTP 伺服器、連接埠和寄件地址。",
+        "action": "設定電子郵件"
+      },
+      "invite": {
+        "question": "邀請你的團隊？",
+        "hint": "他們會收到一封附有加入連結的郵件。",
+        "hintNoMail": "電子郵件還沒有開啟，開啟之前無法寄出邀請。",
+        "action": "邀請成員"
+      }
+    }
+  },
+  "gettingStarted": {
+    "title": "快速上手",
+    "complete": "全部完成",
+    "progress": "已完成 {{done}} / {{total}}",
+    "hide": "隱藏快速上手",
+    "startTour": "開始導覽",
+    "doneSuffix": "已完成",
+    "dismiss": "關閉提示",
+    "steps": {
+      "ask": {
+        "label": "提出第一個問題",
+        "description": "用日常語言詢問您的工作。每個回答都會顯示來源。"
+      },
+      "connector": {
+        "label": "加入第一個連接器",
+        "description": "連接團隊使用的應用程式，讓回答來自你們自己的工作。"
+      },
+      "askConnector": {
+        "label": "直接詢問某個連接器",
+        "description": "用 @ 指定連接器，回答只讀取該應用程式。"
+      },
+      "skill": {
+        "label": "使用第一個技能",
+        "description": "技能是儲存下來的工作方式。用 / 加入。"
+      },
+      "createProject": {
+        "label": "建立專案",
+        "description": "為一項工作建立專屬空間，聊天、檔案和指示放在一起。"
+      },
+      "instructions": {
+        "label": "加入檔案和指示",
+        "description": "專案中的每個對話都從這些指示開始，不必重複貼上背景。"
+      },
+      "askProject": {
+        "label": "在專案內提問",
+        "description": "回答會優先使用專案的檔案和指示。"
+      },
+      "upload": {
+        "label": "上傳第一個檔案",
+        "description": "加入應用程式以外的 PDF、簡報和筆記，讓回答也能引用。"
+      },
+      "collection": {
+        "label": "建立第一個集合",
+        "description": "把同一主題的檔案集中一處並持續更新。"
+      },
+      "askCollection": {
+        "label": "在集合內提問",
+        "description": "把問題指向一個集合，回答只使用其中的檔案。"
+      },
+      "createAgent": {
+        "label": "建立第一個代理程式",
+        "description": "描述一項重複的工作，設定代理程式來完成。"
+      },
+      "callAgent": {
+        "label": "向代理程式提問",
+        "description": "在與代理程式的對話中交給它一項任務。"
+      },
+      "approveAction": {
+        "label": "核准它的第一個動作",
+        "description": "它會先詢問再行動，你能清楚看到它要做什麼。"
+      },
+      "createSchedule": {
+        "label": "建立第一個排程",
+        "description": "選擇一項工作，讓它每天或在你選定的時間自動執行。"
+      },
+      "runSchedule": {
+        "label": "執行一次",
+        "description": "不必等到設定的時間，現在就試試你的排程。"
+      }
+    },
+    "guides": {
+      "ask": "詢問任何與工作有關的問題。\n回答會顯示所用來源。",
+      "connector": "選擇團隊使用的應用程式進行連接。",
+      "askConnector": "輸入 @ 並選擇一個連接器直接提問。",
+      "skill": "輸入 / 並為問題選擇一個技能。",
+      "createProject": "點選「新增專案」開始。",
+      "instructions": "在這裡加入檔案並撰寫指示，你加入的集合和連接器也會被使用。",
+      "askProject": "在這裡提問，回答以本專案的檔案和指示為基礎。",
+      "upload": "用「新增」把檔案上傳到這個集合。",
+      "collection": "用「+」為一個主題建立集合。",
+      "askCollection": "輸入 @ 並選擇集合，回答只使用其中的檔案。",
+      "createAgent": "點選「新增代理程式」進行設定。",
+      "callAgent": "開啟一個代理程式並向它提問。",
+      "createProjectName": "為專案命名，並說明它的用途。",
+      "openProject": "開啟專案，加入檔案和指示。",
+      "createFirst": "從「新增專案」開始。",
+      "createAgentFirst": "請先用「新增代理程式」建立一個。",
+      "openProjectAsk": "開啟你的專案，在其中提問。",
+      "openCollection": "先開啟一個集合，再用「新增」上傳檔案。",
+      "createCollectionFirst": "先用「+」建立一個集合，再把檔案上傳到其中。",
+      "createSchedule": "點選「新增排程」來建立。",
+      "runSchedule": "點選「立即執行」來試試這個排程。",
+      "createScheduleFirst": "先用「新增排程」建立一個排程。"
+    },
+    "back": "返回",
+    "goals": {
+      "answers": "從您的工作中取得答案",
+      "projects": "在專案中工作",
+      "knowledge": "建立知識庫",
+      "agents": "建立代理程式",
+      "automate": "自動完成例行工作"
+    },
+    "completeHint": "你已經熟悉用法了。",
+    "open": "開啟：{{step}}"
+  },
+  "updateNotice": {
+    "available": "PipesHub {{latest}} 已推出。您目前使用的是 {{current}}。",
+    "whatsNew": "新功能",
+    "howToUpgrade": "如何升級",
+    "hideSteps": "隱藏步驟",
+    "comparePlans": "比較方案",
+    "composeSteps": "請先備份資料。然後在 install.sh 所在的資料夾中執行：",
+    "copy": "複製",
+    "copied": "已複製",
+    "otherInstalls": "以其他方式安裝（例如 Helm）？請依照版本說明中的升級步驟操作。",
+    "dismiss": "關閉",
+    "upgradeNow": "立即升級",
+    "confirmUpgrade": "升級期間 PipesHub 會重新啟動，幾分鐘內無法使用。",
+    "confirm": "升級至 {{latest}}",
+    "cancel": "取消",
+    "requested": "已要求升級至 {{latest}}。正在等待伺服器上的升級小幫手…",
+    "upgrading": "正在升級至 {{latest}}。PipesHub 將在幾分鐘內重新啟動，此頁面會自動重新連線。",
+    "upgradeFailed": "升級至 {{latest}} 失敗，且未還原任何內容。返回之前，請先閱讀安裝資料夾中的 .pipeshub-upgrade.log：其中記錄了先前執行的版本與出錯原因。",
+    "upgradeRefused": "伺服器上的升級小幫手拒絕了升級至 {{latest}}。",
+    "requestFailed": "無法要求升級。請再試一次，或改為執行升級指令。"
   }
 }

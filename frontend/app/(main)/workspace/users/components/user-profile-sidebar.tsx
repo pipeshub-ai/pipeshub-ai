@@ -156,7 +156,7 @@ export function UserProfileSidebar() {
         />
         <ProfileField
           label={t('workspace.users.profile.status')}
-          value={status}
+          value={t(`workspace.users.statuses.${status.toLowerCase()}`)}
           valueColor={statusColor}
         />
         {/* An invitation nobody accepted has no activity or join date yet, as in the table. */}
