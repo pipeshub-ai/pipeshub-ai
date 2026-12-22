@@ -231,6 +231,7 @@ from app.edition_config import (
     oauth_create_extra_fields,
     prepare_oauth_app_delete,
     resolve_config_service,
+    resolve_job_config_service,
     resolve_oauth_config,
     resolve_oauth_configs,
     resolve_shared_oauth_config_for_flow,
@@ -4672,8 +4673,8 @@ async def get_all_scheduled_connector_instances_internal(
     graph_provider = request.app.state.graph_provider
 
     def config_for_org(org_id: str | None) -> Any:  # noqa: ANN401
-        # Settings are stored per org; the caller's token names none, so each connector is read in its own.
-        return resolve_config_service(container, org_id)
+        # Settings are stored per org; the caller's token names none, so each connector is read in its own, bound to it.
+        return resolve_job_config_service(container, org_id, _SCHEDULE_SWEEP_JOB)
 
     try:
         if isinstance(connector_ids, str):
