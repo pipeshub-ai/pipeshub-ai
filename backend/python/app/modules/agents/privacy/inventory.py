@@ -40,8 +40,6 @@ class SiteClass(StrEnum):
     AFTER_LABEL = "after_label"
     # Runs inside an agent harness run, whose answer is labelled from the run's journal (`app/harness/labels.py`).
     HARNESS = "harness"
-    # Runs inside a chat request outside its transports and opens no `model_call_scope`: an open gap.
-    UNSCOPED = "unscoped"
     # Never runs inside a chat request: indexing, parsing, health, other routes, evals, test support.
     NOT_CHAT = "not_chat"
     # The method name matches, but it is not a model call.
@@ -93,9 +91,7 @@ MODEL_CALL_SITES: Final[dict[str, Site]] = {
     "app/agent_loop_lib/modules/providers/skills/extractor.py": Site(
         SiteClass.AFTER_LABEL, 1, "skill learning after the run (off by default)",
     ),
-    # find_records' judge reads candidate passages with the chat's model and opens no scope; the tool's result
-    # does not name the candidates it prunes.
-    "app/modules/retrieval/record_query/judge.py": Site(SiteClass.UNSCOPED, 1, "find_records' possible-match judge"),
+    "app/modules/retrieval/record_query/judge.py": Site(SiteClass.SCOPED, 1, "find_records' possible-match judge"),
     # An agent harness run's own calls.
     "app/harness/run_chat_model.py": Site(SiteClass.HARNESS, 2, "the run's model, for the legacy tools' helpers"),
     "app/harness/assembly/followups.py": Site(SiteClass.HARNESS, 1, "suggested next questions, after the answer"),
@@ -159,6 +155,9 @@ SCOPED_SITES: Final[dict[str, ScopedSite]] = {
     ),
     "app/utils/pattern_match.py": ScopedSite(
         "grep_generation", CallKind.INSIDE_TOOL, "given the tool query and the asker's words only",
+    ),
+    "app/modules/retrieval/record_query/judge.py": ScopedSite(
+        "record_judge", CallKind.INSIDE_TOOL, "the judge names every candidate it reads, pruned ones too",
     ),
     "app/agents/actions/image_generator/image_generator.py": ScopedSite(
         "image_generation", CallKind.INSIDE_TOOL, "a model-written prompt; an edit's source image is read through the registry",
