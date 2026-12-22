@@ -1,24 +1,24 @@
 {
  "generatedBy": "scripts/harness_test_inventory.py",
  "componentMap": "docs/test-plan/data/components.json",
- "harnessTestFiles": 2160,
- "claimedTestFiles": 4624,
- "claimedTests": 50699,
+ "harnessTestFiles": 2168,
+ "claimedTestFiles": 4634,
+ "claimedTests": 50761,
  "claimedFilesByLevel": {
   "cohesion": 64,
   "component": 41,
-  "contract": 152,
+  "contract": 153,
   "deployment": 88,
   "e2e-browser": 105,
   "e2e-client": 1,
   "fault": 23,
   "gate-slow": 16,
-  "integration": 170,
+  "integration": 172,
   "integration-docker": 95,
   "live": 6,
   "perf": 3,
   "replay": 17,
-  "unit": 3843
+  "unit": 3850
  },
  "components": [
   {
@@ -2550,23 +2550,23 @@
    "id": "ADM",
    "name": "Admission",
    "status": "built",
-   "files": 50,
-   "tests": 404,
+   "files": 57,
+   "tests": 425,
    "filesByLevel": {
     "component": 2,
-    "contract": 1,
+    "contract": 2,
     "fault": 1,
-    "integration": 10,
+    "integration": 12,
     "perf": 1,
-    "unit": 35
+    "unit": 39
    },
    "testsByLevel": {
     "component": 6,
-    "contract": 28,
+    "contract": 35,
     "fault": 3,
     "integration": 72,
     "perf": 2,
-    "unit": 293
+    "unit": 307
    },
    "markers": {
     "fault": 1
@@ -2620,6 +2620,12 @@
      "level": "unit",
      "markers": [],
      "tests": 3
+    },
+    {
+     "path": "backend/nodejs/apps/tests/modules/agent-harness/admitted-history-check.test.ts",
+     "level": "unit",
+     "markers": [],
+     "tests": 7
     },
     {
      "path": "backend/nodejs/apps/tests/modules/agent-harness/agent-access.http.test.ts",
@@ -2712,6 +2718,12 @@
      "tests": 18
     },
     {
+     "path": "backend/nodejs/apps/tests/modules/agent-harness/in-memory-release-claim-hold.test.ts",
+     "level": "unit",
+     "markers": [],
+     "tests": 1
+    },
+    {
      "path": "backend/nodejs/apps/tests/modules/agent-harness/inline-claim-hint.test.ts",
      "level": "unit",
      "markers": [],
@@ -2766,6 +2778,12 @@
      "tests": 16
     },
     {
+     "path": "backend/nodejs/apps/tests/modules/agent-harness/release-claim-hold.mongo-tx.test.ts",
+     "level": "unit",
+     "markers": [],
+     "tests": 1
+    },
+    {
      "path": "backend/nodejs/apps/tests/modules/agent-harness/release-keys.test.ts",
      "level": "unit",
      "markers": [],
@@ -2796,6 +2814,24 @@
      "tests": 7
     },
     {
+     "path": "backend/nodejs/apps/tests/modules/agent-harness/run-history-record-redaction.test.ts",
+     "level": "unit",
+     "markers": [],
+     "tests": 5
+    },
+    {
+     "path": "backend/nodejs/apps/tests/modules/agent-harness/run-history-redaction.mongo.itest.ts",
+     "level": "integration",
+     "markers": [],
+     "tests": 0
+    },
+    {
+     "path": "backend/nodejs/apps/tests/modules/agent-harness/run-history-redaction.pg.itest.ts",
+     "level": "integration",
+     "markers": [],
+     "tests": 0
+    },
+    {
      "path": "backend/nodejs/apps/tests/modules/agent-harness/run-history.mongo.itest.ts",
      "level": "integration",
      "markers": [],
@@ -2824,6 +2860,12 @@
      "level": "contract",
      "markers": [],
      "tests": 28
+    },
+    {
+     "path": "backend/nodejs/apps/tests/modules/agent-harness/support/run-history-redaction-contract.ts",
+     "level": "contract",
+     "markers": [],
+     "tests": 7
     },
     {
      "path": "backend/nodejs/apps/tests/modules/agent-harness/worker-compat.test.ts",
@@ -2887,23 +2929,23 @@
    "id": "JRN",
    "name": "Journal, execution store, outbox and sweepers",
    "status": "built",
-   "files": 157,
-   "tests": 1070,
+   "files": 158,
+   "tests": 1086,
    "filesByLevel": {
     "cohesion": 3,
     "component": 2,
     "contract": 22,
     "fault": 1,
     "integration": 46,
-    "unit": 83
+    "unit": 84
    },
    "testsByLevel": {
     "cohesion": 10,
     "component": 26,
-    "contract": 181,
+    "contract": 190,
     "fault": 1,
     "integration": 215,
-    "unit": 637
+    "unit": 644
    },
    "markers": {
     "fault": 1,
@@ -3257,6 +3299,12 @@
      "tests": 3
     },
     {
+     "path": "backend/nodejs/apps/tests/modules/agent-harness/journal-answer-source-removed.test.ts",
+     "level": "unit",
+     "markers": [],
+     "tests": 4
+    },
+    {
      "path": "backend/nodejs/apps/tests/modules/agent-harness/journal-failover.rs3.itest.ts",
      "level": "integration",
      "markers": [],
@@ -3284,7 +3332,7 @@
      "path": "backend/nodejs/apps/tests/modules/agent-harness/journal-record-redaction.test.ts",
      "level": "unit",
      "markers": [],
-     "tests": 4
+     "tests": 6
     },
     {
      "path": "backend/nodejs/apps/tests/modules/agent-harness/journal-startup.mongo.itest.ts",
@@ -3482,7 +3530,7 @@
      "path": "backend/nodejs/apps/tests/modules/agent-harness/run-sweeper.test.ts",
      "level": "unit",
      "markers": [],
-     "tests": 13
+     "tests": 14
     },
     {
      "path": "backend/nodejs/apps/tests/modules/agent-harness/secret-key-rotation-kv.redis.itest.ts",
@@ -3560,7 +3608,7 @@
      "path": "backend/nodejs/apps/tests/modules/agent-harness/support/journal-record-redaction-contract.ts",
      "level": "contract",
      "markers": [],
-     "tests": 10
+     "tests": 19
     },
     {
      "path": "backend/nodejs/apps/tests/modules/agent-harness/support/journal-store-contract.ts",
@@ -6362,7 +6410,7 @@
    "name": "Child runs and deep mode",
    "status": "built",
    "files": 38,
-   "tests": 285,
+   "tests": 286,
    "filesByLevel": {
     "component": 1,
     "contract": 5,
@@ -6375,7 +6423,7 @@
     "contract": 59,
     "integration": 1,
     "integration-docker": 6,
-    "unit": 215
+    "unit": 216
    },
    "markers": {
     "docker": 3
@@ -6425,7 +6473,7 @@
      "path": "backend/nodejs/apps/tests/modules/agent-harness/lcfix-engine-carry.test.ts",
      "level": "unit",
      "markers": [],
-     "tests": 8
+     "tests": 9
     },
     {
      "path": "backend/nodejs/apps/tests/modules/agent-harness/ma1-child-model.test.ts",
@@ -10180,15 +10228,15 @@
    "id": "APR",
    "name": "Approvals, interactions, flow guard and unknown effects",
    "status": "built (flow guard on by default)",
-   "files": 168,
-   "tests": 1311,
+   "files": 169,
+   "tests": 1313,
    "filesByLevel": {
     "component": 2,
     "contract": 5,
     "e2e-browser": 12,
     "integration": 6,
     "integration-docker": 4,
-    "unit": 139
+    "unit": 140
    },
    "testsByLevel": {
     "component": 9,
@@ -10196,7 +10244,7 @@
     "e2e-browser": 20,
     "integration": 12,
     "integration-docker": 10,
-    "unit": 1229
+    "unit": 1231
    },
    "markers": {
     "docker": 4
@@ -11048,6 +11096,12 @@
      "level": "unit",
      "markers": [],
      "tests": 13
+    },
+    {
+     "path": "frontend/app/(main)/chat/components/message-area/__tests__/approval-card-redacted-args.test.tsx",
+     "level": "unit",
+     "markers": [],
+     "tests": 2
     },
     {
      "path": "frontend/app/(main)/chat/components/message-area/__tests__/approval-card-redaction.test.tsx",
@@ -17016,7 +17070,7 @@
    "name": "Erasure and retention (E7, E7B)",
    "status": "built",
    "files": 71,
-   "tests": 421,
+   "tests": 424,
    "filesByLevel": {
     "cohesion": 1,
     "contract": 6,
@@ -17028,8 +17082,8 @@
     "cohesion": 15,
     "contract": 58,
     "integration": 85,
-    "integration-docker": 16,
-    "unit": 247
+    "integration-docker": 17,
+    "unit": 249
    },
    "markers": {
     "docker": 2
@@ -17377,7 +17431,7 @@
      "path": "backend/nodejs/apps/tests/modules/enterprise_search/harness-artifact-eraser.test.ts",
      "level": "unit",
      "markers": [],
-     "tests": 8
+     "tests": 10
     },
     {
      "path": "backend/nodejs/apps/tests/modules/user_management/services/principal-deletion.service.test.ts",
@@ -17423,7 +17477,7 @@
      "markers": [
       "docker"
      ],
-     "tests": 8
+     "tests": 9
     },
     {
      "path": "backend/python/tests/unit/services/chat_attachments/test_abandoned_uploads.py",
@@ -18083,7 +18137,7 @@
    "name": "Legacy query path (today's loop)",
    "status": "built (reference and kill-switch target)",
    "files": 985,
-   "tests": 21032,
+   "tests": 21037,
    "filesByLevel": {
     "contract": 7,
     "integration": 3,
@@ -18098,7 +18152,7 @@
     "integration-docker": 25,
     "live": 39,
     "replay": 7,
-    "unit": 20851
+    "unit": 20856
    },
    "markers": {
     "ai_agents": 6,
@@ -20943,7 +20997,7 @@
      "path": "backend/python/tests/unit/agents/adapter/test_history_seeding.py",
      "level": "unit",
      "markers": [],
-     "tests": 29
+     "tests": 30
     },
     {
      "path": "backend/python/tests/unit/agents/adapter/test_hooks.py",
@@ -21935,7 +21989,7 @@
      "path": "backend/python/tests/unit/agents/agent_loop/test_tool_approvals.py",
      "level": "unit",
      "markers": [],
-     "tests": 110
+     "tests": 111
     },
     {
      "path": "backend/python/tests/unit/agents/agent_loop/test_tool_approvals_wiring.py",
@@ -22091,7 +22145,7 @@
      "path": "backend/python/tests/unit/agents/chat_modes/test_private_history.py",
      "level": "unit",
      "markers": [],
-     "tests": 19
+     "tests": 22
     },
     {
      "path": "backend/python/tests/unit/agents/chat_modes/test_private_mode.py",
@@ -24707,15 +24761,15 @@
    "id": "FEC",
    "name": "Frontend chat surfaces",
    "status": "built",
-   "files": 695,
-   "tests": 6777,
+   "files": 697,
+   "tests": 6793,
    "filesByLevel": {
     "e2e-browser": 81,
-    "unit": 614
+    "unit": 616
    },
    "testsByLevel": {
     "e2e-browser": 355,
-    "unit": 6422
+    "unit": 6438
    },
    "markers": {},
    "unmatchedTestGlobs": [],
@@ -24773,7 +24827,7 @@
      "path": "frontend/app/(main)/chat/__tests__/ask-user-question-flows.test.ts",
      "level": "unit",
      "markers": [],
-     "tests": 83
+     "tests": 84
     },
     {
      "path": "frontend/app/(main)/chat/__tests__/assist1-harness-option.test.tsx",
@@ -26144,6 +26198,12 @@
      "tests": 13
     },
     {
+     "path": "frontend/app/(main)/chat/components/message-area/__tests__/approval-card-redacted-args.test.tsx",
+     "level": "unit",
+     "markers": [],
+     "tests": 2
+    },
+    {
      "path": "frontend/app/(main)/chat/components/message-area/__tests__/approval-card-redaction.test.tsx",
      "level": "unit",
      "markers": [],
@@ -26243,7 +26303,7 @@
      "path": "frontend/app/(main)/chat/components/message-area/__tests__/chat-response-answer-hidden.test.tsx",
      "level": "unit",
      "markers": [],
-     "tests": 21
+     "tests": 30
     },
     {
      "path": "frontend/app/(main)/chat/components/message-area/__tests__/chat-response-applied-filters.test.tsx",
@@ -26796,6 +26856,12 @@
      "level": "unit",
      "markers": [],
      "tests": 10
+    },
+    {
+     "path": "frontend/app/(main)/chat/components/message-area/__tests__/source-removed-notice.test.tsx",
+     "level": "unit",
+     "markers": [],
+     "tests": 4
     },
     {
      "path": "frontend/app/(main)/chat/components/message-area/__tests__/table-fullscreen-wrapper.test.tsx",
@@ -32356,7 +32422,7 @@
    "name": "Artifacts and citations",
    "status": "built",
    "files": 39,
-   "tests": 294,
+   "tests": 296,
    "filesByLevel": {
     "cohesion": 1,
     "contract": 3,
@@ -32369,7 +32435,7 @@
     "contract": 30,
     "e2e-browser": 8,
     "integration-docker": 3,
-    "unit": 248
+    "unit": 250
    },
    "markers": {
     "docker": 1
@@ -32447,7 +32513,7 @@
      "path": "backend/nodejs/apps/tests/modules/enterprise_search/harness-artifact-eraser.test.ts",
      "level": "unit",
      "markers": [],
-     "tests": 8
+     "tests": 10
     },
     {
      "path": "backend/python/tests/cohesion/test_c8_artifact_provenance.py",
