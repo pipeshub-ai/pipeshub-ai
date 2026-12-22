@@ -110,6 +110,28 @@ vi.mock('@/lib/record-content', () => ({
       }),
     leave: () => {},
   }),
+  // Records whose whole copy the cache would hand out with no request.
+  hasReusableRecordContent: (id: string) => ranges.held.has(id),
+}));
+
+type FakeRangeSource = { length: number; destroy: ReturnType<typeof vi.fn>; forViewer: ReturnType<typeof vi.fn> };
+// Opening by byte ranges: `answer` says whether the first range came back partial; `gate` holds it until resolved.
+const ranges = vi.hoisted(() => ({
+  held: new Set<string>(),
+  answer: 'range' as 'range' | 'whole',
+  gate: null as Promise<void> | null,
+  opened: [] as Array<{ recordId: string; onFallback?: (reason: 'whole-body') => void; source: FakeRangeSource }>,
+}));
+vi.mock('@/lib/record-content/pdf-range-transport', async (importOriginal) => ({
+  ...(await importOriginal<typeof import('@/lib/record-content/pdf-range-transport')>()),
+  openRecordRange: vi.fn(async (options: { recordId: string; onFallback?: (reason: 'whole-body') => void }) => {
+    const source: FakeRangeSource = { length: 534 * 1024 * 1024, destroy: vi.fn(), forViewer: vi.fn() };
+    ranges.opened.push({ recordId: options.recordId, onFallback: options.onFallback, source });
+    if (ranges.gate) await ranges.gate;
+    return ranges.answer === 'range'
+      ? { mode: 'range', transport: source, etag: '"v1"', length: source.length }
+      : { mode: 'whole' };
+  }),
 }));
 
 vi.mock('../api', async () => {
@@ -228,7 +250,7 @@ vi.mock('@/app/components/file-preview', () => ({
     onOpenChange,
     onChat,
   }: {
-    file: { name: string; url: string };
+    file: { name: string; url: string; rangeSource?: unknown };
     isLoading?: boolean;
     error?: string;
     onOpenChange: (open: boolean) => void;
@@ -239,6 +261,7 @@ vi.mock('@/app/components/file-preview', () => ({
       {isLoading && <p>Loading preview</p>}
       {error && <p role="alert">{error}</p>}
       {file.url && <p>Showing {file.url}</p>}
+      {file.rangeSource && <p>Showing pages by range</p>}
       {onChat && <button onClick={onChat}>Chat</button>}
       <button onClick={() => onOpenChange(false)}>Close preview</button>
     </section>
@@ -323,6 +346,10 @@ beforeEach(() => {
     if (url != null) nav.current!.setUrl(String(url));
   });
   permissions.denied.clear();
+  ranges.held.clear();
+  ranges.answer = 'range';
+  ranges.gate = null;
+  ranges.opened.length = 0;
   extraEdition.set(extraEdition.NONE);
   extraEdition.interpret = null;
   extraEdition.normalize = null;
@@ -800,7 +827,11 @@ describe('Knowledge base page — inside a collection', () => {
 
     await chooseRowAction('spec.pdf', 'Delete');
     const dialog = await screen.findByRole('dialog');
-    expect(within(dialog).getByText("'spec.pdf' will be deleted from this collection.")).toBeTruthy();
+    expect(
+      within(dialog).getByText(
+        "'spec.pdf' will be deleted from this collection. Answers that used it will be removed. You can ask those questions again.",
+      ),
+    ).toBeTruthy();
     const confirm = within(dialog).getByRole('button', { name: 'Delete' });
     expect((confirm as HTMLButtonElement).disabled).toBe(true);
 
@@ -1087,7 +1118,7 @@ describe('Knowledge base page — failures the user must be able to recover from
     // A collection is named as one, never as a folder; the agents that use it lose it too, and it is gone for good.
     expect(
       within(dialog).getByText(
-        "'Engineering' and everything in it will be permanently deleted. It will also be removed from any agents that use it. This can't be undone.",
+        "'Engineering' and everything in it will be permanently deleted. It will also be removed from any agents that use it. This can't be undone. Answers that used it will be removed. You can ask those questions again.",
       ),
     ).toBeTruthy();
     typeInto(within(dialog).getByRole('textbox'), 'DELETE');
@@ -1442,6 +1473,152 @@ describe('Knowledge base page — working with files', () => {
       'textContent',
       "We couldn't open a preview of this file. Try downloading it instead, or try again in a moment.",
     );
+  });
+
+  describe('a PDF too large to download before showing', () => {
+    const LARGE = { record: { recordName: 'spec.pdf', mimeType: 'application/pdf', sizeInBytes: 534 * 1024 * 1024 } };
+    const SMALL_TEXT = { record: { recordName: 'notes.txt', mimeType: 'text/plain', sizeInBytes: 10 } };
+    const pdf = () => new Blob(['%PDF'], { type: 'application/pdf' });
+    const preview = () => screen.findByRole('region', { name: 'File preview' });
+    function hold() {
+      let resolve!: () => void;
+      ranges.gate = new Promise<void>((r) => {
+        resolve = r;
+      });
+      return () => act(async () => resolve());
+    }
+
+    it('opens by byte ranges, without downloading the whole file, and stops reading them when closed', async () => {
+      await openEngineering();
+      api.kb.getRecordDetails.mockResolvedValue(LARGE);
+      api.kb.streamRecord.mockResolvedValue(pdf());
+
+      fireEvent.click(row('spec.pdf'));
+
+      const panel = await preview();
+      expect(await within(panel).findByText('Showing pages by range')).toBeTruthy();
+      expect(ranges.opened.map((o) => o.recordId)).toEqual(['rec-spec']);
+      expect(api.kb.streamRecord).not.toHaveBeenCalled();
+
+      fireEvent.click(within(panel).getByRole('button', { name: 'Close preview' }));
+      expect(ranges.opened[0].source.destroy).toHaveBeenCalledTimes(1);
+    });
+
+    it('opens a small PDF whole, with no range request', async () => {
+      await openEngineering();
+      api.kb.getRecordDetails.mockResolvedValue({ record: { ...LARGE.record, sizeInBytes: 2048 } });
+      api.kb.streamRecord.mockResolvedValue(pdf());
+
+      fireEvent.click(row('spec.pdf'));
+
+      expect(await within(await preview()).findByText('Showing blob:preview')).toBeTruthy();
+      expect(ranges.opened).toEqual([]);
+      expect(api.kb.streamRecord).toHaveBeenCalledWith('rec-spec', undefined);
+    });
+
+    it('opens the whole file when the server does not answer a range', async () => {
+      ranges.answer = 'whole';
+      await openEngineering();
+      api.kb.getRecordDetails.mockResolvedValue(LARGE);
+      api.kb.streamRecord.mockResolvedValue(pdf());
+
+      fireEvent.click(row('spec.pdf'));
+
+      const panel = await preview();
+      expect(await within(panel).findByText('Showing blob:preview')).toBeTruthy();
+      expect(within(panel).queryByText('Showing pages by range')).toBeNull();
+      expect(ranges.opened).toHaveLength(1);
+      expect(api.kb.streamRecord).toHaveBeenCalledTimes(1);
+    });
+
+    it('reuses a whole copy already held instead of reading ranges', async () => {
+      ranges.held.add('rec-spec');
+      await openEngineering();
+      api.kb.getRecordDetails.mockResolvedValue(LARGE);
+      api.kb.streamRecord.mockResolvedValue(pdf());
+
+      fireEvent.click(row('spec.pdf'));
+
+      expect(await within(await preview()).findByText('Showing blob:preview')).toBeTruthy();
+      expect(ranges.opened).toEqual([]);
+    });
+
+    it('opens the whole file in place when range mode ends mid-document', async () => {
+      await openEngineering();
+      api.kb.getRecordDetails.mockResolvedValue(LARGE);
+      api.kb.streamRecord.mockResolvedValue(pdf());
+      fireEvent.click(row('spec.pdf'));
+      const panel = await preview();
+      await within(panel).findByText('Showing pages by range');
+
+      act(() => ranges.opened[0].onFallback?.('whole-body'));
+
+      expect(await within(await preview()).findByText('Showing blob:preview')).toBeTruthy();
+      expect(ranges.opened[0].source.destroy).toHaveBeenCalledTimes(1);
+      // The whole file is not read by ranges again.
+      expect(ranges.opened).toHaveLength(1);
+      expect(api.kb.streamRecord).toHaveBeenCalledTimes(1);
+    });
+
+    it('drops a range open that lands after the preview was closed', async () => {
+      const release = hold();
+      await openEngineering();
+      api.kb.getRecordDetails.mockResolvedValue(LARGE);
+      fireEvent.click(row('spec.pdf'));
+      const panel = await preview();
+      await waitFor(() => expect(ranges.opened).toHaveLength(1));
+
+      fireEvent.click(within(panel).getByRole('button', { name: 'Close preview' }));
+      await waitFor(() => expect(screen.queryByRole('region', { name: 'File preview' })).toBeNull());
+      await release();
+
+      expect(ranges.opened[0].source.destroy).toHaveBeenCalledTimes(1);
+      expect(screen.queryByRole('region', { name: 'File preview' })).toBeNull();
+      expect(api.kb.streamRecord).not.toHaveBeenCalled();
+    });
+
+    it('drops a range open that lands after another file was opened', async () => {
+      const release = hold();
+      await openEngineering();
+      api.kb.getRecordDetails.mockImplementation(async (id: string) => (id === 'rec-spec' ? LARGE : SMALL_TEXT));
+      api.kb.streamRecord.mockResolvedValue(new Blob(['hello'], { type: 'text/plain' }));
+      fireEvent.click(row('spec.pdf'));
+      await preview();
+      await waitFor(() => expect(ranges.opened).toHaveLength(1));
+
+      fireEvent.click(row('notes.txt'));
+      const panel = await preview();
+      expect(await within(panel).findByText('Showing blob:preview')).toBeTruthy();
+      await release();
+
+      expect(ranges.opened[0].source.destroy).toHaveBeenCalledTimes(1);
+      expect(within(await preview()).getByRole('heading', { name: 'notes.txt' })).toBeTruthy();
+      expect(screen.queryByText('Showing pages by range')).toBeNull();
+    });
+
+    it('stops reading ranges when the page is left', async () => {
+      await openEngineering();
+      api.kb.getRecordDetails.mockResolvedValue(LARGE);
+      fireEvent.click(row('spec.pdf'));
+      await within(await preview()).findByText('Showing pages by range');
+
+      cleanup();
+
+      expect(ranges.opened[0].source.destroy).toHaveBeenCalledTimes(1);
+    });
+
+    it("a folder's Details keeps the file shown open by ranges", async () => {
+      await openEngineering();
+      api.kb.getRecordDetails.mockResolvedValue(LARGE);
+      fireEvent.click(row('spec.pdf'));
+      await within(await preview()).findByText('Showing pages by range');
+
+      await chooseRowAction('Designs', 'Details');
+
+      expect(ranges.opened[0].source.destroy).not.toHaveBeenCalled();
+      // The details panel is modal, so the preview behind it is hidden from the accessibility tree, not unmounted.
+      expect(screen.getByText('Showing pages by range')).toBeTruthy();
+    });
   });
 
   it('downloads a file from its menu', async () => {

@@ -131,6 +131,12 @@ UNREAD_STREAKS_KEY: str = "unread_streaks"
 # An address in a vendor's error message, masked before it is logged.
 _EMAIL_IN_TEXT = re.compile(r"[^\s@]+@[^\s@]+")
 
+
+def _holds_anyone(grants: list[Permission]) -> bool:
+    """A level's grants include ``anyone`` (``level_group_grants`` writes it as the organisation)."""
+    return any(g.entity_type == EntityType.ORG for g in grants)
+
+
 # Groups a reindex reads again per project to apply its issues' levels (``_reindex_level_readers``).
 REINDEX_GROUP_READS: int = 20
 
@@ -727,7 +733,7 @@ class JiraCloudPermissionsMixin:
                 return None
             if not groups:
                 self.logger.info("No groups found in Jira")
-                self._groups_complete = True
+                self._groups_complete = True  # read in full: no name resolves because there is no group
                 return {}
 
             self.logger.info(f"Found {len(groups)} groups. Fetching members...")
@@ -1425,8 +1431,8 @@ class JiraCloudPermissionsMixin:
             grants, skipped = level_group_grants(
                 self._by_group_id(holders), project_key=project_key, user_by_id=users, app_roles_mapping=self._level_roles_by_id())
             # A user holder outside the directory reads nothing, so it leaves the others known; any other holder skipped
-            # (an unmapped application role) may hold anyone.
-            out[level_id] = None if set(skipped) - {HOLDER_USER} else level_readers(
+            # (an unmapped application role) may hold anyone, which a level that holds ``anyone`` already does.
+            out[level_id] = None if set(skipped) - {HOLDER_USER} and not _holds_anyone(grants) else level_readers(
                 grants, self._group_members, self._role_members)
         return out
 
@@ -1460,21 +1466,24 @@ class JiraCloudPermissionsMixin:
         if to_save != stored:
             await self._update_project_sync_checkpoint(project_key, level_field_groups=json.dumps(to_save, sort_keys=True))
 
-    def _by_group_id(self, holders: list[Any]) -> list[Any]:
-        """A level's holders with each group named only by its name resolved to its id (``_group_ids_by_name``): members are
-        held by group id, and a name may equal another group's id. One that does not resolve names no group read."""
+    def _by_group_id(self, holders: list[Any], names: dict[str, str] | None = None) -> list[Any]:
+        """A level's holders with each group named only by its name resolved to its id (``names``, by default this sync's
+        ``_group_ids_by_name``): members are held by group id, and a name may equal another group's id. One that does not
+        resolve names no group read."""
+        names = self._group_ids_by_name if names is None else names
         out = []
         for holder in holders:
             if isinstance(holder, dict) and holder.get("type") == HOLDER_GROUP and not holder.get("value"):
                 name = str(holder.get("parameter") or "")
-                out.append({**holder, "value": self._group_ids_by_name.get(name) or f"{_UNRESOLVED_GROUP}{name}"})
+                out.append({**holder, "value": names.get(name) or f"{_UNRESOLVED_GROUP}{name}"})
             else:
                 out.append(holder)
         return out
 
-    def _level_roles_by_id(self) -> dict[str, list[dict[str, Any]]]:
+    def _level_roles_by_id(self, names: dict[str, str] | None = None) -> dict[str, list[dict[str, Any]]]:
         """``_level_roles`` with each group named only by its name resolved to its id, as ``_by_group_id``."""
-        return {key: [g if g.get("groupId") else {**g, "groupId": self._group_ids_by_name.get(str(g.get("name") or ""))
+        names = self._group_ids_by_name if names is None else names
+        return {key: [g if g.get("groupId") else {**g, "groupId": names.get(str(g.get("name") or ""))
                                                   or f"{_UNRESOLVED_GROUP}{g.get('name')}"} for g in groups]
                 for key, groups in self._level_roles.items()}
 
@@ -1490,8 +1499,9 @@ class JiraCloudPermissionsMixin:
         The groups, project roles and project lead the level names are read again, each once per reindex, from the accounts
         a sync would hold (``_member_directory``) and as the sync resolves them (``_role_actor_members``, the lead's account),
         groups at most ``REINDEX_GROUP_READS`` per project. One not read in full, or a group past the cap (a role's too), is
-        unknown: its level grants no one alone (``LEVEL_MEMBERS_UNREAD``), and the issue waits for the next sync. The sync's
-        member maps are left as they are. The groups the issue's group pickers select for the level are read the same way
+        unknown: its level grants no one alone (``LEVEL_MEMBERS_UNREAD``), and the issue waits for the next sync, as is a group
+        named only by its name: the names held are the last sync's, and Jira may have given that name to another group since.
+        The sync's member maps are left as they are. The groups the issue's group pickers select for the level are read the same way
         (``group_members``); returns their ids."""
         if not security.browse_holders or level_id not in security.members_by_level:
             return set()
@@ -1509,9 +1519,9 @@ class JiraCloudPermissionsMixin:
         if level_id in security.level_readers:
             return picked
         grants, skipped = level_group_grants(
-            self._by_group_id(security.members_by_level[level_id]), project_key=project_key,
-            user_by_id=self._grant_directory(synced), app_roles_mapping=self._level_roles_by_id())
-        if set(skipped) - {HOLDER_USER}:
+            self._by_group_id(security.members_by_level[level_id], {}), project_key=project_key,
+            user_by_id=self._grant_directory(synced), app_roles_mapping=self._level_roles_by_id({}))
+        if set(skipped) - {HOLDER_USER} and not _holds_anyone(grants):
             security.level_readers[level_id] = None
             return picked
         for grant in grants:
@@ -1623,12 +1633,20 @@ class JiraCloudPermissionsMixin:
         those groups."""
         groups: list[tuple[RecordGroup, list[Permission]]] = []
         for level_id, picked in levels:
+            # As the readers resolve them (``_level_readers``), so the group grants the people they match.
             grants, skipped = level_group_grants(
-                security.members_by_level.get(level_id, []), project_key=project_key,
-                user_by_id=user_by_account_id, app_roles_mapping=self._level_roles,
+                self._by_group_id(security.members_by_level.get(level_id, [])), project_key=project_key,
+                user_by_id=user_by_account_id, app_roles_mapping=self._level_roles_by_id(),
             )
             external_id = picker_group_external_id(project_id, level_id, picked) if picked \
                 else level_group_external_id(project_id, level_id)
+            if not self._groups_complete and any(
+                    g.entity_type == EntityType.GROUP and str(g.external_id).startswith(_UNRESOLVED_GROUP) for g in grants) and \
+                    await self.data_entities_processor.get_record_group_by_external_id(self.connector_id, external_id) is not None:
+                # A group named only by its name, with the group list not read in full: unknown, not gone. The stored group
+                # keeps its grants until a sync reads the list.
+                await self.data_entities_processor.note_kept_record_group(self.connector_id, external_id)
+                continue
             grants += [Permission(entity_type=EntityType.GROUP, external_id=gid, type=PermissionType.READ)
                        for gid in sorted(picked or ()) if gid not in {g.external_id for g in grants}]
             if skipped:
@@ -1664,11 +1682,13 @@ class JiraCloudPermissionsMixin:
         """Outside a sync: write the level's record group with the holders read now, as a sync does (a level added
         since, or holders changed since: the issue inherits the group). Returns the holder types its grants would
         skip, so the caller keeps the stored record rather than write a partial audience (application roles are
-        read by the sync)."""
-        _, skipped = level_group_grants(
-            security.members_by_level.get(level_id or "", []), project_key=project_key,
-            user_by_id=user_by_account_id, app_roles_mapping=self._level_roles,
+        read by the sync). A group named only by its name is left to the sync too: the names held are the last sync's."""
+        grants, skipped = level_group_grants(
+            self._by_group_id(security.members_by_level.get(level_id or "", []), {}), project_key=project_key,
+            user_by_id=user_by_account_id, app_roles_mapping=self._level_roles_by_id({}),
         )
+        if any(g.entity_type == EntityType.GROUP and str(g.external_id).startswith(_UNRESOLVED_GROUP) for g in grants):
+            skipped = [*skipped, HOLDER_GROUP]
         if not skipped and level_id:
             await self._write_level_groups(project_id, project_key, security, [level_id], user_by_account_id)
         return skipped

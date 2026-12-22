@@ -722,3 +722,25 @@ async def test_while_the_holders_are_unread_a_changed_issue_drops_its_reporter_a
         issue = BROWSE_ISSUES[label][0] if label == "PROJ-21" else leveled
         await _write(world, [{**issue, "fields": {**issue["fields"], "updated": later, "security": None}}])
     assert not await _mismatches(world, {**_browse_readers(), "PROJ-21": PROJECT_READERS, "PROJ-25": PROJECT_READERS}, by_key)
+
+
+async def test_a_leveled_issue_is_read_by_exactly_the_viewers_jira_lists(world: dict[str, Any]) -> None:
+    """Data Center lists no level's members, so a leveled issue is granted to the users GET /user/permission/search lists
+    for it, and inherits nothing. Jira lists alice and dave (who cannot browse the project, but Browse names him on the
+    issue, as its reporter say): both read it and its sub-task (filed on the project, not under its parent); bob and
+    carol browse the project and are not listed, so they do not. An issue whose viewers cannot be read is read by no one."""
+    connector = world["connector"]
+    await _open_project(world, _context(members_by_level={}, members_readable=False, viewers=True,
+                                        level_names={"10101": "level 10101"}))
+    connector._issue_viewers = AsyncMock(return_value=(200, [{"key": PEOPLE[n], "name": n} for n in ("alice", "dave")]))
+    await _write(world, [_issue("51", "PROJ-51", "Task", level="10101"),
+                         _issue("52", "PROJ-52", "Sub-task", level="10101", parent="51"),
+                         _issue("53", "PROJ-53", "Task")])
+    by_key = await _ticket_ids(world)
+    assert set(by_key) == {"PROJ-51", "PROJ-52", "PROJ-53"}
+    assert not await _mismatches(world, {"PROJ-51": {"alice", "dave"}, "PROJ-52": {"alice", "dave"},
+                                         "PROJ-53": PROJECT_READERS}, by_key)
+
+    connector._issue_viewers = AsyncMock(return_value=(503, None))
+    await _write(world, [_issue("51", "PROJ-51", "Task", level="10101", updated="2024-06-16T10:00:00.000+0000")], again=True)
+    assert not await _mismatches(world, {"PROJ-51": set(), "PROJ-52": {"alice", "dave"}, "PROJ-53": PROJECT_READERS}, by_key)

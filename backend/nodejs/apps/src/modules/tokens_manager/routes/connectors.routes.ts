@@ -85,6 +85,7 @@ import {
   setMyConnectorReminders,
   proxyUserAccessLink,
   getRecordContent,
+  getRecordBlockPosition,
   navigateKnowledgeGraph,
   lookupRecord,
   cleanupVectorStore,
@@ -391,6 +392,8 @@ const updateConnectorInstanceConfigSchema = z.object({
     sync: z.any().optional(),
     filters: z.any().optional(),
     baseUrl: z.string().optional(),
+    // Explicit replacement of stored settings that cannot be read (admin session only; checked by the connector service).
+    replaceUnreadable: z.boolean().optional(),
   }),
   params: z.object({
     connectorId: z.string().min(1, 'Connector ID is required'),
@@ -404,6 +407,8 @@ const updateConnectorInstanceAuthConfigSchema = z.object({
   body: z.object({
     auth: z.any().optional(),
     baseUrl: z.string().optional(),
+    // Explicit replacement of stored settings that cannot be read (admin session only; checked by the connector service).
+    replaceUnreadable: z.boolean().optional(),
   }),
   params: z.object({
     connectorId: z.string().min(1, 'Connector ID is required'),
@@ -631,6 +636,20 @@ export const reindexConnectorSchema = z.object({
  */
 const getConnectorStatsSchema = z.object({
   params: z.object({ connectorId: z.string().min(1) }),
+});
+
+/** A block index is a signed 32-bit integer wherever it is stored or linked. */
+const MAX_BLOCK_INDEX = 2 ** 31 - 1;
+
+/** A block of a record, by its index: where a citation link points (`#blockIndex=N`). */
+export const getRecordBlockPositionSchema = z.object({
+  params: z.object({
+    recordId: z.string().min(1),
+    blockIndex: z.preprocess(
+      (arg) => (arg === '' ? undefined : Number(arg)),
+      z.number().check(integerCheck()).min(0).max(MAX_BLOCK_INDEX),
+    ),
+  }),
 });
 
 /**
@@ -1224,6 +1243,19 @@ export function createConnectorRouter(
     requireScopes(OAuthScopeNames.CONNECTOR_READ),
     ValidationMiddleware.validate(getRecordContentSchema),
     getRecordContent(config),
+  );
+
+  /**
+   * GET /record/:recordId/blocks/:blockIndex
+   * Where a block is in its record's file (page, slide, sheet and row, box), so a citation link opens at it
+   */
+  router.get(
+    '/record/:recordId/blocks/:blockIndex',
+    // eslint-disable-next-line @typescript-eslint/unbound-method -- AuthMiddleware binds authenticate in its constructor
+    authMiddleware.authenticate,
+    requireScopes(OAuthScopeNames.CONNECTOR_READ),
+    ValidationMiddleware.validate(getRecordBlockPositionSchema),
+    getRecordBlockPosition(config),
   );
 
   /**

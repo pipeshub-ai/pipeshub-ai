@@ -129,6 +129,7 @@ from app.ee.permission_sync.jira_issue_security import (
     levels_after_walk,
     pre_walk_marker,
     read_security_level,
+    shared_emails,
     unreadable_reason,
 )
 from app.connectors.sources.atlassian.core.oauth import (
@@ -605,7 +606,8 @@ class JiraConnector(JiraCloudPermissionsMixin, BaseConnector):
         # Members of each group (by id and name) and role (``<key>_<role id>``, ``<key>_projectLead``) read in full by the
         # last group and role read, so a level's members are known (``level_readers``). One not read then is unknown (None).
         self._group_members: dict[str, list[AppUser] | None] = {}
-        # The last group read listed every group, so a group it did not list has no member (``groups_complete``).
+        # The last group read listed every group, so a group it did not list has no member (``groups_complete``) and a group
+        # name that does not resolve names no group.
         self._groups_complete: bool = False
         # Level id -> the groups the group pickers of the issues this project sync wrote select (``_save_field_groups``).
         self._field_groups_seen: dict[str, set[str]] = {}
@@ -3810,8 +3812,9 @@ class JiraConnector(JiraCloudPermissionsMixin, BaseConnector):
             await self._load_issue_security(project_key), project_key
         )
         self._issue_security[project_id] = security
-        security.level_readers = self._level_readers(
-            security, project_key, self._grant_directory({u.source_user_id: u for u in jira_users if u.source_user_id}))
+        directory = self._grant_directory({u.source_user_id: u for u in jira_users if u.source_user_id})
+        security.level_readers = self._level_readers(security, project_key, directory)
+        security.shared_emails = shared_emails(directory)
         security.group_members, security.groups_complete = self._group_members, self._groups_complete
         self._field_groups_seen, self._picker_groups_written, self._picker_groups_used = {}, {}, set()
         self._issue_build_failures = 0
@@ -3874,6 +3877,13 @@ class JiraConnector(JiraCloudPermissionsMixin, BaseConnector):
                 # As an issue's own grants: the synced directory, and the linked accounts a list cut short did not show.
                 self._grant_directory({user.source_user_id: user for user in jira_users if user.source_user_id}),
             )
+        if stored_levels is not None and not security.defer_checkpoint:
+            # A level whose members were not read writes its issues without the grants of those who read them alone. Saved before
+            # the walk with the retry marker, as the markers below: a walk that fails leaves the next sync a pass over the leveled
+            # issues, whether or not the members are read by then. The save after a clean walk clears the marker.
+            unread = {lid: v for lid, v in levels_to_save.items() if v.endswith(":?") and stored_levels.get(lid) != v}
+            if unread:
+                await self._record_security_levels(project_key, pre_walk_marker({**stored_levels, **unread}), force=True)
         try:
             stored_pickers = [(str(lid), sorted(str(g) for g in gids)) for lid, gids in
                               json.loads((project_sync_data or {}).get("picker_groups") or "[]")]
@@ -5143,6 +5153,9 @@ class JiraConnector(JiraCloudPermissionsMixin, BaseConnector):
         # Create accountId -> AppUser lookup for matching issue creators/assignees. A user list not read in full
         # leaves out linked accounts, whose grants (a level holder named by account id alone) would be dropped.
         user_by_account_id = {u.source_user_id: u for u in [*self._linked_not_read(), *users] if u.source_user_id}
+        if (security := self._issue_security.get(project_id)) is not None:
+            # Once per batch, from the directory its issues resolve against (``_reads_alone``).
+            security.shared_emails = shared_emails(self._grant_directory(user_by_account_id))
 
         # A story's place depends on its epic's level, which the story does not carry.
         self._remember_parent_levels(issues)
@@ -6482,8 +6495,9 @@ class JiraConnector(JiraCloudPermissionsMixin, BaseConnector):
                     break
                 backoff = 0.5 * (2 ** attempt)  # 0.5s, 1.0s, ...
                 self.logger.warning(
-                    "Transient transport error (%s, attempt %s/%s): %s — retrying in %.1fs",
-                    ctx, attempt + 1, max_attempts, e, backoff,
+                    # The type too: httpx timeouts usually carry no text.
+                    "Transient transport error (%s, attempt %s/%s): %s: %s — retrying in %.1fs",
+                    ctx, attempt + 1, max_attempts, type(e).__name__, e, backoff,
                 )
                 await asyncio.sleep(backoff)
                 continue
