@@ -7,6 +7,7 @@ import threading
 import time
 import uuid
 from collections import deque
+from collections.abc import Awaitable, Callable
 from concurrent.futures import Future, ThreadPoolExecutor
 from concurrent.futures import wait as futures_wait
 from logging import Logger
@@ -3479,6 +3480,7 @@ class IndexingKafkaConsumer(IMessagingConsumer):
         success: bool,
         is_terminal_error: bool = False,
         in_flight: "_InFlightOffset | None" = None,
+        before_abandon: Callable[[], Awaitable[None]] | None = None,
     ) -> None:
         """Commit offset and re-queue message on transient failure.
 
@@ -3508,6 +3510,8 @@ class IndexingKafkaConsumer(IMessagingConsumer):
             # FAILED on its way out, in which case this is a no-op, but an
             # error raised before it ever ran (a malformed envelope, a missing
             # orgId) leaves no trace at all otherwise.
+            if before_abandon is not None:
+                await before_abandon()
             await self.__abandon_message(
                 message_id,
                 stable_message_id,
@@ -3519,6 +3523,8 @@ class IndexingKafkaConsumer(IMessagingConsumer):
         elif self.retry_manager and parsed_message:
             count, should_dead_letter = await self._increment_retry_and_check(stable_message_id)
             if should_dead_letter:
+                if before_abandon is not None:
+                    await before_abandon()
                 await self.__abandon_message(
                     message_id,
                     stable_message_id,
@@ -3731,13 +3737,16 @@ class IndexingKafkaConsumer(IMessagingConsumer):
             published_at_ms=getattr(message, "timestamp", None),
         )
 
+        async def release_own_record_lease() -> None:
+            # Before telling the sink: our own record lease reads as a live holder, which keeps it from failing a record
+            # left IN_PROGRESS, and the stale scan then hands that record out again with a fresh budget, for ever.
+            if distributed_leases.discard(record_pool) is not None:
+                await self._release_distributed_slot(record_pool, lease_owner)
+
         async def give_up(reason: str, attempts: int, user_reason: str | None = None) -> None:
             nonlocal abandoned, settling
             settling = True
-            # Our own record lease reads as a live holder, which keeps the
-            # sink from failing a record left IN_PROGRESS.
-            if distributed_leases.discard(record_pool) is not None:
-                await self._release_distributed_slot(record_pool, lease_owner)
+            await release_own_record_lease()
             await self.__abandon_message(
                 message_id, stable_message_id, parsed_message, reason=reason, attempts=attempts,
                 user_reason=user_reason,
@@ -4104,7 +4113,7 @@ class IndexingKafkaConsumer(IMessagingConsumer):
                 settling = True
                 await self.__commit_if_appropriate(
                     message, parsed_message, success=False, is_terminal_error=True,
-                    in_flight=in_flight,
+                    in_flight=in_flight, before_abandon=release_own_record_lease,
                 )
                 return False
 
@@ -4123,7 +4132,8 @@ class IndexingKafkaConsumer(IMessagingConsumer):
             # Commit based on success
             settling = True
             await self.__commit_if_appropriate(
-                message, parsed_message, success=success, in_flight=in_flight
+                message, parsed_message, success=success, in_flight=in_flight,
+                before_abandon=release_own_record_lease,
             )
             return success
 
@@ -4158,6 +4168,7 @@ class IndexingKafkaConsumer(IMessagingConsumer):
                         await give_up(
                             concurrency.backstop_give_up_reason(e, cycles, messaging_env.redis_max_deliveries),
                             cycles,
+                            user_reason=getattr(e, "give_up_user_reason", None),
                         )
                         return False
                 try:
@@ -4208,7 +4219,7 @@ class IndexingKafkaConsumer(IMessagingConsumer):
 
             await self.__commit_if_appropriate(
                 message, parsed_message, success=False,
-                is_terminal_error=is_terminal, in_flight=in_flight,
+                is_terminal_error=is_terminal, in_flight=in_flight, before_abandon=release_own_record_lease,
             )
             return False
         finally:

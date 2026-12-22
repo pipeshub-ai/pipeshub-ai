@@ -4860,12 +4860,15 @@ class IndexingRedisStreamsConsumer(IMessagingConsumer):
             published_at_ms=broker_events.stream_entry_ms(message_id),
         )
 
-        async def give_up(reason: str, attempts: int, user_reason: str | None = None) -> None:
-            nonlocal acked, abandoned
-            # Our own record lease reads as a live holder, which keeps the
-            # sink from failing a record left IN_PROGRESS.
+        async def release_own_record_lease() -> None:
+            # Before telling the sink: our own record lease reads as a live holder, which keeps it from failing a record
+            # left IN_PROGRESS, and the stale scan then hands that record out again with a fresh budget, for ever.
             if distributed_leases.discard(record_pool) is not None:
                 await self._release_distributed_slot(record_pool, lease_owner)
+
+        async def give_up(reason: str, attempts: int, user_reason: str | None = None) -> None:
+            nonlocal acked, abandoned
+            await release_own_record_lease()
             try:
                 await self._abandon_message(
                     message_id,
@@ -5274,6 +5277,7 @@ class IndexingRedisStreamsConsumer(IMessagingConsumer):
                         await give_up(
                             concurrency.backstop_give_up_reason(e, cycles, messaging_env.redis_max_deliveries),
                             cycles,
+                            user_reason=getattr(e, "give_up_user_reason", None),
                         )
                         return False
                 try:
@@ -5318,6 +5322,7 @@ class IndexingRedisStreamsConsumer(IMessagingConsumer):
                 if parsed_message:
                     parsed_message.is_final_failure = True
                 timing.note(reason="terminal")
+                await release_own_record_lease()
                 # Terminal error: ACK immediately to skip this message. Route
                 # it through the sink too — the handler usually wrote FAILED on
                 # its way out, in which case this is a no-op, but an error
@@ -5345,6 +5350,7 @@ class IndexingRedisStreamsConsumer(IMessagingConsumer):
                     return False
                 if should_dead_letter:
                     timing.note(reason="attempts_exhausted", attempt=failure_count)
+                    await release_own_record_lease()
                     await self._abandon_message(
                         message_id,
                         stable_message_id,
