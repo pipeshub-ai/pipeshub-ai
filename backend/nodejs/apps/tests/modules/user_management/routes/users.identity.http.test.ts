@@ -23,6 +23,7 @@ import { Org } from '../../../../src/modules/user_management/schema/org.schema';
 import { UserActivities } from '../../../../src/modules/auth/schema/userActivities.schema';
 import * as userAdminService from '../../../../src/modules/user_management/services/user-admin.service';
 import type { Logger } from '../../../../src/libs/services/logger.service';
+import { ConfigurationManagerServiceCommand } from '../../../../src/libs/commands/configuration_manager/cm.service.command';
 
 const JWT_SECRET = 'users-identity-jwt-secret-0123456789abcdef';
 const SCOPED_SECRET = 'users-identity-scoped-secret-0123456789abc';
@@ -228,6 +229,16 @@ describe('User routes over HTTP: sign-in address and admin role need an interact
     }
 
     it("still lets the user's own session change it", async () => {
+      sinon
+        .stub(ConfigurationManagerServiceCommand.prototype, 'execute')
+        .resolves({
+          statusCode: 200,
+          data: {
+            host: 'smtp.example.invalid',
+            port: 587,
+            fromEmail: 'a@example.invalid',
+          },
+        } as never);
       const r = await call(
         'PATCH',
         `/users/${MEMBER}/email`,

@@ -28,7 +28,8 @@ describe('LAT1: run-ready after commit on a MongoDB replica set', function () {
     const ready = new InMemoryRunReadyNotifier();
     const visibleAtNotice: Array<Promise<number>> = [];
     ready.listen(() => {
-      visibleAtNotice.push(OutboxEvent.countDocuments({}));
+      // The run's dispatch row; the admitted turn's conversation change row commits with it on its own topic.
+      visibleAtNotice.push(OutboxEvent.countDocuments({ topic: { $ne: 'conversation-changes' } }));
     });
     const h = createContractHarness(mongoBackend({ dispatches: new MongoDispatchOutbox(ready) }), contractClock());
     const admitted = await h.admit();

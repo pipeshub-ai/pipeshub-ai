@@ -14,10 +14,12 @@ across query-service instances and nothing left over when the user cancels.
 The older `finalize` route, fed the `content`/`resources` the preview
 returned, still persists text-only skills for API clients.
 
-Binary resource files (anything that isn't valid UTF-8 text) are skipped
-with a warning unless the edition's `SkillBinaryResourcePolicy`
-(`binary_resources.py`) admits them; admitted ones are stored in blob
-storage like every other skill file.
+Binary resource files (anything that isn't valid UTF-8 text) are refused
+unless the edition's `SkillBinaryResourcePolicy` (`binary_resources.py`)
+admits them; admitted ones are stored in blob storage like every other skill
+file. A preview lists each refused file with its reason (`ImportPreview.refused`)
+and each admitted file's warning: the save routes store nothing while files are
+refused, unless the caller confirms the import without them.
 """
 
 from __future__ import annotations
@@ -42,10 +44,7 @@ from app.agent_loop_lib.modules.providers.skills.validator import (
     resource_bytes,
 )
 from app.harness.contracts.workspace import normalize_workspace_file_path
-from app.services.skills.binary_resources import (
-    admitted_content,
-    binary_resource_policy,
-)
+from app.services.skills.binary_resources import check_file
 from app.services.skills.npm_command_parser import PackageSpec
 from app.utils.logger import create_logger
 from app.utils.public_http import (
@@ -188,7 +187,12 @@ class ImportPreview:
     # Text files as `str`; binary files the edition admits as bytes.
     resources: dict[str, str | bytes] = field(default_factory=dict)
     warnings: list[str] = field(default_factory=list)
+    # Paths of the refused files (`refused` says why).
     skipped_binary_resources: list[str] = field(default_factory=list)
+    # Files that will not be imported: `{path: why}`, the reason naming the file.
+    refused: dict[str, str] = field(default_factory=dict)
+    # Admitted files people should know something of: `{path: warning}`.
+    file_warnings: dict[str, str] = field(default_factory=dict)
     source_label: str = ""  # e.g. "npm:@acme/skill-pack@1.2.0", surfaced to the user for confirmation
 
     @property
@@ -373,8 +377,8 @@ def _files_to_preview(
         raise PackageImportError(f"Invalid SKILL.md: {e}") from e
 
     resources: dict[str, str | bytes] = {}
-    skipped: list[str] = []
-    unsafe_paths: list[str] = []
+    refused: dict[str, str] = {}
+    file_warnings: dict[str, str] = {}
     for path, data in stripped.items():
         if path == skill_md_path or not path.startswith(skill_dir_prefix):
             continue
@@ -385,14 +389,18 @@ def _files_to_preview(
             validator.validate_resource_path(rel)
         except SkillFormatError as e:
             logger.warning("Skipping resource with an invalid path in archive: %s", e)
-            unsafe_paths.append(rel)
+            # Escaped: a path refused for control or bidi characters must not reorder the text it is shown in.
+            why = f"{rel}: a skill can't hold a file at this path ({e})"
+            refused[rel] = why.encode("ascii", "backslashreplace").decode("ascii")
             continue
-        # A file of a binary kind goes to the policy even when its bytes are UTF-8 (`admitted_content`).
-        content = admitted_content(rel, data)
-        if content is not None:
-            resources[rel] = content
-        else:
-            skipped.append(rel)
+        # A file of a binary kind goes to the policy even when its bytes are UTF-8 (`check_file`).
+        checked = check_file(rel, data)
+        if checked.content is None:
+            refused[rel] = checked.refusal
+            continue
+        resources[rel] = checked.content
+        if checked.warning:
+            file_warnings[rel] = checked.warning
 
     try:
         # SKILL.md counts towards the per-skill cap, as it does when the skill is created: a preview the save
@@ -401,33 +409,16 @@ def _files_to_preview(
     except SkillFormatError as e:
         raise PackageImportError(str(e)) from e
 
-    warnings = [w.message for w in validator.lint(skill)]
-    if unsafe_paths:
-        # Escaped: a path refused for control or bidi characters must not reorder the text it is shown in.
-        names = ", ".join(ascii(p) for p in sorted(unsafe_paths)[:5])
-        warnings.append(
-            f"{len(unsafe_paths)} file(s) have a path a skill can't hold and were not imported: {names}"
-            + ("…" if len(unsafe_paths) > 5 else "")
-        )
-    if skipped:
-        reason = (
-            "are a kind of file skills can't hold, or failed the file safety check"
-            if binary_resource_policy() is not None
-            else "are binary (skills hold text files only)"
-        )
-        warnings.append(
-            f"{len(skipped)} bundled file(s) were not imported: they {reason}: {', '.join(sorted(skipped)[:5])}"
-            + ("…" if len(skipped) > 5 else "")
-        )
-
     return ImportPreview(
         name=skill.metadata.name,
         description=skill.metadata.description,
         version=skill.metadata.version,
         content=raw_content,
         resources=resources,
-        warnings=warnings,
-        skipped_binary_resources=skipped,
+        warnings=[w.message for w in validator.lint(skill)],
+        skipped_binary_resources=sorted(refused),
+        refused=dict(sorted(refused.items())),
+        file_warnings=file_warnings,
         source_label=source_label,
     )
 
