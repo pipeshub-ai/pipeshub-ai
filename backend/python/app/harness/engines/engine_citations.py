@@ -7,7 +7,8 @@ footnotes with a sources list, titles, record ids, links to the record); today's
 answer pipeline resolves only ``[label](refN)``. ``rewrite_engine_citations``
 maps every form it recognises to the ``refN`` of a record the engine read in
 this run, and removes (and counts) every citation that names no such record,
-including a ``refN`` the request's mapper holds but this engine never saw.
+including a ``refN`` the request's mapper holds but this engine never saw. A removed link's
+own words stay in the sentence, as in the answer pipeline (``dead_link_text``).
 
 Pure functions over text; the read set comes from what the run's calls returned (``EngineAnswer``).
 """
@@ -18,7 +19,12 @@ import re
 from dataclasses import dataclass
 from typing import TYPE_CHECKING
 
-from app.utils.citations import extract_tiny_ref, normalize_malformed_citations
+from app.utils.citations import (
+    dead_link_text,
+    extract_tiny_ref,
+    normalize_malformed_citations,
+    sub_in_order,
+)
 from app.utils.text_fragments import split_fragment_directive
 from harness_core.gateway.memory import refs_in
 
@@ -45,6 +51,8 @@ _BLOCK_LABEL = re.compile(r"\[\d+\|(ref\d+)\]")
 _REF_LINK = re.compile(r"(?P<space>[ \t]?)\[(?P<label>[^\[\]]*)\]\((?P<target>ref\d+|https?://ref\d+\.xyz/?)\)")
 _URL_LINK = re.compile(r"\[(?P<label>[^\[\]]*)\]\((?P<target>https?://[^)\s\[]+)\)")
 _MARKER = re.compile(r"(?P<space>[ \t]?)(?<![\w\]\[])\[\^?(?P<nums>\d{1,3}(?:[ \t]*,[ \t]*\^?\d{1,3})*)\](?![(:])")
+# What the answer page turns into a link by itself.
+_LINKS_ITSELF = re.compile(r"https?://|www\.", re.IGNORECASE)
 _DEFINITION = re.compile(r"^[ \t]*(?:[-*][ \t]+)?\[\^?(?P<num>\d{1,3})\]:?[ \t]+(?P<body>\S(?:.*\S)?)[ \t\r]*$")
 _NUMBERED = re.compile(r"^[ \t]*(?P<num>\d{1,3})[.)][ \t]+(?P<body>\S(?:.*\S)?)[ \t\r]*$")
 _BULLET = re.compile(r"^[ \t]*[-*][ \t]+(?P<body>\S(?:.*\S)?)[ \t\r]*$")
@@ -329,16 +337,20 @@ def rewrite_engine_citations(text: str, read: ReadRecords, *, known: frozenset[s
     counts.mapped += max(0, _ref_links(out) - before)
     citable = read.refs | known
 
-    def keep(match: re.Match[str]) -> str:
+    def keep(match: re.Match[str], written: str) -> str:
         ref = extract_tiny_ref(match.group("target")) or match.group("target")
         if ref in citable:
             # The old https://refN.xyz alias as its ref: the one form a parent renumbering this run's refs reads.
             return f"{match.group('space')}[{match.group('label')}]({ref})"
         counts.dropped += 1
         counts.dropped_refs += 1
-        return ""
+        label = match.group("label")
+        # Words that name a ref would be read as a citation of it, by the answer pipeline or a parent run, and an
+        # address would still be a link, to a page nobody read.
+        words = "" if refs_in(label) or _LINKS_ITSELF.search(label) else dead_link_text(label, written)
+        return words if not words or words.startswith(" ") else match.group("space") + words
 
-    out = _REF_LINK.sub(keep, out)
+    out = sub_in_order(_REF_LINK, out, keep)
     return CitationRewrite(out, _ref_links(out), counts.mapped, counts.dropped, counts.dropped_refs)
 
 
