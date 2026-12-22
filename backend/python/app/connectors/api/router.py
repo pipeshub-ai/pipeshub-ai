@@ -86,8 +86,14 @@ from app.api.middlewares.token_policy import has_service_scope
 from app.api.request_body import read_json_object, text_field
 from app.config import file_types
 from app.config.configuration_service import (
+    NO_CHANGE,
+    ConfigConflict,
+    ConfigSnapshot,
+    ConfigStoreUnavailable,
     ConfigurationService,
     delete_config_confirmed,
+    start_over_unless_readable,
+    update_config_changed,
 )
 from app.config.constants.arangodb import (
     FOLDER_MIME_TYPES,
@@ -107,6 +113,7 @@ from app.config.constants.service import (
     config_node_constants,
 )
 from app.config.redaction import REDACTED_PLACEHOLDER
+from app.config.replace_unreadable import replacement_allowed
 from app.connectors.api.connector_stats_cache import connector_stats
 from app.connectors.core.address_policy import public_only_for_scope
 from app.connectors.core.base.connector.connector_service import (
@@ -125,6 +132,7 @@ from app.connectors.core.base.data_processor.permission_sync_gate import (
 )
 from app.connectors.core.base.error.stream_errors import (
     connection_failure,
+    internal_service_status,
     not_downloadable,
     outage_status_for,
     to_internal_service_error,
@@ -231,6 +239,7 @@ from app.edition_config import (
     oauth_create_extra_fields,
     prepare_oauth_app_delete,
     resolve_config_service,
+    resolve_job_config_service,
     resolve_oauth_config,
     resolve_oauth_configs,
     resolve_shared_oauth_config_for_flow,
@@ -291,6 +300,8 @@ from app.services.storage_documents import (
     BoundReadChanged,
     BoundReadOutOfRange,
     StorageDocumentInfo,
+    StorageDocuments,
+    StorageUploadError,
 )
 from app.services.vector_db.rebuild_state import PHASE_DROPPING, get_cleanup_phase
 from app.sources.client.http.address_guard import (
@@ -315,6 +326,7 @@ from app.utils.credential_refresh_log import token_endpoint_error_class
 from app.utils.desktop_state import mark_desktop_state, strip_desktop_state
 from app.utils.egress_ips import get_egress_ips
 from app.utils.email_domain import domain_from_email
+from app.utils.encryption.encryption_service import SecretUnavailable
 from app.utils.error_class import log_failure
 from app.utils.fetch_full_record import _fetch_multiple_records_impl
 from app.utils.filename_utils import upload_extension
@@ -686,22 +698,18 @@ async def _stream_artifact_from_storage(
                 headers=untrusted_content_headers(mime), max_bytes=_relay_cap(record),
             )
         except Exception as e:
-            logger.error(
-                "Failed to fetch artifact buffer for record %s: %s",
-                record.id, str(e), exc_info=True,
-            )
-            raise _relay_failure(e) from e
+            err = _relay_failure(e)
+            _log_by_answer(err, "Failed to fetch artifact buffer for record %s: %s", record.id, str(e))
+            raise err from e
 
     try:
         response = await make_api_call(route=buffer_url, token=storage_token)
     except Exception as e:
         # make_api_call raises ApiCallError carrying the storage service's own
         # status; without this it falls through to a blanket 500.
-        logger.error(
-            "Failed to fetch artifact buffer for record %s: %s",
-            record.id, str(e), exc_info=True,
-        )
-        raise to_internal_service_error(e) from e
+        err = to_internal_service_error(e)
+        _log_by_answer(err, "Failed to fetch artifact buffer for record %s: %s", record.id, str(e))
+        raise err from e
 
     if isinstance(response["data"], dict):
         data = response["data"].get("data")
@@ -723,6 +731,15 @@ async def _stream_artifact_from_storage(
             status_code=HttpStatusCode.INTERNAL_SERVER_ERROR.value,
             detail="Failed to convert artifact to PDF",
         ) from e
+
+
+def _log_by_answer(err: HTTPException, msg: str, *args: object) -> None:
+    """Log a failure at the level of the answer it becomes. Call inside ``except``: a 5xx is ours and keeps its traceback;
+    a 4xx (the source refused, the file is too large, reconnect needed) is not ours to fix and must not alert."""
+    if err.status_code >= HttpStatusCode.INTERNAL_SERVER_ERROR.value:
+        logger.error(msg, *args, exc_info=True)
+    else:
+        logger.warning(msg, *args)
 
 
 def _relay_failure(exc: BaseException) -> HTTPException:
@@ -782,11 +799,9 @@ async def _invoke_connector_stream(
     except HTTPException:
         raise
     except Exception as e:
-        logger.error(
-            "Error streaming record %s from %s: %s",
-            record.id, connector_display, str(e), exc_info=True,
-        )
-        raise to_stream_error(e, connector=connector_display) from e
+        err = to_stream_error(e, connector=connector_display)
+        _log_by_answer(err, "Error streaming record %s from %s: %s", record.id, connector_display, str(e))
+        raise err from e
 
 
 _NOT_MODIFIED = 304
@@ -1741,6 +1756,65 @@ def _without_masked_secrets(auth: dict[str, Any], secret_auth_fields: frozenset[
     }
 
 
+async def _save_if_unchanged(config_service: ConfigurationService, path: str, read: Any, new_value: dict[str, Any]) -> bool:  # noqa: ANN401
+    """``update_config`` for a save whose new value was built from ``read``, the value this request read: written only
+    while the stored value is still that one. When another save changed it meanwhile, the write is refused with
+    ``ConfigConflict`` (409, nothing written), so the admin reloads instead of the last save silently winning."""
+
+    def replace(current: Any) -> Any:  # noqa: ANN401
+        if (current or {}) != (read or {}):
+            raise ConfigConflict(path)
+        return new_value
+
+    return await config_service.update_config(path, replace)
+
+
+async def _read_for_save(config_service: ConfigurationService, path: str, **get_kwargs: Any) -> tuple[Any, bool]:  # noqa: ANN401
+    """``(stored value, replacing)`` for a save that merges the stored value into a new one.
+
+    A value that cannot be read raises (503), unless this request is an explicit replacement (``replaceUnreadable``, see
+    ``app.config.replace_unreadable``) of a key whose secret fields the registry lists: the value is then taken as absent
+    and ``replacing`` is true, so the route builds the whole new value from the request. The write that follows is
+    ``update_config``, which checks the grant and that every listed secret field is fresh.
+    """
+    try:
+        return await config_service.get_config(path, **get_kwargs), False
+    except SecretUnavailable:
+        return await config_service.get_config_for_save(path, default=get_kwargs.get("default")), True
+
+
+async def _required_secret_auth_fields(
+    connector_registry: ConnectorRegistry, connector_type: str, auth_type: str
+) -> frozenset[str]:
+    """The secret auth fields a connector instance of ``auth_type`` keeps in its own config and must supply when its
+    unreadable config is replaced: those its registry schema marks secret and required. An OAUTH connector keeps its
+    secrets in its OAuth app (``/services/oauth/<type>``), so it has none here."""
+    if auth_type.upper() == AuthType.OAUTH:
+        return frozenset()
+    metadata = await connector_registry.get_connector_metadata(connector_type)
+    if not isinstance(metadata, dict):
+        return frozenset()
+    schemas = ((metadata.get(OAuthConfigKeys.CONFIG) or {}).get(OAuthConfigKeys.AUTH) or {}).get("schemas")
+    schema = schemas.get(auth_type.upper()) if isinstance(schemas, dict) else None
+    fields = schema.get("fields") if isinstance(schema, dict) else None
+    return frozenset(
+        field["name"]
+        for field in fields or []
+        if _schema_marks_secret(field) and field.get("required") and field.get("name")
+    )
+
+
+def _require_secrets_entered_again(auth: object, required: frozenset[str]) -> None:
+    """400 when an explicit replacement of an unreadable connector config leaves a required secret field empty."""
+    given = auth if isinstance(auth, dict) else {}
+    missing = sorted(name for name in required if not (isinstance(given.get(name), str) and given[name].strip()))
+    if missing:
+        raise HTTPException(
+            status_code=HttpStatusCode.BAD_REQUEST.value,
+            detail="The stored settings cannot be read, so every secret field must be entered again: " + ", ".join(missing),
+        )
+
+
 async def _auth_schema_fields(connector_registry: ConnectorRegistry, connector_type: str) -> list[Any]:
     """Every auth field the connector's registry schemas declare."""
     metadata = await connector_registry.get_connector_metadata(connector_type)
@@ -2218,11 +2292,9 @@ async def stream_record_internal(
                     buffer_url, token, media_type=mime_type, max_bytes=_relay_cap(record),
                 )
             except Exception as e:
-                logger.error(
-                    "Failed to fetch KB buffer for record %s: %s",
-                    record.id, str(e), exc_info=True,
-                )
-                raise _relay_failure(e) from e
+                err = _relay_failure(e)
+                _log_by_answer(err, "Failed to fetch KB buffer for record %s: %s", record.id, str(e))
+                raise err from e
 
         connector_id = record.connector_id
         connector_instance = await get_document_or_503(graph_provider, connector_id, CollectionNames.APPS.value)
@@ -2321,7 +2393,7 @@ async def download_file(
 
         # Verify file_id matches the token
         if payload.record_id != record_id:
-            logger.error(
+            logger.warning(
                 f"""Token does not match requested file: {
                          payload.record_id} != {record_id}"""
             )
@@ -2384,11 +2456,79 @@ async def download_file(
         )
 
     except HTTPException as e:
-        logger.error("HTTPException: %s", str(e))
+        # A 4xx is the link holder's to fix: keep its reason (the request line has only the status), but only our own
+        # failure alerts.
+        level = logging.ERROR if e.status_code >= HttpStatusCode.INTERNAL_SERVER_ERROR.value else logging.WARNING
+        logger.log(level, "HTTPException: %s", str(e))
         raise e
     except Exception as e:
-        logger.error("Error downloading file: %s", str(e), exc_info=True)
-        raise to_stream_error(e) from e
+        err = to_stream_error(e)
+        _log_by_answer(err, "Error downloading file: %s", str(e))
+        raise err from e
+
+
+async def _authorize_record_read(
+    request: Request,
+    record_id: str,
+    version: int | None,
+    *,
+    graph_provider: IGraphDBProvider,
+    config_service: ConfigurationService,
+) -> tuple[Record, int | None, str, str]:
+    """Every check a reader passes before a record's content: the record, the served version, org id and user id.
+
+    One function for the stream and the download link, so a link is never issued where the stream would refuse.
+    """
+    # Use the already-authenticated user from the auth middleware
+    user = request.state.user
+    org_id = user.get("orgId")
+    user_id = user.get("userId")
+
+    org_task = get_org_or_503(graph_provider, org_id)
+    record_task = get_record_or_503(graph_provider, record_id)
+    org, record = await asyncio.gather(org_task, record_task)
+    if not org:
+        raise HTTPException(status_code=HttpStatusCode.NOT_FOUND.value, detail="Organization not found")
+    if not record:
+        raise HTTPException(status_code=HttpStatusCode.NOT_FOUND.value, detail="Record not found")
+
+    # Same response as a missing record, so a caller cannot probe another org's record IDs.
+    # A record with no org cannot be confined to one, so it is refused as well.
+    if not record.org_id or record.org_id != org_id:
+        logger.warning(
+            "stream_record: org mismatch record=%s record_org=%r token_org=%s",
+            record_id, record.org_id, org_id,
+        )
+        raise HTTPException(status_code=HttpStatusCode.NOT_FOUND.value, detail="Record not found")
+
+    # Permission check: Verify user has access to this record
+    # This handles both KB-level and direct record permissions.
+    # Of an artifact, the version served is one the reader may open: the one
+    # asked for, or with none asked the newest they may open.
+    # Called without FastAPI (internal callers, tests) the parameter is its `Query` default.
+    version = version if isinstance(version, int) else None
+    granted = await read_or_503(resolve_read_access(
+        graph_provider, user_id=user_id, org_id=org_id, record=record,
+        version=version, newest_readable=True,
+    ))
+    if granted is None:
+        logger.warning(f"User {user_id} does not have access to record {record_id}")
+        await _publication_raw_read(
+            graph_provider, config_service, org_id, user_id, record_id, allow_full=True,
+            denied=HTTPException(status_code=HttpStatusCode.NOT_FOUND.value, detail="Record not found"),
+        )
+    version = served_version(granted, version)
+    await refuse_hidden_demo_record(graph_provider, config_service, org_id, user_id, getattr(record, "connector_id", None))
+    await refuse_outside_connection(request, graph_provider, org_id, user_id, record_id)
+    if isinstance(record, ArtifactRecord):
+        from app.services.artifact_registry.gallery import ArtifactDisplayPolicy
+        if not ArtifactDisplayPolicy.is_user_visible_record(record):
+            raise HTTPException(
+                status_code=HttpStatusCode.NOT_FOUND.value,
+                detail="Record not found",
+            )
+    await _refuse_artifact_hidden_from_viewer(graph_provider, org_id, user_id, record)
+    return record, version, org_id, user_id
 
 
 @router.get("/api/v1/stream/record/{record_id}", response_model=None, dependencies=[Depends(require_scopes(OAuthScopes.CONNECTOR_READ, OAuthScopes.KB_READ))])
@@ -2410,55 +2550,9 @@ async def stream_record(
         logger.info(f"Stream Record Start: {time.time()}")
         logger.debug(f"Convert To: {convertTo}")
 
-        # Use the already-authenticated user from the auth middleware
-        user = request.state.user
-        org_id = user.get("orgId")
-        user_id = user.get("userId")
-
-        org_task = get_org_or_503(graph_provider, org_id)
-        record_task = get_record_or_503(graph_provider, record_id)
-        org, record = await asyncio.gather(org_task, record_task)
-        if not org:
-            raise HTTPException(status_code=HttpStatusCode.NOT_FOUND.value, detail="Organization not found")
-        if not record:
-            raise HTTPException(status_code=HttpStatusCode.NOT_FOUND.value, detail="Record not found")
-
-        # Same response as a missing record, so a caller cannot probe another org's record IDs.
-        # A record with no org cannot be confined to one, so it is refused as well.
-        if not record.org_id or record.org_id != org_id:
-            logger.warning(
-                "stream_record: org mismatch record=%s record_org=%r token_org=%s",
-                record_id, record.org_id, org_id,
-            )
-            raise HTTPException(status_code=HttpStatusCode.NOT_FOUND.value, detail="Record not found")
-
-        # Permission check: Verify user has access to this record
-        # This handles both KB-level and direct record permissions.
-        # Of an artifact, the version served is one the reader may open: the one
-        # asked for, or with none asked the newest they may open.
-        # Called without FastAPI (internal callers, tests) the parameter is its `Query` default.
-        version = version if isinstance(version, int) else None
-        granted = await read_or_503(resolve_read_access(
-            graph_provider, user_id=user_id, org_id=org_id, record=record,
-            version=version, newest_readable=True,
-        ))
-        if granted is None:
-            logger.warning(f"User {user_id} does not have access to record {record_id}")
-            await _publication_raw_read(
-                graph_provider, config_service, org_id, user_id, record_id, allow_full=True,
-                denied=HTTPException(status_code=HttpStatusCode.NOT_FOUND.value, detail="Record not found"),
-            )
-        version = served_version(granted, version)
-        await refuse_hidden_demo_record(graph_provider, config_service, org_id, user_id, getattr(record, "connector_id", None))
-        await refuse_outside_connection(request, graph_provider, org_id, user_id, record_id)
-        if isinstance(record, ArtifactRecord):
-            from app.services.artifact_registry.gallery import ArtifactDisplayPolicy
-            if not ArtifactDisplayPolicy.is_user_visible_record(record):
-                raise HTTPException(
-                    status_code=HttpStatusCode.NOT_FOUND.value,
-                    detail="Record not found",
-                )
-        await _refuse_artifact_hidden_from_viewer(graph_provider, org_id, user_id, record)
+        record, version, org_id, user_id = await _authorize_record_read(
+            request, record_id, version, graph_provider=graph_provider, config_service=config_service,
+        )
         is_admin = is_request_admin(request)
         return await _resolve_record_content_response(
             record=record,
@@ -2486,6 +2580,104 @@ async def stream_record(
     except Exception as e:
         logger.error("Error streaming record: %s", str(e), exc_info=True)
         raise _without_validators(to_stream_error(e)) from e
+
+
+_DOWNLOAD_LINK_TTL_SECONDS = 300
+# Storage cuts a download name to 255 UTF-16 units with the extension; this only keeps the request and token small.
+_DOWNLOAD_NAME_MAX_CHARS = 255
+
+
+def _download_name(record: Record) -> str:
+    """The name the file is saved under: the record's, trimmed and bounded. Empty when the record has none, and storage
+    then names the attachment after the stored file."""
+    return (record.record_name or "").strip()[:_DOWNLOAD_NAME_MAX_CHARS]
+
+
+async def _require_stored_file(config_service: ConfigurationService, org_id: str, document_id: str) -> None:
+    """On local storage, refuse a file the token link would not find here, where the app shows the error, rather than
+    in a failed browser download. 404 for a file gone, as the stream answers it; 502 when storage cannot say."""
+    try:
+        info = await StorageDocuments(config_service, logger).info(org_id, document_id, verify=True)
+    except StorageUploadError as e:
+        raise internal_service_status(HttpStatusCode.BAD_GATEWAY.value) from e
+    if info is None or info.is_deleted or info.object_missing:
+        raise internal_service_status(HttpStatusCode.NOT_FOUND.value)
+    # Not missing is not found: when its write clock is unavailable storage answers the row without reading the object.
+    # Only a size read from the object (0 for an empty file) proves it is there.
+    if info.object_size is None:
+        raise internal_service_status(HttpStatusCode.BAD_GATEWAY.value)
+
+
+def _stored_kb_upload(record: Record) -> bool:
+    """A collection file kept in storage: the records the knowledge-base connector streams (``localKB.stream_record``)."""
+    return (
+        record.record_type != RecordType.ARTIFACT
+        and record.connector_name == Connectors.KNOWLEDGE_BASE
+        and record.origin == OriginTypes.UPLOAD
+        and bool(record.external_record_id)
+    )
+
+
+@router.get("/api/v1/stream/record/{record_id}/download-link", response_model=None, dependencies=[Depends(require_scopes(OAuthScopes.CONNECTOR_READ, OAuthScopes.KB_READ))])
+@inject
+async def record_download_link(
+    request: Request,
+    record_id: str,
+    version: int | None = Query(None, ge=0, description="Registry version, checked as the stream route checks it"),
+    *,
+    graph_provider: IGraphDBProvider = Depends(get_graph_provider),
+    config_service: ConfigurationService = Depends(Provide[ConnectorAppContainer.config_service]),
+) -> JSONResponse:
+    """A link the browser can save the record's file from, after every check the stream route makes.
+
+    ``url`` is a signed storage link (S3/Azure: an attachment named after the record, valid 300 s) or null. A stored
+    collection file also names its storage document and file name, and ``localFile`` says whether it was checked on
+    local storage, so the gateway can issue a local-storage link.
+    Anything else answers ``{"url": null}``: the caller reads the stream route as before.
+    """
+    try:
+        record, _served, org_id, _user_id = await _authorize_record_read(
+            request, record_id, version, graph_provider=graph_provider, config_service=config_service,
+        )
+        _refuse_placeholder_content(record)
+        no_store = {"Cache-Control": "no-store"}
+        if not _stored_kb_upload(record):
+            return JSONResponse({"url": None}, headers=no_store)
+        connector_instance = await get_document_or_503(graph_provider, record.connector_id, CollectionNames.APPS.value)
+        # As the stream: a connector not in memory must also be enabled (its lazy start refuses otherwise).
+        loaded = record.connector_id in getattr(request.app.container, "connectors_map", {})
+        refuse_connector_state(connector_instance, loaded=loaded)
+
+        from app.modules.transformers.blob_storage import (
+            BlobStorage,
+            StorageDocumentNotFoundError,
+        )
+
+        blob_storage = BlobStorage(logger, config_service)
+        file_name = _download_name(record)
+        url = None
+        local = await blob_storage.storage_type() == "local"
+        if local:
+            await _require_stored_file(config_service, org_id, record.external_record_id)
+        else:
+            try:
+                url = await blob_storage.get_download_url(
+                    org_id, record.external_record_id,
+                    file_name=file_name, expiration_seconds=_DOWNLOAD_LINK_TTL_SECONDS,
+                )
+            except StorageDocumentNotFoundError as e:
+                # As the local check: the stream's 404, not a null link that sends the browser to a stream that fails.
+                raise internal_service_status(HttpStatusCode.NOT_FOUND.value) from e
+        return JSONResponse(
+            # localFile: the file was checked on local storage here, the only answer a local token link may follow.
+            {"url": url, "documentId": record.external_record_id, "fileName": file_name, "localFile": local},
+            headers=no_store,
+        )
+    except HTTPException:
+        raise
+    except Exception as e:
+        log_failure(logger, "connector.route.failed", e, include_error_text=False, op="download_link", record_id=record_id)
+        raise to_stream_error(e) from e
 
 
 CONVERTIBLE_UPLOAD_EXTENSIONS = frozenset(
@@ -2879,7 +3071,7 @@ async def get_record_content(
         unindexed = (result.get("not_indexed_records") or {}).get(record_id)
         if unindexed:
             preparing = unindexed.get("preparing")
-            body = {"content": f"{unindexed['context']}\n\n{not_indexed_note(unindexed['status'], preparing=preparing)}"}
+            body = {"content": f"{unindexed['context']}\n\n{not_indexed_note(unindexed['status'], preparing=preparing, waited=unindexed.get('waited'))}"}
             return {**body, "preparing": True} if preparing == "waiting" else body
         return {"content": "No record found"}
 
@@ -3064,6 +3256,8 @@ async def knowledge_graph_navigate(
             app_names={c.id: c.name for c in catalog.connectors},
             cursor=cursor,
         )
+    except SecretUnavailable:
+        raise
     except ListingFailedError as e:
         logger.warning("Knowledge graph listing failed for node_id=%s: %s", node_id, e)
         raise HTTPException(
@@ -4462,6 +4656,7 @@ async def _fetch_connector_sync_block(
         # which would look like a connector with no config.
         config = await config_service.get_config(config_path, raise_on_error=True)
     except Exception as cfg_err:
+        # An unreadable value too: the page says it is incomplete, and the other connectors still list.
         logger.warning(
             "Failed to read config for connector %s (path=%s): %s",
             connector_id,
@@ -4543,6 +4738,7 @@ async def _connector_schedule_state(
             _get_config_path_for_instance(connector_id), use_cache=False, raise_on_error=True,
         )
     except Exception as e:
+        # An unreadable value too: the caller keeps the schedule it has, as for a store error.
         logger.warning("Failed to read config for connector %s: %s", connector_id, e)
         return {**item, "sync": None, "unreadable": True}
     sync = (config or {}).get("sync") if isinstance(config, dict) else None
@@ -4672,8 +4868,8 @@ async def get_all_scheduled_connector_instances_internal(
     graph_provider = request.app.state.graph_provider
 
     def config_for_org(org_id: str | None) -> Any:  # noqa: ANN401
-        # Settings are stored per org; the caller's token names none, so each connector is read in its own.
-        return resolve_config_service(container, org_id)
+        # Settings are stored per org; the caller's token names none, so each connector is read in its own, bound to it.
+        return resolve_job_config_service(container, org_id, _SCHEDULE_SWEEP_JOB)
 
     try:
         if isinstance(connector_ids, str):
@@ -5185,8 +5381,9 @@ async def _plan_oauth_app_write(
     _check_oauth_app_urls(connector_type, auth_config)
     oauth_app_id = auth_config.get(OAuthConfigKeys.OAUTH_CONFIG_ID) or oauth_config_id
     # A failed read raises: read as empty, a named app looks gone and a second app is created (#6278).
-    apps = await config_service.get_config(
-        _get_oauth_config_path(connector_type), default=[], use_cache=False, raise_on_error=True
+    # An explicit replacement of an unreadable list reads it as absent (see _read_for_save).
+    apps, _ = await _read_for_save(
+        config_service, _get_oauth_config_path(connector_type), default=[], use_cache=False, raise_on_error=True
     )
     if not isinstance(apps, list):
         apps = []
@@ -6145,15 +6342,14 @@ async def create_connector_instance(
                 )
 
                 undo.config_path = config_path
-                if not await config_service.set_config(config_path, prepared_config):
-                    raise OAuthStoreUnavailableError("The connector's settings could not be saved")
+                await config_service.update_config(config_path, lambda _current: prepared_config)
                 logger.info(f"Stored initial config for instance {connector_id}")
                 await _store_config_action_items(request, connector_type, connector_id, _auth_section(prepared_config), logger)
         except Exception as failure:
             if not await undo.run(connector_registry, config_service, logger):
                 raise _created_but_not_saved() from failure
             detail = _create_failure_detail(
-                settings_not_saved=bool(undo.config_path) and isinstance(failure, OAuthStoreUnavailableError),
+                settings_not_saved=bool(undo.config_path) and isinstance(failure, (OAuthStoreUnavailableError, ConfigStoreUnavailable)),
                 app_kept=bool(undo.created_app_id),
                 app_maybe_saved=any(app_id != named_app_id for app_id in undo.attempted_app_ids),
             )
@@ -6276,6 +6472,8 @@ async def get_connector_instance(
                 oauth_configs[auth_type][AuthFieldKeys.AUTHORIZE_URL] = auth.get(AuthFieldKeys.AUTHORIZE_URL, "")
                 oauth_configs[auth_type][AuthFieldKeys.TOKEN_URL] = auth.get(AuthFieldKeys.TOKEN_URL, "")
                 connector[ConnectorRequestKeys.CONFIG][OAuthConfigKeys.AUTH]["oauthConfigs"] = oauth_configs
+        except SecretUnavailable:
+            raise
         except Exception as e:
             logger.error(f"Error merging stored config auth: {e}", exc_info=True)
 
@@ -6357,8 +6555,9 @@ async def get_connector_instance_config(
         config_service = resolve_config_service(container, org_id)
         config_path = _get_config_path_for_instance(connector_id)
 
+        # Only an absent value is an empty form. A value that is stored but cannot be read is a 503 (the panel shows the
+        # banner and the explicit replacement), and so is a store that cannot be reached: neither is "not configured".
         config = await await_or_503(read_oauth_config(config_service, config_path))
-
         if not config:
             config = {"auth": {}, "sync": {}, "filters": {}}
 
@@ -6707,8 +6906,10 @@ async def update_connector_instance_auth_config(
         config_service = resolve_config_service(container, org_id)
         config_path = _get_config_path_for_instance(connector_id)
 
-        # Get existing config to merge with new values
-        existing_config = await read_oauth_config(config_service, config_path)
+        # Get existing config to merge with new values (an unreadable one is replaced only by an explicit replacement)
+        existing_config, replacing = await _read_for_save(config_service, config_path, raise_on_error=True)
+        if not existing_config:
+            existing_config = {}
 
         # Merge new auth configuration with existing config
         # Filter out OAuth credential fields - only store reference ID
@@ -6869,8 +7070,13 @@ async def update_connector_instance_auth_config(
             connector_scope = (connector_doc or {}).get("scope", "")
         new_config[OAuthConfigKeys.AUTH]["connectorScope"] = connector_scope
 
+        if replacing:
+            _require_secrets_entered_again(
+                new_config.get(OAuthConfigKeys.AUTH), await _required_secret_auth_fields(connector_registry, connector_type, auth_type)
+            )
+
         # Save configuration
-        if not await config_service.set_config(config_path, new_config, raise_on_error=True):
+        if not await _save_if_unchanged(config_service, config_path, existing_config, new_config):
             raise HTTPException(
                 status_code=HttpStatusCode.INTERNAL_SERVER_ERROR.value,
                 detail=action_failed("save this connector's sign-in details"),
@@ -7049,12 +7255,7 @@ async def update_connector_instance_filters_sync_config(
                 connector_registry, connector_id, user_id, org_id, is_admin, logger, indexing_changed=indexing_changed,
             )
         # Save configuration
-        if not await config_service.set_config(config_path, new_config, raise_on_error=True):
-            logger.error(f"Failed to save filters-sync config for instance {connector_id}")
-            raise HTTPException(
-                status_code=HttpStatusCode.INTERNAL_SERVER_ERROR.value,
-                detail=action_failed("save what this connector syncs"),
-            )
+        await _save_if_unchanged(config_service, config_path, existing_config, new_config)
         logger.info(f"Updated filters-sync config for instance {connector_id}")
 
         if needs_full_resync:
@@ -7182,8 +7383,10 @@ async def update_connector_instance_config(
         config_service = resolve_config_service(container, org_id)
         config_path = _get_config_path_for_instance(connector_id)
 
-        # Get existing config to merge with new values
-        existing_config = await read_oauth_config(config_service, config_path)
+        # Get existing config to merge with new values (an unreadable one is replaced only by an explicit replacement)
+        existing_config, replacing = await _read_for_save(config_service, config_path, raise_on_error=True)
+        if not existing_config:
+            existing_config = {}
         # The values saved before this request, for the folder checks below.
         stored_sync_values = _saved_sync_values(existing_config)
 
@@ -7493,6 +7696,12 @@ async def update_connector_instance_config(
             new_config[OAuthConfigKeys.CREDENTIALS] = None
             new_config["oauth"] = None
 
+        if replacing:
+            _require_secrets_entered_again(
+                new_config.get(OAuthConfigKeys.AUTH),
+                await _required_secret_auth_fields(connector_registry, connector_type, instance.get("authType", "")),
+            )
+
         # This route saves filters too: the same rule as the filters route decides whether the next sync is a full one.
         saves_filters = isinstance(body.get("filters"), dict)
         # An indexing change applies to records already synced only when they are synced again, as on the filters route.
@@ -7506,7 +7715,7 @@ async def update_connector_instance_config(
             )
         # Save configuration
         signs_out = auth_credentials_changed
-        config_saved = await config_service.set_config(config_path, new_config, raise_on_error=True)
+        config_saved = await _save_if_unchanged(config_service, config_path, existing_config, new_config)
         if not config_saved:
             logger.error(f"Failed to save config for instance {connector_id}")
             raise HTTPException(
@@ -8616,10 +8825,12 @@ async def handle_oauth_callback(
         # ============================================================
         # Refresh configuration cache
         try:
+            # A read that skips the cache puts the stored value back in it; nothing needs writing.
             updated_config = await config_service.get_config(config_path, use_cache=False)
             if isinstance(updated_config, dict):
-                await config_service.set_config(config_path, updated_config)
                 logger.info(f"Refreshed config cache for instance {connector_id}")
+        except SecretUnavailable:
+            raise
         except Exception as cache_err:
             logger.warning(f"Could not refresh config cache: {cache_err}")
 
@@ -8673,6 +8884,8 @@ async def handle_oauth_callback(
             "redirect_url": f"{base_url}{settings_base_path}/{connector_id}"
         }
 
+    except SecretUnavailable:
+        raise
     except Exception as e:
         reason = "temporarily_unavailable" if isinstance(e, OAuthStoreUnavailableError) else "server_error"
         # Text-free: the exchange's errors quote the token URL with its query and the provider's answer.
@@ -9401,7 +9614,8 @@ async def save_connector_instance_filters(
         config_path = _get_config_path_for_instance(connector_id)
         # A copy: the config service hands out its cached object, which must change only
         # once the new config is stored.
-        config = copy.deepcopy(await read_oauth_config(config_service, config_path))
+        stored_config = await read_oauth_config(config_service, config_path)
+        config = copy.deepcopy(stored_config)
 
         if not config:
             logger.error("Configuration not found. Please configure first.")
@@ -9415,7 +9629,7 @@ async def save_connector_instance_filters(
         config["filters"]["values"] = filter_selections
 
         # Save updated config
-        await config_service.set_config(config_path, config)
+        await _save_if_unchanged(config_service, config_path, stored_config, config)
 
         logger.info(f"Saved filter selections for instance {connector_id}")
 
@@ -10902,6 +11116,8 @@ async def get_all_oauth_configs(
                         config_info = _extract_essential_oauth_fields(config, connector_type)
                         filtered_configs.append(config_info)
                 return filtered_configs
+            except (SecretUnavailable, ConfigStoreUnavailable):
+                raise
             except Exception as e:
                 logger.warning(f"Error fetching OAuth configs for {connector_type}: {e}")
                 return []
@@ -10917,6 +11133,11 @@ async def get_all_oauth_configs(
             fetch_configs_for_type(connector_type)
             for connector_type in types_by_path.values()
         ], return_exceptions=True)
+
+        # An app list with a hole where an unreadable one is would read as "that app is gone".
+        for result in results:
+            if isinstance(result, (SecretUnavailable, ConfigStoreUnavailable)):
+                raise result
 
         # Flatten results efficiently - filter out exceptions and extend in one pass
         all_configs = []
@@ -10969,7 +11190,7 @@ async def get_all_oauth_configs(
             }
         }
 
-    except HTTPException:
+    except (HTTPException, SecretUnavailable):
         raise
     except Exception as e:
         logger.error(f"Error getting all OAuth configs: {e}")
@@ -11062,6 +11283,8 @@ def _get_oauth_field_names_from_registry(connector_type: str) -> list[str]:
 
         # Extract field names from auth_fields
         return [field.name for field in oauth_config.auth_fields]
+    except SecretUnavailable:
+        raise
     except Exception:
         # Fallback to common OAuth fields if registry lookup fails
         return [AuthFieldKeys.CLIENT_ID, AuthFieldKeys.CLIENT_SECRET]
@@ -11078,6 +11301,8 @@ def _get_required_oauth_field_names_from_registry(connector_type: str) -> list[s
         if not oauth_config or not oauth_config.auth_fields:
             return [AuthFieldKeys.CLIENT_ID, AuthFieldKeys.CLIENT_SECRET]
         return [field.name for field in oauth_config.auth_fields if field.required]
+    except SecretUnavailable:
+        raise
     except Exception:
         return [AuthFieldKeys.CLIENT_ID, AuthFieldKeys.CLIENT_SECRET]
 
@@ -11094,6 +11319,8 @@ def _placeholder_oauth_urls(connector_type: str) -> dict[str, str]:
         )
 
         oauth_config = get_oauth_config_registry().get_config(connector_type)
+    except SecretUnavailable:
+        raise
     except Exception:
         return {}
     if not oauth_config or not oauth_config.auth_fields:
@@ -11128,6 +11355,8 @@ def _get_secret_oauth_field_names_from_registry(connector_type: str) -> set[str]
             return {AuthFieldKeys.CLIENT_SECRET}
 
         return {field.name for field in oauth_config.auth_fields if field.is_secret}
+    except SecretUnavailable:
+        raise
     except Exception:
         return {AuthFieldKeys.CLIENT_SECRET}
 
@@ -11182,127 +11411,134 @@ async def _create_or_update_oauth_config(
 
     # Get OAuth configs for this connector type
     oauth_config_path = _get_oauth_config_path(connector_type)
-    # Uncached: the whole list is written back, and people now save their own apps into it. A failed
-    # read raises: read as empty, the write would drop every other app. A copy: the uncached read still
-    # leaves the list it returns in the store's cache, and an update refused below (a stored http
-    # destination) must not change what later cached reads return.
-    oauth_configs = copy.deepcopy(
-        await config_service.get_config(oauth_config_path, default=[], use_cache=False, raise_on_error=True)
-    )
+    # Read, change and write in one compare-and-set: a value that cannot be read raises
+    # (503, nothing written) instead of reading as an empty list and being replaced. The
+    # whole list is written back, and people save their own apps into it.
+    saved_app_id: str | None = None
 
-    if not isinstance(oauth_configs, list):
-        oauth_configs = []
+    async def _apply(oauth_configs: Any) -> Any:  # noqa: ANN401
+        nonlocal saved_app_id
+        saved_app_id = None
+        target_app_id = oauth_app_id
+        if not isinstance(oauth_configs, list):
+            oauth_configs = []
 
-    if oauth_app_id:
-        # Update existing OAuth config (when user selects existing OAuth app and provides credentials)
-        # This allows overriding/updating existing OAuth config credentials
-        oauth_config = None
-        for idx, oauth_cfg in enumerate(oauth_configs):
-            if oauth_cfg.get("_id") == oauth_app_id and _may_edit_oauth_app(
-                oauth_cfg, user_id=user_id, org_id=org_id, is_admin=is_admin, connector_scope=connector_scope
-            ):
-                # Update the config with new credentials from form
-                if OAuthConfigKeys.CONFIG not in oauth_cfg:
-                    oauth_cfg[OAuthConfigKeys.CONFIG] = {}
-
-                typed = {n: _oauth_field_value(auth_config, n) for n in oauth_field_names}
-                if reuses_secret_for_new_destination(
-                    {k: v for k, v in typed.items() if v is not None},
-                    oauth_cfg[OAuthConfigKeys.CONFIG],
-                    {k: oauth_cfg.get(k) for k in OAUTH_DESTINATION_KEYS},
+        if target_app_id:
+            # Update existing OAuth config (when user selects existing OAuth app and provides credentials)
+            # This allows overriding/updating existing OAuth config credentials
+            oauth_config = None
+            for idx, oauth_cfg in enumerate(oauth_configs):
+                if oauth_cfg.get("_id") == target_app_id and _may_edit_oauth_app(
+                    oauth_cfg, user_id=user_id, org_id=org_id, is_admin=is_admin, connector_scope=connector_scope
                 ):
-                    raise HTTPException(status_code=HttpStatusCode.BAD_REQUEST.value, detail=CREDENTIAL_REENTRY_MESSAGE)
+                    # Update the config with new credentials from form
+                    if OAuthConfigKeys.CONFIG not in oauth_cfg:
+                        oauth_cfg[OAuthConfigKeys.CONFIG] = {}
 
-                # Update all OAuth credential fields dynamically from auth_config
-                # This allows overriding existing OAuth config credentials
-                for field_name in oauth_field_names:
-                    # Try both camelCase and snake_case variants
-                    value = auth_config.get(field_name) or auth_config.get(
-                        field_name.replace("Id", "_id").replace("Secret", "_secret")
-                    )
-                    # Update field if value is provided (including empty strings for clearing)
-                    if value is not None:
-                        oauth_cfg[OAuthConfigKeys.CONFIG][field_name] = value
-                        # The app's top-level provider URLs, which some readers use,
-                        # follow a new value; the fill-in below keeps an existing one.
-                        if value and field_name in (AuthFieldKeys.AUTHORIZE_URL, AuthFieldKeys.TOKEN_URL):
-                            oauth_cfg[field_name] = value
-                    # If value is None and field exists, keep existing value
+                    typed = {n: _oauth_field_value(auth_config, n) for n in oauth_field_names}
+                    if reuses_secret_for_new_destination(
+                        {k: v for k, v in typed.items() if v is not None},
+                        oauth_cfg[OAuthConfigKeys.CONFIG],
+                        {k: oauth_cfg.get(k) for k in OAUTH_DESTINATION_KEYS},
+                    ):
+                        raise HTTPException(status_code=HttpStatusCode.BAD_REQUEST.value, detail=CREDENTIAL_REENTRY_MESSAGE)
 
-                # Ensure OAuth infrastructure fields (prefer config URLs, then registry)
-                await _update_oauth_infrastructure_fields(oauth_cfg, connector_type, config_service, base_url)
+                    # Update all OAuth credential fields dynamically from auth_config
+                    # This allows overriding existing OAuth config credentials
+                    for field_name in oauth_field_names:
+                        # Try both camelCase and snake_case variants
+                        value = auth_config.get(field_name) or auth_config.get(
+                            field_name.replace("Id", "_id").replace("Secret", "_secret")
+                        )
+                        # Update field if value is provided (including empty strings for clearing)
+                        if value is not None:
+                            oauth_cfg[OAuthConfigKeys.CONFIG][field_name] = value
+                            # The app's top-level provider URLs, which some readers use,
+                            # follow a new value; the fill-in below keeps an existing one.
+                            if value and field_name in (AuthFieldKeys.AUTHORIZE_URL, AuthFieldKeys.TOKEN_URL):
+                                oauth_cfg[field_name] = value
+                        # If value is None and field exists, keep existing value
 
-                oauth_cfg["updatedAtTimestamp"] = get_epoch_timestamp_in_ms()
-                oauth_cfg["updatedBy"] = user_id
-                # The planned name: the request's, or the app's own when it sent none.
-                oauth_cfg[OAUTH_INSTANCE_NAME] = instance_name
-                oauth_configs[idx] = oauth_cfg
-                oauth_config = oauth_cfg
-                logger.info(f"Updated existing OAuth config for connector {connector_type}")
-                break
+                    # Ensure OAuth infrastructure fields (prefer config URLs, then registry)
+                    await _update_oauth_infrastructure_fields(oauth_cfg, connector_type, config_service, base_url)
 
-        if not oauth_config:
-            if owner_user_id and not _has_required_oauth_credentials(auth_config, connector_type):
-                # Gone since the save was planned: part of a client is no app to sign in with.
-                logger.warning(f"OAuth app to update is gone for {connector_type}; part of a client creates nothing")
-                return None
-            logger.warning(f"OAuth config not found or access denied for {connector_type}, will create new one if credentials provided")
-            oauth_app_id = None  # Will create new one below if credentials are provided
+                    oauth_cfg["updatedAtTimestamp"] = get_epoch_timestamp_in_ms()
+                    oauth_cfg["updatedBy"] = user_id
+                    # The planned name: the request's, or the app's own when it sent none.
+                    oauth_cfg[OAUTH_INSTANCE_NAME] = instance_name
+                    oauth_configs[idx] = oauth_cfg
+                    oauth_config = oauth_cfg
+                    logger.info(f"Updated existing OAuth config for connector {connector_type}")
+                    break
 
-    if not oauth_app_id:
-        # Create new OAuth config
-        logger.info(f"Auto-creating OAuth config for connector {connector_type}")
+            if not oauth_config:
+                if owner_user_id and not _has_required_oauth_credentials(auth_config, connector_type):
+                    # Gone since the save was planned: part of a client is no app to sign in with.
+                    logger.warning(f"OAuth app to update is gone for {connector_type}; part of a client creates nothing")
+                    return NO_CHANGE
+                logger.warning(f"OAuth config not found or access denied for {connector_type}, will create new one if credentials provided")
+                target_app_id = None  # Will create new one below if credentials are provided
 
-        now = get_epoch_timestamp_in_ms()
-        new_oauth_config = {
-            "_id": _generate_oauth_config_id(),
-            OAUTH_INSTANCE_NAME: instance_name,
-            "connectorType": connector_type,
-            "userId": user_id,
-            "orgId": org_id,
-            "config": {},
-            "createdAtTimestamp": now,
-            "updatedAtTimestamp": now,
-            "createdBy": user_id,
-            "updatedBy": user_id,
-            # Without connectorScope, scope-filtered lists (the connector
-            # panel's OAuth app picker) never show this app.
-            **oauth_create_extra_fields(
-                connector_scope=connector_scope,
-                oauth_instance_name=instance_name,
-            ),
-        }
-        if owner_user_id:
-            new_oauth_config[OAUTH_APP_OWNER_FIELD] = owner_user_id
+        if not target_app_id:
+            # Create new OAuth config
+            logger.info(f"Auto-creating OAuth config for connector {connector_type}")
 
-        # Populate all OAuth credential fields dynamically from auth_config first
-        for field_name in oauth_field_names:
-            # Try both camelCase and snake_case variants
-            value = auth_config.get(field_name) or auth_config.get(
-                field_name.replace("Id", "_id").replace("Secret", "_secret")
-            )
-            if value is not None:
-                new_oauth_config[OAuthConfigKeys.CONFIG][field_name] = value
+            now = get_epoch_timestamp_in_ms()
+            new_oauth_config = {
+                "_id": _generate_oauth_config_id(),
+                OAUTH_INSTANCE_NAME: instance_name,
+                "connectorType": connector_type,
+                "userId": user_id,
+                "orgId": org_id,
+                "config": {},
+                "createdAtTimestamp": now,
+                "updatedAtTimestamp": now,
+                "createdBy": user_id,
+                "updatedBy": user_id,
+                # Without connectorScope, scope-filtered lists (the connector
+                # panel's OAuth app picker) never show this app.
+                **oauth_create_extra_fields(
+                    connector_scope=connector_scope,
+                    oauth_instance_name=instance_name,
+                ),
+            }
+            if owner_user_id:
+                new_oauth_config[OAUTH_APP_OWNER_FIELD] = owner_user_id
 
-        # Then set infrastructure fields (prefer config URLs, then registry)
-        await _update_oauth_infrastructure_fields(new_oauth_config, connector_type, config_service, base_url)
+            # Populate all OAuth credential fields dynamically from auth_config first
+            for field_name in oauth_field_names:
+                # Try both camelCase and snake_case variants
+                value = auth_config.get(field_name) or auth_config.get(
+                    field_name.replace("Id", "_id").replace("Secret", "_secret")
+                )
+                if value is not None:
+                    new_oauth_config[OAuthConfigKeys.CONFIG][field_name] = value
 
-        # A person's own app is never the org's default, which others' connectors may fall back to.
-        if not owner_user_id:
-            ensure_oauth_default(oauth_configs, new_oauth_config, org_id)
+            # Then set infrastructure fields (prefer config URLs, then registry)
+            await _update_oauth_infrastructure_fields(new_oauth_config, connector_type, config_service, base_url)
 
-        oauth_configs.append(new_oauth_config)
-        oauth_app_id = new_oauth_config["_id"]
-        logger.info(f"Created new OAuth config for connector {connector_type}")
+            # A person's own app is never the org's default, which others' connectors may fall back to.
+            if not owner_user_id:
+                ensure_oauth_default(oauth_configs, new_oauth_config, org_id)
 
-    if attempted_app_ids is not None:
-        attempted_app_ids.append(oauth_app_id)
-    # A failed write raises (an outage answers 503); False is a store that refused without raising.
-    if not await config_service.set_config(oauth_config_path, oauth_configs, raise_on_error=True):
-        logger.error(f"Failed to save OAuth config for connector {connector_type}")
+            oauth_configs.append(new_oauth_config)
+            target_app_id = new_oauth_config["_id"]
+            logger.info(f"Created new OAuth config for connector {connector_type}")
+
+        saved_app_id = target_app_id
+        if attempted_app_ids is not None:
+            # Before the write: a write that answers failure may still have landed.
+            attempted_app_ids.append(target_app_id)
+        return oauth_configs
+
+    # False: nothing to save (the app to update is gone), or the store refused the write without raising.
+    if not await update_config_changed(config_service, oauth_config_path, _apply, default=[]):
+        if saved_app_id:
+            logger.error(f"Failed to save OAuth config for connector {connector_type}")
         return None
-    logger.info(f"Successfully saved OAuth config for connector {connector_type}")
-    return oauth_app_id
+    if saved_app_id:
+        logger.info(f"Successfully saved OAuth config for connector {connector_type}")
+    return saved_app_id
 
 
 async def _get_oauth_configs_from_etcd(
@@ -11327,6 +11563,48 @@ async def _get_oauth_configs_from_etcd(
         await config_service.get_config(config_path, default=[], use_cache=False, raise_on_error=True)
     )
     return oauth_configs if isinstance(oauth_configs, list) else []
+
+
+async def _read_oauth_configs_for_create(
+    connector_type: str,
+    config_service: ConfigurationService,
+) -> tuple[list[dict[str, Any]], ConfigSnapshot | None]:
+    """:func:`_read_oauth_configs_for_update` for creating an app: an explicit replacement (``replaceUnreadable``) may
+    also start a list over when the stored one cannot be read. The snapshot is then ``None``, and the new list is written
+    by :func:`_save_oauth_configs` through ``update_config``, which checks the grant and the fresh client secret."""
+    path = _get_oauth_config_path(connector_type)
+    try:
+        return await _read_oauth_configs_for_update(connector_type, config_service)
+    except SecretUnavailable:
+        if not replacement_allowed(path):
+            raise
+        return [], None
+
+
+async def _save_oauth_configs(
+    config_service: ConfigurationService,
+    path: str,
+    snapshot: ConfigSnapshot | None,
+    configs: list[dict[str, Any]],
+) -> None:
+    if snapshot is None:
+        await config_service.update_config(path, start_over_unless_readable(path, configs), default=[])
+    else:
+        await config_service.write_config_if_unchanged(path, snapshot, configs)
+
+
+
+async def _read_oauth_configs_for_update(
+    connector_type: str,
+    config_service: ConfigurationService,
+) -> tuple[list[dict[str, Any]], ConfigSnapshot]:
+    """The connector type's OAuth apps for a change, plus the snapshot the save is checked against.
+
+    Unlike :func:`_get_oauth_configs_from_etcd`, an unreadable value raises (503) and the
+    read skips the cache, so the save can only replace the list that was read.
+    """
+    snapshot = await config_service.read_config_for_update(_get_oauth_config_path(connector_type), default=[])
+    return (snapshot.value if isinstance(snapshot.value, list) else []), snapshot
 
 
 def _extract_essential_oauth_fields(oauth_config: dict[str, Any], connector_type: str) -> dict[str, Any]:
@@ -11511,7 +11789,7 @@ async def create_oauth_config(
         app_categories = metadata.get("appCategories", [])
 
         # Get existing OAuth configs for this connector type
-        existing_configs = await _get_oauth_configs_from_etcd(connector_type, config_service)
+        existing_configs, oauth_snapshot = await _read_oauth_configs_for_create(connector_type, config_service)
 
         # Check if name already exists (within same org)
         _check_oauth_name_conflict(
@@ -11548,16 +11826,9 @@ async def create_oauth_config(
         # Add to existing configs
         existing_configs.append(new_config)
 
-        # Save to etcd
+        # Save to etcd; refused (409) if the list changed since it was read
         config_path = _get_oauth_config_path(connector_type)
-        success = await config_service.set_config(config_path, existing_configs, raise_on_error=True)
-
-        if not success:
-            logger.error(f"Failed to save OAuth config for {connector_type}")
-            raise HTTPException(
-                status_code=HttpStatusCode.INTERNAL_SERVER_ERROR.value,
-                detail="Failed to save OAuth configuration"
-            )
+        await _save_oauth_configs(config_service, config_path, oauth_snapshot, existing_configs)
 
         logger.info(f"Created OAuth config '{oauth_instance_name}' for {connector_type}")
 
@@ -11568,7 +11839,7 @@ async def create_oauth_config(
             "message": "OAuth configuration created successfully"
         }
 
-    except HTTPException:
+    except (HTTPException, SecretUnavailable, ConfigConflict):
         raise
     except Exception as e:
         log_failure(logger, "connector.route.failed", e, include_error_text=False, op="oauth_app_create", connector_type=connector_type)
@@ -11837,7 +12108,7 @@ async def update_oauth_config(
         base_url = body.get(ConnectorRequestKeys.BASE_URL, "")
 
         # Get OAuth configs for this connector type
-        oauth_configs = await _get_oauth_configs_from_etcd(connector_type, config_service)
+        oauth_configs, oauth_snapshot = await _read_oauth_configs_for_update(connector_type, config_service)
 
         # Find the config with matching ID (admin can update any config in their org)
         oauth_config, config_index = await _find_oauth_config_in_list(
@@ -11892,16 +12163,9 @@ async def update_oauth_config(
         # Update in array
         oauth_configs[config_index] = oauth_config
 
-        # Save to etcd
+        # Save to etcd; refused (409) if the list changed since it was read
         config_path = _get_oauth_config_path(connector_type)
-        success = await config_service.set_config(config_path, oauth_configs, raise_on_error=True)
-
-        if not success:
-            logger.error(f"Failed to update OAuth config {config_id} for {connector_type}")
-            raise HTTPException(
-                status_code=HttpStatusCode.INTERNAL_SERVER_ERROR.value,
-                detail="Failed to update OAuth configuration"
-            )
+        await config_service.write_config_if_unchanged(config_path, oauth_snapshot, oauth_configs)
 
         logger.info(f"Updated OAuth config {config_id} for {connector_type}")
 
@@ -11912,7 +12176,7 @@ async def update_oauth_config(
             "message": "OAuth configuration updated successfully"
         }
 
-    except HTTPException:
+    except (HTTPException, SecretUnavailable, ConfigConflict):
         raise
     except Exception as e:
         log_failure(logger, "connector.route.failed", e, include_error_text=False, op="oauth_app_update", connector_type=connector_type, config_id=config_id)
@@ -11953,7 +12217,7 @@ async def delete_oauth_config(
         user_context = _get_user_context(request)
 
         # Get OAuth configs for this connector type
-        oauth_configs = await _get_oauth_configs_from_etcd(connector_type, config_service)
+        oauth_configs, oauth_snapshot = await _read_oauth_configs_for_update(connector_type, config_service)
 
         config_index = _own_oauth_app_index(oauth_configs, config_id, user_context["org_id"], user_context["user_id"])
         oauth_config = oauth_configs[config_index] if config_index is not None else None
@@ -11982,16 +12246,9 @@ async def delete_oauth_config(
         # Remove from array
         oauth_configs.pop(config_index)
 
-        # Save to etcd (if empty array, still save it)
+        # Save to etcd (if empty array, still save it); refused (409) if the list changed since it was read
         config_path = _get_oauth_config_path(connector_type)
-        success = await config_service.set_config(config_path, oauth_configs, raise_on_error=True)
-
-        if not success:
-            logger.error(f"Failed to delete OAuth config {config_id} for {connector_type}")
-            raise HTTPException(
-                status_code=HttpStatusCode.INTERNAL_SERVER_ERROR.value,
-                detail="Failed to delete OAuth configuration"
-            )
+        await config_service.write_config_if_unchanged(config_path, oauth_snapshot, oauth_configs)
 
         if after_delete is not None:
             await after_delete()
@@ -12003,7 +12260,7 @@ async def delete_oauth_config(
             "message": f"OAuth configuration {config_id} deleted successfully"
         }
 
-    except HTTPException:
+    except (HTTPException, SecretUnavailable, ConfigConflict):
         raise
     except Exception as e:
         log_failure(logger, "connector.route.failed", e, include_error_text=False, op="oauth_app_delete", connector_type=connector_type, config_id=config_id)

@@ -200,6 +200,8 @@ function ChatSidebarRoot() {
       // The navigation rows stay put; only the lists below them scroll.
       pinned={isMain ? <StaticNavSection /> : undefined}
       footer={<ChatSidebarFooter />}
+      // The setup list sits above the org button while an admin has steps left.
+      footerHeight="auto"
       contentKey={contentKey}
       scrollEdgeDivider={isMain}
       secondaryPanel={secondaryPanel}

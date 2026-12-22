@@ -626,6 +626,7 @@ export async function copySessionUpToMessage(
         forkedFromMessageId: messageId,
         forkedMessageCount: copiedCount,
       },
+      copyOf: sourceId,
     },
     unit,
   );
@@ -1056,6 +1057,7 @@ export async function createCompareBranch(
       compareOf: source._id,
       compareFromMessageId: question._id,
       metadata: { compareFromSeq: question.seq },
+      copyOf: source._id,
     },
     unit,
   );

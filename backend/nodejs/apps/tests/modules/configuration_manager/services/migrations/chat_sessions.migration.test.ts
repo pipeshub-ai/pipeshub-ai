@@ -1,3 +1,4 @@
+import { casViaSet } from '../../../../helpers/mock-kv-store';
 import 'reflect-metadata';
 import { expect } from 'chai';
 import sinon from 'sinon';
@@ -22,6 +23,7 @@ const makeKvStore = (flags: Record<string, string | null> = {}) => ({
     .stub()
     .callsFake((path: string) => Promise.resolve(path in flags ? flags[path] : null)),
   set: sinon.stub().resolves(),
+  compareAndSet: casViaSet(),
 });
 
 /** A chainable query mock: .sort()/.limit()/.select() return itself, .lean() resolves. */
@@ -141,6 +143,7 @@ describe('ChatSessionsMigration', () => {
     const kv = {
       get: sinon.stub().rejects(new Error('kv unavailable')),
       set: sinon.stub().resolves(),
+      compareAndSet: casViaSet(),
     };
     const conversationFindStub = sinon.stub(Conversation, 'find');
 

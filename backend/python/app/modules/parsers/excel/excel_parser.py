@@ -82,7 +82,7 @@ from app.utils.concurrency import max_table_rows_for_llm, table_row_batch_size
 from app.utils.cooperative_yield import ROW_SLICE_CELLS as _ROW_SLICE_CELLS
 from app.utils.cooperative_yield import CooperativeYield
 from app.utils.env_config import env_int, env_positive_int
-from app.utils.error_class import log_failure
+from app.utils.error_class import classify_error, log_failure, model_key_level
 from app.utils.indexing_helpers import deduplicate_headers, generate_simple_row_text
 from app.utils.indexing_metrics import note_rows_over_budget
 from app.utils.is_truncated import is_truncated
@@ -1013,7 +1013,7 @@ class ExcelParser:
             return sheet_data
 
         except Exception as e:
-            self.logger.error(f"Error processing sheet {sheet.title}: {e}", exc_info=True)
+            self.logger.debug(f"Error processing sheet {sheet.title}: {e}")
             raise
 
     async def find_tables(self, sheet: Worksheet, llm: BaseChatModel) -> list[dict[str, Any]]:
@@ -1286,7 +1286,7 @@ class ExcelParser:
 
                     # O(1) set lookup instead of sheet.cell() creation
                     if (row, col) in non_empty_positions:
-                        self.logger.info(f"Found potential table start at ({row}, {col})")
+                        self.logger.debug(f"Found potential table start at ({row}, {col})")
                         table = await get_table(row, col)
                         if table["data"]:  # Only add if table has data
                             tables.append(table)
@@ -1313,7 +1313,7 @@ class ExcelParser:
             return tables
 
         except Exception as e:
-            self.logger.error(f"Error finding tables in sheet {sheet.title}: {e}", exc_info=True)
+            self.logger.debug(f"Error finding tables in sheet {sheet.title}: {e}")
             raise
 
     def _process_cell(self, cell: Cell | MergedCell, header: str | None, row: int, col: int) -> dict[str, Any]:
@@ -1368,7 +1368,7 @@ class ExcelParser:
                 },
             }
         except Exception as e:
-            self.logger.error(f"Error processing cell at ({row}, {col}): {e}", exc_info=True)
+            self.logger.debug(f"Error processing cell at ({row}, {col}): {e}")
             raise
 
     def _count_empty_values(self, row: dict[str, Any]) -> int:
@@ -1647,8 +1647,9 @@ Respond with ONLY a JSON object with EXACTLY {column_count} headers:
         except NonRetryableError:
             raise
         except Exception as e:
-            self.logger.error(f"Error in Excel header generation: {e}", exc_info=True)
-            self.logger.warning(f"Using generic fallback headers for {column_count} columns")
+            # Generic headers stand in: an LLM outage is a WARNING, a refused model key follows the model-key gate.
+            log_failure(self.logger, "excel.header_generation_failed", e, include_error_text=False, fallback="generic_headers",
+                        columns=column_count)
             return [f"Column_{i}" for i in range(1, column_count + 1)]
 
 
@@ -1726,7 +1727,7 @@ Respond with ONLY a JSON object with EXACTLY {column_count} headers:
             return tables
 
         except Exception as e:
-            self.logger.error(f"Error getting tables in sheet {sheet_name}: {e}", exc_info=True)
+            self.logger.debug(f"Error getting tables in sheet {sheet_name}: {e}")
             raise
 
     async def get_table_summary(self, table: dict[str, Any]) -> str:
@@ -1779,7 +1780,10 @@ Respond with ONLY a JSON object with EXACTLY {column_count} headers:
         except NonRetryableError:
             raise
         except Exception as e:
-            log_failure(self.logger, "table_summary.failed", e, include_error_text=False, parser="excel")
+            log_failure(
+                self.logger, "table_summary.failed", e, include_error_text=False,
+                level=model_key_level(classify_error(e)), parser="excel",
+            )
             return fallback_table_summary(table["headers"], len(table["data"]))
 
     @contextmanager
@@ -1866,7 +1870,7 @@ Respond with ONLY a JSON object with EXACTLY {column_count} headers:
             self.logger.info(f"Generated natural language descriptions for {len(descriptions)} rows")
             return descriptions
         except Exception as e:
-            self.logger.error(f"Error converting rows to natural language text: {e}", exc_info=True)
+            self.logger.debug(f"Error converting rows to natural language text: {e}")
             raise
 
     async def process_sheet_with_summaries(

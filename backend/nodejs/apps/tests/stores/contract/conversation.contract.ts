@@ -5,6 +5,7 @@
  * the run lease, seq allocation, and the inputs the archive/redaction views use.
  */
 import { expect } from 'chai';
+import { ConflictError } from '../../../src/libs/repositories/errors';
 import { MAX_ANSWER_LOOKUP, MAX_CONVERSATION_ERRORS } from '../../../src/libs/repositories/conversation';
 import type { ConversationListPart, ConversationRepository, ListAccess, MessageDto, NewMessage, NewSession, SessionListQuery, SessionScope } from '../../../src/libs/repositories/conversation';
 import { SessionExistsError } from '../../../src/libs/repositories/conversation';
@@ -2448,6 +2449,34 @@ export function describeConversationContract(fx: ConversationFixture): void {
         expect(await append(s._id, { actorId: other, collaborator: true })).to.have.length(1);
       });
 
+      it('a deleted session takes no rows, with no scope or with held counters', async () => {
+        const org = fx.newId(), user = fx.newId();
+        const deleted = await durable(org, user);
+        const at = (await repo.findHarnessSession(deleted._id, org))!;
+        await repo.softDelete(deleted._id, actor(org, user));
+        const held = { lastSeq: at.nextSeq, ledger: at.harnessLedger ?? null, rev: at.session.rev ?? 0 };
+        expect(await uow.run((tx) => repo.appendDurableRows({ sessionId: deleted._id, orgId: org }, [userMsg('q')], { ledgerAfter: stepLedger }, tx), { org })).to.equal(null);
+        expect(await uow.run((tx) => repo.appendDurableRows({ sessionId: deleted._id, orgId: org }, [userMsg('q')], { accounted: held, ledgerAfter: stepLedger }, tx), { org })).to.equal(null);
+        expect(await contents(org, deleted._id)).to.deep.equal([]);
+      });
+
+      it('a second append in one unit with the counters the first already used is refused as a conflict', async () => {
+        const org = fx.newId(), user = fx.newId();
+        const s = await durable(org, user);
+        const at = (await repo.findHarnessSession(s._id, org))!;
+        const held = { lastSeq: at.nextSeq, ledger: at.harnessLedger ?? null, rev: at.session.rev ?? 0 };
+        let first: Array<{ content?: string }> | null = null;
+        const refused = await uow
+          .run(async (tx) => {
+            first = await repo.appendDurableRows({ sessionId: s._id, orgId: org }, [userMsg('q')], { accounted: held, ledgerAfter: stepLedger }, tx);
+            // Escapes the unit, so a transactional store takes the first append back with it.
+            await repo.appendDurableRows({ sessionId: s._id, orgId: org }, [userMsg('again')], { accounted: held, ledgerAfter: stepLedger }, tx);
+          }, { org })
+          .then(() => null, (e: unknown) => e);
+        expect((first as Array<{ content?: string }> | null)?.map((m) => m.content), 'the first append ran').to.deep.equal(['q']);
+        expect(refused, 'the second is a conflict the caller retries').to.be.instanceOf(ConflictError);
+      });
+
       it('saves the citations the answer names, and none when no session matches', async () => {
         const org = fx.newId(), user = fx.newId();
         const s = await durable(org, user);
@@ -2527,14 +2556,18 @@ export function describeConversationContract(fx: ConversationFixture): void {
       it('a ledger that cannot be computed leaves the session as it was', async () => {
         const org = fx.newId(), user = fx.newId();
         const s = await durable(org, user);
+        class LedgerFailed extends Error {}
+        let called = 0;
         const failed = await uow
-          .run((tx) => repo.appendDurableRows({ sessionId: s._id, orgId: org }, [userMsg('q')], { scope: { actorId: user, collaborator: false }, ledgerAfter: () => { throw new Error('ledger'); } }, tx), { org })
-          .then(() => 'written', () => 'refused');
-        expect(failed).to.equal('refused');
-        if (fx.transactional) {
-          expect(await contents(org, s._id)).to.deep.equal([]);
-          expect((await repo.findHarnessSession(s._id, org))!.nextSeq).to.equal(0);
-        }
+          .run((tx) => repo.appendDurableRows({ sessionId: s._id, orgId: org }, [userMsg('q')], { scope: { actorId: user, collaborator: false }, ledgerAfter: () => { called += 1; throw new LedgerFailed('ledger'); } }, tx), { org })
+          .then(() => null, (e: unknown) => e);
+        expect(called, 'the ledger was asked for').to.equal(1);
+        expect(failed, 'the rejection is the ledger callback\'s').to.be.instanceOf(LedgerFailed);
+        // MongoDB asks for the ledger before it writes anything; PostgreSQL takes back what it wrote: either way nothing stays.
+        expect(await contents(org, s._id)).to.deep.equal([]);
+        const row = (await repo.findHarnessSession(s._id, org))!;
+        expect(row.nextSeq).to.equal(0);
+        expect(row.harnessLedger).to.deep.equal(LEDGER);
       });
 
       it("applies the run's state with the rows, its asker included; null clears the reason; a state alone writes no row", async () => {

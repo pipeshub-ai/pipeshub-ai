@@ -81,6 +81,8 @@ describe('ProjectService.softDelete on a replica set', () => {
     }
   });
 
+  // The chats a deletion marks, read in the transaction for their change rows.
+  beforeEach(() => sinon.stub(ChatSession, 'find').returns({ lean: () => Promise.resolve([]) } as never));
   afterEach(() => sinon.restore());
 
   /** The chats the delete's write took (none), read back after it in the same transaction. */

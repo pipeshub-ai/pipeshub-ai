@@ -4,6 +4,7 @@ import type { SessionRoleLookup } from '../../../agent-harness/ports/session-rol
 import { z, ZodRawShape } from 'zod';
 import { AuthenticatedUserRequest } from '../../../../libs/middlewares/types';
 import { Logger } from '../../../../libs/services/logger.service';
+import type { KeyValueStoreService } from '../../../../libs/services/keyValueStore.service';
 import { CallerIdentity } from '../../../../libs/types/caller-identity';
 import { IUserDirectory } from '../../../user_management/services/user-directory.service';
 import { AppConfig } from '../../../tokens_manager/config/config';
@@ -27,6 +28,7 @@ import { schemaExtensions } from '../../../../edition-schemas';
 import { defaultListSelect } from '../../schema/schema-extensions';
 import type { EditionSessionUpdate } from '../../../../libs/repositories/conversation';
 import type { Tx } from '../../../../libs/repositories/uow';
+import { tellSharedUsersOnceDeleted } from './sharing/shared-chat-notices';
 
 /** What the AI backend is told about one earlier tool call. */
 export interface PreviousToolResult {
@@ -374,7 +376,18 @@ export interface ConversationRouteExtension {
    * conversation's direct shares (a team's role, say); undefined (the default) reads the stored shares.
    */
   sessionRoles(container: Container): SessionRoleLookup | undefined;
+  /**
+   * Reads the org's AI model settings for the chat and agent sends, when the build reads them other than
+   * from the org's own stored key; undefined (the default) reads the stored key.
+   */
+  aiModelsReader(): AiModelsReader | undefined;
 }
+
+/** `orgId` is the caller's org from `req.user`, for a request that reached the route with no org bound. */
+export type AiModelsReader = (
+  keyValueStoreService: Pick<KeyValueStoreService, 'get'>,
+  orgId?: string,
+) => Promise<{ readonly llm?: unknown } | null>;
 
 /**
  * The conversation module's extension points, one object per area. The defaults are the
@@ -478,7 +491,10 @@ const defaults = (): ConversationExtensions => ({
   history: { toolResult: () => undefined },
   events: {
     turnCompleted: () => Promise.resolve(),
-    conversationDeleted: () => Promise.resolve(),
+    conversationDeleted: (req, grant) => {
+      tellSharedUsersOnceDeleted(req, grant.session);
+      return Promise.resolve();
+    },
     conversationRenamed: () => Promise.resolve(),
     conversationForked: () => Promise.resolve(),
     chatsDeletedWithProject: () => Promise.resolve(),
@@ -504,6 +520,7 @@ const defaults = (): ConversationExtensions => ({
     mountNotificationRoutes: () => undefined,
     createAgent: () => undefined,
     sessionRoles: () => undefined,
+    aiModelsReader: () => undefined,
   },
   projects: { settings: () => undefined },
   lifecycle: {

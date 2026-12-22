@@ -40,6 +40,7 @@ import { ShareChange } from './chat-content-access';
 import { ConversationAccessGrant } from '../http/conversation-context';
 import type { StoredChatRef } from '../http/conversation-guards';
 import { conversationExtensions } from '../conversation-extensions';
+import { tellRemovedFromChat } from './shared-chat-notices';
 
 /** What the `/share` and `/unshare` responses are built from. */
 export interface ConversationShareResult {
@@ -355,6 +356,7 @@ export class ConversationSharing implements IConversationSharing {
       grant.session.userId,
       ...userIds,
     ]);
+    tellRemovedFromChat(grant.session, identity, userIds);
     return result;
   }
 

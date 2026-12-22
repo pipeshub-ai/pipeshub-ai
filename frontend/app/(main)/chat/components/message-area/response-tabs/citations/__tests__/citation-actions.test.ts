@@ -275,11 +275,38 @@ describe('clicking a citation', () => {
         expect(api.count(`GET ${KB}/record/r1`)).toBe(2);
       });
 
-      it('a citation without type fields never guesses', async () => {
+      it('a citation without type fields on the record shown only moves the anchor', async () => {
+        // The shown variant came from the record's own details, which an untyped citation would load again.
         const api = fakeApi(pdfRoutes());
-        await actions().onPreview(citation({ citationId: 'c1' }), maps);
-        await actions().onPreview(citation({ citationId: 'c3', mimeType: '', extension: '' }), maps);
-        expect(api.count(`GET ${KB}/record/r1`)).toBe(2);
+        await actions().onPreview(citation({ citationId: 'c1', pageNum: [4] }), maps);
+        const shown = preview()!;
+        await actions().onPreview(citation({ citationId: 'c3', pageNum: [9], mimeType: '', extension: '' }), maps);
+        expect(api.count(`GET ${KB}/record/r1`)).toBe(1);
+        expect(api.count(`GET ${KB}/stream/record/r1`)).toBe(1);
+        expect(preview()?.url).toBe(shown.url);
+        expect(preview()).toMatchObject({ initialCitationId: 'c3', initialPage: 9, jumpSeq: (shown.jumpSeq ?? 0) + 1 });
+      });
+
+      it('a citation without type fields never guesses while nothing has fixed the type yet', async () => {
+        // An untyped first open still loading has no variant on screen to reuse.
+        let release!: () => void;
+        const gate = new Promise<void>((r) => (release = r));
+        const api = fakeApi(
+          pdfRoutes(async () => {
+            await gate;
+            return { status: 200, data: new Blob(['%PDF'], { type: 'application/pdf' }), headers: { etag: '"v1"' } };
+          }),
+        );
+        const untyped = { mimeType: '', extension: '' };
+        const first = actions().onPreview(citation({ citationId: 'c1', ...untyped }), maps);
+        await vi.waitFor(() => expect(api.count(`GET ${KB}/stream/record/r1`)).toBe(1));
+        expect(preview()).toMatchObject({ isLoading: true, variant: undefined });
+
+        const second = actions().onPreview(citation({ citationId: 'c3', pageNum: [9], ...untyped }), maps);
+        await vi.waitFor(() => expect(api.count(`GET ${KB}/record/r1`)).toBe(2));
+        release();
+        await Promise.all([first, second]);
+        expect(preview()).toMatchObject({ isLoading: false, initialCitationId: 'c3', initialPage: 9 });
       });
 
       it('a chip while loading re-targets and the load lands on the last target', async () => {

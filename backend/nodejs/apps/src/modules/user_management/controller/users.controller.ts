@@ -178,6 +178,7 @@ import { ProjectKnowledgeBaseService } from '../../projects/services/project-kb.
 import { withoutHiddenEmail } from '../utils/hide-email';
 import { minuteBucket } from '../../notification/registry/audiences';
 import { notify } from '../../notification/registry/notifier';
+import { eventIsLive } from '../../notification/registry/notification-emitter';
 import {
   AUTH_ACCOUNT_UNLOCKED,
   USER_REMOVED,
@@ -1282,6 +1283,7 @@ export class UserController {
         auditUserChange('user.role.change', newUser._id, 'new_admin');
       }
       res.status(201).json(newUser);
+      void this.inviteCreatedUser(req, newUser, orgId);
     } catch (error) {
       auditUserRefusal('user.create', error);
       next(error);
@@ -3159,6 +3161,39 @@ export class UserController {
    * A user added one at a time gets the mail a bulk invite sends, but only when the org has SMTP: this route never
    * required it. A demo account has its own password and no real inbox. Never throws.
    */
+  protected async inviteCreatedUser(
+    req: AuthenticatedUserRequest,
+    user: { _id: string; email: string },
+    orgId: string,
+  ): Promise<void> {
+    try {
+      if (!eventIsLive('user.invited')) return;
+      if (!user.email || isDemoAccountEmail(user.email)) return;
+      const authResult = await this.authService.passwordMethodEnabled(
+        fetchConfigJwtGenerator(user._id, orgId, this.config.scopedJwtSecret),
+      );
+      // Without the answer the mail could carry the wrong way to sign in.
+      if (authResult.statusCode !== 200) return;
+      await this.sendInviteMail(
+        user.email,
+        user._id,
+        orgId,
+        req.user?.fullName as string | undefined,
+        await getOrgRepository().getLive(orgId),
+        false,
+        Boolean(
+          (authResult.data as { isPasswordAuthEnabled?: boolean } | undefined)
+            ?.isPasswordAuthEnabled,
+        ),
+        true,
+      );
+    } catch (error) {
+      this.logger.warn('Could not send the invite of a created user', {
+        error_class: classifyError(error),
+      });
+    }
+  }
+
   private async sendInviteMail(
     email: string,
     userId: string,
@@ -3167,6 +3202,7 @@ export class UserController {
     org: { registeredName?: string; shortName?: string } | null,
     rejoin: boolean,
     isPasswordAuthEnabled: boolean,
+    ifSmtpConfigured = false,
   ): Promise<number> {
     const subject = `You are invited to ${rejoin ? 're-join' : 'join'} ${org?.registeredName} `;
     const invitee = inviterName;
@@ -3192,6 +3228,7 @@ export class UserController {
           passwordResetLinkFor: { userId, orgId: orgId, email },
         }),
         deliverAsync: true,
+        ...(ifSmtpConfigured && { ifSmtpConfigured }),
       });
       return result.statusCode;
     } catch (error) {

@@ -17,6 +17,12 @@
     }
   },
   "resetPassword": {
+    "join": {
+      "title": "Připojte se ke svému týmu",
+      "subtitle": "Zvolte heslo a dokončete nastavení účtu.",
+      "doneTitle": "Jste uvnitř",
+      "doneBody": "Váš účet je připraven. Přihlaste se a ptejte se na cokoli: odpovědi přicházejí se zdroji, z toho, k čemu už máte přístup."
+    },
     "failure": {
       "missingTokenMessage": "Tato stránka je přístupná pouze z odkazu v e-mailu pro obnovení hesla. Použijte prosím možnost Zapomenuté heslo na přihlašovací stránce.",
       "inviteExpiredMessage": "Platnost tohoto odkazu s pozvánkou vypršela. Požádejte prosím správce své organizace o zaslání nové pozvánky.",
@@ -4188,6 +4194,21 @@
         "title": "Plán",
         "description": "Open source a vlastní hosting. Business přidává synchronizaci oprávnění a přihlášení přes SAML; edice Enterprise přidává multitenanci, zřizování přes SCIM, auditní protokoly a další.",
         "descriptionPro": "Business zahrnuje synchronizaci oprávnění a přihlášení přes SAML; stránka {{license}} ukazuje, co klíč této instalace pokrývá. Edice Enterprise přidává multitenanci, zřizování přes SCIM, auditní protokoly a další."
+      },
+      "version": {
+        "title": "Verze",
+        "description": "Při hlášení problému je sdělte podpoře.",
+        "product": {
+          "community": "PipesHub Community Edition",
+          "enterprise": "PipesHub Enterprise Edition"
+        },
+        "version": "Verze",
+        "commit": "Commit",
+        "notSet": "Nenastaveno",
+        "copy": "Kopírovat verzi a commit",
+        "copied": "Verze a commit zkopírovány",
+        "copyFailed": "Kopírování se nezdařilo. Označte text ručně.",
+        "readFailed": "Nepodařilo se načíst verzi, kterou server právě používá."
       }
     },
     "mcpAccess": {
@@ -5764,6 +5785,7 @@
         "other": "{{name}} je přidán, ale zatím nefunguje. Důvod najdete níže.",
         "dismiss": "Hotovo"
       },
+      "unavailable": "Servery MCP jsou dočasně nedostupné, protože úložiště nastavení není dosažitelné. Nic nebylo změněno. Zkuste to za chvíli znovu.",
       "searchYourServers": "Hledat ve vašich serverech",
       "categories": {
         "communication": "Komunikace",
@@ -6085,7 +6107,9 @@
         "previewCut": "Zobrazuje se prvních 200 KB. Celý soubor uvidíte po stažení.",
         "previewError": "Soubor se nepodařilo otevřít",
         "removeTitle": "Smazat {{path}}?",
-        "removeBody": "Tím se soubor {{path}} odebere z dovednosti. Starší verze v historii dovednosti ho dál obsahují."
+        "removeBody": "Tím se soubor {{path}} odebere z dovednosti. Starší verze v historii dovednosti ho dál obsahují.",
+        "downloadWarnTitle": "Stáhnout {{path}}?",
+        "downloadAnyway": "Stáhnout"
       },
       "versions": {
         "empty": "Zatím žádná historie verzí.",
@@ -6113,6 +6137,7 @@
         "preview": "Náhled",
         "previewError": "Nepodařilo se zobrazit náhled této dovednosti",
         "confirmImport": "Importovat dovednost",
+        "confirmWithoutRefused": "Importovat bez těchto souborů",
         "source": "Zdroj: {{source}}",
         "nameHint": "Malá písmena ve formátu kebab-case. Změňte jej, pokud je původní název již vestavěnou dovedností (například pptx).",
         "nameInvalid": "Název smí obsahovat pouze malá písmena, číslice a jednotlivé spojovníky.",
@@ -6121,11 +6146,9 @@
         "resourceCount_few": "{{count}} zdrojové soubory",
         "resourceCount_many": "{{count}} zdrojového souboru",
         "resourceCount_other": "{{count}} zdrojových souborů",
-        "skippedBinary_one": "{{count}} soubor nebyl importován. Podívejte se na upozornění.",
-        "skippedBinary_few": "{{count}} soubory nebyly importovány. Podívejte se na upozornění.",
-        "skippedBinary_many": "{{count}} souboru nebylo importováno. Podívejte se na upozornění.",
-        "skippedBinary_other": "{{count}} souborů nebylo importováno. Podívejte se na upozornění.",
-        "filesLabel": "Soubory v balíčku"
+        "filesLabel": "Soubory v balíčku",
+        "refusedTitle": "Soubory, které nelze importovat",
+        "refusedNote": "Nic se neimportuje, dokud dovednost neimportujete bez těchto souborů."
       },
       "candidates": {
         "title": "Čekající kandidáti na dovednosti",
@@ -6158,16 +6181,29 @@
         "sampleArguments": "Ukázkové argumenty",
         "tryIt": "Vyzkoušet",
         "saveFirst": "Uložte změny, abyste je mohli vyzkoušet.",
-        "share": "Kdo ho může používat",
-        "shareDescription": "Sdílený příkaz se zobrazí v nabídce / všech, se kterými je sdílen, se jménem autora.",
-        "sharePersonal": "Jen vy",
-        "shareTeam": "Tým: {{team}}",
-        "shareOrg": "Všichni ve vaší organizaci",
-        "shareError": "Uloženo, ale příkaz se nepodařilo sdílet. Zkuste to znovu.",
         "problemShadowed": "Skryto vestavěným příkazem /{{name}}. Přejmenujte ho, abyste ho mohli použít.",
         "shadowedTitle": "Některé příkazy jsou skryté vestavěnými příkazy",
         "shadowedBody": "PipesHub má nyní vestavěné příkazy s těmito názvy, takže se spustí vestavěný. Přejmenujte tyto, abyste je mohli použít:",
         "shadowedDismiss": "Rozumím"
+      },
+      "sharing": {
+        "title": "Sdílet {{name}}",
+        "share": "Sdílet",
+        "owner": "Vlastník",
+        "editor": "Editor",
+        "editorDescription": "Může měnit obsah a soubory",
+        "viewer": "Čtenář",
+        "viewerDescription": "Může ji číst a používat",
+        "org": "Všichni ve vaší organizaci",
+        "orgDescription": "Umožní všem v organizaci tuto dovednost najít a používat.",
+        "orgOff": "Bez přístupu",
+        "orgError": "Přístup organizace se nepodařilo změnit. Zkuste to znovu.",
+        "sharedBy": "Sdílí {{author}} · {{role}}",
+        "formerMember": "bývalý člen",
+        "viewerReadOnly": "{{author}} s vámi sdílí ke čtení a použití. Měnit ji může jen vlastník nebo editor.",
+        "editorNotice": "{{author}} s vámi sdílí jako s editorem. Sdílet nebo smazat ji může jen vlastník.",
+        "filterAll": "Vše",
+        "filterShared": "Sdíleno se mnou"
       },
       "scan": {
         "findingsTitle": "Co skener našel",
@@ -8292,6 +8328,7 @@
     "somethingWentWrong": "Něco se pokazilo",
     "serverBusy": "Server je přetížený",
     "connectedServiceProblem": "Problém s připojenou službou",
+    "settingsUnreadable": "Uložená nastavení nelze přečíst",
     "accessDeniedDescription": "Nemáte oprávnění to udělat. Požádejte o přístup správce pracovního prostoru.",
     "invalidRequestDescription": "Některé údaje nejsou platné. Zkontrolujte je a zkuste to znovu.",
     "notFoundDescription": "Možná byla přesunuta nebo smazána. Obnovte stránku a zkuste to znovu.",
@@ -9198,6 +9235,32 @@
     "fileTooLarge": "Každý soubor smí mít nejvýše 5 MB.",
     "tooManyFiles": "Můžete přiložit až 5 souborů.",
     "filesTotalTooLarge": "Soubory mohou mít dohromady nejvýše 8 MB."
+  },
+  "storedSettings": {
+    "unreadable": "Tato nastavení jsou uložená, ale nelze je přečíst, takže se nic nezměnilo. SECRET_KEY serveru pravděpodobně není ten, se kterým byla uložena: obnovte tento klíč a nastavení se vrátí.",
+    "unreadableMember": "Tato nastavení jsou uložená, ale nelze je přečíst, takže se nic nezměnilo. Požádejte správce, aby zkontroloval SECRET_KEY serveru.",
+    "conflict": "Někdo jiný to mezitím změnil. Načtěte stránku znovu a zkuste to znovu.",
+    "badge": "Nelze přečíst",
+    "replace": "Nahradit uložená nastavení",
+    "replaceHint": "Klíč nelze obnovit? Nastavení místo toho nahraďte: znovu zadáte všechny tajné hodnoty, staré hodnoty se natrvalo přepíšou a protokol auditu změnu zaznamená.",
+    "replacing": "Nahrazujete uložená nastavení. Znovu zadejte všechny povinné tajné hodnoty, protože staré hodnoty nelze přečíst.",
+    "replaceHintNoSecrets": "Klíč nelze obnovit? Nastavení místo toho nahraďte: znovu zvolíte každé nastavení, staré hodnoty se natrvalo přepíšou a protokol auditu změnu zaznamená.",
+    "replacingNoSecrets": "Nahrazujete uložená nastavení. Před uložením zkontrolujte každé nastavení, protože staré hodnoty nelze přečíst.",
+    "replaceRequired": "Povinné pro nahrazení uložených nastavení",
+    "replacePickType": "Vyberte akci, kterou chcete nastavit znovu.",
+    "replacePickTypePlaceholder": "Vybrat akci",
+    "deleteUnreadable": "Delete unreadable servers",
+    "deleteUnreadableHint": "Klíč nelze obnovit? Smažte servery, které nelze přečíst, a pak je přidejte znovu. Smažou se i jejich přihlašovací údaje a protokol auditu zaznamená každé smazání.",
+    "deleteUnreadableConfirm": "Delete every MCP server whose stored settings can't be read? Servers that can be read are not touched. Agents that use a deleted server lose it.",
+    "deletedUnreadable_one": "Smazán {{count}} server, který nešlo přečíst. Chcete-li ho používat, přidejte ho znovu.",
+    "deletedUnreadable_few": "Smazány {{count}} servery, které nešlo přečíst. Chcete-li je používat, přidejte je znovu.",
+    "deletedUnreadable_many": "Smazáno {{count}} serveru, který nešlo přečíst. Chcete-li je používat, přidejte je znovu.",
+    "deletedUnreadable_other": "Smazáno {{count}} serverů, které nešlo přečíst. Chcete-li je používat, přidejte je znovu.",
+    "deletedUnreadableAgents_one": "{{count}} agent přišel o smazaný server. Přidejte server znovu a pak ho k tomuto agentovi připojte:",
+    "deletedUnreadableAgents_few": "{{count}} agenti přišli o smazaný server. Přidejte server znovu a pak ho k těmto agentům připojte:",
+    "deletedUnreadableAgents_many": "{{count}} agenta přišlo o smazaný server. Přidejte server znovu a pak ho k těmto agentům připojte:",
+    "deletedUnreadableAgents_other": "{{count}} agentů přišlo o smazaný server. Přidejte server znovu a pak ho k těmto agentům připojte:",
+    "dismiss": "Dismiss"
   },
   "aiAccounts": {
     "common": {
@@ -12286,6 +12349,278 @@
       "showDetails": "Zobrazit podrobnosti"
     }
   },
+  "setupRequired": {
+    "emailOff": {
+      "title": "E-mail není nastaven",
+      "body": "Tento server zatím neumí odesílat e-maily, takže nelze poslat žádný odkaz ani kód. Požádejte správce PipesHub, aby zapnul e-mail."
+    },
+    "llm": {
+      "title": "Pro pokračování připojte model AI",
+      "body": "PipesHub potřebuje model AI, než může odpovídat nebo spustit agenta.",
+      "action": "Připojit model"
+    },
+    "embedding": {
+      "title": "Pro pokračování potvrďte model embeddingů",
+      "body": "Umožňuje vyhledávání ve vašich souborech. Vestavěný model nepotřebuje klíč a po indexaci souborů se těžko mění.",
+      "action": "Zkontrolovat embeddingy",
+      "lockedTitle": "Model pro embeddingy není nastaven",
+      "lockedBody": "Nastavuje se jednou pro celou instalaci. Požádejte správce instalace, aby ho přidal."
+    },
+    "storage": {
+      "title": "Pro pokračování vyberte úložiště souborů",
+      "body": "Nahrané a synchronizované soubory potřebují místo, kde budou uloženy.",
+      "action": "Vybrat úložiště"
+    },
+    "smtp": {
+      "title": "Pro pokračování zapněte e-mail",
+      "body": "PipesHub posílá e-maily přes váš vlastní poštovní server.",
+      "action": "Zapnout e-mail"
+    },
+    "held": "Vaše otázka je uložena: „{{question}}“",
+    "ready": "Můžete se zeptat",
+    "managed": {
+      "title": "Toto ještě není nastaveno",
+      "body": "Spravuje to jiný správce. Požádejte ho o nastavení."
+    },
+    "member": {
+      "title": "Nastavení pracovního prostoru není dokončené",
+      "body": "Požádejte správce pracovního prostoru, aby dokončil jeho nastavení."
+    },
+    "askAgain": "Zeptat se teď",
+    "dismiss": "Zavřít"
+  },
+  "storageSettings": {
+    "title": "Úložiště",
+    "keysSaved": "Klíče jsou uložené, ale nikdy se nezobrazují. Pro uložení změny je zadejte znovu."
+  },
+  "setupList": {
+    "title": "Nastavte PipesHub",
+    "subtitle": "Hotovo {{done}} z {{total}}. Většina kroků zabere minutu.",
+    "completeTitle": "Vše je nastaveno",
+    "completeSubtitle": "Vše zde lze změnit v Nastavení.",
+    "progress": "Průběh nastavení",
+    "collapse": "Sbalit kroky nastavení",
+    "expand": "Zobrazit kroky nastavení",
+    "hide": "Skrýt seznam nastavení",
+    "doneSuffix": "(hotovo)",
+    "needsEmail": "Vyžaduje e-mail",
+    "steps": {
+      "model": {
+        "label": "Připojte model AI",
+        "hint": "Dokud není připojen, nic nemůže odpovídat."
+      },
+      "embeddings": {
+        "label": "Vyberte embeddingy",
+        "hint": "Díky nim jsou vaše záznamy vyhledatelné."
+      },
+      "storage": {
+        "label": "Vyberte úložiště souborů",
+        "hint": "Kde jsou uloženy nahrané soubory."
+      },
+      "app": {
+        "label": "Připojte první aplikaci",
+        "hint": "Aby odpovědi vycházely z práce vaší firmy."
+      },
+      "mail": {
+        "label": "Zapněte e-mail",
+        "hint": "Pozvánky a obnovení hesla se odesílají e-mailem."
+      },
+      "invite": {
+        "label": "Pozvěte svůj tým",
+        "hint": "PipesHub je tím lepší, čím víc ho tým používá."
+      }
+    },
+    "spotlight": {
+      "title": "Nejprve dokončete nastavení",
+      "body": "Pár kroků a PipesHub bude odpovídat ze znalostí vašeho týmu. Tento seznam si pamatuje, kde jste skončili.",
+      "start": "Začít",
+      "later": "Nejdřív se rozhlédnout"
+    }
+  },
+  "setupChat": {
+    "memberWelcome": "Ptejte se na dokumenty, tikety a konverzace svého týmu. Odpovědi přicházejí se zdroji a vidíte jen to, k čemu už máte přístup.",
+    "title": "Nastavte PipesHub",
+    "close": "Zavřít nastavení",
+    "closeFailed": "Chat nastavení se nepodařilo zavřít",
+    "notNow": "Teď ne",
+    "modelSaved": "{{name}} je připojen",
+    "lines": {
+      "hello": "Vítejte v PipesHubu. Zbytek nastavíme spolu tady, krok za krokem. Zabere to asi pět minut a seznam vlevo si pamatuje, kde jste skončili, kdybyste odešli.",
+      "model": {
+        "ask": "Nejprve model AI, který odpovídá. PipesHub běží na vašem vlastním serveru, takže používá poskytovatele a klíč, které přinesete, nebo model, který hostujete sami. Dokud není žádný připojen, nic nemůže odpovídat.",
+        "done": "Váš model AI je připojen a od teď bude odpovídat."
+      },
+      "embeddings": {
+        "ask": "Dále embeddingový model. Díky němu mohu vaše dokumenty prohledávat podle významu, nejen podle shodných slov. Ten od systému běží na tomto serveru a nepotřebuje klíč.",
+        "done": "Hotovo. Vyhledávání je nastavené.",
+        "skip": "Dobře. Zůstane v seznamu, dokud nebude přidán model pro embeddingy."
+      },
+      "storage": {
+        "ask": "Pak úložiště: kde jsou uloženy soubory, které indexuji. Disk tohoto serveru funguje hned, nebo mi zadejte svůj bucket S3.",
+        "done": "Úložiště je nastavené."
+      },
+      "app": {
+        "ask": "Teď vaše první aplikace. Odtud přicházejí odpovědi, takže vyberte místo, kde váš tým skutečně pracuje.",
+        "done": "Vaše aplikace je připojená a právě ji čtu. Vše zaindexované se v odpovědích objeví, jakmile dorazí.",
+        "skip": "Dobře. Dokud není připojená aplikace, mohu odpovídat jen z nahraných souborů. Zůstává na seznamu, až budete připraveni."
+      },
+      "mail": {
+        "ask": "Pak e-mail. Pozvánky a obnovení hesla odcházejí přes váš vlastní poštovní server, takže je potřeba, než se připojí kdokoli další.",
+        "done": "E-mail je zapnutý.",
+        "skip": "E-mail může počkat, ale bez něj nelze odeslat pozvánky."
+      },
+      "invite": {
+        "ask": "Nakonec váš tým. Pozvěte ho a všichni dostanou e-mail s pozvánkou.",
+        "askNoMail": "Nakonec váš tým. E-mail ještě není zapnutý, takže ho nejprve zapněte; pak můžete pozvat lidi.",
+        "done": "Váš tým je pozván. Dokud se nepřipojí, uvidíte je v Nastavení, Uživatelé jako čekající.",
+        "skip": "Nevadí. Lidi můžete kdykoli pozvat v Nastavení, Uživatelé."
+      },
+      "end": "Nastavení je hotové. Vše odložené zůstává na seznamu vlevo. Zeptejte se mě dole na cokoli a odpovím z toho, co jste připojili, s citací každého zdroje."
+    },
+    "card": {
+      "eyebrow": "Nastavení",
+      "model": {
+        "question": "Který model AI má odpovídat?",
+        "hint": "Dále vložíte klíč nebo adresu modelu, který hostujete."
+      },
+      "embeddings": {
+        "question": "Jaký embeddingový model má používat vyhledávání?",
+        "hint": "Výchozí nepotřebuje klíč. Model poskytovatele ano.",
+        "default": "Výchozí (od systému)"
+      },
+      "storage": {
+        "question": "Kde mají být soubory uloženy?",
+        "hint": "Po nastavení nelze změnit.",
+        "local": "Tento server (místní)",
+        "s3": "Amazon S3",
+        "localNote": "Na tomto serveru. Není co nastavovat",
+        "s3Note": "Bucket ve vašem účtu AWS",
+        "azureBlob": "Azure Blob Storage",
+        "azureBlobNote": "Kontejner ve vašem účtu Azure"
+      },
+      "app": {
+        "question": "Kterou aplikaci mám číst jako první?",
+        "hint": "Další můžete kdykoli připojit v Konektorech.",
+        "action": "Vybrat aplikaci"
+      },
+      "mail": {
+        "question": "Nastavit poštovní server?",
+        "hint": "Budete potřebovat server SMTP, jeho port a adresu odesílatele.",
+        "action": "Nastavit e-mail"
+      },
+      "invite": {
+        "question": "Přizvat váš tým?",
+        "hint": "Dostanou e-mail s odkazem k připojení.",
+        "hintNoMail": "E-mail ještě není zapnutý, takže pozvánky nelze odeslat, dokud nebude.",
+        "action": "Pozvat lidi"
+      }
+    }
+  },
+  "gettingStarted": {
+    "title": "Začínáme",
+    "complete": "Vše hotovo",
+    "progress": "Hotovo {{done}} z {{total}}",
+    "hide": "Skrýt Začínáme",
+    "startTour": "Spustit průvodce",
+    "doneSuffix": "Hotovo",
+    "dismiss": "Zavřít nápovědu",
+    "steps": {
+      "ask": {
+        "label": "Položte první otázku",
+        "description": "Zeptejte se na svou práci vlastními slovy. Každá odpověď ukazuje zdroje."
+      },
+      "connector": {
+        "label": "Přidejte první konektor",
+        "description": "Připojte aplikaci svého týmu, aby odpovědi vycházely z vaší práce."
+      },
+      "askConnector": {
+        "label": "Zeptejte se konektoru",
+        "description": "Uveďte konektor pomocí @ a odpověď bude číst jen tuto aplikaci."
+      },
+      "skill": {
+        "label": "Použijte první dovednost",
+        "description": "Dovednost je uložený pracovní postup. Přidejte ji pomocí /."
+      },
+      "createProject": {
+        "label": "Vytvořte projekt",
+        "description": "Místo pro jeden úkol, s chaty, soubory a pokyny pohromadě."
+      },
+      "instructions": {
+        "label": "Přidejte soubory a pokyny",
+        "description": "Každý chat v projektu jimi začíná, takže stejný kontext nevkládáte dvakrát."
+      },
+      "askProject": {
+        "label": "Zeptejte se v projektu",
+        "description": "Odpovědi vycházejí nejprve ze souborů a pokynů projektu."
+      },
+      "upload": {
+        "label": "Nahrajte první soubor",
+        "description": "Přidejte PDF, prezentace a poznámky mimo vaše aplikace, ať z nich odpovědi mohou čerpat."
+      },
+      "collection": {
+        "label": "Vytvořte první kolekci",
+        "description": "Shromážděte soubory k jednomu tématu na místě, které budete udržovat aktuální."
+      },
+      "askCollection": {
+        "label": "Zeptejte se v kolekci",
+        "description": "Zaměřte otázku na jednu kolekci a odpověď použije jen její soubory."
+      },
+      "createAgent": {
+        "label": "Vytvořte prvního agenta",
+        "description": "Popište úkol, který opakujete, a nastavte agenta, který ho zvládne."
+      },
+      "callAgent": {
+        "label": "Zeptejte se svého agenta",
+        "description": "Zadejte agentovi úkol v chatu s ním."
+      },
+      "approveAction": {
+        "label": "Schvalte jeho první akci",
+        "description": "Před akcí se zeptá, takže přesně vidíte, co chce udělat."
+      },
+      "createSchedule": {
+        "label": "Vytvořte první plán",
+        "description": "Vyberte úkol, který se spustí sám, každý den nebo v čase, který zvolíte."
+      },
+      "runSchedule": {
+        "label": "Jednou ho spusťte",
+        "description": "Vyzkoušejte plán hned, místo čekání na jeho čas."
+      }
+    },
+    "guides": {
+      "ask": "Zeptejte se na cokoli ze své práce.\nOdpověď ukáže použité zdroje.",
+      "connector": "Vyberte aplikaci svého týmu a připojte ji.",
+      "askConnector": "Napište @ a vyberte konektor, kterého se chcete zeptat.",
+      "skill": "Napište / a vyberte dovednost pro svou otázku.",
+      "createProject": "Kliknutím na Nový projekt jej založíte.",
+      "instructions": "Tady přidejte soubory a napište pokyny. Použijí se i kolekce a konektory, které přidáte.",
+      "askProject": "Zeptejte se tady. Odpovědi vycházejí ze souborů a pokynů tohoto projektu.",
+      "upload": "Přes Nový nahrajte soubor do této kolekce.",
+      "collection": "Přes + vytvořte kolekci k jednomu tématu.",
+      "askCollection": "Napište @ a vyberte kolekci. Odpověď použije jen její soubory.",
+      "createAgent": "Kliknutím na Nový agent jej nastavíte.",
+      "callAgent": "Otevřete některého ze svých agentů a na něco se ho zeptejte.",
+      "createProjectName": "Pojmenujte projekt a napište, k čemu je.",
+      "openProject": "Otevřete projekt a přidejte mu soubory a pokyny.",
+      "createFirst": "Začněte tlačítkem Nový projekt.",
+      "createAgentFirst": "Nejprve vytvořte agenta přes Nový agent.",
+      "openProjectAsk": "Otevřete svůj projekt a zeptejte se v něm.",
+      "openCollection": "Nejdřív otevřete kolekci, pak přes Nový nahrajte soubor.",
+      "createCollectionFirst": "Nejdřív přes + vytvořte kolekci, pak do ní nahrajte soubory.",
+      "createSchedule": "Klikněte na Nový plán a nastavte ho.",
+      "runSchedule": "Klikněte na Spustit nyní a plán vyzkoušejte.",
+      "createScheduleFirst": "Nejdřív vytvořte plán přes Nový plán."
+    },
+    "back": "Zpět",
+    "goals": {
+      "answers": "Získejte odpovědi ze své práce",
+      "projects": "Práce v projektech",
+      "knowledge": "Nastavte si znalostní bázi",
+      "agents": "Vytvořte agenta",
+      "automate": "Automatizujte opakovanou práci"
+    },
+    "completeHint": "Už se tu vyznáte.",
+    "open": "Otevřít: {{step}}"
+  },
   "updateNotice": {
     "available": "PipesHub {{latest}} je k dispozici. Používáte {{current}}.",
     "whatsNew": "Co je nového",
@@ -12296,6 +12631,15 @@
     "copy": "Kopírovat",
     "copied": "Zkopírováno",
     "otherInstalls": "Instalovali jste jinak, například přes Helm? Postupujte podle pokynů k aktualizaci v poznámkách k vydání.",
-    "dismiss": "Zavřít"
+    "dismiss": "Zavřít",
+    "upgradeNow": "Aktualizovat nyní",
+    "confirmUpgrade": "PipesHub se během aktualizace restartuje a na několik minut nebude dostupný.",
+    "confirm": "Aktualizovat na {{latest}}",
+    "cancel": "Zrušit",
+    "requested": "Aktualizace na {{latest}} je vyžádána. Čeká se na pomocníka pro aktualizace na serveru…",
+    "upgrading": "Probíhá aktualizace na {{latest}}. PipesHub se za několik minut restartuje a tato stránka se znovu připojí sama.",
+    "upgradeFailed": "Aktualizace na {{latest}} selhala a nic nebylo vráceno zpět. Než se vrátíte k předchozí verzi, přečtěte si soubor .pipeshub-upgrade.log ve složce instalace: uvádí, která verze běžela a co se pokazilo.",
+    "upgradeRefused": "Pomocník pro aktualizace na serveru aktualizaci na {{latest}} odmítl.",
+    "requestFailed": "Aktualizaci se nepodařilo vyžádat. Zkuste to znovu, nebo místo toho spusťte příkaz pro aktualizaci."
   }
 }

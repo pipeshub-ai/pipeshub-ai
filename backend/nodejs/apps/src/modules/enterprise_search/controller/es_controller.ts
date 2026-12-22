@@ -245,7 +245,10 @@ import {
 import { ArtifactCopier, ArtifactCopyOutcome } from '../utils/fork-artifacts';
 import { withForeignRunsDetached } from '../utils/copied-runs';
 import { executeConnectorCommand } from '../../tokens_manager/utils/connector.utils';
-import { resolveCallerTeamIds } from '../../projects/utils/team-membership';
+import {
+  resolveCallerTeamIds,
+  resolveTeamUserIds,
+} from '../../projects/utils/team-membership';
 import { ProjectsFeature } from '../../projects/utils/projects-feature';
 import { ProjectService } from '../../projects/services/project.service';
 import {
@@ -703,6 +706,13 @@ export {
   createAgentConversation,
   createConversation,
 } from './non-streaming-chat.controller';
+import {
+  AGENT_DELETED,
+  SEARCH_SHARED,
+  SEARCH_UNSHARED,
+  notifyAccess,
+} from '../../notification/registry/access-events';
+import { tellSharedUsersOfArchive } from '../services/conversation/sharing/shared-chat-archive-notice';
 
 export { startAIStream };
 
@@ -1663,13 +1673,6 @@ export const getAllConversations = async (
 
     res.status(200).json(response);
   } catch (error: any) {
-    logger.error('Error fetching conversations', {
-      requestId,
-      message: 'Error fetching conversations',
-      error: error.message,
-      stack: error.stack,
-      duration: Date.now() - startTime,
-    });
     next(error);
   }
 };
@@ -1939,7 +1942,6 @@ export const purgeTemporaryConversation =
     res: Response,
     next?: NextFunction,
   ): Promise<void> => {
-    const requestId = req.context?.requestId;
     const conversationId = req.params.conversationId ?? '';
     try {
       const userId = req.user?.userId as string | undefined;
@@ -1975,11 +1977,6 @@ export const purgeTemporaryConversation =
       }
       res.status(HTTP_STATUS.NO_CONTENT).end();
     } catch (error: unknown) {
-      logger.error('Error purging temporary conversation', {
-        requestId,
-        conversationId,
-        error: error instanceof Error ? error.message : String(error),
-      });
       if (next) next(error);
       else throw error;
     }
@@ -2091,15 +2088,6 @@ const deleteConversation = async (
 
     res.status(200).json(response);
   } catch (error: any) {
-    logger.error('Error deleting conversation', {
-      requestId,
-      message: 'Error deleting conversation',
-      conversationId,
-      error: error.message,
-      stack: error.stack,
-      duration: Date.now() - startTime,
-    });
-
     next(error);
   }
 };
@@ -2191,7 +2179,6 @@ export const shareConversationById =
         },
       });
     } catch (error: any) {
-      // The error middleware logs it once, at its level and with its log sentence (a refusal can name people).
       next(error);
     }
   };
@@ -2248,13 +2235,6 @@ export const unshareConversationById =
         },
       });
     } catch (error: any) {
-      logger.error('Error un-sharing conversation', {
-        requestId,
-        conversationId,
-        error: error.message,
-        stack: error.stack,
-        duration: Date.now() - startTime,
-      });
       next(error);
     }
   };
@@ -2383,8 +2363,7 @@ export const setConversationProject = async (
       projectId: updated.projectId ?? null,
       projectVisibility: updated.projectVisibility ?? null,
     });
-  } catch (error: unknown) {
-    // The error middleware logs it once, at the level its status calls for (a refusal is not an ERROR).
+  } catch (error: any) {
     next(error);
   }
 };
@@ -3999,13 +3978,6 @@ export const updateTitle = async (
 
     res.status(HTTP_STATUS.OK).json(response);
   } catch (error: any) {
-    logger.error('Error updating conversation title', {
-      requestId,
-      message: 'Error updating conversation title',
-      error: error.message,
-      stack: error.stack,
-      duration: Date.now() - startTime,
-    });
     next(error);
   }
 };
@@ -4227,15 +4199,6 @@ const runFork = async (
         ),
       );
   } catch (error) {
-    const failure = error instanceof Error ? error : new Error(String(error));
-    logger.error(`Error forking ${target.label}`, {
-      requestId,
-      conversationId,
-      messageId,
-      error: failure.message,
-      stack: failure.stack,
-      duration: Date.now() - startTime,
-    });
     if (copy.started) {
       // The artifacts live outside MongoDB, so no rollback reaches them.
       try {
@@ -4629,6 +4592,8 @@ export const archiveConversation = async (
       await discardCompareBranches(orgId, conversationId);
     }
 
+    tellSharedUsersOfArchive(req, updatedConversation, 'archive');
+
     // Prepare response
     const response = {
       id: updatedConversation?._id,
@@ -4650,11 +4615,6 @@ export const archiveConversation = async (
 
     res.status(HTTP_STATUS.OK).json(response);
   } catch (error: any) {
-    logger.error('Error archiving conversation', {
-      requestId,
-      message: 'Error archiving conversation',
-      error: error.message,
-    });
     next(error);
   }
 };
@@ -4688,6 +4648,8 @@ export const unarchiveConversation = async (
       },
     );
 
+    tellSharedUsersOfArchive(req, updatedConversation, 'unarchive');
+
     // Prepare response
     const response = {
       id: updatedConversation?._id,
@@ -4709,11 +4671,6 @@ export const unarchiveConversation = async (
 
     res.status(HTTP_STATUS.OK).json(response);
   } catch (error: any) {
-    logger.error('Error un-archiving conversation', {
-      requestId,
-      message: 'Error un-archiving conversation',
-      error: error.message,
-    });
     next(error);
   }
 };
@@ -4774,11 +4731,6 @@ const setConversationPinned =
         },
       });
     } catch (error: unknown) {
-      logger.error(`Error ${pinned ? 'pinning' : 'unpinning'} conversation`, {
-        requestId,
-        message: `Error ${pinned ? 'pinning' : 'unpinning'} conversation`,
-        error: error instanceof Error ? error.message : String(error),
-      });
       next(error);
     }
   };
@@ -4944,11 +4896,6 @@ export const listAllArchivesConversation =
 
       res.status(HTTP_STATUS.OK).json(response);
     } catch (error: any) {
-      logger.error('Error fetching archived conversations', {
-        requestId,
-        message: 'Error fetching archived conversations',
-        error: error.message,
-      });
       next(error);
     }
   };
@@ -5093,11 +5040,6 @@ export const searchArchivedConversations =
 
       res.status(HTTP_STATUS.OK).json(response);
     } catch (error: any) {
-      logger.error('Error searching archived conversations', {
-        requestId,
-        message: 'Error searching archived conversations',
-        error: error.message,
-      });
       next(error);
     }
   };
@@ -5471,11 +5413,6 @@ export const searchHistory =
       };
       res.status(HTTP_STATUS.OK).json(response);
     } catch (error: any) {
-      logger.error('Error searching history', {
-        requestId,
-        message: 'Error searching history',
-        error: error.message,
-      });
       next(error);
     }
   };
@@ -5535,11 +5472,6 @@ export const getSearchById =
           ),
         );
     } catch (error: any) {
-      logger.error('Error getting search by ID', {
-        requestId,
-        message: 'Error getting search by ID',
-        error: error.message,
-      });
       next(error);
     }
   };
@@ -5575,11 +5507,6 @@ export const deleteSearchById = async (
 
     res.status(HTTP_STATUS.OK).json({ message: 'Search deleted successfully' });
   } catch (error: any) {
-    logger.error('Error deleting search by ID', {
-      requestId,
-      message: 'Error deleting search by ID',
-      error: error.message,
-    });
     next(error);
   }
 };
@@ -5689,6 +5616,16 @@ export const shareSearch =
         );
       }
 
+      notifyAccess(
+        SEARCH_SHARED,
+        orgId,
+        validUsers
+          .map((u: { userId: string }) => u.userId)
+          .filter((id) => !existingUserMap.has(id)),
+        userId,
+        { subjectId: String(searchId) },
+      );
+
       const shared = updatedSearch as unknown as Record<string, unknown> & {
         toJSON?: () => Record<string, unknown>;
       };
@@ -5698,11 +5635,6 @@ export const shareSearch =
         records: apiStoredRecords(sharedView.records),
       });
     } catch (error: any) {
-      logger.error('Error sharing search', {
-        requestId,
-        message: 'Error sharing search',
-        error: error.message,
-      });
       next(error);
     }
   };
@@ -5787,6 +5719,15 @@ export const unshareSearch =
           'Failed to update search sharing settings',
         );
       }
+      notifyAccess(
+        SEARCH_UNSHARED,
+        orgId,
+        userIds.filter((id: string) =>
+          existingSharedWith.some((share) => idOf(share.userId) === id),
+        ),
+        userId,
+        { subjectId: String(searchId) },
+      );
 
       // Prepare response
       const response = {
@@ -5804,11 +5745,6 @@ export const unshareSearch =
 
       res.status(200).json(response);
     } catch (error: any) {
-      logger.error('Error un-sharing search', {
-        requestId,
-        message: 'Error un-sharing search',
-        error: error.message,
-      });
       next(error);
     }
   };
@@ -5881,11 +5817,6 @@ export const archiveSearch = async (
 
     res.status(HTTP_STATUS.OK).json(response);
   } catch (error: any) {
-    logger.error('Error archiving search', {
-      requestId,
-      message: 'Error archiving search',
-      error: error.message,
-    });
     next(error);
   }
 };
@@ -5959,11 +5890,6 @@ export const unarchiveSearch = async (
 
     res.status(HTTP_STATUS.OK).json(response);
   } catch (error: any) {
-    logger.error('Error unarchiving search', {
-      requestId,
-      message: 'Error unarchiving search',
-      error: error.message,
-    });
     next(error);
   }
 };
@@ -6008,11 +5934,6 @@ export const deleteSearchHistory = async (
       message: 'Search history deleted successfully',
     });
   } catch (error: any) {
-    logger.error('Error deleting search history', {
-      requestId,
-      message: 'Error deleting search history',
-      error: error.message,
-    });
     next(error);
   }
 };
@@ -6023,7 +5944,6 @@ export const deleteSearchHistory = async (
 export const createAgent =
   (appConfig: AppConfig) =>
   async (req: AuthenticatedUserRequest, res: Response, next: NextFunction) => {
-    const requestId = req.context?.requestId;
     try {
       const orgId = req.user?.orgId;
       const userId = req.user?.userId;
@@ -6062,11 +5982,6 @@ export const createAgent =
       );
       res.status(HTTP_STATUS.CREATED).json(agent);
     } catch (error: any) {
-      logger.error('Error creating agent', {
-        requestId,
-        message: 'Error creating agent',
-        error: error.message,
-      });
       const backendError = handleBackendError(error, 'Create Agent');
       next(backendError);
     }
@@ -6075,7 +5990,6 @@ export const createAgent =
 export const getAgent =
   (appConfig: AppConfig) =>
   async (req: AuthenticatedUserRequest, res: Response, next: NextFunction) => {
-    const requestId = req.context?.requestId;
     try {
       const orgId = req.user?.orgId;
       const userId = req.user?.userId;
@@ -6122,11 +6036,6 @@ export const getAgent =
       }
       res.status(HTTP_STATUS.OK).json(responsePayload);
     } catch (error: any) {
-      logger.error('Error getting agent', {
-        requestId,
-        message: 'Error getting agent',
-        error: error.message,
-      });
       const backendError = handleBackendError(error, 'Get Agent');
       next(backendError);
     }
@@ -6135,7 +6044,6 @@ export const getAgent =
 export const getWebSearchProviderUsage =
   (appConfig: AppConfig) =>
   async (req: AuthenticatedUserRequest, res: Response, next: NextFunction) => {
-    const requestId = req.context?.requestId;
     try {
       const orgId = req.user?.orgId;
       if (!orgId) {
@@ -6164,11 +6072,6 @@ export const getWebSearchProviderUsage =
       }
       res.status(HTTP_STATUS.OK).json(aiResponse.data);
     } catch (error: any) {
-      logger.error('Error checking web search provider usage', {
-        requestId,
-        message: 'Error checking web search provider usage',
-        error: error.message,
-      });
       const backendError = handleBackendError(
         error,
         'check which agents use this web search provider',
@@ -6180,7 +6083,6 @@ export const getWebSearchProviderUsage =
 export const getModelUsage =
   (appConfig: AppConfig) =>
   async (req: AuthenticatedUserRequest, res: Response, next: NextFunction) => {
-    const requestId = req.context?.requestId;
     try {
       const orgId = req.user?.orgId;
       if (!orgId) {
@@ -6208,11 +6110,6 @@ export const getModelUsage =
       }
       res.status(HTTP_STATUS.OK).json(aiResponse.data);
     } catch (error: any) {
-      logger.error('Error checking AI model usage', {
-        requestId,
-        message: 'Error checking AI model usage',
-        error: error.message,
-      });
       if (error instanceof BadRequestError) {
         next(error);
         return;
@@ -6302,7 +6199,6 @@ export const listAgents =
 export const updateAgent =
   (appConfig: AppConfig) =>
   async (req: AuthenticatedUserRequest, res: Response, next: NextFunction) => {
-    const requestId = req.context?.requestId;
     try {
       const orgId = req.user?.orgId;
       const userId = req.user?.userId;
@@ -6337,11 +6233,6 @@ export const updateAgent =
       conversationExtensions().agents.changed(callerIdentityOf(req), agentKey);
       res.status(HTTP_STATUS.OK).json(agent);
     } catch (error: any) {
-      logger.error('Error updating agent', {
-        requestId,
-        message: 'Error updating agent',
-        error: error.message,
-      });
       const backendError = handleBackendError(error, 'Update Agent');
       next(backendError);
     }
@@ -6409,10 +6300,6 @@ export const agentVersions =
       }
       res.status(aiResponse.statusCode).json(aiResponse.data);
     } catch (error: unknown) {
-      logger.error(`Error: ${route.label}`, {
-        requestId: req.context?.requestId,
-        error: error instanceof Error ? error.message : undefined,
-      });
       next(handleBackendError(error, route.label));
     }
   };
@@ -6477,7 +6364,16 @@ export const deleteAgent =
       if (aiResponse.statusCode !== 200) {
         throw handleBackendError(aiResponse, 'Delete Agent');
       }
-      const agent = aiResponse.data;
+      const { notifyUsers, notifyTeams, name, ...agent } = (aiResponse.data ??
+        {}) as Record<string, unknown>;
+      const told = {
+        subjectId: agentKey,
+        name: typeof name === 'string' ? name : undefined,
+      };
+      notifyAccess(AGENT_DELETED, getCurrentOrgId(), notifyUsers, userId, told);
+      void resolveTeamUserIds(req, appConfig, notifyTeams).then((members) => {
+        notifyAccess(AGENT_DELETED, getCurrentOrgId(), members, userId, told);
+      });
       conversationExtensions().agents.changed(callerIdentityOf(req), agentKey);
       // Every member's chats go with the agent, but those the build keeps; the agent purge task repeats this before it
       // removes the agent for good.
@@ -6547,11 +6443,6 @@ export const deleteAgent =
       }
       res.status(HTTP_STATUS.OK).json(agent);
     } catch (error: any) {
-      logger.error('Error deleting agent', {
-        requestId,
-        message: 'Error deleting agent',
-        error: error.message,
-      });
       const backendError = handleBackendError(error, 'Delete Agent');
       next(backendError);
     }
@@ -6877,8 +6768,6 @@ export const regenerateAgentAnswers = (
 export const cancelAgentConversationStream =
   (appConfig: AppConfig) =>
   async (req: AuthenticatedUserRequest, res: Response, next: NextFunction) => {
-    const requestId = req.context?.requestId;
-    const { conversationId, agentKey } = req.params;
     const { runId } = req.body;
     try {
       const grantedId = conversationGrantOf(req).session._id;
@@ -6903,13 +6792,6 @@ export const cancelAgentConversationStream =
       }
       res.status(HTTP_STATUS.OK).json(aiResponse.data);
     } catch (error: any) {
-      logger.error('Error cancelling agent conversation stream', {
-        requestId,
-        conversationId,
-        agentKey,
-        runId,
-        error: error.message,
-      });
       const backendError = handleBackendError(
         error,
         'Cancel Agent Conversation Stream',
@@ -7043,13 +6925,6 @@ export const getAllAgentConversations = async (
 
     res.status(200).json(response);
   } catch (error: any) {
-    logger.error('Error fetching conversations', {
-      requestId,
-      message: 'Error fetching conversations',
-      error: error.message,
-      stack: error.stack,
-      duration: Date.now() - startTime,
-    });
     next(error);
   }
 };
@@ -7299,7 +7174,6 @@ const deleteAgentConversationOf = async (
   stopper?: SessionRunStopperPort,
 ) => {
   const requestId = req.context?.requestId;
-  const startTime = Date.now();
   const { conversationId, agentKey } = req.params;
   try {
     const userId = req.user?.userId;
@@ -7351,13 +7225,6 @@ const deleteAgentConversationOf = async (
         ),
     });
   } catch (error: any) {
-    logger.error('Error deleting conversation', {
-      requestId,
-      conversationId,
-      error: error.message,
-      stack: error.stack,
-      duration: Date.now() - startTime,
-    });
     next(error);
   }
 };
@@ -7430,12 +7297,6 @@ export const archiveAgentConversation = async (
       },
     });
   } catch (error: any) {
-    logger.error('Error archiving agent conversation', {
-      requestId,
-      message: 'Error archiving agent conversation',
-      error: error.message,
-      stack: error.stack,
-    });
     next(error);
   }
 };
@@ -7489,12 +7350,6 @@ export const unarchiveAgentConversation = async (
       },
     });
   } catch (error: any) {
-    logger.error('Error unarchiving agent conversation', {
-      requestId,
-      message: 'Error unarchiving agent conversation',
-      error: error.message,
-      stack: error.stack,
-    });
     next(error);
   }
 };
@@ -7578,13 +7433,6 @@ export const listAllArchivesAgentConversation =
         },
       });
     } catch (error: any) {
-      logger.error('Error fetching archived agent conversations', {
-        requestId,
-        message: 'Error fetching archived agent conversations',
-        error: error.message,
-        stack: error.stack,
-        duration: Date.now() - startTime,
-      });
       next(error);
     }
   };
@@ -7650,13 +7498,6 @@ export const updateAgentConversationTitle = async (
       },
     });
   } catch (error: any) {
-    logger.error('Error updating agent conversation title', {
-      requestId,
-      message: 'Error updating agent conversation title',
-      error: error.message,
-      stack: error.stack,
-      duration: Date.now() - startTime,
-    });
     next(error);
   }
 };
@@ -7722,13 +7563,6 @@ export const updateAgentFeedbackWith =
 
       res.status(200).json(response);
     } catch (error: any) {
-      logger.error('Error updating agent conversation feedback', {
-        requestId,
-        message: 'Error updating agent conversation feedback',
-        error: error.message,
-        stack: error.stack,
-        duration: Date.now() - startTime,
-      });
       next(error);
     }
   };
@@ -7848,12 +7682,6 @@ export const listAllAgentsArchivedConversationsGrouped =
         },
       });
     } catch (error: any) {
-      logger.error('Error fetching grouped archived agent conversations', {
-        requestId,
-        error: error.message,
-        stack: error.stack,
-        duration: Date.now() - startTime,
-      });
       next(error);
     }
   };

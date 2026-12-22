@@ -36,6 +36,10 @@ from app.api.routes.records import router as records_router
 from app.api.routes.skills import router as skills_router
 from app.api.routes.speech import router as speech_router
 from app.api.routes.toolsets import router as toolsets_router
+from app.config.boot_keys import boot_guard
+from app.config.secret_unavailable_handler import (
+    install as install_secret_unavailable_handlers,
+)
 from app.core.envelope import configure_from_config as configure_envelope
 from app.core.org_context import spawn_detached, system
 from app.edition import check_runtime_settings
@@ -689,11 +693,16 @@ _app_dependencies = [Depends(get_initialized_container)]
 if ensure_org_context is not None:
     _app_dependencies.append(Depends(ensure_org_context))
 
+def _boot_store(app: FastAPI) -> object | None:
+    container = getattr(app, "container", None)
+    return container.key_value_store() if container is not None else None
+
+
 app = FastAPI(
     title="Retrieval API",
     description="API for retrieving information from vector store",
     version="1.0.0",
-    lifespan=lifespan,
+    lifespan=boot_guard("query", lifespan, _boot_store, logging.getLogger("query.boot")),
     redirect_slashes=False,
     dependencies=_app_dependencies,
 )
@@ -722,7 +731,17 @@ class AuthenticateRequests:
         if scope["type"] != "http":
             await self.app(scope, receive, send)
             return
-        request = Request(scope, receive)
+        # Auth may read the body (the replaceUnreadable flag); what it read is replayed to the app, which would
+        # otherwise wait forever on a drained receive.
+        read: list[dict] = []
+
+        async def recording_receive() -> dict:
+            message = await receive()
+            if message["type"] == "http.request":
+                read.append(message)
+            return message
+
+        request = Request(scope, recording_receive)
         if _is_open(request.url.path):
             await self.app(scope, receive, send)
             return
@@ -733,7 +752,17 @@ class AuthenticateRequests:
             mark_request_failure(request, exc)
             await JSONResponse(status_code=exc.status_code, content={"detail": exc.detail}, headers=exc.headers)(scope, receive, send)
             return
-        await self.app(scope, receive, send)
+        await self.app(scope, _replaying(read, receive) if read else receive, send)
+
+
+def _replaying(messages: list[dict], receive: Callable) -> Callable:
+    """``receive`` that first hands out the body messages already read, then the live ones (a disconnect)."""
+    pending = list(messages)
+
+    async def replay() -> dict:
+        return pending.pop(0) if pending else await receive()
+
+    return replay
 
 
 app.add_middleware(AuthenticateRequests)
@@ -767,6 +796,9 @@ async def health_check() -> JSONResponse:
                 "timestamp": get_epoch_timestamp_in_ms(),
             },
         )
+
+install_secret_unavailable_handlers(app)
+
 
 @app.exception_handler(RequestValidationError)
 async def validation_exception_handler(request: Request, exc: RequestValidationError) -> JSONResponse:

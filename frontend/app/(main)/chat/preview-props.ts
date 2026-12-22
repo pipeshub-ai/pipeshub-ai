@@ -9,6 +9,7 @@ export function chatPreviewProps(previewFile: ChatPreviewFile) {
       name: previewFile.name,
       url: previewFile.url,
       blob: previewFile.blob,
+      rangeSource: previewFile.rangeSource,
       type: previewFile.type,
       sourceType: previewFile.sourceType,
       size: previewFile.size,

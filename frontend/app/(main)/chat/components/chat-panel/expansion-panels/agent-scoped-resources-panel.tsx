@@ -38,7 +38,7 @@ import { MAX_TOOLSETS_LIST_LIMIT, ToolsetsApi, type BuilderSidebarToolset } from
 import { ToolsetConnectRows, actionName, actionsToConnect } from './toolset-connect-rows';
 import { hasAnyFilter, sameSelection } from '@/chat/utils/tree-selection';
 import { sourceDisplayName } from '@/chat/utils/source-display-name';
-import { AgentPanelFooterExtras } from '@/config';
+import { AgentMcpTabNotice, AgentPanelFooterExtras } from '@/config';
 import type { ChatKnowledgeFilters } from '@/chat/types';
 
 type ExpansionViewMode = 'inline' | 'overlay';
@@ -419,6 +419,7 @@ export function AgentScopedResourcesPanel({
   // can't open says so, and is not found by a name known before.
   const metaCache = useChatStore((s) => s.collectionMetaCache);
   const labelOf = useCallback((id: string, saved: string) => sourceDisplayName(t, saved, metaCache[id]), [t, metaCache]);
+  const unusableMcpServers = useChatStore((s) => s.agentChatUnusableMcpServers);
   // Project chats run in plain chat mode too; tools only ship in agent mode, so hide those tabs.
   const projectToolsApplicable = useChatStore((s) => !isProject || s.settings.queryMode === 'agent');
 
@@ -1159,11 +1160,13 @@ export function AgentScopedResourcesPanel({
               ) : undefined,
           })}
 
+        {tab === 'mcp' && !isProject && <AgentMcpTabNotice servers={unusableMcpServers} />}
         {tab === 'mcp' &&
           renderToolGroupList({
             groups: filteredMcpGroups,
             keyPrefix: 'mcp',
-            emptyText: copy.noMcpServers,
+            // A server left out with a reason is explained above the list, so the tab isn't "no servers".
+            emptyText: !isProject && unusableMcpServers.some((server) => server.reason) ? '' : copy.noMcpServers,
             footerCaption: t('chat.agentResources.configureMoreMcp', {
               defaultValue: 'Configure more MCP servers',
             }),
