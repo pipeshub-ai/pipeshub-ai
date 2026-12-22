@@ -673,10 +673,11 @@ class StreamRetention:
             elif int(_field(group, "consumers") or 0) == 0:
                 # The reads are one moment a minute. A consumer that stopped (it deletes itself) or was removed for
                 # being idle leaves the group empty until one reads again, so the group is named only when the pass
-                # before found it empty too, ``EMPTY_GROUP_GRACE_SECONDS`` or more ago.
+                # before found it empty too, ``EMPTY_GROUP_GRACE_SECONDS`` or more ago. A group that never read had no
+                # consumer to lose, so it is named at once.
                 since = empty_before.get((stream, name), read_at)
                 self._empty_since[(stream, name)] = since
-                if read_at - since >= EMPTY_GROUP_GRACE_SECONDS:
+                if self._unread(group, floors) or read_at - since >= EMPTY_GROUP_GRACE_SECONDS:
                     self._warn(
                         f"dead:{stream}:{name}",
                         "Consumer group %s on stream %s has no consumers; it holds back trimming "

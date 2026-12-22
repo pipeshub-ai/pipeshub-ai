@@ -808,3 +808,15 @@ async def test_the_time_a_pass_spends_trimming_does_not_count_towards_the_grace(
         assert now[0] == 101.0 and NO_CONSUMERS not in caplog.text
         await r.trim_once([S])  # read at 101
     assert NO_CONSUMERS in caplog.text
+
+
+async def test_a_group_that_never_read_is_reported_at_once_beside_one_that_reads(redis, caplog) -> None:
+    """The grace is for a consumer that stopped; a group nobody ever joined holds back trimming from the first pass."""
+    await fill(redis, 5)
+    await redis.xgroup_create(S, "reads", id="0")
+    await redis.xreadgroup("reads", "c", {S: ">"}, count=2)
+    await redis.xgroup_create(S, "never", id="0")
+    with caplog.at_level(logging.WARNING):
+        await StreamRetention(redis, log, Lease(), monotonic=lambda: 0.0).trim_once([S])
+    assert f"Consumer group never on stream {S} {NO_CONSUMERS}" in caplog.text
+    assert "Consumer group reads" not in caplog.text
