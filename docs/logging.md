@@ -704,6 +704,12 @@ One chat turn is reconstructable from these lines; each carries the bound `org_i
   one alert per org and hour in each process (the gate is `log_once`'s, process-local; each service worker and replica keeps
   its own), which still catches a key of ours. A `misconfigured` failure that is not a model key (a refused service token)
   keeps its ERROR every time.
+- A model failure the transport named without an HTTP status takes the class its status would have given
+  (`llm_error_class`): a content filter, a context that does not fit, or a model that cannot take tools `bad_request`; a
+  used-up balance (`insufficient_quota`) `rate_limited`; a model the endpoint does not have `not_found`. Each is WARNING:
+  the customer's model or account, which only the workspace admin can change. A used-up balance is not sent again within the
+  call, although it answers 429: waiting a few seconds never refills it. The caller still gets the outage it got before, so
+  indexing pauses the record without spending an attempt (one WARNING per pause) and finishes it once the balance is topped up.
 - `duration_ms` on a bridge's `agent_turn.end` counts from the bridge start; on a route exit (agent route) it counts from the request.
 
 ## Tool calls and MCP (Python)
@@ -841,6 +847,7 @@ are not written: the handler above logs it once. An answer that does not fit the
 | Event | Level | Fields |
 |---|---|---|
 | `structured_llm.failed` | `log_failure` policy; a reply that does not fit the schema `bad_request` | `schema`, `attempt` (0 = the first call, n = reflection n) |
+| `All N reflection attempts for <schema> failed` | WARNING | the summary after the reflections: each attempt's own `structured_llm.failed` line carries its class's level, and most callers fall back. The first reply's parse failure is a WARNING naming the schema and the error's type, never its text (it quotes the reply) |
 | `llm_stream.failed` | `log_failure` policy | the no-tools chat answer; the SSE error event is still sent |
 | `table_summary.failed` | `log_failure` policy | `parser` (`csv`, `excel`); a plain summary is used |
 | `document_extraction.failed` | `log_failure` policy; a failure with no cause: `bad_request` (no usable answer) or `unavailable` (open circuit) | `record_id` |
@@ -869,6 +876,9 @@ are not written: the handler above logs it once. An answer that does not fit the
 | `docling.health_check_failed` | `log_failure` policy | `DoclingService.health_check` raised (docling_main's `/health` then answers unhealthy) |
 | `docling.start_failed` | `log_failure` policy, with the masked text | DoclingService could not start (docling_main's lifespan); uvicorn then prints its own startup-failure traceback and the process exits |
 | `title_lookup.failed` | `log_failure` policy (`EntitySearchTimedOut` is `timeout`, a WARNING) | the lookup of records by name beside a search (route and knowledge-graph tool); the search answers without it |
+| `search.records_gone` | WARNING | `records`; the vector store matched records the graph no longer has (deleted since they were indexed) |
+| `search.vector_db_empty` | INFO | nothing is indexed yet for the org; the answer tells the user |
+| `assistant_agent.part_unread` | `log_failure` policy | `part` (`toolsets`, `mcp_servers`, `knowledge_bases`, `connectors`, `knowledge`); the assistant agent is built without that part |
 
 ## Credential refresh
 
