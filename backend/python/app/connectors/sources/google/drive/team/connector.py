@@ -869,151 +869,146 @@ class GoogleDriveTeamConnector(GoogleDriveWorkspacePermissionsMixin, BaseConnect
         )
 
     async def _run_sync_steps(self) -> None:
+        # Needs nothing below, so a run that fails early still removes a link it should not keep.
+        await self.drop_authenticator_link_if_listed()
+
+        self.logger.info("Starting Google Drive enterprise connector sync")
+        self._shortcut_cache = {}
+        await self._refresh_drive_metadata()
+
+        # Load sync and indexing filters
+        self.sync_filters, self.indexing_filters = await load_connector_filters(
+            self.config_service, "drive", self.connector_id, self.logger
+        )
+
+        # Reset the folder scope on every run so filter edits, folder moves and new
+        # subfolders at the source are re-resolved rather than served from last run.
+        folder_ids_filter = self.sync_filters.get_value(SyncFilterKey.FOLDER_IDS)
+        self._folder_seed_ids = set(folder_ids_filter or ())
+        self._expanded_folder_ids = set()
+        self._blocked_folder_ids = set()
+        self._unseen_folder_ids = set()
+        self._tracked_folder_ids = set(self._folder_seed_ids)
+        self._folder_probe_403s = {}
+        self._folders_probed = set()
+        self._synced_drive_ids = set()
+        self._kept_drives_noted = set()
+        self._drive_has_member_cache = {}
+        self._drive_member_emails = {}
+        self._drive_managers = {}
+        self._manager_sources = {}
+        self._manager_reads = {}
+        self._manager_read_locks = {}
+        self._upgrade_drives = set()
+        self._limited_subtrees = {}
+        self._empty_list_runs = None
+        self._empty_list_counted = set()
+        self._empty_list_readers = {}
+        self._drive_members_unread = set()
+        self._drive_acls = {}
+        self._drive_sharers_unread = set()
+        self._drive_restrictions = {}
+        self._assumed_restrictions = set()
+        self._drive_principals = {}
+        self._parent_grant_cache = {}
+        self._shares_linked_this_run = {}
+        self._grant_emails_this_run = {}
+        self._group_people = {}
+        self._warned_groups = set()
+        self._hidden_groups = {}
+        self._group_digests = {}
+        self._account_domains = None
+        self._audience_groups = set()
+        self._audience_loaded = False
+        self._audience_members = {}
+        self._reach_candidates = {}
+        self._run_started_at = get_epoch_timestamp_in_ms()
+        self._refreshed_folders = set()
+        self._holders_checked = set()
+        self._holder_sources = {}
+        self._relist_checked = set()
+        self._group_members_cache = {}
+        self._deployment_emails = None
+        self._external_emails = set()
+        self._undecided_visited = set()
+        self._undecided_file_ids = set()
+        if self._folder_seed_ids:
+            self.logger.info(
+                f"📁 Folder filter active with {len(self._folder_seed_ids)} seed folder(s)"
+            )
+
+        # Step 1: Sync users
+        self.logger.info("Syncing users...")
+        async with self.removing_listed_authenticator_link_on_failure():
+            await self._sync_users()
+        await self._register_authenticated_identity()
+
+        # Step 2: Sync user groups and their members
+        self.logger.info("Syncing user groups...")
+        await self._sync_user_groups()
+
+        # Step 3: Sync record groups (drives) for users
+        self.logger.info("Syncing record groups...")
+        all_drives = await self._sync_record_groups()
+        self._synced_drive_ids = {
+            drive_id for drive in all_drives if (drive_id := drive.get("id"))
+        }
+        await self._restore_returning_users()
+        await self._list_drives_again_once()
+
+        # Step 4: Settle the folder filter scope across all users before any of
+        # them syncs files, so nobody filters against a half-resolved scope
+        if self._folder_seed_ids:
+            self.logger.info("Resolving folder filter scope...")
+            await self._resolve_folder_scope_across_users(
+                await self._get_users_to_sync(self.synced_users)
+            )
+
+        # Step 5: Process user drives in batches (includes personal drive and shared drives)
+        self.logger.info("Processing user drives in batches...")
+        # Use users synced in Step 1
+        await self._process_users_in_batches(self.synced_users)
+        await self._clear_cut_out_grants_below_limited_folders()
+        await self._recheck_unvisited_undecided_removals()
         try:
-            # Needs nothing below, so a run that fails early still removes a link it should not keep.
-            await self.drop_authenticator_link_if_listed()
-
-            self.logger.info("Starting Google Drive enterprise connector sync")
-            self._shortcut_cache = {}
-            await self._refresh_drive_metadata()
-
-            # Load sync and indexing filters
-            self.sync_filters, self.indexing_filters = await load_connector_filters(
-                self.config_service, "drive", self.connector_id, self.logger
-            )
-
-            # Reset the folder scope on every run so filter edits, folder moves and new
-            # subfolders at the source are re-resolved rather than served from last run.
-            folder_ids_filter = self.sync_filters.get_value(SyncFilterKey.FOLDER_IDS)
-            self._folder_seed_ids = set(folder_ids_filter or ())
-            self._expanded_folder_ids = set()
-            self._blocked_folder_ids = set()
-            self._unseen_folder_ids = set()
-            self._tracked_folder_ids = set(self._folder_seed_ids)
-            self._folder_probe_403s = {}
-            self._folders_probed = set()
-            self._synced_drive_ids = set()
-            self._kept_drives_noted = set()
-            self._drive_has_member_cache = {}
-            self._drive_member_emails = {}
-            self._drive_managers = {}
-            self._manager_sources = {}
-            self._manager_reads = {}
-            self._manager_read_locks = {}
-            self._upgrade_drives = set()
-            self._limited_subtrees = {}
-            self._empty_list_runs = None
-            self._empty_list_counted = set()
-            self._empty_list_readers = {}
-            self._drive_members_unread = set()
-            self._drive_acls = {}
-            self._drive_sharers_unread = set()
-            self._drive_restrictions = {}
-            self._assumed_restrictions = set()
-            self._drive_principals = {}
-            self._parent_grant_cache = {}
-            self._shares_linked_this_run = {}
-            self._grant_emails_this_run = {}
-            self._group_people = {}
-            self._warned_groups = set()
-            self._hidden_groups = {}
-            self._group_digests = {}
-            self._account_domains = None
-            self._audience_groups = set()
-            self._audience_loaded = False
-            self._audience_members = {}
-            self._reach_candidates = {}
-            self._run_started_at = get_epoch_timestamp_in_ms()
-            self._refreshed_folders = set()
-            self._holders_checked = set()
-            self._holder_sources = {}
-            self._relist_checked = set()
-            self._group_members_cache = {}
-            self._deployment_emails = None
-            self._external_emails = set()
-            self._undecided_visited = set()
-            self._undecided_file_ids = set()
-            if self._folder_seed_ids:
-                self.logger.info(
-                    f"📁 Folder filter active with {len(self._folder_seed_ids)} seed folder(s)"
-                )
-
-            # Step 1: Sync users
-            self.logger.info("Syncing users...")
-            async with self.removing_listed_authenticator_link_on_failure():
-                await self._sync_users()
-            await self._register_authenticated_identity()
-
-            # Step 2: Sync user groups and their members
-            self.logger.info("Syncing user groups...")
-            await self._sync_user_groups()
-
-            # Step 3: Sync record groups (drives) for users
-            self.logger.info("Syncing record groups...")
-            all_drives = await self._sync_record_groups()
-            self._synced_drive_ids = {
-                drive_id for drive in all_drives if (drive_id := drive.get("id"))
-            }
-            await self._restore_returning_users()
-            await self._list_drives_again_once()
-
-            # Step 4: Settle the folder filter scope across all users before any of
-            # them syncs files, so nobody filters against a half-resolved scope
-            if self._folder_seed_ids:
-                self.logger.info("Resolving folder filter scope...")
-                await self._resolve_folder_scope_across_users(
-                    await self._get_users_to_sync(self.synced_users)
-                )
-
-            # Step 5: Process user drives in batches (includes personal drive and shared drives)
-            self.logger.info("Processing user drives in batches...")
-            # Use users synced in Step 1
-            await self._process_users_in_batches(self.synced_users)
-            await self._clear_cut_out_grants_below_limited_folders()
-            await self._recheck_unvisited_undecided_removals()
-            try:
-                await self._recheck_parked_holders()
-            except Exception as e:
-                self.logger.warning(f"The items to check again could not be read ({type(e).__name__}); next run")
-            if self._reach_candidates and len(self._account_domains or ()) > 1:
-                # Files read this run can ask Google how far a domain share reaches, now or when it is asked again
-                # (so they are kept); the groups follow its answer.
-                await self._write_audience_groups()
-            if self._folder_seed_ids and self._unresolved_filter_folders():
-                # Files under a selected folder nobody could list fail the folder
-                # filter without being seen, so cleanup would read them as deleted.
-                self._sync_ledger.note_incomplete(
-                    "no active user has an account in this Google Workspace" if self._run_report is not None and self._run_report.nobody_to_sync
-                    else "a selected folder could not be listed by any synced user"
-                )
-            await self._keep_records_no_listing_may_show()
-            self._sync_ledger.see_kept_ancestors()
-            await reconcile_unseen_records(
-                self.data_entities_processor,
-                self.connector_id,
-                self._sync_ledger,
-                self.logger,
-                keep=self._unseen_records_an_audience_may_open,
-            )
-
-            # Step 6: Remove what changed sync filters now leave out
-            await self._remove_records_outside_filters()
-
-            # Step 7: Grant external collaborators app membership. Runs after the file
-            # steps because it resolves principals rather than creating them, so every
-            # permission edge from step 5 must already be committed.
-            await self._flush_external_app_users()
-
-            # Step 8: drop membership for collaborators whose shares were revoked at the
-            # source, or whose only shared files step 6 removed. Runs after step 7 so an
-            # edge created moments ago is judged against the permissions this run wrote.
-            await self._reap_external_app_users()
-
-            self.logger.info("Google Drive enterprise connector sync completed successfully")
-
+            await self._recheck_parked_holders()
         except Exception as e:
-            self.logger.error(f"❌ Error in Google Drive enterprise connector run: {e}", exc_info=True)
-            raise
+            self.logger.warning(f"The items to check again could not be read ({type(e).__name__}); next run")
+        if self._reach_candidates and len(self._account_domains or ()) > 1:
+            # Files read this run can ask Google how far a domain share reaches, now or when it is asked again
+            # (so they are kept); the groups follow its answer.
+            await self._write_audience_groups()
+        if self._folder_seed_ids and self._unresolved_filter_folders():
+            # Files under a selected folder nobody could list fail the folder
+            # filter without being seen, so cleanup would read them as deleted.
+            self._sync_ledger.note_incomplete(
+                "no active user has an account in this Google Workspace" if self._run_report is not None and self._run_report.nobody_to_sync
+                else "a selected folder could not be listed by any synced user"
+            )
+        await self._keep_records_no_listing_may_show()
+        self._sync_ledger.see_kept_ancestors()
+        await reconcile_unseen_records(
+            self.data_entities_processor,
+            self.connector_id,
+            self._sync_ledger,
+            self.logger,
+            keep=self._unseen_records_an_audience_may_open,
+        )
+
+        # Step 6: Remove what changed sync filters now leave out
+        await self._remove_records_outside_filters()
+
+        # Step 7: Grant external collaborators app membership. Runs after the file
+        # steps because it resolves principals rather than creating them, so every
+        # permission edge from step 5 must already be committed.
+        await self._flush_external_app_users()
+
+        # Step 8: drop membership for collaborators whose shares were revoked at the
+        # source, or whose only shared files step 6 removed. Runs after step 7 so an
+        # edge created moments ago is judged against the permissions this run wrote.
+        await self._reap_external_app_users()
+
+        self.logger.info("Google Drive enterprise connector sync completed successfully")
 
     async def _sync_users(self) -> None:
         """Sync all users from Google Workspace Admin API."""

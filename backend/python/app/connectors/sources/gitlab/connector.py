@@ -620,8 +620,6 @@ class GitLabConnector(BaseConnector):
             if self.sync_problems and all(problem in self.planned_pauses for problem in self.sync_problems):
                 # Only a walk that stopped on purpose and continues next run: the run is incomplete, but nothing went wrong.
                 self.logger.warning("GitLab sync paused: %s", e)
-            else:
-                self.logger.error("Error in GitLab sync: %s", e, exc_info=True)
             raise
 
     async def run_incremental_sync(self) -> None:

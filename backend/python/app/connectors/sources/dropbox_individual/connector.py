@@ -115,6 +115,7 @@ from app.sources.client.dropbox.dropbox_ import (
 )
 from app.sources.client.dropbox.endpoint import dropbox_api_base_url
 from app.sources.external.dropbox.dropbox_ import DropboxDataSource
+from app.utils import error_class
 from app.utils.streaming import create_stream_record_response, stream_content
 
 
@@ -936,7 +937,8 @@ class DropboxIndividualConnector(BaseConnector):
         try:
             await self._sync_steps()
         except Exception as ex:
-            log_unexpected(self.logger, f"❌ Error in Dropbox Individual connector run: {type(ex).__name__}", ex)
+            # sync_run.end is the one line; its text can quote a member's email, so it is left out there too.
+            error_class.mark_error(ex, hide_text=True)
             if is_auth_error(ex):
                 self._health.auth_failed(ex)
             else:

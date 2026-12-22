@@ -474,6 +474,8 @@ class GitHubTeamsConnector(BaseConnector):
     @reports_failed_sync("GitHub")
     async def run_sync(self) -> None:
         """Run a full GitHub sync (users -> repos -> issues/PRs/code)."""
+        # First, with no source call, so a sync that fails early still removes a link
+        # the creator should not hold.
         await self.drop_authenticator_link_if_listed()
         # Again here, raising: init only logs a failed withdrawal, so its error stays the one GitHub caused.
         await self.data_entities_processor.withdraw_team_app_edge(self.connector_id)

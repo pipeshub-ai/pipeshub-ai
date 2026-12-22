@@ -635,6 +635,7 @@ class ZammadConnector(ZammadPermissionsMixin, BaseConnector):
         """Main sync orchestration method"""
         self.logger.info(f"🔄 Starting Zammad sync for connector {self.connector_id}")
 
+        # Ensure connector is initialized before proceeding
         if not self.external_client:
             await self.init()
 

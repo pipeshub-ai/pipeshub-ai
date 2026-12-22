@@ -384,6 +384,8 @@ class RSSConnector(BaseConnector):
 
     async def run_sync(self) -> None:
         """Main sync method: parse feeds, crawl articles, and index content."""
+        # Scheduled syncs reuse this instance, and feeds no longer in the
+        # settings are deleted below, so the list must be the saved one.
         await self._load_config(use_cache=False)
         self.logger.info(f"🚀 Starting RSS sync for {len(self.feed_urls)} feed(s)")
         # The instance outlives a sync (scheduled syncs reuse it), so a set left

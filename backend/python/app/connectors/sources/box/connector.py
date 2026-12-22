@@ -4019,163 +4019,158 @@ class BoxConnector(BoxPermissionsMixin, FolderIdScoped, BaseConnector):
 
     async def _run_sync(self) -> None:
         self._start_run()
+        self.logger.info("🔍 [Smart Sync] Checking sync state...")
+
+        await self._load_scope()
+
+        # 1. Check if we have an existing cursor, and whether a walk is owed
+        key = "event_stream_cursor"
+
         try:
-            self.logger.info("🔍 [Smart Sync] Checking sync state...")
-
-            await self._load_scope()
-
-            # 1. Check if we have an existing cursor, and whether a walk is owed
-            key = "event_stream_cursor"
-
-            try:
-                cursor_data = await self.box_cursor_sync_point.read_sync_point(key)
-                owed = await self._walk_state.read_owed()
-            except Exception as e:
-                # A first run reads an empty dict; treating a failed read as one would re-anchor
-                # at "now" and drop every event since the stored position.
-                self.logger.error(f"❌ [Smart Sync] Could not read the saved event-stream position; skipping this run: {e}")
-                raise
-            if not (cursor_data and cursor_data.get("cursor")) and owed.position is not None and not owed.walk_reasons:
-                # Marks that narrow access are pending: the position is kept under v2 alone, so a build rolled back to
-                # walks, and this one reads on from it.
-                cursor_data = owed.position.as_v1(owed.scope_key)
-
-            # 2. DECISION LOGIC
-            if cursor_data and cursor_data.get("cursor"):
-                cursor_val = cursor_data.get("cursor")
-                cursor_updated_at_ms = cursor_data.get("cursor_updated_at")
-                now_ms = int(datetime.now(timezone.utc).timestamp() * 1000)
-                retention_ms = self.BOX_EVENT_STREAM_RETENTION_DAYS * 24 * 3600 * 1000
-
-                if cursor_updated_at_ms is not None and (now_ms - cursor_updated_at_ms) < retention_ms:
-                    if not owed.walk_reasons and await self._walk_state.repair_done() is False:
-                        # No walk has completed under this build: the first one places again what an earlier build
-                        # stored with no parent, before any change is applied from events.
-                        owed.reasons.add(V2_REPAIR)
-                    if not owed.walk_reasons and (cursor_data.get("scope_key") or "") != self._scope.key():
-                        # Content a widened filter now takes in is found only by a walk.
-                        owed.reasons.add(SCOPE_CHANGED)
-                    if not owed.walk_reasons:
-                        self.logger.info(f"✅ [Smart Sync] Found existing cursor: {cursor_val} (within retention window)")
-                        self.logger.info("🚀 [Smart Sync] Switching to INCREMENTAL SYNC path.")
-                        await self.run_incremental_sync()
-                        if not self._stream_gap:
-                            return
-                        # Box refused the stream position: a walk in this run, from an anchor taken now.
-                        owed = OwedWalk({GAP})
-                        await self._walk_state.owe(owed)
-                    else:
-                        self.logger.info("⚪ [Smart Sync] A walk is owed", extra={"walk_reasons": sorted(owed.reasons)})
-                else:
-                    self.logger.info(
-                        f"⚪ [Smart Sync] Cursor too old or missing timestamp (> {self.BOX_EVENT_STREAM_RETENTION_DAYS} days). "
-                        "Box retains events only 2 weeks. Starting FULL SYNC."
-                    )
-                    owed.reasons.add(GAP)
-
-            # NO CURSOR OR CURSOR TOO OLD: PROCEED WITH FULL SYNC
-            if not (cursor_data and cursor_data.get("cursor")):
-                self.logger.info("⚪ [Smart Sync] No cursor found. Starting FULL SYNC & Anchoring.")
-
-            # SYNC RESOURCES (Full Scan)
-            self._read_complete = True
-            self._walk_covered = False
-            self._place_unknown = False
-            reconciler = EventReconciler(self)
-            marks_loaded = await reconciler.load()
-            if marks_loaded:
-                await self._retry_kept_removals(reconciler)
-            self.logger.info("📦 [Full Sync] Syncing users...")
-            users = await self._sync_users(full_sync=True)
-            if await self._stopped_by_refused_sign_in():
-                return
-            await self.data_entities_processor.on_new_app_users(users)
-            self._find_chosen_owners()
-
-            self.logger.info("📦 [Full Sync] Creating virtual groups...")
-            await self._ensure_virtual_groups()
-
-            self.logger.info("📦 [Full Sync] Syncing user groups...")
-            await self._sync_user_groups()
-            if await self._stopped_by_refused_sign_in():
-                return
-            await self._write_folders_above_chosen()
-
-            await self._withhold_hidden_content()
-            if marks_loaded:
-                # Narrowing goes first, before any step of the walk, so a walk that cannot run or finish holds nothing
-                # back. The changes since an unfinished walk's anchor are read now (an unrelated fault may keep that
-                # walk unfinished for runs), and every narrowing mark, those kept in KV across a platform full sync's
-                # prep among them, is applied: a walk that cannot read an item keeps what is stored. What widens waits
-                # for the walk.
-                unfinished = await self._walk_state.read_checkpoint()
-                if unfinished is not None and self._resumable(owed, unfinished):
-                    await self._read_events_since_anchor(reconciler, unfinished.anchor)
-                if reconciler.marks and self._read_complete:
-                    await reconciler.apply(narrowing_only=True)
-                await reconciler.save()
-            if await self._stopped_by_refused_sign_in():
-                return
-
-            self.logger.info("📦 [Full Sync] Syncing user drives...")
-            readers = await self._pipeshub_emails()
-            walked = {u.source_user_id for u in await self._users_to_walk(users, readers)}
-            # The walk's anchor is taken when it starts (or kept from the run that started it): it reads Box as it is,
-            # so the changes it may miss all come after the anchor, and the event stream replays them afterwards.
-            self._walk_reasons = set(owed.reasons)
-            checkpoint = self._walk_checkpoint = await self._start_walk(owed)
-            self._walk_after_gap = checkpoint.after_gap
-            restored = await self._owed_a_restore(walked, checkpoint)
-            unwalked = await self._sync_record_groups(users, walked=walked - restored)
-            if await self._stopped_by_refused_sign_in():
-                return
-
-            self.logger.info("📦 [Full Sync] Syncing user files and folders...")
-            walk = await self._walk_users(users, readers, checkpoint)
-            if await self._stopped_by_refused_sign_in():
-                return
-            if restored:
-                unwalked = {k: v for k, v in unwalked.items() if k not in restored}
-            reread = await self._reread_returning_accounts(users, unwalked, walk.reached)
-            if await self._stopped_by_refused_sign_in():
-                return
-            if restored:
-                await self._restore_newly_linked(users, only=restored)
-                if await self._stopped_by_refused_sign_in():
-                    return
-            # A full sync that does not sweep is incomplete (a walk not finished, a read incomplete, or one resumed past
-            # finished roots), so its unlink takes nothing the sweep would rescue.
-            if walk.report.finished and self._read_complete and not checkpoint.swept:
-                # What it writes is read by every PipesHub user, active or not, as the re-read's is. A failed read fails the run.
-                everyone = await self._pipeshub_emails(everyone=True)
-                checkpoint.swept = await self._sweep_unreached(users, walk, everyone, skip=reread | restored)
-                if await self._stopped_by_refused_sign_in():
-                    return
-            reported = await self._apply_found_after_walk()
-            await self._remove_out_of_scope(full_pass=True)
-            await self._remove_filtered_files()
-            await self._save_owner_state()
-            await self._report_held(full=True, scope=reported)
-
-            self.logger.info("📦 [Full Sync] Replaying the share history...")
-            await self._replay_share_history(reconciler, walk.reached)
-            if await self._stopped_by_refused_sign_in():
-                return
-            await self._settle_owner_edges(full_sync=True)
-            if failed := await self._unplace_under_unvouched():
-                # The walk does not settle, and a resumed one would skip the roots that hold these, and its sweep, which
-                # finds the folders it cannot vouch for: it is done again in full, these counted as arrived.
-                checkpoint.arrivals = sorted(set(checkpoint.arrivals) | failed)
-                checkpoint.completed_roots, checkpoint.swept = [], False
-                await self._owe_arrivals(failed, checkpoint)
-            await self._write_unplaced()
-            await self._finish_walk(walk, checkpoint)
-
-            self.logger.info("✅ [Full Sync] Completed successfully.")
-
-        except Exception as ex:
-            self.logger.error(f"❌ [Run Sync] Error in Box connector run: {ex}", exc_info=True)
+            cursor_data = await self.box_cursor_sync_point.read_sync_point(key)
+            owed = await self._walk_state.read_owed()
+        except Exception as e:
+            # A first run reads an empty dict; treating a failed read as one would re-anchor
+            # at "now" and drop every event since the stored position.
+            self.logger.warning(f"[Smart Sync] Could not read the saved event-stream position; skipping this run: {e}")
             raise
+        if not (cursor_data and cursor_data.get("cursor")) and owed.position is not None and not owed.walk_reasons:
+            # Marks that narrow access are pending: the position is kept under v2 alone, so a build rolled back to
+            # walks, and this one reads on from it.
+            cursor_data = owed.position.as_v1(owed.scope_key)
+
+        # 2. DECISION LOGIC
+        if cursor_data and cursor_data.get("cursor"):
+            cursor_val = cursor_data.get("cursor")
+            cursor_updated_at_ms = cursor_data.get("cursor_updated_at")
+            now_ms = int(datetime.now(timezone.utc).timestamp() * 1000)
+            retention_ms = self.BOX_EVENT_STREAM_RETENTION_DAYS * 24 * 3600 * 1000
+
+            if cursor_updated_at_ms is not None and (now_ms - cursor_updated_at_ms) < retention_ms:
+                if not owed.walk_reasons and await self._walk_state.repair_done() is False:
+                    # No walk has completed under this build: the first one places again what an earlier build
+                    # stored with no parent, before any change is applied from events.
+                    owed.reasons.add(V2_REPAIR)
+                if not owed.walk_reasons and (cursor_data.get("scope_key") or "") != self._scope.key():
+                    # Content a widened filter now takes in is found only by a walk.
+                    owed.reasons.add(SCOPE_CHANGED)
+                if not owed.walk_reasons:
+                    self.logger.info(f"✅ [Smart Sync] Found existing cursor: {cursor_val} (within retention window)")
+                    self.logger.info("🚀 [Smart Sync] Switching to INCREMENTAL SYNC path.")
+                    await self.run_incremental_sync()
+                    if not self._stream_gap:
+                        return
+                    # Box refused the stream position: a walk in this run, from an anchor taken now.
+                    owed = OwedWalk({GAP})
+                    await self._walk_state.owe(owed)
+                else:
+                    self.logger.info("⚪ [Smart Sync] A walk is owed", extra={"walk_reasons": sorted(owed.reasons)})
+            else:
+                self.logger.info(
+                    f"⚪ [Smart Sync] Cursor too old or missing timestamp (> {self.BOX_EVENT_STREAM_RETENTION_DAYS} days). "
+                    "Box retains events only 2 weeks. Starting FULL SYNC."
+                )
+                owed.reasons.add(GAP)
+
+        # NO CURSOR OR CURSOR TOO OLD: PROCEED WITH FULL SYNC
+        if not (cursor_data and cursor_data.get("cursor")):
+            self.logger.info("⚪ [Smart Sync] No cursor found. Starting FULL SYNC & Anchoring.")
+
+        # SYNC RESOURCES (Full Scan)
+        self._read_complete = True
+        self._walk_covered = False
+        self._place_unknown = False
+        reconciler = EventReconciler(self)
+        marks_loaded = await reconciler.load()
+        if marks_loaded:
+            await self._retry_kept_removals(reconciler)
+        self.logger.info("📦 [Full Sync] Syncing users...")
+        users = await self._sync_users(full_sync=True)
+        if await self._stopped_by_refused_sign_in():
+            return
+        await self.data_entities_processor.on_new_app_users(users)
+        self._find_chosen_owners()
+
+        self.logger.info("📦 [Full Sync] Creating virtual groups...")
+        await self._ensure_virtual_groups()
+
+        self.logger.info("📦 [Full Sync] Syncing user groups...")
+        await self._sync_user_groups()
+        if await self._stopped_by_refused_sign_in():
+            return
+        await self._write_folders_above_chosen()
+
+        await self._withhold_hidden_content()
+        if marks_loaded:
+            # Narrowing goes first, before any step of the walk, so a walk that cannot run or finish holds nothing
+            # back. The changes since an unfinished walk's anchor are read now (an unrelated fault may keep that
+            # walk unfinished for runs), and every narrowing mark, those kept in KV across a platform full sync's
+            # prep among them, is applied: a walk that cannot read an item keeps what is stored. What widens waits
+            # for the walk.
+            unfinished = await self._walk_state.read_checkpoint()
+            if unfinished is not None and self._resumable(owed, unfinished):
+                await self._read_events_since_anchor(reconciler, unfinished.anchor)
+            if reconciler.marks and self._read_complete:
+                await reconciler.apply(narrowing_only=True)
+            await reconciler.save()
+        if await self._stopped_by_refused_sign_in():
+            return
+
+        self.logger.info("📦 [Full Sync] Syncing user drives...")
+        readers = await self._pipeshub_emails()
+        walked = {u.source_user_id for u in await self._users_to_walk(users, readers)}
+        # The walk's anchor is taken when it starts (or kept from the run that started it): it reads Box as it is,
+        # so the changes it may miss all come after the anchor, and the event stream replays them afterwards.
+        self._walk_reasons = set(owed.reasons)
+        checkpoint = self._walk_checkpoint = await self._start_walk(owed)
+        self._walk_after_gap = checkpoint.after_gap
+        restored = await self._owed_a_restore(walked, checkpoint)
+        unwalked = await self._sync_record_groups(users, walked=walked - restored)
+        if await self._stopped_by_refused_sign_in():
+            return
+
+        self.logger.info("📦 [Full Sync] Syncing user files and folders...")
+        walk = await self._walk_users(users, readers, checkpoint)
+        if await self._stopped_by_refused_sign_in():
+            return
+        if restored:
+            unwalked = {k: v for k, v in unwalked.items() if k not in restored}
+        reread = await self._reread_returning_accounts(users, unwalked, walk.reached)
+        if await self._stopped_by_refused_sign_in():
+            return
+        if restored:
+            await self._restore_newly_linked(users, only=restored)
+            if await self._stopped_by_refused_sign_in():
+                return
+        # A full sync that does not sweep is incomplete (a walk not finished, a read incomplete, or one resumed past
+        # finished roots), so its unlink takes nothing the sweep would rescue.
+        if walk.report.finished and self._read_complete and not checkpoint.swept:
+            # What it writes is read by every PipesHub user, active or not, as the re-read's is. A failed read fails the run.
+            everyone = await self._pipeshub_emails(everyone=True)
+            checkpoint.swept = await self._sweep_unreached(users, walk, everyone, skip=reread | restored)
+            if await self._stopped_by_refused_sign_in():
+                return
+        reported = await self._apply_found_after_walk()
+        await self._remove_out_of_scope(full_pass=True)
+        await self._remove_filtered_files()
+        await self._save_owner_state()
+        await self._report_held(full=True, scope=reported)
+
+        self.logger.info("📦 [Full Sync] Replaying the share history...")
+        await self._replay_share_history(reconciler, walk.reached)
+        if await self._stopped_by_refused_sign_in():
+            return
+        await self._settle_owner_edges(full_sync=True)
+        if failed := await self._unplace_under_unvouched():
+            # The walk does not settle, and a resumed one would skip the roots that hold these, and its sweep, which
+            # finds the folders it cannot vouch for: it is done again in full, these counted as arrived.
+            checkpoint.arrivals = sorted(set(checkpoint.arrivals) | failed)
+            checkpoint.completed_roots, checkpoint.swept = [], False
+            await self._owe_arrivals(failed, checkpoint)
+        await self._write_unplaced()
+        await self._finish_walk(walk, checkpoint)
+
+        self.logger.info("✅ [Full Sync] Completed successfully.")
 
     async def raise_seer_marks(self, box_ids: list[str], trigger: str) -> bool:
         """Owe these users a read of their root (an event added them to a group that holds a share, say): the next run

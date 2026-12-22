@@ -1,0 +1,45 @@
+"""A page whose attachments or comments could not be read logs what was actually raised under to_stream_error's text:
+Notion's refusal stays a WARNING, a bug of ours is an ERROR that names it."""
+
+import logging
+from unittest.mock import AsyncMock, MagicMock
+
+import pytest
+from fastapi import HTTPException
+
+from app.utils.logger import log_record_fields
+from tests.unit.connectors.sources.test_notion_connector_sync_reconcile import (
+    _connector_with,
+    _page,
+    _stored,
+)
+
+
+class _Refused(Exception):
+    status_code = 403
+
+
+def _streamed(cause: Exception) -> HTTPException:
+    error = HTTPException(500, "Could not retrieve this item. Please try again.")
+    error.__cause__ = cause
+    return error
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    ("cause", "level", "error_type"),
+    [(TypeError("'int' object is not iterable"), logging.ERROR, "TypeError"), (_Refused(), logging.WARNING, "_Refused")],
+)
+async def test_the_failed_read_is_logged_with_its_cause(caplog, cause: Exception, level: int, error_type: str) -> None:
+    conn = _connector_with(MagicMock())
+    conn.logger = logging.getLogger("test.notion.page_files")
+    conn.data_entities_processor.get_record_by_external_id = AsyncMock(return_value=_stored("p1"))
+    conn._fetch_page_attachments_and_comments = AsyncMock(side_effect=_streamed(cause))
+    caplog.set_level(logging.DEBUG, logger=conn.logger.name)
+
+    assert await conn._records_for_search_object(_page("p1"), "page", recheck_comments=True) == []
+
+    lines = [r for r in caplog.records if r.getMessage() == "notion.page_files_failed"]
+    assert len(lines) == 1 and lines[0].levelno == level
+    assert log_record_fields(lines[0])["error_type"] == error_type
+    assert "p1" in conn._failed_pages

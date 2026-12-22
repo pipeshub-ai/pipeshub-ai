@@ -4,6 +4,7 @@
 import asyncio
 import base64
 import json
+import logging
 import re
 from collections import ChainMap, defaultdict
 from collections.abc import AsyncGenerator
@@ -173,6 +174,7 @@ from app.sources.client.http.http_response import HTTPResponse
 from app.sources.client.http.http_retry import call_with_retry
 from app.sources.client.jira.jira import JiraClient
 from app.sources.external.jira.jira import JiraDataSource
+from app.utils import error_class
 from app.utils.api_call import ApiCallError
 from app.utils.filename_utils import sanitize_filename_for_content_disposition
 from app.utils.streaming import create_stream_record_response
@@ -2719,7 +2721,10 @@ class JiraDataCenterConnector(JiraDataCenterPermissionsMixin, BaseConnector):
                 _read, logger=self.logger, label=f"versions of {project.short_name}", max_attempts=3,
             )
         except Exception as e:
-            self.logger.warning("Could not read the versions of project %s (%s)", project.short_name, type(e).__name__)
+            # The retry's give-up is only DEBUG: this is the one line, with the source's (redacted) answer.
+            error_class.log_failure(
+                self.logger, "jira.project_versions_failed", e, level=logging.WARNING, project=project.short_name,
+            )
             return None
         if response.status != HttpStatusCode.OK.value:
             self.logger.warning(

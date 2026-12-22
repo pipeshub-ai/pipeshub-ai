@@ -928,9 +928,8 @@ class PostgreSQLConnector(BaseConnector):
             )
 
             self.logger.info("✅ [Full Sync] PostgreSQL full sync completed")
-        except Exception as e:
+        except Exception:
             self.sync_stats.errors += 1
-            self.logger.error(f"❌ [Full Sync] Error: {e}", exc_info=True)
             raise
         finally:
             self._keep_legacy_revisions = False

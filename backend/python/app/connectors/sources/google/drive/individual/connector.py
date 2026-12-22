@@ -1246,115 +1246,110 @@ class GoogleDriveIndividualConnector(BaseConnector):
             user_email: User's email
             drive_id: Drive ID
         """
-        try:
-            # Get start page token for future incremental syncs
+        # Get start page token for future incremental syncs
+        await self._get_fresh_datasource()
+        start_token_response = await self.drive_data_source.changes_get_start_page_token()
+        start_page_token = start_token_response.get("startPageToken")
+
+        if not start_page_token:
+            self.logger.error("Failed to get start page token")
+            self._sync_ledger.note_incomplete()
+            return
+
+        self.logger.info(f"📋 Start page token: {start_page_token[:20]}...")
+        self._sync_ledger.note_full_listing()
+        failures_before = self._sync_ledger.item_failures
+        stored_point = await self.drive_delta_sync_point.read_sync_point(sync_point_key)
+
+        total_files = 0
+        batch_records = []
+        batch_size = self.batch_size
+        walk = DrivePageWalk()
+        list_params = {
+            "q": "trashed=false",
+            "pageSize": _DRIVE_LIST_PAGE_SIZE,
+            "fields": DRIVE_PERSONAL_SYNC_FILES_LIST_FIELDS,
+        }
+
+        async def _list_files(**params: object) -> dict:
             await self._get_fresh_datasource()
-            start_token_response = await self.drive_data_source.changes_get_start_page_token()
-            start_page_token = start_token_response.get("startPageToken")
+            return await self.drive_data_source.files_list(**params)
 
-            if not start_page_token:
-                self.logger.error("Failed to get start page token")
-                self._sync_ledger.note_incomplete()
-                return
-
-            self.logger.info(f"📋 Start page token: {start_page_token[:20]}...")
-            self._sync_ledger.note_full_listing()
-            failures_before = self._sync_ledger.item_failures
-            stored_point = await self.drive_delta_sync_point.read_sync_point(sync_point_key)
-
-            total_files = 0
-            batch_records = []
-            batch_size = self.batch_size
-            walk = DrivePageWalk()
-            list_params = {
-                "q": "trashed=false",
-                "pageSize": _DRIVE_LIST_PAGE_SIZE,
-                "fields": DRIVE_PERSONAL_SYNC_FILES_LIST_FIELDS,
-            }
-
-            async def _list_files(**params: object) -> dict:
-                await self._get_fresh_datasource()
-                return await self.drive_data_source.files_list(**params)
-
-            async for files in iter_drive_pages(
-                _list_files, list_params, "files", self.logger, walk
+        async for files in iter_drive_pages(
+            _list_files, list_params, "files", self.logger, walk
+        ):
+            if not files:
+                continue
+            async for record, perms, update in self._process_drive_items_generator(
+                files,
+                user_id,
+                user_email,
+                drive_id
             ):
-                if not files:
+                if update.is_deleted:
+                    await self._handle_record_updates(update)
                     continue
-                async for record, perms, update in self._process_drive_items_generator(
-                    files,
-                    user_id,
-                    user_email,
-                    drive_id
-                ):
-                    if update.is_deleted:
-                        await self._handle_record_updates(update)
-                        continue
-                    elif update.is_updated:
-                        await self._handle_record_updates(update)
-                        continue
-                    else:
-                        batch_records.append((record, perms))
-                        total_files += 1
+                elif update.is_updated:
+                    await self._handle_record_updates(update)
+                    continue
+                else:
+                    batch_records.append((record, perms))
+                    total_files += 1
 
-                        if len(batch_records) >= batch_size:
-                            self.logger.info(f"💾 Processing batch of {len(batch_records)} records")
-                            await self.data_entities_processor.on_new_records(batch_records)
-                            batch_records = []
-                            await asyncio.sleep(0)
+                    if len(batch_records) >= batch_size:
+                        self.logger.info(f"💾 Processing batch of {len(batch_records)} records")
+                        await self.data_entities_processor.on_new_records(batch_records)
+                        batch_records = []
+                        await asyncio.sleep(0)
 
-            if batch_records:
-                self.logger.info(f"💾 Processing final batch of {len(batch_records)} records")
-                await self.data_entities_processor.on_new_records(batch_records)
+        if batch_records:
+            self.logger.info(f"💾 Processing final batch of {len(batch_records)} records")
+            await self.data_entities_processor.on_new_records(batch_records)
 
-            if walk.stopped_on_repeat:
-                self._sync_ledger.note_incomplete()
-                raise GoogleDriveError(
-                    "Google Drive repeated a page token during full sync; checkpoint not saved"
-                )
-
-            # Seed shared drive items shared individually with this user. Runs before the
-            # page token is stored so a failure here replays on the next run instead of
-            # being skipped for good; afterwards changes_list carries the deltas.
-            holds = SharedFolderWalkHolds(
-                await self.drive_delta_sync_point.read_sync_point(sync_point_key)
-            )
-            try:
-                total_files += await self._sync_shared_with_me(
-                    user_id, user_email, drive_id, holds=holds, walk=walk
-                )
-            except Exception:
-                if holds.changes():
-                    await self.drive_delta_sync_point.update_sync_point(sync_point_key, holds.changes())
-                raise
-
-            hold = hold_again(stored_point) if self._sync_ledger.item_failures > failures_before else None
-            if walk.incomplete or hold is not None:
-                # Files a partial listing left out are not changes, so the changes feed
-                # would never return them; only another full listing can. A failed item too;
-                # the ledger already names it.
-                if walk.incomplete:
-                    self._sync_ledger.note_incomplete()
-                if holds.changes() or hold:
-                    await self.drive_delta_sync_point.update_sync_point(
-                        sync_point_key, {**holds.changes(), **(hold or {})}
-                    )
-                self.logger.warning(
-                    "Full sync listing was incomplete; page token not saved, the next run lists again"
-                )
-                return
-
-            # Save start page token to sync point for future incremental syncs
-            await self.drive_delta_sync_point.update_sync_point(
-                sync_point_key,
-                {"pageToken": start_page_token, **holds.checkpoint_changes(), **released(stored_point)}
+        if walk.stopped_on_repeat:
+            self._sync_ledger.note_incomplete()
+            raise GoogleDriveError(
+                "Google Drive repeated a page token during full sync; checkpoint not saved"
             )
 
-            self.logger.info(f"✅ Full sync completed. Processed {total_files} files. Saved page token: {start_page_token[:20]}...")
-
-        except Exception as e:
-            self.logger.error(f"❌ Error during full sync: {e}", exc_info=True)
+        # Seed shared drive items shared individually with this user. Runs before the
+        # page token is stored so a failure here replays on the next run instead of
+        # being skipped for good; afterwards changes_list carries the deltas.
+        holds = SharedFolderWalkHolds(
+            await self.drive_delta_sync_point.read_sync_point(sync_point_key)
+        )
+        try:
+            total_files += await self._sync_shared_with_me(
+                user_id, user_email, drive_id, holds=holds, walk=walk
+            )
+        except Exception:
+            if holds.changes():
+                await self.drive_delta_sync_point.update_sync_point(sync_point_key, holds.changes())
             raise
+
+        hold = hold_again(stored_point) if self._sync_ledger.item_failures > failures_before else None
+        if walk.incomplete or hold is not None:
+            # Files a partial listing left out are not changes, so the changes feed
+            # would never return them; only another full listing can. A failed item too;
+            # the ledger already names it.
+            if walk.incomplete:
+                self._sync_ledger.note_incomplete()
+            if holds.changes() or hold:
+                await self.drive_delta_sync_point.update_sync_point(
+                    sync_point_key, {**holds.changes(), **(hold or {})}
+                )
+            self.logger.warning(
+                "Full sync listing was incomplete; page token not saved, the next run lists again"
+            )
+            return
+
+        # Save start page token to sync point for future incremental syncs
+        await self.drive_delta_sync_point.update_sync_point(
+            sync_point_key,
+            {"pageToken": start_page_token, **holds.checkpoint_changes(), **released(stored_point)}
+        )
+
+        self.logger.info(f"✅ Full sync completed. Processed {total_files} files. Saved page token: {start_page_token[:20]}...")
 
     async def _sync_shared_with_me(
         self,
@@ -1549,169 +1544,164 @@ class GoogleDriveIndividualConnector(BaseConnector):
             page_token: Page token from sync point
             drive_id: Drive ID
         """
-        try:
-            self._sync_ledger.note_incremental()
-            failures_before = self._sync_ledger.item_failures
-            current_page_token = page_token
-            total_changes = 0
-            batch_records = []
-            batch_size = self.batch_size
+        self._sync_ledger.note_incremental()
+        failures_before = self._sync_ledger.item_failures
+        current_page_token = page_token
+        total_changes = 0
+        batch_records = []
+        batch_size = self.batch_size
 
-            while True:
-                # Prepare changes_list parameters
-                changes_params = {
-                    "pageToken": current_page_token,
-                    "pageSize": _DRIVE_LIST_PAGE_SIZE,
-                    "includeRemoved": True,
-                    "restrictToMyDrive": False,
-                    "supportsAllDrives": True,
-                    "includeItemsFromAllDrives": True,
-                    # Specify fields to retrieve
-                    "fields": DRIVE_PERSONAL_SYNC_CHANGES_LIST_FIELDS,
-                }
+        while True:
+            # Prepare changes_list parameters
+            changes_params = {
+                "pageToken": current_page_token,
+                "pageSize": _DRIVE_LIST_PAGE_SIZE,
+                "includeRemoved": True,
+                "restrictToMyDrive": False,
+                "supportsAllDrives": True,
+                "includeItemsFromAllDrives": True,
+                # Specify fields to retrieve
+                "fields": DRIVE_PERSONAL_SYNC_CHANGES_LIST_FIELDS,
+            }
 
-                # Fetch changes
-                self.logger.info(f"📥 Fetching changes page (token: {current_page_token[:20]}...)")
-                await self._get_fresh_datasource()
-                changes_response = await self.drive_data_source.changes_list(**changes_params)
+            # Fetch changes
+            self.logger.info(f"📥 Fetching changes page (token: {current_page_token[:20]}...)")
+            await self._get_fresh_datasource()
+            changes_response = await self.drive_data_source.changes_list(**changes_params)
 
-                self.logger.info(f"changes_response keys: {changes_response.keys()}")
+            self.logger.info(f"changes_response keys: {changes_response.keys()}")
 
-                changes = changes_response.get("changes", [])
+            changes = changes_response.get("changes", [])
 
-                # All non-removed file ids in this changes page. Used to dedupe
-                # against recursively-fetched folder children below: a newly
-                # created subtree reports every node in changes_list, so each
-                # descendant must be skipped during recursion to avoid processing
-                # it twice.
-                changes_ids = {
-                    change["file"]["id"]
-                    for change in changes
-                    if not change.get("removed") and change.get("file") and change["file"].get("id")
-                }
+            # All non-removed file ids in this changes page. Used to dedupe
+            # against recursively-fetched folder children below: a newly
+            # created subtree reports every node in changes_list, so each
+            # descendant must be skipped during recursion to avoid processing
+            # it twice.
+            changes_ids = {
+                change["file"]["id"]
+                for change in changes
+                if not change.get("removed") and change.get("file") and change["file"].get("id")
+            }
 
-                # Extract files from changes
-                files = []
-                for change in changes:
-                    if change.get("changeType", "file") != "file":
-                        continue
-                    is_removed = change.get("removed", False)
-                    file_metadata = change.get("file")
-                    item_drive_id = (file_metadata or {}).get("driveId") or change.get("driveId")
-                    if item_drive_id and item_drive_id in self._member_drive_ids:
-                        continue
-                    file_name = (file_metadata or {}).get("name")
-                    is_trashed = bool(file_metadata and file_metadata.get("trashed"))
+            # Extract files from changes
+            files = []
+            for change in changes:
+                if change.get("changeType", "file") != "file":
+                    continue
+                is_removed = change.get("removed", False)
+                file_metadata = change.get("file")
+                item_drive_id = (file_metadata or {}).get("driveId") or change.get("driveId")
+                if item_drive_id and item_drive_id in self._member_drive_ids:
+                    continue
+                file_name = (file_metadata or {}).get("name")
+                is_trashed = bool(file_metadata and file_metadata.get("trashed"))
 
-                    if is_removed or is_trashed:
-                        # Trashing is treated the same as a permanent delete: Drive
-                        # reports moves to Trash as a normal (removed=False) change
-                        # carrying trashed=true on the file, not as a `removed` change.
-                        file_id = change.get("fileId") or (file_metadata or {}).get("id")
-                        if file_id:
-                            if is_trashed and not is_removed:
-                                self.logger.info("🗑️ Item (%s) is trashed", file_name if file_name else file_id)
-                            if is_removed:
-                                self.logger.info("🗑️ Item (%s) is deleted", file_id)
-                            deleted_update = RecordUpdate(
-                                record=None,
-                                is_new=False,
-                                is_updated=False,
-                                is_deleted=True,
-                                metadata_changed=False,
-                                content_changed=False,
-                                permissions_changed=False,
-                                external_record_id=file_id
-                            )
-                            await self._handle_record_updates(deleted_update)
-                        continue
-
-                    if file_metadata:
-                        if not file_metadata.get("id"):
-                            self.logger.warning(
-                                "Skipping Drive change whose file metadata has no id"
-                            )
-                            continue
-
-                        files.extend(
-                            await self._apply_folder_scope_to_change(
-                                file_metadata, changes_ids
-                            )
+                if is_removed or is_trashed:
+                    # Trashing is treated the same as a permanent delete: Drive
+                    # reports moves to Trash as a normal (removed=False) change
+                    # carrying trashed=true on the file, not as a `removed` change.
+                    file_id = change.get("fileId") or (file_metadata or {}).get("id")
+                    if file_id:
+                        if is_trashed and not is_removed:
+                            self.logger.info("🗑️ Item (%s) is trashed", file_name if file_name else file_id)
+                        if is_removed:
+                            self.logger.info("🗑️ Item (%s) is deleted", file_id)
+                        deleted_update = RecordUpdate(
+                            record=None,
+                            is_new=False,
+                            is_updated=False,
+                            is_deleted=True,
+                            metadata_changed=False,
+                            content_changed=False,
+                            permissions_changed=False,
+                            external_record_id=file_id
                         )
+                        await self._handle_record_updates(deleted_update)
+                    continue
 
-                # Process files using generator (only if there are files)
-                if files:
-                    async for record, perms, update in self._process_drive_items_generator(
-                        files,
-                        user_id,
-                        user_email,
-                        drive_id
-                    ):
-                        if update.is_deleted:
-                            await self._handle_record_updates(update)
-                            continue
-                        elif update.is_updated:
-                            self.logger.info(f"📝 Record updated: {record.record_name}")
-                            await self._handle_record_updates(update)
-                            continue
-                        else:
-                            batch_records.append((record, perms))
-                            total_changes += 1
+                if file_metadata:
+                    if not file_metadata.get("id"):
+                        self.logger.warning(
+                            "Skipping Drive change whose file metadata has no id"
+                        )
+                        continue
 
-                            # Process in batches
-                            if len(batch_records) >= batch_size:
-                                self.logger.info(f"💾 Processing batch of {len(batch_records)} records")
-                                await self.data_entities_processor.on_new_records(batch_records)
-                                batch_records = []
-                                await asyncio.sleep(0)
+                    files.extend(
+                        await self._apply_folder_scope_to_change(
+                            file_metadata, changes_ids
+                        )
+                    )
 
-                # Get next page token
-                next_page_token = changes_response.get("nextPageToken")
-                new_start_page_token = changes_response.get("newStartPageToken")
+            # Process files using generator (only if there are files)
+            if files:
+                async for record, perms, update in self._process_drive_items_generator(
+                    files,
+                    user_id,
+                    user_email,
+                    drive_id
+                ):
+                    if update.is_deleted:
+                        await self._handle_record_updates(update)
+                        continue
+                    elif update.is_updated:
+                        self.logger.info(f"📝 Record updated: {record.record_name}")
+                        await self._handle_record_updates(update)
+                        continue
+                    else:
+                        batch_records.append((record, perms))
+                        total_changes += 1
 
-                if next_page_token:
-                    # More pages to fetch
-                    current_page_token = next_page_token
-                    self.logger.info(f"📄 More pages available, continuing with token: {current_page_token[:20]}...")
-                elif new_start_page_token:
-                    # Sync complete, save the new start token for next sync
-                    current_page_token = new_start_page_token
-                    self.logger.info(f"✅ Sync complete, new start token: {current_page_token[:20]}...")
-                    break
-                else:
-                    self.logger.warning("⚠️ No nextPageToken or newStartPageToken found")
-                    break
+                        # Process in batches
+                        if len(batch_records) >= batch_size:
+                            self.logger.info(f"💾 Processing batch of {len(batch_records)} records")
+                            await self.data_entities_processor.on_new_records(batch_records)
+                            batch_records = []
+                            await asyncio.sleep(0)
 
-            # Process remaining records
-            if batch_records:
-                self.logger.info(f"💾 Processing final batch of {len(batch_records)} records")
-                await self.data_entities_processor.on_new_records(batch_records)
+            # Get next page token
+            next_page_token = changes_response.get("nextPageToken")
+            new_start_page_token = changes_response.get("newStartPageToken")
 
-            stored_point = await self.drive_delta_sync_point.read_sync_point(sync_point_key)
-            if self._sync_ledger.item_failures > failures_before:
-                hold = hold_again(stored_point)
-                if hold is not None:
-                    await self.drive_delta_sync_point.update_sync_point(sync_point_key, hold)
-                    self.logger.warning("Some changes could not be stored; they are read again next run")
-                    return
-                self.logger.error(
-                    f"Some changes failed on {MAX_HELD_RUNS} runs in a row; moving on. They are synced again "
-                    "when the items change next, or by a full sync."
-                )
-            # Update sync point with latest page token
-            if current_page_token and current_page_token != page_token:
-                self.logger.info(f"💾 Updating sync point from {page_token[:20]}... to {current_page_token[:20]}...")
-                await self.drive_delta_sync_point.update_sync_point(
-                    sync_point_key,
-                    {"pageToken": current_page_token, **released(stored_point)}
-                )
-                self.logger.info(f"✅ Incremental sync completed. Processed {total_changes} changes.")
+            if next_page_token:
+                # More pages to fetch
+                current_page_token = next_page_token
+                self.logger.info(f"📄 More pages available, continuing with token: {current_page_token[:20]}...")
+            elif new_start_page_token:
+                # Sync complete, save the new start token for next sync
+                current_page_token = new_start_page_token
+                self.logger.info(f"✅ Sync complete, new start token: {current_page_token[:20]}...")
+                break
             else:
-                self.logger.warning("⚠️ Sync point not updated (token unchanged or invalid)")
+                self.logger.warning("⚠️ No nextPageToken or newStartPageToken found")
+                break
 
-        except Exception as e:
-            self.logger.error(f"❌ Error during incremental sync: {e}", exc_info=True)
-            raise
+        # Process remaining records
+        if batch_records:
+            self.logger.info(f"💾 Processing final batch of {len(batch_records)} records")
+            await self.data_entities_processor.on_new_records(batch_records)
+
+        stored_point = await self.drive_delta_sync_point.read_sync_point(sync_point_key)
+        if self._sync_ledger.item_failures > failures_before:
+            hold = hold_again(stored_point)
+            if hold is not None:
+                await self.drive_delta_sync_point.update_sync_point(sync_point_key, hold)
+                self.logger.warning("Some changes could not be stored; they are read again next run")
+                return
+            self.logger.error(
+                f"Some changes failed on {MAX_HELD_RUNS} runs in a row; moving on. They are synced again "
+                "when the items change next, or by a full sync."
+            )
+        # Update sync point with latest page token
+        if current_page_token and current_page_token != page_token:
+            self.logger.info(f"💾 Updating sync point from {page_token[:20]}... to {current_page_token[:20]}...")
+            await self.drive_delta_sync_point.update_sync_point(
+                sync_point_key,
+                {"pageToken": current_page_token, **released(stored_point)}
+            )
+            self.logger.info(f"✅ Incremental sync completed. Processed {total_changes} changes.")
+        else:
+            self.logger.warning("⚠️ Sync point not updated (token unchanged or invalid)")
 
 
     async def test_connection_and_access(self) -> bool:

@@ -539,85 +539,81 @@ class S3CompatibleBaseConnector(BaseConnector):
             await self._run_full_sync()
 
     async def _run_full_sync(self) -> None:
-        try:
-            self.logger.info(f"Starting {self.connector_name} full sync.")
+        self.logger.info(f"Starting {self.connector_name} full sync.")
 
-            if not self.data_source:
-                raise ConnectionError(f"{self.connector_name} connector is not initialized.")
+        if not self.data_source:
+            raise ConnectionError(f"{self.connector_name} connector is not initialized.")
 
-            self._start_run(full=True)
+        self._start_run(full=True)
 
-            # Reload sync and indexing filters to pick up configuration changes
-            self.sync_filters, self.indexing_filters = await load_connector_filters(
-                self.config_service, self.filter_key, self.connector_id, self.logger
+        # Reload sync and indexing filters to pick up configuration changes
+        self.sync_filters, self.indexing_filters = await load_connector_filters(
+            self.config_service, self.filter_key, self.connector_id, self.logger
+        )
+
+        if self.scope == ConnectorScope.TEAM.value:
+            await self.data_entities_processor.ensure_team_app_edge(
+                self.connector_id
+            )
+        else:
+            creator = await self._creator_or_raise()
+            await self.data_entities_processor.on_new_app_users(self.get_app_users([creator]))
+
+        # Get sync filters
+        sync_filters = self.sync_filters if hasattr(self, 'sync_filters') and self.sync_filters else FilterCollection()
+
+        # Get bucket filter if specified
+        selected_buckets = included_names(sync_filters, "buckets")
+        if not self.bucket_name:
+            await remove_deselected_containers(
+                self.data_entities_processor, self.config_service, self.connector_id, "buckets", sync_filters, self.logger
             )
 
-            if self.scope == ConnectorScope.TEAM.value:
-                await self.data_entities_processor.ensure_team_app_edge(
-                    self.connector_id
-                )
-            else:
-                creator = await self._creator_or_raise()
-                await self.data_entities_processor.on_new_app_users(self.get_app_users([creator]))
+        # List all buckets or use configured bucket
+        buckets_to_sync: list[str] = []
+        list_buckets_payload: list[dict] | None = None
+        if self.bucket_name:
+            buckets_to_sync = [self.bucket_name]
+            self.logger.info(f"Using configured bucket: {self.bucket_name}")
+        elif selected_buckets:
+            buckets_to_sync = selected_buckets
+            self.logger.info(f"Using filtered buckets: {buckets_to_sync}")
+        else:
+            self.logger.info("Listing all buckets...")
+            list_buckets_payload = await self._list_buckets_or_raise()
+            buckets_to_sync = await self._unfiltered_bucket_names(list_buckets_payload, sync_filters)
+            self.logger.info(f"Found {len(buckets_to_sync)} bucket(s) to sync")
 
-            # Get sync filters
-            sync_filters = self.sync_filters if hasattr(self, 'sync_filters') and self.sync_filters else FilterCollection()
-
-            # Get bucket filter if specified
-            selected_buckets = included_names(sync_filters, "buckets")
-            if not self.bucket_name:
-                await remove_deselected_containers(
-                    self.data_entities_processor, self.config_service, self.connector_id, "buckets", sync_filters, self.logger
-                )
-
-            # List all buckets or use configured bucket
-            buckets_to_sync: list[str] = []
-            list_buckets_payload: list[dict] | None = None
-            if self.bucket_name:
-                buckets_to_sync = [self.bucket_name]
-                self.logger.info(f"Using configured bucket: {self.bucket_name}")
-            elif selected_buckets:
-                buckets_to_sync = selected_buckets
-                self.logger.info(f"Using filtered buckets: {buckets_to_sync}")
-            else:
-                self.logger.info("Listing all buckets...")
-                list_buckets_payload = await self._list_buckets_or_raise()
-                buckets_to_sync = await self._unfiltered_bucket_names(list_buckets_payload, sync_filters)
-                self.logger.info(f"Found {len(buckets_to_sync)} bucket(s) to sync")
-
-            target_names = {n for n in buckets_to_sync if n}
-            bucket_creation_ms = _bucket_creation_dates_from_list_buckets(
-                list_buckets_payload, target_names
-            )
-            # Single-bucket or filter mode: reuse ListBuckets to resolve CreationDate
-            if not list_buckets_payload and target_names:
-                try:
-                    extra = await self._list_all_buckets()
-                    if extra.success:
-                        bucket_creation_ms = _bucket_creation_dates_from_list_buckets(
-                            extra.data["Buckets"], target_names
-                        )
-                except Exception as e:
-                    self.logger.warning(
-                        f"Failed to fetch bucket creation dates via list_buckets: {e}"
+        target_names = {n for n in buckets_to_sync if n}
+        bucket_creation_ms = _bucket_creation_dates_from_list_buckets(
+            list_buckets_payload, target_names
+        )
+        # Single-bucket or filter mode: reuse ListBuckets to resolve CreationDate
+        if not list_buckets_payload and target_names:
+            try:
+                extra = await self._list_all_buckets()
+                if extra.success:
+                    bucket_creation_ms = _bucket_creation_dates_from_list_buckets(
+                        extra.data["Buckets"], target_names
                     )
+            except Exception as e:
+                self.logger.warning(
+                    f"Failed to fetch bucket creation dates via list_buckets: {e}"
+                )
 
-            # Fetch and cache regions for all buckets
-            self.logger.info(f"Fetching regions for {len(buckets_to_sync)} bucket(s)...")
-            for bucket_name in buckets_to_sync:
-                if bucket_name:
-                    await self._get_bucket_region(bucket_name)
+        # Fetch and cache regions for all buckets
+        self.logger.info(f"Fetching regions for {len(buckets_to_sync)} bucket(s)...")
+        for bucket_name in buckets_to_sync:
+            if bucket_name:
+                await self._get_bucket_region(bucket_name)
 
-            self._bucket_creation_ms = bucket_creation_ms
-            await self._sync_buckets(buckets_to_sync)
-            await self._report_bucket_problems(
-                [b for b in buckets_to_sync if b], chosen=bool(self.bucket_name or selected_buckets)
-            )
+        self._bucket_creation_ms = bucket_creation_ms
+        await self._sync_buckets(buckets_to_sync)
+        await self._report_bucket_problems(
+            [b for b in buckets_to_sync if b], chosen=bool(self.bucket_name or selected_buckets)
+        )
 
-            self.logger.info(f"{self.connector_name} full sync completed.")
-        except Exception as ex:
-            self.logger.error(f"❌ Error in {self.connector_name} connector run: {ex}", exc_info=True)
-            raise
+        self.logger.info(f"{self.connector_name} full sync completed.")
 
     def _start_run(self, *, full: bool) -> None:
         """Reset what one run collects."""
@@ -2207,52 +2203,48 @@ class S3CompatibleBaseConnector(BaseConnector):
             await self._run_incremental_sync()
 
     async def _run_incremental_sync(self) -> None:
-        try:
-            self.logger.info(f"Starting {self.connector_name} incremental sync.")
+        self.logger.info(f"Starting {self.connector_name} incremental sync.")
 
-            if not self.data_source:
-                raise ConnectionError(f"{self.connector_name} connector is not initialized.")
+        if not self.data_source:
+            raise ConnectionError(f"{self.connector_name} connector is not initialized.")
 
-            # Per run, as in run_sync: a folder removed between runs must be re-created.
-            self._start_run(full=False)
+        # Per run, as in run_sync: a folder removed between runs must be re-created.
+        self._start_run(full=False)
 
-            self.sync_filters, self.indexing_filters = await load_connector_filters(
-                self.config_service, self.filter_key, self.connector_id, self.logger
+        self.sync_filters, self.indexing_filters = await load_connector_filters(
+            self.config_service, self.filter_key, self.connector_id, self.logger
+        )
+
+        sync_filters = self.sync_filters if hasattr(self, 'sync_filters') and self.sync_filters else FilterCollection()
+
+        selected_buckets = included_names(sync_filters, "buckets")
+        if not self.bucket_name:
+            await remove_deselected_containers(
+                self.data_entities_processor, self.config_service, self.connector_id, "buckets", sync_filters, self.logger
             )
 
-            sync_filters = self.sync_filters if hasattr(self, 'sync_filters') and self.sync_filters else FilterCollection()
+        buckets_to_sync = []
+        if self.bucket_name:
+            buckets_to_sync = [self.bucket_name]
+            self.logger.info(f"Using configured bucket: {self.bucket_name}")
+        elif selected_buckets:
+            buckets_to_sync = selected_buckets
+            self.logger.info(f"Using filtered buckets: {buckets_to_sync}")
+        else:
+            buckets_to_sync = await self._unfiltered_bucket_names(await self._list_buckets_or_raise(), sync_filters)
 
-            selected_buckets = included_names(sync_filters, "buckets")
-            if not self.bucket_name:
-                await remove_deselected_containers(
-                    self.data_entities_processor, self.config_service, self.connector_id, "buckets", sync_filters, self.logger
-                )
+        if not buckets_to_sync:
+            self.logger.warning("No buckets to sync")
+            return
 
-            buckets_to_sync = []
-            if self.bucket_name:
-                buckets_to_sync = [self.bucket_name]
-                self.logger.info(f"Using configured bucket: {self.bucket_name}")
-            elif selected_buckets:
-                buckets_to_sync = selected_buckets
-                self.logger.info(f"Using filtered buckets: {buckets_to_sync}")
-            else:
-                buckets_to_sync = await self._unfiltered_bucket_names(await self._list_buckets_or_raise(), sync_filters)
+        self.logger.info(f"Fetching regions for {len(buckets_to_sync)} bucket(s)...")
+        for bucket_name in buckets_to_sync:
+            if bucket_name:
+                await self._get_bucket_region(bucket_name)
 
-            if not buckets_to_sync:
-                self.logger.warning("No buckets to sync")
-                return
+        await self._sync_buckets(buckets_to_sync)
+        await self._report_bucket_problems(
+            [b for b in buckets_to_sync if b], chosen=bool(self.bucket_name or selected_buckets)
+        )
 
-            self.logger.info(f"Fetching regions for {len(buckets_to_sync)} bucket(s)...")
-            for bucket_name in buckets_to_sync:
-                if bucket_name:
-                    await self._get_bucket_region(bucket_name)
-
-            await self._sync_buckets(buckets_to_sync)
-            await self._report_bucket_problems(
-                [b for b in buckets_to_sync if b], chosen=bool(self.bucket_name or selected_buckets)
-            )
-
-            self.logger.info(f"{self.connector_name} incremental sync completed.")
-        except Exception as ex:
-            self.logger.error(f"❌ Error in {self.connector_name} incremental sync: {ex}", exc_info=True)
-            raise
+        self.logger.info(f"{self.connector_name} incremental sync completed.")

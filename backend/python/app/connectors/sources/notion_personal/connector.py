@@ -251,54 +251,49 @@ class NotionPersonalConnector(NotionConnector):
         ``NotionConnector.run_sync`` wraps this: a 401 refreshes the token once and retries, and
         a failure is notified.
         """
-        try:
-            org_id = self.data_entities_processor.org_id
-            self.logger.info(f"🚀 Starting Notion Personal sync for org: {org_id}")
-            self._sync_incomplete = False
-            self._failed_pages = set()
+        org_id = self.data_entities_processor.org_id
+        self.logger.info(f"🚀 Starting Notion Personal sync for org: {org_id}")
+        self._sync_incomplete = False
+        self._failed_pages = set()
 
-            datasource = await self._get_fresh_datasource()
-            await self._assert_required_capabilities(datasource)
+        datasource = await self._get_fresh_datasource()
+        await self._assert_required_capabilities(datasource)
 
-            self.sync_filters, self.indexing_filters = await load_connector_filters(
-                self.config_service, "notionpersonal", self.connector_id, self.logger
+        self.sync_filters, self.indexing_filters = await load_connector_filters(
+            self.config_service, "notionpersonal", self.connector_id, self.logger
+        )
+
+        # Force a fresh ConnectorGroup upsert each run so re-runs after the
+        # creator email is rotated pick up the new identity instead of
+        # reusing a stale cached permission.
+        self._connector_group_permission = None
+
+        if not self.creator_email:
+            await self._load_creator_email()
+
+        if not self.creator_email:
+            self.logger.warning(
+                "Notion Personal connector %s: no creator email — "
+                "records will sync without user permissions",
+                self.connector_id,
             )
+        else:
+            # Materialize the group + creator membership edge before any
+            # record-group write, so the GROUP-permission lookup in
+            # on_new_record_groups resolves on the first write instead of
+            # silently dropping the permission.
+            await self.ensure_creator_user_app_relation()
 
-            # Force a fresh ConnectorGroup upsert each run so re-runs after the
-            # creator email is rotated pick up the new identity instead of
-            # reusing a stale cached permission.
-            self._connector_group_permission = None
+        await self._sync_users()
+        await self._sync_objects_by_type("data_source")
+        await self._sync_objects_by_type("page")
 
-            if not self.creator_email:
-                await self._load_creator_email()
+        # Inherited from NotionConnector: reconciliation with what the token can read (pages
+        # unshared during authorization are removed), the placeholder sweep and the leftover
+        # database pass.
+        await self._finish_sync()
 
-            if not self.creator_email:
-                self.logger.warning(
-                    "Notion Personal connector %s: no creator email — "
-                    "records will sync without user permissions",
-                    self.connector_id,
-                )
-            else:
-                # Materialize the group + creator membership edge before any
-                # record-group write, so the GROUP-permission lookup in
-                # on_new_record_groups resolves on the first write instead of
-                # silently dropping the permission.
-                await self.ensure_creator_user_app_relation()
-
-            await self._sync_users()
-            await self._sync_objects_by_type("data_source")
-            await self._sync_objects_by_type("page")
-
-            # Inherited from NotionConnector: reconciliation with what the token can read (pages
-            # unshared during authorization are removed), the placeholder sweep and the leftover
-            # database pass.
-            await self._finish_sync()
-
-            self.logger.info("✅ Notion Personal sync completed successfully")
-
-        except Exception as e:
-            self.logger.error(f"❌ Notion Personal sync failed: {e}", exc_info=True)
-            raise
+        self.logger.info("✅ Notion Personal sync completed successfully")
 
     @classmethod
     async def create_connector(

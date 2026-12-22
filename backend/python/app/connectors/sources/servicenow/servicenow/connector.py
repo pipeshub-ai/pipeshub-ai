@@ -1487,81 +1487,72 @@ class ServiceNowConnector(ServiceNowPermissionsMixin, BaseConnector):
         """
         self._user_listing = None
         await self.drop_authenticator_link_if_listed()
-        try:
-            self._app_users = None  # user listing is read once per run, after the user sync
-            self._unusable_user_ids, self._lock_unread_ids = set(), set()
-            self._email_by_source_id = None
-            # A knowledge base with no user criteria may be open to every user (see _kb_criteria).
-            self._criteria_rows = {_EVERYONE: TableAPIRecord(sys_id=_EVERYONE, active="true")}
-            self._kb_criteria_cache, self._kb_contributor_cache, self._criteria_users = {}, {}, {}
-            self._kb_mtom, self._has_role_users_cache, self._guest_cache = None, None, None
-            self._groups, self._group_members = {}, {}
-            self._held, self._role_names = {}, None
-            self._admin_source_ids = None
-            self._kb_owner_cache = {}
-            self._sync_read_incomplete = False
-            self._live_kb_ids, self._kbs_back_in_scope, self._category_ids = None, set(), None
-            self._scopes_to_store, self._categories_gone = {}, False
-            self._category_filter = None
-            org_id = self.data_entities_processor.org_id
-            self.logger.info(f"🚀 Starting ServiceNow KB sync for org: {org_id}")
+        self._app_users = None  # user listing is read once per run, after the user sync
+        self._unusable_user_ids, self._lock_unread_ids = set(), set()
+        self._email_by_source_id = None
+        # A knowledge base with no user criteria may be open to every user (see _kb_criteria).
+        self._criteria_rows = {_EVERYONE: TableAPIRecord(sys_id=_EVERYONE, active="true")}
+        self._kb_criteria_cache, self._kb_contributor_cache, self._criteria_users = {}, {}, {}
+        self._kb_mtom, self._has_role_users_cache, self._guest_cache = None, None, None
+        self._groups, self._group_members = {}, {}
+        self._held, self._role_names = {}, None
+        self._admin_source_ids = None
+        self._kb_owner_cache = {}
+        self._sync_read_incomplete = False
+        self._live_kb_ids, self._kbs_back_in_scope, self._category_ids = None, set(), None
+        self._scopes_to_store, self._categories_gone = {}, False
+        self._category_filter = None
+        org_id = self.data_entities_processor.org_id
+        self.logger.info(f"🚀 Starting ServiceNow KB sync for org: {org_id}")
 
-            # Ensure client is initialized
-            if not self.servicenow_client:
-                raise Exception("ServiceNow client not initialized. Call init() first.")
+        # Ensure client is initialized
+        if not self.servicenow_client:
+            raise Exception("ServiceNow client not initialized. Call init() first.")
 
-            # Before anything is written: a run with the wrong scope would write, then remove, the wrong things.
-            await self._load_filters()
+        # Before anything is written: a run with the wrong scope would write, then remove, the wrong things.
+        await self._load_filters()
 
-            access = await self._read_access_state()
-            # No table behind access changed since the last pass, and none is due: memberships,
-            # roles, organizational members and knowledge base grants are as stored.
-            quiet = not access[1]
+        access = await self._read_access_state()
+        # No table behind access changed since the last pass, and none is due: memberships,
+        # roles, organizational members and knowledge base grants are as stored.
+        quiet = not access[1]
 
-            # Step 1: Sync users and groups globally
-            self.logger.info("Step 1/5: Syncing users and groups...")
-            if quiet:
-                self.logger.info("Access is unchanged: reading user and organizational entity changes only")
-                await self._sync_organizational_entities()
-                async with self.removing_listed_authenticator_link_on_failure():
-                    await self._sync_users()
-                await self._register_after_user_sync()
-                self._groups = {g.sys_id: g for g in await self._fetch_all_groups()}
-            else:
-                await self._sync_users_and_groups()
+        # Step 1: Sync users and groups globally
+        self.logger.info("Step 1/5: Syncing users and groups...")
+        if quiet:
+            self.logger.info("Access is unchanged: reading user and organizational entity changes only")
+            await self._sync_organizational_entities()
+            async with self.removing_listed_authenticator_link_on_failure():
+                await self._sync_users()
+            await self._register_after_user_sync()
+            self._groups = {g.sys_id: g for g in await self._fetch_all_groups()}
+        else:
+            await self._sync_users_and_groups()
 
-            # Step 2: Get admin users from ServiceNow
-            self.logger.info("Step 2/5: Fetching admin users from ServiceNow...")
-            # The article grants need the same set (_kb_privileged_users): read once per run. On a
-            # quiet run the role assignments did not change, so the admins of the last listing hold.
-            stored = (await self.user_sync_point.read_sync_point(ServiceNowSyncPointKeys.ADMINS) or {}) if quiet else {}
-            self._admin_source_ids = set(stored[ServiceNowDictKeys.GRANTED]) if ServiceNowDictKeys.GRANTED in stored \
-                else await self._get_admin_users()
-            if not self._admin_source_ids:
-                self.logger.warning("No admin users found, proceeding without explicit admin permissions")
-            self.logger.info(f"✅ Found {len(self._admin_source_ids)} admin users")
+        # Step 2: Get admin users from ServiceNow
+        self.logger.info("Step 2/5: Fetching admin users from ServiceNow...")
+        # The article grants need the same set (_kb_privileged_users): read once per run. On a
+        # quiet run the role assignments did not change, so the admins of the last listing hold.
+        stored = (await self.user_sync_point.read_sync_point(ServiceNowSyncPointKeys.ADMINS) or {}) if quiet else {}
+        self._admin_source_ids = set(stored[ServiceNowDictKeys.GRANTED]) if ServiceNowDictKeys.GRANTED in stored \
+            else await self._get_admin_users()
+        if not self._admin_source_ids:
+            self.logger.warning("No admin users found, proceeding without explicit admin permissions")
+        self.logger.info(f"✅ Found {len(self._admin_source_ids)} admin users")
 
-            # Step 3: Knowledge Bases
-            self.logger.info("Step 3/5: Syncing Knowledge Bases...")
-            await self._sync_knowledge_bases(self._admin_source_ids, grants=not quiet)
+        # Step 3: Knowledge Bases
+        self.logger.info("Step 3/5: Syncing Knowledge Bases...")
+        await self._sync_knowledge_bases(self._admin_source_ids, grants=not quiet)
 
-            # Step 4: Categories
-            self.logger.info("Step 4/5: Syncing Categories...")
-            await self._sync_categories()
+        # Step 4: Categories
+        self.logger.info("Step 4/5: Syncing Categories...")
+        await self._sync_categories()
 
-            # Step 5: Articles & Attachments
-            self.logger.info("Step 5/5: Syncing Articles & Attachments...")
-            await self._sync_articles(access)
+        # Step 5: Articles & Attachments
+        self.logger.info("Step 5/5: Syncing Articles & Attachments...")
+        await self._sync_articles(access)
 
-            self.logger.info("🎉 ServiceNow KB sync completed successfully")
-
-        except (ServiceNowRateLimited, ServiceNowAuthError, ServiceNowAccessError) as e:
-            # Expected stops, reported to the user (see run_sync): no traceback.
-            self.logger.error(f"❌ Sync stopped: {e}")
-            raise
-        except Exception as e:
-            self.logger.error(f"❌ Error during sync: {e}", exc_info=True)
-            raise
+        self.logger.info("🎉 ServiceNow KB sync completed successfully")
 
     async def run_incremental_sync(self) -> None:
         """Runs the same sync as run_sync: each step reads from its checkpoint (sys_updated_on)."""

@@ -1415,8 +1415,14 @@ async def run_sync_task(
             seconds=time.monotonic() - start, stats=run_stats, error=error,
         )
         # The run's one failure line; the task manager then logs the same exception at DEBUG.
+        cancelled_while_ending = False
         if error is not None:
-            level = await _incomplete_sync_level(graph_provider, logger, connector_id, error)
+            try:
+                level = await _incomplete_sync_level(graph_provider, logger, connector_id, error)
+            except asyncio.CancelledError:
+                # A cancel here must not skip the finalizer below (the coordinator's slot, the lease, the IDLE write):
+                # log at the class's own level and pass the cancel on once the cleanup has run.
+                level, cancelled_while_ending = None, True
             error_class.log_failure(logger, "sync_run.end", error, level=level, reason=stop_cause, **end_fields)
         elif outcome is SyncRunOutcome.STOPPED:
             log_event(
@@ -1500,3 +1506,5 @@ async def run_sync_task(
         finally:
             # After the cleanup task copied the context, so its lines keep the run's fields.
             reset_log_fields(fields_token)
+        if cancelled_while_ending:
+            raise asyncio.CancelledError

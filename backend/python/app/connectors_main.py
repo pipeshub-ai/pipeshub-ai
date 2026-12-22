@@ -1403,7 +1403,8 @@ async def start_kafka_consumers(app_container: ConnectorAppContainer, graph_prov
         try:
             await start_code_graph_consumer()
         except Exception as e:
-            logger.error(f"❌ Code graph consumer failed to start: {e}", exc_info=True)
+            # Attempt 1 of the retry below, which writes the one ERROR if the outage lasts.
+            logger.warning(f"Code graph consumer failed to start: {e}", exc_info=True)
             _start_retrying("code_graph", start_code_graph_consumer, logger, e)
 
         logger.info(f"✅ All {len(consumers)} consumers started successfully")
@@ -1889,7 +1890,8 @@ async def lifespan(app: FastAPI) -> AsyncGenerator[None, None]:
         try:
             await start_reconciler()
         except Exception as e:
-            logger.error(f"❌ Failed to start code edge build reconciler: {str(e)}", exc_info=True)
+            # Attempt 1 of the retry below, which writes the one ERROR if the outage lasts.
+            logger.warning(f"Failed to start code edge build reconciler: {e}", exc_info=True)
             _start_retrying("code_edge_reconciler", start_reconciler, logger, e)
 
         # Last: a large install takes a while, and lookups fall back meanwhile.

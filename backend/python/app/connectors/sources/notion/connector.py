@@ -152,6 +152,7 @@ from app.connectors.sources.notion.per_user import (
 )
 from app.ee.permission_sync.notion_per_user import NotionPerUserPermissionsMixin, user_grant
 from app.sources.external.notion.notion import NotionDataSource
+from app.utils import error_class
 from app.utils.concurrency import gather_with_concurrency
 from app.utils.credential_refresh_log import EVENT_CHECK_FAILED, log_refresh_failure
 from app.utils.encryption.encryption_service import SecretUnavailable
@@ -845,49 +846,44 @@ class NotionConnector(NotionPerUserPermissionsMixin, BaseConnector):
         Note: Search API returns ALL pages/data_sources regardless of hierarchy.
         Parent relationships are preserved in the response data.
         """
-        try:
-            org_id = self.data_entities_processor.org_id
-            self.logger.info(f"🚀 Starting Notion sync for org: {org_id}")
-            self._sync_incomplete = False
-            self._failed_pages = set()
-            self._user_listing = None
-            await self.drop_authenticator_link_if_listed()
+        org_id = self.data_entities_processor.org_id
+        self.logger.info(f"🚀 Starting Notion sync for org: {org_id}")
+        self._sync_incomplete = False
+        self._failed_pages = set()
+        self._user_listing = None
+        await self.drop_authenticator_link_if_listed()
 
-            if await self._load_access_mode():
-                await self._run_per_user_sync()
-                return
+        if await self._load_access_mode():
+            await self._run_per_user_sync()
+            return
 
-            datasource = await self._get_fresh_datasource()
-            await self._assert_required_capabilities(datasource)
-            # The token's own workspace, every run: a token swapped for one from another
-            # workspace must not keep writing under the old workspace group.
-            await self._ensure_workspace_from_bot(refresh=True)
-            if self.workspace_id:
-                await self._create_workspace_record_group()
+        datasource = await self._get_fresh_datasource()
+        await self._assert_required_capabilities(datasource)
+        # The token's own workspace, every run: a token swapped for one from another
+        # workspace must not keep writing under the old workspace group.
+        await self._ensure_workspace_from_bot(refresh=True)
+        if self.workspace_id:
+            await self._create_workspace_record_group()
 
-            # Load filters
-            self.sync_filters, self.indexing_filters = await load_connector_filters(
-                self.config_service, "notion", self.connector_id, self.logger
-            )
+        # Load filters
+        self.sync_filters, self.indexing_filters = await load_connector_filters(
+            self.config_service, "notion", self.connector_id, self.logger
+        )
 
-            # Step 1: Sync users
-            async with self.removing_listed_authenticator_link_on_failure():
-                await self._sync_users()
-            await self._register_authenticated_identity(datasource)
+        # Step 1: Sync users
+        async with self.removing_listed_authenticator_link_on_failure():
+            await self._sync_users()
+        await self._register_authenticated_identity(datasource)
 
-            # Step 2: Sync all data sources (Search API returns all, regardless of hierarchy)
-            await self._sync_objects_by_type("data_source")
+        # Step 2: Sync all data sources (Search API returns all, regardless of hierarchy)
+        await self._sync_objects_by_type("data_source")
 
-            # Step 3: Sync all pages (Search API returns all, regardless of hierarchy)
-            # along with all page attachments and comments
-            await self._sync_objects_by_type("page")
+        # Step 3: Sync all pages (Search API returns all, regardless of hierarchy)
+        # along with all page attachments and comments
+        await self._sync_objects_by_type("page")
 
-            await self._finish_sync()
-            self.logger.info("✅ Notion sync completed successfully")
-
-        except Exception as e:
-            self.logger.error(f"❌ Error during Notion sync: {e}", exc_info=True)
-            raise
+        await self._finish_sync()
+        self.logger.info("✅ Notion sync completed successfully")
 
     async def _finish_sync(self) -> None:
         """The passes after the record walks. Deliberately outside the raising path: a failure
@@ -3458,10 +3454,10 @@ class NotionConnector(NotionPerUserPermissionsMixin, BaseConnector):
                     },
                 ))
         except Exception as error:
-            self.logger.warning(
-                f"Failed to fetch attachments or comments for page {obj_id}: {error}. "
-                "Not saving it this run; it is read again next sync."
-            )
+            # to_stream_error replaces the text with a user-facing one: log what Notion (or our code) raised. Notion's
+            # refusals and outages are WARNINGs; a bug of ours is an ERROR with its stack. Read again next sync.
+            cause = error.__cause__ if isinstance(error, HTTPException) and error.__cause__ is not None else error
+            error_class.log_failure(self.logger, "notion.page_files_failed", cause, page_id=obj_id)
             self._failed_pages.add(obj_id)
             return []
 

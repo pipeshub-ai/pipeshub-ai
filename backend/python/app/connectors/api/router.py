@@ -2388,6 +2388,10 @@ async def download_file(
 
         # Verify file_id matches the token
         if payload.record_id != record_id:
+            logger.error(
+                f"""Token does not match requested file: {
+                         payload.record_id} != {record_id}"""
+            )
             raise HTTPException(
                 status_code=HttpStatusCode.UNAUTHORIZED.value, detail="Token does not match requested file"
             )
@@ -9899,7 +9903,8 @@ async def _build_and_store_connector(
 
         if not is_initialized:
             error_msg = "Failed to initialize connector. Please check your credentials and configuration."
-            logger.error(f"❌ {error_msg}")
+            # The connector logged why; a refused setup is the customer's to fix.
+            logger.warning(f"{error_msg} connector_id={connector_id}")
             # Cleanup on failure
             with contextlib.suppress(Exception):
                 await dispose_connector(connector)
@@ -9914,7 +9919,8 @@ async def _build_and_store_connector(
             connection_ok = await connector.test_connection_and_access()
             if not connection_ok:
                 error_msg = "Connection test failed. Please verify your credentials have proper access."
-                logger.error(f"❌ {error_msg}")
+                # The connector logged why; a refused setup is the customer's to fix.
+                logger.warning(f"{error_msg} connector_id={connector_id}")
                 # Cleanup on failure
                 with contextlib.suppress(Exception):
                     await dispose_connector(connector)

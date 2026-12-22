@@ -408,8 +408,10 @@ when the call site passes it, and is `unavailable` when the call site says the s
 or `internal` once a part failed in our own code or was given a reason with neither. Only
 `internal` is an ERROR. SharePoint's `SyncHealth` does this.
 A connector's own "incomplete" error (a type whose name contains `Incomplete`, such as `IncompleteSyncError`), when it
-did not stamp a class, is a WARNING until the third failed run in a row (`MAIL_AFTER_FAILED_SYNCS`, when the owner is
-mailed), then an ERROR. If the count cannot be read, it is an ERROR.
+did not stamp a class and its class would otherwise be an ERROR, is a WARNING until the third failed run in a row
+(`MAIL_AFTER_FAILED_SYNCS`, when the owner is mailed), then an ERROR. If the count cannot be read, it is an ERROR. One
+whose class is already below ERROR (an unstamped timeout, say) keeps that level however many runs fail. `task.failed`
+for the same exception is DEBUG at either level.
 
 Counts on `sync_run.end`, each left out when 0. Unlike `agent_turn.end`, which prints its zero counts, a sync line stays
 short: a count that is absent is 0.
