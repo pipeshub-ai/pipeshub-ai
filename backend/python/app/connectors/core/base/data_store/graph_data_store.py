@@ -251,6 +251,15 @@ def will_retry(instance: object, exception: Exception) -> bool:
     )
 
 
+def _retry_reports_conflict(exception: Exception) -> bool:
+    """Whether the retry_on_deadlock call this runs in reports this conflict itself. Only a Neo4j
+    deadlock or lock timeout with an attempt left: the decorator retries that one whatever it
+    decorates, and warns for each retry, so the transaction's own "hit a write conflict" line is
+    INFO. Every other conflict (no retried call around it, its last attempt, or one the decorator
+    retries only for some stores) keeps that line at WARNING."""
+    return not _ON_LAST_ATTEMPT.get() and _is_deadlock_error(exception)
+
+
 def retry_on_deadlock(max_retries: int = _RETRY_ATTEMPTS, *, timeout_attempts: int = _TIMEOUT_ATTEMPTS):
     """
     Decorator that retries an async function on deadlocks and write conflicts,
@@ -2003,7 +2012,9 @@ class GraphDataStore(DataStoreProvider):
                 # Whoever opened this decides what it means: a taken handle is retried or answered.
                 self.logger.info("Transaction hit a unique constraint, rolling back")
             elif isinstance(e, Exception) and self.graph_provider.is_write_conflict(e):
-                self.logger.warning("Transaction hit a write conflict, rolling back: %s", _error_kind(e))
+                # INFO when the retried call around this block warns for the retry itself; WARNING otherwise.
+                log = self.logger.info if _retry_reports_conflict(e) else self.logger.warning
+                log("Transaction hit a write conflict, rolling back: %s", _error_kind(e))
             elif isinstance(e, Exception):
                 self.logger.error(f"❌ Transaction error, rolling back: {str(e)}")
             else:
