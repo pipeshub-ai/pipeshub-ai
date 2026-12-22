@@ -25923,7 +25923,6 @@
    "status": "built",
    "unmatchedTestGlobs": [
     "integration-tests/harness/fault/release_tree.py",
-    "backend/python/tests/unit/harness/__init__.py",
     "backend/python/tests/unit/harness/e2e_isolation.py",
     "deployment/e2e/compat_upgrade_check.py"
    ],

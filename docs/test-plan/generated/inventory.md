@@ -90,7 +90,7 @@ Globs in the component map that match nothing. A test glob here names a planned 
 - **LEG**: tests []; source ['integration-tests/perf/legacy_assembly_bench.py']
 - **OBS**: tests ['backend/nodejs/apps/tests/modules/agent-harness/c411-worker-settings.test.ts']; source []
 - **FEA**: tests []; source ['frontend/app/(main)/agents/agent-builder/agent-dry-run.ts', 'frontend/app/(main)/agents/agent-builder/components/agent-dry-run.tsx']
-- **DEP**: tests ['integration-tests/harness/fault/release_tree.py', 'backend/python/tests/unit/harness/__init__.py', 'backend/python/tests/unit/harness/e2e_isolation.py', 'deployment/e2e/compat_upgrade_check.py']; source []
+- **DEP**: tests ['integration-tests/harness/fault/release_tree.py', 'backend/python/tests/unit/harness/e2e_isolation.py', 'deployment/e2e/compat_upgrade_check.py']; source []
 - **KIT**: tests ['backend/python/tests/unit/harness/testinfra/__init__.py', 'backend/python/tests/unit/harness/sandbox_broker/sbxleak_inner.py', 'backend/nodejs/apps/tests/modules/agent-harness/support/without.ts']; source ['integration-tests/perf/bench_harness.py', 'integration-tests/perf/harness_rig.py', 'integration-tests/perf/harness_profiles.py', 'integration-tests/perf/slo_gates.py', 'integration-tests/perf/commit_cpu.py']
 - **INB**: tests ['backend/nodejs/apps/tests/modules/agent-harness/support/fake-notifications.ts']; source ['backend/db/versions/harness/0011_inbox.*']
 - **AGB**: tests []; source ['docs/agent-harness-v2/adr/ADR-AGB-01-agents-built-by-asking.md']

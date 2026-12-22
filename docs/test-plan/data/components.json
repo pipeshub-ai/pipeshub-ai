@@ -3581,7 +3581,6 @@
         "integration-tests/harness/fault/test_cpd10_pin_skew.py",
         "integration-tests/harness/fault/release_tree.py",
         "integration-tests/harness/e2e/**",
-        "backend/python/tests/unit/harness/__init__.py",
         "backend/python/tests/unit/harness/e2e_isolation.py",
         "backend/python/tests/unit/harness/test_qa6_runner.py",
         "backend/python/tests/unit/harness/test_e2e_runner_does_not_shadow_scripts.py",
