@@ -203,10 +203,12 @@ def test_sn8_the_note_is_a_function_of_the_slot_and_its_hash_follows_what_it_hol
 
 
 async def test_sn9_the_resolver_serves_only_what_the_run_is_still_given_and_its_header() -> None:
-    source = InMemoryMemorySource([PREF])
+    source = InMemoryMemorySource([PREF, TEAM])
     resolver = MemoryNoteResolver(source, log=LOG)
     got = await resolver.resolve([HEADER_REF, memory_ref("mem_pref"), memory_ref("mem_other"), "unrelated"])
+    # TEAM is still given to the run, but this note did not ask for it.
     assert got == {HEADER_REF: HEADER, memory_ref("mem_pref"): ENTRY_PREF}
+    assert await resolver.resolve([memory_ref("mem_team")]) == {memory_ref("mem_team"): ENTRY_TEAM}
 
 
 async def test_sn10_on_the_shaped_path_a_store_that_cannot_answer_renders_unavailable_and_logs_no_text(
@@ -241,3 +243,12 @@ async def test_sn11_an_older_worker_s_slot_with_text_is_still_the_tail_s_first_p
     bands = await host.bands(ModelCall(messages=[], slots={MEMORY_SLOT: old_slot}), 1, state)  # type: ignore[arg-type]
     assert bands.tail[0] == "Remembered: answers in German."
     assert bands.resolved_notes == ()
+
+
+def test_sn12_a_memory_whose_id_could_not_be_a_reference_is_left_out_of_the_note_and_the_entries() -> None:
+    """The ``context.noted`` contract refuses a reference outside ``Id``: such a memory would drop the whole note."""
+    odd = RecalledMemory("mem/with/slashes", "user", "fact", "Odd id.", {})
+    slot = MemoryRecallStep.slot_for([PREF, odd])
+    note = standing_note(slot)
+    assert note is not None and note.refs == (HEADER_REF, memory_ref("mem_pref"))
+    assert [e["memoryId"] for e in slot["entries"]] == ["mem_pref"]  # type: ignore[index, union-attr]
