@@ -16,9 +16,8 @@ class ContextSearch(KeyedProvider):
     name = "Context.dev"
 
     def __init__(self, configuration: dict[str, Any], http: httpx.AsyncClient) -> None:
-        key = configuration.get("apiKey")
-        valid = isinstance(key, str) and "${" not in key and "<MISSING:" not in key
-        super().__init__({"apiKey": key.strip() if valid else ""}, http)
+        key = text(configuration.get("apiKey"))
+        super().__init__({"apiKey": "" if "${" in key or "<MISSING:" in key else key}, http)
 
     async def search(self, query: str, deadline: Deadline) -> list[WebResult]:
         key = self.api_key()
