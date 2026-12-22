@@ -1,6 +1,7 @@
 import { expect } from 'chai';
 import fs from 'fs';
 import path from 'path';
+import { EXTRA_UNENCRYPTED_KEYS } from '../../../src/edition';
 import {
   InvalidConfigKey,
   SECRET_KEY_REGISTRY,
@@ -14,6 +15,10 @@ import {
  * One classifier: Node decides plain / secret / legacy-plaintext exactly as Python does, from the shared registry. The
  * cases file lists every key the stack writes; Python runs the same file (tests/unit/config/test_secret_key_classification.py).
  */
+/** The class this build gives a key: the shared case's, except a key it adds as plain through its extension point. */
+const builtClass = (key: string, sharedClass: string): string =>
+  EXTRA_UNENCRYPTED_KEYS.includes(unscopedPath(key)) ? 'plain' : sharedClass;
+
 describe('secret key classification (shared cases)', () => {
   const config = path.resolve(__dirname, '../../../../../config');
   const cases: { key: string; class: string }[] = JSON.parse(
@@ -21,9 +26,9 @@ describe('secret key classification (shared cases)', () => {
   ).cases;
 
   it('gives every written key the shared class', () => {
-    const wrong = cases.filter((c) => classify(c.key) !== c.class);
+    const wrong = cases.filter((c) => classify(c.key) !== builtClass(c.key, c.class));
     expect(wrong.map((c) => `${c.key}: ${classify(c.key)} != ${c.class}`)).to.deep.equal([]);
-    for (const c of cases) expect(isSecretBearing(c.key), c.key).to.equal(c.class !== 'plain');
+    for (const c of cases) expect(isSecretBearing(c.key), c.key).to.equal(builtClass(c.key, c.class) !== 'plain');
   });
 
   it('judges an org-scoped key by its unscoped path', () => {
@@ -40,7 +45,7 @@ describe('secret key classification (shared cases)', () => {
       fs.readFileSync(path.join(config, 'secret_key_classification_fuzz.json'), 'utf8'),
     ).cases;
     expect(fuzz.length).to.be.greaterThan(2000);
-    const wrong = fuzz.filter((c) => classify(c.key) !== c.class);
+    const wrong = fuzz.filter((c) => classify(c.key) !== builtClass(c.key, c.class));
     expect(wrong.map((c) => `${JSON.stringify(c.key)}: ${classify(c.key)} != ${c.class}`)).to.deep.equal([]);
   });
 

@@ -18,10 +18,18 @@ from app.config.secret_keys import (
     is_unencrypted_key,
     unscoped_path,
 )
+from app.edition import extra_unencrypted_keys
 
 BACKEND = Path(__file__).resolve().parents[4]
 REPO = BACKEND.parent
 CASES = json.loads((BACKEND / "config" / "secret_key_classification_cases.json").read_text())["cases"]
+EXTRA_PLAIN = frozenset(extra_unencrypted_keys())
+
+
+def built_class(key: str, shared_class: str) -> str:
+    """The class this build gives ``key``: the shared one (the cases follow the shared registry alone, checked by the
+    reference rule below), except for a key this build adds as plain through its extension point."""
+    return "plain" if unscoped_path(key) in EXTRA_PLAIN else shared_class
 
 
 def _generator() -> ModuleType:
@@ -33,9 +41,10 @@ def _generator() -> ModuleType:
 
 @pytest.mark.parametrize("case", CASES, ids=[c["key"] for c in CASES])
 def test_every_written_key_gets_the_shared_class(case: dict) -> None:
-    assert classify(case["key"]) == case["class"]
-    assert is_secret_bearing(case["key"]) == (case["class"] != "plain")
-    assert is_unencrypted_key(case["key"]) == (case["class"] == "plain")
+    expected = built_class(case["key"], case["class"])
+    assert classify(case["key"]) == expected
+    assert is_secret_bearing(case["key"]) == (expected != "plain")
+    assert is_unencrypted_key(case["key"]) == (expected == "plain")
 
 
 def test_an_org_scoped_key_is_judged_by_its_unscoped_path() -> None:
@@ -97,7 +106,7 @@ def test_the_fuzz_vectors_get_the_shared_class_and_are_current() -> None:
     fuzz_path = BACKEND / "config" / "secret_key_classification_fuzz.json"
     assert fuzz_path.read_text() == generator.fuzz_file(REGISTRY), "run scripts/gen_secret_key_registry.py"
     wrong = [(c["key"], classify(c["key"]), c["class"]) for c in json.loads(fuzz_path.read_text())["cases"]
-             if classify(c["key"]) != c["class"]]
+             if classify(c["key"]) != built_class(c["key"], c["class"])]
     assert wrong == []
 
 
