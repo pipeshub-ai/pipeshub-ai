@@ -1,5 +1,6 @@
 'use client';
 
+import { GettingStartedCard } from '@/app/(main)/components/getting-started/getting-started-card';
 import React, { useState, useMemo, useCallback } from 'react';
 import { useRouter } from 'next/navigation';
 import { Flex, Box, Text, TextField } from '@radix-ui/themes';
@@ -495,7 +496,9 @@ function KBSidebarContent({
     <SidebarBase
       header={<SidebarBackHeader title={headerTitle} onBack={onBack} actions={<SidebarHeaderActions />} />}
       footer={
-        !isCollectionsMode && !isMobile && moreConnectors.length > 0 ? (
+        <>
+        <GettingStartedCard />
+        {!isCollectionsMode && !isMobile && moreConnectors.length > 0 ? (
           <ConnectMoreApps
             connectors={moreConnectors}
             connectorsHref={buildConnectorsUrl(isAdmin)}
@@ -505,7 +508,8 @@ function KBSidebarContent({
               router.push(buildConnectorsUrl(isAdmin, connectorTypeParam))
             }
           />
-        ) : undefined
+        ) : null}
+        </>
       }
       footerHeight="auto"
       secondaryPanel={buildSecondaryPanel()}

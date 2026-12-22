@@ -13,9 +13,10 @@ describe('Labs Beta badge', () => {
     }
   });
 
-  it('marks compare models, the prompt library and skills as beta', () => {
-    for (const key of ['ENABLE_CHAT_COMPARE', 'ENABLE_PROMPT_LIBRARY', 'ENABLE_SKILLS']) {
+  it('marks compare models and the prompt library as beta, and not skills', () => {
+    for (const key of ['ENABLE_CHAT_COMPARE', 'ENABLE_PROMPT_LIBRARY']) {
       expect(PLATFORM_FEATURE_FLAGS.find((flag) => flag.key === key)?.beta, key).to.equal(true);
     }
+    expect(PLATFORM_FEATURE_FLAGS.find((flag) => flag.key === 'ENABLE_SKILLS')?.beta).to.not.equal(true);
   });
 });

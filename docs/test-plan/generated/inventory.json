@@ -2,8 +2,8 @@
  "generatedBy": "scripts/harness_test_inventory.py",
  "componentMap": "docs/test-plan/data/components.json",
  "harnessTestFiles": 2160,
- "claimedTestFiles": 4624,
- "claimedTests": 50740,
+ "claimedTestFiles": 4632,
+ "claimedTests": 50815,
  "claimedFilesByLevel": {
   "cohesion": 64,
   "component": 41,
@@ -18,7 +18,7 @@
   "live": 6,
   "perf": 3,
   "replay": 17,
-  "unit": 3843
+  "unit": 3851
  },
  "components": [
   {
@@ -8226,7 +8226,7 @@
    "name": "MCP hub and runners",
    "status": "built, flags off (MCP_HUB, MCP_STDIO_RUNNERS)",
    "files": 126,
-   "tests": 2130,
+   "tests": 2132,
    "filesByLevel": {
     "contract": 2,
     "integration-docker": 2,
@@ -8235,7 +8235,7 @@
    "testsByLevel": {
     "contract": 30,
     "integration-docker": 22,
-    "unit": 2078
+    "unit": 2080
    },
    "markers": {
     "docker": 2
@@ -8531,7 +8531,7 @@
      "path": "backend/python/tests/unit/api/routes/test_mcp_resolvers.py",
      "level": "unit",
      "markers": [],
-     "tests": 10
+     "tests": 12
     },
     {
      "path": "backend/python/tests/unit/api/routes/test_mcp_servers.py",
@@ -16682,7 +16682,7 @@
    "name": "Scheduler",
    "status": "built, Labs off by default",
    "files": 50,
-   "tests": 471,
+   "tests": 472,
    "filesByLevel": {
     "component": 2,
     "contract": 1,
@@ -16697,7 +16697,7 @@
     "e2e-browser": 1,
     "integration": 16,
     "integration-docker": 1,
-    "unit": 398
+    "unit": 399
    },
    "markers": {
     "docker": 1
@@ -16983,7 +16983,7 @@
      "path": "frontend/app/(main)/workspace/schedules/__tests__/schedules-api.test.ts",
      "level": "unit",
      "markers": [],
-     "tests": 5
+     "tests": 6
     },
     {
      "path": "frontend/app/(main)/workspace/schedules/__tests__/schedules-page.test.tsx",
@@ -17480,7 +17480,7 @@
    "name": "Labs, flags and rollout",
    "status": "built",
    "files": 45,
-   "tests": 396,
+   "tests": 397,
    "filesByLevel": {
     "cohesion": 4,
     "e2e-browser": 1,
@@ -17491,7 +17491,7 @@
     "cohesion": 53,
     "e2e-browser": 3,
     "integration": 5,
-    "unit": 335
+    "unit": 336
    },
    "markers": {
     "mcp_hub_default": 2
@@ -17675,7 +17675,7 @@
      "path": "backend/python/tests/unit/services/featureflag/test_platform_settings_fail_closed.py",
      "level": "unit",
      "markers": [],
-     "tests": 7
+     "tests": 8
     },
     {
      "path": "backend/python/tests/unit/services/featureflag/test_platform_settings_kh_scope.py",
@@ -18083,7 +18083,7 @@
    "name": "Legacy query path (today's loop)",
    "status": "built (reference and kill-switch target)",
    "files": 985,
-   "tests": 21032,
+   "tests": 21034,
    "filesByLevel": {
     "contract": 7,
     "integration": 3,
@@ -18098,7 +18098,7 @@
     "integration-docker": 25,
     "live": 39,
     "replay": 7,
-    "unit": 20851
+    "unit": 20853
    },
    "markers": {
     "ai_agents": 6,
@@ -23317,7 +23317,7 @@
      "path": "backend/python/tests/unit/api/routes/test_mcp_resolvers.py",
      "level": "unit",
      "markers": [],
-     "tests": 10
+     "tests": 12
     },
     {
      "path": "backend/python/tests/unit/api/routes/test_mcp_route_logging.py",
@@ -24707,15 +24707,15 @@
    "id": "FEC",
    "name": "Frontend chat surfaces",
    "status": "built",
-   "files": 695,
-   "tests": 6777,
+   "files": 701,
+   "tests": 6819,
    "filesByLevel": {
     "e2e-browser": 81,
-    "unit": 614
+    "unit": 620
    },
    "testsByLevel": {
     "e2e-browser": 355,
-    "unit": 6422
+    "unit": 6464
    },
    "markers": {},
    "unmatchedTestGlobs": [],
@@ -24833,7 +24833,7 @@
      "path": "frontend/app/(main)/chat/__tests__/chat-page.test.tsx",
      "level": "unit",
      "markers": [],
-     "tests": 99
+     "tests": 102
     },
     {
      "path": "frontend/app/(main)/chat/__tests__/chat-share-adapter.test.ts",
@@ -25398,6 +25398,12 @@
      "level": "unit",
      "markers": [],
      "tests": 7
+    },
+    {
+     "path": "frontend/app/(main)/chat/__tests__/streaming-setup-required.test.ts",
+     "level": "unit",
+     "markers": [],
+     "tests": 6
     },
     {
      "path": "frontend/app/(main)/chat/__tests__/streaming-slot.test.ts",
@@ -27236,6 +27242,24 @@
      "tests": 5
     },
     {
+     "path": "frontend/app/(main)/chat/setup-chat/__tests__/setup-step-card.test.tsx",
+     "level": "unit",
+     "markers": [],
+     "tests": 9
+    },
+    {
+     "path": "frontend/app/(main)/chat/setup-chat/__tests__/transcript.test.ts",
+     "level": "unit",
+     "markers": [],
+     "tests": 7
+    },
+    {
+     "path": "frontend/app/(main)/chat/setup-chat/__tests__/use-setup-chat.test.tsx",
+     "level": "unit",
+     "markers": [],
+     "tests": 8
+    },
+    {
      "path": "frontend/app/(main)/chat/sidebar/__tests__/agent-scoped-chat-sidebar.test.tsx",
      "level": "unit",
      "markers": [],
@@ -27542,12 +27566,6 @@
      "tests": 11
     },
     {
-     "path": "frontend/app/(main)/chat/utils/__tests__/no-model-toast.test.ts",
-     "level": "unit",
-     "markers": [],
-     "tests": 2
-    },
-    {
      "path": "frontend/app/(main)/chat/utils/__tests__/node-mentions.test.ts",
      "level": "unit",
      "markers": [],
@@ -27587,7 +27605,7 @@
      "path": "frontend/app/(main)/chat/utils/__tests__/queued-send.test.ts",
      "level": "unit",
      "markers": [],
-     "tests": 15
+     "tests": 16
     },
     {
      "path": "frontend/app/(main)/chat/utils/__tests__/quoted-selection.test.ts",
@@ -27782,6 +27800,12 @@
      "tests": 61
     },
     {
+     "path": "frontend/lib/api/__tests__/setup-required.test.ts",
+     "level": "unit",
+     "markers": [],
+     "tests": 6
+    },
+    {
      "path": "frontend/lib/api/__tests__/shared-get.test.ts",
      "level": "unit",
      "markers": [],
@@ -27809,7 +27833,13 @@
      "path": "frontend/lib/api/__tests__/toast-api-failure.test.ts",
      "level": "unit",
      "markers": [],
-     "tests": 18
+     "tests": 19
+    },
+    {
+     "path": "frontend/lib/api/__tests__/upload-setup-required.test.ts",
+     "level": "unit",
+     "markers": [],
+     "tests": 2
     },
     {
      "path": "frontend/lib/api/__tests__/user-facing-message.test.ts",
@@ -28248,6 +28278,12 @@
      "level": "unit",
      "markers": [],
      "tests": 11
+    },
+    {
+     "path": "frontend/lib/store/__tests__/setup-chat-store.test.ts",
+     "level": "unit",
+     "markers": [],
+     "tests": 1
     },
     {
      "path": "frontend/lib/store/__tests__/sidebar-width-store.test.ts",
@@ -28897,15 +28933,15 @@
    "id": "FEA",
    "name": "Frontend workspace and admin surfaces",
    "status": "built",
-   "files": 404,
-   "tests": 3030,
+   "files": 406,
+   "tests": 3054,
    "filesByLevel": {
     "e2e-browser": 16,
-    "unit": 388
+    "unit": 390
    },
    "testsByLevel": {
     "e2e-browser": 56,
-    "unit": 2974
+    "unit": 2998
    },
    "markers": {},
    "unmatchedTestGlobs": [],
@@ -28936,7 +28972,7 @@
      "path": "frontend/app/(main)/agents/__tests__/api.test.ts",
      "level": "unit",
      "markers": [],
-     "tests": 11
+     "tests": 14
     },
     {
      "path": "frontend/app/(main)/agents/__tests__/durable-api.test.ts",
@@ -29824,7 +29860,7 @@
      "path": "frontend/app/(main)/workspace/components/__tests__/workspace-right-panel-mobile.test.tsx",
      "level": "unit",
      "markers": [],
-     "tests": 1
+     "tests": 2
     },
     {
      "path": "frontend/app/(main)/workspace/connectors/__tests__/connectors-api-cache.test.ts",
@@ -29932,7 +29968,7 @@
      "path": "frontend/app/(main)/workspace/connectors/components/__tests__/vector-store-actions.test.tsx",
      "level": "unit",
      "markers": [],
-     "tests": 5
+     "tests": 6
     },
     {
      "path": "frontend/app/(main)/workspace/connectors/components/authenticate-tab/__tests__/authenticate-tab.test.tsx",
@@ -30034,7 +30070,7 @@
      "path": "frontend/app/(main)/workspace/connectors/components/instance-panel/__tests__/overview-tab.test.tsx",
      "level": "unit",
      "markers": [],
-     "tests": 23
+     "tests": 26
     },
     {
      "path": "frontend/app/(main)/workspace/connectors/components/instance-panel/__tests__/permission-freshness.test.tsx",
@@ -30223,6 +30259,12 @@
      "tests": 2
     },
     {
+     "path": "frontend/app/(main)/workspace/connectors/utils/__tests__/user-access-mode.test.ts",
+     "level": "unit",
+     "markers": [],
+     "tests": 3
+    },
+    {
      "path": "frontend/app/(main)/workspace/developer-settings/oauth2/components/__tests__/client-credentials-knowledge-limit.test.tsx",
      "level": "unit",
      "markers": [],
@@ -30371,6 +30413,12 @@
      "level": "unit",
      "markers": [],
      "tests": 1
+    },
+    {
+     "path": "frontend/app/(main)/workspace/general/version/__tests__/version-section.test.tsx",
+     "level": "unit",
+     "markers": [],
+     "tests": 12
     },
     {
      "path": "frontend/app/(main)/workspace/groups/__tests__/group-delete-confirm-reset.test.tsx",
@@ -30772,7 +30820,7 @@
      "path": "frontend/app/(main)/workspace/schedules/__tests__/schedules-api.test.ts",
      "level": "unit",
      "markers": [],
-     "tests": 5
+     "tests": 6
     },
     {
      "path": "frontend/app/(main)/workspace/schedules/__tests__/schedules-page.test.tsx",
@@ -31345,7 +31393,7 @@
    "name": "Deployment, migrations and upgrade",
    "status": "built",
    "files": 157,
-   "tests": 585,
+   "tests": 591,
    "filesByLevel": {
     "cohesion": 17,
     "deployment": 88,
@@ -31364,7 +31412,7 @@
     "gate-slow": 1,
     "integration": 11,
     "integration-docker": 28,
-    "unit": 390
+    "unit": 396
    },
    "markers": {
     "docker": 2,
@@ -32347,7 +32395,7 @@
      "path": "scripts/test_workflow_lint.py",
      "level": "unit",
      "markers": [],
-     "tests": 35
+     "tests": 41
     }
    ]
   },
