@@ -154,6 +154,7 @@ import { signInStepsDiffer } from '../../notification/registry/settings-change';
 import {
   AUTH_PASSWORD_CHANGED,
   AUTH_PASSWORD_RESET,
+  AUTH_PASSWORD_SET,
   notifyEachMembership,
 } from '../../notification/registry/security-events';
 
@@ -851,7 +852,7 @@ export class UserAccountController {
     orgId: string,
     newPassword: string,
     ipAddress: string,
-    onPasswordSaved?: () => void,
+    onPasswordSaved?: (saved: { hadPassword: boolean }) => void,
     beforeSave?: () => Promise<void>,
   ) {
     try {
@@ -902,7 +903,7 @@ export class UserAccountController {
         hashedPassword,
         ipAddress,
       );
-      onPasswordSaved?.();
+      onPasswordSaved?.({ hadPassword: !!userCredentialData?.hashedPassword });
 
       await getActivityRepository().record({
         orgId: orgId,
@@ -1188,7 +1189,7 @@ export class UserAccountController {
             'unknown_user',
           );
         }
-        await this.updatePassword(userId, orgId, password, req.ip!, () => {
+        await this.updatePassword(userId, orgId, password, req.ip!, (saved) => {
           passwordSaved = true;
           // Once saved, the reset happened, even if recording it fails next.
           emitPlatformEvent('user.password_reset.completed', {
@@ -1197,7 +1198,8 @@ export class UserAccountController {
           });
           notifyEachMembership(
             (userFindResult.data as { email: string }).email,
-            AUTH_PASSWORD_RESET,
+            // The link of an invite sets the first password: that is not a reset.
+            saved.hadPassword ? AUTH_PASSWORD_RESET : AUTH_PASSWORD_SET,
             { orgId: orgId as string, userId: userId as string },
           );
         });
