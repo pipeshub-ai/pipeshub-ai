@@ -2,8 +2,8 @@
  "generatedBy": "scripts/harness_test_inventory.py",
  "componentMap": "docs/test-plan/data/components.json",
  "harnessTestFiles": 2160,
- "claimedTestFiles": 4635,
- "claimedTests": 50870,
+ "claimedTestFiles": 4636,
+ "claimedTests": 50872,
  "claimedFilesByLevel": {
   "cohesion": 64,
   "component": 41,
@@ -13,7 +13,7 @@
   "e2e-client": 1,
   "fault": 23,
   "gate-slow": 16,
-  "integration": 170,
+  "integration": 171,
   "integration-docker": 95,
   "live": 6,
   "perf": 3,
@@ -831,22 +831,22 @@
    "id": "CST",
    "name": "Control-plane stores and write transaction",
    "status": "partial (PolicyStore built, CPD-4: Mongo store, KV read-through, migration, Config* over the store in dual; installations, grants, bindings, approvals are CPD-7..9)",
-   "files": 37,
-   "tests": 204,
+   "files": 38,
+   "tests": 206,
    "filesByLevel": {
     "cohesion": 1,
     "contract": 7,
-    "integration": 12,
+    "integration": 13,
     "unit": 17
    },
    "testsByLevel": {
     "cohesion": 3,
     "contract": 65,
-    "integration": 38,
+    "integration": 40,
     "unit": 98
    },
    "markers": {
-    "integration": 3
+    "integration": 4
    },
    "unmatchedTestGlobs": [
     "backend/nodejs/apps/tests/modules/control-plane/support/cp-objects.ts",
@@ -1056,6 +1056,14 @@
       "integration"
      ],
      "tests": 4
+    },
+    {
+     "path": "backend/python/tests/integration/kv/test_gitlab_token_ids_redis_it.py",
+     "level": "integration",
+     "markers": [
+      "integration"
+     ],
+     "tests": 2
     },
     {
      "path": "backend/python/tests/integration/kv/test_kv_cross_language.py",
