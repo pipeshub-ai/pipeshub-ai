@@ -1,0 +1,88 @@
+"""An update whose revision is already indexed is skipped before its download; anything else still runs."""
+from __future__ import annotations
+
+import asyncio
+import contextvars
+
+import pytest
+
+from app.config.constants.arangodb import Connectors, EventTypes, ProgressStatus
+from app.modules.indexing.connector_off_events import (
+    INDEXED_REVISION_FIELD,
+    already_indexed,
+    begin_run_revision,
+    indexed_revision_fields,
+    revision_indexed,
+)
+
+UPDATE = EventTypes.UPDATE_RECORD.value
+
+
+def _record(**fields: object) -> dict:
+    return {
+        "_key": "r1",
+        "connectorName": Connectors.GOOGLE_DRIVE.value,
+        "indexingStatus": ProgressStatus.COMPLETED.value,
+        "externalRevisionId": "rev-2",
+        INDEXED_REVISION_FIELD: "rev-2",
+        **fields,
+    }
+
+
+def test_a_repeated_update_at_the_indexed_revision_is_skipped() -> None:
+    assert already_indexed(UPDATE, {}, _record())
+
+
+@pytest.mark.parametrize("fields", [
+    {INDEXED_REVISION_FIELD: "rev-1"},                     # the connector saved a newer revision: it runs
+    {INDEXED_REVISION_FIELD: None},                        # indexed before the stamp existed
+    {"externalRevisionId": None, INDEXED_REVISION_FIELD: None},
+    {"externalRevisionId": "", INDEXED_REVISION_FIELD: ""},
+    {"indexingStatus": ProgressStatus.FAILED.value},       # failed at this revision: retried
+    {"indexingStatus": ProgressStatus.QUEUED.value},
+    {"extractionStatus": ProgressStatus.IN_PROGRESS.value},  # enrichment cut short
+    {"connectorName": Connectors.CONFLUENCE.value},        # sends same-revision updates on purpose
+    {"connectorName": Connectors.OUTLOOK.value},
+])
+def test_an_update_runs_unless_its_revision_is_known_indexed(fields: dict) -> None:
+    assert not already_indexed(UPDATE, {}, _record(**fields))
+
+
+@pytest.mark.parametrize("flag", ["forceReindex", "vectorDbOnly", "stages", "parseNow", "refreshPaidOutputs", "firstUse"])
+def test_an_update_that_asks_for_the_run_is_never_skipped(flag: str) -> None:
+    assert not already_indexed(UPDATE, {flag: ["x"] if flag == "stages" else True}, _record())
+
+
+def test_revision_indexed_reads_the_graph_not_the_event() -> None:
+    """An event naming an old revision finds the record already at the indexed newer one: nothing to do."""
+    assert revision_indexed({"externalRevisionId": "rev-1"}, _record())
+
+
+def test_the_stamp_is_the_revision_read_at_the_start_and_only_for_that_record() -> None:
+    def run() -> tuple[dict, dict]:
+        begin_run_revision(_record(externalRevisionId="rev-3"))
+        return indexed_revision_fields("r1"), indexed_revision_fields("other")
+
+    mine, other = contextvars.copy_context().run(run)
+    assert mine == {INDEXED_REVISION_FIELD: "rev-3"}
+    assert other == {}
+    assert indexed_revision_fields("r1") == {}  # outside a run nothing is stamped
+
+
+def test_an_empty_revision_clears_the_stamp() -> None:
+    def run() -> dict:
+        begin_run_revision(_record(externalRevisionId=""))
+        return indexed_revision_fields("r1")
+
+    assert contextvars.copy_context().run(run) == {INDEXED_REVISION_FIELD: None}
+
+
+def test_the_stamp_reaches_a_task_the_run_starts() -> None:
+    async def read() -> dict:
+        return indexed_revision_fields("r1")
+
+    async def main() -> dict:
+        begin_run_revision(_record())
+        return await asyncio.create_task(read())
+
+    assert asyncio.run(main()) == {INDEXED_REVISION_FIELD: "rev-2"}

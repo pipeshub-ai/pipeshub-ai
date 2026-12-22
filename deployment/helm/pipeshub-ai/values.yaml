@@ -1449,7 +1449,7 @@ kafka:
     defaultReplicationFactor: "2"
     minInsyncReplicas: "1"
     groupInitialRebalanceDelayMs: "0"
-    logRetentionHours: "24"
+    logRetentionHours: "168"
     numNetworkThreads: "3"
     numIoThreads: "8"
   resources:

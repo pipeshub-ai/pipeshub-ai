@@ -346,13 +346,24 @@ export function describeMemoryAdmissionContract(
       expect(await pinOf(alicesTurn)).to.deep.equal({ recalled: [aliceHere.memoryId], writeScopes: ['session'] });
     });
 
-    it('a chat open to its project, shared with nobody: its owner\'s personal memories stay out, as in a shared one', async function () {
-      // Who else reads a chat is the conversation's to say: the in-memory stores keep none.
-      if (backend.openToProject === undefined) this.skip();
+    it('a chat open to its project, shared with nobody: its owner\'s personal memories stay out, as in a shared one', async () => {
+      const open = backend.openToProject;
+      if (open === undefined) expect.fail('every admission store decides "read by others"; this backend cannot open a chat');
       await setPolicy({ mode: 'user', review: 'auto' });
       const first = await send(alice);
       await cancel(first.run);
-      await backend.openToProject(orgId, first.sessionId);
+      await open(orgId, first.sessionId);
+      await seed({ ownerId: alice });
+      const here = await seed({ ownerId: alice, scope: 'session', sessionId: first.sessionId });
+      const next = await send(alice, { sessionId: first.sessionId });
+      expect(await pinOf(next)).to.deep.equal({ recalled: [here.memoryId], writeScopes: ['session'] });
+    });
+
+    it('a chat shared read-only with someone: its owner\'s personal memories stay out, and personal writes go to the chat', async () => {
+      await setPolicy({ mode: 'user', review: 'auto' });
+      const first = await send(alice);
+      await cancel(first.run);
+      await backend.share(orgId, first.sessionId, bob, 'read');
       await seed({ ownerId: alice });
       const here = await seed({ ownerId: alice, scope: 'session', sessionId: first.sessionId });
       const next = await send(alice, { sessionId: first.sessionId });
