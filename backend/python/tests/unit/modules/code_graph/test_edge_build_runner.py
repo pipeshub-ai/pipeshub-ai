@@ -450,9 +450,9 @@ async def test_waiting_and_left_out_files_keep_separate_counts() -> None:
 async def test_a_partial_build_is_counted_as_partial_and_a_complete_one_as_ready() -> None:
     for result, want in ((EdgeBuildResult(skipped_files=["rec-big"]), "partial"), (EdgeBuildResult(), "ready")):
         runner, _ = _runner(OWED)
-        with patch("app.modules.code_graph.edge_build_runner.code_graph_metrics.record_build") as record:
+        with patch("app.modules.code_graph.edge_build_runner.platform_events.emit") as emit:
             await _run(runner, AsyncMock(return_value=result))
-        assert record.call_args.args[0] == want
+        assert emit.call_args.args[0] == "code_graph.build.settled" and emit.call_args.kwargs["outcome"] == want
 
 
 @pytest.mark.asyncio

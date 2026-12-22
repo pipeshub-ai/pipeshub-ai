@@ -65,8 +65,10 @@ the save and counted (`attribute_catalog.keys_refused`); the rest of the scope i
 read from v1, and a v2 save also rewrites the v1 pages while a v1-only release may be rolled back to, leaving out every
 restricted or row-only definition: a v1 reader cannot honour either. v1 moves in the safe direction first: before the
 swap it is narrowed to definitions plain in both the old and the new generation, and it gains the ones a save made plain
-only after the swap, so a crash or failed write never leaves v1 more open than v2. Parsed generations
-are cached by id up to `CATALOG_CACHE_BYTES`. Readers and writers move to it together, in one change.
+only after the swap, so a crash or failed write never leaves v1 more open than v2. The narrow checks that the pointer has
+not moved before and after its write; when another save moved it, that save's closed fields may be missing from the write,
+so v1 is rewritten from the newest generation and the save starts over. Parsed generations
+are cached by id up to `CATALOG_CACHE_BYTES`. Readers and writers move to it together, with the claim writers.
 
 Values are compared in one form on every path: `app/modules/attributes/canonical.py` (NFC, trimmed, case by field kind),
 used by the document builder and the graph evaluator alike, always on the whole value. Only the index's stored term is

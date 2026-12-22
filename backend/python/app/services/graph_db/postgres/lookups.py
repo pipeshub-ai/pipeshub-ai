@@ -880,8 +880,10 @@ class LookupsMixin(PgBase):
             # The row lock first, in a statement of its own (as update_node_fields_if_match): the expectation is an anti-join, which a writer that
             # waited for the lock does not re-check against the row it then updates.
             await tx.execute("/* pipeshub:graph.lock_node */ SELECT 1 FROM graph.nodes WHERE org_id = $1 AND coll = $2 AND id = $3 FOR UPDATE", org, collection, key)
+            # Only top-level nulls are dropped (as Neo4j's ``SET n = $node`` and update_node do); jsonb_strip_nulls would also drop a null inside a nested value.
             return await tx.fetchval("""/* pipeshub:graph.update_node_if_match */ WITH u AS (UPDATE graph.nodes n
-            SET doc = jsonb_strip_nulls($5::jsonb) || (SELECT coalesce(jsonb_object_agg(k.key, k.value), '{}'::jsonb) FROM jsonb_each(n.doc) k WHERE k.key = ANY($8::text[]))
+            SET doc = (SELECT coalesce(jsonb_object_agg(_nv.key, _nv.value), '{}'::jsonb) FROM jsonb_each($5::jsonb) AS _nv WHERE _nv.value <> 'null'::jsonb)
+                || (SELECT coalesce(jsonb_object_agg(k.key, k.value), '{}'::jsonb) FROM jsonb_each(n.doc) k WHERE k.key = ANY($8::text[]))
             WHERE n.org_id = $1 AND n.coll = $2 AND n.id = $3 AND n.doc->$4::text = $6::jsonb
                 AND NOT EXISTS (SELECT 1 FROM jsonb_each($7::jsonb) f WHERE n.doc->f.key IS DISTINCT FROM f.value AND NOT (f.value = 'null'::jsonb AND n.doc->f.key IS NULL))
                 RETURNING 1) SELECT count(*) FROM u""", org, collection, key, match_field, _j(doc), _j(match_value), _j(expected or {}), kept)

@@ -36,7 +36,6 @@ from app.agents.mcp.oauth_client import MCPRefreshTokenInvalidError
 from app.core import org_context as oc
 from app.utils import credential_refresh_log as CR
 from app.utils import logging_fields
-from app.utils import request_context as rc
 from app.utils.error_class import log_failure
 from app.utils.logger import JsonFormatter
 from app.utils.structured_logging import DefaultLoggingProvider
@@ -108,7 +107,6 @@ class Endpoint:
 def _fresh_gate_and_raw_ids(monkeypatch: pytest.MonkeyPatch, caplog: pytest.LogCaptureFixture) -> None:
     monkeypatch.setattr("app.utils.logger.get_provider", lambda: DefaultLoggingProvider())
     monkeypatch.setattr(logging_fields, "_log_once_last", {})
-    monkeypatch.setattr(rc, "_service_suffix", "")
     monkeypatch.setattr(url_guard, "_env_proxy_for", lambda _url: None)
     caplog.set_level(logging.DEBUG)
 

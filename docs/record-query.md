@@ -143,7 +143,13 @@ prune of known misses (`state_categories`, `lists`): a record whose type
 node stores a value outside the wanted ones is dropped; one with nothing
 stored, or no type node, stays, and the evaluator reads its state category
 from its status or counts it unknown. So "open records" fills the scan cap
-with candidates, not done tickets, and its total stays exact. A negated
+with candidates, not done tickets, and its total stays exact. The wanted
+values go down in the evaluator's canonical form (`attributes/canonical.py`:
+NFC, trimmed, upper case); a store compares a stored list value trimmed and
+upper case, and keeps a record with a stored value outside printable ASCII,
+whose canonical form it cannot compute (NFC, Unicode case mapping), so a
+padded or decomposed label is never pruned while the evaluator counts it.
+PostgreSQL does not serve the scan yet (`NotImplementedInPostgres`). A negated
 condition, or one inside `any_of`, pushes nothing; the one exception is
 an `any_of` whose every branch needs an attribute key, pushed as
 `any_attributes` (the claim maps hold one of the keys, or were never read).

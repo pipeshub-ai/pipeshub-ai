@@ -218,7 +218,7 @@ export function ConfigurePanel({
       >
         <Flex direction="column" gap="4">
           <Text size="2" style={{ color: 'var(--slate-11)' }}>
-            {providerMeta.description}
+            {t(providerMeta.descriptionKey)}
           </Text>
 
           <InheritedConfigNotice show={isEdit && inherited} />
