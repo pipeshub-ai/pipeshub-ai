@@ -12,11 +12,8 @@ from app.services.llm_gateway.gateway import (
     ProviderUnavailableError,
     provider_key,
 )
-from app.services.llm_gateway.wire import WireOutcome
-from app.services.spend_guard.retry_policy import (
-    NOT_RETRYABLE,
-    RETRY_AFTER_BEYOND_BUDGET,
-)
+from app.services.llm_gateway.wire import FAIL, WireOutcome
+from app.services.spend_guard.retry_policy import NOT_RETRYABLE
 from app.utils.llm import LLMUnavailableError
 from tests.support.provider_errors import openai_error
 
@@ -131,19 +128,21 @@ async def test_a_used_up_balance_is_not_sent_again(monkeypatch: pytest.MonkeyPat
 
     monkeypatch.setattr(gateway_module.asyncio, "sleep", no_sleep)
     model = _Model(openai_error(429, {"message": "out of credit", "type": "insufficient_quota", "code": "insufficient_quota"}))
-    with pytest.raises(Exception):  # noqa: B017 - whichever type the gateway gives it, the point is the single send
+    with pytest.raises(ProviderUnavailableError):
+        # What the caller got before, only without the retries in the call: indexing pauses the record without spending
+        # an attempt, and it finishes once the balance is topped up.
         await LLMGateway(1).invoke(model, [], provider="p")
     assert model.calls == 1 and slept == []
 
 
-@pytest.mark.parametrize("reason", [RETRY_AFTER_BEYOND_BUDGET, NOT_RETRYABLE])
-def test_a_used_up_balance_is_not_handed_back_to_be_tried_later(reason: str) -> None:
+def test_a_used_up_balance_is_handed_back_with_its_wait_like_a_throttle() -> None:
+    # Not retried in the call (NOT_RETRYABLE), it is still deferred with the provider's wait, as before: the caller
+    # pauses the work rather than failing it on a billing state the customer can fix.
     quota = openai_error(429, {"message": "out of credit", "type": "insufficient_quota", "code": "insufficient_quota"})
-    throttle = openai_error(429, {"message": "slow down", "type": "rate_limit_exceeded", "code": "rate_limit_exceeded"})
     seen = WireOutcome(sent=True, status=429, retry_after=30.0)
 
-    assert LLMGateway._deferral_wait(quota, None, seen, reason, 30.0) is None
-    assert LLMGateway._deferral_wait(throttle, None, seen, reason, 30.0) == 30.0  # an ordinary throttle still is
+    assert LLMGateway._retry_kind(quota, None, seen, FAIL, trial=False, caller_expired=False) is None
+    assert LLMGateway._deferral_wait(quota, None, seen, NOT_RETRYABLE, 30.0) == 30.0
 
 
 @pytest.mark.asyncio
