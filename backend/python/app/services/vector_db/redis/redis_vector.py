@@ -1,10 +1,10 @@
 """Redis vector database provider.
 
 Uses Redis >= 8.4 with the Redis Query Engine (RediSearch module built-in).
-Hybrid search via ``FT.HYBRID`` combines:
+Hybrid search combines, each leg an ``FT.SEARCH``:
   - Dense KNN leg   (HNSW index on the ``dense_embedding`` field)
   - Lexical BM25 leg (TEXT index on ``page_content``)
-  - Fused by native RRF inside Redis.
+  - Fused by RRF here (``fusion.rrf``), so equal scores are ranked by id rather than by where Redis holds the points.
 
 Storage layout
 --------------
@@ -40,34 +40,45 @@ from __future__ import annotations
 
 import asyncio
 import contextlib
+import math
+import os
 import re
 import time
 from dataclasses import replace
 from functools import partial
-from typing import TYPE_CHECKING, Any
+from typing import TYPE_CHECKING, Any, TypeVar
 
+from app import platform_events
 from app.config.configuration_service import ConfigurationService
 from app.config.constants.service import config_node_constants
-from app.services.permissions.metrics import (
-    SCOPE_PREFILTER_CAPPED,
-    SCOPE_PREFILTER_DROPPED,
+from app.core.org_context import spawn_in_request
+from app.modules.retrieval import degraded_notice
+from app.services.permissions.scope_fields import (
+    PATH_IDS_FIELD,
+    SCOPE_FENCE_FIELD,
+    checked_fence,
 )
-from app.services.permissions.scope_fields import PATH_IDS_FIELD
 from app.services.vector_db import scope_expr as sx
 from app.services.vector_db.const.const import (
     CONNECTOR_IDS_FIELD,
     SCOPE_KEYWORD_INDEXES,
 )
-from app.services.vector_db.errors import OrgRequired
+from app.services.vector_db.errors import (
+    OrgRequired,
+    PartialResult,
+    VectorsNotFetchable,
+)
 from app.services.vector_db.filters import (
     ScopeFilterTooLarge,
     build_generic_conditions,
+    forbid_fence_in_payload,
     forbid_org_in_payload,
     is_missing,
     keep_org_in_overwrite,
     require_filter_org,
     split_values_count_conditions,
 )
+from app.services.vector_db.fusion import read_leg, rrf, stable_ties
 from app.services.vector_db.interface.vector_db import IVectorDBService
 from app.services.vector_db.models import (
     CollectionConfig,
@@ -79,6 +90,7 @@ from app.services.vector_db.models import (
     FusionMethod,
     HealthStatus,
     HybridSearchRequest,
+    MemoryTier,
     QuantizationType,
     ScrollResult,
     ScrollWindowExceededError,
@@ -88,18 +100,26 @@ from app.services.vector_db.models import (
     VectorDBCapabilities,
     VectorDBHealth,
     VectorPoint,
+    WireCosts,
 )
 from app.services.vector_db.redis.config import RedisVectorConfig
-from app.services.vector_db.redis.errors import classify_redis_search_error
+from app.services.vector_db.redis.errors import (
+    FilterFieldNotIndexed,
+    IndexBackfilling,
+    classify_redis_search_error,
+)
 from app.services.vector_db.redis.utils import (
+    bytes_to_vector,
     coerce_payload_hash_value,
     decode_hash_doc,
     filter_expression_to_redis_query,
+    ft_search_cut,
     hash_doc_to_payload,
     parse_aggregate_rows,
-    parse_ft_hybrid_reply,
+    parse_ft_scored_keys,
     parse_ft_search_reply,
     parse_search_rows,
+    query_fields,
     redisearch_any_term_query,
     refuse_unsafe_ids,
     scope_query,
@@ -107,10 +127,16 @@ from app.services.vector_db.redis.utils import (
     vector_to_bytes,
     within_values_count,
 )
+from app.services.vector_db.storage_layout import refuse_unsupported
+from app.utils.env_config import env_positive_int
 from app.utils.logger import create_logger
 from app.utils.loop_local import LoopLocal
+from app.utils.request_deadline import seconds_left
+from redis.exceptions import ResponseError
 
 if TYPE_CHECKING:
+    from collections.abc import Callable, Coroutine, Mapping
+
     import redis.asyncio as aioredis
     from app.services.redis.connection_provider import RedisClient
     from app.services.vector_db.filters import ScopeFilter
@@ -139,17 +165,107 @@ _MAX_SEARCH_RESULTS = 10000
 # servers cap a foreground (``search-workers 0``) query at 60 s, so operators who
 # want a hard guarantee can also set ``search-on-timeout FAIL``.
 _NO_TIMEOUT = ("TIMEOUT", "0")
+# A search leg's own TIMEOUT: the server's default (500 ms) is too short for a wide filter, and no limit would let a query nobody waits for
+# hold a search thread. It is cut to what the caller still waits (the search attempt's deadline, see search_retry), less the time the
+# server's cut reply needs to arrive: a reply that arrives after the caller gave up cannot be flagged as partial.
+_SEARCH_TIMEOUT_MS = 20_000
+_REPLY_MARGIN_MS = 250
+
+
+def _search_timeout() -> tuple[str, str]:
+    left = seconds_left()
+    ms = _SEARCH_TIMEOUT_MS if left is None else min(_SEARCH_TIMEOUT_MS, int(left * 1000) - _REPLY_MARGIN_MS)
+    return ("TIMEOUT", str(max(1, ms)))      # never 0: that is no limit at all
+
+
+_T = TypeVar("_T")
+
+
+async def _all_or_cancel(*coros: Coroutine[Any, Any, _T]) -> list[_T]:
+    """Every coroutine's result, in order; when one fails (or this is cancelled), the rest are cancelled and awaited before the error
+    is raised. A bare gather leaves them running: the search slot its caller holds would be freed while they still load the server."""
+    tasks = [spawn_in_request(coro) for coro in coros]
+    try:
+        return list(await asyncio.gather(*tasks))
+    except BaseException:
+        for task in tasks:
+            task.cancel()
+        await asyncio.gather(*tasks, return_exceptions=True)
+        raise
+
+
+# RediSearch's default dialect is 1, which drops a clause on a field that is not in the schema (the query then matches every document);
+# dialect 2 answers "Unknown field". Every FT.SEARCH / FT.AGGREGATE names it rather than depend on the server's DEFAULT_DIALECT.
+# Search queries are also checked against the schema (`_require_indexed`), so every path raises the same typed error.
+_DIALECT = ("DIALECT", "2")
+# The KNN leg's distance, as its query names it; and the RRF constant the legs are fused with (the one FT.HYBRID was given).
+_KNN_DISTANCE = "__knn_distance"
+_RRF_CONSTANT = 60
+# How long a delete or payload write that names a field still being back-filled waits for the scan (seconds). A back-fill took
+# about 2.5 minutes per 300k documents, so the default covers roughly a million. The wait is inside the call: the
+# message is not redelivered, so it does not use up delivery attempts.
+_BACKFILL_WAIT_ENV = "REDIS_VECTOR_BACKFILL_WAIT_SECONDS"
+_DEFAULT_BACKFILL_WAIT_SECONDS = 600.0
+_BACKFILL_POLL_SECONDS = 1.0
+# Fields a read may not use while the index is still filling them. A read is not held back in general (a search over a filling index sees
+# the documents reached so far, as for any field), but a filter on one of these works by *exclusion* (``codeVectorScope: summary`` leaves
+# out the points that carry the field), so a partial back-fill would silently let the points not reached yet through. Such a read is refused.
+_READ_NEEDS_COMPLETE_FIELDS = frozenset({"metadata_unitKind"})
+# The set holds the run id of the server that recorded it: a restart that replays FT.CREATE or FT.ALTER from the AOF rebuilds the
+# index in the background while the server answers, and the set, persisted with the data, must not vouch for that rebuild.
+_THIS_RUN = "local run = 'run:' .. string.match(redis.call('INFO', 'server'), 'run_id:(%x+)')\n"
+# KEYS[1] the set of complete fields, ARGV[1] the index: when FT.INFO says no scan is running, the set becomes the schema of that
+# reply and this run. Lua sees FT.INFO's simple-string replies as {ok = "..."} tables.
+_NOTE_COMPLETE_FIELDS = _THIS_RUN + """
+local function str(v) if type(v) == 'table' then return v.ok end return v end
+local info = redis.call('FT.INFO', ARGV[1])
+local indexing, percent, names = nil, nil, {}
+for i = 1, #info - 1, 2 do
+  local key = str(info[i])
+  if key == 'indexing' then indexing = tonumber(str(info[i + 1]))
+  elseif key == 'percent_indexed' then percent = tonumber(str(info[i + 1]))
+  elseif key == 'attributes' then
+    for _, attribute in ipairs(info[i + 1]) do
+      for j = 1, #attribute - 1 do
+        if str(attribute[j]) == 'attribute' then names[#names + 1] = str(attribute[j + 1]) end
+      end
+    end
+  end
+end
+if indexing == 0 and percent == 1 and #names > 0 then
+  redis.call('DEL', KEYS[1])
+  redis.call('SADD', KEYS[1], run, unpack(names))
+  return 1
+end
+return 0
+"""
+# KEYS[1] the set of complete fields: its members when this server run recorded it, else none.
+_COMPLETE_FIELDS = _THIS_RUN + """
+if redis.call('SISMEMBER', KEYS[1], run) == 1 then return redis.call('SMEMBERS', KEYS[1]) end
+return {}
+"""
+# How long a key lookup waits for documents written just before it to show up in the index (0.75 s in all).
+_SETTLE_ATTEMPTS = 5
+_SETTLE_DELAY_SECONDS = 0.05
 
 # Page size for paged deletes and aggregate-cursor reads.
 _DELETE_PAGE_SIZE = 500
 
 # How long RediSearch keeps an idle aggregate cursor alive between reads.
 _CURSOR_MAX_IDLE_MS = 300000
+# Past the search window a scroll reads by cursor: rows read per round trip, and cursors kept open for the next page of a scroll.
+_SCROLL_CURSOR_COUNT = 10000
+_SCROLL_CURSORS_KEPT = 8
 
 # Fallback for when the service was built without a parsed config.
 _DEFAULT_MAX_CONCURRENT_SEARCHES = 8
+# Searches one event loop runs at once, across every request it serves (a process with
+# several loops runs this many on each). The per-request fan-out bound alone let N
+# concurrent chats run 8*N searches on the one shared Redis.
+_INFLIGHT_SEARCHES_ENV = "REDIS_VECTOR_MAX_INFLIGHT_SEARCHES"
+_DEFAULT_INFLIGHT_SEARCHES = 32
 
-# Minimum Redis version required for FT.HYBRID
+# Minimum Redis version supported: the query engine it is tested on
 _MIN_REDIS_MAJOR = 8
 _MIN_REDIS_MINOR = 4
 
@@ -177,6 +293,15 @@ def _is_unknown_index_error(exc: Exception) -> bool:
     )
 
 
+def _backfill_wait_seconds() -> float:
+    """The bound on waiting for a field's back-fill: ``REDIS_VECTOR_BACKFILL_WAIT_SECONDS``, or the default when unset or not a number."""
+    try:
+        wait = float(os.environ[_BACKFILL_WAIT_ENV])
+    except (KeyError, ValueError):
+        return _DEFAULT_BACKFILL_WAIT_SECONDS
+    return max(0.0, wait) if math.isfinite(wait) else _DEFAULT_BACKFILL_WAIT_SECONDS
+
+
 class RedisVectorService(IVectorDBService):
     """Redis >= 8.4 vector DB provider implementing IVectorDBService."""
 
@@ -188,13 +313,22 @@ class RedisVectorService(IVectorDBService):
         # A redis.asyncio pool binds to the loop that first uses it, and this service is shared
         # by the server loop and every consumer's worker loop. Set by connect().
         self._clients: LoopLocal[RedisClient] | None = None
+        # RESP3 clients for the search legs alone: only a RESP3 reply says that a query ran out of time and answered with part of its matches.
+        self._search_clients: LoopLocal[RedisClient] | None = None
         # Assigned through `client` (tests); served to every loop as-is.
         self._client_override: RedisClient | None = None
         # Cached collection metadata: name → CollectionConfig used at creation
         self._collection_configs: dict[str, CollectionConfig] = {}
         # Dense vector dtype applied to all indexes; set from config on connect().
         self._dense_dtype: str = "FLOAT16"
+        # (index, query) -> (position, cursor id) of the cursor the last past-the-window page left open
+        self._scroll_cursors: dict[tuple[str, str], tuple[int, int]] = {}
         self._max_concurrent_searches: int = _DEFAULT_MAX_CONCURRENT_SEARCHES
+        self._inflight_searches = env_positive_int(_INFLIGHT_SEARCHES_ENV, _DEFAULT_INFLIGHT_SEARCHES)
+        # Per loop: an asyncio.Semaphore binds to the loop that first waits on it.
+        self._search_slots: LoopLocal[asyncio.Semaphore] = LoopLocal(
+            lambda: asyncio.Semaphore(self._inflight_searches)
+        )
 
     # ------------------------------------------------------------------
     # Factory
@@ -235,24 +369,31 @@ class RedisVectorService(IVectorDBService):
                 ),
                 mode="standalone",
             )
-            clients: LoopLocal[RedisClient] = LoopLocal(
-                partial(
-                    provider.create_client,
-                    ClientOptions(
-                        decode_responses=False,  # we handle bytes ourselves for vectors
-                        socket_timeout_seconds=cfg.timeout,
-                        socket_connect_timeout_seconds=cfg.timeout,
-                    ),
-                )
+            options = ClientOptions(
+                decode_responses=False,  # we handle bytes ourselves for vectors
+                socket_timeout_seconds=cfg.timeout,
+                socket_connect_timeout_seconds=cfg.timeout,
+                # Queues for a connection, waiting as long as a command may take.
+                # Room for every search slot and the writes and scrolls beside them.
+                blocking=True,
+                max_connections=max(100, 2 * self._inflight_searches),
+                pool_timeout_seconds=cfg.timeout,
             )
-            # Verified on the calling loop; other loops build their client on first use.
+            clients: LoopLocal[RedisClient] = LoopLocal(partial(provider.create_client, options))
+            search_clients: LoopLocal[RedisClient] = LoopLocal(partial(provider.create_client, replace(options, protocol=3)))
+            # Verified on the calling loop; other loops build their client on first use. The search client too: a server or proxy that
+            # refuses RESP3 (HELLO 3) must fail here, not on every search while writes still work.
             try:
                 await clients.get().ping()
-            except Exception:
-                # Caller-owned client: a failed ping must not leak its connection.
+                await search_clients.get().ping()
+            except BaseException:
+                # Caller-owned clients: a failed or cancelled ping must not leak their connections (neither set is stored yet, so
+                # disconnect() could not close them).
                 _ = await clients.aclose_all(lambda client: client.aclose())
+                _ = await search_clients.aclose_all(lambda client: client.aclose())
                 raise
             self._clients = clients
+            self._search_clients = search_clients
             logger.info(f"Connected to Redis vector store at {cfg.host}:{cfg.port}")
         except Exception as e:
             logger.error(f"Failed to connect to Redis: {e}")
@@ -271,13 +412,23 @@ class RedisVectorService(IVectorDBService):
     def client(self, value: RedisClient | None) -> None:
         self._client_override = value
 
+    @property
+    def search_client(self) -> RedisClient | None:
+        """The running loop's RESP3 client for the search legs (the override when one is set, which answers RESP2: no warnings)."""
+        if self._client_override is not None or self._search_clients is None:
+            return self.client
+        return self._search_clients.get()
+
     async def disconnect(self) -> None:
         """Close every loop's client, each on the loop that owns it."""
         override, self._client_override = self._client_override, None
         clients, self._clients = self._clients, None
-        if override is None and clients is None:
+        search_clients, self._search_clients = self._search_clients, None
+        if override is None and clients is None and search_clients is None:
             return
         errors = [] if clients is None else await clients.aclose_all(lambda client: client.aclose())
+        if search_clients is not None:
+            errors += await search_clients.aclose_all(lambda client: client.aclose())
         if override is not None:
             try:
                 await override.aclose()
@@ -328,6 +479,12 @@ class RedisVectorService(IVectorDBService):
     # ------------------------------------------------------------------
     # Capabilities and health
     # ------------------------------------------------------------------
+
+    def wire_costs(self) -> WireCosts:
+        # a raw blob (2 B per dimension at FLOAT16); arrays go comma-joined, at most their JSON; per_key covers each field's
+        # `metadata_` prefix and RESP framing, per_point the key with a 64-character collection name and HSET framing
+        per_dim = 2 if self._dense_dtype.upper() == "FLOAT16" else 4
+        return WireCosts(per_point=320, dense_per_dim=per_dim, sparse_per_nnz=0, payload_factor=1.0, per_key=24, text_escaped=False, per_flush=0)
 
     def get_capabilities(self) -> VectorDBCapabilities:
         return _REDIS_CAPABILITIES
@@ -424,6 +581,16 @@ class RedisVectorService(IVectorDBService):
         # only FLOAT32/FLOAT16, so neither CollectionConfig.quantization (INT8) nor
         # quantization_always_ram=False can be honoured here. dense_dtype=FLOAT16
         # is the equivalent lever, giving ~2x reduction against Qdrant's ~4x.
+        # Everything RediSearch holds is in process memory: "pinned" is the only tier
+        # it has, and Qdrant's rules keep that tier off the originals and the payload.
+        refuse_unsupported(
+            "Redis", collection_name, config,
+            quantization_ok=lambda c: c.quantization == QuantizationType.NONE,
+            allowed_tiers={
+                name: frozenset({MemoryTier.PINNED})
+                for name in ("quantized", "hnsw", "payload_indexes", "sparse_index")
+            },
+        )
         if config.quantization not in (QuantizationType.NONE, QuantizationType.SCALAR):
             logger.warning(
                 "Redis ignores quantization=%s; dense_dtype=%s is the only lever",
@@ -477,7 +644,13 @@ class RedisVectorService(IVectorDBService):
             "recordGroupIds", "TAG",
             "rootRecordGroupIds", "TAG",
         ]
-        await self.client.execute_command(*cmd)  # type: ignore
+        self._schema_fields.pop(idx, None)
+        # A record left by an earlier index of this name must not vouch for this one, which may be reading stored hashes.
+        await self.client.execute_command("DEL", self._complete_key(idx))  # type: ignore
+        try:
+            await self.client.execute_command(*cmd)  # type: ignore
+        finally:
+            self._schema_fields.pop(idx, None)
         logger.info(
             f"Created Redis collection/index '{idx}' "
             f"(dim={config.embedding_size}, dtype={self._dense_dtype})"
@@ -527,7 +700,10 @@ class RedisVectorService(IVectorDBService):
         # Drop index (DD = also delete documents)
         with contextlib.suppress(Exception):
             await self.client.execute_command("FT.DROPINDEX", idx, "DD")  # type: ignore
+        with contextlib.suppress(Exception):  # create_collection clears it again before it reuses the name
+            await self.client.execute_command("DEL", self._complete_key(idx))  # type: ignore
         self._collection_configs.pop(collection_name, None)
+        self._schema_fields.pop(idx, None)
         logger.info(f"Deleted Redis collection '{collection_name}'")
 
     async def create_index(
@@ -540,21 +716,30 @@ class RedisVectorService(IVectorDBService):
 
         field_name uses ``metadata.`` prefix convention (e.g. ``metadata.orgId``).
         We convert ``metadata.x`` → ``metadata_x`` for the Redis hash field alias.
-        No JSONPath prefix is needed for ON HASH indexes.
+        No JSONPath prefix is needed for ON HASH indexes. A failure other than
+        "already in the schema" is raised so the caller knows the field is not
+        searchable.
         """
         self._assert_connected()
         idx = self._index_name(collection_name)
         redis_alias = field_name.replace(".", "_")
-        field_type = {"keyword": "TAG", "integer": "NUMERIC"}.get(field_schema.get("type"), "TEXT")
+        field_type = _redis_field_type(field_schema)
+        # Before the ALTER: its scan would hide, until it ends, that every field already in the schema is complete. Best effort: a
+        # failure here only makes writes by those fields wait for the scan.
+        with contextlib.suppress(Exception):
+            await self._note_complete_fields(idx)
         try:
             # The scope fields are new in this release line: tags that tell `X` from `x`, so an exclusion can be carried by the query. (The membership
             # tags created with the index in older releases cannot be changed and keep matching without case.)
             case = ["CASESENSITIVE"] if field_type == "TAG" and field_name in {name for name, _ in SCOPE_KEYWORD_INDEXES} else []
-            await self.client.execute_command(  # type: ignore
-                "FT.ALTER", idx,
-                "SCHEMA", "ADD",
-                redis_alias, field_type, *case,
-            )
+            try:
+                await self.client.execute_command(  # type: ignore
+                    "FT.ALTER", idx,
+                    "SCHEMA", "ADD",
+                    redis_alias, field_type, *case,
+                )
+            finally:
+                self._schema_fields.pop(idx, None)
         except Exception as e:
             err = str(e).lower()
             # Silently skip fields that are already part of the schema.
@@ -562,7 +747,36 @@ class RedisVectorService(IVectorDBService):
             # "duplicate field in schema".
             if "already exists" in err or "duplicate field" in err:
                 return
-            logger.warning(f"FT.ALTER failed for field '{field_name}': {e}")
+            raise
+
+    async def existing_payload_indexes(
+        self, collection_name: str, fields: Mapping[str, dict]
+    ) -> frozenset[str] | None:
+        """From ``FT.INFO``: a field counts when its hash alias is in the schema with the type ``create_index`` gives it.
+
+        ``create_index`` would not change a field already in the schema either (``FT.ALTER`` refuses a duplicate),
+        so skipping one here changes nothing on the index.
+        """
+        self._assert_connected()
+        idx = self._index_name(collection_name)
+        try:
+            raw = await self.client.execute_command("FT.INFO", idx)  # type: ignore
+        except Exception as exc:
+            if _is_unknown_index_error(exc):
+                return frozenset()
+            raise
+        types: dict[str, str] = {}
+        for attribute in _parse_ft_info(raw).get("attributes") or []:
+            tokens = [t.decode() if isinstance(t, bytes) else str(t) for t in attribute]
+            lowered = [t.lower() for t in tokens[:-1]]
+            kind = tokens[lowered.index("type") + 1].upper() if "type" in lowered else ""
+            for key in ("attribute", "identifier"):
+                if key in lowered:
+                    types[tokens[lowered.index(key) + 1]] = kind
+        return frozenset(
+            name for name, schema in fields.items()
+            if types.get(name.replace(".", "_")) == _redis_field_type(schema)
+        )
 
     # ------------------------------------------------------------------
     # Filter construction
@@ -681,6 +895,9 @@ class RedisVectorService(IVectorDBService):
         idx = self._index_name(collection_name)
         base_filter, raw_count_limits = split_values_count_conditions(filter)
         query = filter_expression_to_redis_query(base_filter)
+        # Before the first page is read: a clause on a field the index lacks must stop the delete, not shrink it.
+        await self._require_indexed(idx, query)
+        await self._require_settled(idx, query)
         # Redis hash fields cannot contain dots, so a canonical key like
         # "metadata.x" is stored and echoed back as "metadata_x". Normalise once:
         # looking the value up under the canonical name misses, and a miss reads
@@ -689,12 +906,16 @@ class RedisVectorService(IVectorDBService):
             (key.replace(".", "_"), limit) for key, limit in raw_count_limits
         ]
 
-        if count_limits:
-            total_deleted = await self._delete_filtered(
-                collection_name, idx, query, count_limits
-            )
-        else:
-            total_deleted = await self._delete_all_matching(collection_name, idx, query)
+        total_deleted = 0
+        while True:
+            if count_limits:
+                total_deleted += await self._delete_filtered(collection_name, idx, query, count_limits)
+            else:
+                total_deleted += await self._delete_all_matching(collection_name, idx, query)
+            # A scan that started during the walk (the collection re-created over hashes an asynchronous FT.DROPINDEX DD had not
+            # removed yet) can hold matches the pages did not see: once it ends, walk again.
+            if not await self._require_settled(idx, query):
+                break
 
         logger.info(
             f"Deleted {total_deleted} points from Redis collection '{collection_name}'"
@@ -712,12 +933,14 @@ class RedisVectorService(IVectorDBService):
         total_deleted = 0
         while True:
             try:
-                raw = await self.client.execute_command(  # type: ignore
+                raw = await self._ft_query(
                     "FT.SEARCH", idx, query,
                     "NOCONTENT",
                     "LIMIT", "0", str(_DELETE_PAGE_SIZE),
                     *_NO_TIMEOUT,
                 )
+            except FilterFieldNotIndexed:
+                raise
             except Exception as e:
                 # Do not swallow: callers treat a returned delete as complete and
                 # go on to drop the VRID->doc mapping, which would leave the
@@ -755,13 +978,15 @@ class RedisVectorService(IVectorDBService):
         """
         load = ["@__key"] + [f"@{key}" for key, _ in count_limits]
         try:
-            raw = await self.client.execute_command(  # type: ignore
+            raw = await self._ft_query(
                 "FT.AGGREGATE", idx, query,
                 "LOAD", str(len(load)), *load,
                 *_NO_TIMEOUT,
                 "WITHCURSOR", "COUNT", str(_DELETE_PAGE_SIZE),
                 "MAXIDLE", str(_CURSOR_MAX_IDLE_MS),
             )
+        except FilterFieldNotIndexed:
+            raise
         except Exception as e:
             logger.warning(
                 f"FT.AGGREGATE cursor unavailable on '{collection_name}' ({e}); "
@@ -833,12 +1058,14 @@ class RedisVectorService(IVectorDBService):
                     f"deleted so far. Narrow the filter or raise MAXSEARCHRESULTS."
                 )
             try:
-                raw = await self.client.execute_command(  # type: ignore
+                raw = await self._ft_query(
                     "FT.SEARCH", idx, query,
                     "RETURN", str(len(return_fields)), *return_fields,
                     "LIMIT", str(offset), str(_DELETE_PAGE_SIZE),
                     *_NO_TIMEOUT,
                 )
+            except FilterFieldNotIndexed:
+                raise
             except Exception as e:
                 raise RuntimeError(
                     f"Paged delete on '{collection_name}' aborted after "
@@ -933,6 +1160,46 @@ class RedisVectorService(IVectorDBService):
         ]
         await self._hset_keys(collection_name, payload, keys)
 
+    generation_fence = True
+
+    # One script is one atomic step on the server: the org and the fence are read and the hash written with no other command between.
+    # A stored fence that is not a number is an error, not a skip or an overwrite. A missing key and another org's point are left alone (HSET would create a bare hash); a hash without a fence counts as the oldest.
+    _FENCED_HSET = (
+        "if redis.call('HGET', KEYS[1], 'metadata_orgId') ~= ARGV[2] then return 0 end "
+        "local f = redis.call('HGET', KEYS[1], ARGV[3]) "
+        "if f then if not tonumber(f) then return redis.error_reply('stored scopeFence is not a number') end "
+        "if tonumber(f) > tonumber(ARGV[1]) then return 0 end end "
+        "redis.call('HSET', KEYS[1], ARGV[3], ARGV[1], unpack(ARGV, 4)) return 1")
+
+    async def update_payloads_by_ids(self, collection_name: str, updates: Mapping[str, dict], *, org_id: str, **extra: object) -> None:
+        """With ``fence=n``: one pipeline of ``_FENCED_HSET`` scripts, one per point. Without a fence it is ``update_payload_by_ids`` for
+        each distinct payload."""
+        fence = extra.pop("fence", None)
+        if fence is None:
+            await super().update_payloads_by_ids(collection_name, updates, org_id=org_id, **extra)
+            return
+        fence = checked_fence(fence)
+        self._assert_connected()
+        if is_missing(org_id):
+            raise OrgRequired("update_payload_by_ids needs the org of the points")
+        for payload in updates.values():
+            forbid_org_in_payload(payload)
+            forbid_fence_in_payload(payload)
+        if not updates:
+            return
+        pipeline = self.client.pipeline(transaction=False)  # type: ignore
+        for point_id, payload in updates.items():
+            flat: list[Any] = []
+            for field, value in payload.items():
+                flat += [field.replace(".", "_"), coerce_payload_hash_value(value)]
+            pipeline.execute_command("EVAL", self._FENCED_HSET, 1, self._key(collection_name, point_id), int(fence), org_id,
+                                     SCOPE_FENCE_FIELD, *flat)
+        results = await pipeline.execute()
+        failed = [r for r in results or [] if isinstance(r, Exception)]
+        if failed:
+            raise RuntimeError(f"Redis fenced payload write on '{collection_name}' had {len(failed)} failed command(s) of {len(updates)}. "
+                               f"First error: {failed[0]}")
+
     async def _hset_matching(
         self,
         collection_name: str,
@@ -943,8 +1210,13 @@ class RedisVectorService(IVectorDBService):
 
         Redis HSET is inherently a merge, so overwrite and set share one body.
         """
-        keys = await self._keys_matching_filter(collection_name, filter_expr)
-        await self._hset_keys(collection_name, payload, keys)
+        idx, query = self._index_name(collection_name), filter_expression_to_redis_query(filter_expr)
+        while True:
+            keys = await self._keys_matching_filter(collection_name, filter_expr)
+            await self._hset_keys(collection_name, payload, keys)
+            # As in delete_points: a scan that started meanwhile can hold matches the key scan did not see.
+            if not await self._require_settled(idx, query):
+                break
 
     async def _hset_keys(self, collection_name: str, payload: dict, keys: list[str]) -> None:
         """Per-command results are checked for the same reason upsert_points
@@ -968,6 +1240,15 @@ class RedisVectorService(IVectorDBService):
                 f"failed HSET command(s) of {len(keys)}. "
                 f"First error: {results[failed[0]]}"
             )
+
+    async def count_points(self, collection_name: str, count_filter: FilterExpression) -> int:
+        self._assert_connected()
+        counted = await self._ft_query(
+            "FT.SEARCH", self._index_name(collection_name), filter_expression_to_redis_query(count_filter), "NOCONTENT", "LIMIT", "0", "0", *_NO_TIMEOUT,
+        )
+        if not isinstance(counted, (list, tuple)) or not counted:
+            raise PartialResult(f"{collection_name}: unexpected count reply {counted!r}")
+        return int(counted[0])
 
     async def scroll(
         self,
@@ -997,17 +1278,21 @@ class RedisVectorService(IVectorDBService):
             except (ValueError, TypeError):
                 int_offset = 0
 
-        # RediSearch refuses offsets past MAXSEARCHRESULTS (10k by default).
-        # Refused here, not on the page before: that page is still returned,
-        # with a next_offset, so the caller sees every point the window holds
-        # and cannot mistake the ceiling for the end of the scroll.
-        if int_offset >= _MAX_SEARCH_RESULTS:
-            raise ScrollWindowExceededError(
-                f"Scroll of '{collection_name}' reached the RediSearch result "
-                f"ceiling at offset {int_offset} (MAXSEARCHRESULTS). Narrow the "
-                f"filter or raise MAXSEARCHRESULTS; continuing would silently "
-                f"drop the remainder."
-            )
+        # FT.SEARCH refuses offsets past MAXSEARCHRESULTS (10k by default), and its pages of an unsorted match set can repeat and skip
+        # points (the order of a LIMIT without SORTBY is not guaranteed, and it moved with other indexes' writes on a shared server). A
+        # match set larger than the window is therefore read by one cursor, start to end (FT.AGGREGATE ... WITHCURSOR, no offset
+        # bound), and so is every page the cursor already left a place for.
+        cached = self._cursor_cache().get((idx, query))
+        if int_offset >= _MAX_SEARCH_RESULTS or (cached is not None and cached[0] == int_offset):
+            try:
+                return await self._scroll_past_window(collection_name, idx, query, int_offset, limit, with_payload)
+            except FilterFieldNotIndexed:
+                raise
+            except Exception as e:
+                raise ScrollWindowExceededError(
+                    f"Scroll of '{collection_name}' reached the RediSearch result ceiling at offset {int_offset} "
+                    f"(MAXSEARCHRESULTS) and FT.AGGREGATE could not continue it: {e}"
+                ) from e
 
         # With ON HASH and no RETURN/NOCONTENT clause, FT.SEARCH returns all
         # hash fields for each matching document.  dense_embedding is skipped
@@ -1016,18 +1301,28 @@ class RedisVectorService(IVectorDBService):
             [key.replace(".", "_") for key in with_payload] if with_payload else []
         )
         if return_fields:
-            raw = await self.client.execute_command(  # type: ignore
+            raw = await self._ft_query(
                 "FT.SEARCH", idx, query,
                 "RETURN", str(len(return_fields)), *return_fields,
                 "LIMIT", str(int_offset), str(limit),
                 *_NO_TIMEOUT,
             )
         else:
-            raw = await self.client.execute_command(  # type: ignore
+            raw = await self._ft_query(
                 "FT.SEARCH", idx, query,
                 "LIMIT", str(int_offset), str(limit),
                 *_NO_TIMEOUT,
             )
+
+        if int_offset == 0 and isinstance(raw, (list, tuple)) and raw and str(raw[0]).isdigit() and int(raw[0]) > _MAX_SEARCH_RESULTS:
+            try:
+                return await self._scroll_past_window(collection_name, idx, query, 0, limit, with_payload)
+            except FilterFieldNotIndexed:
+                raise
+            except Exception as e:
+                raise ScrollWindowExceededError(
+                    f"Scroll of '{collection_name}' has more than {_MAX_SEARCH_RESULTS} matches and FT.AGGREGATE could not read it: {e}"
+                ) from e
 
         points: list[VectorPoint] = []
         total_count = 0
@@ -1070,6 +1365,91 @@ class RedisVectorService(IVectorDBService):
         next_offset: str | None = str(next_page_start) if more_available else None
         return ScrollResult(points=points, next_offset=next_offset)
 
+    async def _scroll_past_window(
+        self, collection_name: str, idx: str, query: str, offset: int, limit: int, with_payload: list[str] | None,
+    ) -> ScrollResult:
+        """One page at *offset* (past MAXSEARCHRESULTS) through ``FT.AGGREGATE ... WITHCURSOR``: the keys of the page, then their fields.
+        A cursor is not bounded by the offset cap (``LIMIT`` is). The order is the index's, the same as the pages before the window, so the
+        position is a cursor that survives a call: the cursor the last page left is kept for the page that follows it, and any other
+        offset reads and drops the rows before it."""
+        keys = await self._cursor_keys(idx, query, offset, limit)
+        total = await self._ft_query("FT.SEARCH", idx, query, "NOCONTENT", "LIMIT", "0", "0", *_NO_TIMEOUT)
+        pipeline = self.client.pipeline(transaction=False)  # type: ignore
+        wanted = [key.replace(".", "_") for key in with_payload] if with_payload else None
+        for key in keys:
+            if wanted:
+                pipeline.execute_command("HMGET", key, *wanted)
+            else:
+                pipeline.execute_command("HGETALL", key)
+        replies = await pipeline.execute()
+        points: list[VectorPoint] = []
+        for key, reply in zip(keys, replies):
+            if isinstance(reply, Exception):
+                raise reply
+            if wanted:
+                doc = decode_hash_doc({name: value for name, value in zip(wanted, reply) if value is not None})
+            else:
+                doc = decode_hash_doc(reply)
+            if doc:
+                points.append(VectorPoint(id=key.split(":")[-1], payload=hash_doc_to_payload(doc)))
+        nxt = offset + len(keys)
+        more = len(keys) == limit and nxt < int(total[0])
+        return ScrollResult(points=points, next_offset=str(nxt) if more else None)
+
+    def _cursor_cache(self) -> dict[tuple[str, str], tuple[int, int]]:
+        return self.__dict__.setdefault("_scroll_cursors", {})
+
+    async def _cursor_keys(self, idx: str, query: str, offset: int, limit: int) -> list[str]:
+        """The document keys at positions ``offset`` .. ``offset + limit`` of the query's match set, by cursor."""
+        cache = self._cursor_cache()
+        cached = cache.pop((idx, query), None)
+        cursor, position = 0, 0
+        raw = None
+        if cached is not None and cached[0] == offset:
+            cursor, position = cached[1], offset
+            try:
+                raw = await self.client.execute_command("FT.CURSOR", "READ", idx, cursor, "COUNT", str(limit))  # type: ignore
+            except Exception:  # expired or evicted: read again from the start
+                cursor, position, raw = 0, 0, None
+        elif cached is not None:
+            with contextlib.suppress(Exception):
+                await self.client.execute_command("FT.CURSOR", "DEL", idx, cached[1])  # type: ignore
+        keys: list[str] = []
+        try:
+            while True:
+                if raw is None:
+                    raw = await self._ft_query(
+                        "FT.AGGREGATE", idx, query, "LOAD", "1", "@__key", *_NO_TIMEOUT,
+                        "WITHCURSOR", "COUNT", str(max(1, min(_SCROLL_CURSOR_COUNT, offset or limit))), "MAXIDLE", str(_CURSOR_MAX_IDLE_MS),
+                    )
+                rows, cursor, _ = parse_aggregate_rows(raw)
+                for key, _fields in rows:
+                    if position >= offset and len(keys) < limit:
+                        keys.append(key.decode() if isinstance(key, bytes) else key)
+                    position += 1
+                if len(keys) >= limit or not cursor:
+                    break
+                raw = await self.client.execute_command(  # type: ignore
+                    "FT.CURSOR", "READ", idx, cursor,
+                    "COUNT", str(min(_SCROLL_CURSOR_COUNT, offset - position) if position < offset else limit),
+                )
+        except BaseException:
+            if cursor:
+                with contextlib.suppress(Exception):
+                    await asyncio.shield(self.client.execute_command("FT.CURSOR", "DEL", idx, cursor))  # type: ignore
+            raise
+        if cursor and len(keys) >= limit and position == offset + len(keys):
+            cache[(idx, query)] = (position, cursor)
+            while len(cache) > _SCROLL_CURSORS_KEPT:
+                (evicted_idx, _), (_, evicted) = next(iter(cache.items()))
+                del cache[next(iter(cache))]
+                with contextlib.suppress(Exception):
+                    await self.client.execute_command("FT.CURSOR", "DEL", evicted_idx, evicted)  # type: ignore
+        elif cursor:
+            with contextlib.suppress(Exception):
+                await self.client.execute_command("FT.CURSOR", "DEL", idx, cursor)  # type: ignore
+        return keys
+
     def scroll_offset_after_delete(
         self, next_offset: str | None, deleted: int,
     ) -> str | None:
@@ -1081,6 +1461,44 @@ class RedisVectorService(IVectorDBService):
             return str(max(0, int(next_offset) - deleted))
         except (TypeError, ValueError):
             return next_offset
+
+    async def scroll_with_vectors(
+        self,
+        collection_name: str,
+        scroll_filter: FilterExpression,
+        limit: int,
+        offset: str | None = None,
+    ) -> ScrollResult:
+        """``scroll`` plus each point's stored ``dense_embedding`` (one pipelined ``HGET`` per point, decoded with the index's dtype).
+
+        The whole match set comes back in **one** query (one snapshot, no paging: the pages of an unsorted match set can repeat and skip
+        points), so *limit* is not a page size here and ``next_offset`` is always None. A match set larger than one query can return
+        (``MAXSEARCHRESULTS``, 10,000) raises ``VectorsNotFetchable``: the caller embeds instead of moving points.
+        """
+        if offset:
+            return ScrollResult(points=[], next_offset=None)  # everything came with the first call
+        idx = self._index_name(collection_name)
+        counted = await self._ft_query(
+            "FT.SEARCH", idx, filter_expression_to_redis_query(scroll_filter), "NOCONTENT", "LIMIT", "0", "0", *_NO_TIMEOUT,
+        )
+        total = int(counted[0]) if isinstance(counted, (list, tuple)) and counted else 0
+        if total == 0:
+            return ScrollResult(points=[], next_offset=None)
+        if total > _MAX_SEARCH_RESULTS:
+            raise VectorsNotFetchable(f"'{collection_name}': {total} matches, more than one query returns ({_MAX_SEARCH_RESULTS})")
+        page = await self.scroll(collection_name, scroll_filter, total, None)
+        page.next_offset = None
+        if not page.points:
+            return page
+        pipeline = self.client.pipeline(transaction=False)  # type: ignore
+        for point in page.points:
+            pipeline.execute_command("HGET", self._key(collection_name, point.id), "dense_embedding")
+        replies = await pipeline.execute()
+        for point, reply in zip(page.points, replies):
+            if isinstance(reply, Exception):
+                raise reply
+            point.dense_vector = bytes_to_vector(reply, self._dense_dtype) if reply else None
+        return page
 
     async def retrieve_points(
         self,
@@ -1103,6 +1521,22 @@ class RedisVectorService(IVectorDBService):
                 points.append(VectorPoint(id=point_id, payload=hash_doc_to_payload(doc)))
         return points
 
+    async def existing_point_ids(self, collection_name: str, ids: list[str]) -> set[str]:
+        self._assert_connected()
+        if not ids:
+            return set()
+        pipeline = self.client.pipeline(transaction=False)  # type: ignore
+        for point_id in ids:
+            pipeline.execute_command("EXISTS", self._key(collection_name, point_id))
+        replies = await pipeline.execute()
+        found: set[str] = set()
+        for point_id, reply in zip(ids, replies):
+            if isinstance(reply, Exception):
+                raise reply
+            if reply:
+                found.add(point_id)
+        return found
+
     async def query_nearest_points(
         self,
         collection_name: str,
@@ -1111,14 +1545,15 @@ class RedisVectorService(IVectorDBService):
         self._assert_connected()
         idx = self._index_name(collection_name)
         # Bound the fan-out: one request per agent source means a wide query
-        # would otherwise issue unbounded concurrent FT.HYBRID commands.
+        # would otherwise issue unbounded concurrent searches.
         semaphore = asyncio.Semaphore(self._max_concurrent_searches)
+        slots = self._search_slots.get()
 
         async def _bounded(req: HybridSearchRequest) -> list[SearchResult]:
-            async with semaphore:
+            async with semaphore, slots:
                 return await self._run_single_hybrid_query(idx, collection_name, req)
 
-        return list(await asyncio.gather(*[_bounded(r) for r in requests]))
+        return await _all_or_cancel(*[_bounded(r) for r in requests])
 
     # ------------------------------------------------------------------
     # Internal query helpers
@@ -1140,13 +1575,17 @@ class RedisVectorService(IVectorDBService):
             return await self._search_once(idx, collection_name, req, req.limit)
         asked = req.limit
         while True:
-            found = await self._search_once(idx, collection_name, req, asked)
+            # A candidate set the loop widens past is not the answer: only the returned one's cut is published.
+            with degraded_notice.held() as noted:
+                found = await self._search_once(idx, collection_name, req, asked)
             kept = self._exact_scope(req, found, count=False)
             if len(kept) >= req.limit or len(found) < asked or asked >= MAX_SCOPE_CANDIDATES:
+                for reason in noted:
+                    degraded_notice.note(reason)
                 if len(kept) != len(found):      # counted once, on the answer that is returned, not on every widening
-                    SCOPE_PREFILTER_DROPPED.inc("redis", value=len(found) - len(kept))
+                    platform_events.emit("permission.scope_prefilter.dropped", store="redis", count=len(found) - len(kept))
                 if len(kept) < req.limit and len(found) >= asked:      # the candidates ran into the cap, not out: an answer that may be short
-                    SCOPE_PREFILTER_CAPPED.inc("redis")
+                    platform_events.emit("permission.scope_prefilter.capped", store="redis")
                     logger.warning("scoped Redis search asked for %d candidates, %d passed the exact rule, %d wanted: the answer may be short",
                                    asked, len(kept), req.limit)
                 return kept[: req.limit]
@@ -1159,7 +1598,7 @@ class RedisVectorService(IVectorDBService):
         req: HybridSearchRequest,
         limit: int,
     ) -> list[SearchResult]:
-        """Execute one FT.HYBRID query for ``limit`` points and return SearchResult list.
+        """Search for ``limit`` points (a lexical and a KNN ``FT.SEARCH``, fused by RRF) and return SearchResult list.
 
         When ``dense_query`` is None the caller expects text-only search
         (e.g. no embedding model configured).  All other errors propagate so
@@ -1178,63 +1617,65 @@ class RedisVectorService(IVectorDBService):
 
         text_query = redisearch_any_term_query(req.text_query or "")
         search_query = _combine_text_and_filter(text_query, filter_query)
+        # Same typed refusal as the FT.SEARCH paths (the server would also error here, but with a message only).
+        await self._require_indexed(idx, search_query, filter_query)
+        await self._require_complete_for_read(idx, search_query, filter_query)
+
+        # What each leg's replies said: a leg the server cut short (its TIMEOUT, or another limit) answered with part of its matches, maybe none.
+        cut: dict[str, str] = {}
+
+        def _heard(leg: str, reply: Any) -> None:  # noqa: ANN401
+            # A leg read again for a tie answers from its last reply alone, so an earlier reply's cut does not outlive it.
+            cut.pop(leg, None)
+            if reason := ft_search_cut(reply):
+                cut[leg] = reason
 
         if req.dense_query is None:
-            # Dense vector required for FT.HYBRID; use text-only FT.SEARCH
-            return await self._text_only_search(idx, search_query, limit)
+            found = await read_leg(lambda size: self._text_only_search(idx, search_query, size, heard=partial(_heard, "text")), limit)
+            return self._flag_cut(found, cut, decisive="text")
 
+        # The legs are searched apart and fused here, not by FT.HYBRID: inside a leg Redis ranks equal scores by where it holds the points,
+        # and a point's rank in a leg sets its fused score, so two copies of one corpus would answer differently.
         vec_bytes = vector_to_bytes(req.dense_query, self._dense_dtype)
-        k = limit
-        window = max(k * 2, 20)
+        knn_filter = "*" if filter_query in ("", "*") else f"({filter_query})"      # the same filter as the lexical leg: org isolation on both
+        knn_query = f"{knn_filter}=>[KNN $k @dense_embedding $vec AS {_KNN_DISTANCE}]"
 
-        # FT.HYBRID <idx>
-        #   SEARCH <text+filter query>            ← lexical BM25 leg + filter
-        #   VSIM @dense_embedding $vec
-        #       KNN 2 K <window>                  ← 2 = arg-count for "K <value>"
-        #       [FILTER <tag_query>]               ← pre-filter on the KNN leg
-        #   COMBINE RRF 4 WINDOW <w> CONSTANT 60  ← 4 = arg-count for the 2 pairs
-        #   LIMIT 0 <k>
-        #   LOAD 2 @__key @__score                ← key + RRF score only; full doc
-        #                                            fetched via pipelined HGETALL
-        #   PARAMS 2 vec <bytes>                  ← bare name "vec"; "$vec" is only
-        #                                            the query-syntax reference form
-        #
-        # We use LOAD 2 @__key @__score (minimal) + a pipelined HGETALL per key
-        # instead of enumerating all possible metadata_* fields in LOAD.  This
-        # avoids brittleness when new metadata fields are added and costs only one
-        # extra round-trip (pipelined, so no per-result latency).
-        cmd: list[Any] = [
-            "FT.HYBRID", idx,
-            "SEARCH", search_query,
-            "VSIM", "@dense_embedding", "$vec",
-            "KNN", "2", "K", str(window),
-        ]
-        # Apply the same filter to the KNN leg so org/tenant isolation is enforced
-        # on both the lexical and vector branches.
-        if filter_query and filter_query != "*":
-            cmd += ["FILTER", filter_query]
-        cmd += [
-            "COMBINE", "RRF", "4", "WINDOW", str(window), "CONSTANT", "60",
-            "LIMIT", "0", str(k),
-            "LOAD", "2", "@__key", "@__score",
-            "PARAMS", "2", "vec", vec_bytes,
-        ]
+        async def _keys(leg: str, cmd: list[Any], field: str | None = None) -> list[tuple[str, float]]:
+            try:
+                reply = await self._bounded_search(*cmd)
+            except ResponseError as e:
+                await self._refuse_if_unknown_field(idx, e, search_query, filter_query)
+                raise
+            _heard(leg, reply)
+            return parse_ft_scored_keys(reply, field)
 
-        # FT.HYBRID errors propagate — do NOT silently fall back to text-only.
-        raw = await self.client.execute_command(*cmd)  # type: ignore
-        key_score_pairs = parse_ft_hybrid_reply(raw)
+        async def _lexical(size: int) -> list[tuple[str, float]]:
+            return await _keys("lexical", ["FT.SEARCH", idx, search_query, *_DIALECT, "WITHSCORES", "NOCONTENT", "LIMIT", "0", str(size)])
+
+        async def _dense(size: int) -> list[tuple[str, float]]:
+            return await _keys("dense", ["FT.SEARCH", idx, knn_query, *_DIALECT, "RETURN", "1", _KNN_DISTANCE, "SORTBY", _KNN_DISTANCE, "ASC",
+                                         "LIMIT", "0", str(size), "PARAMS", "4", "k", str(size), "vec", vec_bytes], _KNN_DISTANCE)
+
+        # A request without words has no lexical leg: every point would tie on it.
+        fetches = [_lexical, _dense] if text_query else [_dense]
+        # The KNN beam is max(EF_RUNTIME, K): K keeps the window a dense-only query had, the fusion cuts to ``limit``.
+        depth = max(limit * 2, 20)
+        pair = {"score": lambda p: p[1], "ident": lambda p: p[0]}
+        answers = await _all_or_cancel(*(read_leg(fetch, depth, **pair) for fetch in fetches))
+        await self._confirm_complete_after_read(idx, search_query, filter_query)
+        key_score_pairs = rrf([[key for key, _ in answer] for answer in answers], limit, _RRF_CONSTANT)
 
         if not key_score_pairs:
-            return []
+            return self._flag_cut([], cut, decisive="dense")
 
         if not req.with_payload and req.scope_filter is None:
-            return [
+            return self._flag_cut([
                 SearchResult(
                     id=key.rsplit(":", 1)[-1] if ":" in key else key,
                     score=score,
                 )
                 for key, score in key_score_pairs
-            ]
+            ], cut, decisive="dense")
 
         # Pipeline HGETALL for each key to retrieve full document payload.
         # All fields including dynamic metadata_* keys are returned in one shot.
@@ -1250,7 +1691,21 @@ class RedisVectorService(IVectorDBService):
             payload = hash_doc_to_payload(doc)
             results.append(SearchResult(id=point_id, score=score, payload=payload))
 
-        return results
+        return self._flag_cut(results, cut, decisive="dense")
+
+    @staticmethod
+    def _flag_cut(results: list[SearchResult], cut: dict[str, str], *, decisive: str) -> list[SearchResult]:
+        """The provider contract for a search answered from part of its legs' matches: the hits are kept, each carries the reason of the leg
+        that sees every candidate (``decisive``: the KNN leg, or the text leg of a search without a vector) or else of the leg that was cut,
+        and every leg's reason is noted, so an answer left empty by the cut is flagged too. Raising instead would fail every other query of
+        the batch with it (one ``query_nearest_points`` call answers or fails as a whole), though their answers are usable."""
+        if not cut:
+            return results
+        for reason in sorted(set(cut.values())):
+            degraded_notice.note(reason)
+        reason = cut.get(decisive) or next(iter(cut.values()))
+        logger.warning("redis_search.cut", extra={"legs_cut": ",".join(sorted(cut)), "reason": reason, "hits": len(results)})
+        return [replace(r, degraded=reason) for r in results]
 
     @staticmethod
     def _exact_scope(req: HybridSearchRequest, results: list[SearchResult], *, count: bool = True) -> list[SearchResult]:
@@ -1262,7 +1717,7 @@ class RedisVectorService(IVectorDBService):
         node = sx.admits(req.scope_filter)
         kept = [r for r in results if sx.evaluate(node, r.payload)]
         if count and len(kept) != len(results):
-            SCOPE_PREFILTER_DROPPED.inc("redis", value=len(results) - len(kept))
+            platform_events.emit("permission.scope_prefilter.dropped", store="redis", count=len(results) - len(kept))
         return kept if req.with_payload else [replace(r, payload={}) for r in kept]
 
     async def _scope_query(self, idx: str, flt: ScopeFilter) -> str:
@@ -1310,24 +1765,46 @@ class RedisVectorService(IVectorDBService):
         return cache[idx][1]
 
     async def _text_only_search(
-        self, idx: str, query: str, limit: int
+        self, idx: str, query: str, limit: int, *, heard: Callable[[Any], None] | None = None,
     ) -> list[SearchResult]:
         """Text-only FT.SEARCH — used only when no dense query is provided.
 
         With ON HASH and no RETURN clause, all hash fields are returned by
         default. ``parse_ft_search_reply`` handles the flat field list and
         ignores the binary ``dense_embedding`` blob via ``decode_hash_doc``.
+        ``heard`` is given the raw reply, so the caller can read its warnings.
         """
-        raw = await self.client.execute_command(  # type: ignore
+        raw = await self._ft_query(
             "FT.SEARCH", idx, query or "*",
-            "LIMIT", "0", str(limit),
+            "WITHSCORES", "LIMIT", "0", str(limit),
+            bounded=True,
         )
-        return parse_ft_search_reply(raw)
+        if heard is not None:
+            heard(raw)
+        # Real scores, so only points that really tie are put in id order; the rest keep their relevance order.
+        return stable_ties(parse_ft_search_reply(raw, with_scores=True))
 
     async def _keys_matching_filter(
         self, collection_name: str, filter_expr: FilterExpression
     ) -> list[bytes]:
-        """Return all Redis keys in a collection matching a filter expression.
+        """Return all Redis keys in a collection matching a filter expression, waiting briefly for an index
+        still settling after a write: a scan that finds fewer than it counted is read again, and raises only
+        when it stays short. Callers such as the scope back-fill do not retry, so a short scan would cost them
+        the record."""
+        delay = _SETTLE_DELAY_SECONDS
+        for attempt in range(_SETTLE_ATTEMPTS):
+            keys, total = await self._scan_matching_keys(collection_name, filter_expr)
+            if len(keys) >= total:
+                return keys
+            if attempt + 1 < _SETTLE_ATTEMPTS:
+                await asyncio.sleep(delay)
+                delay *= 2
+        raise RuntimeError(f"Key lookup on '{collection_name}' returned {len(keys)} of {total} counted key(s)")
+
+    async def _scan_matching_keys(
+        self, collection_name: str, filter_expr: FilterExpression
+    ) -> tuple[list[bytes], int]:
+        """The keys a scan finds and the number a count query reported for the same filter.
 
         Read through an aggregate cursor, not ``FT.SEARCH ... LIMIT offset``: an unsorted offset page is not
         stable across calls (documents still settling in the index move between pages), so a page-by-page
@@ -1336,22 +1813,24 @@ class RedisVectorService(IVectorDBService):
         keys than a count query reported for the same filter raises instead of answering with a part. The
         count is a separate ``FT.SEARCH ... LIMIT 0 0``: the first integer of an aggregate reply is not
         defined as the number of matches. Documents may change between the two calls, so only a scan that
-        finds fewer than counted raises (a retry by the caller then sees a settled index).
+        finds fewer than counted is short.
         """
         idx = self._index_name(collection_name)
         query = filter_expression_to_redis_query(filter_expr)
+        await self._require_indexed(idx, query)
+        await self._require_settled(idx, query)
 
         found: dict[bytes, None] = {}
         total = 0
         cursor = 0
         try:
-            counted = await self.client.execute_command(  # type: ignore
+            counted = await self._ft_query(
                 "FT.SEARCH", idx, query, "NOCONTENT", "LIMIT", "0", "0", *_NO_TIMEOUT,
             )
             if not isinstance(counted, (list, tuple)) or not counted:
                 raise RuntimeError(f"unexpected count reply {counted!r}")
             total = int(counted[0])
-            reply = await self.client.execute_command(  # type: ignore
+            reply = await self._ft_query(
                 "FT.AGGREGATE", idx, query, "LOAD", "1", "@__key",
                 "WITHCURSOR", "COUNT", "1000", *_NO_TIMEOUT,
             )
@@ -1376,6 +1855,8 @@ class RedisVectorService(IVectorDBService):
                 with contextlib.suppress(Exception):
                     await asyncio.shield(self.client.execute_command("FT.CURSOR", "DEL", idx, cursor))  # type: ignore
             raise
+        except FilterFieldNotIndexed:
+            raise
         except Exception as e:
             if cursor:
                 with contextlib.suppress(Exception):  # best effort; the cursor expires on its own
@@ -1386,11 +1867,188 @@ class RedisVectorService(IVectorDBService):
                 f"Key lookup on '{collection_name}' failed after {len(found)} key(s): {e}"
             ) from e
 
-        if len(found) < total:
-            raise RuntimeError(
-                f"Key lookup on '{collection_name}' returned {len(found)} of {total} counted key(s)"
-            )
-        return list(found)
+        return list(found), total
+
+    # ------------------------------------------------------------------
+    # Query guards
+    # ------------------------------------------------------------------
+
+    @property
+    def _schema_fields(self) -> dict[str, frozenset[str]]:
+        """index name → the fields of its schema (FT.INFO), dropped when this process creates, alters or drops the index."""
+        return self.__dict__.setdefault("_schema_cache", {})
+
+    async def _read_index(self, idx: str) -> tuple[frozenset[str], float | None, bool] | None:
+        """``FT.INFO`` of the index as (schema fields, percent indexed, still back-filling); None when the index does not exist.
+
+        A reply with no schema attribute, or with no way to tell whether it is still indexing, is an error: the caller would
+        refuse everything, or trust a search that may be missing documents.
+        """
+        try:
+            raw = await self.client.execute_command("FT.INFO", idx)  # type: ignore
+        except Exception as e:
+            if _is_unknown_index_error(e):
+                return None
+            raise
+        info = _parse_ft_info(raw)
+        names: set[str] = set()
+        for attribute in info.get("attributes") or []:
+            tokens = [t.decode() if isinstance(t, bytes) else str(t) for t in attribute]
+            for key in ("attribute", "identifier"):
+                if key in tokens[:-1]:
+                    names.add(tokens[tokens.index(key) + 1])
+        if not names:
+            raise RuntimeError(f"Redis index '{idx}': FT.INFO reply carries no schema attributes")
+        try:
+            percent = float(info["percent_indexed"])
+            indexing = int(info["indexing"])
+        except (KeyError, TypeError, ValueError) as e:
+            raise RuntimeError(f"Redis index '{idx}': FT.INFO reply does not say whether the index is still indexing") from e
+        fields = frozenset(names)
+        self._schema_fields[idx] = fields
+        return fields, percent, bool(indexing) or percent < 1.0
+
+    async def _indexed_fields(self, idx: str, *, refresh: bool = False) -> frozenset[str] | None:
+        """The fields of the index's schema, or None when the index does not exist.
+
+        Kept until this process creates, alters or drops the index. Another process can alter it too, so a
+        field missing from the kept copy is looked up again before it is refused (`_require_indexed`).
+        """
+        known = None if refresh else self._schema_fields.get(idx)
+        if known is not None:
+            return known
+        read = await self._read_index(idx)
+        return None if read is None else read[0]
+
+    @staticmethod
+    def _complete_key(idx: str) -> str:
+        """The set beside the index (``<index>.complete_fields``) of the fields an idle FT.INFO showed in its schema. No ``:``: a
+        document key is ``<collection>:<id>`` and a collection name is ``[a-z0-9_]``, so it is never a document's key or under a prefix."""
+        return f"{idx}.complete_fields"
+
+    async def _note_complete_fields(self, idx: str) -> bool:
+        """An idle FT.INFO reply proves every field in its schema fully indexed. Read and recorded in one script, so a drop and
+        re-create of the index in between cannot make the old schema vouch for the new index. A field does not become incomplete
+        again until the index is dropped (create_collection and delete_collection clear the set) or the server restarts (the set
+        is only read back in the run that recorded it)."""
+        return bool(await self.client.execute_command("EVAL", _NOTE_COMPLETE_FIELDS, "1", self._complete_key(idx), idx))  # type: ignore
+
+    async def _complete_fields(self, idx: str) -> frozenset[str]:
+        raw = await self.client.execute_command("EVAL", _COMPLETE_FIELDS, "1", self._complete_key(idx))  # type: ignore
+        return frozenset(m.decode() if isinstance(m, bytes) else str(m) for m in raw or ())
+
+    async def _require_settled(self, idx: str, query: str) -> bool:
+        """Hold a delete or payload write until the fields its filter names are fully indexed (:class:`IndexBackfilling` after the bound).
+
+        ``FT.CREATE`` over stored hashes and an ``FT.ALTER`` that adds a field return at once and index the stored documents in the
+        background (minutes on a large collection); until then a field matches only the documents reached, so a write built on it
+        would leave some behind. FT.INFO does not say which fields are being filled, so a field counts as complete only once some
+        process saw it in the schema of an idle index (:meth:`_note_complete_fields`, also called by create_index before its ALTER).
+        Proof, not a record of work in flight: no interleaving of processes, lost reply or clock can make a field being filled look
+        complete. A write that names only complete fields runs during a scan; one that names any other field waits inside this call,
+        polling ``FT.INFO``, for at most ``REDIS_VECTOR_BACKFILL_WAIT_SECONDS`` (a wait is not a failed delivery), then raises.
+        Returns whether it waited: the scan it waited for may have indexed matches the caller has not seen yet.
+        """
+        named = query_fields(query)
+        deadline = time.monotonic() + _backfill_wait_seconds()
+        waited = False
+        while True:
+            read = await self._read_index(idx)
+            if read is None:
+                return waited
+            # The script reads FT.INFO again: an index re-created in between is busy there, and its answer decides.
+            if not read[2] and await self._note_complete_fields(idx):
+                return waited
+            if named <= await self._complete_fields(idx):
+                return waited
+            if time.monotonic() >= deadline:
+                raise IndexBackfilling(idx, read[1])
+            waited = True
+            await asyncio.sleep(_BACKFILL_POLL_SECONDS)
+
+    async def _require_complete_for_read(self, idx: str, *queries: str) -> None:
+        """Refuse a read that filters on a field of ``_READ_NEEDS_COMPLETE_FIELDS`` before the index has finished filling it
+        (:class:`IndexBackfilling`, at once: a request does not wait out a scan). The completeness proof is `_require_settled`'s."""
+        named = frozenset().union(*(query_fields(q) for q in queries)) & _READ_NEEDS_COMPLETE_FIELDS
+        if not named:
+            return
+        read = await self._read_index(idx)
+        if read is None:
+            return
+        if not read[2] and await self._note_complete_fields(idx):
+            return
+        if named <= await self._complete_fields(idx):
+            return
+        raise IndexBackfilling(idx, read[1])
+
+    async def _confirm_complete_after_read(self, idx: str, *queries: str) -> None:
+        """The proof `_require_complete_for_read` relied on still stands once the server has answered. A collection dropped and created
+        again in between clears the record of complete fields (`create_collection`, `delete_collection`), and the new index may still
+        be filling: the answer could then come from it with matches missing, so the read is refused like one made before the check."""
+        named = frozenset().union(*(query_fields(q) for q in queries)) & _READ_NEEDS_COMPLETE_FIELDS
+        if named and not named <= await self._complete_fields(idx):
+            raise IndexBackfilling(idx, None)
+
+    async def _require_indexed(self, idx: str, *queries: str) -> None:
+        """Refuse a query that names a field the index does not hold (:class:`FilterFieldNotIndexed`)."""
+        wanted = frozenset().union(*(query_fields(q) for q in queries))
+        if not wanted:
+            return
+        known = await self._indexed_fields(idx)
+        if known is None:  # no such index: the command itself reports it
+            return
+        if wanted <= known:
+            return
+        known = await self._indexed_fields(idx, refresh=True) or frozenset()
+        if not wanted <= known:
+            raise FilterFieldNotIndexed(idx, wanted - known)
+
+    async def _bounded_search(self, *cmd: Any) -> Any:  # noqa: ANN401
+        """A search leg's command, on the RESP3 search client, with its own TIMEOUT read once a pool connection is held: waiting for a free
+        connection (or opening one) spends the caller's deadline too, and the server starts the TIMEOUT clock only when it runs the command.
+        A TIMEOUT read before that could outlast the deadline, and the server's flagged partial reply would arrive after the caller gave up.
+        The held connection's due health check (a PING round trip, every ``health_check_interval``) is made here for the same reason:
+        redis-py would otherwise make it inside ``execute_command``, after the TIMEOUT was read, and then skips it as already done."""
+        async with self.search_client.client() as held:  # type: ignore[union-attr]
+            await held.connection.check_health()
+            return await held.execute_command(*cmd, *_search_timeout())
+
+    async def _ft_query(
+        self, command: str, idx: str, query: str, *args: Any, bounded: bool = False,  # noqa: ANN401
+    ) -> Any:  # noqa: ANN401
+        """``FT.SEARCH`` / ``FT.AGGREGATE`` with the query checked against the schema and the dialect pinned. ``bounded`` runs it as a
+        search leg (:meth:`_bounded_search`)."""
+        await self._require_indexed(idx, query)
+        await self._require_complete_for_read(idx, query)
+        try:
+            if bounded:
+                reply = await self._bounded_search(command, idx, query, *_DIALECT, *args)
+            else:
+                reply = await self.client.execute_command(command, idx, query, *_DIALECT, *args)  # type: ignore
+        except ResponseError as e:
+            await self._refuse_if_unknown_field(idx, e, query)
+            raise
+        try:
+            await self._confirm_complete_after_read(idx, query)
+        except BaseException:
+            # The caller never sees the reply, so a cursor it opened would stay until its idle timeout: close it here.
+            cursor = parse_aggregate_rows(reply)[1] if command == "FT.AGGREGATE" and "WITHCURSOR" in args else 0
+            if cursor:
+                with contextlib.suppress(Exception):
+                    await asyncio.shield(self.client.execute_command("FT.CURSOR", "DEL", idx, cursor))  # type: ignore
+            raise
+        return reply
+
+    async def _refuse_if_unknown_field(self, idx: str, error: ResponseError, *queries: str) -> None:
+        """The server answered "Unknown field": the kept schema is out of date (the index was dropped and rebuilt without the field).
+        Forget it, read the live one and raise the typed refusal; any other error is left to the caller."""
+        if "unknown field" not in str(error).lower():
+            return
+        self._schema_fields.pop(idx, None)
+        known = await self._indexed_fields(idx, refresh=True) or frozenset()
+        missing = frozenset().union(*(query_fields(q) for q in queries)) - known
+        if missing:
+            raise FilterFieldNotIndexed(idx, missing) from error
 
     # ------------------------------------------------------------------
     # Internal guards
@@ -1440,6 +2098,11 @@ def _check_version(version_str: str) -> tuple[bool, str]:
         return True, ""
     except Exception:
         return True, ""
+
+
+def _redis_field_type(field_schema: dict) -> str:
+    """The schema type ``create_index`` gives a payload field."""
+    return {"keyword": "TAG", "integer": "NUMERIC"}.get(field_schema.get("type"), "TEXT")
 
 
 def _parse_ft_info(raw: Any) -> dict:  # noqa: ANN401

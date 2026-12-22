@@ -6,6 +6,7 @@ from unittest.mock import AsyncMock, MagicMock, patch
 import pytest
 
 from app.connectors.core.factory.connector_factory import ConnectorFactory
+from app.utils.logger import log_record_fields
 
 
 # ---------------------------------------------------------------------------
@@ -438,8 +439,8 @@ class TestInitializeConnector:
         mock_connector.on_background_init_failed.assert_awaited_once_with(None)
 
     @pytest.mark.asyncio
-    async def test_init_exception_returns_none(self):
-        """If init() raises, returns None."""
+    async def test_init_exception_is_reported_disposed_and_raised(self):
+        """If init() raises, the connector hears why and the caller gets the failure (F27)."""
         logger = MagicMock()
         data_store = MagicMock()
         config_service = MagicMock()
@@ -454,18 +455,19 @@ class TestInitializeConnector:
         mock_processor.initialize = AsyncMock()
         mock_processor_cls = MagicMock(return_value=mock_processor)
 
-        result = await ConnectorFactory.initialize_connector(
-            name="test_init_exc",
-            logger=logger,
-            data_store_provider=data_store,
-            config_service=config_service,
-            connector_id="conn-7",
-            scope="personal",
-            created_by="user-123",
-            data_entities_processor_cls=mock_processor_cls,
-        )
+        with pytest.raises(RuntimeError, match="init boom"):
+            await ConnectorFactory.initialize_connector(
+                name="test_init_exc",
+                logger=logger,
+                data_store_provider=data_store,
+                config_service=config_service,
+                connector_id="conn-7",
+                scope="personal",
+                created_by="user-123",
+                data_entities_processor_cls=mock_processor_cls,
+            )
 
-        assert result is None
+        logger.error.assert_not_called()  # the caller logs it once
         (error,) = mock_connector.on_background_init_failed.await_args.args
         assert str(error) == "init boom", "the connector hears why it could not start"
 
@@ -604,9 +606,10 @@ class TestCreateAndStartSync:
 
     @pytest.mark.asyncio
     @patch("app.connectors.core.factory.connector_factory.get_coordinator")
-    async def test_sync_exception_returns_none(self, mock_gc):
+    async def test_sync_exception_returns_none(self, mock_gc, caplog):
         """If start_sync raises, returns None."""
-        logger = MagicMock()
+        logger = logging.getLogger("test.factory.start_failed")
+        caplog.set_level(logging.DEBUG, logger="test.factory.start_failed")
         data_store = MagicMock()
         config_service = AsyncMock()
         config_service.get_config = AsyncMock(return_value={"sync": {"selectedStrategy": "FULL_SYNC"}})
@@ -638,7 +641,9 @@ class TestCreateAndStartSync:
             data_entities_processor_cls=mock_processor_cls,
         )
         assert result is None
-        logger.error.assert_called()
+        failed = [r for r in caplog.records if r.getMessage() == "sync_run.start_failed"]
+        assert len(failed) == 1 and failed[0].levelno == logging.ERROR and failed[0].exc_info is not None
+        assert log_record_fields(failed[0])["error_class"] == "internal"
         # spawn raised before it could own the lease, so nothing else will release it.
         coord.end.assert_awaited_once_with(coord.begin.return_value[1])
 
@@ -686,3 +691,26 @@ class TestEveryConnectorIsDecorated:
             if not getattr(connector, "_connector_metadata", None)
         )
         assert undecorated == []
+
+
+class TestResumeClaimHelpers:
+    @pytest.mark.asyncio
+    async def test_a_failed_strategy_read_is_unknown_so_the_connector_is_treated_as_a_webhook_one(self) -> None:
+        """The config store answers None on a failed read unless asked to raise; that must not read as "not a webhook"."""
+        calls = []
+
+        async def get_config(key, *args, raise_on_error=False, **kwargs):  # noqa: ANN202
+            calls.append(raise_on_error)
+            if raise_on_error:
+                raise RuntimeError("store down")
+            # otherwise it answers None, as a swallowed failure does
+
+        config_service = MagicMock()
+        config_service.get_config = get_config
+        assert await ConnectorFactory.is_webhook_sync_strategy(config_service, "c1") is True
+        assert calls == [True]
+
+    def test_the_run_clears_the_resync_flag_not_the_factory(self) -> None:
+        import inspect
+
+        assert "clear_pending_resync" not in inspect.signature(ConnectorFactory.start_sync_with_outcome).parameters

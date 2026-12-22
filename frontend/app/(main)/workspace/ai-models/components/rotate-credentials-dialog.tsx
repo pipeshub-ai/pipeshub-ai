@@ -1,10 +1,12 @@
 'use client';
 
 import React, { useState } from 'react';
-import { Button, Dialog, Flex, Text, TextField } from '@radix-ui/themes';
+import { Button, Dialog, Flex, Text } from '@radix-ui/themes';
 import { useTranslation } from 'react-i18next';
 import { AIModelsApi } from '../api';
+import { resolveConnectionSecretError } from '../resolve-model-config-save-error';
 import type { ConfiguredModel } from '../types';
+import { SecretTextField } from '@/app/components/ui/secret-text-field';
 
 interface RotateCredentialsDialogProps {
   model: ConfiguredModel | null;
@@ -34,7 +36,7 @@ export function RotateCredentialsDialog({ model, onClose, onSaved }: RotateCrede
       onSaved?.();
       onClose();
     } catch (err: unknown) {
-      setError(err instanceof Error ? err.message : t('workspace.aiModels.rotateCredentialsFailed'));
+      setError(resolveConnectionSecretError(err, t, 'workspace.aiModels.rotateCredentialsFailed'));
     } finally {
       setSaving(false);
     }
@@ -48,8 +50,7 @@ export function RotateCredentialsDialog({ model, onClose, onSaved }: RotateCrede
           <Text size="2" style={{ color: 'var(--gray-11)' }}>
             {t('workspace.aiModels.rotateCredentialsHint')}
           </Text>
-          <TextField.Root
-            type="password"
+          <SecretTextField
             value={apiKey}
             placeholder={t('workspace.aiModels.rotateCredentialsPlaceholder')}
             onChange={(event) => setApiKey(event.target.value)}

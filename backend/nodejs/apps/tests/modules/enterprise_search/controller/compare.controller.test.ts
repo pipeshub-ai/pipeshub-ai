@@ -218,6 +218,34 @@ describe('compare.controller', () => {
     expect(out.error?.statusCode).to.equal(404);
   });
 
+  it('a branch whose post-commit repair of a deleted record fails is discarded, and the create fails', async () => {
+    const repair = sinon.stub(fork, 'redactMarkedCitationRows').rejects(new Error('store down'));
+    const out = await call(
+      createCompareBranchHandler(),
+      { conversationId: PARENT },
+      { userMessageId: MSG },
+    );
+    expect(repair.calledWith(BRANCH, ORG)).to.equal(true);
+    expect(out.error).to.exist;
+    expect(out.status).to.not.equal(200);
+    expect(
+      (repo.discardBranches as sinon.SinonStub).calledWith(ORG, PARENT, [BRANCH]),
+    ).to.equal(true);
+  });
+
+  it('an empty retry of a choice repairs the moved turn before it says already chosen', async () => {
+    const repair = sinon.stub(fork, 'redactMarkedCitationRows').resolves();
+    (repo.listBranches as sinon.SinonStub).resolves([]);
+    const empty = await call(chooseCompare(), { conversationId: PARENT }, { choice: BRANCH });
+    expect(repair.calledWith(PARENT, ORG)).to.equal(true);
+    expect(empty.body).to.deep.equal({ ok: true, already: true });
+
+    repair.rejects(new Error('store down'));
+    const failed = await call(chooseCompare(), { conversationId: PARENT }, { choice: BRANCH });
+    expect(failed.error).to.exist;
+    expect(failed.body).to.not.deep.equal({ ok: true, already: true });
+  });
+
   it('chooses primary and treats an empty retry as already chosen', async () => {
     const remove = sinon.stub().resolves();
     (repo.listBranches as sinon.SinonStub).resolves([branch()]);
@@ -342,6 +370,60 @@ describe('compare.controller', () => {
     );
     expect((repo.listBranches as sinon.SinonStub).calledOnce).to.equal(true);
     expect(skipped.calledOnce).to.equal(true);
+  });
+
+  describe('a chat others can read or write in', () => {
+    const OTHER = '999999999999999999999999';
+    const artifacts = () => ({
+      copier: () => ({} as never),
+      remove: sinon.stub().resolves(),
+      removeOne: sinon.stub().resolves(),
+    });
+
+    for (const [label, shared] of [
+      ['shared with someone', { sharedWith: [{ userId: OTHER, accessLevel: 'read' }] }],
+      ['open to its project', { projectId: 'ffffffffffffffffffffffff', projectVisibility: 'project' }],
+    ] as const) {
+      it(`refuses a branch in a chat ${label}`, async () => {
+        (repo.findOwned as sinon.SinonStub).resolves(parent(shared as never));
+        const out = await call(
+          createCompareBranchHandler(artifacts()),
+          { conversationId: PARENT },
+          { userMessageId: MSG },
+        );
+        expect(out.error?.statusCode).to.equal(400);
+        expect((fork.createCompareBranch as sinon.SinonStub).called).to.equal(false);
+        expect((repo.discardBranches as sinon.SinonStub).called).to.equal(false);
+      });
+
+      it(`refuses to choose a branch in a chat ${label}, and still lets its owner discard theirs`, async () => {
+        (repo.findOwned as sinon.SinonStub).resolves(parent(shared as never));
+        (repo.listBranches as sinon.SinonStub).resolves([branch()]);
+        const out = await call(chooseCompare(artifacts()), { conversationId: PARENT }, { choice: BRANCH });
+        expect(out.error?.statusCode).to.equal(400);
+        expect((fork.replaceTurnWithBranch as sinon.SinonStub).called).to.equal(false);
+        const discarded = await call(chooseCompare(artifacts()), { conversationId: PARENT }, { choice: 'primary' });
+        expect(discarded.status).to.equal(200);
+      });
+    }
+
+    it("refuses to choose, before copying anything, when a row from the compared question on is someone else's", async () => {
+      // Shared once and unshared since: the later turn is still the other person's.
+      (repo.listBranches as sinon.SinonStub).resolves([branch()]);
+      (repo.listMessages as sinon.SinonStub).callsFake(async (_id: string, opts: { skip?: number }) =>
+        (opts.skip ?? 0) >= 2
+          ? [
+              { dto: { _id: 'q-mine', messageType: 'user_query', content: 'Mine', authorUserId: USER } },
+              { dto: { _id: 'q-theirs', messageType: 'user_query', content: 'Theirs', authorUserId: OTHER } },
+              { dto: { _id: 'a-theirs', messageType: 'bot_response', content: 'For them', requestedBy: OTHER } },
+            ]
+          : [],
+      );
+      const out = await call(chooseCompare(artifacts()), { conversationId: PARENT }, { choice: BRANCH });
+      expect(out.error?.statusCode).to.equal(409);
+      expect((fork.copyBranchTurnArtifacts as sinon.SinonStub).called).to.equal(false);
+      expect((fork.replaceTurnWithBranch as sinon.SinonStub).called).to.equal(false);
+    });
   });
 
   it('forwards a listBranches failure from the purge guard', async () => {

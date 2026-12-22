@@ -4,6 +4,7 @@ import importlib
 import random
 from collections import deque
 from dataclasses import replace
+from pathlib import Path
 from typing import TYPE_CHECKING
 from unittest.mock import patch
 
@@ -14,6 +15,7 @@ from app.services.resource_governor.feedback import FeedbackWindow
 from app.services.resource_governor.models import (
     Ceilings,
     ControllerState,
+    LimitRule,
     Limits,
     Pool,
     PoolDemand,
@@ -1235,7 +1237,7 @@ class TestEnvFloatHelper:
     override must never crash startup or push the governor into a
     degenerate state."""
 
-    def test_returns_default_when_unset(self, monkeypatch: pytest.MonkeyPatch) -> None:
+    def test_returns_default_mode(self, monkeypatch: pytest.MonkeyPatch) -> None:
         monkeypatch.delenv("TEST_ENV_FLOAT_VAR", raising=False)
         assert policy_mod._env_float("TEST_ENV_FLOAT_VAR", 0.5, low=0.0, high=1.0) == 0.5
 
@@ -1279,7 +1281,7 @@ class TestConfigurableThresholds:
 
         assert policy_mod.MEM_SOFT == 0.90
 
-    def test_mem_hard_stays_strictly_above_overridden_mem_soft_even_when_unset(
+    def test_mem_hard_stays_strictly_above_overridden_mem_soft_even_mode(
         self, monkeypatch: pytest.MonkeyPatch,
     ) -> None:
         # GOVERNOR_MEM_HARD deliberately left unset: its own default (0.85)
@@ -1402,6 +1404,48 @@ class TestDownstreamBrake:
         assert limits.get(Pool.INDEX_LIGHT) == 48
         # A soft shrink: the ordinary cooldown, not the incident one.
         assert state.get(Pool.INDEX_HEAVY).cooldown_until == 1000.0 + policy_mod.SHRINK_COOLDOWN_SECONDS
+
+    def _timeouts_step(self, heavy: int, light: int, worker_count: int = 1) -> Limits:
+        limits, _ = next_limits(
+            self._limits(heavy, light), self._healthy_snapshot(), self._index_ceilings(),
+            ControllerState.initial(), {p: self._busy_demand(32) for p in Pool}, now=1000.0,
+            feedback=self._window(timeouts={"qdrant": 2}), worker_count=worker_count,
+        )
+        return limits
+
+    def test_two_timeouts_take_a_pool_of_two_to_a_floor_of_one(self) -> None:
+        # Two workers split the heavy floor of 2, so each may go to 1; ceil(2 x 0.75) = 2 kept it at 2.
+        assert policy_mod.pressure_floor(Pool.INDEX_HEAVY, self._index_ceilings().index_heavy, worker_count=2) == 1
+        assert self._timeouts_step(2, 64, worker_count=2).get(Pool.INDEX_HEAVY) == 1
+
+    def test_two_timeouts_take_one_off_a_pool_of_three(self) -> None:
+        # ceil(3 x 0.75) = 3: without the one-off minimum the pool never left 3.
+        assert policy_mod.pressure_floor(Pool.INDEX_HEAVY, self._index_ceilings().index_heavy) == 2
+        assert self._timeouts_step(3, 64).get(Pool.INDEX_HEAVY) == 2
+
+    @pytest.mark.parametrize(("current", "expected"), [(4, 3), (8, 6), (32, 24)])
+    def test_two_timeouts_still_take_a_quarter_off_a_larger_pool(self, current: int, expected: int) -> None:
+        assert self._timeouts_step(current, 64).get(Pool.INDEX_HEAVY) == expected
+
+    def test_repeated_timeouts_walk_a_pool_down_to_its_floor(self) -> None:
+        ceilings = self._index_ceilings()
+        floor = policy_mod.pressure_floor(Pool.INDEX_HEAVY, ceilings.index_heavy)
+        limits, state = self._limits(32, 64), ControllerState.initial()
+        seen = []
+        for i in range(16):
+            limits, state = next_limits(
+                limits, self._healthy_snapshot(), ceilings, state,
+                {p: self._busy_demand(32) for p in Pool}, now=1000.0 + i * INTERVAL,
+                feedback=self._window(timeouts={"qdrant": 2}),
+            )
+            seen.append(limits.get(Pool.INDEX_HEAVY))
+        assert seen[:11] == [24, 18, 14, 11, 9, 7, 6, 5, 4, 3, 2]
+        assert set(seen[11:]) == {floor}
+
+    @pytest.mark.parametrize("current", [2, 1])
+    def test_timeouts_never_take_a_pool_below_its_floor_or_raise_it(self, current: int) -> None:
+        # Floor 2: a pool at its floor holds, and one the memory target already held under it is not lifted.
+        assert self._timeouts_step(current, 64).get(Pool.INDEX_HEAVY) == current
 
     def test_one_timeout_does_not_shrink(self) -> None:
         limits, _ = next_limits(
@@ -1730,6 +1774,93 @@ class TestDownstreamBrake:
         )
         assert limits.get(Pool.INDEX_HEAVY) == 32
         assert limits.get(Pool.INDEX_LIGHT) == 64
+
+
+class TestDownstreamBrakeScope:
+    """A dependency only one tier calls brakes only that tier's index pool. Docling parses PDF-route (heavy)
+    records: its outage must not narrow the light pool, which takes no load off it."""
+
+    CEILINGS = Ceilings(heavy=8, light=32, index_heavy=32, index_light=64)
+    SNAP = _snapshot(cpu_quota=16.0, mem_limit_bytes=64 * 1024 ** 3, mem_working_set_bytes=8 * 1024 ** 3)
+
+    @staticmethod
+    def _busy(limits: Limits) -> dict[Pool, PoolDemand]:
+        return {
+            p: PoolDemand(permit_seconds=limits.get(p) * INTERVAL, blocked_acquires=3, completions=limits.get(p))
+            for p in Pool
+        }
+
+    def _step(
+        self, window: FeedbackWindow, heavy: int = 32, light: int = 64, ceilings: Ceilings | None = None,
+    ) -> tuple[Limits, ControllerState]:
+        limits = Limits(values={Pool.HEAVY_PARSE: 4, Pool.LIGHT_PARSE: 16, Pool.INDEX_HEAVY: heavy, Pool.INDEX_LIGHT: light})
+        return next_limits(
+            limits, self.SNAP, ceilings or self.CEILINGS, ControllerState.initial(), self._busy(limits),
+            now=1000.0, feedback=window,
+        )
+
+    def test_a_docling_outage_halves_heavy_and_leaves_light_unbraked(self) -> None:
+        limits, state = self._step(FeedbackWindow(unavailable={"DoclingService": 3}))
+        assert limits.get(Pool.INDEX_HEAVY) == 16
+        assert limits.get(Pool.INDEX_LIGHT) == 64
+        light = state.get(Pool.INDEX_LIGHT)
+        assert light.rule is not LimitRule.DOWNSTREAM
+        assert light.cooldown_until < 1000.0
+        assert light.downstream_holdoff == 0
+
+    @pytest.mark.parametrize(
+        ("window", "heavy"),
+        [
+            (FeedbackWindow(throttles={"DoclingService": 1}), 16),
+            (FeedbackWindow(timeouts={"DoclingService": 2}), 24),
+        ],
+    )
+    def test_a_docling_throttle_or_timeouts_brake_heavy_only(self, window: FeedbackWindow, heavy: int) -> None:
+        limits, _ = self._step(window)
+        assert limits.get(Pool.INDEX_HEAVY) == heavy
+        assert limits.get(Pool.INDEX_LIGHT) == 64
+
+    def test_a_shared_dependency_in_the_same_window_still_brakes_light(self) -> None:
+        limits, state = self._step(FeedbackWindow(unavailable={"DoclingService": 3}, pool_exhaustions={"neo4j": 1}))
+        assert limits.get(Pool.INDEX_HEAVY) == 16
+        assert limits.get(Pool.INDEX_LIGHT) == 32
+        assert state.get(Pool.INDEX_LIGHT).rule_services == ("neo4j",)
+        assert state.get(Pool.INDEX_HEAVY).rule_services == ("DoclingService", "neo4j")
+
+    def test_the_timeout_threshold_is_counted_per_pool_after_scoping(self) -> None:
+        limits, _ = self._step(FeedbackWindow(timeouts={"DoclingService": 1, "neo4j": 1}))
+        assert limits.get(Pool.INDEX_HEAVY) == 24  # two timeouts: a quarter off
+        assert limits.get(Pool.INDEX_LIGHT) == 64  # one timeout: no shrink
+
+    def test_light_grows_through_a_sustained_docling_outage_as_on_a_clean_window(self) -> None:
+        def run(window: FeedbackWindow) -> list[tuple[int, int]]:
+            limits = Limits(values={Pool.HEAVY_PARSE: 4, Pool.LIGHT_PARSE: 16, Pool.INDEX_HEAVY: 32, Pool.INDEX_LIGHT: 32})
+            state = ControllerState.initial()
+            seen = []
+            for i in range(6):
+                limits, state = next_limits(
+                    limits, self.SNAP, self.CEILINGS, state, self._busy(limits), now=1000.0 + i * INTERVAL,
+                    feedback=window,
+                )
+                seen.append((limits.get(Pool.INDEX_HEAVY), limits.get(Pool.INDEX_LIGHT)))
+            return seen
+
+        outage = run(FeedbackWindow(unavailable={"DoclingService": 1}))
+        clean = run(FeedbackWindow.empty())
+        assert [light for _, light in outage] == [light for _, light in clean]
+        assert clean[-1][1] > 32
+        assert all(heavy < clean_heavy for (heavy, _), (clean_heavy, _) in zip(outage, clean, strict=True))
+
+    def test_a_collapsed_light_tier_still_brakes_heavy(self) -> None:
+        ceilings = Ceilings(heavy=8, light=32, index_heavy=32, index_light=0)
+        limits, _ = self._step(FeedbackWindow(unavailable={"DoclingService": 3}), light=0, ceilings=ceilings)
+        assert limits.get(Pool.INDEX_HEAVY) == 16
+        assert limits.get(Pool.INDEX_LIGHT) == 0
+
+    def test_the_docling_key_is_the_name_the_client_reports_under(self) -> None:
+        source = (Path(__file__).resolve().parents[4] / "app/services/docling/client.py").read_text()
+        assert 'service_name="DoclingService"' in source
+        assert policy_mod.SERVICE_POOL["DoclingService"] is Pool.INDEX_HEAVY
 
 
 class TestBrakesNeverRaiseALimit:

@@ -23,6 +23,7 @@ import math
 import re
 from typing import Any
 
+from app.services.permissions.scope_fields import SCOPE_FENCE_FIELD
 from app.services.vector_db.errors import OrgRequired
 from app.services.vector_db.filters import (
     ScopeFilterUnsupported,
@@ -32,6 +33,7 @@ from app.services.vector_db.filters import (
     is_missing,
     keep_org_in_overwrite,
     require_filter_org,
+    split_metadata_keys,
 )
 from app.services.vector_db.interface.vector_db import IVectorDBService
 from app.services.vector_db.models import (
@@ -97,6 +99,25 @@ def _matches(payload: dict[str, Any], condition: FieldCondition) -> bool:
     return any(item in wanted for item in present)
 
 
+def _project(payload: dict[str, Any], fields: list[str] | None) -> dict[str, Any]:
+    """The payload a store returns for ``with_payload=fields``: only those (dotted) keys, as the real stores do; all of it for None."""
+    if fields is None:
+        return copy.deepcopy(payload)
+    out: dict[str, Any] = {}
+    for dotted in fields:
+        parts, src = dotted.split("."), payload
+        for part in parts:
+            if not isinstance(src, dict) or part not in src:
+                break
+            src = src[part]
+        else:  # every step was there: the leaf is returned under its own path
+            dst = out
+            for part in parts[:-1]:
+                dst = dst.setdefault(part, {})
+            dst[parts[-1]] = copy.deepcopy(src)
+    return out
+
+
 def _passes(payload: dict[str, Any], expr: FilterExpression | None) -> bool:
     if expr is None:
         return True
@@ -128,6 +149,7 @@ class InMemoryVectorDBService(IVectorDBService):
     def __init__(self) -> None:
         self.collections: dict[str, dict[str, VectorPoint]] = {}
         self.configs: dict[str, CollectionConfig] = {}
+        self.existence_calls: list[list[str]] = []
 
     # ---- lifecycle and identity --------------------------------------
 
@@ -234,9 +256,19 @@ class InMemoryVectorDBService(IVectorDBService):
         page = matching[: max(0, limit)]
         next_offset = matching[limit].id if len(matching) > limit else None
         return ScrollResult(
-            points=[VectorPoint(id=p.id, payload=copy.deepcopy(p.payload)) for p in page],
+            points=[VectorPoint(id=p.id, payload=_project(p.payload, with_payload)) for p in page],
             next_offset=next_offset,
         )
+
+    async def scroll_with_vectors(
+        self, collection_name: str, scroll_filter: FilterExpression, limit: int, offset: str | None = None,
+    ) -> ScrollResult:
+        page = await self.scroll(collection_name, scroll_filter, limit, offset)
+        stored = self._points(collection_name)
+        for point in page.points:
+            point.dense_vector = list(stored[point.id].dense_vector) if stored[point.id].dense_vector is not None else None
+            point.sparse_vector = copy.deepcopy(stored[point.id].sparse_vector)
+        return page
 
     async def retrieve_points(self, collection_name: str, ids: list[str]) -> list[VectorPoint]:
         points = self._points(collection_name)
@@ -244,14 +276,32 @@ class InMemoryVectorDBService(IVectorDBService):
             VectorPoint(id=i, payload=copy.deepcopy(points[i].payload)) for i in ids if i in points
         ]
 
-    async def update_payload_by_ids(self, collection_name: str, point_ids: list[str], payload: dict, *, org_id: str) -> None:
+    async def existing_point_ids(self, collection_name: str, ids: list[str]) -> set[str]:
+        self.existence_calls.append(list(ids))
+        points = self._points(collection_name)
+        return {i for i in ids if i in points}
+
+    #: Off here (a subclass turns it on): older spies replace `update_payload_by_ids` with a narrower signature that takes no fence.
+    generation_fence = False
+
+    async def update_payload_by_ids(self, collection_name: str, point_ids: list[str], payload: dict, *, org_id: str,
+                                    fence: int | None = None) -> None:
         if is_missing(org_id):
             raise OrgRequired("update_payload_by_ids needs the org of the points")
         forbid_org_in_payload(payload)
         points = self._points(collection_name)
         for point_id in point_ids:
             if point_id in points and points[point_id].payload.get("metadata", {}).get("orgId") == org_id:
-                points[point_id].payload.update(copy.deepcopy(payload))
+                if fence is not None:
+                    if int(points[point_id].payload.get(SCOPE_FENCE_FIELD) or 0) > fence:
+                        continue  # a later reader's point: refused, as the real stores refuse it
+                    payload = {**payload, SCOPE_FENCE_FIELD: fence}
+                top, nested = split_metadata_keys(copy.deepcopy(payload))
+                points[point_id].payload.update(top)
+                points[point_id].payload.setdefault("metadata", {}).update(nested)
+
+    async def count_points(self, collection_name: str, count_filter: FilterExpression) -> int:
+        return sum(_passes(p.payload, count_filter) for p in self._points(collection_name).values())
 
     async def query_nearest_points(
         self, collection_name: str, requests: list[HybridSearchRequest],
@@ -317,7 +367,10 @@ class InMemoryVectorDBService(IVectorDBService):
                     )
         stored = self._points(collection_name)
         for point in points:
-            stored[point.id] = copy.deepcopy(point)
+            kept = copy.deepcopy(point)
+            if kept.dense_vector is not None and not isinstance(kept.dense_vector, list):
+                kept.dense_vector = kept.dense_vector.tolist()  # a float32 row, stored as a store returns it: a list
+            stored[point.id] = kept
 
     async def delete_points(
         self, collection_name: str, filter: FilterExpression, refresh: bool = False,  # noqa: A002 - interface name

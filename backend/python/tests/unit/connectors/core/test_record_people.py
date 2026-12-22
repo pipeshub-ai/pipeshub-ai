@@ -11,6 +11,7 @@ import pytest
 from app.config.constants.arangodb import Connectors, EntityRelations, OriginTypes
 from app.connectors.core.base.data_processor import record_people
 from app.connectors.core.base.data_processor.record_people import (
+    _NEW_EDGE_TYPES,
     link_record_people,
     person_links,
 )
@@ -44,14 +45,16 @@ def _store() -> MagicMock:
     store.get_user_by_source_id = AsyncMock(
         side_effect=lambda sid, connector_id, **_: SimpleNamespace(id=SOURCE_MEMBERS[sid]) if sid in SOURCE_MEMBERS else None,
     )
-    store.delete_edges_between_collections = AsyncMock()
-    store.batch_create_entity_relations = AsyncMock()
+    store.replace_record_entity_relations = AsyncMock()
     return store
 
 
 def _written(store: MagicMock) -> list[dict]:
     """Every edge written, across the record's write batches."""
-    return [e for call in store.batch_create_entity_relations.await_args_list for e in call.args[0]]
+    return [
+        e for call in store.replace_record_entity_relations.await_args_list
+        for e in call.args[-1]
+    ]
 
 
 def _edges(store: MagicMock) -> set[tuple[str, str]]:
@@ -80,7 +83,7 @@ class TestMail:
     async def test_a_recipient_who_is_not_a_member_gets_no_edge_and_no_node(self) -> None:
         store = _store()
         await link_record_people(_mail(to_emails=["stranger@else.com"]), store, logging.getLogger("t"))
-        store.batch_create_entity_relations.assert_not_awaited()
+        assert _written(store) == []
         assert not any(name.startswith("upsert") for name, *_ in store.method_calls)
 
     async def test_a_recipient_named_twice_is_one_edge(self) -> None:
@@ -160,24 +163,22 @@ class TestOtherRecordTypes:
 
 
 class TestWriteBehaviour:
-    async def test_existing_person_edges_are_cleared_first_and_only_those(self) -> None:
-        """Edges to organisations belong to record_organizations."""
+    async def test_existing_person_edges_are_replaced_in_one_call_and_only_those(self) -> None:
+        """Edges to organisations belong to record_organizations: the call names
+        only the member and person collections, INFERRED, and carries the new edges."""
         store = _store()
-        order: list[str] = []
-        store.delete_edges_between_collections.side_effect = lambda *a: order.append("delete")
-        store.batch_create_entity_relations.side_effect = lambda edges: order.append("create")
-        await link_record_people(_mail(from_email="ann@acme.com"), store, logging.getLogger("t"))
-        assert order == ["delete", "delete", "create"]
-        assert [c.args for c in store.delete_edges_between_collections.await_args_list] == [
-            ("rec-1", "records", "entityRelations", "users"),
-            ("rec-1", "records", "entityRelations", "person"),
-        ]
+        ticket = TicketRecord(record_type=RecordType.TICKET, assignee_email="ann@acme.com", **BASE)
+        await link_record_people(ticket, store, logging.getLogger("t"))
+        store.replace_record_entity_relations.assert_awaited_once()
+        record_id, collections, origin, edges = store.replace_record_entity_relations.await_args.args
+        assert (record_id, collections, origin) == ("rec-1", ["users", "person"], "INFERRED")
+        assert [e["_to"] for e in edges] == ["users/u-ann"]
 
     async def test_a_new_record_that_names_nobody_is_left_alone(self) -> None:
         store = _store()
         file_record = FileRecord(record_type=RecordType.FILE, is_file=True, extension="txt", **BASE)
         assert await link_record_people(file_record, store, logging.getLogger("t"), may_have_edges=False) == 0
-        store.delete_edges_between_collections.assert_not_awaited()
+        store.replace_record_entity_relations.assert_not_awaited()
 
     async def test_a_failed_member_read_is_raised_not_read_as_nobody(self) -> None:
         """Read as "not a member" it would commit the record without the edge
@@ -190,8 +191,8 @@ class TestWriteBehaviour:
             await link_record_people(
                 _mail(from_email="ann@acme.com", to_emails=["bob@acme.com"]), store, logging.getLogger("t"),
             )
-        store.batch_create_entity_relations.assert_not_awaited()
-        store.delete_edges_between_collections.assert_not_awaited()  # the old edges survive a failed read
+        assert _written(store) == []
+        store.replace_record_entity_relations.assert_not_awaited()  # the old edges survive a failed read
 
     async def test_member_reads_ask_to_raise_and_the_email_read_is_scoped_to_the_org(self) -> None:
         store = _store()
@@ -219,6 +220,41 @@ class TestWriteBehaviour:
         assert len(_written(store)) == 2
 
 
+    @pytest.mark.parametrize("cap", [100, 2])
+    async def test_a_one_person_role_named_twice_links_only_the_first(self, monkeypatch, cap: int) -> None:
+        """A mail's sender and the base record's author are both AUTHORED_BY; a ticket's creator field and the base
+        creator both CREATED_BY. The record query reads someone else in such a role as ruling a person out, so the
+        writer keeps one: the typed field's. Under the edge cap the one kept is the same."""
+        monkeypatch.setattr(record_people, "MAX_LINKED_PEOPLE", cap)
+        store = _store()
+        mail = _mail(from_email="ann@acme.com", to_emails=["cat@acme.com"],
+                     authored_by=SourcePerson(email="bob@acme.com"), created_by=SourcePerson(source_id="src-dan"))
+        await link_record_people(mail, store, logging.getLogger("t"))
+        authors = [e["_to"] for e in _written(store) if e["edgeType"] == "AUTHORED_BY"]
+        assert authors == ["users/u-ann"]
+        assert len(_written(store)) == min(cap, 3)  # ann, cat, dan: bob's second AUTHORED_BY takes no slot
+
+        store = _store()
+        ticket = TicketRecord(record_type=RecordType.TICKET, creator_email="bob@acme.com",
+                              created_by=SourcePerson(email="cat@acme.com"), **BASE)
+        await link_record_people(ticket, store, logging.getLogger("t"))
+        assert [e["_to"] for e in _written(store) if e["edgeType"] == "CREATED_BY"] == ["users/u-bob"]
+
+    async def test_the_same_person_named_twice_in_a_one_person_role_is_one_edge(self) -> None:
+        store = _store()
+        mail = _mail(from_email="Ann <ann@acme.com>", authored_by=SourcePerson(source_id="src-ann"))
+        await link_record_people(mail, store, logging.getLogger("t"))
+        assert _edges(store) == {("users/u-ann", "AUTHORED_BY")}
+
+    async def test_a_role_that_holds_many_people_keeps_them_all(self) -> None:
+        store = _store()
+        pr = PullRequestRecord(record_type=RecordType.PULL_REQUEST, assignee_email=["ann@acme.com", "bob@acme.com"],
+                               review_email=["bob@acme.com", "cat@acme.com"], **BASE)
+        await link_record_people(pr, store, logging.getLogger("t"))
+        assert sorted(_edges(store)) == [("users/u-ann", "ASSIGNED_TO"), ("users/u-bob", "ASSIGNED_TO"),
+                                         ("users/u-bob", "REVIEWED_BY"), ("users/u-cat", "REVIEWED_BY")]
+
+
 class TestReviewFixes:
     async def test_a_display_name_with_a_comma_keeps_the_address(self) -> None:
         """Gmail splits the header on every comma: '"Doe, John" <j@x.com>'
@@ -235,8 +271,8 @@ class TestReviewFixes:
         await link_record_people(_mail(from_email="ann@acme.com"), store, logging.getLogger("t"))
         # The lookup answered, so the record's edges were replaced: it is the
         # org check, not a failed lookup, that wrote none.
-        store.delete_edges_between_collections.assert_awaited()
-        store.batch_create_entity_relations.assert_not_awaited()
+        store.replace_record_entity_relations.assert_awaited_once()
+        assert _written(store) == []
 
     async def test_lookups_are_capped_not_only_edges(self, monkeypatch) -> None:
         monkeypatch.setattr(record_people, "MAX_PERSON_LOOKUPS", 3)
@@ -251,11 +287,11 @@ class TestReviewFixes:
         abort the record's sync. Long-standing types still raise."""
         store = _store()
 
-        async def _create(edges: list) -> None:
+        async def _replace(_record_id: str, _collections: list, _origin: str, edges: list, **_: object) -> None:
             if any(e["edgeType"] == "ADDRESSED_TO" for e in edges):
                 raise RuntimeError("Document does not match the entity relations schema")
 
-        store.batch_create_entity_relations = AsyncMock(side_effect=_create)
+        store.replace_record_entity_relations = AsyncMock(side_effect=_replace)
         with caplog.at_level(logging.WARNING, logger="t"):
             await link_record_people(
                 TicketRecord(record_type=RecordType.TICKET, assignee_email="ann@acme.com", **BASE),
@@ -263,12 +299,40 @@ class TestReviewFixes:
             )
             await link_record_people(_mail(from_email="ann@acme.com", to_emails=["bob@acme.com"]), store, logging.getLogger("t"))
         assert "rec-1" in caplog.text
+        # The mail names only new types, so nothing is left to fall back to and its old links stay:
+        # one write each, and no empty replace, which would clear them.
+        assert store.replace_record_entity_relations.await_count == 2
+        assert all(c.args[3] for c in store.replace_record_entity_relations.await_args_list)
+
+    async def test_a_failure_that_is_not_a_rejection_keeps_the_new_types_links(self) -> None:
+        # The fallback replace leaves out the new types, so running it on a one-off error would delete those links.
+        store = _store()
+        store.replace_record_entity_relations = AsyncMock(side_effect=RuntimeError("connection reset by peer"))
+        with pytest.raises(RuntimeError, match="connection reset"):
+            await link_record_people(
+                TicketRecord(record_type=RecordType.TICKET, assignee_email="ann@acme.com",
+                             authored_by=SourcePerson(email="bob@acme.com"), **BASE),
+                store, logging.getLogger("t"),
+            )
+        assert store.replace_record_entity_relations.await_count == 1
+
+    async def test_a_rejected_new_edge_type_falls_back_to_the_established_ones(self) -> None:
+        store = _store()
+        store.replace_record_entity_relations = AsyncMock(side_effect=[RuntimeError("schema"), None])
+        written = await link_record_people(
+            TicketRecord(record_type=RecordType.TICKET, assignee_email="ann@acme.com",
+                         authored_by=SourcePerson(email="bob@acme.com"), **BASE),
+            store, logging.getLogger("t"),
+        )
+        retried = store.replace_record_entity_relations.await_args_list[1].args[3]
+        assert retried and all(e["edgeType"] not in _NEW_EDGE_TYPES for e in retried)
+        assert written == len(retried)
 
     async def test_long_standing_edge_types_still_raise(self) -> None:
         import pytest
 
         store = _store()
-        store.batch_create_entity_relations = AsyncMock(side_effect=RuntimeError("db down"))
+        store.replace_record_entity_relations = AsyncMock(side_effect=RuntimeError("db down"))
         with pytest.raises(RuntimeError):
             await link_record_people(
                 TicketRecord(record_type=RecordType.TICKET, assignee_email="ann@acme.com", **BASE),
@@ -284,14 +348,13 @@ class TestFailuresTheCallerMustSee:
     def _ticket() -> TicketRecord:
         return TicketRecord(record_type=RecordType.TICKET, assignee_email="ann@acme.com", **BASE)
 
-    async def test_a_failed_clear_is_raised_when_the_caller_needs_it(self) -> None:
+    async def test_a_failed_replace_is_raised_when_the_caller_needs_it(self) -> None:
         import pytest
 
         store = _store()
-        store.delete_edges_between_collections = AsyncMock(side_effect=RuntimeError("deadlock"))
+        store.replace_record_entity_relations = AsyncMock(side_effect=RuntimeError("deadlock"))
         with pytest.raises(RuntimeError, match="deadlock"):
             await link_record_people(self._ticket(), store, logging.getLogger("t"), lambda exc: True)
-        store.batch_create_entity_relations.assert_not_awaited()
 
     async def test_a_failed_person_write_is_raised_when_the_caller_needs_it(self) -> None:
         import pytest
@@ -306,17 +369,21 @@ class TestFailuresTheCallerMustSee:
         import pytest
 
         store = _store()
-        store.batch_create_entity_relations = AsyncMock(side_effect=RuntimeError("deadlock"))
+        store.replace_record_entity_relations = AsyncMock(side_effect=RuntimeError("deadlock"))
         with pytest.raises(RuntimeError, match="deadlock"):
             await link_record_people(
                 _mail(from_email="ann@acme.com"), store, logging.getLogger("t"), lambda exc: True,
             )
 
-    async def test_other_failures_to_clear_do_not_fail_the_record(self) -> None:
+    async def test_a_failed_replace_of_long_standing_types_is_raised(self) -> None:
+        """The replace is one call: the old edges are kept, and the record is retried."""
+        import pytest
+
         store = _store()
-        store.delete_edges_between_collections = AsyncMock(side_effect=RuntimeError("boom"))
-        written = await link_record_people(self._ticket(), store, logging.getLogger("t"), lambda exc: False)
-        assert written == 1
+        store.replace_record_entity_relations = AsyncMock(side_effect=RuntimeError("boom"))
+        with pytest.raises(RuntimeError, match="boom"):
+            await link_record_people(self._ticket(), store, logging.getLogger("t"), lambda exc: False)
+        store.replace_record_entity_relations.assert_awaited_once()
 
 
 def test_hidden_email_ticket_fields_survive_a_graph_round_trip() -> None:
@@ -417,13 +484,12 @@ class TestSourcePeople:
     async def test_both_member_and_person_edges_are_cleared_first(self) -> None:
         store = _person_store()
         await link_record_people(_file(authored_by=SourcePerson(email="ann@acme.com")), store, logging.getLogger("t"))
-        cleared = {c.args[3] for c in store.delete_edges_between_collections.await_args_list}
-        assert cleared == {"users", "person"}
+        assert store.replace_record_entity_relations.await_args.args[1] == ["users", "person"]
 
     async def test_a_record_that_names_nobody_costs_nothing(self) -> None:
         store = _person_store()
         assert await link_record_people(_file(), store, logging.getLogger("t"), may_have_edges=False) == 0
-        store.delete_edges_between_collections.assert_not_awaited()
+        store.replace_record_entity_relations.assert_not_awaited()
 
 
 class TestReviewFixesAuthorship:
@@ -464,7 +530,7 @@ class TestReviewFixesAuthorship:
     async def test_an_updated_record_that_names_nobody_loses_its_old_edges(self) -> None:
         store = _person_store()
         await link_record_people(_file(), store, logging.getLogger("t"), may_have_edges=True)
-        assert {c.args[3] for c in store.delete_edges_between_collections.await_args_list} == {"users", "person"}
+        assert store.replace_record_entity_relations.await_args.args[1:] == (["users", "person"], "INFERRED", [])
 
     def test_an_unset_key_is_left_out_of_the_stored_person(self) -> None:
         """An older pod can restore the old strict schema (email required, no
@@ -480,7 +546,7 @@ class TestReviewFixesAuthorship:
             side_effect=lambda emails, **_: {e: SimpleNamespace(id="u-x", org_id="org-2") for e in emails},
         )
         await link_record_people(_file(authored_by=SourcePerson(email="ann@acme.com")), store, logging.getLogger("t"))
-        store.batch_create_entity_relations.assert_not_awaited()
+        assert _written(store) == []
         store.upsert_person_by_email.assert_not_awaited()
 
 
@@ -543,7 +609,7 @@ class TestPlaceholders:
 
         assert await link_record_people(stub, store, logging.getLogger("t")) == 0
 
-        store.delete_edges_between_collections.assert_not_awaited()
+        store.replace_record_entity_relations.assert_not_awaited()
         store.get_users_by_emails.assert_not_awaited()
 
 
@@ -553,9 +619,155 @@ class TestABugIsNotAFailedLookup:
     seen to be wrong, in production or in a test whose stub did not match."""
 
     @pytest.mark.parametrize("error", [TypeError("unexpected keyword argument 'org_id'"), AttributeError("x")])
-    @pytest.mark.parametrize("failing", ["get_users_by_emails", "delete_edges_between_collections", "batch_create_entity_relations"])
+    @pytest.mark.parametrize("failing", ["get_users_by_emails", "replace_record_entity_relations"])
     async def test_a_programming_error_is_raised(self, failing: str, error: Exception) -> None:
         store = _store()
         getattr(store, failing).side_effect = error
         with pytest.raises(type(error)):
             await link_record_people(_mail(from_email="ann@acme.com"), store, logging.getLogger("t"))
+
+
+class _LinkStore:
+    """Edges held as an atomic replace keeps them: a write that fails leaves them as they were."""
+
+    def __init__(self, edges: list[dict], fail: bool = False) -> None:
+        self.edges, self.fail = edges, fail
+        self.get_users_by_emails = AsyncMock(
+            side_effect=lambda emails, **_: {e: SimpleNamespace(id=MEMBERS[e]) for e in emails if e in MEMBERS},
+        )
+
+    async def replace_record_entity_relations(
+        self, record_id, collections, origin, edges, *, keep_edge_types=(),
+    ) -> None:
+        if self.fail:
+            raise RuntimeError("write failed")
+        self.kept_types = list(keep_edge_types)
+        self.edges = [
+            e for e in self.edges
+            if e["edgeType"] in keep_edge_types
+            or not (e["_to"].split("/")[0] in collections and e.get("origin", "INFERRED") == origin)
+        ] + edges
+
+
+class TestAtomicReplace:
+    OLD = {"_from": "records/rec-1", "_to": "users/u-old", "edgeType": "ASSIGNED_TO", "origin": "INFERRED"}
+    KEPT = {"_from": "records/rec-1", "_to": "organizations/o", "edgeType": "FOR_ACCOUNT", "origin": "INFERRED"}
+
+    async def test_a_successful_replace_leaves_exactly_the_new_set(self) -> None:
+        store = _LinkStore([dict(self.OLD), dict(self.KEPT)])
+        ticket = TicketRecord(record_type=RecordType.TICKET, assignee_email="ann@acme.com", **BASE)
+        await link_record_people(ticket, store, logging.getLogger("t"))
+        assert sorted((e["_to"], e["edgeType"]) for e in store.edges) == [
+            ("organizations/o", "FOR_ACCOUNT"), ("users/u-ann", "ASSIGNED_TO"),
+        ]
+
+    async def test_a_failed_write_keeps_the_old_person_edges(self) -> None:
+        store = _LinkStore([dict(self.OLD), dict(self.KEPT)], fail=True)
+        ticket = TicketRecord(record_type=RecordType.TICKET, assignee_email="ann@acme.com", **BASE)
+        with pytest.raises(RuntimeError, match="write failed"):
+            await link_record_people(ticket, store, logging.getLogger("t"))
+        assert store.edges == [self.OLD, self.KEPT]
+
+
+def _kept(store: MagicMock) -> list:
+    return list(store.replace_record_entity_relations.await_args.kwargs["keep_edge_types"])
+
+
+class TestSharedWith:
+    async def test_each_direct_share_gets_a_shared_with_edge(self) -> None:
+        store = _person_store()
+        record = _file(shared_with=[
+            SourcePerson(email="bob@acme.com"), SourcePerson(source_id="p9", email="out@ext.test"),
+        ])
+        await link_record_people(record, store, logging.getLogger("t"))
+        assert _edges(store) == {("users/u-bob", "SHARED_WITH"), ("person/p-out@ext.test", "SHARED_WITH")}
+
+    async def test_unsharing_drops_the_edge(self) -> None:
+        store = _person_store()
+        await link_record_people(_file(shared_with=[]), store, logging.getLogger("t"))
+        assert not any(e["edgeType"] == "SHARED_WITH" for e in _written(store))
+        assert _kept(store) == []
+
+    async def test_unknown_shared_with_keeps_stored_edges(self) -> None:
+        store = _person_store()
+        record = _file(owners=[SourcePerson(email="ann@acme.com")])
+        assert record.shared_with is None
+        await link_record_people(record, store, logging.getLogger("t"))
+        assert _kept(store) == ["SHARED_WITH"]
+        assert _edges(store) == {("users/u-ann", "OWNED_BY")}
+
+    async def test_the_fallback_replace_keeps_them_too(self) -> None:
+        store = _person_store()
+        store.replace_record_entity_relations = AsyncMock(side_effect=[RuntimeError("schema violation"), None])
+        ticket = TicketRecord(
+            record_type=RecordType.TICKET, assignee_email="ann@acme.com",
+            owners=[SourcePerson(email="bob@acme.com")], **BASE,
+        )
+        await link_record_people(ticket, store, logging.getLogger("t"))
+        calls = store.replace_record_entity_relations.await_args_list
+        assert [c.kwargs["keep_edge_types"] for c in calls] == [["SHARED_WITH"], ["SHARED_WITH"]]
+        assert {e["edgeType"] for e in calls[1].args[-1]} == {"ASSIGNED_TO"}
+
+    def test_shared_with_is_a_new_edge_type(self) -> None:
+        assert "SHARED_WITH" in _NEW_EDGE_TYPES
+
+    async def test_an_owner_is_not_also_shared_with(self) -> None:
+        store = _person_store()
+        alice = SourcePerson(email="ann@acme.com")
+        record = _file(owners=[alice], authored_by=alice, shared_with=[alice])
+        await link_record_people(record, store, logging.getLogger("t"))
+        assert _edges(store) == {("users/u-ann", "OWNED_BY"), ("users/u-ann", "AUTHORED_BY")}
+
+    async def test_an_author_shared_directly_still_gets_shared_with(self) -> None:
+        store = _person_store()
+        bob = SourcePerson(email="bob@acme.com")
+        record = _file(authored_by=bob, shared_with=[bob])
+        await link_record_people(record, store, logging.getLogger("t"))
+        assert _edges(store) == {("users/u-bob", "AUTHORED_BY"), ("users/u-bob", "SHARED_WITH")}
+
+    async def test_shared_with_links_come_after_authorship_under_the_cap(self, monkeypatch) -> None:
+        monkeypatch.setattr(record_people, "MAX_LINKED_PEOPLE", 2)
+        store = _person_store()
+        record = _file(
+            owners=[SourcePerson(email="ann@acme.com")], last_modified_by=SourcePerson(email="bob@acme.com"),
+            shared_with=[SourcePerson(email=f"x{i}@ext.test") for i in range(3)],
+        )
+        await link_record_people(record, store, logging.getLogger("t"))
+        assert _edges(store) == {("users/u-ann", "OWNED_BY"), ("users/u-bob", "LAST_MODIFIED_BY")}
+
+
+class TestOutsiderIdentity:
+    async def test_an_outsider_known_by_email_is_matched_before_their_drive_id(self) -> None:
+        store = _person_store()
+        store.get_person_by_source_key = AsyncMock(return_value=SimpleNamespace(id="p-by-key"))
+        store.get_person_by_email = AsyncMock(return_value=SimpleNamespace(id="p-by-email"))
+        record = _file(shared_with=[SourcePerson(source_id="test", email="test@ext.test")])
+        await link_record_people(record, store, logging.getLogger("t"))
+        assert _edges(store) == {("person/p-by-email", "SHARED_WITH")}
+
+
+class TestUnknownPeople:
+    """A role the connector could not tell keeps its stored edges, and nothing is linked for it."""
+
+    async def test_an_unknown_role_keeps_its_stored_edges_and_links_no_one(self) -> None:
+        store = _person_store()
+        record = _file(
+            owners=[SourcePerson(source_id="p7")],
+            last_modified_by=SourcePerson(email="ann@acme.com"),
+            people_unknown=["OWNED_BY"],
+            shared_with=[],
+        )
+
+        await link_record_people(record, store, logging.getLogger("t"))
+
+        assert _kept(store) == ["OWNED_BY"]
+        assert _edges(store) == {("users/u-ann", "LAST_MODIFIED_BY")}
+        store.upsert_person_by_source_key.assert_not_awaited()
+
+    async def test_unknown_shares_and_an_unknown_role_are_both_kept(self) -> None:
+        store = _person_store()
+        record = _file(people_unknown=["LAST_MODIFIED_BY"])
+
+        await link_record_people(record, store, logging.getLogger("t"))
+
+        assert _kept(store) == ["LAST_MODIFIED_BY", "SHARED_WITH"]

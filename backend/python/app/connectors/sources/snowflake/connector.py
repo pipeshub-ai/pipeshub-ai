@@ -28,6 +28,7 @@ from app.config.constants.arangodb import (
     RecordRelations,
 )
 from app.config.constants.http_status_code import HttpStatusCode
+from app.connectors.core.address_policy import public_only_for_scope
 from app.connectors.core.base.connector.connector_service import (
     BaseConnector,
     ConnectionCheckResult,
@@ -42,6 +43,7 @@ from app.connectors.core.base.error.sql_stream_errors import (
 )
 from app.connectors.core.base.error.stream_errors import (
     connector_not_ready,
+    is_source_outage,
     map_source_status,
     not_found_at_source,
     to_stream_error,
@@ -151,6 +153,8 @@ from app.sources.external.snowflake.profiling import (
 )
 from app.sources.external.snowflake.snowflake_ import SnowflakeDataSource
 from app.sources.external.snowflake.statements import SnowflakeStatementRunner
+from app.utils.api_call import ApiCallError
+from app.utils.encryption.encryption_service import SecretUnavailable
 from app.utils.streaming import create_stream_record_response, stream_content
 from app.utils.time_conversion import get_epoch_timestamp_in_ms
 
@@ -192,6 +196,12 @@ ORDERED_READ_MAX_ROWS = 1_000_000
 _UNAVAILABLE_SQLSTATE_CLASSES = frozenset({"08", "53", "57"})
 
 
+def _snowflake_unavailable(exc: BaseException) -> bool:
+    """Snowflake refused with an unavailable SQLSTATE class, which the SQL API answers as HTTP 422."""
+    sqlstate = getattr(exc, "sqlstate", None)
+    return isinstance(sqlstate, str) and sqlstate[:2] in _UNAVAILABLE_SQLSTATE_CLASSES
+
+
 def to_snowflake_stream_error(exc: BaseException, *, connector: str) -> HTTPException:
     """Map a Snowflake streaming failure, preferring SQLSTATE over HTTP status.
 
@@ -202,7 +212,7 @@ def to_snowflake_stream_error(exc: BaseException, *, connector: str) -> HTTPExce
     sqlstate = getattr(exc, "sqlstate", None)
     if not isinstance(sqlstate, str) or not sqlstate:
         return to_stream_error(exc, connector=connector)
-    if sqlstate[:2] in _UNAVAILABLE_SQLSTATE_CLASSES:
+    if _snowflake_unavailable(exc):
         return map_source_status(
             HttpStatusCode.SERVICE_UNAVAILABLE.value, connector=connector
         )
@@ -644,6 +654,11 @@ class SnowflakeConnector(SyncLifecycleMixin, BaseConnector):
                 self.logger.error(f"Invalid Snowflake configuration: {e}")
                 return False
 
+            # A private-link account name can resolve to a private address, so a personal
+            # connector reaches public addresses only. Either record naming it personal is enough.
+            public_only = public_only_for_scope(self.scope) or public_only_for_scope(
+                config.get("scope", self.scope)
+            )
             self.scope = config.get("scope", self.scope or ConnectorScope.TEAM.value)
             self.connector_scope = self.scope
             self.created_by = config.get("created_by", self.created_by)
@@ -652,6 +667,8 @@ class SnowflakeConnector(SyncLifecycleMixin, BaseConnector):
             self.logger.info(f"Using {settings.auth_type.value} authentication for Snowflake")
 
             self.data_source = SnowflakeDataSource(settings.create_client())
+            if public_only:
+                self.data_source.http.require_public_addresses()
             self.runner = SnowflakeStatementRunner(
                 self.data_source, warehouse=self.warehouse, role=settings.role, rate_limiter=self.rate_limiter,
             )
@@ -665,6 +682,8 @@ class SnowflakeConnector(SyncLifecycleMixin, BaseConnector):
             self.logger.info("Snowflake connector initialized successfully")
             return True
 
+        except SecretUnavailable:
+            raise
         except Exception as e:
             self.logger.error(f"Failed to initialize Snowflake connector: {e}", exc_info=True)
             return False
@@ -707,6 +726,8 @@ class SnowflakeConnector(SyncLifecycleMixin, BaseConnector):
     async def run_incremental_sync(self) -> None:
         """Every sync compares the catalog with the saved state; there is one path."""
         await self.run_sync()
+
+    full_sync_deletes_unseen = True
 
     def full_sync_coverage(self) -> FullSyncCoverage:
         """Incomplete when the sync wrote less than the account has.
@@ -995,7 +1016,7 @@ class SnowflakeConnector(SyncLifecycleMixin, BaseConnector):
                 return
 
             creator_user = await self.data_entities_processor.get_user_by_user_id(
-                self.created_by
+                self.created_by, org_id=self.data_entities_processor.org_id
             )
             if not creator_user or not getattr(creator_user, "email", None):
                 self.logger.warning(
@@ -1018,7 +1039,7 @@ class SnowflakeConnector(SyncLifecycleMixin, BaseConnector):
         """Backward-compatible wrapper for scope-aware app-edge creation."""
         await self._ensure_scope_app_edges()
 
-    async def _get_permissions(self) -> list[Permission]:
+    async def _get_permissions(self) -> list[Permission] | None:
         return await database_permissions(self)
 
     async def _record_identity(self, external_id: str) -> tuple[str, Record | None]:
@@ -1540,7 +1561,13 @@ class SnowflakeConnector(SyncLifecycleMixin, BaseConnector):
             raise not_found_at_source(self.display_name)
 
         return create_stream_record_response(
-            stream_content(signed_url, record.id, record.record_name, connector=self.display_name),
+            stream_content(
+                signed_url,
+                record.id,
+                record.record_name,
+                connector=self.display_name,
+                public_only=public_only_for_scope(self.scope),
+            ),
             filename=record.record_name,
             mime_type=record.mime_type,
         )
@@ -1731,6 +1758,11 @@ class SnowflakeConnector(SyncLifecycleMixin, BaseConnector):
             self.logger.info("Snowflake connection test successful")
             return True
         except Exception as e:
+            if is_source_outage(e):
+                raise
+            if _snowflake_unavailable(e):
+                # The stream rule: Snowflake is busy, paused or timed out, which says nothing about the credentials.
+                raise ApiCallError(str(e), status_code=HttpStatusCode.SERVICE_UNAVAILABLE.value) from e
             self.logger.error(f"Connection test failed: {e}", exc_info=True)
             return False
 

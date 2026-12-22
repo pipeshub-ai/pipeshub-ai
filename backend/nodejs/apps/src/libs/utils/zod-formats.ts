@@ -15,6 +15,7 @@ type Check = z.core.CheckFn<string>;
 const emailSchema = z.email();
 const guidSchema = z.guid();
 const urlSchema = z.url();
+const webUrlSchema = z.url({ protocol: /^https?$/ });
 
 function formatCheck(
   accepts: (value: string) => boolean,
@@ -42,6 +43,13 @@ export const guidCheck = (message?: string): Check =>
 export const urlCheck = (message?: string): Check =>
   formatCheck((v) => urlSchema.safeParse(v).success, 'url', message);
 
+/** An http(s) URL: for links and images shown to users, where `javascript:` or `data:` would run. */
+export const isWebUrl = (value: string): boolean =>
+  webUrlSchema.safeParse(value).success;
+
+export const webUrlCheck = (message?: string): Check =>
+  formatCheck(isWebUrl, 'url', message);
+
 // Same pattern zod 3.24 used for `datetime({ offset: true })`.
 const DATE =
   '((\\d\\d[2468][048]|\\d\\d[13579][26]|\\d\\d0[48]|[02468][048]00|[13579][26]00)-02-29|\\d{4}-((0[13578]|1[02])-(0[1-9]|[12]\\d|3[01])|(0[469]|11)-(0[1-9]|[12]\\d|30)|(02)-(0[1-9]|1\\d|2[0-8])))';
@@ -50,8 +58,11 @@ const DATETIME_WITH_OFFSET = new RegExp(
   `^${DATE}T${TIME}(Z|([+-]\\d{2}:?\\d{2}))$`,
 );
 
+export const isDatetimeWithOffset = (value: string): boolean =>
+  DATETIME_WITH_OFFSET.test(value);
+
 export const datetimeWithOffsetCheck = (message?: string): Check =>
-  formatCheck((v) => DATETIME_WITH_OFFSET.test(v), 'datetime', message);
+  formatCheck(isDatetimeWithOffset, 'datetime', message);
 
 /**
  * `z.number().int()` as zod 3 had it: any whole number the engine can hold is

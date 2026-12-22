@@ -1,5 +1,6 @@
 'use client';
 
+import { ServicesSkeleton } from '@/app/(main)/workspace/components/settings-skeletons';
 import React, { useEffect, useCallback, useState, useMemo, useRef } from 'react';
 import { useRouter } from 'next/navigation';
 import { useTranslation } from 'react-i18next';
@@ -13,7 +14,6 @@ import {
   Button,
 } from '@radix-ui/themes';
 import { MaterialIcon } from '@/app/components/ui/MaterialIcon';
-import { LottieLoader } from '@/app/components/ui/lottie-loader';
 import { useToastStore } from '@/lib/store/toast-store';
 import { useUserStore, selectIsAdmin, selectIsProfileInitialized } from '@/lib/store/user-store';
 import {
@@ -24,78 +24,27 @@ import {
   type ServiceStatus,
   type AppServices,
 } from '@/lib/store/services-health-store';
-import { apiClient } from '@/lib/api';
+import { apiClient, toastApiFailure } from '@/lib/api';
+import { HealthWarnings, readHealthWarnings } from './health-warnings';
 import { VectorDbMemoryWarning } from './vector-db-memory';
 import { getVectorDbMemoryReport, type VectorDbMemoryReport } from './api';
+import { AgentHarnessHealthRow, agentHarnessHealthOf, type AgentHarnessHealth } from './agent-harness-health';
+import { serviceRowExtras } from '@/config';
+import { ServiceReason } from './service-reason';
+import { buildInfraServices, type Deployment, type ServiceMeta } from './infra-services';
 import { SettingsPageContainer } from '@/app/(main)/workspace/components/settings-page-container';
 
 // ========================================
 // Service metadata
 // ========================================
 
-interface ServiceMeta {
-  key: string;
-  icon?: string;
-  logoSlug?: string;
-  label: string;
-  description: string;
-}
-
-interface Deployment {
-  kvStoreType: string;
-  messageBrokerType: string;
-  graphDbType: string;
-  vectorDbType?: string;
-  // Process-env setting (REDIS_MODE), not tied to kvStoreType -- 'standalone'
-  // (default), 'cluster', or an EE-registered mode like 'memorydb'.
-  redisMode?: string;
-}
-
 const LOGO_SIZE = 22;
 
-function redisLabel(mode: string | undefined, t: TFunction): string {
-  const baseLabel = t('workspace.services.infra.redis.label');
-  if (mode === 'cluster') {
-    return `${baseLabel} (${t('workspace.services.infra.redis.modeCluster')})`;
-  }
-  if (mode === 'memorydb') {
-    return `${baseLabel} (${t('workspace.services.infra.redis.modeMemorydb')})`;
-  }
-  return baseLabel;
-}
-
-function buildInfraServices(deployment: Deployment | null, t: TFunction): ServiceMeta[] {
-  const services: ServiceMeta[] = [];
-
-  const redisDesc = deployment?.kvStoreType === 'redis'
-    ? t('workspace.services.infra.redis.descriptionWithKvStore')
-    : t('workspace.services.infra.redis.description');
-  services.push({
-    key: 'redis',
-    logoSlug: 'redis',
-    label: redisLabel(deployment?.redisMode, t),
-    description: redisDesc,
-  });
-
-  services.push({ key: 'mongodb', logoSlug: 'mongodb', label: t('workspace.services.infra.mongodb.label'), description: t('workspace.services.infra.mongodb.description') });
-
-  const brokerSlug = deployment?.messageBrokerType === 'redis' ? 'redis' : 'apachekafka';
-  services.push({ key: 'messageBroker', logoSlug: brokerSlug, label: t('workspace.services.infra.messageBroker.label'), description: t('workspace.services.infra.messageBroker.description') });
-
-  if (deployment?.kvStoreType === 'etcd') {
-    services.push({ key: 'KVStoreservice', logoSlug: 'etcd', label: t('workspace.services.infra.etcd.label'), description: t('workspace.services.infra.etcd.description') });
-  }
-
-  const graphSlug = deployment?.graphDbType === 'neo4j' ? 'neo4j' : 'arangodb';
-  services.push({ key: 'graphDb', logoSlug: graphSlug, label: t('workspace.services.infra.graphDb.label'), description: t('workspace.services.infra.graphDb.description') });
-
-  const vectorSlug = deployment?.vectorDbType || 'qdrant';
-  services.push({ key: 'vectorDb', logoSlug: vectorSlug, label: t('workspace.services.infra.vectorDb.label'), description: t('workspace.services.infra.vectorDb.description') });
-
-  return services;
-}
-
-function buildAppServices(t: TFunction, appServices: AppServices | null): ServiceMeta[] {
+function buildAppServices(
+  t: TFunction,
+  appServices: AppServices | null,
+  reasons: Record<string, string>,
+): ServiceMeta[] {
   const services: ServiceMeta[] = [
     { key: 'query', icon: 'search', label: t('workspace.services.app.query.label'), description: t('workspace.services.app.query.description') },
     { key: 'connector', icon: 'hub', label: t('workspace.services.app.connector.label'), description: t('workspace.services.app.connector.description') },
@@ -109,6 +58,10 @@ function buildAppServices(t: TFunction, appServices: AppServices | null): Servic
   }
   if (appServices && 'extraction' in appServices) {
     services.push({ key: 'extraction', icon: 'data_object', label: t('workspace.services.app.extraction.label'), description: t('workspace.services.app.extraction.description') });
+  }
+  for (const extra of serviceRowExtras) {
+    const row = extra(t, appServices, reasons);
+    if (row) services.push(row);
   }
 
   return services;
@@ -152,7 +105,7 @@ function ServiceRow({
 }) {
   return (
     <Flex
-      align="center"
+      align={meta.reason ? 'start' : 'center'}
       gap="3"
       style={{
         padding: '12px 14px',
@@ -199,7 +152,7 @@ function ServiceRow({
         <Text
           size="1"
           style={{
-            color: 'var(--slate-10)',
+            color: 'var(--slate-11)',
             display: 'block',
             marginTop: 2,
             fontWeight: 300,
@@ -210,6 +163,7 @@ function ServiceRow({
         >
           {meta.description}
         </Text>
+        <ServiceReason text={meta.reason} />
       </Box>
 
       {/* Status badge */}
@@ -238,15 +192,31 @@ export default function ServicesPage() {
   const [isRefreshing, setIsRefreshing] = useState(false);
   const [localInfra, setLocalInfra] = useState(infraServices);
   const [localApp, setLocalApp] = useState(appServices);
+  const [extraApp, setExtraApp] = useState<Record<string, ServiceStatus> | null>(null);
+  const [extraReasons, setExtraReasons] = useState<Record<string, string>>({});
   const [localServiceNames, setLocalServiceNames] = useState<Record<string, string> | null>(null);
   const [localDeployment, setLocalDeployment] = useState<Deployment | null>(null);
   const [localLastChecked, setLocalLastChecked] = useState(lastChecked);
+  const [agentHarness, setAgentHarness] = useState<AgentHarnessHealth | null>(null);
+  const [localWarnings, setLocalWarnings] = useState<string[]>([]);
   const [vectorDbMemory, setVectorDbMemory] = useState<VectorDbMemoryReport | null>(null);
   // Each refresh starts a new memory request; only the latest may set the state.
   const memoryRequest = useRef(0);
+  const extraRequest = useRef(0);
 
-  const infraServiceList = useMemo(() => buildInfraServices(localDeployment, t), [localDeployment, t]);
-  const appServiceList = useMemo(() => buildAppServices(t, localApp), [t, localApp]);
+  const infraServiceList = useMemo(
+    () => buildInfraServices(localDeployment, localInfra, t),
+    [localDeployment, localInfra, t],
+  );
+  // Each answer stands alone: the main services stay authoritative for their own keys.
+  const appStatuses = useMemo<AppServices | null>(
+    () => (localApp || extraApp ? ({ ...extraApp, ...localApp } as AppServices) : null),
+    [localApp, extraApp],
+  );
+  const appServiceList = useMemo(
+    () => buildAppServices(t, appStatuses, extraReasons),
+    [t, appStatuses, extraReasons],
+  );
 
   useEffect(() => {
     if (isProfileInitialized && isAdmin === false) {
@@ -262,8 +232,28 @@ export default function ServicesPage() {
     if (request === memoryRequest.current) setVectorDbMemory(report);
   }, []);
 
+  // Added checks for an admin: kept apart from the health store the app's gates read, and
+  // never waited on by the main rows.
+  const fetchExtraServices = useCallback(async () => {
+    const request = ++extraRequest.current;
+    let services: Record<string, ServiceStatus> | null = null;
+    let reasons: Record<string, string> = {};
+    try {
+      const { data } = await apiClient.get('/api/v1/health/services/extra', { suppressErrorToast: true });
+      services = data?.services ?? null;
+      reasons = data?.reasons ?? {};
+    } catch {
+      services = null;
+    }
+    if (request === extraRequest.current) {
+      setExtraApp(services);
+      setExtraReasons(reasons);
+    }
+  }, []);
+
   const fetchHealth = useCallback(async (showToast = false) => {
     void fetchVectorDbMemory();
+    void fetchExtraServices();
     try {
       const [infraResp, servicesResp] = await Promise.allSettled([
         apiClient.get('/api/v1/health', { suppressErrorToast: true }),
@@ -277,24 +267,29 @@ export default function ServicesPage() {
       setLocalApp(servicesData?.services ?? null);
       setLocalServiceNames(infraData?.serviceNames ?? null);
       setLocalDeployment(infraData?.deployment ?? null);
+      setAgentHarness(agentHarnessHealthOf(infraData?.agentHarness));
+      setLocalWarnings(readHealthWarnings(infraData?.warnings));
       setLocalLastChecked(Date.now());
 
-      if (showToast) {
+      // Either health route answers 200 even when services are down, so a rejection means the
+      // check itself failed. Both calls are quiet: say why, not that services are unhealthy.
+      const failedCheck = [infraResp, servicesResp].find((r) => r.status === 'rejected');
+      if (showToast && failedCheck?.status === 'rejected') {
+        toastApiFailure(failedCheck.reason, t('workspace.services.fetchFailed'));
+      } else if (showToast) {
         const allHealthy = infraData?.status === 'healthy' && servicesData?.status === 'healthy';
         addToast({
           variant: allHealthy ? 'success' : 'warning',
           title: allHealthy ? t('workspace.services.allHealthy') : t('workspace.services.someUnhealthy'),
         });
       }
-    } catch {
-      if (showToast) {
-        addToast({ variant: 'error', title: t('workspace.services.fetchFailed') });
-      }
+    } catch (err: unknown) {
+      if (showToast) toastApiFailure(err, t('workspace.services.fetchFailed'));
     } finally {
       setIsLoading(false);
       setIsRefreshing(false);
     }
-  }, [addToast, t, fetchVectorDbMemory]);
+  }, [addToast, t, fetchVectorDbMemory, fetchExtraServices]);
 
   useEffect(() => {
     if (!isProfileInitialized || isAdmin === false) return;
@@ -312,9 +307,7 @@ export default function ServicesPage() {
 
   if (isLoading) {
     return (
-      <Flex align="center" justify="center" style={{ height: '100%', width: '100%' }}>
-        <LottieLoader variant="loader" size={48} showLabel label={t('workspace.services.loading')} />
-      </Flex>
+      <ServicesSkeleton label={t('workspace.services.loading')} />
     );
   }
 
@@ -331,14 +324,14 @@ export default function ServicesPage() {
             <Heading size="5" weight="medium" style={{ color: 'var(--slate-12)' }}>
               {t('workspace.services.pageTitle')}
             </Heading>
-            <Text size="2" style={{ color: 'var(--slate-10)', marginTop: 4, display: 'block' }}>
+            <Text size="2" style={{ color: 'var(--slate-11)', marginTop: 4, display: 'block' }}>
               {t('workspace.services.pageSubtitle')}
             </Text>
           </Box>
 
           <Flex align="center" gap="3">
             {lastCheckedLabel && (
-              <Text size="1" style={{ color: 'var(--slate-9)' }}>
+              <Text size="1" style={{ color: 'var(--slate-11)' }}>
                 {lastCheckedLabel}
               </Text>
             )}
@@ -365,6 +358,8 @@ export default function ServicesPage() {
           </Flex>
         </Flex>
 
+        <HealthWarnings warnings={localWarnings} />
+
         {/* ── Infrastructure Services section ── */}
         <Flex
           direction="column"
@@ -382,7 +377,7 @@ export default function ServicesPage() {
             </Text>
             <Text
               size="1"
-              style={{ color: 'var(--slate-10)', display: 'block', marginTop: 2, fontWeight: 300 }}
+              style={{ color: 'var(--slate-11)', display: 'block', marginTop: 2, fontWeight: 300 }}
             >
               {t('workspace.services.infraSubtitle')}
             </Text>
@@ -420,7 +415,7 @@ export default function ServicesPage() {
             </Text>
             <Text
               size="1"
-              style={{ color: 'var(--slate-10)', display: 'block', marginTop: 2, fontWeight: 300 }}
+              style={{ color: 'var(--slate-11)', display: 'block', marginTop: 2, fontWeight: 300 }}
             >
               {t('workspace.services.appSubtitle')}
             </Text>
@@ -432,9 +427,10 @@ export default function ServicesPage() {
               <ServiceRow
                 key={meta.key}
                 meta={meta}
-                status={localApp?.[meta.key as keyof typeof localApp]}
+                status={appStatuses?.[meta.key]}
               />
             ))}
+            <AgentHarnessHealthRow health={agentHarness} />
           </Flex>
         </Flex>
 
@@ -450,7 +446,7 @@ export default function ServicesPage() {
           }}
         >
           <Box style={{ flexShrink: 0, marginTop: 2 }}>
-            <MaterialIcon name="info" size={16} color="var(--accent-9)" />
+            <MaterialIcon name="info" size={16} color="var(--accent-11)" />
           </Box>
           <Flex direction="column" gap="1">
             <Text size="2" weight="medium" style={{ color: 'var(--slate-12)' }}>

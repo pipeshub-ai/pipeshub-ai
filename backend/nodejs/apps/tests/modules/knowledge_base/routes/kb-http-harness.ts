@@ -9,10 +9,13 @@ import { createKnowledgeBaseRouter } from '../../../../src/modules/knowledge_bas
 import { AuthMiddleware } from '../../../../src/libs/middlewares/auth.middleware'
 import { AuthTokenService } from '../../../../src/libs/services/authtoken.service'
 import { ErrorMiddleware } from '../../../../src/libs/middlewares/error.middleware'
+import { requestContextMiddleware } from '../../../../src/libs/middlewares/request.context'
+import { accessLog } from '../../../../src/libs/middlewares/access-log.middleware'
 import { Logger } from '../../../../src/libs/services/logger.service'
 import { Users } from '../../../../src/modules/user_management/schema/users.schema'
 import { UserActivities } from '../../../../src/modules/auth/schema/userActivities.schema'
-import { AppConfig } from '../../../../src/modules/tokens_manager/config/config'
+import { AppConfig, registerAppUpstreams } from '../../../../src/modules/tokens_manager/config/config'
+import { registerUpstreams } from '../../../../src/libs/http/upstream-call'
 import { OAuthTokenService } from '../../../../src/modules/oauth_provider/services/oauth_token.service'
 import { KeyValueStoreService } from '../../../../src/libs/services/keyValueStore.service'
 import { EncryptionService } from '../../../../src/libs/encryptor/encryptor'
@@ -120,7 +123,7 @@ export const startKbHarness = async (): Promise<KbHarness> => {
   const previousConnectorBackend = process.env.CONNECTOR_BACKEND
   process.env.CONNECTOR_BACKEND = backend.url
   const previousSecretKey = process.env.SECRET_KEY
-  process.env.SECRET_KEY = previousSecretKey ?? 'kb-http-test-secret-key'
+  process.env.SECRET_KEY = previousSecretKey ?? 'f8fb87101d013045a4df449d5bb16c28a82902657614fc37ead6ebd791cd8f15'
 
   const config = {
     jwtSecret: JWT_SECRET,
@@ -131,9 +134,18 @@ export const startKbHarness = async (): Promise<KbHarness> => {
     aiBackend: backend.url,
     storage: { storageType: 'local', endpoint: backend.url },
   } as unknown as AppConfig
+  registerAppUpstreams(config)
 
   const kv = new FakeKeyValueStore()
   kv.values.set(ENDPOINTS_KEY, JSON.stringify({ storage: { endpoint: backend.url } }))
+  // Adding files needs a chosen embedding model.
+  const cm = loadConfigurationManagerConfig()
+  kv.values.set(
+    configPaths.aiModels,
+    EncryptionService.getInstance(cm.algorithm, cm.secretKey).encrypt(
+      JSON.stringify({ embedding: [{ provider: 'default' }] }),
+    ),
+  )
 
   const tokens = new AuthTokenService(JWT_SECRET, SCOPED_JWT_SECRET)
   const oauthGrants = new Map<string, { userId: string; orgId: string; scope: string }>()
@@ -165,6 +177,8 @@ export const startKbHarness = async (): Promise<KbHarness> => {
 
   const router = createKnowledgeBaseRouter(container)
   const app = express()
+  app.use(requestContextMiddleware)
+  app.use(accessLog())
   app.use(express.json())
   app.use('/api/v1/knowledgeBase', router)
   app.use(ErrorMiddleware.handleError())
@@ -193,6 +207,7 @@ export const startKbHarness = async (): Promise<KbHarness> => {
     close: async () => {
       await new Promise<void>((resolve) => server.close(() => resolve()))
       await backend.stop()
+      registerUpstreams({})
       if (previousConnectorBackend === undefined) delete process.env.CONNECTOR_BACKEND
       else process.env.CONNECTOR_BACKEND = previousConnectorBackend
       if (previousSecretKey === undefined) delete process.env.SECRET_KEY
@@ -361,6 +376,7 @@ export const KB_ROUTES: KbRoute[] = [
   { method: 'POST', pattern: '/record/:recordId/restore', path: `/record/${RECORD_ID}/restore`, scope: 'kb:delete', forwards: `POST /api/v1/kb/record/${RECORD_ID}/restore`, reply: { status: 200, body: { success: true, message: 'Restored 1 item(s).', restoredRecords: [{ recordId: RECORD_ID }] } } },
   { method: 'POST', pattern: '/records/restore', path: '/records/restore', json: { recordIds: [RECORD_ID] }, scope: 'kb:delete', forwards: 'POST /api/v1/kb/records/restore', reply: { status: 200, body: { success: true, restoredCount: 1, failedCount: 0, results: [] } } },
   { method: 'GET', pattern: '/stream/record/:recordId', path: `/stream/record/${RECORD_ID}`, scope: 'kb:read', forwards: `GET /api/v1/stream/record/${RECORD_ID}`, reply: { status: 200, raw: 'file bytes' } },
+  { method: 'GET', pattern: '/record/:recordId/download-link', path: `/record/${RECORD_ID}/download-link`, scope: 'kb:read', forwards: `GET /api/v1/stream/record/${RECORD_ID}/download-link`, reply: { status: 200, body: { url: null } } },
   { method: 'POST', pattern: '/reindex/record/:recordId', path: `/reindex/record/${RECORD_ID}`, json: {}, scope: 'kb:write', forwards: `POST /api/v1/records/${RECORD_ID}/reindex`, reply: { status: 200, body: { success: true } } },
   { method: 'POST', pattern: '/reindex/record-group/:recordGroupId', path: `/reindex/record-group/${RECORD_GROUP_ID}`, json: {}, scope: 'kb:write', forwards: `POST /api/v1/record-groups/${RECORD_GROUP_ID}/reindex`, reply: { status: 200, body: { success: true } } },
   { method: 'GET', pattern: '/limits', path: '/limits', scope: 'kb:read' },
@@ -382,6 +398,12 @@ export const KB_ROUTES: KbRoute[] = [
   { method: 'GET', pattern: '/:kbId/trash', path: `/${KB_ID}/trash`, scope: 'kb:delete', forwards: `GET /api/v1/kb/${KB_ID}/trash`, reply: { status: 200, body: { success: true, items: [], pagination: { page: 1, limit: 25, totalCount: 0, totalPages: 0 }, retention: { minAgeMs: 1209600000 } } } },
   { method: 'PUT', pattern: '/:kbId/record/:recordId/move', path: `/${KB_ID}/record/${RECORD_ID}/move`, json: { newParentId: FOLDER_ID }, scope: 'kb:write', forwards: `PUT /api/v1/kb/${KB_ID}/record/${RECORD_ID}/move`, reply: { status: 200, body: { success: true } } },
 ]
+
+/**
+ * Routes with no sign-in: the token in the link they are reached by is their authority, as a bucket's signed URL is
+ * (kb.routes.download-link.http.test.ts).
+ */
+export const KB_LINK_ROUTES = ['GET /record/:recordId/download']
 
 export const callRoute = (h: KbHarness, route: KbRoute, token?: string, headers?: Record<string, string>): Promise<ApiResponse> =>
   call(h, route.method, route.path, { token, json: route.json, form: route.form?.(), headers })

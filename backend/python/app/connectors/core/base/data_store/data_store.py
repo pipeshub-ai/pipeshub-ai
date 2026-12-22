@@ -1,4 +1,5 @@
 from abc import ABC, abstractmethod
+from collections.abc import Collection
 from logging import Logger
 from typing import Any, AsyncContextManager, Optional
 
@@ -45,6 +46,12 @@ class DataStoreProvider(ABC):
     def is_transient_error(self, error: BaseException) -> bool:
         """Whether a transaction that failed with *error* rolled back cleanly
         and can simply be run again (a deadlock or a write-write conflict)."""
+        return False
+
+    def is_transaction_timeout(self, error: BaseException, *, explicit: bool | None = None) -> bool:
+        """Whether a transaction that failed with *error* ran out of time and
+        rolled back whole, so it can be run again on a timeout's smaller budget.
+        *explicit* is what the failed block passed to ``transaction``."""
         return False
 
     @abstractmethod
@@ -97,6 +104,17 @@ class BaseDataStore(ABC):
         *, raise_on_error: bool = False,
     ) -> Optional[Record]:
         pass
+
+    async def get_records_by_external_ids(
+        self, connector_id: str, external_ids: list[str], visibility: RecordVisibility = RecordVisibility.ALL,
+    ) -> dict[str, Record]:
+        """``get_record_by_external_id`` for many ids of one connector: ``{external id: Record}`` for those that exist."""
+        found: dict[str, Record] = {}
+        for external_id in dict.fromkeys(external_ids):
+            record = await self.get_record_by_external_id(connector_id, external_id, visibility)
+            if record is not None:
+                found[external_id] = record
+        return found
 
     @abstractmethod
     async def get_record_by_external_revision_id(self, connector_id: str, external_revision_id: str) -> Optional[Record]:
@@ -154,7 +172,6 @@ class BaseDataStore(ABC):
         connector_id: str,
         status_filters: list[str],
         limit: Optional[int] = None,
-        offset: int = 0,
         record_group_id: Optional[str] = None,
         is_placeholder: Optional[bool] = None,
         after_key: Optional[str] = None,
@@ -195,6 +212,19 @@ class BaseDataStore(ABC):
         pass
 
     @abstractmethod
+    async def get_slack_message_records_in_span(
+        self,
+        connector_id: str,
+        external_group_id: str,
+        start_ms: int,
+        end_ms: int,
+    ) -> list[Record]:
+        """The live MESSAGE records of a Slack channel or thread group whose span
+        (first to last message, in ms) lies inside ``[start_ms, end_ms]``. Raises
+        when the records cannot be read."""
+        pass
+
+    @abstractmethod
     async def create_record_groups_relation(self, child_id: str, parent_id: str) -> None:
         pass
 
@@ -205,14 +235,14 @@ class BaseDataStore(ABC):
 
     @abstractmethod
     async def get_user_by_email(
-        self, email: str, *, raise_on_error: bool = False, org_id: str | None = None,
+        self, email: str, *, raise_on_error: bool = False, org_id: str,
     ) -> Optional[User]:
-        """With ``org_id``, only a user of that organisation answers."""
+        """The user of org ``org_id`` with this address; the org is required, an address is unique only within an org."""
         pass
 
     @abstractmethod
     async def get_users_by_emails(
-        self, emails: list[str], *, raise_on_error: bool = False, org_id: str | None = None,
+        self, emails: list[str], *, raise_on_error: bool = False, org_id: str,
     ) -> dict[str, User]:
         pass
 
@@ -224,7 +254,9 @@ class BaseDataStore(ABC):
         pass
 
     @abstractmethod
-    async def get_user_by_user_id(self, user_id: str, *, raise_on_error: bool = False) -> Optional[User]:
+    async def get_user_by_user_id(
+        self, user_id: str, *, raise_on_error: bool = False, org_id: str | None = None
+    ) -> Optional[User]:
         pass
 
     @abstractmethod
@@ -240,7 +272,7 @@ class BaseDataStore(ABC):
         pass
 
     @abstractmethod
-    async def get_app_by_id(self, connector_id: str) -> Optional[AppMetadata]:
+    async def get_app_by_id(self, connector_id: str, *, raise_on_error: bool = False) -> Optional[AppMetadata]:
         pass
 
     @abstractmethod
@@ -249,6 +281,11 @@ class BaseDataStore(ABC):
     ) -> list[AppUser]:
         """A failed read raises only with ``raise_on_error``; otherwise it answers ``[]``."""
         pass
+
+    async def get_app_user_links(self, org_id: str, connector_id: str) -> list[dict]:
+        """``{"id", "sourceUserId"}`` of every user of the org linked to the connector, guests
+        included. A failed read raises."""
+        raise NotImplementedError
 
     @abstractmethod
     async def get_app_user_by_email(self, email: str, connector_id: str) -> Optional[AppUser]:
@@ -309,7 +346,7 @@ class BaseDataStore(ABC):
         pass
 
     @abstractmethod
-    async def get_users(self, org_id: str, active: bool = True) -> list[User]:
+    async def get_users(self, org_id: str, active: bool = True, *, raise_on_error: bool = False) -> list[User]:
         pass
 
     @abstractmethod
@@ -337,8 +374,36 @@ class BaseDataStore(ABC):
         pass
 
     async def remove_user_access_to_connector(self, connector_id: str, user_id: str) -> int:
-        """Delete the user's own PERMISSION edges to this connector's records, record groups and user groups.
+        """Delete the user's own PERMISSION edges to this connector's records, record groups, user groups and roles.
         Returns how many were deleted."""
+        raise NotImplementedError
+
+    async def remove_grants_on_records_owned_by(
+        self, connector_id: str, owner_ids: list[str], owned_group_ids: list[str] | None = None,
+    ) -> int:
+        """Delete every PERMISSION edge into this connector's records that are these owners' content, whoever holds it: a
+        record whose stored owner is one of these users or people (node ids), or that belongs to one of the connector's
+        record groups with an external id in ``owned_group_ids``. Returns how many were deleted."""
+        raise NotImplementedError
+
+    async def get_records_owned_by(
+        self, connector_id: str, owner_ids: list[str], owned_group_ids: list[str] | None = None,
+    ) -> list[dict[str, Any]]:
+        """The connector's live records that are these owners' content, found as ``remove_grants_on_records_owned_by``
+        finds them, as ``{"externalRecordId", "mimeType"}`` items. A failed read raises."""
+        raise NotImplementedError
+
+    async def get_people_by_emails(self, emails: list[str], org_id: str) -> dict[str, list[str]]:
+        """``{email: [person id, ...]}`` of the org's people with these lowercased emails, every match, each by the (org,
+        email) key. A failed read raises."""
+        raise NotImplementedError
+
+    async def get_record_group_grantees(self, connector_id: str, external_group_ids: list[str]) -> dict[str, list[str]]:
+        """The ids of the users holding a grant on each of the connector's record groups with these external ids. A failed
+        read raises."""
+        raise NotImplementedError
+    async def get_user_granted_records(self, connector_id: str, user_id: str) -> list[dict[str, Any]]:
+        """The connector's records the user holds a direct USER grant on (``id``, ``externalRecordId``, ``recordType``)."""
         raise NotImplementedError
 
     @abstractmethod
@@ -366,7 +431,7 @@ class BaseDataStore(ABC):
         pass
 
     @abstractmethod
-    async def batch_upsert_record_group_permissions(self, record_group_id: str, permissions: list[Permission], connector_id: str) -> None:
+    async def batch_upsert_record_group_permissions(self, record_group_id: str, permissions: list[Permission], connector_id: str, org_id: str) -> None:
         pass
 
     @abstractmethod
@@ -374,7 +439,7 @@ class BaseDataStore(ABC):
         pass
 
     @abstractmethod
-    async def batch_upsert_app_users(self, users: list[AppUser]) -> None:
+    async def batch_upsert_app_users(self, users: list[AppUser], org_id: str) -> None:
         pass
 
     @abstractmethod
@@ -409,6 +474,11 @@ class BaseDataStore(ABC):
     @abstractmethod
     async def update_sync_point(self, sync_point_key: str, sync_point_data: dict) -> None:
         pass
+
+    async def update_sync_point_if(self, sync_point_key: str, expected: dict, sync_point_data: dict) -> bool:
+        """Update an existing sync point only if every ``expected`` field still holds its value (``None`` matches a
+        missing field); False when it does not or the sync point is missing. A store that cannot say so refuses."""
+        raise NotImplementedError(f"{type(self).__name__} has no compare-and-set for sync points")
 
     @abstractmethod
     async def get_edges_from_node(
@@ -445,7 +515,9 @@ class BaseDataStore(ABC):
         from_id: str,
         from_collection: str,
         collection: str,
-        relationship_types: list[str]
+        relationship_types: list[str],
+        *,
+        raise_on_error: bool = False,
     ) -> int:
         """
         Delete edges from a record by relationship types.
@@ -487,6 +559,16 @@ class BaseDataStore(ABC):
         pass
 
     @abstractmethod
+    async def replace_record_entity_relations(
+        self, record_id: str, to_collections: list[str], origin: str, edges: list[dict],
+        *, keep_edge_types: Collection[str] = (),
+    ) -> None:
+        """Replace the record's ``entityRelations`` edges of ``origin`` to
+        ``to_collections`` with ``edges``, atomically; see
+        ``IGraphDBProvider.replace_record_entity_relations``."""
+        pass
+
+    @abstractmethod
     async def ensure_team_app_edge(self, connector_id: str, org_id: str) -> None:
         """
         Ensure the org's "All" team has an edge to the app in userAppRelation.
@@ -496,9 +578,14 @@ class BaseDataStore(ABC):
 
     @abstractmethod
     async def upsert_authenticated_as(
-        self, creator_key: str, source_user_key: str, connector_id: str, org_id: str
+        self, creator_key: str, source_user_key: str, connector_id: str, org_id: str, *, target_collection: str = "users"
     ) -> None:
         """Link the connector creator to the source-account user it authenticated as (one per connector)."""
+        pass
+
+    @abstractmethod
+    async def set_directory_link(self, user_key: str, connector_id: str, email: str, org_id: str) -> None:
+        """The user's only directory link in the connector goes to the one live account with ``email``, or none; other links stay."""
         pass
 
     @abstractmethod
@@ -550,6 +637,10 @@ class TransactionStore(BaseDataStore):
 
     def is_transient_error(self, error: BaseException) -> bool:
         """Whether *error* rolled this transaction back cleanly so it can be run again."""
+        return False
+
+    async def publish_with_commit(self, producer: Any, topic: str, messages: list[tuple[str | None, dict]]) -> bool:  # noqa: ANN401
+        """Publish *messages* inside this transaction; False when the store cannot, and the caller publishes after the commit."""
         return False
 
     @abstractmethod

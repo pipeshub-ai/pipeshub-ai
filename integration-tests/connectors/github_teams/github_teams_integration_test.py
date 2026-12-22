@@ -31,8 +31,8 @@ default branch, so concurrent runs share it and only a path namespace keeps them
   order 12 TC-GH-CODE-HIER-001    — folder PARENT_CHILD chain + folder inventory
   order 13 TC-GH-CODE-TS-001      — code/folder source timestamps (polled)
   order 14 TC-GH-PERM-001         — private repo ACL, role mapping, 2-hop inheritance
-  order 15 TC-GH-PERM-002         — public repo ORG grant + one team→app gate edge (its own connector)
-  order 15 TC-GH-PERM-003         — a colleague with no GitHub account: private refused + unlisted, public opens + listed
+  order 15 TC-GH-PERM-002         — public repo ORG grant, no team→app gate edge (its own connector)
+  order 15 TC-GH-PERM-003         — a colleague with no GitHub account: private and public refused, neither listed
   order 16 TC-GH-IDX-001          — indexing reaches COMPLETED / AUTO_INDEX_OFF
   order 17 TC-GH-CKPT-001         — issue / PR / code checkpoints at their exact values
   order 18 TC-INCR-ISSUE-001      — new issues (one pre-closed → DONE), then edit + not_planned close
@@ -200,8 +200,8 @@ async def _group_edge_count(
 async def _team_gate_edges(
     graph_provider: GraphProviderProtocol, org_id: str, connector_id: str,
 ) -> list[Any]:
-    """(Teams all_{org})-[USER_APP_RELATION]->(App): written only for a public repo,
-    whose ORG grant is otherwise unreachable for users with no AppUser."""
+    """(Teams all_{org})-[USER_APP_RELATION]->(App): never written by this connector, which
+    withdraws one an earlier release left; it would let people with no GitHub account in."""
     return await graph_provider.find_edges_between(
         CollectionNames.TEAMS.value, f"all_{org_id}",
         CollectionNames.APPS.value, connector_id,
@@ -499,13 +499,13 @@ class TestGitHubTeamsConnector:
             ) is None, f"bot account {bot_id} was synced as an AppUser"
 
         # The fixture connector holds only the private primary repo. Its users reach
-        # the App through their own USER_APP_RELATION above; the org-wide gate edge
-        # exists only for a public repo (asserted in TC-GH-PERM-002) and would list
-        # this connector for every org member.
+        # the App through their own USER_APP_RELATION above; an org-wide gate edge
+        # (never written, also not for a public repo: TC-GH-PERM-002) would list this
+        # connector for every org member.
         gate_edges = await _team_gate_edges(graph_provider, pipeshub_client.org_id, connector_id)
         assert not gate_edges, (
             "private-repo connector carries the (Teams all_{org})→(App) USER_APP_RELATION "
-            "gate edge; ensure_team_app_edge must run only for a public repo"
+            "gate edge; the connector must never let the org's All team through"
         )
         logger.info("TC-GH-USER-001 passed: %d identities, no gate edge", len(emails))
 
@@ -664,7 +664,8 @@ class TestGitHubTeamsIssues:
             )
             # assignee_source_id is written but never hydrated back (see
             # _TICKET_UNHYDRATED), so the observable consequence is asserted instead:
-            # exactly one ASSIGNED_TO edge, built from the primary assignee's email.
+            # one ASSIGNED_TO edge per assignee. The record's people links resolve
+            # each id to a member, or to a person node for someone who is not one.
             expected_email = emails.get(str(assignees[0]["id"]))
             assert record.assignee_email == expected_email, (
                 "assignee_email must be the PRIMARY assignee's or None — never borrowed "
@@ -675,20 +676,46 @@ class TestGitHubTeamsIssues:
             assigned = await graph_provider.get_record_outgoing_entity_relations(
                 connector_id, multi_external, "ASSIGNED_TO",
             )
-            assert len(assigned) <= 1, (
-                f"expected at most one ASSIGNED_TO edge (single-valued assignee_email), "
+            assignee_ids = {str(a["id"]) for a in assignees if a.get("id") is not None}
+            assert len(assigned) == len(set(assigned)) == len(assignee_ids), (
+                f"expected one ASSIGNED_TO edge per assignee ({len(assignee_ids)}), "
                 f"got {assigned!r}"
             )
-            if expected_email:
-                assert assigned, "primary assignee resolved to a user but no ASSIGNED_TO edge"
+            # A target is the node's sourceUserId, else userId, else its key. A user that
+            # already existed keeps its own userId; one the connector created carries the
+            # GitHub id there; a non-member's edge ends on a person node with a generated
+            # key. So members are matched on whatever their user node carries, as the Jira
+            # test does, and what is left must be one edge per non-member.
+            unmatched = set(assigned)
+            non_members = 0
+            for github_id in sorted(assignee_ids):
+                email = emails.get(github_id)
+                if not email:
+                    non_members += 1
+                    continue
+                user_doc = await graph_provider.graph_find_user_by_email(email) or {}
+                expected_ids = {github_id} | {
+                    str(user_doc[k]) for k in ("sourceUserId", "userId", "_key", "id") if user_doc.get(k)
+                }
+                hit = expected_ids & unmatched
+                assert hit, (
+                    f"member assignee {github_id} ({email}): none of {sorted(expected_ids)} "
+                    f"in ASSIGNED_TO targets {assigned!r}"
+                )
+                unmatched -= hit
+            assert len(unmatched) == non_members, (
+                f"expected {non_members} ASSIGNED_TO edge(s) to non-member person nodes, "
+                f"got {sorted(unmatched)} left of {assigned!r}"
+            )
 
+            # Hidden-email tickets link the author as REPORTED_BY only: CREATED_BY comes
+            # from creator_email, which GitHub never gives.
             creator = multi.get("user") or {}
             if emails.get(str(creator.get("id"))):
-                for edge_type in ("CREATED_BY", "REPORTED_BY"):
-                    related = await graph_provider.get_record_outgoing_entity_relations(
-                        connector_id, multi_external, edge_type,
-                    )
-                    assert related, f"{edge_type} edge missing on {multi_external}"
+                related = await graph_provider.get_record_outgoing_entity_relations(
+                    connector_id, multi_external, "REPORTED_BY",
+                )
+                assert related, f"REPORTED_BY edge missing on {multi_external}"
             checked += 1
         else:
             logger.info("TC-GH-ISSUE-002: no multi-assignee issue — entity relations skipped")
@@ -1316,8 +1343,8 @@ class TestGitHubTeamsPermissions:
     ) -> None:
         """TC-GH-PERM-002: public repo — the visibility-derived ORG grant.
 
-        A public repo is readable by anyone with a GitHub account, so mirroring it as
-        readable by the whole PipesHub org matches reality.
+        A public repo is readable by anyone with a GitHub account, so the ORG grant
+        reaches the PipesHub users linked to a GitHub account, and no one else.
 
         The org group *does* legitimately carry an ORG edge — it accumulates the union
         of every repo's grants. What keeps that union from leaking is that nothing
@@ -1384,13 +1411,12 @@ class TestGitHubTeamsPermissions:
                 connector_id, str(public["id"]),
             )
 
-            # Without the gate edge the ORG grant above is unreachable for any org
-            # member whose GitHub account never resolved to an AppUser. Exactly one:
-            # the edge is ensured per public repo and must stay idempotent.
+            # The ORG grant reaches only users linked to a GitHub account: people without
+            # an account in GitHub read nothing, so the org's All team never passes the gate.
             gate_edges = await _team_gate_edges(graph_provider, pipeshub_client.org_id, connector_id)
-            assert len(gate_edges) == 1, (
+            assert not gate_edges, (
                 f"public-repo connector has {len(gate_edges)} (Teams all_{{org}})→(App) "
-                "USER_APP_RELATION gate edge(s); expected exactly 1"
+                "USER_APP_RELATION gate edge(s); expected none"
             )
 
             # The org group legitimately carries the union of every repo's grants, which
@@ -1423,9 +1449,10 @@ class TestGitHubTeamsPermissions:
         """TC-GH-PERM-003: what a colleague with no GitHub account can open.
 
         PERM-001 and PERM-002 check the edges; this asks the product, as a fresh org
-        member who is no collaborator on either repo. The private repo's issue must be
-        refused and the public repo's content must open. Each half keeps the other
-        honest: a user who is refused everything, or allowed everything, fails one.
+        member with no GitHub account. Neither the private repo's issue nor the public
+        repo's content opens, whatever signed-out visitors see on github.com, and neither
+        connector is listed. The public half waits for the record to be synced first, so
+        it cannot pass on a record that is simply missing.
         """
         primary = github_connector["primary_repo"]
         issue = github_connector["reference_issue"]
@@ -1457,21 +1484,22 @@ class TestGitHubTeamsPermissions:
                 description=f"{public_path} from public repo {public['full_name']}",
             )
             wait_for_record_access(
-                second_user, public_record.id, expect_access=True,
+                second_user, public_record.id, expect_access=False,
                 description=f"{public_path} in public repo {public['full_name']}",
             )
 
-            # The gate edge is also what lists a team connector for a non-admin, so
-            # the colleague sees the public-repo connector and not the private one.
+            # The gate also decides which team connectors a non-admin is listed: the
+            # colleague has no GitHub account, so neither connector is listed.
             listed = _team_connector_ids(second_user)
-            assert connector_id in listed, (
-                f"public-repo connector {connector_id} is not listed for {second_user.email}"
+            assert connector_id not in listed, (
+                f"public-repo connector {connector_id} is listed for {second_user.email}, "
+                "who has no GitHub account"
             )
             assert github_connector["connector_id"] not in listed, (
                 f"private-repo connector {github_connector['connector_id']} is listed for "
                 f"{second_user.email}, who is no collaborator on {primary['full_name']}"
             )
-        logger.info("TC-GH-PERM-003 passed: private refused and unlisted, public opened and listed")
+        logger.info("TC-GH-PERM-003 passed: private and public refused, neither connector listed")
 
 
 # =============================================================================

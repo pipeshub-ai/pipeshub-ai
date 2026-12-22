@@ -20,6 +20,7 @@ from app.agents.mcp.token_refresh import (
     resolve_client_credentials,
     retire_rejected_dcr_client,
 )
+from tests.support.config_double import bridge_cas
 
 if TYPE_CHECKING:
     from collections.abc import AsyncIterator, Iterator
@@ -32,9 +33,13 @@ def _no_cluster_lock() -> "Iterator[None]":
     """The shared-store refresh lock has its own tests; here the config service is a bare mock."""
     from contextlib import asynccontextmanager
 
+    class _Lock:
+        async def held(self) -> bool:
+            return True
+
     @asynccontextmanager
-    async def _held(*_args: object, **_kwargs: object) -> "AsyncIterator[None]":
-        yield
+    async def _held(*_args: object, **_kwargs: object) -> "AsyncIterator[_Lock]":
+        yield _Lock()
 
     with patch("app.agents.mcp.token_refresh._cluster_refresh_lock", _held):
         yield
@@ -75,6 +80,7 @@ class TestAClientDocumentRefreshesItself:
         cfg = MagicMock()
         cfg.get_config = AsyncMock(side_effect=lambda path, default=None, use_cache=False: copy.deepcopy(record) if path == CRED_PATH else None)
         cfg.set_config = AsyncMock(return_value=True)
+        bridge_cas(cfg)
         new_tokens = OAuthTokens(access_token="a2", token_endpoint_auth_method="none")
 
         with patch.object(oauth_client_module, "refresh_access_token", new=AsyncMock(return_value=new_tokens)) as refresh:
@@ -104,6 +110,7 @@ class TestARefreshAuthenticatesAsTheSignInDid:
         cfg = MagicMock()
         cfg.get_config = AsyncMock(side_effect=_get_config)
         cfg.set_config = AsyncMock(side_effect=_set_config)
+        bridge_cas(cfg)
 
         def _answer(body: dict) -> MagicMock:
             resp = MagicMock()
@@ -246,6 +253,7 @@ class TestRefreshCredentialRecord:
 
         cfg.get_config = AsyncMock(side_effect=_get_config)
         cfg.set_config = AsyncMock(return_value=True)
+        bridge_cas(cfg)
 
         new_tokens = OAuthTokens(
             access_token="new-access", refresh_token="new-refresh", expires_in=3600,
@@ -284,6 +292,7 @@ class TestRefreshCredentialRecord:
 
         cfg.get_config = AsyncMock(side_effect=_get_config)
         cfg.set_config = AsyncMock(return_value=True)
+        bridge_cas(cfg)
         new_tokens = OAuthTokens(access_token="new-access", token_url="https://example.com/token")
 
         with patch.object(oauth_client_module, "refresh_access_token", new=AsyncMock(return_value=new_tokens)) as refresh:
@@ -310,6 +319,7 @@ class TestRefreshCredentialRecord:
 
         cfg.get_config = AsyncMock(side_effect=_get_config)
         cfg.set_config = AsyncMock(return_value=True)
+        bridge_cas(cfg)
         new_tokens = OAuthTokens(access_token="new-access", token_url="https://example.com/token")
 
         with patch.object(oauth_client_module, "refresh_access_token", new=AsyncMock(return_value=new_tokens)) as refresh:
@@ -332,6 +342,7 @@ class TestRefreshCredentialRecord:
 
         cfg.get_config = AsyncMock(side_effect=_get_config)
         cfg.set_config = AsyncMock(return_value=True)
+        bridge_cas(cfg)
         new_tokens = OAuthTokens(access_token="new-access", token_url="https://example.com/token")
 
         with patch.object(oauth_client_module, "refresh_access_token", new=AsyncMock(return_value=new_tokens)) as refresh:
@@ -353,6 +364,7 @@ class TestRefreshCredentialRecord:
 
         cfg.get_config = AsyncMock(side_effect=_get_config)
         cfg.set_config = AsyncMock(return_value=True)
+        bridge_cas(cfg)
 
         with patch.object(
             oauth_client_module,
@@ -428,6 +440,7 @@ class TestTheRecordChangedDuringTheRefresh:
             return await real_set(key, value)
 
         store.set_config = _flaky_set  # type: ignore[method-assign]
+        bridge_cas(store)
         with patch.object(oauth_client_module, "refresh_access_token", new=AsyncMock(return_value=self.NEW)):
             tokens = await refresh_credential_record("inst-1", "user-1", store)
 
@@ -439,6 +452,7 @@ class TestTheRecordChangedDuringTheRefresh:
     async def test_a_save_that_keeps_failing_still_returns_working_tokens(self, caplog: pytest.LogCaptureFixture) -> None:
         store = self._store()
         store.set_config = AsyncMock(side_effect=RuntimeError("store down"))  # type: ignore[method-assign]
+        bridge_cas(store)
 
         with patch.object(oauth_client_module, "refresh_access_token", new=AsyncMock(return_value=self.NEW)):
             tokens = await refresh_credential_record("inst-1", "user-1", store)
@@ -464,6 +478,7 @@ class TestRefreshKeepsTheResource:
 
         cfg.get_config = AsyncMock(side_effect=_get_config)
         cfg.set_config = AsyncMock(return_value=True)
+        bridge_cas(cfg)
         new_tokens = OAuthTokens(access_token="new", refresh_token="nr", expires_in=3600, resource="https://mcp.example.com/mcp")
 
         with patch.object(oauth_client_module, "refresh_access_token", new=AsyncMock(return_value=new_tokens)) as refresh:
@@ -574,9 +589,10 @@ class TestARefreshKeepsTheIssuingClientAndDropsARejectedOne:
     @pytest.mark.asyncio
     async def test_a_rejected_shared_client_is_marked_so_the_next_sign_in_registers_anew(self) -> None:
         cfg = _store(**{CRED_PATH: self._cred("shared-cid"), SHARED_PATH: SHARED})
-        rejected = oauth_client_module.MCPRefreshTokenInvalidError("rejected", error_code="invalid_client")
+        # A refused client is a plain MCPOAuthError (a misconfiguration), not a rejected refresh token.
+        rejected = oauth_client_module.MCPOAuthError("rejected", error_code="invalid_client", status=401)
         with patch.object(oauth_client_module, "refresh_access_token", new=AsyncMock(side_effect=rejected)):
-            with pytest.raises(oauth_client_module.MCPRefreshTokenInvalidError):
+            with pytest.raises(oauth_client_module.MCPOAuthError):
                 await refresh_credential_record("inst-1", "user-1", cfg)
 
         # Marked, not deleted: one rejection mustn't sign out everyone else it issued tokens to.
@@ -595,9 +611,10 @@ class TestARefreshKeepsTheIssuingClientAndDropsARejectedOne:
     @pytest.mark.asyncio
     async def test_a_rejected_retired_client_goes_and_the_current_one_stays(self) -> None:
         cfg = _store(**{CRED_PATH: self._cred("retired-cid"), SHARED_PATH: SHARED_WITH_RETIRED})
-        rejected = oauth_client_module.MCPRefreshTokenInvalidError("rejected", error_code="invalid_client")
+        # A refused client is a plain MCPOAuthError (a misconfiguration), not a rejected refresh token.
+        rejected = oauth_client_module.MCPOAuthError("rejected", error_code="invalid_client", status=401)
         with patch.object(oauth_client_module, "refresh_access_token", new=AsyncMock(side_effect=rejected)):
-            with pytest.raises(oauth_client_module.MCPRefreshTokenInvalidError):
+            with pytest.raises(oauth_client_module.MCPOAuthError):
                 await refresh_credential_record("inst-1", "user-1", cfg)
 
         assert cfg.data[SHARED_PATH] == SHARED
@@ -605,9 +622,10 @@ class TestARefreshKeepsTheIssuingClientAndDropsARejectedOne:
     @pytest.mark.asyncio
     async def test_a_rejected_static_app_is_left_for_an_admin(self) -> None:
         cfg = _store(**{CRED_PATH: self._cred("static-cid"), STATIC_PATH: STATIC})
-        rejected = oauth_client_module.MCPRefreshTokenInvalidError("rejected", error_code="invalid_client")
+        # A refused client is a plain MCPOAuthError (a misconfiguration), not a rejected refresh token.
+        rejected = oauth_client_module.MCPOAuthError("rejected", error_code="invalid_client", status=401)
         with patch.object(oauth_client_module, "refresh_access_token", new=AsyncMock(side_effect=rejected)):
-            with pytest.raises(oauth_client_module.MCPRefreshTokenInvalidError):
+            with pytest.raises(oauth_client_module.MCPOAuthError):
                 await refresh_credential_record("inst-1", "user-1", cfg)
 
         assert cfg.data[STATIC_PATH] == STATIC

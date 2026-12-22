@@ -10,15 +10,24 @@ import httpx
 import pytest
 from fastapi import HTTPException
 
-from app.config.constants.arangodb import Connectors, MimeTypes, OriginTypes, ProgressStatus
-from app.connectors.sources.microsoft.outlook.connector import (
-    OutlookConnector,
-    OutlookCredentials,
+from app.config.constants.arangodb import (
+    Connectors,
+    MimeTypes,
+    OriginTypes,
+    ProgressStatus,
 )
 from app.connectors.sources.microsoft.common.outlook_constants import (
     OutlookAPIFields,
     OutlookFolders,
     OutlookThreadDetection,
+)
+from app.connectors.sources.microsoft.outlook.connector import (
+    OutlookConnector,
+    OutlookCredentials,
+    OutlookUserListing,
+)
+from tests.unit.connectors.sources.microsoft.source_accounts_stub import (
+    stub_source_accounts,
 )
 
 # Backwards compatibility aliases for tests
@@ -41,6 +50,7 @@ def _make_mock_deps():
     logger = logging.getLogger("test.outlook.full")
     data_entities_processor = MagicMock()
     data_entities_processor.org_id = "org-outlook-1"
+    data_entities_processor.skips_permission_writes = AsyncMock(return_value=False)  # licensed
     data_entities_processor.on_new_app_users = AsyncMock()
     data_entities_processor.on_new_user_groups = AsyncMock()
     data_entities_processor.on_new_records = AsyncMock()
@@ -66,7 +76,7 @@ def _make_mock_deps():
 
 def _make_connector():
     logger, dep, dsp, cs = _make_mock_deps()
-    return OutlookConnector(logger, dep, dsp, cs, "conn-outlook-1", "team", "test-user-id")
+    return stub_source_accounts(OutlookConnector(logger, dep, dsp, cs, "conn-outlook-1", "team", "test-user-id"))
 
 
 def _make_graph_response(success=True, data=None, error=None):
@@ -2597,7 +2607,7 @@ class TestSyncUsersAdditional:
             app_name=Connectors.OUTLOOK, connector_id="conn-1",
             source_user_id="su1", email="enterprise@test.com", full_name="Ent User",
         )
-        connector._get_all_users_external = AsyncMock(return_value=[enterprise_user])
+        connector._get_all_users_external = AsyncMock(return_value=OutlookUserListing([enterprise_user]))
 
         active_user = MagicMock()
         active_user.email = "other@test.com"

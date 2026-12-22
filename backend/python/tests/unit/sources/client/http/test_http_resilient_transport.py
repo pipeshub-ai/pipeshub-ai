@@ -1,14 +1,21 @@
 """Unit tests for app.sources.client.http.http_resilient_transport."""
 
 import asyncio
+import logging
 from contextlib import ExitStack
 from unittest.mock import patch
 
 import httpx
 import pytest
 
+from app.connectors.core.sync.run_context import (
+    SyncRunStats,
+    bind_run_stats,
+    reset_run_stats,
+)
 from app.sources.client.http.http_resilient_transport import ResilientHTTPTransport
 from app.sources.client.resilience import ResiliencePolicy
+from tests.support.log_capture import logged_line
 
 URL = "https://api.notion.com/v1/users/me"
 
@@ -145,6 +152,24 @@ class TestRetryOnStatus:
         assert transport.closed == [first, second]
 
     @pytest.mark.asyncio
+    async def test_a_throttle_that_outlasts_the_retries_is_reported_once(self, transport_factory) -> None:
+        policy = _policy(max_retries=1)
+        outlasted: list[int] = []
+        policy.on_throttle_outlasted = lambda: outlasted.append(1)
+        transport = transport_factory(policy, [_response(429), _response(429)])
+        assert (await _run(transport)).status_code == 429
+        assert outlasted == [1]
+
+    @pytest.mark.asyncio
+    async def test_a_throttle_that_clears_or_an_outage_is_not_reported(self, transport_factory) -> None:
+        for outcomes in ([_response(429), _response(200)], [_response(503), _response(503)]):
+            policy = _policy(max_retries=1)
+            outlasted: list[int] = []
+            policy.on_throttle_outlasted = lambda outlasted=outlasted: outlasted.append(1)
+            await _run(transport_factory(policy, outcomes))
+            assert outlasted == []
+
+    @pytest.mark.asyncio
     async def test_closes_response_before_retrying(self, transport_factory):
         """An unread response holds a pooled connection; leaking one per retry
         eventually exhausts the pool."""
@@ -210,6 +235,21 @@ class TestRetryAfter:
         # other request on this connector would have parked instead of firing.
         assert gate_while_backing_off[0] == pytest.approx(2.0, abs=0.5)
 
+    @pytest.mark.asyncio
+    async def test_the_retry_after_wait_is_the_runs_backoff_wait(self, transport_factory) -> None:
+        policy = _policy(max_delay=10.0)  # base_delay=0: no jitter on top of Retry-After
+        transport = transport_factory(
+            policy, [_response(429, {"Retry-After": "0.05"}), _response(200)]
+        )
+        stats = SyncRunStats()
+        token = bind_run_stats(stats)
+        try:
+            assert (await _run(transport)).status_code == 200
+        finally:
+            reset_run_stats(token)
+        assert transport.attempts == 2
+        assert stats.backoff_wait_s == pytest.approx(0.05)
+
 
 class TestNetworkErrors:
     @pytest.mark.asyncio
@@ -227,6 +267,23 @@ class TestNetworkErrors:
         with pytest.raises(httpx.ReadError):
             await _run(transport)
         assert transport.attempts == 3
+
+    @pytest.mark.asyncio
+    @pytest.mark.parametrize(
+        ("max_retries", "level"),
+        [(0, logging.WARNING), (2, logging.ERROR)],
+        ids=["caller-owns-the-retries", "own-retries-exhausted"],
+    )
+    async def test_final_failure_level_follows_who_owns_the_retries(
+        self, transport_factory, caplog, max_retries: int, level: int
+    ) -> None:
+        attempts = max_retries + 1
+        transport = transport_factory(_policy(max_retries=max_retries), [httpx.ReadError("boom")] * attempts)
+        with caplog.at_level(logging.WARNING), pytest.raises(httpx.ReadError):
+            await _run(transport)
+        assert transport.attempts == attempts
+        line = logged_line(caplog.records, level, f"failed after {attempts} attempts", "ReadError")
+        assert line.getMessage() == f"GET {URL} failed after {attempts} attempts: ReadError"
 
 
 class TestRateLimiting:
@@ -264,8 +321,6 @@ class TestRateLimiting:
 class TestRetryLogRedaction:
     @pytest.mark.asyncio
     async def test_retry_warning_does_not_log_query_credentials(self, transport_factory, caplog):
-        import logging
-
         transport = transport_factory(_policy(), [_response(503), _response(200)])
         with caplog.at_level(logging.WARNING):
             await transport.handle_async_request(

@@ -12,10 +12,16 @@ from __future__ import annotations
 import posixpath
 import sys
 from collections import Counter
-from typing import TYPE_CHECKING
+from typing import TYPE_CHECKING, Any
+
+from app.modules.code_graph.resolvers import IN_REPO, RESOLVERS
+from app.modules.code_graph.symbol_store import Table
+from app.modules.code_graph.ts_config import TsConfigs
 
 if TYPE_CHECKING:
     from collections.abc import Iterable
+
+    from app.modules.code_graph.symbol_index import SymbolIndex
 
 __all__ = ["ImportResolution", "resolve_import_specifier"]
 
@@ -29,7 +35,7 @@ _TS_SOURCE_FOR_EMITTED = {
 }
 
 # `import logging` is the standard library even when the repo has a
-# `telemetry/logging.py`; only a module at a source root could shadow it.
+# `audit/logging.py`; only a module at a source root could shadow it.
 _STDLIB_MODULES = frozenset(getattr(sys, "stdlib_module_names", ()))
 
 # tsconfig/vite path aliases for the source root. A scoped package is
@@ -46,30 +52,53 @@ _JVM_SOURCE_EXTENSIONS = (".java", ".kt", ".scala", ".groovy")
 _MAX_BARREL_HOPS = 8
 
 
-class ImportResolution:
-    """Resolves specifiers against the set of file paths present in the repo."""
+def _app(table: Any, key: str, item: str) -> None:  # noqa: ANN401
+    if hasattr(table, "append"):
+        table.append(key, item)
+    else:
+        table.setdefault(key, []).append(item)
 
-    def __init__(self, file_paths: set[str]) -> None:
+
+class ImportResolution:
+    """Resolves specifiers against the set of file paths present in the repo.
+
+    *index*, when given, is the build's symbol index: a family resolver in
+    ``resolvers`` may read it (a PHP `use A\\B\\C` names a class, found by the
+    qualified names of the blocks, not by a path). The built-in branches never do.
+    """
+
+    def __init__(self, file_paths: set[str], index: SymbolIndex | None = None,
+                 ts_configs: TsConfigs | None = None, store: Any = None) -> None:  # noqa: ANN401
+        """*file_paths*: every file of the repo; *index*: the build's symbol index, handed to registered resolvers;
+        *ts_configs*: the repo's tsconfig/jsconfig settings."""
         self._files = file_paths
+        self._index = index
+        self._ts_configs = ts_configs if ts_configs is not None else TsConfigs({})
         # Every trailing run of a Python module's path segments -> its files, so
         # an absolute import looks itself up instead of scanning all files with
         # the same basename (every `__init__.py`, per unresolved dotted import,
         # was the quadratic part of a build).
-        self._modules_by_suffix: dict[str, list[str]] = {}
-        self._packages_by_suffix: dict[str, list[str]] = {}
+        def table() -> Any:   # in the build's scratch store when it has one, else a plain dict  # noqa: ANN401
+            return store.multi(.1) if store is not None else Table()
+
+        self._modules_by_suffix: dict[str, list[str]] = table()
+        self._packages_by_suffix: dict[str, list[str]] = table()
         # JVM: `com/acme/Owner` (and every shorter tail) -> source files.
-        self._jvm_by_suffix: dict[str, list[str]] = {}
+        self._jvm_by_suffix: dict[str, list[str]] = table()
         # JS workspace package name (its folder's name) -> package root folders.
         self._js_workspaces: dict[str, list[str]] = {}
         # Go: package folder -> its non-test files; folders holding a go.mod; and,
         # once learnt from the repo's own imports, each module root's import path.
-        self._go_packages: dict[str, list[str]] = {}
+        self._go_packages: dict[str, list[str]] = table()
         self._go_roots: list[str] = []
         self._go_modules: dict[str, str] = {}
+        # True once the repo-wide vote was taken and handed in: later calls to learn_go_modules (a build step that
+        # sees only part of the repo's imports) must not replace it.
+        self._go_modules_pinned = False
         for path in file_paths:
             if path.endswith(".go"):
                 if not path.endswith("_test.go"):
-                    self._go_packages.setdefault(posixpath.dirname(path), []).append(path)
+                    _app(self._go_packages, posixpath.dirname(path), path)
                 continue
             if path == "go.mod" or path.endswith("/go.mod"):
                 self._go_roots.append(posixpath.dirname(path))
@@ -77,7 +106,7 @@ class ImportResolution:
             if path.endswith(_JVM_SOURCE_EXTENSIONS):
                 parts = path.rsplit(".", 1)[0].split("/")
                 for i in range(len(parts)):
-                    self._jvm_by_suffix.setdefault("/".join(parts[i:]), []).append(path)
+                    _app(self._jvm_by_suffix, "/".join(parts[i:]), path)
                 continue
             segments = path.split("/")
             for i in range(len(segments) - 2):
@@ -95,7 +124,7 @@ class ImportResolution:
                 continue
             parts = module.split("/") if module else []
             for i in range(1, len(parts)):
-                table.setdefault("/".join(parts[i:]), []).append(path)
+                _app(table, "/".join(parts[i:]), path)
 
     # -- python ---------------------------------------------------------
 
@@ -118,20 +147,30 @@ class ImportResolution:
             return None
         # Absolute imports are rooted at a source dir (src/, backend/…), so match
         # on the tail of known paths -- but only where the first segment is a
-        # top-level package. `telemetry/logging.py` inside the `app` package is
-        # `app.telemetry.logging`, never `logging`.
+        # top-level package. `audit/logging.py` inside the `app` package is
+        # `app.audit.logging`, never `logging`.
         for table, suffix in ((self._modules_by_suffix, f"/{rel}.py"),
                               (self._packages_by_suffix, f"/{rel}/__init__.py")):
             matches = [
-                p for p in table.get(rel, ())
+                p for p in (table[rel] or ())
                 if self._is_source_root(p[: -len(suffix)])
             ]
             if len(matches) == 1:
-                return matches[0]
+                # Only ever drops a match, never makes one: leaving a namespace folder out of an ambiguous set
+                # would hand `import asana` to whichever script folder (code-generator/asana.py) is left.
+                return None if self._inside_package(matches[0][: -len(suffix)], from_file) else matches[0]
         return None
 
     def _is_source_root(self, directory: str) -> bool:
         return f"{directory}/__init__.py" not in self._files
+
+    def _inside_package(self, directory: str, from_file: str) -> bool:
+        """A source root candidate that is a namespace folder somewhere inside a package (`app/modules/parsers`,
+        `app/agents/actions/dropbox`): `import yaml` is never its `yaml/`. The importer's own folder is the
+        exception, which a script run or pytest puts on sys.path (`from gcal_fakes import ...`)."""
+        parts = directory.split("/")
+        return directory != posixpath.dirname(from_file) and any(
+            f"{'/'.join(parts[:i])}/__init__.py" in self._files for i in range(1, len(parts)))
 
     def _python_candidates(self, base: str) -> str | None:
         for ext in _PY_EXTENSIONS:
@@ -144,6 +183,11 @@ class ImportResolution:
     # -- javascript / typescript ----------------------------------------
 
     def _resolve_js(self, specifier: str, from_file: str) -> str | None:
+        if not specifier.startswith("."):
+            for base in self._ts_configs.candidates(specifier, from_file):
+                hit = self._js_file(base)
+                if hit:
+                    return hit
         if specifier.startswith(_JS_ROOT_ALIASES):
             return self._resolve_js_alias(specifier[2:], from_file)
         if not specifier.startswith("."):
@@ -155,9 +199,9 @@ class ImportResolution:
     def _resolve_js_workspace(self, specifier: str) -> str | None:
         """`@excalidraw/element[/sub]` -> that workspace package's entry or sub-path.
 
-        tsconfig `paths` and package.json names are not read here (the build has
-        file paths only), so the package is matched by folder name, and only when
-        one workspace folder of that name holds the target.
+        Reached when no tsconfig `paths` entry placed it; package.json names are not
+        read, so the package is matched by folder name, and only when one workspace
+        folder of that name holds the target.
         """
         parts = specifier.split("/")
         if len(parts) < 2:
@@ -181,13 +225,25 @@ class ImportResolution:
         When copies of the package sit in several source trees (guava/ and
         android/guava/), the one sharing the importer's tree wins, as in a build.
         """
-        matches = self._jvm_by_suffix.get(specifier.replace(".", "/"), ())
+        matches = (self._jvm_by_suffix[specifier.replace(".", "/")] or ())
         if len(matches) <= 1:
             return matches[0] if matches else None
         shared = {m: len(posixpath.commonpath([m, from_file])) for m in matches}
         best = max(shared.values())
         closest = [m for m, n in shared.items() if n == best]
         return closest[0] if len(closest) == 1 else None
+
+    def has_go(self) -> bool:
+        return bool(self._go_roots and self._go_packages)
+
+    @property
+    def go_modules(self) -> dict[str, str]:
+        return dict(self._go_modules)
+
+    def pin_go_modules(self, modules: dict[str, str]) -> None:
+        """Fix each go.mod folder's module path to a vote taken over the whole repo (``RepoGlobals``)."""
+        self._go_modules = dict(modules)
+        self._go_modules_pinned = True
 
     def learn_go_modules(self, specifiers: Iterable[str]) -> None:
         """Each go.mod folder's module path, by majority over the repo's imports.
@@ -197,6 +253,8 @@ class ImportResolution:
         an external import whose tail happens to name a repo folder
         (`k8s.io/api/core/v1` beside `kubernetes/typed/core/v1`) is outvoted.
         """
+        if self._go_modules_pinned:
+            return
         votes: Counter[tuple[str, str]] = Counter()
         for specifier in set(specifiers):
             parts = specifier.split("/")
@@ -239,8 +297,9 @@ class ImportResolution:
     def _resolve_js_alias(self, rest: str, from_file: str) -> str | None:
         """`@/lib/http` against the importing file's ancestors, then their `src/`.
 
-        tsconfig is not read, so the alias root is taken to be the nearest
-        ancestor (or its `src/`) that holds the target.
+        Reached when no tsconfig `paths` entry placed it (none read, or a vite-only
+        alias), so the alias root is taken to be the nearest ancestor (or its `src/`)
+        that holds the target.
         """
         directory = posixpath.dirname(from_file)
         while True:
@@ -272,6 +331,8 @@ class ImportResolution:
     # -- public ---------------------------------------------------------
 
     def resolve(self, specifier: str, from_file: str, family: str | None) -> str | None:
+        """The repo file *specifier* imports from *from_file*: a built-in branch, else the family's registered
+        resolver; None when it is outside the repo or the family has neither."""
         if not specifier or not from_file:
             return None
         try:
@@ -283,11 +344,16 @@ class ImportResolution:
                 return self._resolve_jvm(specifier, from_file)
             if family == "go":
                 return self._resolve_go(specifier)
-            # No resolver for this language's imports yet; JS rules would only
-            # misread its specifiers.
-            return None
+            # Without a resolver for the family, JS rules would only misread its specifiers.
+            resolver = RESOLVERS.get(family)
+            return resolver(specifier, from_file, self._files, self._index) if resolver else None
         except (ValueError, IndexError):
             return None
+
+    def in_repo(self, specifier: str, from_file: str, family: str | None) -> bool:
+        """Whether an unplaced specifier still names repo code, by the family's rule (none: it does not)."""
+        check = IN_REPO.get(family or "")
+        return bool(check and specifier and from_file and check(specifier, from_file, self._files, self._index))
 
     def walk_barrel_chain(self, target_file: str,
                           re_exports: dict[str, set[str]]) -> str:

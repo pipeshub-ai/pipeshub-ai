@@ -1,5 +1,4 @@
 """Tests for app.api.routes.chatbot helper functions and models."""
-import asyncio
 from unittest.mock import AsyncMock, MagicMock, patch
 
 import pytest
@@ -98,6 +97,12 @@ class TestChatQueryModel:
         with pytest.raises(ValidationError, match="Invalid reasoningEffort"):
             ChatQuery(query="q", reasoningEffort="extreme")
 
+    def test_reasoning_effort_message_does_not_quote_the_value(self) -> None:
+        from app.config.constants.ai_models import validate_reasoning_effort
+        with pytest.raises(ValueError, match="Invalid reasoningEffort. Must be one of: ") as caught:
+            validate_reasoning_effort("F47SEED-ada@example.com")
+        assert "F47SEED" not in str(caught.value)
+
     def test_project_instructions_defaults_to_none(self):
         from app.api.routes.chatbot import ChatQuery
         q = ChatQuery(query="q")
@@ -122,6 +127,15 @@ class TestChatQueryModel:
         q = ChatQuery(query="q", projectInstructions="x" * 8000)
         assert len(q.projectInstructions) == 8000
 
+    def test_project_id_defaults_to_none(self) -> None:
+        from app.api.routes.chatbot import ChatQuery
+        assert ChatQuery(query="q").projectId is None
+
+    def test_project_id_names_the_project_its_instructions_came_from(self) -> None:
+        from app.api.routes.chatbot import ChatQuery
+        q = ChatQuery(query="q", projectInstructions="Cite the Q3 report.", projectId="proj-1")
+        assert q.projectId == "proj-1"
+
 
 
 
@@ -133,6 +147,24 @@ class TestChatQueryModel:
 
 class TestGetModelConfig:
     """Tests for the model config resolver (async)."""
+
+    @pytest.mark.asyncio
+    async def test_a_store_that_cannot_be_reached_is_not_no_model_configured(self) -> None:
+        from app.api.routes.chatbot import get_model_config
+        from app.config.configuration_service import ConfigStoreUnavailable
+
+        async def get_config(
+            path: str, default: object = None, use_cache: bool = True, *, raise_on_error: bool = False,
+            **_kwargs: object,
+        ) -> object:
+            if raise_on_error:
+                raise ConfigStoreUnavailable(path, read=True)
+            return default  # what a default read answers on an outage
+
+        config_service = AsyncMock()
+        config_service.get_config = get_config
+        with pytest.raises(ConfigStoreUnavailable):
+            await get_model_config(config_service)
 
     @pytest.fixture
     def llm_configs(self):
@@ -156,7 +188,7 @@ class TestGetModelConfig:
         config_service = AsyncMock()
         call_count = 0
 
-        async def mock_get_config(path, default=None, use_cache=True):
+        async def mock_get_config(path, default=None, use_cache=True, **_kwargs):
             nonlocal call_count
             call_count += 1
             if not use_cache and fresh_configs is not None:
@@ -301,7 +333,7 @@ class TestGetLlmForChat:
         }
 
     @pytest.mark.asyncio
-    @patch("app.api.routes.chatbot.get_generator_model_async")
+    @patch("app.utils.llm.get_generator_model_async")
     @patch("app.api.routes.chatbot.get_model_config")
     async def test_fallback_to_first_model(self, mock_get_model_config, mock_gen):
         from app.api.routes.chatbot import get_llm_for_chat
@@ -314,10 +346,10 @@ class TestGetLlmForChat:
         mock_gen.return_value = MagicMock()
 
         llm, cfg, ai = await get_llm_for_chat(AsyncMock())
-        mock_gen.assert_called_once_with("openai", config, "gpt-4o", None)
+        mock_gen.assert_called_once_with("openai", config, "gpt-4o", None, None)
 
     @pytest.mark.asyncio
-    @patch("app.api.routes.chatbot.get_generator_model_async")
+    @patch("app.utils.llm.get_generator_model_async")
     @patch("app.api.routes.chatbot.get_model_config")
     async def test_with_model_key_only(self, mock_get_model_config, mock_gen):
         from app.api.routes.chatbot import get_llm_for_chat
@@ -330,10 +362,10 @@ class TestGetLlmForChat:
         mock_gen.return_value = MagicMock()
 
         llm, cfg, ai = await get_llm_for_chat(AsyncMock(), model_key="key-1")
-        mock_gen.assert_called_once_with("openai", config, "gpt-4o", None)
+        mock_gen.assert_called_once_with("openai", config, "gpt-4o", None, None)
 
     @pytest.mark.asyncio
-    @patch("app.api.routes.chatbot.get_generator_model_async")
+    @patch("app.utils.llm.get_generator_model_async")
     @patch("app.api.routes.chatbot.get_model_config")
     async def test_with_model_key_and_name_matching(self, mock_get_model_config, mock_gen):
         from app.api.routes.chatbot import get_llm_for_chat
@@ -348,10 +380,10 @@ class TestGetLlmForChat:
         llm, cfg, ai = await get_llm_for_chat(
             AsyncMock(), model_key="key-1", model_name="gpt-4o-mini"
         )
-        mock_gen.assert_called_once_with("openai", config, "gpt-4o-mini", None)
+        mock_gen.assert_called_once_with("openai", config, "gpt-4o-mini", None, None)
 
     @pytest.mark.asyncio
-    @patch("app.api.routes.chatbot.get_generator_model_async")
+    @patch("app.utils.llm.get_generator_model_async")
     @patch("app.api.routes.chatbot.get_model_config")
     async def test_with_model_key_and_name_not_matching(self, mock_get_model_config, mock_gen):
         """When model_key matches but model_name is not in config, falls to model_key branch."""
@@ -368,10 +400,10 @@ class TestGetLlmForChat:
             AsyncMock(), model_key="key-1", model_name="nonexistent"
         )
         # Falls to the model_key-only branch, uses first model name
-        mock_gen.assert_called_once_with("openai", config, "gpt-4o", None)
+        mock_gen.assert_called_once_with("openai", config, "gpt-4o", None, None)
 
     @pytest.mark.asyncio
-    @patch("app.api.routes.chatbot.get_generator_model_async")
+    @patch("app.utils.llm.get_generator_model_async")
     @patch("app.api.routes.chatbot.get_model_config")
     async def test_list_config_takes_first(self, mock_get_model_config, mock_gen):
         """When get_model_config returns a list, first element is used."""
@@ -392,10 +424,10 @@ class TestGetLlmForChat:
         mock_gen.return_value = MagicMock()
 
         llm, cfg, ai = await get_llm_for_chat(AsyncMock())
-        mock_gen.assert_called_once_with("openai", configs[0], "gpt-4o", None)
+        mock_gen.assert_called_once_with("openai", configs[0], "gpt-4o", None, None)
 
     @pytest.mark.asyncio
-    @patch("app.api.routes.chatbot.get_generator_model_async")
+    @patch("app.utils.llm.get_generator_model_async")
     @patch("app.api.routes.chatbot.get_model_config")
     async def test_reasoning_effort_forwarded_to_generator(self, mock_get_model_config, mock_gen):
         """reasoning_effort passed to get_llm_for_chat must reach get_generator_model_async
@@ -410,7 +442,7 @@ class TestGetLlmForChat:
         mock_gen.return_value = MagicMock()
 
         await get_llm_for_chat(AsyncMock(), reasoning_effort="high")
-        mock_gen.assert_called_once_with("openai", config, "gpt-4o", "high")
+        mock_gen.assert_called_once_with("openai", config, "gpt-4o", "high", None)
 
     @pytest.mark.asyncio
     @patch("app.api.routes.chatbot.get_model_config")
@@ -429,7 +461,7 @@ class TestGetLlmForChat:
             await get_llm_for_chat(AsyncMock())
 
     @pytest.mark.asyncio
-    @patch("app.api.routes.chatbot.get_generator_model_async")
+    @patch("app.utils.llm.get_generator_model_async")
     @patch("app.api.routes.chatbot.get_model_config")
     async def test_generator_model_raises_wraps(self, mock_get_model_config, mock_gen):
         from app.api.routes.chatbot import get_llm_for_chat
@@ -656,12 +688,12 @@ class TestGetLlmForChatAdditional:
             }]
         })
 
-        with patch("app.api.routes.chatbot.get_generator_model_async") as mock_gen:
+        with patch("app.utils.llm.get_generator_model_async") as mock_gen:
             mock_gen.return_value = MagicMock()
             llm, cfg, ai = await get_llm_for_chat(
                 mock_cs, model_key="key-1", model_name="gpt-4o-mini"
             )
-            mock_gen.assert_called_once_with("openai", cfg, "gpt-4o-mini", None)
+            mock_gen.assert_called_once_with("openai", cfg, "gpt-4o-mini", None, None)
         assert llm is mock_gen.return_value
         assert cfg["modelKey"] == "key-1"
         assert ai == mock_cs.get_config.return_value

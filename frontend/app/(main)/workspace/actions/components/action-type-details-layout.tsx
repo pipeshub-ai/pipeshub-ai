@@ -11,10 +11,12 @@ import { primaryHttpDocumentationUrl } from '@/app/(main)/agents/agent-builder/c
 import { EXTERNAL_LINKS } from '@/lib/constants/external-links';
 import { useBrand } from '@/lib/branding';
 import { ToolsetInstanceRowCard } from './toolset-instance-row-card';
-import { useIsMobile } from '@/lib/hooks/use-is-mobile';
+import { useIsBelowDesktop } from '@/lib/hooks/use-is-mobile';
 import { pagePaddingX } from '@/app/components/ui/responsive';
 import { MOBILE_PAGE_PADDING_TOP, PAGE_PADDING_TOP } from '@/app/(main)/workspace/components/settings-page-container';
 import { SegmentedTabs } from '@/app/components/ui/segmented-tabs';
+import { StoredSettingsBanner } from '@/app/components/stored-settings-banner';
+import type { StoredSettingsErrorKind } from '@/lib/api/stored-settings-error';
 
 export type ActionInstanceAuthTab = 'all' | 'authenticated' | 'not_authenticated';
 
@@ -61,6 +63,10 @@ export interface ActionTypeDetailsLayoutProps {
   instanceFilter?: ActionTypeInstanceFilter | null;
   /** Server-paginated instance list (type detail). */
   pagination?: ActionTypeDetailsPagination | null;
+  /** The stored instances cannot be read: the banner replaces the empty state, and nothing can be added over them. */
+  storedSettingsError?: StoredSettingsErrorKind | null;
+  /** Admin: the banner's "Replace stored settings" (opens the add form in replace mode). */
+  onReplaceStoredSettings?: () => void;
 }
 
 export function ActionTypeDetailsLayout({
@@ -79,8 +85,10 @@ export function ActionTypeDetailsLayout({
   canManageInstance,
   instanceFilter,
   pagination = null,
+  storedSettingsError = null,
+  onReplaceStoredSettings,
 }: ActionTypeDetailsLayoutProps) {
-  const isMobile = useIsMobile();
+  const isMobile = useIsBelowDesktop();
   const { t } = useTranslation();
   const brand = useBrand();
   const scopeBackLabel =
@@ -146,7 +154,7 @@ export function ActionTypeDetailsLayout({
             {scopeBackLabel}
           </Text>
         </button>
-        <MaterialIcon name="chevron_right" size={14} color="var(--gray-9)" />
+        <MaterialIcon name="chevron_right" size={14} color="var(--gray-11)" />
         <Text size="2" weight="medium" style={{ color: 'var(--gray-12)' }}>
           {title}
         </Text>
@@ -253,7 +261,13 @@ export function ActionTypeDetailsLayout({
             </Text>
           </button>
           {onAddInstance ? (
-            <Button variant="solid" size="2" onClick={onAddInstance} style={{ cursor: 'pointer' }}>
+            <Button
+              variant="solid"
+              size="2"
+              onClick={onAddInstance}
+              disabled={storedSettingsError === 'unreadable'}
+              style={{ cursor: 'pointer' }}
+            >
               <MaterialIcon name="add" size={16} color="white" />
               {addInstanceLabel ?? t('workspace.actions.typeDetail.addInstance')}
             </Button>
@@ -276,22 +290,24 @@ export function ActionTypeDetailsLayout({
             style={{ minWidth: 220, maxWidth: 360, flex: '0 1 360px' }}
           >
             <TextField.Slot side="right">
-              <MaterialIcon name="search" size={16} color="var(--gray-9)" />
+              <MaterialIcon name="search" size={16} color="var(--gray-11)" />
             </TextField.Slot>
           </TextField.Root>
         </Flex>
       ) : null}
 
-      {isLoading && instances.length === 0 ? (
+      {storedSettingsError ? (
+        <StoredSettingsBanner kind={storedSettingsError} onReplace={onReplaceStoredSettings} />
+      ) : isLoading && instances.length === 0 ? (
         <Flex align="center" justify="center" gap="3" style={{ paddingTop: 80 }}>
           <Spinner size="2" style={{ color: 'var(--gray-11)' }} />
-          <Text size="2" style={{ color: 'var(--gray-9)' }}>
+          <Text size="2" style={{ color: 'var(--gray-11)' }}>
             {t('workspace.actions.loading')}
           </Text>
         </Flex>
       ) : !isLoading && instances.length === 0 ? (
         <Flex direction="column" align="center" justify="center" gap="2" style={{ paddingTop: 80 }}>
-          <MaterialIcon name="extension" size={48} color="var(--gray-9)" />
+          <MaterialIcon name="extension" size={48} color="var(--gray-11)" />
           <Text size="2" style={{ color: 'var(--gray-11)' }}>
             {t('workspace.actions.typeDetail.empty')}
           </Text>
@@ -300,8 +316,8 @@ export function ActionTypeDetailsLayout({
         <Box style={{ width: '100%' }}>
           {listRefreshing ? (
             <Flex align="center" gap="2" mb="3" role="status" aria-live="polite">
-              <Spinner size="1" style={{ color: 'var(--gray-10)' }} />
-              <Text size="1" style={{ color: 'var(--gray-10)', letterSpacing: '0.02em' }}>
+              <Spinner size="1" style={{ color: 'var(--gray-11)' }} />
+              <Text size="1" style={{ color: 'var(--gray-11)', letterSpacing: '0.02em' }}>
                 {t('workspace.actions.typeDetail.refreshingList')}
               </Text>
             </Flex>

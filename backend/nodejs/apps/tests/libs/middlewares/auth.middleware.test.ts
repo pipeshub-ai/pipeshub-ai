@@ -5,7 +5,7 @@ import jwt from 'jsonwebtoken'
 import { AuthMiddleware } from '../../../src/libs/middlewares/auth.middleware'
 import { AuthTokenService } from '../../../src/libs/services/authtoken.service'
 import { Logger } from '../../../src/libs/services/logger.service'
-import { UnauthorizedError } from '../../../src/libs/errors/http.errors'
+import { InternalServerError, UnauthorizedError } from '../../../src/libs/errors/http.errors'
 import { UserActivities } from '../../../src/modules/auth/schema/userActivities.schema'
 import { Users } from '../../../src/modules/user_management/schema/users.schema'
 import { Org } from '../../../src/modules/user_management/schema/org.schema'
@@ -13,6 +13,9 @@ import { OAuthApp } from '../../../src/modules/oauth_provider/schema/oauth.app.s
 import { ServiceAccountDelegation } from '../../../src/modules/oauth_provider/schema/service-account-delegation.schema'
 import { TokenScopes } from '../../../src/libs/enums/token-scopes.enum'
 import { PAT_TOKEN_PREFIX } from '../../../src/modules/oauth_provider/constants/constants'
+import { NO_APP_CREATOR } from '../../../src/libs/repositories/oauth-app'
+import { AdminOnlyScopes } from '../../../src/modules/oauth_provider/config/scopes.config'
+import { getOrgRepository } from '../../../src/libs/repositories/org'
 
 // ---------------------------------------------------------------------------
 // Helpers
@@ -63,6 +66,13 @@ function createMockQuery(resolvedValue: any = null) {
   query.sort.returns(query)
   query.lean.returns(query)
   return query
+}
+
+/** The account a reset link names is live (`live`), with the given session-ending rows since the link was issued. */
+function stubResetLinkAccount(live: unknown, ended: unknown[] = []) {
+  const users = sinon.stub(Users, 'findOne').returns(createMockQuery(live))
+  const activities = sinon.stub(UserActivities, 'find').returns(createMockQuery(ended))
+  return { users, activities }
 }
 
 // ---------------------------------------------------------------------------
@@ -187,6 +197,7 @@ describe('AuthMiddleware', () => {
         orgId: 'org1',
         role: 'member',
         iat: Math.floor(Date.now() / 1000),
+        sst: Date.now(),
       }
       tokenService.verifyToken.resolves(decoded)
 
@@ -205,7 +216,7 @@ describe('AuthMiddleware', () => {
     })
 
     it("keeps the web app's client name on a session token", async () => {
-      tokenService.verifyToken.resolves({ userId: 'user1', orgId: 'org1', role: 'member', iat: Math.floor(Date.now() / 1000) })
+      tokenService.verifyToken.resolves({ userId: 'user1', orgId: 'org1', role: 'member', iat: Math.floor(Date.now() / 1000), sst: Date.now() })
       sinon.stub(UserActivities, 'findOne').returns(createMockQuery(null))
 
       const req = createMockRequest({ headers: { authorization: `Bearer ${validToken}`, 'client-name': 'pipeshub-ai' } })
@@ -222,6 +233,7 @@ describe('AuthMiddleware', () => {
       sinon
         .stub(Users, 'findOne')
         .returns(createMockQuery({ _id: 'user1', orgId: 'org1', isDisabled: true }))
+      sinon.stub(UserActivities, 'findOne').returns(createMockQuery(null))
       tokenService = { verifyToken: sinon.stub(), verifyScopedToken: sinon.stub() } as any
       authMiddleware = new AuthMiddleware(logger as unknown as Logger, tokenService as unknown as AuthTokenService)
       tokenService.verifyToken.resolves({
@@ -229,6 +241,7 @@ describe('AuthMiddleware', () => {
         orgId: 'org1',
         role: 'member',
         iat: Math.floor(Date.now() / 1000),
+        sst: Date.now(),
       })
 
       const req = createMockRequest({ headers: { authorization: `Bearer ${validToken}` } })
@@ -247,6 +260,7 @@ describe('AuthMiddleware', () => {
       sinon
         .stub(Users, 'findOne')
         .returns(createMockQuery({ _id: 'user1', orgId: 'org1', kind: 'service' }))
+      sinon.stub(UserActivities, 'findOne').returns(createMockQuery(null))
       tokenService = { verifyToken: sinon.stub(), verifyScopedToken: sinon.stub() } as any
       authMiddleware = new AuthMiddleware(logger as unknown as Logger, tokenService as unknown as AuthTokenService)
       tokenService.verifyToken.resolves({
@@ -254,6 +268,7 @@ describe('AuthMiddleware', () => {
         orgId: 'org1',
         role: 'member',
         iat: Math.floor(Date.now() / 1000),
+        sst: Date.now(),
       })
 
       const req = createMockRequest({ headers: { authorization: `Bearer ${validToken}` } })
@@ -273,6 +288,7 @@ describe('AuthMiddleware', () => {
         orgId: 'org1',
         role: 'member',
         iat: tokenIat,
+        sst: tokenIat * 1000,
       }
       tokenService.verifyToken.resolves(decoded)
 
@@ -297,7 +313,7 @@ describe('AuthMiddleware', () => {
 
     it('refuses an access token issued in the same second the account was deleted', async () => {
       const tokenIat = Math.floor(Date.now() / 1000) - 3600
-      tokenService.verifyToken.resolves({ userId: 'user1', orgId: 'org1', role: 'member', iat: tokenIat })
+      tokenService.verifyToken.resolves({ userId: 'user1', orgId: 'org1', role: 'member', iat: tokenIat, sst: tokenIat * 1000 })
       // A re-invite restores the account and leaves the deletion recorded.
       const deletion = { activityType: 'ACCOUNT DELETED', createdAt: new Date(tokenIat * 1000 + 500) }
       sinon.stub(UserActivities, 'findOne').returns(createMockQuery(deletion))
@@ -309,9 +325,9 @@ describe('AuthMiddleware', () => {
       expect(next.firstCall.args[0]).to.be.instanceOf(UnauthorizedError)
     })
 
-    it('keeps the one-second allowance for a password change in the token\'s own second', async () => {
+    it('ends the session of a password change recorded in the token\'s own second: there is no allowance', async () => {
       const tokenIat = Math.floor(Date.now() / 1000) - 3600
-      tokenService.verifyToken.resolves({ userId: 'user1', orgId: 'org1', role: 'member', iat: tokenIat })
+      tokenService.verifyToken.resolves({ userId: 'user1', orgId: 'org1', role: 'member', iat: tokenIat, sst: tokenIat * 1000 })
       const change = { activityType: 'PASSWORD CHANGED', createdAt: new Date(tokenIat * 1000 + 500) }
       sinon.stub(UserActivities, 'findOne').returns(createMockQuery(change))
 
@@ -319,7 +335,17 @@ describe('AuthMiddleware', () => {
       const next = createMockNext()
       await authMiddleware.authenticate(req, createMockResponse(), next)
 
-      expect(next.firstCall.args).to.have.length(0)
+      expect(next.firstCall.args[0]).to.be.instanceOf(UnauthorizedError)
+    })
+
+    it('refuses a session token that does not say when its session began', async () => {
+      tokenService.verifyToken.resolves({ userId: 'user1', orgId: 'org1', role: 'member', iat: Math.floor(Date.now() / 1000) })
+      sinon.stub(UserActivities, 'findOne').returns(createMockQuery(null))
+
+      const next = createMockNext()
+      await authMiddleware.authenticate(createMockRequest({ headers: { authorization: `Bearer ${validToken}` } }), createMockResponse(), next)
+
+      expect(next.firstCall.args[0]).to.be.instanceOf(UnauthorizedError)
     })
 
     it('should allow token if activity timestamp is before token iat + delay', async () => {
@@ -329,6 +355,7 @@ describe('AuthMiddleware', () => {
         orgId: 'org1',
         role: 'admin',
         iat: tokenIat,
+        sst: tokenIat * 1000,
       }
       tokenService.verifyToken.resolves(decoded)
 
@@ -355,6 +382,7 @@ describe('AuthMiddleware', () => {
         userId: 'user1',
         orgId: 'org1',
         iat: Math.floor(Date.now() / 1000),
+        sst: Date.now(),
       }
       tokenService.verifyToken.resolves(decoded)
 
@@ -379,6 +407,7 @@ describe('AuthMiddleware', () => {
         orgId: 'org1',
         role: 'member',
         iat: tokenIat,
+        sst: tokenIat * 1000,
       }
       tokenService.verifyToken.resolves(decoded)
 
@@ -417,12 +446,13 @@ describe('AuthMiddleware', () => {
       expect(error).to.be.instanceOf(UnauthorizedError)
     })
 
-    it('should still authenticate if UserActivities.findOne throws (non-fatal)', async () => {
+    it('fails closed when UserActivities.findOne throws: a failed read is not "never signed out"', async () => {
       const decoded = {
         userId: 'user1',
         orgId: 'org1',
         role: 'member',
         iat: Math.floor(Date.now() / 1000),
+        sst: Date.now(),
       }
       tokenService.verifyToken.resolves(decoded)
 
@@ -436,13 +466,15 @@ describe('AuthMiddleware', () => {
 
       await authMiddleware.authenticate(req, res, next)
 
-      // Should still proceed since activity check failure is caught
       expect(next.calledOnce).to.be.true
-      expect(next.firstCall.args).to.have.length(0)
+      expect(next.firstCall.args[0]).to.be.instanceOf(Error)
+      expect(next.firstCall.args[0].message).to.equal('DB error')
+      // A failed read must not read as "no logout recorded": that would revive ended sessions.
+      expect(next.firstCall.args[0]).to.not.be.instanceOf(UnauthorizedError)
     })
 
-    it('should skip activity check when userId or orgId are missing', async () => {
-      const decoded = { role: 'member', iat: Math.floor(Date.now() / 1000) }
+    it('refuses a session that names no org, without reading its activity', async () => {
+      const decoded = { role: 'member', iat: Math.floor(Date.now() / 1000), sst: Date.now() }
       tokenService.verifyToken.resolves(decoded)
 
       const findOneStub = sinon.stub(UserActivities, 'findOne')
@@ -455,7 +487,7 @@ describe('AuthMiddleware', () => {
 
       expect(findOneStub.called).to.be.false
       expect(next.calledOnce).to.be.true
-      expect(next.firstCall.args).to.have.length(0)
+      expect(next.firstCall.args[0]).to.be.instanceOf(UnauthorizedError)
     })
   })
 
@@ -472,7 +504,7 @@ describe('AuthMiddleware', () => {
       oauthTokenServiceFactory.returns(mockOAuthTokenService)
     })
 
-    it('should reject if oauth factory returns null (not configured)', async () => {
+    it('should fail as our own error (500), not a 401, if oauth factory returns null (not configured)', async () => {
       oauthTokenServiceFactory.returns(null)
 
       sinon.stub(jwt, 'decode').returns({
@@ -489,7 +521,7 @@ describe('AuthMiddleware', () => {
 
       expect(next.calledOnce).to.be.true
       const error = next.firstCall.args[0]
-      expect(error).to.be.instanceOf(UnauthorizedError)
+      expect(error).to.be.instanceOf(InternalServerError)
       expect(error.message).to.equal('OAuth authentication is not configured')
     })
 
@@ -534,6 +566,124 @@ describe('AuthMiddleware', () => {
         oauthClientId: 'client123',
       })
       expect(req.user.oauthScopes).to.deep.equal(['user:read', 'kb:read'])
+      expect(req.user).to.not.have.property('knowledgeLimit')
+    })
+
+    describe("a personal access token's admin-only scopes follow its owner's live role", () => {
+      async function authenticateAs(scope: string, account: Record<string, unknown>, clientId = 'pat-system:org1') {
+        sinon.stub(jwt, 'decode').returns({ tokenType: 'oauth', client_id: clientId, iss: 'https://example.com' })
+        mockOAuthTokenService.verifyAccessToken.resolves({ userId: 'user1', orgId: 'org1', client_id: clientId, scope })
+        sinon.stub(Users, 'findOne').returns(createMockQuery({ email: 'test@example.com', ...account }))
+        const req = createMockRequest({ headers: { authorization: 'Bearer phpat_token' } })
+        const next = createMockNext()
+        await authMiddleware.authenticate(req, createMockResponse(), next)
+        return { req, next }
+      }
+
+      it("keeps an admin's admin-only scopes", async () => {
+        const { req, next } = await authenticateAs('kb:read org:admin user:invite', { role: 'admin' })
+        expect(next.firstCall.args).to.have.length(0)
+        expect(req.user.oauthScopes).to.deep.equal(['kb:read', 'org:admin', 'user:invite'])
+      })
+
+      it("drops them from a demoted owner's token and keeps the rest", async () => {
+        const { req, next } = await authenticateAs('kb:read org:admin team:write crawl:write', { role: 'member' })
+        expect(next.firstCall.args).to.have.length(0)
+        expect(req.user.role).to.equal('member')
+        expect(req.user.oauthScopes).to.deep.equal(['kb:read'])
+      })
+
+      it('leaves a member token without admin-only scopes as it was', async () => {
+        const { req } = await authenticateAs('kb:read semantic:read', { role: 'member' })
+        expect(req.user.oauthScopes).to.deep.equal(['kb:read', 'semantic:read'])
+      })
+
+      for (const scope of ['org:admin data_explorer:read', 'config:write org:admin']) {
+        it(`refuses a token left with nothing it may use (${scope})`, async () => {
+          const { req, next } = await authenticateAs(scope, { role: 'member' })
+          expect(next.firstCall.args[0]).to.be.instanceOf(UnauthorizedError)
+          expect(next.firstCall.args[0].message).to.equal('Token carries no scopes this account may use')
+          expect(req.user).to.equal(undefined)
+        })
+      }
+
+      it('still authenticates a token that only ever held a retired scope, with none', async () => {
+        const { req, next } = await authenticateAs('config:write', { role: 'member' })
+        expect(next.firstCall.args).to.have.length(0)
+        expect(req.user.oauthScopes).to.deep.equal([])
+      })
+
+      it('reads the shared set, so a scope a module adds at startup is dropped too', async () => {
+        AdminOnlyScopes.add('test:admin-only')
+        try {
+          const { req } = await authenticateAs('kb:read test:admin-only', { role: 'member' })
+          expect(req.user.oauthScopes).to.deep.equal(['kb:read'])
+        } finally {
+          AdminOnlyScopes.delete('test:admin-only')
+        }
+      })
+
+      it("leaves a member's authorization-code or device token from an admin-registered app as it was", async () => {
+        const { req, next } = await authenticateAs('kb:read team:write', { role: 'member' }, 'client123')
+        expect(next.firstCall.args).to.have.length(0)
+        expect(req.user.oauthScopes).to.deep.equal(['kb:read', 'team:write'])
+      })
+    })
+
+    it('SYNCMAIN2: carries a limited OAuth app token\'s signed limit on req.user for the harness, apart from a PAT\'s', async () => {
+      sinon.stub(jwt, 'decode').returns({ tokenType: 'oauth', client_id: 'client123', iss: 'https://example.com' })
+      const knowledgeLimit = { apps: ['app-1'], recordGroups: [], records: [] }
+      mockOAuthTokenService.verifyAccessToken.resolves({
+        userId: 'user1', orgId: 'org1', client_id: 'client123', scope: 'kb:read', knowledgeLimit,
+      })
+      sinon.stub(Users, 'findOne').returns(createMockQuery({ email: 'test@example.com', fullName: 'T', role: 'member' }))
+      const req = createMockRequest({ headers: { authorization: 'Bearer oauth-token' } })
+
+      await authMiddleware.authenticate(req, createMockResponse(), createMockNext())
+
+      expect(req.user.oauthAppKnowledgeLimit).to.deep.equal(knowledgeLimit)
+      expect(req.user).to.not.have.property('knowledgeLimit')
+    })
+
+    it("puts a personal access token's current knowledge limit on req.user", async () => {
+      const limit = { apps: [], recordGroups: ['rg-1'], records: [] }
+      sinon.stub(jwt, 'decode').returns({ tokenType: 'oauth', client_id: 'pat-system:org1', iss: 'https://example.com' })
+      mockOAuthTokenService.verifyAccessToken.resolves({
+        userId: 'user1', orgId: 'org1', client_id: 'pat-system:org1', scope: 'kb:read', knowledgeLimit: limit,
+      })
+      sinon.stub(Users, 'findOne').returns(createMockQuery({ email: 'test@example.com', role: 'member' }))
+
+      const req = createMockRequest({ headers: { authorization: 'Bearer phpat_token' } })
+      await authMiddleware.authenticate(req, createMockResponse(), createMockNext())
+
+      expect(req.user.knowledgeLimit).to.deep.equal(limit)
+    })
+
+    it('marks a personal access token with no limit as seeing everything (null)', async () => {
+      sinon.stub(jwt, 'decode').returns({ tokenType: 'oauth', client_id: 'pat-system:org1', iss: 'https://example.com' })
+      mockOAuthTokenService.verifyAccessToken.resolves({
+        userId: 'user1', orgId: 'org1', client_id: 'pat-system:org1', scope: 'kb:read',
+      })
+      sinon.stub(Users, 'findOne').returns(createMockQuery({ email: 'test@example.com', role: 'member' }))
+
+      const req = createMockRequest({ headers: { authorization: 'Bearer phpat_token' } })
+      await authMiddleware.authenticate(req, createMockResponse(), createMockNext())
+
+      expect(req.user.knowledgeLimit).to.equal(null)
+    })
+
+    it("leaves an OAuth app token's req.user without a knowledge limit", async () => {
+      sinon.stub(jwt, 'decode').returns({ tokenType: 'oauth', client_id: 'client123', iss: 'https://example.com' })
+      mockOAuthTokenService.verifyAccessToken.resolves({
+        userId: 'user1', orgId: 'org1', client_id: 'client123', scope: 'kb:read',
+        knowledgeLimit: { apps: ['a'], recordGroups: [], records: [] },
+      })
+      sinon.stub(Users, 'findOne').returns(createMockQuery({ email: 'test@example.com', role: 'member' }))
+
+      const req = createMockRequest({ headers: { authorization: 'Bearer oauth-token' } })
+      await authMiddleware.authenticate(req, createMockResponse(), createMockNext())
+
+      expect(req.user).to.not.have.property('knowledgeLimit')
     })
 
     describe('a token bound to /mcp', () => {
@@ -681,6 +831,33 @@ describe('AuthMiddleware', () => {
       expect(error.message).to.equal('OAuth token missing user identity')
     })
 
+    for (const [label, claims] of [
+      ['no org', { userId: 'user1' }],
+      ['an empty org', { userId: 'user1', orgId: '' }],
+      ['neither org nor user', {}],
+      ['no org, as a client_credentials token', { userId: 'client123', createdBy: 'user1' }],
+    ] as const) {
+      it(`refuses a token naming ${label} with 401, before anything is read for it`, async () => {
+        sinon.stub(jwt, 'decode').returns({ tokenType: 'oauth', client_id: 'client123', iss: 'https://example.com' })
+        mockOAuthTokenService.verifyAccessToken.resolves({ ...claims, client_id: 'client123', scope: 'kb:read' })
+        const users = sinon.stub(Users, 'findOne').returns(createMockQuery({ email: 'test@example.com', role: 'member' }))
+        const apps = sinon.stub(OAuthApp, 'findOne').returns(createMockQuery({ createdBy: 'user1' }))
+        const orgs = sinon.stub(getOrgRepository(), 'isActive').resolves(true)
+
+        const req = createMockRequest({ headers: { authorization: 'Bearer oauth-token' } })
+        const next = createMockNext()
+        await authMiddleware.authenticate(req, createMockResponse(), next)
+
+        expect(next.calledOnce).to.be.true
+        expect(next.firstCall.args[0]).to.be.instanceOf(UnauthorizedError)
+        expect(next.firstCall.args[0].message).to.equal('Token names no organization')
+        expect(users.called).to.be.false
+        expect(apps.called).to.be.false
+        expect(orgs.called).to.be.false
+        expect(req.user).to.equal(undefined)
+      })
+    }
+
     it('should route a phpat_-prefixed personal access token to OAuth auth, not regular auth', async () => {
       // Deliberately does not stub jwt.decode — this exercises the real
       // type-detection peek in authenticate(), which is what missed the
@@ -751,6 +928,97 @@ describe('AuthMiddleware', () => {
       expect(req.user.userId).to.equal('real-owner-id')
     })
 
+    it("marks a service account's own token as no person, keeping the account as the user", async () => {
+      // Minted against the org's svc-system: client with userId = the account and
+      // no act claim. Its userId differs from client_id, so comparing those two
+      // fields alone would call it a person.
+      sinon.stub(jwt, 'decode').returns({
+        tokenType: 'oauth',
+        client_id: 'svc-system:org1',
+        iss: 'https://example.com',
+      })
+      mockOAuthTokenService.verifyAccessToken.resolves({
+        userId: 'the-service-account',
+        orgId: 'org1',
+        client_id: 'svc-system:org1',
+        scope: 'conversation:chat',
+        createdBy: 'the-admin',
+      })
+      const appLookup = sinon.stub(OAuthApp, 'findOne')
+      sinon.stub(Users, 'findOne').returns(
+        createMockQuery({ email: 'svc@example.com', fullName: 'Sync', role: 'member', kind: 'service' }),
+      )
+
+      const req = createMockRequest({ headers: { authorization: 'Bearer phsvc_token' } })
+      const next = createMockNext()
+      await authMiddleware.authenticate(req, createMockResponse(), next)
+
+      expect(next.firstCall.args).to.have.length(0)
+      expect(req.user.principalKind).to.equal('service_account')
+      expect(req.user.userId).to.equal('the-service-account')
+      expect(appLookup.called).to.equal(false)
+    })
+
+    it('marks a client_credentials token as an app', async () => {
+      sinon.stub(jwt, 'decode').returns({ tokenType: 'oauth', client_id: 'client123', iss: 'https://example.com' })
+      mockOAuthTokenService.verifyAccessToken.resolves({
+        userId: 'client123',
+        orgId: 'org1',
+        client_id: 'client123',
+        scope: 'kb:read',
+        createdBy: 'real-owner-id',
+        accountType: 'premium',
+      })
+      sinon.stub(OAuthApp, 'findOne').returns(createMockQuery({ createdBy: 'real-owner-id' }))
+      sinon.stub(Users, 'findOne').returns(createMockQuery({ email: 'owner@example.com', fullName: 'Owner' }))
+
+      const req = createMockRequest({ headers: { authorization: 'Bearer oauth-token' } })
+      const next = createMockNext()
+      await authMiddleware.authenticate(req, createMockResponse(), next)
+
+      expect(next.firstCall.args).to.have.length(0)
+      expect(req.user.principalKind).to.equal('app')
+    })
+
+    it("leaves a client_credentials token's admin-only scopes as they were, whatever its identity's role", async () => {
+      sinon.stub(jwt, 'decode').returns({ tokenType: 'oauth', client_id: 'client123', iss: 'https://example.com' })
+      mockOAuthTokenService.verifyAccessToken.resolves({
+        userId: 'client123', orgId: 'org1', client_id: 'client123', scope: 'kb:read team:write crawl:write',
+        createdBy: 'svc-account', accountType: 'enterprise',
+      })
+      sinon.stub(OAuthApp, 'findOne').returns(createMockQuery({ createdBy: 'admin1', tokenIdentityUserId: 'svc-account' }))
+      sinon.stub(Users, 'findOne').returns(createMockQuery({ email: 'svc@example.com', role: 'member', kind: 'service' }))
+
+      const req = createMockRequest({ headers: { authorization: 'Bearer oauth-token' } })
+      const next = createMockNext()
+      await authMiddleware.authenticate(req, createMockResponse(), next)
+
+      expect(next.firstCall.args).to.have.length(0)
+      expect(req.user.oauthScopes).to.deep.equal(['kb:read', 'team:write', 'crawl:write'])
+    })
+
+    for (const act of [{}, 'the-service-account', null, { sub: 'the-person' }]) {
+      it(`refuses a token whose act claim no minting path produces (${JSON.stringify(act)})`, async () => {
+        sinon.stub(jwt, 'decode').returns({ tokenType: 'oauth', client_id: 'svc-system:org1', iss: 'https://example.com' })
+        mockOAuthTokenService.verifyAccessToken.resolves({
+          userId: 'the-person',
+          orgId: 'org1',
+          client_id: 'svc-system:org1',
+          scope: 'kb:read',
+          act,
+        })
+        const users = sinon.stub(Users, 'findOne')
+
+        const req = createMockRequest({ headers: { authorization: 'Bearer phsvc_token' } })
+        const next = createMockNext()
+        await authMiddleware.authenticate(req, createMockResponse(), next)
+
+        expect(next.firstCall.args[0]).to.be.instanceOf(UnauthorizedError)
+        expect(next.firstCall.args[0].message).to.equal('Token not recognised')
+        expect(users.called).to.equal(false)
+      })
+    }
+
     it('authenticates a delegated token as the person, not the service account', async () => {
       // The keystone of delegation. The issued token names the person in
       // `userId`, so it travels this path as an ordinary user token and every
@@ -797,6 +1065,7 @@ describe('AuthMiddleware', () => {
 
       expect(next.firstCall.args).to.have.length(0)
       expect(req.user.userId).to.equal('the-person')
+      expect(req.user.principalKind).to.equal('human')
       // `createdBy` names the service account on a delegated token, and must
       // not be substituted the way a client_credentials token's is. That
       // substitution happens only when userId === client_id, which is the
@@ -1087,6 +1356,29 @@ describe('AuthMiddleware', () => {
       expect(req.user.userId).to.equal('db-owner-id')
     })
 
+    it('refuses a client_credentials token of an app no person created, instead of acting as nobody', async () => {
+      sinon.stub(jwt, 'decode').returns({
+        tokenType: 'oauth',
+        client_id: 'client123',
+        iss: 'https://example.com',
+      })
+      mockOAuthTokenService.verifyAccessToken.resolves({
+        userId: 'client123',
+        orgId: 'org1',
+        client_id: 'client123',
+        scope: 'kb:read',
+      })
+      sinon.stub(OAuthApp, 'findOne').returns(createMockQuery({ createdBy: NO_APP_CREATOR }))
+      const users = sinon.stub(Users, 'findOne').returns(createMockQuery({ email: 'o@example.com' }))
+
+      const req = createMockRequest({ headers: { authorization: 'Bearer oauth-token' } })
+      const next = createMockNext()
+      await authMiddleware.authenticate(req, createMockResponse(), next)
+
+      expect(next.firstCall.args[0]).to.be.instanceOf(UnauthorizedError)
+      expect(users.called).to.equal(false)
+    })
+
     it('should throw when OAuth app missing for client_credentials without createdBy', async () => {
       sinon.stub(jwt, 'decode').returns({
         tokenType: 'oauth',
@@ -1116,7 +1408,7 @@ describe('AuthMiddleware', () => {
       )
     })
 
-    it('should throw UnauthorizedError when Org lookup fails for client_credentials missing accountType', async () => {
+    it('should pass the store error on, not a 401, when Org lookup fails for client_credentials missing accountType', async () => {
       sinon.stub(jwt, 'decode').returns({
         tokenType: 'oauth',
         client_id: 'client123',
@@ -1138,8 +1430,12 @@ describe('AuthMiddleware', () => {
       sinon.stub(Users, 'findOne').returns(userQuery)
 
       const orgQuery = createMockQuery(null)
-      orgQuery.exec.rejects(new Error('Org DB failure'))
-      sinon.stub(Org, 'findOne').returns(orgQuery)
+      const storeError = new Error('Org DB failure')
+      orgQuery.exec.rejects(storeError)
+      // The first read asks whether the token's organisation still exists; the second looks up its account type.
+      const orgRead = sinon.stub(Org, 'findOne')
+      orgRead.onFirstCall().returns(createMockQuery({ _id: 'org1' }))
+      orgRead.onSecondCall().returns(orgQuery)
 
       const req = createMockRequest({ headers: { authorization: 'Bearer oauth-token' } })
       const res = createMockResponse()
@@ -1148,9 +1444,7 @@ describe('AuthMiddleware', () => {
       await authMiddleware.authenticate(req, res, next)
 
       expect(next.calledOnce).to.be.true
-      const error = next.firstCall.args[0]
-      expect(error).to.be.instanceOf(UnauthorizedError)
-      expect(error.message).to.equal('Failed to look up org for OAuth token')
+      expect(next.firstCall.args[0]).to.equal(storeError)
     })
 
     it('should use fullName from user DB when not in payload', async () => {
@@ -1271,6 +1565,32 @@ describe('AuthMiddleware', () => {
       expect(req.tokenPayload).to.deep.equal(decoded)
     })
 
+    it('passes an audience requirement to scoped token verification', async () => {
+      const decoded = {
+        orgId: 'org1',
+        workerId: 'worker1',
+        aud: 'pipeshub-agent-harness',
+        scopes: ['agent-run:claim'],
+      }
+      tokenService.verifyScopedToken.resolves(decoded)
+      const middleware = authMiddleware.scopedTokenValidator(
+        'agent-run:claim',
+        'pipeshub-agent-harness',
+      )
+      const req = createMockRequest({ headers: { authorization: 'Bearer scoped-token' } })
+      const next = createMockNext()
+
+      await middleware(req, createMockResponse(), next)
+
+      expect(tokenService.verifyScopedToken.calledOnceWithExactly(
+        'scoped-token',
+        'agent-run:claim',
+        'pipeshub-agent-harness',
+      )).to.be.true
+      expect(next.calledOnce).to.be.true
+      expect(next.firstCall.args).to.have.length(0)
+    })
+
     it('should call next with error when no token provided', async () => {
       const middleware = authMiddleware.scopedTokenValidator('mail:send')
       const req = createMockRequest()
@@ -1341,6 +1661,7 @@ describe('AuthMiddleware', () => {
 
       const mockQuery = createMockQuery(null) // no activity
       sinon.stub(UserActivities, 'findOne').returns(mockQuery)
+      stubResetLinkAccount({ _id: 'user1' })
 
       const middleware = authMiddleware.scopedTokenValidator(TokenScopes.PASSWORD_RESET)
       const req = createMockRequest({ headers: { authorization: 'Bearer scoped-token extra' } })
@@ -1353,6 +1674,50 @@ describe('AuthMiddleware', () => {
       expect(next.firstCall.args).to.have.length(0)
       // Handlers identify the link by the token verified here, not the raw header.
       expect(req.verifiedToken).to.equal('scoped-token')
+    })
+
+    for (const [what, live, ended] of [
+      ['the account is removed or purged', null, []],
+      ['the account was removed after the link was issued (and restored since)', { _id: 'user1' }, [{ activityType: 'ACCOUNT DELETED', orgId: 'org1' }]],
+    ] as const) {
+      it(`rejects a password reset or invite link when ${what}`, async () => {
+        tokenService.verifyScopedToken.resolves({
+          userId: 'user1',
+          orgId: 'org1',
+          iat: Math.floor(Date.now() / 1000) - 60,
+          scopes: [TokenScopes.PASSWORD_RESET],
+        })
+        sinon.stub(UserActivities, 'findOne').returns(createMockQuery(null))
+        stubResetLinkAccount(live, [...ended])
+
+        const middleware = authMiddleware.scopedTokenValidator(TokenScopes.PASSWORD_RESET)
+        const req = createMockRequest({ headers: { authorization: 'Bearer scoped-token' } })
+        const next = createMockNext()
+        await middleware(req, createMockResponse(), next)
+
+        expect(next.calledOnce).to.be.true
+        const error = next.firstCall.args[0]
+        expect(error).to.be.instanceOf(UnauthorizedError)
+        expect(error.message).to.include('Password reset link expired')
+      })
+    }
+
+    it('a sign-out since the link was issued does not void it', async () => {
+      tokenService.verifyScopedToken.resolves({
+        userId: 'user1',
+        orgId: 'org1',
+        iat: Math.floor(Date.now() / 1000) - 60,
+        scopes: [TokenScopes.PASSWORD_RESET],
+      })
+      sinon.stub(UserActivities, 'findOne').returns(createMockQuery(null))
+      stubResetLinkAccount({ _id: 'user1' }, [{ activityType: 'LOGOUT', orgId: 'org1' }])
+
+      const middleware = authMiddleware.scopedTokenValidator(TokenScopes.PASSWORD_RESET)
+      const next = createMockNext()
+      await middleware(createMockRequest({ headers: { authorization: 'Bearer scoped-token' } }), createMockResponse(), next)
+
+      expect(next.calledOnce).to.be.true
+      expect(next.firstCall.args).to.have.length(0)
     })
 
     it('should not check password activity for non-password-reset scopes', async () => {
@@ -1378,7 +1743,7 @@ describe('AuthMiddleware', () => {
       expect(next.firstCall.args).to.have.length(0)
     })
 
-    it('should still authenticate if UserActivities lookup throws for PASSWORD_RESET scope', async () => {
+    it('should refuse (next(error), not a pass) if UserActivities lookup throws for PASSWORD_RESET scope', async () => {
       const decoded = {
         userId: 'user1',
         orgId: 'org1',
@@ -1390,6 +1755,7 @@ describe('AuthMiddleware', () => {
       const mockQuery = createMockQuery(null)
       mockQuery.exec.rejects(new Error('DB error'))
       sinon.stub(UserActivities, 'findOne').returns(mockQuery)
+      stubResetLinkAccount({ _id: 'user1' })
 
       const middleware = authMiddleware.scopedTokenValidator(TokenScopes.PASSWORD_RESET)
       const req = createMockRequest({ headers: { authorization: 'Bearer scoped-token' } })
@@ -1398,9 +1764,9 @@ describe('AuthMiddleware', () => {
 
       await middleware(req, res, next)
 
-      // Non-fatal: should still call next without error
+      // A used reset link must not work while the password-change lookup fails.
       expect(next.calledOnce).to.be.true
-      expect(next.firstCall.args).to.have.length(0)
+      expect(next.firstCall.args[0]).to.be.instanceOf(Error)
     })
   })
 })

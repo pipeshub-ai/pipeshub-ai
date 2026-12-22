@@ -17,8 +17,10 @@ from app.connectors.core.factory.connector_factory import ConnectorFactory
 from app.connectors.core.registry.filters import IndexingFilterKey
 from app.connectors.sources.atlassian.core.apps import JiraDataCenterApp
 from app.connectors.sources.atlassian.jira_data_center.connector import (
-    GroupMemberships,
     JiraDataCenterConnector,
+)
+from app.ee.permission_sync.jira_data_center import (
+    GroupMemberships,
     _normalize_jira_dc_group_row,
 )
 
@@ -39,13 +41,16 @@ def _make_deps():
     dep.on_new_user_groups = AsyncMock()
     dep.on_new_records = AsyncMock()
     dep.on_new_record_groups = AsyncMock()
+    dep.skips_permission_writes = AsyncMock(return_value=False)
     dep.on_record_deleted = AsyncMock()
     dep.on_new_app_roles = AsyncMock()
     dep.reindex_existing_records = AsyncMock()
     dep.get_all_active_users = AsyncMock(return_value=[])
     dep.get_all_app_users = AsyncMock(return_value=[])
+    dep.get_records_by_parent = AsyncMock(return_value=[])  # no comment records stored
 
     dsp = MagicMock()
+    dsp.transaction.return_value.__aenter__.return_value.get_sync_point = AsyncMock(return_value=None)  # nothing stored yet
     cs = MagicMock()
     cs.get_config = AsyncMock()
     return logger, dep, dsp, cs
@@ -546,20 +551,9 @@ class TestJiraDataCenterRunSyncSmoke:
 class TestJiraDataCenterModuleHelpers:
     def test_normalize_group_row(self) -> None:
         assert _normalize_jira_dc_group_row({}) is None
-        # On DC, name is the canonical group identifier; when neither
-        # groupId nor id is present, fall back to name as groupId.
-        assert _normalize_jira_dc_group_row({"name": "g"}) == {
-            "name": "g",
-            "groupId": "g",
-        }
-        assert _normalize_jira_dc_group_row({"name": "g", "groupId": "1"}) == {
-            "name": "g",
-            "groupId": "1",
-        }
-        assert _normalize_jira_dc_group_row({"name": "g", "id": "2"}) == {
-            "name": "g",
-            "groupId": "2",
-        }
+        # On DC, the name is the group's only identifier: an id in a row is not a second key.
+        for raw in ({"name": "g"}, {"name": "g", "groupId": "1"}, {"name": "g", "id": "2"}):
+            assert _normalize_jira_dc_group_row(raw) == {"name": "g", "groupId": "g"}
 
 
 # -----------------------------------------------------------------------------
@@ -830,6 +824,8 @@ class TestJiraDataCenterDeletionAudit:
 
         conn.data_entities_processor = MagicMock()
         conn.data_entities_processor.get_record_by_issue_key = AsyncMock(return_value=issue_record)
+        # A restricted comment's record hangs under the issue by PARENT_CHILD, which this delete does not follow.
+        conn.data_entities_processor.get_records_by_parent = AsyncMock(return_value=[MagicMock(id="comment-1")])
         conn.data_entities_processor.on_records_deleted_cascade = AsyncMock(
             return_value={
                 "success": True,
@@ -842,8 +838,9 @@ class TestJiraDataCenterDeletionAudit:
 
         # include_trashed_roots: an issue the source deleted goes even when it is in the trash.
         conn.data_entities_processor.on_records_deleted_cascade.assert_awaited_once_with(
-            ["internal-issue-1"], conn.connector_id, cascade_children=False, include_trashed_roots=True,
+            ["internal-issue-1", "comment-1"], conn.connector_id, cascade_children=False, include_trashed_roots=True,
         )
+        conn.data_entities_processor.get_records_by_parent.assert_awaited_once_with(conn.connector_id, "10004", "COMMENT")
 
 
 class _AsyncContext:

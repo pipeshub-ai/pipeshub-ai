@@ -36,8 +36,8 @@ vi.mock('@/app/(main)/agents/agent-builder/components/user-toolset-config-dialog
 }));
 
 import { apiClient } from '@/lib/api/axios-instance';
+import { useAuthStore } from '@/config';
 import { useChatStore } from '@/chat/store';
-import { useAuthStore } from '@/lib/store/auth-store';
 import { useFeatureFlagsStore } from '@/lib/store/feature-flags-store';
 import { UniversalAgentResourcesPanel } from '../universal-agent-resources-panel';
 
@@ -71,10 +71,14 @@ function mcpServer(name: string): McpMyServerEntry {
   } as unknown as McpMyServerEntry;
 }
 
-/** apiClient requests answered by the test, so the session can end before the answer. */
+/** The request a test sends through the real apiClient (`viaApiClient`). */
+const TEST_URL = '/api/v1/test';
+/** The test's own apiClient requests, answered by the test, so the session can end before the answer. */
 const pending: Array<{ answer: (status: number, data?: unknown) => void }> = [];
 function deferredAdapter(config: InternalAxiosRequestConfig) {
   return new Promise<AxiosResponse>((resolve, reject) => {
+    // Any other request the panel makes is left unanswered: the tests neither count nor answer it.
+    if (config.url !== TEST_URL) return;
     pending.push({
       answer: (status, data = {}) => {
         const response = { data, status, statusText: '', headers: new AxiosHeaders(), config };
@@ -84,7 +88,7 @@ function deferredAdapter(config: InternalAxiosRequestConfig) {
     });
   });
 }
-const viaApiClient = <T,>() => apiClient.get<T>('/api/v1/test').then((r) => r.data);
+const viaApiClient = <T,>() => apiClient.get<T>(TEST_URL).then((r) => r.data);
 
 const toolLabels = () => useChatStore.getState().universalAgentToolGroups.map((g) => g.label);
 const mcpLabels = () => useChatStore.getState().universalAgentMcpGroups.map((g) => g.label);
@@ -104,18 +108,18 @@ async function flush() {
 
 function signOutAndIn() {
   act(() => useAuthStore.getState().logout());
-  useAuthStore.setState({ accessToken: 'token-b', refreshToken: 'refresh-b', isAuthenticated: true });
+  useAuthStore.setState({ accessToken: 'token-b', isAuthenticated: true });
 }
 
 beforeEach(() => {
   installBrowserShims();
   pending.length = 0;
   apiClient.defaults.adapter = deferredAdapter;
-  useAuthStore.setState({ accessToken: 'token-a', refreshToken: 'refresh-a', isAuthenticated: true });
+  useAuthStore.setState({ accessToken: 'token-a', isAuthenticated: true });
   useFeatureFlagsStore.setState({ flags: { ENABLE_ACTIONS: true, ENABLE_MCP: true } });
   // A fresh session per test: the panel's lists and the chat store start empty.
   act(() => useAuthStore.getState().logout());
-  useAuthStore.setState({ accessToken: 'token-a', refreshToken: 'refresh-a', isAuthenticated: true });
+  useAuthStore.setState({ accessToken: 'token-a', isAuthenticated: true });
   useFeatureFlagsStore.setState({ flags: { ENABLE_ACTIONS: true, ENABLE_MCP: true } });
   apiActionsApi.listInstances.mockResolvedValue([]);
   vi.spyOn(console, 'error').mockImplementation(() => undefined);
@@ -140,7 +144,8 @@ describe("the chat's Actions and MCP lists at session end", () => {
     useFeatureFlagsStore.setState({ flags: { ENABLE_ACTIONS: true, ENABLE_MCP: true } });
     serve(['b-jira'], ['b-linear']);
     renderInTheme(<UniversalAgentResourcesPanel />);
-    fireEvent.click(screen.getByRole('tab', { name: 'Actions' }));
+    // The panel's tabs are a segmented control: its items are radios.
+    fireEvent.click(screen.getByRole('radio', { name: 'Actions' }));
     await flush();
 
     // Within five minutes of A's load, yet asked again for B.

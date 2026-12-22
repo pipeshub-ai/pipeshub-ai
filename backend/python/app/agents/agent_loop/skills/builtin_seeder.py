@@ -29,6 +29,7 @@ from __future__ import annotations
 import logging
 from typing import TYPE_CHECKING
 
+from app.agent_loop_lib.core.exceptions import RegistryError
 from app.agent_loop_lib.modules.providers.skills.base import (
     Skill,
     SkillConflictError,
@@ -44,19 +45,29 @@ from app.agent_loop_lib.modules.providers.skills.loader import (
 from app.agent_loop_lib.modules.providers.skills.validator import SkillValidator
 
 if TYPE_CHECKING:
+    from collections.abc import Sequence
+
     from app.agents.agent_loop.skills.graph_store import GraphSkillStore
 
-__all__ = ["BuiltinSkillSeeder", "SEED_IDENTITY"]
+__all__ = ["BuiltinSkillSeeder", "SEED_IDENTITY", "builtin_pack_roots"]
 
 logger = logging.getLogger(__name__)
 
 SEED_IDENTITY = "system:builtin-seeder"
 
 
+def builtin_pack_roots(root: str) -> list[str]:
+    """The in-repo `builtin_packs/` and the directories of packs the edition adds (`edition_services`)."""
+    from app import edition_services
+
+    return [root, *edition_services.extra_builtin_pack_roots()]
+
+
 class BuiltinSkillSeeder:
-    def __init__(self, packs_root: str, *, validator: SkillValidator | None = None) -> None:
+    def __init__(self, packs_root: str | Sequence[str], *, validator: SkillValidator | None = None) -> None:
         validator = validator or SkillValidator()
-        self._packs: list[Skill] = load_skills_from_dir(packs_root)
+        roots = [packs_root] if isinstance(packs_root, str) else list(packs_root)
+        self._packs: list[Skill] = [skill for root in roots for skill in load_skills_from_dir(root)]
         if not self._packs:
             # Zero packs means the SKILL.md files didn't ship with the build
             # (e.g. a `**/*.md` .dockerignore rule stripping them from the
@@ -67,6 +78,11 @@ class BuiltinSkillSeeder:
                 "the builtin SKILL.md files are missing from this deployment "
                 "(packaging/COPY problem?)"
             )
+        names = [skill.metadata.name for skill in self._packs]
+        repeated = sorted({name for name in names if names.count(name) > 1})
+        if repeated:
+            # Files are keyed by pack name: two packs of one name would be seeded with each other's files.
+            raise RuntimeError(f"BuiltinSkillSeeder: more than one pack named {', '.join(repeated)} under {roots!r}")
         for skill in self._packs:
             # Fails process startup loudly on a broken in-repo pack rather
             # than silently skipping it forever — this is our own content,
@@ -115,8 +131,17 @@ class BuiltinSkillSeeder:
                 settled = await self._create(store, skill) and settled
             elif current.pack_version != skill.metadata.pack_version:
                 settled = await self._maybe_upgrade(store, skill, current) and settled
-            # else: already at the current pack version — nothing to do.
+            else:
+                settled = await self._finish(store, current) and settled
         return settled
+
+    @property
+    def packs(self) -> tuple[Skill, ...]:
+        return tuple(self._packs)
+
+    def seeded_files(self, skill: Skill) -> dict[str, str]:
+        """What a seeded copy holds: the content `GraphSkillStore.content_files` serves for it."""
+        return {**self._pack_resources(skill), "SKILL.md": render_skill_md(skill)}
 
     def _pack_resources(self, skill: Skill) -> dict[str, str]:
         """Pack file contents loaded once in `__init__` — `sync` must not
@@ -132,8 +157,23 @@ class BuiltinSkillSeeder:
             )
             logger.info("builtin_seeder: seeded %r (pack v%s)", skill.metadata.name, skill.metadata.pack_version)
             return True
+        except RegistryError:
+            # One name per org (`{org}_{name}`, SLASH1 O2): a member's own skill keeps the name; the org goes without
+            # this builtin rather than failing its seed. Settled: retrying cannot change it.
+            logger.info("builtin_seeder: %r is taken by an org skill; builtin not seeded", skill.metadata.name)
+            return True
         except Exception:
             logger.exception("builtin_seeder: failed to seed builtin skill %r", skill.metadata.name)
+            return False
+
+    async def _finish(self, store: "GraphSkillStore", current: SkillMetadata) -> bool:
+        """A builtin already at its pack version gets its relation edges rewritten: a create that stored it but
+        failed to write them, and could not be undone, is finished here."""
+        try:
+            await store.finish_relations(current)
+            return True
+        except Exception:
+            logger.exception("builtin_seeder: failed to write the edges of builtin skill %r", current.name)
             return False
 
     async def _maybe_upgrade(self, store: "GraphSkillStore", skill: Skill, current: SkillMetadata) -> bool:

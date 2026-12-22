@@ -9,7 +9,9 @@ import {
   accessibleProjectIdsFor,
   applyProjectScope,
   loadProjectForSession,
+  projectSearchFilters,
   resolveProjectLink,
+  newChatProjectVisibility,
   PROJECT_ID_UNASSIGNED,
 } from '../../../../src/modules/enterprise_search/utils/project-context'
 import {
@@ -18,10 +20,19 @@ import {
   NotFoundError,
 } from '../../../../src/libs/errors/http.errors'
 import { ProjectsFeature } from '../../../../src/modules/projects/utils/projects-feature'
+import { itAsOrg } from '../../../helpers/request-org-context'
+import {
+  registerProjectSearchCarriedIds,
+  registerScopeFiltersView,
+  type ProjectSearchCarriedIds,
+  type ScopeFiltersView,
+} from '../../../../src/modules/enterprise_search/utils/stored-scope'
 
 const NO_TEAMS = { resolveTeamIds: async () => [] as string[] }
 
 const ORG_ID = new mongoose.Types.ObjectId().toString()
+// The project store acts for the org the request runs as.
+const it = itAsOrg(ORG_ID)
 const USER_ID = new mongoose.Types.ObjectId().toString()
 const PROJECT_ID = new mongoose.Types.ObjectId().toString()
 
@@ -75,6 +86,20 @@ describe('project-context', () => {
       const payload: Record<string, unknown> = {}
       applyProjectScope(payload, makeProject({ instructions: '   ' }))
       expect(payload.projectInstructions).to.be.undefined
+    })
+
+    it('names the project its instructions came from, so the answer can be labelled with that project', () => {
+      const payload: Record<string, unknown> = {}
+      applyProjectScope(payload, makeProject({ instructions: 'Be concise.' }))
+      expect(payload.projectInstructions).to.equal('Be concise.')
+      // As text: the stored id may be an ObjectId, and the AI backend reads a string.
+      expect(payload.projectId).to.equal(PROJECT_ID)
+    })
+
+    it('names no project when the project gives the prompt no instructions', () => {
+      const payload: Record<string, unknown> = {}
+      applyProjectScope(payload, makeProject({ instructions: '   ' }))
+      expect(payload).to.not.have.property('projectId')
     })
 
     it('defaults filters.apps/kb to the whole project knowledgeScope when the request carried none', () => {
@@ -140,6 +165,20 @@ describe('project-context', () => {
       expect(payload.filters).to.deep.equal({ apps: [], kb: ['hidden-kb-1'] })
     })
 
+    it('keeps a deselected dimension empty once the request names another source', () => {
+      const project = makeProject({
+        knowledgeScope: { apps: ['app-1'], kb: ['kb-1'] },
+        linkedKnowledgeBaseId: 'hidden-kb-1',
+      })
+      const collectionsOnly: Record<string, unknown> = { filters: { apps: [], kb: ['kb-1'] } }
+      applyProjectScope(collectionsOnly, project)
+      expect(collectionsOnly.filters).to.deep.equal({ apps: [], kb: ['kb-1', 'hidden-kb-1'] })
+
+      const connectorsOnly: Record<string, unknown> = { filters: { apps: ['app-1'], kb: [] } }
+      applyProjectScope(connectorsOnly, project)
+      expect(connectorsOnly.filters).to.deep.equal({ apps: ['app-1'], kb: ['hidden-kb-1'] })
+    })
+
     it('keeps apps/kb empty when the request selects below app level (never the whole project)', () => {
       const payload: Record<string, unknown> = { filters: { records: ['folder-1'] } }
       applyProjectScope(
@@ -190,6 +229,92 @@ describe('project-context', () => {
         apps: ['app-1'],
         recordGroups: ['group-1'],
         records: ['folder-1'],
+      })
+    })
+
+    describe('ids a build adds to filters for its own search', () => {
+      const ADDED = 'added-id'
+      let previous: ScopeFiltersView
+      beforeEach(() => {
+        previous = registerScopeFiltersView((filters) => {
+          const exact = filters.recordsExact
+          if (!Array.isArray(exact) || !exact.includes(ADDED)) return filters
+          const chosen = { ...filters }
+          delete chosen.recordsExact
+          return chosen
+        })
+      })
+      afterEach(() => {
+        registerScopeFiltersView(previous)
+      })
+
+      it('are not a selection: the turn searches the whole project, with the added ids kept', () => {
+        const payload: Record<string, unknown> = { filters: { recordsExact: [ADDED] } }
+        applyProjectScope(
+          payload,
+          makeProject({
+            knowledgeScope: { apps: ['app-1'], kb: ['kb-1'], recordGroups: ['group-1'], records: ['folder-1'] },
+          }),
+        )
+        expect(payload.filters).to.deep.equal({
+          recordsExact: [ADDED],
+          apps: ['app-1'],
+          kb: ['kb-1'],
+          recordGroups: ['group-1'],
+          records: ['folder-1'],
+        })
+        expect(payload.strictScope).to.equal(true)
+      })
+
+      it('still get the project bound when the project lists nothing below app level', () => {
+        const payload: Record<string, unknown> = { filters: { recordsExact: [ADDED] } }
+        applyProjectScope(payload, makeProject({ knowledgeScope: { apps: ['app-1'], kb: ['kb-1'] } }))
+        expect(payload.filters).to.deep.equal({ recordsExact: [ADDED], apps: ['app-1'], kb: ['kb-1'] })
+        expect(payload.allowedFilters).to.deep.equal({ apps: ['app-1', 'kb-1'], recordGroups: [], records: [] })
+      })
+
+      it('are judged on the whole filters, and the view cannot change what is sent', () => {
+        registerScopeFiltersView((filters) => {
+          const exact = filters.recordsExact
+          if (!Array.isArray(exact) || !(filters.apps as unknown[] | undefined)?.includes('app-1')) return filters
+          ;(filters.recordsExact as unknown[]).length = 0
+          delete filters.recordsExact
+          return filters
+        })
+        const payload: Record<string, unknown> = { filters: { apps: ['app-1'], recordsExact: [ADDED] } }
+        applyProjectScope(payload, makeProject({ knowledgeScope: { apps: ['app-1'] } }))
+        expect(payload.filters).to.deep.equal({ recordsExact: [ADDED], apps: ['app-1'], kb: [] })
+      })
+
+      it('under a key the project also lists join the project list, which is still searched', () => {
+        registerScopeFiltersView((filters) => {
+          const records = filters.records
+          if (!Array.isArray(records) || !records.includes(ADDED)) return filters
+          const chosen = { ...filters }
+          delete chosen.records
+          return chosen
+        })
+        const payload: Record<string, unknown> = { filters: { records: [ADDED] } }
+        applyProjectScope(payload, makeProject({ knowledgeScope: { apps: ['app-1'], recordGroups: ['group-1'], records: ['folder-1'] } }))
+        expect(payload.filters).to.deep.equal({ records: [ADDED, 'folder-1'], recordGroups: ['group-1'], apps: ['app-1'], kb: [] })
+        expect(payload.allowedFilters).to.deep.equal({ apps: ['app-1'], recordGroups: ['group-1'], records: ['folder-1'] })
+      })
+
+      it('leave a selection the caller made beside them a selection', () => {
+        const payload: Record<string, unknown> = { filters: { recordsExact: [ADDED], records: ['folder-1'] } }
+        applyProjectScope(
+          payload,
+          makeProject({ knowledgeScope: { apps: ['app-1'], records: ['folder-1'] } }),
+        )
+        expect(payload.filters).to.deep.equal({ recordsExact: [ADDED], records: ['folder-1'], apps: [], kb: [] })
+        expect(payload.allowedFilters).to.deep.equal({ apps: ['app-1'], recordGroups: [], records: ['folder-1'] })
+      })
+
+      it('are read as a selection when no view claims them', () => {
+        registerScopeFiltersView(previous)
+        const payload: Record<string, unknown> = { filters: { recordsExact: [ADDED] } }
+        applyProjectScope(payload, makeProject({ knowledgeScope: { apps: ['app-1'] } }))
+        expect(payload.filters).to.deep.equal({ recordsExact: [ADDED], apps: [], kb: [] })
       })
     })
 
@@ -344,6 +469,180 @@ describe('project-context', () => {
   })
 
   // -----------------------------------------------------------------------
+  // projectSearchFilters (a search inside a project must not reach the whole org)
+  // -----------------------------------------------------------------------
+  describe('projectSearchFilters', () => {
+    const scoped = () =>
+      makeProject({
+        knowledgeScope: { apps: ['app-1'], kb: ['kb-1'], recordGroups: ['rg-1'], records: ['rec-1'] },
+        linkedKnowledgeBaseId: 'linked-kb',
+      })
+
+    it('an empty request searches the whole project, its own files included, strictly', () => {
+      expect(projectSearchFilters({ apps: [], kb: [] }, scoped())).to.deep.equal({
+        apps: ['app-1'],
+        kb: ['kb-1', 'linked-kb'],
+        recordGroups: ['rg-1'],
+        records: ['rec-1'],
+        strictScope: true,
+      })
+    })
+
+    it('no filters at all reads the same as empty ones', () => {
+      expect(projectSearchFilters(undefined, scoped())).to.deep.equal(
+        projectSearchFilters({ apps: [], kb: [] }, scoped()),
+      )
+    })
+
+    it('narrows apps and collections to the project, never adds to them', () => {
+      const out = projectSearchFilters({ apps: ['app-1', 'org-wide-app'], kb: ['other-project-kb'] }, scoped())
+      expect(out.apps).to.deep.equal(['app-1'])
+      expect(out.kb).to.deep.equal(['linked-kb'])
+      expect(out.strictScope).to.equal(true)
+    })
+
+    it('keeps a record group, folder or record only when the project lists it', () => {
+      const out = projectSearchFilters(
+        { apps: [], kb: [], recordGroups: ['rg-1', 'rg-elsewhere'], records: ['folder-elsewhere'], recordsExact: ['rec-1'] },
+        scoped(),
+      )
+      expect(out.recordGroups).to.deep.equal(['rg-1'])
+      expect(out).to.not.have.property('records')
+      expect(out.recordsExact).to.deep.equal(['rec-1'])
+      expect(out.apps).to.deep.equal([])
+      expect(out.kb).to.deep.equal(['linked-kb'])
+    })
+
+    it('keeps the other filters, which only narrow', () => {
+      const people = [{ roles: ['author'], ids: ['u-1'] }]
+      expect(projectSearchFilters({ apps: [], kb: [], people }, scoped()).people).to.deep.equal(people)
+    })
+
+    it('does not change the filters it was given', () => {
+      const filters = { apps: ['org-wide-app'], kb: [], records: ['folder-elsewhere'] }
+      projectSearchFilters(filters, scoped())
+      expect(filters).to.deep.equal({ apps: ['org-wide-app'], kb: [], records: ['folder-elsewhere'] })
+    })
+
+    // A chat that deselects one kind of source sends that list empty: it must not come back as the whole project.
+    it('a Collection-only narrowing does not bring back the deselected connectors', () => {
+      const out = projectSearchFilters({ apps: [], kb: ['kb-1'] }, scoped())
+      expect(out.apps).to.deep.equal([])
+      expect(out.kb).to.deep.equal(['kb-1', 'linked-kb'])
+      expect(out).to.not.have.property('recordGroups')
+    })
+
+    it('a connector-only narrowing does not bring back the deselected Collections, but keeps the linked one', () => {
+      const out = projectSearchFilters({ apps: ['app-1'], kb: [] }, scoped())
+      expect(out.apps).to.deep.equal(['app-1'])
+      expect(out.kb).to.deep.equal(['linked-kb'])
+      expect(out).to.not.have.property('records')
+    })
+
+    it('a people refinement with no source named still searches the whole project', () => {
+      const people = [{ roles: ['author'], ids: ['u-1'] }]
+      const out = projectSearchFilters({ apps: [], kb: [], people }, scoped())
+      expect(out).to.deep.equal({
+        people,
+        apps: ['app-1'],
+        kb: ['kb-1', 'linked-kb'],
+        recordGroups: ['rg-1'],
+        records: ['rec-1'],
+        strictScope: true,
+      })
+    })
+
+    // Turning every source off is not resetting to the defaults: only the project's own files are searched.
+    it('a request with every source turned off searches only the project\'s own files', () => {
+      const people = [{ roles: ['author'], ids: ['u-1'] }]
+      expect(projectSearchFilters({ apps: [], kb: [], people }, scoped(), true)).to.deep.equal({
+        people,
+        apps: [],
+        kb: ['linked-kb'],
+        strictScope: true,
+      })
+    })
+
+    it('a project with no sources and no files searches nothing', () => {
+      expect(projectSearchFilters({ apps: ['org-wide-app'], kb: [] }, makeProject())).to.deep.equal({
+        apps: [],
+        kb: [],
+        strictScope: true,
+      })
+    })
+
+    describe('ids an edition carries for its own search', () => {
+      const ADDED = 'added-id'
+      let previous: ProjectSearchCarriedIds
+      beforeEach(() => {
+        previous = registerProjectSearchCarriedIds((filters) => {
+          const exact = filters.recordsExact
+          return Array.isArray(exact) && exact.includes(ADDED) ? { recordsExact: [ADDED] } : {}
+        })
+      })
+      afterEach(() => {
+        registerProjectSearchCarriedIds(previous)
+      })
+
+      // Dropping them would leave the edition's search without its list, so it would answer from the whole project.
+      it('are kept as sent, though the project does not list them', () => {
+        const out = projectSearchFilters({ apps: [], kb: [], recordsExact: [ADDED] }, scoped())
+        expect(out.recordsExact).to.deep.equal([ADDED])
+        expect(out.strictScope).to.equal(true)
+      })
+
+      // They are not a selection: a search whose only ids are carried still covers the whole project.
+      it('are not a selection: alone, the search still covers the whole project', () => {
+        expect(projectSearchFilters({ apps: [], kb: [], recordsExact: [ADDED] }, scoped())).to.deep.equal({
+          recordsExact: [ADDED],
+          apps: ['app-1'],
+          kb: ['kb-1', 'linked-kb'],
+          recordGroups: ['rg-1'],
+          records: ['rec-1'],
+          strictScope: true,
+        })
+      })
+
+      it('keep the caller\'s own ids on the same key narrowed to the project', () => {
+        const out = projectSearchFilters({ apps: [], kb: [], recordsExact: [ADDED, 'rec-1', 'rec-elsewhere'] }, scoped())
+        expect(out.recordsExact).to.deep.equal([ADDED, 'rec-1'])
+      })
+
+      it('leave a selection under another key narrowed to the project', () => {
+        const out = projectSearchFilters(
+          { apps: [], kb: [], recordsExact: [ADDED], records: ['folder-elsewhere'], recordGroups: ['rg-1', 'rg-elsewhere'] },
+          scoped(),
+        )
+        expect(out.recordsExact).to.deep.equal([ADDED])
+        expect(out).to.not.have.property('records')
+        expect(out.recordGroups).to.deep.equal(['rg-1'])
+      })
+
+      it('are dropped like any unlisted id when nothing is registered', () => {
+        registerProjectSearchCarriedIds(previous)
+        const out = projectSearchFilters({ apps: [], kb: [], recordsExact: [ADDED, 'rec-1'] }, scoped())
+        expect(out.recordsExact).to.deep.equal(['rec-1'])
+      })
+
+      // The stored-scope view is about what a chat replays, not about what a search may reach: it never widens a search.
+      it('are dropped when only a scope view leaves them out', () => {
+        registerProjectSearchCarriedIds(previous)
+        const view = registerScopeFiltersView((filters) => {
+          const chosen = { ...filters }
+          delete chosen.recordsExact
+          return chosen
+        })
+        try {
+          const out = projectSearchFilters({ apps: [], kb: [], recordsExact: [ADDED] }, scoped())
+          expect(out).to.not.have.property('recordsExact')
+        } finally {
+          registerScopeFiltersView(view)
+        }
+      })
+    })
+  })
+
+  // -----------------------------------------------------------------------
   // resolveProjectLink
   // -----------------------------------------------------------------------
   describe('resolveProjectLink', () => {
@@ -400,18 +699,21 @@ describe('project-context', () => {
       }
     })
 
-    it('refuses a token without project:read before checking the project', async () => {
+    it('refuses a token without project:read before checking the project, and says it was a scope denial', async () => {
       const accessStub = sinon.stub(ProjectService, 'assertAccess')
+      const onScopeDenied = sinon.spy()
       try {
         await resolveProjectLink(ORG_ID, USER_ID, { projectId: PROJECT_ID }, {
           ...NO_TEAMS,
           oauthScopes: ['conversation:chat'],
+          onScopeDenied,
         })
         expect.fail('Expected rejection')
       } catch (error) {
         expect(error).to.be.instanceOf(ForbiddenError)
       }
       expect(accessStub.called).to.equal(false)
+      expect(onScopeDenied.calledOnce, 'the audit row is flagged as a scope denial').to.equal(true)
     })
 
     it('accepts a token that carries project:read', async () => {
@@ -563,6 +865,23 @@ describe('project-context', () => {
       await accessibleProjectIdsFor(ORG_ID, USER_ID, { resolveTeamIds: async () => ['team-1'] })
 
       expect(idsStub.firstCall.args[2]).to.deep.equal(['team-1'])
+    })
+  })
+
+  describe('newChatProjectVisibility', () => {
+    it('is the visibility the send asks for, whatever the project shows by default', () => {
+      for (const chatSharing of [undefined, 'private', 'members']) {
+        expect(newChatProjectVisibility('project', chatSharing)).to.equal('project')
+        expect(newChatProjectVisibility('private', chatSharing)).to.equal('private')
+      }
+    })
+
+    it("else the project's default: one that shows its chats to members starts them visible, any other private", () => {
+      expect(newChatProjectVisibility(undefined, 'members')).to.equal('project')
+      expect(newChatProjectVisibility('everyone', 'members')).to.equal('project')
+      expect(newChatProjectVisibility(undefined, 'private')).to.equal('private')
+      expect(newChatProjectVisibility(undefined, undefined)).to.equal('private')
+      expect(newChatProjectVisibility(42, 'other')).to.equal('private')
     })
   })
 })

@@ -1,6 +1,14 @@
 import { injectable, inject } from 'inversify';
 import { Logger } from '../../../libs/services/logger.service';
-import { TokenExchangeError } from '../../../libs/errors/oauth.errors';
+import {
+  OAuthError,
+  TokenExchangeError,
+} from '../../../libs/errors/oauth.errors';
+import { getOrgRepository } from '../../../libs/repositories/org';
+import {
+  makeOrgContext,
+  runWithOrgContext,
+} from '../../../libs/context/orgContext';
 import { getUserRepository } from '../../../libs/repositories/user';
 import { getOAuthAppRepository } from '../../../libs/repositories/oauth-app';
 import { isValidId } from '../../../libs/repositories/ids';
@@ -11,7 +19,10 @@ import {
   SERVICE_TOKEN_APP_CLIENT_ID_PREFIX,
   SERVICE_TOKEN_PREFIX,
 } from '../constants/constants';
-import { TokenResponse } from '../types/oauth.types';
+import { KnowledgeLimit, TokenResponse } from '../types/oauth.types';
+import { isKnowledgeLimitWithin } from '../types/knowledge_limit';
+import { withoutRetiredScopes } from '../config/scopes.config';
+import { oauthPrincipalKind } from '../utils/principal-kind';
 
 /**
  * How long a delegated token lives.
@@ -186,8 +197,45 @@ export class TokenExchangeService {
         accessTokenLifetimeOverrideSeconds: DELEGATED_TOKEN_LIFETIME_SECONDS,
         actorUserId: actor.serviceAccountId,
         name: delegatedTokenName(subject.email),
+        // A limited service token must not shed its limit by being exchanged:
+        // the delegated token sees no more than the service token could, and
+        // no more than the person it speaks as.
+        knowledgeLimit: actor.knowledgeLimit,
       },
     );
+
+    // A limit change saved after resolveActor read the limit revokes the
+    // account's delegated tokens, but could run before this row existed. Read
+    // it again now the row is written: a change from here on revokes the row.
+    let now: Awaited<ReturnType<OAuthTokenService['verifyAccessToken']>>;
+    try {
+      now = await this.oauthTokenService.verifyAccessToken(
+        request.subjectToken,
+      );
+    } catch (error) {
+      await this.oauthTokenService.revokeToken(
+        tokens.accessToken,
+        app.clientId,
+        'access_token',
+      );
+      // A store that failed is our outage, not a token the caller lost.
+      if (!(error instanceof OAuthError)) throw error;
+      throw new TokenExchangeError(
+        'invalid_grant',
+        'The service token changed during the exchange. Exchange it again.',
+      );
+    }
+    if (!isKnowledgeLimitWithin(actor.knowledgeLimit, now.knowledgeLimit)) {
+      await this.oauthTokenService.revokeToken(
+        tokens.accessToken,
+        app.clientId,
+        'access_token',
+      );
+      throw new TokenExchangeError(
+        'invalid_grant',
+        'The service token changed during the exchange. Exchange it again.',
+      );
+    }
 
     await this.delegationService.recordEvent({
       orgId: actor.orgId,
@@ -202,11 +250,11 @@ export class TokenExchangeService {
     });
 
     this.logger.info('Delegated token issued', {
-      orgId: actor.orgId,
-      serviceAccountId: actor.serviceAccountId,
-      subjectUserId: subject.userId,
+      org_id: actor.orgId,
+      service_account_id: actor.serviceAccountId,
+      target_user_id: subject.userId,
       scopes,
-      expiresIn: tokens.expiresIn,
+      expires_in: tokens.expiresIn,
     });
 
     return {
@@ -234,6 +282,7 @@ export class TokenExchangeService {
     orgId: string;
     clientId: string;
     scopes: string[];
+    knowledgeLimit: KnowledgeLimit | undefined;
   }> {
     if (subjectToken.trim() === '') {
       throw new TokenExchangeError(
@@ -252,24 +301,23 @@ export class TokenExchangeService {
       );
     }
 
-    // Only a service token may be exchanged. A personal access token must not
-    // be, because a PAT already speaks as its owner and exchanging one would
-    // let any employee act as a colleague.
-    if (!payload.client_id.startsWith(SERVICE_TOKEN_APP_CLIENT_ID_PREFIX)) {
+    // Only a service account's own token may be exchanged, read the same way
+    // every service reads who is behind a token (principal-kind.ts).
+    //
+    // Not a personal access token, because a PAT already speaks as its owner
+    // and exchanging one would let any employee act as a colleague. And not a
+    // token that is itself delegated: it is minted against this same client,
+    // and without this a service account allowed to act as one person could
+    // hop from there to anyone that person's own delegations reached.
+    if (oauthPrincipalKind(payload) !== 'service_account') {
+      const delegated =
+        payload.act !== undefined &&
+        payload.client_id.startsWith(SERVICE_TOKEN_APP_CLIENT_ID_PREFIX);
       throw new TokenExchangeError(
         'invalid_grant',
-        'Only a service token can be exchanged.',
-      );
-    }
-
-    // And not a token that is itself delegated. A delegated token is minted
-    // against this same client, so the check above does not separate them;
-    // without this, a service account allowed to act as one person could hop
-    // from there to anyone that person's own delegations reached.
-    if (payload.act !== undefined) {
-      throw new TokenExchangeError(
-        'invalid_grant',
-        'A delegated token cannot be exchanged again.',
+        delegated
+          ? 'A delegated token cannot be exchanged again.'
+          : 'Only a service token can be exchanged.',
       );
     }
 
@@ -287,6 +335,24 @@ export class TokenExchangeService {
       throw new TokenExchangeError(
         'invalid_grant',
         'Only a service token can be exchanged.',
+      );
+    }
+
+    // The subject token must name an organisation that still exists: a removed organisation's service account would
+    // otherwise be handed a delegated token (any use of it is refused, but it should not be minted).
+    const orgLive = await runWithOrgContext(
+      makeOrgContext({
+        orgId: payload.orgId,
+        userId: null,
+        kind: 'service',
+        source: 'oauth',
+      }),
+      () => getOrgRepository().isActive(payload.orgId),
+    );
+    if (!orgLive) {
+      throw new TokenExchangeError(
+        'invalid_grant',
+        'The subject token is not valid.',
       );
     }
 
@@ -341,7 +407,12 @@ export class TokenExchangeService {
       serviceAccountId: payload.userId,
       orgId: payload.orgId,
       clientId: payload.client_id,
-      scopes: payload.scope.split(' ').filter((s) => s !== ''),
+      scopes: withoutRetiredScopes(
+        payload.scope.split(' ').filter((s) => s !== ''),
+      ),
+      // As stored now, not as signed: verifyAccessToken reads a service
+      // token's limit from storage, because an administrator can change it.
+      knowledgeLimit: payload.knowledgeLimit,
     };
   }
 

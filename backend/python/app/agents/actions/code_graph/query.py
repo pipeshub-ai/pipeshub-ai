@@ -21,7 +21,9 @@ import logging
 import re
 from typing import TYPE_CHECKING, Any
 
+from app.agents.agent_loop.public_error import public_error
 from app.config.constants.arangodb import CollectionNames, RecordRelations
+from app.modules.parsers.code_parser.lang_config import SUPPORTED_CODE_EXTENSIONS
 from app.modules.parsers.code_parser.models import FILLER_KINDS
 
 from .ops import (
@@ -31,15 +33,16 @@ from .ops import (
     _degrees,
     _key_of,
     _readable_blocks,
-    _readable_neighbour_rows,
     _readable_only,
     _repo_matches,
     _unwrap,
     attach_file_paths,
     coverage_for,
     get_record_roles,
+    name_repos_of_shared_paths,
     repo_names,
 )
+from .results import saw_commit, touched
 
 if TYPE_CHECKING:
     from app.services.graph_db.interface.graph_db_provider import IGraphDBProvider
@@ -88,7 +91,8 @@ _SELECT_SCAN_LIMIT = 400
 _PATH_FANOUT_FILES = 60
 # Files a directory listing may scan before it reports itself truncated.
 _LIST_SCAN_LIMIT = 2000
-_CODE_EXTENSIONS = (".py", ".ts", ".tsx", ".js", ".jsx")
+# What the parser indexes: a top-level `main.go` has only its extension to say it is a file.
+_CODE_EXTENSIONS = tuple(f".{ext}" for ext in SUPPORTED_CODE_EXTENSIONS)
 
 
 def _looks_like_path(select: str) -> bool:
@@ -138,11 +142,13 @@ def path_matches(path: str, pattern: str) -> bool:
 
 async def files_by_pattern(
     graph_provider: IGraphDBProvider, org_id: str, pattern: str, *, scan_limit: int | None = None,
-) -> tuple[dict[str, str], bool]:
-    """``(record id -> path, scan_capped)`` for the code files a glob, file or directory matches.
+) -> tuple[dict[str, str], bool, dict[str, str | None]]:
+    """``(record id -> path, scan_capped, record id -> commit)`` for the code files a glob, file or directory
+    matches.
 
     Matched against ``codeFiles``, one row per file. Neither connector nor
-    access is applied here: callers re-apply both.
+    access is applied here: callers re-apply both, and note the commits of
+    only the files they keep.
     """
     # Anchor the DB-side filter on the pattern's literal prefix so the index does
     # the work; the glob itself is applied in Python.
@@ -155,9 +161,10 @@ async def files_by_pattern(
         filters={"orgId": org_id},
         limit=scan_limit,
         raise_on_error=True,
-        return_fields=["_key", "filePath"],
+        return_fields=["_key", "filePath", "commitSha"],
     )
     paths: dict[str, str] = {}
+    commits: dict[str, str | None] = {}
     for raw in files or []:
         row = _unwrap(raw)
         key = row.get("_key") or row.get("id")
@@ -165,7 +172,8 @@ async def files_by_pattern(
         if not key or not path or not path_matches(path, pattern):
             continue
         paths[key] = path
-    return paths, len(files or []) >= scan_limit
+        commits[key] = row.get("commitSha")
+    return paths, len(files or []) >= scan_limit, commits
 
 
 async def _select_by_path(
@@ -181,7 +189,7 @@ async def _select_by_path(
     caller counts what it got and would report a clean ``truncated: false``
     for a prefix that was cut short.
     """
-    paths, files_capped = await files_by_pattern(graph_provider, org_id, pattern)
+    paths, files_capped, _ = await files_by_pattern(graph_provider, org_id, pattern)
     if not paths:
         return [], False
 
@@ -250,6 +258,8 @@ async def _list_children(
     prefix: str,
     connector_id: str,
     limit: int,
+    *,
+    include_tests: bool,
 ) -> dict[str, Any]:
     """Immediate files and subdirectories under a directory prefix.
 
@@ -278,7 +288,7 @@ async def _list_children(
         graph_provider, org_id, user_id, connector_id,
         {key for row in rows if (key := (row.get("_key") or row.get("id")))},
     )
-    files: list[dict[str, Any]] = []
+    files: list[tuple[dict[str, Any], str, str | None]] = []  # (row, record id, commit)
     dirs: dict[str, int] = {}
     for row in rows:
         path = row.get("filePath")
@@ -291,19 +301,26 @@ async def _list_children(
             child = rest.split("/", 1)[0]
             dirs[child] = dirs.get(child, 0) + 1
             continue
-        files.append({
+        files.append(({
             "path": path,
             "language": row.get("language"),
             "role": row.get("fileRole"),
             "select": path,
-        })
+        }, row.get("_key") or row.get("id"), row.get("commitSha")))
+    shown = sorted(files, key=lambda f: f[0]["path"])[:limit]
+    if not include_tests:
+        shown = [f for f in shown if f[0].get("role") != TEST_ROLE]
+    # Only the listed files: a cut or hidden file sharing a listed path must not blank its commit.
+    for row, record_id, commit in shown:
+        saw_commit(row["path"], record_id, commit)
+    await name_repos_of_shared_paths(graph_provider, org_id, ((rid, row) for row, rid, _ in shown), "path")
     scanned = len(rows)
     return {
         "directories": [
             {"path": f"{prefix}{name}", "files": n, "select": f"{prefix}{name}/"}
             for name, n in sorted(dirs.items(), key=lambda kv: (-kv[1], kv[0]))
         ][:limit],
-        "files": sorted(files, key=lambda f: f["path"])[:limit],
+        "files": [row for row, _, _ in shown],
         "truncated": scanned >= _LIST_SCAN_LIMIT or len(files) > limit or len(dirs) > limit,
     }
 
@@ -343,9 +360,9 @@ async def query_code_graph_impl(
     repo: str | None = None,
 ) -> dict[str, Any]:
     if not (connector_id or "").strip():
-        return {"error": CONNECTOR_ID_REQUIRED}
+        return public_error(CONNECTOR_ID_REQUIRED)
     if not (select or "").strip():
-        return {"error": "select is required: a directory or a file path"}
+        return public_error("select is required: a directory or a file path")
 
     limit = max(1, min(int(limit or DEFAULT_QUERY_LIMIT), MAX_QUERY_LIMIT))
     wanted_kinds = {k.strip().lower() for k in (kinds or []) if k and k.strip()}
@@ -364,13 +381,11 @@ async def query_code_graph_impl(
 
     if _looks_like_directory(select):
         listing = await _list_children(
-            graph_provider, org_id, user_id, select, connector_id, limit
+            graph_provider, org_id, user_id, select, connector_id, limit, include_tests=include_tests,
         )
         # An empty listing means this was never a directory. `conversations/
         # stream` is a URL fragment; answering it with "no such directory" is a
         # dead end for something free text finds.
-        if not include_tests:
-            listing["files"] = [f for f in listing["files"] if f.get("role") != TEST_ROLE]
         if listing["directories"] or listing["files"]:
             return {
                 "select": select,
@@ -542,10 +557,56 @@ _ENTRY_FILES = re.compile(
     re.IGNORECASE,
 )
 _ENTRY_KINDS = {"function", "method"}
-_ENTRY_SCAN_BLOCKS = 5000
-_ENTRY_BATCH = 400
-_ENTRY_CALLER_PAGE = 5000
+# The bounds of entry_points, each enforced below. Uncalled functions and methods ranked at most; past it the ranking is of a
+# prefix (in key order) and says so. The connector's records are read in pages of _ENTRY_PAGE; at most _ENTRY_RECORD_LIMIT of them
+# (in key order) are ranked, and the database is asked about them _ENTRY_PAGE at a time. The keys of the records the caller cannot
+# read are kept from every record, past the limit too, and handed to the provider whole: it counts against them chunk by chunk
+# (common/uncalled_scan.py), so no statement carries a list that grows with the connector and no unreadable caller is dropped.
+_ENTRY_SCAN_LIMIT = 50000
+_ENTRY_PAGE = 5000
+_ENTRY_RECORD_LIMIT = 200000
 DEFAULT_ENTRY_LIMIT = 30
+
+
+async def _scan_connector(
+    graph_provider: IGraphDBProvider, access: RecordAccess, org_id: str, connector_id: str, repo: str | None = None,
+) -> tuple[list[dict[str, Any]], set[str], list[str], bool]:
+    """Pages through every record of the connector, in key order, ``_ENTRY_PAGE`` a time. Keeps the first
+    ``_ENTRY_RECORD_LIMIT`` (key and repo) of the records of ``repo``, or of every record without one, to be ranked, and which of them
+    the caller can read. The limit counts what is kept AFTER the repo is applied: a repository past the first records of its connector,
+    in key order (a hash), is ranked whole, not cut off by other repositories' records. From all records, the keys the
+    caller cannot read. The last must be complete whatever the cap: a caller in an unreadable file counts for no entry point, so a
+    key missing from it would let a file the caller cannot read hide an entry point the caller can. Last: whether records were
+    left unranked. Not only CODE_FILE records: a source file uploaded to a knowledge base is a plain file record, and is parsed all
+    the same."""
+    files: list[dict[str, Any]] = []
+    readable: set[str] = set()
+    hidden: list[str] = []
+    capped = False
+    after: str | None = None
+    names: dict[str, str] = {}
+    seen_groups: set[str] = set()
+    while True:
+        page = list(await graph_provider.get_documents_paginated(
+            collection=_RECORDS, limit=_ENTRY_PAGE, filters={"orgId": org_id, "connectorId": connector_id},
+            sort_field="_key", after_key=after, return_fields=["_key", "recordGroupId"], raise_on_error=True,
+        ) or [])
+        rows = [r for r in map(_unwrap, page) if _key_of(r)]
+        allowed = await access.readable(_key_of(r) for r in rows)
+        hidden += [_key_of(r) for r in rows if _key_of(r) not in allowed]
+        if repo:
+            fresh = {g for r in rows if (g := r.get("recordGroupId")) and g not in seen_groups}
+            if fresh:  # the repo's name per record group, read once per group (a connector has far fewer groups than records)
+                names.update(await repo_names(graph_provider, org_id, fresh))
+                seen_groups |= fresh
+            rows = [r for r in rows if _repo_matches(repo, r.get("recordGroupId"), names)]
+        room = _ENTRY_RECORD_LIMIT - len(files)
+        kept = rows[:room]
+        files += kept
+        readable |= {_key_of(r) for r in kept if _key_of(r) in allowed}
+        capped = capped or len(rows) > room
+        if len(page) < _ENTRY_PAGE or not (after := _key_of(_unwrap(page[-1]))):
+            return files, readable, hidden, capped
 
 
 async def entry_points_impl(
@@ -567,47 +628,41 @@ async def entry_points_impl(
     look uncalled when it isn't -- coverage says so.
     """
     if not connector_id:
-        return {"error": CONNECTOR_ID_REQUIRED}
+        return public_error(CONNECTOR_ID_REQUIRED)
     limit = max(1, min(int(limit or DEFAULT_ENTRY_LIMIT), MAX_QUERY_LIMIT))
-    candidates: list[dict[str, Any]] = []
-    after: str | None = None
-    scanned = 0
-    while scanned < _ENTRY_SCAN_BLOCKS:
-        page = await graph_provider.get_documents_paginated(
-            collection=_BLOCKS, limit=2000, sort_field="_key", after_key=after,
-            filters={"orgId": org_id, "connectorId": connector_id}, raise_on_error=True,
-        )
-        if not page:
-            break
-        scanned += len(page)
-        candidates += [b for b in page if (b.get("kind") or "").lower() in _ENTRY_KINDS]
-        if len(page) < 2000:
-            break
-        after = page[-1].get("_key")
-    scan_capped = scanned >= _ENTRY_SCAN_BLOCKS
-
-    if repo:
-        names = await repo_names(graph_provider, org_id, (b.get("recordGroupId") for b in candidates))
-        candidates = [b for b in candidates if _repo_matches(repo, b.get("recordGroupId"), names)]
+    # The scope first -- the repo, then what the caller may read, then source over tests -- and only then
+    # the blocks: filtering a connector-wide sample afterwards ranked whatever the scan happened to read.
     access = RecordAccess(graph_provider, org_id, user_id)
-    candidates = await _readable_only(access, candidates)
-    if not include_tests:
-        roles = await get_record_roles(graph_provider, org_id,
-                                       {b.get("recordId") for b in candidates if b.get("recordId")})
-        candidates = [b for b in candidates if roles.get(b.get("recordId")) != TEST_ROLE]
+    files, readable, hidden, records_capped = await _scan_connector(graph_provider, access, org_id, connector_id, repo)
+    # A caller in a file the caller cannot read does not count: it must neither hide an entry point nor show.
+    scope = [_key_of(f) for f in files if _key_of(f) in readable]
+    if scope and not include_tests:
+        roles = await get_record_roles(graph_provider, org_id, set(scope))
+        scope = [f for f in scope if roles.get(f) != TEST_ROLE]
 
-    called: set[str] = set()
-    keys = [k for b in candidates if (k := _key_of(b))]
-    callers_cut = False
-    for start in range(0, len(keys), _ENTRY_BATCH):
-        # Only callers the caller can read count: an unreadable file's call must not hide an entry point.
-        rows, _, spent = await _readable_neighbour_rows(
-            graph_provider, org_id, access, keys[start:start + _ENTRY_BATCH], [RecordRelations.CALLS.value],
-            "inbound", page=_ENTRY_CALLER_PAGE, budget=50000,
-        )
-        callers_cut = callers_cut or spent
-        called |= {r.get("anchorKey") for r in rows}
-    uncalled = [b for b in candidates if _key_of(b) not in called]
+    # "Uncalled" is decided in the database, over the scope, _ENTRY_PAGE files at a time.
+    uncalled: list[dict[str, Any]] = []
+    scan_capped = records_capped
+    stopped = False
+    for start in range(0, len(scope), _ENTRY_PAGE):
+        if len(uncalled) >= _ENTRY_SCAN_LIMIT:
+            scan_capped = stopped = True
+            break
+        after: str | None = None
+        while True:
+            page, after = await graph_provider.find_uncalled_blocks(
+                org_id=org_id, connector_id=connector_id, record_ids=scope[start:start + _ENTRY_PAGE],
+                kinds=sorted(_ENTRY_KINDS), relations=[RecordRelations.CALLS.value], limit=_ENTRY_PAGE, after_key=after,
+                uncounted_caller_records=hidden, raise_on_error=True,
+            )
+            uncalled += page
+            if after is None:
+                break
+            if len(uncalled) >= _ENTRY_SCAN_LIMIT:
+                scan_capped = stopped = True
+                break
+        if stopped:
+            break
     await attach_file_paths(graph_provider, org_id, uncalled)
 
     def reason(block: dict[str, Any]) -> str:
@@ -630,14 +685,19 @@ async def entry_points_impl(
         points.append(ref)
     out: dict[str, Any] = {
         "connector_id": connector_id,
-        **({"coverage": gap} if (gap := coverage_for(candidates)) else {}),
+        **({"coverage": gap} if (gap := coverage_for(uncalled)) else {}),
         "entry_points": points,
         "total": len(uncalled),
-        "truncated": len(uncalled) > limit or scan_capped or callers_cut,
-        **({"incomplete": True} if callers_cut else {}),
+        "truncated": len(uncalled) > limit or scan_capped,
     }
     if scan_capped:
-        out["note"] = (f"Only the first {_ENTRY_SCAN_BLOCKS} symbols were scanned; pass `repo` "
-                       "to look at one repository.")
-    return out
+        out["scan_capped"] = True
+        limits = []
+        if records_capped:
+            limits.append(f"the first {_ENTRY_RECORD_LIMIT} files")
+        if stopped:
+            limits.append(f"the first {_ENTRY_SCAN_LIMIT} uncalled symbols")
+        out["note"] = (f"Only {' and '.join(limits)} were ranked, so `total` is a lower bound"
+                       + ("." if repo else "; pass `repo` to rank one repository whole."))
+    return touched(out, uncalled)
 

@@ -6,7 +6,7 @@ import {
 import { AuthenticatedUserRequest } from '../../../libs/middlewares/types';
 import { OAuthScopeNames } from '../../../libs/enums/oauth-scopes.enum';
 import { getConversationRepository } from '../../../libs/repositories/conversation';
-import { isValidId } from '../../../libs/repositories/ids';
+import { idOf, isValidId } from '../../../libs/repositories/ids';
 import { getProjectRepository } from '../../../libs/repositories/project';
 import { Logger } from '../../../libs/services/logger.service';
 import { AppConfig } from '../../tokens_manager/config/config';
@@ -14,6 +14,12 @@ import { ProjectDto } from '../../projects/types/project.interfaces';
 import { ProjectService } from '../../projects/services/project.service';
 import { resolveCallerTeamIds } from '../../projects/utils/team-membership';
 import { ProjectsFeature } from '../../projects/utils/projects-feature';
+import { markScopeDenied } from '../../../libs/middlewares/agent-call-hooks';
+import {
+  chosenFiltersOf,
+  projectSearchCarriedIdsOf,
+  type ProjectSearchSelectionKey,
+} from './stored-scope';
 
 const logger = Logger.getInstance({ service: 'ProjectContext' });
 
@@ -32,6 +38,8 @@ export interface ProjectCaller {
   resolveTeamIds: () => Promise<string[]>;
   /** The scopes of an OAuth token or PAT; undefined for a session token, which is not scope-limited. */
   oauthScopes?: string[];
+  /** Called when the call is refused for a missing scope, so the call's audit row says so. */
+  onScopeDenied?: () => void;
 }
 
 type TokenFields = { isOAuth?: boolean; oauthScopes?: string[] };
@@ -44,6 +52,7 @@ export function projectCallerFromRequest(
   return {
     resolveTeamIds: () => resolveCallerTeamIds(req, appConfig),
     oauthScopes: user?.isOAuth === true ? (user.oauthScopes ?? []) : undefined,
+    onScopeDenied: () => markScopeDenied(req),
   };
 }
 
@@ -71,7 +80,8 @@ export async function accessibleProjectIdsFor(
  */
 function assertProjectReadScope(caller: ProjectCaller | undefined): void {
   const scopes = caller?.oauthScopes;
-  if (scopes && !scopes.includes(OAuthScopeNames.PROJECT_READ)) {
+  if (caller && scopes && !scopes.includes(OAuthScopeNames.PROJECT_READ)) {
+    caller.onScopeDenied?.();
     throw new ForbiddenError(
       `Insufficient scope. Required: ${OAuthScopeNames.PROJECT_READ}`,
     );
@@ -110,15 +120,26 @@ export async function resolveProjectLink(
     caller ? await caller.resolveTeamIds() : [],
   );
   ProjectService.assertNotArchived(project);
-  const requestedVisibility = body.projectVisibility;
-  const projectVisibility: 'private' | 'project' =
-    requestedVisibility === 'project' || requestedVisibility === 'private'
-      ? requestedVisibility
-      : project.chatSharing === 'members'
-        ? 'project'
-        : 'private';
+  const projectVisibility = newChatProjectVisibility(
+    body.projectVisibility,
+    project.chatSharing,
+  );
   return { projectId, projectVisibility, project };
 }
+
+/**
+ * Who a chat a first send starts in a project is visible to: the visibility the send asks for, else the project's
+ * default (`chatSharing: 'members'` shows its new chats to the project).
+ */
+export const newChatProjectVisibility = (
+  requested: unknown,
+  chatSharing: unknown,
+): 'private' | 'project' =>
+  requested === 'project' || requested === 'private'
+    ? requested
+    : chatSharing === 'members'
+      ? 'project'
+      : 'private';
 
 /** Reads a string-id array off an unknown `filters`/`tools` payload value. Anything else (missing, non-array, non-string entries) reads as "not provided". */
 function readIdArray(value: unknown): string[] | undefined {
@@ -155,11 +176,16 @@ const SELECTION_FILTER_KEYS = ['recordGroups', 'records', 'recordsExact'];
  * runs — this function is the one that gets the final say on both
  * `filters` and `tools` for a project-scoped turn:
  *  - `projectInstructions` — set whenever the project has instructions
- *    (additive; never touches `filters`/agent identity — see prompt_builder.py).
+ *    (additive; never touches `filters`/agent identity — see prompt_builder.py),
+ *    with `projectId`, the project they came from: an answer given them is
+ *    labelled with that project, so only people who can open it read the answer.
  *  - `filters.apps`/`filters.kb` — `requested ∩ project.knowledgeScope`,
- *    falling back to the *whole* project set when the request carried none
- *    for that dimension. `filters.kb` additionally always includes the
- *    project's own hidden linked Collection id, once it exists.
+ *    falling back to the *whole* project set only when the request named no
+ *    source at all; once it names one, an empty dimension stays empty (the
+ *    caller deselected it). `noSources` (the caller turned every project
+ *    source off) names none and wants none. `filters.kb` additionally
+ *    always includes the project's own hidden linked Collection id, once it
+ *    exists.
  *  - `filters.recordGroups`/`filters.records` — what the request selected
  *    below app level, or, for a request that selected nothing at all, what
  *    the project itself lists there. Either way `allowedFilters` carries the
@@ -179,12 +205,15 @@ const SELECTION_FILTER_KEYS = ['recordGroups', 'records', 'recordsExact'];
 export function applyProjectScope(
   aiPayload: Record<string, unknown>,
   project: ProjectDto | undefined,
+  noSources = false,
 ): void {
   if (!project) return;
   const context = ProjectService.buildContext(project);
 
   if (context.instructions) {
     aiPayload.projectInstructions = context.instructions;
+    // As text: a project read from the store may carry its id as an ObjectId.
+    aiPayload.projectId = idOf(context.projectId);
   }
 
   const requestedFilters =
@@ -201,20 +230,44 @@ export function applyProjectScope(
     records: context.knowledgeScope?.records ?? [],
   };
   // A selection below app level is the whole scope of the turn: an empty
-  // apps/kb list then means none of them, not the whole project.
+  // apps/kb list then means none of them, not the whole project. Ids
+  // added for a build's own search narrow the turn; they select nothing.
+  // Read as the stored scope reads it (the whole filters), on a copy the view cannot change.
+  const chosen = chosenFiltersOf(
+    Object.fromEntries(
+      Object.entries(
+        (aiPayload.filters as Record<string, unknown> | undefined) ?? {},
+      ).map(([key, value]) => [
+        key,
+        Array.isArray(value) ? (value as unknown[]).slice() : value,
+      ]),
+    ),
+  );
   const hasSelection = SELECTION_FILTER_KEYS.some(
+    (key) => (readIdArray(chosen[key])?.length ?? 0) > 0,
+  );
+  // Ids sent on below app level, chosen or added, still get the project bound to be checked against.
+  const forwardsBelowApps = SELECTION_FILTER_KEYS.some(
     (key) => (readIdArray(requestedFilters[key])?.length ?? 0) > 0,
   );
+  const requested = aiPayload.filters as Record<string, unknown> | undefined;
+  const requestedApps = readIdArray(requested?.apps);
+  const requestedKb = readIdArray(requested?.kb);
+  // Once the request names any source, an empty dimension is one the caller
+  // deselected (only a Collection, or only a connector): it stays empty.
+  // Only a request naming nothing at all is the whole project.
+  const namesSources =
+    noSources ||
+    hasSelection ||
+    (requestedApps?.length ?? 0) > 0 ||
+    (requestedKb?.length ?? 0) > 0;
   const narrow = (
     requested: string[] | undefined,
     projectSet: string[],
   ): string[] =>
-    hasSelection
+    namesSources
       ? (requested ?? []).filter((id) => projectSet.includes(id))
       : narrowToProjectScope(requested, projectSet);
-  const requested = aiPayload.filters as Record<string, unknown> | undefined;
-  const requestedApps = readIdArray(requested?.apps);
-  const requestedKb = readIdArray(requested?.kb);
   // A collection may be sent under `apps` like any other app.
   const collectionsUnderApps = (requestedApps ?? []).filter((id) =>
     projectKb.includes(id),
@@ -232,14 +285,24 @@ export function applyProjectScope(
   }
   // A request that selected nothing is the whole project, including what the
   // project lists below app level.
-  const requestedNothing =
-    !hasSelection && !requestedApps?.length && !requestedKb?.length;
+  const requestedNothing = !namesSources;
   const belowApps = requestedNothing
     ? Object.fromEntries(
-        Object.entries(projectBelowApps).filter(([, ids]) => ids.length > 0),
+        // A list the request still carries (ids a build added) joins the project's, which is searched too.
+        Object.entries(projectBelowApps)
+          .filter(([, ids]) => ids.length > 0)
+          .map(([key, ids]) => [
+            key,
+            [
+              ...new Set([
+                ...(readIdArray(requestedFilters[key]) ?? []),
+                ...ids,
+              ]),
+            ],
+          ]),
       )
     : {};
-  if (hasSelection || Object.keys(belowApps).length > 0) {
+  if (forwardsBelowApps || Object.keys(belowApps).length > 0) {
     aiPayload.allowedFilters = {
       apps: [
         ...projectApps,
@@ -264,6 +327,66 @@ export function applyProjectScope(
     readIdArray(aiPayload.tools)?.map(bareToolFullName),
     Array.from(new Set((context.tools ?? []).map(bareToolFullName))),
   );
+}
+
+/**
+ * The filters a search run inside a project sends to the AI service: the
+ * project's sources, narrowed by what the request selected, worked out by
+ * `applyProjectScope` as for a chat in the project (the linked Collection is
+ * always searched; requested filters only narrow, never widen).
+ *
+ * Two things differ from a chat, because the search route reads only
+ * `filters`:
+ *  - `strictScope` goes inside the filters, as `chatbot.py` puts it there for
+ *    a chat, so a project with no sources searches nothing rather than
+ *    everything the user can read.
+ *  - The search route takes no project bound (`allowedFilters`), so only the
+ *    AI service's chat path could tell whether a folder or record lies inside
+ *    the project. A record group, folder or record the request selects is kept
+ *    only when the project lists that id itself; any other is dropped here, so
+ *    it can never reach past the project. A request left with no selection
+ *    then searches the whole project, as a chat that selected nothing does.
+ *    Ids an edition added for its own search and names with
+ *    `registerProjectSearchCarriedIds` (its search service removes them before
+ *    retrieval) are kept as sent; by default there are none.
+ */
+export function projectSearchFilters(
+  filters: unknown,
+  project: ProjectDto,
+  noSources = false,
+): Record<string, unknown> {
+  const given =
+    typeof filters === 'object' && filters !== null && !Array.isArray(filters)
+      ? (filters as Record<string, unknown>)
+      : {};
+  const scope = ProjectService.buildContext(project).knowledgeScope;
+  const listed = new Set([
+    ...(scope?.recordGroups ?? []),
+    ...(scope?.records ?? []),
+  ]);
+  // Ids an edition added for its own search, which its search service removes before retrieval: kept, so
+  // that search keeps its list. They are no selection, so the project scope is worked out without them and
+  // they are added back after it. Every other id is narrowed to what the project lists.
+  const carried = projectSearchCarriedIdsOf(given);
+  const kept: Record<string, string[]> = {};
+  const requested = Object.fromEntries(
+    Object.entries(given).flatMap(([key, value]) => {
+      if (!SELECTION_FILTER_KEYS.includes(key)) return [[key, value]];
+      const keep = new Set(carried[key as ProjectSearchSelectionKey] ?? []);
+      const ids = readIdArray(value) ?? [];
+      const own = ids.filter((id) => keep.has(id));
+      if (own.length > 0) kept[key] = own;
+      const selected = ids.filter((id) => !keep.has(id) && listed.has(id));
+      return selected.length > 0 ? [[key, selected]] : [];
+    }),
+  );
+  const payload: Record<string, unknown> = { filters: requested };
+  applyProjectScope(payload, project, noSources);
+  const out = { ...(payload.filters as Record<string, unknown>) };
+  for (const [key, ids] of Object.entries(kept)) {
+    out[key] = [...new Set([...ids, ...(readIdArray(out[key]) ?? [])])];
+  }
+  return { ...out, strictScope: true };
 }
 
 /**

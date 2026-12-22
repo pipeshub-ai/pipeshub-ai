@@ -10,6 +10,7 @@ import contextvars
 import logging
 import os
 import uuid
+from typing import Any
 
 import pytest
 
@@ -74,28 +75,35 @@ async def test_a_null_in_a_code_file_reads_as_missing(pg_db) -> None:
 CALLS = [
     ("get_nodes_by_field_prefix", ("blocks", "name", "A")), ("search_nodes_by_field_terms", ("blocks", "name", ["a"])), ("count_nodes_by_filters", ("blocks",)),
     ("has_nodes_by_filters", ("blocks",)), ("get_nodes_updated_since", ("blocks", "updatedAt", 0)), ("ensure_nodes", ([{"id": "x"}], "blocks")),
-    ("update_sync_point_if", ("k", {"a": 1}, {"a": 2}, "syncPoints")), ("batch_upsert_node_relations", (REL,)),
+    ("update_sync_point_if", ("k", {"a": 1}, {"a": 2}, "syncPoints")), ("create_sync_point_if_absent", ("k", {"a": 1}, "syncPoints")), ("batch_upsert_node_relations", (REL,)),
     ("get_neighbors_by_relationship_types", ("b1", "blocks", ["CALLS"], "outbound")),
     ("get_neighbors_for_nodes_by_relationship_types", (["b1"], "blocks", ["CALLS"], "outbound")), ("get_edges_by_target_keys", (["blocks/b2"], "nodeRelations")),
     ("delete_edges_by_source_keys", (["blocks/b1"], "nodeRelations")), ("delete_edges_touching_nodes", (["b1"], "blocks", "nodeRelations")),
+    ("max_edge_generation", ("recordLinks", {"recordGroupId": "g1"})),
     ("get_edge_rollup_by_file_prefix", ("o", "src/", ["CALLS"], "outbound", "c")), ("get_file_paths_for_records", ("o", ["r1"])),
-    ("delete_blocks_for_records", (["r1"],)), ("backfill_block_name_folded", ()), ("compare_and_set_record_fields", (["r1"], "1", {"a": 1})),
+    ("find_blocks_by_external_ref_prefix", ("o", "c", ["time:"], 10)),
+    ("find_uncalled_blocks", ("o", "c", ["r1"], ["function"], ["CALLS"], 10)),
+    ("delete_blocks_for_records", (["r1"],)), ("backfill_block_name_folded", ()), ("backfill_code_path_scope", ()), ("code_path_scope_pending", ()), ("compare_and_set_record_fields", (["r1"], "1", {"a": 1})),
     ("stage_state_get", ("s",)), ("stage_states_for_revision", ("v", "1")), ("stage_state_create", ({"id": "s"},)),
     ("stage_state_compare_and_set", ("s", "A", "B", {})), ("get_stage_states_with_records", ("o", "c", "entities", "PENDING")),
     ("get_record_content_revs", (["r1"],)), ("stage_states_stale", (["PENDING"], 1, 10)), ("stage_states_delete_for_virtual_records", (["v"],)),
     ("get_switch_pointers", (None, 10)), ("get_revision_pointers", (None, 10)), ("stage_states_unheld_revisions", (["v"],)),
     ("stage_states_delete_unheld_revisions", ([("v", "1")],)),
+    ("stage_state_followers_cas", ("s",)), ("stage_states_followers_due", (1, 10)),
 ]
 SWEEPS = {"get_switch_pointers", "get_revision_pointers", "stage_states_stale", "stage_states_unheld_revisions", "stage_states_delete_unheld_revisions",
-          "backfill_block_name_folded"}
-KWARGS = {"get_stage_states_with_records": {"limit": 10}, "get_record_content_revs": {"status_field": "s", "statuses": ["A"]},
+          "backfill_block_name_folded", "backfill_code_path_scope", "code_path_scope_pending", "stage_states_followers_due"}
+KWARGS = {"stage_state_followers_cas": {"expected_attempt": 1, "expected_after_key": None, "after_key": None, "clear_due": False},
+          "get_stage_states_with_records": {"limit": 10}, "get_record_content_revs": {"status_field": "s", "statuses": ["A"]},
           "stage_states_unheld_revisions": {"updated_before_ms": 1}, "stage_states_delete_unheld_revisions": {"updated_before_ms": 1}}
 
 
 def test_every_public_method_of_the_module_is_in_the_no_org_cases() -> None:
     from app.services.graph_db.postgres.codegraph import CodeGraphMixin
     public = {n for n, f in vars(CodeGraphMixin).items() if not n.startswith("__") and callable(f)}
-    assert public - {"ensure_pipeline_schema", "_pointer_page", "_sweep_orgs", "_sweep", "_raise_failed"} == {c[0] for c in CALLS}
+    # _uncounted_chunk_size takes no org: it reads the server's own setting
+    assert public - {"ensure_pipeline_schema", "_pointer_page", "_sweep_orgs", "_code_scope_orgs", "_sweep", "_raise_failed",
+                     "_backfill_code_file_scope_page", "_uncounted_chunk_size"} == {c[0] for c in CALLS}
 
 
 @pytest.mark.parametrize(("name", "args"), CALLS, ids=[c[0] for c in CALLS])
@@ -198,8 +206,131 @@ async def test_the_edge_rollup_by_file_prefix_counts_links_between_files_of_one_
         await p.get_edge_rollup_by_file_prefix(org, "src/", ["CALLS"], "up", "c1")
 
 
+async def test_uncalled_blocks_are_found_in_the_database_scoped_paged_and_without_uncounted_callers(pg_db) -> None:
+    p = bound(pg_db)
+    org = p.org
+    fn = {"orgId": org, "connectorId": "c1", "kind": "function"}
+    await p.batch_upsert_nodes([{"_key": r, "orgId": org, "connectorId": "c1"} for r in ("ra", "rb")], "records")
+    await p.batch_upsert_nodes([{"_key": "caller", "recordId": "ra", **fn}, {"_key": "target", "recordId": "rb", **fn},
+                                {"_key": "helper", "recordId": "rb", **fn}, {"_key": "cls", "recordId": "rb", **fn, "kind": "class"},
+                                {"_key": "other", "recordId": "rb", **fn, "connectorId": "c2"}], "blocks")
+    await p.batch_upsert_node_relations([edge("caller", "target", "CALLS"), edge("target", "helper", "CALLS"),
+                                         edge("rb", "caller", "CALLS", fc="records")])
+    kinds, calls = ["function"], ["CALLS"]
+    page, after = await p.find_uncalled_blocks(org, "c1", ["ra", "rb"], kinds, calls, 10)
+    assert page == [] and after is None                                       # caller is called from rb's record
+    page, _ = await p.find_uncalled_blocks(org, "c1", ["ra", "rb"], kinds, calls, 10, uncounted_caller_records=["rb"])
+    assert [b["_key"] for b in page] == ["caller", "helper"]                  # neither the record nor its blocks count
+    page, _ = await p.find_uncalled_blocks(org, "c1", ["rb"], kinds, calls, 10, uncounted_caller_records=["ra"])
+    assert [b["_key"] for b in page] == ["target"]                            # helper's caller is in rb, which counts
+    everything, _ = await p.find_uncalled_blocks(org, "c1", ["ra", "rb"], kinds, ["OVERRIDES"], 10)
+    assert [b["_key"] for b in everything] == ["caller", "helper", "target"]  # key order, the class and c2 left out
+    first, after = await p.find_uncalled_blocks(org, "c1", ["ra", "rb"], kinds, ["OVERRIDES"], 2)
+    rest, end = await p.find_uncalled_blocks(org, "c1", ["ra", "rb"], kinds, ["OVERRIDES"], 2, after)
+    assert [b["_key"] for b in first] == ["caller", "helper"] and after == "helper"
+    assert [b["_key"] for b in rest] == ["target"] and end is None
+    assert await p.find_uncalled_blocks(org, "c1", [], kinds, calls, 10) == ([], None)
+    assert await p.find_uncalled_blocks(_other(org), "c1", ["ra", "rb"], kinds, ["OVERRIDES"], 10) == ([], None)
+
+
+async def test_a_list_of_unreadable_callers_is_counted_in_chunks_with_the_answer_of_one_list(pg_db, monkeypatch) -> None:
+    p = bound(pg_db)
+    org = p.org
+    fn = {"orgId": org, "connectorId": "c1", "kind": "function"}
+    await p.batch_upsert_nodes([{"_key": r, "orgId": org, "connectorId": "c1"} for r in ("ra", "rb")], "records")
+    await p.batch_upsert_nodes([{"_key": "caller", "recordId": "ra", **fn}, {"_key": "target", "recordId": "rb", **fn},
+                                {"_key": "helper", "recordId": "rb", **fn}], "blocks")
+    await p.batch_upsert_node_relations([edge("caller", "target", "CALLS"), edge("target", "helper", "CALLS"),
+                                         edge("rb", "caller", "CALLS", fc="records")])
+    kinds, calls = ["function"], ["CALLS"]
+    want = {}
+    for listed in (["ra"], ["rb"], ["ra", "rb"], ["x"]):
+        page, _ = await p.find_uncalled_blocks(org, "c1", ["ra", "rb"], kinds, calls, 10, uncounted_caller_records=listed)
+        want[tuple(listed)] = [b["_key"] for b in page]
+    assert len(want[("ra", "rb")]) > len(want[("x",)])
+    for chunk in (1, 2):
+        monkeypatch.setattr(p._p, "_uncounted_chunk", chunk, raising=False)
+        for listed, expected in want.items():
+            page, _ = await p.find_uncalled_blocks(org, "c1", ["ra", "rb"], kinds, calls, 10, uncounted_caller_records=list(listed))
+            assert [b["_key"] for b in page] == expected, (chunk, listed)
+    monkeypatch.undo()
+    junk = [f"unreadable-{i}" for i in range(300_000)]
+    page, _ = await p.find_uncalled_blocks(org, "c1", ["rb"], kinds, calls, 10, uncounted_caller_records=[*junk, "ra"])
+    assert [b["_key"] for b in page] == ["target"]  # the one real unreadable caller counts among 300,000 keys
+
+
+async def test_the_chunk_is_derived_from_the_servers_work_mem(pg_db) -> None:
+    """the derivation runs (every other chunk test overrides it): work_mem over the measured 80 bytes per key."""
+    from app.services.graph_db.common.chunk_budget import postgres_budget_bytes
+
+    p = bound(pg_db)
+    work_mem = await p._q(lambda tx: tx.fetchval("SHOW work_mem"), None)
+    assert await p._uncounted_chunk_size() == max(1000, postgres_budget_bytes(work_mem) // 80), work_mem
+
+
+async def test_no_statement_carries_more_unreadable_keys_than_the_chunk(pg_db, monkeypatch) -> None:
+    """On PostgreSQL: what the database RECEIVES. 5,000 listed keys, chunk 700: no statement holds a longer array."""
+    p = bound(pg_db)
+    org = p.org
+    fn = {"orgId": org, "connectorId": "c1", "kind": "function"}
+    await p.batch_upsert_nodes([{"_key": r, "orgId": org, "connectorId": "c1"} for r in ("ra", "rb")], "records")
+    await p.batch_upsert_nodes([{"_key": "caller", "recordId": "ra", **fn}, {"_key": "target", "recordId": "rb", **fn}], "blocks")
+    await p.batch_upsert_node_relations([edge("caller", "target", "CALLS")])
+    listed = [f"unreadable-{i}" for i in range(5000)] + ["ra"]
+    whole, _ = await p.find_uncalled_blocks(org, "c1", ["ra", "rb"], ["function"], ["CALLS"], 10, uncounted_caller_records=listed)
+    assert [b["_key"] for b in whole] == ["caller", "target"]  # ra unreadable: target's only caller does not count
+    monkeypatch.setattr(p._p, "_uncounted_chunk", 700, raising=False)
+    sent: list[int] = []
+    original = p._p._q
+
+    class Recording:
+        def __init__(self, tx) -> None:
+            self.tx = tx
+
+        def __getattr__(self, name: str) -> Any:  # noqa: ANN401
+            attr = getattr(self.tx, name)
+            if name not in ("fetch", "fetchval", "fetchrow", "execute"):
+                return attr
+
+            async def call(sql: str, *args: Any, **kwargs: Any) -> Any:  # noqa: ANN401
+                sent.append(max([len(a) for a in args if isinstance(a, (list, tuple))] or [0]))
+                return await attr(sql, *args, **kwargs)
+            return call
+
+    monkeypatch.setattr(p._p, "_q", lambda fn_, *a, **k: original(lambda tx: fn_(Recording(tx)), *a, **k))
+    page, _ = await p.find_uncalled_blocks(org, "c1", ["ra", "rb"], ["function"], ["CALLS"], 10, uncounted_caller_records=listed)
+    assert [b["_key"] for b in page] == [b["_key"] for b in whole]
+    assert max(sent) <= 700, f"a statement carried {max(sent)} keys, the chunk is 700"
+    assert sum(1 for n in sent if n >= 699) >= 7, sent
+
+
 def _other(org: str) -> str:
     return new_org() if org else org
+
+
+async def test_blocks_calling_into_a_library_are_found_by_ref_prefix_in_the_org_connector_and_repo(pg_db) -> None:
+    p = bound(pg_db)
+    org = p.org
+    block = {"orgId": org, "connectorId": "c1", "recordGroupId": "g1"}
+    await p.batch_upsert_nodes([{"_key": "b2", **block}, {"_key": "b1", **block, "recordGroupId": "g2"},
+                                {"_key": "b3", **block, "connectorId": "c2"}, {"_key": "b4", **block},
+                                {"_key": "b5", **block, "externalRefs": "requests:get"}], "blocks")
+    # The edge build's write: a partial update of each block's list.
+    await p.batch_update_nodes([{"id": "b2", "externalRefs": ["requests:get"]},
+                                {"id": "b1", "externalRefs": ["requestsx:get", "yaml:load"]},
+                                {"id": "b3", "externalRefs": ["requests:get"]}], "blocks")
+
+    async def found(prefixes: list[str], **kwargs) -> list[str]:
+        rows = await p.find_blocks_by_external_ref_prefix(org, kwargs.pop("connector", "c1"), prefixes,
+                                                          kwargs.pop("limit", 10), raise_on_error=True, **kwargs)
+        return [r["_key"] for r in rows]
+
+    assert await found(["requests:", "requests."]) == ["b2"]       # not `requestsx`, another connector or a scalar
+    assert await found(["requests:", "yaml:"]) == ["b1", "b2"]
+    assert await found(["requests:", "yaml:"], limit=1) == ["b1"]
+    assert await found(["yaml:"], record_group_ids=["g1"]) == [] and await found(["yaml:"], record_group_ids=["g2"]) == ["b1"]
+    assert await found(["requests:"], connector="c2") == ["b3"] and await found([]) == []
+    assert await p.find_blocks_by_external_ref_prefix(_other(org), "c1", ["requests:"], 10) == []
 
 
 async def test_blocks_go_with_their_edges_and_a_name_is_folded_on_demand(pg_db) -> None:
@@ -235,6 +366,20 @@ async def test_record_fields_are_written_only_while_the_record_holds_the_revisio
     assert await p.get_record_content_revs(["r1"], status_field="indexingStatus", statuses=[]) == {}
 
 
+async def test_an_enrichment_reason_lands_only_on_a_searchable_record(pg_db) -> None:
+    p = bound(pg_db)
+    await p.batch_upsert_nodes([{"_key": "f", "contentRev": "1", "indexingStatus": "FAILED", "reason": "Access denied"},
+                                {"_key": "s", "contentRev": "1", "indexingStatus": "COMPLETED", "reason": "old"}], "records")
+    written = await p.compare_and_set_record_fields(["f", "s"], "1", {"extractionStatus": "FAILED"}, if_searchable={"reason": "No summary"})
+    assert sorted(written) == ["f", "s"]
+    failed, searchable = await p.get_document("f", "records"), await p.get_document("s", "records")
+    assert (failed["extractionStatus"], failed["reason"]) == ("FAILED", "Access denied")                # a failed index keeps why
+    assert (searchable["extractionStatus"], searchable["reason"]) == ("FAILED", "No summary")
+    await p.compare_and_set_record_fields(["f", "s"], "1", {"extractionStatus": "COMPLETED"}, if_searchable={"reason": None})
+    assert (await p.get_document("f", "records"))["reason"] == "Access denied"
+    assert (await p.get_document("s", "records")).get("reason") is None
+
+
 async def test_stage_states_by_revision_connector_age_and_what_no_record_holds(pg_db) -> None:
     p = bound(pg_db)
     await p.batch_upsert_nodes([{"_key": "r1", "virtualRecordId": "v1", "contentRev": "2", "connectorId": "c", "indexingStatus": "QUEUED"},
@@ -252,6 +397,13 @@ async def test_stage_states_by_revision_connector_age_and_what_no_record_holds(p
     assert await p.get_stage_states_with_records(p.org, "c", "entities", "PENDING", limit=1, after_key="s1") == [("s2", ["r1"])]
     assert await p.get_stage_states_with_records(p.org, "c", "entities", "PENDING", limit=10, exclude_indexing_statuses=["QUEUED"]) == [("s1", []), ("s2", [])]
     assert await p.get_stage_states_with_records(_other(p.org), "c", "entities", "PENDING", limit=10) == []
+    # r1 never served an indexed copy: it holds only its own revision
+    assert await p.stage_states_unheld_revisions(["v1"], updated_before_ms=100) == [("v1", "1"), ("v1", "3")]
+    # r1 serves an indexed copy and is QUEUED (replacing it, or failed doing so): its revision is the attempt's, so every revision of v1 is still held
+    assert await p.update_node("r1", "records", {"hasIndexedCopy": True})
+    assert await p.stage_states_unheld_revisions(["v1"], updated_before_ms=100) == []
+    assert await p.stage_states_delete_unheld_revisions([("v1", "1"), ("v1", "3")], updated_before_ms=100) == 0
+    assert await p.update_node("r1", "records", {"indexingStatus": "COMPLETED"})
     assert await p.stage_states_unheld_revisions(["v1"], updated_before_ms=100) == [("v1", "1"), ("v1", "3")]
     assert await p.stage_states_unheld_revisions(["v1"], updated_before_ms=6) == [("v1", "1")]
     assert await p.stage_states_delete_unheld_revisions([("v1", "1"), ("v1", "2")], updated_before_ms=100) == 1       # revision 2 is held again by the record
@@ -547,6 +699,26 @@ async def test_the_inactive_connector_sweep_changes_only_the_org_it_runs_under(p
         assert await _sweep_queued_records_for_inactive_connectors(graph_provider=provider, logger=logging.getLogger("cg"), page_size=50, org_id=orgs[0]) == 1
     assert (await bound(pg_db, orgs[0]).get_document(f"r-{tag}", "records"))["indexingStatus"] == "AUTO_INDEX_OFF"
     assert (await bound(pg_db, orgs[1]).get_document(f"r-{tag}", "records"))["indexingStatus"] == "QUEUED"
+
+
+async def test_the_inactive_connector_sweep_walks_an_inactive_connectors_rows_of_both_statuses_and_leaves_a_live_ones(pg_db) -> None:
+    from app.core.org_context import for_org
+    from app.indexing_main import _sweep_queued_records_for_inactive_connectors
+
+    org = new_org()
+    tag = uuid.uuid4().hex
+    p = bound(pg_db, org)
+    await p.batch_upsert_nodes([{"_key": f"dead-{tag}", "isActive": False, "orgId": org}, {"_key": f"live-{tag}", "isActive": True, "orgId": org}], "apps")
+    rows = [(f"q{i:03d}-{tag}", f"dead-{tag}", "QUEUED") for i in range(130)] + [(f"p-{tag}", f"dead-{tag}", "IN_PROGRESS"), (f"l-{tag}", f"live-{tag}", "QUEUED")]
+    await p.batch_upsert_nodes([
+        {"_key": k, "orgId": org, "connectorId": c, "origin": "CONNECTOR", "indexingStatus": st, **({"processingStartedAt": 1} if st == "IN_PROGRESS" else {})} for k, c, st in rows
+    ], "records")
+    provider = StandInProvider(logging.getLogger("cg"), pg_db)
+    with for_org(org, job="test.queued_sweep"):
+        assert await _sweep_queued_records_for_inactive_connectors(graph_provider=provider, logger=logging.getLogger("cg"), page_size=50, org_id=org) == 131
+    for key in (f"q000-{tag}", f"q129-{tag}", f"p-{tag}"):
+        assert (await p.get_document(key, "records"))["indexingStatus"] == "AUTO_INDEX_OFF"
+    assert (await p.get_document(f"l-{tag}", "records"))["indexingStatus"] == "QUEUED"
 
 
 async def test_a_pointer_page_that_ends_on_a_shared_virtual_record_id_holds_every_orgs_pointer_of_it(pg_db) -> None:

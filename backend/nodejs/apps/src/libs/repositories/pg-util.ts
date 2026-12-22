@@ -46,8 +46,14 @@ export async function inUnit<T>(
   });
 }
 
+/** Runs a function outside the unit of work open in this async context (see `outsideUnit` in db/uow). */
+export { outsideUnit } from '../db/uow';
+
 /** The kernel's unit handle, for repositories that only need its type. */
 export type KernelTx = PgKernelTx;
+
+/** For a repository that serialises its writes on an advisory lock (see libs/db/lock-keys.ts). */
+export { registerLockKey } from '../db';
 
 /**
  * A unit that runs before any organisation is chosen (`app.org_id` is empty): for the identity functions that answer

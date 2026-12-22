@@ -38,7 +38,7 @@ from typing import TYPE_CHECKING, Any
 
 from langchain_core.messages import AIMessage
 
-from app.agent_loop_lib.core.exceptions import TransportError
+from app.agent_loop_lib.core.exceptions import TOOLS_UNSUPPORTED_CODE, TransportError
 from app.agent_loop_lib.core.responses import (
     ModelResponse,
     StopReason,
@@ -52,6 +52,7 @@ from app.agent_loop_lib.core.streaming import (
     ThinkingDeltaEvent,
     ToolCallDeltaEvent,
 )
+from app.agent_loop_lib.core.tasks import wait_owned
 from app.agent_loop_lib.transport.base import LLMTransport
 from app.agent_loop_lib.transport.content_filter import (
     CONTENT_FILTER_STOP_REASONS,
@@ -79,15 +80,19 @@ from app.agents.agent_loop.converters import (
     output_schema_to_pydantic_model,
     token_usage_from_ai_message,
 )
-from app.agents.agent_loop.error_classification import redact_error_for_log
 from app.agents.agent_loop.image_guard import cap_images
+from app.agents.agent_loop.langchain_output_limit import limited, output_limit_field
 from app.agents.agent_loop.prompt_cache import NoCacheStrategy, cache_target
+from app.utils.embedding_retry import is_quota_exhausted
+from app.utils.is_truncated import is_truncated
 from app.utils.llm_api_mode_store import (
     REASONING_MANDATORY_FALLBACK_EFFORT,
     LLMApiMode,
     get_llm_api_mode_store,
 )
+from app.utils.log_redaction import redact_error_for_log
 from app.utils.message_chunks import merge_message_chunks_off_loop
+from harness_core.models.transports.failures import is_retryable
 
 if TYPE_CHECKING:
     from collections.abc import AsyncIterator
@@ -103,7 +108,6 @@ if TYPE_CHECKING:
 logger = logging.getLogger(__name__)
 
 _STOP_REASON_TOOL_CALLS = {"tool_calls", "tool_use"}
-_STOP_REASON_TRUNCATED = {"length", "max_tokens"}
 
 # No HTTP status code means the failure never reached the provider (DNS,
 # TCP reset, read timeout, ...) — these are transient by nature and should
@@ -148,15 +152,16 @@ _is_reasoning_mandatory_conflict = is_reasoning_mandatory_conflict
 _is_tool_result_image_conflict = is_tool_result_image_conflict
 
 
-def _truncate_raw_for_log(raw: Any, max_len: int = 500) -> str:  # noqa: ANN401
-    """Best-effort string preview of the raw LLM response for diagnostics."""
+def _error_type(error: object) -> str | None:
+    return type(error).__name__ if error is not None else None
+
+
+def _raw_chars(raw: Any) -> int:  # noqa: ANN401
+    """The size of a raw model response, logged instead of the response itself."""
     try:
-        text = str(raw)
+        return len(str(raw))
     except Exception:
-        return "<unrenderable>"
-    if len(text) > max_len:
-        return text[:max_len] + "... [truncated]"
-    return text
+        return 0
 
 
 def _extract_json_from_raw(raw: Any) -> dict[str, Any] | None:
@@ -226,6 +231,51 @@ _TRANSIENT_PROVIDER_ERROR_TYPES = frozenset({
     "server_error", "internal_server_error", "api_error", "overloaded_error",
     "rate_limit_error", "rate_limit_exceeded", "service_unavailable",
 })
+
+
+_MODEL_BUSY = "model_busy"  # error_classification.MODEL_BUSY (imported lazily there: a heavy module)
+# A gateway's "origin timed out" (Cloudflare 524): the model behind it did not answer in time.
+_GATEWAY_TIMEOUT = 524
+
+
+# Where a provider's own errors come from: its SDK and the HTTP clients under it. A failure raised by anything else
+# (a TypeError, a parse error in our code or LangChain's) is not the model's stream breaking.
+_PROVIDER_ERROR_PACKAGES = frozenset({
+    "openai", "anthropic", "httpx", "httpcore", "aiohttp", "h11", "h2", "urllib3", "requests", "botocore",
+    "google", "ollama", "mistralai", "groq", "cohere",
+})
+
+
+def _from_provider(exc: BaseException) -> bool:
+    """Whether ``exc``, or an error it was raised from, is a network or stream failure of the provider's side, by
+    where its type comes from. Only explicit causes count: an error of ours raised while handling one is ours."""
+    seen: set[int] = set()
+    link: BaseException | None = exc
+    while link is not None and id(link) not in seen:
+        seen.add(id(link))
+        if isinstance(link, ConnectionError) or any(
+            cls.__module__.partition(".")[0] in _PROVIDER_ERROR_PACKAGES for cls in type(link).__mro__
+        ):
+            return True
+        link = link.__cause__
+    return False
+
+
+def _model_busy(exc: Exception, context: str) -> bool:
+    """Whether the chat answers the failure "the model is busy, try again": a gateway gave up waiting on the model
+    (524), or a stream broke with a network or stream error from the provider, no HTTP error answered and nothing
+    the answer could name instead (a refusal, a content filter, a key, quota or request problem). Our own errors
+    keep their own answer."""
+    from app.agents.agent_loop.error_classification import (
+        _answered_status,
+        classify_exception,
+    )
+    from app.utils.error_class import _chain
+
+    errors = [s for s in (_answered_status(link) for link in _chain(exc)) if s is not None and s >= 400]
+    if errors:
+        return errors[0] == _GATEWAY_TIMEOUT
+    return context == "stream" and _from_provider(exc) and classify_exception(exc)[0] in ("server_error", "unknown")
 
 
 def _is_transient_provider_error(exc: Exception) -> bool:
@@ -364,7 +414,7 @@ class LangChainTransport(LLMTransport):
         self._opik_callbacks = build_langchain_opik_callbacks(opik_project_name)
         # Keyed on the turn's tool names; see `_bind_tools`. A transport is
         # built per request, so this can never be shared across users.
-        self._bound_by_tools: dict[tuple[str | bool, ...], BaseChatModel] = {}
+        self._bound_by_tools: dict[tuple[int | str | bool | None, ...], BaseChatModel] = {}
 
     def _langchain_config(self) -> dict[str, Any]:
         """`config=` kwarg for every `ainvoke`/`astream` call below — see
@@ -377,11 +427,15 @@ class LangChainTransport(LLMTransport):
     def provider(self) -> str:
         return "langchain"
 
+    @property
+    def accepts_output_limit(self) -> bool:
+        return output_limit_field(self._llm) is not None
+
     def _resolve_model_name(self, model: str | None) -> str:
         return model or self._model
 
     def _bind_tools(
-        self, tools: list[ToolSchema] | None, llm: BaseChatModel | None = None,
+        self, tools: list[ToolSchema] | None, llm: BaseChatModel | None = None, limit: int | None = None,
         tool_choice: ToolChoice | None = None,
     ) -> BaseChatModel:
         """Binds `tools` onto `llm` (defaults to `self._llm`), or raises a
@@ -407,7 +461,8 @@ class LangChainTransport(LLMTransport):
         `_wrap_error`'s callers, the adapter's error-response path), instead
         of a distinct silent-degradation code path nothing else knows about.
         """
-        llm = llm if llm is not None else self._llm
+        base = llm if llm is not None else self._llm
+        llm = limited(base, limit)
         if not tools:
             logger.debug("LangChainTransport: no tools offered for this turn")
             return llm
@@ -421,9 +476,9 @@ class LangChainTransport(LLMTransport):
         # API-shape fallback retrying on a differently-configured model, and
         # handing it the cached original made the retry re-raise the very error
         # it was retrying.
-        cacheable = llm is self._llm
+        cacheable = base is self._llm
         choice = _NO_TOOL_CALLS.get(self._cache_target.family) if tool_choice == "none" else None
-        cache_key = (*tool_names, choice is not None)
+        cache_key = (limit, choice is not None, *tool_names)
         if cacheable:
             cached = self._bound_by_tools.get(cache_key)
             if cached is not None:
@@ -440,16 +495,13 @@ class LangChainTransport(LLMTransport):
         try:
             bound = llm.bind_tools(lc_tools, **choice_kwargs)
         except Exception as exc:
-            logger.error(
-                "LangChainTransport: bind_tools() failed for %d tool(s) %s — "
-                "refusing to silently run this turn without them",
-                len(tool_names), tool_names, exc_info=True,
-            )
+            # Refuse to run this turn silently without its tools; the agent logs the failure once.
             raise TransportError(
                 f"bind_tools() failed for {len(tool_names)} tool(s) {tool_names}: {exc}",
                 retryable=False,
+                code=TOOLS_UNSUPPORTED_CODE,
             ) from exc
-        logger.info(
+        logger.debug(
             "LangChainTransport: bound %d tool(s) to LLM call: %s",
             len(tool_names), tool_names,
         )
@@ -514,13 +566,14 @@ class LangChainTransport(LLMTransport):
         *,
         relocate: bool | None = None,
         llm: BaseChatModel | None = None,
+        limit: int | None = None,
         tool_choice: ToolChoice | None = None,
     ) -> AIMessage:
         """One `ainvoke`, resent without each cache parameter the provider
         refuses (every pass sends fewer, so it cannot loop)."""
         while True:
             lc_messages, call_kwargs = self._request(messages, prompt, relocate=relocate)
-            bound = self._bind_tools(tools, llm=llm, tool_choice=tool_choice)
+            bound = self._bind_tools(tools, llm=llm, limit=limit, tool_choice=tool_choice)
             try:
                 return await bound.ainvoke(lc_messages, config=self._langchain_config(), **call_kwargs)
             except Exception as exc:
@@ -563,33 +616,31 @@ class LangChainTransport(LLMTransport):
         `TransportError.discard_partial_output`).
         """
         status_code = getattr(exc, "status_code", None)
-        # 529 is Anthropic's non-standard "overloaded_error" status —
-        # capacity exhaustion across all customers, not this request's
-        # fault — and in practice the single most common transient failure
-        # against the Anthropic API. `anthropic.APIStatusError` (raised
-        # directly through langchain_anthropic's `_astream`/`_agenerate`,
-        # unwrapped) carries it on `.status_code`, same as any other HTTP
-        # status. Kept in sync with `RetryConfig.retryable_status_codes`
-        # default (`transport/base.py`) and the native
-        # `AnthropicTransport._RETRYABLE_STATUS_CODES` — retryable=True
-        # here only gets a retry if that config list also allows the code.
+        # `anthropic.APIStatusError` reaches here unwrapped through langchain_anthropic, carrying 529 on
+        # `.status_code` like any other status: one classifier keeps this path in step with the direct transports.
         # Below 400 (or no status) the HTTP exchange itself succeeded or never happened, so the error came from the
         # network or from inside the stream, and its type says whether it is transient.
         http_failed = bool(status_code) and status_code >= 400
-        retryable = (
-            status_code in (429, 500, 502, 503, 504, 529)
-            if http_failed
-            else _is_network_error(exc) or _is_transient_provider_error(exc)
+        # A used-up balance answers 429, which is otherwise retried: it comes back the same however long the wait.
+        retryable = not is_quota_exhausted(exc) and is_retryable(
+            status_code if http_failed else None,
+            network=_is_network_error(exc) or _is_transient_provider_error(exc),
         )
         # The class name keeps the cause classifiable when the provider
         # raised with an empty message (a bare `TimeoutError()` read as an
         # unknown failure).
+        from app.agents.agent_loop.error_classification import model_call_failure_kind
+
         return TransportError(
             f"LangChain transport error ({context}): {type(exc).__name__}: {exc}",
             # A stream's opening 200 is not the failure's status; with None the retry wrapper uses `retryable`.
             status_code=status_code if http_failed else None,
             retryable=retryable,
             partial_output=partial_output,
+            # Timed out, slots busy or never connected, by the exception's types: the chat answer names which. A
+            # stream that broke for no reason the answer could name, or a gateway that gave up waiting on the model,
+            # is answered "the model is busy, try again" rather than a generic failure.
+            code=model_call_failure_kind(exc) or (_MODEL_BUSY if _model_busy(exc, context) else None),
         )
 
     def _api_shape_fallback(self, exc: Exception) -> tuple[BaseChatModel, str] | None:
@@ -682,34 +733,12 @@ class LangChainTransport(LLMTransport):
             return
         await store.record(self._model_key, self._model, mode)
 
-    def _log_turn_outcome(
-        self, tools: list[ToolSchema] | None, ai_message: AIMessage, stop_reason: StopReason,
-    ) -> None:
-        """Correlates "how many tools were offered" with "did the model
-        call one" — the missing link needed to tell "tool wasn't available"
-        apart from "tool was available but the model didn't call it" from
-        logs alone (both looked identical before this)."""
-        if not tools:
-            return
-        tool_calls = getattr(ai_message, "tool_calls", None) or []
-        if tool_calls:
-            logger.info(
-                "LangChainTransport: model called %d tool(s): %s",
-                len(tool_calls), [tc.get("name") for tc in tool_calls],
-            )
-        else:
-            logger.info(
-                "LangChainTransport: model did NOT call any tool this turn "
-                "(%d tool(s) were offered, stop_reason=%s)",
-                len(tools), stop_reason,
-            )
-
     def _stop_reason_from(self, ai_message: AIMessage) -> StopReason:
         if ai_message.tool_calls:
             return StopReason.TOOL_USE
         metadata = ai_message.response_metadata or {}
         finish_reason = metadata.get("finish_reason") or metadata.get("stop_reason")
-        if finish_reason in _STOP_REASON_TRUNCATED:
+        if is_truncated(ai_message):
             return StopReason.MAX_TOKENS
         if finish_reason in _STOP_REASON_TOOL_CALLS:
             return StopReason.TOOL_USE
@@ -748,6 +777,7 @@ class LangChainTransport(LLMTransport):
         thinking_budget: int | None = None,
         effort: str | None = None,
         system_blocks: list[str] | None = None,
+        max_output_tokens: int | None = None,
         *,
         tool_choice: ToolChoice | None = None,
     ) -> ModelResponse:
@@ -759,10 +789,12 @@ class LangChainTransport(LLMTransport):
         prompt = split_system_prompt(system, system_blocks)
         # Bound up front so a bind failure surfaces as itself, not as a
         # provider error; the binding is cached for the calls below.
-        self._bind_tools(tools, tool_choice=tool_choice)
+        self._bind_tools(tools, limit=max_output_tokens, tool_choice=tool_choice)
 
         try:
-            ai_message = await self._ainvoke(messages, tools, prompt, tool_choice=tool_choice)
+            ai_message = await self._ainvoke(
+                messages, tools, prompt, limit=max_output_tokens, tool_choice=tool_choice,
+            )
         except Exception as exc:
             if self._relocates_tool_images(exc, messages):
                 logger.warning(
@@ -771,9 +803,11 @@ class LangChainTransport(LLMTransport):
                     self._model, redact_error_for_log(str(exc)),
                 )
                 try:
-                    ai_message = await self._ainvoke(messages, tools, prompt, relocate=True, tool_choice=tool_choice)
+                    ai_message = await self._ainvoke(
+                        messages, tools, prompt, relocate=True, limit=max_output_tokens, tool_choice=tool_choice,
+                    )
                 except Exception as retry_exc:
-                    logger.error(
+                    logger.warning(
                         "LangChainTransport.complete: tool-image relocation retry also "
                         "failed for model=%s: %s — raising the ORIGINAL error",
                         self._model, redact_error_for_log(str(retry_exc)),
@@ -794,10 +828,10 @@ class LangChainTransport(LLMTransport):
             )
             try:
                 ai_message = await self._ainvoke(
-                    messages, tools, prompt, llm=fallback_llm, tool_choice=tool_choice,
+                    messages, tools, prompt, llm=fallback_llm, limit=max_output_tokens, tool_choice=tool_choice,
                 )
             except Exception as retry_exc:
-                logger.error(
+                logger.warning(
                     "LangChainTransport.complete: retry with api_mode=%s also failed for "
                     "model=%s: %s — raising the ORIGINAL error",
                     mode, self._model, redact_error_for_log(str(retry_exc)),
@@ -828,7 +862,6 @@ class LangChainTransport(LLMTransport):
             StopReason.MAX_TOKENS if assistant_message.truncated
             else self._stop_reason_from(ai_message)
         )
-        self._log_turn_outcome(tools, ai_message, stop_reason)
         return ModelResponse(
             message=assistant_message,
             usage=token_usage_from_ai_message(ai_message, input_excludes_cached=self._input_excludes_cached),
@@ -842,11 +875,12 @@ class LangChainTransport(LLMTransport):
         output_schema: dict[str, Any],
         system: str | None = None,
         model: str | None = None,
+        max_output_tokens: int | None = None,
     ) -> StructuredResponse:
         lc_messages = self._to_langchain(messages, system)
         resolved_model = self._resolve_model_name(model)
 
-        parsed, raw = await self._invoke_structured(lc_messages, output_schema)
+        parsed, raw = await self._invoke_structured(lc_messages, output_schema, limit=max_output_tokens)
         usage = (
             token_usage_from_ai_message(raw, input_excludes_cached=self._input_excludes_cached)
             if isinstance(raw, AIMessage) else TokenUsage()
@@ -858,7 +892,7 @@ class LangChainTransport(LLMTransport):
         )
 
     async def _invoke_structured(
-        self, lc_messages: list, output_schema: dict[str, Any]
+        self, lc_messages: list, output_schema: dict[str, Any], *, limit: int | None = None,
     ) -> tuple[dict[str, Any] | None, Any]:
         """Try `with_structured_output()` with the raw JSON-schema dict
         first (supported by most modern LangChain chat model integrations
@@ -875,7 +909,7 @@ class LangChainTransport(LLMTransport):
         first_attempt_error: Exception | None = None
         first_raw: Any = None
         try:
-            structured_llm = self._llm.with_structured_output(output_schema, include_raw=True)
+            structured_llm = limited(self._llm, limit).with_structured_output(output_schema, include_raw=True)
             result = await structured_llm.ainvoke(lc_messages, config=self._langchain_config())
             parsed = result.get("parsed") if isinstance(result, dict) else None
             first_raw = result.get("raw") if isinstance(result, dict) else None
@@ -884,21 +918,18 @@ class LangChainTransport(LLMTransport):
             parsing_error = result.get("parsing_error") if isinstance(result, dict) else None
             logger.warning(
                 "LangChainTransport: raw-schema attempt returned parsed=None; "
-                "parsing_error=%s; raw=%s",
-                parsing_error, _truncate_raw_for_log(first_raw),
+                "parsing_error=%s; raw_chars=%d",
+                _error_type(parsing_error), _raw_chars(first_raw),
             )
         except Exception as exc:
             first_attempt_error = exc
-            logger.warning(
-                "LangChainTransport: raw-schema attempt raised %s: %s",
-                type(exc).__name__, redact_error_for_log(str(exc)),
-            )
+            logger.warning("LangChainTransport: raw-schema attempt raised %s", type(exc).__name__)
 
         second_raw: Any = None
         second_parsing_error: Exception | None = None
         try:
             args_model = output_schema_to_pydantic_model(output_schema)
-            structured_llm = self._llm.with_structured_output(args_model, include_raw=True)
+            structured_llm = limited(self._llm, limit).with_structured_output(args_model, include_raw=True)
             result = await structured_llm.ainvoke(lc_messages, config=self._langchain_config())
         except Exception as exc:
             raise self._wrap_error(exc, "complete_structured") from exc
@@ -911,8 +942,8 @@ class LangChainTransport(LLMTransport):
             return parsed, second_raw
         logger.warning(
             "LangChainTransport: Pydantic-model attempt also returned parsed=None; "
-            "parsing_error=%s; raw=%s",
-            second_parsing_error, _truncate_raw_for_log(second_raw),
+            "parsing_error=%s; raw_chars=%d",
+            _error_type(second_parsing_error), _raw_chars(second_raw),
         )
 
         best_raw = second_raw or first_raw
@@ -924,16 +955,16 @@ class LangChainTransport(LLMTransport):
             )
             return manual, best_raw
 
-        raw_preview = _truncate_raw_for_log(best_raw)
+        # Class names and a size only: parser errors and the raw response echo the completion.
         parts = [
             "LangChain structured output parsing failed for both raw-schema and "
             "Pydantic-model attempts",
         ]
         if first_attempt_error:
-            parts.append(f"first attempt error: {first_attempt_error}")
+            parts.append(f"first attempt error: {_error_type(first_attempt_error)}")
         if second_parsing_error:
-            parts.append(f"second attempt parsing_error: {second_parsing_error}")
-        parts.append(f"raw response: {raw_preview}")
+            parts.append(f"second attempt parsing_error: {_error_type(second_parsing_error)}")
+        parts.append(f"raw_chars={_raw_chars(best_raw)}")
         raise TransportError("; ".join(parts))
 
     async def stream(
@@ -945,12 +976,13 @@ class LangChainTransport(LLMTransport):
         thinking_budget: int | None = None,
         effort: str | None = None,
         system_blocks: list[str] | None = None,
+        max_output_tokens: int | None = None,
         *,
         tool_choice: ToolChoice | None = None,
     ) -> AsyncIterator[StreamEvent]:
         prompt = split_system_prompt(system, system_blocks)
         lc_messages, call_kwargs = self._request(messages, prompt)
-        lc_llm = self._bind_tools(tools, tool_choice=tool_choice)
+        lc_llm = self._bind_tools(tools, limit=max_output_tokens, tool_choice=tool_choice)
         relocate: bool | None = None
 
         chunks: list[AIMessage] = []
@@ -965,6 +997,9 @@ class LangChainTransport(LLMTransport):
         original_exc: Exception | None = None
         retried = False
         relocated_images = False
+        # One resend of a stream that broke before the caller saw anything, for a failure the retry wrapper would not
+        # send again (see below).
+        resent = False
         # Stop Generation (Phase 3b): set once the token fires mid-stream —
         # short-circuits the retry/fallback logic below (a cancelled call
         # is not a failure to retry) and overrides `stop_reason` after the
@@ -974,6 +1009,7 @@ class LangChainTransport(LLMTransport):
         while True:
             stream_iter: AsyncIterator[AIMessage] | None = None
             cancel_task: asyncio.Task[None] | None = None
+            next_chunk_task: asyncio.Task[AIMessage] | None = None
             try:
                 stream_iter = current_llm.astream(
                     lc_messages, config=self._langchain_config(), **call_kwargs,
@@ -986,7 +1022,7 @@ class LangChainTransport(LLMTransport):
                         {next_chunk_task} if cancel_task is None
                         else {next_chunk_task, cancel_task}
                     )
-                    await asyncio.wait(wait_set, return_when=asyncio.FIRST_COMPLETED)
+                    await wait_owned(wait_set, return_when=asyncio.FIRST_COMPLETED)
                     if self._cancellation_token is not None and self._cancellation_token.is_cancelled:
                         # `cancel_task` (racing `CancellationToken.wait()` against
                         # the next chunk) is what makes this fire even when the
@@ -1068,7 +1104,9 @@ class LangChainTransport(LLMTransport):
                 if not chunks and self._drop_cache_params(exc):
                     lc_messages, call_kwargs = self._request(messages, prompt, relocate=relocate)
                     try:
-                        current_llm = self._bind_tools(tools, llm=fallback_llm, tool_choice=tool_choice)
+                        current_llm = self._bind_tools(
+                            tools, llm=fallback_llm, limit=max_output_tokens, tool_choice=tool_choice,
+                        )
                     except Exception:
                         raise self._wrap_error(exc, "stream") from exc
                     continue
@@ -1079,13 +1117,30 @@ class LangChainTransport(LLMTransport):
                 # client already received, so `chunks` (and `retried`, to
                 # cap this to exactly one attempt) gate the retry.
                 if retried:
-                    logger.error(
+                    logger.warning(
                         "LangChainTransport.stream: retry (api_mode=%s, "
                         "relocated_images=%s) also failed for model=%s: %s — "
                         "raising the ORIGINAL error",
                         fallback_mode, relocated_images, self._model, redact_error_for_log(str(exc)),
                     )
                     raise self._wrap_error(original_exc, "stream") from original_exc
+                if not emitted and not resent:
+                    from app.agents.agent_loop.error_classification import (
+                        model_call_failure_kind,
+                    )
+
+                    dropped = self._wrap_error(exc, "stream")
+                    if not dropped.retryable and _model_busy(exc, "stream") and model_call_failure_kind(exc) is None:
+                        # The provider's stream broke before any text, for no reason the answer could name, or its
+                        # gateway timed out (524): nothing reached the caller, so send the call once more. A known
+                        # transient failure is left to the retry wrapper; busy local slots are not sent again.
+                        resent = True
+                        chunks.clear()
+                        logger.warning(
+                            "LangChainTransport.stream: model=%s stream failed before any output, sending it once "
+                            "more: %s", self._model, redact_error_for_log(str(exc)),
+                        )
+                        continue
                 if chunks:
                     # Still no INTERNAL retry once the provider has sent
                     # anything: `chunks` is not reset between attempts, so
@@ -1116,7 +1171,9 @@ class LangChainTransport(LLMTransport):
                 original_exc = exc
                 fallback_llm, fallback_mode = fallback
                 try:
-                    current_llm = self._bind_tools(tools, llm=fallback_llm, tool_choice=tool_choice)
+                    current_llm = self._bind_tools(
+                        tools, llm=fallback_llm, limit=max_output_tokens, tool_choice=tool_choice,
+                    )
                 except Exception:
                     # Same rationale as `complete()`'s identical guard: a
                     # bind failure on the fallback model must not replace
@@ -1137,6 +1194,15 @@ class LangChainTransport(LLMTransport):
                     cancel_task.cancel()
                     with contextlib.suppress(asyncio.CancelledError):
                         await cancel_task
+                if next_chunk_task is not None and not next_chunk_task.done():
+                    # The caller gave up on this stream (its stall watch, P4.9) while a read was
+                    # pending, and `aclose` cannot close an iterator that a task is still reading.
+                    # One cancel only (`wait_owned` may already have sent it): a second one reaching
+                    # the read's cleanup stops httpx from closing the provider connection (#5584).
+                    if not next_chunk_task.cancelling():
+                        next_chunk_task.cancel()
+                    with contextlib.suppress(BaseException):
+                        await asyncio.shield(next_chunk_task)
                 if stream_iter is not None:
                     # Explicit close, not left to GC: this is what actually
                     # stops the provider from continuing to generate/bill
@@ -1189,7 +1255,6 @@ class LangChainTransport(LLMTransport):
                 StopReason.MAX_TOKENS if assistant_message.truncated
                 else self._stop_reason_from(final_ai_message)
             )
-        self._log_turn_outcome(tools, final_ai_message, stop_reason)
         yield StreamCompleteEvent(
             response=ModelResponse(
                 message=assistant_message,

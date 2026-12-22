@@ -48,9 +48,8 @@ from fastapi import HTTPException
 from app.config.constants.arangodb import MimeTypes, OriginTypes, ProgressStatus
 from app.connectors.core.registry.filters import FilterCollection, FilterOperator
 from app.connectors.sources.microsoft.common.msgraph_client import RecordUpdate
+from app.ee.permission_sync.onedrive import GraphReadFailedError, _FolderWalk
 from app.connectors.sources.microsoft.onedrive.connector import (
-    GraphReadFailedError,
-    _FolderWalk,
     OneDriveConnector,
     OneDriveCredentials,
     OneDriveSubscriptionManager,
@@ -66,6 +65,7 @@ from app.models.entities import (
 from app.models.permission import EntityType, Permission, PermissionType
 from msgraph.generated.models.o_data_errors.main_error import MainError
 from msgraph.generated.models.o_data_errors.o_data_error import ODataError
+from tests.unit.connectors.sources.microsoft.source_accounts_stub import stub_source_accounts
 
 
 # ===========================================================================
@@ -82,6 +82,7 @@ def _make_mock_deps():
     logger = _make_mock_logger()
     data_entities_processor = MagicMock()
     data_entities_processor.org_id = "org-123"
+    data_entities_processor.skips_permission_writes = AsyncMock(return_value=False)
     data_entities_processor.on_new_app_users = AsyncMock()
     data_entities_processor.on_new_user_groups = AsyncMock()
     data_entities_processor.on_new_records = AsyncMock()
@@ -93,6 +94,7 @@ def _make_mock_deps():
     data_entities_processor.on_user_group_deleted = AsyncMock(return_value=True)
     data_entities_processor.on_user_group_member_removed = AsyncMock(return_value=True)
     data_entities_processor.get_all_active_users = AsyncMock(return_value=[])
+    data_entities_processor.get_app_user_links = AsyncMock(return_value=[])
     data_entities_processor.reindex_existing_records = AsyncMock()
     return logger, data_entities_processor
 
@@ -104,7 +106,7 @@ def _make_connector():
     cs = MagicMock()
     cs.get_config = AsyncMock()
     connector = OneDriveConnector(logger, dep, dsp, cs, "conn-onedrive-cov", "team", "test-user-id")
-    return connector
+    return stub_source_accounts(connector)
 
 
 def _make_drive_item(
@@ -1859,6 +1861,7 @@ class TestRunSyncCoverage:
         connector.msgraph_client.get_all_users = AsyncMock(return_value=[MagicMock()])
         connector._sync_user_groups = AsyncMock()
         connector._process_users_in_batches = AsyncMock()
+        connector._remove_deleted_drives = AsyncMock()
 
         with patch("app.connectors.sources.microsoft.onedrive.connector.load_connector_filters",
                     new_callable=AsyncMock, return_value=(MagicMock(), MagicMock())):
@@ -1883,6 +1886,7 @@ class TestRunIncrementalSync:
         connector.msgraph_client = MagicMock()
         connector.msgraph_client.get_all_users = AsyncMock(return_value=[MagicMock()])
         connector._process_users_in_batches = AsyncMock()
+        connector._remove_deleted_drives = AsyncMock()
 
         await connector.run_incremental_sync()
         connector._process_users_in_batches.assert_awaited_once()

@@ -104,6 +104,30 @@ describe('content importers: documents become rows', () => {
     expect(st.skipped).to.have.length(1)
   })
 
+  it('notification: visibleAt is carried to visible_at (a date or its ISO string), and a copy without one has none', async () => {
+    const { tx, writes } = capture()
+    const d = { _id: I, orgId: O, assignedTo: U, type: 'info', createdAt: T }
+    const later = '2026-02-03T04:05:06.000Z'
+    await importNotificationDocs(tx, [d, { ...d, visibleAt: later }, { ...d, visibleAt: new Date(later), updatedAt: T }])
+    const [plain, scheduled, asDate] = writes['platform.notifications']!
+    expect(plain!.visible_at).to.equal(null)
+    expect(scheduled).to.include({ visible_at: later, updated_at: later })
+    expect(asDate).to.include({ visible_at: later, updated_at: T })
+  })
+
+  it('notification mapping: visible_at is mapped, and a copy that lost it is a difference on that notification', () => {
+    const m = CONTENT_MAPPINGS.find((x) => x.collection === 'notifications')!
+    expect(m.fields.find((f) => f.col === 'visible_at')).to.deep.include({ path: 'visibleAt', type: 'date' })
+    const scheduled = (contentDocs().notifications ?? []).find((n) => (n as R).type === 'scheduled')!
+    const source = prepareSource(m, scheduled, new SourceReport())!
+    expect(compareDocs([source], [{ ...source }])).to.have.length(0)
+    const lost = { ...source } as R
+    delete lost.visibleAt
+    const diffs = compareDocs([source], [lost as never])
+    expect(diffs).to.have.length(1)
+    expect(diffs[0]!.detail.join(' ')).to.include('visibleAt')
+  })
+
   it('OAuth app: defaults, and the slug it is given or one made from the id', async () => {
     const { tx, writes } = capture()
     const d = { _id: I, orgId: O, createdBy: U, clientId: 'c', clientSecretEncrypted: 's', name: 'app', createdAt: T }
@@ -201,7 +225,7 @@ describe('content importers: documents become rows', () => {
     const held = capture((sql) => (sql.includes('outbox_held') ? [{ id: outboxIdOf(hexA), org_id: O, topic: 't', msg_key: 'other', ordering_key: 'global', value: 'v', created_at: T }] : []))
     err = undefined
     await importOutboxDocs(held.tx, [ev(hexB, 'b')]).catch((e: Error) => (err = e))
-    expect(err?.message).to.contain(hexB).and.to.contain('already holds')
+    expect((err as Error | undefined)?.message).to.contain(hexB).and.to.contain('already holds')
     const same = capture((sql) => (sql.includes('outbox_held') ? [{ id: outboxIdOf(hexA), org_id: O, topic: 't', msg_key: 'a', ordering_key: 'global', value: ev(hexA, 'a').value, created_at: '2026-01-02T03:04:05+00:00' }] : []))
     await importOutboxDocs(same.tx, [ev(hexA, 'a')])
     // an exact retry whose time has milliseconds: the table hands back a Date, the importer writes text

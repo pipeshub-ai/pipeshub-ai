@@ -15,21 +15,32 @@ from unittest.mock import AsyncMock, MagicMock
 
 import pytest
 
-from app.services.vector_db.models import ScrollResult
-
 from app.services.vector_db.collection_locator import VirtualRecordCollectionLocator
 from app.services.vector_db.const.const import (
     CONNECTOR_IDS_FIELD,
     RECORD_GROUP_IDS_FIELD,
 )
 from app.services.vector_db.membership import (
-    rewrite_or_delete_virtual_record,
+    rewrite_or_delete_virtual_record as _membership_rewrite,
+)
+from app.services.vector_db.membership import (
     sync_vector_membership,
 )
-from tests.support.vector_db import make_manifest_store
+from app.services.vector_db.models import ScrollResult
 from app.services.vector_db.strategies.per_connector_type import (
     PerConnectorTypeStrategy,
 )
+from tests.support.vector_db import make_manifest_store
+
+
+async def rewrite_or_delete_virtual_record(vector_db, locator, graph, vrid, logger, release_mapping=None):  # noqa: ANN201
+    """The release runs the way the pipeline wires it: the mapping row is dropped after the points."""
+
+    async def drop_row(ids):  # noqa: ANN202
+        await graph.delete_nodes(keys=ids, collection="virtualRecordToDocIdMapping")
+
+    return await _membership_rewrite(vector_db, locator, graph, vrid, logger, release_mapping or drop_row)
+
 
 pytestmark = [pytest.mark.asyncio, pytest.mark.usefixtures("bound_org")]
 
@@ -59,7 +70,7 @@ def _graph(records):
         return_value=[r["_key"] for r in records]
     )
     by_key = {r["_key"]: r for r in records}
-    gp.get_document = AsyncMock(side_effect=lambda key, _c: by_key.get(key))
+    gp.get_document = AsyncMock(side_effect=lambda key, _c, **_k: by_key.get(key))
     gp.get_edges_from_node = AsyncMock(return_value=[])
     gp.delete_nodes = AsyncMock()
     return gp
@@ -69,6 +80,7 @@ def _vdb():
     vdb = AsyncMock()
     vdb.filter_collection = AsyncMock(return_value={"vrid": "vr-1"})
     vdb.scroll = AsyncMock(return_value=ScrollResult(points=[], next_offset=None))
+    vdb.other_orgs_hold_virtual_record = AsyncMock(return_value=None)  # answered by the scroll
     return vdb
 
 
@@ -272,7 +284,7 @@ class TestStaleCollectionPurge:
             return ["rec-b"] if reads["n"] <= 2 else ["rec-a", "rec-b"]
 
         gp.get_records_by_virtual_record_id = AsyncMock(side_effect=_records)
-        gp.get_document = AsyncMock(side_effect=lambda key, _c: by_key.get(key))
+        gp.get_document = AsyncMock(side_effect=lambda key, _c, **_k: by_key.get(key))
         gp.get_edges_from_node = AsyncMock(return_value=[])
         gp.delete_nodes = AsyncMock()
         vdb = _vdb()
@@ -298,7 +310,7 @@ class TestStaleCollectionPurge:
         gp.get_records_by_virtual_record_id = AsyncMock(return_value=["rec-a", "rec-b"])
         # rec-a is live, but the graph cannot be read for it right now.
         gp.get_document = AsyncMock(
-            side_effect=lambda key, _c: slack if key == "rec-b" else None
+            side_effect=lambda key, _c, **_k: slack if key == "rec-b" else None
         )
         gp.get_edges_from_node = AsyncMock(return_value=[])
         gp.delete_nodes = AsyncMock()

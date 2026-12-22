@@ -81,7 +81,7 @@ class ConcreteTransactionStore(TransactionStore):
         return []
 
     async def get_records_by_status(
-        self, org_id, connector_id, status_filters, limit=None, offset=0, record_group_id=None, is_placeholder=None,
+        self, org_id, connector_id, status_filters, limit=None, record_group_id=None, is_placeholder=None,
         after_key=None, exclude_statuses=None, visibility=None,
     ):
         return []
@@ -131,7 +131,7 @@ class ConcreteTransactionStore(TransactionStore):
     async def reap_stale_external_app_relations(self, connector_id):
         return 0
 
-    async def get_users(self, org_id, active=True):
+    async def get_users(self, org_id, active=True, *, raise_on_error=False):
         return []
 
     async def get_user_groups(self, connector_id, org_id, *, raise_on_error=False):
@@ -164,13 +164,13 @@ class ConcreteTransactionStore(TransactionStore):
     async def batch_upsert_record_permissions(self, record_id, permissions):
         pass
 
-    async def batch_upsert_record_group_permissions(self, record_group_id, permissions, connector_id):
+    async def batch_upsert_record_group_permissions(self, record_group_id, permissions, connector_id, org_id):
         pass
 
     async def batch_upsert_user_groups(self, user_groups):
         pass
 
-    async def batch_upsert_app_users(self, users):
+    async def batch_upsert_app_users(self, users, org_id):
         pass
 
     async def batch_upsert_orgs(self, orgs):
@@ -206,7 +206,8 @@ class ConcreteTransactionStore(TransactionStore):
     async def delete_edge(self, from_id, from_collection, to_id, to_collection, collection):
         pass
 
-    async def delete_edges_by_relationship_types(self, from_id, from_collection, collection, relationship_types):
+    async def delete_edges_by_relationship_types(self, from_id, from_collection, collection, relationship_types, *,
+                                                 raise_on_error=False):
         return 0
 
     async def delete_parent_child_edge_to_record(self, record_id):
@@ -215,16 +216,22 @@ class ConcreteTransactionStore(TransactionStore):
     async def ensure_team_app_edge(self, connector_id: str, org_id: str) -> None:
         pass
 
-    async def upsert_authenticated_as(self, creator_key, source_user_key, connector_id, org_id) -> None:
+    async def upsert_authenticated_as(self, creator_key, source_user_key, connector_id, org_id, *, target_collection="users") -> None:
         pass
 
     async def remove_authenticated_as(self, connector_id) -> None:
         pass
 
+    async def set_directory_link(self, user_key, connector_id, email, org_id) -> None:
+        pass
+
     async def find_slack_burst_record_by_ts(self, connector_id, channel_id, ts):
         return None
 
-    async def get_user_by_user_id(self, user_id, *, raise_on_error=False) -> None:
+    async def get_slack_message_records_in_span(self, connector_id, external_group_id, start_ms, end_ms) -> list:
+        return []
+
+    async def get_user_by_user_id(self, user_id, *, raise_on_error=False, org_id=None) -> None:
         return None
 
     async def get_user_group_by_external_id(self, connector_id, external_id, *, raise_on_error=False):
@@ -233,7 +240,7 @@ class ConcreteTransactionStore(TransactionStore):
     async def get_app_role_by_external_id(self, connector_id, external_id, *, raise_on_error=False):
         return None
 
-    async def get_app_by_id(self, connector_id):
+    async def get_app_by_id(self, connector_id, *, raise_on_error=False) -> None:
         return None
 
     async def get_app_users(self, org_id, connector_id, *, raise_on_error=False):
@@ -256,6 +263,11 @@ class ConcreteTransactionStore(TransactionStore):
 
     async def delete_record_entity_relations(self, record_id, to_collection, origin) -> int:
         return 0
+
+    async def replace_record_entity_relations(
+        self, record_id, to_collections, origin, edges, *, keep_edge_types=(),
+    ) -> None:
+        pass
 
     async def get_record_by_weburl(self, weburl, org_id=None):
         return None

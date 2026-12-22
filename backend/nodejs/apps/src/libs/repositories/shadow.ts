@@ -11,10 +11,28 @@
  */
 import { Logger } from '../services/logger.service';
 import { jsonDiff } from './json-compare';
-import { docstoreMetrics } from './metrics';
+import { emitPlatformEvent } from '../platform-events';
 
 export const shadowEnabled = (): boolean =>
   (process.env.DOC_STORE ?? '').trim().toLowerCase() === 'shadow';
+
+/**
+ * Every list in a JSON answer in one order: objects by `_id`, values by themselves. For the group reads, whose types promise no
+ * order for the groups or their members, so an order that differs between the stores is not reported as a difference.
+ */
+function unordered(v: unknown): unknown {
+  const key = (x: unknown): string =>
+    String(x !== null && typeof x === 'object' && '_id' in x ? x._id : x);
+  const walk = (x: unknown): unknown =>
+    Array.isArray(x)
+      ? x
+          .map(walk)
+          .sort((a, b) => (key(a) < key(b) ? -1 : key(a) > key(b) ? 1 : 0))
+      : x !== null && typeof x === 'object'
+        ? Object.fromEntries(Object.entries(x).map(([k, y]) => [k, walk(y)]))
+        : x;
+  return v === undefined ? v : walk(JSON.parse(JSON.stringify(v)));
+}
 
 /**
  * The repository methods that only read, listed by name (a name prefix is not enough: `issueAccess` starts with "is" and writes).
@@ -24,21 +42,28 @@ export const shadowEnabled = (): boolean =>
 export const READ_METHODS: ReadonlySet<string> = new Set([
   'count',
   'countActiveAdmins',
+  'countLive',
   'countByProject',
   'countFor',
+  'countForOrg',
+  'countLive',
   'countLiveAccessForUser',
   'countMessages',
   'countSince',
   'countUsersByOrg',
   'counts',
+  'exists',
   'existsLiveEmail',
   'find',
+  'findAccessByHash',
   'findActiveByEmail',
   'findAgentRegistrationByAttemptHash',
   'findAgentRegistrationByClaimHash',
   'findAgentRegistrationById',
   'findAgentWithAccess',
+  'findAnswers',
   'findArchivable',
+  'findAttachmentCarriers',
   'findByClientId',
   'findById',
   'findCitations',
@@ -51,12 +76,18 @@ export const READ_METHODS: ReadonlySet<string> = new Set([
   'findForShare',
   'findForTurn',
   'findForUnshare',
+  'findGranted',
+  'findHarnessSession',
+  'findInOrg',
+  'findLatestQuestionBefore',
   'findIdsByContent',
+  'findLive',
   'findLiveAllowedScopes',
   'findLiveByClientId',
   'findLiveIdentity',
   'findMessage',
   'findOpen',
+  'findOpeningMessage',
   'findOwned',
   'findOwnedByInitiator',
   'findRefreshByHash',
@@ -89,6 +120,11 @@ export const READ_METHODS: ReadonlySet<string> = new Set([
   'getOnboardingStatus',
   'getRoleSnapshot',
   'getServiceAccount',
+  'groupsOfUser',
+  'findContentCandidates',
+  'findDetail',
+  'hasGrantRowsSince',
+  'liveSessionIdsOfProject',
   'hasRemovedAccount',
   'isAllowed',
   'list',
@@ -97,25 +133,57 @@ export const READ_METHODS: ReadonlySet<string> = new Set([
   'listAgentRegistrationsForUser',
   'listAgentSharedWithMe',
   'listAllLive',
+  'listIdsInOrg',
+  'listUserEmails',
+  'countOrgDocs',
+  'listEraseDue',
+  'listUndeactivated',
+  'getProgress',
+  'pageOlderThan',
+  'newestLiveIds',
+  'pageForRetention',
+  'listUndatedDeleted',
   'listArchivedAgentGroups',
+  'listConversations',
+  'listConversationUnion',
   'listArtifactMarkerContents',
   'listArtifactSets',
   'listAttachmentsAndCitedRecords',
   'listBranches',
+  'listDeletedSessions',
+  'listCarriedAttachments',
+  'listCitedRecordIds',
+  'listReadRecordIds',
+  'listRedactedRecordIds',
+  'listUnfinishedRedactions',
+  'redactionsSince',
+  'listPurgeable',
+  'listPurgeDue',
+  'listRevocationOwed',
+  'listSessionAttachmentRefs',
+  'listErasureRequests',
+  'listForOrg',
+  'listIdleSessions',
+  'listOwnedForHandover',
+  'listSessionIdsAfter',
+  'listForksOf',
   'listStaleBranches',
   'listByEmails',
   'listByFolders',
   'listByProject',
   'listByVirtualRecord',
   'listClientIdsActingAs',
-  'listClientIdsCreatedBy',
+  'listClientIdsActingAsCreator',
+  'listClientSecrets',
   'listDirectory',
   'listEnvelopes',
   'listEvents',
+  'listExpiredTemporary',
   'listFieldsByIds',
   'listFor',
   'listForApprover',
   'listForRelocate',
+  'listInOrg',
   'listLiveAccessForClientPage',
   'listLiveAccessForUser',
   'listLiveAuthConfigs',
@@ -126,37 +194,71 @@ export const READ_METHODS: ReadonlySet<string> = new Set([
   'listLiveMembershipsByEmail',
   'listLiveOrgs',
   'listMembersPage',
+  'listAnswerClosures',
+  'listMessageLabels',
   'listMessages',
+  'listMessagesOfRuns',
+  'listShareMarks',
   'listMessagesOfSessions',
   'listNamesByIds',
+  'listNamedActiveMembers',
   'listOwned',
   'listRemovedIdsByEmail',
+  'listRemovedSincePage',
   'listServiceAccounts',
+  'listSessionEndingPage',
   'listSessionEndingSince',
   'listSessions',
   'listSet',
+  'searchActiveMembers',
   'listSignInEligible',
   'listSummariesByIds',
+  'listTitles',
+  'listUserSessionsAfter',
   'listVisible',
   'listVisibleSummaries',
   'listWithGroups',
   'listWithLinkedKbForMember',
+  'memberIdsOfTypes',
   'pageByConnector',
+  'pageConnectorDocuments',
   'pageFlatEnvelopes',
+  'resolveAgentClaimOrg',
+  'pageOverVersioned',
+  'pageUnderPrefix',
   'resolveClient',
   'resolveCodeOrg',
+  'resolveDeviceOrg',
   'resolveRefresh',
   'resolveRefreshOrg',
   'resolveToken',
   'searchArchived',
   'stats',
+  'summariesForUsers',
 ]);
 /**
- * What of an answer is compared, per method, applied to BOTH answers before the diff. The write counters and tokens of a document
- * are store-local by design (and the copy lags), so only the row of `getWithFingerprintState` is compared.
+ * What of an answer is compared, per `repo.method` or per method, applied to BOTH answers before the diff. The write counters and
+ * tokens of a document are store-local by design (and the copy lags), so only the row of `getWithFingerprintState` is compared.
+ * PostgreSQL keys a credential by its account and keeps no Mongoose version (credential/types.ts), so those two are not compared.
  */
 export const COMPARE_VIEW: Record<string, (v: unknown) => unknown> = {
+  groupsOfUser: unordered,
+  memberIdsOfTypes: unordered,
+  summariesForUsers: unordered,
   getWithFingerprintState: (v) => (v as { row?: unknown } | null)?.row ?? null,
+  // Which org runs a grant: MongoDB needs none and always answers null, PostgreSQL names it, so the two answers are not comparable.
+  'identity-lookup.resolveCodeOrg': () => null,
+  'identity-lookup.resolveRefreshOrg': () => null,
+  'identity-lookup.resolveDeviceOrg': () => null,
+  'identity.find': (v) => {
+    if (v === null || typeof v !== 'object') return v;
+    const {
+      _id: _ignoredId,
+      __v: _ignoredVersion,
+      ...rest
+    } = v as Record<string, unknown>;
+    return rest;
+  },
 };
 export const isReadMethod = (name: string): boolean => READ_METHODS.has(name);
 
@@ -252,7 +354,7 @@ async function shadowRead(
   cfg: ShadowConfig,
 ): Promise<void> {
   const count = (result: string): void => {
-    docstoreMetrics.shadowReads.inc({ repo, result });
+    emitPlatformEvent('docstore.shadow_read.compared', { repo, result });
   };
   const onPg = async (): Promise<unknown> => {
     const impl = pg();
@@ -270,7 +372,10 @@ async function shadowRead(
       count('timeout');
       return;
     }
-    const view = COMPARE_VIEW[method] ?? ((v: unknown): unknown => v);
+    const view =
+      COMPARE_VIEW[`${repo}.${method}`] ??
+      COMPARE_VIEW[method] ??
+      ((v: unknown): unknown => v);
     let diffs = jsonDiff(view(left), view(right));
     if (diffs.length > 0 && !args.some(isTx)) {
       // the copy may be a moment behind: look again, on both sides, before calling it a difference

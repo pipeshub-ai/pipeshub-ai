@@ -6,6 +6,7 @@ import { useTranslation } from 'react-i18next';
 import { MaterialIcon } from '@/app/components/ui/MaterialIcon';
 import { LoadingButton } from '@/app/components/ui/loading-button';
 import { ProjectApi } from '@/chat/project-api';
+import { getUserFacingErrorMessage } from '@/lib/api/api-error';
 import type { ProjectDetail } from '@/chat/project-types';
 import {
   CharCount,
@@ -19,13 +20,6 @@ export interface CreateProjectDialogProps {
   open: boolean;
   onOpenChange: (open: boolean) => void;
   onCreated: (project: ProjectDetail) => void;
-}
-
-function extractApiError(e: unknown, fallback: string): string {
-  const detail = (e as { response?: { data?: { message?: string } } })?.response?.data?.message;
-  if (typeof detail === 'string' && detail.trim()) return detail.trim();
-  if (e instanceof Error && e.message) return e.message;
-  return fallback;
 }
 
 export function CreateProjectDialog({ open, onOpenChange, onCreated }: CreateProjectDialogProps) {
@@ -86,7 +80,8 @@ export function CreateProjectDialog({ open, onOpenChange, onCreated }: CreatePro
       onCreated(project);
       onOpenChange(false);
     } catch (e: unknown) {
-      setError(extractApiError(e, t('chat.projects.createDialog.title')));
+      // `apiClient` rejects with a ProcessedError (its `message` is the server's reason), not an axios error.
+      setError(getUserFacingErrorMessage(e, t('chat.projects.createDialog.createFailed')));
       createRef.current = false;
     } finally {
       setCreating(false);
@@ -125,51 +120,53 @@ export function CreateProjectDialog({ open, onOpenChange, onCreated }: CreatePro
             </Text>
           </Flex>
 
-          <LabeledField
-            id={nameId}
-            label={t('chat.projects.createDialog.nameLabel')}
-            error={nameError ? t('chat.projects.createDialog.nameRequired') : null}
-            errorId={nameErrorId}
-            counter={<CharCount id={nameCountId} length={name.length} max={PROJECT_NAME_MAX} />}
-          >
-            <TextField.Root
+          <Flex data-tour="project-form" direction="column" gap="4">
+            <LabeledField
               id={nameId}
-              placeholder={t('chat.projects.createDialog.namePlaceholder')}
-              value={name}
-              onChange={(e) => {
-                setName(e.target.value);
-                if (nameError) setNameError(false);
-                if (error) setError(null);
-              }}
-              disabled={creating}
-              autoFocus
-              required
-              maxLength={PROJECT_NAME_MAX}
-              aria-invalid={nameError || undefined}
-              aria-describedby={`${nameErrorId} ${nameCountId}`}
-              onKeyDown={(e) => {
-                if (e.key === 'Enter' && !e.shiftKey) void handleCreate();
-              }}
-              style={nameError ? { outline: '2px solid var(--red-8)' } : {}}
-            />
-          </LabeledField>
+              label={t('chat.projects.createDialog.nameLabel')}
+              error={nameError ? t('chat.projects.createDialog.nameRequired') : null}
+              errorId={nameErrorId}
+              counter={<CharCount id={nameCountId} length={name.length} max={PROJECT_NAME_MAX} />}
+            >
+              <TextField.Root
+                id={nameId}
+                placeholder={t('chat.projects.createDialog.namePlaceholder')}
+                value={name}
+                onChange={(e) => {
+                  setName(e.target.value);
+                  if (nameError) setNameError(false);
+                  if (error) setError(null);
+                }}
+                disabled={creating}
+                autoFocus
+                required
+                maxLength={PROJECT_NAME_MAX}
+                aria-invalid={nameError || undefined}
+                aria-describedby={`${nameErrorId} ${nameCountId}`}
+                onKeyDown={(e) => {
+                  if (e.key === 'Enter' && !e.shiftKey) void handleCreate();
+                }}
+                style={nameError ? { outline: '2px solid var(--red-8)' } : {}}
+              />
+            </LabeledField>
 
-          <LabeledField
-            id={descriptionId}
-            label={t('chat.projects.createDialog.descriptionLabel')}
-            counter={<CharCount id={descriptionCountId} length={description.length} max={PROJECT_DESCRIPTION_MAX} />}
-          >
-            <TextArea
+            <LabeledField
               id={descriptionId}
-              placeholder={t('chat.projects.createDialog.descriptionPlaceholder')}
-              value={description}
-              onChange={(e) => setDescription(e.target.value)}
-              disabled={creating}
-              rows={2}
-              maxLength={PROJECT_DESCRIPTION_MAX}
-              aria-describedby={descriptionCountId}
-            />
-          </LabeledField>
+              label={t('chat.projects.createDialog.descriptionLabel')}
+              counter={<CharCount id={descriptionCountId} length={description.length} max={PROJECT_DESCRIPTION_MAX} />}
+            >
+              <TextArea
+                id={descriptionId}
+                placeholder={t('chat.projects.createDialog.descriptionPlaceholder')}
+                value={description}
+                onChange={(e) => setDescription(e.target.value)}
+                disabled={creating}
+                rows={2}
+                maxLength={PROJECT_DESCRIPTION_MAX}
+                aria-describedby={descriptionCountId}
+              />
+            </LabeledField>
+          </Flex>
 
           <LabeledField
             id={instructionsId}

@@ -11,6 +11,7 @@ import {
 } from '../types/oauth.types';
 import { AppConfig } from '../../tokens_manager/config/config';
 import { getUserRepository } from '../../../libs/repositories/user';
+import type { UserDto } from '../../../libs/repositories/user';
 import {
   OAuthRequest,
   buildWwwAuthenticateHeader,
@@ -22,8 +23,18 @@ import {
   JWT_BEARER_GRANT,
 } from '../constants/agent-auth.constants';
 import { AgentMcpScopes, mcpDiscoveryScopes } from '../config/scopes.config';
-import { cimdEnabled } from '../services/client_metadata_document';
+import {
+  CLIENT_ASSERTION_ALGORITHMS,
+  cimdEnabled,
+} from '../services/client_metadata_document';
 import { renderAuthMd } from '../utils/auth-md';
+import {
+  answerOAuthServerFailure,
+  logOAuthRefusal,
+} from '../utils/oauth-failure';
+import { Logger } from '../../../libs/services/logger.service';
+
+const logger = Logger.getInstance({ service: 'OAuth Provider' });
 
 /**
  * OpenID Connect Provider Controller
@@ -62,31 +73,62 @@ export class OIDCProviderController {
     // OAuth data is attached by OAuthAuthMiddleware
     const { oauth } = req;
     const scopes = oauth!.scopes;
-    const userId = oauth!.payload.userId;
+    const { userId, orgId } = oauth!.payload;
 
-    // Get user info
-    const user = await getUserRepository().getAnyById(userId);
-    if (!user) {
+    // Read as the token's org (the middleware binds it); a token naming none answers no one.
+    // Only a live, enabled account answers, as on the rest of the API: removing an account revokes
+    // its tokens, but a code exchange already under way can still mint one after the sweep, and
+    // disabling an account leaves the tokens it holds in place. The account must be in the token's org.
+    // A failed read is our failure, answered as the bearer check on this route answers one (503, retry):
+    // a 401 would tell the client to drop a token that may be fine, and Express 4 would leave a rejection unanswered.
+    let user: UserDto | null;
+    try {
+      user = orgId ? await getUserRepository().getLiveById(userId) : null;
+    } catch (error) {
+      answerOAuthServerFailure(logger, res, error, 503);
+      return;
+    }
+    const refusal =
+      !user || user.orgId !== orgId
+        ? 'User not found'
+        : user.isDisabled
+          ? 'This account is disabled'
+          : undefined;
+    if (!user || refusal !== undefined) {
+      logOAuthRefusal(logger, 'invalid_token');
       res.setHeader(
         'WWW-Authenticate',
-        buildWwwAuthenticateHeader('invalid_token', 'User not found'),
+        buildWwwAuthenticateHeader('invalid_token', refusal),
       );
       res.status(401).json({
         error: 'invalid_token',
-        error_description: 'User not found',
+        error_description: refusal,
       });
       return;
     }
 
+    // OIDC Core 5.3.2 requires `sub`; clients such as ChatGPT key the connected account on it.
+    // `user_id` stays for the clients that read it since it replaced `sub` (#1509).
     const userInfo: Record<string, unknown> = {
+      sub: user._id,
       user_id: user._id,
     };
 
     // Add claims based on scopes
     if (scopes.includes('profile')) {
-      userInfo.name = `${user.firstName || ''} ${user.lastName || ''}`.trim();
-      userInfo.given_name = user.firstName;
-      userInfo.family_name = user.lastName;
+      // Sign-up stores only fullName; it is not split into given/family names
+      // because a split guess is wrong for many names.
+      const givenName = user.firstName ?? '';
+      const familyName = user.lastName ?? '';
+      const joinedName = `${givenName} ${familyName}`.trim();
+      userInfo.name =
+        joinedName !== '' ? joinedName : (user.fullName ?? '').trim();
+      if (givenName !== '') {
+        userInfo.given_name = givenName;
+      }
+      if (familyName !== '') {
+        userInfo.family_name = familyName;
+      }
       const userDoc = user as unknown as { updatedAt?: Date };
       if (userDoc.updatedAt) {
         userInfo.updated_at = Math.floor(userDoc.updatedAt.getTime() / 1000);
@@ -115,7 +157,7 @@ export class OIDCProviderController {
   ): Promise<void> {
     const backendUrl = this.appConfig.oauthIssuer;
     const baseUrl = `${backendUrl}/api/v1/oauth2`;
-    const dcrEnabled = process.env.PIPESHUB_ENABLE_DCR === 'true';
+    const dcrEnabled = process.env.PIPESHUB_ENABLE_DCR !== 'false';
     const deviceEnabled = process.env.PIPESHUB_ENABLE_DEVICE_GRANT !== 'false';
     const deviceClientId = deviceEnabled
       ? await this.firstPartyDeviceAppService.getOrCreate()
@@ -174,12 +216,33 @@ export class OIDCProviderController {
         'none',
         'client_secret_basic',
         'client_secret_post',
+        // Only metadata document clients can use it: registration takes none or a secret.
+        ...(cimdEnabled() ? ['private_key_jwt'] : []),
+      ],
+      ...(cimdEnabled()
+        ? {
+            token_endpoint_auth_signing_alg_values_supported: [
+              ...CLIENT_ASSERTION_ALGORITHMS,
+            ],
+          }
+        : {}),
+      // A public client revokes or introspects with its client_id alone.
+      revocation_endpoint_auth_methods_supported: [
+        'none',
+        'client_secret_basic',
+        'client_secret_post',
+      ],
+      introspection_endpoint_auth_methods_supported: [
+        'none',
+        'client_secret_basic',
+        'client_secret_post',
       ],
       subject_types_supported: ['public'],
       id_token_signing_alg_values_supported: [
         this.oauthTokenService.getAlgorithm(),
       ],
       claims_supported: [
+        'sub',
         'user_id',
         'iss',
         'aud',
@@ -214,13 +277,16 @@ export class OIDCProviderController {
       const deviceEnabled =
         process.env.PIPESHUB_ENABLE_DEVICE_GRANT !== 'false';
       const offered = new Set(this.appConfig.mcpScopes);
+      const deviceClientId = deviceEnabled
+        ? await this.firstPartyDeviceAppService.getOrCreate()
+        : null;
       res.type('text/markdown; charset=utf-8').send(
         renderAuthMd({
           origin,
-          deviceClientId: deviceEnabled
-            ? await this.firstPartyDeviceAppService.getOrCreate()
-            : null,
-          dcrEnabled: process.env.PIPESHUB_ENABLE_DCR === 'true',
+          deviceClientId,
+          dcrEnabled: process.env.PIPESHUB_ENABLE_DCR !== 'false',
+          // Same condition as the agent_auth block in discovery.
+          agentSignup: agentAuthEnabled() && deviceClientId !== null,
           agentScopes: AgentMcpScopes.filter((s) => offered.has(s)),
           // The device app's preset adds offline_access where MCP_SCOPES allows it.
           deviceRefreshes: deviceEnabled && offered.has('offline_access'),

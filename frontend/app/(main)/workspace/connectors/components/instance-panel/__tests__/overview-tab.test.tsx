@@ -2,10 +2,23 @@ import React from 'react';
 import { describe, it, expect, vi, afterEach, beforeEach } from 'vitest';
 import { screen, fireEvent, cleanup, waitFor } from '@testing-library/react';
 import '@/lib/__tests__/test-i18n';
+import { AxiosError, type InternalAxiosRequestConfig } from 'axios';
+import { processError } from '@/lib/api/api-error';
+import { i18n } from '@/lib/i18n';
+
+// These tests are about other behaviour; group permissions grant everything.
+vi.mock('@/config', async (importOriginal) => ({
+  ...(await importOriginal<typeof import('@/config')>()),
+  useUserPermission: () => true,
+}));
 
 const reindexConnector = vi.fn();
+const getUserAccessRoster = vi.fn();
 vi.mock('../../../api', () => ({
-  ConnectorsApi: { reindexConnector: (...args: unknown[]) => reindexConnector(...args) },
+  ConnectorsApi: {
+    reindexConnector: (...args: unknown[]) => reindexConnector(...args),
+    getUserAccessRoster: (...args: unknown[]) => getUserAccessRoster(...args),
+  },
 }));
 const fetchInstanceStats = vi.fn();
 vi.mock('../../../utils/fetch-instance-stats', () => ({
@@ -21,14 +34,17 @@ vi.mock('@/app/components/ui/MaterialIcon', () => ({ MaterialIcon: () => null })
 
 import { OverviewTab } from '../overview-tab';
 import { useConnectorsStore } from '../../../store';
-import type { ConnectorStatsResponse } from '../../../types';
+import type { ConnectorConfig, ConnectorStatsResponse } from '../../../types';
 import {
   installDomShims,
   renderInTheme,
   makeInstance,
   toasts,
   clearToasts,
+  signInAs,
+  signOut,
 } from '../../../__tests__/fixtures';
+
 
 function stats(indexingStatus: Record<string, number>, total?: number): ConnectorStatsResponse['data'] {
   return {
@@ -53,6 +69,7 @@ beforeEach(() => {
   useConnectorsStore.getState().reset();
   clearToasts();
   reindexConnector.mockReset().mockResolvedValue({});
+  getUserAccessRoster.mockReset().mockResolvedValue({ people: [], total: 0, counts: {}, membersUpdatedAt: null });
   fetchInstanceStats.mockReset().mockResolvedValue(undefined);
   runConnectorResync.mockReset().mockResolvedValue({ kind: 'backend' });
   routerPush.mockReset();
@@ -179,7 +196,8 @@ describe('OverviewTab: actions', () => {
 
   it('hides the entity extraction retry when no record failed it', () => {
     const noFailedEntities = stats({ COMPLETED: 5 });
-    noFailedEntities.stats.extractionStatus = { COMPLETED: 5 };
+    noFailedEntities.stats.extractionStatus = { COMPLETED: 5 };
+
 
     noFailedEntities.stats.entitiesStatus = { COMPLETED: 5, FAILED: 0 };
     renderInTheme(<OverviewTab instance={makeInstance({ isActive: true })} stats={noFailedEntities} />);
@@ -196,7 +214,8 @@ describe('OverviewTab: actions', () => {
 
   it('retries failed entity extraction and refreshes the numbers', async () => {
     const withFailedEntities = stats({ COMPLETED: 5 });
-    withFailedEntities.stats.extractionStatus = { COMPLETED: 5 };
+    withFailedEntities.stats.extractionStatus = { COMPLETED: 5 };
+
 
     withFailedEntities.stats.entitiesStatus = { COMPLETED: 1, FAILED: 4 };
     renderInTheme(<OverviewTab instance={makeInstance({ isActive: true })} stats={withFailedEntities} />);
@@ -212,7 +231,8 @@ describe('OverviewTab: actions', () => {
   it('does not call a queued entity extraction retry failed when only the stats refresh fails', async () => {
     fetchInstanceStats.mockRejectedValue(new Error('stats down'));
     const withFailedEntities = stats({ COMPLETED: 5 });
-    withFailedEntities.stats.extractionStatus = { COMPLETED: 5 };
+    withFailedEntities.stats.extractionStatus = { COMPLETED: 5 };
+
 
     withFailedEntities.stats.entitiesStatus = { FAILED: 4 };
     renderInTheme(<OverviewTab instance={makeInstance({ isActive: true })} stats={withFailedEntities} />);
@@ -248,7 +268,8 @@ describe('OverviewTab: actions', () => {
   it('reports a failed entity extraction retry', async () => {
     reindexConnector.mockRejectedValue(new Error('nope'));
     const withFailedEntities = stats({ COMPLETED: 5 });
-    withFailedEntities.stats.extractionStatus = { COMPLETED: 5 };
+    withFailedEntities.stats.extractionStatus = { COMPLETED: 5 };
+
 
     withFailedEntities.stats.entitiesStatus = { FAILED: 4 };
     renderInTheme(<OverviewTab instance={makeInstance({ isActive: true })} stats={withFailedEntities} />);
@@ -292,8 +313,19 @@ describe('OverviewTab: actions', () => {
     await waitFor(() => expect(toastTitles()).toContain('Sync started'));
   });
 
-  it('explains a failed sync start with the reason it was given', async () => {
-    runConnectorResync.mockRejectedValue(new Error('A sync is already running for this connector.'));
+  it("explains a failed sync start with the server's reason", async () => {
+    // What the API client rejects with when the server refuses the sync.
+    runConnectorResync.mockRejectedValue(
+      processError(
+        new AxiosError('Request failed with status code 409', 'ERR_BAD_REQUEST', undefined, undefined, {
+          status: 409,
+          statusText: 'Conflict',
+          headers: {},
+          config: {} as InternalAxiosRequestConfig,
+          data: { error: { code: 'HTTP_CONFLICT', message: 'A sync is already running for this connector.' } },
+        })
+      )
+    );
     renderInTheme(<OverviewTab instance={makeInstance({ isActive: true })} stats={stats({ COMPLETED: 1 })} />);
 
     fireEvent.click(screen.getByRole('button', { name: /Sync now/ }));
@@ -301,6 +333,18 @@ describe('OverviewTab: actions', () => {
     await waitFor(() => expect(toastTitles()).toContain('Failed to start sync'));
     expect(toasts().find((t) => t.title === 'Failed to start sync')?.description).toBe(
       'A sync is already running for this connector.'
+    );
+  });
+
+  it("does not show a failure's technical text when no server gave a reason", async () => {
+    runConnectorResync.mockRejectedValue(new Error('Cannot read properties of undefined (reading "status")'));
+    renderInTheme(<OverviewTab instance={makeInstance({ isActive: true })} stats={stats({ COMPLETED: 1 })} />);
+
+    fireEvent.click(screen.getByRole('button', { name: /Sync now/ }));
+
+    await waitFor(() => expect(toastTitles()).toContain('Failed to start sync'));
+    expect(toasts().find((t) => t.title === 'Failed to start sync')?.description).toBe(
+      i18n.t('errorToast.somethingWentWrongDescription')
     );
   });
 
@@ -336,5 +380,60 @@ describe('OverviewTab: actions', () => {
     expect(s.isPanelOpen).toBe(true);
     expect(s.panelConnectorId).toBe(instance._key);
     expect(s.panelActiveTab).toBe('authenticate');
+  });
+
+  it('offers the access check to an admin only', () => {
+    signInAs('member');
+    const { unmount } = renderInTheme(<OverviewTab instance={makeInstance({ isActive: true })} stats={stats({ COMPLETED: 1 })} />);
+    expect(screen.queryByRole('button', { name: "Check someone's access" })).toBeNull();
+    unmount();
+
+    signInAs('admin');
+    renderInTheme(<OverviewTab instance={makeInstance({ isActive: true })} stats={stats({ COMPLETED: 1 })} />);
+    expect(screen.getByRole('button', { name: "Check someone's access" })).toBeTruthy();
+    signOut();
+  });
+});
+
+describe('OverviewTab: connected users', () => {
+  const withSync = (sync: Record<string, unknown>): ConnectorConfig =>
+    ({ config: { auth: {}, sync, filters: {} } }) as unknown as ConnectorConfig;
+
+  afterEach(() => signOut());
+
+  it('does not ask for the roster of a team connector in workspace mode, or before its settings are read', async () => {
+    signInAs('admin');
+    const { unmount } = renderInTheme(
+      <OverviewTab instance={makeInstance({ isActive: true, type: 'SMB' })} stats={stats({ COMPLETED: 1 })} connectorConfig={withSync({})} />
+    );
+    unmount();
+    renderInTheme(<OverviewTab instance={makeInstance({ isActive: true })} stats={stats({ COMPLETED: 1 })} />);
+    await screen.findByRole('button', { name: "Check someone's access" });
+    expect(getUserAccessRoster).not.toHaveBeenCalled();
+  });
+
+  it('does not ask for the roster of a personal connector in per-user mode', async () => {
+    signInAs('admin');
+    renderInTheme(
+      <OverviewTab
+        instance={makeInstance({ isActive: true, scope: 'personal' })}
+        stats={stats({ COMPLETED: 1 })}
+        connectorConfig={withSync({ customValues: { accessMode: 'per_user' } })}
+      />
+    );
+    await screen.findByRole('button', { name: "Check someone's access" });
+    expect(getUserAccessRoster).not.toHaveBeenCalled();
+  });
+
+  it('reads the roster of a team connector in per-user mode', async () => {
+    signInAs('admin');
+    renderInTheme(
+      <OverviewTab
+        instance={makeInstance({ isActive: true, type: 'Notion' })}
+        stats={stats({ COMPLETED: 1 })}
+        connectorConfig={withSync({ customValues: { accessMode: 'per_user' } })}
+      />
+    );
+    await waitFor(() => expect(getUserAccessRoster).toHaveBeenCalledWith('conn-1', { limit: 1 }));
   });
 });

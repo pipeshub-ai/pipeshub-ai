@@ -28,9 +28,10 @@ import {
   mapPgError,
 } from './errors';
 import { kyselyOn } from './kysely';
+import { Logger } from '../services/logger.service';
 import { TAG_RE, lintSql } from './lint';
 import { LockKey, lockKeyArgs } from './lock-keys';
-import { metrics } from './metrics';
+import { emitPlatformEvent } from '../platform-events';
 
 export type Isolation = 'read_committed' | 'repeatable_read' | 'serializable';
 export type Pooler =
@@ -52,6 +53,10 @@ export interface PgClient {
 /** The slice of `pg.Pool` the runtime uses. */
 export interface PgPool {
   connect(): Promise<PgClient>;
+  /** node-postgres' own counts, when the pool has them: open, open and unused, callers waiting. */
+  totalCount?: number;
+  idleCount?: number;
+  waitingCount?: number;
 }
 
 export interface UowOptions {
@@ -77,6 +82,9 @@ export interface PgRuntimeConfig {
   pool: PgPool;
   /** Only processes that run jobs have one. */
   jobsPool?: PgPool;
+  /** The import login's pool, where a process holds it beside the jobs login's (a test stack); `service: 'import'` units
+   * run on it. Absent, they run on `jobsPool` (the copy's own process, whose jobs pool is the import login). */
+  importPool?: PgPool;
   defaultService: string;
   pooler?: Pooler;
   /** Write units call `fn(epoch)` in the prologue. `fn` is a schema-qualified function name. */
@@ -138,17 +146,21 @@ const BEGIN: Record<Isolation, string> = {
  * One statement, one round trip. `pre` reads the role before the switch (the guard); the LATERAL is correlated
  * to it so it runs after. The fence column is selected so the planner cannot drop the call.
  * The login needs USAGE/EXECUTE on the fence function, because the statement is checked before the role switch.
+ * JIT is off in every unit: its statements read rows by key, and a key list's estimate passes jit_above_cost at a few thousand keys,
+ * where compiling costs 100-400 ms for a read of a few ms. Set here, it holds on any server (a managed one's configuration is not ours).
  */
 function prologueSql(fence: string | undefined): string {
-  return `WITH pre AS MATERIALIZED (SELECT current_setting('role') AS r)
+  // The fence reads the unit's org from app.org_id, which `pre` sets: `s` reads pre.org, so it runs after the materialized `pre`
+  // (an order given by that dependency, not by the order of expressions in one select list, which PostgreSQL does not define).
+  return `WITH pre AS MATERIALIZED (SELECT current_setting('role') AS r, set_config('app.org_id', $2, true) AS org)
 SELECT pre.r, s.fence, s.ts FROM pre, LATERAL (
-  SELECT set_config('role', $1, true), set_config('app.org_id', $2, true), set_config('app.request_id', $3, true),
+  SELECT set_config('role', $1, true), set_config('app.request_id', $3, true),
          set_config('app.user_id', $4, true), set_config('statement_timeout', $5, true),
          set_config('lock_timeout', $6, true), set_config('plan_cache_mode', $7, true),
-         set_config('work_mem', $8, true),
+         set_config('work_mem', $8, true), set_config('jit', 'off', true),
          now()::text AS ts,
          ${fence ? `CASE WHEN $9::boolean THEN ${fence}($10::int) END` : 'NULL::int'} AS fence
-  WHERE pre.r IS NOT NULL) s`;
+  WHERE pre.r IS NOT NULL AND pre.org IS NOT NULL) s`;
 }
 
 interface Binding {
@@ -170,6 +182,8 @@ class Attempt {
 
 export class Tx {
   private active = true;
+  /** @internal run by the runtime after COMMIT, outside the unit; dropped when the attempt rolls back */
+  readonly committedHooks: Array<() => void | Promise<void>> = [];
   constructor(
     private readonly client: PgClient,
     private readonly run: Attempt,
@@ -189,6 +203,15 @@ export class Tx {
   }
 
   /**
+   * Run `fn` once this unit has committed, after its connection is released; never if it rolls back, nor for an
+   * attempt that a retry replaces. An async `fn` is awaited before the unit returns, so what it records is in place
+   * when the caller answers. A throw or rejection is logged, not raised.
+   */
+  afterCommit(fn: () => void | Promise<void>): void {
+    this.committedHooks.push(fn);
+  }
+
+  /**
    * Run `fn` so that a failure inside it can be caught without aborting the transaction (a duplicate key that is
    * handled, a timeout on one optional statement). Rolls back to the savepoint and rethrows when `fn` throws.
    */
@@ -196,11 +219,14 @@ export class Tx {
     if (!/^[a-z_][a-z0-9_]{0,40}$/.test(name))
       throw new UowUsageError(`bad savepoint name '${name}'`);
     await this.exec({ text: `SAVEPOINT ${name}` });
+    const hooks = this.committedHooks.length;
     try {
       const out = await fn();
       await this.exec({ text: `RELEASE SAVEPOINT ${name}` });
       return out;
     } catch (e) {
+      // what the rolled-back work announced did not happen
+      this.committedHooks.length = hooks;
       try {
         await this.exec({ text: `ROLLBACK TO SAVEPOINT ${name}` });
         await this.exec({ text: `RELEASE SAVEPOINT ${name}` });
@@ -323,11 +349,18 @@ export class PgRuntime {
     // `service: 'import'` is the one-off copy of an existing install: a login of its own, on this pool
     const service = opts.service === 'import' ? 'import' : 'jobs';
     const b = this.binding(service, ctx.orgId ?? '', ctx);
-    return this.retrying(this.cfg.jobsPool, b, { ...opts, service }, fn);
+    const pool =
+      service === 'import'
+        ? (this.cfg.importPool ?? this.cfg.jobsPool)
+        : this.cfg.jobsPool;
+    return this.retrying(pool, b, { ...opts, service }, fn);
   }
 
   private countMissing(e: unknown): never {
-    if (e instanceof MissingOrgContext) metrics.orgContextMissing.inc();
+    if (e instanceof MissingOrgContext)
+      emitPlatformEvent('db.unit_of_work.refused', {
+        reason: 'org_context_missing',
+      });
     throw e;
   }
 
@@ -377,10 +410,11 @@ export class PgRuntime {
       const run = new Attempt();
       try {
         const out = await this.attempt(pool, b, opts, run, fn);
-        metrics.uow.observe(
-          { service, outcome: 'commit' },
-          secondsSince(started),
-        );
+        emitPlatformEvent('db.unit_of_work.completed', {
+          service,
+          outcome: 'commit',
+          durationSeconds: secondsSince(started),
+        });
         return out;
       } catch (e) {
         const lostEarly =
@@ -391,17 +425,20 @@ export class PgRuntime {
         if (isRetryable(e) && retries < MAX_RETRIES) {
           const code = (e as SerializationFailure | DeadlockDetected)
             .sqlstate as string;
-          metrics.retries.inc({ code });
+          emitPlatformEvent('db.unit_of_work.retried', { cause: code });
           await this.sleep(backoff(retries++));
         } else if (lostEarly && connRetries < 1) {
           connRetries++;
-          metrics.retries.inc({ code: 'connection' });
+          emitPlatformEvent('db.unit_of_work.retried', {
+            cause: 'connection',
+          });
           await this.sleep(backoff(0));
         } else {
-          metrics.uow.observe(
-            { service, outcome: outcomeOf(e) },
-            secondsSince(started),
-          );
+          emitPlatformEvent('db.unit_of_work.completed', {
+            service,
+            outcome: outcomeOf(e),
+            durationSeconds: secondsSince(started),
+          });
           throw e;
         }
       }
@@ -422,9 +459,19 @@ export class PgRuntime {
     } catch (e) {
       throw mapPgError(e);
     }
-    metrics.poolWait.observe({}, secondsSince(waited));
+    emitPlatformEvent('db.connection.acquired', {
+      waitSeconds: secondsSince(waited),
+    });
+    if (pool.totalCount !== undefined) {
+      emitPlatformEvent('db.pool.sampled', {
+        total: pool.totalCount,
+        idle: pool.idleCount ?? 0,
+        waiting: pool.waitingCount ?? 0,
+      });
+    }
     let destroy = false;
     let tx: Tx | undefined;
+    let out: T;
     // The pool detaches its own handler while a client is checked out; a connection killed between two statements
     // would otherwise be an uncaught 'error' event. The next statement reports the loss.
     const onClientError = (): void => {
@@ -447,7 +494,7 @@ export class PgRuntime {
         run.startedAt = row?.ts;
         if (leaked !== 'none') {
           destroy = true;
-          metrics.roleLeak.inc();
+          emitPlatformEvent('db.connection.session_role_leaked');
           throw new SessionRoleLeak(String(leaked));
         }
         if (opts.lineage) {
@@ -468,13 +515,12 @@ export class PgRuntime {
         b.requestId,
       );
       const unit = tx;
-      const out = await unitStorage.run(unit, () => fn(unit));
+      out = await unitStorage.run(unit, () => fn(unit));
       if (opts.write) await this.confirmStillOpen(client, run);
       run.commitSent = true;
       const done = await client.query({ text: 'COMMIT' });
       // COMMIT of an aborted transaction answers ROLLBACK without an error: the writes are gone
       if (done.command === 'ROLLBACK') throw new FailedTransaction();
-      return out;
     } catch (e) {
       const mapped = mapPgError(e, run.commitSent);
       if (mapped instanceof ConnectionLost || run.broken) destroy = true;
@@ -491,6 +537,18 @@ export class PgRuntime {
       client.removeListener?.('error', onClientError);
       client.release(destroy || undefined);
     }
+    // the unit has committed: a failing hook is logged, never the unit's failure (a caller would retry and write twice)
+    for (const hook of tx.committedHooks) {
+      try {
+        await hook();
+      } catch (e) {
+        Logger.getInstance({ service: 'PgUow' }).warn(
+          'uow.after_commit_failed',
+          { error_type: e instanceof Error ? e.name : typeof e },
+        );
+      }
+    }
+    return out;
   }
 
   /**
@@ -578,10 +636,12 @@ export class PgRuntime {
       return await tx.exec(st);
     } finally {
       const site = /pipeshub:(\S+)/.exec(st.text)?.[1] ?? 'untagged';
-      metrics.query.observe(
-        { service: tx.service, site, class: tx.opts.write ? 'write' : 'read' },
-        secondsSince(t0),
-      );
+      emitPlatformEvent('db.query.completed', {
+        service: tx.service,
+        site,
+        access: tx.opts.write ? 'write' : 'read',
+        durationSeconds: secondsSince(t0),
+      });
     }
   }
 

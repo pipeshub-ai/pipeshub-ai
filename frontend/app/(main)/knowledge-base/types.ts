@@ -57,6 +57,9 @@ export interface KnowledgeBaseFilter {
   origins?: NodeOrigin[];         // Aligned with API: was 'sources'
   connectorIds?: string[];        // Collections too: a collection is an App, and
                                   // connectorIds matches an App or anything under it
+  authorIds?: string[];           // People with an Author edge to the record (max 20)
+  modifierIds?: string[];         // People who last modified the record (max 20)
+  extra?: Record<string, string>; // Extra listing parameters an edition registers (see ./listing-extras)
   sizeRange?: SizeRange;         // Single size range (radio select)
   createdAfter?: string;         // Keep as-is
   createdBefore?: string;        // Keep as-is
@@ -67,7 +70,11 @@ export interface KnowledgeBaseFilter {
   searchQuery?: string;          // NEW: for search query
 }
 
-export type SortField = 'name' | 'createdAt' | 'updatedAt' | 'size' | 'nodeType';
+// Collections sorts, sent as-is as the API's `sortBy`: each must be a value of its
+// `SortField` enum. `sort-fields.json` mirrors both sort lists for the backend's parity
+// test (test_knowledge_hub_sort_matches_spec.py); __tests__/sort-fields.test.ts keeps it equal.
+export const SORT_FIELDS = ['name', 'createdAt', 'updatedAt', 'size', 'type'] as const;
+export type SortField = (typeof SORT_FIELDS)[number];
 
 export interface SortConfig {
   field: SortField;
@@ -139,6 +146,8 @@ export type RecordType =
   | 'SHAREPOINT_DOCUMENT_LIBRARY'
   | 'LINK'
   | 'PROJECT'
+  | 'RELEASE'
+  | 'ITERATION'
   | 'PULL_REQUEST'
   | 'MEETING'
   | 'PRODUCT'
@@ -216,6 +225,8 @@ export interface KnowledgeHubQueryParams {
   recordTypes?: string;       // 'FILE', 'WEBPAGE', 'MESSAGE', 'EMAIL', 'TICKET' (max 100)
   origins?: string;           // 'COLLECTION', 'CONNECTOR' (max 100)
   connectorIds?: string;      // Connector *or collection* UUIDs (max 100)
+  authorIds?: string;         // Person ids; a record matches when one of them is its author (max 20)
+  modifierIds?: string;       // Person ids; a record matches when one of them last modified it (max 20)
   indexingStatus?: string;    // 'COMPLETED', 'IN_PROGRESS', 'FAILED' (max 100)
   
   // Date range filters (epoch ms format: "gte:X,lte:Y")
@@ -263,6 +274,11 @@ export interface KnowledgeHubNode {
   recordGroupType?: string | null;
   indexingStatus?: IndexingStatus | null;
   reason?: string | null;
+  /** User id of the person who added a collection item; `null` when the item records none (connector items, apps). */
+  uploadedBy?: string | null;
+  /** Chunks embedded so far and chunks needed; set only while an `IN_PROGRESS` record is embedding. */
+  embedDone?: number | null;
+  embedTotal?: number | null;
   sizeInBytes?: number | null;
   mimeType?: string | null;
   extension?: string | null;
@@ -271,6 +287,21 @@ export interface KnowledgeHubNode {
   isInternal?: boolean;
   isPlaceholder?: boolean;
   previewRenderable?: boolean;
+  /** Who wrote the record at its source; null when the source records no author. Record rows only. */
+  author?: KnowledgeHubPerson | null;
+  /** Who last changed the record at its source, when the source records it. Record rows only. */
+  lastModifiedBy?: KnowledgeHubPerson | null;
+}
+
+/** A person named on a listed record. */
+export interface KnowledgeHubPerson {
+  id: string;
+  /** Null when the source never gave the person a name. */
+  name: string | null;
+  /** The signed-in user, worked out by the server. */
+  isCurrentUser?: boolean;
+  /** False for a member of your org listed with no record by them that you can read in this scope. */
+  linked?: boolean;
 }
 
 /**
@@ -340,6 +371,10 @@ export interface AppliedFilters {
   recordTypes: string | null;
   origins: string | null;
   connectorIds: string | null;
+  /** The author ids the listing applied (a list; older servers may send a comma-separated string). */
+  authorIds?: string[] | string | null;
+  /** The last-editor ids the listing applied (same shapes as `authorIds`). */
+  modifierIds?: string[] | string | null;
   indexingStatus: string | null;
   createdAt: string | null;
   updatedAt: string | null;
@@ -354,6 +389,10 @@ export interface AppliedFilters {
  */
 export interface KnowledgeHubApiResponse {
   success: boolean;
+  /** Sources left out of this page because they are still being prepared; they are asked again on the next page. */
+  notReady?: string[];
+  /** Nothing could be listed yet: the source is still being prepared. The page is empty, with no cursor; ask again in a moment. */
+  preparing?: boolean;
   error: string | null;
   id: string | null;
   currentNode: {
@@ -376,6 +415,8 @@ export interface KnowledgeHubApiResponse {
   pagination: {
     limit: number;
     totalItems: number;
+    /** True when `totalItems` may not be exact (usually lower; see `totalCapped` in the API spec). */
+    totalCapped?: boolean;
     hasNext: boolean;
     hasPrev: boolean;
     /** 1-based position of this page's first and last item. */
@@ -480,6 +521,15 @@ export interface AllRecordsFilter {
   origins?: NodeOrigin[];         // Aligned with API: replaces 'sources'
   connectorIds?: string[];
 
+  // People with an Author edge to the record (max 20)
+  authorIds?: string[];
+
+  // People who last modified the record (max 20)
+  modifierIds?: string[];
+
+  // Extra listing parameters an edition registers (see ./listing-extras)
+  extra?: Record<string, string>;
+
   // Size filter
   sizeRange?: SizeRange;
 
@@ -510,8 +560,9 @@ export interface AllRecordItem extends KnowledgeHubNode {
   sourceIcon?: string; // Icon for the source
 }
 
-// Sort configuration for All Records
-export type AllRecordsSortField = 'name' | 'size' | 'createdAt' | 'updatedAt' | 'indexingStatus' | 'origin';
+// Sort configuration for All Records. Same rule: only values of the API's `SortField` enum.
+export const ALL_RECORDS_SORT_FIELDS = ['name', 'size', 'createdAt', 'updatedAt', 'origin'] as const;
+export type AllRecordsSortField = (typeof ALL_RECORDS_SORT_FIELDS)[number];
 
 export interface AllRecordsSortConfig {
   field: AllRecordsSortField;
@@ -536,6 +587,7 @@ export interface AllRecordsPagination {
   hasPrev: boolean;
   nextCursor: string | null;
   prevCursor: string | null;
+  totalCapped?: boolean;
 }
 
 // More Connectors link item (navigates to connectors page with the connector panel open)
@@ -556,6 +608,8 @@ export interface RecordDetailsResponse {
     orgId: string;
     recordName: string;
     externalRecordId: string;
+    externalRevisionId?: string | null;
+    contentRev?: string | null;
     recordType: RecordType;
     origin: 'UPLOAD' | 'CONNECTOR';
     createdAtTimestamp: number;
@@ -566,6 +620,10 @@ export interface RecordDetailsResponse {
     isArchived: boolean;
     indexingStatus: IndexingStatus;
     reason?: string;
+    // How a COMPLETED record was indexed (e.g. only part of a large text file); not a failure.
+    indexingNote?: string | null;
+    /** Who uploaded it: a failure reason written for them reads differently for anyone else. */
+    uploadedBy?: string;
     // Set while the record waits out its source's rate limit (epoch ms).
     retryNotBefore?: number | null;
     connectorName?: string;

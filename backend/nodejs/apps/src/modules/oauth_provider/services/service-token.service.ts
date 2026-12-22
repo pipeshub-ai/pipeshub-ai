@@ -21,6 +21,9 @@ import {
   SERVICE_TOKEN_APP_CLIENT_ID_PREFIX,
 } from '../constants/constants';
 import { getUserRepository } from '../../../libs/repositories/user';
+import type { KnowledgeLimit } from '../types/oauth.types';
+import { audit } from '../../../libs/services/audit';
+import { userRefusal } from '../../user_management/utils/user-audit';
 
 const CLIENT_SECRET_BYTES = 32;
 const SECONDS_PER_DAY = 86400;
@@ -64,6 +67,12 @@ export interface CreateServiceTokenRequest {
   name: string;
   scopes: string[];
   expiryDays?: number;
+  /**
+   * Signed into the token and stored with it. The service-token routes never
+   * set it; an extension that does must also make the stored limit editable
+   * (setEditableKnowledgeLimitClients), or a later change would not apply.
+   */
+  knowledgeLimit?: KnowledgeLimit;
 }
 
 export interface ServiceTokenListItem {
@@ -74,6 +83,8 @@ export interface ServiceTokenListItem {
   createdAt: Date;
   expiresAt: Date;
   lastUsedAt?: Date;
+  /** Absent: everything the service account can see. */
+  knowledgeLimit?: KnowledgeLimit;
 }
 
 export interface ServiceTokenWithSecret
@@ -183,13 +194,16 @@ export class ServiceTokenService {
    * be used to mint a token that authenticates as a colleague by passing their
    * user id.
    */
-  private async findServiceAccount(
+  async findServiceAccount(
     orgId: string,
     serviceAccountId: string,
     options: { mustBeEnabled: boolean },
   ): Promise<{ id: string; fullName?: string }> {
     if (!isValidId(serviceAccountId)) {
-      throw new NotFoundError('Service account not found');
+      throw userRefusal(
+        new NotFoundError('Service account not found'),
+        'not_found',
+      );
     }
     const account = await getUserRepository().getLiveFields(
       orgId,
@@ -199,14 +213,20 @@ export class ServiceTokenService {
     );
 
     if (!account) {
-      throw new NotFoundError('Service account not found');
+      throw userRefusal(
+        new NotFoundError('Service account not found'),
+        'not_found',
+      );
     }
     // Only minting requires the account to be enabled. Listing and revoking
     // must keep working while it is disabled, or an administrator who has just
     // switched one off could not then clean up the tokens it still holds.
     if (options.mustBeEnabled && account.isDisabled === true) {
-      throw new BadRequestError(
-        'This service account is disabled. Enable it before issuing a token.',
+      throw userRefusal(
+        new BadRequestError(
+          'This service account is disabled. Enable it before issuing a token.',
+        ),
+        'account_disabled',
       );
     }
     return { id: serviceAccountId, fullName: account.fullName };
@@ -227,8 +247,11 @@ export class ServiceTokenService {
       SERVICE_TOKEN_DENIED_SCOPES.includes(scope),
     );
     if (denied.length > 0) {
-      throw new BadRequestError(
-        `Service tokens are read-only and cannot hold: ${denied.join(', ')}`,
+      throw userRefusal(
+        new BadRequestError(
+          `Service tokens are read-only and cannot hold: ${denied.join(', ')}`,
+        ),
+        'scope_denied',
       );
     }
 
@@ -300,6 +323,7 @@ export class ServiceTokenService {
       {
         accessTokenLifetimeOverrideSeconds: lifetimeSeconds,
         name: request.name,
+        knowledgeLimit: request.knowledgeLimit,
       },
     );
 
@@ -321,18 +345,20 @@ export class ServiceTokenService {
         actingUserId,
         'Exceeded the active token limit',
       );
-      throw new BadRequestError(
-        `This service account already holds ${String(SERVICE_TOKEN_MAX_ACTIVE)} active tokens. Revoke one before issuing another.`,
+      throw userRefusal(
+        new BadRequestError(
+          `This service account already holds ${String(SERVICE_TOKEN_MAX_ACTIVE)} active tokens. Revoke one before issuing another.`,
+        ),
+        'token_limit',
       );
     }
 
-    this.logger.info('Service token created', {
-      orgId,
-      serviceAccountId: account.id,
-      mintedBy: actingUserId,
-      name: request.name,
+    audit('service_account.token.create', {
+      target: account.id,
+      targetIsUser: true,
+      key: tokens.accessTokenId,
       scopes,
-      expiryDays,
+      outcome: 'success',
     });
 
     return {
@@ -343,6 +369,7 @@ export class ServiceTokenService {
       createdAt: new Date(),
       expiresAt: new Date(Date.now() + lifetimeSeconds * 1000),
       accessToken: `${SERVICE_TOKEN_PREFIX}${tokens.accessToken}`,
+      knowledgeLimit: request.knowledgeLimit,
     };
   }
 
@@ -377,6 +404,7 @@ export class ServiceTokenService {
       createdAt: t.createdAt,
       expiresAt: t.expiresAt,
       lastUsedAt: t.lastUsedAt,
+      knowledgeLimit: t.knowledgeLimit,
     }));
   }
 
@@ -436,10 +464,10 @@ export class ServiceTokenService {
     );
 
     this.logger.info('Revoked every token held by a service account', {
-      orgId,
-      serviceAccountId,
-      actingClientIds: actingClientIds.length,
-      delegatedTokensRevoked: delegated,
+      org_id: orgId,
+      service_account_id: serviceAccountId,
+      acting_client_count: actingClientIds.length,
+      delegated_tokens_revoked: delegated,
     });
   }
 
@@ -465,8 +493,8 @@ export class ServiceTokenService {
       );
     if (revoked > 0) {
       this.logger.info('Revoked a service account’s delegated tokens', {
-        orgId,
-        serviceAccountId,
+        org_id: orgId,
+        service_account_id: serviceAccountId,
         revoked,
       });
     }
@@ -486,7 +514,10 @@ export class ServiceTokenService {
     const clientId = serviceTokenClientId(orgId);
     const app = await getOAuthAppRepository().findByClientId(clientId);
     if (!app) {
-      throw new NotFoundError('Service token not found');
+      throw userRefusal(
+        new NotFoundError('Service token not found'),
+        'not_found',
+      );
     }
 
     const revoked = await this.oauthTokenService.revokeAccessTokenById(
@@ -497,14 +528,17 @@ export class ServiceTokenService {
       reason ?? 'Revoked by administrator',
     );
     if (!revoked) {
-      throw new NotFoundError('Service token not found');
+      throw userRefusal(
+        new NotFoundError('Service token not found'),
+        'not_found',
+      );
     }
 
-    this.logger.info('Service token revoked', {
-      orgId,
-      serviceAccountId: account.id,
-      revokedBy: actingUserId,
-      tokenId,
+    audit('service_account.token.revoke', {
+      target: account.id,
+      targetIsUser: true,
+      key: tokenId,
+      outcome: 'success',
     });
   }
 }

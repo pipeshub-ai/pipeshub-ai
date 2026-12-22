@@ -2,7 +2,9 @@ from typing import Any, Dict
 
 from app.config.configuration_service import ConfigurationService
 from app.config.constants.arangodb import CollectionNames
+from app.core.org_context import for_org, system
 from app.services.graph_db.interface.graph_db_provider import IGraphDBProvider
+from app.utils.encryption.encryption_service import SecretUnavailable
 from app.utils.time_conversion import get_epoch_timestamp_in_ms
 
 
@@ -51,6 +53,8 @@ class KBAppsMigrationService:
         try:
             flag = await self.config_service.get_config(self.MIGRATION_FLAG_KEY)
             return bool(flag and flag.get("done") is True)
+        except SecretUnavailable:
+            raise
         except Exception as e:
             self.logger.debug(f"Unable to read migration flag (assuming not done): {e}")
             return False
@@ -59,20 +63,19 @@ class KBAppsMigrationService:
         try:
             flag = await self.config_service.get_config(self.AGENT_KNOWLEDGE_MIGRATION_FLAG_KEY)
             return bool(flag and flag.get("done") is True)
+        except SecretUnavailable:
+            raise
         except Exception as e:
             self.logger.debug(f"Unable to read agent-knowledge migration flag (assuming not done): {e}")
             return False
 
     async def _mark_agent_knowledge_migration_done(self, agents_migrated: int) -> None:
         try:
-            await self.config_service.set_config(
-                self.AGENT_KNOWLEDGE_MIGRATION_FLAG_KEY,
-                {
+            await self.config_service.update_config(self.AGENT_KNOWLEDGE_MIGRATION_FLAG_KEY, lambda _current: {
                     "done": True,
                     "agents_migrated": agents_migrated,
                     "timestamp": get_epoch_timestamp_in_ms(),
-                },
-            )
+                })
             self.logger.info("✅ Agent hub-knowledge migration completion flag set successfully")
         except Exception as e:
             self.logger.warning(
@@ -82,9 +85,7 @@ class KBAppsMigrationService:
 
     async def _mark_migration_done(self, result: Dict) -> None:
         try:
-            await self.config_service.set_config(
-                self.MIGRATION_FLAG_KEY,
-                {
+            await self.config_service.update_config(self.MIGRATION_FLAG_KEY, lambda _current: {
                     "done": True,
                     "orgs_processed": result.get("orgs_processed", 0),
                     "kbs_migrated": result.get("kbs_migrated", 0),
@@ -92,8 +93,7 @@ class KBAppsMigrationService:
                     "hub_apps_deleted": result.get("hub_apps_deleted", 0),
                     "agents_migrated": result.get("agents_migrated", 0),
                     "timestamp": get_epoch_timestamp_in_ms(),
-                },
-            )
+                })
             self.logger.info("✅ KB apps migration completion flag set successfully")
         except Exception as e:
             self.logger.warning(
@@ -216,7 +216,8 @@ class KBAppsMigrationService:
             if not org_id:
                 continue
             try:
-                result = await self.graph_provider.migrate_agent_hub_knowledge(org_id)
+                with for_org(org_id, job="agent_hub_knowledge_migration"):
+                    result = await self.graph_provider.migrate_agent_hub_knowledge(org_id)
                 # The provider reports a failed write as {"error": ...} instead of raising.
                 if result.get("error"):
                     raise RuntimeError(result["error"])
@@ -249,7 +250,8 @@ class KBAppsMigrationService:
         kb_migration_already_done = await self._is_migration_already_done()
 
         if kb_migration_already_done:
-            orgs_for_agent_pass = await self.graph_provider.get_all_orgs(active=True)
+            with system("kb_apps_migration"):
+                orgs_for_agent_pass = await self.graph_provider.get_all_orgs(active=True)
             agents_migrated_only = await self._migrate_agent_hub_knowledge_all_orgs(orgs_for_agent_pass or [])
             self.logger.info("✅ KB apps migration already completed - skipping")
             return {
@@ -266,7 +268,8 @@ class KBAppsMigrationService:
             self.logger.info("Starting KB Apps Migration")
             self.logger.info("=" * 70)
 
-            orgs = await self.graph_provider.get_all_orgs(active=True)
+            with system("kb_apps_migration"):
+                orgs = await self.graph_provider.get_all_orgs(active=True)
 
             if not orgs:
                 self.logger.info("✅ No organizations found - marking migration as complete")
@@ -289,7 +292,8 @@ class KBAppsMigrationService:
 
                 try:
                     self.logger.info(f"🔄 Processing org {org_id}...")
-                    org_result = await self._migrate_org(org_id)
+                    with for_org(org_id, job="kb_apps_migration"):
+                        org_result = await self._migrate_org(org_id)
 
                     orgs_processed += 1
                     kbs_migrated += org_result["kbs_migrated"]

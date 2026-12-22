@@ -7,9 +7,22 @@ atomic on one event loop — the same guarantee a single-statement graph CAS giv
 
 import asyncio
 from collections.abc import Sequence
+from typing import ClassVar
 
 from app.config.constants.arangodb import ProgressStatus
-from app.modules.pipeline.models import HeadlineField, StageState, StageStatePatch
+from app.modules.pipeline.models import (
+    HeadlineField,
+    RecordView,
+    StageFingerprint,
+    StageJob,
+    StageOutcome,
+    StageResult,
+    StageState,
+    StageStatePatch,
+    Workload,
+)
+from app.modules.pipeline.policy import DEFAULT_POLICY, PipelinePolicy
+from app.modules.pipeline.stage import Deadline, StageIO
 
 
 class Clock:
@@ -78,6 +91,31 @@ class InMemoryStageStateStore:
         return sorted(matching, key=lambda s: s.updated_at_ms)[:limit]
 
 
+    async def followers_cas(
+        self,
+        key: str,
+        *,
+        expected_attempt: int,
+        expected_after_key: str | None,
+        after_key: str | None,
+        clear_due: bool,
+    ) -> bool:
+        await asyncio.sleep(0)
+        current = self.states.get(key)
+        if current is None or current.attempt != expected_attempt or current.followers_after_key != expected_after_key:
+            return False
+        update: dict[str, object] = {"followers_after_key": None if clear_due else after_key}
+        if clear_due:
+            update["followers_due"] = False
+        self.states[key] = current.model_copy(update=update)
+        return True
+
+    async def followers_due(self, *, updated_before_ms: int, limit: int) -> list[StageState]:
+        await asyncio.sleep(0)
+        matching = [s for s in self.states.values() if s.followers_due and s.updated_at_ms < updated_before_ms]
+        return sorted(matching, key=lambda s: s.updated_at_ms)[:limit]
+
+
 class RecordingHeadlines:
     def __init__(self) -> None:
         self.writes: list[tuple[tuple[str, ...], HeadlineField, ProgressStatus, str, str | None]] = []
@@ -118,3 +156,49 @@ class RecordingProducer:
 
     def jobs(self, topic: str | None = None) -> list[dict[str, object]]:
         return [payload for t, _, payload, _ in self.sent if topic is None or t == topic]
+
+
+class StubIO:
+    """``StageIO`` with the default policy and nothing else."""
+
+    def __init__(self, job: StageJob, deadline: Deadline) -> None:
+        self._deadline = deadline
+
+    @property
+    def policy(self) -> PipelinePolicy:
+        return DEFAULT_POLICY
+
+    @property
+    def deadline(self) -> Deadline:
+        return self._deadline
+
+
+class ClassifyStage:
+    """A ``classify`` stage after ``embed`` whose result, delay and config a test sets; counts its runs."""
+
+    name: ClassVar[str] = "classify"
+    version: ClassVar[int] = 1
+    requires: ClassVar[frozenset[str]] = frozenset({"embed"})
+    workload: ClassVar[Workload] = Workload.LLM
+    headline: ClassVar[HeadlineField | None] = HeadlineField.EXTRACTION
+    budget_s: ClassVar[float] = 5.0
+
+    def __init__(self) -> None:
+        self.config = "model-a"
+        self.result: StageResult | BaseException = StageResult(outcome=StageOutcome.COMPLETED)
+        self.delay = 0.0
+        self.runs = 0
+
+    def applies(self, view: RecordView, policy: PipelinePolicy) -> bool:
+        return True
+
+    async def fingerprint(self, job: StageJob, io: StageIO) -> StageFingerprint:
+        return StageFingerprint(stage=self.name, stage_version=self.version, input_digest=job.text_digest, config_digest=self.config)
+
+    async def run(self, job: StageJob, io: StageIO) -> StageResult:
+        self.runs += 1
+        if self.delay:
+            await asyncio.sleep(self.delay)
+        if isinstance(self.result, BaseException):
+            raise self.result
+        return self.result

@@ -127,6 +127,7 @@ def _make_record(record_id="rec-1", external_id="file-1", record_name="test.txt"
     r.extraction_status = extraction_status
     r.record_type = RecordType.FILE
     r.connector_id = "drive-fc-1"
+    r.mime_type = "text/plain"
     return r
 
 
@@ -642,6 +643,7 @@ class TestCreatePersonalRecordGroup:
                 assert len(args) == 2
                 assert "My Drive" in args[0][0].description or "Drive" in args[0][0].name
                 assert "Shared with Me" in args[1][0].description
+                assert connector._my_drive_root_ids == {"root-id"}, "the sweep skips this root for every other user"
 
     @pytest.mark.asyncio
     async def test_raises_if_no_drive_id(self, connector):
@@ -1961,6 +1963,7 @@ def _make_record(record_id="rec-1", external_id="file-1", record_name="test.txt"
     r.extraction_status = extraction_status
     r.record_type = RecordType.FILE
     r.connector_id = "drive-fc-1"
+    r.mime_type = "text/plain"
     return r
 
 
@@ -1985,6 +1988,7 @@ def connector():
         dep.org_id = "org-1"
         dep.on_new_app_users = AsyncMock()
         dep.on_new_record_groups = AsyncMock()
+        dep.skips_permission_writes = AsyncMock(return_value=False)
         dep.on_new_records = AsyncMock()
         dep.on_record_deleted = AsyncMock()
         dep.on_record_metadata_update = AsyncMock()
@@ -2023,10 +2027,11 @@ def connector():
         c.sync_filters = FilterCollection()
         c.indexing_filters = FilterCollection()
         # Collaborators the run safety fixes call: account status, groups, access withdrawal.
-        c._user_status = MagicMock(compare=AsyncMock(return_value=UserStatusChange()), save=AsyncMock())
+        c._user_status = MagicMock(compare=AsyncMock(return_value=UserStatusChange()), save=AsyncMock(), forget_fingerprint=AsyncMock())
         dep.get_all_user_groups = AsyncMock(return_value=[])
         dep.remove_user_access_to_connector = AsyncMock(return_value=0)
         dep.on_new_user_groups = AsyncMock()
+        c._shared_drives_listed = True  # as after a run's listing; tests set the drives listed
         yield c
 
 
@@ -3496,6 +3501,7 @@ class TestSharedWithMeFromSharedDrive:
         connector.data_entities_processor.get_record_by_external_id = AsyncMock(return_value=existing)
         meta = _make_file_metadata(file_id="folder-1", parents=["sd-1"])
         meta["driveId"] = "sd-1"
+        meta["capabilities"] = {"canShare": True}  # a reader who can list its sharing
         connector._fetch_permissions = AsyncMock(return_value=([], False, []))
 
         result = await connector._process_drive_item(
@@ -3562,6 +3568,7 @@ class TestSharedWithMeFromSharedDrive:
         connector.data_entities_processor.get_record_by_external_id = AsyncMock(return_value=existing)
         meta = _make_file_metadata()
         meta["driveId"] = "sd-1"
+        meta["capabilities"] = {"canShare": True}  # a reader who can list its sharing
         connector._fetch_permissions = AsyncMock(return_value=([], False, []))
 
         result = await connector._process_drive_item(
@@ -4244,6 +4251,7 @@ class TestInheritedFileGrants:
         ]})
         meta = _make_file_metadata(parents=["sd-unsynced"])
         meta["driveId"] = "sd-unsynced"
+        meta["capabilities"] = {"canShare": True}  # a reader who can list its sharing
 
         result = await connector._process_drive_item(
             meta, "uid", "direct@t.com", "root-1", force_shared_with_me=True
@@ -4266,6 +4274,7 @@ class TestInheritedFileGrants:
         ]})
         meta = _make_file_metadata(parents=["sd-1"])
         meta["driveId"] = "sd-1"
+        meta["capabilities"] = {"canShare": True}  # a reader who can list its sharing
 
         result = await connector._process_drive_item(meta, "uid", "direct@t.com", "sd-1", is_shared_drive=True)
 
@@ -4325,8 +4334,11 @@ class TestAnyoneLinkKeepsTheReadList:
             {"id": "anyoneWithLink", "type": "anyone", "role": "reader"},
         ]})
         connector.data_entities_processor.inheritance_when_unreadable = AsyncMock(return_value=False)
+        # u@t.com is not a member of sd-1, so the link share gives them a grant of their own.
+        connector._drive_member_email_list = AsyncMock(return_value=[])
         meta = _make_file_metadata()
         meta["driveId"] = "sd-1"
+        meta["capabilities"] = {"canShare": True}  # a reader who can list its sharing
 
         result = await connector._process_drive_item(meta, "", "u@t.com", "sd-1", is_shared_drive=True)
 

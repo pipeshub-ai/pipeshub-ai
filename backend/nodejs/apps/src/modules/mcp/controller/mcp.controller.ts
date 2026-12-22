@@ -8,7 +8,11 @@
 import { createHash } from 'crypto';
 import { KeyObject } from 'node:crypto';
 import { getCurrentOrgId } from '../../../libs/context/orgContext';
-import { getRequestContext } from '../../../libs/context/request-context';
+import {
+  bindLogContext,
+  getRequestContext,
+  injectRequestHeaders,
+} from '../../../libs/context/request-context';
 import { Response, NextFunction } from 'express';
 import { StreamableHTTPServerTransport } from '@modelcontextprotocol/sdk/server/streamableHttp.js';
 import { AuthenticatedUserRequest } from '../../../libs/middlewares/types';
@@ -20,17 +24,29 @@ import {
   signMcpRelay,
 } from '../../../libs/middlewares/mcp-relay';
 import { sendMcpError } from '../middlewares/mcp-guard.middleware';
-import { insufficientScopeChallenge, missingToolScopes } from '../step-up';
-import { recordEvent } from '../../../libs/services/telemetry/event-buffer';
+import { markScopeDenied } from '../../../libs/middlewares/agent-call-hooks';
 import {
-  clientTags,
-  domainFromEmail,
-} from '../../../libs/services/telemetry/identity';
-import { recordServiceActivity } from '../../../libs/services/telemetry/modules/activity-metrics';
+  AGENTS_TOOL,
+  AGENTS_TOOL_SCOPES,
+  insufficientScopeChallenge,
+  missingToolScopes,
+} from '../step-up';
+import { emitPlatformEvent } from '../../../libs/platform-events';
+import type {
+  McpCaller,
+  PlatformEvents,
+} from '../../../libs/platform-events/events';
+import {
+  emailDomain,
+  HEADER_CLIENT_CHANNEL,
+  requestClient,
+} from '../../../libs/utils/request-client.utils';
 import {
   PAT_APP_CLIENT_ID_PREFIX,
   SERVICE_TOKEN_APP_CLIENT_ID_PREFIX,
 } from '../../oauth_provider/constants/constants';
+import { PUBLIC_MCP_TOOLS } from '../constants/allowed-tools';
+import { SURFACE_HEADER } from '../../agent-harness/transport/surface-header';
 import { OAuthScopeNames } from '../../../libs/enums/oauth-scopes.enum';
 import {
   CODE_GRAPH_INSTRUCTIONS,
@@ -39,6 +55,21 @@ import {
   registerCodeGraphTools,
   ToolRegistrar,
 } from '../code-graph.tools';
+import {
+  ENTITY_TOOL_NAMES,
+  callerEntityCapabilities,
+  withoutDisabledEntityTools,
+  entityInstructions,
+  registerEntityTools,
+} from '../entity.tools';
+import {
+  mcpAccessPolicyOf,
+  toolTurnedOff,
+  toolTurnedOffMessage,
+} from '../access-policy';
+import { McpToolCatalog, registeredTools } from '../tool-catalog';
+import { extendMcpServer } from '../../../edition';
+import { mcpLinkRouting } from '../public-links';
 
 const logger = Logger.getInstance({
   service: 'MCPController',
@@ -56,10 +87,10 @@ const oauthScopesModule =
  * request carries one JSON-RPC message; `initialize` is a client connecting,
  * `tools/call` is it doing work. Only names are recorded, never arguments.
  */
-/** What every MCP event carries. The address itself is never included: the
- *  domain says which organisation without naming a person, and the user id
- *  already identifies them where that is needed. */
-function mcpEventBase(req: AuthenticatedUserRequest): Record<string, unknown> {
+/** Who is calling, for the MCP platform events. The address itself is never
+ *  included: the domain says which organisation without naming a person, and
+ *  the user id already identifies them where that is needed. */
+function mcpCaller(req: AuthenticatedUserRequest): McpCaller {
   const user = req.user ?? {};
   const email = typeof user.email === 'string' ? user.email : undefined;
   const clientId =
@@ -72,8 +103,8 @@ function mcpEventBase(req: AuthenticatedUserRequest): Record<string, unknown> {
   return {
     orgId: typeof user.orgId === 'string' ? user.orgId : undefined,
     userId: typeof user.userId === 'string' ? user.userId : undefined,
-    domain: domainFromEmail(email),
-    auth_type: authType,
+    emailDomain: emailDomain(email),
+    authType,
     // Which client and which of our channels: for a stateless transport,
     // every request has to say it, not only initialize.
     // Service tokens are OAuth too, but their client id is an internal
@@ -81,42 +112,42 @@ function mcpEventBase(req: AuthenticatedUserRequest): Record<string, unknown> {
     ...(authType === 'oauth' &&
     clientId &&
     !clientId.startsWith(SERVICE_TOKEN_APP_CLIENT_ID_PREFIX)
-      ? { oauth_client_id: clientId }
+      ? { oauthClientId: clientId }
       : {}),
-    ...clientTags(req.headers),
+    ...requestClient(req.headers),
   };
 }
 
-/** Props for `mcp_connected`, or undefined when this request is not an
- *  initialize. Recording is left to the caller, which has to wait for the
+/** What `mcp.client.connected` carries, or undefined when this request is not
+ *  an initialize. Announcing is left to the caller, which has to wait for the
  *  handshake to actually succeed. */
 function mcpConnectedProps(
   req: AuthenticatedUserRequest,
-): Record<string, unknown> | undefined {
+): PlatformEvents['mcp.client.connected'] | undefined {
   const body = req.body as
     { method?: unknown; params?: Record<string, unknown> } | undefined;
   if (body?.method !== 'initialize') return undefined;
   const clientInfo = (body.params?.clientInfo ?? {}) as Record<string, unknown>;
   return {
-    ...mcpEventBase(req),
-    client_name:
+    ...mcpCaller(req),
+    clientName:
       typeof clientInfo.name === 'string' ? clientInfo.name : undefined,
-    client_version:
+    clientVersion:
       typeof clientInfo.version === 'string' ? clientInfo.version : undefined,
   };
 }
 
-/** Props for `mcp_tool_called`, or undefined when this request is not a
- *  tools/call. Recorded once the transport has served the request, so a
+/** What `mcp.tool.called` carries, or undefined when this request is not a
+ *  tools/call. Announced once the transport has served the request, so a
  *  request the server could not handle at all is not counted as a call. */
 function mcpToolCallProps(
   req: AuthenticatedUserRequest,
-): Record<string, unknown> | undefined {
+): PlatformEvents['mcp.tool.called'] | undefined {
   const body = req.body as
     { method?: unknown; params?: Record<string, unknown> } | undefined;
   if (body?.method !== 'tools/call') return undefined;
   return {
-    ...mcpEventBase(req),
+    ...mcpCaller(req),
     tool: typeof body.params?.name === 'string' ? body.params.name : undefined,
   };
 }
@@ -137,6 +168,53 @@ function reachesCodeTools(body: unknown): boolean {
   );
 }
 
+/** Whether this request can reach an entity tool: initialize (whose
+ *  instructions name them), a listing, or a call to one. Anything else skips
+ *  the capabilities check the entity tools cost. */
+function reachesEntityTools(body: unknown): boolean {
+  if (Array.isArray(body)) return body.some(reachesEntityTools);
+  const message = body as
+    { method?: unknown; params?: { name?: unknown } } | undefined;
+  if (message?.method === 'tools/list' || message?.method === 'initialize') {
+    return true;
+  }
+  return (
+    message?.method === 'tools/call' &&
+    (ENTITY_TOOL_NAMES as readonly unknown[]).includes(message.params?.name)
+  );
+}
+
+/** Session users pass, as in requireScopes; an OAuth token or PAT needs semantic:read or semantic:write. */
+function maySearch(user: Record<string, unknown> | undefined): boolean {
+  if (!user?.isOAuth) return true;
+  const scopes: unknown = user.oauthScopes;
+  return (
+    Array.isArray(scopes) &&
+    (scopes.includes(OAuthScopeNames.SEMANTIC_READ) ||
+      scopes.includes(OAuthScopeNames.SEMANTIC_WRITE))
+  );
+}
+
+/**
+ * The scopes a tool needs, as the package states them for its own tools. The
+ * agents tool is mounted only for a token that can chat, so it needs that scope
+ * too. The entity tools are this app's: a token holding neither search scope is asked
+ * for semantic:read, the one the query service's entity routes need.
+ */
+export function toolScopes(
+  held: readonly string[],
+  packageScopes: (tool: string) => readonly string[] | undefined,
+): (tool: string) => readonly string[] | undefined {
+  return (tool) => {
+    if (tool === AGENTS_TOOL) return AGENTS_TOOL_SCOPES;
+    if (!(ENTITY_TOOL_NAMES as readonly string[]).includes(tool))
+      return packageScopes(tool);
+    return held.includes(OAuthScopeNames.SEMANTIC_WRITE)
+      ? []
+      : [OAuthScopeNames.SEMANTIC_READ];
+  };
+}
+
 /** Whether a JSON-RPC message or batch calls a tool. */
 function callsATool(body: unknown): boolean {
   if (Array.isArray(body)) return body.some(callsATool);
@@ -148,29 +226,6 @@ function mayReadCode(user: Record<string, unknown> | undefined): boolean {
   if (!user?.isOAuth) return true;
   const scopes: unknown = user.oauthScopes;
   return Array.isArray(scopes) && scopes.includes(OAuthScopeNames.CODE_READ);
-}
-
-/**
- * The MCP tool scopes to mount for this caller. A token without both
- * kb:write and kb:upload is offered the read tools only, and one without
- * connector:write and connector:sync is not offered the `connect` tools
- * (pipeshub_add_web_source), so an agent is not shown tools that would answer
- * 403. Session users get every tool, as in requireScopes; undefined mounts
- * everything.
- */
-export function mcpToolScopes(
-  user: Record<string, unknown> | undefined,
-): Array<'read' | 'write'> | undefined {
-  if (!user?.isOAuth) return undefined;
-  const scopes: unknown = user.oauthScopes;
-  const held = Array.isArray(scopes) ? scopes : [];
-  const holds = (...wanted: OAuthScopeNames[]): boolean =>
-    wanted.every((scope) => held.includes(scope));
-  if (!holds(OAuthScopeNames.KB_WRITE, OAuthScopeNames.KB_UPLOAD))
-    return ['read'];
-  return holds(OAuthScopeNames.CONNECTOR_WRITE, OAuthScopeNames.CONNECTOR_SYNC)
-    ? undefined
-    : ['read', 'write'];
 }
 
 /** The scopes an OAuth token or PAT holds; undefined for a caller that is not scope-limited. */
@@ -198,27 +253,38 @@ function auditToolCall(
   },
 ): void {
   const user: Record<string, unknown> | undefined = req.user;
-  logger.info('MCP tool call', {
-    audit: 'mcp_tool_call',
-    orgId: getCurrentOrgId(),
-    userId: user?.userId,
-    clientId: user?.oauthClientId,
+  // org and user fill the line only when the request's context has none.
+  logger.info('mcp.tool_call.end', {
+    org_id: getCurrentOrgId(),
+    user_id: typeof user?.userId === 'string' ? user.userId : undefined,
     tool: call.tool,
-    durationMs: call.durationMs,
-    isError: call.isError,
-    argumentNames: call.argumentNames,
-    requestId: req.context?.requestId,
+    duration_ms: Math.round(call.durationMs),
+    outcome: call.isError ? 'failure' : 'success',
+    client_id: user?.oauthClientId,
+    argument_names: call.argumentNames,
+    event_name: 'mcp.tool_call.end',
   });
 }
 
-/** The Grafana counter for the same step: org and domain only. */
-function recordActivityFromProps(
-  activityName: string,
-  props: Record<string, unknown>,
-): void {
-  recordServiceActivity(activityName, {
-    org: typeof props.orgId === 'string' ? props.orgId : undefined,
-    domain: typeof props.domain === 'string' ? props.domain : undefined,
+/** The client's session id and the JSON-RPC id, on every later line of this /mcp request. */
+function bindMcpLogFields(req: AuthenticatedUserRequest): void {
+  // Every /mcp caller is an MCP client, whatever its User-Agent: its lines and its tools' calls say mcp (logs only).
+  const ctx = getRequestContext();
+  if (ctx) ctx.originChannel = 'mcp';
+  const session = req.headers['mcp-session-id'];
+  const body = req.body as { id?: unknown } | undefined;
+  bindLogContext({
+    // Both are the client's: bounded and stripped to the request id's charset before they reach a line.
+    mcp_session:
+      typeof session === 'string'
+        ? session.replace(/[^A-Za-z0-9._:-]/g, '').slice(0, 64) || undefined
+        : undefined,
+    jsonrpc_id:
+      typeof body?.id === 'number' || typeof body?.id === 'string'
+        ? String(body.id)
+            .replace(/[^A-Za-z0-9._:-]/g, '')
+            .slice(0, 64) || undefined
+        : undefined,
   });
 }
 
@@ -236,6 +302,7 @@ export const handleMCPRequest = (appConfig: AppConfig) => {
     next: NextFunction,
   ): Promise<void> => {
     try {
+      bindMcpLogFields(req);
       // Extract the raw Bearer token from the Authorization header for the MCP SDK
       const token = req.headers.authorization?.replace('Bearer ', '') || '';
       const serverURL = `${appConfig.oauthBackendUrl}/api/v1`;
@@ -245,10 +312,25 @@ export const handleMCPRequest = (appConfig: AppConfig) => {
       const { HTTPClient } = await httpModule;
       const { requiredOAuthScopes } = await oauthScopesModule;
 
+      const policy = mcpAccessPolicyOf(res);
+      // Before the step-up: a tool an admin turned off must not send the client asking for scopes.
+      const turnedOff = await toolTurnedOff(req.body, policy, () =>
+        McpToolCatalog.isWriteTool(),
+      );
+      if (turnedOff) {
+        sendMcpError(res, 403, toolTurnedOffMessage(turnedOff));
+        return;
+      }
+
       const held = heldOAuthScopes(req.user);
       if (held) {
-        const missing = missingToolScopes(req.body, held, requiredOAuthScopes);
+        const missing = missingToolScopes(
+          req.body,
+          held,
+          toolScopes(held, requiredOAuthScopes),
+        );
         if (missing.length > 0) {
+          markScopeDenied(req);
           res.set(
             'WWW-Authenticate',
             insufficientScopeChallenge(
@@ -274,11 +356,20 @@ export const handleMCPRequest = (appConfig: AppConfig) => {
       const relay = signMcpRelay(relaySigningKey, token);
       const requestContext = getRequestContext();
       if (requestContext) requestContext.mcpRelay = relay;
+      const links = mcpLinkRouting(serverURL, appConfig.frontendUrl);
       const httpClient = new HTTPClient().addHook(
         'beforeRequest',
         (request) => {
           request.headers.set(MCP_RELAY_HEADER, relay);
-          return request;
+          // The tools' REST calls are this request's: its id and channel, not the package's fresh `mcp-` id.
+          for (const [name, value] of Object.entries(injectRequestHeaders())) {
+            request.headers.set(name, value);
+          }
+          // Usage classification of the loopback call: still MCP, now that the `mcp-` id prefix is gone.
+          request.headers.set(HEADER_CLIENT_CHANNEL, 'mcp');
+          // The chat routes stream an MCP client the answer-only view (P1b C-5).
+          request.headers.set(SURFACE_HEADER, 'mcp');
+          return links.toLoopback(request);
         },
       );
 
@@ -291,12 +382,25 @@ export const handleMCPRequest = (appConfig: AppConfig) => {
           error: logger.error.bind(logger),
         },
         dynamic: false,
-        scopes: mcpToolScopes(req.user),
+        allowedTools: [...PUBLIC_MCP_TOOLS],
+        // Always offer the citations card. This server is built per request, so it never
+        // sees the client's `initialize` and the package would guess from the last one
+        // made with this token. Claude's tool loader and its chat share a token and
+        // disagree, so the guess flips mid-chat. A client without MCP Apps gets the
+        // sources as text from the same call.
+        apps: true,
+        // Which write tools show is decided by the scopes the token holds (below), not by a guess from the kb scopes.
+        scopes: policy.allowWriteTools ? undefined : ['read'],
         // Tools are listed only when the token holds every scope they need.
         grantedOAuthScopes: held,
         // Chat runs the person's connected actions only for a token allowed to run agents.
         allowChatActions:
-          held === undefined || held.includes(OAuthScopeNames.AGENT_EXECUTE),
+          policy.allowWriteTools &&
+          (held === undefined || held.includes(OAuthScopeNames.AGENT_EXECUTE)),
+        // Without chat the package also cuts the instructions and descriptions that point at it.
+        ...(policy.disabledTools.includes('pipeshub_chat')
+          ? { chat: false }
+          : {}),
         onToolCall: (call) => {
           auditToolCall(req, call);
         },
@@ -304,7 +408,7 @@ export const handleMCPRequest = (appConfig: AppConfig) => {
         getSDK: () =>
           new PipeshubCore({
             security: { bearerAuth: token },
-            serverURL,
+            serverURL: links.serverURL,
             httpClient,
           }),
       });
@@ -315,6 +419,9 @@ export const handleMCPRequest = (appConfig: AppConfig) => {
       };
       if (
         reachesCodeTools(req.body) &&
+        CODE_GRAPH_TOOL_NAMES.some(
+          (name) => !policy.disabledTools.includes(name),
+        ) &&
         mayReadCode(req.user) &&
         (await callerHasCodeRepos(
           codeDeps,
@@ -327,12 +434,7 @@ export const handleMCPRequest = (appConfig: AppConfig) => {
         const codeOnly = req.query.tools === 'code';
         // Only listings are narrowed: a batch that also calls a document tool keeps it.
         if (codeOnly && !callsATool(req.body)) {
-          const tools = (
-            mcpServer as unknown as {
-              _registeredTools?: Record<string, { remove(): void }>;
-            }
-          )._registeredTools;
-          Object.values(tools ?? {}).forEach((tool) => {
+          Object.values(registeredTools(mcpServer)).forEach((tool) => {
             tool.remove();
           });
         }
@@ -348,6 +450,48 @@ export const handleMCPRequest = (appConfig: AppConfig) => {
           ? CODE_GRAPH_INSTRUCTIONS.trimStart()
           : (server._instructions ?? '') + CODE_GRAPH_INSTRUCTIONS;
       }
+
+      if (
+        req.query.tools !== 'code' &&
+        reachesEntityTools(req.body) &&
+        ENTITY_TOOL_NAMES.some(
+          (name) => !policy.disabledTools.includes(name),
+        ) &&
+        maySearch(req.user)
+      ) {
+        // The flags behind each action are the deployment's and the org's:
+        // only the actions this caller is served are mounted.
+        const capabilities = withoutDisabledEntityTools(
+          await callerEntityCapabilities(
+            codeDeps,
+            `${getCurrentOrgId()}:${req.user?.userId}:${createHash('sha256').update(codeDeps.authorization).digest('hex')}`,
+          ),
+          policy.disabledTools,
+        );
+        const entityTools = registerEntityTools(
+          // eslint-disable-next-line @typescript-eslint/no-unnecessary-type-assertion -- as for the code tools above: without it tsc exceeds its instantiation depth
+          mcpServer as unknown as ToolRegistrar,
+          codeDeps,
+          capabilities,
+        );
+        if (entityTools.length) {
+          const server = mcpServer.server as unknown as {
+            _instructions?: string;
+          };
+          server._instructions =
+            (server._instructions ?? '') + entityInstructions(capabilities);
+        }
+      }
+
+      const served = new Set(Object.keys(registeredTools(mcpServer)));
+      await extendMcpServer(mcpServer, httpClient, req);
+      const mounted = registeredTools(mcpServer);
+      // The hook may change the tools served, never add one: an added tool is in no catalog, so the write switch,
+      // the scope step-up and the admin's tool list would all miss it.
+      for (const name of Object.keys(mounted)) {
+        if (!served.has(name)) mounted[name]?.remove();
+      }
+      for (const name of policy.disabledTools) mounted[name]?.remove();
 
       // A client that hangs up cancels the call: closing aborts the running handlers' signals.
       res.on('close', () => {
@@ -370,31 +514,22 @@ export const handleMCPRequest = (appConfig: AppConfig) => {
         res.statusCode < 400 &&
         mcpServer.server.getClientVersion()
       ) {
-        recordEvent('mcp_connected', connectedProps);
-        recordActivityFromProps('mcp_connected', connectedProps);
+        emitPlatformEvent('mcp.client.connected', connectedProps);
       }
       // The transport answers JSON-RPC errors (unknown tool, tool failure)
       // inside a 200 body, so this counts "served", not "succeeded"; a
       // transport failure throws above and is not counted.
       if (toolCallProps && res.statusCode < 400) {
-        recordEvent('mcp_tool_called', toolCallProps);
-        recordActivityFromProps('mcp_tool_called', toolCallProps);
+        emitPlatformEvent('mcp.tool.called', toolCallProps);
       }
 
       const body = req.body as { method?: unknown } | undefined;
       const jsonRpcMethod =
         typeof body?.method === 'string' ? body.method : undefined;
-      logger.info('MCP request completed', {
-        method: jsonRpcMethod,
-        requestId: req.context?.requestId,
-      });
+      // The access line is the request's line; it lacks the JSON-RPC method.
+      logger.debug('MCP request completed', { jsonrpc_method: jsonRpcMethod });
     } catch (error: any) {
-      logger.error('MCP request failed', {
-        error: error.message,
-        method: req.method,
-        userId: req.user?.userId,
-        requestId: req.context?.requestId,
-      });
+      // Logged once, by the error middleware.
       next(error);
     }
   };

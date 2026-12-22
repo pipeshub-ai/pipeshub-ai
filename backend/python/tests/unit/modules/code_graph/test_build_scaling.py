@@ -10,13 +10,12 @@ from app.modules.code_graph import edge_build_runner, edge_builder
 from app.modules.code_graph.edge_builder import EdgeBuildResult, build_code_graph_edges
 
 from .conftest import GROUP_ID, ORG_ID
+from .sync_point_fakes import FakeSyncPoints
 
 
 def _runner() -> edge_build_runner.CodeEdgeBuildRunner:
-    graph = MagicMock()
+    graph = FakeSyncPoints()          # a build state that keeps what the build writes: a claim is read back and must be the claimant's own
     graph.has_nodes_by_filters = AsyncMock(return_value=False)
-    graph.get_nodes_by_filters = AsyncMock(return_value=[])
-    graph.upsert_sync_point = AsyncMock()
     redis = MagicMock()
     redis.eval = AsyncMock(return_value=1)
     return edge_build_runner.CodeEdgeBuildRunner(graph, redis, MagicMock())
@@ -42,7 +41,7 @@ async def _peak_concurrency(orgs: list[str]) -> int:
         running -= 1
         return EdgeBuildResult()
 
-    with patch.object(edge_build_runner, "build_code_graph_edges", fake_build):
+    with patch.object(edge_build_runner, "build_repo_edges", fake_build):
         await asyncio.gather(*(
             _runner().run(org_id=org, connector_id="c", record_group_id=f"g{i}", lease=("l", "t"))
             for i, org in enumerate(orgs)
@@ -72,9 +71,8 @@ async def test_an_org_keeps_no_slot_once_its_builds_are_done() -> None:
 async def test_the_event_loop_keeps_running_while_edges_resolve(graph, index_file) -> None:
     await index_file("recA", "src/a.py", b"def run():\n    return 1\n", "python")
 
-    def slow_resolve(*args) -> list:
+    def slow_resolve(*args) -> None:
         time.sleep(0.3)  # stands in for CPU-bound resolution
-        return []
 
     ticks = 0
 
@@ -85,7 +83,8 @@ async def test_the_event_loop_keeps_running_while_edges_resolve(graph, index_fil
             ticks += 1
 
     task = asyncio.create_task(ticker())
-    with patch.object(edge_builder, "_resolve", slow_resolve):
+    # A full build resolves its calls a slice of files at a time.
+    with patch.object(edge_builder, "_resolve_calls", slow_resolve):
         await build_code_graph_edges(graph_provider=graph, facts_source=graph, org_id=ORG_ID,
                                      record_group_id=GROUP_ID)
     task.cancel()
@@ -134,6 +133,9 @@ class _StreamedRepo:
 
 
 @pytest.mark.asyncio
+# tracemalloc over a 40k-edge build is slow, and coverage tracing multiplies it (about 2.5 s plain, 27 s under --cov on a
+# fast core). CI's 4 workers share 2 cores, which put it at 29-60 s against the 60 s default and failed unrelated PRs.
+@pytest.mark.timeout(240)
 async def test_a_builds_heap_stays_within_its_per_block_budget() -> None:
     """Blocks are indexed page by page and edges kept as tuples until written (SC-1):
     10k blocks and 40k edges peaked at 61 MB before, 39 MB after."""

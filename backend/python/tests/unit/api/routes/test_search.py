@@ -2,6 +2,7 @@
 
 import asyncio
 import json
+from collections.abc import Iterator
 from unittest.mock import AsyncMock, MagicMock, patch
 
 import httpx
@@ -28,6 +29,7 @@ from app.api.routes.search import (
     search,
 )
 from app.utils.user_messages import action_failed
+from tests.support.ai_mode_config import cloud_mode
 
 
 @pytest.fixture(autouse=True)
@@ -290,26 +292,28 @@ class TestSearchEndpoint:
         assert call_kwargs.kwargs["filter_groups"]["kb"] == ["kb1", "kb2"]
 
     @pytest.mark.asyncio
-    async def test_search_llm_none_and_get_fails(self):
-        """When LLM is None and get_llm_instance also returns None, raise 500."""
+    async def test_search_without_chat_model_searches_query_as_typed(self):
+        """No chat model configured: the search runs on the typed query, not a 500."""
         request = self._build_request()
 
         mock_retrieval = MagicMock()
         mock_retrieval.llm = None
         mock_retrieval.get_llm_instance = AsyncMock(return_value=None)
+        mock_retrieval.search_with_filters = AsyncMock(
+            return_value={"searchResults": [], "status_code": 200}
+        )
 
-        mock_graph = MagicMock()
-        body = SearchQuery(query="hello")
-
-        with pytest.raises(HTTPException) as exc_info:
-            await search(
+        with patch("app.api.routes.search.setup_query_transformation") as mock_setup:
+            response = await search(
                 request=request,
-                body=body,
+                body=SearchQuery(query="  hello  "),
                 retrieval_service=mock_retrieval,
-                graph_provider=mock_graph,
+                graph_provider=MagicMock(),
             )
-        assert exc_info.value.status_code == 500
-        assert exc_info.value.detail == "Failed to initialize LLM service. LLM configuration is missing."
+
+        assert response.status_code == 200
+        mock_setup.assert_not_called()
+        assert mock_retrieval.search_with_filters.call_args.kwargs["queries"] == ["hello"]
 
     @pytest.mark.asyncio
     async def test_search_http_exception_keeps_its_status(self):
@@ -365,6 +369,9 @@ class TestSearchEndpoint:
 
         assert response.status_code == 200
         mock_setup.assert_called_once_with(new_llm)
+        assert mock_retrieval.search_with_filters.call_args.kwargs["queries"] == [
+            "test", "rewritten", "exp",
+        ]
 
     @pytest.mark.asyncio
     async def test_search_exception_raises_http_500(self):
@@ -613,6 +620,7 @@ class TestSearchEndpoint:
 
         assert caught.value.status_code == 400
         assert said in caught.value.detail
+        assert "invalid_call" not in caught.value.detail
         retrieval.search_with_filters.assert_not_called()
 
     @pytest.mark.asyncio
@@ -637,6 +645,16 @@ class TestSearchEndpoint:
         assert caught.value.detail == (
             "modifiedAfter must be on or before modifiedBefore — got an inverted range."
         )
+
+
+class TestSearchEditionSeam:
+    """Search resolves its LLM through ``app.edition_config``, the seam an edition replaces."""
+
+    def test_search_uses_the_edition_resolver(self) -> None:
+        import app.api.routes.search as search_route
+        import app.edition_config as edition_config
+
+        assert search_route.resolve_llm_for_search is edition_config.resolve_llm_for_search
 
 
 # ---------------------------------------------------------------------------
@@ -912,7 +930,7 @@ class TestSearchSurvivesQueryTransformationFailure:
     async def test_a_rewrite_that_never_answers_does_not_hold_the_search(self) -> None:
         """A stalled LLM call gives up at the route's bound, not at the LLM's own timeout of minutes."""
         request, retrieval = self._build_request(), self._retrieval()
-        async def never(_query: str) -> str:
+        async def never(_query: str, **_kwargs: object) -> str:
             await asyncio.Event().wait()
             return "unreachable"
 
@@ -1083,8 +1101,7 @@ class TestSearchWithoutQueryRewrite:
         return request
 
     def _retrieval(self) -> MagicMock:
-        retrieval = MagicMock()
-        retrieval.llm = MagicMock()
+        retrieval = _retrieval_with_llm()
         retrieval.search_with_filters = AsyncMock(return_value=dict(self.RESULTS))
         return retrieval
 
@@ -1097,7 +1114,11 @@ class TestSearchWithoutQueryRewrite:
         self, body: SearchQuery, retrieval: MagicMock, request: MagicMock | None = None
     ) -> tuple[JSONResponse, MagicMock, MagicMock]:
         rewrite, expansion = self._chain("rewritten q"), self._chain("variant a\nvariant b")
+        # The model comes from the search LLM extension point, whichever resolver it holds.
         with patch(
+            "app.api.routes.search.resolve_llm_for_search",
+            new=AsyncMock(return_value=retrieval.llm),
+        ), patch(
             "app.api.routes.search.setup_query_transformation",
             return_value=(rewrite, expansion),
         ) as setup:
@@ -1180,10 +1201,10 @@ class TestSearchWithoutQueryRewrite:
         lines = [
             call.args[0] % call.args[1:]
             for call in logger.info.call_args_list
-            if call.args and str(call.args[0]).startswith("⏱")
+            if call.args and str(call.args[0]).startswith("%s total=")
         ]
         assert len(lines) == 1
-        assert lines[0].startswith("⏱ search total=")
+        assert lines[0].startswith("search total=")
         assert "query_transform=" in lines[0] and "retrieval=" in lines[0]
         assert lines[0].endswith("| rewrite=off queries=1")
 
@@ -1209,3 +1230,10 @@ class TestSearchLogsNoQueryText:
         ]
         logged = " ".join(str(c) for c in logger.mock_calls)
         assert "nightjar" not in logged
+
+
+@pytest.fixture(autouse=True)
+def _cloud_mode() -> Iterator[None]:
+    """These tests are about the route, not AI modes: the org reads as cloud (`tests/support/ai_mode_config`)."""
+    with cloud_mode():
+        yield

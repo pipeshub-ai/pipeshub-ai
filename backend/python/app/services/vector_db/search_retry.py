@@ -15,6 +15,10 @@ first attempt is cut off early enough to leave room for one
 (``_first_attempt_seconds``). A healthy search answers in well under a second;
 one still running near the budget is the store failing, not a slow answer.
 
+An indexing search (``traffic.VectorLane.INDEXING``) is not retried after a
+timeout: the record can wait for its next attempt, and asking again only adds
+to the load that slowed the store.
+
 A request with a deadline of its own (``app/utils/request_deadline``) cuts the
 budget further, so a search fails here early enough to answer its caller: with
 results from the collections that did answer, or a clear error, rather than
@@ -28,9 +32,13 @@ import os
 import time
 from typing import TYPE_CHECKING
 
+from app import platform_events
+from app.core.db.errors import TooManyConnections
+from app.modules.retrieval import degraded_notice
 from app.services.vector_db.models import SearchFailureKind
-from app.telemetry.modules.vector_search_metrics import record_search_retry
-from app.utils.request_deadline import seconds_left
+from app.services.vector_db.traffic import VectorLane, lane_of, transient_failure_kind
+from app.utils.error_class import OUR_BUGS, retry_later
+from app.utils.request_deadline import deadline_after, seconds_left
 from app.utils.retry import retry_async
 from app.utils.stage_timer import span
 
@@ -57,6 +65,10 @@ SEARCH_RETRY_BUDGET_SECONDS = _budget_from_env()
 # the load it adds.
 MIN_RETRY_SECONDS = 5.0
 _RETRY_DELAY_SECONDS = 0.25
+# A cut-off attempt ends late: the client has to unwind the cancelled call, and
+# a busy event loop resumes it later still. Without room for that, the lateness
+# comes out of the retry's minimum and the retry is refused.
+_CUT_OFF_MARGIN_SECONDS = 2.0
 
 
 def _reserve_from_env() -> float:
@@ -76,11 +88,18 @@ DEADLINE_RESERVE_SECONDS = _reserve_from_env()
 MIN_DEADLINE_BUDGET_SECONDS = 1.0
 
 
-def _first_attempt_seconds(budget: float) -> float:
-    """How long the first attempt may run: the budget less room for a retry,
-    unless the budget is too small to hold both."""
+def _first_attempt_seconds(budget: float, late_cut_off: float = _CUT_OFF_MARGIN_SECONDS) -> float:
+    """How long the first attempt may run: the budget less room for a retry and
+    for a late cut-off, unless the budget is too small to hold both attempts.
+    ``late_cut_off`` is 0 for a search whose cut-off is not retried.
+
+    A budget that only just holds both gets as much of the margin as it can
+    spare without making the first attempt shorter than the retry's reserve."""
     reserve = MIN_RETRY_SECONDS + _RETRY_DELAY_SECONDS
-    return budget - reserve if budget >= 2 * reserve else budget
+    spare = budget - 2 * reserve
+    if spare < 0:
+        return budget
+    return budget - reserve - min(late_cut_off, spare)
 
 
 class VectorSearchUnavailableError(Exception):
@@ -97,13 +116,27 @@ def classify_search_error(
 ) -> SearchFailureKind | None:
     if isinstance(error, VectorSearchUnavailableError):
         return error.kind
-    if isinstance(error, TimeoutError):
-        return SearchFailureKind.TIMEOUT
-    if isinstance(error, ConnectionError):
-        return SearchFailureKind.UNAVAILABLE
-    kind = service.transient_search_error(error)
-    # A mocked service answers with a mock; only a real verdict counts.
-    return kind if isinstance(kind, SearchFailureKind) else None
+    return transient_failure_kind(service, error)
+
+
+def store_unavailable(service: "IVectorDBService", error: BaseException) -> SearchFailureKind | None:
+    """Whether ``error``, or one it was raised from, is a store timing out or out of reach rather than a fault of ours.
+
+    The vector client's own errors are read by the provider (``transient_search_error``) on any call, not only a search:
+    a gRPC deadline on a payload write is the same outage. Anything else (the graph, a socket) is read by ``retry_later``.
+    The walk stops at a programming error, so a bug raised while handling an outage is still a bug.
+    """
+    seen: set[int] = set()
+    link: BaseException | None = error
+    while link is not None and id(link) not in seen:
+        seen.add(id(link))
+        if isinstance(link, OUR_BUGS):
+            return None
+        kind = classify_search_error(service, link)
+        if kind is not None:
+            return kind
+        link = link.__cause__ or (None if link.__suppress_context__ else link.__context__)
+    return SearchFailureKind.UNAVAILABLE if retry_later(error) else None
 
 
 async def query_nearest_points_with_retry(
@@ -149,19 +182,37 @@ async def _query_with_retry(
     started = time.monotonic()
     deadline = started + budget
     attempts = 0
+    indexing = lane_of(service) is VectorLane.INDEXING
+    # An indexing search is not asked again after a cut-off, so its answer is waited for instead of leaving room for one.
+    first_attempt = _first_attempt_seconds(budget, 0.0 if indexing else _CUT_OFF_MARGIN_SECONDS)
 
     async def _attempt() -> list[list["SearchResult"]]:
         nonlocal attempts
         attempts += 1
-        call = service.query_nearest_points(collection_name=collection_name, requests=requests)
-        until = started + _first_attempt_seconds(budget) if attempts == 1 else deadline
-        return await asyncio.wait_for(call, timeout=max(0.0, until - time.monotonic()))
+        until = started + first_attempt if attempts == 1 else deadline
+        # an attempt that is cut off or fails says nothing about the answer: only the one that answered reports what its store noted
+        # The attempt's end is the deadline the store reads (seconds_left), so a store that bounds its query by it answers, flagged as
+        # partial if it must, before wait_for gives up on it.
+        with degraded_notice.held() as noted, deadline_after(max(0.0, until - time.monotonic())):
+            call = service.query_nearest_points(collection_name=collection_name, requests=requests)
+            results = await asyncio.wait_for(call, timeout=max(0.0, until - time.monotonic()))
+        for reason in noted:
+            degraded_notice.note(reason)
+        return results
 
     def _should_retry(error: Exception) -> bool:
-        if classify_search_error(service, error) is None:
+        # A full PostgreSQL (53300) is unavailable but not retried: another attempt forks a backend on it. Other connection
+        # losses are retried, as a read search can always run again.
+        kind = classify_search_error(service, error)
+        if kind is None or isinstance(error, TooManyConnections):
+            return False
+        # An indexing search can wait for the record's next attempt; asking a store that just timed out again only
+        # adds to the load that slowed it, and the governor is already narrowing indexing for it.
+        if kind is SearchFailureKind.TIMEOUT and indexing:
+            platform_events.emit("vector_search.retried", provider=_provider_name(service), outcome="skipped_indexing")
             return False
         if deadline - time.monotonic() < MIN_RETRY_SECONDS:
-            record_search_retry(_provider_name(service), "skipped_budget")
+            platform_events.emit("vector_search.retried", provider=_provider_name(service), outcome="skipped_budget")
             logger.warning(
                 "Vector search on '%s' failed after %.1fs; no time left in the %.0fs budget to retry",
                 collection_name, budget - (deadline - time.monotonic()), budget,
@@ -181,12 +232,12 @@ async def _query_with_retry(
     except Exception as error:
         kind = classify_search_error(service, error)
         if attempts > 1:
-            record_search_retry(_provider_name(service), "failed")
+            platform_events.emit("vector_search.retried", provider=_provider_name(service), outcome="failed")
         if kind is None:
             raise
         raise VectorSearchUnavailableError(kind, collection_name) from error
     if attempts > 1:
-        record_search_retry(_provider_name(service), "recovered")
+        platform_events.emit("vector_search.retried", provider=_provider_name(service), outcome="recovered")
         logger.warning("Vector search on '%s' recovered on retry", collection_name)
     return results
 

@@ -3,12 +3,11 @@
 import asyncio
 import contextlib
 import logging
+from collections.abc import Awaitable, Callable
 from typing import TYPE_CHECKING
 
-from app.config.constants.arangodb import AppStatus, CollectionNames
-from app.connectors.core.constants import ConnectorStateKeys
 from app.config.configuration_service import ConfigurationService
-from app.utils.time_conversion import get_epoch_timestamp_in_ms
+from app.config.constants.arangodb import AppStatus, CollectionNames
 from app.connectors.core.base.connector.connector_service import (
     BaseConnector,
     dispose_connector,
@@ -16,6 +15,7 @@ from app.connectors.core.base.connector.connector_service import (
 
 # from app.connectors.core.interfaces.data_store.data_store_provider import DataStoreProvider
 from app.connectors.core.base.data_store.graph_data_store import GraphDataStore
+from app.connectors.core.constants import ConnectorStateKeys
 from app.connectors.core.registry.connector import (
     AirtableConnector,
     CalendarConnector,
@@ -25,10 +25,14 @@ from app.connectors.core.registry.connector import (
     SlidesConnector,
 )
 from app.connectors.core.registry.connector_builder import SyncStrategy
+from app.connectors.core.sync.resume_claim import StartOutcome
 from app.connectors.core.sync.sync_coordinator import Admission, get_coordinator
 from app.connectors.core.sync.sync_dispatcher import SyncSpec
 from app.connectors.core.sync.sync_runner import run_sync_task
 from app.connectors.core.thread_pool import get_shared_connector_thread_pool
+from app.utils import error_class
+from app.utils.logging_fields import log_fields
+from app.connectors.sources.local_repo.connector import LocalRepoConnector
 from app.connectors.sources.atlassian.confluence_cloud.connector import (
     ConfluenceConnector,
 )
@@ -51,14 +55,16 @@ from app.connectors.sources.atlassian.jira_data_center_personal.connector import
 from app.connectors.sources.azure_blob.connector import AzureBlobConnector
 from app.connectors.sources.azure_files.connector import AzureFilesConnector
 from app.connectors.sources.bookstack.connector import BookStackConnector
-from app.connectors.sources.drupal_wiki.connector import DrupalWikiConnector
 from app.connectors.sources.box.connector import BoxConnector
+from app.connectors.sources.cloudflare_r2.connector import CloudflareR2Connector
+from app.connectors.sources.demo.connector import DemoConnector
 from app.connectors.sources.dropbox.connector import DropboxConnector
 from app.connectors.sources.dropbox_individual.connector import (
     DropboxIndividualConnector,
 )
-from app.connectors.sources.demo.connector import DemoConnector
+from app.connectors.sources.drupal_wiki.connector import DrupalWikiConnector
 from app.connectors.sources.github.connector import GithubConnector
+from app.connectors.sources.github_teams.connector import GitHubTeamsConnector
 from app.connectors.sources.gitlab.connector import GitLabConnector
 from app.connectors.sources.gitlab_personal.connector import GitLabPersonalConnector
 from app.connectors.sources.google.drive.individual.connector import (
@@ -70,36 +76,37 @@ from app.connectors.sources.google.gmail.individual.connector import (
 )
 from app.connectors.sources.google.gmail.team.connector import GoogleGmailTeamConnector
 from app.connectors.sources.google_cloud_storage.connector import GCSConnector
-from app.connectors.sources.localKB.connector import KnowledgeBaseConnector
 from app.connectors.sources.linear.connector import LinearConnector
 from app.connectors.sources.local_fs.connector import LocalFsConnector
+from app.connectors.sources.localKB.connector import KnowledgeBaseConnector
 from app.connectors.sources.mariadb.connector import MariaDBConnector
 from app.connectors.sources.microsoft.onedrive.connector import OneDriveConnector
 from app.connectors.sources.microsoft.outlook.connector import OutlookConnector
-from app.connectors.sources.microsoft.outlook_individual.connector import OutlookIndividualConnector
-from app.connectors.sources.microsoft.sharepoint_online.connector import SharePointConnector
-from app.connectors.sources.github_teams.connector import GitHubTeamsConnector
+from app.connectors.sources.microsoft.outlook_individual.connector import (
+    OutlookIndividualConnector,
+)
+from app.connectors.sources.microsoft.sharepoint_online.connector import (
+    SharePointConnector,
+)
 from app.connectors.sources.minio.connector import MinIOConnector
 from app.connectors.sources.nextcloud.connector import NextcloudConnector
 from app.connectors.sources.notion.connector import NotionConnector
 from app.connectors.sources.notion_personal.connector import NotionPersonalConnector
+from app.connectors.sources.postgres.connector import PostgreSQLConnector
 from app.connectors.sources.rss.connector import RSSConnector
 from app.connectors.sources.s3.connector import S3Connector
 from app.connectors.sources.salesforce.connector import SalesforceConnector
 from app.connectors.sources.servicenow.servicenow.connector import ServiceNowConnector
 from app.connectors.sources.slack.individual.connector import SlackIndividualConnector
 from app.connectors.sources.slack.team.connector import SlackConnector
+from app.connectors.sources.smb.connector import SmbConnector
+from app.connectors.sources.snowflake.connector import SnowflakeConnector
 from app.connectors.sources.web.connector import WebConnector
 from app.connectors.sources.zammad.connector import ZammadConnector
 from app.connectors.sources.zendesk.connector import ZendeskConnector
 from app.connectors.sources.zoom.connector import ZoomConnector
-
-
-
-from app.connectors.sources.snowflake.connector import SnowflakeConnector
-from app.connectors.sources.postgres.connector import PostgreSQLConnector
-from app.connectors.sources.smb.connector import SmbConnector
-
+from app.utils.encryption.encryption_service import SecretUnavailable
+from app.utils.time_conversion import get_epoch_timestamp_in_ms
 
 if TYPE_CHECKING:
     from app.connectors.core.base.data_processor.data_source_entities_processor import (
@@ -143,9 +150,11 @@ class ConnectorFactory:
         "demo": DemoConnector,
         "bookstack": BookStackConnector,
         "drupalwiki": DrupalWikiConnector,
+        "localrepository": LocalRepoConnector,
         "github": GithubConnector,
         "s3": S3Connector,
         "minio": MinIOConnector,
+        "cloudflarer2": CloudflareR2Connector,
         "gcs": GCSConnector,
         "kb": KnowledgeBaseConnector,
         "azureblob": AzureBlobConnector,
@@ -287,7 +296,9 @@ class ConnectorFactory:
             notification_service = kwargs.pop("notification_service", None)
             connector_instance_name = kwargs.pop("connector_instance_name", None)
             last_synced_by = kwargs.pop("last_synced_by", None)
-            from app.connectors.core.base.data_processor.data_source_entities_processor import DataSourceEntitiesProcessor
+            from app.connectors.core.base.data_processor.data_source_entities_processor import (
+                DataSourceEntitiesProcessor,
+            )
             processor_cls = data_entities_processor_cls or DataSourceEntitiesProcessor
             # A connector that needs its own processor subclass declares it here
             # rather than building a second processor in create_connector().
@@ -356,7 +367,7 @@ class ConnectorFactory:
             return connector
         except Exception as e:
             logger.error(
-                f"❌ Failed to create {name} {connector_id} connector: {str(e)}",
+                f"Failed to create {name} {connector_id} connector: {str(e)}",
                 exc_info=True,
             )
             if owned_processor is not None:
@@ -383,7 +394,7 @@ class ConnectorFactory:
         created_by: str,
         **kwargs,
     ) -> BaseConnector | None:
-        """Create and initialize a connector"""
+        """Create and initialize a connector: None when init() returns False; what init() raised, re-raised."""
         connector = await cls.create_connector(
             name=name,
             logger=logger,
@@ -400,7 +411,7 @@ class ConnectorFactory:
                 success = await connector.init()
                 if not success:
                     logger.error(
-                        f"❌ Failed to initialize {name} {connector_id} connector"
+                        f"Failed to initialize {name} {connector_id} connector"
                     )
                     await connector.on_background_init_failed(None)
                     await cls._dispose_failed(connector, name, connector_id, logger)
@@ -408,13 +419,9 @@ class ConnectorFactory:
                 logger.info(f"Initialized {name} {connector_id} connector successfully")
                 return connector
             except Exception as e:
-                logger.error(
-                    f"❌ Failed to initialize {name} {connector_id} connector: {str(e)}",
-                    exc_info=True,
-                )
                 await connector.on_background_init_failed(e)
                 await cls._dispose_failed(connector, name, connector_id, logger)
-                return None
+                raise
 
         return None
 
@@ -443,6 +450,8 @@ class ConnectorFactory:
             config = await config_service.get_config(
                 f"/services/connectors/{connector_id}/config"
             )
+        except SecretUnavailable:
+            raise
         except Exception:
             return False
         return (config or {}).get("sync", {}).get(
@@ -450,7 +459,29 @@ class ConnectorFactory:
         ) == SyncStrategy.MANUAL.value
 
     @classmethod
-    async def create_and_start_sync(
+    async def is_webhook_sync_strategy(cls, config_service: ConfigurationService, connector_id: str) -> bool:
+        """Whether the connector has no schedule of its own: events and the boot resume are all that run it.
+
+        True when the config cannot be read, so the claim never skips a connector it cannot classify."""
+        try:
+            # raise_on_error: a failed read answers None otherwise, which would read as "no strategy", not as unknown.
+            config = await config_service.get_config(f"/services/connectors/{connector_id}/config", raise_on_error=True)
+            return (config or {}).get("sync", {}).get("selectedStrategy") == SyncStrategy.WEBHOOK.value
+        except Exception:
+            return True  # an unreadable config may be a webhook connector: fail towards a resume, never a skip
+
+    @classmethod
+    async def create_and_start_sync(cls, *args, return_outcome: bool = False, **kwargs):  # noqa: ANN002, ANN003, ANN206
+        """``start_sync_with_outcome``: the connector, or with ``return_outcome`` the connector and what became of its start.
+
+        The one entry point for starting a connector's sync at boot and from the entity handler. A wrapper that
+        gates start-up syncs sits on this method, so the boot resume goes through it as well.
+        """
+        connector, outcome = await cls.start_sync_with_outcome(*args, keep_connector_on_error=return_outcome, **kwargs)
+        return (connector, outcome) if return_outcome else connector
+
+    @classmethod
+    async def start_sync_with_outcome(
         cls,
         name: str,
         logger: logging.Logger,
@@ -461,139 +492,169 @@ class ConnectorFactory:
         created_by: str,
         *,
         start_sync: bool = True,
+        before_start: Callable[[], Awaitable[bool]] | None = None,
+        keep_connector_on_error: bool = False,
         **kwargs,
-    ) -> BaseConnector | None:
+    ) -> tuple[BaseConnector | None, StartOutcome]:
         """Create, initialize, and optionally start a sync for a connector.
 
         ``start_sync=False`` builds and initialises the connector but does not
         run anything. Used when sync execution lives in another process: the
         caller keeps a warm connector for the API's own routes and publishes a
         resync event instead of starting one here.
+
+        Returns the connector and what became of its start, so a caller that records "this connector
+        was resumed" (the boot resume claim) does so only when a run began. ``before_start`` is asked
+        right before the lease is taken: False means the caller no longer owns this resume (its claim
+        was taken over while it initialised) and nothing starts. The run clears the resync flag as it starts.
+
+        A start that raises after the connector was built returns ``FAILED``, with the connector when
+        ``keep_connector_on_error`` (a caller that queues the failed start needs the built connector, as for a refused
+        spawn) and with ``None`` otherwise.
         """
-        connector = await cls.initialize_connector(
-            name=name,
-            logger=logger,
-            data_store_provider=data_store_provider,
-            config_service=config_service,
-            connector_id=connector_id,
-            scope=scope,
-            created_by=created_by,
-            **kwargs,
-        )
+        # The boot path's lines, and the run it starts, name the instance; `name` is the stored type.
+        with log_fields(connector_id=connector_id, connector_type=name):
+            connector = await cls.initialize_connector(
+                name=name,
+                logger=logger,
+                data_store_provider=data_store_provider,
+                config_service=config_service,
+                connector_id=connector_id,
+                scope=scope,
+                created_by=created_by,
+                **kwargs,
+            )
 
-        config = await config_service.get_config(
-            f"/services/connectors/{connector_id}/config"
-        )
-        sync_strategy = (config or {}).get("sync", {}).get("selectedStrategy")
-        if connector and not start_sync:
-            return connector
+            config = await config_service.get_config(
+                f"/services/connectors/{connector_id}/config"
+            )
+            sync_strategy = (config or {}).get("sync", {}).get("selectedStrategy")
+            if connector and not start_sync:
+                return connector, StartOutcome.NOT_REQUESTED
 
-        if connector:
-            # Bound before the try so the handler below cannot raise
-            # UnboundLocalError over the real failure.
-            coordinator = None
-            lease = None
-            try:
-                if sync_strategy == SyncStrategy.MANUAL.value:
-                    logger.info(
-                        f"Skipping sync for {name} {connector_id} connector because selected strategy is MANUAL"
-                    )
-                else:
-                    # run_sync_task writes SYNCING/IDLE around run_sync, so a
-                    # startup-resumed sync is visible in the stored status
-                    # rather than looking IDLE while it runs.
-                    #
-                    # Every sync task holds a lease, this path included —
-                    # otherwise a boot-time resume would race a resync event
-                    # already in flight on another process.
-                    coordinator = get_coordinator()
-                    if coordinator is None:
-                        logger.warning(
-                            f"No sync coordinator configured; not starting "
-                            f"{name} {connector_id}"
-                        )
-                        return connector
-
-                    admission, lease = await coordinator.begin(connector_id)
-                    if admission is not Admission.GRANTED or lease is None:
-                        # AT_CAPACITY matters here as much as the rest: boot
-                        # resumes every enabled connector at once, and this path
-                        # used to bypass the limit entirely, so the ceiling only
-                        # ever applied to the event traffic that came afterwards.
+            if connector:
+                # Bound before the try so the handler below cannot raise
+                # UnboundLocalError over the real failure.
+                coordinator = None
+                lease = None
+                try:
+                    if sync_strategy == SyncStrategy.MANUAL.value:
                         logger.info(
-                            "Not starting %s %s at boot: %s",
-                            name, connector_id, admission.value,
+                            f"Skipping sync for {name} {connector_id} connector because selected strategy is MANUAL"
                         )
-                        if admission is Admission.AT_CAPACITY:
-                            # Leave it QUEUED and flagged, or nothing can ever
-                            # find it again: the drain selects on status, the
-                            # sweep on pendingResync, and the status sweep on SYNCING.
-                            # Logging and returning would strand it until someone
-                            # pressed resync.
-                            try:
-                                await data_store_provider.graph_provider.update_node(
-                                    connector_id,
-                                    CollectionNames.APPS.value,
-                                    {
-                                        "status": AppStatus.QUEUED.value,
-                                        ConnectorStateKeys.PENDING_RESYNC: True,
-                                        "updatedAtTimestamp": get_epoch_timestamp_in_ms(),
-                                    },
-                                )
-                            except Exception as mark_err:
-                                logger.error(
-                                    "Could not queue %s at boot: %s",
-                                    connector_id, mark_err,
-                                )
-                        return connector
+                    else:
+                        # run_sync_task writes SYNCING/IDLE around run_sync, so a
+                        # startup-resumed sync is visible in the stored status
+                        # rather than looking IDLE while it runs.
+                        #
+                        # Every sync task holds a lease, this path included —
+                        # otherwise a boot-time resume would race a resync event
+                        # already in flight on another process.
+                        coordinator = get_coordinator()
+                        if coordinator is None:
+                            logger.warning(
+                                f"No sync coordinator configured; not starting "
+                                f"{name} {connector_id}"
+                            )
+                            return connector, StartOutcome.FAILED
 
-                    # Carry a spec so this sync can hand back any resync that
-                    # gets declined while it holds the lease. Without it a
-                    # request declined against a factory-started sync is
-                    # recorded and never re-issued, and the connector can end up
-                    # never syncing at all.
-                    task = await coordinator.spawn(
-                        lease,
-                        run_sync_task(
-                            connector,
-                            connector_id,
-                            data_store_provider.graph_provider,
-                            logger,
-                            lease=lease,
-                            coordinator=coordinator,
-                            resync_spec=SyncSpec(
-                                connector_id=connector_id,
-                                connector_name=name,
-                                # The processor is where org_id is actually set (see
-                                # create_connector); the OSS data store has no such attribute,
-                                # and an empty orgId makes the re-issued event undeliverable.
-                                org_id=(
-                                    getattr(
-                                        getattr(connector, "data_entities_processor", None),
-                                        "org_id",
-                                        None,
+                        if before_start is not None and not await before_start():
+                            logger.warning(
+                                "Not starting %s %s: its boot resume was taken over by another process",
+                                name, connector_id,
+                            )
+                            return connector, StartOutcome.COVERED
+
+                        try:
+                            admission, lease = await coordinator.begin(connector_id)
+                        except Exception as e:
+                            # The connector is built: the caller keeps it and queues the failed start, as for a refused spawn.
+                            error_class.log_failure(logger, "sync_run.start_failed", e)
+                            return (connector if keep_connector_on_error else None), StartOutcome.FAILED
+                        if admission is not Admission.GRANTED or lease is None:
+                            # AT_CAPACITY matters here as much as the rest: boot
+                            # resumes every enabled connector at once, and this path
+                            # used to bypass the limit entirely, so the ceiling only
+                            # ever applied to the event traffic that came afterwards.
+                            logger.info(
+                                "Not starting %s %s at boot: %s",
+                                name, connector_id, admission.value,
+                            )
+                            queued = False
+                            if admission is Admission.AT_CAPACITY:
+                                # Leave it QUEUED and flagged, or nothing can ever
+                                # find it again: the drain selects on status, the
+                                # sweep on pendingResync, and the status sweep on SYNCING.
+                                # Logging and returning would strand it until someone
+                                # pressed resync.
+                                try:
+                                    written = await data_store_provider.graph_provider.update_node(
+                                        connector_id,
+                                        CollectionNames.APPS.value,
+                                        {
+                                            "status": AppStatus.QUEUED.value,
+                                            ConnectorStateKeys.PENDING_RESYNC: True,
+                                            "updatedAtTimestamp": get_epoch_timestamp_in_ms(),
+                                        },
                                     )
-                                    or getattr(data_store_provider, "org_id", "")
-                                    or ""
+                                    queued = written is not False
+                                except Exception as mark_err:
+                                    logger.error(
+                                        "Could not queue %s at boot: %s",
+                                        connector_id, mark_err,
+                                    )
+                            if admission is Admission.AT_CAPACITY:
+                                # QUEUED only once the write is confirmed: the drain selects on the status, so a
+                                # connector that is not marked is reported as a failed start for the caller to queue.
+                                return connector, StartOutcome.QUEUED if queued else StartOutcome.FAILED
+                            return connector, StartOutcome.COVERED
+
+                        # Carry a spec so this sync can hand back any resync that
+                        # gets declined while it holds the lease. Without it a
+                        # request declined against a factory-started sync is
+                        # recorded and never re-issued, and the connector can end up
+                        # never syncing at all.
+                        task = await coordinator.spawn(
+                            lease,
+                            run_sync_task(
+                                connector,
+                                connector_id,
+                                data_store_provider.graph_provider,
+                                logger,
+                                lease=lease,
+                                coordinator=coordinator,
+                                resync_spec=SyncSpec(
+                                    connector_id=connector_id,
+                                    connector_name=name,
+                                    # The processor is where org_id is actually set (see
+                                    # create_connector); the OSS data store has no such attribute,
+                                    # and an empty orgId makes the re-issued event undeliverable.
+                                    org_id=(
+                                        getattr(
+                                            getattr(connector, "data_entities_processor", None),
+                                            "org_id",
+                                            None,
+                                        )
+                                        or getattr(data_store_provider, "org_id", "")
+                                        or ""
+                                    ),
                                 ),
                             ),
-                        ),
-                    )
-                    if task is None:
-                        await coordinator.end(lease)
-                    else:
+                        )
+                        if task is None:
+                            await coordinator.end(lease)
+                            return connector, StartOutcome.FAILED
                         logger.info(f"Started sync for {name} {connector_id} connector")
-                return connector
-            except Exception as e:
-                # spawn() assigns lease.task; if it raised before that, nothing
-                # else will ever release the claim and the connector becomes
-                # permanently un-startable.
-                if coordinator is not None and lease is not None and lease.task is None:
-                    with contextlib.suppress(Exception):
-                        await coordinator.end(lease)
-                logger.error(
-                    f"❌ Failed to start sync for {name} {connector_id} connector: {str(e)}"
-                )
-                return None
+                        return connector, StartOutcome.STARTED
+                    return connector, StartOutcome.NOT_REQUESTED
+                except Exception as e:
+                    # spawn() assigns lease.task; if it raised before that, nothing
+                    # else will ever release the claim and the connector becomes
+                    # permanently un-startable.
+                    if coordinator is not None and lease is not None and lease.task is None:
+                        with contextlib.suppress(Exception):
+                            await coordinator.end(lease)
+                    error_class.log_failure(logger, "sync_run.start_failed", e)
+                    return (connector if keep_connector_on_error else None), StartOutcome.FAILED
 
-        return None
+            return None, StartOutcome.NOT_BUILT

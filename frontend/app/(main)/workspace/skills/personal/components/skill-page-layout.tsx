@@ -1,18 +1,18 @@
 'use client';
 
+import { CardGridSkeleton, ShimmerBar } from '@/app/components/data-display/page-skeletons';
 import { lower } from '@/lib/utils/safe';
 import { useMemo, useState } from 'react';
 import { useTranslation } from 'react-i18next';
-import { Box, Button, Callout, Flex, Grid, Heading, Text, TextField } from '@radix-ui/themes';
+import { Box, Button, Callout, Flex, Grid, Heading, SegmentedControl, Text, TextField } from '@radix-ui/themes';
 import { MaterialIcon } from '@/app/components/ui/MaterialIcon';
-import { LottieLoader } from '@/app/components/ui/lottie-loader';
-import { BetaBadge } from '@/app/components/ui/beta-badge';
 import { WorkspaceHeaderIconButton } from '../../../components';
 import type { SkillMetadata } from '../types';
-import { SkillCard } from './skill-card';
+import type { SkillsPageAction } from './skills-page-extras';
+import { SkillCard, isSharedWithMe } from './skill-card';
 import { useIsMobile } from '@/lib/hooks/use-is-mobile';
 import { pagePaddingX } from '@/app/components/ui/responsive';
-import { MOBILE_PAGE_PADDING_TOP, PAGE_PADDING_TOP } from '@/app/(main)/workspace/components/settings-page-container';
+import { PAGE_PADDING_TOP, usePagePaddingTop } from '@/app/(main)/workspace/components/settings-page-container';
 import { HeaderOverflowMenu } from '@/app/(main)/workspace/components/header-overflow-menu';
 import { WorkspaceDocsButton } from '@/app/(main)/workspace/components/workspace-docs-button';
 
@@ -26,12 +26,15 @@ interface SkillPageLayoutProps {
   /** Set when the list request failed; shown with a retry instead of the empty state. */
   error?: string | null;
   pendingCandidateCount: number;
+  /** An action the build adds to the header (`useSkillsPageAction`); a badge of 0 hides it. */
+  extraAction?: Pick<SkillsPageAction, 'label' | 'icon' | 'badge' | 'onSelect'> | null;
   onCreateSkill: () => void;
   onImportSkill: () => void;
   onOpenCandidates: () => void;
   onRefresh: () => void;
   onManage: (name: string) => void;
   onToggleAvailability?: (skill: SkillMetadata, nextEnabled: boolean) => void;
+  onShare?: (skill: SkillMetadata) => void;
 }
 
 // ========================================
@@ -43,27 +46,33 @@ export function SkillPageLayout({
   isLoading,
   error = null,
   pendingCandidateCount,
+  extraAction = null,
   onCreateSkill,
   onImportSkill,
   onOpenCandidates,
   onRefresh,
   onManage,
   onToggleAvailability,
+  onShare,
 }: SkillPageLayoutProps) {
   const isMobile = useIsMobile();
+  const pagePaddingTop = usePagePaddingTop(PAGE_PADDING_TOP);
   const { t } = useTranslation();
   const [query, setQuery] = useState('');
+  const [sharedOnly, setSharedOnly] = useState(false);
+  const anyShared = skills.some(isSharedWithMe);
 
   const filtered = useMemo(() => {
     const q = query.trim().toLowerCase();
-    if (!q) return skills;
-    return skills.filter(
+    const shown = sharedOnly ? skills.filter(isSharedWithMe) : skills;
+    if (!q) return shown;
+    return shown.filter(
       (s) =>
         lower(s.name).includes(q) ||
         lower(s.description).includes(q) ||
         lower(s.category).includes(q)
     );
-  }, [skills, query]);
+  }, [skills, query, sharedOnly]);
 
   return (
     <Flex
@@ -72,7 +81,7 @@ export function SkillPageLayout({
       style={{
         width: '100%',
         height: '100%',
-        paddingTop: isMobile ? MOBILE_PAGE_PADDING_TOP : PAGE_PADDING_TOP,
+        paddingTop: pagePaddingTop,
         paddingBottom: 64,
         paddingInline: pagePaddingX(100),
         overflowY: 'auto',
@@ -86,7 +95,6 @@ export function SkillPageLayout({
             <Heading size="5" weight="medium" style={{ color: 'var(--gray-12)' }}>
               {t('workspace.skills.title')}
             </Heading>
-            <BetaBadge />
           </Flex>
           <Text size="2" style={{ color: 'var(--gray-11)' }}>
             {t('workspace.skills.subtitle')}
@@ -102,6 +110,9 @@ export function SkillPageLayout({
                   ...(pendingCandidateCount > 0
                     ? [{ label: t('workspace.skills.reviewCandidates'), icon: 'auto_awesome', onSelect: onOpenCandidates }]
                     : []),
+                  ...(extraAction && extraAction.badge > 0
+                    ? [{ label: extraAction.label, icon: extraAction.icon, onSelect: extraAction.onSelect }]
+                    : []),
                   { label: t('workspace.skills.importSkill'), icon: 'download', onSelect: onImportSkill },
                   { label: t('action.refresh'), icon: 'refresh', onSelect: onRefresh },
                   {
@@ -115,6 +126,9 @@ export function SkillPageLayout({
           ) : (
             <>
               <CandidatesButton count={pendingCandidateCount} onClick={onOpenCandidates} />
+              {extraAction && extraAction.badge > 0 && (
+                <PillButton icon={extraAction.icon} label={extraAction.label} onClick={extraAction.onSelect} badge={extraAction.badge} />
+              )}
               <ImportButton onClick={onImportSkill} />
               <CreateSkillButton onClick={onCreateSkill} />
               <WorkspaceHeaderIconButton icon="refresh" onClick={onRefresh} aria-label={t('action.refresh')} />
@@ -126,19 +140,32 @@ export function SkillPageLayout({
 
       {/* ── Search ── */}
       {skills.length > 0 && (
-        <Box width={{ initial: '100%', sm: '224px' }} flexShrink="0">
-          <TextField.Root
-            size="2"
-            placeholder={t('workspace.skills.searchPlaceholder')}
-            value={query}
-            onChange={(e) => setQuery(e.target.value)}
-            style={{ width: '100%' }}
-          >
-            <TextField.Slot>
-              <MaterialIcon name="search" size={16} color="var(--gray-9)" />
-            </TextField.Slot>
-          </TextField.Root>
-        </Box>
+        <Flex align="center" gap="3" wrap="wrap">
+          <Box width={{ initial: '100%', sm: '224px' }} flexShrink="0">
+            <TextField.Root
+              size="2"
+              placeholder={t('workspace.skills.searchPlaceholder')}
+              value={query}
+              onChange={(e) => setQuery(e.target.value)}
+              style={{ width: '100%' }}
+            >
+              <TextField.Slot>
+                <MaterialIcon name="search" size={16} color="var(--gray-11)" />
+              </TextField.Slot>
+            </TextField.Root>
+          </Box>
+          {(anyShared || sharedOnly) && (
+            <SegmentedControl.Root
+              size="1"
+              value={sharedOnly ? 'shared' : 'all'}
+              onValueChange={(value) => setSharedOnly(value === 'shared')}
+              data-testid="skill-shared-filter"
+            >
+              <SegmentedControl.Item value="all">{t('workspace.skills.sharing.filterAll')}</SegmentedControl.Item>
+              <SegmentedControl.Item value="shared">{t('workspace.skills.sharing.filterShared')}</SegmentedControl.Item>
+            </SegmentedControl.Root>
+          )}
+        </Flex>
       )}
 
       {/* A failed refresh keeps the cards it already had; say so instead of showing stale data silently. */}
@@ -158,12 +185,10 @@ export function SkillPageLayout({
 
       {/* ── Content ── */}
       {isLoading ? (
-        <Flex align="center" justify="center" style={{ width: '100%', flex: 1 }}>
-          <LottieLoader variant="loader" size={48} showLabel label={t('workspace.skills.loading')} />
-        </Flex>
+        <Flex direction="column" gap="5" style={{ width: '100%' }}>{skills.length === 0 && <ShimmerBar width={224} height={32} radius="var(--radius-2)" />}<CardGridSkeleton variant="skill" columns={{ initial: '1', sm: '2', md: '3', lg: '4' }}  label={t('workspace.skills.loading')} /></Flex>
       ) : error && skills.length === 0 ? (
         <Flex direction="column" align="center" justify="center" gap="3" style={{ width: '100%', flex: 1, paddingTop: 80 }}>
-          <MaterialIcon name="error_outline" size={48} color="var(--gray-9)" />
+          <MaterialIcon name="error_outline" size={48} color="var(--gray-11)" />
           <Text size="2" style={{ color: 'var(--red-11)', textAlign: 'center' }}>
             {error}
           </Text>
@@ -175,7 +200,7 @@ export function SkillPageLayout({
         <EmptyState onCreate={onCreateSkill} onImport={onImportSkill} />
       ) : filtered.length === 0 ? (
         <Flex align="center" justify="center" style={{ width: '100%', flex: 1 }}>
-          <Text size="2" style={{ color: 'var(--gray-10)' }}>{t('workspace.skills.noResults')}</Text>
+          <Text size="2" style={{ color: 'var(--gray-11)' }}>{t('workspace.skills.noResults')}</Text>
         </Flex>
       ) : (
         <Grid columns={{ initial: '1', sm: '2', md: '3', lg: '4' }} gap="4" style={{ width: '100%' }}>
@@ -185,6 +210,7 @@ export function SkillPageLayout({
               skill={skill}
               onManage={() => onManage(skill.name)}
               onToggleAvailability={onToggleAvailability}
+              onShare={onShare}
             />
           ))}
         </Grid>
@@ -307,7 +333,7 @@ function EmptyState({ onCreate, onImport }: { onCreate: () => void; onImport: ()
   const { t } = useTranslation();
   return (
     <Flex direction="column" align="center" justify="center" gap="3" style={{ width: '100%', flex: 1, paddingTop: 80 }}>
-      <MaterialIcon name="psychology" size={48} color="var(--gray-9)" />
+      <MaterialIcon name="psychology" size={48} color="var(--gray-11)" />
       <Text size="3" weight="medium" style={{ color: 'var(--gray-12)' }}>
         {t('workspace.skills.emptyTitle')}
       </Text>

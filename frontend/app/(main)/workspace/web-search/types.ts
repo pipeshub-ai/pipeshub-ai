@@ -24,6 +24,9 @@ export interface ConfiguredWebSearchProvider {
   isDefault: boolean;
 }
 
+/** The most images the server reads from one page (`MAX_IMAGES_PER_PAGE`). */
+export const MAX_IMAGES_PER_PAGE = 50;
+
 export interface WebSearchSettings {
   includeImages: boolean;
   maxImages: number;
@@ -31,7 +34,12 @@ export interface WebSearchSettings {
 
 export interface WebSearchConfigData {
   providers: ConfiguredWebSearchProvider[];
-  settings: WebSearchSettings;
+  /** A provider that can search is the default. Left out when the settings could not be read. */
+  configured?: boolean;
+  /** False when an admin switched web search off; the providers stay stored. Missing means on. */
+  enabled?: boolean;
+  /** Left out when the settings could not be read: a default would then be editable and saved over the stored value. */
+  settings?: WebSearchSettings;
   inherited?: boolean;
 }
 
@@ -69,13 +77,16 @@ export interface WebSearchProviderField {
 export interface WebSearchProviderMeta {
   type: WebSearchProviderType;
   label: string;
-  description: string;
+  /** i18n key of the one-line description under the label. */
+  descriptionKey: string;
   icon: string;
   iconType: 'material' | 'image';
   configurable: boolean;
   docUrl: string;
   /** False for a provider that only reads pages: it backs up page reading and is never the default. */
   searches: boolean;
+  /** i18n key of a caution shown under the description. */
+  warningKey?: string;
   fields: WebSearchProviderField[];
 }
 
@@ -93,18 +104,19 @@ export const WEB_SEARCH_PROVIDER_META: WebSearchProviderMeta[] = [
   {
     type: 'duckduckgo',
     label: 'DuckDuckGo',
-    description: 'Built-in, no configuration required',
+    descriptionKey: 'workspace.webSearch.providerDescriptions.duckduckgo',
     icon: '/icons/web-search/duckduckgo.svg',
     iconType: 'image',
     configurable: false,
     docUrl: 'https://duckduckgo.com/about',
     searches: true,
+    warningKey: 'workspace.webSearch.duckduckgoWarning',
     fields: [],
   },
   {
     type: 'serper',
     label: 'Serper',
-    description: 'Fast Google Search API with generous free tier',
+    descriptionKey: 'workspace.webSearch.providerDescriptions.serper',
     icon: '/icons/web-search/serper.svg',
     iconType: 'image',
     configurable: true,
@@ -115,7 +127,7 @@ export const WEB_SEARCH_PROVIDER_META: WebSearchProviderMeta[] = [
   {
     type: 'tavily',
     label: 'Tavily',
-    description: 'AI-optimised search API',
+    descriptionKey: 'workspace.webSearch.providerDescriptions.tavily',
     icon: '/icons/web-search/tavily.svg',
     iconType: 'image',
     configurable: true,
@@ -126,7 +138,7 @@ export const WEB_SEARCH_PROVIDER_META: WebSearchProviderMeta[] = [
   {
     type: 'exa',
     label: 'Exa',
-    description: 'Neural web search API',
+    descriptionKey: 'workspace.webSearch.providerDescriptions.exa',
     icon: '/icons/web-search/exa.svg',
     iconType: 'image',
     configurable: true,
@@ -137,7 +149,7 @@ export const WEB_SEARCH_PROVIDER_META: WebSearchProviderMeta[] = [
   {
     type: 'brave',
     label: 'Brave Search',
-    description: 'Independent web index with its own API',
+    descriptionKey: 'workspace.webSearch.providerDescriptions.brave',
     icon: 'travel_explore',
     iconType: 'material',
     configurable: true,
@@ -148,7 +160,7 @@ export const WEB_SEARCH_PROVIDER_META: WebSearchProviderMeta[] = [
   {
     type: 'searxng',
     label: 'SearXNG',
-    description: 'Self-hosted metasearch, no API key needed',
+    descriptionKey: 'workspace.webSearch.providerDescriptions.searxng',
     icon: 'dns',
     iconType: 'material',
     configurable: true,
@@ -167,7 +179,7 @@ export const WEB_SEARCH_PROVIDER_META: WebSearchProviderMeta[] = [
   {
     type: 'firecrawl',
     label: 'Firecrawl',
-    description: 'Searches and reads pages, including JavaScript-heavy sites',
+    descriptionKey: 'workspace.webSearch.providerDescriptions.firecrawl',
     icon: 'local_fire_department',
     iconType: 'material',
     configurable: true,
@@ -187,7 +199,7 @@ export const WEB_SEARCH_PROVIDER_META: WebSearchProviderMeta[] = [
   {
     type: 'keenable',
     label: 'Keenable',
-    description: 'Web search API; works without a key, a key raises rate limits',
+    descriptionKey: 'workspace.webSearch.providerDescriptions.keenable',
     icon: 'travel_explore',
     iconType: 'material',
     configurable: true,
@@ -198,7 +210,7 @@ export const WEB_SEARCH_PROVIDER_META: WebSearchProviderMeta[] = [
   {
     type: 'crawl4ai',
     label: 'Crawl4AI',
-    description: 'Self-hosted page reader for JavaScript-heavy sites',
+    descriptionKey: 'workspace.webSearch.providerDescriptions.crawl4ai',
     icon: 'article',
     iconType: 'material',
     configurable: true,
@@ -225,10 +237,11 @@ export const WEB_SEARCH_PROVIDER_META: WebSearchProviderMeta[] = [
 
 export const ALL_WEB_SEARCH_PROVIDER_TYPES: WebSearchProviderType[] = WEB_SEARCH_PROVIDER_META.map((m) => m.type);
 
-/** The label of the provider marked default, or DuckDuckGo's when none is (the server's fallback). */
+/** The label of the provider marked default, or null when none is (web search is then off). */
 export function defaultProviderLabel(
   providers: Pick<ConfiguredWebSearchProvider, 'provider' | 'isDefault'>[],
-): string {
-  const type = providers.find((p) => p.isDefault)?.provider ?? DUCKDUCKGO_PROVIDER_ID;
+): string | null {
+  const type = providers.find((p) => p.isDefault)?.provider;
+  if (!type) return null;
   return WEB_SEARCH_PROVIDER_META.find((m) => m.type === type)?.label ?? type;
 }

@@ -16,10 +16,19 @@ like ``-`` which are safe in Redis tag values.  We still escape any char that
 Redis treats as special inside ``{}``.
 """
 
+import re
 import struct
 from typing import TYPE_CHECKING, Any, Dict, List, Optional, Tuple, Union
 
-from app.services.permissions.scope_fields import SCOPE_GENERATION_FIELD, SCOPE_KEYS, SCOPE_LIST_KEYS, SCOPE_VERSION_FIELD
+import numpy as np
+
+from app.services.permissions.scope_fields import (
+    SCOPE_FENCE_FIELD,
+    SCOPE_GENERATION_FIELD,
+    SCOPE_KEYS,
+    SCOPE_LIST_KEYS,
+    SCOPE_VERSION_FIELD,
+)
 from app.services.vector_db.const.const import (
     CONNECTOR_IDS_FIELD,
     RECORD_GROUP_IDS_FIELD,
@@ -81,6 +90,33 @@ def redisearch_any_term_query(query: str) -> str:
     return f"({' | '.join(terms)})"
 
 
+_FIELD_NAME = re.compile(r"[A-Za-z_][A-Za-z0-9_]*")
+
+
+def query_fields(query: str) -> frozenset[str]:
+    """The index fields an FT query refers to (every ``@name`` outside an escape).
+
+    Every value this module writes into a query is escaped (:func:`escape_tag_value`,
+    :func:`escape_redisearch_text`), so an unescaped ``@`` always opens a field
+    modifier and a backslash always protects the character after it.
+    """
+    found: set[str] = set()
+    i, n = 0, len(query)
+    while i < n:
+        c = query[i]
+        if c == "\\":
+            i += 2
+            continue
+        if c == "@":
+            m = _FIELD_NAME.match(query, i + 1)
+            if m:
+                found.add(m.group())
+                i = m.end()
+                continue
+        i += 1
+    return frozenset(found)
+
+
 def field_conditions_to_redis_query(conditions: List[FieldCondition]) -> str:
     """Convert a list of FieldCondition objects to a Redis FT query fragment."""
     parts: List[str] = []
@@ -95,6 +131,9 @@ def field_conditions_to_redis_query(conditions: List[FieldCondition]) -> str:
                 f"values_count_lte on '{field}' cannot be expressed as a Redis "
                 "FT query; split it off before building the query"
             )
+        if cond.value is None and cond.values is None:
+            # Skipping it would leave the rest of the query wider than the caller asked.
+            raise ValueError(f"filter condition on '{field}' carries no value to match")
         if cond.values is not None and not cond.values:
             # An empty list matches nothing, and ``{}`` is a syntax error in a
             # tag query. A tag cannot both be and not be "x".
@@ -182,9 +221,10 @@ _DTYPE_STRUCT_CODE = {
     "FLOAT32": "f",
     "FLOAT16": "e",
 }
+_DTYPE_NUMPY = {"FLOAT32": "<f4", "FLOAT16": "<f2"}
 
 
-def vector_to_bytes(vector: List[float], dtype: str = "FLOAT32") -> bytes:
+def vector_to_bytes(vector: "List[float] | np.ndarray", dtype: str = "FLOAT32") -> bytes:
     """Encode a float list as raw little-endian bytes for a Redis VECTOR field.
 
     The byte width MUST match the index field's ``TYPE`` — RediSearch rejects a
@@ -197,7 +237,23 @@ def vector_to_bytes(vector: List[float], dtype: str = "FLOAT32") -> bytes:
             f"Unsupported Redis vector dtype {dtype!r}; "
             f"expected one of {sorted(_DTYPE_STRUCT_CODE)}"
         )
+    if isinstance(vector, np.ndarray):
+        # A row's bytes are what struct.pack makes of its values (both round to nearest even), without a Python loop.
+        with np.errstate(over="ignore"):  # an overflow is checked for below and raised as struct.pack does
+            packed = np.ascontiguousarray(vector, dtype=_DTYPE_NUMPY[dtype.upper()])
+        if packed.dtype.itemsize < vector.dtype.itemsize and (np.isfinite(vector) & np.isinf(packed)).any():
+            raise OverflowError(f"float too large to pack with {code} format")  # struct.pack's answer for the same value
+        return packed.tobytes()
     return struct.pack(f"<{len(vector)}{code}", *vector)
+
+
+def bytes_to_vector(blob: bytes, dtype: str = "FLOAT32") -> list[float]:
+    """The inverse of ``vector_to_bytes``."""
+    code = _DTYPE_STRUCT_CODE.get(dtype.upper())
+    if code is None:
+        raise ValueError(f"Unsupported Redis vector dtype {dtype!r}; expected one of {sorted(_DTYPE_STRUCT_CODE)}")
+    width = struct.calcsize(code)
+    return list(struct.unpack(f"<{len(blob) // width}{code}", blob))
 
 
 def vector_point_to_hash_fields(point: VectorPoint, dtype: str = "FLOAT16") -> Dict[str, Any]:
@@ -367,12 +423,12 @@ def _coerce_hash_value(v: Any) -> Union[str, int, float, bytes]:
 
 def _scope_payload(doc: dict[str, Any]) -> dict[str, Any]:
     out: dict[str, Any] = {}
-    for key in SCOPE_KEYS:
+    for key in (*SCOPE_KEYS, SCOPE_FENCE_FIELD):
         if key not in doc:
             continue
         if key in SCOPE_LIST_KEYS:
             out[key] = split_tag_values(doc[key])
-        elif key in (SCOPE_VERSION_FIELD, SCOPE_GENERATION_FIELD):
+        elif key in (SCOPE_VERSION_FIELD, SCOPE_GENERATION_FIELD, SCOPE_FENCE_FIELD):
             out[key] = int(doc[key]) if str(doc[key]).lstrip("-").isdigit() else doc[key]
         else:
             out[key] = doc[key]
@@ -568,7 +624,54 @@ def parse_ft_hybrid_reply(reply: Any) -> List[Tuple[str, float]]:
     return pairs
 
 
-def parse_ft_search_reply(reply: Any) -> List[SearchResult]:
+def ft_search_warnings(reply: Any) -> list[str]:  # noqa: ANN401
+    """The ``warning`` entries of a RESP3 ``FT.SEARCH`` reply (``Timeout limit was reached`` for a query cut short by its ``TIMEOUT``).
+    A RESP2 reply has no such field, so it reports none."""
+    if not isinstance(reply, dict):
+        return []
+    return [_decode(w) for w in _as_map(reply).get("warning") or ()]
+
+
+# RediSearch's query warnings: every one says the reply may hold only part of the matches (cut by the TIMEOUT, by the prefix expansion
+# limit, by a shard out of memory or by slots that could not be read), but for the notice that a TIMEOUT above the foreground maximum was
+# lowered to it, which changes no answer. Only the first is a run out of time.
+_TIMED_OUT_WARNING = "Timeout limit was reached"
+_COMPLETE_WARNINGS = ("effective timeout was capped",)
+
+
+def ft_search_cut(reply: Any) -> str | None:  # noqa: ANN401
+    """Why an ``FT.SEARCH`` reply holds only part of its matches (``timeout``, or ``partial`` for another limit), None for a whole one."""
+    warnings = [w for w in ft_search_warnings(reply) if not any(text in w for text in _COMPLETE_WARNINGS)]
+    if not warnings:
+        return None
+    return "timeout" if any(_TIMED_OUT_WARNING in w for w in warnings) else "partial"
+
+
+def _resp3_results(reply: dict) -> list[dict[str, Any]]:
+    return [_as_map(entry) for entry in _as_map(reply).get("results") or ()]
+
+
+def parse_ft_scored_keys(reply: Any, field: str | None = None) -> list[tuple[str, float]]:  # noqa: ANN401
+    """``(full_key, score)`` pairs of an ``FT.SEARCH`` reply, in its order.
+
+    With ``field`` None the command ran with ``WITHSCORES NOCONTENT``: ``[total, key, score, ...]``. Otherwise with ``RETURN 1 <field>``:
+    ``[total, key, [field, value], ...]``, the score read from that field (a KNN distance). Another shape raises: reading on would return a
+    short, wrong answer. A RESP3 reply (a map) holds the same in ``results``: ``id`` with ``score``, or the field in ``extra_attributes``.
+    """
+    if isinstance(reply, dict):
+        return [(_decode(e["id"]), float(_decode(e["score"] if field is None else _as_map(e["extra_attributes"])[field])))
+                for e in _resp3_results(reply)]
+    items = list(reply[1:]) if reply else []
+    if len(items) % 2:
+        raise ValueError(f"FT.SEARCH reply has {len(items)} items after the count, not key/score pairs")
+    pairs: list[tuple[str, float]] = []
+    for key, value in zip(items[::2], items[1::2]):
+        score = value if field is None else dict(zip((_decode(f) for f in value[::2]), value[1::2]))[field]
+        pairs.append((_decode(key), float(_decode(score))))
+    return pairs
+
+
+def parse_ft_search_reply(reply: Any, *, with_scores: bool = False) -> List[SearchResult]:
     """Parse a plain ``FT.SEARCH`` reply (ON HASH, no RETURN clause) into SearchResult objects.
 
     With ON HASH and no RETURN/NOCONTENT, Redis returns all hash fields::
@@ -577,20 +680,36 @@ def parse_ft_search_reply(reply: Any) -> List[SearchResult]:
          b"prefix:id1", [b"page_content", b"...", b"metadata_orgId", b"..."],
          b"prefix:id2", [...], ...]
 
-    No score is available; we assign 0.0.
+    Without ``WITHSCORES`` no score is available and every hit gets 0.0. With ``with_scores`` (the command ran with ``WITHSCORES``) each
+    key is followed by its score, then its fields.
     The ``dense_embedding`` binary blob is present in the field list but is
     decoded and discarded by ``decode_hash_doc``.
     """
     results: List[SearchResult] = []
+    if isinstance(reply, dict):          # RESP3: each result's fields are a map, its score a number
+        for e in _resp3_results(reply):
+            key_str = _decode(e["id"])
+            payload = hash_doc_to_payload(decode_hash_doc(e.get("extra_attributes") or {}))
+            score = float(_decode(e["score"])) if with_scores else 0.0
+            results.append(SearchResult(id=key_str.rsplit(":", 1)[-1] if ":" in key_str else key_str, score=score, payload=payload))
+        return results
     if not reply or not isinstance(reply, (list, tuple)):
         return results
 
     items = list(reply[1:])
+    step = 3 if with_scores else 2
+    if with_scores and len(items) % step:
+        raise ValueError(f"FT.SEARCH WITHSCORES reply has {len(items)} items after the count, not a multiple of 3 (key, score, fields)")
     i = 0
-    while i < len(items) - 1:
+    while i < len(items) - (step - 1):
         raw_key = items[i]
-        fields_list = items[i + 1]
-        i += 2
+        fields_list = items[i + step - 1]
+        score = 0.0
+        if with_scores:
+            # The command and this parser are one contract: a reply that is not "key, score, fields" means WITHSCORES was dropped or the shape
+            # changed, and reading on would return a short, wrong answer. float() raises (ValueError, or TypeError for a field list).
+            score = float(_decode(items[i + 1]))
+        i += step
 
         if not isinstance(fields_list, (list, tuple)):
             continue
@@ -600,6 +719,6 @@ def parse_ft_search_reply(reply: Any) -> List[SearchResult]:
 
         key_str = _decode(raw_key)
         point_id = key_str.rsplit(":", 1)[-1] if ":" in key_str else key_str
-        results.append(SearchResult(id=point_id, score=0.0, payload=payload))
+        results.append(SearchResult(id=point_id, score=score, payload=payload))
 
     return results

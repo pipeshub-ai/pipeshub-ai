@@ -99,9 +99,18 @@ async def test_any_other_failure_returns_false(
     assert any("HTTP 502" in r.getMessage() for r in caplog.records)
 
 
-async def test_a_connection_that_cannot_be_made_returns_false(zammad: FakeZammadPeople) -> None:
+async def test_a_connection_that_cannot_be_made_is_raised_as_an_outage(zammad: FakeZammadPeople) -> None:
+    """The route answers 502 "Could not reach", not "verify your credentials"."""
     connector = _connector(zammad)
     connector._get_fresh_datasource = AsyncMock(side_effect=ConnectionError("no route to host"))
+
+    with pytest.raises(ConnectionError, match="no route to host"):
+        await connector.test_connection_and_access()
+
+
+async def test_a_failure_that_is_not_an_outage_returns_false(zammad: FakeZammadPeople) -> None:
+    connector = _connector(zammad)
+    connector._get_fresh_datasource = AsyncMock(side_effect=KeyError("baseUrl"))
 
     assert await connector.test_connection_and_access() is False
 

@@ -1,5 +1,6 @@
 'use client';
 
+import { AnimatedTabsList } from '@/app/components/ui/animated-tabs-list';
 import React, { useState, useCallback, useEffect } from 'react';
 import { usePathname } from 'next/navigation';
 import { useTranslation } from 'react-i18next';
@@ -11,9 +12,8 @@ import {
   WORKSPACE_DRAWER_POPPER_Z_INDEX,
   useWorkspaceDrawerNestedModalHost,
 } from '@/app/(main)/workspace/components/workspace-right-panel';
-import { isAxiosError } from 'axios';
 import { useToastStore } from '@/lib/store/toast-store';
-import { extractApiErrorMessage, getUserFacingErrorMessage, processError } from '@/lib/api/api-error';
+import { toastApiFailure } from '@/lib/api/error-toast';
 import { useConnectorsStore } from '../../store';
 import { ConnectorsApi } from '../../api';
 import { CONNECTOR_INSTANCE_STATUS } from '../../constants';
@@ -23,7 +23,8 @@ import type { ConnectorScope, InstancePanelTab } from '../../types';
 import { OverviewTab } from './overview-tab';
 import { SettingsTab } from './settings-tab';
 import { DisableFirstDialog } from '../disable-first-dialog';
-import { useUserPermission } from '@/config';
+import { removalStarted } from '../instance-card/deletion-progress';
+import { PermissionLockIcon, useUserPermission } from '@/config';
 
 // ========================================
 // InstanceManagementPanel
@@ -34,6 +35,7 @@ export function InstanceManagementPanel() {
   const { t } = useTranslation();
   const addToast = useToastStore((s) => s.addToast);
   const canDeleteConnector = useUserPermission('deleteConnector');
+  const canConfigureConnector = useUserPermission('configureConnector');
   const {
     isInstancePanelOpen,
     selectedInstance,
@@ -46,7 +48,7 @@ export function InstanceManagementPanel() {
     setInstancePanelTab,
     openPanel,
     openInstancePanel,
-    removeConnectorInstance,
+    setInstanceRemoving,
   } = useConnectorsStore();
 
   const [statsLoading, setStatsLoading] = useState(false);
@@ -101,14 +103,18 @@ export function InstanceManagementPanel() {
     setDeleteBusy(true);
     try {
       await ConnectorsApi.deleteConnectorInstance(id);
+      const target = instances.find((i) => i._key === id) ?? selectedInstance;
+      const name = target?.name?.trim() || target?.type || '';
       setDeleteOpen(false);
       setPendingDeleteId(null);
       closeInstancePanel();
-      removeConnectorInstance(id);
+      // The card stays, marked DELETING, and follows the removal until the connector is gone.
+      removalStarted.mark(id);
+      setInstanceRemoving(id, true);
       addToast({
         variant: 'success',
-        title: t('workspace.connectors.removeInstanceDialog.successTitle'),
-        duration: 3000,
+        title: t('workspace.connectors.removeInstanceDialog.startedTitle', { name }),
+        description: t('workspace.connectors.removeInstanceDialog.startedDescription'),
       });
       // Purge the desktop's journal for this connector too. Unmounting alone
       // leaves its meta on disk, and the next launch remounts a watcher that
@@ -124,28 +130,17 @@ export function InstanceManagementPanel() {
         defaultValue:
           'Please try again; if it keeps happening, contact your workspace admin.',
       });
-      let description: string;
-      if (isAxiosError(error)) {
-        const fromBody = extractApiErrorMessage(error.response?.data);
-        description = getUserFacingErrorMessage(
-          fromBody ? { message: fromBody } : processError(error),
-          fallback,
-        );
-      } else {
-        description = getUserFacingErrorMessage(error, fallback);
-      }
-      addToast({
-        variant: 'error',
-        title: t('workspace.connectors.removeInstanceDialog.errorTitle'),
-        description,
-      });
+      // A quiet call: the server's reason and reference go under the title.
+      toastApiFailure(error, t('workspace.connectors.removeInstanceDialog.errorTitle'), fallback);
     } finally {
       setDeleteBusy(false);
     }
   }, [
     pendingDeleteId,
     deleteBusy,
-    removeConnectorInstance,
+    instances,
+    selectedInstance,
+    setInstanceRemoving,
     addToast,
     closeInstancePanel,
     t,
@@ -162,13 +157,8 @@ export function InstanceManagementPanel() {
     let cancelled = false;
     setStatsLoading(true);
     void fetchInstanceStats(instanceId, { force: true })
-      .catch(() => {
-        if (!cancelled) {
-          addToast({
-            variant: 'error',
-            title: t('workspace.connectors.overview.refreshStatsError'),
-          });
-        }
+      .catch((error: unknown) => {
+        if (!cancelled) toastApiFailure(error, t('workspace.connectors.overview.refreshStatsError'));
       })
       .finally(() => {
         if (!cancelled) {
@@ -202,8 +192,8 @@ export function InstanceManagementPanel() {
 
   const headerActions = lastSyncedLabel ? (
     <Flex align="center" gap="1">
-      <MaterialIcon name="sync" size={14} color="var(--gray-9)" />
-      <Text size="1" style={{ color: 'var(--gray-9)' }}>
+      <MaterialIcon name="sync" size={14} color="var(--gray-11)" />
+      <Text size="1" style={{ color: 'var(--gray-11)' }}>
         {lastSyncedLabel}
       </Text>
     </Flex>
@@ -218,7 +208,8 @@ export function InstanceManagementPanel() {
         ? selectedInstance
         : (instances.find((i) => i._key === pendingDeleteId) ?? selectedInstance);
 
-  const manageConfigDisabled = selectedInstance.status === CONNECTOR_INSTANCE_STATUS.DELETING;
+  const manageConfigDisabled =
+    selectedInstance.status === CONNECTOR_INSTANCE_STATUS.DELETING || !canConfigureConnector;
 
   const titleNode =
     instances.length > 1 ? (
@@ -297,7 +288,7 @@ export function InstanceManagementPanel() {
               marginBottom: 16,
             }}
           >
-            <Tabs.List
+            <AnimatedTabsList
               size="2"
               style={{
                 flex: 1,
@@ -313,7 +304,7 @@ export function InstanceManagementPanel() {
               <Tabs.Trigger value="settings">
                 {t('workspace.connectors.instancePanel.settings')}
               </Tabs.Trigger>
-            </Tabs.List>
+            </AnimatedTabsList>
             <Button
               type="button"
               variant="outline"
@@ -330,6 +321,7 @@ export function InstanceManagementPanel() {
             >
               <MaterialIcon name="settings" size={14} color="var(--gray-11)" />
               <Text size="1">{t('workspace.connectors.instancePanel.manageConfig')}</Text>
+              {!canConfigureConnector && <PermissionLockIcon />}
             </Button>
           </Flex>
 

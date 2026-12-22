@@ -22,14 +22,56 @@ async def test_no_steps_is_a_noop() -> None:
     assert await BaseConnector.link_new_users(c) is None
 
 
+def _linking(steps: tuple[str, ...]) -> MagicMock:
+    from functools import partial
+
+    c = MagicMock(user_link_steps=steps, scope="team", _user_listing=None)
+    c.drop_authenticator_link_if_listed = AsyncMock()
+    c.removing_listed_authenticator_link_on_failure = partial(
+        BaseConnector.removing_listed_authenticator_link_on_failure, c,
+    )
+    return c
+
+
 @pytest.mark.asyncio
 async def test_steps_run_in_order() -> None:
     calls: list[str] = []
-    c = MagicMock(user_link_steps=("a", "b"))
+    c = _linking(("a", "b"))
     c.a = AsyncMock(side_effect=lambda: calls.append("a"))
     c.b = AsyncMock(side_effect=lambda: calls.append("b"))
     await BaseConnector.link_new_users(c)
     assert calls == ["a", "b"]
+
+
+@pytest.mark.asyncio
+async def test_an_authenticator_the_steps_listed_loses_their_link() -> None:
+    # As after a full sync's user step: otherwise the link would stay until the next full sync.
+    listing = object()
+    c = _linking(("a",))
+    c.a = AsyncMock(side_effect=lambda: setattr(c, "_user_listing", listing))
+
+    await BaseConnector.link_new_users(c)
+
+    c.drop_authenticator_link_if_listed.assert_awaited_once_with(listing)
+
+
+@pytest.mark.asyncio
+async def test_a_failing_step_still_applies_what_was_listed_and_fails() -> None:
+    listing = object()
+    c = _linking(("a", "b"))
+
+    def fail() -> None:
+        c._user_listing = listing
+        raise RuntimeError("page 2 failed")
+
+    c.a = AsyncMock(side_effect=fail)
+    c.b = AsyncMock()
+
+    with pytest.raises(RuntimeError):
+        await BaseConnector.link_new_users(c)
+
+    c.b.assert_not_awaited()
+    c.drop_authenticator_link_if_listed.assert_awaited_once_with(listing)
 
 
 @pytest.mark.asyncio
@@ -84,6 +126,8 @@ def _jira(cls: type) -> MagicMock:
     c._sync_project_roles = AsyncMock()
     c._sync_project_lead_roles = AsyncMock()
     c.data_entities_processor.on_new_app_users = AsyncMock()
+    c._note_newly_listed = AsyncMock(return_value=[])
+    c._read_server_version = AsyncMock()
     return c
 
 
@@ -122,11 +166,15 @@ async def test_jira_cloud_pass_keeps_stored_roles_when_groups_were_unreadable() 
 @pytest.mark.asyncio
 async def test_jira_data_center_pass_keeps_the_sync_state() -> None:
     c = _jira(JiraDataCenterConnector)
+    c._fetch_users = AsyncMock(return_value=["u", "unlicensed"])
+    c._eligible_users = AsyncMock(side_effect=lambda users: [u for u in users if u == "u"])
     await JiraDataCenterConnector._link_users_and_groups(c)
+    c.data_entities_processor.on_new_app_users.assert_awaited_once_with(["u"])
     c._sync_user_groups.assert_awaited_once_with(["u"])
-    assert (c._kept_unread_access, c._user_read_unfinished) == (True, True)
+    assert (c._kept_unread_access, c._user_read_unfinished, c._app_roles_unread) == (True, True, True)
     assert c._kept_after_refusal == [("projects", "")]
     assert c._dc_name_to_source_id == {"x": "y"}
+    assert c._projects_naming_unread_roles == {"P"}
 
 
 @pytest.mark.asyncio

@@ -20,6 +20,7 @@ Tests cover:
 
 import asyncio
 import threading
+from types import SimpleNamespace
 from unittest.mock import AsyncMock, MagicMock, patch
 
 import pytest
@@ -33,7 +34,8 @@ from qdrant_client.http.models import (
     KeywordIndexParams,
 )
 
-from app.services.vector_db.qdrant.qdrant import QdrantService
+from app.services.vector_db.qdrant.qdrant import QdrantService, _pending_storage_patches
+from tests.support.qdrant_writes import completed_client
 from app.services.vector_db.qdrant.config import QdrantConfig
 from app.services.vector_db.models import (
     CollectionConfig,
@@ -73,7 +75,7 @@ def service(qdrant_config):
 
 @pytest.fixture
 def connected_service(service):
-    service.client = AsyncMock()
+    service.client = completed_client()
     return service
 
 
@@ -374,6 +376,59 @@ class TestCreateCollection:
         )
         await connected_service.create_collection(config=config)
         connected_service.client.create_collection.assert_awaited_once()
+
+    @pytest.mark.asyncio
+    async def test_create_collection_sets_small_wal(self, connected_service, monkeypatch) -> None:
+        monkeypatch.delenv("QDRANT_WAL_CAPACITY_MB", raising=False)
+        await connected_service.create_collection()
+        wal = connected_service.client.create_collection.call_args[1]["wal_config"]
+        assert wal.wal_capacity_mb == 32
+
+    @pytest.mark.asyncio
+    @pytest.mark.parametrize("raw, expected", [("128", 128), ("0", 32), ("abc", 32), ("5000", 32)])
+    async def test_create_collection_wal_env(self, connected_service, monkeypatch, raw, expected) -> None:
+        monkeypatch.setenv("QDRANT_WAL_CAPACITY_MB", raw)
+        await connected_service.create_collection()
+        wal = connected_service.client.create_collection.call_args[1]["wal_config"]
+        assert wal.wal_capacity_mb == expected
+
+    @pytest.mark.asyncio
+    async def test_create_collection_runs_one_optimization_at_a_time(self, connected_service, monkeypatch) -> None:
+        monkeypatch.delenv("QDRANT_MAX_SEGMENT_SIZE_KB", raising=False)
+        await connected_service.create_collection()
+        optimizers = connected_service.client.create_collection.call_args[1]["optimizers_config"]
+        assert optimizers.max_optimization_threads == 1
+        # Nothing else in the optimizer config moves: the segment target and cap, the rest is the server's.
+        assert optimizers.model_dump(exclude_none=True) == {
+            "default_segment_number": 8, "max_optimization_threads": 1, "max_segment_size": 300_000,
+        }
+
+    @pytest.mark.asyncio
+    async def test_create_collection_caps_segments_as_the_operator_sets(self, connected_service, monkeypatch) -> None:
+        monkeypatch.setenv("QDRANT_MAX_SEGMENT_SIZE_KB", "1000000")
+        await connected_service.create_collection()
+        assert connected_service.client.create_collection.call_args[1]["optimizers_config"].max_segment_size == 1_000_000
+
+    @pytest.mark.asyncio
+    async def test_create_collection_leaves_the_cap_to_qdrant_at_zero(self, connected_service, monkeypatch) -> None:
+        monkeypatch.setenv("QDRANT_MAX_SEGMENT_SIZE_KB", "0")
+        await connected_service.create_collection()
+        assert connected_service.client.create_collection.call_args[1]["optimizers_config"].max_segment_size is None
+
+    @pytest.mark.asyncio
+    async def test_an_unusable_cap_falls_back_to_the_default(self, connected_service, monkeypatch) -> None:
+        monkeypatch.setenv("QDRANT_MAX_SEGMENT_SIZE_KB", "lots")
+        await connected_service.create_collection()
+        assert connected_service.client.create_collection.call_args[1]["optimizers_config"].max_segment_size == 300_000
+
+    @pytest.mark.asyncio
+    async def test_a_new_collection_needs_no_optimizer_reconcile(self, connected_service, monkeypatch) -> None:
+        monkeypatch.delenv("QDRANT_MAX_SEGMENT_SIZE_KB", raising=False)
+        await connected_service.create_collection()
+        optimizers = connected_service.client.create_collection.call_args[1]["optimizers_config"]
+        info = SimpleNamespace(config=SimpleNamespace(optimizer_config=optimizers, params=None))
+        fields = [p.field for p in _pending_storage_patches(info, CollectionConfig())]
+        assert "optimizers.max_optimization_threads" not in fields and "optimizers.max_segment_size" not in fields
 
     @pytest.mark.asyncio
     async def test_create_collection_not_connected(self, service):
@@ -708,15 +763,13 @@ class TestDeletePoints:
 class TestQueryNearestPoints:
     @pytest.mark.asyncio
     async def test_query_success(self, connected_service):
-        mock_point = MagicMock()
-        mock_point.id = "p1"
-        mock_point.score = 0.95
-        mock_point.payload = {"metadata": {"orgId": "org1"}, "page_content": "hello"}
-
-        mock_batch = MagicMock()
-        mock_batch.points = [mock_point]
-
-        connected_service.client.query_batch_points.return_value = [mock_batch]
+        dense_hit = MagicMock(id="p1", score=0.95)
+        sparse_hit = MagicMock(id="p1", score=3.2)
+        connected_service.client.query_batch_points.return_value = [
+            MagicMock(points=[dense_hit]), MagicMock(points=[sparse_hit]),
+        ]
+        stored = MagicMock(id="p1", payload={"metadata": {"orgId": "org1"}, "page_content": "hello"})
+        connected_service.client.retrieve.return_value = [stored]
 
         request = HybridSearchRequest(
             dense_query=[0.1, 0.2, 0.3],
@@ -728,7 +781,11 @@ class TestQueryNearestPoints:
         assert len(result) == 1
         assert len(result[0]) == 1
         assert result[0][0].id == "p1"
-        assert result[0][0].score == 0.95
+        # First in both legs: 1/2 + 1/2, the RRF score Qdrant gives.
+        assert result[0][0].score == 1.0
+        assert result[0][0].payload == {"metadata": {"orgId": "org1"}, "page_content": "hello"}
+        legs = connected_service.client.query_batch_points.call_args.kwargs["requests"]
+        assert [leg.using for leg in legs] == ["dense", "sparse"]
 
     @pytest.mark.asyncio
     async def test_query_not_connected(self, service):
@@ -860,12 +917,109 @@ class TestSetPayload:
         assert call_kw["points"] is sentinel
 
     @pytest.mark.asyncio
+    async def test_a_dotted_key_is_merged_into_the_object_it_names(self, connected_service) -> None:
+        filter_expr = FilterExpression(
+            must=[GenericFieldCondition(key="metadata.orgId", value="o1"), GenericFieldCondition(key="metadata.virtualRecordId", value="vr-1")]
+        )
+        await connected_service.set_payload("col", {"connectorIds": ["c1"], "metadata.unitKind": "symbol"}, filter_expr)
+
+        calls = [c.kwargs for c in connected_service.client.set_payload.call_args_list]
+        assert [(c["key"], c["payload"]) for c in calls] == [(None, {"connectorIds": ["c1"]}), ("metadata", {"unitKind": "symbol"})]
+
+    @pytest.mark.asyncio
     async def test_not_connected(self, service):
         filter_expr = FilterExpression(
             must=[GenericFieldCondition(key="metadata.orgId", value="o1"), GenericFieldCondition(key="metadata.virtualRecordId", value="vr-1")]
         )
         with pytest.raises(RuntimeError, match="not connected"):
             await service.set_payload("col", {"connectorIds": ["c1"]}, filter_expr)
+
+    @staticmethod
+    def _written(sent_filter, stored: dict[int, dict]) -> set[int]:
+        """The points a write with *sent_filter* would touch, judged by qdrant-client's local engine over *stored* payloads."""
+        from qdrant_client import QdrantClient
+        from qdrant_client.http.models import Distance, PointStruct, VectorParams
+
+        local = QdrantClient(":memory:")
+        local.create_collection("col", vectors_config=VectorParams(size=1, distance=Distance.COSINE))
+        local.upsert("col", [PointStruct(id=i, vector=[1.0], payload=p) for i, p in stored.items()])
+        points, _ = local.scroll("col", scroll_filter=sent_filter, limit=100)
+        return {p.id for p in points}
+
+    @pytest.mark.asyncio
+    @pytest.mark.parametrize(
+        ("payload", "stored_arrays", "expected"),
+        [
+            # An uploaded file's membership: one connector, no groups.
+            (
+                {"connectorIds": ["c1"], "recordGroupIds": [], "rootRecordGroupIds": []},
+                {
+                    1: {"connectorIds": ["c1"], "recordGroupIds": [], "rootRecordGroupIds": []},  # holds it
+                    2: {"connectorIds": ["c1"]},  # empty arrays absent: read alike by every filter
+                    3: {"connectorIds": ["c1", "c2"], "recordGroupIds": [], "rootRecordGroupIds": []},  # a connector too many
+                    4: {"connectorIds": [], "recordGroupIds": [], "rootRecordGroupIds": []},  # one missing
+                    5: {"connectorIds": ["c1"], "recordGroupIds": ["g1"], "rootRecordGroupIds": []},  # a stale group
+                    6: {"connectorIds": ["c1", "c1"], "recordGroupIds": [], "rootRecordGroupIds": []},  # a repeat: counts read 2
+                    7: {"connectorIds": ["c1"], "recordGroupIds": None, "rootRecordGroupIds": None},  # null: empty to every filter
+                },
+                {3, 4, 5, 6},
+            ),
+            # Clearing a record's membership: points already empty (or absent, or null) are left out.
+            (
+                {"connectorIds": [], "recordGroupIds": [], "rootRecordGroupIds": []},
+                {
+                    1: {"connectorIds": [], "recordGroupIds": [], "rootRecordGroupIds": []},
+                    2: {},
+                    3: {"connectorIds": ["c1"]},
+                    4: {"connectorIds": None, "recordGroupIds": ["g1"]},
+                },
+                {3, 4},
+            ),
+            (
+                {"connectorIds": ["c1"], "recordGroupIds": ["g1", "g2"]},
+                {
+                    1: {"connectorIds": ["c1"], "recordGroupIds": ["g2", "g1"]},  # order aside, it holds them
+                    2: {"connectorIds": ["c1"], "recordGroupIds": ["g1"]},
+                    3: {"connectorIds": ["c1"], "recordGroupIds": ["g1", "g2", "g3"]},
+                    4: {"recordGroupIds": ["g1", "g2"]},
+                },
+                {2, 3, 4},
+            ),
+            # Not only the membership arrays: written as before, to every point the filter names.
+            ({"connectorIds": ["c1"], "scopeStamp": "s"}, {1: {"connectorIds": ["c1"], "scopeStamp": "s"}, 2: {}}, {1, 2}),
+        ],
+    )
+    async def test_a_membership_write_leaves_out_the_points_that_already_hold_it(
+        self, connected_service, payload, stored_arrays, expected,
+    ) -> None:
+        """A resync that changes nothing must touch no point: Qdrant copies every point a payload write matches into the
+        appendable segment, which on a large file held the update queue past every other write's wait timeout."""
+        filter_expr = FilterExpression(
+            must=[GenericFieldCondition(key="metadata.orgId", value="o1"), GenericFieldCondition(key="metadata.virtualRecordId", value="vr-1")]
+        )
+        await connected_service.set_payload("col", payload, filter_expr)
+
+        sent = connected_service.client.set_payload.await_args.kwargs["points"].filter
+        file = {"metadata": {"orgId": "o1", "virtualRecordId": "vr-1"}}
+        stored = {i: {**file, **arrays} for i, arrays in stored_arrays.items()}
+        stored[99] = {"metadata": {"orgId": "o1", "virtualRecordId": "vr-2"}}  # another record: never written
+        assert self._written(sent, stored) == expected
+
+    @pytest.mark.asyncio
+    async def test_a_dotted_key_beside_the_membership_arrays_is_written_to_every_point(self, connected_service) -> None:
+        """The arrays and a dotted key go out as two writes: the arrays skip the points that hold them, the dotted key skips none."""
+        filter_expr = FilterExpression(
+            must=[GenericFieldCondition(key="metadata.orgId", value="o1"), GenericFieldCondition(key="metadata.virtualRecordId", value="vr-1")]
+        )
+        await connected_service.set_payload("col", {"connectorIds": ["c1"], "metadata.unitKind": "k"}, filter_expr)
+
+        sent = {c.kwargs["key"]: c.kwargs for c in connected_service.client.set_payload.await_args_list}
+        assert sent[None]["payload"] == {"connectorIds": ["c1"]}
+        assert sent["metadata"]["payload"] == {"unitKind": "k"}
+        file = {"metadata": {"orgId": "o1", "virtualRecordId": "vr-1"}}
+        stored = {1: {**file, "connectorIds": ["c1"]}, 2: {**file, "connectorIds": ["c2"]}}
+        assert self._written(sent[None]["points"].filter, stored) == {2}
+        assert self._written(sent["metadata"]["points"].filter, stored) == {1, 2}
 
 
 # ===========================================================================
@@ -886,7 +1040,6 @@ class TestDeletePointsEmptyFilterGuard:
     @pytest.mark.asyncio
     async def test_non_empty_filter_does_not_raise(self, connected_service):
         """delete_points with a non-empty filter must proceed normally."""
-        connected_service.client.delete = AsyncMock()
         filter_expr = FilterExpression(
             must=[GenericFieldCondition(key="metadata.orgId", value="o1"), GenericFieldCondition(key="metadata.virtualRecordId", value="vr-1")]
         )
@@ -975,6 +1128,18 @@ class TestUpdatePayloadByIds:
         assert (by_org.key, by_org.match.value) == ("metadata.orgId", "o1")
 
     @pytest.mark.asyncio
+    async def test_a_dotted_metadata_key_merges_into_the_metadata_object(self, connected_service) -> None:
+        """Qdrant takes ``metadata.recordType`` literally, as a new top-level key no filter reads."""
+        await connected_service.update_payload_by_ids(
+            "entities", ["p1"], {"connectorIds": ["c1"], "metadata.recordType": "PROJECT"}, org_id="o1",
+        )
+
+        top, nested = [call.kwargs for call in connected_service.client.set_payload.await_args_list]
+        assert top["payload"] == {"connectorIds": ["c1"]} and top.get("key") is None
+        assert nested["payload"] == {"recordType": "PROJECT"} and nested["key"] == "metadata"
+        assert nested["points"].filter.must[0].has_id == ["p1"]
+
+    @pytest.mark.asyncio
     @pytest.mark.parametrize("org", [None, "", "  "])
     async def test_a_missing_org_raises(self, connected_service, org) -> None:
         with pytest.raises(OrgRequired):
@@ -985,6 +1150,38 @@ class TestUpdatePayloadByIds:
     async def test_no_ids_makes_no_call(self, connected_service):
         await connected_service.update_payload_by_ids("entities", [], {"x": 1}, org_id="o1")
         connected_service.client.set_payload.assert_not_called()
+
+
+class TestUpdatePayloadsByIdsFence:
+    @pytest.mark.asyncio
+    async def test_without_a_fence_it_sends_what_update_payload_by_ids_sends(self, connected_service) -> None:
+        await connected_service.update_payload_by_ids("entities", ["p1", "p2"], {"connectorIds": ["c1"]}, org_id="o1")
+        single = connected_service.client.set_payload.await_args.kwargs
+        connected_service.client.set_payload.reset_mock()
+        await connected_service.update_payloads_by_ids("entities", {"p1": {"connectorIds": ["c1"]}, "p2": {"connectorIds": ["c1"]}}, org_id="o1")
+        assert connected_service.client.set_payload.await_args.kwargs == single
+        connected_service.client.batch_update_points.assert_not_called()
+
+    @pytest.mark.asyncio
+    async def test_a_fence_makes_each_point_a_conditional_operation_pinned_to_the_org(self, connected_service) -> None:
+        await connected_service.update_payloads_by_ids("entities", {"p1": {"a": 1}, "p2": {"a": 2}}, org_id="o1", fence=7)
+        kwargs = connected_service.client.batch_update_points.await_args.kwargs
+        assert kwargs["wait"] is True
+        ops = [o.set_payload for o in kwargs["update_operations"]]
+        assert [o.payload for o in ops] == [{"a": 1, "scopeFence": 7}, {"a": 2, "scopeFence": 7}]
+        for op, point_id in zip(ops, ["p1", "p2"]):
+            by_id, by_org = op.filter.must
+            assert by_id.has_id == [point_id] and (by_org.key, by_org.match.value) == ("metadata.orgId", "o1")
+            (newer,) = op.filter.must_not
+            assert (newer.key, newer.range.gt) == ("scopeFence", 7)
+        connected_service.client.set_payload.assert_not_called()
+
+    @pytest.mark.asyncio
+    @pytest.mark.parametrize("org", [None, "", "  "])
+    async def test_a_missing_org_raises_with_a_fence(self, connected_service, org) -> None:
+        with pytest.raises(OrgRequired):
+            await connected_service.update_payloads_by_ids("entities", {"p1": {"x": 1}}, org_id=org, fence=7)
+        connected_service.client.batch_update_points.assert_not_called()
 
 
 class TestRetrievePoints:
@@ -1056,3 +1253,21 @@ class TestDeletesAndUpdatesNeedAnOrg:
 
         flt = FilterExpression(must=[FieldCondition(key="metadata.orgId", value="o1"), FieldCondition(key="metadata.virtualRecordId", value="vr-1")])
         await connected_service.overwrite_payload("col", {"page_content": "t", "metadata": {"orgId": "o1", "virtualRecordId": "vr-1"}}, flt)
+
+
+class TestExistingPointIds:
+    @pytest.mark.asyncio
+    async def test_asks_for_neither_payload_nor_vector(self, connected_service) -> None:
+        connected_service.client.retrieve.return_value = [MagicMock(id="p1"), MagicMock(id="p3")]
+
+        found = await connected_service.existing_point_ids("records", ["p1", "p2", "p3"])
+
+        assert found == {"p1", "p3"}
+        connected_service.client.retrieve.assert_awaited_once_with(
+            collection_name="records", ids=["p1", "p2", "p3"], with_payload=False, with_vectors=False,
+        )
+
+    @pytest.mark.asyncio
+    async def test_no_ids_makes_no_call(self, connected_service) -> None:
+        assert await connected_service.existing_point_ids("records", []) == set()
+        connected_service.client.retrieve.assert_not_called()

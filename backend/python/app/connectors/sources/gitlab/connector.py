@@ -21,23 +21,33 @@ from __future__ import annotations
 
 from concurrent.futures import ThreadPoolExecutor
 from datetime import datetime, timezone
-from logging import Logger
-from typing import Any
+from logging import WARNING, Logger
+from typing import TYPE_CHECKING, Any
 
 from fastapi.responses import StreamingResponse
 
 from app.config.configuration_service import ConfigurationService
 from app.config.constants.arangodb import Connectors
-from app.connectors.core.base.connector.connector_service import BaseConnector
+from app.connectors.core.base.connector.connector_service import (
+    BaseConnector,
+    IncompleteSyncError,
+)
+from app.connectors.core.base.connector.failure_notices import (
+    SyncIncompleteError,
+    SyncRunState,
+    notify_init_failed,
+    reports_failed_sync,
+)
 from app.connectors.core.base.data_processor.data_source_entities_processor import (
     DataSourceEntitiesProcessor,
 )
 from app.connectors.core.base.data_store.data_store import DataStoreProvider
+from app.connectors.core.base.error.stream_errors import is_source_outage
 from app.connectors.core.base.sync_point.sync_point import (
     SyncDataPointType,
     SyncPoint,
 )
-from app.connectors.core.constants import IconPaths
+from app.connectors.core.constants import CONNECTOR_GITLAB_EMAIL_IDENTITY_INFO, IconPaths
 from app.connectors.core.registry.auth_builder import (
     AuthBuilder,
     AuthType,
@@ -46,6 +56,8 @@ from app.connectors.core.registry.auth_builder import (
 from app.connectors.core.registry.code_indexing_flags import (
     branch_filter_field,
     exclude_paths_filter_field,
+    include_paths_filter_field,
+    pinned_revisions_filter_field,
 )
 from app.connectors.core.registry.connector_builder import (
     AuthField,
@@ -65,41 +77,57 @@ from app.connectors.core.registry.filters import (
     SyncFilterKey,
     load_connector_filters,
 )
-from app.connectors.core.constants import CONNECTOR_EMAIL_IDENTITY_INFO
+from app.connectors.core.sync.full_sync_coverage import FullSyncCoverage
 from app.connectors.sources.gitlab.common.apps import GitLabApp
+from app.connectors.sources.gitlab.token_ids import (
+    fold_addresses,
+    read_token_ids,
+    remember_token_id,
+)
 from app.models.entities import Record
 from app.sources.client.gitlab.gitlab import GitLabClient
 from app.sources.external.gitlab.gitlab_data_source import GitLabDataSource
+from app.utils.api_call import ApiCallError
+from app.utils.encryption.encryption_service import SecretUnavailable
+from app.utils.error_class import log_failure
 from app.utils.oauth_config import resolve_instance_url
 
 from .attachments import AttachmentsHelper
 from .comments import CommentsHelper
 from .constants import GITLAB_CLOUD_URL
-from .deleted_work_items import ISSUES, MERGE_REQUESTS, DeletedWorkItems
+from .deleted_work_items import ISSUES, MERGE_REQUESTS, DeletedWorkItems, DeletionChecks
 from .filters import FiltersHelper
 from .issues import IssuesSync
 from .listing import UpdateOrderedListing
 from .merge_requests import MergeRequestsSync
-from .models import GitlabLiterals
 from .projects import ProjectsSync
 from .removed_projects import RemovedProjects
 from .repos import ReposSync
-from .runtime import RuntimeHelper
+from .pins import EntryLookup
+from .runtime import RuntimeHelper, is_rate_limited
 from .scope import ScopeHelper
 from .streaming import StreamingHelper
 from .users import UsersSync
+from .work_periods import WorkPeriodsSync
 
+if TYPE_CHECKING:
+    from app.connectors.core.base.connector.source_user_listing import SourceUserListing
+    from app.models.permission import Permission
 
 _GITLAB_EXECUTOR_MAX_WORKERS = 8
 
 
-class GitLabSyncIncompleteError(RuntimeError):
+class GitLabSyncIncompleteError(SyncIncompleteError, IncompleteSyncError):
     """Part of the source could not be read. Raised once the rest of the sync has run, so
-    the run is not reported as a success and a full sync unlinks nothing it did not see."""
+    the run is not reported as a success and a full sync unlinks nothing it did not see.
+    It is both the notice class (``SyncIncompleteError``) and the platform's "ran to the end,
+    not everything read" class (``IncompleteSyncError``): a failed full sync is retried in full
+    once, then incrementally, and its sync points are kept."""
 
 
 @(
     ConnectorBuilder("GitLab")
+    .as_code_repository()
     .in_group("GitLab")
     .with_description("Sync content from your GitLab instance")
     .with_categories(["Knowledge Management"])
@@ -179,7 +207,7 @@ class GitLabSyncIncompleteError(RuntimeError):
             ),
         ]
     )
-    .with_info(CONNECTOR_EMAIL_IDENTITY_INFO)
+    .with_info(CONNECTOR_GITLAB_EMAIL_IDENTITY_INFO)
     .configure(
         lambda builder: builder
         .with_icon(IconPaths.connector_icon(Connectors.GITLAB.value))
@@ -229,6 +257,8 @@ class GitLabSyncIncompleteError(RuntimeError):
             filter_type=FilterType.BOOLEAN, category=FilterCategory.INDEXING, default_value=True,
         ))
         .add_filter_field(exclude_paths_filter_field())
+        .add_filter_field(include_paths_filter_field(nested=True))
+        .add_filter_field(pinned_revisions_filter_field(nested=True))
         .add_filter_field(FilterField(
             name=IndexingFilterKey.CODE_FILES.value,
             display_name="Index Code Files",
@@ -284,13 +314,40 @@ class GitLabConnector(BaseConnector):
         # Runtime state set during init/sync
         self._gitlab_included_group_paths: list[str] | None = None
         self._gitlab_user_id: int | None = None
-        # GitLab ids of each project's members at Guest or above, from this run's member read.
+        # This run's member listing, built by UsersSync; None until the user sync has read it.
+        self._user_listing: SourceUserListing | None = None
+        # The token's own account as GitLab returns it (GET /user) this run: its email, lower-cased,
+        # and its id. Whether that read completed at all.
+        self._token_account_email: str | None = None
+        self._token_account_id: str | None = None
+        self._token_account_read = False
+        # Whether this run's GET /user answered an account id.
+        self._token_account_known = False
+        # Every GitLab id the token has signed in as since these were first kept, with the addresses GitLab returned
+        # for it then; None when they could not be read.
+        self._remembered_token_ids: set[str] | None = None
+        self._remembered_token_addresses: dict[str, set[str]] = {}
+        # The addresses GET /user returned (own and public, lower-cased): at init for _gitlab_user_id, and this run
+        # for _token_account_id.
+        self._gitlab_user_addresses: set[str] = set()
+        self._token_account_addresses: set[str] = set()
+        # The addresses this run's member rows show (own and public), lower-cased, by GitLab id.
+        self._member_row_emails: dict[str, set[str]] = {}
+        # The email UsersSync stored each listed member under this run, by GitLab id (lower-cased).
+        self._stored_member_emails: dict[str, str] = {}
+        # Whether the creator gets the token's view this run (_decide_creator_token_view).
+        self._creator_token_view = False
+        # GitLab ids of each project's members at Guest or above, from this run's member read, and the projects
+        # whose members could not be read this run.
         self._project_reader_ids: dict[int, set[int]] = {}
+        self._project_readers_unknown: set[int] = set()
         self._is_admin: bool = False
         self._is_auditor: bool = False
         self._auditor_fallback_warned: bool = False
         self._code_file_timestamp_backfill_task = None
         self.sync_problems: list[str] = []
+        self.planned_pauses: set[str] = set()
+        self.run_state = SyncRunState()
 
         # Dedicated executor: isolates blocking python-gitlab threads from the
         # shared loop executor so a stuck EE instance cannot freeze the service.
@@ -313,7 +370,10 @@ class GitLabConnector(BaseConnector):
         self.users = UsersSync(self)
         self.projects = ProjectsSync(self)
         self.repos = ReposSync(self)
+        # Pinned revisions and Include paths name projects by path: they are looked up here when the filters are saved.
+        self.entry_lookup = EntryLookup(self)
         self.issues = IssuesSync(self)
+        self.work_periods = WorkPeriodsSync(self)
         self.merge_requests = MergeRequestsSync(self)
         self.comments = CommentsHelper(self)
         self.attachments = AttachmentsHelper(self)
@@ -323,6 +383,7 @@ class GitLabConnector(BaseConnector):
         self.removed_projects = RemovedProjects(self)
         self.deleted_issues = DeletedWorkItems(self, ISSUES)
         self.deleted_merge_requests = DeletedWorkItems(self, MERGE_REQUESTS)
+        self.deletion_checks = DeletionChecks(self)
 
     def _create_runtime(self) -> RuntimeHelper:
         """EE override point: return EE RuntimeHelper for org-scoped token refresh."""
@@ -347,24 +408,30 @@ class GitLabConnector(BaseConnector):
                 logger=self.logger,
                 config_service=self.config_service,
                 connector_instance_id=self.connector_id,
+                # The runtime waits a rate limit out off the worker thread (RuntimeHelper.call_with_auth_retry).
+                obey_rate_limit=False,
             )
             self.data_source = GitLabDataSource(self.external_client, base_url=self._gitlab_base_url)
             await self._resolve_creator_identity()
             self.logger.info("GitLab connector initialized (instance: %s).", self._gitlab_base_url)
             return True
+        except SecretUnavailable:
+            raise
         except Exception as e:
             self.logger.error("Failed to initialize GitLab client: %s", e, exc_info=True)
             return False
 
+    async def on_background_init_failed(self, error: Exception | None) -> None:
+        await notify_init_failed(self, "GitLab", error)
+
     async def _resolve_creator_identity(self) -> None:
-        """Cache the connector creator's email, GitLab id, and role flags (best-effort)."""
+        """Cache the connector creator's email, GitLab id, and role flags (best-effort).
+
+        The "creator" is the user whose credentials the connector runs with, resolved as the
+        processor resolves the user it links: the app's ``authenticatedBy``, else its creator.
+        """
         if self.created_by:
-            try:
-                creator = await self.data_entities_processor.get_user_by_user_id(self.created_by)
-                if creator and getattr(creator, "email", None):
-                    self.creator_email = creator.email
-            except Exception as e:
-                self.logger.warning("Could not resolve creator email for %s: %s", self.created_by, e)
+            self.creator_email = await self.authenticator_email()
 
         if self.data_source is None:
             return
@@ -376,6 +443,8 @@ class GitLabConnector(BaseConnector):
                 uid = getattr(me_res.data, "id", None)
                 if isinstance(uid, int):
                     self._gitlab_user_id = uid
+                    self._gitlab_user_addresses = fold_addresses(
+                        (getattr(me_res.data, "email", None), getattr(me_res.data, "public_email", None)))
                     self.logger.info(
                         "GitLab creator resolved: pipeshub_email=%r, gitlab_user_id=%s, is_admin=%s, is_auditor=%s",
                         self.creator_email, self._gitlab_user_id, self._is_admin, self._is_auditor,
@@ -397,9 +466,15 @@ class GitLabConnector(BaseConnector):
             if response.success and response.data:
                 self.logger.info("GitLab connection test successful.")
                 return True
-            self.logger.error("GitLab connection test failed: %s", response.error)
-            return False
+            # GitLabResponse keeps GitLab's status: raised, so an outage escapes below and anything else answers False.
+            raise ApiCallError(
+                response.error or "GitLab answered no user",
+                status_code=response.status_code,
+                retry_after_seconds=response.retry_after,
+            )
         except Exception as e:
+            if is_source_outage(e):
+                raise
             self.logger.error("GitLab connection test failed: %s", e, exc_info=True)
             return False
 
@@ -407,45 +482,147 @@ class GitLabConnector(BaseConnector):
     # Sync
     # ------------------------------------------------------------------
 
-    async def _register_authenticated_identity(self) -> None:
-        """Record which source account this connector is authenticated as, so a creator whose
-        PipesHub email differs still resolves that account's permissions for this connector."""
+    async def _read_token_account(self) -> None:
+        """Read the account the token signs in as. Before the user sync: the creator holds the token
+        only when GitLab returns their email for it, and only then is their email put on its row."""
+        self._token_account_email = self._token_account_id = None
+        self._token_account_read = self._token_account_known = False
+        self._token_account_addresses = set()
         if not self.data_source:
             return
-        email, source_user_id = None, None
         try:
             me_res = await self.runtime.ds_call(self.data_source.get_user)
-            if me_res.success and me_res.data is not None:
-                # `email` is the account's own address; `public_email` is all a
-                # restricted token sees.
-                email = getattr(me_res.data, "email", None) or getattr(me_res.data, "public_email", None)
-                source_user_id = getattr(me_res.data, "id", None)
         except Exception as e:
             self.logger.debug("Could not read the authenticated GitLab account: %s", e)
             return
+        self._token_account_read = True
+        if not me_res.success or me_res.data is None:
+            return
+        # `email` is the account's own address; `public_email` is all a restricted token sees.
+        email = getattr(me_res.data, "email", None) or getattr(me_res.data, "public_email", None)
+        source_user_id = getattr(me_res.data, "id", None)
+        if isinstance(email, str) and email.strip():
+            self._token_account_email = email.strip().lower()
+        if source_user_id is not None:
+            self._token_account_id = str(source_user_id)
+            self._token_account_known = True
+            self._token_account_addresses = fold_addresses(
+                (getattr(me_res.data, "email", None), getattr(me_res.data, "public_email", None)))
+
+    def current_token_ids(self) -> set[str]:
+        """The GitLab id the token signs in as this run: the one this run read, else the one read at start-up. A token
+        re-authorised as another account keeps the connector running, so the start-up one may be a former one."""
+        if self._token_account_id is not None:
+            return {self._token_account_id}
+        return {str(self._gitlab_user_id)} if self._gitlab_user_id is not None else set()
+
+    def token_ids_known(self) -> bool:
+        """Whether this run knows every GitLab id the token signs in as now and signed in as before."""
+        return self._token_account_known and self._remembered_token_ids is not None
+
+    def retired_token_ids(self) -> set[str] | None:
+        """Remembered token ids the token does not sign in as this run; None when the remembered ones are unknown."""
+        if self._remembered_token_ids is None:
+            return None
+        return self._remembered_token_ids - self.current_token_ids()
+
+    def retired_token_addresses(self, gitlab_id: str) -> set[str]:
+        """The addresses a retired token id may resolve to: what its member row shows this run and what GitLab returned
+        for it while the token signed in as it. Empty: it resolves to nobody."""
+        return self._member_row_emails.get(gitlab_id, set()) | self._remembered_token_addresses.get(gitlab_id, set())
+
+    async def remember_row_address(self, gitlab_id: str, address: str) -> bool:
+        """Keep an address a retired token id's member row showed, so that the trim can name it after she leaves."""
+        address = address.strip().lower()
+        if address in self._remembered_token_addresses.get(gitlab_id, set()):
+            return True
+        if not await remember_token_id(self.config_service, self.logger, self.connector_id, gitlab_id, {address}):
+            return False
+        self._remembered_token_addresses.setdefault(gitlab_id, set()).add(address)
+        return True
+
+    async def _remember_token_ids(self) -> None:
+        """Remember this run's token ids with their addresses, then read every one remembered so far."""
+        self._remembered_token_ids = None
+        self._remembered_token_addresses = {}
+        addresses: dict[str, set[str]] = {}
+        if self._gitlab_user_id is not None:
+            addresses.setdefault(str(self._gitlab_user_id), set()).update(self._gitlab_user_addresses)
+        if self._token_account_id is not None:
+            addresses.setdefault(self._token_account_id, set()).update(self._token_account_addresses)
+        for gitlab_id in sorted(addresses):
+            if not await remember_token_id(
+                    self.config_service, self.logger, self.connector_id, gitlab_id, addresses[gitlab_id]):
+                # Unremembered, the id is an ordinary member's once the token moves on; retried every run.
+                self.note_sync_problem("could not remember the GitLab account the token signs in as")
+        try:
+            remembered = await read_token_ids(self.config_service, self.connector_id)
+        except Exception as e:
+            log_failure(self.logger, "gitlab.token_ids.read_failed", e, level=WARNING, include_error_text=False,
+                        connector_id=self.connector_id)
+            return
+        self._remembered_token_addresses = remembered
+        self._remembered_token_ids = set(remembered)
+
+    async def _register_authenticated_identity(self) -> None:
+        """Record which source account this connector is authenticated as, so a creator whose
+        PipesHub email differs still resolves that account's permissions for this connector."""
+        # First: a read below that fails must not keep a link this sync's listing rules out.
+        await self.drop_authenticator_link_if_listed(self._user_listing)
+        if not self._token_account_read:
+            return
+        email = self._token_account_email
+        stored = self._stored_member_emails.get(self._token_account_id or "")
+        if stored and email != (self.creator_email or "").strip().lower():
+            # The user sync stored the token's row under its public address; linked by its own one, the
+            # authenticator would get a new user without that row's grants. An own address that is the
+            # authenticator's is kept: the account is theirs, and that unlinks it.
+            email = stored
         await self.register_authenticated_source_user(
-            email.strip() if isinstance(email, str) else None,
-            str(source_user_id) if source_user_id is not None else None,
+            email, self._token_account_id, listing=self._user_listing,
         )
 
+    @reports_failed_sync("GitLab")
     async def run_sync(self) -> None:
         """Run a full GitLab sync (users → projects → issues/MRs/repos)."""
+        self._user_listing = None
+        await self.drop_authenticator_link_if_listed()
         try:
             await self.repos.cancel_timestamp_backfill()
             self.sync_problems = []
+            self.planned_pauses = set()
+            self.deletion_checks.clear()
             await self.runtime.refresh_token_if_needed()
-            await self._register_authenticated_identity()
             self.logger.info("Starting GitLab sync")
             self.sync_filters, self.indexing_filters = await load_connector_filters(
                 self.config_service, "gitlab", self.connector_id, self.logger
             )
+            self.repos.forget_targets()  # the saved pins now apply: an earlier run's targets must not answer reads before each project runs
             self._gitlab_included_group_paths = None
+            # Who is linked and granted may change between runs (a re-authentication).
+            self.creator_email = await self.authenticator_email()
+            await self._read_token_account()
+            await self._remember_token_ids()
+            self._project_reader_ids = {}
+            self._project_readers_unknown = set()
+            self.repos.git.start_run()
             self.logger.info("Starting sync of GitLab users")
-            await self.users.sync_users()
+            # Decides the creator's token view too (_decide_creator_token_view), once its listing is finished.
+            # A failed user step still removes the link of an authenticator a page of its listing named.
+            async with self.removing_listed_authenticator_link_on_failure():
+                await self.users.sync_users()
+            await self._register_authenticated_identity()
             self.logger.info("Starting sync of GitLab projects")
             await self.projects.sync_all_projects()
             self.repos.schedule_timestamp_backfill()
             self.raise_if_sync_incomplete()
+        except GitLabSyncIncompleteError as e:
+            if self.sync_problems and all(problem in self.planned_pauses for problem in self.sync_problems):
+                # Only a walk that stopped on purpose and continues next run: the run is incomplete, but nothing went wrong.
+                self.logger.warning("GitLab sync paused: %s", e)
+            else:
+                self.logger.error("Error in GitLab sync: %s", e, exc_info=True)
+            raise
         except Exception as e:
             self.logger.error("Error in GitLab sync: %s", e, exc_info=True)
             raise
@@ -503,6 +680,10 @@ class GitLabConnector(BaseConnector):
         """Release connector resources (background tasks, HTTP client, thread pool)."""
         self.logger.info("Cleaning up GitLab connector resources.")
         await self.repos.cancel_timestamp_backfill()
+        try:
+            await self.repos.git.close()
+        except Exception as e:
+            self.logger.warning("Failed to close the git listing helpers: %s", e)
         if self.data_source is not None:
             try:
                 await self.data_source.aclose()
@@ -522,15 +703,30 @@ class GitLabConnector(BaseConnector):
         """Record a part of the source this sync could not read; the sync carries on."""
         self.sync_problems.append(problem)
 
+    def note_planned_pause(self, problem: str) -> None:
+        """A part of the source this run left for the next one on purpose (a walk that spent its share). It keeps the sync
+        incomplete, like any problem, but is not logged as an error."""
+        self.planned_pauses.add(problem)
+        self.sync_problems.append(problem)
+
     def note_failed_read(self, what: str, response: object) -> None:
         """A read GitLab refused for good (403: not allowed or the feature is off; 404: gone)
         is an answer, not a gap. Anything else, or a listing cut off part-way, left part of
         the source unread."""
         partial = bool(getattr(response, "data", None))
-        if getattr(response, "status_code", None) in (403, 404) and not partial:
+        limited = is_rate_limited(response)
+        if limited:
+            self.run_state.rate_limited = True
+        if getattr(response, "status_code", None) in (403, 404) and not partial and not limited:
             self.logger.warning("GitLab refused %s: %s", what, getattr(response, "error", None))
             return
         self.note_sync_problem(f"{what}: {getattr(response, 'error', None)}")
+
+    def full_sync_coverage(self) -> FullSyncCoverage:
+        """A full sync that could not read part of GitLab (``run_sync`` then raises
+        ``GitLabSyncIncompleteError``) is incomplete: nothing it did not see is unlinked, and
+        the platform owes one retry."""
+        return FullSyncCoverage(complete=not self.sync_problems)
 
     def raise_if_sync_incomplete(self) -> None:
         if self.sync_problems:
@@ -579,6 +775,28 @@ class GitLabConnector(BaseConnector):
             email=self.creator_email,
             type=PermissionType.OWNER,
         )
+
+    async def _decide_creator_token_view(self) -> None:
+        """Decide from this run's member listing whether the creator gets the token's view: OWNER
+        on every group, and on what GitLab gives no member list for.
+
+        The creator whose email GitLab returns for the token's own account holds the token, so the
+        token's view is theirs. Anyone else gets it unless the listing shows them, or showed them on
+        an earlier sync (``authenticator_gets_token_view``): a creator with an account of their own
+        sees what that account's memberships give. A listing that was cut or left a row unidentified
+        does not show them, so they get the view: they hold the token, and GitLab shows them the same.
+        """
+        creator = (self.creator_email or "").strip().lower()
+        if not creator:
+            self._creator_token_view = False
+        elif self._token_account_email == creator:
+            self._creator_token_view = True
+        else:
+            self._creator_token_view = await self.authenticator_gets_token_view(self._user_listing)
+
+    def creator_token_view_permission(self) -> Permission | None:
+        """The creator's OWNER permission where they get the token's view, else None."""
+        return self.creator_user_permission() if self._creator_token_view else None
 
     # ------------------------------------------------------------------
     # Factory method

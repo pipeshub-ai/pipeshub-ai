@@ -1,4 +1,5 @@
 from app.utils.url_fetcher import FetchError, check_http_url_without_resolving
+from app.web.models import Attempt
 from app.web.ports import AccessDecision, AccessRequest
 
 
@@ -14,3 +15,6 @@ class DefaultWebAccessGate:
         except FetchError as e:
             return AccessDecision(False, str(e))
         return AccessDecision(True)
+
+    async def after_search(self, request: AccessRequest, attempts: tuple[Attempt, ...]) -> None:
+        return None

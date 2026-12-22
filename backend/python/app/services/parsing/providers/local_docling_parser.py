@@ -8,9 +8,12 @@ import asyncio
 from pathlib import Path
 from typing import Any
 
-from docling.exceptions import ConversionError
-
-from app.modules.parsers.pdf.docling_processor import DoclingProcessor, lease_scope
+from app.config import file_types
+from app.modules.parsers.pdf.docling_processor import (
+    DoclingProcessor,
+    lease_scope,
+    recycled_conversions_enabled,
+)
 from app.services.parsing.interface import (
     IParser,
     ParseError,
@@ -18,22 +21,21 @@ from app.services.parsing.interface import (
     ParseResult,
     ParserProvider,
 )
+from app.utils.lazy_heavy import ensure_docling
 
 # The parsing route's own wait for a slot: a conversion that cannot get a lane in that
 # time is answered as backpressure instead of holding the request open.
 LEASE_WAIT_SECONDS = 120.0
 
-_SUPPORTED_FORMATS = ["pdf", "docx", "doc", "pptx", "ppt", "md", "mdx"]
+_SUPPORTED_FORMATS = list(file_types.DOCLING_FORMATS)
 
-_FORMAT_EXTS = {
-    "pdf": ".pdf",
-    "docx": ".docx",
-    "doc": ".docx",   # converted upstream
-    "pptx": ".pptx",
-    "ppt": ".pptx",   # converted upstream
-    "md": ".md",
-    "mdx": ".md",
-}
+# doc and ppt arrive converted upstream, so they are named .docx and .pptx.
+_FORMAT_EXTS = file_types.DOCLING_NAME_EXTENSIONS
+
+
+def _is_conversion_error(exc: BaseException) -> bool:
+    """Docling's ``ConversionError``, found by name so that a recycled conversion does not import docling here."""
+    return any(cls.__name__ == "ConversionError" for cls in type(exc).__mro__)
 
 
 class LocalDoclingParser:
@@ -56,10 +58,17 @@ class LocalDoclingParser:
         stem = Path(record_name).stem
         doc_name = f"{stem}{target_ext}"
 
+        # Recycled: the conversion runs in a worker that exits when idle, so this process never imports docling.
+        recycled = recycled_conversions_enabled()
+        if not recycled:
+            await ensure_docling()
+
         try:
             with lease_scope(LEASE_WAIT_SECONDS):
                 conv_res = await self._processor.parse_document(doc_name, content)
-        except ConversionError as exc:
+        except Exception as exc:
+            if not _is_conversion_error(exc):
+                raise
             msg = str(exc)
             if "File format not allowed" in msg:
                 code = ParseErrorCode.UNSUPPORTED_FORMAT

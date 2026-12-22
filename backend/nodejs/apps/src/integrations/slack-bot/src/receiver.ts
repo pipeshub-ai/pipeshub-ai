@@ -6,7 +6,12 @@ import {
   type SlackBotConfig,
   refreshSlackBotRegistry,
   runWithSlackRequestContext,
-} from "./botRegistry";
+} from './botRegistry';
+import {
+  refuseForeignSlackEvents,
+  resetSlackRefusalNotifierForTests,
+} from './identity/edge';
+import { requestContextMiddleware } from '../../../libs/middlewares/request.context';
 
 const SLACK_EVENTS_ENDPOINT = process.env.SLACK_EVENTS_ENDPOINT || "/slack/events";
 const MAX_SIGNATURE_AGE_SECONDS = 60 * 5;
@@ -145,7 +150,13 @@ function isDuplicateSlackEvent(eventId: string): boolean {
 export function resetSlackEventGuardsForTests(): void {
   lastForcedRefreshAt = 0;
   seenEventIds.clear();
+  resetSlackRefusalNotifierForTests();
 }
+
+export {
+  type RefusedSlackEvent,
+  setSlackRefusalNotifier,
+} from './identity/edge';
 
 /**
  * Runs after verification so only authentic deliveries occupy a dedupe slot.
@@ -246,10 +257,15 @@ async function verifySlackRequest(
 }
 
 export function registerSlackEventGuards(target: Router): void {
+  // The replay guard runs before the refusal: a retried delivery of a refused event would tell the person twice.
+  // The context comes first: Bolt's handlers run inside this chain, so they and every call they make keep the
+  // request id and channel the gateway forwarded.
   target.use(
     SLACK_EVENTS_ENDPOINT,
+    requestContextMiddleware,
     verifySlackRequest,
     dropDuplicateSlackEvents,
+    refuseForeignSlackEvents,
   );
 }
 

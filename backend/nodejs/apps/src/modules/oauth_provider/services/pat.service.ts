@@ -11,26 +11,30 @@ import {
   type OAuthAppDto,
 } from '../../../libs/repositories/oauth-app'
 import { NotFoundError } from '../../../libs/errors/http.errors'
+import { InvalidScopeError } from '../../../libs/errors/oauth.errors';
 import {
   AdminPatListItem,
   CreatePatRequest,
+  KnowledgeLimit,
   PaginatedResponse,
   PatListItem,
   PatWithSecret,
 } from '../types/oauth.types'
 import { PAT_TOKEN_PREFIX, PAT_APP_CLIENT_ID_PREFIX } from '../constants/constants'
 import { getUserRepository } from '../../../libs/repositories/user'
+import { knowledgeLimitSize } from '../types/knowledge_limit';
+import {
+  removedStockMcpScopes,
+  getAllowedScopeNamesForRole,
+} from '../config/scopes.config';
+import { isUserOrgAdmin } from '../../user_management/services/user-admin.service';
 
 const CLIENT_SECRET_BYTES = 32
 const SECONDS_PER_DAY = 86400
-// Short-lived by default: a token minted without an explicit expiryDays
-// (e.g. a direct API call rather than the UI) should not silently get the
-// longest lifetime.
+// New tokens get 30 days unless the caller picks 7, 90 or 365; there is no
+// non-expiring option. Tokens minted earlier with no expiry keep their
+// stored expiresAt; verification never looks at these values.
 export const DEFAULT_EXPIRY_DAYS = 30
-// OAuthAccessToken.expiresAt is required and TTL-indexed, so there's no
-// real "never expires" value to store — a 100-year lifetime is the
-// practical stand-in for the UI's "never" expiry option.
-const NEVER_EXPIRES_DAYS = 365 * 100
 
 function patClientId(orgId: string): string {
   return `${PAT_APP_CLIENT_ID_PREFIX}${orgId}`
@@ -73,6 +77,33 @@ export class PatService {
     return this.configService.getMcpScopes()
   }
 
+  private warnedScopesVersion = false;
+
+  /**
+   * The scopes a PAT may carry: what an OAuth app registered in Developer
+   * settings may carry for the same role (`AdminOnlyScopes` for admins only),
+   * less any stock `DefaultMcpScopes` entry the operator left out of
+   * `MCP_SCOPES`. Compose always sets `MCP_SCOPES`, so it cannot act as a plain
+   * cap; removing a stock scope is how an operator narrows PATs.
+   */
+  async getAllowedScopes(isAdmin: boolean): Promise<string[]> {
+    const mcpScopes = new Set(await this.configService.getMcpScopes());
+    const removed = removedStockMcpScopes(
+      mcpScopes,
+      await this.configService.getMcpScopesVersion(),
+      (raw) => {
+        if (!this.warnedScopesVersion) {
+          this.warnedScopesVersion = true;
+          this.logger.warn(
+            'MCP_SCOPES_VERSION is not a shipped version; every stock scope missing from MCP_SCOPES is treated as removed',
+            { version: raw },
+          );
+        }
+      },
+    );
+    return getAllowedScopeNamesForRole(isAdmin).filter((s) => !removed.has(s));
+  }
+
   private async getOrCreatePatApp(
     orgId: string,
     actingUserId: string,
@@ -84,7 +115,6 @@ export class PatService {
       return existing
     }
 
-    const mcpScopes = await this.configService.getMcpScopes()
     const clientSecret = crypto.randomBytes(CLIENT_SECRET_BYTES).toString('hex')
 
     try {
@@ -103,7 +133,8 @@ export class PatService {
         createdBy: actingUserId,
         redirectUris: [],
         allowedGrantTypes: [],
-        allowedScopes: mcpScopes,
+        // Nothing checks a PAT against this (no refresh, no recheckAppScopes), so store the widest set any PAT can hold.
+        allowedScopes: getAllowedScopeNamesForRole(true),
         isConfidential: true,
         status: OAuthAppStatus.ACTIVE,
       })
@@ -119,9 +150,8 @@ export class PatService {
     }
   }
 
-  private resolveLifetimeSeconds(expiryDays: 30 | 90 | 365 | 'never'): number {
-    const days = expiryDays === 'never' ? NEVER_EXPIRES_DAYS : expiryDays
-    return days * SECONDS_PER_DAY
+  private resolveLifetimeSeconds(expiryDays: 7 | 30 | 90 | 365): number {
+    return expiryDays * SECONDS_PER_DAY
   }
 
   /**
@@ -135,10 +165,23 @@ export class PatService {
     fullName: string | undefined,
     request: CreatePatRequest,
   ): Promise<PatWithSecret> {
-    const mcpScopes = await this.configService.getMcpScopes()
+    // The role is read from the store, never from the request.
+    const allowedScopes = await this.getAllowedScopes(
+      await isUserOrgAdmin(userId, orgId),
+    );
     const scopes =
-      request.scopes && request.scopes.length > 0 ? request.scopes : mcpScopes
-    this.scopeValidatorService.validateScopesForApp(scopes, mcpScopes)
+      request.scopes && request.scopes.length > 0
+        ? request.scopes
+        : // The default stays the MCP set, cut to what this role may hold.
+          (await this.getDefaultScopes()).filter((s) =>
+            allowedScopes.includes(s),
+          );
+    if (scopes.length === 0) {
+      throw new InvalidScopeError(
+        'No scopes this personal access token may carry',
+      );
+    }
+    this.scopeValidatorService.validateScopesForApp(scopes, allowedScopes)
 
     const app = await this.getOrCreatePatApp(orgId, userId)
     const lifetimeSeconds = this.resolveLifetimeSeconds(
@@ -161,11 +204,10 @@ export class PatService {
     )
 
     this.logger.info('Personal access token created', {
-      orgId,
-      userId,
-      name: request.name,
+      org_id: orgId,
+      user_id: userId,
       scopes,
-      expiryDays: request.expiryDays ?? DEFAULT_EXPIRY_DAYS,
+      expiry_days: request.expiryDays ?? DEFAULT_EXPIRY_DAYS,
     })
 
     return {
@@ -238,10 +280,58 @@ export class PatService {
     }
 
     this.logger.info('Personal access token revoked', {
-      orgId,
-      userId,
-      tokenId,
+      org_id: orgId,
+      user_id: userId,
+      pat_id: tokenId,
     })
+  }
+
+  /**
+   * Change what one of *userId*'s own personal access tokens may see; null
+   * lets it see everything its owner can. The token and its secret stay the
+   * same: the limit is read from storage on every request it makes.
+   * @throws NotFoundError if the org has no PAT app yet, or the token
+   *   doesn't exist / isn't owned by *userId* / is revoked or expired.
+   */
+  async updateKnowledgeLimit(
+    orgId: string,
+    userId: string,
+    tokenId: string,
+    knowledgeLimit: KnowledgeLimit | null,
+  ): Promise<PatListItem> {
+    const clientId = patClientId(orgId);
+    const app = await getOAuthAppRepository().findByClientId(clientId);
+    if (!app) {
+      throw new NotFoundError('Personal access token not found');
+    }
+
+    const t = await this.oauthTokenService.setAccessTokenKnowledgeLimit(
+      tokenId,
+      clientId,
+      userId,
+      knowledgeLimit,
+    );
+    if (!t) {
+      throw new NotFoundError('Personal access token not found');
+    }
+
+    this.logger.info('Personal access token knowledge limit changed', {
+      org_id: orgId,
+      user_id: userId,
+      pat_id: tokenId,
+      limited: knowledgeLimit !== null,
+      item_count: knowledgeLimitSize(knowledgeLimit),
+    });
+
+    return {
+      id: t.id,
+      name: t.name ?? '(unnamed token)',
+      scopes: t.scopes,
+      createdAt: t.createdAt,
+      expiresAt: t.expiresAt,
+      lastUsedAt: t.lastUsedAt,
+      knowledgeLimit: t.knowledgeLimit,
+    };
   }
 
   /**
@@ -334,9 +424,9 @@ export class PatService {
     }
 
     this.logger.info('Personal access token revoked by admin', {
-      orgId,
-      adminUserId,
-      tokenId,
+      org_id: orgId,
+      user_id: adminUserId,
+      pat_id: tokenId,
     })
   }
 }

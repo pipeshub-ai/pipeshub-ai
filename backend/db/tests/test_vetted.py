@@ -8,7 +8,10 @@ import os
 import re
 import shutil
 import statistics
+import subprocess
+import sys
 import time
+from contextlib import contextmanager
 from datetime import datetime, timezone
 from pathlib import Path
 
@@ -37,6 +40,9 @@ FNS = vetted.load_all([CORE, RETRIEVAL, PLATFORM, IDENTITY, FIXTURE])
 FNS.update(vetted.load_all([GRAPH, KG]))
 ALL = [f for f in FNS.values() if f.schema not in ("graph", "kg")]
 IDS = [f.qualified for f in ALL]
+# the catalog agreement check also reads the manifests of the build's own extra locations, which a database it migrated holds
+# (none in a core build); the generated suite above stays on the core and fixture functions
+FNS.update(vetted.load_all(vetted.manifest_files()))
 DB_NAME = "t_vetted"
 
 SCHEMA_SQL = f"""
@@ -80,7 +86,7 @@ GRANT SELECT ON kt.notes, kt.secrets TO pipeshub_node;                          
 GRANT USAGE ON SCHEMA kt, ku TO pipeshub_app, pipeshub_jobs, pipeshub_node_login, pipeshub_jobs;
 GRANT USAGE ON SCHEMA kt TO pipeshub_connectors_login;
 RESET ROLE;
-GRANT TEMPORARY ON DATABASE {DB_NAME} TO pipeshub_node, pipeshub_node_login, pipeshub_indexing, pipeshub_indexing_login, pipeshub_connectors, pipeshub_connectors_login;   -- writers that COPY through temp tables (the shadowing check makes one)
+GRANT TEMPORARY ON DATABASE {DB_NAME} TO pipeshub_node, pipeshub_node_login, pipeshub_indexing, pipeshub_indexing_login, pipeshub_connectors, pipeshub_connectors_login, pipeshub_import;   -- writers that COPY through temp tables (the shadowing check makes one)
 INSERT INTO kt.secrets VALUES ('{ORG_B}', 's1', 'top secret of B'), ('{ORG_A}', 's1', 'secret of A');
 """
 
@@ -138,6 +144,28 @@ def rows(cur) -> list[list]:
     return [list(r) for r in cur.fetchall()]
 
 
+IMPORTER = "pipeshub_import"
+
+
+@contextmanager
+def login_as(t: OrgDb, role: str, direct: bool = False):
+    """A service's login: pooled, or (``direct``) a fresh backend. The import role is its own login, enabled only for a document
+    copy (bootstrap_roles), so it is enabled for this connection alone and reached directly (the pooler has no entry for it)."""
+    if role != IMPORTER:
+        with (psycopg.connect(host="127.0.0.1", port=t.cluster.port, user=f"{role}_login", dbname=t.name) if direct
+              else t.pooled(role.removeprefix("pipeshub_"))) as c:
+            yield c
+        return
+    with t.admin() as a:
+        a.execute(f"ALTER ROLE {IMPORTER} LOGIN")
+    try:
+        with psycopg.connect(host="127.0.0.1", port=t.cluster.port, user=IMPORTER, dbname=t.name) as c:
+            yield c
+    finally:
+        with t.admin() as a:
+            a.execute(f"ALTER ROLE {IMPORTER} NOLOGIN")
+
+
 def role_of(fn: vetted.Fn) -> str:
     return fn.writer or "pipeshub_node"
 
@@ -146,7 +174,7 @@ def invoke(t: OrgDb, fn: vetted.Fn, as_org: str | None, args: list, role: str | 
     """What a service does: one pooled transaction, role and org set, then the call."""
     role = role or role_of(fn)
     notes: list[str] = []
-    with t.pooled(role.removeprefix("pipeshub_")) as c, uow(c, role, as_org, user=fn.test.get("user")):
+    with login_as(t, role) as c, uow(c, role, as_org, user=fn.test.get("user")):
         c.add_notice_handler(lambda d: notes.append(d.message_primary or ""))
         got = rows(c.execute(call_sql(fn, len(args)), args))
     assert not notes, f"{fn.qualified} sent notices to the caller: {notes}"          # a notice is a side channel for values of other orgs
@@ -309,7 +337,7 @@ def check_shadowing(t, fn) -> list[str]:
         role = role_of(fn)
         seed(t, fn)         # a write that changes what it reads (a promotion) answers differently the second time: start from the needle again
         # a fresh backend, not a pooled one: a plan cached by an earlier call would hide the shadowing
-        with psycopg.connect(host="127.0.0.1", port=t.cluster.port, user=f"{role}_login", dbname=t.name) as c, uow(c, role, ORG_B, user=fn.test.get("user")):
+        with login_as(t, role, direct=True) as c, uow(c, role, ORG_B, user=fn.test.get("user")):
             c.execute(f'CREATE TEMP TABLE "{short}" ({ddl}) ON COMMIT DROP')
             c.execute(f'INSERT INTO pg_temp."{short}" VALUES ({", ".join(["%s"] * len(cols))})', vals)
             c.execute(f'GRANT ALL ON pg_temp."{short}" TO PUBLIC')           # the attacker owns it: the vetted owner may read it too
@@ -458,7 +486,8 @@ def test_a_jobs_write_unit_runs_its_prologue(vdb):
 def test_the_catalog_and_the_manifests_agree(vdb):
     with vdb.admin() as c:
         assert c.execute("SELECT rule, object FROM kernel.rls_violations").fetchall() == []
-        assert vetted.problems(c, FNS) == []
+        # every manifest the database was migrated with (extra migration locations' too), and the fixture's
+        assert vetted.problems(c, vetted.load_all([*vetted.manifest_files(), FIXTURE])) == []
 
 
 # ---- the checklist: a planted violation for every item ---------------------------------------------------------------
@@ -758,7 +787,7 @@ def test_a_hostile_argument_name_or_message_cannot_break_out_of_the_generated_sq
 def test_the_checked_in_sql_matches_the_shipped_manifest():
     expected = vetted.render_all(vetted.load(CORE))
     here = CORE.parent
-    assert sorted(p.name for p in here.glob("*.sql") if p.name not in ("assert_profile_epoch.sql", "profile_epoch.sql")) == sorted(expected)      # the fence is hand-written
+    assert sorted(p.name for p in here.glob("*.sql") if p.name not in ("assert_profile_epoch.sql", "profile_epoch.sql", "org_write_hold.sql")) == sorted(expected)      # the fences are hand-written
     for name, sql in expected.items():
         assert (here / name).read_text(encoding="utf-8") == sql, f"{name}: run python -m db.lib.vetted render {CORE}"
     assert vetted.main(["check", str(CORE)]) == 0
@@ -767,7 +796,7 @@ def test_the_checked_in_sql_matches_the_shipped_manifest():
 def test_only_a_named_extension_point_may_be_extended(tmp_path):
     ext = tmp_path / "m.yaml"
     lineage = vetted.load(CORE)[1]
-    assert lineage.qualified == "kernel.org_lineage" and vetted.EXTENSION_POINTS == {"kernel.org_parent_ids"}
+    assert lineage.qualified == "kernel.org_lineage" and vetted.EXTENSION_POINTS == {"kernel.org_parent_ids", "kernel.org_writes_held"}
     ext.write_text(yaml.safe_dump({"functions": [{"name": "kernel.org_lineage", "class": "read", "scope": "lineage", "extends": True, "org_arg": "p_org",
         "returns": "text[]", "no_org": "'{}'", "args": [{"name": "p_org", "type": "text", "pattern": "^[0-9a-f]{24}$"}], "body": "RETURN ARRAY['x'];"}]}))
     with pytest.raises(vetted.ManifestError, match="not an extension point"):
@@ -792,6 +821,23 @@ def test_an_extending_entry_must_keep_the_frozen_shape(tmp_path):
         write(**kw)
         with pytest.raises(vetted.ManifestError, match=why):
             vetted.load_all([CORE, ext])
+
+
+def test_the_catalog_checks_read_the_manifests_of_the_builds_extra_locations(tmp_path):
+    """FNS, what the catalog checks compare a migrated database with, takes the manifest of every extra location the edition file
+    lists (a build's database holds those functions too); FNS is built at import, so a fresh interpreter reads it."""
+    loc = tmp_path / "loc"
+    (loc / "vetted").mkdir(parents=True)
+    (loc / "vetted" / "manifest.yaml").write_text(yaml.safe_dump({"functions": [{
+        "name": "kernel.org_parent_ids", "class": "read", "scope": "helper", "extends": True, "returns": "text[]", "body": "RETURN '{}';",
+        "args": [{"name": "p_org", "type": "text"}]}]}))
+    edition = tmp_path / "edition.py"
+    edition.write_text(f"EXTRA_MIGRATION_LOCATIONS = {[str(loc)]!r}\n")
+    probe = "from db.tests import test_vetted as t; print(t.FNS['kernel.org_parent_ids(text)'].source)"
+    r = subprocess.run([sys.executable, "-c", probe], cwd=BACKEND, capture_output=True, text=True, timeout=120,
+                       env={**os.environ, "PYTHONPATH": str(BACKEND), "PIPESHUB_EDITION_FILE": str(edition)})
+    assert r.returncode == 0, r.stderr
+    assert r.stdout.strip() == str(loc / "vetted" / "manifest.yaml")
 
 
 def test_the_lint_reads_generated_function_files():
@@ -824,6 +870,7 @@ def test_each_function_belongs_to_its_schemas_vetted_owner(vdb):
     assert owners == {"kt.notes_by_title(text,integer)": "pipeshub_vetted_kt", "kt.set_note_title(text,text)": "pipeshub_vetted_kt",
                       "kt.token_owner(text)": "pipeshub_vetted_kt", "ku.item_labels(integer)": "pipeshub_vetted_ku",
                       "kernel.org_lineage(text)": "pipeshub_vetted_kernel", "kernel.org_parent_ids(text)": "pipeshub_vetted_kernel",
+                      "kernel.org_writes_held(text)": "pipeshub_vetted_kernel", "kernel.assert_org_writable(text)": "pipeshub_vetted_kernel",
                       "kernel.assert_profile_epoch(integer)": "pipeshub_vetted_kernel", "kernel.profile_epoch()": "pipeshub_vetted_kernel",
                           "kernel.assert_store_epoch(integer)": "pipeshub_vetted_kernel", "kernel.postgres_store_epoch()": "pipeshub_vetted_kernel",
                       **dict.fromkeys(("kt.w_grants_set(bigint[],bigint[],smallint[],smallint[])", "kt.w_grants_delete(bigint[],bigint[],smallint[])", "kt.w_fence_remove(bigint)",
@@ -988,9 +1035,128 @@ def test_lines_of_another_postgresql_major_are_ignored():
     assert surface.for_major(lines, 18) == {"sysfuncs@18 count=2 md5=b", "role x"}
 
 
+def test_any_reviewed_sysfuncs_line_of_a_major_passes_and_nothing_else_is_relaxed():
+    reviewed = {"sysfuncs@17 count=1 md5=a", "sysfuncs@17 count=2 md5=b", "role x"}      # two minor releases of one major
+    assert surface.diff({"sysfuncs@17 count=1 md5=a", "role x"}, reviewed) == []
+    assert surface.diff({"sysfuncs@17 count=2 md5=b", "role x"}, reviewed) == []
+    assert surface.diff({"sysfuncs@17 count=3 md5=c", "role x"}, reviewed) == [
+        ("50 surface: unexpected", "sysfuncs@17 count=3 md5=c"),
+        ("50 surface: missing", "sysfuncs@17 count=1 md5=a"), ("50 surface: missing", "sysfuncs@17 count=2 md5=b")]
+    secdef = "sysfunc pg_catalog.f() language=c secdef=true config=-"                      # its own line: a matching hash does not cover it
+    assert surface.diff({"sysfuncs@17 count=2 md5=b", "role x", secdef}, reviewed) == [("50 surface: unexpected", secdef)]
+    assert surface.diff({"sysfuncs@17 count=2 md5=b"}, reviewed) == [("50 surface: missing", "role x")]
+
+
+def test_an_optional_line_may_be_live_or_not_and_relaxes_nothing_else():
+    opt = "role m login=true"
+    expected = {"? " + opt, "role x"}
+    assert surface.diff({"role x"}, expected) == []                                 # the opt-in role is not there: nothing is missing
+    assert surface.diff({"role x", opt}, expected) == []                            # it is there, exactly as reviewed
+    assert surface.diff({"role x", "role m login=true super=true"}, expected) == [("50 surface: unexpected", "role m login=true super=true")]
+    assert surface.diff({opt}, expected) == [("50 surface: missing", "role x")]
+
+
 def test_an_allowlist_can_remove_a_line_of_the_base_state(tmp_path):
     f = tmp_path / "allowlist.yaml"
     f.write_text('surface:\n  - "new line"\nremove:\n  - "old line"\n')
     base = tmp_path / "surface.txt"
     base.write_text("old line\nkept line\n")
     assert surface.expected_lines([base, f]) == {"new line", "kept line"}
+
+
+GOOD_READ = "RETURN QUERY SELECT n.id FROM kt.notes n WHERE n.org_id = v_org AND n.title = p_x LIMIT 5;"
+
+
+def test_an_org_read_that_filters_what_it_reads_by_the_organisation_and_declares_it_is_accepted():
+    vetted.parse(entry(reads=["kt.notes"], body=GOOD_READ))
+    # a catalog joined on its key is declared global and needs no organisation filter
+    vetted.parse(entry(reads=["kt.notes", "kt.tokens"], global_reads=["kt.tokens"],
+                       body="RETURN QUERY SELECT n.id FROM kt.notes n JOIN kt.tokens t ON t.user_id = n.id WHERE n.org_id = v_org LIMIT 5;"))
+
+
+@pytest.mark.parametrize("kw, message", [
+    # the body reads kt.notes with no org predicate: the prologue returns no rows for no organisation, but nothing confines a bound one
+    ({"reads": ["kt.notes"], "body": "RETURN QUERY SELECT n.id FROM kt.notes n WHERE n.title = p_x LIMIT 5;"}, "filters 0 by org_id = v_org"),
+    # one of two reads is unfiltered
+    ({"reads": ["kt.notes", "kt.secrets"],
+      "body": "RETURN QUERY SELECT n.id FROM kt.notes n JOIN kt.secrets s ON s.id = n.id WHERE n.org_id = v_org LIMIT 5;"}, "reads 2 table(s)"),
+    # the body reads a table of its schema that reads does not list
+    ({"reads": ["kt.notes"],
+      "body": "RETURN QUERY SELECT s.id FROM kt.secrets s WHERE s.org_id = v_org LIMIT 5;"}, "which reads/writes/fanout/audit does not list"),
+    ({"reads": ["kt.notes"], "global_reads": ["kt.tokens"], "body": GOOD_READ}, "global_reads names a table that reads does not"),
+])
+def test_an_org_read_that_skips_the_organisation_filter_or_a_table_it_declares_is_refused(kw, message):
+    with pytest.raises(vetted.ManifestError, match=re.escape(message)):
+        vetted.parse(entry(**kw))
+
+
+def test_the_pair_of_arrays_of_a_vetted_read_is_checked_before_any_organisation_is_looked_at():
+    fn = vetted.parse(entry(reads=["kt.notes"], body=GOOD_READ, args=[
+        {"name": "p_keys", "type": "text[]", "max_items": 4, "item_not_null": True},
+        {"name": "p_vals", "type": "jsonb[]", "max_items": 4, "item_not_null": True, "same_length_as": "p_keys"}]))
+    sql = vetted.render(fn)
+    assert sql.index("cardinality(p_vals) <> cardinality(p_keys)") < sql.index("v_org IS NULL THEN RETURN")
+
+
+@pytest.mark.parametrize("old, new, message", [
+    ("WHERE e.org_id = v_org AND e.coll = ANY(p_colls)", "WHERE e.coll = ANY(p_colls)", "filters 0 by org_id = v_org"),
+    ("    reads: [graph.edges]\n    custom_plan: true\n    body: |\n      -- the highest", "    reads: [graph.nodes]\n    custom_plan: true\n    body: |\n      -- the highest",
+     "graph.edges, which reads/writes/fanout/audit does not list"),
+])
+def test_the_graph_build_counters_read_cannot_lose_its_organisation_filter_or_its_declared_table(tmp_path, old, new, message):
+    """Graph functions are not in the generated foreign-organisation suite (their tables are not in its fixture schema), so the manifest itself
+    refuses a body that reads a table with no ``org_id = v_org``, or one that reads a table it does not declare."""
+    text = GRAPH.read_text(encoding="utf-8")
+    assert old in text
+    bad = tmp_path / "manifest.yaml"
+    bad.write_text(text.replace(old, new, 1), encoding="utf-8")
+    with pytest.raises(vetted.ManifestError, match=re.escape(message)):
+        vetted.load(bad)
+
+
+@pytest.mark.parametrize("body, message", [
+    # the comma join: a second reference to the same table, unfiltered, which returned another organisation's rows
+    ("RETURN QUERY SELECT x.id FROM kt.notes n, kt.notes x WHERE n.org_id = v_org LIMIT 5;", "reads 2 table(s)"),
+    # no schema: search_path resolves the name to a table of the function's schema
+    ("RETURN QUERY SELECT n.id FROM notes n WHERE n.org_id = v_org LIMIT 5;", "without a schema"),
+    ("RETURN QUERY SELECT n.id FROM kt.notes n JOIN notes m ON m.id = n.id WHERE n.org_id = v_org LIMIT 5;", "without a schema"),
+    # the session's organisation reassigned
+    ("v_org := p_x; RETURN QUERY SELECT n.id FROM kt.notes n WHERE n.org_id = v_org LIMIT 5;", "assigns v_org"),
+    ("v_org = p_x; RETURN QUERY SELECT n.id FROM kt.notes n WHERE n.org_id = v_org LIMIT 5;", "assigns v_org"),
+    ("SELECT p_x INTO v_org; RETURN QUERY SELECT n.id FROM kt.notes n WHERE n.org_id = v_org LIMIT 5;", "assigns v_org"),
+])
+def test_the_bodies_an_earlier_review_got_past_the_manifest_are_refused(body, message):
+    with pytest.raises(vetted.ManifestError, match=re.escape(message)):
+        vetted.parse(entry(reads=["kt.notes"], body=body))
+
+
+def test_a_common_table_expression_a_function_call_and_a_distinct_from_are_not_unqualified_tables():
+    vetted.parse(entry(reads=["kt.notes"], body="""RETURN QUERY WITH m AS MATERIALIZED (SELECT n.id FROM kt.notes n WHERE n.org_id = v_org AND n.title IS NOT DISTINCT FROM p_x)
+        SELECT m.id FROM m, unnest(ARRAY[1]) u LIMIT 5;"""))
+
+
+def test_a_table_declared_global_that_the_registry_holds_as_org_scoped_is_reported(vdb):
+    """``global_reads`` lifts the org-filter rule for a table: the catalog must agree it is a global one."""
+    fn = FNS["kt.notes_by_title(text, int)"]
+    with vdb.admin() as c:
+        found = vetted.problems(c, {**FNS, fn.signature: dataclasses.replace(fn, global_reads=("kt.notes",))})
+    assert ("71 function declares a table global that the registry holds as org-scoped", "kt.notes_by_title(text,integer) -> kt.notes") in found
+
+
+def test_every_vetted_functions_grants_are_the_ones_the_surface_snapshot_records():
+    """A manifest's ``grants`` renders into the function's GRANT lines and the snapshot records the live ones, so an edit of one that the
+    other does not follow (a stray replace that dropped a role from another function) fails here, before the surface check does."""
+    snapshot = {}
+    for line in (BACKEND / "db" / "surface.snapshot.txt").read_text(encoding="utf-8").splitlines():
+        if line.startswith("funcacl "):
+            _, sig, role, _priv = line.split(" ", 3)
+            snapshot.setdefault(sig, set()).add(role)
+    compared, off = 0, []
+    for fn in FNS.values():
+        sig = f"{fn.schema}.{fn.name}({','.join('integer' if a.type == 'int' else a.type for a in fn.args)})"
+        if sig in snapshot:
+            compared += 1
+            if set(vetted._grants(fn)) != snapshot[sig] and fn.qualified != "platform.job_checkpoint":      # that one also grants the import role
+                off.append((fn.qualified, sorted(vetted._grants(fn)), sorted(snapshot[sig])))
+    assert compared > 90, compared
+    assert off == [], off

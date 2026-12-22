@@ -2,7 +2,7 @@
 
 import React from 'react';
 import { useTranslation } from 'react-i18next';
-import { Button, Dialog, Flex } from '@radix-ui/themes';
+import { Button, Callout, Dialog, Flex } from '@radix-ui/themes';
 
 // ========================================
 // Props
@@ -13,6 +13,13 @@ interface ConfigSuccessDialogProps {
   connectorName: string;
   onStartSyncing: () => void;
   onDoLater: () => void;
+  /**
+   * The sync is being started. The dialog stays closable: closing it does not cancel the
+   * request, and the connector's card keeps showing that sync is turning on.
+   */
+  isStarting?: boolean;
+  /** Why the last try to start the sync failed; the dialog stays open so it can be tried again. */
+  error?: string;
   /** Shown under the description, before the buttons. */
   children?: React.ReactNode;
 }
@@ -36,6 +43,8 @@ export function ConfigSuccessDialog({
   connectorName,
   onStartSyncing,
   onDoLater,
+  isStarting = false,
+  error,
   children,
 }: ConfigSuccessDialogProps) {
   const { t } = useTranslation();
@@ -58,13 +67,25 @@ export function ConfigSuccessDialog({
             {t('workspace.connectors.successDialog.descriptionSuffix')}
           </Dialog.Description>
 
+          {error && (
+            <Callout.Root color="red" size="1" role="alert">
+              <Callout.Text>{error}</Callout.Text>
+            </Callout.Root>
+          )}
+
           {children}
 
           <Flex align="center" gap="3" style={{ marginTop: 'var(--space-1)' }}>
             <Button variant="outline" color="gray" size="2" onClick={onDoLater} style={{ cursor: 'pointer' }}>
               {t('workspace.connectors.successDialog.later')}
             </Button>
-            <Button variant="solid" size="2" onClick={onStartSyncing} style={{ cursor: 'pointer' }}>
+            <Button
+              variant="solid"
+              size="2"
+              loading={isStarting}
+              onClick={onStartSyncing}
+              style={{ cursor: 'pointer' }}
+            >
               {t('workspace.connectors.successDialog.startSync')}
             </Button>
           </Flex>

@@ -15,6 +15,7 @@ import { HTTP_STATUS } from '../../../libs/enums/http-status.enum';
 import { AppConfig } from '../../tokens_manager/config/config';
 import { inject, injectable } from 'inversify';
 import { getPictureRepository } from '../../../libs/repositories/picture';
+import { conversationExtensions } from '../../enterprise_search/services/conversation/conversation-extensions';
 import type {
   TeamCreatedByUser,
   TeamResponse,
@@ -24,23 +25,80 @@ import type {
 
 
 import { handleBackendError } from '../../../libs/errors/backend-error';
+import { BaseError } from '../../../libs/errors/base.error';
+import { audit } from '../../../libs/services/audit';
+import {
+  auditTeamMembers,
+  auditUserRefusal,
+  userRefusal,
+  UserAuditReason,
+} from '../utils/user-audit';
+import {
+  TEAM_MEMBER_ADDED,
+  TEAM_MEMBER_REMOVED,
+  TEAM_ROLE_CHANGED,
+  notifyAccess,
+  TEAM_DELETED,
+} from '../../notification/registry/access-events';
+import { resolveTeamUserIds } from '../../projects/utils/team-membership';
+import { getCurrentOrgId } from '../../../libs/context/orgContext';
+
+/** What the team service's refusal status means (the 400s are input errors and are not audited). */
+const TEAM_REFUSALS: Readonly<Partial<Record<number, UserAuditReason>>> = {
+  [HTTP_STATUS.FORBIDDEN]: 'not_owner',
+  [HTTP_STATUS.NOT_FOUND]: 'not_found',
+  [HTTP_STATUS.CONFLICT]: 'name_taken',
+};
+
+/**
+ * The team service's refusal as an error, tagged with why when the status
+ * says so. It forbids deleting the org's All team before it checks ownership.
+ */
+const teamRefusal = (
+  aiResponse: { statusCode: number },
+  operation: string,
+  protectedTeam = false,
+): Error => {
+  const error = handleBackendError(aiResponse, operation);
+  // A 409 that names its own reason (another edit of the team won the race) is not the taken name.
+  const ownReason =
+    error instanceof BaseError && error.metadata?.reasonCode !== undefined;
+  const reason =
+    protectedTeam && aiResponse.statusCode === HTTP_STATUS.FORBIDDEN
+      ? 'protected_team'
+      : aiResponse.statusCode === HTTP_STATUS.CONFLICT && ownReason
+        ? undefined
+        : TEAM_REFUSALS[aiResponse.statusCode];
+  return reason === undefined ? error : userRefusal(error, reason);
+};
+
+const asArray = (value: unknown): unknown[] =>
+  Array.isArray(value) ? value : [];
+
+/**
+ * The `userId` of each `{ userId, role }` entry. The route schema has already
+ * dropped entries without both, as the team service would.
+ */
+const userIdsOf = (entries: unknown): unknown[] =>
+  asArray(entries).map((entry) => (entry as { userId?: unknown } | null)?.userId);
 
 /**
  * Handle AI service response
  * Checks status code and extracts error messages if needed
  */
 const handleAIServiceResponse = (
-  aiResponse: any,
+  aiResponse: { statusCode: number; data?: unknown } | undefined,
   res: Response,
   operation: string,
   failureMessage: string,
   successStatus: number = HTTP_STATUS.OK,
+  protectedTeam = false,
 ) => {
   if (!aiResponse) {
     throw new InternalServerError('No response from AI service');
   }
   if (aiResponse.statusCode !== HTTP_STATUS.OK && aiResponse.statusCode !== HTTP_STATUS.CREATED) {
-    throw handleBackendError(aiResponse, operation);
+    throw teamRefusal(aiResponse, operation, protectedTeam);
   }
   const responseData = aiResponse.data;
   if (!responseData) {
@@ -48,6 +106,9 @@ const handleAIServiceResponse = (
   }
   res.status(successStatus).json(responseData);
 };
+
+const isSuccess = (statusCode: number): boolean =>
+  statusCode >= 200 && statusCode < 300;
 
 // The team service wraps the team it returns: `{ data: team }` from create,
 // `{ team }` from get, update and the member list.
@@ -86,10 +147,7 @@ async function enrichTeamsProfilePictures(
   try {
     dpDocs = await getPictureRepository().listSet(orgId, uniqueIds);
   } catch (error) {
-    logger.warn('Could not look up team profile pictures', {
-      orgId,
-      error: error instanceof Error ? error.message : 'Unknown error',
-    });
+    logger.warn('Could not look up team profile pictures', { error });
     return;
   }
 
@@ -128,12 +186,6 @@ export class TeamsController {
     res: Response,
     next: NextFunction,
   ): Promise<void> {
-    this.logger.info('Creating team', {
-      requestId: req.context?.requestId,
-      userId: req.user?.userId,
-      orgId: req.user?.orgId,
-    });
-    const requestId = req.context?.requestId;
     try {
       const orgId = req.user?.orgId;
       const userId = req.user?.userId;
@@ -161,23 +213,33 @@ export class TeamsController {
         aiResponse.statusCode !== HTTP_STATUS.CREATED &&
         aiResponse.statusCode !== HTTP_STATUS.OK
       ) {
-        throw handleBackendError(aiResponse, 'Creating team');
+        throw teamRefusal(aiResponse, 'Creating team');
       }
       const teamData = aiResponse.data as TeamResponse | undefined;
       if (!teamData) {
         throw new NotFoundError('Creating team failed: Team not found');
       }
       const created = teamIn(teamData);
+      if (created?.id === undefined) {
+        // The team exists, but its answer did not say which one.
+        audit('team.create', { outcome: 'success', reason: 'no_team_id' });
+      } else {
+        audit('team.create', {
+          target: created.id,
+          targetIsTeam: true,
+          outcome: 'success',
+        });
+        const body = (req.body ?? {}) as Record<string, unknown>;
+        // The creator joins as owner; the team service skips them in the list.
+        const members = userIdsOf(body.userRoles).filter((id) => id !== userId);
+        auditTeamMembers('team.member.add', created.id, members);
+      }
       if (created !== undefined) {
         await enrichTeamsProfilePictures(orgId, [created], this.logger);
       }
       res.status(HTTP_STATUS.CREATED).json(teamData);
     } catch (error: any) {
-      this.logger.error('Error creating team', {
-        requestId,
-        message: 'Error creating team',
-        error: error.message,
-      });
+      auditUserRefusal('team.create', error);
       const handledError = handleBackendError(error, 'create team');
       next(handledError);
     }
@@ -188,7 +250,6 @@ export class TeamsController {
     res: Response,
     next: NextFunction,
   ): Promise<void> {
-    const requestId = req.context?.requestId;
     const { teamId } = req.params as { teamId: string };
     const orgId = req.user?.orgId;
     const userId = req.user?.userId;
@@ -229,11 +290,6 @@ export class TeamsController {
       await enrichTeamsProfilePictures(orgId, [found], this.logger);
       res.status(HTTP_STATUS.OK).json(teamData);
     } catch (error: any) {
-      this.logger.error('Error getting team', {
-        requestId,
-        message: 'Error getting team',
-        error: error.message,
-      });
       const handledError = handleBackendError(error, 'get team');
       next(handledError);
     }
@@ -244,11 +300,10 @@ export class TeamsController {
     res: Response,
     next: NextFunction,
   ): Promise<void> {
-    const requestId = req.context?.requestId;
+    const teamId = req.params.teamId as string;
     try {
       const orgId = req.user?.orgId;
       const userId = req.user?.userId;
-      const teamId = req.params.teamId as string;
       if (!orgId) {
         throw new BadRequestError('Organization ID is required');
       }
@@ -270,8 +325,9 @@ export class TeamsController {
         throw new InternalServerError('No response from AI service');
       }
       if (aiResponse.statusCode !== HTTP_STATUS.OK) {
-        throw handleBackendError(aiResponse, 'Updating team');
+        throw teamRefusal(aiResponse, 'Updating team');
       }
+      this.auditTeamUpdate(teamId, (req.body ?? {}) as Record<string, unknown>);
       const teamData = aiResponse.data as TeamResponse | undefined;
       if (!teamData) {
         throw new NotFoundError('Updating team failed: Team not found');
@@ -280,12 +336,12 @@ export class TeamsController {
       if (updated !== undefined) {
         await enrichTeamsProfilePictures(orgId, [updated], this.logger);
       }
+      this.notifyTeamUpdate(req, teamId, updated?.name);
       res.status(HTTP_STATUS.OK).json(teamData);
     } catch (error: any) {
-      this.logger.error('Error updating team', {
-        requestId,
-        message: 'Error updating team',
-        error: error.message,
+      auditUserRefusal('team.update', error, {
+        target: teamId,
+        targetIsTeam: true,
       });
       const handledError = handleBackendError(error, 'update team');
       next(handledError);
@@ -297,11 +353,10 @@ export class TeamsController {
     res: Response,
     next: NextFunction,
   ): Promise<void> {
-    const requestId = req.context?.requestId;
+    const teamId = req.params.teamId as string;
     try {
       const orgId = req.user?.orgId;
       const userId = req.user?.userId;
-      const teamId = req.params.teamId as string;
       if (!orgId) {
         throw new BadRequestError('Organization ID is required');
       }
@@ -316,22 +371,52 @@ export class TeamsController {
           'Content-Type': 'application/json',
         },
       };
+      // Read first: a deleted team has no members to read.
+      const members = await resolveTeamUserIds(req, this.config, [teamId]);
       const aiCommand = new AIServiceCommand(aiCommandOptions);
       const aiResponse = await aiCommand.execute();
+      if (isSuccess(aiResponse.statusCode)) {
+        await this.cleanupDeletedTeam(String(orgId), teamId);
+        notifyAccess(TEAM_DELETED, orgId, members, userId, {
+          subjectId: teamId,
+        });
+      }
       handleAIServiceResponse(
         aiResponse,
         res,
         'Deleting team',
         'Failed to delete team',
+        HTTP_STATUS.OK,
+        teamId === `all_${orgId}`,
       );
+      audit('team.delete', {
+        target: teamId,
+        targetIsTeam: true,
+        outcome: 'success',
+      });
     } catch (error: any) {
-      this.logger.error('Error deleting team', {
-        requestId,
-        message: 'Error deleting team',
-        error: error.message,
+      auditUserRefusal('team.delete', error, {
+        target: teamId,
+        targetIsTeam: true,
       });
       const handledError = handleBackendError(error, 'delete team');
       next(handledError);
+    }
+  }
+
+  // The team is already gone upstream, so a failure here is logged rather than
+  // surfaced as a failed delete; stale rows render as `deleted_team`.
+  private async cleanupDeletedTeam(
+    orgId: string,
+    teamId: string,
+  ): Promise<void> {
+    try {
+      await conversationExtensions().lifecycle.teamDeleted(orgId, teamId);
+    } catch (error) {
+      this.logger.error('Failed to clean up deleted team references', {
+        teamId,
+        error: error instanceof Error ? error.message : String(error),
+      });
     }
   }
 
@@ -340,7 +425,6 @@ export class TeamsController {
     res: Response,
     next: NextFunction,
   ): Promise<void> {
-    const requestId = req.context?.requestId;
     try {
       const orgId = req.user?.orgId;
       const userId = req.user?.userId;
@@ -384,11 +468,6 @@ export class TeamsController {
 
       res.status(HTTP_STATUS.OK).json(data);
     } catch (error: any) {
-      this.logger.error('Error getting team users', {
-        requestId,
-        message: 'Error getting team users',
-        error: error.message,
-      });
       const handledError = handleBackendError(error, 'get team users');
       next(handledError);
     }
@@ -399,7 +478,6 @@ export class TeamsController {
     res: Response,
     next: NextFunction,
   ): Promise<void> {
-    const requestId = req.context?.requestId;
     try {
       const orgId = req.user?.orgId;
       const userId = req.user?.userId;
@@ -457,13 +535,48 @@ export class TeamsController {
 
       res.status(HTTP_STATUS.OK).json(teamsData);
     } catch (error: any) {
-      this.logger.error('Error getting user teams', {
-        requestId,
-        message: 'Error getting user teams',
-        error: error.message,
-      });
       next(error);
     }
   }
 
+  /**
+   * The success lines of a team PUT, in the order the team service writes:
+   * name and description, removals, role changes, additions.
+   */
+  private notifyTeamUpdate(
+    req: AuthenticatedUserRequest,
+    teamId: string,
+    name: unknown,
+  ): void {
+    const body = (req.body ?? {}) as Record<string, unknown>;
+    const team = {
+      subjectId: teamId,
+      name: typeof name === 'string' ? name : undefined,
+    };
+    for (const [type, userIds] of [
+      [TEAM_MEMBER_ADDED, userIdsOf(body.addUserRoles)],
+      [TEAM_MEMBER_REMOVED, asArray(body.removeUserIds)],
+      [TEAM_ROLE_CHANGED, userIdsOf(body.updateUserRoles)],
+    ] as const) {
+      notifyAccess(type, getCurrentOrgId(), userIds, req.user?.userId, team);
+    }
+  }
+
+  private auditTeamUpdate(teamId: string, body: Record<string, unknown>): void {
+    // An empty description is a change too.
+    if (body.name !== undefined || body.description !== undefined) {
+      audit('team.update', {
+        target: teamId,
+        targetIsTeam: true,
+        outcome: 'success',
+      });
+    }
+    auditTeamMembers('team.member.remove', teamId, asArray(body.removeUserIds));
+    auditTeamMembers(
+      'team.member.role.change',
+      teamId,
+      userIdsOf(body.updateUserRoles),
+    );
+    auditTeamMembers('team.member.add', teamId, userIdsOf(body.addUserRoles));
+  }
 }

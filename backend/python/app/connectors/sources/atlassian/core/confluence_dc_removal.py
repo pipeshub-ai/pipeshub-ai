@@ -20,6 +20,13 @@ from app.connectors.core.base.sync_point.sync_point import (
     generate_record_sync_point_key,
 )
 from app.connectors.core.registry.filters import SyncFilterKey
+from app.connectors.core.sync.full_sync_coverage import FullSyncCoverage
+from app.connectors.sources.atlassian.core.confluence_access import (
+    content_id,
+    read_page,
+    repeats,
+    v1_next_start,
+)
 from app.models.entities import Record, RecordGroup, RecordGroupType, RecordType
 from app.services.graph_db.common.record_visibility import RecordVisibility
 
@@ -30,6 +37,9 @@ FILTER_REMOVAL_MARGIN = timedelta(hours=24)
 CONTENT_LIST_LIMIT = 100
 RECORD_SCAN_PAGE_SIZE = 500
 ID_SYNC_CHUNK = 50
+# Stored pages a full listing's search missed that are read one by one, per space and type. More than this is a
+# search far behind the database: none is read and the run unlinks nothing.
+MISSED_READ_CAP = 100
 RECORD_DELETE_CHUNK = 200
 # How many runs the checkpoint is held for pages that failed to save before they
 # are given up on, so one broken page can't stop a space from ever moving on.
@@ -118,15 +128,47 @@ class ListedItem(NamedTuple):
 
 class ConfluenceDataCenterRemovalMixin:
     """Needs ``data_entities_processor``, ``connector_id``, ``logger``, ``sync_filters``,
-    ``pages_sync_point``, ``_get_fresh_datasource``, ``_space_listing_complete`` and
-    ``_saved_space_ids`` (the spaces this sync wrote to the graph), and
-    a ``_sync_content_by_ids`` that syncs the given ids and says whether it read them all.
+    ``pages_sync_point``, ``_get_fresh_datasource``, ``_space_listing_complete``,
+    ``_spaces_listed`` (how many spaces the source listed before the sync filters),
+    ``_saved_space_ids`` (the spaces this sync wrote to the graph), a ``_sync_content_by_ids``
+    that syncs the given ids and says whether it read them all, and a
+    ``_refresh_archived_page_access`` that rewrites an archived page's access.
     """
 
     # The space's stored pages and blog posts as the last reconcile read them, kept for the next one only.
     _stored_space_scan: tuple[str, dict[RecordType, list[Record]]] | None = None
+    # Part of the source went unread, so a full sync must not unlink what it did not see.
+    _sync_read_incomplete = False
+    _spaces_listed = 0
+
+    full_sync_deletes_unseen = True
+
+    def full_sync_coverage(self) -> FullSyncCoverage:
+        """A full sync that left part of Confluence unread unlinks nothing it did not see."""
+        return FullSyncCoverage(complete=not self._sync_read_incomplete)
+
+    async def _note_homepage_unread(self, homepage_id: str) -> None:
+        """The search can omit a space homepage, so only its backfill writes it: a stored one it failed to read must not be unlinked."""
+        try:
+            stored = await self.data_entities_processor.get_record_by_external_id(
+                connector_id=self.connector_id, external_record_id=homepage_id, raise_on_error=True
+            )
+        except Exception as e:
+            self.logger.warning(f"Could not look up space homepage {homepage_id}: {e}")
+        else:
+            if stored is None:
+                # Nothing was left unwritten, and a homepage never readable would otherwise flag every full sync.
+                return
+        self._sync_read_incomplete = True
 
     async def _sync_content_by_ids(self, space: RecordGroup, record_type: RecordType, ids: list[str]) -> bool:
+        raise NotImplementedError
+
+    async def _refresh_archived_page_access(self, page: Record) -> bool:
+        """Write a stored archived page's access as Confluence has it now, with its files and comments.
+
+        False when that access could not be read; the stored access is then left as it is.
+        """
         raise NotImplementedError
 
     async def _save_content_checkpoint(
@@ -212,10 +254,13 @@ class ConfluenceDataCenterRemovalMixin:
         The space's stored records are read once for both types: the blog posts
         reuse the read made for the pages just before.
         """
+        if not listing.complete:
+            self._sync_read_incomplete = True
         space_id = str(space.external_group_id)
         earlier, self._stored_space_scan = self._stored_space_scan, None
         existing = await self._list_space_content(space.short_name, record_type)
         if existing is None:
+            self._sync_read_incomplete = True
             return False
         stored: list[Record] | None = None
         if record_type == RecordType.CONFLUENCE_BLOGPOST and earlier is not None and earlier[0] == space_id:
@@ -228,6 +273,7 @@ class ConfluenceDataCenterRemovalMixin:
                 by_type = await self._stored_content(space_id)
             except Exception as e:
                 self.logger.warning(f"Could not read the stored records of space {space.short_name}; nothing removed: {e}")
+                self._sync_read_incomplete = True
                 return False
             if record_type == RecordType.CONFLUENCE_PAGE:
                 self._stored_space_scan = (space_id, by_type)
@@ -235,6 +281,9 @@ class ConfluenceDataCenterRemovalMixin:
 
         settled = True
         stored_ids = {r.external_record_id for r in stored}
+        # One never stored leaves nothing unwritten, and a deterministic failure would otherwise flag every full sync.
+        if stored_ids & {item_id for item_id, _, _ in listing.failed}:
+            self._sync_read_incomplete = True
         missing = sorted(
             item_id for item_id, item in existing.items()
             if item.status == "current" and item_id not in stored_ids and item_id not in listing.seen
@@ -258,9 +307,110 @@ class ConfluenceDataCenterRemovalMixin:
             self.logger.info(
                 f"Removing {len(left_out)} {record_type.value} records the sync filters now leave out in space {space.short_name}"
             )
+        if listing.full:
+            leaving = {r.external_record_id for r in left_out}
+            archived = [
+                r for r in stored
+                if r.external_record_id in existing and r.external_record_id not in leaving
+                and existing[r.external_record_id].status == "archived"
+            ]
+            if archived:
+                await self._note_archived_kept(archived)
+            failed_ids = {item_id for item_id, _, _ in listing.failed}
+            missed = [
+                r for r in stored
+                if r.external_record_id in existing and r.external_record_id not in leaving
+                and existing[r.external_record_id].status == "current"
+                and r.external_record_id not in listing.seen and r.external_record_id not in failed_ids
+            ]
+            if missed and listing.complete and self.data_entities_processor.full_sync_running(self.connector_id):
+                await self._keep_missed_by_search(space, record_type, missed)
         if gone or left_out:
             settled = await self._delete_content_records(gone + left_out) and settled
         return settled
+
+    async def _keep_missed_by_search(self, space: RecordGroup, record_type: RecordType, pages: list[Record]) -> None:
+        """Read by id the stored pages the database lists as current but the search did not return.
+
+        The search index can be behind the database, and a full sync unlinks what it did not write. ``GET
+        /rest/api/content/{id}`` answers 404 "if there is no content with the given id, or if the calling user
+        does not have permission to view the content" (https://docs.atlassian.com/ConfluenceServer/rest/8.5.4/,
+        https://developer.atlassian.com/server/confluence/11.1.0.swagger.v3.json), so a 404 page is left to the
+        unlink. One that is there is kept with what hangs under it, its access read again; one it can't read is
+        kept and the run unlinks nothing.
+        """
+        if len(pages) > MISSED_READ_CAP:
+            self.logger.warning(
+                f"The search missed {len(pages)} stored {record_type.value} records of space {space.short_name}; "
+                "keeping them as stored, and this full sync unlinks nothing"
+            )
+            self.data_entities_processor.note_kept_records(self.connector_id, [r.id for r in pages])
+            self._sync_read_incomplete = True
+            return
+        datasource = await self._get_fresh_datasource()
+        there: list[Record] = []
+        for page in pages:
+            page_id = page.external_record_id
+            try:
+                response = await datasource.get_content_v1(page_id, expand="space")
+                if response is not None and response.status == HttpStatusCode.NOT_FOUND.value:
+                    continue
+                data = response.json() if response is not None and response.status == HttpStatusCode.SUCCESS.value else None
+            except Exception as e:
+                self.logger.warning(f"Could not read {record_type.value} {page_id}, which the search missed: {e}")
+                data = None
+            if isinstance(data, dict) and str(data.get("id")) == str(page_id):
+                there.append(page)
+                continue
+            self.logger.warning(f"Keeping {record_type.value} {page_id}, which the search missed: it could not be read")
+            self.data_entities_processor.note_kept_records(self.connector_id, [page.id])
+            self._sync_read_incomplete = True
+        if there:
+            self.logger.info(
+                f"Keeping {len(there)} {record_type.value} records of space {space.short_name} the search missed"
+            )
+            await self._note_archived_kept(there)
+
+    async def _note_archived_kept(self, pages: list[Record]) -> None:
+        """Note archived pages (or ones the search missed) kept as stored, with the files, comments and replies under them.
+
+        The search leaves archived pages out, but Confluence still shows them to those
+        allowed, so a full sync keeps them and what hangs under them rather than
+        unlinking them. Child pages are left to their own listing state. A full sync
+        re-reads each one's access first: access taken away before it was archived
+        must not survive, and one whose access could not be read unlinks nothing.
+        """
+        if self.data_entities_processor.full_sync_running(self.connector_id):
+            for page in pages:
+                try:
+                    refreshed = await self._refresh_archived_page_access(page)
+                except Exception as e:
+                    self.logger.warning(f"Could not refresh the access of archived page {page.external_record_id}: {e}")
+                    refreshed = False
+                if not refreshed:
+                    self._sync_read_incomplete = True
+        page_types = (RecordType.CONFLUENCE_PAGE, RecordType.CONFLUENCE_BLOGPOST)
+        kept = [r.id for r in pages]
+        queue = [r.external_record_id for r in pages]
+        visited: set[str] = set()
+        while queue:
+            parent_id = queue.pop()
+            if parent_id in visited:
+                continue
+            visited.add(parent_id)
+            try:
+                children = await self.data_entities_processor.get_records_by_parent(
+                    self.connector_id, parent_id, visibility=RecordVisibility.ALL
+                )
+            except Exception as e:
+                self.logger.warning(f"Could not read the stored records under archived content {parent_id}: {e}")
+                self._sync_read_incomplete = True
+                continue
+            for child in children:
+                if child.record_type not in page_types:
+                    kept.append(child.id)
+                    queue.append(child.external_record_id)
+        self.data_entities_processor.note_kept_records(self.connector_id, kept)
 
     async def _list_space_content(self, space_key: str, record_type: RecordType) -> dict[str, ListedItem] | None:
         """Every page (current and archived) or current blog post in a space the account can see.
@@ -277,6 +427,7 @@ class ConfluenceDataCenterRemovalMixin:
         datasource = await self._get_fresh_datasource()
         for status in statuses:
             start = 0
+            seen: set = set()
             while True:
                 try:
                     response = await datasource.list_space_content_v1(
@@ -295,23 +446,24 @@ class ConfluenceDataCenterRemovalMixin:
                     )
                     return None
                 data = response.json() if response and response.status == HttpStatusCode.SUCCESS.value else None
-                results = data.get("results") if isinstance(data, dict) else None
-                if not isinstance(results, list):
+                # An item without an id could not be told apart from one that left: the page is unread.
+                page = read_page(data, content_id)
+                if page is None:
                     self.logger.warning(
                         f"Could not list the {content_type}s of space {space_key} "
-                        f"(HTTP {response.status if response else 'no response'}); nothing removed"
+                        f"(HTTP {response.status if response else 'no response'}, or a page not read in full); "
+                        "nothing removed"
                     )
                     return None
-                for item in results:
-                    if isinstance(item, dict) and item.get("id"):
-                        listed[str(item["id"])] = self._listed_item(item, status)
-                next_url = (data.get("_links") or {}).get("next")
-                if not next_url:
-                    break
-                if not results:
-                    self.logger.warning(f"Can't follow the {content_type} listing of space {space_key}; nothing removed")
+                if repeats(page.results, content_id, seen):
+                    self.logger.warning(f"The {content_type} listing of space {space_key} repeats a page; nothing removed")
                     return None
-                start += len(results)
+                for item in page.results:
+                    listed[str(item["id"])] = self._listed_item(item, status)
+                following = v1_next_start(data, start, len(page.results), CONTENT_LIST_LIMIT, use_link_offset=False)
+                if following is None:
+                    break
+                start = following
         return listed
 
     @staticmethod
@@ -448,13 +600,16 @@ class ConfluenceDataCenterRemovalMixin:
         is listed again. Runs only after a space listing read to the end, and
         only when the listed set differs from the one last cleaned up or a
         removal is still unfinished. A listing with no spaces at all removes
-        nothing: that is the account failing, not every space leaving.
+        nothing: that is the account failing, not every space leaving. One whose
+        spaces the sync filters all leave out removes them like any other.
         """
         if not self._space_listing_complete:
+            self._sync_read_incomplete = True
             return
         in_scope = sorted({str(s.external_group_id) for s in spaces})
-        if not in_scope:
+        if not in_scope and not self._spaces_listed:
             self.logger.warning("The space listing came back empty; no space is removed")
+            self._sync_read_incomplete = True
             return
         key = generate_record_sync_point_key(RecordType.WEBPAGE.value, "confluence_space_scope", "all")
         cleaned = await self.pages_sync_point.read_sync_point(key) or {}

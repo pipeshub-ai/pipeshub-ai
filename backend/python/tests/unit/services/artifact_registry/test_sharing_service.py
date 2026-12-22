@@ -53,7 +53,7 @@ class FakeGraph:
             return next((u for u in self.users.values() if u["_key"] == key), None)
         return None
 
-    async def get_user_by_user_id(self, user_id, *, raise_on_error=False) -> dict | None:
+    async def get_user_by_user_id(self, user_id, org_id=None, *, raise_on_error=False) -> dict | None:
         return self.users.get(user_id)
 
     async def get_edge(self, from_id, from_collection, to_id, to_collection, collection,
@@ -118,6 +118,20 @@ class TestShare:
         graph = FakeGraph(edges={("key-bob", ARTIFACT_ID): {"role": "READER", "grantedVia": ARTIFACT_SHARE_GRANT}})
         with pytest.raises(AccessDeniedError):
             await _service(graph).share(_actor("bob"), ARTIFACT_ID, ["carol"])
+        assert graph.created == []
+
+    @pytest.mark.asyncio
+    async def test_a_trashed_artifact_cannot_be_shared(self) -> None:
+        class TrashedGraph(FakeGraph):
+            async def get_document(self, key, collection, transaction=None, *, raise_on_error=False) -> dict | None:
+                doc = await super().get_document(key, collection, transaction, raise_on_error=raise_on_error)
+                if doc is not None and collection == CollectionNames.RECORDS.value:
+                    doc = {**doc, "isDeleted": True}
+                return doc
+
+        graph = TrashedGraph()
+        with pytest.raises(ArtifactNotFoundError):
+            await _service(graph).share(_actor(), ARTIFACT_ID, ["bob"])
         assert graph.created == []
 
     @pytest.mark.asyncio
@@ -187,11 +201,11 @@ class TestShare:
         graph = FakeGraph()
         lookups = graph.get_user_by_user_id
 
-        async def failing_lookup(user_id, *, raise_on_error=False) -> dict | None:
+        async def failing_lookup(user_id, org_id=None, *, raise_on_error=False) -> dict | None:
             if user_id == "bob":
                 assert raise_on_error
                 raise RuntimeError("graph down")
-            return await lookups(user_id)
+            return await lookups(user_id, org_id)
 
         graph.get_user_by_user_id = failing_lookup
         with pytest.raises(RuntimeError, match="graph down"):
@@ -214,6 +228,33 @@ class TestUnshare:
         assert [(e["from_id"], e["to_id"]) for e in graph.deleted] == [("key-bob", ARTIFACT_ID)]
         assert ("key-carol", ARTIFACT_ID) in graph.edges
         assert graph.edges[("key-owner", ARTIFACT_ID)]["role"] == "OWNER"
+
+    @pytest.mark.asyncio
+    async def test_only_readers_who_lose_access_are_told(self) -> None:
+        graph = FakeGraph(
+            edges={
+                ("key-bob", ARTIFACT_ID): {"role": "READER", "grantedVia": ARTIFACT_SHARE_GRANT},
+                ("key-carol", ARTIFACT_ID): {"role": "READER", "grantedVia": ARTIFACT_SHARE_GRANT, "chatGranted": True},
+            }
+        )
+        notifications = AsyncMock()
+
+        await _service(graph, notifications).unshare(_actor(), ARTIFACT_ID, ["bob", "carol", "owner"])
+
+        kwargs = notifications.publish_notification.await_args.kwargs
+        assert kwargs["type"] is NotificationType.ARTIFACT_UNSHARED
+        assert kwargs["recipient_user_ids"] == ["bob"]
+        assert kwargs["message"] == "report.pdf"
+        assert kwargs.get("redirect_link") is None
+
+    @pytest.mark.asyncio
+    async def test_unsharing_someone_without_a_direct_share_tells_no_one(self) -> None:
+        graph = FakeGraph(edges={("key-carol", ARTIFACT_ID): {"role": "READER"}})
+        notifications = AsyncMock()
+
+        await _service(graph, notifications).unshare(_actor(), ARTIFACT_ID, ["carol", "bob"])
+
+        notifications.publish_notification.assert_not_awaited()
 
     @pytest.mark.asyncio
     async def test_a_reader_cannot_unshare(self) -> None:

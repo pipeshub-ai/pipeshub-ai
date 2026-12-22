@@ -7,17 +7,24 @@ import {
   parseScopeString,
 } from '../services/scope.validator.service';
 import { OAuthTokenPayload } from '../types/oauth.types';
+import { withoutRetiredScopes } from '../config/scopes.config';
 import {
   InvalidTokenError,
   ExpiredTokenError,
 } from '../../../libs/errors/oauth.errors';
 import { UnauthorizedError } from '../../../libs/errors/http.errors';
+import {
+  answerOAuthServerFailure,
+  logOAuthServerFailure,
+} from '../utils/oauth-failure';
+import { getOrgRepository } from '../../../libs/repositories/org';
 import { getUserRepository } from '../../../libs/repositories/user';
 import { assertDelegationStillHolds } from '../services/delegation-guard';
 import {
   makeOrgContext,
   runWithOrgContext,
 } from '../../../libs/context/orgContext';
+import { setContextIdentity } from '../../../libs/context/request-context';
 
 /**
  * A delegated token has to satisfy the rules that issued it on every request,
@@ -77,7 +84,7 @@ async function assertDelegatedTokenStillHolds(
     // Only the guard's own refusals become `invalid_token` with their reason.
     // Anything else — a failed read, a dropped connection — is rethrown so it
     // lands in the generic branch of `authenticate`, which logs it and answers
-    // `Token validation failed`. Dressing a driver error up as an invalid
+    // 503. Dressing a driver error up as an invalid
     // token would hand its text to the caller and skip the log, leaving an
     // outage looking like a withdrawn permission.
     if (error instanceof UnauthorizedError) {
@@ -166,26 +173,56 @@ export class OAuthAuthMiddleware {
       const token = authHeader.substring(7);
       const payload = await this.oauthTokenService.verifyAccessToken(token);
       const scopes = parseScopeString(payload.scope);
+      // Audience-bound tokens (RFC 8707) are only issued for /mcp, and this middleware guards only
+      // /oauth2/userinfo. An MCP client that asked for openid (ChatGPT) reads who signed in there
+      // with its /mcp token, and refuses the connection without an answer; the person granted openid
+      // for exactly that. Any other audience, or a /mcp token without openid, is still refused.
+      if (
+        payload.aud !== undefined &&
+        !(
+          payload.aud === this.oauthTokenService.mcpResource &&
+          scopes.includes('openid')
+        )
+      ) {
+        throw new InvalidTokenError('This token is only valid at /mcp');
+      }
       if (scopes.length === 0) {
         throw new InvalidTokenError('Token carries no scopes');
       }
 
+      // A token is minted for an account of an org; one naming none is refused before anything is read for it.
+      if (typeof payload.orgId !== 'string' || payload.orgId === '') {
+        throw new InvalidTokenError('Token names no organization');
+      }
+
       await asToken(payload, () => assertDelegatedTokenStillHolds(payload));
+
+      // The organisation the token names must still exist (a removed organisation's tokens stop with it).
+      const orgLive = await asToken(payload, () =>
+        getOrgRepository().isActive(payload.orgId),
+      );
+      if (!orgLive) {
+        throw new InvalidTokenError(
+          'Organization not found or has been removed',
+        );
+      }
 
       // Attach OAuth info to request
       req.oauth = {
         clientId: payload.client_id,
         userId: payload.userId,
         orgId: payload.orgId,
-        scopes,
+        scopes: withoutRetiredScopes(scopes),
         payload,
       };
+      setContextIdentity(payload);
 
       // The handlers after this one run in the token's organisation.
       asToken(payload, next);
     } catch (error) {
       // RFC 6750 Section 3.1: Always include WWW-Authenticate header on 401
       if (error instanceof ExpiredTokenError) {
+        this.logger.debug('oauth.request.refused', { code: 'invalid_token' });
         res.setHeader(
           'WWW-Authenticate',
           buildWwwAuthenticateHeader(
@@ -201,6 +238,7 @@ export class OAuthAuthMiddleware {
       }
 
       if (error instanceof InvalidTokenError) {
+        this.logger.debug('oauth.request.refused', { code: 'invalid_token' });
         res.setHeader(
           'WWW-Authenticate',
           buildWwwAuthenticateHeader('invalid_token', error.message),
@@ -212,18 +250,9 @@ export class OAuthAuthMiddleware {
         return;
       }
 
-      this.logger.error('OAuth authentication error', {
-        error: error instanceof Error ? error.message : 'Unknown error',
-      });
-
-      res.setHeader(
-        'WWW-Authenticate',
-        buildWwwAuthenticateHeader('invalid_token', 'Token validation failed'),
-      );
-      res.status(401).json({
-        error: 'invalid_token',
-        error_description: 'Token validation failed',
-      });
+      // Our failure (a store read, a dropped connection), not the token's: a 401 would
+      // tell the client to drop a token that may be fine.
+      answerOAuthServerFailure(this.logger, res, error, 503);
     }
   };
 
@@ -276,9 +305,7 @@ export class OAuthAuthMiddleware {
 
         next();
       } catch (error) {
-        this.logger.error('Scope check error', {
-          error: error instanceof Error ? error.message : 'Unknown error',
-        });
+        logOAuthServerFailure(this.logger, res, error);
 
         res.status(500).json({
           error: 'server_error',
@@ -337,9 +364,7 @@ export class OAuthAuthMiddleware {
 
         next();
       } catch (error) {
-        this.logger.error('Scope check error', {
-          error: error instanceof Error ? error.message : 'Unknown error',
-        });
+        logOAuthServerFailure(this.logger, res, error);
 
         res.status(500).json({
           error: 'server_error',
@@ -400,7 +425,7 @@ export function scopeCheck(
           }
 
           const hasAllScopes = scopeValidatorService.hasAllScopes(
-            tokenScopes,
+            withoutRetiredScopes(tokenScopes),
             requiredScopes,
           );
 
@@ -442,6 +467,7 @@ export function scopeCheck(
             scopes: tokenScopes,
             payload,
           };
+          setContextIdentity(payload);
 
           next();
           return;

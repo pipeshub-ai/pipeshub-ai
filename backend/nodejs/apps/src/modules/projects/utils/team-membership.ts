@@ -70,7 +70,8 @@ async function fetchCallerTeamIds(
     const teamIds: string[] = [];
     for (let page = 1; page <= TEAM_MEMBERSHIP_MAX_PAGES; page += 1) {
       const commandOptions: AICommandOptions = {
-        uri: `${appConfig.connectorBackend}/api/v1/entity/user/teams?page=${String(page)}&limit=${String(TEAM_MEMBERSHIP_PAGE_SIZE)}`,
+        // membersOnly: an administrator otherwise gets every team in the org, not only the ones they are in.
+        uri: `${appConfig.connectorBackend}/api/v1/entity/user/teams?page=${String(page)}&limit=${String(TEAM_MEMBERSHIP_PAGE_SIZE)}&membersOnly=true`,
         method: HttpMethod.GET,
         headers: {
           ...(req.headers as Record<string, string>),
@@ -82,7 +83,7 @@ async function fetchCallerTeamIds(
       ).execute();
       if (response.statusCode !== HTTP_STATUS.OK || !response.data) {
         logger.warn('Team lookup for project access did not succeed', {
-          statusCode: response.statusCode,
+          status: response.statusCode,
           page,
         });
         return teamIds;
@@ -102,8 +103,62 @@ async function fetchCallerTeamIds(
     return teamIds;
   } catch (error) {
     logger.warn('Failed to resolve caller team memberships for project access', {
-      error: error instanceof Error ? error.message : String(error),
+      error,
     });
     return [];
   }
+}
+
+/** Bounds the walk for notices: at most this many teams of this many pages each. */
+const NOTICE_MAX_TEAMS = 20;
+const NOTICE_MAX_PAGES = 10;
+const NOTICE_TIMEOUT_MS = 10_000;
+
+/**
+ * The user ids in these teams, for telling people about access a team gives them. Never throws: a team the caller may
+ * not list (neither its member nor an admin) adds nobody.
+ */
+export async function resolveTeamUserIds(
+  req: AuthenticatedUserRequest,
+  appConfig: AppConfig,
+  teamIds: unknown,
+  onIncomplete?: () => void,
+): Promise<string[]> {
+  if (!Array.isArray(teamIds)) return [];
+  if (teamIds.length > NOTICE_MAX_TEAMS) onIncomplete?.();
+  const userIds = new Set<string>();
+  for (const teamId of teamIds.slice(0, NOTICE_MAX_TEAMS)) {
+    try {
+      for (let page = 1; page <= NOTICE_MAX_PAGES; page += 1) {
+        const response = await new AIServiceCommand<{
+          team?: { members?: Array<{ userId?: unknown } | null> };
+          pagination?: { hasNextPage?: boolean };
+        }>({
+          uri: `${appConfig.connectorBackend}/api/v1/entity/team/${encodeURIComponent(String(teamId))}/users?page=${String(page)}&limit=${String(TEAM_MEMBERSHIP_PAGE_SIZE)}`,
+          method: HttpMethod.GET,
+          headers: {
+            ...(req.headers as Record<string, string>),
+            'Content-Type': 'application/json',
+          },
+          timeoutMs: NOTICE_TIMEOUT_MS,
+        }).execute();
+        if (response.statusCode !== HTTP_STATUS.OK) {
+          onIncomplete?.();
+          break;
+        }
+        for (const member of response.data?.team?.members ?? []) {
+          if (typeof member?.userId === 'string') userIds.add(member.userId);
+        }
+        if (response.data?.pagination?.hasNextPage !== true) break;
+        if (page === NOTICE_MAX_PAGES) onIncomplete?.();
+      }
+    } catch (error) {
+      onIncomplete?.();
+      logger.warn('Could not list a team for a notice', {
+        teamId: String(teamId),
+        error: error instanceof Error ? error.message : String(error),
+      });
+    }
+  }
+  return [...userIds];
 }

@@ -3,7 +3,13 @@
 from enum import Enum
 from typing import Any, Dict, List, Optional
 
-from pydantic import BaseModel, Field
+from pydantic import (
+    BaseModel,
+    ConfigDict,
+    Field,
+    SerializerFunctionWrapHandler,
+    model_serializer,
+)
 
 from app.services.graph_db.common.utils import KB_MAX_FOLDER_DEPTH
 
@@ -27,6 +33,7 @@ class SortField(str, Enum):
     UPDATED_AT = "updatedAt"
     SIZE = "size"
     TYPE = "type"
+    ORIGIN = "origin"
 
 class SortOrder(str, Enum):
     """Valid sort order values"""
@@ -69,6 +76,12 @@ class ParentRef(BaseModel):
     nodeType: str = Field(..., description="Parent node type (app, recordGroup, folder, record)")
     name: Optional[str] = Field(None, description="Parent display name")
 
+class PersonRef(BaseModel):
+    """A person shown on a record row: a member of the org or a person node of it."""
+    id: str = Field(..., description="User or person node id")
+    name: Optional[str] = Field(None, description="Display name; never the email")
+    isCurrentUser: bool = Field(False, description="True when this is the viewer")
+
 class NodeItem(BaseModel):
     """Response model for a single node in the knowledge hub hierarchy"""
     id: str = Field(..., description="Unique identifier for the node")
@@ -83,6 +96,9 @@ class NodeItem(BaseModel):
     recordGroupType: Optional[str] = Field(None, description="Record group type (only when nodeType is recordGroup, e.g. SLACK_CHANNEL, CONFLUENCE_SPACES)")
     indexingStatus: Optional[str] = Field(None, description="Indexing status (only when nodeType is record)")
     reason: Optional[str] = Field(None, description="Reason for current indexing status (e.g. failure reason)")
+    uploadedBy: Optional[str] = Field(None, description="User id of the person who added a collection item; null when the item records none (connector items, apps)")
+    embedDone: Optional[int] = Field(None, description="Vector points written so far (one per chunk or image); set only while indexingStatus is IN_PROGRESS and the record is embedding")
+    embedTotal: Optional[int] = Field(None, description="Distinct vector points the record needs (one per chunk or image); set only while indexingStatus is IN_PROGRESS and the record is embedding")
     createdAt: int = Field(..., description="Creation timestamp (epoch ms)")
     updatedAt: int = Field(..., description="Update timestamp (epoch ms)")
     sizeInBytes: Optional[int] = Field(None, description="File size in bytes (only for file records)")
@@ -95,10 +111,10 @@ class NodeItem(BaseModel):
     sharingStatus: Optional[str] = Field(None, description="Sharing status: 'private', 'shared', or 'workspace' (only for kb and app node types)")
     isInternal: bool = Field(False, description="True when the node is an internal/system record group or record (doesn't come from source)")
     isPlaceholder: bool = Field(False, description="True when the node is a placeholder stub for an out-of-scope ancestor (rendered read-only, no content actions)")
+    author: Optional[PersonRef] = Field(None, description="Who wrote the record (record rows only)")
+    lastModifiedBy: Optional[PersonRef] = Field(None, description="Who last changed the record (record rows only)")
 
-    class Config:
-        use_enum_values = True
-        exclude_none = True
+    model_config = ConfigDict(extra="allow", use_enum_values=True)
 
 class CurrentNode(BaseModel):
     """Response model for the current node being browsed"""
@@ -128,7 +144,8 @@ class PaginationInfo(BaseModel):
     by number.
     """
     limit: int = Field(..., description="Items per page")
-    totalItems: int = Field(..., description="Total number of items")
+    totalItems: int = Field(..., description="Total number of items; may not be exact when `totalCapped` is true")
+    totalCapped: bool = Field(False, description="True when `totalItems` may not be exact (usually lower); page with `hasNext` and `nextCursor`, not the total")
     hasNext: bool = Field(..., description="Whether there is a next page")
     hasPrev: bool = Field(..., description="Whether there is a previous page")
     startIndex: Optional[int] = Field(None, description="1-based index of the first item on this page")
@@ -163,6 +180,8 @@ class AppliedFilters(BaseModel):
     recordTypes: Optional[List[str]] = Field(None, description="Applied record type filters")
     origins: Optional[List[str]] = Field(None, description="Applied origin filters")
     connectorIds: Optional[List[str]] = Field(None, description="Applied connector instance ID filters")
+    authorIds: Optional[list[str]] = Field(None, description="Applied author filters: the ids sent, as sent")
+    modifierIds: Optional[list[str]] = Field(None, description="Applied last modified by filters: the ids sent, as sent")
     indexingStatus: Optional[List[str]] = Field(None, description="Applied indexing status filters")
     createdAt: Optional[DateRangeFilter] = Field(None, description="Applied created date range")
     updatedAt: Optional[DateRangeFilter] = Field(None, description="Applied updated date range")
@@ -170,8 +189,17 @@ class AppliedFilters(BaseModel):
     sortBy: str = Field("name", description="Sort field")
     sortOrder: str = Field("asc", description="Sort order")
 
-    class Config:
-        exclude_none = True
+    model_config = ConfigDict(extra="allow")
+
+    @model_serializer(mode="wrap")
+    def _omit_unsent_people_ids(self, handler: SerializerFunctionWrapHandler) -> dict[str, Any]:
+        # A listing without an author filter answers exactly as before the filter existed: no ``authorIds`` key, and likewise for ``modifierIds``.
+        data = handler(self)
+        if self.authorIds is None:
+            data.pop("authorIds", None)
+        if self.modifierIds is None:
+            data.pop("modifierIds", None)
+        return data
 
 class FiltersInfo(BaseModel):
     """Response model for filters information"""
@@ -189,7 +217,8 @@ class CountItem(BaseModel):
 class CountsInfo(BaseModel):
     """Response model for counts information"""
     items: List[CountItem] = Field(..., description="Breakdown of counts by type")
-    total: int = Field(..., description="Total number of nodes")
+    total: int = Field(..., description="Total number of nodes; may not be exact when `capped` is true")
+    capped: bool = Field(False, description="True when `total` and the counts may not be exact (usually lower), as for `pagination.totalCapped`")
 
 class PermissionsInfo(BaseModel):
     """Response model for permissions information"""
@@ -221,12 +250,12 @@ class KnowledgeHubNodesResponse(BaseModel):
     breadcrumbs: Optional[List[BreadcrumbItem]] = Field(None, description="Breadcrumb trail")
     counts: Optional[CountsInfo] = Field(None, description="Counts summary")
     permissions: Optional[PermissionsInfo] = Field(None, description="User permissions")
+    notReady: Optional[list[str]] = Field(None, description="Sources left out of this listing because their copy is not made yet; the others are listed. Ask again in a moment")
+    preparing: Optional[bool] = Field(None, description="True when nothing could be listed because the source is still being prepared (its copy is not finished): the page is empty, with no cursor. Ask again in a moment")
     maxFolderDepth: int = Field(KB_MAX_FOLDER_DEPTH, description="Deepest a collection folder may be nested (a folder directly in the collection is depth 1)")
     typed_records: Optional[Dict[str, Any]] = Field(None, description="Typed Record instances keyed by record ID (only when include_typed_records is requested)")
 
-    class Config:
-        # Exclude None values from JSON response
-        exclude_none = True
+    model_config = ConfigDict(extra="allow")
 
 class KnowledgeHubErrorResponse(BaseModel):
     """Response model for errors"""

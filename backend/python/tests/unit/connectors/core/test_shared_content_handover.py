@@ -28,7 +28,14 @@ from app.connectors.core.base.data_processor.storage_cleanup import (
     StorageHandoverError,
 )
 from app.connectors.services.event_service import EventService
+from tests.support.config_double import bridge_cas_class
 from tests.unit.connectors.services.coordinator_stub import installed_stub
+
+
+@pytest.fixture(autouse=True)
+def _one_request_id(monkeypatch: pytest.MonkeyPatch) -> None:
+    """Keys these tests can name: each delete request's entry is stored as ``r``."""
+    monkeypatch.setattr("app.connectors.services.connector_intents.uuid4", lambda: SimpleNamespace(hex="r"))
 
 ORG = "org1"
 CREDENTIALS = "/services/connectors/conn-a/config"
@@ -189,8 +196,23 @@ class FakeGraph:
     async def get_record_group_path(self, record_group_id, **_kw):
         return self.groups.get(record_group_id, [])
 
+    async def get_nodes_by_filters(self, collection, filters, return_fields=None, transaction=None, **_kw) -> list[dict]:
+        """A connector's record groups, as the late-write intent reads them before the delete."""
+        assert collection == CollectionNames.RECORD_GROUPS.value and set(filters) == {"connectorId"}
+        groups = {r["recordGroupId"] for r in self.records.values()
+                  if r["connectorId"] == filters["connectorId"] and r["recordGroupId"]}
+        return [{"_key": g} for g in sorted(groups)]
+
     async def get_record_group_by_id(self, record_group_id, **_kw):
         return None
+
+    async def get_records_by_status(self, org_id, connector_id, status, *, limit, after_key=None, visibility=None) -> list:
+        """The connector's records by key, as the delete lists them before its cascade (their conversation text goes)."""
+        keys = sorted(k for k, r in self.records.items() if r["connectorId"] == connector_id and r["orgId"] == org_id)
+        return [SimpleNamespace(id=k) for k in keys if after_key is None or k > after_key][:limit]
+
+    async def get_existing_keys(self, collection, keys, transaction=None) -> set:
+        return {k for k in keys if k in self.records}
 
     async def get_record_path_segments(self, record_id, **_kw):
         return [self.records[record_id]["recordName"]]
@@ -254,6 +276,10 @@ class FakeConfig:
 
     async def list_keys_in_directory(self, directory):
         return [k for k in self.kv if k.startswith(directory)]
+
+bridge_cas_class(FakeConfig)
+
+bridge_cas_class(FakeConfig)
 
 
 @pytest.fixture
@@ -429,11 +455,15 @@ class TestConnectorDelete:
         assert set(docs.values()) <= set(node.docs)
         assert CREDENTIALS in config.kv, "a live connector lost its credentials"
 
-    async def test_a_redelivered_delete_keeps_the_release_its_first_attempt_owes(self, node):
+    async def test_a_redelivered_delete_keeps_the_release_its_first_attempt_owes(self, node, monkeypatch):
         from app.connectors.services.storage_release import (
             GRACE_MS,
             list_pending_storage_releases,
         )
+
+        # Each delete request records an entry of its own (an entry is created, never replaced).
+        ids = iter(f"r{n}" for n in range(100))
+        monkeypatch.setattr("app.connectors.services.connector_intents.uuid4", lambda: SimpleNamespace(hex=next(ids)))
 
         graph, docs = _world(node)
         config = FakeConfig(node.endpoint)
@@ -674,7 +704,7 @@ class TestReconciler:
         )
 
         await record_pending_storage_release(config, org_id=ORG, connector_id="conn-a", now_ms=self.NOW - age_ms)
-        key = "/services/storageRelease/pending/conn-a"
+        key = f"/services/storageRelease/pending/{ORG}/conn-a/r"
         config.kv[key] = {**config.kv[key], **fields}
         return key
 

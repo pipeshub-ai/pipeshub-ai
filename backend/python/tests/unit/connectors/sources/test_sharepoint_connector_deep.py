@@ -26,6 +26,7 @@ from app.connectors.core.registry.filters import (
     SyncFilterKey,
 )
 from app.connectors.sources.microsoft.sharepoint_online.connector import (
+    PERMISSION_MODEL_SYNC_POINT_KEY,
     PERMISSION_MODEL_VERSION,
     CountryToRegionMapper,
     SharePointConnector,
@@ -37,6 +38,9 @@ from app.models.entities import (
     RecordType,
 )
 from app.models.permission import EntityType, Permission, PermissionType
+from tests.unit.connectors.sources.microsoft.source_accounts_stub import (
+    stub_source_accounts,
+)
 
 # ===========================================================================
 # Helpers
@@ -46,6 +50,7 @@ from app.models.permission import EntityType, Permission, PermissionType
 def _make_mock_deps():
     logger = logging.getLogger("test.sharepoint.deep")
     dep = MagicMock()
+    dep.skips_permission_writes = AsyncMock(return_value=False)
     dep.org_id = "org-sp-1"
     dep.on_new_app_users = AsyncMock()
     dep.on_new_user_groups = AsyncMock()
@@ -75,7 +80,7 @@ def _make_mock_deps():
 
 def _make_connector():
     logger, dep, dsp, cs, tx = _make_mock_deps()
-    c = SharePointConnector(logger, dep, dsp, cs, "conn-sp-deep", "team", "test-user-id")
+    c = stub_source_accounts(SharePointConnector(logger, dep, dsp, cs, "conn-sp-deep", "team", "test-user-id"))
     return c, dep, dsp, cs, tx
 
 
@@ -85,8 +90,9 @@ def _stub_run_sync_parts(c) -> None:
     c.drive_delta_sync_point.read_sync_point = AsyncMock(return_value={"version": PERMISSION_MODEL_VERSION})
     c.drive_delta_sync_point.update_sync_point = AsyncMock()
     c._sync_users = AsyncMock()
+    c._prepare_created_by = AsyncMock()  # its KV mark is not what this test is about
     c._sync_user_groups = AsyncMock()
-    c._remove_deleted_sites = AsyncMock()
+    c._remove_deleted_sites = AsyncMock(return_value=[])
     c._get_site_permissions = AsyncMock(return_value=[])
     c.notify = AsyncMock()
 
@@ -602,6 +608,69 @@ class TestGetDocumentLibraryOptions:
         assert "Documents" in result.options[0].label
 
     @pytest.mark.asyncio
+    async def test_site_pages_is_offered_so_its_pages_can_be_chosen(self) -> None:
+        """Site Pages is a page library, found by its own content class; choosing it keeps the site's pages."""
+        c, *_ = _make_connector()
+        c.msgraph_client = MagicMock()
+        raw = MagicMock()
+        raw.additional_data = {'value': [{'hitsContainers': [{'total': 1, 'hits': [{
+            'resource': {
+                'id': 'lib-sp',
+                'webUrl': 'https://contoso.sharepoint.com/sites/test/SitePages/Forms/ByAuthor.aspx',
+                'name': 'SitePages',
+                'displayName': 'Site Pages',
+                'parentReference': {'siteId': 's1'},
+            },
+            'summary': 'WebPageLibrary',
+        }]}]}]}
+        c.msgraph_client.search_query = AsyncMock(return_value=raw)
+
+        result = await c._get_document_library_options(page=1, limit=10, search="")
+
+        assert [o.id for o in result.options] == ['contoso.sharepoint.com/sites/test/sitepages']
+        assert 'contentclass:STS_List_WebPageLibrary' in str(c.msgraph_client.search_query.await_args)
+
+    @pytest.mark.asyncio
+    @pytest.mark.parametrize(("summary", "view"), [("WebPageLibrary", ""), ("", "/Forms/AllPages.aspx")])
+    async def test_a_wiki_library_is_not_offered(self, summary: str, view: str) -> None:
+        """The page-library search finds wiki libraries too; only Site Pages is offered of those."""
+        c, *_ = _make_connector()
+        c.msgraph_client = MagicMock()
+        raw = MagicMock()
+        raw.additional_data = {'value': [{'hitsContainers': [{'total': 1, 'hits': [{
+            'resource': {
+                'id': 'lib-wiki',
+                'webUrl': f'https://contoso.sharepoint.com/sites/test/Wiki{view}',
+                'name': 'Wiki',
+                'displayName': 'Wiki',
+                'parentReference': {'siteId': 's1'},
+            },
+            'summary': summary,
+        }]}]}]}
+        c.msgraph_client.search_query = AsyncMock(return_value=raw)
+
+        result = await c._get_document_library_options(page=1, limit=10, search="")
+
+        assert result.options == []
+
+    @pytest.mark.asyncio
+    async def test_site_pages_chosen_is_still_not_synced_as_a_file_library(self) -> None:
+        c, dep, *_ = _make_connector()
+        drive = MagicMock()
+        drive.id, drive.name = 'd-sp', 'Site Pages'
+        drive.web_url = 'https://contoso.sharepoint.com/sites/test/SitePages'
+        c.sync_filters = FilterCollection.from_dict({SyncFilterKey.DRIVE_IDS.value: {
+            'operator': 'in', 'type': 'multiselect', 'value': ['contoso.sharepoint.com/sites/test/sitepages']}})
+        c._list_site_drives = AsyncMock(return_value=[drive])
+        c._remove_deleted_libraries = AsyncMock()
+        c._remove_filtered_out = AsyncMock()
+        c._process_drive_delta = MagicMock()
+
+        assert [item async for item in c._process_site_drives('s1', 'rg-s1')] == []
+        dep.on_new_record_groups.assert_not_awaited()
+        c._process_drive_delta.assert_not_called()
+
+    @pytest.mark.asyncio
     async def test_filters_onedrive_and_contentstorage(self):
         c, *_ = _make_connector()
         c.msgraph_client = MagicMock()
@@ -704,6 +773,48 @@ class TestRunIncrementalSync:
         ), pytest.raises(SharePointSyncIncomplete, match="site S1: fail"):
             await c.run_incremental_sync()
         assert c._sync_site_content.call_count == 2
+
+    @pytest.mark.asyncio
+    async def test_a_rewrite_that_withheld_grants_stays_pending_when_deleted_users_are_read_meanwhile(self) -> None:
+        c, *_ = _make_connector()
+        _stub_run_sync_parts(c)
+        c.drive_delta_sync_point.read_sync_point = AsyncMock(return_value={"version": 0})
+        c._reinitialize_credential_if_needed = AsyncMock()
+        c.source_accounts.config_service.get_config = AsyncMock(return_value={"seeded": True, "deletedChecked": False})
+        c._get_all_sites = AsyncMock(return_value=[_make_sync_site("site-1", "Site 1", "site1")])
+
+        async def another_replica_reads_deleted_users(_group) -> None:
+            c.source_accounts.deleted_pending = False     # a later ensure_loaded took the newer marker
+
+        c._sync_site_content = AsyncMock(side_effect=another_replica_reads_deleted_users)
+        with patch(
+            "app.connectors.sources.microsoft.sharepoint_online.connector.load_connector_filters",
+            new_callable=AsyncMock, return_value=(FilterCollection(), FilterCollection()),
+        ):
+            await c.run_incremental_sync()
+        versions = [call.kwargs["sync_point_data"] for call in c.drive_delta_sync_point.update_sync_point.await_args_list
+                    if call.args == (PERMISSION_MODEL_SYNC_POINT_KEY,)]
+        assert versions == [{"version": 0}]
+
+    @pytest.mark.asyncio
+    async def test_a_rewrite_reads_the_saved_marker_before_it_decides_nothing_was_withheld(self) -> None:
+        """A user listing that admits and withdraws nobody never reads the saved state; the deleted accounts may still be unread
+        there, and the items then withhold grants. The rewrite must not be recorded as done."""
+        c, *_ = _make_connector()
+        _stub_run_sync_parts(c)
+        c.drive_delta_sync_point.read_sync_point = AsyncMock(return_value={"version": 0})
+        c._reinitialize_credential_if_needed = AsyncMock()
+        c.source_accounts.config_service.get_config = AsyncMock(return_value={"seeded": True, "deletedChecked": False})
+        c._get_all_sites = AsyncMock(return_value=[_make_sync_site("site-1", "Site 1", "site1")])
+        c._sync_site_content = AsyncMock()
+        with patch(
+            "app.connectors.sources.microsoft.sharepoint_online.connector.load_connector_filters",
+            new_callable=AsyncMock, return_value=(FilterCollection(), FilterCollection()),
+        ):
+            await c.run_incremental_sync()
+        versions = [call.kwargs["sync_point_data"] for call in c.drive_delta_sync_point.update_sync_point.await_args_list
+                    if call.args == (PERMISSION_MODEL_SYNC_POINT_KEY,)]
+        assert versions == [{"version": 0}]
 
     @pytest.mark.asyncio
     async def test_critical_error_raises(self):

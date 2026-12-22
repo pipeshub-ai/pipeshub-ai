@@ -170,6 +170,19 @@ class TestArangoHTTPProvider(ArangoHTTPProvider):
         result = await self.http_client.execute_aql(query, {"cid": connector_id})
         return len(result) if result else 0
 
+    async def count_user_groups_with_email_ids(self, connector_id: str) -> int:
+        """Count user-group documents whose ``externalGroupId`` is an email address: the
+        directory's own groups, leaving out groups a connector makes itself (Drive's audience
+        groups, ``workspace-members`` and ``domain-members:<domain>``, whose ids have no ``@``)."""
+        if not self.http_client:
+            raise RuntimeError("Provider not connected")
+        query = (
+            f"FOR g IN {CollectionNames.GROUPS.value} "
+            "FILTER g.connectorId == @cid AND CONTAINS(g.externalGroupId, '@') RETURN 1"
+        )
+        result = await self.http_client.execute_aql(query, {"cid": connector_id})
+        return len(result) if result else 0
+
     async def count_record_group_edges(self, connector_id: str) -> int:
         """Count Record -> RecordGroup BELONGS_TO edges."""
         if not self.http_client:
@@ -836,14 +849,19 @@ class TestArangoHTTPProvider(ArangoHTTPProvider):
         return bool(result[0]) if result else False
 
     async def get_sync_point(
-        self, connector_id: str, sync_point_key: str
+        self, connector_id: str, sync_point_key: str, *product_args: Any, **product_kwargs: Any
     ) -> Optional[Dict[str, Any]]:
         """Load a connector sync checkpoint from ``syncPoints``.
 
         Matches on the suffix of ``syncPointKey`` because the stored key is prefixed with
         ``{orgId}/{connectorId}/{syncDataPointType}/`` (see backend ``SyncPoint``), and tests
         only know the unqualified key.
+
+        The product's own ``get_sync_point(key, collection, transaction, raise_on_error=)`` has the same name:
+        a call with more than these two arguments is that one (``upsert_sync_point`` makes it), and goes to it.
         """
+        if product_args or product_kwargs:
+            return await super().get_sync_point(connector_id, sync_point_key, *product_args, **product_kwargs)
         if not self.http_client:
             raise RuntimeError("Provider not connected")
         # RIGHT(...) rather than ENDS_WITH(...): the latter is not available in the ArangoDB
@@ -1371,7 +1389,7 @@ class TestArangoHTTPProvider(ArangoHTTPProvider):
         """Return raw edge documents between two specific vertices in a given edge collection."""
         if not self.http_client:
             raise RuntimeError("Provider not connected")
-        query = f"""
+        query = """
             FOR e IN @@edge_coll
                 FILTER e._from == @from_id AND e._to == @to_id
                 RETURN e

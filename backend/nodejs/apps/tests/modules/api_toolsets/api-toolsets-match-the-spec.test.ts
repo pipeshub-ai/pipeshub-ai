@@ -65,25 +65,27 @@ describe('API Toolsets routes match the spec', () => {
       for (const [method, operation] of Object.entries(operations)) {
         if (!HTTP_METHODS.has(method)) continue
         expect(operation.tags, `${method} ${path}`).to.deep.equal(['API Toolsets'])
+        const route = routeScopes()[`${method} ${path}`]!
+        // A session-only route advertises no OAuth alternative: no token can pass it.
         expect(operation.security, `${method} ${path}`).to.deep.equal([
           { bearerAuth: [] },
-          { oauth2: [routeScopes()[`${method} ${path}`]] },
+          ...(route.sessionOnly ? [] : [{ oauth2: [route.scope] }]),
         ])
       }
     }
   })
 })
 
-/** `"<method> <spec path>"` to the scope its route requires, read from the router's source. */
-function routeScopes(): Record<string, string> {
+/** `"<method> <spec path>"` to the scope its route requires and whether it takes only a session, read from the router's source. */
+function routeScopes(): Record<string, { scope: string; sessionOnly: boolean }> {
   const source = readFileSync(
     join(__dirname, '..', '..', '..', 'src', 'modules', 'api_toolsets', 'routes', 'api_toolsets.routes.ts'),
     'utf8',
   )
   const scopes: Record<string, string> = { read: 'connector:read', write: 'connector:write', remove: 'connector:delete' }
-  const found: Record<string, string> = {}
-  for (const m of source.matchAll(/router\.(get|post|put|delete)\(\s*'([^']+)',\s*authenticate,\s*(read|write|remove)\b/g)) {
-    found[`${m[1]} /api-toolsets${m[2].replace(/:(\w+)/g, '{$1}')}`] = scopes[m[3]!]!
+  const found: Record<string, { scope: string; sessionOnly: boolean }> = {}
+  for (const m of source.matchAll(/router\.(get|post|put|delete)\(\s*'([^']+)',\s*authenticate,\s*(requireSessionAuth,\s*)?(read|write|remove)\b/g)) {
+    found[`${m[1]} /api-toolsets${m[2]!.replace(/:(\w+)/g, '{$1}')}`] = { scope: scopes[m[4]!]!, sessionOnly: Boolean(m[3]) }
   }
   return found
 }

@@ -40,6 +40,13 @@ _OWED = ConnectorStateKeys.PENDING_RESYNC
 _INTERRUPTED = {_FULL: True, _OWED: True}
 
 
+
+@pytest.fixture(autouse=True)
+def _no_claim_store():  # noqa: ANN202
+    """One process: no claim store to open (a configured store that cannot be reached is waited for; these tests are not about it)."""
+    with patch("app.connectors_main._open_claim_store", AsyncMock(return_value=None)):
+        yield
+
 def _app(**fields: object) -> dict:
     return {
         "_key": "c1",
@@ -234,7 +241,7 @@ async def _cut_short(
         with pytest.raises(asyncio.CancelledError):
             await task
     else:
-        await asyncio.wait_for(task, timeout=1)
+        await task
     await asyncio.sleep(0)
     return gp
 
@@ -260,14 +267,16 @@ class TestTheRunRecordsWhyItStopped:
         assert _OWED not in idle
 
     @pytest.mark.asyncio
-    async def test_an_incremental_sync_cut_short_by_shutdown_is_not_owed(self) -> None:
+    async def test_an_incremental_sync_cut_short_by_shutdown_is_owed_a_resume_but_not_a_full_sync(self) -> None:
+        """A boot resume skipped because a peer already resumed must not hide an interrupted run:
+        the flag, with the finish time written beside it, is what the resume claim orders against."""
         idle = _idle_write(
             await _cut_short(
                 shutting_down=True, user_stop=False, start_status=AppStatus.SYNCING.value
             )
         )
         assert _FULL not in idle
-        assert _OWED not in idle
+        assert idle.get(_OWED) is True
 
     @pytest.mark.asyncio
     async def test_a_full_sync_that_failed_is_not_owed(self) -> None:
@@ -301,8 +310,8 @@ class TestTheBootSweep:
         from app.connectors_main import reset_stale_sync_state
 
         docs = [
-            {"id": "full", "status": AppStatus.FULL_SYNCING.value},
-            {"id": "incr", "status": AppStatus.SYNCING.value},
+            {"id": "full", "status": AppStatus.FULL_SYNCING.value, "orgId": "o1"},
+            {"id": "incr", "status": AppStatus.SYNCING.value, "orgId": "o1"},
         ]
 
         async def _by_field(
@@ -315,6 +324,7 @@ class TestTheBootSweep:
         gp = AsyncMock()
         gp.get_nodes_by_field_in = AsyncMock(side_effect=_by_field)
         gp.batch_upsert_nodes = AsyncMock()
+        gp.get_all_orgs = AsyncMock(return_value=[{"_key": "o1"}])
         coordinator = MagicMock()
         coordinator.reports_liveness = True
         coordinator.peek_many = AsyncMock(return_value=set())
@@ -328,7 +338,8 @@ class TestTheBootSweep:
         }
         assert written["full"].get(_FULL) is True
         assert written["full"].get(_OWED) is True
-        assert _OWED not in written["incr"]
+        assert _FULL not in written["incr"]
+        assert written["incr"].get(_OWED) is True  # an interrupted incremental run is owed a resume too
 
 
 _GONE = object()

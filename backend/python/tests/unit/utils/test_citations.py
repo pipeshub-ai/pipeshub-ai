@@ -1,12 +1,15 @@
 """Unit tests for app.utils.citations (new markdown-link citation format)."""
 
+import random
 import re
+import time
 from unittest.mock import MagicMock, patch
 
 import pytest
 
 from app.models.blocks import BlockType, GroupType
 import app.utils.citations as citations_mod
+from tests.support.cpu_budget import thread_cpu
 
 from app.utils.citations import (
     _MD_LINK_PATTERN,
@@ -1158,12 +1161,14 @@ class TestRenumberCitationLinksMarkdownPattern:
         out = _renumber_citation_links(text, matches, {page: 9})
         assert "[9]" in out
 
-    def test_descriptive_link_text_kept_before_numeric_badge(self):
+    def test_descriptive_link_text_stays_beside_the_numeric_badge(self):
+        """P4.11 CR-1: the anchor text is the sentence's, so it stays, followed by ``[N](full_url)``."""
         page = "https://readable.example/guide"
         text = f"Details in [Installation guide]({page}) please."
         matches = list(re.finditer(citations_mod._MD_LINK_PATTERN, text))
         out = _renumber_citation_links(text, matches, {page: 4})
         assert out == f"Details in Installation guide [4]({page}) please."
+        assert "[Installation guide]" not in out
 
 
 class TestChatDocCitation:
@@ -2056,14 +2061,14 @@ class TestExpandMultiRefLinks:
         text = "See [a](ref1, ref2) and [b](ref3, ref4)."
         result = _expand_multi_ref_links(text)
         assert "[a](ref1)" in result
-        assert "[a](ref2)" in result
+        assert "[source](ref2)" in result
         assert "[b](ref3)" in result
-        assert "[b](ref4)" in result
+        assert "[source](ref4)" in result
 
     def test_preserves_link_text(self):
         text = "[My Link Text](ref10, ref11)"
         result = _expand_multi_ref_links(text)
-        assert result == "[My Link Text](ref10) [My Link Text](ref11)"
+        assert result == "[My Link Text](ref10) [source](ref11)", "the label once, on the first"
 
 
 class TestWrapBareRefs:
@@ -2275,6 +2280,41 @@ class TestRecordLandingPageCitations:
             _, citations = normalize_citations_and_chunks_for_agent(answer, [], records=[])
         assert citations == []
         log.warning.assert_called()
+
+    @pytest.mark.parametrize("normalize", [normalize_citations_and_chunks, normalize_citations_and_chunks_for_agent])
+    @pytest.mark.parametrize(("answer", "expected"), [
+        # A label goes, with the space before it and brackets it stood alone in.
+        ("The plan is owned by the sales team ([source]({landing})).", "The plan is owned by the sales team."),
+        ("The plan is owned by the sales team ( [1]({landing}) ).", "The plan is owned by the sales team."),
+        ("Owned by the sales team [1]({landing}) and run by finance.", "Owned by the sales team and run by finance."),
+        # Descriptive text stays in the sentence, without the link.
+        ("The plan is owned by the sales team ([the owner record]({landing})).", "The plan is owned by the sales team (the owner record)."),
+    ])
+    def test_a_record_page_link_whose_record_is_missing_keeps_no_link(self, normalize, answer, expected) -> None:
+        """A record page link no citation could be made for (a run resumed after an approval card lacks
+        the record its first part read) leaves no link: a reader would draw it as a badge carrying
+        another citation's number and title."""
+        landing = f"{BASE}/record/{REC1}"
+        result_text, citations = normalize(answer.format(landing=landing), [], records=[])
+        assert citations == []
+        assert result_text == expected
+
+    @pytest.mark.parametrize("normalize", [normalize_citations_and_chunks, normalize_citations_and_chunks_for_agent])
+    def test_two_record_page_links_side_by_side_that_go_stay_two_words(self, normalize) -> None:
+        first, second = f"{BASE}/record/{REC1}", f"{BASE}/record/{REC2}"
+        result_text, citations = normalize(f"Open items: [renewal terms]({first})[invoice dates]({second}).", [], records=[])
+        assert citations == []
+        assert result_text == "Open items: renewal terms invoice dates."
+
+    @pytest.mark.parametrize("normalize", [normalize_citations_and_chunks, normalize_citations_and_chunks_for_agent])
+    def test_the_other_citations_keep_their_numbers_when_a_record_page_link_goes(self, normalize) -> None:
+        landing = f"{BASE}/record/{REC1}"
+        wiki = "https://en.wikipedia.org/wiki/Larch"
+        web = [{"url": wiki, "title": "Larch - Wikipedia", "content": "The larch is a deciduous conifer."}]
+        answer = f"Owned by the sales team [1]({landing}). The larch is a conifer [2]({wiki}). See [the site](https://example.com/q)."
+        result_text, citations = normalize(answer, [], records=[], web_records=web)
+        assert result_text == f"Owned by the sales team. The larch is a conifer [1]({wiki}). See [the site](https://example.com/q)."
+        assert [c["chunkIndex"] for c in citations] == [1]
 
 
 class _TruthyButEmptyStr:
@@ -2651,6 +2691,123 @@ class TestDescriptiveLinkTextIsKept:
         assert "Velora renewal [1]" in previous and "pricing review [2]" in previous
 
 
+class TestLooselyWrittenRefLinksKeepTheirCitation:
+    """A citation link whose target is a ref written loosely was left as a link no pass read, so the answer
+    showed its text and the claim lost its citation."""
+
+    U1 = _url(REC1, 0)
+    DOCS = [_make_doc(REC1, 0, "canone 1.850,00", block_web_url=_url(REC1, 0))]
+    REFS = {"ref1": _url(REC1, 0)}
+
+    @pytest.mark.parametrize("normalizer", [normalize_citations_and_chunks, normalize_citations_and_chunks_for_agent])
+    @pytest.mark.parametrize("target", [
+        "ref1", "ref 1", "REF1", "Ref 1", "#ref1", "ref_1", "ref-1", "ref:1", " ref1 ", "<ref1>",
+        "ref1.xyz", "https://ref1.xyz", "Citation ID: ref1", "Citation ID ref1",
+    ])
+    def test_the_claim_keeps_its_citation(self, normalizer, target) -> None:
+        text, cites = normalizer(f"Il canone è € 1.850,00 [fonte]({target}).", self.DOCS, records=[], ref_to_url=self.REFS)
+        assert text == f"Il canone è € 1.850,00 [1]({self.U1}).", target
+        assert len(cites) == 1
+
+    @pytest.mark.parametrize("target", ["https://example.com/ref1", "ref1.html", "refunds", "#ref-section", "ref2024-notes"])
+    def test_an_ordinary_link_stays_a_link(self, target) -> None:
+        answer = f"See [the terms]({target}) first."
+        text, cites = normalize_citations_and_chunks(answer, self.DOCS, records=[], ref_to_url=self.REFS)
+        assert text == answer
+        assert cites == []
+
+    def test_a_long_run_of_spaces_after_citation_id_is_rejected_quickly(self) -> None:
+        answer = "[x](Citation ID" + " " * 20000 + "x)"
+        # The same length with a colon was linear before the fix too: the bound is relative to it, not to a host.
+        control = "[x](Citation ID:" + " " * 20000 + "x)"
+        with thread_cpu() as base:
+            assert normalize_malformed_citations(control) == control
+        with thread_cpu() as cpu:
+            assert normalize_malformed_citations(answer) == answer
+        assert cpu.seconds < 10 * base.seconds + 0.05
+
+    @pytest.mark.parametrize("label", ["fonte", "Fonti", "fuente", "Quelle", "zdroj", "स्रोत", "출처", "来源", "出處"])
+    def test_source_in_another_language_is_a_label(self, label) -> None:
+        text, _ = normalize_citations_and_chunks(f"Cap 15% [{label}](ref1).", self.DOCS, records=[], ref_to_url=self.REFS)
+        assert text == f"Cap 15% [1]({self.U1})."
+
+
+class TestMintedWebPageWithoutRecordKeepsItsLink:
+    """A web page the model cites by the ref a tool gave it, with no web record to make the citation of (an
+    earlier request's result, a sub-agent's, a fetched block with no text, a record cut down), was dropped: its text
+    stayed as a placeholder with no link."""
+
+    REF = "ref7"
+    PAGE = "https://www.who.int/news/malaria#:~:text=610%2C000"
+
+    @pytest.mark.parametrize("normalizer", [normalize_citations_and_chunks, normalize_citations_and_chunks_for_agent])
+    @pytest.mark.parametrize("web_records", [[], [{"url": "https://www.who.int/news/malaria#:~:text=610%2C000", "content": ""}]])
+    @pytest.mark.parametrize("target", [REF, f"https://{REF}.xyz"])
+    def test_the_citation_links_the_page(self, normalizer, web_records, target) -> None:
+        text, cites = normalizer(
+            f"Deaths were 610,000 [source]({target}).", [], records=[], ref_to_url={self.REF: self.PAGE},
+            web_records=web_records,
+        )
+        assert text == f"Deaths were 610,000 [1]({self.PAGE})."
+        assert len(cites) == 1
+        assert cites[0]["citationType"] == "web|url"
+        assert cites[0]["metadata"]["webUrl"] == self.PAGE
+        assert cites[0]["metadata"]["recordName"] == "who.int"
+
+    def test_a_record_page_ref_is_not_taken_for_a_web_page(self) -> None:
+        dead_record = _url("rec-gone", 0)
+        text, cites = normalize_citations_and_chunks(
+            f"Cap [source]({self.REF}).", [], records=[], ref_to_url={self.REF: dead_record},
+        )
+        assert cites == [] and "record" not in text
+
+    CATALOG = "https://catalog.example/record/42"
+    # The origin the turn's record links were built with: a record's own, as the retrieval set it.
+    APP_RECORDS = {"vr-1": {"id": "rec-other", "frontend_url": "https://app.example.com"}}
+
+    def _cite(self, refs, records=(), vmap=None) -> tuple[str, list]:
+        return normalize_citations_and_chunks(
+            f"Cap [source]({self.REF}).", [], records=list(records), ref_to_url=refs,
+            virtual_record_id_to_result=vmap,
+        )
+
+    @pytest.mark.parametrize("origin_from", ["record", "block preview"])
+    def test_a_record_path_on_another_site_is_a_web_page(self, monkeypatch, origin_from) -> None:
+        monkeypatch.delenv("FRONTEND_PUBLIC_URL", raising=False)
+        refs = {self.REF: self.CATALOG}
+        if origin_from == "block preview":
+            refs["ref8"] = _url("rec-other", 0)
+        _, cites = self._cite(refs, vmap=self.APP_RECORDS if origin_from == "record" else None)
+        assert [c["metadata"]["webUrl"] for c in cites] == [self.CATALOG]
+
+    def test_a_preview_shaped_path_without_a_block_index_names_no_app_origin(self) -> None:
+        refs = {self.REF: self.CATALOG, "ref8": "https://catalog.example/record/42/preview"}
+        _, cites = self._cite(refs, vmap=self.APP_RECORDS)
+        assert [c["metadata"]["webUrl"] for c in cites] == [self.CATALOG]
+
+    @pytest.mark.parametrize("landing", ["https://app.example.com/record/rec-gone", "https://app.example.com:443/record/rec-gone"])
+    def test_a_record_landing_page_on_the_apps_origin_is_still_a_record(self, landing) -> None:
+        refs = {self.REF: landing, "ref8": _url("rec-other", 0, base="https://app.example.com")}
+        text, cites = self._cite(refs, vmap=self.APP_RECORDS)
+        assert cites == [] and "record" not in text
+
+    def test_a_record_the_turn_holds_is_cited_as_that_record_before_any_web_page(self) -> None:
+        record = {
+            "id": REC1, "record_name": "Named Record", "semantic_metadata": {"summary": "Summary line"},
+            "block_containers": {"blocks": [], "block_groups": []},
+        }
+        refs = {self.REF: f"https://catalog.example/record/{REC1}", "ref8": _url("rec-other", 0)}
+        _, cites = self._cite(refs, records=[record])
+        assert [c["content"] for c in cites] == ["Summary line"]
+
+    def test_an_invented_ref_is_still_dropped(self) -> None:
+        text, cites = normalize_citations_and_chunks(
+            "Deaths were 610,000 [source](https://ref9.xyz).", [], records=[],
+            ref_to_url={self.REF: self.PAGE},
+        )
+        assert text == "Deaths were 610,000 ." and cites == []
+
+
 # ---------------------------------------------------------------------------
 # _badge_url: citation badges written into the answer
 # ---------------------------------------------------------------------------
@@ -2676,3 +2833,97 @@ class TestBadgeUrl:
             "Python 3.0 shipped in 2008 "
             "[1](https://en.wikipedia.org/wiki/Python_%28programming_language%29#:~:text=a)."
         )
+
+
+# The patterns as they were before their scans were bounded, kept as the reference
+# for what must not change.
+_LEGACY_LABEL_RE = re.compile(
+    r'^\s*(?:(?:sources?|src|refs?|references?|links?|citations?|cite)\s*#?\s*\d*'
+    r'|\[?\^?\d+\]?(?:\s*[,;]\s*\d+)*)?\s*$',
+    re.IGNORECASE,
+)
+_LEGACY_LINK_PATTERNS = {
+    "_MD_LINK_PATTERN": r'\[([^\]]*?)\]\((ref\d+|https?://[^)]+)\)',
+    "_ANY_MD_LINK": r'\[[^\]]*?\]\([^)\n]*\)',
+    "_CITED_LINK_START_RE": r'(\[*)\[[^\[\]\n]*\]\(',
+    "_UNRESOLVED_REF_LINK_RE": r'\[([^\]]*?)\]\(' + citations_mod._REF_TOKEN + r'\)',
+    "_TRAILING_PAREN_URL_RE": (
+        r'(\[[^\]]+\]\((ref\d+|https?://[^)]+)\))\s*\((https?://[^\s)]+|ref\d+)\)'
+    ),
+    "_CONSECUTIVE_MD_LINKS_RE": (
+        r'(\[[^\]]+\]\((ref\d+|https?://[^)]+)\))(\s*)(\[[^\]]+\]\((ref\d+|https?://[^)]+)\))'
+    ),
+    "_MULTI_REF_IN_LINK_RE": (
+        r'\[([^\]]*?)\]\(((?:ref\d+|https?://[^\s,)]+)(?:(?:\s*,\s*|\s+)(?:ref\d+|https?://[^\s,)]+))+)\)'
+    ),
+}
+_SCAN_LIMIT = 50_000
+
+
+class TestCitationScansAreBounded:
+    """Answers carry model output, so no shape of link text may make normalizing it superlinear."""
+
+    @pytest.mark.parametrize("make", [
+        pytest.param(lambda n: "[" + " " * n + "x](ref1)", id="spaces-in-label"),
+        pytest.param(lambda n: "[source" + " " * n + "x](ref1)", id="spaces-after-label-word"),
+        pytest.param(lambda n: "[ref" + " " * (n // 2) + "#" + " " * (n // 2) + "x](ref1)", id="spaces-around-hash"),
+        pytest.param(lambda n: "[" + "\t" * n + "x](ref1)", id="tabs-in-label"),
+        pytest.param(lambda n: "[" * n, id="open-brackets"),
+        pytest.param(lambda n: "[" * n + "](", id="open-brackets-then-target"),
+        pytest.param(lambda n: "[ref" * (n // 4), id="open-bracketed-refs"),
+        pytest.param(lambda n: "[a](" * (n // 4), id="unclosed-link-targets"),
+        pytest.param(lambda n: "[a](https://b " * (n // 14), id="unclosed-url-targets"),
+        pytest.param(lambda n: "[a](https://b" * (n // 13), id="unclosed-url-list-targets"),
+    ])
+    def test_normalizing_time_grows_linearly(self, make) -> None:
+        """Sixteen times the text takes about 16x the CPU if linear and 256x if quadratic.
+
+        The work is in the regex engine, which reports no counts (the Python bytecode a call runs is
+        the same at both sizes), so this stays a ratio of times. It is CPU time of this thread, the
+        best of five, with the bound at 64x: four times above linear and four below quadratic. Four
+        times the text against an 8x bound left only twice the linear ratio, which a loaded runner can
+        cross.
+        """
+        def best_cpu(text: str) -> float:
+            times = []
+            for _ in range(5):
+                started = time.thread_time()
+                citations_mod.normalize_citations_and_chunks(text, [])
+                times.append(time.thread_time() - started)
+            return min(times)
+
+        assert best_cpu(make(_SCAN_LIMIT)) < 64 * max(best_cpu(make(_SCAN_LIMIT // 16)), 0.001)
+
+    @pytest.mark.parametrize("seed", range(4))
+    def test_label_check_accepts_what_it_always_did(self, seed: int) -> None:
+        tokens = [
+            " ", "  ", "\t", "\n", " ", " ", "\x1c", "#", "1", "23", ",", ";", ", ", "source", "Sources",
+            "REF", "refs", "link", "links", "citation", "Citations", "x", "s", "ref1", "-", ".", "(", "]", "é", "١",
+            "src", "cite", "Reference", "references", "[", "^", "[^",
+        ]
+        rng = random.Random(seed)
+        for _ in range(20_000):
+            text = "".join(rng.choice(tokens) for _ in range(rng.randint(0, 8)))
+            assert bool(citations_mod._CITATION_LABEL_RE.fullmatch(text.strip())) == bool(_LEGACY_LABEL_RE.match(text)), repr(text)
+
+    @pytest.mark.parametrize("name", sorted(_LEGACY_LINK_PATTERNS))
+    @pytest.mark.parametrize("seed", range(3))
+    def test_link_patterns_match_what_they_always_did(self, name: str, seed: int) -> None:
+        tokens = [
+            "[", "[", "]", "](", ")", "(", " ", "\n", ",", "source", "Title", "ref1", "ref2", "https://a.io/b",
+            "https://ref3.xyz", "ref444d5fad-0bf9-4daa-8c29-cc133ca4a3a6", "1", "x",
+        ]
+        current = getattr(citations_mod, name)
+        current = re.compile(current) if isinstance(current, str) else current
+        legacy = re.compile(_LEGACY_LINK_PATTERNS[name])
+        rng = random.Random(seed)
+        for _ in range(8_000):
+            # Too few tokens to put more "[" inside a link than these scans allow.
+            text = "".join(rng.choice(tokens) for _ in range(rng.randint(0, 9)))
+            found = [(m.span(), m.groups()) for m in current.finditer(text)]
+            assert found == [(m.span(), m.groups()) for m in legacy.finditer(text)], repr(text)
+
+    def test_a_long_citation_title_is_still_a_citation(self) -> None:
+        title = "A very long document title " * 500
+        out = citations_mod._strip_unresolved_ref_citations(f"See [{title}](ref1).")
+        assert out == f"See {title.strip()}."

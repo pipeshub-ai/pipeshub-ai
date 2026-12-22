@@ -5,8 +5,9 @@ import logging
 from functools import lru_cache
 from typing import TYPE_CHECKING, Any, Literal, Optional
 
+from langchain_core.exceptions import OutputParserException
 from langchain_core.messages import HumanMessage
-from pydantic import BaseModel, Field, field_validator
+from pydantic import BaseModel, Field, ValidationError, field_validator
 from pydantic_core import to_jsonable_python
 
 from app.agents.agent_loop.error_classification import classify_error
@@ -14,6 +15,7 @@ from app.agents.agent_loop.prompt_cache import (
     family_cache_strategy,
     forget_cache_params,
 )
+from app.config import file_types
 from app.config.constants.arangodb import DepartmentNames
 from app.exceptions.non_retryable import NonRetryableError
 from app.models.blocks import Block, BlockGroup, BlocksContainer, SemanticMetadata
@@ -29,6 +31,7 @@ from app.modules.parsers.code_parser.classification_policy import (
 )
 from app.modules.parsers.code_parser.models import FILLER_KINDS
 from app.modules.parsers.push_origin import record_is_push_origin
+from app.modules.pipeline.ai_mode import indexing_mode
 from app.modules.transformers.transformer import TransformContext, Transformer
 from app.services.graph_db.interface.graph_db_provider import IGraphDBProvider
 from app.services.llm_gateway.gateway import (
@@ -37,7 +40,8 @@ from app.services.llm_gateway.gateway import (
     provider_key,
 )
 from app.services.model_identity.errors import policy_error_from_exception
-from app.utils.aimodels import coerce_message_content_to_text
+from app.utils import error_class
+from app.utils.aimodels import INDEXING_SDK_RETRIES, coerce_message_content_to_text
 from app.utils.image_utils import to_llm_image_format
 from app.utils.llm import (
     LLMNotConfiguredError,
@@ -45,15 +49,22 @@ from app.utils.llm import (
     get_llm_for_role,
 )
 from app.utils.opik import get_llm_invoke_config
-from app.utils.streaming import invoke_with_structured_output_and_reflection
+from app.utils.streaming import (
+    answer_error_class,
+    invoke_with_structured_output_and_reflection,
+)
 from app.utils.user_errors import provider_error_code
 
 if TYPE_CHECKING:
     from langchain_core.language_models.chat_models import BaseChatModel
 
+    from app.ai_mode.budget import EndpointBudget
     from app.config.configuration_service import ConfigurationService
 
 DEFAULT_CONTEXT_LENGTH = 128000
+# What a Private mode's prompt budget keeps free of document content: the instructions, the record header and the
+# org's departments.
+PRIVATE_PROMPT_RESERVE_TOKENS = 2000
 PROMPT_FAMILY = "document-extraction"
 CONTENT_TOKEN_RATIO = 0.85
 MAX_IMAGE_DIMENSION = 2000
@@ -364,6 +375,38 @@ class ExtractionLLMError(Exception):
     code = "LLM_FAILED"
 
 
+class ExtractionContentFilteredError(ExtractionLLMError):
+    """The provider's content filter refused the document, as it would on every retry."""
+
+    code = "LLM_CONTENT_FILTERED"
+
+    def __init__(self) -> None:
+        super().__init__("The AI provider's content filter refused this document, so it was not classified")
+
+
+# The machine codes only: a provider's message, or a model answer quoted in a schema error, can hold the document's text.
+_CONTENT_FILTER_CODES = frozenset({"content_filter", "content_policy_violation", "responsibleaipolicyviolation"})
+
+
+def _call_failed(call: str, exc: Exception) -> ExtractionLLMError:
+    if (error_class.provider_code(exc) or "").lower() in _CONTENT_FILTER_CODES:
+        return ExtractionContentFilteredError()
+    return ExtractionLLMError(f"{call} call failed: {exc}")
+
+
+def extraction_error_class(exc: BaseException) -> str | None:
+    """The class of a classification failure for its log line; None lets ``classify_error`` read the chain.
+
+    A cause that is an answer not fitting the schema is ``bad_request``. Without a cause there is no provider error
+    to read: an ``LLMUnavailableError`` is then an open circuit, and an ``ExtractionLLMError`` a model that twice
+    gave nothing usable. None of these is a bug of ours."""
+    if exc.__cause__ is not None:
+        return answer_error_class(exc.__cause__)
+    if isinstance(exc, LLMUnavailableError):
+        return "unavailable"
+    return "bad_request" if isinstance(exc, ExtractionLLMError) else None
+
+
 # A closed set, enforced by the schema rather than only by the prompt: an open
 # string lets the model drift across "Service" / "Backend Service" / "Services"
 # for the same file, which makes the field useless as a filter.
@@ -467,6 +510,20 @@ def find_code_summary_block(blocks: list[Block]) -> Optional[Block]:
     return None
 
 
+def _bounded_context(context_length: int, budget: "EndpointBudget") -> int:
+    """The context length the document is cut to: the model's, or less in a Private mode with a prompt budget, so
+    a small local model is never sent more than it can read within the call budget."""
+    if budget.max_prompt_tokens is None:
+        return context_length
+    content_tokens = max(1, budget.max_prompt_tokens - PRIVATE_PROMPT_RESERVE_TOKENS)
+    return min(context_length, int(content_tokens / CONTENT_TOKEN_RATIO))
+
+
+def _structured_timeout(budget: "EndpointBudget") -> dict[str, float]:
+    """The per-call bound of a Private mode; nothing (today's call) where the budget sets none."""
+    return {"call_timeout": budget.call_timeout_s} if budget.call_timeout_s is not None else {}
+
+
 class DocumentExtraction(Transformer):
     def __init__(
         self, logger: logging.Logger, graph_provider: IGraphDBProvider, config_service: "ConfigurationService",
@@ -495,7 +552,11 @@ class DocumentExtraction(Transformer):
         except (ExtractionLLMError, LLMUnavailableError) as e:
             # The record is already searchable: an LLM failure fails extraction only
             # (no metadata → extractionStatus FAILED), not the record.
-            self.logger.error("❌ Document extraction failed for record %s: %s", record.id, e)
+            cls = extraction_error_class(e) or error_class.classify_error(e)
+            error_class.log_failure(
+                self.logger, "document_extraction.failed", e, include_error_text=False,
+                error_class=cls, level=error_class.model_key_level(cls), record_id=record.id,
+            )
             record.semantic_metadata = None
             return
         self.logger.debug("🎯 Document extraction completed successfully")
@@ -665,6 +726,8 @@ class DocumentExtraction(Transformer):
         DepartmentNames defaults. A code file takes the code prompt (or none, see
         ``_classify_code``), whichever path calls this.
         """
+        if not file_types.classifies(record_name):
+            return None  # indexed for search only (a .log/.cfg): no model call, on any path
         code = await self._classify_code(blocks, block_groups, record_type)
         if code is not _NOT_CODE:
             return code
@@ -715,13 +778,17 @@ class DocumentExtraction(Transformer):
 
         Raises:
             LLMNotConfiguredError: no model is set up for the indexing role.
+            AISettingsUnavailableError: the AI settings could not be read; the caller waits instead of failing.
             LLMUnavailableError: the provider is down; the caller waits instead of failing.
             ExtractionLLMError: neither the structured call nor the fallback
                 summary produced anything.
         """
         # A local, not an attribute: one instance classifies documents of different orgs at once.
-        llm, config = await get_llm_for_role(self.config_service, "indexing", reasoning_effort="low")
-        context_length = config.get("contextLength") or DEFAULT_CONTEXT_LENGTH
+        llm, config = await get_llm_for_role(
+            self.config_service, "indexing", reasoning_effort="low", sdk_retries=INDEXING_SDK_RETRIES,
+        )
+        budget = (await indexing_mode(org_id, model_key=config.get("modelKey"))).budget
+        context_length = _bounded_context(config.get("contextLength") or DEFAULT_CONTEXT_LENGTH, budget)
         self.logger.debug(f"Context length: {context_length}")
         # Off the loop: PIL resizing and tiktoken on a large deck stall it for seconds.
         content = await asyncio.to_thread(
@@ -755,15 +822,20 @@ class DocumentExtraction(Transformer):
                         on_cache_rejected=lambda refused: forget_cache_params(llm, model_name, params=refused),
                         raise_call_errors=True,
                         raise_unavailable=True,
+                        **_structured_timeout(budget),
                     )
             except (NonRetryableError, LLMUnavailableError):
                 raise
+            except (ValidationError, OutputParserException):
+                # The model answered, but not in the schema (prose, not JSON). That is a reply, not a
+                # call failure: None takes the plain-summary fallback below instead of a dead-letter.
+                return None
             except Exception as e:
                 # The model did not answer. The fallback would resend the whole
                 # document to the same model, doubling every record's cost while
                 # it is down; only a reply that did not fit the schema earns one.
                 # Not None: that reads as nothing to classify, which is final.
-                raise ExtractionLLMError(f"Document classification call failed: {e}") from e
+                raise _call_failed("Document classification", e) from e
 
         try:
             parsed_response = await classify(document)
@@ -777,7 +849,8 @@ class DocumentExtraction(Transformer):
             if not dropped or not has_text or not _images_rejected(e):
                 raise
             self.logger.warning(
-                "⚠️ Model rejected the document with %d image(s); classifying its text alone: %s", dropped, e,
+                "Model rejected the document with %d image(s); classifying its text alone", dropped,
+                extra={"error_type": type(e).__name__},
             )
             document = text_only
             parsed_response = await classify(document)
@@ -788,7 +861,9 @@ class DocumentExtraction(Transformer):
             "⚠️ Structured extraction failed after all attempts. Falling back to plain LLM summary."
         )
         # The instructions carry the summary rules, which the fallback summary follows too.
-        fallback = await self._fallback_summary(llm, [{"type": "text", "text": instructions}, *document])
+        fallback = await self._fallback_summary(
+            llm, [{"type": "text", "text": instructions}, *document], timeout=budget.call_timeout_s
+        )
         if fallback is None:
             raise ExtractionLLMError(
                 "Document classification and the fallback summary both failed"
@@ -796,7 +871,7 @@ class DocumentExtraction(Transformer):
         return fallback
 
     async def _fallback_summary(
-        self, llm: "BaseChatModel", message_content: list[str | dict[str, Any]]
+        self, llm: "BaseChatModel", message_content: list[str | dict[str, Any]], *, timeout: float | None = None
     ) -> SemanticMetadata | None:
         """Plain LLM call to get a summary when structured extraction fails."""
         try:
@@ -822,6 +897,7 @@ class DocumentExtraction(Transformer):
                 provider=provider_key(llm),
                 call_site="classify",
                 config=get_llm_invoke_config(llm),
+                **({"timeout": timeout} if timeout is not None else {}),
             )
 
             if hasattr(response, "content"):
@@ -844,7 +920,7 @@ class DocumentExtraction(Transformer):
             # An outage is the provider's, not the document's: the caller waits instead of failing it.
             raise
         except Exception as e:
-            self.logger.error(f"❌ Fallback summary call failed: {e}")
+            error_class.log_failure(self.logger, "extraction.fallback_failed", e, include_error_text=False, kind="document")
             return None
 
     async def process_document(
@@ -857,6 +933,8 @@ class DocumentExtraction(Transformer):
         *,
         allow_remote_image_uri: bool,
     ) -> SemanticMetadata | None:
+        if not file_types.classifies(record_name):
+            return None  # indexed for search only (a .log/.cfg): no model call, on any path
         self.logger.info("🖼️ Processing blocks for semantic metadata extraction")
         code = await self._classify_code(blocks, block_groups, record_type)
         if code is not _NOT_CODE:
@@ -903,12 +981,16 @@ class DocumentExtraction(Transformer):
         *summary_block* (``find_code_summary_block``) supplies the repo-relative path and
         the language, neither of which is on the ``Record`` the pipeline builds.
 
-        Raises like ``_classify_blocks``: ``LLMNotConfiguredError``, ``LLMUnavailableError``,
-        or ``ExtractionLLMError`` when neither the structured call nor the fallback answered.
+        Raises like ``_classify_blocks``: ``LLMNotConfiguredError``, ``AISettingsUnavailableError``,
+        ``LLMUnavailableError``, or ``ExtractionLLMError`` when neither the structured call nor the fallback answered.
         """
         # A local, not an attribute: one instance classifies documents of different orgs at once.
-        llm, config = await get_llm_for_role(self.config_service, "indexing", reasoning_effort="low")
-        context_length = config.get("contextLength") or DEFAULT_CONTEXT_LENGTH
+        llm, config = await get_llm_for_role(
+            self.config_service, "indexing", reasoning_effort="low", sdk_retries=INDEXING_SDK_RETRIES,
+        )
+        # No org argument here: the org bound to the work (the stage job, or the Extraction request).
+        budget = (await indexing_mode(model_key=config.get("modelKey"))).budget
+        context_length = _bounded_context(config.get("contextLength") or DEFAULT_CONTEXT_LENGTH, budget)
         summary_data = summary_block.data if isinstance(summary_block.data, dict) else {}
         file_path = summary_data.get("file_path") or summary_block.name or "unknown"
         language = (summary_block.code_metadata.language if summary_block.code_metadata else None) or "unknown"
@@ -933,16 +1015,17 @@ class DocumentExtraction(Transformer):
             with llm_call_site("classify"):
                 parsed = await invoke_with_structured_output_and_reflection(
                     llm, messages, CodeClassification, raise_call_errors=True, raise_unavailable=True,
+                    **_structured_timeout(budget),
                 )
         except (NonRetryableError, LLMUnavailableError):
             raise
         except Exception as e:
-            raise ExtractionLLMError(f"Code classification call failed: {e}") from e
+            raise _call_failed("Code classification", e) from e
         if parsed is not None:
             self.logger.debug("✅ Code classification parsed successfully")
             return semantic_metadata_from_code(parsed)
         self.logger.warning("⚠️ Structured code extraction failed after all attempts. Falling back to summary.")
-        fallback = await self._code_fallback_summary(llm, content)
+        fallback = await self._code_fallback_summary(llm, content, timeout=budget.call_timeout_s)
         if fallback is None:
             raise ExtractionLLMError("Code classification and the fallback summary both failed")
         return fallback
@@ -1050,7 +1133,9 @@ class DocumentExtraction(Transformer):
 
         return "\n\n".join(sections)
 
-    async def _code_fallback_summary(self, llm: "BaseChatModel", content: str) -> SemanticMetadata | None:
+    async def _code_fallback_summary(
+        self, llm: "BaseChatModel", content: str, *, timeout: float | None = None
+    ) -> SemanticMetadata | None:
         """Plain call for a summary when structured code extraction fails.
 
         Only the rendered file is resent: the code prompt's "return the JSON object only"
@@ -1077,6 +1162,7 @@ class DocumentExtraction(Transformer):
                 provider=provider_key(llm),
                 call_site="classify",
                 config=get_llm_invoke_config(llm),
+                **({"timeout": timeout} if timeout is not None else {}),
             )
             raw_content = response.content if hasattr(response, "content") else response if isinstance(response, str) else None
             summary_text = coerce_message_content_to_text(raw_content).strip()
@@ -1088,6 +1174,6 @@ class DocumentExtraction(Transformer):
         except (NonRetryableError, LLMUnavailableError):
             raise
         except Exception as e:
-            self.logger.error(f"❌ Code fallback summary call failed: {e}")
+            error_class.log_failure(self.logger, "extraction.fallback_failed", e, include_error_text=False, kind="code")
             return None
 

@@ -49,6 +49,8 @@ _AGGREGATIVE_OPERATION = r"""
     | evaluat (?: e | ion ) | analy (?: se | ze | sing | zing | sis )
     | critique | compar (?: e | ison ) | contrast
     | due \s+ diligence | deep \s+ dive
+    | run -? downs? | low -? downs? | round -? ups? | gist | pr[eé]cis
+    | sum (?: s | med | ming )? \s+ (?: (?: it | this | that ) \s+ up | up (?! [\s-]+ (?: to | front ) \b ) )
 """
 
 # Things that can only be reported by having seen the whole document: naming
@@ -58,6 +60,7 @@ _AGGREGATIVE_OBJECT = r"""
     | obligations? | liabilit (?: y | ies ) | clauses? | provisions?
     | requirements? | deadlines? | milestones? | deliverables?
     | penalt (?: y | ies ) | exclusions? | caveats? | assumptions?
+    | highlights
     | (?: key | main | important | major ) \s+
       (?: points? | takeaways? | findings? | themes? | terms? | details? | ideas? )
     | takeaways? | findings? | conclusions? | recommendations?
@@ -87,9 +90,49 @@ _DOCUMENT_NOUN = r"""
     | text | content | it | this | that
 """
 
+# "The whole thing": the whole of whatever the request named. A kind of document after a scope word ("the full notice")
+# is left out: a pattern cannot tell it from a field of one ("the full notice period", "the full invoice's total").
+_WHOLE_THING = r"""
+    (?: whole | entire ) \s+ thing
+"""
+
 
 def _alt(pattern: str) -> re.Pattern[str]:
     return re.compile(rf"\b(?:{pattern})\b", re.IGNORECASE | re.VERBOSE)
+
+
+# Long words that ask for the whole of something, matched with one typo (a letter wrong, missing, extra, or two
+# swapped: "overveiw", "summarsie"). Short words are left exact: one edit turns them into other words. An operation's
+# typo counts as the operation; a scope's typo only as the scope, so it still needs a document beside it.
+_TYPO_TOLERANT_OPERATIONS: tuple[str, ...] = (
+    "overview", "summary", "summarise", "summarize", "summarised", "summarized", "rundown", "breakdown", "synopsis",
+)
+_TYPO_TOLERANT_SCOPES: tuple[str, ...] = ("comprehensive",)
+# Real words one edit from a target, which mean something else.
+_NOT_TYPOS: frozenset[str] = frozenset({"summery", "sundown", "rundowns", "breakdowns", "overviews", "synopses"})
+_WORD_RE = re.compile(r"[a-z]+")
+# Three or more of one letter typed for emphasis ("fulll", "alll"): two, so the word is read as meant.
+_REPEATED_RE = re.compile(r"([a-z])\1{2,}", re.IGNORECASE)
+
+
+def _one_edit_apart(word: str, target: str) -> bool:
+    if word == target or abs(len(word) - len(target)) > 1:
+        return False
+    if len(word) == len(target):
+        diff = [i for i, (a, b) in enumerate(zip(word, target)) if a != b]
+        return len(diff) == 1 or (
+            len(diff) == 2 and diff[1] == diff[0] + 1
+            and word[diff[0]] == target[diff[1]] and word[diff[1]] == target[diff[0]]
+        )
+    short, long_ = (word, target) if len(word) < len(target) else (target, word)
+    return any(long_[:i] + long_[i + 1:] == short for i in range(len(long_)))
+
+
+def _misspelt(text: str, targets: tuple[str, ...]) -> bool:
+    return any(
+        len(word) >= 7 and word not in _NOT_TYPOS and any(_one_edit_apart(word, target) for target in targets)
+        for word in _WORD_RE.findall(text.lower())
+    )
 
 
 _AGGREGATIVE_OPERATION_RE = _alt(_AGGREGATIVE_OPERATION)
@@ -97,6 +140,7 @@ _AGGREGATIVE_OBJECT_RE = _alt(_AGGREGATIVE_OBJECT)
 _WEAK_OPERATION_RE = _alt(_WEAK_OPERATION)
 _EXHAUSTIVE_SCOPE_RE = _alt(_EXHAUSTIVE_SCOPE)
 _DOCUMENT_NOUN_RE = _alt(_DOCUMENT_NOUN)
+_WHOLE_THING_RE = _alt(_WHOLE_THING)
 
 
 def needs_whole_document(marker: str | None, *texts: str) -> bool:
@@ -119,18 +163,18 @@ def needs_whole_document(marker: str | None, *texts: str) -> bool:
     if marker is not None:
         return marker.lower().strip() == "yes"
 
-    combined = " ".join(t for t in texts if t)
+    combined = _REPEATED_RE.sub(r"\1\1", " ".join(t for t in texts if t))
     if not combined.strip():
         return False
 
-    if _AGGREGATIVE_OPERATION_RE.search(combined):
+    if _AGGREGATIVE_OPERATION_RE.search(combined) or _misspelt(combined, _TYPO_TOLERANT_OPERATIONS):
         return True
     if _AGGREGATIVE_OBJECT_RE.search(combined):
         return True
 
     document_scoped = bool(_DOCUMENT_NOUN_RE.search(combined))
-    exhaustive = bool(_EXHAUSTIVE_SCOPE_RE.search(combined))
-    if exhaustive and document_scoped:
+    exhaustive = bool(_EXHAUSTIVE_SCOPE_RE.search(combined)) or _misspelt(combined, _TYPO_TOLERANT_SCOPES)
+    if (exhaustive and document_scoped) or _WHOLE_THING_RE.search(combined):
         return True
     return bool(_WEAK_OPERATION_RE.search(combined)) and (document_scoped or exhaustive)
 

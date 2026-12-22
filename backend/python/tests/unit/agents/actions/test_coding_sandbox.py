@@ -312,6 +312,21 @@ class TestSourceToolTracking:
 
 class TestUploadArtifactsMethod:
     @pytest.mark.asyncio
+    async def test_stamps_the_turn_run_id(self) -> None:
+        from app.agents.actions.coding_sandbox.coding_sandbox import CodingSandbox
+
+        sandbox = CodingSandbox(_make_state(blob_store=MagicMock(), user_id="u1", run_id="run-9"))
+        artifact = ArtifactOutput(file_name="a.csv", file_path="/tmp/a.csv", mime_type="text/csv", size_bytes=1)
+
+        with patch(
+            "app.agents.actions.coding_sandbox.coding_sandbox.upload_artifacts_to_blob",
+            AsyncMock(return_value=[]),
+        ) as upload:
+            await sandbox._upload_artifacts(ExecutionResult(success=True, artifacts=[artifact]))
+
+        assert upload.await_args.kwargs["run_id"] == "run-9"
+
+    @pytest.mark.asyncio
     async def test_no_artifacts(self):
         from app.agents.actions.coding_sandbox.coding_sandbox import CodingSandbox
 
@@ -526,6 +541,23 @@ class TestScheduleArtifactUploadException:
             "type": "artifacts",
             "artifacts": [{"fileName": "out.csv", "documentId": "d"}],
         }
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("tool", ["execute_python", "execute_typescript"])
+async def test_cleanup_a_runs_output_never_reaches_the_logs(tool: str, caplog: pytest.LogCaptureFixture) -> None:
+    """CLEANUP: stdout and stderr are the user's content; the logs carry their sizes and the exit code only."""
+    import logging
+
+    from app.agents.actions.coding_sandbox.coding_sandbox import CodingSandbox
+
+    result = ExecutionResult(success=False, stdout="OUT-CANARY-7", stderr="ERR-CANARY-7", exit_code=1)
+    with patch("app.agents.actions.coding_sandbox.coding_sandbox.get_executor") as mock_get:
+        mock_get.return_value = AsyncMock(execute=AsyncMock(return_value=result))
+        with caplog.at_level(logging.DEBUG):
+            await getattr(CodingSandbox(_make_state()), tool)("code")
+    assert "CANARY" not in caplog.text
+    assert "stdout_len=12" in caplog.text
 
 
 class TestArtifactOwner:

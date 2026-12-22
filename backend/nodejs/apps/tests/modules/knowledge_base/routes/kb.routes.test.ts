@@ -25,7 +25,7 @@ describe('Knowledge Base Routes', () => {
       (l: any) => l.route && l.route.path === path && l.route.methods[method],
     );
     if (!layer?.route) return null;
-    return layer.route.stack[layer.route.stack.length - 1].handle;
+    return layer.route.stack[layer.route.stack.length - 1]!.handle;
   }
 
   function findRouteStack(path: string, method: string) {
@@ -241,6 +241,7 @@ describe('Knowledge Base Routes', () => {
       sinon.stub(configurationUtil, 'getPlatformSettingsFromStore').resolves({
         fileUploadMaxSizeBytes: platformBytes,
         featureFlags: {},
+        agentHarness: { modelFamilies: null },
       });
 
       const handler = findHandler('/limits', 'get');
@@ -282,6 +283,7 @@ describe('Knowledge Base Routes', () => {
       sinon.stub(configurationUtil, 'getPlatformSettingsFromStore').resolves({
         fileUploadMaxSizeBytes: 1024,
         featureFlags: {},
+        agentHarness: { modelFamilies: null },
       });
 
       const handler = findHandler('/limits', 'get');
@@ -320,7 +322,7 @@ describe('Knowledge Base Routes', () => {
 
     it('should forward validation errors for unsafe multipart form fields', () => {
       const handlers = findRouteStack('/:kbId/upload', 'post');
-      const validateMultipart = handlers[3];
+      const validateMultipart = handlers[4];
       const req = {
         body: {
           folderName: '<script>alert(1)</script>',
@@ -343,6 +345,7 @@ describe('Knowledge Base Routes', () => {
       sinon.stub(configurationUtil, 'getPlatformSettingsFromStore').resolves({
         fileUploadMaxSizeBytes: 2048,
         featureFlags: {},
+        agentHarness: { modelFamilies: null },
       });
 
       const processMiddleware = sinon
@@ -356,7 +359,7 @@ describe('Knowledge Base Routes', () => {
         .returns(processMiddleware as any);
 
       const handlers = findRouteStack('/:kbId/upload', 'post');
-      const dynamicUpload = handlers[2];
+      const dynamicUpload = handlers[3];
       const req = { headers: {} };
       const res = mockRes();
       const next = sinon.stub();
@@ -373,6 +376,7 @@ describe('Knowledge Base Routes', () => {
       sinon.stub(configurationUtil, 'getPlatformSettingsFromStore').resolves({
         fileUploadMaxSizeBytes: 2048,
         featureFlags: {},
+        agentHarness: { modelFamilies: null },
       });
 
       const uploadError = new Error('upload failed');
@@ -386,7 +390,7 @@ describe('Knowledge Base Routes', () => {
       );
 
       const handlers = findRouteStack('/:kbId/upload', 'post');
-      const dynamicUpload = handlers[2];
+      const dynamicUpload = handlers[3];
       const next = sinon.stub();
 
       await dynamicUpload({ headers: {} }, mockRes(), next);
@@ -399,6 +403,7 @@ describe('Knowledge Base Routes', () => {
       sinon.stub(configurationUtil, 'getPlatformSettingsFromStore').resolves({
         fileUploadMaxSizeBytes: 2048,
         featureFlags: {},
+        agentHarness: { modelFamilies: null },
       });
 
       const setupError = new Error('setup failed');

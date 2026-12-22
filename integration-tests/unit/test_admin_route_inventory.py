@@ -14,14 +14,20 @@ the live cases ``permissions/test_conditional_admin_routes.py`` sends for each.
 The tests in the second half fail until every such handler has cases, and
 until those cases could not pass for the wrong reason.
 
+A conditional handler whose difference cannot be seen on a running stack is
+listed in ``PYTHON_CONDITIONAL_ADMIN_UNIT_ONLY`` with the unit test that checks
+it; the tests here fail unless that test exists.
+
 Source only, no stack, so they run on every pull request with the other helper
 unit tests.
 """
 
 from __future__ import annotations
 
+import ast
 import re
 import textwrap
+import time
 from pathlib import Path
 
 import pytest
@@ -32,15 +38,24 @@ from helper.admin_route_table import (
     PYTHON_ADMIN_ROUTES,
     PYTHON_BEHIND_NODE_ADMIN,
     PYTHON_CONDITIONAL_ADMIN,
+    SWITCHED_OFF,
+    PYTHON_CONDITIONAL_ADMIN_UNIT_ONLY,
+    PYTHON_LIVE_ACCESS_ONLY,
+    NODE_REFUSAL_MESSAGE,
+    SWITCHED_OFF,
 )
 from helper.admin_routes import (
+    NODE_SRC,
+    PYTHON_APP,
     admin_routes_in_file,
     discover_admin_routes,
     discover_python_admin_handlers,
+    discover_python_routes,
     router_mounts,
 )
 from helper.admin_route_conditional_table import (
     ADMIN,
+    AGENT_CREDENTIALS_ADMIN_ONLY,
     CALLERS,
     CONDITIONAL_ROUTES,
     CONNECTOR_SERVICE,
@@ -93,7 +108,9 @@ def test_every_python_admin_check_is_classified() -> None:
         "reader has probably stopped matching the route code."
     )
     tested = {r.handler for r in PYTHON_ADMIN_ROUTES}
-    classified = tested | PYTHON_BEHIND_NODE_ADMIN | set(PYTHON_CONDITIONAL_ADMIN)
+    classified = (
+        tested | PYTHON_BEHIND_NODE_ADMIN | set(PYTHON_CONDITIONAL_ADMIN) | set(PYTHON_CONDITIONAL_ADMIN_UNIT_ONLY)
+    )
     missing = sorted(set(found) - classified)
     assert not missing, (
         "These Python handlers check for an org admin but are not in "
@@ -124,9 +141,15 @@ def test_a_malformed_admin_request_only_goes_where_a_validator_stops_it() -> Non
     path must have one.
     """
     discovered = {(r.method, r.path): r for r in discover_admin_routes()}
+    # A route this tree does not serve can write nothing, but its row must say why a stack refuses it (SWITCHED_OFF).
+    unserved = [
+        row.id for row in NODE_ADMIN_ROUTES
+        if row.key not in discovered and not any(row.path.startswith(rule.path_prefix) for rule in SWITCHED_OFF)
+    ]
+    assert not unserved, f"These rows name routes the source does not serve: {unserved}"
     unguarded = [
         row.id for row in NODE_ADMIN_ROUTES
-        if row.admin == "invalid"
+        if row.admin == "invalid" and row.key in discovered
         and "ValidationMiddleware.validate" not in discovered[row.key].after_admin
     ]
     assert not unguarded, (
@@ -144,6 +167,122 @@ def _write(tmp_path: Path, name: str, body: str) -> Path:
     path = tmp_path / name
     path.write_text(textwrap.dedent(body), encoding="utf-8")
     return path
+
+
+def test_the_python_route_reader_parses_only_files_with_a_route_decorator(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    (tmp_path / "api").mkdir()
+    _write(tmp_path, "api/routes.py", """
+        @router.get("/items")
+        async def list_items(): ...
+
+        class Views:
+            @  app.api.post( "/items/{item_id}" )
+            def create(self): ...
+    """)
+    _write(tmp_path, "api/helpers.py", """
+        def read(config):
+            return config.get("key")
+    """)
+    # A file whose only route puts its path on the line after the opening parenthesis, as most handlers here do.
+    _write(tmp_path, "api/split.py", """
+        @router.delete(
+            "/items/{item_id}",
+            dependencies=[Depends(auth)],
+        )
+        async def delete_item(): ...
+    """)
+    parsed: list[str] = []
+    real_parse = ast.parse
+
+    def spy(source: str, *args: object, **kwargs: object) -> ast.AST:
+        parsed.append(source)
+        return real_parse(source, *args, **kwargs)
+
+    monkeypatch.setattr(ast, "parse", spy)
+    routes = discover_python_routes(tmp_path)
+    assert not any("def read(config)" in source for source in parsed), "a file with no route decorator was parsed"
+    assert len(parsed) == 2
+    parsed.clear()
+    # The prefilter skips a file without parsing it; it must not change the answer.
+    assert routes == discover_python_routes(tmp_path, prefilter=False) == {
+        "api/routes.py::list_items": "GET /items",
+        "api/routes.py::create": "POST /items/{item_id}",
+        "api/split.py::delete_item": "DELETE /items/{item_id}",
+    }
+    assert len(parsed) == 3
+
+
+@pytest.mark.parametrize("source, route", [
+    ("@(\n    router.get(\"/items\")\n)\nasync def handler(): ...\n", "GET /items"),
+    ("@router. get(\"/items\")\nasync def handler(): ...\n", "GET /items"),
+    ("@router \\\n    .post(\"/items\")\ndef handler(): ...\n", "POST /items"),
+    ("@staticmethod\n@router.put(\n    \"/items/{item_id}\",\n)\nasync def handler(): ...\n", "PUT /items/{item_id}"),
+    ("@router.delete(\n    # a comment\n    \"/items\"\n)\ndef handler(): ...\n", "DELETE /items"),
+    ("@(router.get)(\"/items\")\ndef handler(): ...\n", "GET /items"),
+    ("@(router.  # a comment\n    get)(\"/items\")\ndef handler(): ...\n", "GET /items"),
+    ("@(router.get  # a comment\n)(\"/items\")\ndef handler(): ...\n", "GET /items"),
+    ("if True:\n\f    @router.get(\"/items\")\n    def handler(): ...\n", "GET /items"),
+    ("@router.\uff47\uff45\uff54(\"/items\")\ndef handler(): ...\n", "GET /items"),
+    ("@(\n\"\"\"\ndef x\n\"\"\".join(['a']).get)('/a')\ndef handler(): pass\n", "GET /a"),
+], ids=["parenthesised over lines", "space after the dot", "line continuation", "second of two", "comment inside",
+        "parenthesised callee", "comment after the dot", "comment before the call", "form feed indent",
+        "fullwidth method name", "def-like line inside a string"])
+def test_the_prefilter_keeps_every_decorator_form_the_reader_accepts(tmp_path: Path, source: str, route: str) -> None:
+    # One file per form, with no other decorator in it to make the file pass the prefilter by accident.
+    (tmp_path / "routes.py").write_text(source)
+    assert discover_python_routes(tmp_path) == discover_python_routes(tmp_path, prefilter=False) == {"routes.py::handler": route}
+
+
+def test_the_prefilter_skips_a_file_whose_decorators_call_no_http_method(tmp_path: Path) -> None:
+    from helper import admin_routes
+
+    assert not admin_routes._may_declare_route('@staticmethod\ndef read(config):\n    return config.get("key")\n')
+    assert not admin_routes._may_declare_route('def read(config):\n    return config.get("key")\n')
+
+
+def test_the_prefilter_reads_a_file_once_however_many_decorator_lines_lead_nowhere() -> None:
+    from helper import admin_routes
+
+    # Lines that look like decorators (inside a string) with no def after them: a scan that restarts at each one is
+    # quadratic, about 5 s here; one pass takes milliseconds.
+    text = 'DOC = """\n' + "@entry\n" * 8000 + '"""\n'
+    started = time.monotonic()
+    assert not admin_routes._may_declare_route(text)
+    assert time.monotonic() - started < 1.0
+
+
+def test_the_python_reader_follows_only_this_module_s_functions(tmp_path: Path) -> None:
+    (tmp_path / "routes.py").write_text(textwrap.dedent("""
+        @router.get("/{agent_id}")
+        async def get_agent(request):
+            await is_request_admin(request)
+
+        @router.delete("/{agent_id}")
+        async def delete_agent(request):
+            await services["graph_provider"].get_agent(request)
+
+        async def _helper(request):
+            await request.app.check_user_is_admin(request)
+
+        @router.post("/{agent_id}/run")
+        async def run_agent(request):
+            await _helper(request)
+
+        class Service:
+            async def _check(self, request):
+                await is_request_admin(request)
+
+            @router.put("/{agent_id}")
+            async def update(self, request):
+                await self._check(request)
+    """), encoding="utf-8")
+    assert discover_python_admin_handlers(tmp_path) == {
+        "routes.py::get_agent": "GET /{agent_id}",
+        "routes.py::run_agent": "POST /{agent_id}/run",
+        "routes.py::update": "PUT /{agent_id}",
+    }
 
 
 def test_the_reader_finds_inline_and_router_wide_admin_checks(tmp_path: Path) -> None:
@@ -229,6 +368,65 @@ def test_a_router_mounted_outside_app_ts_is_found(tmp_path: Path) -> None:
     }
 
 
+def test_a_factory_handed_to_serve_with_replaces_the_routes_module_s_own(tmp_path: Path) -> None:
+    (tmp_path / "settings").mkdir()
+    (tmp_path / "extra").mkdir()
+    _write(tmp_path, "settings/routes.ts", """
+        export const SETTINGS_MOUNT = '/api/v1/settings';
+        export function createSettingsRouter() {
+          const router = Router();
+          router.put('/value', userAdminCheck, ValidationMiddleware.validate(schema), handler);
+          return router;
+        }
+        let factory = createSettingsRouter;
+        export function serveSettingsWith(next) { factory = next; }
+    """)
+    _write(tmp_path, "settings/index.ts", """
+        import { SETTINGS_MOUNT } from './routes';
+        export function register(ctx) { ctx.useRouter(SETTINGS_MOUNT, router); }
+    """)
+    _write(tmp_path, "extra/routes.ts", """
+        export function createExtraSettingsRouter() {
+          const router = Router();
+          router.put('/value', userAdminCheck, recordChange, handler);
+          return router;
+        }
+    """)
+    _write(tmp_path, "extra/index.ts", """
+        import { serveSettingsWith } from '../settings/routes';
+        import { createExtraSettingsRouter } from './routes';
+        export function register() { serveSettingsWith(createExtraSettingsRouter); }
+    """)
+    routes = discover_admin_routes(tmp_path)
+    assert [(r.method, r.path, r.source.endswith("extra/routes.ts"), r.after_admin) for r in routes] == [
+        ("PUT", "/api/v1/settings/value", True, ("recordChange",)),
+    ]
+
+
+def test_a_router_handed_through_a_switch_is_found_at_its_prefix(tmp_path: Path) -> None:
+    _write(tmp_path, "app.ts", """
+        export const SWITCHED_PREFIX = '/api/v1/switched';
+        this.app.use(
+          SWITCHED_PREFIX,
+          whenHarnessSwitchedOn(createSwitchedRouter(this.container)),
+        );
+        this.app.use('/api/v1/twice', wrap(other(createNestedRouter(container))));
+    """)
+    assert router_mounts(tmp_path) == {"createSwitchedRouter": {"/api/v1/switched"}}
+
+
+def test_a_router_built_on_first_use_is_found_at_its_prefix(tmp_path: Path) -> None:
+    _write(tmp_path, "boot.ts", """
+        export function mountRoutes(app, container) {
+          app.use(
+            '/api/v1/lazy',
+            lazy(() => createLazyRouter(container)),
+          );
+        }
+    """)
+    assert router_mounts(tmp_path) == {"createLazyRouter": {"/api/v1/lazy"}}
+
+
 def _conditional_rows() -> dict[str, ConditionalRoute]:
     return {route.handler: route for route in CONDITIONAL_ROUTES}
 
@@ -243,20 +441,35 @@ def test_every_conditional_admin_handler_has_live_cases() -> None:
         "that they enforce their rule:\n"
         + "\n".join(f"  {key}  ({PYTHON_CONDITIONAL_ADMIN[key]})" for key in missing)
     )
-    stale = sorted(set(rows) - set(PYTHON_CONDITIONAL_ADMIN))
+    stale = sorted(set(rows) - set(PYTHON_CONDITIONAL_ADMIN) - set(PYTHON_LIVE_ACCESS_ONLY))
     assert not stale, f"These rows of live cases name handlers that are no longer conditional: {stale}"
     empty = sorted(key for key, route in rows.items() if not route.cases)
     assert not empty, f"These rows have no cases: {empty}"
 
 
+def test_the_agent_credential_rows_follow_the_edition_config() -> None:
+    """Their creator case turns on the edition's setting; a renamed setting would quietly read as off."""
+    text = (PYTHON_APP / "edition_config.py").read_text(encoding="utf-8")
+    live = re.findall(r"^agent_credentials_admin_only\s*=\s*(True|False)\b", text, re.MULTILINE)
+    assert len(live) == 1, "edition_config.py should set agent_credentials_admin_only once"
+    assert AGENT_CREDENTIALS_ADMIN_ONLY is (live[0] == "True")
+
+
 def test_each_conditional_row_calls_the_route_its_handler_serves() -> None:
-    """The gateway may serve a handler under a longer path; the end of it must match."""
-    served = discover_python_admin_handlers()
+    """The gateway may serve a handler under a longer path; the end of it must match. A
+    row the gateway serves under another path names the one it forwards to, which the
+    gateway's source must call. Some rows name a handler with no admin check of its own,
+    so every route is looked up."""
+    served = discover_python_routes()
+    node_source = "\n".join(path.read_text(encoding="utf-8") for path in NODE_SRC.rglob("*.ts"))
     wrong = []
     for handler, route in _conditional_rows().items():
         method, _, path = served[handler].partition(" ")
         ending = re.sub(r"\\\{\w+\\\}", "[^/]+", re.escape(path.removeprefix("/api/v1"))) + "$"
-        called = re.sub(r"\{\w+\}", "x", route.path)
+        called = re.sub(r"\{\w+\}", "x", route.forwards_to or route.path)
+        forwarded = route.forwards_to.split("{", 1)[0].rstrip("/")
+        if forwarded and forwarded not in node_source:
+            wrong.append(f"{handler}: the gateway's source never calls {forwarded}")
         if route.method != method or not re.search(ending, called):
             wrong.append(f"{handler} serves {served[handler]}; its row calls {route.id}")
     assert not wrong, "Rows that call a different route than the handler they name:\n  " + "\n  ".join(wrong)
@@ -349,6 +562,15 @@ def test_no_conditional_case_can_pass_for_the_wrong_reason() -> None:
     assert not problems, "\n".join(problems)
 
 
+def test_live_access_only_routes_have_live_cases_and_no_admin_check() -> None:
+    rows = _conditional_rows()
+    no_row = sorted(set(PYTHON_LIVE_ACCESS_ONLY) - set(rows))
+    assert not no_row, f"PYTHON_LIVE_ACCESS_ONLY names handlers with no row of live cases: {no_row}"
+    gated = sorted(set(PYTHON_LIVE_ACCESS_ONLY) & set(discover_python_admin_handlers()))
+    assert not gated, f"These now check for an admin; move them to PYTHON_CONDITIONAL_ADMIN: {gated}"
+    assert all(PYTHON_LIVE_ACCESS_ONLY.values()), "every PYTHON_LIVE_ACCESS_ONLY entry says why"
+
+
 def test_connector_rules_cover_every_kind_of_caller() -> None:
     """Whose connector it is and who is asking decide these rules, so each
     combination the rule tells apart needs its own case."""
@@ -429,3 +651,123 @@ def test_an_admin_router_whose_prefix_cannot_be_read_is_named(tmp_path: Path, mo
     """)
     with pytest.raises(AssertionError, match=r"mixed\.routes\.ts \(createGatedRouter\)"):
         discover_admin_routes(tmp_path)
+
+
+_REPO = Path(__file__).resolve().parents[2]
+_UNIT_TESTS = "backend/python/tests/unit/"
+
+
+def _defines(source: Path, names: list[str]) -> bool:
+    """Whether ``source`` defines the test ``names`` point at: a top-level test function, or a test class's method."""
+    nodes: list[ast.stmt] = ast.parse(source.read_text(encoding="utf-8-sig")).body
+    for depth, name in enumerate(names):
+        last = depth == len(names) - 1
+        kinds = (ast.FunctionDef, ast.AsyncFunctionDef) if last else (ast.ClassDef,)
+        found = next((n for n in nodes if isinstance(n, kinds) and n.name == name), None)
+        # The backend's pytest.ini collects python_functions = test_* and python_classes = Test*.
+        if found is None or not name.startswith("test_" if last else "Test"):
+            return False
+        nodes = found.body
+    return bool(names)
+
+
+def _unit_test_problem(node_id: str, root: Path = _REPO) -> str | None:
+    path, _, rest = node_id.partition("::")
+    if not path.startswith(_UNIT_TESTS) or not path.endswith(".py") or not rest:
+        return f"{node_id!r} is not a test under {_UNIT_TESTS} written file::test or file::TestClass::test"
+    source = root / path
+    if not source.is_file():
+        return f"{path} does not exist"
+    if not _defines(source, rest.split("::")):
+        return f"{path} defines no {rest}"
+    return None
+
+
+def test_every_unit_only_handler_names_a_unit_test_that_exists() -> None:
+    problems = [
+        f"{handler}: {problem}" for handler, (_, _, node_id) in PYTHON_CONDITIONAL_ADMIN_UNIT_ONLY.items()
+        if (problem := _unit_test_problem(node_id))
+    ]
+    assert not problems, (
+        "PYTHON_CONDITIONAL_ADMIN_UNIT_ONLY names unit tests that are not there, so nothing checks "
+        "these handlers:\n  " + "\n  ".join(problems)
+    )
+
+
+def test_a_unit_only_handler_is_classified_once() -> None:
+    elsewhere = (
+        {r.handler for r in PYTHON_ADMIN_ROUTES} | PYTHON_BEHIND_NODE_ADMIN | set(PYTHON_CONDITIONAL_ADMIN)
+    )
+    twice = sorted(set(PYTHON_CONDITIONAL_ADMIN_UNIT_ONLY) & elsewhere)
+    assert not twice, f"These handlers are checked by unit test only and also classified elsewhere: {twice}"
+
+
+def test_every_unit_only_handler_still_checks_for_an_admin() -> None:
+    stale = sorted(set(PYTHON_CONDITIONAL_ADMIN_UNIT_ONLY) - set(discover_python_admin_handlers()))
+    assert not stale, f"These unit-only entries name handlers with no admin check any more: {stale}"
+
+
+def test_every_unit_only_handler_says_why() -> None:
+    unsaid = sorted(
+        handler for handler, reasons in PYTHON_CONDITIONAL_ADMIN_UNIT_ONLY.items()
+        if len(reasons) != 3 or not all(isinstance(r, str) and r.strip() for r in reasons)
+    )
+    assert not unsaid, (
+        "These unit-only entries do not give why the check is conditional, why it cannot be "
+        f"checked live, and the unit test that checks it: {unsaid}"
+    )
+
+
+def test_the_unit_test_check_finds_only_tests_that_are_there(tmp_path: Path) -> None:
+    (tmp_path / _UNIT_TESTS).mkdir(parents=True)
+    _write(tmp_path, _UNIT_TESTS + "test_sample.py", """
+        from other import test_imported
+
+        def test_top():
+            pass
+
+        async def test_async():
+            pass
+
+        class TestGroup:
+            def test_method(self):
+                pass
+
+            def testHiddenMethod(self):
+                pass
+
+        def testHidden():
+            pass
+
+        def helper():
+            def test_nested():
+                pass
+
+        test_assigned = test_top
+    """)
+    sample = _UNIT_TESTS + "test_sample.py"
+    for node_id in (f"{sample}::test_top", f"{sample}::test_async", f"{sample}::TestGroup::test_method"):
+        assert _unit_test_problem(node_id, tmp_path) is None, node_id
+    for node_id in (
+        f"{sample}::test_missing", f"{sample}::test_imported", f"{sample}::test_nested",
+        f"{sample}::test_assigned", f"{sample}::helper", f"{sample}::TestGroup::test_missing",
+        f"{sample}::TestGroup", f"{sample}::test_top[param]", f"{sample}::",
+        f"{sample}::testHidden", f"{sample}::TestGroup::testHiddenMethod",  # pytest does not collect these
+        _UNIT_TESTS + "test_gone.py::test_top", "integration-tests/unit/test_x.py::test_top",
+    ):
+        assert _unit_test_problem(node_id, tmp_path) is not None, node_id
+
+
+def test_an_admin_probe_of_the_sso_settings_skips_while_sso_is_not_licensed() -> None:
+    """requireSamlAvailable answers the admin 403 after the admin check on a stack
+    whose licence leaves SSO out; that is the feature being off, not a refusal."""
+    rows = [r for r in NODE_ADMIN_ROUTES if r.path.endswith("/authConfig/sso")]
+    assert {r.method for r in rows} == {"GET", "POST"}
+    source = (NODE_SRC / "ee/modules/auth/routes/saml.routes.ts").read_text(encoding="utf-8")
+    not_available = re.search(r"SAML_NOT_AVAILABLE =\s*'([^']+)'", source)
+    assert not_available, "SAML_NOT_AVAILABLE is no longer a plain string in saml.routes.ts"
+    body = '{"error":{"message":"%s"}}' % not_available.group(1)
+    for row in rows:
+        assert any(rule.applies(row, 403, body) for rule in SWITCHED_OFF)
+        # The admin check's own refusal still fails the probe.
+        assert not any(rule.applies(row, 403, NODE_REFUSAL_MESSAGE) for rule in SWITCHED_OFF)

@@ -13,7 +13,7 @@ import {
 } from './root-app-list';
 import { loadNextChildrenPage, showFolderChildren } from './folder-children';
 import { kbSessionToken } from './kb-session';
-import { toast } from '@/lib/store/toast-store';
+import { toastApiFailure } from '@/lib/api/error-toast';
 import type { KnowledgeHubNode } from '../types';
 
 function mergeNodesById(existing: KnowledgeHubNode[], incoming: KnowledgeHubNode[]): KnowledgeHubNode[] {
@@ -64,9 +64,7 @@ export async function loadMoreRootAppList(): Promise<void> {
     }
   } catch (error) {
     console.error('loadMoreRootAppList failed:', error);
-    toast.error('Could not load more connectors', {
-      description: 'Please try again or refresh the page.',
-    });
+    toastApiFailure(error, 'Could not load more connectors', 'Please try again or refresh the page.');
   } finally {
     setLoadingRootAppListMore(false);
   }
@@ -101,7 +99,8 @@ export async function loadMoreAppChildPage(appId: string): Promise<void> {
       sortBy: 'name',
       sortOrder: 'asc',
     });
-    if (!stillSignedIn()) return;
+    // A source still being prepared lists nothing yet: the pages read before stay.
+    if (!stillSignedIn() || response.preparing) return;
 
     const previous = useKnowledgeBaseStore.getState().appChildrenCache.get(appId) || [];
     const merged = mergeNodesById(previous, response.items);
@@ -122,9 +121,7 @@ export async function loadMoreAppChildPage(appId: string): Promise<void> {
   } catch (error) {
     if (!stillSignedIn()) return;
     console.error('loadMoreAppChildPage failed:', { appId, error });
-    toast.error('Could not load more items', {
-      description: 'Please try again or refresh the page.',
-    });
+    toastApiFailure(error, 'Could not load more items', 'Please try again or refresh the page.');
   } finally {
     setAppLoading(appId, false);
   }
@@ -149,9 +146,7 @@ export async function loadMoreNodeChildrenPage(parentId: string): Promise<void> 
     }
   } catch (error) {
     console.error('loadMoreNodeChildrenPage failed:', { parentId, error });
-    toast.error('Could not load more items', {
-      description: 'Please try again or refresh the page.',
-    });
+    toastApiFailure(error, 'Could not load more items', 'Please try again or refresh the page.');
   } finally {
     setLoadingNodeChildrenMore(parentId, false);
   }

@@ -25,29 +25,43 @@ from typing import TYPE_CHECKING
 if TYPE_CHECKING:
     from collections.abc import Iterator
 
-__all__ = ["deadline_after", "search_deadline_seconds", "seconds_left"]
+__all__ = ["deadline_after", "knowledge_hub_deadline_seconds", "request_deadline", "search_deadline_seconds", "seconds_left"]
 
 _DEADLINE: ContextVar[float | None] = ContextVar("request_deadline", default=None)
 
 # Inside the MCP server's default 60 s, with room for the gateway to save the
 # search and send it on.
 _DEFAULT_SEARCH_DEADLINE_SECONDS = 50.0
+# Inside the 60 s the gateway waits for a listing (`KNOWLEDGE_HUB_NODES_TIMEOUT_MS` in
+# backend/nodejs/apps/src/modules/knowledge_base/controllers/kb_controllers.ts), with room for it to send the answer
+# on; the web app's own 90 s (`API_TIMEOUT` in frontend/lib/api/axios-instance.ts) is longer still. Past the gateway's
+# wait nobody reads the listing: the gateway has answered 504, and the "busy, try again" 503 is sent to no one.
+_DEFAULT_KNOWLEDGE_HUB_DEADLINE_SECONDS = 50.0
 
 
-def search_deadline_seconds() -> float | None:
-    """How long a search may take, from ``SEARCH_DEADLINE_SECONDS``; ``None``
-    (no deadline) when it is ``0`` or less. A value that isn't a finite number
-    (unreadable, ``nan``, ``inf``) gives the default."""
-    raw = os.getenv("SEARCH_DEADLINE_SECONDS", "").strip()
+def _deadline_from_env(name: str, default: float) -> float | None:
+    """Seconds from ``name``; ``None`` (no deadline) when it is ``0`` or less. A value that isn't a finite number
+    (unreadable, ``nan``, ``inf``) gives ``default``."""
+    raw = os.getenv(name, "").strip()
     if not raw:
-        return _DEFAULT_SEARCH_DEADLINE_SECONDS
+        return default
     try:
         value = float(raw)
     except ValueError:
-        return _DEFAULT_SEARCH_DEADLINE_SECONDS
+        return default
     if not math.isfinite(value):
-        return _DEFAULT_SEARCH_DEADLINE_SECONDS
+        return default
     return value if value > 0 else None
+
+
+def search_deadline_seconds() -> float | None:
+    """How long a search may take, from ``SEARCH_DEADLINE_SECONDS``."""
+    return _deadline_from_env("SEARCH_DEADLINE_SECONDS", _DEFAULT_SEARCH_DEADLINE_SECONDS)
+
+
+def knowledge_hub_deadline_seconds() -> float | None:
+    """How long a knowledge-hub listing may take, from ``KNOWLEDGE_HUB_DEADLINE_SECONDS``."""
+    return _deadline_from_env("KNOWLEDGE_HUB_DEADLINE_SECONDS", _DEFAULT_KNOWLEDGE_HUB_DEADLINE_SECONDS)
 
 
 @contextlib.contextmanager
@@ -64,6 +78,12 @@ def deadline_after(seconds: float | None) -> Iterator[None]:
         yield
     finally:
         _DEADLINE.reset(token)
+
+
+def request_deadline() -> float | None:
+    """When the current deadline is, on ``time.monotonic``'s clock, or ``None`` when no deadline is set. Two callers under one
+    deadline read the same value, which ``seconds_left`` added to the clock does not give."""
+    return _DEADLINE.get()
 
 
 def seconds_left() -> float | None:

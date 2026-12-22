@@ -16,6 +16,7 @@ from __future__ import annotations
 from dataclasses import dataclass, field
 from typing import TYPE_CHECKING, Any
 
+from app.config.configuration_service import ConfigStoreUnavailable
 from app.exceptions.fastapi_responses import Status
 from app.modules.retrieval.context.builder import KnowledgeContextBuilder
 from app.modules.retrieval.context.ordering import relevance_ordered_context
@@ -31,12 +32,15 @@ from app.modules.retrieval.context.targeted import (
 from app.modules.retrieval.context.units import unit_children
 from app.modules.retrieval.selection_scope import connection_sources_of
 from app.utils.chat_helpers import CitationRefMapper, ImageBudget, is_base64_image
+from app.utils.encryption.encryption_service import SecretUnavailable
+from app.utils.error_class import failure_reason, log_failure
 
 if TYPE_CHECKING:
     import logging
 
     from app.modules.transformers.blob_storage import BlobStorage
     from app.services.graph_db.interface.graph_db_provider import IGraphDBProvider
+    from app.utils.chat_helpers import AdmitIds
     from app.utils.image_admission import ImageAdmission
 
 __all__ = [
@@ -61,8 +65,13 @@ _FILTER_REFUSED_STATUS_CODE = 422
 _SEARCH_FAILED_STATUSES = frozenset({
     Status.ERROR.value,
     Status.SEARCH_INDEX_UNAVAILABLE.value,
+    Status.EMBEDDING_OUT_OF_CREDIT.value,
+    Status.EMBEDDING_RATE_LIMITED.value,
+    Status.EMBEDDING_REFUSED.value,
     Status.PERMISSION_CHECK_UNAVAILABLE.value,
     Status.VECTOR_DB_NOT_READY.value,
+    # A record filter that ran out of time: what it found so far is not the answer.
+    Status.SEARCH_TIMED_OUT.value,
 })
 # The raised exception's text describes our infrastructure, not the search.
 _SEARCH_RAISED_NOTICE = "The search could not run."
@@ -71,7 +80,7 @@ _SEARCH_RAISED_NOTICE = "The search could not run."
 @dataclass
 class PrefetchResult:
     """Pure data produced by one upfront retrieval call. Never mutates
-    caller state -- `chat_modes/bridge.py` is solely responsible for
+    caller state -- `chat_modes/setup.py` is solely responsible for
     applying this onto `AgentContext.tool_state`."""
 
     formatted_context: str
@@ -82,7 +91,7 @@ class PrefetchResult:
     is_empty: bool
     error_message: str | None = field(default=None)
     # IMAGE blocks captured during formatting (`collected_images` side-
-    # channel — see `chat_helpers.build_message_content_array`). `bridge.py`
+    # channel — see `chat_helpers.build_message_content_array`). `chat_modes/setup.py`
     # merges these into `context.attachment_image_blocks` so the existing
     # `shape_image_injection` PRE_MODEL hook delivers them to the model,
     # since prefetch produces plain text (folded into `goal.constraints`),
@@ -124,8 +133,12 @@ async def prefetch_retrieval(
     ref_mapper: CitationRefMapper | None = None,
     image_budget: ImageBudget | None = None,
     image_admission: ImageAdmission | None = None,
+    caller_user_id: str | None = None,
     read_in_full: bool = False,
     can_fetch: bool = True,
+    time_range: dict[str, int] | None = None,
+    code_vector_scope: str | None = None,
+    admit_ids: "AdmitIds | None" = None,
 ) -> PrefetchResult | None:
     """Runs upfront retrieval for the current query.
 
@@ -142,7 +155,7 @@ async def prefetch_retrieval(
     `web_search` via `tool_loader.py`) -- reusing it here (rather than the
     default fresh one) keeps every citation on this request numbered
     through one mapper, so a mapper swap after prefetch resolves doesn't
-    orphan refs those tools already registered. See `bridge.py`'s
+    orphan refs those tools already registered. See `chat_modes/setup.py`'s
     `_produce()` for the call site this matters for.
 
     `image_admission`, when given, is the request's arbiter: images prefetch
@@ -153,6 +166,11 @@ async def prefetch_retrieval(
     passages and how to read them. `read_in_full` (THOROUGH_RETRIEVAL's
     full-read policy, where the fetch tool takes no `query`) asks for a whole
     read instead; `can_fetch=False` (a turn with no tools) leaves the note out.
+
+    `time_range` is the turn's dates (``turn_filters``). The prefetch searches inside them and runs no search
+    without them: whatever ``strictDates`` says, nothing from outside a turn's dates is added to its context.
+
+    `admit_ids` is the turn's people scope: the graph context added to the hits names only records it admits.
     """
     if not force and _is_followup(previous_conversations):
         return None
@@ -165,9 +183,19 @@ async def prefetch_retrieval(
             user_id=user_id,
             limit=limit,
             filter_groups=filters,
+            time_range=time_range,
+            caller_user_id=caller_user_id,
+            # Only when set, so a turn without the option makes the call it always made.
+            **({"code_vector_scope": code_vector_scope} if code_vector_scope else {}),
+            evidence_for=query,
         )
+    except (ConfigStoreUnavailable, SecretUnavailable):
+        # The settings the search needs cannot be reached or read: the turn fails now (503), instead of answering
+        # without the knowledge it was asked to search, or retrying a search that cannot run.
+        raise
     except Exception as exc:  # noqa: BLE001 - surfaced as a graceful empty prefetch
-        logger.error("prefetch_retrieval: search_with_filters failed: %s", exc, exc_info=True)
+        # The turn carries on without it. No error text: a search error can quote the query.
+        log_failure(logger, "prefetch.failed", exc, include_error_text=False)
         return PrefetchResult(
             formatted_context="",
             final_results=[],
@@ -175,7 +203,7 @@ async def prefetch_retrieval(
             tool_records=[],
             citation_ref_mapper=ref_mapper,
             is_empty=True,
-            error_message=str(exc),
+            error_message=failure_reason(exc),
             failure_notice=_SEARCH_RAISED_NOTICE,
         )
 
@@ -219,11 +247,13 @@ async def prefetch_retrieval(
         user_id=user_id,
         config_service=getattr(blob_store, "config_service", None),
         connection_sources=connection_sources_of(filters),
+        admit_ids=admit_ids,
     ).build(
         search_results,
         virtual_to_record_map,
         is_multimodal_llm=is_multimodal_llm,
         include_fk_children=True,
+        evidence=result.get("evidencePlan"),
     )
     virtual_record_id_to_result = knowledge.virtual_record_id_to_result
     if not knowledge.ranked:
@@ -240,7 +270,12 @@ async def prefetch_retrieval(
 
     # TARGETED_RETRIEVAL: the first-turn context is held to what one search
     # result may hold, a few passages per record, like the search tool's.
-    targeted = targeted_retrieval_enabled()
+    # A Private mode's evidence cut has already sized the passages to its
+    # token budget: trimming one it admitted drops text it paid for (a form's
+    # cells that sit far from the matched one). A selection with no token cut
+    # (gpu_large) keeps these limits.
+    token_cut = knowledge.selection is not None and knowledge.selection.evidence_tokens is not None
+    targeted = targeted_retrieval_enabled() and not token_cut
     per_record = passages_per_record(limit) if targeted else 0
     omitted: dict[str, int] = {}
     if targeted:

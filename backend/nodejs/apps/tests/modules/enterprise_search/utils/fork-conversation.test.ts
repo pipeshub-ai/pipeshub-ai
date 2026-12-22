@@ -4,21 +4,38 @@ import sinon from 'sinon'
 import { Types } from 'mongoose'
 import { ChatSession } from '../../../../src/modules/enterprise_search/schema/chat.session.schema'
 import { ChatSessionMessage } from '../../../../src/modules/enterprise_search/schema/chat.session.message.schema'
+import { ChatAnswerClosure } from '../../../../src/modules/enterprise_search/schema/chat.answer.closure.schema'
 import { ProjectService } from '../../../../src/modules/projects/services/project.service'
-import { ForbiddenError, NotFoundError, InternalServerError } from '../../../../src/libs/errors/http.errors'
+import { ConflictError, ForbiddenError, NotFoundError, InternalServerError } from '../../../../src/libs/errors/http.errors'
 import {
   buildForkTitle,
+  forkTitleFor,
   FORK_TITLE_MAX_LENGTH,
   FORK_TITLE_PREFIX,
   stripMessageForCopy,
-  copyArtifactsForFork,
-  copySessionUpToMessage,
+  copyArtifactsForFork as copyArtifactsForForkUnbound,
+  copySessionUpToMessage as copySessionUpToMessageUnbound,
   resolveForkProjectId,
+  resolveForkOrigin,
+  resolveForks,
   expirePendingApprovals,
   FORK_COPY_BATCH_SIZE,
+  replaceTurnWithBranch,
+  redactMarkedCitationRows,
 } from '../../../../src/modules/enterprise_search/utils/fork-conversation'
-import { InMemoryChatStore, oid } from '../controller/chat-test-harness'
-import { MongoTx } from '../../../../src/libs/repositories/mongo'
+import { fakeReplicaSetSession, FakeQuery, InMemoryChatStore, oid } from '../controller/chat-test-harness'
+import Citation from '../../../../src/modules/enterprise_search/schema/citation.schema'
+import { labelContentHash, labelStateOf } from '../../../../src/modules/enterprise_search/services/conversation/privacy/label'
+import { configureVisibility, rememberAnswerClosures, resetVisibility, visibleRows, type ReaderRow } from '../../../../src/modules/enterprise_search/services/conversation/privacy/visibility'
+import { memoryClosureStore, type Row } from '../services/conversation/privacy/closure-world'
+import type { ChatSessionDto } from '../../../../src/libs/repositories/conversation/types'
+import { asRequestUser } from '../../../helpers/request-org-context'
+
+// As the fork route runs them: in the org of the request, which is the org each is given (the copy's, the source's).
+const copySessionUpToMessage = ((...args: Parameters<typeof copySessionUpToMessageUnbound>) =>
+  asRequestUser({ orgId: args[3] }, () => copySessionUpToMessageUnbound(...args))) as typeof copySessionUpToMessageUnbound
+const copyArtifactsForFork = ((...args: Parameters<typeof copyArtifactsForForkUnbound>) =>
+  asRequestUser({ orgId: String(args[0].orgId) }, () => copyArtifactsForForkUnbound(...args))) as typeof copyArtifactsForForkUnbound
 
 describe('fork-conversation helpers', () => {
   it('buildForkTitle prefixes the original title', () => {
@@ -94,7 +111,7 @@ describe('copySessionUpToMessage', () => {
 
     expect(result.messageCount).to.equal(2)
     expect(result.conversation.title).to.equal('Fork of Quarterly numbers')
-    expect(result.conversation.userId).to.equal(String(owner))
+    expect(String(result.conversation.userId)).to.equal(String(owner))
     expect(result.conversation.isShared).to.equal(false)
     expect(store.messagesOf(source._id)).to.have.length(sourceMessageCount)
     expect(store.session(source._id)?.title).to.equal('Quarterly numbers')
@@ -104,7 +121,345 @@ describe('copySessionUpToMessage', () => {
       'What were Q3 sales?',
       'Q3 sales were 4M.',
     ])
-    expect(forked.every((m) => String(m.sessionId) === result.conversation._id)).to.equal(true)
+    expect(forked.every((m) => String(m.sessionId) === String(result.conversation._id))).to.equal(true)
+  })
+
+  it('a citation already redacted: rows that cite or read its record, or cannot say what they read, lose their tool results', async () => {
+    const store = new InMemoryChatStore()
+    store.install()
+    const orgId = oid()
+    const owner = oid()
+    const source = store.addSession({ orgId, userId: owner, initiator: owner, title: 'Redacted', sessionType: 'chat' })
+    const marked = store.addCitation({
+      content: '', chunkIndex: 0, citationType: 'vectordb|document',
+      metadata: { origin: 'UPLOAD', mimeType: 'application/pdf', recordId: 'gone-1', orgId: String(orgId), recordName: '', recordDeleted: true },
+    })
+    sinon.stub(Citation, 'find').callsFake(((filter: { _id: { $in: unknown[] } }) => {
+      const ids = filter._id.$in.map(String)
+      return new FakeQuery(() => store.citations.filter((c) => ids.includes(String(c._id))).map((c) => c.toObject()))
+    }) as never)
+    const preview = 'deleted record preview'
+    const parts = [{ type: 'tool', toolName: 'search', resultPreview: preview }]
+    store.addMessage(source, { messageType: 'user_query', content: 'q' })
+    store.addMessage(source, { messageType: 'bot_response', content: 'cites', citations: [{ citationId: marked._id }], parts, sourcesRead: { recordIds: ['gone-1'] } })
+    store.addMessage(source, { messageType: 'bot_response', content: 'read it', parts, sourcesRead: { recordIds: ['gone-1'] } })
+    store.addMessage(source, { messageType: 'bot_response', content: 'other', parts, sourcesRead: { recordIds: ['kept'] } })
+    const last = store.addMessage(source, { messageType: 'bot_response', content: 'unknown', parts })
+
+    const result = await copySessionUpToMessage(source, String(last._id), String(owner), String(orgId), { sessionType: 'chat' })
+
+    const kept = store.messagesOf(result.conversation._id)
+      .filter((m) => JSON.stringify(m.parts ?? []).includes(preview))
+      .map((m) => m.content)
+    expect(kept).to.deep.equal(['other'])
+  })
+
+  it('a row that read a record and was copied with its tool results before a later page showed the record redacted fails the fork', async () => {
+    const store = new InMemoryChatStore()
+    store.install()
+    const orgId = oid()
+    const owner = oid()
+    const source = store.addSession({ orgId, userId: owner, initiator: owner, title: 'Redacted later', sessionType: 'chat' })
+    const marked = store.addCitation({
+      content: '', chunkIndex: 0, citationType: 'vectordb|document',
+      metadata: { origin: 'UPLOAD', mimeType: 'application/pdf', recordId: 'gone-1', orgId: String(orgId), recordName: '', recordDeleted: true },
+    })
+    sinon.stub(Citation, 'find').callsFake(((filter: { _id: { $in: unknown[] } }) => {
+      const ids = filter._id.$in.map(String)
+      return new FakeQuery(() => store.citations.filter((c) => ids.includes(String(c._id))).map((c) => c.toObject()))
+    }) as never)
+    const parts = [{ type: 'tool', toolName: 'search', resultPreview: 'deleted record preview' }]
+    store.addMessage(source, { messageType: 'user_query', content: 'q' })
+    // A full first page of answers that read the record and cite nothing: no redacted citation is seen yet.
+    for (let i = 0; i < FORK_COPY_BATCH_SIZE; i++) {
+      store.addMessage(source, { messageType: 'bot_response', content: `read it ${i}`, parts, sourcesRead: { recordIds: ['gone-1'] } })
+    }
+    // A later page links the record's redacted citation.
+    const last = store.addMessage(source, { messageType: 'bot_response', content: 'cites', citations: [{ citationId: marked._id }] })
+    // The failed fork is discarded with its answers' closures, which the in-memory store does not hold.
+    sinon.stub(ChatAnswerClosure, 'deleteMany').resolves({ deletedCount: 0 } as never)
+
+    let failure: unknown
+    try {
+      await copySessionUpToMessage(source, String(last._id), String(owner), String(orgId), { sessionType: 'chat' })
+    } catch (error) {
+      failure = error
+    }
+    expect(failure).to.be.instanceOf(ConflictError)
+    // No fork is left: the half-made one is discarded.
+    expect(store.sessions.map((x) => String(x._id))).to.deep.equal([String(source._id)])
+  })
+
+  it('leaves behind another person’s answer from before labels that the forker reads through the view the chat had then', async () => {
+    // That view is for the chat it was shared in; a fork takes no copy of it.
+    const store = new InMemoryChatStore()
+    store.install()
+    const orgId = oid()
+    const owner = oid()
+    const reader = oid()
+    const source = store.addSession({ orgId, userId: owner, initiator: owner, title: 'Room', sessionType: 'chat', isShared: true, sharedWith: [{ userId: reader, accessLevel: 'read' }] })
+    store.addMessage(source, { messageType: 'user_query', content: 'What does the board say?', authorUserId: owner })
+    const theirs = store.addMessage(source, { messageType: 'bot_response', content: 'The board says 42.', requestedBy: owner })
+
+    const result = await copySessionUpToMessage(source, String(theirs._id), String(reader), String(orgId), { sessionType: 'chat' })
+
+    // Its question is another person's and goes only with an answer of its turn: it stays behind too.
+    const forked = store.messagesOf(result.conversation._id).map((m) => m.content)
+    expect(forked).to.deep.equal([])
+  })
+
+  it("the owner's fork never copies what a collaborator picked on a card when their answer names them only by sender", async () => {
+    const store = new InMemoryChatStore()
+    store.install()
+    const orgId = oid()
+    const owner = oid()
+    const bob = oid()
+    const source = store.addSession({ orgId, userId: owner, initiator: owner, title: 'Room', sessionType: 'chat', isShared: true, sharedWith: [{ userId: bob, accessLevel: 'write' }] })
+    store.addMessage(source, { messageType: 'user_query', content: 'Which deck leads?', authorUserId: owner })
+    store.addMessage(source, { messageType: 'bot_response', content: 'Pick one.', requestedBy: owner })
+    // A collaborator's turn as the harness stores it: by `senderId` alone.
+    const picks = store.addMessage(source, { messageType: 'user_query', content: 'User selections:\n1. "Which deck?" → CANARY-BOARD', senderId: bob })
+
+    const result = await copySessionUpToMessage(source, String(picks._id), String(owner), String(orgId), { sessionType: 'chat' })
+
+    const forked = store.messagesOf(result.conversation._id).map((m) => m.content)
+    expect(forked).to.have.length(3)
+    expect(JSON.stringify(forked)).to.not.include('CANARY-BOARD')
+    // The fork keeps only the stub of another person's turn; the row the fork judged is withheld before that too.
+    expect(forked[2]).to.equal('[A turn by another participant in this shared conversation is not shown to you.]')
+  })
+
+  it("a copied answer keeps its label, bound to the copy's own version and text", async () => {
+    const store = new InMemoryChatStore()
+    store.install()
+    const orgId = oid()
+    const owner = oid()
+    const source = store.addSession({ orgId, userId: owner, initiator: owner, title: 'Q', sessionType: 'chat' })
+    store.addMessage(source, { messageType: 'user_query', content: 'What does R say?' })
+    const direct = { records: ['rec-R'], vrids: [], nodes: [], saVrids: [], personal: [], agents: [], chat: [], projects: [], marks: [] }
+    const content = 'R says revenue grew.'
+    const parts = [{ type: 'text', content }]
+    const ver = String(oid())
+    const label = { v: 5, ver, contentHash: labelContentHash(content, parts), direct, parents: [], complete: true, tagset: 1, pub: false }
+    const at = store.addMessage(source, { messageType: 'bot_response', content, parts, labelVer: ver, provenance: label, consent: { by: owner, ver, scope: 'everyone' } } as never)
+
+    const result = await copySessionUpToMessage(source, String(at._id), String(owner), String(orgId), { sessionType: 'chat' })
+
+    const copy = store.messagesOf(result.conversation._id)[1] as unknown as Record<string, any>
+    expect(copy.labelVer).to.be.a('string').and.not.equal(ver)
+    expect(copy.provenance).to.deep.include({ ver: copy.labelVer, direct })
+    expect(labelStateOf(copy as never)).to.equal('ok')
+    expect(copy).to.not.have.property('consent')
+  })
+
+  describe("what reached the forker's own answer through the room's share stays behind", () => {
+    afterEach(() => resetVisibility())
+
+    it('the forker\'s answer built on an answer shared with the room is not copied: in the fork no share of the room reaches it', async () => {
+      // Bob opens no record, so Dana's answer reaches him only through her share with the room.
+      configureVisibility({
+        labelRule: async () => true,
+        readable: async (_who, ids) => ({ readable: new Set<string>(), asked: new Set(ids), deleted: new Set<string>(), failed: false, validUntil: Date.now() + 30_000 }),
+      })
+      const store = new InMemoryChatStore()
+      store.install()
+      const orgId = oid()
+      const dana = oid()
+      const bob = oid()
+      const source = store.addSession({ orgId, userId: dana, initiator: dana, title: 'Room', sessionType: 'chat', isShared: true })
+      const direct = (records: string[]) => ({ records, vrids: [], nodes: [], saVrids: [], personal: [], agents: [], chat: [], projects: [], marks: [] })
+      const labelled = (content: string, labelDirect: Record<string, unknown>, parents: unknown[]) => {
+        const ver = String(oid())
+        const parts = [{ type: 'text', content }]
+        return { content, parts, labelVer: ver, provenance: { v: 5, ver, contentHash: labelContentHash(content, parts), direct: labelDirect, parents, complete: true, tagset: 1, pub: false } }
+      }
+      store.addMessage(source, { messageType: 'user_query', content: 'What does R say?', authorUserId: dana })
+      const danas = labelled('R says revenue grew.', direct(['rec-R']), [])
+      const shared = store.addMessage(source, { messageType: 'bot_response', requestedBy: dana, ...danas, consent: { by: dana, ver: danas.labelVer, scope: 'everyone' } } as never)
+      store.addMessage(source, { messageType: 'user_query', content: 'Summarise that for the team.', authorUserId: bob })
+      const bobs = store.addMessage(source, {
+        messageType: 'bot_response',
+        requestedBy: bob,
+        ...labelled('Revenue grew.', direct([]), [{ id: String(shared._id), ver: danas.labelVer, mode: 'text' }]),
+      } as never)
+
+      const result = await copySessionUpToMessage(source, String(bobs._id), String(bob), String(orgId), { sessionType: 'chat' })
+
+      // The forker's own question is copied; the other person's goes only with its answer, which stays behind.
+      const copied = store.messagesOf(result.conversation._id)
+      expect(copied.map((m) => m.messageType)).to.deep.equal(['user_query'])
+      expect(result.messageCount).to.equal(1)
+    })
+
+    it('decided by the closures the row writer kept: a new process forks from them and leaves the same answers behind', async () => {
+      const rows = new Map<string, Row>()
+      const kept = memoryClosureStore(rows)
+      // Bob opens no record, so Dana's answer reaches him only through her share with the room.
+      const deps = {
+        labelRule: async () => true,
+        readable: async (_who: unknown, ids: readonly string[]) => ({ readable: new Set<string>(), asked: new Set(ids), deleted: new Set<string>(), failed: false, validUntil: Date.now() + 30_000 }),
+        closures: kept,
+      }
+      configureVisibility(deps)
+      const store = new InMemoryChatStore()
+      store.install()
+      const orgId = oid()
+      const dana = oid()
+      const bob = oid()
+      const source = store.addSession({ orgId, userId: dana, initiator: dana, title: 'Room', sessionType: 'chat', isShared: true })
+      const direct = (records: string[]) => ({ records, vrids: [], nodes: [], saVrids: [], personal: [], agents: [], chat: [], projects: [], marks: [] })
+      const labelled = (content: string, labelDirect: Record<string, unknown>, parents: unknown[]) => {
+        const ver = String(oid())
+        const parts = [{ type: 'text', content }]
+        return { content, parts, labelVer: ver, provenance: { v: 5, ver, contentHash: labelContentHash(content, parts), direct: labelDirect, parents, complete: true, tagset: 1, pub: false } }
+      }
+      store.addMessage(source, { messageType: 'user_query', content: 'What does R say?', authorUserId: dana })
+      const danas = labelled('R says revenue grew.', direct(['rec-R']), [])
+      const shared = store.addMessage(source, { messageType: 'bot_response', requestedBy: dana, ...danas, consent: { by: dana, ver: danas.labelVer, scope: 'everyone' } } as never)
+      store.addMessage(source, { messageType: 'user_query', content: 'Summarise that for the team.', authorUserId: bob })
+      const bobs = store.addMessage(source, {
+        messageType: 'bot_response',
+        requestedBy: bob,
+        ...labelled('Revenue grew.', direct([]), [{ id: String(shared._id), ver: danas.labelVer, mode: 'text' }]),
+      } as never)
+      for (const m of store.messagesOf(source._id)) rows.set(String(m._id), m as unknown as Row)
+      // As the row writer keeps them: Bob's closure holds Dana's answer as a share to check.
+      await rememberAnswerClosures(String(orgId), [shared, bobs] as unknown as ReaderRow[])
+      expect(kept.counts.kept).to.equal(2)
+      resetVisibility()
+      configureVisibility(deps)
+      const gets = kept.counts.gets
+
+      const result = await copySessionUpToMessage(source, String(bobs._id), String(bob), String(orgId), { sessionType: 'chat' })
+
+      expect(store.messagesOf(result.conversation._id).map((m) => m.messageType)).to.deep.equal(['user_query'])
+      expect(kept.counts.gets, 'the fork read the kept closures').to.be.greaterThan(gets)
+      expect(kept.counts.kept, 'and made none again').to.equal(2)
+    })
+  })
+
+  describe('an answer about a file uploaded to the chat is copied only if the fork can show it to the forker', () => {
+    afterEach(() => resetVisibility())
+
+    // Bob's answer read the file he uploaded to the room, so its label names the room. In a fork the room is
+    // another chat: the fork shows the answer only to someone who may read the room.
+    const world = (mayRead: (userId: string, chatId: string) => boolean | undefined) => {
+      const asked: string[] = []
+      configureVisibility({
+        labelRule: async () => true,
+        readable: async (_who, ids) => ({ readable: new Set<string>(ids), asked: new Set(ids), deleted: new Set<string>(), failed: false, validUntil: Date.now() + 30_000 }),
+        canReadConversation: async (who, chatId) => {
+          asked.push(`${who.userId}:${chatId}`)
+          return mayRead(who.userId, chatId)
+        },
+      })
+      const store = new InMemoryChatStore()
+      store.install()
+      const orgId = oid()
+      const dana = oid()
+      const bob = oid()
+      const room = store.addSession({ orgId, userId: dana, initiator: dana, title: 'Room', sessionType: 'chat', isShared: true, sharedWith: [{ userId: bob, accessLevel: 'write' }] })
+      store.addMessage(room, { messageType: 'user_query', content: 'What does my file say?', authorUserId: bob })
+      const content = 'The file says the launch is in May.'
+      const parts = [{ type: 'text', content }]
+      const ver = String(oid())
+      const direct = { records: [], vrids: [], nodes: [], saVrids: [], personal: [], agents: [], chat: [{ conversationId: String(room._id), recordId: 'rec-upload' }], projects: [], marks: [] }
+      const answer = store.addMessage(room, {
+        messageType: 'bot_response',
+        requestedBy: bob,
+        content,
+        parts,
+        labelVer: ver,
+        provenance: { v: 5, ver, contentHash: labelContentHash(content, parts), direct, parents: [], complete: true, tagset: 1, pub: false },
+      } as never)
+      const fork = async () => {
+        const result = await copySessionUpToMessage(room, String(answer._id), String(dana), String(orgId), { sessionType: 'chat' })
+        const rows = store.messagesOf(result.conversation._id) as unknown as ReaderRow[]
+        const verdicts = await visibleRows({ userId: String(dana), orgId: String(orgId), member: true }, store.session(result.conversation._id) as never, rows, { member: true })
+        return { rows, shown: rows.map((r) => verdicts.get(String(r._id))?.verdict) }
+      }
+      return { fork, asked, dana: String(dana), room: String(room._id) }
+    }
+
+    it('is copied, and shown in the fork, when the forker may read the chat the file was uploaded to', async () => {
+      const w = world((userId, chatId) => userId === w.dana && chatId === w.room)
+
+      const { rows, shown } = await w.fork()
+
+      expect(rows.map((r) => r.messageType)).to.deep.equal(['user_query', 'bot_response'])
+      expect(shown).to.deep.equal(['visible', 'visible'])
+      expect(w.asked, 'the fork asked as the fork reads it').to.include(`${w.dana}:${w.room}`)
+    })
+
+    it('stays behind when whether the forker may read that chat cannot be said: the fork would only hide it', async () => {
+      const w = world(() => undefined)
+
+      const { rows, shown } = await w.fork()
+
+      // The question is the uploader's, not the forker's: it goes only with its answer.
+      expect(rows.map((r) => r.messageType)).to.deep.equal([])
+      expect(shown).to.deep.equal([])
+    })
+
+    it('stays behind when the forker may not read that chat', async () => {
+      const w = world(() => false)
+
+      const { rows } = await w.fork()
+
+      expect(rows.map((r) => r.messageType)).to.deep.equal([])
+    })
+  })
+
+  describe('the people a turn was filtered to', () => {
+    afterEach(() => resetVisibility())
+    const PEOPLE = [{ roles: ['author'], ids: ['person-1'], labels: ['Priya Shah'] }]
+    const applied = () => ({ people: PEOPLE, apps: [{ id: 'app-1', name: 'Drive', nodeType: 'app', connector: 'DRIVE' }], records: [] })
+
+    const forkOf = async (forker: 'owner' | 'other') => {
+      const store = new InMemoryChatStore()
+      store.install()
+      const orgId = oid()
+      const owner = oid()
+      const other = oid()
+      const source = store.addSession({ orgId, userId: owner, initiator: owner, title: 'Shared', sessionType: 'chat' })
+      // Sent by the owner (no sender stored), as the owner's first question.
+      configureVisibility({
+        labelRule: async () => true,
+        readable: async (_who, ids) => ({ readable: new Set<string>(), asked: new Set(ids), deleted: new Set<string>(), failed: false, validUntil: Date.now() + 30_000 }),
+      })
+      store.addMessage(source, { messageType: 'user_query', content: 'Q', appliedFilters: applied() } as any)
+      // Answered, with an answer the owner shared: a fork leaves out another person's question that has no answer.
+      const content = 'A'
+      const parts = [{ type: 'text', content }]
+      const ver = String(oid())
+      const direct = { records: [], vrids: [], nodes: [], saVrids: [], personal: [], agents: [], chat: [], projects: [], marks: [] }
+      const last = store.addMessage(source, {
+        messageType: 'bot_response', requestedBy: owner, content, parts, labelVer: ver,
+        provenance: { v: 5, ver, contentHash: labelContentHash(content, parts), direct, parents: [], complete: true, tagset: 1, pub: false },
+        consent: { by: owner, ver, scope: 'everyone' },
+      } as never)
+      const result = await copySessionUpToMessage(
+        source as unknown as ChatSessionDto,
+        String(last._id),
+        String(forker === 'owner' ? owner : other),
+        String(orgId),
+        { sessionType: 'chat' },
+      )
+      return store.messagesOf(result.conversation._id)[0] as any
+    }
+
+    it('the asker forks and keeps their people and place chips', async () => {
+      const copy = await forkOf('owner')
+      expect(copy.appliedFilters.people).to.deep.equal(PEOPLE)
+      expect(copy.appliedFilters.apps).to.deep.equal(applied().apps)
+    })
+
+    it('someone who did not ask forks and gets no people, but keeps the place chips', async () => {
+      const copy = await forkOf('other')
+      expect(copy.appliedFilters).to.not.have.property('people')
+      expect(JSON.stringify(copy)).to.not.contain('Priya Shah')
+      expect(copy.appliedFilters.apps).to.deep.equal(applied().apps)
+    })
   })
 
   it('rejects a message that does not belong to the source session', async () => {
@@ -175,8 +530,13 @@ describe('copySessionUpToMessage', () => {
     store.install()
     const { source, rows, owner, orgId } = seed(store, FORK_COPY_BATCH_SIZE + 5)
     ;(ChatSessionMessage.insertMany as unknown as sinon.SinonStub).onSecondCall().rejects(new InternalServerError('disk full'))
-    const deleteMessages = sinon.stub(ChatSessionMessage, 'deleteMany').resolves({} as never)
-    const deleteSession = sinon.stub(ChatSession, 'deleteOne').resolves({} as never)
+    // Discarding the fork also drops its answers' closures, which the in-memory store does not hold.
+    sinon.stub(ChatAnswerClosure, 'deleteMany').resolves({ deletedCount: 0 } as never)
+    // The harness already stubs these writes; read its stubs rather than wrapping them again.
+    const deleteMessages = ChatSessionMessage.deleteMany as unknown as sinon.SinonStub
+    const deleteSession = ChatSession.deleteOne as unknown as sinon.SinonStub
+    deleteMessages.resetHistory()
+    deleteSession.resetHistory()
 
     try {
       await copySessionUpToMessage(source, String(rows[rows.length - 1]!._id), String(owner), String(orgId), {
@@ -198,8 +558,11 @@ describe('copySessionUpToMessage', () => {
     store.install()
     const { source, rows, owner, orgId } = seed(store, 3)
     ;(ChatSessionMessage.insertMany as unknown as sinon.SinonStub).onFirstCall().rejects(new Error('boom'))
-    const deleteMessages = sinon.stub(ChatSessionMessage, 'deleteMany').resolves({} as never)
-    const deleteSession = sinon.stub(ChatSession, 'deleteOne').resolves({} as never)
+    // The harness already stubs these writes; read its stubs rather than wrapping them again.
+    const deleteMessages = ChatSessionMessage.deleteMany as unknown as sinon.SinonStub
+    const deleteSession = ChatSession.deleteOne as unknown as sinon.SinonStub
+    deleteMessages.resetHistory()
+    deleteSession.resetHistory()
 
     try {
       await copySessionUpToMessage(
@@ -208,7 +571,7 @@ describe('copySessionUpToMessage', () => {
         String(owner),
         String(orgId),
         { sessionType: 'chat' },
-        new MongoTx({} as never),
+        fakeReplicaSetSession() as never,
       )
       expect.fail('expected the copy to fail')
     } catch (error) {
@@ -225,7 +588,7 @@ describe('copySessionUpToMessage', () => {
     const { source, rows, owner, orgId } = seed(store, 2, { projectId })
     const target = String(rows[1]!._id)
 
-    const kept = await copySessionUpToMessage(source, target, String(owner), String(orgId), { sessionType: 'chat', projectId })
+    const kept = await copySessionUpToMessage(source, target, String(owner), String(orgId), { sessionType: 'chat', projectId: String(projectId) })
     expect(String(kept.conversation.projectId)).to.equal(String(projectId))
     expect(kept.conversation.projectVisibility).to.equal('private')
 
@@ -386,7 +749,7 @@ describe('copySessionUpToMessage with artifacts', () => {
     const result = await fork(seeded, copyArtifacts)
 
     expect(copyArtifacts.calledOnce).to.equal(true)
-    expect(copyArtifacts.firstCall.args[0]).to.equal(result.conversation._id)
+    expect(copyArtifacts.firstCall.args[0]).to.equal(String(result.conversation._id))
     expect(copyArtifacts.firstCall.args[1]).to.deep.equal([{ artifactId: 'old', upToVersion: 2 }])
 
     const rows = store.messagesOf(result.conversation._id) as any[]
@@ -498,7 +861,7 @@ describe('copySessionUpToMessage with artifacts', () => {
 
     expect(sessionsWhenCopying).to.equal(sessionsBefore)
     expect(copyArtifacts.firstCall.args[0]).to.equal(forkId)
-    expect(result.conversation._id).to.equal(forkId)
+    expect(String(result.conversation._id)).to.equal(forkId)
   })
 
   it('answers 404, and copies nothing, when the fork point is not a message of the chat', async () => {
@@ -521,5 +884,383 @@ describe('stripMessageForCopy', () => {
   it('drops the author stamp and keeps the turn as written', () => {
     const message = { content: 'c', authorUserId: 'b'.repeat(24), tools: [1], reasoning: [1], parts: [1], referenceData: [1] }
     expect(stripMessageForCopy(message)).to.deep.equal({ content: 'c', tools: [1], reasoning: [1], parts: [1], referenceData: [1] })
+  })
+})
+
+const metaOf = (s: { metadata?: unknown }): Record<string, unknown> =>
+  s.metadata instanceof Map ? Object.fromEntries(s.metadata) : (s.metadata as Record<string, unknown>)
+
+describe('fork origin', () => {
+  afterEach(() => {
+    sinon.restore()
+  })
+
+  const seedFork = async (opts: { archive?: boolean } = {}) => {
+    const store = new InMemoryChatStore()
+    store.install()
+    const orgId = oid()
+    const owner = oid()
+    const source = store.addSession({
+      orgId,
+      userId: owner,
+      initiator: owner,
+      title: 'Quarterly numbers',
+      sessionType: 'chat',
+      ...(opts.archive && { isArchived: true }),
+    })
+    store.addMessage(source, { messageType: 'user_query', content: 'What were Q3 sales?' })
+    const mid = store.addMessage(source, { messageType: 'bot_response', content: 'Q3 sales were 4M.' })
+    store.addMessage(source, { messageType: 'user_query', content: 'And Q4?' })
+    // The route passes a plain row whose ids are strings, which the notes keep.
+    const dto = {
+      _id: String(source._id),
+      orgId: String(orgId),
+      userId: String(owner),
+      initiator: String(owner),
+      title: 'Quarterly numbers',
+    } as ChatSessionDto
+    const { conversation } = await copySessionUpToMessage(
+      dto as never,
+      String(mid._id),
+      String(owner),
+      String(orgId),
+      { sessionType: 'chat' },
+    )
+    return { store, orgId, owner, source: dto, mid, fork: conversation }
+  }
+
+  it('records how many messages the fork copied', async () => {
+    const { fork } = await seedFork()
+    expect(metaOf(fork).forkedMessageCount).to.equal(2)
+  })
+
+  it('names the original and the copy of the fork point to the owner', async () => {
+    const { store, owner, source, mid, fork } = await seedFork()
+    const copyOfMid = store.messagesOf(fork._id)[1]!
+
+    // The store hands back the fork as a document, whose ids are ObjectIds; the route reads it as its plain view.
+    const origin = await resolveForkOrigin(fork as never, String(owner))
+
+    expect(origin).to.deep.equal({
+      conversationId: source._id,
+      messageId: String(mid._id),
+      title: 'Quarterly numbers',
+      atMessageId: String(copyOfMid._id),
+    })
+  })
+
+  it('reads the notes whether the store gives a Map or a plain object', async () => {
+    const { owner, source, mid, fork } = await seedFork()
+    const asMap = { ...fork, metadata: new Map(Object.entries(metaOf(fork))) }
+    const asObject = { ...fork, metadata: metaOf(fork) }
+    expect((await resolveForkOrigin(asObject as never, String(owner)))?.conversationId).to.equal(source._id)
+    expect((await resolveForkOrigin(asMap as never, String(owner)))?.conversationId).to.equal(source._id)
+    expect((await resolveForkOrigin(asMap as never, String(owner)))?.messageId).to.equal(String(mid._id))
+  })
+
+  it('has no origin for a chat that is not a fork', async () => {
+    const { owner, source } = await seedFork()
+    expect(await resolveForkOrigin(source, String(owner))).to.equal(undefined)
+  })
+
+  it('has no origin when the notes do not name a message', async () => {
+    const { owner, fork } = await seedFork()
+    const broken = { ...fork, metadata: { forkedFromConversationId: 'x' } }
+    expect(await resolveForkOrigin(broken as never, String(owner))).to.equal(undefined)
+  })
+
+  it('withholds the title from a viewer who does not own the original', async () => {
+    const { source, fork } = await seedFork()
+    const origin = await resolveForkOrigin(fork as never, String(oid()))
+    expect(origin).to.include({ conversationId: source._id, title: null })
+  })
+
+  it('withholds the title once the original is archived', async () => {
+    const { owner, fork } = await seedFork({ archive: true })
+    expect((await resolveForkOrigin(fork as never, String(owner)))?.title).to.equal(null)
+  })
+
+  it('still answers, without the title, when the original no longer exists', async () => {
+    const { store, owner, source, fork } = await seedFork()
+    store.sessions.splice(store.sessions.findIndex((x) => String(x._id) === source._id), 1)
+    expect((await resolveForkOrigin(fork as never, String(owner)))?.title).to.equal(null)
+  })
+
+  it('leaves out the position for a fork made before the count was recorded', async () => {
+    const { owner, fork } = await seedFork()
+    const meta = { ...metaOf(fork) }
+    delete meta.forkedMessageCount
+    // The plain view the conversation read passes.
+    const origin = await resolveForkOrigin({ _id: String(fork._id), orgId: String(fork.orgId), agentKey: fork.agentKey, metadata: meta }, String(owner))
+    expect(origin).to.not.have.property('atMessageId')
+    expect(origin?.title).to.equal('Quarterly numbers')
+  })
+
+  it('does not fail the caller when the lookup breaks', async () => {
+    const { owner, fork } = await seedFork()
+    const repo = { findOwned: sinon.stub().rejects(new Error('db down')) }
+    expect(await resolveForkOrigin(fork as never, String(owner), repo as never)).to.equal(undefined)
+  })
+})
+
+describe('resolveForks', () => {
+  const session = { _id: 'a'.repeat(24), orgId: 'o'.repeat(24) } as ChatSessionDto
+  const fork = (id: string, title: string | undefined, meta: Record<string, unknown>) =>
+    ({ _id: id, title, metadata: meta }) as unknown as ChatSessionDto
+
+  it('names each fork and the message of this chat it was made at', async () => {
+    const listForksOf = sinon.stub().resolves([
+      fork('f1', 'Branch A', { forkedFromMessageId: 'm1' }),
+      fork('f2', undefined, { forkedFromMessageId: 'm2' }),
+    ])
+    const forks = await resolveForks(session, 'u1', { listForksOf } as never)
+    expect(forks).to.deep.equal([
+      { conversationId: 'f1', title: 'Branch A', fromMessageId: 'm1' },
+      { conversationId: 'f2', title: '', fromMessageId: 'm2' },
+    ])
+    expect(listForksOf.firstCall.args).to.deep.equal([
+      { kind: 'chat' },
+      session._id,
+      { orgId: session.orgId, userId: 'u1' },
+    ])
+  })
+
+  it('skips a fork whose notes do not name a message', async () => {
+    const listForksOf = sinon.stub().resolves([fork('f1', 'x', {})])
+    expect(await resolveForks(session, 'u1', { listForksOf } as never)).to.deep.equal([])
+  })
+
+  it('does not fail the caller when the lookup breaks', async () => {
+    const listForksOf = sinon.stub().rejects(new Error('db down'))
+    expect(await resolveForks(session, 'u1', { listForksOf } as never)).to.deep.equal([])
+  })
+})
+
+describe('fork titles', () => {
+  const source = { _id: 'c1', title: 'Refund policy' }
+  const withTitles = (...titles: string[]) =>
+    ({ listForksOf: sinon.stub().resolves(titles.map((title, i) => ({ _id: `f${i}`, title }))) }) as never
+
+  it('numbers the second and later forks of one chat', () => {
+    expect(buildForkTitle('Refund policy', 1)).to.equal('Fork of Refund policy')
+    expect(buildForkTitle('Refund policy', 2)).to.equal('Fork of Refund policy (2)')
+    expect(buildForkTitle('Refund policy', 10)).to.equal('Fork of Refund policy (10)')
+  })
+
+  it('keeps the number when a long title is cut', () => {
+    const titled = buildForkTitle('x'.repeat(300), 3)
+    expect(titled.length).to.equal(FORK_TITLE_MAX_LENGTH)
+    expect(titled.endsWith(' (3)')).to.equal(true)
+  })
+
+  it('leaves the first fork unnumbered', async () => {
+    expect(await forkTitleFor(source, 'u1', 'o1', withTitles())).to.equal('Fork of Refund policy')
+  })
+
+  it('numbers the next fork after the ones that exist', async () => {
+    expect(await forkTitleFor(source, 'u1', 'o1', withTitles('Fork of Refund policy'))).to.equal('Fork of Refund policy (2)')
+    expect(
+      await forkTitleFor(source, 'u1', 'o1', withTitles('Fork of Refund policy', 'Fork of Refund policy (2)')),
+    ).to.equal('Fork of Refund policy (3)')
+  })
+
+  it('reuses a number freed by a deleted fork instead of repeating a live one', async () => {
+    expect(await forkTitleFor(source, 'u1', 'o1', withTitles('Fork of Refund policy (2)'))).to.equal('Fork of Refund policy')
+    expect(
+      await forkTitleFor(source, 'u1', 'o1', withTitles('Fork of Refund policy', 'Fork of Refund policy (3)')),
+    ).to.equal('Fork of Refund policy (2)')
+  })
+
+  it('ignores forks the user renamed', async () => {
+    expect(await forkTitleFor(source, 'u1', 'o1', withTitles('EU only'))).to.equal('Fork of Refund policy')
+  })
+
+  it("asks for the agent scope on an agent chat, and only for the caller's own forks", async () => {
+    const listForksOf = sinon.stub().resolves([])
+    await forkTitleFor({ ...source, agentKey: 'a1' }, 'u1', 'o1', { listForksOf } as never)
+    expect(listForksOf.firstCall.args).to.deep.equal([{ kind: 'agent', agentKey: 'a1' }, 'c1', { orgId: 'o1', userId: 'u1' }])
+  })
+
+  it('still names the fork when the list cannot be read', async () => {
+    const repo = { listForksOf: sinon.stub().rejects(new Error('db down')) } as never
+    expect(await forkTitleFor(source, 'u1', 'o1', repo)).to.equal('Fork of Refund policy')
+  })
+})
+
+describe('replaceTurnWithBranch', () => {
+  const OWNER = 'aaaaaaaaaaaaaaaaaaaaaaaa'
+  const OTHER = 'bbbbbbbbbbbbbbbbbbbbbbbb'
+  const target = { _id: 'cccccccccccccccccccccccc', orgId: 'dddddddddddddddddddddddd', userId: OWNER } as ChatSessionDto
+  const branch = { _id: 'eeeeeeeeeeeeeeeeeeeeeeee', orgId: target.orgId, userId: OWNER } as ChatSessionDto
+  const fakeRepo = (parentRows: Array<Record<string, unknown>>) => {
+    const repo = {
+      listMessages: sinon.stub().callsFake(async (id: string) => (id === target._id ? parentRows.map((dto) => ({ dto })) : [])),
+      deleteMessages: sinon.stub().resolves(),
+      appendMessages: sinon.stub().resolves([]),
+    }
+    return repo
+  }
+
+  it("refuses, and deletes nothing, when a row it would replace is someone else's", async () => {
+    for (const theirs of [
+      { _id: 'q1', messageType: 'user_query', content: 'Bob asks', authorUserId: OTHER },
+      { _id: 'a1', messageType: 'bot_response', content: 'For Bob', requestedBy: OTHER },
+      { _id: 'n1', messageType: 'note', content: 'Bob notes', authorUserId: OTHER },
+    ]) {
+      const repo = fakeRepo([{ _id: 'q0', messageType: 'user_query', content: 'Mine', authorUserId: OWNER }, theirs])
+      const out = await replaceTurnWithBranch(target, branch, 2, undefined, repo as never).then(
+        () => undefined,
+        (e: unknown) => e,
+      )
+      expect(out, theirs.messageType).to.be.instanceOf(ConflictError)
+      expect(repo.deleteMessages.called, theirs.messageType).to.equal(false)
+    }
+  })
+
+  it("replaces rows that are all the owner's, rows from before authors were stored included", async () => {
+    const repo = fakeRepo([
+      { _id: 'q0', messageType: 'user_query', content: 'Mine', authorUserId: OWNER },
+      { _id: 'a0', messageType: 'bot_response', content: 'For me', requestedBy: OWNER },
+      { _id: 'q-legacy', messageType: 'user_query', content: 'Old' },
+      { _id: 'a-legacy', messageType: 'bot_response', content: 'Old answer' },
+    ])
+    await replaceTurnWithBranch(target, branch, 2, undefined, repo as never)
+    expect(repo.deleteMessages.calledOnce).to.equal(true)
+    expect(repo.deleteMessages.firstCall.args[0]).to.deep.equal(['q0', 'a0', 'q-legacy', 'a-legacy'])
+  })
+})
+
+describe('redactMarkedCitationRows: a copy committed after a redaction read the thread', () => {
+  const repoOf = (requested: string[], redact: sinon.SinonStub) => ({
+    listMessages: async () => [
+      { dto: { citations: [{ citationId: 'c1' }], sourcesRead: { recordIds: ['live'] } } },
+      { dto: { citations: [{ citationId: 'c2' }], sourcesRead: { recordIds: ['read-only'] } } },
+      { dto: { content: 'no citations, no reads' } },
+    ],
+    // Neither citation is marked yet: the redaction that was requested has not committed its marks.
+    getCitations: async () => [
+      { _id: 'c1', metadata: { recordId: 'gone' } },
+      { _id: 'c2', metadata: { recordId: 'kept' } },
+    ],
+    listRedactedRecordIds: async (_org: string, ids: string[]) => ids.filter((id) => requested.includes(id)),
+    redactRecordText: redact,
+  }) as never
+
+  it('redacts again every record its rows name that a redaction was requested for, by a linked citation (marked or not) or a read', async () => {
+    const redact = sinon.stub().resolves({ citations: 0, messages: 2 })
+    await redactMarkedCitationRows('s1', 'o1', repoOf(['gone', 'read-only'], redact))
+    expect(redact.calledOnce).to.equal(true)
+    expect(redact.firstCall.args[0]).to.equal('o1')
+    expect([...(redact.firstCall.args[1] as string[])].sort()).to.deep.equal(['gone', 'read-only'])
+  })
+
+  it('redacts nothing when no record its rows name was requested', async () => {
+    const redact = sinon.stub().resolves({ citations: 0, messages: 0 })
+    await redactMarkedCitationRows('s1', 'o1', repoOf([], redact))
+    expect(redact.called).to.equal(false)
+  })
+})
+
+describe("a fork of the forker's own answers built with an agent", () => {
+  afterEach(() => {
+    resetVisibility()
+    sinon.restore()
+  })
+
+  // As a deployment that checks agent use against the request does: a read with no request behind it cannot say.
+  const agentUseByRequest = (usable: boolean) =>
+    configureVisibility({
+      labelRule: async () => true,
+      canUseAgent: async (reader) => (reader.identity === undefined ? undefined : usable),
+    })
+
+  const agentChat = () => {
+    const store = new InMemoryChatStore()
+    store.install()
+    const orgId = oid()
+    const owner = oid()
+    const source = store.addSession({ orgId, userId: owner, initiator: owner, title: 'Agent chat', sessionType: 'agent', agentKey: 'helper' })
+    const content = 'The helper says the launch is on track.'
+    const parts = [{ type: 'text', content }]
+    const ver = String(oid())
+    const direct = { records: [], vrids: [], nodes: [], saVrids: [], personal: [], agents: [{ key: 'helper', kind: 'config' }], chat: [], projects: [], marks: [] }
+    store.addMessage(source, { messageType: 'user_query', content: 'Is the launch on track?', authorUserId: owner })
+    const answer = store.addMessage(source, {
+      messageType: 'bot_response',
+      requestedBy: owner,
+      content,
+      parts,
+      labelVer: ver,
+      provenance: { v: 5, ver, contentHash: labelContentHash(content, parts), direct, parents: [], complete: true, tagset: 1, pub: false },
+    } as never)
+    const identity = { userId: String(owner), orgId: String(orgId), authHeaders: {}, requestKey: {} }
+    return { store, orgId, owner, source, answer, identity }
+  }
+
+  it("copies the answer when the forker's request is passed and they may use the agent", async () => {
+    agentUseByRequest(true)
+    const { store, orgId, owner, source, answer, identity } = agentChat()
+
+    const result = await copySessionUpToMessage(
+      source, String(answer._id), String(owner), String(orgId), { sessionType: 'agent', agentKey: 'helper' },
+      undefined, undefined, {}, identity,
+    )
+
+    expect(result.messageCount).to.equal(2)
+    expect(store.messagesOf(result.conversation._id).map((m) => m.messageType)).to.deep.equal(['user_query', 'bot_response'])
+  })
+
+  it('still leaves the answer behind when the forker may no longer use the agent', async () => {
+    agentUseByRequest(false)
+    const { store, orgId, owner, source, answer, identity } = agentChat()
+
+    const result = await copySessionUpToMessage(
+      source, String(answer._id), String(owner), String(orgId), { sessionType: 'agent', agentKey: 'helper' },
+      undefined, undefined, {}, identity,
+    )
+
+    expect(store.messagesOf(result.conversation._id).map((m) => m.messageType)).to.deep.equal(['user_query'])
+  })
+})
+
+describe('who a copied row is by', () => {
+  afterEach(() => {
+    resetVisibility()
+    sinon.restore()
+  })
+
+  it("the forker's own questions and card answers name them; another person's rows name nobody", async () => {
+    configureVisibility({ labelRule: async () => true })
+    const store = new InMemoryChatStore()
+    store.install()
+    const orgId = oid()
+    const owner = oid()
+    const bob = oid()
+    const source = store.addSession({ orgId, userId: owner, initiator: owner, title: 'Room', sessionType: 'chat', isShared: true, sharedWith: [{ userId: bob, accessLevel: 'write' }] })
+    const labelled = (content: string) => {
+      const ver = String(oid())
+      const parts = [{ type: 'text', content }]
+      const direct = { records: [], vrids: [], nodes: [], saVrids: [], personal: [], agents: [], chat: [], projects: [], marks: [] }
+      return { content, parts, labelVer: ver, provenance: { v: 5, ver, contentHash: labelContentHash(content, parts), direct, parents: [], complete: true, tagset: 1, pub: false } }
+    }
+    store.addMessage(source, { messageType: 'user_query', content: 'Which deck leads?', authorUserId: owner })
+    store.addMessage(source, { messageType: 'tool_call', content: '', requestedBy: owner })
+    // A row with no author stored is the owner's, the forker here.
+    store.addMessage(source, { messageType: 'user_query', content: 'User selections:\n1. "Which deck?" → Board', answersCard: 'card' })
+    store.addMessage(source, { messageType: 'bot_response', requestedBy: owner, ...labelled('The board deck leads.') } as never)
+    store.addMessage(source, { messageType: 'user_query', content: 'And the budget?', authorUserId: bob })
+    const last = store.addMessage(source, { messageType: 'bot_response', requestedBy: bob, ...labelled('The budget is flat.') } as never)
+
+    const result = await copySessionUpToMessage(source, String(last._id), String(owner), String(orgId), { sessionType: 'chat' })
+
+    const copied = store.messagesOf(result.conversation._id) as unknown as Array<Record<string, unknown>>
+    const byContent = new Map(copied.map((m) => [m.content, m]))
+    expect(copied.map((m) => m.content)).to.include.members(['And the budget?', 'The budget is flat.'])
+    expect(String(byContent.get('Which deck leads?')?.authorUserId)).to.equal(String(owner))
+    expect(String(byContent.get('User selections:\n1. "Which deck?" → Board')?.authorUserId)).to.equal(String(owner))
+    // An answer is by whoever asked for it, as before.
+    expect(byContent.get('The board deck leads.')).to.not.have.property('authorUserId')
+    expect(String(byContent.get('The board deck leads.')?.requestedBy)).to.equal(String(owner))
+    expect(byContent.get('And the budget?')).to.not.have.property('authorUserId')
   })
 })

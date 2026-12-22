@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import asyncio
 import logging
 import types
 from dataclasses import dataclass, field
@@ -10,12 +11,14 @@ from unittest.mock import MagicMock
 
 import pytest
 
+from app import platform_events
 from app.config.constants.arangodb import CollectionNames
 from app.core import org_context
 from app.modules.artifacts import retention as retention_module
 from app.modules.artifacts.retention import RetentionReport, RevisionRetentionSweep
 from app.modules.artifacts.store import ARTIFACT_ROUTES, ArtifactRoutesUnavailable
 from app.services.graph_db.common.record_visibility import RecordVisibility
+from tests.support.platform_event_capture import replace_event_listener
 
 if TYPE_CHECKING:
     from collections.abc import Iterator
@@ -156,6 +159,18 @@ class FakeStore:
         self.deleted.append(document_id)
         return 1
 
+    def add_set(self, vrid: str, rev: str, write: str | None, created_at: int = OLD) -> str:
+        """One stored write's set of *rev* (``write`` None: a set from before writes had their own)."""
+        document_id = f"{vrid}@{rev}" + (f"#{write}" if write else "")
+        entry: dict[str, Any] = {"documentId": document_id, "rev": rev, "deleteFence": True, "createdAt": created_at}
+        if write:
+            entry["writeId"] = write
+        self.revisions.setdefault(vrid, []).append(entry)
+        return document_id
+
+    def left_sets(self, vrid: str) -> set[str]:
+        return {r["documentId"] for r in self.revisions.get(vrid, []) if r["documentId"] not in self.deleted}
+
     def left(self, vrid: str) -> set[str]:
         return {r["rev"] for r in self.revisions.get(vrid, []) if r["documentId"] not in self.deleted}
 
@@ -199,6 +214,45 @@ def _sweep(graph: FakeGraph, store: FakeStore, **kwargs: object) -> RevisionRete
 def _revs(store: FakeStore, vrid: str, *revs: str, created_at: int | None = OLD) -> None:
     for rev in revs:
         store.add(vrid, rev, created_at)
+
+
+async def test_keeps_the_named_set_and_the_newest_set_of_each_kept_revision_and_retires_the_rest() -> None:
+    """Every stored write of a revision has a set of its own: a superseded or failed write's set of the current
+    revision goes like any other, an older set of the revision's from before writes had their own too."""
+    graph, store = FakeGraph(), FakeStore()
+    graph.map("v", "r3", "r2")
+    graph.records.append(("v", "r3", False))
+    legacy = store.add_set("v", "r3", None, OLD - 3 * HOUR)
+    superseded = store.add_set("v", "r3", "a", OLD - 2 * HOUR)
+    named = store.add_set("v", "r3", "b", OLD - HOUR)
+    failed_newest = store.add_set("v", "r3", "c", OLD)
+    previous_old = store.add_set("v", "r2", "x", OLD - HOUR)
+    previous_newest = store.add_set("v", "r2", "y", OLD)
+    unheld = store.add_set("v", "r1", "z", OLD)
+    graph.mappings["v"]["manifestDocId"] = named
+
+    _, report = await _sweep(graph, store).run_page(None)
+
+    assert store.left_sets("v") == {named, failed_newest, previous_newest}
+    assert set(store.deleted) == {legacy, superseded, previous_old, unheld}
+    assert (report.revisions_deleted, report.revisions_kept) == (4, 3)
+
+
+async def test_the_named_set_is_read_again_under_the_leases() -> None:
+    """The pointer moved to an older set of the revision after the listing: that set is kept."""
+    graph, store = FakeGraph(), FakeStore()
+    graph.map("v", "r3")
+    graph.records.append(("v", "r3", False))
+    older = store.add_set("v", "r3", "a", OLD - HOUR)
+    newest = store.add_set("v", "r3", "b", OLD)
+
+    def moved() -> None:
+        graph.mappings["v"]["manifestDocId"] = older
+
+    graph.after_page_read = moved
+    await _sweep(graph, store).run_page(None)
+
+    assert store.left_sets("v") == {older, newest} and store.deleted == []
 
 
 async def test_never_deletes_the_current_or_previous_revision() -> None:
@@ -277,7 +331,7 @@ async def test_a_revision_storage_saw_written_again_is_kept_as_changed(monkeypat
     _revs(store, "v", "r1", "r0")
     store.rewritten.add("v@r1")
     counted: list[tuple[str, str, int]] = []
-    monkeypatch.setattr(retention_module, "record_retention", lambda k, o, n=1: counted.append((k, o, n)))
+    replace_event_listener(monkeypatch, "record.retention.swept", lambda k, o, n=1: counted.append((k, o, n)), "kind", "outcome", "count")
 
     _, report = await _sweep(graph, store).run_page(None)
 
@@ -577,7 +631,7 @@ async def test_a_revision_already_gone_is_kept_not_deleted(monkeypatch: pytest.M
     _revs(store, "v", "r1", "r0")
     store.gone.add("v@r1")
     counted: list[tuple[str, str, int]] = []
-    monkeypatch.setattr(retention_module, "record_retention", lambda k, o, n=1: counted.append((k, o, n)))
+    replace_event_listener(monkeypatch, "record.retention.swept", lambda k, o, n=1: counted.append((k, o, n)), "kind", "outcome", "count")
 
     _, report = await _sweep(graph, store).run_page(None)
 
@@ -643,6 +697,35 @@ async def test_failures_in_a_row_end_the_page_and_the_walk_resumes_after_them() 
     assert store.deleted == ["a@r1"] and store.list_calls == 4
 
 
+async def test_a_slot_freed_by_a_failure_starts_nothing_until_the_vrids_in_flight_answer() -> None:
+    """Hung storage fails the listings in flight one answer at a time. A vrid started on the slot the first failure
+    freed would wait out a whole listing timeout too; the page must end on the failures it already has."""
+    graph, store = FakeGraph(), FakeStore()
+    for vrid in "abcdef":
+        graph.map(vrid, "r3", "r2")
+        _revs(store, vrid, "r1")
+    answer = {vrid: asyncio.Event() for vrid in "abcdef"}
+    listed: list[str] = []
+
+    async def hung(org_id: str, vrid: str, *, timeout_seconds: float | None = None) -> list[dict[str, Any]]:
+        listed.append(vrid)
+        await answer[vrid].wait()
+        raise TimeoutError("storage did not answer")
+
+    store.list_revisions = hung  # type: ignore[method-assign]
+    page = asyncio.ensure_future(_sweep(graph, store, concurrency=3).run_page(None))
+    for vrid in "abc":
+        answer[vrid].set()
+        for _ in range(50):  # loop turns, not time: room for a freed slot to start another vrid
+            await asyncio.sleep(0)
+    for event in answer.values():
+        event.set()
+    key, report = await page
+
+    assert listed == ["a", "b", "c"]
+    assert report.cut_short and report.failed == 3 and key == "c"
+
+
 async def test_a_failure_between_successes_is_passed_over_when_the_page_is_cut_short(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
@@ -671,7 +754,7 @@ async def test_storage_that_does_not_report_the_delete_fence_is_never_sent_a_del
     for entry in store.revisions["v"]:
         del entry["deleteFence"]
     counted: list[tuple[str, str, int]] = []
-    monkeypatch.setattr(retention_module, "record_retention", lambda k, o, n=1: counted.append((k, o, n)))
+    replace_event_listener(monkeypatch, "record.retention.swept", lambda k, o, n=1: counted.append((k, o, n)), "kind", "outcome", "count")
 
     _, report = await _sweep(graph, store).run_page(None)
 
@@ -732,13 +815,12 @@ def test_metrics_count_by_kind_and_outcome(monkeypatch: pytest.MonkeyPatch) -> N
         def inc(self, *labels: str, value: float = 1.0) -> None:
             seen.append((*labels, value))  # type: ignore[arg-type]
 
-    from app.telemetry.modules import record_storage_metrics
+    from app.plugins.telemetry.modules import record_storage_metrics
 
     monkeypatch.setattr(record_storage_metrics, "RETENTION", Counter())
-    record_storage_metrics.record_retention("stage_state", "deleted", 3)
-    record_storage_metrics.record_retention("revision", "kept", 0)
+    platform_events.emit("record.retention.swept", kind="stage_state", outcome="deleted", count=3)
+    platform_events.emit("record.retention.swept", kind="revision", outcome="kept", count=0)
     assert seen == [("stage_state", "deleted", 3.0)]
-    assert retention_module.record_retention is record_storage_metrics.record_retention
 
 
 async def test_a_lease_that_lapsed_during_the_last_delete_is_reported(caplog: pytest.LogCaptureFixture) -> None:
@@ -776,7 +858,7 @@ async def test_a_delete_storage_answers_lost_is_counted_failed_not_kept(
 
         store.delete_revision = delete_via_real_client  # type: ignore[method-assign]
         counted: list[tuple[str, str, int]] = []
-        monkeypatch.setattr(retention_module, "record_retention", lambda k, o, n=1: counted.append((k, o, n)))
+        replace_event_listener(monkeypatch, "record.retention.swept", lambda k, o, n=1: counted.append((k, o, n)), "kind", "outcome", "count")
 
         _, report = await _sweep(graph, store).run_page(None)
     finally:

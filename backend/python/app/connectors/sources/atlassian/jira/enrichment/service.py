@@ -6,13 +6,15 @@ from typing import TYPE_CHECKING, Any
 
 from app.config.configuration_service import ConfigurationService
 from app.config.constants.arangodb import Connectors
-from app.connectors.sources.atlassian.jira.enrichment.field_discovery import discover_custom_field_ids
-from app.connectors.sources.atlassian.jira.enrichment.record_identifiers import (
-    is_jira_connector,
+from app.connectors.sources.atlassian.jira.enrichment.field_discovery import (
+    discover_custom_field_ids,
 )
 from app.connectors.sources.atlassian.jira.enrichment.issue_fetcher import (
     batch_fetch_issues,
     resolve_is_cloud_api,
+)
+from app.connectors.sources.atlassian.jira.enrichment.record_identifiers import (
+    is_jira_connector,
 )
 from app.connectors.sources.atlassian.jira.enrichment.value_formatter import (
     enrich_from_issue,
@@ -23,6 +25,7 @@ from app.connectors.sources.atlassian.jira.enrichment.value_formatter import (
 from app.models.entities import RecordType, TicketRecord
 from app.sources.client.jira.jira import JiraClient, JiraConfigUnavailableError
 from app.sources.external.jira.jira import JiraDataSource
+from app.utils.encryption.encryption_service import SecretUnavailable
 from app.utils.logger import create_logger
 
 if TYPE_CHECKING:
@@ -64,6 +67,8 @@ async def _sync_oauth_token_if_needed(
             return
         if inner.get_token() != fresh_token:
             inner.set_token(fresh_token)
+    except SecretUnavailable:
+        raise
     except Exception as exc:
         logger.warning(
             "Could not sync OAuth token for connector %s: %s",
@@ -76,6 +81,7 @@ async def _get_data_source(
     config_service: ConfigurationService,
     connector_id: str,
     connector_name: Connectors | str | None = None,
+    public_only_for: Callable[[str], Awaitable[bool]] | None = None,
 ) -> JiraDataSource | None:
     if connector_id in _data_sources:
         ds = _data_sources[connector_id]
@@ -85,10 +91,14 @@ async def _get_data_source(
     if _unavailable_until.get(connector_id, 0.0) > time.monotonic():
         return None
     try:
+        # A personal connector's address is its owner's, so it is public-only here as in the connector.
+        # Without a way to ask, the strict rule applies.
+        public_only = True if public_only_for is None else await public_only_for(connector_id)
         jira_client = await JiraClient.build_from_services(
             logger,
             config_service,
             connector_instance_id=connector_id,
+            public_only=public_only,
         )
     except JiraConfigUnavailableError as exc:
         # The config store did not answer; that can pass by the next answer.
@@ -121,6 +131,8 @@ async def _get_data_source(
         _is_cloud[connector_id] = resolve_is_cloud_api(connector_name, str(base_url))
         _unavailable_until.pop(connector_id, None)
         return ds
+    except SecretUnavailable:
+        raise
     except Exception as exc:
         logger.warning("Failed to set up the Jira client for connector %s: %s", connector_id, exc)
         return None
@@ -131,9 +143,10 @@ async def _discover_custom_fields(
     connector_id: str,
     connector_name: Connectors | str | None,
     ds: JiraDataSource | None = None,
+    public_only_for: Callable[[str], Awaitable[bool]] | None = None,
 ) -> dict[str, str]:
     if ds is None:
-        ds = await _get_data_source(config_service, connector_id, connector_name)
+        ds = await _get_data_source(config_service, connector_id, connector_name, public_only_for)
     if not ds:
         return {}
     return await discover_custom_field_ids(
@@ -148,6 +161,7 @@ async def enrich_ticket_llm_context(
     ticket: TicketRecord,
     config_service: ConfigurationService,
     readable_issue_ids: Callable[[str, set[str]], Awaitable[set[str]]] | None = None,
+    public_only_for: Callable[[str], Awaitable[bool]] | None = None,
 ) -> str:
     """Fetch curated live Jira fields and merge into ticket LLM context.
 
@@ -170,13 +184,13 @@ async def enrich_ticket_llm_context(
     # Any failure from here returns the redacted context, never the caller's unredacted one.
     try:
         connector_id = str(ticket.connector_id)
-        ds = await _get_data_source(config_service, connector_id, ticket.connector_name)
+        ds = await _get_data_source(config_service, connector_id, ticket.connector_name, public_only_for)
         if not ds:
             return base_context
 
         is_cloud = _is_cloud.get(connector_id, resolve_is_cloud_api(ticket.connector_name))
         custom_ids = await _discover_custom_fields(
-            config_service, connector_id, ticket.connector_name, ds=ds,
+            config_service, connector_id, ticket.connector_name, ds=ds, public_only_for=public_only_for,
         )
         issues_map = await batch_fetch_issues(
             ds,

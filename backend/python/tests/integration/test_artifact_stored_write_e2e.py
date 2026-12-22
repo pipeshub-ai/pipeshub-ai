@@ -48,6 +48,7 @@ from tests.integration.stored_write_world import (
     _rev,
     logger,
 )
+from tests.support.platform_event_capture import replace_event_listener
 
 STORAGE_URL = os.environ.get("ARTIFACTS_IT_STORAGE_URL", "")
 STORAGE_TYPE = os.environ.get("ARTIFACTS_IT_STORAGE_TYPE", "local")
@@ -643,7 +644,7 @@ async def test_retire_route_missing_is_remembered_and_the_switch_goes_on(
     blob_module._RETIRE_ROUTE["down_until"] = 0.0
     world.proxy.refuse.append(RETIRE)
     seen: list[str] = []
-    monkeypatch.setattr(blob_module, "record_retire_mark", seen.append)
+    replace_event_listener(monkeypatch, "record.retire_mark.set", seen.append, "outcome")
 
     # A 500 from the route is a failed mark; the switch goes on.
     await world.index(world.record(vrid, B), _rev(B))
@@ -821,7 +822,7 @@ async def test_readers_fall_back_while_an_older_member_is_live(
     await world.index(world.record(vrid, A), _rev(A))
     now = int(time.time() * 1000)
 
-    entries[:] = [{"checkedAt": now, "untagged": []}]
+    entries[:] = [{"checkedAt": now, "untagged": [], "groupsChecked": ["g"], "groupsExpected": ["g"]}]
     m._READERS.clear()
     world.reads.clear()
     assert await world.read(vrid) == A and world.reads == ["served"]
@@ -834,7 +835,7 @@ async def test_readers_fall_back_while_an_older_member_is_live(
     entries[:] = [{"checkedAt": now, "untagged": ["indexing-old-0"]}]
     m._READERS.clear()
     if ignore:
-        entries[:] = [{"checkedAt": now, "untagged": []}]
+        entries[:] = [{"checkedAt": now, "untagged": [], "groupsChecked": ["g"], "groupsExpected": ["g"]}]
     world.reads.clear()
     served = await world.read(vrid)
     stored_now = await world.stored(vrid)

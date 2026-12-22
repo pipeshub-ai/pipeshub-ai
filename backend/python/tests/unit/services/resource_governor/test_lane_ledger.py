@@ -11,6 +11,7 @@ import signal
 import threading
 import time
 from dataclasses import replace
+from types import SimpleNamespace
 from typing import TYPE_CHECKING
 
 import pytest
@@ -18,6 +19,7 @@ import pytest
 from app.services.resource_governor import lane_ledger
 from app.services.resource_governor.lane_ledger import (
     BLANK,
+    LEDGER_LOCK_BUDGET,
     NO_CAP,
     RECORD_SIZE,
     DomainLedger,
@@ -37,6 +39,13 @@ if TYPE_CHECKING:
 
 GIB = 2**30
 WS = int(0.75 * GIB)
+
+
+def _lock_waits_on(monkeypatch: pytest.MonkeyPatch, clock: FakeClock) -> FakeClock:
+    """The ledger's lock-try loop reads and sleeps on ``clock``: its budget is counted in the sleeps it took, not in
+    how long a loaded host kept this process off the CPU between them."""
+    monkeypatch.setattr(lane_ledger, "time", SimpleNamespace(monotonic=clock, sleep=clock.advance))
+    return clock
 
 
 def record_on_disk(directory: Path) -> LedgerRecord | None:
@@ -100,16 +109,77 @@ class TestInitialisation:
         assert record.reap_request_at > 0
 
     def test_two_initialisers_in_real_processes_keep_one_halving(self, lane_dir: Path) -> None:
-        procs = [start_role("incident", {"dir": str(lane_dir), "lanes": 8}) for _ in range(3)]
+        # The ledger lock is tried for 20 ms by default and an incident that misses it is dropped by design. Three interpreters
+        # starting on a busy host can miss it, so the children wait for the lock as long as it takes: the test is about no
+        # incident being lost when the lock is had, not about how fast the host starts interpreters.
+        procs = [start_role("incident", {"dir": str(lane_dir), "lanes": 8, "lock_budget": 60.0}) for _ in range(3)]
         try:
             for proc in procs:
-                assert proc.wait(timeout=20) == 0
+                assert proc.wait(timeout=120) == 0
         finally:
             reap(*procs)
         record = record_on_disk(lane_dir)
         assert record is not None
         # Three incidents in a row halve three times: 8 -> 4 -> 2 -> 1. None was lost.
         assert record.cap == 1
+
+    def test_an_incident_waits_for_a_lock_that_is_held_past_the_default_budget(self, lane_dir: Path) -> None:
+        """The ledger lock is tried for 20 ms by default and an incident that misses it is not written to the shared ledger. Here the
+        lock is held for far longer than that, so a child that did not wait for it (its ``lock_budget``) would leave the cap at 8."""
+        import fcntl
+
+        ledger_lock = lane_dir / "ledger.lock"
+        lane_dir.mkdir(mode=0o700, parents=True, exist_ok=True)
+        fd = os.open(ledger_lock, os.O_RDWR | os.O_CREAT, 0o600)
+        fcntl.flock(fd, fcntl.LOCK_EX)
+        release = threading.Timer(3.0, lambda: fcntl.flock(fd, fcntl.LOCK_UN))
+        release.start()
+        proc = start_role("incident", {"dir": str(lane_dir), "lanes": 8, "lock_budget": 60.0})
+        try:
+            assert proc.wait(timeout=120) == 0
+        finally:
+            release.cancel()
+            reap(proc)
+            os.close(fd)
+        record = record_on_disk(lane_dir)
+        assert record is not None
+        assert record.cap == 4  # halved once, in the shared ledger
+
+    def test_a_child_role_waits_for_a_held_ledger_lock_without_being_told_to(self, lane_dir: Path) -> None:
+        """The helper's default: a child started by ``start_role`` waits for the ledger lock (the library's own 20 ms budget would
+        drop its incident). The lock is held for 3 s from here; the child is not given a ``lock_budget``."""
+        import fcntl
+
+        lane_dir.mkdir(mode=0o700, parents=True, exist_ok=True)
+        fd = os.open(lane_dir / "ledger.lock", os.O_RDWR | os.O_CREAT, 0o600)
+        fcntl.flock(fd, fcntl.LOCK_EX)
+        release = threading.Timer(3.0, lambda: fcntl.flock(fd, fcntl.LOCK_UN))
+        release.start()
+        proc = start_role("incident", {"dir": str(lane_dir), "lanes": 8})
+        try:
+            assert proc.wait(timeout=120) == 0
+        finally:
+            release.cancel()
+            reap(proc)
+            os.close(fd)
+        record = record_on_disk(lane_dir)
+        assert record is not None
+        assert record.cap == 4
+
+    def test_a_test_can_still_give_a_child_the_short_budget(self, lane_dir: Path) -> None:
+        import fcntl
+
+        lane_dir.mkdir(mode=0o700, parents=True, exist_ok=True)
+        fd = os.open(lane_dir / "ledger.lock", os.O_RDWR | os.O_CREAT, 0o600)
+        fcntl.flock(fd, fcntl.LOCK_EX)
+        proc = start_role("incident", {"dir": str(lane_dir), "lanes": 8, "lock_budget": 0.02})
+        try:
+            assert proc.wait(timeout=120) == 0  # the lock is still held: the incident was dropped, not waited for
+        finally:
+            reap(proc)
+            os.close(fd)
+        record = record_on_disk(lane_dir)
+        assert record is None or record.cap == 8
 
     def test_bad_record_is_reinitialised_only_under_the_lock(
         self, make_budget: Callable[..., LaneBudget], lane_dir: Path
@@ -188,22 +258,21 @@ class TestTornReads:
 
 class TestLockBudget:
     def test_stopped_lock_holder_does_not_block(
-        self, make_budget: Callable[..., LaneBudget], lane_dir: Path
+        self, make_budget: Callable[..., LaneBudget], lane_dir: Path, monkeypatch: pytest.MonkeyPatch
     ) -> None:
         budget = make_budget(8)
         budget.cap()
+        lock_clock = _lock_waits_on(monkeypatch, FakeClock())
         holder = start_role("hold_lock", {"dir": str(lane_dir)})
         try:
             first_line(holder)
             os.kill(holder.pid, signal.SIGSTOP)
             took = []
             for _ in range(7):
-                start = time.perf_counter()
+                start = lock_clock()
                 assert budget.admit_spawn(0) is None
-                took.append(time.perf_counter() - start)
-            took.sort()
-            assert took[len(took) // 2] < 0.025, took
-            assert took[-1] < 0.12, took
+                took.append(lock_clock() - start)
+            assert max(took) < LEDGER_LOCK_BUDGET + 0.005, took
         finally:
             os.kill(holder.pid, signal.SIGCONT)
             reap(holder)
@@ -286,21 +355,27 @@ class TestLockBudget:
             reap(writer)
             budget.close()
 
-    def test_real_stopped_holder_does_degrade_within_2_5_seconds(self, lane_dir: Path) -> None:
+    def test_real_stopped_holder_does_degrade_within_2_5_seconds(
+        self, lane_dir: Path, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
         from app.services.resource_governor.lanes import LaneBudget, plan_lanes
 
-        budget = LaneBudget.open(plan_lanes(cpus=16, heavy=16), lane_dir, memory_reader=Mem(10 * GIB, GIB))
+        clock = _lock_waits_on(monkeypatch, FakeClock())
+        budget = LaneBudget.open(
+            plan_lanes(cpus=16, heavy=16), lane_dir, memory_reader=Mem(10 * GIB, GIB), clock=clock
+        )
         holder = start_role("hold_lock", {"dir": str(lane_dir)})
         try:
             first_line(holder)
             os.kill(holder.pid, signal.SIGSTOP)
-            start = time.monotonic()
-            while time.monotonic() - start < 2.5:
+            start = clock()
+            while clock() - start < 2.5:
                 budget.admit_spawn(0)
                 if budget._ledger.degraded:
                     break
-                time.sleep(0.05)
-            assert 2.0 <= time.monotonic() - start <= 2.5
+                clock.advance(0.05)
+            assert budget._ledger.degraded
+            assert 2.0 <= clock() - start <= 2.5
         finally:
             os.kill(holder.pid, signal.SIGCONT)
             reap(holder)
@@ -929,9 +1004,9 @@ class TestWaiterFields:
         assert budget is not None
         budget.close()
         assert [p.name.split("-")[3] for p in tmp_path.iterdir() if "cpu-lanes" in p.name] == ["v7"]
-        assert lane_ledger.LEDGER_VERSION == 2
+        assert lane_ledger.LEDGER_VERSION == 3
 
-    def test_v2_never_opens_a_v1_directory(self, monkeypatch: pytest.MonkeyPatch, tmp_path: Path) -> None:
+    def test_v3_never_opens_a_v1_directory(self, monkeypatch: pytest.MonkeyPatch, tmp_path: Path) -> None:
         from app.services.resource_governor import lanes
 
         old = tmp_path / "pipeshub-cpu-lanes-v1-64"
@@ -944,4 +1019,4 @@ class TestWaiterFields:
         assert budget is not None
         budget.close()
         assert sorted(p.name for p in old.iterdir()) == ["marker"]  # untouched
-        assert any(p.name.startswith("pipeshub-cpu-lanes-v2-64") for p in tmp_path.iterdir())
+        assert any(p.name.startswith("pipeshub-cpu-lanes-v3-64") for p in tmp_path.iterdir())

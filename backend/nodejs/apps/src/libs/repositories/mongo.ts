@@ -1,13 +1,26 @@
+import {
+  discardAfterCommit,
+  runAfterCommit,
+} from '../utils/transaction-follow-up';
 import mongoose, { ClientSession } from 'mongoose';
+import type { Db, Document } from 'mongodb';
 import { UniqueConstraintError, VersionConflictError } from './errors';
 import {
   FENCE_COLLECTION,
+  FENCE_READ_DEADLINE_MS,
   WRITE_TIMEOUT_MS,
+  deadlineSignal,
   assertMongoWritable,
   mongoFenceArmed,
   mongoFenceInstalled,
 } from './fence';
-import { ServiceUnavailableError } from '../errors/http.errors';
+import {
+  GatewayTimeoutError,
+  InternalServerError,
+  ServiceUnavailableError,
+} from '../errors/http.errors';
+import { withCause } from '../errors/base.error';
+import { currentOrgContext } from '../context/orgContext';
 import type { Tx, UnitOfWork } from './uow';
 
 export class MongoTx implements Tx {
@@ -17,12 +30,35 @@ export class MongoTx implements Tx {
 
 /** The session behind a `Tx`, for Mongo repositories only. Undefined outside a transaction. */
 export const sessionOf = (tx?: Tx): ClientSession | undefined =>
-  // eslint-disable-next-line @typescript-eslint/no-unnecessary-type-assertion
   (tx as MongoTx | undefined)?.session;
+
+/**
+ * The org the call acts for, as PostgreSQL's unit of work takes it (`inUnit`): throws when no org or a system context
+ * is bound. A method that names no org filters by this one, so another org's id matches nothing.
+ */
+export const ambientOrgId = (): string => currentOrgContext().orgId as string;
+
+/** The ambient org, refusing an org the caller names that differs from it, as PostgreSQL's `assertOrg` does. */
+export function ambientOrgAs(orgId?: string): string {
+  const ambient = ambientOrgId();
+  if (orgId !== undefined && orgId !== ambient)
+    throw new InternalServerError(
+      'the organisation of the call differs from the one the unit of work runs as',
+    );
+  return ambient;
+}
+
+/** MaxTimeMSExpired, and WriteConcernTimeout (WriteConcernFailed before MongoDB 8.1). A write concern error carries its code as `.code`. */
+const MONGO_TIMEOUT_CODES: ReadonlySet<number> = new Set([50, 64]);
 
 /**
  * Typed form of a Mongo driver error; anything else is returned unchanged.
  * Only the key names are kept for a duplicate, never the values (they can be emails).
+ *
+ * A timeout (`maxTimeMS`, a write concern wait, a driver-side operation timeout) is a 504, as PostgreSQL's statement timeout is,
+ * so callers retry. Unlike PostgreSQL's, it does not always mean nothing was applied: a write concern error, or a
+ * client-side timeout, can come after the write applied, unconfirmed. So only idempotent or keyed work may be
+ * retried on it.
  */
 export function mapMongoError(error: unknown): unknown {
   const e = error as
@@ -36,6 +72,12 @@ export function mapMongoError(error: unknown): unknown {
   }
   if (e?.name === 'VersionError') {
     return new VersionConflictError('Document was modified concurrently');
+  }
+  if (
+    (typeof e?.code === 'number' && MONGO_TIMEOUT_CODES.has(e.code)) ||
+    e?.name === 'MongoOperationTimeoutError'
+  ) {
+    return withCause(new GatewayTimeoutError('Database timed out'), error);
   }
   return error;
 }
@@ -58,7 +100,9 @@ export async function commitWithin(
   const commit = session.commitTransaction();
   commit.catch(() => undefined);
   const expired = new Promise<'expired'>((resolve) => {
-    timer = setTimeout(() => resolve('expired'), ms);
+    timer = setTimeout(() => {
+      resolve('expired');
+    }, ms);
   });
   try {
     if (
@@ -69,11 +113,15 @@ export async function commitWithin(
   } finally {
     clearTimeout(timer);
   }
+  // `db.command`, not `admin().command`: the driver stops only the former on a signal, and a kill left waiting for a server could
+  // later abort the next user of this session id
   await mongoose.connection.db
-    ?.admin()
-    .command(
-      { killSessions: session.id ? [session.id] : [] },
-      { timeoutMS: WRITE_TIMEOUT_MS },
+    ?.command(
+      {
+        killSessions: session.id ? [session.id] : [],
+        maxTimeMS: WRITE_TIMEOUT_MS,
+      },
+      { signal: deadlineSignal(WRITE_TIMEOUT_MS) },
     )
     .catch(() => undefined);
   throw new ServiceUnavailableError(
@@ -154,10 +202,17 @@ export class MongoUnitOfWork implements UnitOfWork {
       }
       const session = await mongoose.startSession();
       try {
-        const body = (): Promise<T> => fn(new MongoTx(session));
-        if (!mongoFenceArmed() || !mongoFenceInstalled())
-          return await session.withTransaction(body);
-        return await fencedTransaction(session, body, !opts?.readOnly);
+        // Each attempt starts with nothing registered for after the commit; what the committed one registered runs once.
+        const body = (): Promise<T> => {
+          discardAfterCommit(session);
+          return fn(new MongoTx(session));
+        };
+        const out =
+          !mongoFenceArmed() || !mongoFenceInstalled()
+            ? await session.withTransaction(body)
+            : await fencedTransaction(session, body, !opts?.readOnly);
+        await runAfterCommit(session);
+        return out;
       } finally {
         await session.endSession();
       }
@@ -165,6 +220,42 @@ export class MongoUnitOfWork implements UnitOfWork {
       throw mapMongoError(error);
     }
   }
+}
+
+/** A driver or Mongoose failure that may pass by itself, such as an election. */
+export const isTransientMongoError = (error: unknown): boolean =>
+  error instanceof mongoose.mongo.MongoError ||
+  // An operation buffered while the connection is down times out as a plain MongooseError.
+  (error instanceof mongoose.Error && error.name === 'MongooseError');
+
+/** The application's MongoDB database, once connected: for repository code that uses the driver directly. */
+export const mongoDb = (): Db | undefined => mongoose.connection.db;
+
+/**
+ * The default connection for a one-shot operator command, opened on `uri` without building indexes (the migrations own
+ * them): its database, and how to close it.
+ */
+export async function connectMongo(
+  uri: string,
+  dbName: string,
+): Promise<{ db: Db; close: () => Promise<void> }> {
+  await mongoose.connect(uri, { dbName, autoIndex: false });
+  const db = mongoose.connection.db;
+  if (!db) throw new Error('No database connection');
+  return { db, close: () => mongoose.disconnect() };
+}
+
+/** A connection of its own (the default one untouched), for a command that works on one database through the driver. */
+export async function openMongoConnection(
+  uri: string,
+  dbName: string,
+): Promise<{ db: Db; close: () => Promise<void> }> {
+  const connection = await mongoose
+    .createConnection(uri, { dbName })
+    .asPromise();
+  const db = connection.db;
+  if (!db) throw new Error('No database connection');
+  return { db, close: () => connection.close() };
 }
 
 /** Whether a string is a well-formed document id for this store. */
@@ -186,7 +277,11 @@ export async function mongoDrainRequested(): Promise<boolean> {
       ?.collection<{ _id: string; mode?: string }>(FENCE_COLLECTION)
       .findOne(
         { _id: 'fence' },
-        { readPreference: 'primary', timeoutMS: 2_000 },
+        {
+          readPreference: 'primary',
+          maxTimeMS: FENCE_READ_DEADLINE_MS,
+          signal: deadlineSignal(FENCE_READ_DEADLINE_MS),
+        },
       );
     // every mode but `active` refuses the turn: after `draining` the writes are refused too, so a stream would only fail late
     draining = doc?.mode !== undefined && doc.mode !== 'active';
@@ -194,4 +289,15 @@ export async function mongoDrainRequested(): Promise<boolean> {
     draining = false;
   }
   return draining;
+}
+
+/**
+ * The server's `hello` reply (topology, wire version, clock): read-only, so the store fence has nothing to wrap. The one admin
+ * command repository code outside this file sends goes through here, so the write lint can tell it from an unfenced write.
+ */
+export async function mongoHello(
+  db: Db | undefined = mongoose.connection.db,
+): Promise<Document> {
+  if (!db) throw new Error('MongoDB is not connected');
+  return db.admin().command({ hello: 1 });
 }

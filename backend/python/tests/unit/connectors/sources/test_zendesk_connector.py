@@ -20,13 +20,19 @@ from app.config.constants.arangodb import (
     RecordRelations,
 )
 from app.connectors.core.base.connector.connector_service import ConnectorInitError
+from app.connectors.core.base.data_processor.data_source_entities_processor import (
+    SavedRecords,
+)
 from app.connectors.core.registry.filters import (
     FilterCollection,
     IndexingFilterKey,
     SyncFilterKey,
 )
+from app.connectors.core.sync import sync_runner
+from app.connectors.core.sync.full_sync_coverage import FullSyncSeen
 from app.connectors.sources.zendesk.connector import (
     ALL_TICKETS_GROUP_ID,
+    ARTICLE_CONTENT_MODEL,
     ARTICLES_SYNC_POINT_KEY,
     DEFAULT_INCREMENTAL_START_TIME,
     MAX_INLINE_IMAGE_BYTES,
@@ -51,6 +57,7 @@ from app.models.entities import (
     WebpageRecord,
 )
 from app.models.permission import EntityType, Permission, PermissionType
+from app.models.work_state import StateCategory
 from app.services.notification.types import NotificationSeverity, NotificationType
 from tests.support.data_store import runs_in_its_transaction
 
@@ -69,20 +76,28 @@ def mock_data_entities_processor(mock_tx_store):
     proc = MagicMock()
     proc.org_id = "org-zd-1"
     proc.on_new_app_users = AsyncMock()
+    proc.get_app_user_links = AsyncMock(return_value=[])
+    proc.withdraw_app_user_access = AsyncMock()
+    proc.withdraw_reported_unusable = AsyncMock()
+    proc.skips_permission_writes = AsyncMock(return_value=False)
     proc.on_new_record_groups = AsyncMock()
-    proc.on_new_records = AsyncMock()
+    # Saved as sent: the processor returns the records it wrote.
+    proc.on_new_records = AsyncMock(side_effect=_saved_as_sent)
     proc.on_new_user_groups = AsyncMock()
     proc.on_external_app_users = AsyncMock()
     proc.reap_external_app_users = AsyncMock()
     proc.ensure_team_app_edge = AsyncMock()
     proc.on_user_group_deleted = AsyncMock(return_value=True)
-    proc.on_records_deleted_cascade = AsyncMock()
+    proc.note_kept_user_group = AsyncMock()
+    proc.on_records_deleted_cascade = AsyncMock(return_value={"success": True, "deleted_records": [], "failed_records": []})
     proc.on_record_group_deleted = AsyncMock(return_value=True)
     proc.on_updated_record_permissions = AsyncMock()
     proc.reindex_existing_records = AsyncMock()
     proc.get_records_by_parent = AsyncMock(return_value=[])
     proc.get_record_group_by_external_id = AsyncMock(return_value=None)
     proc.get_groups_with_permission_to_node = AsyncMock(return_value=[])
+    proc.clear_projected_properties = AsyncMock(return_value=0)
+    proc.get_user_group_by_external_id = AsyncMock(return_value=None)
 
     async def _get_record_by_external_id(connector_id, external_record_id):
         return await mock_tx_store.get_record_by_external_id(
@@ -475,9 +490,7 @@ class TestTicketToRecord:
         assert record.record_group_type == RecordGroupType.PROJECT
         assert record.mime_type == MimeTypes.BLOCKS.value
         assert record.version == 0
-        assert record.labels == ["hardware"]
         assert record.reporter_email == "req@acme.com"
-        assert record.assignee_email == "agent@acme.com"
         assert permissions
 
     async def test_returns_none_without_id(self, zendesk_connector) -> None:
@@ -571,7 +584,7 @@ class TestTicketToRecord:
         edited = [{"id": 1, "body": "hello again", "attachments": [{"id": 5}]}]
 
         def revision(ticket, ticket_comments):
-            return ZendeskConnector._ticket_content_revision(ticket, ticket_comments)
+            return zendesk_connector._ticket_content_revision(ticket, ticket_comments)
 
         assert revision(base, comments) == revision(renamed, comments)
         assert revision(base, comments) != revision(base, edited)
@@ -609,9 +622,10 @@ class TestTicketToRecord:
         assert record.id == "rec-1"
         assert record.version == 4
 
-    async def test_submitter_drives_the_creator_fields(self, zendesk_connector) -> None:
-        """Zendesk's submitter is the person who opened the ticket, which is not the
-        requester when an agent files it for a customer. Feeds the CREATED_BY edge."""
+    async def test_an_agent_who_filed_the_ticket_for_a_customer_is_not_stored(self, zendesk_connector) -> None:
+        """Zendesk's submitter is not the requester when an agent files the ticket for a
+        customer; the requester reads the ticket and is not shown that agent, so neither
+        the creator fields nor the CREATED_BY edge carry them."""
         zendesk_connector._user_id_to_data = {
             "10": {"email": "customer@acme.com", "name": "Customer"},
             "30": {"email": "agent@acme.com", "name": "Support Agent"},
@@ -626,8 +640,7 @@ class TestTicketToRecord:
             "created_at": "2026-01-01T00:00:00Z",
         })
 
-        assert record.creator_email == "agent@acme.com"
-        assert record.creator_name == "Support Agent"
+        assert (record.creator_email, record.creator_name) == (None, None)
         assert record.reporter_email == "customer@acme.com"
 
     async def test_no_creator_when_submitter_absent(self, zendesk_connector) -> None:
@@ -680,13 +693,13 @@ class TestDeletedTickets:
         existing = MagicMock()
         existing.id = "rec-16"
         mock_tx_store.get_record_by_external_id = AsyncMock(return_value=existing)
-        mock_data_entities_processor.on_records_deleted_cascade = AsyncMock()
+        mock_data_entities_processor.on_records_deleted_cascade = AsyncMock(return_value=_DELETED)
         self._page(zendesk_connector, [{"id": 16, "subject": "Gone", "status": "deleted"}])
 
         await zendesk_connector._sync_tickets()
 
         mock_data_entities_processor.on_records_deleted_cascade.assert_awaited_once_with(
-            ["rec-16"], "zd-conn-1"
+            ["rec-16"], "zd-conn-1", include_trashed_roots=True
         )
         mock_data_entities_processor.on_new_records.assert_not_awaited()
 
@@ -695,7 +708,7 @@ class TestDeletedTickets:
     ) -> None:
         """Never synced, so there is nothing to remove."""
         mock_tx_store.get_record_by_external_id = AsyncMock(return_value=None)
-        mock_data_entities_processor.on_records_deleted_cascade = AsyncMock()
+        mock_data_entities_processor.on_records_deleted_cascade = AsyncMock(return_value=_DELETED)
         self._page(zendesk_connector, [{"id": 99, "status": "deleted"}])
 
         await zendesk_connector._sync_tickets()
@@ -712,7 +725,7 @@ class TestDeletedTickets:
                 existing if external_id == "16" else None
             )
         )
-        mock_data_entities_processor.on_records_deleted_cascade = AsyncMock()
+        mock_data_entities_processor.on_records_deleted_cascade = AsyncMock(return_value=_DELETED)
         self._page(zendesk_connector, [
             {"id": 16, "subject": "Gone", "status": "deleted"},
             {"id": 17, "subject": "Alive", "status": "open", "group_id": 7},
@@ -749,7 +762,7 @@ class TestFilterNarrowing:
         existing = MagicMock()
         existing.id = "rec-99"
         mock_tx_store.get_record_by_external_id = AsyncMock(return_value=existing)
-        mock_data_entities_processor.on_records_deleted_cascade = AsyncMock()
+        mock_data_entities_processor.on_records_deleted_cascade = AsyncMock(return_value=_DELETED)
         self._only_group(zendesk_connector, ["7"])
         TestDeletedTickets._page(zendesk_connector, [
             {"id": 99, "subject": "Excluded group", "group_id": 42, "status": "open"},
@@ -758,7 +771,7 @@ class TestFilterNarrowing:
         await zendesk_connector._sync_tickets()
 
         mock_data_entities_processor.on_records_deleted_cascade.assert_awaited_once_with(
-            ["rec-99"], "zd-conn-1"
+            ["rec-99"], "zd-conn-1", include_trashed_roots=True
         )
         mock_data_entities_processor.on_new_records.assert_not_awaited()
 
@@ -773,7 +786,7 @@ class TestFilterNarrowing:
         attachment.id = "file-1"
         mock_tx_store.get_record_by_external_id = AsyncMock(return_value=existing)
         mock_data_entities_processor.get_records_by_parent = AsyncMock(return_value=[attachment])
-        mock_data_entities_processor.on_records_deleted_cascade = AsyncMock()
+        mock_data_entities_processor.on_records_deleted_cascade = AsyncMock(return_value=_DELETED)
         self._only_group(zendesk_connector, ["7"])
         TestDeletedTickets._page(zendesk_connector, [
             {"id": 99, "subject": "Excluded group", "group_id": 42, "status": "open"},
@@ -785,14 +798,14 @@ class TestFilterNarrowing:
             "zd-conn-1", "99", record_type=RecordType.FILE.value
         )
         mock_data_entities_processor.on_records_deleted_cascade.assert_awaited_once_with(
-            ["rec-99", "file-1"], "zd-conn-1"
+            ["rec-99", "file-1"], "zd-conn-1", include_trashed_roots=True
         )
 
     async def test_ticket_still_in_filter_survives(
         self, zendesk_connector, mock_tx_store, mock_data_entities_processor
     ) -> None:
         mock_tx_store.get_record_by_external_id = AsyncMock(return_value=None)
-        mock_data_entities_processor.on_records_deleted_cascade = AsyncMock()
+        mock_data_entities_processor.on_records_deleted_cascade = AsyncMock(return_value=_DELETED)
         self._only_group(zendesk_connector, ["7"])
         TestDeletedTickets._page(zendesk_connector, [
             {"id": 7, "subject": "Kept", "group_id": 7, "status": "open"},
@@ -810,7 +823,7 @@ class TestFilterNarrowing:
         existing = MagicMock()
         existing.id = "rec-old"
         mock_tx_store.get_record_by_external_id = AsyncMock(return_value=existing)
-        mock_data_entities_processor.on_records_deleted_cascade = AsyncMock()
+        mock_data_entities_processor.on_records_deleted_cascade = AsyncMock(return_value=_DELETED)
         date_filter = MagicMock()
         date_filter.get_value.return_value = (1767312000000, None)
         zendesk_connector.sync_filters = {SyncFilterKey.CREATED: date_filter}
@@ -822,7 +835,7 @@ class TestFilterNarrowing:
         await zendesk_connector._sync_tickets()
 
         mock_data_entities_processor.on_records_deleted_cascade.assert_awaited_once_with(
-            ["rec-old"], "zd-conn-1"
+            ["rec-old"], "zd-conn-1", include_trashed_roots=True
         )
 
     def test_scope_predicate_covers_all_three_reasons(self, zendesk_connector) -> None:
@@ -947,7 +960,7 @@ class TestRestrictedArticleRemoval:
         existing = MagicMock()
         existing.id = "rec-art"
         mock_tx_store.get_record_by_external_id = AsyncMock(return_value=existing)
-        mock_data_entities_processor.on_records_deleted_cascade = AsyncMock()
+        mock_data_entities_processor.on_records_deleted_cascade = AsyncMock(return_value=_DELETED)
         self._page(zendesk_connector, [
             {"id": 55, "title": "Now internal", "section_id": 31, "user_segment_id": 7},
         ])
@@ -955,7 +968,7 @@ class TestRestrictedArticleRemoval:
         await zendesk_connector._sync_help_center_articles()
 
         mock_data_entities_processor.on_records_deleted_cascade.assert_awaited_once_with(
-            ["rec-art"], "zd-conn-1"
+            ["rec-art"], "zd-conn-1", include_trashed_roots=True
         )
 
     async def test_article_unpublished_to_draft_is_removed(
@@ -964,7 +977,7 @@ class TestRestrictedArticleRemoval:
         existing = MagicMock()
         existing.id = "rec-art"
         mock_tx_store.get_record_by_external_id = AsyncMock(return_value=existing)
-        mock_data_entities_processor.on_records_deleted_cascade = AsyncMock()
+        mock_data_entities_processor.on_records_deleted_cascade = AsyncMock(return_value=_DELETED)
         self._page(zendesk_connector, [
             {"id": 55, "title": "Back to draft", "section_id": 31, "draft": True},
         ])
@@ -972,14 +985,14 @@ class TestRestrictedArticleRemoval:
         await zendesk_connector._sync_help_center_articles()
 
         mock_data_entities_processor.on_records_deleted_cascade.assert_awaited_once_with(
-            ["rec-art"], "zd-conn-1"
+            ["rec-art"], "zd-conn-1", include_trashed_roots=True
         )
 
     async def test_published_article_is_left_alone(
         self, zendesk_connector, mock_tx_store, mock_data_entities_processor
     ) -> None:
         mock_tx_store.get_record_by_external_id = AsyncMock(return_value=None)
-        mock_data_entities_processor.on_records_deleted_cascade = AsyncMock()
+        mock_data_entities_processor.on_records_deleted_cascade = AsyncMock(return_value=_DELETED)
         self._page(zendesk_connector, [
             {"id": 55, "title": "Public", "section_id": 31},
         ])
@@ -1066,8 +1079,161 @@ class TestUnknownGroupIsNotInvented:
         assert [p.external_id for p in permissions if p.external_id] == [ALL_TICKETS_GROUP_ID, "group_999"]
 
 
+class TestWhatARequesterReads:
+    """A ticket's requester, CCs and sharing organization get READ on it, so its one stored copy holds only what
+    Zendesk shows them as well as staff: no tags, the custom status's end-user label, no assignee, no submitting
+    agent, and staff named as end users see them."""
+
+    TICKET = {
+        "id": 700, "subject": "Laptop will not boot", "group_id": 7, "status": "open", "custom_status_id": 501,
+        "requester_id": 10, "submitter_id": 30, "assignee_id": 20, "collaborator_ids": [11], "organization_id": 21,
+        "tags": ["vip_customer", "churn_risk"], "created_at": "2026-01-01T00:00:00Z",
+        "updated_at": "2026-01-02T00:00:00Z",
+    }
+    HIDDEN = (
+        "vip_customer", "churn_risk", "Escalated to tier 3", "Agent Smith", "agent.smith@acme.com",
+        "Phone Agent", "phone.agent@acme.com",
+    )
+
+    @pytest.fixture()
+    def connector(self, zendesk_connector):
+        zendesk_connector._user_id_to_data = {
+            "20": {"id": 20, "role": "agent", "email": "agent.smith@acme.com", "name": "Agent Smith"},
+            "30": {"id": 30, "role": "agent", "email": "phone.agent@acme.com", "name": "Phone Agent"},
+        }
+        zendesk_connector._sideloaded_users.update({
+            "10": {"id": 10, "role": "end-user", "email": "requester@customer.example", "name": "Rae Quester"},
+            "11": {"id": 11, "role": "end-user", "email": "cc@customer.example", "name": "Cee Cee"},
+        })
+        zendesk_connector._org_id_to_data = {"21": {"id": 21, "shared_tickets": True}}
+        zendesk_connector._custom_status_labels = {"501": "Being worked on"}
+        return zendesk_connector
+
+    async def test_the_requester_and_cc_are_granted_and_read_nothing_zendesk_hides_from_them(self, connector) -> None:
+        from app.config.constants.arangodb import EntityRelations
+        from app.connectors.core.base.data_processor.record_people import person_links
+        from app.modules.record_metadata.builtin import ticket_metadata
+
+        record, permissions = await connector._ticket_to_record(self.TICKET)
+
+        readers = {p.email for p in permissions if p.entity_type == EntityType.USER}
+        assert readers == {"requester@customer.example", "cc@customer.example"}
+        assert "org_21" in {p.external_id for p in permissions}
+        stored = record.to_arango_record()
+        read_back = TicketRecord.from_arango_record(stored, record.to_arango_base_record())
+        surfaces = {
+            "stored ticket": json.dumps(stored),
+            "model context": read_back.to_llm_context(),
+            "projected values": ticket_metadata(read_back).model_dump_json(),
+        }
+        for surface, text in surfaces.items():
+            for hidden in self.HIDDEN:
+                assert hidden not in text, f"{hidden!r} reaches the requester through the {surface}"
+        assert not read_back.labels
+        assert read_back.source_status == "Being worked on"
+        assert (read_back.assignee, read_back.assignee_email, read_back.assignee_source_id) == (None, None, [])
+        assert (read_back.creator_name, read_back.creator_email) == (None, None)
+        # A link with neither an email nor a source id writes no edge.
+        assert not [
+            link for link in person_links(read_back)
+            if link.edge_type in (EntityRelations.ASSIGNED_TO, EntityRelations.CREATED_BY) and (link.email or link.source_id)
+        ]
+
+    async def test_an_agents_public_comment_names_them_by_their_alias(self, connector) -> None:
+        connector._user_id_to_data["20"]["alias"] = "Sam from Support"
+        comments = [
+            {"id": 1, "public": True, "author_id": 10, "body": "Laptop will not boot"},
+            {"id": 2, "public": True, "author_id": 20, "body": "Try holding the power button"},
+        ]
+        record, _ = await connector._ticket_to_record(self.TICKET, comments=comments)
+        connector._fetch_public_comments = AsyncMock(return_value=comments)
+
+        blocks = (await connector._process_ticket_blockgroups_for_streaming(record)).decode()
+
+        assert "Comment by Sam from Support" in blocks
+        assert "Agent Smith" not in blocks
+
+    COMMENTS = [
+        {"id": 1, "public": True, "author_id": 10, "body": "Laptop will not boot"},
+        {"id": 2, "public": True, "author_id": 20, "body": "Try holding the power button"},
+    ]
+    # What a ticket indexed before aliases were shown was stored with: its headings named the agent.
+    INDEXED_REVISION = ZendeskConnector._content_revision([
+        (comment["id"], comment["body"], []) for comment in COMMENTS
+    ])
+
+    @staticmethod
+    def _saved_over_indexed(record):
+        from app.connectors.core.base.data_processor.data_source_entities_processor import (
+            DataSourceEntitiesProcessor,
+        )
+
+        stored = record.model_copy(update={
+            "external_revision_id": TestWhatARequesterReads.INDEXED_REVISION,
+            "indexing_status": ProgressStatus.COMPLETED.value,
+        })
+        return DataSourceEntitiesProcessor._saved_indexing(record, stored, reindex_restored=False)
+
+    async def test_a_ticket_indexed_under_an_agents_name_is_indexed_again_once_it_shows_their_alias(
+        self, connector
+    ) -> None:
+        """Indexing stored the "Comment by" headings, and the model refresh rewrites a ticket whose source time did not
+        move: only a new revision re-queues the content that still names the agent."""
+        connector._user_id_to_data["20"]["alias"] = "Sam from Support"
+
+        record, _ = await connector._ticket_to_record(self.TICKET, comments=self.COMMENTS)
+        saved = self._saved_over_indexed(record)
+
+        assert record.external_revision_id != self.INDEXED_REVISION
+        assert (saved.keeps, saved.status) == (False, ProgressStatus.NOT_STARTED.value)
+
+    async def test_a_ticket_whose_headings_show_no_alias_keeps_its_index(self, connector) -> None:
+        record, _ = await connector._ticket_to_record(self.TICKET, comments=self.COMMENTS)
+        saved = self._saved_over_indexed(record)
+
+        assert record.external_revision_id == self.INDEXED_REVISION
+        assert (saved.keeps, saved.status) == (True, ProgressStatus.COMPLETED.value)
+
+    async def test_a_ticket_described_by_an_aliased_agent_keeps_its_index(self, connector) -> None:
+        """The first comment is headed "Description", which names nobody, so its author's alias is no content."""
+        connector._user_id_to_data["20"]["alias"] = "Sam from Support"
+        comments = [{**self.COMMENTS[0], "author_id": 20}]
+
+        record, _ = await connector._ticket_to_record(self.TICKET, comments=comments)
+
+        assert record.external_revision_id == ZendeskConnector._content_revision([
+            (comments[0]["id"], comments[0]["body"], []),
+        ])
+
+    async def test_a_requester_who_submitted_is_the_creator_by_name_only(self, connector) -> None:
+        record, _ = await connector._ticket_to_record({**self.TICKET, "submitter_id": 10})
+
+        assert (record.creator_name, record.creator_email) == ("Rae Quester", None)
+
+    async def test_an_agent_with_an_alias_who_files_their_own_ticket_is_named_by_the_alias(self, connector) -> None:
+        """The ticket's CCs and sharing organization read it, and Zendesk shows them the alias."""
+        connector._user_id_to_data["20"]["alias"] = "Sam from Support"
+
+        record, _ = await connector._ticket_to_record({**self.TICKET, "requester_id": 20, "submitter_id": 20})
+
+        assert (record.creator_name, record.reporter_name) == ("Sam from Support", "Sam from Support")
+        assert "Agent Smith" not in json.dumps(record.to_arango_record()) + record.to_llm_context()
+
+    async def test_an_on_hold_ticket_reads_as_open(self, connector) -> None:
+        record, _ = await connector._ticket_to_record({**self.TICKET, "status": "hold", "custom_status_id": None})
+
+        assert record.source_status == "open"
+        assert record.status == Status.OPEN
+        assert "hold" not in record.to_llm_context().lower()
+
+    async def test_the_staff_grant_still_follows_the_assignee(self, connector) -> None:
+        _, permissions = await connector._ticket_to_record(self.TICKET)
+
+        assert "assigned_20" in {p.external_id for p in permissions}
+
+
 class TestTicketStatusAndType:
-    """``status`` is only the category a custom status sits in; the label is what agents see."""
+    """``status`` is only the category a custom status sits in; the label is what end users see."""
 
     async def test_a_custom_status_label_is_the_source_status(self, zendesk_connector) -> None:
         zendesk_connector._custom_status_labels = {"501": "In Progress"}
@@ -1080,13 +1246,41 @@ class TestTicketStatusAndType:
         assert record.source_status == "In Progress"
         assert "(Zendesk: In Progress)" in record.to_llm_context()
 
+    @pytest.mark.parametrize(("status", "category"), [
+        ("new", StateCategory.NOT_STARTED),
+        ("open", StateCategory.IN_PROGRESS),
+        ("pending", StateCategory.IN_PROGRESS),
+        ("hold", StateCategory.IN_PROGRESS),
+        ("solved", StateCategory.DONE),
+        ("closed", StateCategory.DONE),
+    ])
+    async def test_the_status_category_is_the_sources_category(
+        self, zendesk_connector, status: str, category: StateCategory,
+    ) -> None:
+        # A custom status sits in one of these six, so its label never changes the category.
+        zendesk_connector._custom_status_labels = {"501": "Waiting on engineering"}
+
+        record, _ = await zendesk_connector._ticket_to_record({
+            "id": 602, "subject": "Category", "group_id": 7, "status": status, "custom_status_id": 501,
+        })
+
+        assert record.state_category == category
+
     async def test_without_custom_statuses_the_category_is_kept(self, zendesk_connector) -> None:
+        record, _ = await zendesk_connector._ticket_to_record({
+            "id": 601, "subject": "Parked", "group_id": 7, "status": "pending", "custom_status_id": 999,
+        })
+
+        assert record.source_status == "pending"
+
+    async def test_without_custom_statuses_on_hold_is_stored_as_end_users_see_it(self, zendesk_connector) -> None:
+        """Zendesk shows end users an on-hold ticket as open, and its readers include them."""
         record, _ = await zendesk_connector._ticket_to_record({
             "id": 601, "subject": "Parked", "group_id": 7, "status": "hold", "custom_status_id": 999,
         })
 
-        assert record.status == Status.BLOCKED
-        assert record.source_status == "hold"
+        assert (record.status, record.source_status) == (Status.OPEN, "open")
+        assert record.state_category == StateCategory.IN_PROGRESS
 
     @pytest.mark.parametrize("zendesk_type, stored", [
         ("problem", ItemType.PROBLEM),
@@ -1106,7 +1300,8 @@ class TestTicketStatusAndType:
 
     @pytest.mark.parametrize("response, labels", [
         (_make_response(data={"custom_statuses": [
-            {"id": 501, "agent_label": "In Progress"}, {"id": 502, "agent_label": ""},
+            {"id": 501, "agent_label": "Escalated to tier 3", "end_user_label": "In Progress"},
+            {"id": 502, "agent_label": "Waiting on vendor", "end_user_label": ""},
         ]}), {"501": "In Progress"}),
         (_make_response(success=False, status_code=403, error="Forbidden"), {}),
     ])
@@ -1493,6 +1688,50 @@ class TestAllTicketsAccess:
             if group.source_user_group_id == "group_7"
         )
         assert [m.source_user_id for m in support] == ["1"]
+
+    @patch("app.connectors.sources.zendesk.connector.load_connector_filters",
+           new_callable=AsyncMock, return_value=({}, {}))
+    @pytest.mark.parametrize("complete", [True, False])
+    async def test_a_suspended_or_deleted_user_is_not_linked(
+        self, _f, zendesk_connector, mock_data_entities_processor, complete: bool
+    ) -> None:
+        """Neither can sign in; linked, one sharing an active agent's address would take that address. One linked
+        before is withdrawn, as is one the export no longer lists (4: deleted or demoted), unless it was truncated."""
+        from types import SimpleNamespace
+
+        _ready(zendesk_connector)
+        users = {k: _app_user(k, "maya@acme.com") for k in ("1", "2", "3")}
+        mock_data_entities_processor.get_app_user_links = AsyncMock(return_value=[
+            SimpleNamespace(id=f"n-{k}", source_user_id=k, email=None) for k in ("1", "2", "3", "4")
+        ])
+
+        async def _users():
+            zendesk_connector._user_id_to_data = {
+                "1": {"id": 1, "role": "agent", "active": True},
+                "2": {"id": 2, "role": "agent", "active": True, "suspended": True},
+                "3": {"id": 3, "role": "agent", "active": False},
+            }
+            zendesk_connector._user_id_to_app_user = dict(users)
+            return list(users.values()), users, complete
+
+        zendesk_connector._fetch_users = AsyncMock(side_effect=_users)
+        zendesk_connector._fetch_groups = AsyncMock(return_value=([], [], True))
+        zendesk_connector._fetch_organizations = AsyncMock(return_value=([], True))
+        zendesk_connector._sync_tickets = AsyncMock(return_value=0)
+        zendesk_connector._sync_help_center_articles = AsyncMock(return_value=0)
+
+        await zendesk_connector.run_sync()
+
+        linked = mock_data_entities_processor.on_new_app_users.await_args.args[0]
+        assert [u.source_user_id for u in linked] == ["1"]
+        withdraw = mock_data_entities_processor.withdraw_app_user_access
+        if complete:
+            assert sorted(u.source_user_id for u in withdraw.await_args.args[1]) == ["2", "3", "4"]
+        else:
+            # A cut export takes nobody for gone (4 stays), but withdraws whom its pages reported suspended or deleted.
+            withdraw.assert_not_awaited()
+            mock_data_entities_processor.withdraw_reported_unusable.assert_awaited_once_with(
+                zendesk_connector.connector_id, {"2", "3"})
 
     async def test_record_groups_grant_all_tickets_group(self, zendesk_connector) -> None:
         datasource = _ready(zendesk_connector)
@@ -1956,6 +2195,38 @@ class TestIncrementalCursor:
         assert args.args[0] == SYNC_POINT_KEY
         assert args.args[1]["lastEndTime"] == 1767312000
 
+    async def test_a_ticket_export_superseded_midway_is_reported_unread(self, zendesk_connector) -> None:
+        datasource = _ready(zendesk_connector)
+        datasource.incremental_tickets = AsyncMock(side_effect=[
+            _make_response(data={"tickets": [{"id": 1}], "end_of_stream": False, "after_cursor": "c1"}),
+            _make_response(data={"tickets": [{"id": 2}], "end_of_stream": True}),
+        ])
+        _stateful_sync_points(zendesk_connector)
+        zendesk_connector._sync_reset_is_current = AsyncMock(return_value=False)
+        zendesk_connector._process_ticket_batch = AsyncMock(return_value=(1, 0, []))
+
+        synced = await zendesk_connector._sync_tickets()
+
+        assert synced == 1
+        assert zendesk_connector.full_sync_coverage().complete is False
+        assert "tickets" in zendesk_connector._skipped_this_sync
+
+    async def test_a_ticket_export_superseded_after_the_last_page_reads_everything(
+        self, zendesk_connector
+    ) -> None:
+        datasource = _ready(zendesk_connector)
+        datasource.incremental_tickets = AsyncMock(
+            return_value=_make_response(data={"tickets": [{"id": 1}], "end_of_stream": True})
+        )
+        _stateful_sync_points(zendesk_connector)
+        zendesk_connector._sync_reset_is_current = AsyncMock(return_value=False)
+        zendesk_connector._process_ticket_batch = AsyncMock(return_value=(1, 0, []))
+
+        await zendesk_connector._sync_tickets()
+
+        assert zendesk_connector.full_sync_coverage().complete is True
+        assert zendesk_connector._skipped_this_sync == []
+
 
 # ===========================================================================
 # Sideload caching
@@ -2024,7 +2295,7 @@ class TestHelpers:
 
         assert record.indexing_status == "QUEUED"
 
-    def test_group_filter_allows_all_when_unset(self, zendesk_connector) -> None:
+    def test_group_filter_allows_all_mode(self, zendesk_connector) -> None:
         zendesk_connector.sync_filters = None
         assert zendesk_connector._is_group_allowed_by_filter("7") is True
 
@@ -2059,6 +2330,17 @@ def _ticket_folder(external_group_id, name="G"):
         connector_id="zd-conn-1",
         group_type=RecordGroupType.PROJECT,
     )
+
+
+_DELETED = {"success": True, "deleted_records": [], "failed_records": []}
+
+
+def _saved_as_sent(batch, *, report=False, quarantined=(), **_):
+    """What ``on_new_records`` answers when it writes every record but those in ``quarantined``."""
+    saved = [record for record, _ in batch if record.id not in quarantined]
+    if not report:
+        return saved
+    return SavedRecords(saved, [record.id for record, _ in batch if record.id in quarantined])
 
 
 def _ready(connector):
@@ -2181,7 +2463,7 @@ class TestRunSync:
 
     @patch("app.connectors.sources.zendesk.connector.load_connector_filters",
            new_callable=AsyncMock, return_value=({}, {}))
-    async def test_folders_are_written_open_to_their_customer_group(
+    async def test_folders_are_written_with_their_staff_grants_only(
         self, _filters, zendesk_connector, mock_data_entities_processor
     ) -> None:
         _ready(zendesk_connector)
@@ -2191,7 +2473,7 @@ class TestRunSync:
 
         (folder, grants), = mock_data_entities_processor.on_new_record_groups.await_args.args[0]
         assert folder.external_group_id == "group_1"
-        assert [p.external_id for p in grants] == ["customers_group_1"]
+        assert grants == []
 
     @patch("app.connectors.sources.zendesk.connector.load_connector_filters",
            new_callable=AsyncMock, return_value=({}, {}))
@@ -2284,15 +2566,14 @@ class TestRunSync:
 
         await zendesk_connector.run_sync()
 
-        # Only the customer writes may run: a folder's customer group and an
-        # organization hold customers, while group membership and the all-tickets
-        # group need the whole staff list.
+        # Only the customer writes may run: an organization holds customers, while
+        # group membership and the all-tickets group need the whole staff list.
         written_ids = [
             group.source_user_group_id
             for call in mock_data_entities_processor.on_new_user_groups.await_args_list
             for group, _ in call.args[0]
         ]
-        assert written_ids == ["customers_group_1", "org_9"]
+        assert written_ids == ["org_9"]
         # Record groups are unaffected — only membership rebuilds are destructive.
         mock_data_entities_processor.on_new_record_groups.assert_awaited()
 
@@ -3514,6 +3795,22 @@ class TestArticleStreaming:
         with pytest.raises(Exception, match="Failed to fetch Zendesk article"):
             await zendesk_connector._process_article_blockgroups_for_streaming(self._record())
 
+    async def test_raises_when_the_article_comments_cannot_all_be_read(self, zendesk_connector) -> None:
+        """A failed comment list must not stream the body alone as if the article had no comments."""
+        datasource = _ready(zendesk_connector)
+        self._no_attachments(datasource)
+        datasource.show_article = AsyncMock(return_value=_make_response(data={
+            "article": {"id": 55, "title": "T", "body": "<p>Body</p>"}}))
+        walk = zendesk_connector._fetch_paginated_list_checked
+
+        async def checked(api_method, key, **kwargs):
+            return ([], False) if key == "comments" else await walk(api_method, key, **kwargs)
+
+        zendesk_connector._fetch_paginated_list_checked = checked
+
+        with pytest.raises(RuntimeError, match="every comment for Zendesk article 55"):
+            await zendesk_connector._process_article_blockgroups_for_streaming(self._record())
+
     async def test_stream_record_dispatches_webpage(self, zendesk_connector) -> None:
         _ready(zendesk_connector)
         zendesk_connector._process_article_blockgroups_for_streaming = AsyncMock(
@@ -3847,12 +4144,61 @@ class TestArticleSyncPoint:
         datasource = self._one_article(zendesk_connector)
         _stateful_sync_points(
             zendesk_connector,
-            {ARTICLES_SYNC_POINT_KEY: {"lastEndTime": 1700000000}},
+            {ARTICLES_SYNC_POINT_KEY: {"lastEndTime": 1700000000, "articleModel": ARTICLE_CONTENT_MODEL}},
         )
 
         await zendesk_connector._sync_help_center_articles()
 
         assert datasource.incremental_articles.await_args.kwargs["start_time"] == 1700000000
+
+    async def test_articles_an_older_model_indexed_are_read_again_once(self, zendesk_connector) -> None:
+        """Their comment headings were stored naming staff by name; an unchanged article is not in an incremental read."""
+        datasource = self._one_article(zendesk_connector, end_time=1700000500)
+        states = _stateful_sync_points(
+            zendesk_connector, {ARTICLES_SYNC_POINT_KEY: {"lastEndTime": 1700000000}},
+        )
+
+        await zendesk_connector._sync_help_center_articles()
+
+        assert datasource.incremental_articles.await_args.kwargs["start_time"] == DEFAULT_INCREMENTAL_START_TIME
+        assert states[ARTICLES_SYNC_POINT_KEY]["articleModel"] == ARTICLE_CONTENT_MODEL
+
+    async def test_an_article_model_re_read_whose_date_filter_removal_failed_stays_owed(
+        self, zendesk_connector
+    ) -> None:
+        self._one_article(zendesk_connector, end_time=1700000500)
+        states = _stateful_sync_points(
+            zendesk_connector, {ARTICLES_SYNC_POINT_KEY: {"lastEndTime": 1700000000}},
+        )
+        zendesk_connector._remove_records_outside_date_filters = AsyncMock(return_value=None)
+
+        await zendesk_connector._sync_help_center_articles()
+
+        assert states[ARTICLES_SYNC_POINT_KEY]["lastEndTime"] == 1700000000
+        assert "articleModel" not in states[ARTICLES_SYNC_POINT_KEY]
+        assert zendesk_connector.full_sync_coverage().complete is False
+
+    async def test_an_article_indexed_by_an_older_model_is_queued_again(
+        self, zendesk_connector, mock_tx_store
+    ) -> None:
+        from app.connectors.core.base.data_processor.data_source_entities_processor import (
+            DataSourceEntitiesProcessor,
+        )
+
+        article = {"id": 9, "title": "Unchanged", "body": "<p>body</p>", "updated_at": "2026-01-02T00:00:00Z"}
+        stored = MagicMock()
+        stored.id, stored.version, stored.source_updated_at = "rec-2", 2, 1767312000000
+        stored.indexing_status = ProgressStatus.COMPLETED.value
+        mock_tx_store.get_record_by_external_id = AsyncMock(return_value=stored)
+
+        record, _ = await zendesk_connector._article_to_record(article, include_unchanged=True)
+        indexed = record.model_copy(update={
+            "external_revision_id": ZendeskConnector._content_revision("<p>body</p>"),
+            "indexing_status": ProgressStatus.COMPLETED.value,
+        })
+        saved = DataSourceEntitiesProcessor._saved_indexing(record, indexed, reindex_restored=False)
+
+        assert (saved.keeps, saved.status) == (False, ProgressStatus.NOT_STARTED.value)
 
     async def test_articles_use_their_own_key_not_the_ticket_one(self, zendesk_connector) -> None:
         self._one_article(zendesk_connector, end_time=1700000500)
@@ -4595,6 +4941,58 @@ class TestEndUsersComeFromTheTicketPages:
         mock_data_entities_processor.on_new_app_users.assert_not_awaited()
         assert zendesk_connector._user_id_to_data == {}
 
+    @pytest.mark.parametrize("clearing", [True, False])
+    async def test_the_projections_of_rewritten_tickets_are_cleared_after_they_are_stored(
+        self, zendesk_connector, mock_data_entities_processor, clearing
+    ) -> None:
+        order: list[str] = []
+        def store(batch, **kwargs):
+            order.append("stored")
+            return _saved_as_sent(batch, **kwargs)
+
+        mock_data_entities_processor.on_new_records.side_effect = store
+        mock_data_entities_processor.clear_projected_properties.side_effect = lambda ids: order.append("cleared")
+        datasource = self._page(zendesk_connector, [self._ticket()])
+        datasource.list_comments = AsyncMock(return_value=_make_response(data={"comments": []}))
+        zendesk_connector._clear_ticket_projections = clearing
+
+        await zendesk_connector._sync_tickets()
+
+        record, _ = mock_data_entities_processor.on_new_records.await_args.args[0][0]
+        if clearing:
+            mock_data_entities_processor.clear_projected_properties.assert_awaited_once_with([record.id])
+            assert order == ["stored", "cleared"]
+        else:
+            mock_data_entities_processor.clear_projected_properties.assert_not_awaited()
+
+    async def test_a_retried_ticket_has_its_projection_cleared_after_the_model_was_recorded(
+        self, zendesk_connector, mock_data_entities_processor
+    ) -> None:
+        """Set aside during the refresh, it is retried once the new model is recorded, when
+        the refresh no longer clears; its projection still holds the old values."""
+        datasource = _ready(zendesk_connector)
+        datasource.show_ticket = AsyncMock(return_value=_make_response(data={"ticket": self._ticket()}))
+        datasource.list_comments = AsyncMock(return_value=_make_response(data={"comments": []}))
+        zendesk_connector._clear_ticket_projections = False
+
+        assert await zendesk_connector._retry_pending_tickets(["1"]) == set()
+
+        record, _ = mock_data_entities_processor.on_new_records.await_args.args[0][0]
+        mock_data_entities_processor.clear_projected_properties.assert_awaited_once_with([record.id])
+
+    async def test_a_failed_clear_fails_the_page_so_the_refresh_runs_again(
+        self, zendesk_connector, mock_data_entities_processor
+    ) -> None:
+        mock_data_entities_processor.clear_projected_properties.side_effect = RuntimeError("store down")
+        datasource = self._page(zendesk_connector, [self._ticket()])
+        datasource.list_comments = AsyncMock(return_value=_make_response(data={"comments": []}))
+        zendesk_connector._clear_ticket_projections = True
+
+        with pytest.raises(RuntimeError):
+            await zendesk_connector._sync_tickets()
+
+        assert zendesk_connector._ticket_sync_complete is False
+
     async def test_ticket_page_feeds_shared_org_membership(
         self, zendesk_connector, mock_data_entities_processor
     ) -> None:
@@ -4896,7 +5294,7 @@ class TestSetAsideTickets:
         await zendesk_connector._sync_tickets()
 
         mock_data_entities_processor.on_records_deleted_cascade.assert_awaited_once_with(
-            ["rec-1"], "zd-conn-1"
+            ["rec-1"], "zd-conn-1", include_trashed_roots=True
         )
         assert states[SYNC_POINT_KEY]["pendingTicketIds"] == []
 
@@ -5094,18 +5492,9 @@ class TestDeletedTicketGroupFolder:
 
 
 class TestFolderReaders:
-    """Whoever may read a ticket must be able to open its folder too, or browsing lifts
-    the ticket out of it to the app root. Tickets never inherit from their folder, so
-    opening a folder opens none of the tickets in it."""
-
-    @staticmethod
-    async def _folders(connector, processor, *folder_ids):
-        written = await connector._prepare_ticket_folders([
-            (_ticket_folder(folder_id), [connector._all_tickets_permission()])
-            for folder_id in folder_ids
-        ])
-        processor.on_new_user_groups.reset_mock()
-        return written
+    """A ticket folder is a Zendesk agent group, whose name end users are not shown, so only
+    staff read it. A ticket's requester, CCs and sharing organization read the ticket by its
+    own grants; tickets never inherit from their folder."""
 
     @staticmethod
     def _page(connector, *, public_comment=True) -> None:
@@ -5126,153 +5515,75 @@ class TestFolderReaders:
     def _ticket(**overrides):
         return {
             "id": 5, "subject": "Help", "group_id": 7, "requester_id": 900,
-            "collaborator_ids": [901, 1], "updated_at": "2026-01-01T00:00:00Z",
+            "collaborator_ids": [901, 1], "organization_id": 21, "updated_at": "2026-01-01T00:00:00Z",
             **overrides,
         }
 
-    async def test_each_folder_is_open_to_its_customer_group(
+    async def test_each_folder_is_written_with_its_staff_grants_only(
         self, zendesk_connector, mock_data_entities_processor
     ) -> None:
+        """Written as is every sync, so the customer and organization grants older syncs put
+        on a folder are replaced."""
         written = await zendesk_connector._prepare_ticket_folders([
             (_ticket_folder("group_7", "Support"), [zendesk_connector._all_tickets_permission()]),
             (_ticket_folder(UNASSIGNED_GROUP_ID, "Unassigned"), [zendesk_connector._public_groups_permission()]),
         ])
 
         assert [[p.external_id for p in grants] for _, grants in written] == [
-            [ALL_TICKETS_GROUP_ID, "customers_group_7"],
-            ["role_public_groups", f"customers_{UNASSIGNED_GROUP_ID}"],
+            [ALL_TICKETS_GROUP_ID], ["role_public_groups"],
         ]
-        # Before the folders, or their grant is dropped; additive, as earlier syncs'
-        # tickets filled them.
-        created = mock_data_entities_processor.on_new_user_groups.await_args
-        assert [
-            (group.source_user_group_id, group.name, members)
-            for group, members in created.args[0]
-        ] == [
-            ("customers_group_7", "Zendesk: customers of Support", []),
-            (f"customers_{UNASSIGNED_GROUP_ID}", "Zendesk: customers of Unassigned", []),
-        ]
-        assert created.kwargs == {"replace_members": False}
-
-    async def test_organizations_found_on_earlier_syncs_stay_on_the_folder(
-        self, zendesk_connector, mock_data_entities_processor
-    ) -> None:
-        """The write replaces the folder's grants, and only the graph remembers these."""
-        mock_data_entities_processor.get_record_group_by_external_id = AsyncMock(
-            return_value=MagicMock(id="rg-7")
-        )
-        mock_data_entities_processor.get_groups_with_permission_to_node = AsyncMock(
-            return_value=[
-                _user_group(ALL_TICKETS_GROUP_ID),
-                _user_group("customers_group_7"),
-                _user_group("org_22"),
-                _user_group("orgagents_21"),
-                _user_group("org_21"),
-            ]
-        )
-
-        (_, grants), = await self._folders(
-            zendesk_connector, mock_data_entities_processor, "group_7"
-        )
-
-        assert [p.external_id for p in grants] == [
-            ALL_TICKETS_GROUP_ID, "customers_group_7", "org_21", "org_22",
-        ]
-        mock_data_entities_processor.get_groups_with_permission_to_node.assert_awaited_once_with(
-            "rg-7", CollectionNames.RECORD_GROUPS.value, raise_on_error=True
-        )
-
-    async def test_a_new_folder_has_no_organizations_to_keep(
-        self, zendesk_connector, mock_data_entities_processor
-    ) -> None:
-        (_, grants), = await self._folders(
-            zendesk_connector, mock_data_entities_processor, "group_7"
-        )
-
-        assert [p.external_id for p in grants] == [ALL_TICKETS_GROUP_ID, "customers_group_7"]
+        mock_data_entities_processor.on_new_user_groups.assert_not_awaited()
         mock_data_entities_processor.get_groups_with_permission_to_node.assert_not_awaited()
 
-    @pytest.mark.parametrize("group_id, customer_group", [
-        (7, "customers_group_7"),
-        (None, f"customers_{UNASSIGNED_GROUP_ID}"),
+    @pytest.mark.parametrize("stored, stored_groups, removed", [
+        ({"lastEndTime": 100, "grantModel": 2}, True, True),
+        ({"lastEndTime": 100}, True, True),
+        # A reset sync point (an edge rebuild) forgot the model: the groups may still be there.
+        ({}, True, True),
+        # A first sync, or groups already gone: nothing to delete.
+        ({}, False, False),
+        ({"lastEndTime": 100, "grantModel": TICKET_GRANT_MODEL}, True, False),
     ])
-    async def test_the_customers_a_ticket_grants_join_its_folder_group(
-        self, zendesk_connector, mock_data_entities_processor, group_id, customer_group
+    async def test_the_customer_groups_earlier_models_wrote_are_removed_once(
+        self, zendesk_connector, mock_data_entities_processor, stored, stored_groups, removed
     ) -> None:
-        """The requester and the CC'd customer; the CC'd agent is granted as staff."""
-        await self._folders(
-            zendesk_connector, mock_data_entities_processor, "group_7", UNASSIGNED_GROUP_ID
+        """Named after the agent group, with the folder's end users in them; until the model is
+        recorded, so a sync cut short removes them again."""
+        _stateful_sync_points(zendesk_connector, {SYNC_POINT_KEY: stored})
+        mock_data_entities_processor.get_user_group_by_external_id = AsyncMock(
+            side_effect=lambda connector_id, external_id, **_: _user_group(external_id) if stored_groups else None
         )
-        self._page(zendesk_connector)
 
-        await zendesk_connector._process_ticket_batch([self._ticket(group_id=group_id)])
+        await zendesk_connector._prepare_ticket_folders([
+            (_ticket_folder("group_7", "Tier 3 escalations"), [zendesk_connector._all_tickets_permission()]),
+            (_ticket_folder(UNASSIGNED_GROUP_ID, "Unassigned"), [zendesk_connector._public_groups_permission()]),
+        ])
 
-        call = mock_data_entities_processor.on_new_user_groups.await_args
-        assert [
-            (group.source_user_group_id, [member.email for member in members])
-            for group, members in call.args[0]
-        ] == [(customer_group, ["end@customer.com", "cc@customer.com"])]
-        assert call.kwargs == {"replace_members": False}
+        deleted = [c.args for c in mock_data_entities_processor.on_user_group_deleted.await_args_list]
+        assert deleted == (
+            [("customers_group_7", "zd-conn-1"), (f"customers_{UNASSIGNED_GROUP_ID}", "zd-conn-1")] if removed else []
+        )
+        if stored.get("grantModel") != TICKET_GRANT_MODEL:
+            assert all(
+                c.kwargs == {"raise_on_error": True}
+                for c in mock_data_entities_processor.get_user_group_by_external_id.await_args_list
+            )
 
-    async def test_customers_the_ticket_does_not_grant_stay_out(
+    async def test_a_ticket_gives_its_customers_and_organization_the_ticket_and_not_its_folder(
         self, zendesk_connector, mock_data_entities_processor
     ) -> None:
-        """Until a ticket has a public comment Zendesk shows its customers nothing."""
-        await self._folders(zendesk_connector, mock_data_entities_processor, "group_7")
-        self._page(zendesk_connector, public_comment=False)
+        zendesk_connector._org_id_to_data = {"21": {"id": 21, "shared_tickets": True}}
+        await zendesk_connector._prepare_ticket_folders([
+            (_ticket_folder("group_7", "Tier 3 escalations"), [zendesk_connector._all_tickets_permission()]),
+        ])
+        self._page(zendesk_connector)
 
         await zendesk_connector._process_ticket_batch([self._ticket()])
 
-        mock_data_entities_processor.on_new_user_groups.assert_not_awaited()
-
-    async def test_a_ticket_sharing_organization_is_granted_on_the_folder(
-        self, zendesk_connector, mock_data_entities_processor
-    ) -> None:
-        zendesk_connector._org_id_to_data = {"21": {"id": 21, "shared_tickets": True}}
-        await self._folders(zendesk_connector, mock_data_entities_processor, "group_7")
-        self._page(zendesk_connector)
-
-        await zendesk_connector._process_ticket_batch([self._ticket(organization_id=21)])
-
-        (folder, grants), = mock_data_entities_processor.on_new_record_groups.await_args.args[0]
-        assert folder.external_group_id == "group_7"
-        assert [p.external_id for p in grants] == [
-            ALL_TICKETS_GROUP_ID, "customers_group_7", "org_21",
-        ]
-
-    async def test_an_organization_that_does_not_share_is_not_granted(
-        self, zendesk_connector, mock_data_entities_processor
-    ) -> None:
-        """Its group is emptied every sync, so the grant would only cost a lookup."""
-        zendesk_connector._org_id_to_data = {"21": {"id": 21, "shared_tickets": False}}
-        await self._folders(zendesk_connector, mock_data_entities_processor, "group_7")
-        self._page(zendesk_connector)
-
-        await zendesk_connector._process_ticket_batch([self._ticket(organization_id=21)])
-
-        mock_data_entities_processor.on_new_record_groups.assert_not_awaited()
-
-    async def test_the_folder_is_rewritten_only_when_it_gains_an_organization(
-        self, zendesk_connector, mock_data_entities_processor
-    ) -> None:
-        zendesk_connector._org_id_to_data = {"21": {"id": 21, "shared_tickets": True}}
-        await self._folders(zendesk_connector, mock_data_entities_processor, "group_7")
-        self._page(zendesk_connector)
-
-        await zendesk_connector._process_ticket_batch([self._ticket(organization_id=21)])
-        await zendesk_connector._process_ticket_batch([self._ticket(id=6, organization_id=21)])
-
-        mock_data_entities_processor.on_new_record_groups.assert_awaited_once()
-
-    async def test_tickets_outside_the_folders_this_sync_wrote_change_nothing(
-        self, zendesk_connector, mock_data_entities_processor
-    ) -> None:
-        """Their folder was not written, so there is no grant list to extend."""
-        zendesk_connector._org_id_to_data = {"21": {"id": 21, "shared_tickets": True}}
-        self._page(zendesk_connector)
-
-        await zendesk_connector._process_ticket_batch([self._ticket(organization_id=21)])
-
+        (record, grants), = mock_data_entities_processor.on_new_records.await_args.args[0]
+        assert record.inherit_permissions is False
+        assert {p.email for p in grants if p.email} >= {"end@customer.com", "cc@customer.com"}
+        assert "org_21" in {p.external_id for p in grants}
         mock_data_entities_processor.on_new_user_groups.assert_not_awaited()
         mock_data_entities_processor.on_new_record_groups.assert_not_awaited()
 
@@ -5301,8 +5612,44 @@ class TestNarrowedDateFilter:
 
         assert removed == 1
         mock_data_entities_processor.on_records_deleted_cascade.assert_awaited_once_with(
-            ["rec-old"], "zd-conn-1"
+            ["rec-old"], "zd-conn-1", include_trashed_roots=True
         )
+
+    @pytest.mark.parametrize("answer", [
+        pytest.param({"success": False, "reason": "store down"}, id="failed"),
+        pytest.param({"success": True, "failed_records": [{"record_id": "rec-old"}]}, id="partly-failed"),
+    ])
+    async def test_a_failed_removal_is_not_counted_as_done(
+        self, zendesk_connector, mock_tx_store, mock_data_entities_processor, answer
+    ) -> None:
+        """The processor answers a failed delete instead of raising."""
+        self._modified_after(zendesk_connector, 2_000)
+        old = MagicMock(id="rec-old", external_record_id="1",
+                        source_created_at=500, source_updated_at=1_000)
+        mock_tx_store.get_records_by_record_type = AsyncMock(return_value=[old])
+        mock_data_entities_processor.get_records_by_parent = AsyncMock(return_value=[])
+        mock_data_entities_processor.on_records_deleted_cascade = AsyncMock(return_value=answer)
+
+        assert await zendesk_connector._remove_records_outside_date_filters(RecordType.TICKET) is None
+
+    async def test_a_ticket_refresh_whose_date_filter_removal_failed_stays_owed(
+        self, zendesk_connector
+    ) -> None:
+        datasource = _ready(zendesk_connector)
+        datasource.incremental_tickets = AsyncMock(return_value=_make_response(
+            data={"tickets": [], "end_of_stream": True}
+        ))
+        states = _stateful_sync_points(
+            zendesk_connector, {SYNC_POINT_KEY: {"lastEndTime": 100, "grantModel": 2}}
+        )
+        zendesk_connector._refresh_ticket_grants = True
+        zendesk_connector._remove_records_outside_date_filters = AsyncMock(return_value=None)
+
+        await zendesk_connector._sync_tickets()
+
+        assert states[SYNC_POINT_KEY]["grantModel"] == 2
+        assert states[SYNC_POINT_KEY]["lastEndTime"] == 100
+        assert zendesk_connector._ticket_sync_complete is False
 
     async def test_nothing_is_read_without_a_date_filter(
         self, zendesk_connector, mock_tx_store, mock_data_entities_processor
@@ -5333,9 +5680,30 @@ class TestVanishedArticles:
         await zendesk_connector._remove_vanished_articles()
 
         mock_data_entities_processor.on_records_deleted_cascade.assert_awaited_once_with(
-            ["rec-55"], "zd-conn-1"
+            ["rec-55"], "zd-conn-1", include_trashed_roots=True
         )
         assert states["zendesk_article_ids"]["articleIds"] == []
+
+    async def test_an_article_whose_delete_failed_is_looked_at_again(
+        self, zendesk_connector, mock_tx_store, mock_data_entities_processor
+    ) -> None:
+        """The processor answers a failed delete instead of raising; dropped from the list, the article would never be
+        compared again."""
+        datasource = _ready(zendesk_connector)
+        datasource.show_article = AsyncMock(
+            return_value=_make_response(success=False, status_code=404, error="Not Found")
+        )
+        mock_tx_store.get_record_by_external_id = AsyncMock(return_value=MagicMock(id="rec-55"))
+        mock_data_entities_processor.on_records_deleted_cascade = AsyncMock(
+            return_value={"success": False, "reason": "store down"}
+        )
+        states = _stateful_sync_points(zendesk_connector, {
+            "zendesk_article_ids": {"articleIds": ["55"]},
+        })
+
+        await zendesk_connector._remove_vanished_articles()
+
+        assert states["zendesk_article_ids"]["articleIds"] == ["55"]
 
     async def test_article_archived_before_full_sync_is_still_removed(
         self, zendesk_connector, mock_tx_store, mock_data_entities_processor
@@ -5353,7 +5721,7 @@ class TestVanishedArticles:
 
         datasource.show_article.assert_awaited_once()
         mock_data_entities_processor.on_records_deleted_cascade.assert_awaited_once_with(
-            ["rec-55"], "zd-conn-1"
+            ["rec-55"], "zd-conn-1", include_trashed_roots=True
         )
         assert states["zendesk_article_ids"]["articleIds"] == []
 
@@ -5610,6 +5978,7 @@ class TestOrganizationsMissingFromTheExport:
         assert [g.source_user_group_id for g, _ in groups] == ["org_21"]
         assert zendesk_connector._org_id_to_data["21"]["shared_tickets"] is True
         mock_data_entities_processor.on_user_group_deleted.assert_not_awaited()
+        mock_data_entities_processor.note_kept_user_group.assert_not_awaited()
 
     async def test_one_zendesk_no_longer_has_loses_its_groups(
         self, zendesk_connector, mock_tx_store, mock_data_entities_processor
@@ -5624,6 +5993,7 @@ class TestOrganizationsMissingFromTheExport:
 
         deleted = [c.args[0] for c in mock_data_entities_processor.on_user_group_deleted.await_args_list]
         assert deleted == ["org_21", "orgagents_21"]
+        mock_data_entities_processor.note_kept_user_group.assert_not_awaited()
 
     async def test_one_zendesk_does_not_answer_about_is_left_alone(
         self, zendesk_connector, mock_tx_store, mock_data_entities_processor
@@ -5636,6 +6006,47 @@ class TestOrganizationsMissingFromTheExport:
 
         assert await zendesk_connector._add_organizations_missing_from_export([]) == []
         mock_data_entities_processor.on_user_group_deleted.assert_not_awaited()
+        mock_data_entities_processor.note_kept_user_group.assert_awaited_once_with(
+            "zd-conn-1", "org_21"
+        )
+
+    async def test_one_whose_lookup_raises_is_kept(
+        self, zendesk_connector, mock_tx_store, mock_data_entities_processor
+    ) -> None:
+        _ready(zendesk_connector)
+        self._stored(mock_tx_store, "org_21", "orgagents_21")
+        zendesk_connector._call_api_with_retry = AsyncMock(side_effect=RuntimeError("boom"))
+
+        assert await zendesk_connector._add_organizations_missing_from_export([]) == []
+        mock_data_entities_processor.on_user_group_deleted.assert_not_awaited()
+        mock_data_entities_processor.note_kept_user_group.assert_awaited_once_with(
+            "zd-conn-1", "org_21"
+        )
+
+    @pytest.mark.parametrize("unanswered", ["lookup_raises", "unreadable"])
+    async def test_one_whose_group_cannot_be_kept_leaves_the_run_incomplete(
+        self, zendesk_connector, mock_tx_store, mock_data_entities_processor, unanswered
+    ) -> None:
+        """Nothing is unlinked then, and the sync goes on to the next organization."""
+        datasource = _ready(zendesk_connector)
+        self._stored(mock_tx_store, "org_21", "org_22")
+        if unanswered == "lookup_raises":
+            zendesk_connector._call_api_with_retry = AsyncMock(side_effect=RuntimeError("boom"))
+        else:
+            datasource.show_organization = AsyncMock(
+                return_value=_make_response(success=False, status_code=403, error="Forbidden")
+            )
+        mock_data_entities_processor.note_kept_user_group = AsyncMock(
+            side_effect=RuntimeError("store unavailable")
+        )
+
+        assert await zendesk_connector._add_organizations_missing_from_export([]) == []
+
+        assert [
+            c.args for c in mock_data_entities_processor.note_kept_user_group.await_args_list
+        ] == [("zd-conn-1", "org_21"), ("zd-conn-1", "org_22")]
+        mock_data_entities_processor.on_user_group_deleted.assert_not_awaited()
+        assert zendesk_connector.full_sync_coverage().complete is False
 
     async def test_exported_organizations_are_not_asked_about(self, zendesk_connector, mock_tx_store) -> None:
         datasource = _ready(zendesk_connector)
@@ -5662,6 +6073,22 @@ class TestHelpCenterExportPaging:
         assert sorted(a["id"] for a in articles) == [1, 2, 3]
         assert (complete, end_time) == (True, 300)
         assert [c.kwargs["start_time"] for c in datasource.incremental_articles.await_args_list] == [1, 100, 200]
+        assert zendesk_connector.full_sync_coverage().complete is True
+
+    async def test_a_same_second_article_page_step_is_reported_unread(self, zendesk_connector) -> None:
+        """Items of that second past the page are left unwritten, so the run read only part."""
+        datasource = _ready(zendesk_connector)
+        datasource.incremental_articles = AsyncMock(side_effect=[
+            _make_response(data={"articles": [{"id": 1}], "end_time": 1000, "next_page": "x"}),
+            _make_response(data={"articles": [{"id": 2}], "end_time": 2000, "next_page": None}),
+        ])
+
+        articles, complete, _ = await zendesk_connector._fetch_incremental_articles(1000)
+
+        assert sorted(a["id"] for a in articles) == [1, 2]
+        assert complete is True
+        assert zendesk_connector.full_sync_coverage().complete is False
+        assert "Help Center articles" in zendesk_connector._skipped_this_sync
 
     async def test_a_page_ending_where_it_began_steps_one_second_on(self, zendesk_connector) -> None:
         datasource = _ready(zendesk_connector)
@@ -5738,6 +6165,7 @@ class TestRunSyncAdditions:
     @pytest.mark.parametrize("stored, refreshed", [
         ({"lastEndTime": 100}, True),
         ({"lastEndTime": 100, "grantModel": 1}, True),
+        ({"lastEndTime": 100, "grantModel": 2}, True),
         ({"lastEndTime": 100, "grantModel": TICKET_GRANT_MODEL}, False),
         ({}, False),
     ])
@@ -5752,6 +6180,24 @@ class TestRunSyncAdditions:
         await zendesk_connector.run_sync()
 
         assert seen["refresh"] is refreshed
+
+    @pytest.mark.parametrize("stored, cleared", [
+        ({"lastEndTime": 100, "grantModel": 2}, True),
+        ({}, True),
+        ({"lastEndTime": 100, "grantModel": TICKET_GRANT_MODEL}, False),
+    ])
+    @patch("app.connectors.sources.zendesk.connector.load_connector_filters",
+           new_callable=AsyncMock, return_value=({}, {}))
+    async def test_projections_are_cleared_when_every_ticket_is_rewritten_without_moving(
+        self, _filters, zendesk_connector, stored, cleared
+    ) -> None:
+        """An outdated model, or a reset sync point that forgot it; not on an ordinary incremental run."""
+        self._stages(zendesk_connector)
+        _stateful_sync_points(zendesk_connector, {SYNC_POINT_KEY: stored})
+
+        await zendesk_connector.run_sync()
+
+        assert zendesk_connector._clear_ticket_projections is cleared
 
     @patch("app.connectors.sources.zendesk.connector.load_connector_filters",
            new_callable=AsyncMock, return_value=({}, {}))
@@ -5786,6 +6232,181 @@ class TestRunSyncAdditions:
         assert states[SYNC_POINT_KEY]["lastCursor"] == "c1"
         assert states[SYNC_POINT_KEY]["grantModel"] == stamped
 
+    @pytest.mark.parametrize("stored_before, on_the_page, stamped", [
+        pytest.param("none", False, TICKET_GRANT_MODEL, id="first-sync"),
+        pytest.param("never-updated", True, None, id="stored-at-version-0-on-the-page"),
+        pytest.param("updated", True, None, id="stored-and-updated-on-the-page"),
+        pytest.param("never-updated", False, None, id="stored-only-on-a-later-page"),
+        pytest.param("unreadable", False, None, id="store-unreadable"),
+    ])
+    async def test_a_rebuild_over_stored_tickets_counts_only_once_it_finishes(
+        self, zendesk_connector, mock_tx_store, stored_before, on_the_page, stamped
+    ) -> None:
+        """A reset sync point forgot which model the stored tickets were written by. Cut short, the next run must
+        re-read them all and clear their projections, not resume as if they were current; a first sync just resumes.
+        A ticket never updated in Zendesk is stored at version 0, and a stored ticket may sit only on a later page."""
+        datasource = _ready(zendesk_connector)
+        ticket = {"id": 5, "subject": "Stored", "status": "open", "updated_at": "2026-01-02T00:00:00Z"}
+        datasource.incremental_tickets = AsyncMock(side_effect=[
+            _make_response(data={"tickets": [ticket], "end_of_stream": False, "after_cursor": "c1"}),
+            _make_response(success=False, status_code=400, error="cut short"),
+        ])
+        stored = MagicMock()
+        stored.id, stored.external_record_id = "rec-5", "5"
+        stored.version = 0 if stored_before == "never-updated" else 3
+        stored.source_updated_at = 1767312000000
+        stored.indexing_status = ProgressStatus.COMPLETED.value
+        if stored_before == "unreadable":
+            mock_tx_store.get_records_by_record_type = AsyncMock(side_effect=RuntimeError("store down"))
+        elif stored_before != "none":
+            mock_tx_store.get_records_by_record_type = AsyncMock(return_value=[stored])
+        if on_the_page:
+            mock_tx_store.get_record_by_external_id = AsyncMock(return_value=stored)
+        states = _stateful_sync_points(zendesk_connector)
+        zendesk_connector._rebuild_ticket_edges = True
+
+        await zendesk_connector._sync_tickets()
+
+        assert states[SYNC_POINT_KEY]["lastCursor"] == "c1"
+        assert states[SYNC_POINT_KEY].get("grantModel") == stamped
+        assert await zendesk_connector._ticket_grants_outdated() is (stamped is None)
+
+    async def test_a_trashed_ticket_gone_at_the_source_is_removed_not_kept_pending(
+        self, zendesk_connector, mock_tx_store, mock_data_entities_processor
+    ) -> None:
+        """The stored-ticket listing includes records in the trash, and a cascade delete refuses a trashed root unless
+        told the source no longer has it: refused every run, the ticket would stay pending for ever."""
+        datasource = _ready(zendesk_connector)
+        datasource.show_ticket = AsyncMock(
+            return_value=_make_response(success=False, status_code=404, error="Not Found")
+        )
+        mock_tx_store.get_record_by_external_id = AsyncMock(
+            return_value=MagicMock(id="rec-5", external_record_id="5")
+        )
+
+        async def cascade(record_ids, connector_id, *, include_trashed_roots=False, **_):
+            if include_trashed_roots:
+                return {"success": True, "deleted_records": [{"record_id": "rec-5"}], "failed_records": []}
+            return {"success": True, "deleted_records": [], "failed_records": [{"record_id": "rec-5"}]}
+
+        mock_data_entities_processor.on_records_deleted_cascade = AsyncMock(side_effect=cascade)
+
+        assert await zendesk_connector._retry_pending_tickets(["5"]) == set()
+
+    async def test_a_ticket_deleted_at_the_source_whose_delete_failed_is_set_aside(
+        self, zendesk_connector, mock_tx_store, mock_data_entities_processor
+    ) -> None:
+        """Counted as removed, it would keep what the older model stored with no retry."""
+        _ready(zendesk_connector)
+        mock_tx_store.get_record_by_external_id = AsyncMock(
+            return_value=MagicMock(id="rec-16", external_record_id="16")
+        )
+        mock_data_entities_processor.on_records_deleted_cascade = AsyncMock(
+            return_value={"success": False, "reason": "store down"}
+        )
+
+        result = await zendesk_connector._process_ticket_batch([{"id": 16, "subject": "Gone", "status": "deleted"}])
+
+        assert result == (0, 0, ["16"])
+
+    async def test_a_ticket_the_processor_did_not_save_is_neither_counted_nor_cleared(
+        self, zendesk_connector, mock_data_entities_processor
+    ) -> None:
+        """A record quarantined after a schema rejection is left out of what the processor saved. Cleared, its
+        projection would be rebuilt from the copy the older model stored."""
+        _ready(zendesk_connector)
+        mock_data_entities_processor.on_new_records = AsyncMock(return_value=SavedRecords([], []))
+
+        result = await zendesk_connector._process_ticket_batch(
+            [{"id": 7, "subject": "Rejected", "status": "open"}], clear_projections=True
+        )
+
+        assert result == (0, 0, [])
+        mock_data_entities_processor.clear_projected_properties.assert_not_awaited()
+
+    async def test_removed_attachments_whose_delete_failed_fail_the_ticket(
+        self, zendesk_connector, mock_data_entities_processor
+    ) -> None:
+        """Raised to the batch, which sets the ticket aside for a retry by id."""
+        _ready(zendesk_connector)
+        stale = MagicMock(id="file-old")
+        mock_data_entities_processor.get_records_by_parent = AsyncMock(return_value=[stale])
+        mock_data_entities_processor.on_records_deleted_cascade = AsyncMock(
+            return_value={"success": False, "reason": "store down"}
+        )
+        ticket_record = MagicMock(external_record_id="7")
+
+        with pytest.raises(RuntimeError):
+            await zendesk_connector._sync_ticket_attachments(ticket_record, [], comments=[])
+
+    async def test_a_retried_ticket_gone_at_the_source_stays_pending_while_its_delete_fails(
+        self, zendesk_connector, mock_tx_store, mock_data_entities_processor
+    ) -> None:
+        """The processor answers a failed delete instead of raising; dropped from the retry list, the ticket would
+        stay stored with what the older model kept."""
+        datasource = _ready(zendesk_connector)
+        datasource.show_ticket = AsyncMock(
+            return_value=_make_response(success=False, status_code=404, error="Not Found")
+        )
+        stored = MagicMock(id="rec-5", external_record_id="5")
+        mock_tx_store.get_record_by_external_id = AsyncMock(return_value=stored)
+        mock_data_entities_processor.on_records_deleted_cascade = AsyncMock(
+            return_value={"success": False, "reason": "store down"}
+        )
+
+        assert await zendesk_connector._retry_pending_tickets(["5"]) == {"5"}
+
+    async def test_a_retried_ticket_that_raises_does_not_stop_the_others(self, zendesk_connector) -> None:
+        """One ticket whose write or projection clear keeps failing must not stop the tickets after it, nor the
+        export, on every sync."""
+        datasource = _ready(zendesk_connector)
+        tickets = {5: {"id": 5, "subject": "Stuck", "status": "open"}, 6: {"id": 6, "subject": "Fine", "status": "open"}}
+        datasource.show_ticket = AsyncMock(
+            side_effect=lambda ticket_id, **_: _make_response(data={"ticket": tickets[ticket_id]})
+        )
+
+        async def process(batch, **_):
+            if batch[0]["id"] == 5:
+                raise RuntimeError("projection clear failed")
+            return 1, 0, []
+
+        zendesk_connector._process_ticket_batch = AsyncMock(side_effect=process)
+
+        assert await zendesk_connector._retry_pending_tickets(["5", "6"]) == {"5"}
+        assert [call.args[0][0]["id"] for call in zendesk_connector._process_ticket_batch.await_args_list] == [5, 6]
+
+    async def test_a_retried_ticket_whose_clear_fails_stays_pending_and_the_run_is_incomplete(
+        self, zendesk_connector, mock_data_entities_processor
+    ) -> None:
+        """The export still runs; the ticket stays pending and no model is recorded while it may hold what the older
+        model stored."""
+        datasource = _ready(zendesk_connector)
+        datasource.show_ticket = AsyncMock(return_value=_make_response(
+            data={"ticket": {"id": 5, "subject": "Stuck", "status": "open"}}
+        ))
+        datasource.incremental_tickets = AsyncMock(return_value=_make_response(data={
+            "tickets": [{"id": 6, "subject": "New", "status": "open", "updated_at": "2026-01-02T00:00:00Z"}],
+            "end_of_stream": True,
+        }))
+        mock_data_entities_processor.clear_projected_properties = AsyncMock(side_effect=RuntimeError("store down"))
+        states = _stateful_sync_points(zendesk_connector, {
+            SYNC_POINT_KEY: {"lastEndTime": 100, "grantModel": 2, "pendingTicketIds": ["5"]},
+        })
+        zendesk_connector._refresh_ticket_grants = True
+
+        await zendesk_connector._sync_tickets()
+
+        written = {
+            record.external_record_id
+            for call in mock_data_entities_processor.on_new_records.await_args_list
+            for record, _ in call.args[0]
+        }
+        assert "6" in written
+        assert states[SYNC_POINT_KEY]["pendingTicketIds"] == ["5"]
+        assert states[SYNC_POINT_KEY]["grantModel"] == 2
+        assert zendesk_connector._ticket_sync_complete is False
+        assert zendesk_connector.full_sync_coverage().complete is False
+
     async def test_a_ticket_set_aside_has_its_grants_replaced_when_retried(self, zendesk_connector) -> None:
         """It missed the grant changes of the run it failed in, and an unchanged ticket's
         grants are otherwise only added to."""
@@ -5796,7 +6417,9 @@ class TestRunSyncAdditions:
 
         assert await zendesk_connector._retry_pending_tickets(["5"]) == set()
 
-        zendesk_connector._process_ticket_batch.assert_awaited_once_with([ticket], replace_grants=True)
+        zendesk_connector._process_ticket_batch.assert_awaited_once_with(
+            [ticket], replace_grants=True, clear_projections=True
+        )
 
     async def test_the_finished_ticket_sync_records_the_grant_model(self, zendesk_connector) -> None:
         datasource = _ready(zendesk_connector)
@@ -5864,3 +6487,1137 @@ class TestConverterReachesTheBlock:
         assert payload["block_groups"][0]["data"] == (
             "## Before you start\n\nSee also: SSO\n\nClick *Reset*.\n"
         )
+
+
+# ===========================================================================
+# Without a licence key (app/ee/permission_sync/zendesk.py)
+# ===========================================================================
+
+
+class TestUnlicensedSync:
+    """A company-wide connector without a licence key reads no access from Zendesk, and still syncs its content."""
+
+    async def test_a_ticket_is_written_with_no_grants_of_its_own(
+        self, zendesk_connector, mock_data_entities_processor
+    ) -> None:
+        mock_data_entities_processor.skips_permission_writes.return_value = True
+        zendesk_connector._user_id_to_data = {"10": {"email": "req@acme.com", "name": "Req User"}}
+
+        record, permissions = await zendesk_connector._ticket_to_record({
+            "id": 555, "subject": "Printer on fire", "group_id": 7, "requester_id": 10,
+            "created_at": "2026-01-01T00:00:00Z", "updated_at": "2026-01-02T00:00:00Z",
+        })
+
+        # The processor keeps the stored grants; who reads the ticket is the connector's access limit.
+        assert permissions == []
+        assert record.external_record_id == "555" and record.reporter_email == "req@acme.com"
+
+    @patch("app.connectors.sources.zendesk.connector.load_connector_filters",
+           new_callable=AsyncMock, return_value=({}, {}))
+    async def test_a_sync_reads_no_access_and_still_writes_folders_tickets_and_articles(
+        self, _filters, zendesk_connector, mock_data_entities_processor
+    ) -> None:
+        mock_data_entities_processor.skips_permission_writes.return_value = True
+        datasource = _ready(zendesk_connector)
+        datasource.list_groups = AsyncMock(return_value=_make_response(data={
+            "groups": [{"id": 7, "name": "Technical Support"}],
+        }))
+        datasource.list_group_memberships = AsyncMock()
+        zendesk_connector.records_sync_point.read_sync_point = AsyncMock(
+            return_value={"lastEndTime": 1767312000, "grantModel": TICKET_GRANT_MODEL}
+        )
+        user = _app_user()
+        zendesk_connector._fetch_users = AsyncMock(return_value=([user], {"1": user}, True))
+        zendesk_connector._call_incremental = AsyncMock()
+        zendesk_connector._sync_tickets = AsyncMock(return_value=3)
+        zendesk_connector._sync_help_center_articles = AsyncMock(return_value=4)
+
+        await zendesk_connector.run_sync()
+
+        # No custom roles, group members, organizations, their people, or revoked users were asked for.
+        datasource.list_custom_roles.assert_not_awaited()
+        datasource.list_group_memberships.assert_not_awaited()
+        datasource.list_organization_users.assert_not_awaited()
+        zendesk_connector._call_incremental.assert_not_awaited()
+        # The ticket groups are still written as the folders tickets are filed in, and nothing was left unread.
+        (folders,), _ = mock_data_entities_processor.on_new_record_groups.await_args
+        assert [folder.external_group_id for folder, _ in folders] == ["group_7", UNASSIGNED_GROUP_ID]
+        zendesk_connector._sync_tickets.assert_awaited_once()
+        zendesk_connector._sync_help_center_articles.assert_awaited_once()
+        assert zendesk_connector._skipped_this_sync == []
+# What a full sync unlinks when it ends
+# ===========================================================================
+
+
+class _ZendeskTenant:
+    """A Zendesk account behind every datasource call a full ``run_sync`` makes.
+
+    ``fail`` names calls that answer 400, which is not retried: the export or list
+    reads as cut short.
+    """
+
+    def __init__(self) -> None:
+        stamp = {"created_at": "2026-01-01T00:00:00Z", "updated_at": "2026-01-02T00:00:00Z"}
+        self.users = [
+            {"id": 1, "email": "admin@acme.com", "name": "Admin", "role": "admin"},
+            {"id": 2, "email": "agent@acme.com", "name": "Agent", "role": "agent"},
+        ]
+        self.customer = {
+            "id": 50, "email": "cust@client.com", "name": "Cust", "role": "end-user",
+            "organization_id": 9,
+        }
+        self.groups = [{"id": 7, "name": "Support", **stamp}]
+        self.memberships = [{"id": 1, "group_id": 7, "user_id": 2}]
+        self.orgs = {9: {"id": 9, "name": "Client", "shared_tickets": True, **stamp}}
+        self.exported_orgs = {9}
+        self.tickets = {
+            ticket_id: {
+                "id": ticket_id, "subject": f"Ticket {ticket_id}", "group_id": 7,
+                "status": "open", "requester_id": 50, "organization_id": 9, **stamp,
+            }
+            for ticket_id in (101, 102)
+        }
+        self.comments = {
+            101: [{"id": 5, "public": True, "attachments": [{
+                "id": 88, "file_name": "trace.log", "content_type": "text/plain",
+                "content_url": "https://acme.zendesk.com/attachments/88",
+            }]}],
+            102: [{"id": 6, "public": True, "attachments": []}],
+        }
+        self.categories = [{"id": 1, "name": "General", **stamp}]
+        self.sections = [{"id": 31, "name": "FAQ", "category_id": 1, **stamp}]
+        self.articles = {
+            article_id: {
+                "id": article_id, "title": f"Article {article_id}", "section_id": 31,
+                "body": "<p>Hi</p>", **stamp,
+            }
+            for article_id in (55, 56)
+        }
+        self.article_attachments = {
+            55: [{
+                "id": 77, "file_name": "guide.pdf", "content_type": "application/pdf",
+                "content_url": "https://acme.zendesk.com/hc/article_attachments/77",
+            }],
+            56: [],
+        }
+        # Changed within the minute before the request: the ticket export leaves them out.
+        self.just_changed: set[int] = set()
+        # People only the by-id ticket lookup names: no export page or user list does.
+        self.named_only_by_id: list[dict] = []
+        self.fail: set[str] = set()
+        self.fail_comments_of: set[int] = set()
+        self.fail_attachments_of: set[int] = set()
+
+    def wire(self, datasource) -> None:
+        for name in (
+            "list_users", "list_groups", "list_group_memberships", "incremental_organizations",
+            "show_organization", "list_organization_users", "incremental_tickets",
+            "list_comments", "show_ticket", "show_multiple_tickets", "list_categories", "list_sections",
+            "incremental_articles", "list_articles", "show_article", "list_article_attachments",
+            "list_custom_roles",
+        ):
+            setattr(datasource, name, AsyncMock(side_effect=getattr(self, f"_{name}")))
+
+    def _answer(self, name, data, **kwargs):
+        if name in self.fail:
+            return _make_response(success=False, status_code=400, error=f"{name} failed")
+        return _make_response(data=data, **kwargs)
+
+    async def _list_users(self, **_):
+        return self._answer("list_users", {"users": self.users, "next_page": None})
+
+    async def _list_groups(self, **_):
+        return self._answer("list_groups", {"groups": self.groups, "next_page": None})
+
+    async def _list_group_memberships(self, **_):
+        return self._answer(
+            "list_group_memberships", {"group_memberships": self.memberships, "next_page": None}
+        )
+
+    async def _incremental_organizations(self, **_):
+        orgs = [self.orgs[org_id] for org_id in sorted(self.exported_orgs) if org_id in self.orgs]
+        return self._answer(
+            "incremental_organizations", {"organizations": orgs, "end_of_stream": True}
+        )
+
+    async def _show_organization(self, organization_id, **_):
+        if organization_id not in self.orgs:
+            return _make_response(success=False, status_code=404, error="Not Found")
+        return self._answer("show_organization", {"organization": self.orgs[organization_id]})
+
+    async def _list_organization_users(self, organization_id, **_):
+        users = [self.customer] if self.customer["organization_id"] == organization_id else []
+        return self._answer("list_organization_users", {"users": users, "next_page": None})
+
+    async def _incremental_tickets(self, **_):
+        return self._answer("incremental_tickets", {
+            "tickets": [
+                ticket for ticket_id, ticket in self.tickets.items()
+                if ticket_id not in self.just_changed
+            ],
+            "users": [self.customer],
+            "end_of_stream": True,
+        })
+
+    async def _show_multiple_tickets(self, ids, **_):
+        wanted = [int(ticket_id) for ticket_id in str(ids).split(",") if ticket_id]
+        return self._answer("show_multiple_tickets", {
+            "tickets": [self.tickets[ticket_id] for ticket_id in wanted if ticket_id in self.tickets],
+            "users": [self.customer, *self.named_only_by_id],
+        })
+
+    async def _list_comments(self, ticket_id, **_):
+        if ticket_id in self.fail_comments_of:
+            return _make_response(success=False, status_code=400, error="comments failed")
+        return self._answer(
+            "list_comments", {"comments": self.comments.get(ticket_id, []), "next_page": None}
+        )
+
+    async def _show_ticket(self, ticket_id, **_):
+        if ticket_id not in self.tickets:
+            return _make_response(success=False, status_code=404, error="Not Found")
+        return self._answer("show_ticket", {"ticket": self.tickets[ticket_id], "users": [self.customer]})
+
+    async def _list_categories(self, **_):
+        return self._answer("list_categories", {"categories": self.categories, "next_page": None})
+
+    async def _list_sections(self, **_):
+        return self._answer("list_sections", {"sections": self.sections, "next_page": None})
+
+    async def _incremental_articles(self, **_):
+        return self._answer(
+            "incremental_articles", {"articles": list(self.articles.values()), "next_page": None}
+        )
+
+    async def _list_articles(self, **_):
+        return self._answer(
+            "list_articles", {"articles": list(self.articles.values()), "next_page": None}
+        )
+
+    async def _show_article(self, article_id, **_):
+        if article_id not in self.articles:
+            return _make_response(success=False, status_code=404, error="Not Found")
+        return self._answer("show_article", {"article": self.articles[article_id]})
+
+    async def _list_custom_roles(self, **_):
+        return self._answer("list_custom_roles", {"custom_roles": []})
+
+    async def _list_article_attachments(self, article_id, **_):
+        if article_id in self.fail_attachments_of:
+            return _make_response(success=False, status_code=400, error="attachments failed")
+        return self._answer("list_article_attachments", {
+            "article_attachments": self.article_attachments.get(article_id, []),
+            "next_page": None,
+        })
+
+
+class _ZendeskGraph:
+    """The connector's nodes as the processor stores them, and what one full sync wrote.
+
+    ``full_sync`` runs ``run_sync`` the way a full sync does (sync points deleted first)
+    and then the runner's own end-of-sync step, ``_unlink_what_full_sync_missed``,
+    against a graph that unlinks every stored node the run did not note as seen.
+    Nodes are named ``record:<external id>``, ``recordGroup:<id>``, ``userGroup:<id>``.
+    """
+
+    def __init__(self, connector, proc, tx_store, states) -> None:
+        self.connector = connector
+        self.states = states
+        self.records: dict[str, object] = {}
+        self.record_groups: set[str] = set()
+        self.user_groups: dict[str, AppUserGroup] = {}
+        # external record id -> the permissions the last write of it carried
+        self.permissions: dict[str, list] = {}
+        # record id -> the group external ids its stored permission edges come from
+        self.stored_grants: dict[str, set[str]] = {}
+        self.seen = FullSyncSeen()
+
+        def note(collection, node_id) -> None:
+            self.seen.add(collection, node_id)
+
+        def store_grants(record, permissions) -> None:
+            self.permissions[record.external_record_id] = list(permissions)
+            self.stored_grants[record.id] = {
+                p.external_id for p in permissions
+                if p.external_id and p.external_id in self.user_groups
+            }
+
+        async def on_new_records(batch, **kwargs):
+            for record, permissions in batch:
+                self.records[record.external_record_id] = record
+                store_grants(record, permissions)
+                note(CollectionNames.RECORDS.value, record.id)
+                note(CollectionNames.RECORD_GROUPS.value, record.external_record_group_id)
+            return _saved_as_sent(batch, **kwargs)
+
+        async def on_updated_record_permissions(record, permissions) -> None:
+            store_grants(record, permissions)
+            note(CollectionNames.RECORDS.value, record.id)
+
+        async def on_new_record_groups(batch) -> None:
+            for group, _ in batch:
+                self.record_groups.add(group.external_group_id)
+                note(CollectionNames.RECORD_GROUPS.value, group.external_group_id)
+
+        async def on_new_user_groups(batch, replace_members=True) -> None:
+            for group, _ in batch:
+                self.user_groups[group.source_user_group_id] = group
+                note(CollectionNames.GROUPS.value, group.source_user_group_id)
+
+        async def on_records_deleted_cascade(record_ids, _connector_id, **_) -> dict:
+            self.records = {
+                external_id: record for external_id, record in self.records.items()
+                if record.id not in record_ids
+            }
+            return {"success": True, "deleted_records": [], "failed_records": []}
+
+        async def on_record_group_deleted(external_id, _connector_id) -> bool:
+            self.record_groups.discard(external_id)
+            return True
+
+        async def on_user_group_deleted(external_id, _connector_id) -> bool:
+            self.user_groups.pop(external_id, None)
+            return True
+
+        async def get_records_by_parent(_connector_id, parent_external_id, record_type=None):
+            return [
+                record for record in self.records.values()
+                if record.parent_external_record_id == parent_external_id
+            ]
+
+        async def get_record_by_external_id(connector_id, external_id):
+            return self.records.get(external_id)
+
+        async def get_user_groups(_connector_id, _org_id):
+            return list(self.user_groups.values())
+
+        async def get_records_by_record_type(_connector_id, record_type):
+            return [
+                record for record in self.records.values()
+                if getattr(record.record_type, "value", record.record_type) == record_type
+            ]
+
+        async def get_record_group_by_external_id(connector_id, external_id):
+            return MagicMock(id=external_id) if external_id in self.record_groups else None
+
+        async def get_nodes_by_filters(collection, filters, **_):
+            assert collection == CollectionNames.GROUPS.value
+            external_id = filters["externalGroupId"]
+            return [{"_key": external_id}] if external_id in self.user_groups else []
+
+        async def get_edge(from_id, _from_collection, to_id, _to_collection, collection, **_):
+            assert collection == CollectionNames.PERMISSION.value
+            return {} if from_id in self.stored_grants.get(to_id, set()) else None
+
+        def note_kept_records(_connector_id, record_ids) -> None:
+            for record_id in record_ids:
+                note(CollectionNames.RECORDS.value, record_id)
+
+        def note_kept_user_groups(_connector_id, groups) -> None:
+            for group in groups:
+                note(CollectionNames.GROUPS.value, group.source_user_group_id)
+
+        async def note_kept_user_group(_connector_id, external_id) -> None:
+            note(CollectionNames.GROUPS.value, external_id)
+
+        async def note_kept_record_group(_connector_id, external_id) -> None:
+            note(CollectionNames.RECORD_GROUPS.value, external_id)
+
+        proc.on_new_records = AsyncMock(side_effect=on_new_records)
+        proc.on_updated_record_permissions = AsyncMock(side_effect=on_updated_record_permissions)
+        proc.on_new_record_groups = AsyncMock(side_effect=on_new_record_groups)
+        proc.on_new_user_groups = AsyncMock(side_effect=on_new_user_groups)
+        proc.on_records_deleted_cascade = AsyncMock(side_effect=on_records_deleted_cascade)
+        proc.on_record_group_deleted = AsyncMock(side_effect=on_record_group_deleted)
+        proc.on_user_group_deleted = AsyncMock(side_effect=on_user_group_deleted)
+        proc.get_records_by_parent = AsyncMock(side_effect=get_records_by_parent)
+        proc.get_record_group_by_external_id = AsyncMock(side_effect=get_record_group_by_external_id)
+        proc.note_kept_records = MagicMock(side_effect=note_kept_records)
+        proc.note_kept_user_groups = MagicMock(side_effect=note_kept_user_groups)
+        proc.note_kept_user_group = AsyncMock(side_effect=note_kept_user_group)
+        proc.note_kept_record_group = AsyncMock(side_effect=note_kept_record_group)
+        proc.finish_full_sync_memberships = AsyncMock()
+        tx_store.get_record_by_external_id = AsyncMock(side_effect=get_record_by_external_id)
+        tx_store.get_user_groups = AsyncMock(side_effect=get_user_groups)
+        tx_store.get_records_by_record_type = AsyncMock(side_effect=get_records_by_record_type)
+        tx_store.get_record_group_by_external_id = AsyncMock(
+            side_effect=get_record_group_by_external_id
+        )
+        tx_store.get_nodes_by_filters = AsyncMock(side_effect=get_nodes_by_filters)
+        tx_store.get_edge = AsyncMock(side_effect=get_edge)
+
+    def _stored(self) -> dict[str, dict[str, str]]:
+        """collection -> {node id the run notes: name in these tests}."""
+        return {
+            CollectionNames.RECORDS.value: {
+                record.id: f"record:{external_id}" for external_id, record in self.records.items()
+            },
+            CollectionNames.RECORD_GROUPS.value: {
+                external_id: f"recordGroup:{external_id}" for external_id in self.record_groups
+            },
+            CollectionNames.GROUPS.value: {
+                external_id: f"userGroup:{external_id}" for external_id in self.user_groups
+            },
+        }
+
+    async def full_sync(self) -> tuple[bool, set[str]]:
+        """Returns (whether no further full sync is owed, the nodes unlinked)."""
+        self.states.clear()
+        self.seen = FullSyncSeen()
+        self.permissions = {}
+        await self.connector.run_sync()
+        stored = self._stored()
+        unlinked: set[str] = set()
+
+        async def unlink(_connector_id, seen_by_collection, **_):
+            for collection, names in stored.items():
+                seen_ids = seen_by_collection.get(collection) or set()
+                unlinked.update(name for node_id, name in names.items() if node_id not in seen_ids)
+            return len(unlinked), True
+
+        graph_provider = AsyncMock()
+        graph_provider.unlink_nodes_missed_by_full_sync = AsyncMock(side_effect=unlink)
+        done = await sync_runner._unlink_what_full_sync_missed(
+            self.connector, "zd-conn-1", graph_provider, logging.getLogger("test.zendesk"), self.seen
+        )
+        return done, unlinked
+
+
+def _users_unread(tenant: _ZendeskTenant) -> None:
+    tenant.fail.add("list_users")
+
+
+def _memberships_unread(tenant: _ZendeskTenant) -> None:
+    tenant.fail.add("list_group_memberships")
+
+
+def _organizations_unread(tenant: _ZendeskTenant) -> None:
+    tenant.fail.add("incremental_organizations")
+
+
+def _ticket_export_cut_short(tenant: _ZendeskTenant) -> None:
+    tenant.fail.add("incremental_tickets")
+
+
+def _ticket_set_aside(tenant: _ZendeskTenant) -> None:
+    tenant.fail_comments_of.add(101)
+
+
+def _help_center_categories_unread(tenant: _ZendeskTenant) -> None:
+    tenant.fail.add("list_categories")
+
+
+def _help_center_sections_unread(tenant: _ZendeskTenant) -> None:
+    tenant.fail.add("list_sections")
+
+
+def _article_export_cut_short(tenant: _ZendeskTenant) -> None:
+    tenant.fail.add("incremental_articles")
+
+
+def _article_attachments_unread(tenant: _ZendeskTenant) -> None:
+    tenant.fail_attachments_of.add(55)
+
+
+class TestFullSyncUnlinksOnlyWhatIsGone:
+    """After a full sync returns, the runner unlinks every stored node the run did not
+    write, unless ``full_sync_coverage()`` says the run read only part of Zendesk.
+    Ticket 102 is purged at the source between the syncs; everything else is still there.
+    """
+
+    GONE = frozenset({"record:102"})
+
+    @pytest.fixture()
+    def graph(
+        self, zendesk_connector, mock_data_entities_processor, mock_tx_store, monkeypatch
+    ):
+        monkeypatch.setattr(sync_runner, "_INCOMPLETE_FULL_SYNC_RETRYING", set())
+        monkeypatch.setattr(
+            "app.connectors.sources.zendesk.connector.load_connector_filters",
+            AsyncMock(return_value=({}, {})),
+        )
+        zendesk_connector.notify = AsyncMock()
+        tenant = _ZendeskTenant()
+        tenant.wire(_ready(zendesk_connector))
+        graph = _ZendeskGraph(
+            zendesk_connector,
+            mock_data_entities_processor,
+            mock_tx_store,
+            _stateful_sync_points(zendesk_connector),
+        )
+        graph.tenant = tenant
+        return graph
+
+    async def _seed(self, graph) -> None:
+        done, unlinked = await graph.full_sync()
+        assert (done, unlinked) == (True, set())
+        assert {"record:101", "record:102", "record:article_55", "record:article_56"} <= {
+            f"record:{external_id}" for external_id in graph.records
+        }
+        del graph.tenant.tickets[102]
+        graph.tenant.comments.pop(102)
+
+    async def test_a_full_sync_that_read_everything_unlinks_only_what_is_gone(self, graph) -> None:
+        await self._seed(graph)
+
+        done, unlinked = await graph.full_sync()
+
+        assert done is True
+        assert (sorted(unlinked - self.GONE), sorted(unlinked & self.GONE)) == ([], ["record:102"])
+
+    @pytest.mark.parametrize("break_source", [
+        _users_unread,
+        _memberships_unread,
+        _organizations_unread,
+        _ticket_export_cut_short,
+        _ticket_set_aside,
+        _help_center_categories_unread,
+        _help_center_sections_unread,
+        _article_export_cut_short,
+        _article_attachments_unread,
+    ])
+    async def test_a_full_sync_that_read_part_of_zendesk_unlinks_nothing_still_there(
+        self, graph, break_source
+    ) -> None:
+        await self._seed(graph)
+        break_source(graph.tenant)
+
+        done, unlinked = await graph.full_sync()
+
+        # wrongly unlinked: still at the source; really gone: left for the retry owed.
+        assert (sorted(unlinked - self.GONE), sorted(unlinked & self.GONE)) == ([], [])
+        assert done is False
+
+        graph.tenant.fail.clear()
+        graph.tenant.fail_comments_of.clear()
+        graph.tenant.fail_attachments_of.clear()
+        done, unlinked = await graph.full_sync()
+
+        assert done is True
+        assert (sorted(unlinked - self.GONE), sorted(unlinked & self.GONE)) == ([], ["record:102"])
+
+    async def test_an_organization_zendesk_does_not_answer_about_keeps_its_group_through_the_unlink(
+        self, graph
+    ) -> None:
+        """Missing from a complete export (edited moments ago) and its lookup fails."""
+        await self._seed(graph)
+        graph.tenant.exported_orgs.discard(9)
+        graph.tenant.fail.add("show_organization")
+
+        done, unlinked = await graph.full_sync()
+
+        assert done is True
+        assert (sorted(unlinked - self.GONE), sorted(unlinked & self.GONE)) == ([], ["record:102"])
+        assert "org_9" in graph.user_groups
+        # Its ticket is rewritten with the group's grant still on it.
+        assert "org_9" in {p.external_id for p in graph.permissions["101"]}
+
+    @pytest.mark.parametrize("unanswered", ["lookup_raises", "unreadable"])
+    async def test_an_organization_whose_group_cannot_be_kept_unlinks_nothing(
+        self, graph, unanswered
+    ) -> None:
+        """A failed keep reports the run incomplete instead of stopping the sync."""
+        await self._seed(graph)
+        graph.tenant.exported_orgs.discard(9)
+        if unanswered == "lookup_raises":
+            graph.connector.data_source.show_organization = AsyncMock(
+                side_effect=RuntimeError("boom")
+            )
+        else:
+            graph.tenant.fail.add("show_organization")
+        graph.connector.data_entities_processor.note_kept_user_group = AsyncMock(
+            side_effect=RuntimeError("store unavailable")
+        )
+
+        done, unlinked = await graph.full_sync()
+
+        assert {"101", "article_55", "article_56"} <= graph.permissions.keys()
+        assert graph.connector.full_sync_coverage().complete is False
+        assert (done, sorted(unlinked)) == (False, [])
+        assert "org_9" in graph.user_groups
+
+    async def test_an_unanswered_organization_does_not_keep_its_grant_once_deleted(
+        self, graph
+    ) -> None:
+        """Unanswered in one sync, then 404 in the next: its tickets lose the grant."""
+        await self._seed(graph)
+        graph.tenant.exported_orgs.discard(9)
+        graph.tenant.fail.add("show_organization")
+        await graph.full_sync()
+        assert "org_9" in {p.external_id for p in graph.permissions["101"]}
+
+        graph.tenant.fail.discard("show_organization")
+        del graph.tenant.orgs[9]
+        await graph.full_sync()
+
+        assert "org_9" not in {p.external_id for p in graph.permissions["101"]}
+
+    @staticmethod
+    def _add_ticket(graph, ticket_id: int, organization_id: int) -> None:
+        graph.tenant.tickets[ticket_id] = {
+            **graph.tenant.tickets[101], "id": ticket_id, "subject": f"Ticket {ticket_id}",
+            "organization_id": organization_id,
+        }
+        graph.tenant.comments[ticket_id] = [{"id": ticket_id, "public": True, "attachments": []}]
+
+    @staticmethod
+    def _grants(graph, external_id: str) -> set[str]:
+        return {p.external_id for p in graph.permissions[external_id]}
+
+    async def test_a_new_ticket_of_an_unanswered_organization_gets_no_org_grant(
+        self, graph
+    ) -> None:
+        """The organization may have stopped sharing tickets: no new access is opened."""
+        await self._seed(graph)
+        graph.tenant.exported_orgs.discard(9)
+        graph.tenant.fail.add("show_organization")
+        self._add_ticket(graph, 103, 9)
+
+        await graph.full_sync()
+
+        assert "org_9" in self._grants(graph, "101")
+        assert "org_9" not in self._grants(graph, "103")
+
+    async def test_a_ticket_moved_into_an_unanswered_organization_gets_no_org_grant(
+        self, graph
+    ) -> None:
+        """Its stored copy carries another organization's grant, not this one's."""
+        graph.tenant.orgs[10] = {**graph.tenant.orgs[9], "id": 10, "name": "Other"}
+        graph.tenant.exported_orgs.add(10)
+        self._add_ticket(graph, 103, 10)
+        await self._seed(graph)
+        assert {"org_10"} <= self._grants(graph, "103")
+        graph.tenant.exported_orgs.discard(9)
+        graph.tenant.fail.add("show_organization")
+        graph.tenant.tickets[103] = {
+            **graph.tenant.tickets[103], "organization_id": 9,
+            "updated_at": "2026-01-03T00:00:00Z",
+        }
+
+        await graph.full_sync()
+
+        assert "org_9" in self._grants(graph, "101")
+        assert not {"org_9", "org_10"} & self._grants(graph, "103")
+
+    @pytest.mark.parametrize("failing_read", ["get_nodes_by_filters", "get_edge"])
+    async def test_a_failed_stored_grant_read_keeps_the_stored_ticket_as_it_is(
+        self, graph, mock_tx_store, failing_read
+    ) -> None:
+        """A store error neither grants nor revokes: the ticket is set aside and retried."""
+        await self._seed(graph)
+        stored_record = graph.records["101"]
+        stored_grants = set(graph.stored_grants[stored_record.id])
+        assert "org_9" in stored_grants
+        graph.tenant.exported_orgs.discard(9)
+        graph.tenant.fail.add("show_organization")
+        working = getattr(mock_tx_store, failing_read)
+
+        async def store_down(*args: object, raise_on_error: bool = False, **kwargs: object) -> object:
+            # As the real stores: a failed read raises only when asked to, and otherwise reads as absent.
+            if raise_on_error:
+                raise RuntimeError("store down")
+            return [] if failing_read == "get_nodes_by_filters" else None
+
+        setattr(mock_tx_store, failing_read, AsyncMock(side_effect=store_down))
+
+        done, unlinked = await graph.full_sync()
+
+        assert graph.records["101"] is stored_record
+        assert graph.stored_grants[stored_record.id] == stored_grants
+        assert "101" not in graph.permissions
+        assert graph.states[SYNC_POINT_KEY]["pendingTicketIds"] == ["101"]
+        assert graph.connector.full_sync_coverage().complete is False
+        assert (done, sorted(unlinked)) == (False, [])
+
+        # Once the store answers again the ticket is written with its grant kept.
+        setattr(mock_tx_store, failing_read, working)
+        done, unlinked = await graph.full_sync()
+
+        assert done is True
+        assert (sorted(unlinked - self.GONE), sorted(unlinked & self.GONE)) == ([], ["record:102"])
+        assert "org_9" in self._grants(graph, "101")
+
+    async def test_the_grant_on_any_stored_copy_of_the_org_group_is_kept(
+        self, graph, mock_tx_store
+    ) -> None:
+        """Older syncs left several copies of org_9; only the second has the grant."""
+        await self._seed(graph)
+        graph.tenant.exported_orgs.discard(9)
+        graph.tenant.fail.add("show_organization")
+        mock_tx_store.get_nodes_by_filters = AsyncMock(
+            return_value=[{"_key": "org_9_stale"}, {"_key": "org_9"}]
+        )
+
+        done, _ = await graph.full_sync()
+
+        assert done is True
+        assert "org_9" in self._grants(graph, "101")
+        assert [call.args[0] for call in mock_tx_store.get_edge.await_args_list] == [
+            "org_9_stale", "org_9"
+        ]
+
+    async def test_a_new_ticket_of_a_readable_organization_gets_its_org_grant(
+        self, graph
+    ) -> None:
+        await self._seed(graph)
+        self._add_ticket(graph, 103, 9)
+
+        await graph.full_sync()
+
+        assert "org_9" in self._grants(graph, "101")
+        assert "org_9" in self._grants(graph, "103")
+
+    async def test_an_organization_deleted_at_the_source_loses_its_groups(self, graph) -> None:
+        await self._seed(graph)
+        del graph.tenant.orgs[9]
+        graph.tenant.exported_orgs.discard(9)
+
+        done, unlinked = await graph.full_sync()
+
+        assert done is True
+        assert (sorted(unlinked - self.GONE), sorted(unlinked & self.GONE)) == ([], ["record:102"])
+        assert {"org_9", "orgagents_9"}.isdisjoint(graph.user_groups)
+        graph.connector.data_entities_processor.note_kept_user_group.assert_not_awaited()
+
+    @pytest.mark.parametrize("unread", ["list_custom_roles", "list_articles"])
+    async def test_skips_that_leave_nothing_unwritten_still_unlink_what_is_gone(
+        self, graph, unread
+    ) -> None:
+        """Custom roles only narrow who joins the all-tickets group, which is still
+        written; the article list only feeds the vanished-article check."""
+        await self._seed(graph)
+        graph.tenant.fail.add(unread)
+        graph.connector.notify.reset_mock()
+
+        done, unlinked = await graph.full_sync()
+
+        assert done is True
+        assert (sorted(unlinked - self.GONE), sorted(unlinked & self.GONE)) == ([], ["record:102"])
+        assert [
+            call.kwargs["title"] for call in graph.connector.notify.await_args_list
+            if call.kwargs["severity"] == NotificationSeverity.WARNING
+        ] == ["Zendesk sync skipped some data"]
+
+    @staticmethod
+    def _change_in_the_last_minute(graph, *ticket_ids: int) -> None:
+        for ticket_id in ticket_ids:
+            graph.tenant.tickets[ticket_id] = {
+                **graph.tenant.tickets[ticket_id], "updated_at": "2026-01-03T00:00:00Z",
+            }
+        graph.tenant.just_changed.update(ticket_ids)
+
+    async def test_a_ticket_changed_in_the_last_minute_keeps_its_links(self, graph) -> None:
+        """The export leaves out the last minute; the ticket and its attachment are still there."""
+        await self._seed(graph)
+        self._change_in_the_last_minute(graph, 101)
+
+        done, unlinked = await graph.full_sync()
+
+        assert done is True
+        assert (sorted(unlinked - self.GONE), sorted(unlinked & self.GONE)) == ([], ["record:102"])
+        assert "org_9" in self._grants(graph, "101")
+
+    async def test_tickets_left_out_of_the_export_are_looked_up_a_hundred_at_a_time(
+        self, graph
+    ) -> None:
+        for ticket_id in range(201, 351):
+            self._add_ticket(graph, ticket_id, 9)
+        await self._seed(graph)
+        self._change_in_the_last_minute(graph, *range(201, 351))
+
+        done, unlinked = await graph.full_sync()
+
+        assert done is True
+        assert (sorted(unlinked - self.GONE), sorted(unlinked & self.GONE)) == ([], ["record:102"])
+        assert graph.connector.data_source.show_multiple_tickets.await_count == 2
+        graph.connector.data_source.show_ticket.assert_not_awaited()
+
+    async def test_a_failed_lookup_of_a_ticket_left_out_of_the_export_unlinks_nothing_still_there(
+        self, graph
+    ) -> None:
+        await self._seed(graph)
+        stored_record = graph.records["101"]
+        self._change_in_the_last_minute(graph, 101)
+        graph.tenant.fail.update({"show_multiple_tickets", "show_ticket"})
+
+        done, unlinked = await graph.full_sync()
+
+        # 102 was in the same unanswered lookup, so nothing says it is gone yet.
+        assert done is True
+        assert sorted(unlinked) == []
+        assert graph.records["101"] is stored_record
+
+        graph.tenant.fail.clear()
+        done, unlinked = await graph.full_sync()
+
+        assert done is True
+        assert (sorted(unlinked - self.GONE), sorted(unlinked & self.GONE)) == ([], ["record:102"])
+
+    async def test_a_ticket_left_out_of_the_export_and_unanswered_is_retried_by_id(self, graph) -> None:
+        """Kept as stored, it still holds what the model it was written by kept; the retry by id rewrites it (or,
+        gone, removes it) and clears its projection, after the model was recorded."""
+        await self._seed(graph)
+        self._change_in_the_last_minute(graph, 101)
+        graph.tenant.fail.add("show_multiple_tickets")
+
+        done, unlinked = await graph.full_sync()
+
+        assert (done, sorted(unlinked)) == (True, [])
+        assert graph.states[SYNC_POINT_KEY]["grantModel"] == TICKET_GRANT_MODEL
+        assert {"101", "102"} <= set(graph.states[SYNC_POINT_KEY]["pendingTicketIds"])
+
+    async def test_a_ticket_looked_up_by_id_grants_the_people_only_that_answer_names(
+        self, graph
+    ) -> None:
+        await self._seed(graph)
+        graph.tenant.named_only_by_id.append({
+            "id": 60, "email": "cc@client.com", "name": "CC", "role": "end-user",
+            "organization_id": 9,
+        })
+        graph.tenant.tickets[101]["collaborator_ids"] = [60]
+        self._change_in_the_last_minute(graph, 101)
+        on_new_user_groups = graph.connector.data_entities_processor.on_new_user_groups
+        on_new_user_groups.reset_mock()
+
+        done, unlinked = await graph.full_sync()
+
+        assert (done, sorted(unlinked)) == (True, ["record:102"])
+        assert {p.email for p in graph.permissions["101"]} >= {"cc@client.com", "cust@client.com"}
+        assert "cc@client.com" in {
+            user.email
+            for call in on_new_user_groups.await_args_list
+            if call.kwargs.get("replace_members") is False
+            for group, users in call.args[0]
+            if group.source_user_group_id == "org_9"
+            for user in users
+        }
+
+    @pytest.mark.parametrize(
+        "answer",
+        [
+            pytest.param(lambda ticket: {"users": []}, id="no-tickets-key"),
+            pytest.param(lambda ticket: {"tickets": None}, id="tickets-null"),
+            pytest.param(lambda ticket: {"tickets": ticket}, id="tickets-not-a-list"),
+            pytest.param(lambda ticket: {"tickets": [ticket, None]}, id="null-entry"),
+            pytest.param(lambda ticket: {"tickets": [ticket, "102"]}, id="non-object-entry"),
+            pytest.param(
+                lambda ticket: {"tickets": [ticket, {"subject": "x"}]}, id="entry-without-id"
+            ),
+            pytest.param(
+                lambda ticket: {"tickets": [ticket, {"id": None}]}, id="entry-with-null-id"
+            ),
+        ],
+    )
+    async def test_a_malformed_lookup_answer_unlinks_nothing_still_there(
+        self, graph, answer
+    ) -> None:
+        """An answer that cannot be read whole says nothing about the tickets it was asked for."""
+        await self._seed(graph)
+        stored_record = graph.records["101"]
+        self._change_in_the_last_minute(graph, 101)
+        graph.connector.data_source.show_multiple_tickets = AsyncMock(
+            return_value=_make_response(data=answer(graph.tenant.tickets[101]))
+        )
+
+        done, unlinked = await graph.full_sync()
+
+        # 102 is gone at the source, but this answer does not say so.
+        assert (done, unlinked) == (True, set())
+        assert graph.records["101"] is stored_record
+
+    async def test_an_empty_lookup_answer_means_the_tickets_are_gone(self, graph) -> None:
+        await self._seed(graph)
+        self._change_in_the_last_minute(graph, 101)
+        graph.connector.data_source.show_multiple_tickets = AsyncMock(
+            return_value=_make_response(data={"tickets": []})
+        )
+
+        done, unlinked = await graph.full_sync()
+
+        assert done is True
+        assert sorted(unlinked) == [
+            "record:101", "record:102", "record:ticket_101_comment_5_attachment_88",
+        ]
+
+    async def test_a_pending_ticket_the_retry_rewrote_is_not_looked_up_again(self, graph) -> None:
+        await self._seed(graph)
+        self._change_in_the_last_minute(graph, 101)
+        graph.states.clear()
+        graph.states[SYNC_POINT_KEY] = {"pendingTicketIds": ["101"]}
+
+        await graph.connector.run_sync()
+
+        assert graph.connector._rebuild_ticket_edges is True
+        show_many = graph.connector.data_source.show_multiple_tickets
+        assert [call.kwargs["ids"] for call in show_many.await_args_list] == ["102"]
+
+    async def test_a_stored_ticket_with_a_non_numeric_id_is_left_to_the_unlink(
+        self, graph
+    ) -> None:
+        await self._seed(graph)
+        graph.records["legacy-1"] = graph.records["101"].model_copy(
+            update={"id": "rec-legacy-1", "external_record_id": "legacy-1"}
+        )
+        self._change_in_the_last_minute(graph, 101)
+
+        done, unlinked = await graph.full_sync()
+
+        assert (done, sorted(unlinked)) == (True, ["record:102", "record:legacy-1"])
+        show_many = graph.connector.data_source.show_multiple_tickets
+        assert [call.kwargs["ids"] for call in show_many.await_args_list] == ["101,102"]
+
+    async def test_a_ticket_looked_up_by_id_and_now_deleted_is_removed(self, graph) -> None:
+        await self._seed(graph)
+        self._change_in_the_last_minute(graph, 101)
+        graph.tenant.tickets[101]["status"] = "deleted"
+        graph.connector.data_entities_processor.note_kept_records.reset_mock()
+
+        done, unlinked = await graph.full_sync()
+
+        assert done is True
+        assert {"101", "ticket_101_comment_5_attachment_88"}.isdisjoint(graph.records)
+        assert sorted(unlinked) == ["record:102"]
+        graph.connector.data_entities_processor.note_kept_records.assert_not_called()
+
+    async def test_comments_failing_for_a_ticket_looked_up_by_id_owes_a_full_sync(
+        self, graph
+    ) -> None:
+        await self._seed(graph)
+        self._change_in_the_last_minute(graph, 101)
+        graph.tenant.fail_comments_of.add(101)
+        graph.connector.notify.reset_mock()
+
+        done, unlinked = await graph.full_sync()
+
+        assert (done, sorted(unlinked)) == (False, [])
+        assert "101" in graph.states[SYNC_POINT_KEY]["pendingTicketIds"]
+        assert [
+            call.kwargs["title"] for call in graph.connector.notify.await_args_list
+            if call.kwargs["severity"] == NotificationSeverity.WARNING
+        ] == ["Zendesk sync skipped some data"]
+
+    async def test_a_failed_keep_of_an_unanswered_ticket_unlinks_nothing(self, graph) -> None:
+        await self._seed(graph)
+        self._change_in_the_last_minute(graph, 101)
+        graph.tenant.fail.add("show_multiple_tickets")
+        graph.connector.data_entities_processor.note_kept_records = MagicMock(
+            side_effect=RuntimeError("store unavailable")
+        )
+
+        done, unlinked = await graph.full_sync()
+
+        assert graph.connector.full_sync_coverage().complete is False
+        assert (done, sorted(unlinked)) == (False, [])
+
+    async def test_an_unreadable_ticket_listing_unlinks_nothing(
+        self, graph, mock_tx_store
+    ) -> None:
+        await self._seed(graph)
+        self._change_in_the_last_minute(graph, 101)
+        working = mock_tx_store.get_records_by_record_type.side_effect
+
+        async def tickets_unreadable(connector_id, record_type):
+            if record_type == RecordType.TICKET.value:
+                raise RuntimeError("store down")
+            return await working(connector_id, record_type)
+
+        mock_tx_store.get_records_by_record_type = AsyncMock(side_effect=tickets_unreadable)
+
+        done, unlinked = await graph.full_sync()
+
+        assert (done, sorted(unlinked)) == (False, [])
+        graph.connector.data_source.show_multiple_tickets.assert_not_awaited()
+        # Recorded as current, the tickets the export left out would never be looked up again.
+        assert graph.states.get(SYNC_POINT_KEY, {}).get("grantModel") != TICKET_GRANT_MODEL
+        assert graph.connector._ticket_sync_complete is False
+
+    @pytest.mark.parametrize("before", [
+        pytest.param({"grantModel": 2}, id="older-model"),
+        pytest.param({"grantModel": None, "lastCursor": "c1"}, id="after-an-interrupted-rebuild"),
+    ])
+    async def test_a_model_refresh_settles_the_tickets_its_export_left_out(self, graph, before) -> None:
+        """A refresh, like a rebuild, must rewrite or remove every stored ticket the older model wrote, and no
+        unlink follows it: 101 changed in the last minute is rewritten and cleared, 102 gone at the source is
+        deleted."""
+        await self._seed(graph)
+        self._change_in_the_last_minute(graph, 101)
+        graph.states[SYNC_POINT_KEY] = {**graph.states[SYNC_POINT_KEY], **before}
+        processor = graph.connector.data_entities_processor
+        processor.clear_projected_properties.reset_mock()
+        record_101 = graph.records["101"].id
+
+        await graph.connector.run_sync()
+
+        assert graph.connector._rebuild_ticket_edges is False
+        show_many = graph.connector.data_source.show_multiple_tickets
+        assert [call.kwargs["ids"] for call in show_many.await_args_list] == ["101,102"]
+        assert "102" not in graph.records and "101" in graph.records
+        assert record_101 in {
+            record_id for call in processor.clear_projected_properties.await_args_list for record_id in call.args[0]
+        }
+        assert graph.states[SYNC_POINT_KEY]["grantModel"] == TICKET_GRANT_MODEL
+
+    async def test_a_model_refresh_whose_delete_of_a_gone_ticket_failed_stays_owed(self, graph) -> None:
+        """The processor answers a failed delete instead of raising; taken as done, 102 would stay stored and no
+        later run would look for it."""
+        await self._seed(graph)
+        graph.states[SYNC_POINT_KEY] = {**graph.states[SYNC_POINT_KEY], "grantModel": 2}
+        processor = graph.connector.data_entities_processor
+        processor.on_records_deleted_cascade = AsyncMock(return_value={"success": False, "reason": "store down"})
+
+        await graph.connector.run_sync()
+
+        assert graph.states[SYNC_POINT_KEY]["grantModel"] == 2
+        assert "102" in graph.states[SYNC_POINT_KEY]["pendingTicketIds"]
+        assert graph.connector._ticket_sync_complete is False
+
+    @staticmethod
+    def _schema_refuses(graph, external_id: str, *, quarantine: bool = True) -> None:
+        """The processor writes every record but ``external_id``'s: quarantined, or, with ``quarantine`` off,
+        skipped as one in the trash or owned elsewhere is."""
+        processor = graph.connector.data_entities_processor
+        write = processor.on_new_records.side_effect
+
+        async def on_new_records(batch, *, report=False, **kwargs):
+            refused = [record.id for record, _ in batch if record.external_record_id == external_id]
+            kept = [(record, grants) for record, grants in batch if record.external_record_id != external_id]
+            saved = await write(kept, **kwargs) if kept else []
+            if not report:
+                return saved
+            return SavedRecords(saved, refused if quarantine else [])
+
+        processor.on_new_records = AsyncMock(side_effect=on_new_records)
+
+    async def test_a_quarantined_ticket_loses_its_old_copy_and_the_model_is_recorded(self, graph) -> None:
+        """Its stored copy was written by the older model; served, it could show what the current one withholds,
+        and the refusal repeats every run."""
+        await self._seed(graph)
+        graph.states[SYNC_POINT_KEY] = {**graph.states[SYNC_POINT_KEY], "grantModel": 2}
+        self._schema_refuses(graph, "101")
+
+        await graph.connector.run_sync()
+
+        assert {"101", "ticket_101_comment_5_attachment_88"}.isdisjoint(graph.records)
+        assert graph.states[SYNC_POINT_KEY]["grantModel"] == TICKET_GRANT_MODEL
+        assert "101" not in graph.states[SYNC_POINT_KEY]["pendingTicketIds"]
+
+    async def test_a_quarantined_ticket_whose_old_copy_cannot_be_deleted_keeps_the_model_owed(
+        self, graph
+    ) -> None:
+        await self._seed(graph)
+        graph.states[SYNC_POINT_KEY] = {**graph.states[SYNC_POINT_KEY], "grantModel": 2}
+        self._schema_refuses(graph, "101")
+        processor = graph.connector.data_entities_processor
+        delete = processor.on_records_deleted_cascade.side_effect
+        stored_101 = graph.records["101"].id
+
+        async def refuse_101(record_ids, connector_id, **kwargs):
+            if stored_101 in record_ids:
+                return {"success": False, "reason": "store down"}
+            return await delete(record_ids, connector_id, **kwargs)
+
+        processor.on_records_deleted_cascade = AsyncMock(side_effect=refuse_101)
+
+        await graph.connector.run_sync()
+
+        assert "101" in graph.records
+        assert graph.states[SYNC_POINT_KEY]["grantModel"] == 2
+        assert "101" in graph.states[SYNC_POINT_KEY]["pendingTicketIds"]
+        assert graph.connector._ticket_sync_complete is False
+
+    async def test_a_ticket_skipped_on_purpose_is_neither_deleted_nor_retried(self, graph) -> None:
+        """In the trash or owned elsewhere: the processor left it out by design, and a retry would skip it again."""
+        await self._seed(graph)
+        graph.states[SYNC_POINT_KEY] = {**graph.states[SYNC_POINT_KEY], "grantModel": 2}
+        self._schema_refuses(graph, "101", quarantine=False)
+
+        await graph.connector.run_sync()
+
+        assert "101" in graph.records
+        assert graph.states[SYNC_POINT_KEY]["grantModel"] == TICKET_GRANT_MODEL
+        assert "101" not in graph.states[SYNC_POINT_KEY]["pendingTicketIds"]
+
+    async def test_a_model_refresh_that_cannot_list_stored_tickets_stays_owed(
+        self, graph, mock_tx_store
+    ) -> None:
+        await self._seed(graph)
+        graph.states[SYNC_POINT_KEY] = {**graph.states[SYNC_POINT_KEY], "grantModel": 2}
+        working = mock_tx_store.get_records_by_record_type.side_effect
+
+        async def tickets_unreadable(connector_id, record_type):
+            if record_type == RecordType.TICKET.value:
+                raise RuntimeError("store down")
+            return await working(connector_id, record_type)
+
+        mock_tx_store.get_records_by_record_type = AsyncMock(side_effect=tickets_unreadable)
+
+        await graph.connector.run_sync()
+
+        assert graph.states[SYNC_POINT_KEY]["grantModel"] == 2
+        assert await graph.connector._ticket_grants_outdated() is True
+
+        # The next run, with the store readable again, does the refresh it still owes and records the model.
+        mock_tx_store.get_records_by_record_type = AsyncMock(side_effect=working)
+        await graph.connector.run_sync()
+
+        assert graph.states[SYNC_POINT_KEY]["grantModel"] == TICKET_GRANT_MODEL
+        assert await graph.connector._ticket_grants_outdated() is False
+
+    async def test_a_ticket_left_out_and_gone_at_lookup_is_still_unlinked(self, graph) -> None:
+        self._add_ticket(graph, 103, 9)
+        await self._seed(graph)
+        self._change_in_the_last_minute(graph, 101, 103)
+        del graph.tenant.tickets[103]
+        graph.connector.data_entities_processor.note_kept_records.reset_mock()
+
+        done, unlinked = await graph.full_sync()
+
+        assert done is True
+        assert sorted(unlinked) == ["record:102", "record:103"]
+        show_many = graph.connector.data_source.show_multiple_tickets
+        assert [call.kwargs["ids"] for call in show_many.await_args_list] == ["101,102,103"]
+        graph.connector.data_entities_processor.note_kept_records.assert_not_called()
+
+    async def test_tickets_the_export_returned_are_not_looked_up_again(self, graph) -> None:
+        assert (await graph.full_sync()) == (True, set())
+
+        done, unlinked = await graph.full_sync()
+
+        assert (done, unlinked) == (True, set())
+        graph.connector.data_source.show_multiple_tickets.assert_not_awaited()
+
+    async def test_an_incremental_sync_does_not_look_up_stored_tickets(
+        self, graph, mock_tx_store
+    ) -> None:
+        await self._seed(graph)
+        self._change_in_the_last_minute(graph, 101)
+        mock_tx_store.get_records_by_record_type.reset_mock()
+
+        await graph.connector.run_sync()
+
+        assert graph.connector._rebuild_ticket_edges is False
+        assert RecordType.TICKET.value not in [
+            call.args[1] for call in mock_tx_store.get_records_by_record_type.await_args_list
+        ]
+        graph.connector.data_source.show_multiple_tickets.assert_not_awaited()
+
+    async def test_coverage_resets_each_run(self, graph) -> None:
+        graph.tenant.fail.add("list_categories")
+        await graph.connector.run_sync()
+        assert graph.connector.full_sync_coverage().complete is False
+
+        graph.tenant.fail.clear()
+        await graph.connector.run_sync()
+
+        assert graph.connector.full_sync_coverage().complete is True
+
+
+def test_full_sync_coverage_is_complete_before_any_skip(zendesk_connector) -> None:
+    assert zendesk_connector.full_sync_coverage().complete is True
+
+    zendesk_connector._skip("custom role access", left_unread=False)
+    assert zendesk_connector.full_sync_coverage().complete is True
+
+    zendesk_connector._skip("tickets")
+    assert zendesk_connector.full_sync_coverage().complete is False
+    assert zendesk_connector._skipped_this_sync == ["custom role access", "tickets"]

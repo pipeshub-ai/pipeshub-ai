@@ -110,7 +110,11 @@ export function usePaginatedList<T>({
         setTotalCount(result.totalCount);
         onFetchedRef.current?.(updated, result.totalCount, pageNum, query);
       } catch {
-        // handled by global interceptor
+        // handled by global interceptor. loadMore moved to this page before asking for it: step back, so the next
+        // loadMore asks for this page again instead of skipping past everyone on it.
+        if (append && generation === fetchGenerationRef.current) {
+          setPage((current) => (current === pageNum ? pageNum - 1 : current));
+        }
       } finally {
         if (generation === fetchGenerationRef.current) {
           setIsLoading(false);
@@ -119,6 +123,15 @@ export function usePaginatedList<T>({
       }
     },
     [limit]
+  );
+
+  // Nothing fetches or lands after unmount: neither a search typed just before it nor a page already on its way.
+  useEffect(
+    () => () => {
+      fetchGenerationRef.current += 1;
+      if (searchTimerRef.current) clearTimeout(searchTimerRef.current);
+    },
+    []
   );
 
   // Initial load when enabled

@@ -1,14 +1,17 @@
 import 'reflect-metadata';
-import { configureEnvelope, deriveKey, sign } from '../../../src/libs/context/envelope';
+import { configureEnvelope, configureInbox, deriveKey, sign } from '../../../src/libs/context/envelope';
+import { MemInbox } from '../../helpers/memory-inbox';
 import { currentOrgContext, makeOrgContext, orgContextStorage, runWithOrgContext } from '../../../src/libs/context/orgContext';
 import { expect } from 'chai';
 import sinon from 'sinon';
 import { EventEmitter } from 'events';
 import { MessageBrokerError } from '../../../src/libs/errors/messaging.errors';
+import { OutageLevel } from '../../../src/libs/utils/outage-level';
 import { createMockLogger, MockLogger } from '../../helpers/mock-logger';
 import { stubGetRedisProvider } from '../../helpers/fake-redis-provider';
 import { IRedisConnectionProvider } from '../../../src/libs/services/redis/connectionProvider.interface';
 import { RedisBrokerConfig, StreamMessage } from '../../../src/libs/types/messaging.types';
+import { onPlatformEvent } from '../../../src/libs/platform-events';
 
 // ---------------------------------------------------------------------------
 // Mock Redis client, shared by every connection the module under test opens
@@ -25,6 +28,7 @@ class MockRedisClient extends EventEmitter {
   xack = sinon.stub().resolves(1);
   xgroup = sinon.stub().resolves();
   xautoclaim = sinon.stub().resolves(['0-0', [], []]);
+  xpending = sinon.stub().resolves([]);
   ping = sinon.stub().resolves('PONG');
   exists = sinon.stub().resolves(0);
   scan = sinon.stub().resolves(['0', []]);
@@ -258,6 +262,82 @@ describe('Redis Streams Service', () => {
         expect(args).to.include('msg-key');
       });
 
+      describe('a message handed over as JSON text, with ENVELOPE_SIGN on', () => {
+        const ORG = '6b0900000000000000000a01';
+        const OTHER = '6b0900000000000000000b02';
+        const text = (payload: unknown) => JSON.stringify({ eventType: 'appEnabled', timestamp: 1, payload });
+        let saved: string | undefined;
+        const sent = () => {
+          const args = mockRedis.xadd.firstCall.args;
+          return JSON.parse(args[args.indexOf('value') + 1]);
+        };
+        const inOrg = <T>(org: string, fn: () => Promise<T>) =>
+          runWithOrgContext(makeOrgContext({ orgId: org, userId: null, kind: 'service', source: 'test' }), fn);
+
+        beforeEach(() => {
+          saved = process.env.ENVELOPE_SIGN;
+          process.env.ENVELOPE_SIGN = 'true';
+          const key = deriveKey('text-signing-test');
+          configureEnvelope(async () => [key], null, key);
+        });
+        afterEach(() => {
+          configureEnvelope(null);
+          if (saved === undefined) delete process.env.ENVELOPE_SIGN;
+          else process.env.ENVELOPE_SIGN = saved;
+        });
+
+        it('is signed under the org bound at publish, as an object', async () => {
+          await inOrg(ORG, () => producer.publish('sync-events', { key: 'k', value: text({ orgId: ORG, apps: ['x'] }) }));
+          const v = sent();
+          expect(v.ctx?.orgId).to.equal(ORG);
+          expect(JSON.parse(v.payload)).to.deep.include({ orgId: ORG, apps: ['x'] });
+        });
+
+        it('is sent as before when no org is bound (it cannot be signed)', async () => {
+          const value = text({ orgId: ORG });
+          await producer.publish('sync-events', { key: 'k', value });
+          expect(sent()).to.equal(value);
+        });
+
+        it('is sent as before when it names another org than the one bound (never signed for another org)', async () => {
+          const value = text({ orgId: OTHER });
+          await inOrg(ORG, () => producer.publish('sync-events', { key: 'k', value }));
+          expect(sent()).to.equal(value);
+        });
+
+        for (const [label, value] of [
+          ['text that is not JSON', 'not json'],
+          ['JSON with no payload object', JSON.stringify({ eventType: 'x', payload: 'text' })],
+          ['a JSON list', JSON.stringify([1, 2])],
+        ] as const) {
+          it(`${label} is sent as before`, async () => {
+            await inOrg(ORG, () => producer.publish('sync-events', { key: 'k', value }));
+            expect(sent()).to.equal(value);
+          });
+        }
+
+        it('text that already carries a ctx, naming another org, is sent as before (its ctx is never taken as signed)', async () => {
+          const value = JSON.stringify({ eventType: 'x', ctx: { orgId: OTHER, sig: 'forged' }, payload: { orgId: OTHER } });
+          await inOrg(ORG, () => producer.publish('sync-events', { key: 'k', value }));
+          expect(sent()).to.equal(value);
+        });
+
+        it('text that carries a ctx and names the bound org is signed afresh, never with the ctx it carried', async () => {
+          const value = JSON.stringify({ eventType: 'x', ctx: { orgId: OTHER, sig: 'forged' }, payload: { orgId: ORG } });
+          await inOrg(ORG, () => producer.publish('sync-events', { key: 'k', value }));
+          const v = sent();
+          expect(v.ctx?.orgId).to.equal(ORG);
+          expect(v.ctx?.sig).to.not.equal('forged');
+        });
+
+        it('with signing off, text is sent exactly as before', async () => {
+          process.env.ENVELOPE_SIGN = 'false';
+          const value = text({ orgId: ORG });
+          await inOrg(ORG, () => producer.publish('sync-events', { key: 'k', value }));
+          expect(sent()).to.equal(value);
+        });
+      });
+
       it('should JSON-stringify the message value', async () => {
         const msg: StreamMessage<{ data: number }> = {
           key: 'k',
@@ -266,7 +346,10 @@ describe('Redis Streams Service', () => {
         await producer.publish('topic', msg);
         const args = mockRedis.xadd.firstCall.args;
         const valueIdx = args.indexOf('value');
-        expect(JSON.parse(args[valueIdx + 1])).to.deep.equal({ data: 42 });
+        // Every published event carries an event id (a UUID at publish), signed or not.
+        const { eventId, ...body } = JSON.parse(args[valueIdx + 1]);
+        expect(body).to.deep.equal({ data: 42 });
+        expect(eventId).to.match(/^[0-9a-f-]{36}$/);
       });
 
       it('should include headers when present', async () => {
@@ -309,6 +392,65 @@ describe('Redis Streams Service', () => {
         await producer.publish('topic', msg);
         expect(mockRedis.connect.called).to.be.true;
         expect(mockRedis.xadd.calledOnce).to.be.true;
+      });
+    });
+
+    describe('platform events', () => {
+      let published: any[];
+      let off: () => void;
+      beforeEach(async () => {
+        published = [];
+        off = onPlatformEvent('message.published', (payload) => {
+          published.push(payload);
+        });
+        await producer.connect();
+      });
+      afterEach(() => off());
+
+      it('announces a published message without its payload or key', async () => {
+        await producer.publish('sync-events', {
+          key: 'key-SEEDED',
+          value: { eventType: 'connector.sync', payload: { text: 'SEEDED-payload-text' } },
+        });
+        expect(published).to.have.length(1);
+        expect(Object.keys(published[0]).sort()).to.deep.equal(
+          ['broker', 'durationSeconds', 'messageType', 'outcome', 'topic'],
+        );
+        expect(published[0]).to.include({
+          broker: 'redis', topic: 'sync-events', messageType: 'connector.sync', outcome: 'success',
+        });
+        expect(JSON.stringify(published)).not.to.include('SEEDED');
+      });
+
+      it('announces failure when the stream write fails', async () => {
+        mockRedis.xadd.rejects(new Error('down'));
+        try {
+          await producer.publish('sync-events', { key: 'k', value: { eventType: 'e1' } });
+          expect.fail('Should have thrown');
+        } catch (error) {
+          expect(error).to.be.instanceOf(MessageBrokerError);
+        }
+        expect(published.map((p) => p.outcome)).to.deep.equal(['failure']);
+      });
+
+      it('announces each message of a batch, all as failed when the batch is reported failed', async () => {
+        const pipeline = { xadd: sinon.stub().returnsThis(), exec: sinon.stub().resolves([]) };
+        mockRedis.pipeline.returns(pipeline);
+        const batch = [
+          { key: 'a', value: { eventType: 'e1' } },
+          { key: 'b', value: { eventType: 'e2' } },
+        ];
+        await producer.publishBatch('t', batch);
+        pipeline.exec.resolves([[null, '1-0'], [new Error('no'), null]]);
+        try {
+          await producer.publishBatch('t', batch);
+          expect.fail('Should have thrown');
+        } catch (error) {
+          expect(error).to.be.instanceOf(MessageBrokerError);
+        }
+        expect(published.map((p) => [p.messageType, p.outcome])).to.deep.equal([
+          ['e1', 'success'], ['e2', 'success'], ['e1', 'failure'], ['e2', 'failure'],
+        ]);
       });
     });
 
@@ -389,7 +531,11 @@ describe('Redis Streams Service', () => {
         mockRedis.xadd.rejects(new Error('xadd error'));
         const result = await producer.healthCheck();
         expect(result).to.be.false;
-        expect(mockLogger.error.called).to.be.true;
+        expect(
+          mockLogger.warn.calledWithMatch(
+            'Redis Streams producer health check failed',
+          ),
+        ).to.be.true;
       });
     });
   });
@@ -731,6 +877,98 @@ describe('Redis Streams Service', () => {
         expect(mockRedis.xack.called).to.be.true;
       });
 
+      it('announces an entry whose value or headers are not JSON as unparseable', async () => {
+        const consumed: any[] = [];
+        const off = onPlatformEvent('message.consumed', (payload) => {
+          consumed.push(payload);
+        });
+        try {
+          mockRedis.xautoclaim.onFirstCall().resolves([
+            '0-0',
+            [
+              [`${Date.now() - 3000}-0`, ['key', 'key-SEEDED', 'value', '{not json SEEDED']],
+              ['6-0', ['key', 'k', 'value', '{"eventType":"orgUpdated"}', 'headers', 'not json SEEDED']],
+            ],
+            [],
+          ]);
+          mockRedis.xreadgroup.callsFake(async () => {
+            consumer.running = false;
+            return null;
+          });
+          const handler = sinon.stub().resolves();
+          await consumer.consume(handler);
+          await consumer.consumeLoopPromise;
+
+          expect(handler.called).to.equal(false);
+          expect(consumed.map((c) => [c.broker, c.topic, c.messageType, c.outcome])).to.deep.equal([
+            ['redis', 'test-stream', 'unknown', 'unparseable'],
+            ['redis', 'test-stream', 'unknown', 'unparseable'],
+          ]);
+          expect(consumed[0].lagMs).to.be.within(3000, 60_000);
+          expect(JSON.stringify(consumed)).not.to.include('SEEDED');
+        } finally {
+          off();
+        }
+      });
+
+      it('announces each delivery with its outcome and the lag its entry id gives', async () => {
+        const consumed: any[] = [];
+        const off = onPlatformEvent('message.consumed', (payload) => {
+          consumed.push(payload);
+        });
+        try {
+          const ctx = makeOrgContext({ orgId: 'org_a', userId: 'u', kind: 'user', source: 'jwt' });
+          const good = sign(KEY, 'test-stream', { orgId: 'org_a' }, ctx, undefined, 'orgUpdated');
+          const forged: any = sign(KEY, 'test-stream', { orgId: 'org_a' }, ctx, undefined, 'orgUpdated');
+          forged.ctx.orgId = 'org_b';
+          const entry = (value: unknown, id: string) => [id, ['key', 'key-SEEDED', 'value', JSON.stringify(value)]];
+          mockRedis.xautoclaim.onFirstCall().resolves([
+            '0-0',
+            [entry(good, `${Date.now() - 3000}-0`), entry(forged, '5-0'), entry(good, `${Date.now()}-1`)],
+            [],
+          ]);
+          mockRedis.xreadgroup.callsFake(async () => {
+            consumer.running = false;
+            return null;
+          });
+          const handler = sinon.stub();
+          handler.onFirstCall().resolves();
+          handler.onSecondCall().rejects(new Error('handler failed'));
+          await consumer.consume(handler);
+          await consumer.consumeLoopPromise;
+
+          expect(consumed.map((c) => [c.broker, c.topic, c.messageType, c.outcome])).to.deep.equal([
+            ['redis', 'test-stream', 'orgUpdated', 'success'],
+            ['redis', 'test-stream', 'orgUpdated', 'rejected'],
+            ['redis', 'test-stream', 'orgUpdated', 'failure'],
+          ]);
+          expect(consumed[0].lagMs).to.be.within(3000, 60_000);
+          expect(consumed[0].durationSeconds).to.be.at.least(0);
+          expect(JSON.stringify(consumed)).not.to.include('SEEDED');
+        } finally {
+          off();
+        }
+      });
+
+      it('an event delivered twice (a reclaimed entry and a replayed copy) runs once and both are acked', async () => {
+        const inbox = new MemInbox();
+        configureInbox(inbox);
+        try {
+          const handler = sinon.stub().resolves();
+          const m = sign(KEY, 'test-stream', { orgId: 'org_a' }, makeOrgContext({ orgId: 'org_a', userId: 'u', kind: 'user', source: 'jwt' }));
+          const fields = ['key', 'k', 'value', JSON.stringify(m)];
+          mockRedis.xautoclaim.onFirstCall().resolves(['0-0', [['1-0', fields], ['2-0', fields]], []]);
+          mockRedis.xreadgroup.callsFake(async () => { consumer.running = false; return null; });
+          await consumer.consume(handler);
+          await consumer.consumeLoopPromise;
+          expect(handler.callCount).to.equal(1);
+          expect(mockRedis.xack.args.map((a: unknown[]) => a[2])).to.include.members(['1-0', '2-0']);
+          expect([...inbox.rows]).to.deep.equal([`org_a|test-group|${m.ctx.eventId}`]);
+        } finally {
+          configureInbox(null);
+        }
+      });
+
       it('the consume loop does not keep the caller org context', async () => {
         let ambient: unknown = 'unset';
         const handler = sinon.stub().callsFake(async () => { ambient = orgContextStorage.getStore(); });
@@ -875,7 +1113,30 @@ describe('Redis Streams Service', () => {
         expect(mockRedis.xack.calledOnce).to.be.true;
       });
 
-      it('should log error when entry processing fails and continue', async () => {
+      it('pending entries the retention trimmed are one ERROR with their count', async () => {
+        mockRedis.xautoclaim
+          .onFirstCall()
+          .resolves(['0-0', [], ['1-0', '2-0']]);
+        mockRedis.xreadgroup.callsFake(async () => {
+          consumer.running = false;
+          return null;
+        });
+
+        await consumer.consume(sinon.stub().resolves());
+        await consumer.consumeLoopPromise;
+
+        const trimmed = mockLogger.error.withArgs(
+          'Pending messages were trimmed before they were handled',
+        );
+        expect(trimmed.callCount).to.equal(1);
+        expect(trimmed.firstCall.args[1]).to.include({
+          stream: 'test-stream',
+          count: 2,
+        });
+      });
+
+      it('a recovered entry that fails again is a WARNING with its delivery number, and the drain continues', async () => {
+        mockRedis.xpending.resolves([['1-0', 'consumer', 60_000, 2]]);
         mockRedis.xautoclaim
           .onFirstCall()
           .resolves([
@@ -895,22 +1156,50 @@ describe('Redis Streams Service', () => {
         await consumer.consume(handler);
         await consumer.consumeLoopPromise;
 
-        expect(mockLogger.error.calledWithMatch('Error recovering pending message')).to.be.true;
+        expect(
+          mockLogger.warn.calledWithMatch('Error recovering pending message', {
+            attempt: 2,
+          }),
+        ).to.be.true;
+        expect(mockLogger.error.called).to.be.false;
       });
 
-      it('should handle XAUTOCLAIM errors and break', async () => {
+      it('a failed XAUTOCLAIM is a WARNING, counted on the read loop outage', async () => {
         mockRedis.xautoclaim.rejects(new Error('XAUTOCLAIM failed'));
-
         mockRedis.xreadgroup.callsFake(async () => {
           consumer.running = false;
           return null;
         });
 
-        const handler = sinon.stub().resolves();
-        await consumer.consume(handler);
+        await consumer.consume(sinon.stub().resolves());
         await consumer.consumeLoopPromise;
+        expect(mockLogger.warn.calledWithMatch('Error during XAUTOCLAIM')).to.be
+          .true;
+        expect(mockLogger.error.called).to.be.false;
+      });
 
-        expect(mockLogger.error.calledWithMatch('Error during XAUTOCLAIM')).to.be.true;
+      it('a failed XAUTOCLAIM in a read loop outage of 30 s is its ERROR', async () => {
+        mockRedis.xautoclaim.rejects(new Error('XAUTOCLAIM failed'));
+        mockRedis.xreadgroup.callsFake(async () => {
+          consumer.running = false;
+          return null;
+        });
+        let now = 0;
+        const outage = new OutageLevel(30_000, {
+          now: () => now,
+          seesRecovery: true,
+        });
+        outage.failed();
+        now = 30_000;
+        (consumer as unknown as { outage: OutageLevel }).outage = outage;
+
+        await consumer.consume(sinon.stub().resolves());
+        await consumer.consumeLoopPromise;
+        expect(
+          mockLogger.error.calledWithMatch('Error during XAUTOCLAIM', {
+            down_ms: 30_000,
+          }),
+        ).to.be.true;
       });
 
       it('should follow nextId pagination until 0-0', async () => {
@@ -1050,7 +1339,7 @@ describe('Redis Streams Service', () => {
         expect(mockLogger.debug.calledWithMatch('Skipping message without value field')).to.be.true;
       });
 
-      it('should log error when handler throws and continue', async () => {
+      it('a handler that fails on the first delivery is a WARNING (the entry stays pending), and the loop continues', async () => {
         const xreadResult = [
           [
             'test-stream',
@@ -1070,7 +1359,50 @@ describe('Redis Streams Service', () => {
         await consumer.consume(handler);
         await consumer.consumeLoopPromise;
 
-        expect(mockLogger.error.calledWithMatch('Error processing Redis stream message')).to.be.true;
+        expect(
+          mockLogger.warn.calledWithMatch(
+            'Error processing Redis stream message',
+            { attempt: 1 },
+          ),
+        ).to.be.true;
+        expect(mockLogger.error.called).to.be.false;
+      });
+
+      it('XACK failing for 30 s is one ERROR, though the reclaim of its entry runs a successful XPENDING in between', async () => {
+        const clock = sinon.useFakeTimers({ now: 1_000_000, toFake: ['Date'] });
+        try {
+          const fields = ['key', 'k', 'value', JSON.stringify('v')];
+          mockRedis.xack.rejects(new Error('NOPERM'));
+          mockRedis.xpending.resolves([['1-0', 'consumer', 30_000, 2]]);
+          // the start drain finds nothing; the next one, 30 s later, reclaims the entry the failed XACK left pending
+          mockRedis.xautoclaim
+            .onSecondCall()
+            .resolves(['0-0', [['1-0', fields]], []]);
+          let callCount = 0;
+          mockRedis.xreadgroup.callsFake(async () => {
+            callCount++;
+            clock.setSystemTime(1_000_000 + (callCount - 1) * 15_000);
+            if (callCount === 1) return [['test-stream', [['1-0', fields]]]];
+            if (callCount === 4) consumer.running = false;
+            return null;
+          });
+
+          await consumer.consume(sinon.stub().resolves());
+          await consumer.consumeLoopPromise;
+
+          expect(mockRedis.xpending.called, 'the entry was reclaimed').to.be
+            .true;
+          const alerts = mockLogger.error.withArgs(
+            'Redis stream acknowledgements keep failing',
+          );
+          expect(alerts.callCount).to.equal(1);
+          expect(alerts.firstCall.args[1]).to.include({
+            command: 'XACK',
+            down_ms: 30_000,
+          });
+        } finally {
+          clock.restore();
+        }
       });
 
       it('should warn and continue on unexpected xreadgroup result shape', async () => {
@@ -1090,7 +1422,7 @@ describe('Redis Streams Service', () => {
         expect(handler.called).to.be.false;
       });
 
-      it('should handle xreadgroup errors with backoff', async () => {
+      it('a read that fails is a WARNING and the loop goes on after a backoff', async () => {
         let callCount = 0;
         mockRedis.xreadgroup.callsFake(async () => {
           callCount++;
@@ -1103,7 +1435,12 @@ describe('Redis Streams Service', () => {
         await consumer.consume(handler);
         await consumer.consumeLoopPromise;
 
-        expect(mockLogger.error.calledWithMatch('Error in Redis Streams consume loop')).to.be.true;
+        expect(
+          mockLogger.warn.calledWithMatch(
+            'Error in Redis Streams consume loop',
+          ),
+        ).to.be.true;
+        expect(mockLogger.error.called).to.be.false;
       });
 
       it('should sleep when no topics are subscribed', async () => {
@@ -1143,7 +1480,11 @@ describe('Redis Streams Service', () => {
         mockRedis.ping.rejects(new Error('ping failed'));
         const result = await consumer.healthCheck();
         expect(result).to.be.false;
-        expect(mockLogger.error.called).to.be.true;
+        expect(
+          mockLogger.warn.calledWithMatch(
+            'Redis Streams consumer health check failed',
+          ),
+        ).to.be.true;
       });
     });
   });

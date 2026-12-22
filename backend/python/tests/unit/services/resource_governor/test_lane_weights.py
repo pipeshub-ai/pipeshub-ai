@@ -6,6 +6,7 @@ waiter flag can tell them apart. Timing tests use the real clock.
 from __future__ import annotations
 
 import contextlib
+import os
 import subprocess
 import sys
 import textwrap
@@ -131,16 +132,38 @@ def test_weighted_holder_is_never_seen_partially(make_budget: Callable[..., Lane
     assert seen <= {0, 1, 3, 4}, seen  # 3 alone, or with the one light unit
 
 
-def test_weight3_is_not_starved_by_a_weight1_stream(make_budget: Callable[..., LaneBudget]) -> None:
-    """T61: weight-1 jobs of 0.2 s from three processes do not hold a weight-3 waiter off."""
+def test_weight3_is_not_starved_by_a_weight1_stream(
+    make_budget: Callable[..., LaneBudget], monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """T61: weight-1 jobs of 0.2 s from three processes do not hold a weight-3 waiter off.
+
+    Counted in grants, not seconds: once the waiter's flag is on the ledger the streams defer, so the only weight-1
+    grants it waits behind are the ones already under way when it registered, at most one per stream thread.
+    """
     others = [real(make_budget, 3, 200 + i) for i in range(3)]
     waiter = real(make_budget, 3, 299)
     stop = threading.Event()
+    lock = threading.Lock()
+    grants = 0
+    grants_at_registration: int | None = None
+    original = lane_ledger.LedgerTxn.write
+
+    def noting_registration(self: lane_ledger.LedgerTxn, record: LedgerRecord) -> None:
+        nonlocal grants_at_registration
+        original(self, record)
+        if record.waiter_pid == 299 and grants_at_registration is None:
+            with lock:
+                grants_at_registration = grants
+
+    monkeypatch.setattr(lane_ledger.LedgerTxn, "write", noting_registration)
 
     def stream(budget: LaneBudget) -> None:
+        nonlocal grants
         while not stop.is_set():
             try:
                 with budget.acquire(timeout=5):
+                    with lock:
+                        grants += 1
                     time.sleep(0.2)
             except LaneWaitTimeout:
                 return
@@ -151,15 +174,16 @@ def test_weight3_is_not_starved_by_a_weight1_stream(make_budget: Callable[..., L
     try:
         # The contention case needs the streams to fill the limit before the waiter asks.
         assert wait_until(lambda: others[0].held_count()[0] >= 3)
-        started = time.monotonic()
         lease = waiter.acquire(weight=3, timeout=8)
-        waited = time.monotonic() - started
+        with lock:
+            grants_while_waiting = grants - (grants_at_registration or 0)
         lease.release()
     finally:
         stop.set()
         for t in threads:
             t.join()
-    assert waited < 0.2 + 1.0 + 0.8, waited
+    assert grants_at_registration is not None, "the waiter never put its flag on the ledger"
+    assert grants_while_waiting <= len(threads), grants_while_waiting
 
 
 @pytest.mark.parametrize("shape", ["second_process", "two_waiters", "same_process_as_holder"])
@@ -293,58 +317,115 @@ def test_waiter_flag_expires_when_the_waiter_dies(make_budget: Callable[..., Lan
         assert light.try_acquire() is None  # deferring to the waiter
         child.kill()
         child.wait(timeout=10)
-        started = time.monotonic()
-        got = None
-        while got is None and time.monotonic() - started < 6:
-            got = light.try_acquire()
-            time.sleep(0.02)
-        assert got is not None
-        assert time.monotonic() - started <= WAITER_FRESH_SECONDS + 0.6
+        _take_once_the_flag_is_stale(light).release()
     finally:
         child.kill()
         child.wait(timeout=10)
 
 
-def test_waiter_flag_expires_when_its_owner_is_sigstopped(make_budget: Callable[..., LaneBudget], lane_dir: Path) -> None:
-    import os
-    import signal
-
-    holder = real(make_budget, 3, 511)
-    light = real(make_budget, 3, 512)
+def test_waiter_flag_expires_when_its_owner_is_sigstopped(
+    make_budget: Callable[..., LaneBudget], lane_dir: Path, clock: FakeClock
+) -> None:
+    """T64: a waiter stopped between two polls holds no lock and no longer rewrites its
+    flag, which expires ``WAITER_FRESH_SECONDS`` after its last stamp."""
+    holder = make_budget(3, pid=511)
+    light = make_budget(3, pid=512)
     lease = holder.try_acquire()
     assert lease is not None
-    child = _spawn_waiter(lane_dir, 3)
+    child = _spawn_waiter(lane_dir, 3, stop_at="poll")
     try:
-        assert wait_until(lambda: active_waiter(flag(light), time.monotonic()) is not None, 20)
-        os.kill(child.pid, signal.SIGSTOP)
-        started = time.monotonic()
-        got = None
-        while got is None and time.monotonic() - started < 6:
-            got = light.try_acquire()
-            time.sleep(0.02)
-        assert got is not None
-        assert time.monotonic() - started <= WAITER_FRESH_SECONDS + 0.6
+        assert os.WIFSTOPPED(os.waitpid(child.pid, os.WUNTRACED)[1])
+        stamp = flag(light)
+        assert stamp.waiter_pid == child.pid
+        clock.t = stamp.waiter_at + WAITER_FRESH_SECONDS - 0.01
+        assert light.try_acquire() is None  # deferring to the waiter
+        clock.t = stamp.waiter_at + WAITER_FRESH_SECONDS + 0.01
+        assert light.try_acquire() is not None
     finally:
-        os.kill(child.pid, signal.SIGCONT)
         child.kill()
         child.wait(timeout=10)
 
 
-def _spawn_waiter(lane_dir: Path, lanes: int) -> subprocess.Popen:
+def _take_once_the_flag_is_stale(light: LaneBudget) -> LaneLease:
+    """Weight-1 takes after the waiter stopped rewriting its stamp, with every refusal checked against that stamp.
+
+    A refusal is a fault only if the flag was already older than WAITER_FRESH_SECONDS when the call began: the clock
+    read before the call is no later than the one the call decides on, so a loaded host cannot make a correct refusal
+    look stale, and a flag that outlives its freshness is caught on the first late refusal.
+    """
+    stamp = flag(light).waiter_at
+    assert stamp > 0
+    end = time.monotonic() + 6
+    while time.monotonic() < end:
+        asked = time.monotonic()
+        got = light.try_acquire()
+        if got is not None:
+            return got
+        assert asked - stamp <= WAITER_FRESH_SECONDS + 0.1, f"refused on a flag {asked - stamp:.2f}s old"
+        time.sleep(0.02)
+    raise AssertionError("weight-1 acquisition never resumed")
+
+
+def test_a_process_stopped_while_counting_slots_holds_the_lanes_until_it_exits(
+    make_budget: Callable[..., LaneBudget], lane_dir: Path, clock: FakeClock
+) -> None:
+    """A process stopped under the run mutex blocks every lease, its flag expired or not:
+    counting without the mutex could admit past the limit. Its exit frees them at once."""
+    holder = make_budget(3, pid=513)
+    light = make_budget(3, pid=514)
+    lease = holder.try_acquire()
+    assert lease is not None
+    child = _spawn_waiter(lane_dir, 3, stop_at="count")
+    try:
+        assert os.WIFSTOPPED(os.waitpid(child.pid, os.WUNTRACED)[1])
+        clock.t = flag(light).waiter_at + WAITER_FRESH_SECONDS + 0.01
+        assert active_waiter(flag(light), clock()) is None
+        assert light.try_acquire() is None
+        child.kill()
+        child.wait(timeout=10)
+        assert light.try_acquire() is not None
+    finally:
+        child.kill()
+        child.wait(timeout=10)
+
+
+def _spawn_waiter(lane_dir: Path, lanes: int, stop_at: str = "") -> subprocess.Popen:
+    """A process waiting for weight 3. Once it holds the waiter flag, ``stop_at`` makes it
+    SIGSTOP itself: ``"poll"`` right after a poll, ``"count"`` while it holds the run mutex."""
     code = textwrap.dedent(
         f"""
-        import sys, time
+        import os, signal, sys, time
         from pathlib import Path
+        from app.services.resource_governor import shared_slots
         from app.services.resource_governor.lanes import LaneBudget, plan_lanes
         plan = plan_lanes(cpus={lanes * 2}, heavy={lanes * 2})
         budget = LaneBudget.open(plan, Path(sys.argv[1]), memory_reader=lambda: (None, None))
+        hold_place, unlock = budget._hold_place, shared_slots._unlock
+
+        def stop():
+            if budget._waiter_owner is not None:
+                os.kill(os.getpid(), signal.SIGSTOP)
+
+        def hold_then_stop(request, weight):
+            hold_place(request, weight)
+            stop()
+
+        def stop_then_unlock(fd):
+            if fd == budget._run._mutex_fd:
+                stop()
+            unlock(fd)
+
+        if sys.argv[2] == "poll":
+            budget._hold_place = hold_then_stop
+        elif sys.argv[2] == "count":
+            shared_slots._unlock = stop_then_unlock
         print("up", flush=True)
         budget.acquire(weight=3, timeout=60)
         time.sleep(60)
         """
     )
     child = subprocess.Popen(
-        [sys.executable, "-c", code, str(lane_dir)], stdout=subprocess.PIPE, text=True
+        [sys.executable, "-c", code, str(lane_dir), stop_at], stdout=subprocess.PIPE, text=True
     )
     assert child.stdout is not None
     assert child.stdout.readline().strip() == "up"

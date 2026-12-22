@@ -1,8 +1,13 @@
 import { Container } from 'inversify';
 import { Logger } from '../../../libs/services/logger.service';
 import { AuthTokenService } from '../../../libs/services/authtoken.service';
-import { AuthMiddleware, DELEGATION_AVAILABLE } from '../../../config';
+import {
+  AuthMiddleware,
+  DELEGATION_AVAILABLE,
+  dynamicClientOrg,
+} from '../../../config';
 import { EncryptionService } from '../../../libs/encryptor/encryptor';
+import { setInstanceClientOrg } from '../../../libs/repositories/oauth-app';
 import { ConfigurationManagerConfig } from '../../configuration_manager/config/config';
 import { AppConfig } from '../../tokens_manager/config/config';
 import { ConfigService } from '../../tokens_manager/services/cm.service';
@@ -40,6 +45,8 @@ export class OAuthProviderContainer {
     appConfig: AppConfig,
   ): Promise<Container> {
     const container = new Container();
+    // Before any request: a client id lookup that misses in the caller's organisation reads instance clients there.
+    setInstanceClientOrg(() => dynamicClientOrg());
 
     // Bind configuration
     container.bind<Logger>('Logger').toConstantValue(this.logger);
@@ -218,6 +225,7 @@ export class OAuthProviderContainer {
         oauthAppService,
         scopeValidatorService,
         appConfig,
+        dynamicClientOrg,
       );
       container
         .bind<OAuthDcrService>('OAuthDcrService')
@@ -228,6 +236,7 @@ export class OAuthProviderContainer {
         encryptionService,
         scopeValidatorService,
         appConfig,
+        dynamicClientOrg,
       );
       container
         .bind<FirstPartyDeviceAppService>('FirstPartyDeviceAppService')
@@ -266,7 +275,6 @@ export class OAuthProviderContainer {
         .bind<OAuthAppController>('OAuthAppController')
         .toDynamicValue(() => {
           return new OAuthAppController(
-            logger,
             oauthAppService,
             oauthTokenService,
             scopeValidatorService,
@@ -274,7 +282,7 @@ export class OAuthProviderContainer {
         });
 
       container.bind<PatController>('PatController').toDynamicValue(() => {
-        return new PatController(logger, patService, scopeValidatorService);
+        return new PatController(patService, scopeValidatorService);
       });
 
       container

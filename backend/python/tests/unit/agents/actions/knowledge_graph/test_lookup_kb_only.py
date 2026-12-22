@@ -92,7 +92,7 @@ def _graph(readable: set[str]) -> MagicMock:
     graph.get_knowledge_hub_filter_options.return_value = {"apps": []}
     graph.get_gated_apps.return_value = [{"_key": KB_ID, "name": "Support", "type": "KB"}]
     graph.get_record_by_id.side_effect = lambda record_id, *_, **__: by_id.get(record_id)
-    graph.get_record_by_weburl.side_effect = lambda url, *_, **__: next((f for f in FILES if f.weburl == url), None)
+    graph.get_records_by_weburls.side_effect = lambda urls, *_, **__: [{"id": f.id, "webUrl": f.weburl} for f in FILES if f.weburl in urls]
     graph.get_record_by_external_id.return_value = None
     graph.get_record_by_issue_key.side_effect = issue_key
     graph.get_knowledge_hub_node_access.side_effect = node_access
@@ -210,7 +210,7 @@ HELP_3307_TICKET = Record(
 
 def _only(kept: set[str]):  # noqa: ANN202
     """A turn scope that admits only ``kept``."""
-    async def within(state: Any, graph: Any, user_key: str, org_id: str, ids: list[str]) -> set[str]:  # noqa: ANN401
+    async def within(state: Any, graph: Any, user_key: str, org_id: str, ids: list[str], **_: object) -> set[str]:  # noqa: ANN401
         return set(ids) & kept
     return patch("app.agents.actions.knowledge_graph.knowledge_graph.ids_within_scope", within)
 
@@ -286,6 +286,68 @@ class TestAMatchThatIsDroppedDoesNotEndTheSearch:
         assert ok
         assert HELP_3307.record_name in text
         assert "HELP-3307-copy" not in text
+
+class TestAKbMatchOutsideTheTurnsFilters:
+    """A KB upload the user can open that only the turn's filters (its people or dates) leave out is said to be
+    outside them, as for a match found by id; one they cannot open still reads as not found."""
+
+    @staticmethod
+    def _refused_only_by_the_filters():  # noqa: ANN205
+        async def refused(_state: Any, _graph: Any, _key: str, _org: str, ids: list[str], **_: object) -> set[str]:  # noqa: ANN401
+            return set(ids)
+        return patch("app.agents.actions.knowledge_graph.knowledge_graph.ids_refused_by_turn_filters", refused)
+
+    async def test_a_readable_upload_is_said_to_be_outside_the_filters(self) -> None:
+        from app.agents.actions.knowledge_graph.ops.scope import OUTSIDE_FILTERS_MESSAGE
+
+        with _only(set()), self._refused_only_by_the_filters():
+            ok, text = await _lookup(_kb_only_chat(_graph(readable={f.id for f in FILES})), "HELP-3307")
+
+        assert ok and OUTSIDE_FILTERS_MESSAGE in text and HELP_3307.record_name not in text
+
+    async def test_an_upload_the_user_cannot_open_is_not_found(self) -> None:
+        from app.agents.actions.knowledge_graph.ops.scope import OUTSIDE_FILTERS_MESSAGE
+
+        with _only(set()), self._refused_only_by_the_filters():
+            ok, text = await _lookup(_kb_only_chat(_graph(readable=set())), "HELP-3307")
+
+        assert ok and OUTSIDE_FILTERS_MESSAGE not in text
+
+
+class TestAnExplanationThatCannotBeChecked:
+    """Explaining why a match was left out is optional: a check that fails leaves it reading as not found and never
+    costs the lookup its admitted matches."""
+
+    async def test_an_open_check_that_fails_reads_as_not_found(self) -> None:
+        from app.exceptions.graph_db_exceptions import (
+            PermissionVerificationUnavailableError,
+        )
+
+        graph = _graph(readable={f.id for f in FILES})
+        graph.get_knowledge_hub_node_access.side_effect = PermissionVerificationUnavailableError()
+        with _only(set()):
+            ok, text = await _lookup(_kb_only_chat(graph), "HELP-3307")
+
+        assert ok and "Not found" in text
+
+    async def test_a_filter_check_that_fails_keeps_the_other_matches(self) -> None:
+        from app.agents.actions.knowledge_graph.ops.scope import OUTSIDE_FILTERS_MESSAGE
+        from app.exceptions.graph_db_exceptions import (
+            PermissionVerificationUnavailableError,
+        )
+
+        async def fails(*_: object, **__: object) -> set[str]:
+            raise PermissionVerificationUnavailableError()
+
+        with _only({HELP_33071.id}), patch(
+            "app.agents.actions.knowledge_graph.knowledge_graph.ids_refused_by_turn_filters", fails,
+        ):
+            ok, text = await _lookup(
+                _kb_only_chat(_graph(readable={f.id for f in FILES})), "HELP-33071", "HELP-3307",
+            )
+
+        assert ok and HELP_33071.record_name in text and OUTSIDE_FILTERS_MESSAGE not in text
+
 
 class TestKbOnlyChatAccess:
     async def test_a_record_the_user_cannot_read_stays_not_found(self) -> None:

@@ -150,8 +150,7 @@ class TestNotHeldBackByTheBacklog:
         governor = make_test_governor()
         normal, priority = _consumer(lane=None, governor=governor), _consumer(governor=governor)
         gate = governor.gate(Pool.INDEX_LIGHT)
-        for _ in range(gate.limit):
-            await gate.acquire()
+        held = [await gate.acquire() for _ in range(gate.limit)]
         order: list[str] = []
 
         async def admit(name: str, host: IndexingRedisStreamsConsumer) -> None:
@@ -165,7 +164,7 @@ class TestNotHeldBackByTheBacklog:
         await asyncio.sleep(0)
         await asyncio.sleep(0)
 
-        gate.release()
+        gate.release(permit=held[0])
         await asyncio.wait_for(lane, timeout=5)
         assert order == ["priority"]
         for task in queued:
@@ -234,7 +233,8 @@ class TestPerOrgShare:
 class TestBackpressureFromTheParser:
     async def _dispatch(self, *, paused: bool) -> AsyncMock:
         coordinator = MagicMock()
-        coordinator.is_paused.return_value = paused
+        coordinator.pause_remaining.return_value = 5.0 if paused else 0.0
+        coordinator.paused_services = frozenset({"ParsingService"} if paused else ())
         consumer = _consumer(governor=make_test_governor(), backpressure_coordinator=coordinator)
         consumer.running = True
         consumer.redis = AsyncMock()

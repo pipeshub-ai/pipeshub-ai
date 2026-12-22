@@ -4,7 +4,7 @@
  * A grant that already exists comes back as it is stored (`created: false`), settled by `ON CONFLICT` so no transaction aborts.
  */
 import { ValidationError } from '../../errors/validation.error';
-import { stripNul } from '../nul';
+import { stripNul } from '../strip-nul';
 import { assertOrg, inUnit, newObjectId, oidOf } from '../pg-util';
 import type {
   DelegationEventDto,
@@ -196,6 +196,20 @@ export class PgDelegationRepository
       const { rowCount } = await k.query(
         '/* pipeshub:oauth.delegation_revoke_all */ DELETE FROM oauth.service_account_delegations WHERE org_id = $1 AND service_account_id = $2',
         [orgId, idOrNone(serviceAccountId)],
+      );
+      return rowCount ?? 0;
+    });
+  }
+
+  async revokeAllForSubject(
+    orgId: string,
+    subjectUserId: string,
+  ): Promise<number> {
+    return inUnit(undefined, { write: true }, async (k) => {
+      assertOrg(k, orgId);
+      const { rowCount } = await k.query(
+        '/* pipeshub:oauth.delegation_revoke_all_for_subject */ DELETE FROM oauth.service_account_delegations WHERE org_id = $1 AND subject_user_id = $2',
+        [orgId, idOrNone(subjectUserId)],
       );
       return rowCount ?? 0;
     });

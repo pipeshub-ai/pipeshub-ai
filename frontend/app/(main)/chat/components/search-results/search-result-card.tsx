@@ -7,26 +7,32 @@ import { useIsMobile } from '@/lib/hooks/use-is-mobile';
 import { ConnectorIcon } from '@/app/components/ui/ConnectorIcon';
 import { isLocalFsConnectorType } from '@/app/(main)/workspace/connectors/utils/local-fs-helpers';
 import { openRecordSource } from '@/chat/utils/open-record-source';
-import { getConnectorConfig, formatSyncLabel } from '../message-area/response-tabs/citations/utils';
-import type { SearchResultItem } from '@/chat/types';
+import { safeRecordUrl } from '@/lib/utils/safe-record-url';
+import { getConnectorConfig } from '../message-area/response-tabs/citations/utils';
+import type { RecordPerson, SearchResultItem } from '@/chat/types';
 import { DemoSourceBadge } from '@/app/(main)/workspace/connectors/demo-data/components';
+import { RecordProvenance } from './record-provenance';
 
 interface SearchResultCardProps {
   result: SearchResultItem;
   onOpenSource: (result: SearchResultItem) => void;
   onPreview: (result: SearchResultItem) => void;
+  /** A name on the card was clicked: narrow the results to that person. */
+  onPickAuthor?: (person: RecordPerson) => void;
+  onPickModifier?: (person: RecordPerson) => void;
 }
 
 export function SearchResultCard({
   result,
   onOpenSource,
   onPreview,
+  onPickAuthor,
+  onPickModifier,
 }: SearchResultCardProps) {
   const { t } = useTranslation();
   const isMobile = useIsMobile();
   const { metadata, content, score } = result;
   const config = getConnectorConfig(metadata.connector, metadata.connectorInstanceName);
-  const syncLabel = formatSyncLabel(metadata.updatedAt);
 
   const isCollectionSource = metadata.origin === 'UPLOAD';
   const isLocalFsSource = isLocalFsConnectorType(metadata.connector ?? '');
@@ -43,7 +49,7 @@ export function SearchResultCard({
   const hasLocationBadges = pageNums.length > 0 || blockNums.length > 0;
   const canOpenSource =
     isLocalFsSource ||
-    (!metadata.hideWeburl && !!metadata.webUrl);
+    (!metadata.hideWeburl && !!safeRecordUrl(metadata.webUrl));
   // Same gate as the Chat citation card (citation-card.tsx) — only files (not web
   // links) can be streamed into the preview panel.
   const showPreview =
@@ -74,14 +80,16 @@ export function SearchResultCard({
     >
       {/* ── HEADER — record name + action buttons ──────────────────── */}
       <Flex direction="column" gap="1">
-        <Flex align="center" justify="between">
+        <Flex align="center" justify="between" gap="2">
           {/* Left: connector icon + record name */}
           <Flex align="center" gap="2" style={{ flex: 1, minWidth: 0 }}>
             <ConnectorIcon type={metadata.connector} size={16} />
             <Text
               size="2"
+              weight="medium"
+              title={metadata.recordName}
               style={{
-                color: 'var(--slate-a11)',
+                color: 'var(--gray-12)',
                 lineHeight: 'var(--line-height-2)',
                 overflow: 'hidden',
                 textOverflow: 'ellipsis',
@@ -148,21 +156,13 @@ export function SearchResultCard({
           </Flex>
         </Flex>
 
-        {/* Metadata row: connector name */}
-        <Flex align="center" gap="2" style={{ height: '24px' }}>
-          <Text
-            size="2"
-            weight="medium"
-            style={{ color: 'var(--slate-10)' }}
-          >
-            {config.sourceLabel}
-          </Text>
-          {syncLabel && (
-            <Text size="1" style={{ color: 'var(--slate-10)' }}>
-              {syncLabel}
-            </Text>
-          )}
-        </Flex>
+        {/* Where it lives and who made it, as the source reports it; the sync time is in a tooltip */}
+        <RecordProvenance
+          metadata={metadata}
+          sourceLabel={config.sourceLabel}
+          onPickAuthor={onPickAuthor}
+          onPickModifier={onPickModifier}
+        />
       </Flex>
 
       {/* ── BODY — blockquote of content ───────────────────────────── */}

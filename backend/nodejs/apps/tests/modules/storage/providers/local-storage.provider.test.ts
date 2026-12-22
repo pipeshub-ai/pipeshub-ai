@@ -17,6 +17,12 @@ import os from 'os'
 import path from 'path'
 import { StorageError } from '../../../../src/libs/errors/storage.errors';
 import { envGuard } from '../../../helpers/env-guard'
+import { ErrorMiddleware } from '../../../../src/libs/middlewares/error.middleware'
+import { StorageController } from '../../../../src/modules/storage/controllers/storage.controller'
+import {
+  INVALID_LOCAL_MOUNT_NAME,
+  isValidLocalMountName,
+} from '../../../../src/modules/storage/utils/local-mount-name'
 
 function createAdapter(): LocalStorageAdapter {
   return new LocalStorageAdapter({ mountName: 'PipesHub', baseUrl: 'http://localhost:3000' } as any)
@@ -60,6 +66,52 @@ describe('LocalStorageAdapter', () => {
       const adapter = createAdapter()
       expect(adapter).to.be.instanceOf(LocalStorageAdapter)
     })
+
+    // A stored mount name that is not one folder name: the adapter refuses to start rather than use another folder.
+    for (const mountName of ['..', '.', '../outside', '/tmp/outside', 'a/b', 'a\\b', 'C:x', 'a\u0000b', 'a\u001fb', 'a\ud800', 'x'.repeat(256), 'é'.repeat(128)]) {
+      for (const platform of ['linux', 'win32']) {
+        it(`refuses the mount name ${JSON.stringify(mountName)} on ${platform}`, () => {
+          sinon.stub(process, 'platform').value(platform)
+          sinon.stub(os, 'homedir').returns('/home/user')
+          expect(() => new LocalStorageAdapter({ mountName, baseUrl: 'http://localhost:3000' } as any)).to.throw(
+            StorageConfigurationError,
+            'mountName in the storage settings',
+          )
+        })
+      }
+    }
+
+    // Names Windows changes (it drops trailing dots and spaces) or that a space pads: a new save refuses them, but one
+    // stored before is refused only where it opens on Windows; on Linux it keeps the folder it always had.
+    const WINDOWS_ONLY = ['.. .', '...', ' ', 'a.', 'a ', ' a', '.. ', 'a\u00a0', '\u3000a']
+    for (const mountName of WINDOWS_ONLY) {
+      it(`refuses the stored mount name ${JSON.stringify(mountName)} on Windows`, () => {
+        sinon.stub(process, 'platform').value('win32')
+        sinon.stub(os, 'homedir').returns('/home/user')
+        expect(() => new LocalStorageAdapter({ mountName, baseUrl: 'http://localhost:3000' } as any)).to.throw(
+          StorageConfigurationError,
+          'mountName in the storage settings',
+        )
+      })
+    }
+
+    for (const mountName of ['PipesHub', 'Team Files', 'x'.repeat(255), 'é'.repeat(127) + 'a', ...WINDOWS_ONLY]) {
+      it(`keeps the stored mount name ${JSON.stringify(mountName)} as one folder on Linux`, () => {
+        sinon.stub(process, 'platform').value('linux')
+        sinon.stub(os, 'homedir').returns('/home/user')
+        const adapter = new LocalStorageAdapter({ mountName, baseUrl: 'http://localhost:3000' } as any)
+        expect(path.basename((adapter as any).mountPath)).to.equal(mountName)
+      })
+    }
+
+    it('holds a new name to every rule and a stored one to the rule of the platform it opens on', () => {
+      for (const mountName of WINDOWS_ONLY) {
+        expect(isValidLocalMountName(mountName), `new ${JSON.stringify(mountName)}`).to.equal(false)
+        expect(isValidLocalMountName(mountName, 'win32'), `win32 ${JSON.stringify(mountName)}`).to.equal(false)
+        expect(isValidLocalMountName(mountName, 'linux'), `linux ${JSON.stringify(mountName)}`).to.equal(true)
+        expect(isValidLocalMountName(mountName, 'darwin'), `darwin ${JSON.stringify(mountName)}`).to.equal(true)
+      }
+    })
   })
 
   // -------------------------------------------------------------------------
@@ -92,6 +144,58 @@ describe('LocalStorageAdapter', () => {
       isVersioned: false,
     })
 
+    describe('backslashes', function () {
+      before(function () {
+        if (process.platform === 'win32') this.skip()
+      })
+
+      it('a mount folder whose name has a backslash stores, reads and moves files', async () => {
+        const odd = path.join(mount, 'back\\slash')
+        await fs.mkdir(odd)
+        const adapter = adapterOn(odd)
+        const up = await adapter.uploadDocumentToStorageService(payload('org/doc/current/a.txt', 'one'))
+        expect(up.data).to.include('back%5Cslash')
+        expect(await fs.readFile(path.join(odd, 'org/doc/current/a.txt'), 'utf8')).to.equal('one')
+        const read = await adapter.getBufferFromStorageService({ local: { localPath: up.data } } as any)
+        expect(read.data!.toString()).to.equal('one')
+
+        await adapter.renameTree('org/doc', 'org/moved')
+        const moved = await adapter.getBufferFromStorageService({
+          local: { localPath: (adapter as any).getFileUrl('org/moved/current/a.txt') },
+        } as any)
+        expect(moved.data!.toString()).to.equal('one')
+      })
+
+      it('a backslash in a key is a folder separator for URL, write, read, copy, rename and delete alike', async () => {
+        const adapter = adapterOn(mount)
+        const up = await adapter.uploadDocumentToStorageService(payload('dir/a\\b.txt', 'two'))
+        expect(await fs.readFile(path.join(mount, 'dir', 'a', 'b.txt'), 'utf8')).to.equal('two')
+        expect(up.data).to.not.include('%5C')
+        const read = await adapter.getBufferFromStorageService({ local: { localPath: up.data } } as any)
+        expect(read.data!.toString()).to.equal('two')
+
+        await adapter.copyObject('dir/a\\b.txt', 'dir/a\\c.txt')
+        expect(await fs.readFile(path.join(mount, 'dir', 'a', 'c.txt'), 'utf8')).to.equal('two')
+        await adapter.renameObject('dir/a\\c.txt', 'dir/a\\d.txt')
+        expect(await adapter.objectExistsAtPath('dir/a/d.txt')).to.equal(true)
+        expect(await adapter.objectExistsAtPath('dir/a\\c.txt')).to.equal(false)
+        await adapter.renameTree('dir\\a', 'dir\\z')
+        expect(await adapter.objectExistsAtPath('dir/z/b.txt')).to.equal(true)
+        await adapter.deleteObjects(['dir\\z\\b.txt', 'dir/z/d.txt'])
+        expect(await adapter.objectExistsAtPath('dir/z/b.txt')).to.equal(false)
+        expect(await adapter.objectExistsAtPath('dir/z/d.txt')).to.equal(false)
+      })
+
+      it('a folder move then a download of a key with a backslash works', async () => {
+        const adapter = adapterOn(mount)
+        await adapter.uploadDocumentToStorageService(payload('org/doc/a\\b.txt', 'three'))
+        await adapter.renameTree('org/doc', 'org/moved')
+        const url = (adapter as any).getFileUrl('org/moved/a/b.txt')
+        const read = await adapter.getBufferFromStorageService({ local: { localPath: url } } as any)
+        expect(read.data!.toString()).to.equal('three')
+      })
+    })
+
     it('stores and reads back a file whose name is over 255 bytes', async () => {
       const adapter = adapterOn(mount)
       const key = `org/doc/current/${'報告書'.repeat(40)}.txt` // 360-byte name
@@ -100,7 +204,7 @@ describe('LocalStorageAdapter', () => {
       expect(result.statusCode).to.equal(200)
       const [file] = await fs.readdir(path.join(mount, 'org/doc/current'))
       expect(Buffer.byteLength(file)).to.be.at.most(255)
-      expect(file.endsWith('.txt')).to.equal(true)
+      expect(file!.endsWith('.txt')).to.equal(true)
       const read = await adapter.getBufferFromStorageService({ local: { localPath: result.data } } as any)
       expect(read.data?.toString()).to.equal('long name')
     })
@@ -396,6 +500,38 @@ describe('LocalStorageAdapter', () => {
       const url = (adapter as any).getFileUrl('folder/file name.pdf')
       expect(url).to.include('file%20name.pdf')
     })
+
+    describe('backslashes', () => {
+      const realPlatform = Object.getOwnPropertyDescriptor(process, 'platform')!
+      const setPlatform = (value: string) =>
+        Object.defineProperty(process, 'platform', { value, configurable: true })
+      afterEach(() => Object.defineProperty(process, 'platform', realPlatform))
+
+      it('keeps a literal backslash in a POSIX mount path as %5C and reads it back', () => {
+        setPlatform('linux')
+        const adapter = createAdapter()
+        ;(adapter as any).mountPath = '/data/back\\slash mount'
+        const url = (adapter as any).getFileUrl('folder/file.pdf')
+        expect(url).to.equal('file:///data/back%5Cslash%20mount/folder/file.pdf')
+        expect((adapter as any).getLocalPathFromUrl(url)).to.equal(path.posix.join('folder', 'file.pdf'))
+      })
+
+      it('converts backslash separators to slashes on Windows', () => {
+        setPlatform('win32')
+        const adapter = createAdapter()
+        ;(adapter as any).mountPath = 'C:\\data\\mount'
+        const url = (adapter as any).getFileUrl('folder\\file.pdf')
+        expect(url).to.equal('file:///C:/data/mount/folder/file.pdf')
+      })
+
+      it('reads a Windows URL back with Windows path rules, whatever host runs the test', () => {
+        setPlatform('win32')
+        const adapter = createAdapter()
+        ;(adapter as any).mountPath = 'C:\\data\\mount'
+        const url = (adapter as any).getFileUrl('folder\\file.pdf')
+        expect((adapter as any).getLocalPathFromUrl(url)).to.equal('folder\\file.pdf')
+      })
+    })
   })
 
   // -------------------------------------------------------------------------
@@ -621,7 +757,7 @@ describe('LocalStorageAdapter', () => {
       const adapter = createAdapter()
       const result = await adapter.generatePresignedUrlForDirectUpload('test/path.pdf')
       expect(result.statusCode).to.equal(200)
-      expect(result.data.url).to.include('file://')
+      expect(result.data!.url).to.include('file://')
     })
 
     it('should reject directory traversal when generating a direct-upload URL', async () => {
@@ -1268,3 +1404,71 @@ describe('LocalStorageAdapter - branch coverage', () => {
   })
 })
 }
+
+describe('LocalStorageAdapter: a stored mount name that is refused reaches the admin', () => {
+  let originalLogger: unknown
+  beforeEach(() => {
+    originalLogger = (ErrorMiddleware as any).logger
+    ;(ErrorMiddleware as any).logger = { error: sinon.stub(), warn: sinon.stub(), info: sinon.stub(), debug: sinon.stub() }
+  })
+  afterEach(() => {
+    ;(ErrorMiddleware as any).logger = originalLogger
+    sinon.restore()
+  })
+
+  const refusal = (): Error => {
+    try {
+      new LocalStorageAdapter({ mountName: '../x', baseUrl: 'http://localhost:3000' } as any)
+    } catch (error) {
+      return error as Error
+    }
+    throw new Error('the adapter started')
+  }
+
+  it('answers with the message that says what to fix and that the files stay where they are', () => {
+    const res: any = { headersSent: false, setHeader: sinon.stub(), getHeader: sinon.stub() }
+    res.status = sinon.stub().returns(res)
+    res.json = sinon.stub().returns(res)
+    const req: any = { headers: {}, body: {}, params: {}, query: {}, path: '/x', method: 'POST', get: sinon.stub() }
+    ErrorMiddleware.handleError()(refusal() as any, req, res, sinon.stub())
+    expect(res.json.firstCall.args[0].error.message).to.equal(INVALID_LOCAL_MOUNT_NAME)
+    expect(INVALID_LOCAL_MOUNT_NAME).to.include('cannot be opened under the new name')
+  })
+
+  // What the message promises: a document keeps the file URL it was saved with, so moving its file under a new
+  // mount name does not open it again.
+  it('does not open a document saved under another mount name, even with its file moved to the new one', async () => {
+    const home = await fs.mkdtemp(path.join(os.tmpdir(), 'mount-name-'))
+    try {
+      sinon.stub(os, 'homedir').returns(home)
+      const moved = new LocalStorageAdapter({ mountName: 'New', baseUrl: 'http://localhost:3000' } as any)
+      const relative = path.join('org-1', 'PipesHub', 'a.txt')
+      const target = path.join((moved as any).mountPath, relative)
+      await fs.mkdir(path.dirname(target), { recursive: true })
+      await fs.writeFile(target, 'kept')
+      const savedUnderOldName = `file://${path.join(path.dirname((moved as any).mountPath), 'Old', relative)}`
+      let error: unknown
+      try {
+        await moved.getBufferFromStorageService({ local: { localPath: savedUnderOldName } } as any)
+      } catch (e) {
+        error = e
+      }
+      expect(error).to.be.instanceOf(StorageError)
+    } finally {
+      await fs.rm(home, { recursive: true, force: true })
+    }
+  })
+
+  it('is not replaced by the generic line when a file is saved', async () => {
+    const controller = Object.create(StorageController.prototype) as any
+    const error = refusal()
+    controller.initializeStorageAdapter = sinon.stub().rejects(error)
+    let thrown: unknown
+    try {
+      await controller.initializeStorageAdapterForWrite({})
+    } catch (e) {
+      thrown = e
+    }
+    expect(thrown).to.equal(error)
+  })
+})

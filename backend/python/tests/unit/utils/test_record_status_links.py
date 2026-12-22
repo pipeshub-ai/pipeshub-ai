@@ -22,6 +22,7 @@ from app.utils.chat_helpers import (
     record_to_text,
     status_summary_from_graph,
 )
+from tests.support.record_access import InMemoryRecordAccess
 
 MERGED = 1790379000000  # 2026-09-25 23:30 UTC
 RESOLVED = 1780876800000  # 2026-06-08 00:00 UTC
@@ -49,10 +50,14 @@ TYPE_DOCS = {
 }
 
 
-def _graph(links: dict, readable: set[str]) -> AsyncMock:
+def _graph(links: dict, readable: set[str], *, failure: BaseException | None = None) -> AsyncMock:
     graph = AsyncMock()
+    # The shared record-access fake (C-27): user-1 of org-1 reads ``readable``; ``failure`` is a graph outage.
+    access = InMemoryRecordAccess().user("user-1", "org-1")
+    if readable:
+        access.readable("user-1", "org-1", *sorted(readable))
+    access.fail_with(failure).serve(graph)
     graph.get_address_links_batch = AsyncMock(return_value=links)
-    graph.filter_accessible_record_ids = AsyncMock(return_value=readable)
     graph.get_records_by_record_ids = AsyncMock(
         side_effect=lambda ids, org_id: [BASE_DOCS[i] for i in ids if i in BASE_DOCS]
     )
@@ -141,6 +146,74 @@ class TestLinkedRecordsCarryTheirStatus:
         row = hits["a"]["address_links"]["links_to"][0]
         assert row["record_id"] == "pr-1"
         assert "status" not in row
+
+    @pytest.mark.asyncio
+    async def test_a_link_outside_the_turns_people_is_not_named(self) -> None:
+        hits = {"a": {"id": "slack-1"}}
+        graph = _graph({"slack-1": {"mentioned_in": ["jira-1"], "links_to": ["pr-1"]}}, {"pr-1", "jira-1"})
+        admit = AsyncMock(side_effect=lambda ids: set(ids) & {"pr-1"})
+
+        await enrich_records_with_address_links(hits, graph, "org-1", user_id="user-1", admit_ids=admit)
+
+        assert set(hits["a"]["address_links"]) == {"links_to"}
+        assert [row["record_id"] for row in hits["a"]["address_links"]["links_to"]] == ["pr-1"]
+        assert "jira-1" not in str(hits)
+
+    @pytest.mark.asyncio
+    async def test_the_people_scope_narrows_before_the_per_direction_cap(self) -> None:
+        """More links than the cap in a direction: the ones the people admit are named even when they come late."""
+        from app.utils.chat_helpers import MAX_ADDRESS_LINKS_PER_HIT
+
+        links = [f"pr-{i:03d}" for i in range(MAX_ADDRESS_LINKS_PER_HIT + 5)]
+        late = set(links[-3:])
+        hits = {"a": {"id": "slack-1"}}
+        graph = _graph({"slack-1": {"mentioned_in": [], "links_to": links}}, set(links))
+        graph.get_records_by_record_ids = AsyncMock(side_effect=lambda ids, _org: [
+            {"_key": i, "recordName": i, "recordType": "PULL_REQUEST", "connectorName": "GITHUB"} for i in ids
+        ])
+
+        await enrich_records_with_address_links(
+            hits, graph, "org-1", user_id="user-1", admit_ids=AsyncMock(side_effect=lambda ids: set(ids) & late),
+        )
+
+        assert {row["record_id"] for row in hits["a"]["address_links"]["links_to"]} == late
+
+    @pytest.mark.asyncio
+    async def test_without_people_the_graph_is_asked_the_same_questions(self) -> None:
+        def build() -> tuple[dict, Any]:
+            return {"a": {"id": "slack-1"}}, _graph({"slack-1": {"mentioned_in": [], "links_to": ["pr-1"]}}, {"pr-1"})
+
+        hits_a, graph_a = build()
+        await enrich_records_with_address_links(hits_a, graph_a, "org-1", user_id="user-1")
+        hits_b, graph_b = build()
+        await enrich_records_with_address_links(
+            hits_b, graph_b, "org-1", user_id="user-1", admit_ids=AsyncMock(return_value=None),
+        )
+
+        assert hits_a == hits_b
+        assert graph_a.mock_calls == graph_b.mock_calls
+
+    @pytest.mark.asyncio
+    async def test_no_people_scope_names_every_readable_link(self) -> None:
+        hits = {"a": {"id": "slack-1"}}
+        graph = _graph({"slack-1": {"mentioned_in": ["jira-1"], "links_to": ["pr-1"]}}, {"pr-1", "jira-1"})
+
+        await enrich_records_with_address_links(
+            hits, graph, "org-1", user_id="user-1", admit_ids=AsyncMock(return_value=None),
+        )
+
+        assert set(hits["a"]["address_links"]) == {"mentioned_in", "links_to"}
+
+    @pytest.mark.asyncio
+    async def test_a_people_check_that_fails_names_no_link(self) -> None:
+        hits = {"a": {"id": "slack-1"}}
+        graph = _graph({"slack-1": {"mentioned_in": [], "links_to": ["pr-1"]}}, {"pr-1"})
+
+        await enrich_records_with_address_links(
+            hits, graph, "org-1", user_id="user-1", admit_ids=AsyncMock(side_effect=RuntimeError("scope down")),
+        )
+
+        assert hits == {"a": {"id": "slack-1"}}
 
     @pytest.mark.asyncio
     async def test_no_status_is_read_for_a_record_the_user_cannot_open(self) -> None:
@@ -291,10 +364,74 @@ class TestSearchRecords:
     @pytest.mark.asyncio
     async def test_links_fail_closed_when_access_cannot_be_checked(self) -> None:
         records = [dict(BASE_DOCS["pr-1"])]
-        graph = _graph({"pr-1": {"mentioned_in": ["slack-1"], "links_to": []}}, {"slack-1"})
-        graph.filter_accessible_record_ids = AsyncMock(side_effect=RuntimeError("down"))
+        graph = _graph({"pr-1": {"mentioned_in": ["slack-1"], "links_to": []}}, {"slack-1"}, failure=RuntimeError("down"))
 
         await describe_search_records(records, graph, "org-1", user_id="user-1")
 
         assert "linkedRecords" not in records[0]
         assert records[0]["statusSummary"] == "Merged 2026-09-25 by alice"
+
+
+class TestLinksKeepToTheTurnsPeople:
+    @pytest.mark.asyncio
+    async def test_a_record_read_by_id_names_only_links_the_people_admit(self) -> None:
+        records = [{"id": "slack-1"}]
+        graph = _graph({"slack-1": {"mentioned_in": ["jira-1"], "links_to": ["pr-1"]}}, {"pr-1", "jira-1"})
+        admit = AsyncMock(side_effect=lambda ids: set(ids) & {"pr-1"})
+
+        await enrich_read_records_with_address_links(records, graph, "org-1", user_id="user-1", admit_ids=admit)
+
+        assert list(records[0]["address_links"]) == ["links_to"]
+        assert "jira-1" not in str(records)
+
+    @pytest.mark.asyncio
+    async def test_a_record_read_by_id_is_unchanged_without_a_scope(self) -> None:
+        records = [{"id": "slack-1"}]
+        graph = _graph({"slack-1": {"mentioned_in": ["jira-1"], "links_to": ["pr-1"]}}, {"pr-1", "jira-1"})
+
+        await enrich_read_records_with_address_links(
+            records, graph, "org-1", user_id="user-1", admit_ids=AsyncMock(return_value=None),
+        )
+
+        assert set(records[0]["address_links"]) == {"mentioned_in", "links_to"}
+
+    @pytest.mark.asyncio
+    async def test_a_record_read_by_id_names_no_link_when_the_scope_fails(self) -> None:
+        records = [{"id": "slack-1"}]
+        graph = _graph({"slack-1": {"mentioned_in": [], "links_to": ["pr-1"]}}, {"pr-1"})
+
+        await enrich_read_records_with_address_links(
+            records, graph, "org-1", user_id="user-1", admit_ids=AsyncMock(side_effect=RuntimeError("down")),
+        )
+
+        assert "address_links" not in records[0]
+
+    @pytest.mark.asyncio
+    async def test_the_search_apis_linked_records_keep_to_the_scope(self) -> None:
+        records = [dict(BASE_DOCS["slack-1"])]
+        graph = _graph({"slack-1": {"mentioned_in": ["jira-1"], "links_to": ["pr-1"]}}, {"pr-1", "jira-1"})
+        admit = AsyncMock(side_effect=lambda ids: set(ids) & {"pr-1"})
+
+        await describe_search_records(records, graph, "org-1", user_id="user-1", admit_ids=admit)
+
+        assert [row["recordId"] for row in records[0]["linkedRecords"]] == ["pr-1"]
+
+    @pytest.mark.asyncio
+    async def test_the_search_apis_linked_records_are_unchanged_without_a_scope(self) -> None:
+        records = [dict(BASE_DOCS["slack-1"])]
+        graph = _graph({"slack-1": {"mentioned_in": ["jira-1"], "links_to": ["pr-1"]}}, {"pr-1", "jira-1"})
+
+        await describe_search_records(records, graph, "org-1", user_id="user-1", admit_ids=None)
+
+        assert {row["recordId"] for row in records[0]["linkedRecords"]} == {"pr-1", "jira-1"}
+
+    @pytest.mark.asyncio
+    async def test_the_search_apis_linked_records_are_left_out_when_the_scope_fails(self) -> None:
+        records = [dict(BASE_DOCS["slack-1"])]
+        graph = _graph({"slack-1": {"mentioned_in": [], "links_to": ["pr-1"]}}, {"pr-1"})
+
+        await describe_search_records(
+            records, graph, "org-1", user_id="user-1", admit_ids=AsyncMock(side_effect=RuntimeError("down")),
+        )
+
+        assert "linkedRecords" not in records[0]

@@ -13,7 +13,7 @@ import time
 from collections.abc import Callable
 from datetime import datetime, timedelta, timezone
 from typing import Any, Optional
-from unittest.mock import AsyncMock
+from unittest.mock import AsyncMock, MagicMock
 
 import httpx
 import pytest
@@ -39,13 +39,17 @@ from fastapi import HTTPException
 
 from app.config.constants.arangodb import (
     AccessRule,
+    CollectionNames,
     Connectors,
     MimeTypes,
     OriginTypes,
     ProgressStatus,
 )
 from app.connectors.core.base.connector.connector_service import ConnectorInitError
+from app.connectors.core.base.connector.failure_notices import ReconnectRequiredError
+from app.connectors.core.sync.full_sync_coverage import FullSyncSeen
 from app.connectors.sources.atlassian.confluence_cloud.connector import (
+    V1_EXPANSION_DEFAULT_LIMIT,
     ConfluenceConnector,
 )
 from app.connectors.sources.atlassian.core.oauth import AtlassianScope
@@ -53,6 +57,7 @@ from app.connectors.sources.atlassian.core.quota import (
     AtlassianQuotaExhausted,
     QuotaAwarePolicy,
 )
+from app.ee.permission_sync.confluence_cloud import read_restriction_fingerprint
 from app.models.entities import (
     AppUser,
     CommentRecord,
@@ -62,9 +67,10 @@ from app.models.entities import (
     RecordType,
     WebpageRecord,
 )
-from app.models.permission import EntityType, PermissionType
+from app.models.permission import EntityType, Permission, PermissionType
 from app.sources.client.confluence.confluence import ConfluenceRESTClientViaToken
 from app.sources.external.confluence.confluence import ConfluenceDataSource
+from tests.support.log_capture import assert_not_logged
 
 CONNECTOR_ID = "confluence-cloud-1"
 V2 = f"/ex/confluence/{CLOUD_ID}/wiki/api/v2"
@@ -247,7 +253,7 @@ class TestOAuthClientAndTokenRefresh:
     async def test_rejected_token_at_setup_is_reported_not_swallowed(self, api, db, checkpoints) -> None:
         api.on("GET", RESOURCES_PATH, json_response({"message": "Unauthorized"}, status=401))
         connector, _ = await make_connector(db, checkpoints)
-        with pytest.raises(ConnectorInitError, match="Couldn't connect to Confluence"):
+        with pytest.raises(ConnectorInitError, match="expired or been revoked. Reconnect it"):
             await connector.init()
         assert connector.external_client is None
 
@@ -455,6 +461,34 @@ class TestPageSync:
         await connector._sync_content("ENG", RecordType.CONFLUENCE_PAGE)
 
         assert {"10", "12"} <= set(db.records) and "11" not in db.records
+
+    @pytest.mark.parametrize("inline", [
+        pytest.param({"results": ["not an attachment"], "size": 1}, id="malformed"),
+        pytest.param({"results": [], "size": 3}, id="empty-but-says-three"),
+        pytest.param({"results": [], "size": 0, "_links": {"next": "/rest/api/content/10/child/attachment?start=25"}},
+                     id="empty-but-links-on"),
+    ])
+    async def test_an_unreadable_inline_attachment_list_is_read_on_its_own(
+        self, api, db, checkpoints, search, inline
+    ) -> None:
+        page = v1_page("10")
+        page["children"]["attachment"] = inline
+        search.by_cursor[None] = search_page([page])
+        api.on("GET", f"{V2}/pages/10", {"id": "10", "body": {"atlas_doc_format": {"value": '{"type":"doc","content":[]}'}}})
+        api.on("GET", f"{V2}/pages/10/attachments", json_response({"message": "busy"}, status=503))
+        connector, _ = await ready_connector(db, checkpoints)
+
+        await connector._sync_content("ENG", RecordType.CONFLUENCE_PAGE)
+
+        saved = checkpoints.values_for("confluence_pages/ENG") or {}
+        assert not saved.get("last_sync_time"), "neither list was read: the window is read again"
+
+        api.on("GET", f"{V2}/pages/10/attachments", {"results": [
+            {"id": "att1", "title": "a.pdf", "mediaType": "application/pdf", "fileSize": 10, "version": {"number": 1},
+             "_links": {"download": "/download/attachments/10/a.pdf"}}], "_links": {"base": WIKI}})
+        await connector._sync_content("ENG", RecordType.CONFLUENCE_PAGE)
+
+        assert "att1" in db.records, "the attachment list is read on its own, though the expansion listed none"
 
     async def test_a_failed_listing_page_does_not_move_the_checkpoint(self, api, db, checkpoints, search) -> None:
         search.by_cursor[None] = search_page([v1_page("10")], cursor="C2")
@@ -776,7 +810,32 @@ class TestGroups:
         assert len(db.user_groups) == saves, "the group is not saved from a guessed page"
         assert sorted(m.email for m in db.user_groups[-1][1]) == ["ana@acme.com", "bo@acme.com"]
 
-    async def test_a_group_that_disappears_part_way_through_its_members_ends_up_empty(self, api, db, checkpoints) -> None:
+    @pytest.mark.parametrize("answer", [
+        pytest.param({"results": [], "size": 0, "_links": {"base": WIKI, "next": "/rest/api/group/grp-eng/membersByGroupId?start=1"}},
+                     id="an-empty-page-that-links-on"),
+        pytest.param({"size": 0, "_links": {"base": WIKI}}, id="no-results"),
+        pytest.param({"results": None}, id="null-results"),
+        pytest.param({"results": [{"displayName": "Someone"}], "size": 1}, id="a-member-without-an-id"),
+    ])
+    async def test_a_member_page_that_is_not_a_page_keeps_the_stored_members(self, api, db, checkpoints, answer) -> None:
+        self._people(db)
+        path = f"{V1}/group/grp-eng/membersByGroupId"
+        api.on("GET", f"{V1}/group", {"results": [{"id": "grp-eng", "name": "eng"}], "size": 1})
+        both = [{"accountId": "acc-ana", "email": "ana@acme.com"}, {"accountId": "acc-bo", "email": "bo@acme.com"}]
+        api.on("GET", path, {"results": both, "size": 2, "_links": {"base": WIKI}})
+        connector, _ = await ready_connector(db, checkpoints)
+        await connector._sync_user_groups()
+        saves = len(db.user_groups)
+
+        api.on("GET", path, self._members_by_start({
+            "0": {"results": both[:1], "size": 1, "_links": {"base": WIKI, "next": "/rest/api/group/grp-eng/membersByGroupId?start=1"}},
+            "1": answer,
+        }))
+        await connector._sync_user_groups()
+
+        assert len(db.user_groups) == saves, "the group is not saved without the members it never read"
+
+    async def test_a_group_not_found_part_way_through_its_members_keeps_them(self, api, db, checkpoints) -> None:
         db.app_users.append(AppUser(
             app_name=Connectors.CONFLUENCE, connector_id=CONNECTOR_ID, source_user_id="acc-ana",
             org_id="org-1", email="ana@acme.com", full_name="Ana",
@@ -791,8 +850,9 @@ class TestGroups:
 
         await connector._sync_user_groups()
 
-        group, saved_members = db.user_groups[-1]
-        assert group.source_user_group_id == "grp-eng" and saved_members == [], "a deleted group keeps no members"
+        # It existed when its first members came back: a 404 after them says nothing about the rest.
+        assert not db.user_groups, "not saved with the members read so far"
+        assert connector.full_sync_coverage().complete is False
 
 
 class TestRestrictedPageFiles:
@@ -2156,7 +2216,8 @@ class TestBackgroundStartFailure:
         notes = connector._notification_service.sent
         assert len(notes) == 2, "one notice per failed run, not per retry"
         assert notes[0]["title"].endswith("could not start")
-        assert "Couldn't connect to Confluence" in notes[0]["message"]
+        assert "expired or been revoked. Reconnect it" in notes[0]["message"]
+        assert ".." not in notes[0]["message"]
         assert "Unauthorized" not in notes[0]["message"] and "401" not in notes[0]["message"], "no raw response text"
         assert notes[0]["recipient_user_ids"] == ["creator-1"]
         assert [r.value for r in notes[0]["recipient_roles"]] == ["admin"]
@@ -2266,13 +2327,16 @@ class TestListingsThatDoNotEnd:
         await connector._sync_folders("ENG")
 
         assert checkpoints.values_for("confluence_folders/ENG") is None
-        assert any("folder list stopped early" in p for p in connector._sync_problems)
+        assert any("folder list was not read in full" in p for p in connector._sync_problems)
 
     @pytest.mark.parametrize("next_page", [
         {"results": [], "_links": {"next": f"{V2}/spaces/1/permissions?cursor=P3"}},
         {"results": [{"principal": {"type": "user", "id": "acc-ana"}, "operation": {"key": "read", "targetType": "space"}}],
          "_links": {"next": f"{V2}/spaces/1/permissions?cursor=P2"}},
-    ], ids=["empty-page-pointing-further", "next-link-repeats"])
+        {"results": [{"principal": {"type": "group"}, "operation": {"key": "read", "targetType": "space"}}], "_links": {}},
+        {"results": None, "_links": {}},
+        {"_links": {}},
+    ], ids=["empty-page-pointing-further", "next-link-repeats", "a-principal-without-an-id", "null-results", "no-results"])
     async def test_a_space_permission_list_read_in_part_keeps_the_stored_access(
         self, api, db, checkpoints, next_page
     ) -> None:
@@ -2327,6 +2391,49 @@ class TestAttachmentsGoneFromAPage:
         await connector._sync_content("ENG", RecordType.CONFLUENCE_PAGE)
 
         assert "att1" not in db.records and "10" in db.records
+
+    @pytest.mark.parametrize("omitted", ["expansion", "results"])
+    async def test_an_omitted_expansion_and_an_empty_v2_list_remove_the_stored_files(
+        self, api, db, checkpoints, search, omitted
+    ) -> None:
+        self._page_with(api, search, "att1")
+        connector, _ = await ready_connector(db, checkpoints)
+        await connector._sync_content("ENG", RecordType.CONFLUENCE_PAGE)
+        assert "att1" in db.records
+
+        page = v1_page("10", version=2)
+        if omitted == "expansion":
+            del page["children"]
+        else:
+            page["children"]["attachment"] = {"size": 0}
+        search.by_cursor = {None: search_page([page])}
+        api.on("GET", f"{V2}/pages/10/attachments", {"results": [], "_links": {"base": WIKI}})
+        await connector._sync_content("ENG", RecordType.CONFLUENCE_PAGE)
+
+        assert "att1" not in db.records, "a v2 list read to its end is the inventory, an empty one included"
+        assert "10" in db.records
+
+    @pytest.mark.parametrize("status", [503, 403])
+    @pytest.mark.parametrize("omitted", ["expansion", "results"])
+    async def test_an_omitted_attachment_expansion_removes_nothing(
+        self, api, db, checkpoints, search, omitted, status
+    ) -> None:
+        self._page_with(api, search, "att1")
+        connector, _ = await ready_connector(db, checkpoints)
+        await connector._sync_content("ENG", RecordType.CONFLUENCE_PAGE)
+        assert "att1" in db.records
+
+        page = v1_page("10", version=2)
+        if omitted == "expansion":
+            del page["children"]
+        else:
+            page["children"]["attachment"] = {"size": 0}
+        search.by_cursor = {None: search_page([page])}
+        api.on("GET", f"{V2}/pages/10/attachments", json_response({"message": "no"}, status=status))
+        await connector._sync_content("ENG", RecordType.CONFLUENCE_PAGE)
+
+        assert "att1" in db.records, "not an empty inventory: the stored file stays"
+        assert connector.full_sync_coverage().complete is False, "neither list was read: unread, not none"
 
     async def test_an_attachment_list_read_in_part_removes_nothing(self, api, db, checkpoints, search) -> None:
         self._page_with(api, search, "att1", "att2")
@@ -2411,6 +2518,24 @@ class TestNoRawErrorTextForUsers:
 
 
 class TestSpentQuotaEdges:
+    @pytest.mark.parametrize(
+        "spent_at", [f"{V2}/pages/10/attachments", f"{V2}/pages/10", f"{V2}/pages/10/footer-comments"]
+    )
+    async def test_a_quota_spent_while_reading_a_pages_attachments_stops_the_sync(
+        self, api, db, checkpoints, search, spent_at
+    ) -> None:
+        TestAttachmentsGoneFromAPage()._page_with(api, search, "att1")
+        api.on("GET", f"{V2}/pages/10/footer-comments", {"results": [], "_links": {}})
+
+        def spent(_: httpx.Request) -> httpx.Response:
+            raise AtlassianQuotaExhausted(time.time() + 600)
+
+        api.on("GET", spent_at, spent)
+        connector, _ = await ready_connector(db, checkpoints)
+
+        with pytest.raises(AtlassianQuotaExhausted):
+            await connector._sync_content("ENG", RecordType.CONFLUENCE_PAGE)
+
     async def test_a_response_the_policy_refuses_to_wait_for_is_closed(self, monkeypatch) -> None:
         from app.sources.client.http.http_resilient_transport import (
             ResilientHTTPTransport,
@@ -2580,7 +2705,7 @@ class TestSmallAuditFixes:
 
         assert connector._notification_service.sent == []
 
-    async def test_a_restriction_entry_without_an_id_keeps_the_page_restricted(
+    async def test_a_restriction_entry_without_an_id_leaves_the_restrictions_unread(
         self, api, db, checkpoints, search
     ) -> None:
         search.by_cursor[None] = search_page([v1_page("10")])
@@ -2590,7 +2715,7 @@ class TestSmallAuditFixes:
 
         await connector._sync_content("ENG", RecordType.CONFLUENCE_PAGE)
 
-        assert db.records["10"].access_rule == AccessRule.RESTRICTED, "not opened to the whole space"
+        assert "10" not in db.records, "an entry it can't name is unread: not opened to the space, not dropped"
 
 
 class TestSpaceGrantErrors:
@@ -2875,3 +3000,831 @@ class TestFoldersAboveInScopePages:
         await connector._remove_folders_gone(ENG)
 
         assert db.records["500"].id in db.kept_records
+
+    async def _folder_with_a_page_under_it(self, api, db, checkpoints, search) -> ConfluenceConnector:
+        db.add_user("acc-ana", "ana@acme.com")
+        search.folders = [{**v1_page("500"), "type": "folder", "title": "Specs"}]
+        connector, _ = await ready_connector(db, checkpoints)
+        await connector._sync_folders("ENG")
+        assert db.records["500"].access_rule == AccessRule.STRICT
+        db.records["10"] = db.records["500"].model_copy(update={
+            "id": "page-10", "external_record_id": "10", "parent_external_record_id": "500",
+            "record_type": RecordType.CONFLUENCE_PAGE,
+        })
+        # Restricted since: a restriction does not move the folder's last modified time.
+        api.on("GET", f"{V1}/content/500/restriction", read_restricted_to("acc-ana"))
+        db.full_sync = True
+        return connector
+
+    async def test_a_full_sync_reads_again_the_access_of_a_folder_the_filters_leave_out(
+        self, api, db, checkpoints, search
+    ) -> None:
+        connector = await self._folder_with_a_page_under_it(api, db, checkpoints, search)
+        listed = search.__call__
+
+        def filtered(request: httpx.Request) -> httpx.Response:
+            cql = AtlassianApiStub.query(request).get("cql", "")
+            if cql.startswith("type=folder") and "lastModified >" in cql:
+                return json_response(search_page([]))  # the modified filter leaves the folder out
+            return listed(request)
+
+        api.on("GET", f"{V1}/content/search", filtered)
+        connector.sync_filters = type(connector.sync_filters).from_dict({
+            "modified": {"operator": "is_after", "type": "datetime", "value": {
+                "start": epoch_ms(datetime(2024, 6, 1, tzinfo=timezone.utc)),
+            }},
+        })
+
+        await connector._sync_folders("ENG")
+        await connector._remove_folders_gone(ENG)
+
+        assert db.records["500"].access_rule == AccessRule.RESTRICTED, "page 10 inherits the folder's access"
+        assert [p.email for p in db.record_permissions["500"]] == ["ana@acme.com"]
+        assert db.records["500"].is_placeholder is False
+        assert connector.full_sync_coverage().complete is True
+
+    async def test_a_folder_the_full_sync_just_wrote_is_not_read_twice(self, api, db, checkpoints, search) -> None:
+        connector = await self._folder_with_a_page_under_it(api, db, checkpoints, search)
+        reads = len(api.calls("GET", f"{V1}/content/500/restriction"))
+
+        await connector._remove_folders_gone(ENG, await connector._sync_folders("ENG"))
+
+        assert db.records["500"].access_rule == AccessRule.RESTRICTED
+        assert len(api.calls("GET", f"{V1}/content/500/restriction")) == reads + 1
+
+    async def test_a_folder_whose_access_cannot_be_read_again_keeps_the_full_sync_owed(
+        self, api, db, checkpoints, search
+    ) -> None:
+        connector = await self._folder_with_a_page_under_it(api, db, checkpoints, search)
+        api.on("GET", f"{V1}/content/500/restriction", json_response({"message": "busy"}, status=503))
+
+        await connector._remove_folders_gone(ENG)
+
+        assert db.records["500"].access_rule == AccessRule.STRICT, "kept as stored"
+        assert db.records["500"].id in db.kept_records
+        assert connector.full_sync_coverage().complete is False, "the licence limit does not lift on stale access"
+
+
+def test_a_restriction_listing_that_links_onward_is_always_checked_again() -> None:
+    first_page = {"results": [{"accountId": "acc-ana"}], "size": 1, "_links": {"next": "/rest/api/content/10/restriction?start=1"}}
+    item = {"restrictions": {"read": {"restrictions": {"user": first_page, "group": {"results": [], "size": 0}}}}}
+    assert read_restriction_fingerprint(item).startswith("unlisted@"), "a fingerprint of the first page only can't be compared"
+    first_page["_links"] = {}
+    assert not read_restriction_fingerprint(item).startswith("unlisted@"), "a listing read to its end is compared"
+
+
+async def _no_licence(connector_id: str | None) -> bool:
+    return True  # what the processor's licence gate answers for a company-wide connector with no key
+
+
+def _access_reads(api: AtlassianApiStub, *parts: str) -> list[str]:
+    return sorted({r.url.path for r in api.requests if any(part in r.url.path for part in parts)})
+
+
+class TestWithoutALicenceKey:
+    """The licence gate holds: the connector still syncs the content, and reads no access from the source."""
+
+    async def test_gated_steps_store_the_pages_and_read_no_access_from_confluence(self, api, db, checkpoints, search) -> None:
+        api.on("GET", f"{V2}/spaces", {"results": [{"id": "77", "key": "ENG", "name": "Engineering"}], "_links": {"base": WIKI}})
+        search.by_cursor[None] = search_page([v1_page("10")])
+        db.skips_permission_writes = _no_licence
+        connector, _ = await ready_connector(db, checkpoints)
+
+        await connector._sync_user_groups()
+        await connector._sync_spaces()
+        await connector._sync_content("ENG", RecordType.CONFLUENCE_PAGE)
+        await connector._sync_permission_changes_from_audit_log()
+
+        assert "10" in db.records
+        assert db.record_group_permissions == {"77": []}, "the space carries no grant of its own"
+        assert db.user_groups == []
+        assert _access_reads(api, "/permissions", "/restriction", "/group", "/audit") == []
+
+
+class FullSyncUnlink:
+    """Stands in for the unlink after a full sync (#4119).
+
+    A record or user group stored before the run that the run neither wrote nor noted kept
+    loses every edge, unless the connector reports the run incomplete. Groups are keyed by
+    their Confluence id, records by their external id.
+    """
+
+    def __init__(self, db: CloudRecordsDb) -> None:
+        self.db = db
+        self.stored_records = {r.id: ext for ext, r in db.records.items()}
+        self.stored_groups = self._groups()
+        self.written: set[str] = set()
+        self.seen = FullSyncSeen()
+        db.full_sync_seen = self.seen
+        for name in ("on_new_records", "on_record_content_update", "on_record_metadata_update", "on_new_user_groups"):
+            setattr(db, name, self._noting(name, getattr(db, name)))
+
+    def _groups(self) -> set[str]:
+        return {g.source_user_group_id for g, _ in self.db.user_groups} | set(self.db.groups_by_external_id)
+
+    def _noting(self, name: str, write: Callable) -> Callable:
+        async def noted(first: Any, *args: Any, **kwargs: Any) -> None:  # noqa: ANN401
+            if name == "on_new_user_groups":
+                self.seen.by_collection[CollectionNames.GROUPS.value].update(g.source_user_group_id for g, _ in first)
+            elif name == "on_new_records":
+                self.written.update(r.id for r, *_ in first)
+            else:
+                self.written.add(first.id)
+            await write(first, *args, **kwargs)
+
+        return noted
+
+    def unlinked(self, connector: ConfluenceConnector) -> set[str]:
+        if not connector.full_sync_coverage().complete:
+            return set()
+        kept = self.written | set(self.db.kept_records)
+        records = {
+            ext for ext, r in self.db.records.items() if r.id in self.stored_records and r.id not in kept
+        }
+        groups = (self.stored_groups & self._groups()) - self.seen.by_collection[CollectionNames.GROUPS.value]
+        return records | groups
+
+    def removed(self, connector: ConfluenceConnector) -> set[str]:
+        """Deleted by the run, or unlinked after it."""
+        deleted = {ext for rid, ext in self.stored_records.items() if ext not in self.db.records}
+        return deleted | set(self.db.deleted_groups) | self.unlinked(connector)
+
+
+ATT_A = {"id": "att1", "title": "a.pdf", "mediaType": "application/pdf", "fileSize": 10, "version": {"number": 1}}
+
+
+class TestFullSyncUnlinksOnlyWhatIsGone:
+    """A full sync leaves unlinked only what is gone at the source, never what it skipped writing."""
+
+    async def _space_synced(self, api, db, checkpoints, search, pages: list[dict[str, Any]]) -> None:
+        search.folders = []
+        search.blogposts = []
+        search.by_cursor = {None: search_page(pages)}
+        api.on("GET", f"{V2}/spaces/77/pages", in_space(*(p["id"] for p in pages)))
+        api.on("GET", f"{V2}/spaces/77/blogposts", in_space())
+        connector, _ = await ready_connector(db, checkpoints)
+        await connector._sync_spaces_content([ENG])
+
+    @staticmethod
+    def _comment(cid: str, parent: str, *, reply: bool = False) -> CommentRecord:
+        return CommentRecord(
+            org_id="org-1", record_name="c", record_type=RecordType.COMMENT, external_record_id=cid, id=f"{cid}-id",
+            external_record_group_id="77", parent_external_record_id=parent,
+            parent_record_type=RecordType.COMMENT if reply else RecordType.WEBPAGE,
+            connector_name=Connectors.CONFLUENCE, connector_id=CONNECTOR_ID, origin=OriginTypes.CONNECTOR,
+            version=0, author_source_id="acc-ana",
+        )
+
+    async def _full_sync(self, db, checkpoints) -> tuple[ConfluenceConnector, FullSyncUnlink]:
+        checkpoints.sync_points.clear()  # a full sync reads everything again
+        connector, _ = await ready_connector(db, checkpoints)
+        return connector, FullSyncUnlink(db)
+
+    async def test_a_pseudo_group_reused_from_an_earlier_sync_keeps_its_grants(self, api, db, checkpoints) -> None:
+        grant = {"principal": {"type": "user", "id": "acc-hidden"}, "operation": {"key": "read", "targetType": "space"}}
+        api.on("GET", f"{V2}/spaces", {"results": [{"id": "1", "key": "ENG", "name": "Engineering"}], "_links": {"base": WIKI}})
+        api.on("GET", f"{V2}/spaces/1/permissions", {"results": [grant]})
+        connector, _ = await ready_connector(db, checkpoints)
+        await connector._sync_spaces()
+        await connector._create_pseudo_group("acc-left")  # its user has no grant any more
+        for account_id in ("acc-hidden", "acc-left"):
+            db.add_group(account_id)
+
+        connector, unlink = await self._full_sync(db, checkpoints)
+        await connector._sync_spaces()
+
+        assert unlink.unlinked(connector) & {"acc-hidden"} == set(), "the space grant it carries is still there"
+        assert unlink.removed(connector) & {"acc-left"} == {"acc-left"}
+
+    async def test_a_pseudo_group_reused_by_a_page_restriction_keeps_its_grant(
+        self, api, db, checkpoints, search
+    ) -> None:
+        db.add_group("acc-hidden")
+        api.on("GET", f"{V1}/content/10/restriction", {"results": [
+            {"operation": "read", "restrictions": {"user": {"results": [{"accountId": "acc-hidden"}]}, "group": {"results": []}}},
+        ]})
+        await self._space_synced(api, db, checkpoints, search, [v1_page("10")])
+
+        connector, unlink = await self._full_sync(db, checkpoints)
+        await connector._sync_spaces_content([ENG])
+
+        assert unlink.unlinked(connector) & {"acc-hidden"} == set()
+        grants = {(p.entity_type, p.external_id) for p in db.record_permissions["10"]}
+        assert (EntityType.GROUP, "acc-hidden") in grants
+        assert [g.source_user_group_id for g, _ in db.user_groups] == [], "the stored group is reused, not written again"
+
+    async def test_an_incremental_sync_still_grants_to_a_reused_pseudo_group(self, api, db, checkpoints) -> None:
+        db.add_group("acc-hidden")
+        connector, _ = await ready_connector(db, checkpoints)
+
+        permission = await connector._create_permission_from_principal(
+            "user", "acc-hidden", PermissionType.READ, create_pseudo_group_if_missing=True
+        )
+
+        assert (permission.entity_type, permission.external_id) == (EntityType.GROUP, "acc-hidden")
+
+    async def test_an_archived_page_keeps_its_attachments_and_comments(self, api, db, checkpoints, search) -> None:
+        await self._space_synced(api, db, checkpoints, search, [v1_page("10"), v1_page("11", attachments=[SPEC]), v1_page("12")])
+        db.records["c1"] = self._comment("c1", "11")
+        api.on("GET", f"{V2}/spaces/77/pages", in_space("10", "11", archived=("11",)))  # 12 is trashed
+        search.by_cursor = {None: search_page([v1_page("10")])}  # search never returns archived content
+
+        connector, unlink = await self._full_sync(db, checkpoints)
+        await connector._sync_spaces_content([ENG])
+
+        assert unlink.unlinked(connector) & {"10", "11", "att2", "c1"} == set()
+        assert unlink.removed(connector) & {"12"} == {"12"}
+
+    async def test_comment_records_of_an_unchanged_html_page_stay_readable(self, api, db, checkpoints, search) -> None:
+        await self._space_synced(api, db, checkpoints, search, [v1_page("10"), v1_page("11")])
+        db.records["10"] = db.records["10"].model_copy(update={"mime_type": MimeTypes.HTML.value})
+        for comment in (self._comment("c1", "10"), self._comment("c2", "c1", reply=True), self._comment("c3", "11")):
+            db.records[comment.external_record_id] = comment
+        api.on("GET", f"{V2}/spaces/77/pages", in_space("10"))  # 11 is trashed
+
+        connector, unlink = await self._full_sync(db, checkpoints)
+        await connector._sync_spaces_content([ENG])
+
+        assert db.records["10"].mime_type == MimeTypes.HTML.value
+        assert unlink.unlinked(connector) & {"10", "c1", "c2"} == set(), "an HTML page has no comments of its own"
+        assert unlink.removed(connector) & {"11", "c3"} == {"11", "c3"}
+
+    async def test_comment_records_stay_readable_when_comment_indexing_is_off(
+        self, api, db, checkpoints, search, monkeypatch
+    ) -> None:
+        await self._space_synced(api, db, checkpoints, search, [v1_page("10")])
+        assert db.records["10"].mime_type == MimeTypes.BLOCKS.value
+        db.records["c1"] = self._comment("c1", "10")
+
+        connector, unlink = await self._full_sync(db, checkpoints)
+
+        async def off(_: object) -> bool:
+            return False
+
+        monkeypatch.setattr(connector, "_comments_indexed", off)
+        await connector._sync_spaces_content([ENG])
+
+        assert "c1" in db.records
+        assert unlink.unlinked(connector) & {"10", "c1"} == set(), "the blocks carry no comments"
+
+    async def test_comment_records_of_a_blog_post_stay_readable(self, api, db, checkpoints, search) -> None:
+        await self._space_synced(api, db, checkpoints, search, [v1_page("10")])
+        search.blogposts = [{**v1_page("20"), "type": "blogpost"}]
+        api.on("GET", f"{V2}/spaces/77/blogposts", in_space("20"))
+        connector, _ = await ready_connector(db, checkpoints)
+        await connector._sync_spaces_content([ENG])
+        db.records["20"] = db.records["20"].model_copy(update={"mime_type": MimeTypes.HTML.value})
+        db.records["c9"] = self._comment("c9", "20")
+
+        connector, unlink = await self._full_sync(db, checkpoints)
+        await connector._sync_spaces_content([ENG])
+
+        assert unlink.unlinked(connector) & {"20", "c9"} == set()
+
+    async def test_comment_records_of_a_page_converted_to_blocks_are_removed(
+        self, api, db, checkpoints, search
+    ) -> None:
+        await self._space_synced(api, db, checkpoints, search, [v1_page("10")])
+        db.records["10"] = db.records["10"].model_copy(update={"mime_type": MimeTypes.HTML.value})
+        db.records["c1"] = self._comment("c1", "10")
+        search.by_cursor = {None: search_page([v1_page("10", version=2)])}
+
+        connector, unlink = await self._full_sync(db, checkpoints)
+        await connector._sync_spaces_content([ENG])
+
+        assert db.records["10"].mime_type == MimeTypes.BLOCKS.value
+        assert "c1" not in db.records
+        assert unlink.removed(connector) & {"c1"} == {"c1"}
+
+    async def test_an_orphan_comment_record_is_still_unlinked(self, api, db, checkpoints, search) -> None:
+        await self._space_synced(api, db, checkpoints, search, [v1_page("10")])
+        db.records["c5"] = self._comment("c5", "99")  # page 99 is neither stored nor listed
+
+        connector, unlink = await self._full_sync(db, checkpoints)
+        await connector._sync_spaces_content([ENG])
+
+        assert unlink.unlinked(connector) & {"c5"} == {"c5"}
+
+    async def test_attachments_of_a_current_page_are_not_kept_just_for_being_stored(
+        self, api, db, checkpoints, search
+    ) -> None:
+        await self._space_synced(api, db, checkpoints, search, [v1_page("10", attachments=[ATT_A])])
+        db.records["att3"] = db.records["att1"].model_copy(update={"id": "att3-id", "external_record_id": "att3"})
+
+        connector, unlink = await self._full_sync(db, checkpoints)
+        await connector._sync_spaces_content([ENG])
+
+        assert "att3-id" not in db.kept_records
+        assert unlink.removed(connector) & {"att1", "att3"} == {"att3"}
+
+    async def test_a_failed_read_of_comment_records_unlinks_nothing(
+        self, api, db, checkpoints, search, monkeypatch
+    ) -> None:
+        await self._space_synced(api, db, checkpoints, search, [v1_page("10")])
+        db.records["c1"] = self._comment("c1", "10")
+
+        connector, unlink = await self._full_sync(db, checkpoints)
+        stored_content = connector._stored_content
+
+        async def failing_dependents(space_id: str, record_type: Any, **kwargs: Any) -> list:  # noqa: ANN401
+            if isinstance(record_type, tuple):
+                raise RuntimeError("graph unavailable")
+            return await stored_content(space_id, record_type, **kwargs)
+
+        monkeypatch.setattr(connector, "_stored_content", failing_dependents)
+        await connector._sync_spaces_content([ENG])
+
+        assert connector.full_sync_coverage().complete is False
+        assert any("couldn't check or remove" in p for p in connector._sync_problems)
+        assert unlink.unlinked(connector) == set()
+
+    async def test_no_dependent_scan_outside_a_full_sync(self, api, db, checkpoints, search, monkeypatch) -> None:
+        search.folders, search.blogposts = [], []
+        search.by_cursor = {None: search_page([v1_page("10")])}
+        api.on("GET", f"{V2}/spaces/77/pages", in_space("10"))
+        api.on("GET", f"{V2}/spaces/77/blogposts", in_space())
+        connector, _ = await ready_connector(db, checkpoints)
+        db.records["c1"] = self._comment("c1", "10")
+        scanned: list[Any] = []
+        stored_content = connector._stored_content
+
+        async def counted(space_id: str, record_type: Any, **kwargs: Any) -> list:  # noqa: ANN401
+            scanned.append(record_type)
+            return await stored_content(space_id, record_type, **kwargs)
+
+        monkeypatch.setattr(connector, "_stored_content", counted)
+        await connector._sync_spaces_content([ENG])  # the first sync of the space lists it in full
+
+        assert not any(isinstance(t, tuple) for t in scanned)
+        assert db.kept_records == []
+
+    async def test_a_failed_folder_check_keeps_every_stored_folder(self, api, db, checkpoints, search) -> None:
+        search.folders = [{**v1_page("500"), "type": "folder", "title": "Specs"},
+                          {**v1_page("503"), "type": "folder", "title": "Old"}]
+        connector, _ = await ready_connector(db, checkpoints)
+        await connector._sync_folders("ENG")
+        db.records["10"] = db.records["500"].model_copy(update={
+            "id": "page-10", "external_record_id": "10", "parent_external_record_id": "500",
+            "record_type": RecordType.CONFLUENCE_PAGE,
+        })
+        listed = search.__call__
+
+        def folders(request: httpx.Request) -> httpx.Response:
+            q = AtlassianApiStub.query(request)
+            if q.get("cql", "").startswith("type=folder"):
+                # The filters leave both out; the check for deleted folders fails. 503 is empty.
+                return json_response({"message": "busy"}, status=503) if q.get("limit") == "250" else json_response(search_page([]))
+            return listed(request)
+
+        api.on("GET", f"{V1}/content/search", folders)
+
+        connector, unlink = await self._full_sync(db, checkpoints)
+        await connector._sync_folders("ENG")
+        await connector._remove_folders_gone(ENG)
+
+        assert connector.full_sync_coverage().complete is True
+        assert unlink.unlinked(connector) & {"500"} == set(), "page 10 still hangs under it"
+        assert unlink.removed(connector) & {"503"} == set(), "a failed read keeps what is stored, empty or not"
+
+    async def test_a_folder_gone_is_removed_when_the_folder_check_succeeds(self, api, db, checkpoints, search) -> None:
+        search.folders = [{**v1_page("500"), "type": "folder", "title": "Specs"},
+                          {**v1_page("503"), "type": "folder", "title": "Old"}]
+        connector, _ = await ready_connector(db, checkpoints)
+        await connector._sync_folders("ENG")
+        assert {"500", "503"} <= set(db.records)
+        search.folders = [{**v1_page("500"), "type": "folder", "title": "Specs"}]
+        api.on("GET", f"{V2}/folders/503", json_response({"message": "not found"}, status=404))
+
+        connector, unlink = await self._full_sync(db, checkpoints)
+        await connector._sync_folders("ENG")
+        await connector._remove_folders_gone(ENG)
+
+        assert connector.full_sync_coverage().complete is True
+        assert "503" not in db.records
+        assert unlink.removed(connector) & {"500", "503"} == {"503"}
+
+    async def test_a_failed_folder_check_outside_a_full_sync_keeps_nothing(self, api, db, checkpoints, search) -> None:
+        search.folders = [{**v1_page("500"), "type": "folder", "title": "Specs"}]
+        connector, _ = await ready_connector(db, checkpoints)
+        await connector._sync_folders("ENG")
+        db.records["10"] = db.records["500"].model_copy(update={
+            "id": "page-10", "external_record_id": "10", "parent_external_record_id": "500",
+            "record_type": RecordType.CONFLUENCE_PAGE,
+        })
+        listed = search.__call__
+
+        def folders(request: httpx.Request) -> httpx.Response:
+            q = AtlassianApiStub.query(request)
+            if q.get("cql", "").startswith("type=folder") and q.get("limit") == "250":
+                return json_response({"message": "busy"}, status=503)
+            return listed(request)
+
+        api.on("GET", f"{V1}/content/search", folders)
+
+        await connector._remove_folders_gone(ENG)
+
+        assert db.kept_records == []
+        assert any("couldn't check for deleted folders" in p for p in connector._sync_problems)
+        assert "500" in db.records
+
+    async def test_attachments_past_a_cut_short_v1_list_stay_readable(self, api, db, checkpoints, search) -> None:
+        # The v2 attachment list is not routed (404), so the v1 list on the page is all there is.
+        await self._space_synced(api, db, checkpoints, search, [v1_page("10", attachments=[ATT_A, SPEC]), v1_page("11")])
+        assert {"att1", "att2"} <= set(db.records)
+        cut_short = v1_page("10")
+        cut_short["children"]["attachment"] = {
+            "results": [ATT_A], "size": 2, "_links": {"next": "/rest/api/content/10/child/attachment?start=1"},
+        }
+        search.by_cursor = {None: search_page([cut_short])}
+        api.on("GET", f"{V2}/spaces/77/pages", in_space("10"))  # 11 is trashed
+
+        connector, unlink = await self._full_sync(db, checkpoints)
+        await connector._sync_spaces_content([ENG])
+
+        assert unlink.unlinked(connector) & {"10", "att1", "att2"} == set()
+        assert unlink.removed(connector) & {"11"} == {"11"}
+        await connector._report_sync_problems()
+        (note,) = connector._notification_service.sent
+        assert "Space ENG: skipped 1 pages whose attachment list could not be read in full" in note["message"]
+
+    @pytest.mark.parametrize("v2_status", [403, 404])
+    async def test_a_full_v1_fallback_page_counts_as_cut_short(self, api, db, checkpoints, search, v2_status) -> None:
+        # Cloud's expanded children say only size and limit; a page holding `limit` results may have more.
+        await self._space_synced(api, db, checkpoints, search, [v1_page("10", attachments=[ATT_A, SPEC])])
+        full = v1_page("10", version=2)
+        full["children"]["attachment"] = {
+            "results": [ATT_A], "size": 1, "limit": 1, "_links": {"self": f"{WIKI}/rest/api/content/10/child/attachment"},
+        }
+        search.by_cursor = {None: search_page([full])}
+        api.on("GET", f"{V2}/pages/10/attachments", json_response({"message": "no"}, status=v2_status))
+
+        connector, unlink = await self._full_sync(db, checkpoints)
+        await connector._sync_spaces_content([ENG])
+
+        assert connector.full_sync_coverage().complete is False
+        assert {"att1", "att2"} <= set(db.records)
+        await connector._report_sync_problems()
+        (note,) = connector._notification_service.sent
+        assert "Space ENG: skipped 1 pages whose attachment list could not be read in full" in note["message"]
+
+    async def test_a_full_v1_fallback_page_without_a_limit_counts_as_cut_short(self, api, db, checkpoints, search) -> None:
+        # No limit in the expanded object: the connector asks for none, so Confluence's default applies.
+        await self._space_synced(api, db, checkpoints, search, [v1_page("10", attachments=[ATT_A, SPEC])])
+        full = v1_page("10", version=2)
+        results = [dict(ATT_A, id=f"att{100 + i}", title=f"f{i}.txt") for i in range(V1_EXPANSION_DEFAULT_LIMIT)]
+        full["children"]["attachment"] = {
+            "results": results, "size": len(results), "_links": {"self": f"{WIKI}/rest/api/content/10/child/attachment"},
+        }
+        search.by_cursor = {None: search_page([full])}
+        api.on("GET", f"{V2}/pages/10/attachments", json_response({"message": "no"}, status=403))
+
+        connector, _ = await self._full_sync(db, checkpoints)
+        await connector._sync_spaces_content([ENG])
+
+        assert connector.full_sync_coverage().complete is False
+        assert {"att1", "att2"} <= set(db.records)
+
+    async def test_a_v1_fallback_under_its_limit_keeps_the_run_complete(self, api, db, checkpoints, search) -> None:
+        await self._space_synced(api, db, checkpoints, search, [v1_page("10", attachments=[ATT_A, SPEC])])
+        short = v1_page("10", version=2)
+        short["children"]["attachment"] = {
+            "results": [ATT_A], "size": 1, "limit": 25, "_links": {"self": f"{WIKI}/rest/api/content/10/child/attachment"},
+        }
+        search.by_cursor = {None: search_page([short])}
+
+        connector, unlink = await self._full_sync(db, checkpoints)
+        await connector._sync_spaces_content([ENG])
+
+        assert connector.full_sync_coverage().complete is True
+        assert unlink.unlinked(connector) & {"att1", "att2"} == {"att2"}
+
+    async def test_a_v1_fallback_whose_size_is_not_a_count_counts_as_cut_short(
+        self, api, db, checkpoints, search
+    ) -> None:
+        await self._space_synced(api, db, checkpoints, search, [v1_page("10", attachments=[ATT_A, SPEC])])
+        odd = v1_page("10", version=2)
+        odd["children"]["attachment"] = {
+            "results": [ATT_A], "size": "2", "limit": 25, "_links": {"self": f"{WIKI}/rest/api/content/10/child/attachment"},
+        }
+        search.by_cursor = {None: search_page([odd])}
+        api.on("GET", f"{V2}/pages/10/attachments", json_response({"message": "no"}, status=403))
+
+        connector, unlink = await self._full_sync(db, checkpoints)
+        await connector._sync_spaces_content([ENG])
+
+        assert connector.full_sync_coverage().complete is False
+        assert unlink.unlinked(connector) & {"att1", "att2"} == set()
+
+    async def test_a_complete_v1_fallback_keeps_the_run_complete(self, api, db, checkpoints, search) -> None:
+        await self._space_synced(api, db, checkpoints, search, [v1_page("10", attachments=[ATT_A, SPEC])])
+        search.by_cursor = {None: search_page([v1_page("10", attachments=[ATT_A])])}
+
+        connector, unlink = await self._full_sync(db, checkpoints)
+        await connector._sync_spaces_content([ENG])
+
+        assert connector.full_sync_coverage().complete is True
+        assert unlink.unlinked(connector) & {"att1", "att2"} == {"att2"}, "the v1 list was read in full"
+
+    async def test_a_retryable_v2_failure_still_cuts_short(self, api, db, checkpoints, search) -> None:
+        await self._space_synced(api, db, checkpoints, search, [v1_page("10", attachments=[ATT_A, SPEC])])
+        search.by_cursor = {None: search_page([v1_page("10", attachments=[ATT_A])])}
+        api.on("GET", f"{V2}/pages/10/attachments", json_response({"message": "busy"}, status=503))
+
+        connector, unlink = await self._full_sync(db, checkpoints)
+        await connector._sync_spaces_content([ENG])
+
+        assert connector.full_sync_coverage().complete is False
+        assert unlink.unlinked(connector) == set()
+
+    async def test_a_v2_list_that_succeeds_ignores_the_v1_truncation(self, api, db, checkpoints, search) -> None:
+        await self._space_synced(api, db, checkpoints, search, [v1_page("10", attachments=[ATT_A, SPEC])])
+        cut_short = v1_page("10", version=2)
+        cut_short["children"]["attachment"] = {
+            "results": [ATT_A], "size": 2, "_links": {"next": "/rest/api/content/10/child/attachment?start=1"},
+        }
+        search.by_cursor = {None: search_page([cut_short])}
+        api.on("GET", f"{V2}/pages/10/attachments", {"results": [ATT_A, SPEC], "_links": {"base": WIKI}})
+
+        connector, unlink = await self._full_sync(db, checkpoints)
+        await connector._sync_spaces_content([ENG])
+
+        assert connector.full_sync_coverage().complete is True
+        assert {db.records["att1"].id, db.records["att2"].id} <= unlink.written
+        assert unlink.unlinked(connector) == set()
+
+    async def test_a_v2_lookup_that_raises_falls_back_to_the_v1_truncation(self, api, db, checkpoints, search) -> None:
+        await self._space_synced(api, db, checkpoints, search, [v1_page("10", attachments=[ATT_A, SPEC])])
+        cut_short = v1_page("10", version=2)
+        cut_short["children"]["attachment"] = {
+            "results": [ATT_A], "size": 2, "_links": {"next": "/rest/api/content/10/child/attachment?start=1"},
+        }
+        search.by_cursor = {None: search_page([cut_short])}
+
+        connector, unlink = await self._full_sync(db, checkpoints)
+        connector._list_current_attachments_v2 = AsyncMock(side_effect=ValueError("not JSON"))
+        await connector._sync_spaces_content([ENG])
+
+        assert connector.full_sync_coverage().complete is False
+        assert unlink.unlinked(connector) == set()
+
+    @pytest.mark.parametrize("more", [
+        {"size": 2},
+        {"_links": {"next": "/rest/api/content/10/child/attachment?start=0"}},
+    ], ids=["size", "next-link"])
+    async def test_an_empty_v1_list_that_says_more_exist_counts_as_cut_short(
+        self, api, db, checkpoints, search, more
+    ) -> None:
+        # The v2 attachment list is not routed (404), so the v1 list on the page is all there is.
+        await self._space_synced(api, db, checkpoints, search, [v1_page("10", attachments=[ATT_A, SPEC])])
+        empty = v1_page("10", version=2)
+        empty["children"]["attachment"] = {"results": [], **more}
+        search.by_cursor = {None: search_page([empty])}
+
+        connector, unlink = await self._full_sync(db, checkpoints)
+        await connector._sync_spaces_content([ENG])
+
+        assert connector.full_sync_coverage().complete is False
+        assert {"att1", "att2"} <= set(db.records)
+        assert unlink.unlinked(connector) == set()
+        await connector._report_sync_problems()
+        (note,) = connector._notification_service.sent
+        assert "Space ENG: skipped 1 pages whose attachment list could not be read in full" in note["message"]
+
+    async def test_an_empty_v1_list_read_through_v2_syncs_what_v2_lists(self, api, db, checkpoints, search) -> None:
+        await self._space_synced(api, db, checkpoints, search, [v1_page("10", attachments=[ATT_A, SPEC])])
+        empty = v1_page("10", version=2)
+        empty["children"]["attachment"] = {"results": [], "size": 2}
+        search.by_cursor = {None: search_page([empty])}
+        api.on("GET", f"{V2}/pages/10/attachments", {"results": [ATT_A, SPEC], "_links": {"base": WIKI}})
+
+        connector, unlink = await self._full_sync(db, checkpoints)
+        await connector._sync_spaces_content([ENG])
+
+        assert connector.full_sync_coverage().complete is True
+        assert {db.records["att1"].id, db.records["att2"].id} <= unlink.written
+        assert unlink.unlinked(connector) == set()
+
+    async def test_an_empty_v1_list_that_says_nothing_more_removes_a_deleted_attachment(
+        self, api, db, checkpoints, search
+    ) -> None:
+        await self._space_synced(api, db, checkpoints, search, [v1_page("10", attachments=[ATT_A])])
+        assert "att1" in db.records
+        search.by_cursor = {None: search_page([v1_page("10", version=2)])}  # no results, no size, no next link
+
+        connector, unlink = await self._full_sync(db, checkpoints)
+        await connector._sync_spaces_content([ENG])
+
+        assert connector.full_sync_coverage().complete is True
+        assert unlink.removed(connector) & {"10", "att1"} == {"att1"}
+
+    async def _legacy_comment_under_restricted_page(self, api, db, checkpoints, search) -> None:
+        """Page 10 is stored as HTML with comment c1 (and reply c2) granting acc-bob directly; the page now admits only acc-ana."""
+        await self._space_synced(api, db, checkpoints, search, [v1_page("10")])
+        db.records["10"] = db.records["10"].model_copy(update={"mime_type": MimeTypes.HTML.value})
+        bob = Permission(external_id="acc-bob", type=PermissionType.READ, entity_type=EntityType.USER)
+        for comment in (self._comment("c1", "10"), self._comment("c2", "c1", reply=True)):
+            db.records[comment.external_record_id] = comment.model_copy(update={"inherit_permissions": False})
+            db.record_permissions[comment.external_record_id] = [bob]
+        api.on("GET", f"{V1}/content/10/restriction", {"results": [
+            {"operation": "read", "restrictions": {"user": {"results": [{"accountId": "acc-ana"}]}, "group": {"results": []}}},
+        ]})
+
+    async def test_a_legacy_comment_takes_its_page_access_on_a_full_sync(self, api, db, checkpoints, search) -> None:
+        await self._legacy_comment_under_restricted_page(api, db, checkpoints, search)
+
+        connector, unlink = await self._full_sync(db, checkpoints)
+        await connector._sync_spaces_content([ENG])
+
+        for cid in ("c1", "c2"):
+            assert db.record_permissions[cid] == [], f"{cid} keeps no grant of its own"
+            assert db.records[cid].inherit_permissions is True, f"{cid} inherits from the page"
+        assert unlink.unlinked(connector) & {"10", "c1", "c2"} == set()
+
+    async def test_a_legacy_comment_whose_access_cannot_be_rewritten_is_still_kept(
+        self, api, db, checkpoints, search, monkeypatch
+    ) -> None:
+        await self._legacy_comment_under_restricted_page(api, db, checkpoints, search)
+        connector, unlink = await self._full_sync(db, checkpoints)
+
+        async def failing(record: Any, permissions: list) -> None:  # noqa: ANN401
+            raise RuntimeError("graph unavailable")
+
+        monkeypatch.setattr(db, "on_updated_record_permissions", failing)
+        await connector._sync_spaces_content([ENG])
+
+        assert connector.full_sync_coverage().complete is True, "the comments are kept as stored instead"
+        assert unlink.unlinked(connector) & {"10", "c1", "c2"} == set()
+
+    async def test_no_legacy_comment_rewrite_outside_a_full_sync(self, api, db, checkpoints, search) -> None:
+        await self._legacy_comment_under_restricted_page(api, db, checkpoints, search)
+
+        connector, _ = await ready_connector(db, checkpoints)
+        await connector._sync_spaces_content([ENG])
+
+        assert not [r for r, _ in db.permission_updates if r.external_record_id in ("c1", "c2")]
+        assert db.records["c1"].inherit_permissions is False
+
+
+class TestRefusedSiteListing:
+    """A refused user or space list, or a rejected sign-in on the group list, means the sign-in or the site's
+    Confluence access is gone: the run fails with a reconnect notice and removes nothing. A group list refused
+    with 403 or 404 only hides the groups, and a refusal of one space's content is that space's alone."""
+
+    STORED_USER = AppUser(
+        app_name=Connectors.CONFLUENCE, connector_id=CONNECTOR_ID, source_user_id="acc-ana",
+        org_id="org-1", email="ana@acme.com", full_name="Ana",
+    )
+    LATER_STEPS = ("_sync_spaces_content", "_remove_spaces_out_of_scope",
+                   "_sync_permission_changes_from_audit_log", "_sweep_placeholder_records")
+
+    @pytest.fixture(autouse=True)
+    def _site(self, api: AtlassianApiStub, db: CloudRecordsDb, monkeypatch: pytest.MonkeyPatch) -> None:
+        db.app_users.append(self.STORED_USER)
+        api.on("GET", f"{V1}/search/user", {"results": []})
+        api.on("GET", f"{V1}/group", {"results": [], "size": 0})
+        api.on("GET", f"{V2}/spaces", {"results": [], "_links": {"base": WIKI}})
+        self.renew = AsyncMock(return_value="the refresh token was also rejected")
+        monkeypatch.setattr("app.connectors.sources.atlassian.confluence_cloud.connector.renew_access_token", self.renew, raising=False)
+
+    async def _run(self, db, checkpoints) -> tuple[ConfluenceConnector, dict[str, AsyncMock]]:
+        connector, _ = await ready_connector(db, checkpoints)
+        later = {step: AsyncMock() for step in self.LATER_STEPS}
+        for step, mock in later.items():
+            setattr(connector, step, mock)
+        await connector.run_sync()
+        return connector, later
+
+    async def _refused(self, db, checkpoints, caplog, listing: str) -> ReconnectRequiredError:
+        with caplog.at_level(logging.INFO), pytest.raises(ReconnectRequiredError) as err:
+            await self._run(db, checkpoints)
+        assert f"Confluence refused the {listing}" in str(err.value)
+        assert "nothing it could not read was removed" in str(err.value)
+        assert db.withdrawn_users == [] and db.deleted == [] and db.deleted_groups == []
+        if listing == "user list":
+            assert_not_logged(caplog.records, "User sync complete")  # a refused list is not a complete user sync
+        return err.value
+
+    async def test_a_rejected_sign_in_on_the_user_list_fails_the_run(self, api, db, checkpoints, caplog) -> None:
+        api.on("GET", f"{V1}/search/user", json_response({"message": "Unauthorized"}, status=401))
+
+        await self._refused(db, checkpoints, caplog, "user list")
+
+        self.renew.assert_awaited_once()
+        assert not api.calls("GET", f"{V2}/spaces"), "no later step runs"
+
+    async def test_a_renewed_sign_in_reads_the_user_list_again(self, api, db, checkpoints) -> None:
+        api.on("GET", f"{V1}/search/user", [json_response({"message": "Unauthorized"}, status=401), {"results": []}])
+        self.renew.return_value = None
+
+        connector, later = await self._run(db, checkpoints)
+
+        assert len(api.calls("GET", f"{V1}/search/user")) == 2
+        later["_sync_spaces_content"].assert_awaited_once()
+        await drain_notifications(connector)
+        assert connector._notification_service.sent == []
+
+    @pytest.mark.parametrize(("path", "status", "message"), [
+        (f"{V1}/search/user", 403, "Current user not permitted to use Confluence"),
+        (f"{V1}/group", 401, "Unauthorized"),
+    ])
+    async def test_a_refused_user_list_or_a_rejected_group_list_sign_in_fails_the_run(
+        self, api, db, checkpoints, caplog, path, status, message
+    ) -> None:
+        api.on("GET", path, json_response({"statusCode": status, "message": message}, status=status))
+        listing = "user list" if path.endswith("/user") else "group list"
+
+        err = await self._refused(db, checkpoints, caplog, listing)
+
+        assert f"(HTTP {status})" in str(err)
+        assert self.renew.await_count == (1 if status == 401 else 0), "only a rejected sign-in is renewed first"
+        assert f"HTTP {status}, {status}: {message}" in caplog.text, "Atlassian's reason is logged"
+
+    @pytest.mark.parametrize("status", [403, 404])
+    async def test_a_refused_group_list_is_a_problem_and_the_run_goes_on(self, api, db, checkpoints, status) -> None:
+        api.on("GET", f"{V1}/group", {"results": [{"id": "g-eng", "name": "engineering"}, {"id": "g-old", "name": "old-team"}],
+                                     "_links": {"base": WIKI}})
+        api.on_suffix("GET", "/membersByGroupId", {"results": [], "_links": {"base": WIKI}})
+        await self._run(db, checkpoints)
+
+        def first_page_then_refused(request: httpx.Request) -> httpx.Response:
+            if AtlassianApiStub.query(request).get("start") == "0":
+                return json_response({"results": [{"id": "g-eng", "name": "engineering"}],
+                                      "_links": {"base": WIKI, "next": "/rest/api/group?start=1"}})
+            return json_response({"statusCode": status, "message": "Current user may not view groups"}, status=status)
+
+        api.on("GET", f"{V1}/group", first_page_then_refused)
+        api.on("GET", f"{V1}/group/g-old/membersByGroupId", json_response({"message": "gone"}, status=404))
+        connector, later = await self._run(db, checkpoints)  # not raised: the account still uses Confluence
+        await drain_notifications(connector)
+
+        later["_sync_spaces_content"].assert_awaited_once()
+        assert f"Couldn't read the Confluence group list (HTTP {status})" in connector._sync_problems
+        (note,) = connector._notification_service.sent
+        assert "finished with problems" in note["title"] and "reconnected" not in note["title"]
+        assert db.deleted_groups == [], "a group the incomplete list did not show is kept"
+        self.renew.assert_not_awaited()
+
+    @pytest.mark.parametrize("errors", [{"permission": "denied"}, "denied", [], ["denied"], None])
+    async def test_an_unexpected_errors_shape_still_fails_the_run(self, api, db, checkpoints, caplog, errors) -> None:
+        api.on("GET", f"{V1}/search/user", json_response(
+            {"errors": errors, "statusCode": 403, "message": "Forbidden"}, status=403))
+
+        await self._refused(db, checkpoints, caplog, "user list")
+
+        assert "HTTP 403, 403: Forbidden" in caplog.text, "the top-level reason is logged when errors is not a list of objects"
+
+    async def test_a_missing_space_list_fails_the_run_with_one_reconnect_notice(
+        self, api, db, checkpoints, caplog
+    ) -> None:
+        api.on("GET", f"{V2}/spaces", json_response(
+            {"errors": [{"status": 404, "code": "NOT_FOUND", "title": "Not Found", "detail": None}]}, status=404))
+        connector, _ = await make_connector(db, checkpoints)
+        assert await connector.init() is True
+        for step in self.LATER_STEPS:
+            setattr(connector, step, AsyncMock())
+
+        with pytest.raises(ReconnectRequiredError, match="space list.*HTTP 404"):
+            await connector.run_sync()
+        await drain_notifications(connector)
+
+        assert "HTTP 404, NOT_FOUND: Not Found" in caplog.text
+        (note,) = connector._notification_service.sent
+        assert "needs to be reconnected" in note["title"]
+        assert "nothing it could not read was removed" in note["message"]
+        connector._remove_spaces_out_of_scope.assert_not_awaited()
+        assert db.withdrawn_users == [] and db.deleted == []
+        assert connector.full_sync_coverage().complete is False, "a full sync unlinks nothing it did not see"
+
+    async def test_a_refused_space_content_read_leaves_the_run_going(self, api, db, checkpoints, search) -> None:
+        api.on("GET", f"{V2}/spaces", {"results": [{"id": "77", "key": "ENG", "name": "Eng"}], "_links": {"base": WIKI}})
+        search.by_cursor[None] = json_response({"message": "Forbidden"}, status=403)
+        connector, _ = await ready_connector(db, checkpoints)
+        for step in self.LATER_STEPS[1:]:
+            setattr(connector, step, AsyncMock())
+
+        await connector.run_sync()  # not raised: one space's refusal is that space's alone
+        await drain_notifications(connector)
+
+        assert "Space ENG: couldn't read the page list (HTTP 403)" in connector._sync_problems
+        (note,) = connector._notification_service.sent
+        assert "finished with problems" in note["title"]
+        assert db.deleted == []
+
+    async def test_only_a_finished_run_clears_the_rejected_token_count(
+        self, api, db, checkpoints, monkeypatch
+    ) -> None:
+        from app.connectors.core.base.token_service.startup_service import (
+            startup_service,
+        )
+
+        service = MagicMock()
+        monkeypatch.setattr(startup_service, "get_token_refresh_service", lambda: service)
+        service.told_switched_off_recently.return_value = False
+        await self._run(db, checkpoints)
+        service.note_access_token_accepted.assert_called_once_with(CONNECTOR_ID)
+
+        service.reset_mock()
+        api.on("GET", f"{V1}/search/user", json_response({"message": "Unauthorized"}, status=401))
+        with pytest.raises(ReconnectRequiredError):
+            await self._run(db, checkpoints)
+        service.note_access_token_accepted.assert_not_called()

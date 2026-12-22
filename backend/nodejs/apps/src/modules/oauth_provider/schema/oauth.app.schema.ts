@@ -42,7 +42,8 @@ export interface IOAuthApp extends Document {
   termsOfServiceUrl?: string
   isConfidential: boolean
   /** RFC 7591 Dynamic Client Registration. Hidden from the developer-apps UI. */
-  isDynamic?: boolean
+  isDynamic?: boolean;
+  ownerFormat?: number;
   /** What every token of this app may reach, picked by its creator. Absent
    * means everything the connecting user can see. */
   knowledgeLimit?: KnowledgeLimit;
@@ -51,8 +52,10 @@ export interface IOAuthApp extends Document {
   isDeleted: boolean
   /** User who performed the soft-delete (audit). */
   deletedBy?: Types.ObjectId
-  createdAt: Date
-  updatedAt: Date
+  /** Epoch ms of the soft-delete: the purge's clock. */
+  deletedAt?: number;
+  createdAt: Date;
+  updatedAt: Date;
 }
 
 const OAuthAppSchema = new Schema<IOAuthApp>(
@@ -64,7 +67,13 @@ const OAuthAppSchema = new Schema<IOAuthApp>(
       unique: true,
       index: true,
     },
-    clientSecretEncrypted: { type: String, required: true },
+    // A deleted app's secret is cleared at delete (an empty string).
+    clientSecretEncrypted: {
+      type: String,
+      required(this: { isDeleted?: boolean }) {
+        return this.isDeleted !== true;
+      },
+    },
     name: {
       type: String,
       required: [true, 'App name is required'],
@@ -128,11 +137,14 @@ const OAuthAppSchema = new Schema<IOAuthApp>(
     termsOfServiceUrl: { type: String },
     isConfidential: { type: Boolean, default: true },
     isDynamic: { type: Boolean, default: false, index: true },
+    // No default: an app an older release stored has none (see APP_OWNER_FORMAT).
+    ownerFormat: { type: Number },
     knowledgeLimit: knowledgeLimitField,
     accessTokenLifetime: { type: Number, default: 3600 },
     refreshTokenLifetime: { type: Number, default: 2592000 },
     isDeleted: { type: Boolean, default: false },
     deletedBy: { type: Schema.Types.ObjectId, ref: 'users' },
+    deletedAt: { type: Number },
   },
   { timestamps: true },
 )

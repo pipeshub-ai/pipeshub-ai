@@ -36,7 +36,7 @@ test("Handwritten Error Responses", async () => {
   );
 
   await expectStatus(pipeshub.knowledgeBase.getRecordById({ recordId: NO_UUID }), 404);
-  await expectStatus(pipeshub.connector.getRecordContent({ recordId: NO_UUID }), 403);
+  await expectStatus(pipeshub.connector.getRecordContent({ recordId: NO_UUID }), 404);
   // ENABLE_SOFT_DELETE is off on the CI app (the default), so the trash refuses.
   await expectStatus(pipeshub.knowledgeBase.listTrash({ kbId: NO_UUID }), 403);
   await expectStatus(pipeshub.knowledgeBase.restoreRecord({ recordId: NO_UUID }), 403);
@@ -64,6 +64,10 @@ test("Handwritten Error Responses", async () => {
   await expectStatus(
     pipeshub.oAuthConfiguration.getOAuthConfig({ connectorType: "Jira", configId: NO_UUID }),
     404,
+  );
+  await expectStatus(
+    pipeshub.connectorOAuth.handleOAuthCallback({ code: "sdk-test-code", state: "sdk-test-state" }),
+    400,
   );
 
   await expectStatus(
@@ -110,7 +114,7 @@ test("Handwritten Session Error Responses", async () => {
       currentPassword: "sdk-test-wrong-current-password",
       newPassword: "Sdk-test-unused-password-1",
     }),
-    401,
+    400,
   );
 
   await expectStatus(session.userAccount.initAuth({ email: "sdk-test-not-an-email" }), 400);

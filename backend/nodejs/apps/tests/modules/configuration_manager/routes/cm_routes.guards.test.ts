@@ -20,6 +20,11 @@ import { configPaths } from '../../../../src/modules/configuration_manager/paths
 import { CONFIG_SECRET_PLACEHOLDER } from '../../../../src/modules/configuration_manager/utils/maskConfigSecrets';
 import { Users } from '../../../../src/modules/user_management/schema/users.schema';
 import { UserActivities } from '../../../../src/modules/auth/schema/userActivities.schema';
+import {
+  CONFIG_ROUTER_SPEC,
+  identityControlViolations,
+  routeChains,
+} from '../../../helpers/session-only-routes';
 
 // Every configuration route has to say who may call it. A route added without
 // userAdminCheck would let any signed-in member read or change workspace
@@ -29,6 +34,9 @@ import { UserActivities } from '../../../../src/modules/auth/schema/userActiviti
 // returns nothing a member must not see. GET /web-search masks API keys for
 // members; the HTTP test below checks it.
 const MEMBER_ROUTES = new Set([
+  // A person approves linking their own Slack identity (ADR-SLACKID-01).
+  'POST /slack-bot/identity-links/requests/inspect',
+  'POST /slack-bot/identity-links/requests/decide',
   'GET /smtpConfig/status',
   'GET /platform/feature-flags/effective',
   'GET /ai-models/available/:modelType',
@@ -71,6 +79,7 @@ describe('Configuration manager routes: who may call them', () => {
     next();
   };
   let routes: InspectedRoute[];
+  let router: ReturnType<typeof createConfigurationManagerRouter>;
 
   before(() => {
     const container = new Container();
@@ -86,7 +95,7 @@ describe('Configuration manager routes: who may call them', () => {
       scopedTokenValidator: () => serviceTokenCheck,
     });
 
-    const router = createConfigurationManagerRouter(container);
+    router = createConfigurationManagerRouter(container);
     routes = (router.stack as unknown as RouteLayer[]).flatMap((layer) => {
       const route = layer.route;
       if (!route) return [];
@@ -143,6 +152,16 @@ describe('Configuration manager routes: who may call them', () => {
       .map((r) => r.id);
 
     expect(missingAdmin).to.deep.equal([]);
+  });
+
+  it('takes an interactive session only on every route in the identity-control class', () => {
+    expect(
+      identityControlViolations(
+        routeChains(router),
+        CONFIG_ROUTER_SPEC,
+        authenticate,
+      ),
+    ).to.deep.equal([]);
   });
 
   it('checks for an admin before the handler that does the work', () => {
@@ -221,8 +240,8 @@ describe('GET /configurationManager/web-search over HTTP', () => {
   beforeEach(async () => {
     savedSecretKey = process.env.SECRET_KEY;
     savedHideSecrets = process.env.HIDE_SECRET_CONFIG;
-    process.env.SECRET_KEY = process.env.SECRET_KEY || 'cm-web-search-secret';
-    delete process.env.HIDE_SECRET_CONFIG;
+    process.env.SECRET_KEY = process.env.SECRET_KEY || 'bebe4bcfae5282d8e801761bb8acf01feb1080daa1d12f0fb516bb12861487e6';
+    process.env.HIDE_SECRET_CONFIG = 'false';
 
     const cmConfig = loadConfigurationManagerConfig();
     const sealed = EncryptionService.getInstance(cmConfig.algorithm, cmConfig.secretKey).encrypt(
@@ -282,11 +301,10 @@ describe('GET /configurationManager/web-search over HTTP', () => {
     expect(asMember.status).to.equal(200);
     expect(asMember.raw).to.not.include('real-key');
     expect(asMember.providers.map((p) => [p.provider, p.isDefault])).to.deep.equal([
-      ['duckduckgo', false],
       ['serper', true],
       ['tavily', false],
     ]);
-    expect(asMember.providers.slice(1).map((p) => p.configuration.apiKey)).to.deep.equal([
+    expect(asMember.providers.map((p) => p.configuration.apiKey)).to.deep.equal([
       CONFIG_SECRET_PLACEHOLDER,
       CONFIG_SECRET_PLACEHOLDER,
     ]);
@@ -294,7 +312,7 @@ describe('GET /configurationManager/web-search over HTTP', () => {
     const asAdmin = await listProviders(sessionFor(admin));
 
     expect(asAdmin.status).to.equal(200);
-    expect(asAdmin.providers.slice(1).map((p) => p.configuration.apiKey)).to.deep.equal([
+    expect(asAdmin.providers.map((p) => p.configuration.apiKey)).to.deep.equal([
       'serper-real-key',
       'tavily-real-key',
     ]);

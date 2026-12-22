@@ -6,9 +6,12 @@ stays encapsulated inside the registry rather than being spread across callers.
 from __future__ import annotations
 
 import asyncio
+import contextlib
+import contextvars
 import io
 import json
 import logging
+from dataclasses import dataclass
 from typing import Any
 
 import pdfplumber
@@ -16,13 +19,16 @@ import pdfplumber
 from app.exceptions.indexing_exceptions import MultimodalModelNotConfiguredError
 from app.models.blocks import Block, BlockType
 from app.modules.parsers.encryption import raise_if_pdf_needs_password
+from app.modules.parsers.parse_pool import ParseAbandonedError
 from app.modules.parsers.pdf.ocr_handler import OCRStrategy
+from app.modules.parsers.worker_verdict import worker_gave_up_on
 from app.services.docling.client import (
     MAX_PAGES_ENV,
     DoclingUnavailableError,
     docling_max_pages,
     docling_takes,
 )
+from app.services.messaging.consumer_concurrency import ParseAdmissionTimeout
 from app.services.parsing.interface import (
     IParser,
     ParseError,
@@ -31,6 +37,17 @@ from app.services.parsing.interface import (
     ParserProvider,
 )
 from app.services.parsing.providers.ocr_parser import OCRParser
+from app.services.resource_governor.pod_footprint import (
+    PDF_ROUTE_DOCLING,
+    PDF_ROUTE_POOL,
+    fallback_pdf_bytes,
+)
+from app.services.resource_governor.pod_memory import (
+    FallbackDeclined,
+    request_fallback_memory,
+    request_text_route_price,
+)
+from app.utils.logging_fields import log_event
 
 logger = logging.getLogger(__name__)
 
@@ -89,6 +106,36 @@ def _detect_needs_ocr(content: bytes) -> tuple[bool, int | None]:
         return False, None
 
 
+@dataclass(frozen=True)
+class PdfLook:
+    """The one look at a PDF that decides its parse: whether it needs OCR, and pdfplumber's page count (``None`` when
+    pdfplumber cannot open the file). The memory guard prices the route from this count, and the parse routes on it."""
+
+    needs_ocr: bool
+    page_count: int | None
+
+
+# The look the route took before the parse, for these same bytes (identity): the parse takes it instead of counting again.
+_bound_look: contextvars.ContextVar[tuple[bytes, PdfLook] | None] = contextvars.ContextVar("smart_pdf_look", default=None)
+
+
+def bind_pdf_look(content: bytes, look: PdfLook) -> contextvars.Token:
+    return _bound_look.set((content, look))
+
+
+def unbind_pdf_look(token: contextvars.Token) -> None:
+    with contextlib.suppress(ValueError):
+        _bound_look.reset(token)
+
+
+def _with_page_count(result: ParseResult, page_count: int | None) -> ParseResult:
+    """The page count of the bytes parsed, pdfplumber's ``len(pdf.pages)`` (the one counter every path uses), in the
+    result's metadata. Absent when pdfplumber could not open the file."""
+    if page_count:
+        result.metadata = {**(result.metadata or {}), "page_count": page_count}
+    return result
+
+
 def _has_text(result: ParseResult) -> bool:
     """Whether a parse found any text, in built blocks or in a Docling document.
 
@@ -133,7 +180,9 @@ class SmartPDFParser:
     With a *large_pdf_parser*, a text PDF that Docling does not take (over its
     size or page limit, see ``docling_takes``) goes to that parser instead, and
     so does one the primary parser fails on, before OCR is tried, or one it
-    cannot reach (Docling down or shedding load).
+    cannot reach (Docling down or shedding load). If that parser then fails
+    too, Docling's unavailability is raised, so the record is retried rather
+    than failed as unreadable.
 
     A PDF sent to OCR when no model that can read images is set up is read as
     text instead, if it has any; see ``_text_without_ocr``.
@@ -144,13 +193,31 @@ class SmartPDFParser:
         primary_parser: IParser,
         ocr_parser: OCRParser,
         large_pdf_parser: IParser | None = None,
+        *,
+        primary_route: str = PDF_ROUTE_DOCLING,
     ) -> None:
         self._primary = primary_parser
         self._ocr = ocr_parser
         self._large = large_pdf_parser
+        self._primary_route = primary_route
+
+    def pdf_route(self, size_bytes: int, page_count: int | None) -> str:
+        """The parser a text PDF of this size and page count goes to (``PDF_ROUTE_DOCLING`` or ``PDF_ROUTE_POOL``), as
+        ``_parse_text`` picks it: what the pod memory guard prices before the parse."""
+        if self._large is not None and not docling_takes(size_bytes, page_count):
+            return PDF_ROUTE_POOL
+        return self._primary_route
 
     def supported_formats(self) -> list[str]:
         return ["pdf"]
+
+    async def look(self, content: bytes) -> PdfLook:
+        """pdfplumber's look at the file (OCR decision and page count). Raises ``PasswordProtectedError`` for a PDF that
+        needs a password. The route takes it once before the parse and binds it (``bind_pdf_look``) for the parse."""
+        # Full-document pdfplumber scan is synchronous CPU work; keep it off
+        # the event loop so one large PDF can't stall every other request.
+        needs_ocr, page_count = await asyncio.to_thread(_detect_needs_ocr, content)
+        return PdfLook(needs_ocr, page_count)
 
     async def parse(
         self,
@@ -158,9 +225,22 @@ class SmartPDFParser:
         record_name: str,
         config: dict[str, Any] | None = None,
     ) -> ParseResult:
-        # Full-document pdfplumber scan is synchronous CPU work; keep it off
-        # the event loop so one large PDF can't stall every other request.
-        needs_ocr, page_count = await asyncio.to_thread(_detect_needs_ocr, content)
+        bound = _bound_look.get()
+        look = bound[1] if bound is not None and bound[0] is content else await self.look(content)
+        page_count = look.page_count
+        return _with_page_count(
+            await self._parse_pages(page_count, content, record_name, config, needs_ocr=look.needs_ocr), page_count,
+        )
+
+    async def _parse_pages(
+        self,
+        page_count: int | None,
+        content: bytes,
+        record_name: str,
+        config: dict[str, Any] | None,
+        *,
+        needs_ocr: bool,
+    ) -> ParseResult:
         if needs_ocr:
             logger.info(
                 "SmartPDFParser: '%s' appears scanned, using OCR provider",
@@ -193,12 +273,15 @@ class SmartPDFParser:
             "images is set up. Reading its text layer instead; text only in images is left out.",
             record_name,
         )
+        # Admission priced the OCR look as unmeasured; the text route that runs now is held to its measured price.
+        await request_text_route_price()
         # A text parser that fails keeps its own error: a timeout or a crash is
         # not a missing model, and must stay retryable.
         result = await self._parse_text(content, record_name, config, page_count, ocr_fallback=False)
         if not _has_text(result):
             raise no_model
-        result.metadata = {**(result.metadata or {}), "ocr_skipped": "no multimodal model"}
+        reason = getattr(no_model, "ocr_skipped", "no multimodal model")
+        result.metadata = {**(result.metadata or {}), "ocr_skipped": reason}
         return result
 
     async def _parse_text(
@@ -211,7 +294,7 @@ class SmartPDFParser:
         ocr_fallback: bool = True,
     ) -> ParseResult:
         primary = self._primary
-        if self._large is not None and not docling_takes(len(content), page_count):
+        if self._large is not None and self.pdf_route(len(content), page_count) == PDF_ROUTE_POOL:
             logger.info(
                 "SmartPDFParser: '%s' (%s pages, %d bytes) is over Docling's limits "
                 "(%s=%d), using the PdfPlumber+OpenCV parser",
@@ -224,12 +307,31 @@ class SmartPDFParser:
         except DoclingUnavailableError as exc:
             if self._large is None or primary is self._large:
                 raise
-            logger.warning(
+            # A parse that waits for Docling (DoclingNotServing) logs at its hand-back's INFO: the outage is already reported.
+            logger.log(
+                getattr(exc, "log_level", logging.WARNING),
                 "SmartPDFParser: Docling is unavailable for '%s' (%s). Using the PdfPlumber+OpenCV parser.",
                 record_name,
                 exc,
             )
-            return await self._large.parse(content, record_name, config)
+            try:
+                await request_fallback_memory(fallback_pdf_bytes(len(content)))
+            except FallbackDeclined:
+                # Alone in the pod and no room beside what Docling kept: the fallback runs as it did before the guard existed.
+                log_event(logger, "parse.fallback_declined", level=logging.WARNING, after="docling_unavailable")
+            try:
+                return await self._large.parse(content, record_name, config)
+            except ParseError as large_exc:
+                if large_exc.code in _NOT_RETRIED or worker_gave_up_on(large_exc):
+                    raise
+                # Docling may read what PdfPlumber could not: retry once it serves again, not a verdict on the file.
+                raise exc  # noqa: B904 - keeps its ServiceCallError cause
+            except (ParseAdmissionTimeout, ParseAbandonedError):
+                # The local parser had no pool slot, which says nothing about the file: Docling's own error decides how
+                # the record is counted, as when the local parser fails. One that never reached Docling waits for it,
+                # uncounted (DoclingNotServing); one after Docling took the file stays counted, since the file may have
+                # caused it.
+                raise exc  # noqa: B904 - keeps its ServiceCallError cause
         except ParseError as exc:
             if self._large is None or primary is self._large or exc.code in _NOT_RETRIED:
                 return await self._ocr_after(exc, content, record_name, config, ocr_fallback=ocr_fallback)
@@ -240,6 +342,13 @@ class SmartPDFParser:
                 record_name,
                 exc.message,
             )
+            try:
+                await request_fallback_memory(fallback_pdf_bytes(len(content)))
+            except FallbackDeclined:
+                # Alone in the pod and no room beside what Docling kept: waiting frees nothing and a text PDF must not be
+                # sent to OCR (a model call per page, or a false "needs OCR" answer) because of memory. The text layer is
+                # read as it was before the guard existed.
+                log_event(logger, "parse.fallback_declined", level=logging.WARNING, after="docling_failed")
             try:
                 return await self._large.parse(content, record_name, config)
             except ParseError as large_exc:

@@ -226,7 +226,8 @@ async def unshare_artifact(
 @artifacts_router.delete(
     "/api/v1/artifacts/conversations/{conversation_id}",
     # agent:write too: agent-chat delete takes it, and calls this first.
-    dependencies=[Depends(require_scopes(OAuthScopes.CONVERSATION_WRITE, OAuthScopes.AGENT_WRITE))],
+    # conversation:chat and agent:execute: Node clears artifacts when comparing or forking under them.
+    dependencies=[Depends(require_scopes(OAuthScopes.CONVERSATION_WRITE, OAuthScopes.AGENT_WRITE, OAuthScopes.CONVERSATION_CHAT, OAuthScopes.AGENT_EXECUTE))],
 )
 async def delete_conversation_artifacts(
     request: Request,
@@ -252,18 +253,20 @@ async def delete_conversation_artifacts(
 @artifacts_router.delete(
     "/api/v1/artifacts/{artifact_id}",
     status_code=HttpStatusCode.NO_CONTENT.value,
-    dependencies=[Depends(require_scopes(OAuthScopes.CONVERSATION_WRITE))],
+    # conversation:chat: Node deletes the losing artifact when a compare is chosen.
+    dependencies=[Depends(require_scopes(OAuthScopes.CONVERSATION_WRITE, OAuthScopes.CONVERSATION_CHAT))],
 )
 async def delete_artifact(
     request: Request,
     artifact_id: str,
     graph_provider: IGraphDBProvider = Depends(get_graph_provider),
     blob_store: BlobStorage = Depends(get_blob_store),
+    sharing: ArtifactSharingService = Depends(get_sharing_service),
 ) -> Response:
     actor = _actor_from_request(request)
     try:
-        # Only what the gallery shows can be deleted here; hidden artifacts go with their chat.
-        await ArtifactGalleryService(graph_provider).get(actor, artifact_id)
+        # The owner may delete a hidden or temporary artifact too; the registry checks ownership.
+        name, readers = await sharing.audience_before_delete(actor, artifact_id)
         await ArtifactRegistryService(graph_provider, blob_store).delete(actor=actor, artifact_id=artifact_id)
     except ArtifactNotFoundError:
         raise HTTPException(status_code=HttpStatusCode.NOT_FOUND.value, detail="Artifact not found") from None
@@ -273,6 +276,8 @@ async def delete_artifact(
         ) from None
     except ArtifactStorageError as e:
         raise HTTPException(status_code=HttpStatusCode.SERVICE_UNAVAILABLE.value, detail=_STORAGE_UNAVAILABLE) from e
+    if readers:
+        await sharing.notify_deleted(actor, name, readers)
     return Response(status_code=HttpStatusCode.NO_CONTENT.value)
 
 

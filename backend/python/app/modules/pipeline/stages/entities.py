@@ -35,6 +35,7 @@ from app.modules.pipeline.models import (
 )
 from app.modules.pipeline.policy import PipelinePolicy
 from app.modules.pipeline.stage import StageIO
+from app.services.llm_gateway.gateway import current_pause_fields
 
 # Bump when the extraction prompt, its strategies or the stored section's shape change.
 ENTITIES_PROMPT_VERSION = 1
@@ -48,6 +49,29 @@ def _provider_down(extraction: NamedEntityExtraction) -> bool:
     failure of any other kind keeps the run on the retry path, which counts toward its limit."""
     stats = extraction.stats
     return 0 < stats.windows_unavailable == stats.windows_failed
+
+
+#: The extra top-level key an entities output carries. Older builds read the stored extraction through
+#: ``read_stored_extraction``, which drops unknown fields.
+MENTION_SNAPSHOT_KEY = "mentionSnapshot"
+
+
+def entities_output(extraction: NamedEntityExtraction, snapshot: dict[str, Any] | None) -> str:
+    if snapshot is None:
+        return extraction.model_dump_json()
+    return json.dumps({**json.loads(extraction.model_dump_json()), MENTION_SNAPSHOT_KEY: snapshot})
+
+
+def read_mention_snapshot(output: str | None) -> dict[str, Any] | None:
+    """The snapshot in a kept entities output, or None (a v1 output, or no output)."""
+    if not output:
+        return None
+    try:
+        data = json.loads(output)
+    except ValueError:
+        return None
+    snapshot = data.get(MENTION_SNAPSHOT_KEY) if isinstance(data, dict) else None
+    return snapshot if isinstance(snapshot, dict) else None
 
 
 class EntitiesIO(StageIO, Protocol):
@@ -91,6 +115,10 @@ class EntitiesStage:
     headline: ClassVar[HeadlineField | None] = None
     budget_s: ClassVar[float] = 900.0
 
+    # A redrive runs it even where `applies` is false, so an install that turned extraction off still clears the
+    # entities it wrote; the other stages end SKIPPED there.
+    runs_when_not_applicable: ClassVar[bool] = True
+
     def applies(self, view: RecordView, policy: PipelinePolicy) -> bool:
         # Images carry no text the recognizers read. Whether extraction is on is read when the
         # job runs: an install that turns it off must still clear the entities it wrote.
@@ -121,7 +149,7 @@ class EntitiesStage:
         if extraction.status == "FAILED":
             # The model failed; the record keeps its last good entities meanwhile.
             if _provider_down(extraction):
-                return StageResult(outcome=StageOutcome.PAUSED, reason=_PROVIDER_DOWN)
+                return StageResult.paused_for(extraction.pause_cause, _PROVIDER_DOWN, traced=current_pause_fields())
             return StageResult(
                 outcome=StageOutcome.RETRY,
                 reason=f"Named-entity extraction failed ({extraction.termination_reason})",
@@ -142,7 +170,9 @@ class EntitiesStage:
             # What was found is saved, or the last good entities kept; settling now would store
             # the fingerprint, and the record would never get the names the model missed.
             if _provider_down(extraction):
-                return StageResult(outcome=StageOutcome.PAUSED, reason=f"{_PROVIDER_DOWN}; saved what was found")
+                return StageResult.paused_for(
+                    extraction.pause_cause, f"{_PROVIDER_DOWN}; saved what was found", traced=current_pause_fields()
+                )
             return StageResult(
                 outcome=StageOutcome.RETRY,
                 reason=f"Named-entity model call failed ({extraction.termination_reason}); saved what was found",
@@ -151,5 +181,5 @@ class EntitiesStage:
             outcome=StageOutcome.COMPLETED,
             items=len(record_ids),
             record_view=job.view,
-            output=extraction.model_dump_json(),
+            output=entities_output(extraction, getattr(io, "mention_snapshot", lambda: None)()),
         )

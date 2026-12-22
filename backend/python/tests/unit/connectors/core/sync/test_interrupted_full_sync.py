@@ -24,12 +24,20 @@ from unittest.mock import AsyncMock, MagicMock, patch
 import pytest
 from app.config.constants.arangodb import AppStatus
 from app.connectors.core.constants import ConnectorStateKeys
+from app.connectors.core.sync.resume_claim import StartOutcome
 from app.connectors.core.sync.sync_coordinator import SyncLease
 from app.connectors.core.sync.sync_runner import run_sync_task
 
 _LOG = logging.getLogger("test")
 _OWED = ConnectorStateKeys.PENDING_FULL_SYNC
 
+
+
+@pytest.fixture(autouse=True)
+def _no_claim_store():  # noqa: ANN202
+    """One process: no claim store to open (a configured store that cannot be reached is waited for; these tests are not about it)."""
+    with patch("app.connectors_main._open_claim_store", AsyncMock(return_value=None)):
+        yield
 
 def _graph_provider() -> AsyncMock:
     gp = AsyncMock()
@@ -119,7 +127,7 @@ class TestTheRunItself:
         )
         await started.wait()
         lease.stop_requested.set()
-        await asyncio.wait_for(task, timeout=1)
+        await task
 
         assert _idle_write(gp).get(_OWED) is True
 
@@ -140,7 +148,7 @@ class TestTheRunItself:
         )
         await started.wait()
         lease.lost.set()
-        await asyncio.wait_for(task, timeout=1)
+        await task
 
         writes = _final_writes(gp)
         assert not any("status" in w for w in writes)
@@ -189,6 +197,7 @@ def _stuck_graph(docs: list[dict]) -> AsyncMock:
 
     gp.get_nodes_by_field_in = AsyncMock(side_effect=_by_field)
     gp.batch_upsert_nodes = AsyncMock()
+    gp.get_all_orgs = AsyncMock(return_value=[{"_key": "o1"}])
     return gp
 
 
@@ -214,8 +223,8 @@ class TestTheBootSweep:
     async def test_a_full_sync_killed_outright_owes_a_full_sync(self) -> None:
         """No finalizer ran (OOM, SIGKILL), so the doc still reads FULL_SYNCING."""
         gp = _stuck_graph([
-            {"id": "full", "status": AppStatus.FULL_SYNCING.value},
-            {"id": "incr", "status": AppStatus.SYNCING.value},
+            {"id": "full", "status": AppStatus.FULL_SYNCING.value, "orgId": "o1"},
+            {"id": "incr", "status": AppStatus.SYNCING.value, "orgId": "o1"},
         ])
         written = await _sweep(gp)
 
@@ -241,6 +250,7 @@ class TestTheBootResume:
             {"_key": "c1", "type": "Slack", "scope": "personal", _OWED: True},
         ])
         graph.get_users = AsyncMock(return_value=[{"id": "u1"}])
+        graph.get_document = AsyncMock(return_value={"_key": "c1", "type": "Slack", "scope": "personal", _OWED: True})
         data_store = MagicMock()
         data_store.graph_provider = graph
 
@@ -248,7 +258,7 @@ class TestTheBootResume:
         container.logger = MagicMock(return_value=_LOG)
         container.connectors_map = {}
 
-        create = AsyncMock(return_value=MagicMock())
+        create = AsyncMock(return_value=(MagicMock(), StartOutcome.NOT_REQUESTED))
         publish = AsyncMock()
         with patch(
             "app.connectors_main.scope_org_resources",

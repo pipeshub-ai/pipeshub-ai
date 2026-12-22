@@ -2,9 +2,10 @@
 
 from __future__ import annotations
 
+import contextlib
 import re
 from dataclasses import dataclass
-from typing import Any
+from typing import TYPE_CHECKING, Any
 
 from app.config.constants.arangodb import CollectionNames
 from app.config.constants.neo4j import (
@@ -15,7 +16,11 @@ from app.config.constants.neo4j import (
 from app.modules.named_entities.domain.kinds import VALUE_KINDS, EntityKind
 from app.modules.named_entities.keys import alias_partition, value_mention_key
 from app.schema.node_validator import NodeSchemaValidator
+from app.services.graph_db.copy_fence import CopyFence, CopyFenceError
 from app.services.graph_db.taxonomy import MAX_MERGE_REDIRECT_HOPS, MERGED_INTO_FIELD
+
+if TYPE_CHECKING:
+    from collections.abc import Mapping
 
 _COLLECTION = CollectionNames.NAMED_ENTITIES.value
 _EDGE = CollectionNames.MENTIONS_ENTITY.value
@@ -352,6 +357,8 @@ FOR recordId IN @recordIds
   }}
 """
 
+_RECORD_HITS_AQL_ANCHOR = "  FILTER r != null AND r.isDeleted != true AND r.orgId == @orgId"
+
 RECORD_HITS_CYPHER = f"""
 MATCH (r:{_RECORD_LABEL})
 WHERE r.id IN $recordIds AND r.orgId = $orgId AND coalesce(r.isDeleted, false) = false
@@ -360,6 +367,7 @@ RETURN r.id AS recordId, r.virtualRecordId AS virtualRecordId, r.connectorId AS 
        CASE WHEN coalesce(r.sourceLastModifiedTimestamp, 0) <> 0 THEN r.sourceLastModifiedTimestamp
             ELSE coalesce(r.updatedAtTimestamp, 0) END AS sortTs
 """
+_RECORD_HITS_CYPHER_ANCHOR = "WHERE r.id IN $recordIds AND r.orgId = $orgId AND coalesce(r.isDeleted, false) = false"
 
 # The values of already-checked records that satisfy one value constraint, to
 # show why a record matched: a record's largest few (latest, for dates).
@@ -397,7 +405,12 @@ FOR doc IN @docs
   INSERT doc INTO {_VALUES} OPTIONS {{ overwriteMode: "replace" }}
 """
 
+# The record's lock first (as LOCK_RECORDS_CYPHER takes it): a fenced copy holds it until it commits, so a newer revision's replace of the
+# record's rows waits for the copy and lands after it, instead of being deleted by the copy's own replace.
 DELETE_STALE_VALUES_CYPHER = f"""
+OPTIONAL MATCH (record:{_RECORD_LABEL} {{id: $recordId}})
+SET record.id = record.id
+WITH count(record) AS locked
 MATCH (v:{_VALUE_LABEL} {{recordId: $recordId}})
 WHERE NOT v.id IN $keys
 DETACH DELETE v
@@ -461,6 +474,103 @@ FOR e IN {_EDGE}
   UPDATE UNSET(e, "_key", "_id", "_rev", "_from", "_to")
   IN {_EDGE}
   RETURN 1
+"""
+
+# The copy under a fence (``CopyFence``): the same statement, run only while both records hold the revision the settle read. A record
+# with no ``contentRev`` holds the empty one.
+# The fenced copy on ArangoDB creates only the mention edges the target does not have; what it returns is the document revision of each
+# edge it made, so a refusal removes exactly those still at that revision. The edge schemas allow no marker field, so the revision is the
+# marker; it names this call's edge only while no other writer matches the same edge inside the window (an UPSERT that matches leaves the
+# revision as it was), which the record lease of the settles of a copy rules out.
+COPY_FENCED_AQL = f"""
+FOR e IN {_EDGE}
+  FILTER e._from == CONCAT("{_RECORDS}/", @source)
+  LET target = CONCAT("{_RECORDS}/", @target)
+  FILTER DOCUMENT(target).orgId == e.orgId
+  UPSERT {{ _from: target, _to: e._to }}
+  INSERT MERGE(UNSET(e, "_key", "_id", "_rev", "_from"), {{ _from: target, _to: e._to }})
+  UPDATE {{}}
+  IN {_EDGE}
+  RETURN OLD == null ? NEW._rev : null
+"""
+REMOVE_CREATED_AQL = f"""
+FOR e IN {_EDGE}
+  FILTER e._from == CONCAT("{_RECORDS}/", @target) AND e._rev IN @revs
+  REMOVE e IN {_EDGE}
+"""
+# The value rows of a fenced copy on ArangoDB: each statement carries the revision check, so a record that moved writes nothing and there is
+# nothing to take back (a statement refused after an earlier one ran leaves only what the first did while the target held its revision).
+_HELD_AQL = f"""
+LET held = (
+  FOR key IN [@source, @target]
+    LET record = DOCUMENT(CONCAT("{_RECORDS}/", key))
+    RETURN record == null ? null : (record.contentRev || "")
+)
+"""
+DELETE_STALE_VALUES_FENCED_AQL = _HELD_AQL + f"""
+FOR v IN {_VALUES}
+  FILTER held[0] == @sourceRev AND held[1] == @targetRev
+  FILTER v.recordId == @recordId AND v._key NOT IN @keys
+  REMOVE v IN {_VALUES}
+"""
+UPSERT_VALUES_FENCED_AQL = _HELD_AQL + f"""
+FOR doc IN @docs
+  FILTER held[0] == @sourceRev AND held[1] == @targetRev
+  INSERT doc INTO {_VALUES} OPTIONS {{ overwriteMode: "replace" }}
+"""
+REVISIONS_AQL = f"""
+FOR key IN [@source, @target]
+  LET record = DOCUMENT(CONCAT("{_RECORDS}/", key))
+  RETURN {{key: key, found: record != null, rev: record.contentRev || ""}}
+"""
+# The fenced copy on Neo4j: the edges are copied by one statement that takes the write locks of both records (a no-op write, in key
+# order), checks their revisions and copies only if both are the fence's, so a writer cannot come between the check and the write, with or
+# without an explicit transaction. In one, the locks are also held until it ends.
+COPY_FENCED_CYPHER = f"""
+UNWIND [$source, $target] AS key
+MATCH (record:{_RECORD_LABEL} {{id: key}})
+WITH record ORDER BY record.id
+SET record.id = record.id
+WITH collect(record) AS held
+WITH [x IN held WHERE x.id = $source][0] AS src, [x IN held WHERE x.id = $target][0] AS dst
+WITH src, dst, (
+  src IS NOT NULL AND dst IS NOT NULL
+  AND coalesce(src.contentRev, "") = $sourceRev AND coalesce(dst.contentRev, "") = $targetRev
+) AS ok
+CALL {{
+  WITH src, dst, ok
+  MATCH (src)-[e:{_REL}]->(n:{_LABEL})
+  WHERE ok AND dst.orgId = e.orgId
+  MERGE (dst)-[c:{_REL}]->(n)
+  ON CREATE SET c = properties(e)
+  ON MATCH SET c += properties(e)
+  RETURN count(c) AS copied
+}}
+RETURN ok, copied
+"""
+# The same locks and revisions, read alone: used between the edges and the value rows.
+LOCK_RECORDS_CYPHER = f"""
+MATCH (record:{_RECORD_LABEL}) WHERE record.id IN [$source, $target]
+WITH record ORDER BY record.id
+SET record.id = record.id
+RETURN record.id AS key, coalesce(record.contentRev, "") AS rev
+"""
+
+COPY_CYPHER = f"""
+MATCH (:{_RECORD_LABEL} {{id: $target}})-[c:{_REL}]->(n:{_LABEL})
+WHERE n.id IN $ids
+DELETE c
+"""
+
+REVISIONS_AQL = f"""
+FOR key IN [@source, @target]
+  LET record = DOCUMENT(CONCAT("{_RECORDS}/", key))
+  RETURN {{key: key, found: record != null, rev: record.contentRev || ""}}
+"""
+REVISIONS_CYPHER = f"""
+UNWIND [$source, $target] AS key
+OPTIONAL MATCH (record:{_RECORD_LABEL} {{id: key}})
+RETURN key AS key, record IS NOT NULL AS found, coalesce(record.contentRev, "") AS rev
 """
 
 COPY_CYPHER = f"""
@@ -1004,12 +1114,15 @@ class NamedEntityGraph:
         query: NamedEntityQueryLike | None,
         limit: int,
         within: list[str] | None = None,
+        dated: tuple[str, dict[str, Any]] = ("", {}),
     ) -> dict[str, Any]:
         """Records that satisfy every constraint of the filter. Each constraint is
         matched on its own and the record sets intersected, so "an amount and a date"
         is a record mentioning both, not one entity that is both. A constraint too
         broad to list is checked within the narrowest one that could be listed; only
-        when none can be listed is the filter too broad."""
+        when none can be listed is the filter too broad. ``dated``: the conditions of a
+        time range on record ``r`` (the provider's own date filter text) and their binds;
+        only the matched records inside it come back."""
         cap = min(max(1, limit), _SCAN_CAP)
         if entity_ids:
             # A stored id keeps working after a merge: its survivor's mentions count too.
@@ -1019,7 +1132,7 @@ class NamedEntityGraph:
         if not predicates:
             return {"hits": [], "truncated": False}
         if within is not None:
-            return await self._records_within(org_id, predicates, within, cap)
+            return await self._records_within(org_id, predicates, within, cap, dated)
         found = [await self._match(org_id, parts, cap) for parts in predicates]
         listed = [ids for ids in found if ids is not None]
         if not listed:
@@ -1032,9 +1145,17 @@ class NamedEntityGraph:
             selected &= set(matched)
         if not selected:
             return {"hits": [], "truncated": False}
+        return {"hits": await self._record_hits(org_id, sorted(selected), dated), "truncated": False}
+
+    async def _record_hits(self, org_id: str, record_ids: list[str], dated: tuple[str, dict[str, Any]]) -> list[dict[str, Any]]:
+        conditions, binds = dated
         statement = RECORD_HITS_AQL if self._dialect == "arango" else RECORD_HITS_CYPHER
-        rows = await self._execute(statement, {"orgId": org_id, "recordIds": sorted(selected)}) or []
-        return {"hits": rows, "truncated": False}
+        if conditions:
+            anchor = _RECORD_HITS_AQL_ANCHOR if self._dialect == "arango" else _RECORD_HITS_CYPHER_ANCHOR
+            if statement.count(anchor) != 1:
+                raise AssertionError("the record hits statement no longer holds its live-record filter exactly once")
+            statement = statement.replace(anchor, f"{anchor}\n{conditions}\n")
+        return await self._execute(statement, {**binds, "orgId": org_id, "recordIds": record_ids}) or []
 
     async def date_spans(
         self, org_id: str, record_ids: list[str], start_ms: int, end_ms: int,
@@ -1080,7 +1201,8 @@ class NamedEntityGraph:
         return final
 
     async def _records_within(
-        self, org_id: str, predicates: list[list[_Part]], within: list[str], cap: int
+        self, org_id: str, predicates: list[list[_Part]], within: list[str], cap: int,
+        dated: tuple[str, dict[str, Any]] = ("", {}),
     ) -> dict[str, Any]:
         """The filter evaluated only over ``within`` (the records a caller may read),
         so neither the hits nor "too broad" depend on records outside it."""
@@ -1094,9 +1216,7 @@ class NamedEntityGraph:
                 return {"hits": [], "truncated": False}
         if len(selected) > cap:
             return {"hits": [], "truncated": True}
-        statement = RECORD_HITS_AQL if self._dialect == "arango" else RECORD_HITS_CYPHER
-        rows = await self._execute(statement, {"orgId": org_id, "recordIds": selected}) or []
-        return {"hits": rows, "truncated": False}
+        return {"hits": await self._record_hits(org_id, selected, dated), "truncated": False}
 
     async def _match(self, org_id: str, parts: list[_Part], cap: int) -> list[str] | None:
         """Record ids for one constraint, or None when there are more than ``cap``."""
@@ -1155,14 +1275,25 @@ class NamedEntityGraph:
         values = await self._execute(RECORD_VALUES_CYPHER, binds) or []
         return [row.get("entity", row) for row in (*nodes, *values)]
 
-    async def replace_values(self, record_id: str, docs: list[dict[str, Any]], transaction: str | None = None) -> None:
+    async def replace_values(
+        self, record_id: str, docs: list[dict[str, Any]], transaction: str | None = None,
+        fenced: tuple[str, CopyFence] | None = None,
+    ) -> None:
         """Make ``docs`` the record's value mentions. Rows belong to one record, so
-        this never waits on another record's write."""
+        this never waits on another record's write. ``fenced`` (the source's key and the copy's fence; ArangoDB) makes each statement check
+        the revisions of both records it writes under, and write nothing when either moved."""
         keys = [doc["id"] for doc in docs]
         # Before the stale rows are deleted. Full: each row is replaced whole.
         for doc in docs:
             _validator.validate_node(_VALUES, doc)
         if self._dialect == "arango":
+            if fenced is not None:
+                source_key, fence = fenced
+                binds = {"source": source_key, "target": record_id, "sourceRev": fence.source_rev, "targetRev": fence.target_rev}
+                await self._write(DELETE_STALE_VALUES_FENCED_AQL, {**binds, "recordId": record_id, "keys": keys}, transaction)
+                if docs:
+                    await self._write(UPSERT_VALUES_FENCED_AQL, {**binds, "docs": [arango_node(doc) for doc in docs]}, transaction)
+                return
             await self._write(DELETE_STALE_VALUES_AQL, {"recordId": record_id, "keys": keys}, transaction)
             if docs:
                 await self._write(UPSERT_VALUES_AQL, {"docs": [arango_node(doc) for doc in docs]}, transaction)
@@ -1171,7 +1302,19 @@ class NamedEntityGraph:
         if docs:
             await self._write(UPSERT_VALUES_CYPHER, {"docs": [neo4j_node(doc) for doc in docs]}, transaction)
 
-    async def copy_mentions(self, source_key: str, target_key: str) -> int:
+    async def _fence_holds(self, source_key: str, target_key: str, fence: CopyFence) -> bool:
+        """Both records exist and hold the revisions the fence names (ArangoDB)."""
+        rows = await self._execute(REVISIONS_AQL, {"source": source_key, "target": target_key}) or []
+        held = {row["key"]: row for row in rows if isinstance(row, dict)}
+        source, target = held.get(source_key), held.get(target_key)
+        return bool(
+            source and target and source.get("found") and target.get("found")
+            and source.get("rev") == fence.source_rev and target.get("rev") == fence.target_rev
+        )
+
+    async def copy_mentions(self, source_key: str, target_key: str, fence: CopyFence | None = None) -> int:
+        if fence is not None:
+            return await self._copy_tagged(source_key, target_key, fence)
         if self._dialect == "arango":
             copied = len(await self._execute(COPY_AQL, {"source": source_key, "target": target_key}) or [])
             rows = await self._execute(RECORD_VALUES_AQL, {"recordId": source_key}) or []
@@ -1179,15 +1322,62 @@ class NamedEntityGraph:
             edges = await self._execute(COPY_CYPHER, {"source": source_key, "target": target_key}) or []
             copied = int(edges[0].get("copied") or 0) if edges and isinstance(edges[0], dict) else len(edges)
             rows = [row.get("entity", row) for row in await self._execute(RECORD_VALUES_CYPHER, {"recordId": source_key}) or []]
+        return await self._copy_values(rows, target_key, copied)
+
+    async def copy_mentions_locked(self, source_key: str, target_key: str, fence: CopyFence, transaction: str | None) -> int:
+        """The fenced copy on Neo4j: the edges by one statement that locks both records, checks their revisions and copies only if both are
+        the fence's (``CopyFenceError``, with nothing written, otherwise); then the value rows. Outside an explicit transaction the revisions
+        are read once more before the value rows, which can still be separated from the edges by a move of the source."""
+        binds = {"source": source_key, "target": target_key, "sourceRev": fence.source_rev, "targetRev": fence.target_rev}
+        stale = CopyFenceError(f"record {target_key} or its source is no longer on the revision the copy was read against")
+        edges = await self._execute(COPY_FENCED_CYPHER, binds, transaction) or []
+        if not edges or not edges[0].get("ok"):
+            raise stale
+        copied = int(edges[0].get("copied") or 0)
+        values = await self._execute(RECORD_VALUES_CYPHER, {"recordId": source_key}, transaction) or []
+        if transaction is None:
+            held = {row["key"]: row["rev"] for row in await self._execute(LOCK_RECORDS_CYPHER, binds) or []}
+            if held.get(source_key) != fence.source_rev or held.get(target_key) != fence.target_rev:
+                raise stale
+        return await self._copy_values([row.get("entity", row) for row in values], target_key, copied, transaction)
+
+    async def _copy_values(
+        self, rows: list[dict[str, Any]], target_key: str, copied: int, transaction: str | None = None,
+        fenced: tuple[str, CopyFence] | None = None,
+    ) -> int:
         org_id = next((row.get("orgId") for row in rows if row.get("orgId")), None)
         if not org_id:
             return copied
         statement = RECORD_HITS_AQL if self._dialect == "arango" else RECORD_HITS_CYPHER
-        if not await self._execute(statement, {"orgId": org_id, "recordIds": [target_key]}):
+        if not await self._execute(statement, {"orgId": org_id, "recordIds": [target_key]}, transaction):
             return copied
         docs = [_copied_value(row, target_key) for row in rows if row.get("orgId") == org_id]
-        await self.replace_values(target_key, docs)
+        await self.replace_values(target_key, docs, transaction, fenced)
         return copied + len(docs)
+
+    async def _copy_tagged(self, source_key: str, target_key: str, fence: CopyFence) -> int:
+        """The fenced copy on ArangoDB: the edges are created only where the target has none, and every statement of the value rows checks
+        the revisions it writes under. Both records are read again after the edges and after the value rows; a record that moved gets the
+        edges this call created taken back (those still at the document revision they were written with) and the copy raises. The value
+        rows need no undo: a statement that ran, ran while both records held their revisions."""
+        stale = CopyFenceError(f"record {target_key} or its source is no longer on the revision the copy was read against")
+        if not await self._fence_holds(source_key, target_key, fence):
+            raise stale
+        made: list[str] = []
+        try:
+            made = [str(rev) for rev in await self._execute(COPY_FENCED_AQL, {"source": source_key, "target": target_key}) or [] if rev]
+            rows = await self._execute(RECORD_VALUES_AQL, {"recordId": source_key}) or []
+            if not await self._fence_holds(source_key, target_key, fence):
+                raise stale
+            total = await self._copy_values(rows, target_key, len(made), None, (source_key, fence))
+            if not await self._fence_holds(source_key, target_key, fence):
+                raise stale
+        except BaseException:
+            with contextlib.suppress(Exception):
+                if made:
+                    await self._write(REMOVE_CREATED_AQL, {"target": target_key, "revs": made})
+            raise
+        return total
 
     async def schedule_persist_retry(
         self, org_id: str, record_id: str, error: str, now: int, base_backoff_ms: int, max_backoff_ms: int,
@@ -1389,14 +1579,37 @@ class NamedEntityGraphMixin:
         query=None,
         limit: int = 5000,
         within: list[str] | None = None,
+        time_range: Mapping[str, Any] | None = None,
     ) -> dict:
-        return await self._named_entity_graph().records_for(org_id, entity_ids, query, limit, within)
+        binds: dict[str, Any] = {}
+        conditions = ""
+        if time_range:
+            # The provider's own date rule for a search, on the record ``r`` the hits statement reads.
+            if self._ner_dialect == "arango":
+                conditions = self._append_source_created_time_filters("", dict(time_range), binds, var="r")  # type: ignore[attr-defined]
+            else:
+                conditions = self._build_time_range_conditions(dict(time_range), binds, "r")  # type: ignore[attr-defined]
+        return await self._named_entity_graph().records_for(
+            org_id, entity_ids, query, limit, within, (conditions, binds),
+        )
 
     async def get_named_entities_for_record(self, record_id: str) -> list[dict]:
         return await self._named_entity_graph().entities_for_record(record_id)
 
-    async def copy_named_entity_mentions(self, source_key: str, target_key: str) -> int:
-        return await self._named_entity_graph().copy_mentions(source_key, target_key)
+    async def copy_named_entity_mentions(self, source_key: str, target_key: str, *, fence: CopyFence | None = None) -> int:
+        graph = self._named_entity_graph()
+        if fence is not None and self._ner_dialect == "neo4j":
+            # One transaction that holds both records' locks: nothing can move them to another revision until it ends, so there is
+            # nothing to take back.
+            copied: list[int] = []
+
+            async def work(transaction: str | None) -> bool:
+                copied[:] = [await graph.copy_mentions_locked(source_key, target_key, fence, transaction)]
+                return True
+
+            await self._in_copy_transaction(None, work)  # type: ignore[attr-defined]
+            return copied[0]
+        return await graph.copy_mentions(source_key, target_key, fence)
 
     async def resolve_named_entity_redirects(self, org_id: str, ids: list[str]) -> dict[str, str]:
         return await self._named_entity_graph().resolve_redirects(org_id, ids)

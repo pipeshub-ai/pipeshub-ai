@@ -205,7 +205,7 @@ describe('ConfigurationManager Routes', () => {
     expect(paths).to.include('/connectorPublicUrl')
   })
 
-  it('should register metrics collection routes', () => {
+  it('keeps only the Data Collection read; the usage telemetry plug-in serves the routes that change it', () => {
     const router = createConfigurationManagerRouter(container)
     const routes = router.stack
       .filter((layer: any) => layer.route)
@@ -215,7 +215,8 @@ describe('ConfigurationManager Routes', () => {
       }))
 
     const paths = routes.map((r: any) => r.path)
-    expect(paths).to.include('/metricsCollection/toggle')
+    expect(paths).to.include('/metricsCollection')
+    expect(paths).to.not.include('/metricsCollection/toggle')
   })
 
   it('should register platform settings routes', () => {
@@ -465,7 +466,7 @@ describe('ConfigurationManager Routes', () => {
         (l: any) => l.route && l.route.path === '/connectors/sharepoint/config' && l.route.methods.post,
       )
       expect(layers.length).to.be.greaterThanOrEqual(1)
-      const handler = layers[0].route.stack[layers[0].route.stack.length - 1].handle
+      const handler = layers[0]!.route!.stack[layers[0]!.route!.stack.length - 1]!.handle
 
       const { mockReq, mockRes, mockNext } = createMockReqRes()
       mockReq.user = undefined
@@ -479,7 +480,7 @@ describe('ConfigurationManager Routes', () => {
         (l: any) => l.route && l.route.path === '/connectors/onedrive/config' && l.route.methods.post,
       )
       expect(layers.length).to.be.greaterThanOrEqual(1)
-      const handler = layers[0].route.stack[layers[0].route.stack.length - 1].handle
+      const handler = layers[0]!.route!.stack[layers[0]!.route!.stack.length - 1]!.handle
 
       const { mockReq, mockRes, mockNext } = createMockReqRes()
       mockReq.user = undefined
@@ -500,8 +501,8 @@ describe('ConfigurationManager Routes', () => {
       const routes = router.stack.filter((layer: any) => layer.route)
 
       for (const routeLayer of routes) {
-        expect(routeLayer.route.stack.length).to.be.greaterThanOrEqual(1,
-          `Route ${routeLayer.route.path} should have at least 1 handler`)
+        expect(routeLayer.route!.stack.length).to.be.greaterThanOrEqual(1,
+          `Route ${routeLayer.route!.path} should have at least 1 handler`)
       }
     })
 
@@ -588,7 +589,7 @@ describe('ConfigurationManager Routes', () => {
       expect(effectiveFlags).to.exist
     })
 
-    it('should register metrics collection CRUD routes', () => {
+    it('registers the Data Collection read and none of the routes that change it', () => {
       const router = createConfigurationManagerRouter(container)
       const routes = router.stack
         .filter((layer: any) => layer.route)
@@ -598,10 +599,10 @@ describe('ConfigurationManager Routes', () => {
       expect(getMetrics).to.exist
 
       const patchInterval = routes.find((r: any) => r.path === '/metricsCollection/pushInterval' && r.methods.patch)
-      expect(patchInterval).to.exist
+      expect(patchInterval).to.not.exist
 
       const patchServer = routes.find((r: any) => r.path === '/metricsCollection/serverUrl' && r.methods.patch)
-      expect(patchServer).to.exist
+      expect(patchServer).to.not.exist
     })
 
     it('should register slack-bot CRUD routes', () => {
@@ -657,14 +658,14 @@ describe('ConfigurationManager Routes', () => {
       expect(scopes).to.not.include(TokenScopes.FETCH_CONFIG)
     })
 
-    it('should register internal metricsCollection toggle route', () => {
+    it('does not register the internal Data Collection toggle (the plug-in serves it)', () => {
       const router = createConfigurationManagerRouter(container)
       const routes = router.stack
         .filter((layer: any) => layer.route)
         .map((layer: any) => ({ path: layer.route.path, methods: layer.route.methods }))
 
       const internalToggle = routes.find((r: any) => r.path === '/internal/metricsCollection/toggle' && r.methods.post)
-      expect(internalToggle).to.exist
+      expect(internalToggle).to.not.exist
     })
   })
 })
@@ -826,6 +827,7 @@ describe('Configuration Manager Routes - inline handler branch coverage', () => 
       { path: '/authConfig/google', method: 'post' },
       { path: '/platform/settings', method: 'post' },
       { path: '/platform/settings', method: 'get' },
+      { path: '/platform/janitor', method: 'get' },
       { path: '/platform/feature-flags/available', method: 'get' },
       { path: '/aiModelsConfig', method: 'post' },
       { path: '/aiModelsConfig', method: 'get' },
@@ -835,10 +837,7 @@ describe('Configuration Manager Routes - inline handler branch coverage', () => 
       { path: '/frontendPublicUrl', method: 'post' },
       { path: '/connectorPublicUrl', method: 'get' },
       { path: '/connectorPublicUrl', method: 'post' },
-      { path: '/metricsCollection/toggle', method: 'put' },
       { path: '/metricsCollection', method: 'get' },
-      { path: '/metricsCollection/pushInterval', method: 'patch' },
-      { path: '/metricsCollection/serverUrl', method: 'patch' },
       { path: '/prompts/system', method: 'get' },
       { path: '/prompts/system', method: 'put' },
       { path: '/slack-bot', method: 'get' },
@@ -1009,16 +1008,20 @@ describe('Configuration Manager Routes - handler coverage', () => {
       expect(paths).to.include('/connectorPublicUrl')
     })
 
-    it('should register metrics collection routes', () => {
+    it('registers only the Data Collection read', () => {
       const paths = router.stack
         .filter((l: any) => l.route)
         .map((l: any) => l.route.path)
 
-      expect(paths).to.include('/metricsCollection/toggle')
-      expect(paths).to.include('/internal/metricsCollection/toggle')
       expect(paths).to.include('/metricsCollection')
-      expect(paths).to.include('/metricsCollection/pushInterval')
-      expect(paths).to.include('/metricsCollection/serverUrl')
+      for (const moved of [
+        '/metricsCollection/toggle',
+        '/internal/metricsCollection/toggle',
+        '/metricsCollection/pushInterval',
+        '/metricsCollection/serverUrl',
+      ]) {
+        expect(paths).to.not.include(moved)
+      }
     })
 
     it('should register Google Workspace routes', () => {
@@ -1200,8 +1203,8 @@ describe('AI Model Registry Proxy Routes', () => {
       expect(registryRoutes.length).to.equal(3)
 
       for (const routeLayer of registryRoutes) {
-        expect(routeLayer.route.stack.length).to.be.greaterThanOrEqual(2,
-          `Route ${routeLayer.route.path} should have auth + handler middleware`)
+        expect(routeLayer.route!.stack.length).to.be.greaterThanOrEqual(2,
+          `Route ${routeLayer.route!.path} should have auth + handler middleware`)
       }
     })
   })
@@ -1217,7 +1220,7 @@ describe('AI Model Registry Proxy Routes', () => {
       const layers = router.stack.filter(
         (l: any) => l.route && l.route.path === '/ai-models/registry' && l.route.methods.get
       )
-      const handler = layers[0].route.stack[layers[0].route.stack.length - 1].handle
+      const handler = layers[0]!.route!.stack[layers[0]!.route!.stack.length - 1]!.handle
 
       const { mockReq, mockRes, mockNext } = createMockReqRes()
       await handler(mockReq, mockRes, mockNext)
@@ -1238,7 +1241,7 @@ describe('AI Model Registry Proxy Routes', () => {
       const layers = router.stack.filter(
         (l: any) => l.route && l.route.path === '/ai-models/registry' && l.route.methods.get
       )
-      const handler = layers[0].route.stack[layers[0].route.stack.length - 1].handle
+      const handler = layers[0]!.route!.stack[layers[0]!.route!.stack.length - 1]!.handle
 
       const { mockReq, mockRes, mockNext } = createMockReqRes()
       mockReq.query = { search: 'openai', capability: 'embedding' }
@@ -1256,7 +1259,7 @@ describe('AI Model Registry Proxy Routes', () => {
       const layers = router.stack.filter(
         (l: any) => l.route && l.route.path === '/ai-models/registry' && l.route.methods.get
       )
-      const handler = layers[0].route.stack[layers[0].route.stack.length - 1].handle
+      const handler = layers[0]!.route!.stack[layers[0]!.route!.stack.length - 1]!.handle
 
       const { mockReq, mockRes, mockNext } = createMockReqRes()
       await handler(mockReq, mockRes, mockNext)
@@ -1283,7 +1286,7 @@ describe('AI Model Registry Proxy Routes', () => {
         (l: any) =>
           l.route && l.route.path === '/ai-models/registry/:providerId/schema' && l.route.methods.get
       )
-      const handler = layers[0].route.stack[layers[0].route.stack.length - 1].handle
+      const handler = layers[0]!.route!.stack[layers[0]!.route!.stack.length - 1]!.handle
 
       const { mockReq, mockRes, mockNext } = createMockReqRes()
       mockReq.params = { providerId: 'openAI' }
@@ -1304,13 +1307,40 @@ describe('AI Model Registry Proxy Routes', () => {
         (l: any) =>
           l.route && l.route.path === '/ai-models/registry/:providerId/schema' && l.route.methods.get
       )
-      const handler = layers[0].route.stack[layers[0].route.stack.length - 1].handle
+      const handler = layers[0]!.route!.stack[layers[0]!.route!.stack.length - 1]!.handle
 
       const { mockReq, mockRes, mockNext } = createMockReqRes()
       mockReq.params = { providerId: 'unknown' }
       await handler(mockReq, mockRes, mockNext)
 
-      expect(mockRes.status.calledWith(404)).to.be.true
+      // Answered by the error middleware, in the envelope, with the status and words kept.
+      expect(mockRes.json.called).to.be.false
+      const passed = mockNext.firstCall.args[0]
+      expect(passed.statusCode).to.equal(404)
+      expect(passed.message).to.equal("Provider 'unknown' not found")
     })
+  })
+
+  // The routes that add a model from the full form carry the explicit-recovery middleware, so an admin can replace
+  // AI models that cannot be read; the routes that edit or delete an existing entry do not (a partial edit stays refused).
+  it('wires allowReplaceUnreadable on the add-model routes only', () => {
+    const router = createConfigurationManagerRouter(container)
+    const wired = (path: string, method: string) =>
+      routeLayers(router)
+        .find((l) => l.route?.path === path && l.route.methods[method])
+        ?.route?.stack.some((s) => (s.handle as { name?: string } | undefined)?.name === 'allowReplaceUnreadable')
+    expect(wired('/ai-models/providers', 'post')).to.equal(true)
+    expect(wired('/ai-models/providers/batch', 'post')).to.equal(true)
+    expect(wired('/ai-models/providers/:modelType/:modelKey', 'put')).to.equal(false)
+    expect(wired('/ai-models/providers/:modelType/:modelKey', 'delete')).to.equal(false)
+  })
+
+  // The platform settings hold no secret, so their recovery is a save of the Labs form as an explicit replacement.
+  it('wires allowReplaceUnreadable on the platform settings save', () => {
+    const router = createConfigurationManagerRouter(container)
+    const layer = routeLayers(router).find((l) => l.route?.path === '/platform/settings' && l.route.methods.post)
+    expect(
+      layer?.route?.stack.some((s) => (s.handle as { name?: string } | undefined)?.name === 'allowReplaceUnreadable'),
+    ).to.equal(true)
   })
 })

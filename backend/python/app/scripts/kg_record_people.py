@@ -33,6 +33,7 @@ from app.modules.entity_resolution.organizations import organization_key
 from app.modules.indexing.entity_index_rebuild import EntityIndexState
 
 if TYPE_CHECKING:
+    from collections.abc import Collection
     from logging import Logger
 
     from app.connectors.core.base.data_store.graph_data_store import GraphDataStore
@@ -60,10 +61,9 @@ class _DryRunStore:
         self.people = 0
 
     async def get_users_by_emails(
-        self, emails: list[str], *, raise_on_error: bool = False, org_id: str | None = None,
+        self, emails: list[str], *, raise_on_error: bool = False, org_id: str,
     ) -> dict[str, User]:
-        scope = {"org_id": org_id} if org_id is not None else {}
-        return await self._graph.get_users_by_emails(emails, raise_on_error=raise_on_error, **scope)
+        return await self._graph.get_users_by_emails(emails, raise_on_error=raise_on_error, org_id=org_id)
 
     async def get_user_by_source_id(
         self, source_user_id: str, connector_id: str, *, raise_on_error: bool = False,
@@ -95,15 +95,10 @@ class _DryRunStore:
     async def get_record_group_organization(self, record_group_id: str, org_id: str) -> str | None:
         return await self._graph.get_record_group_organization(record_group_id, org_id)
 
-    async def delete_edges_between_collections(
-        self, from_id: str, from_collection: str, edge_collection: str, to_collection: str,
+    async def replace_record_entity_relations(
+        self, record_id: str, to_collections: list[str], origin: str, edges: list[dict],
+        *, keep_edge_types: Collection[str] = (),
     ) -> None:
-        return None
-
-    async def delete_record_entity_relations(self, record_id: str, to_collection: str, origin: str) -> int:
-        return 0
-
-    async def batch_create_entity_relations(self, edges: list[dict]) -> None:
         self.edges += len(edges)
 
 
@@ -243,6 +238,7 @@ async def _main(argv: list[str]) -> int:
     args = build_parser().parse_args(argv)
     from app.connectors.core.base.data_store.graph_data_store import GraphDataStore
     from app.containers.indexing import IndexingAppContainer
+    from app.core.org_context import for_org
 
     container = IndexingAppContainer.init("kg_record_people")
     logger = container.logger()
@@ -253,9 +249,11 @@ async def _main(argv: list[str]) -> int:
             # schema until the current schema is applied; a dry run writes
             # nothing, schema included.
             await graph.ensure_schema()
-        return await backfill(
-            graph, GraphDataStore(logger, graph), args.org, apply=args.apply, logger=logger, out=sys.stdout,
-        )
+        # The org this run acts for: the graph runs every statement under one org (PostgreSQL refuses an unbound one).
+        with for_org(args.org, job="kg_record_people"):
+            return await backfill(
+                graph, GraphDataStore(logger, graph), args.org, apply=args.apply, logger=logger, out=sys.stdout,
+            )
     except ValueError as exc:
         sys.stderr.write(json.dumps({"error": str(exc)}) + "\n")
         return EXIT_INVALID

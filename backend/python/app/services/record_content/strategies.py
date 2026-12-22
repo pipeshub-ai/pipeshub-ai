@@ -32,9 +32,12 @@ from app.config.constants.service import (
     config_node_constants,
 )
 from app.services.artifact_registry.versioning import resolve_storage_version
+from app.utils.http_client_events import aiohttp_tracing
 from app.utils.jwt import mint_service_token
+from app.utils.request_context import inject_request_headers
 
 from .models import (
+    RecordAccessDeniedError,
     RecordContentUnavailableError,
     RecordTooLargeError,
     ResolvedRecordContent,
@@ -205,7 +208,7 @@ class ConnectorBackedContentStrategy:
         if version is not None:
             url = f"{url}?version={version}"
 
-        headers = {"Authorization": f"Bearer {token}"}
+        headers = inject_request_headers({"Authorization": f"Bearer {token}"})
 
         async def _do_fetch(http: aiohttp.ClientSession) -> bytes:
             async with http.get(url, headers=headers, timeout=_REQUEST_TIMEOUT) as resp:
@@ -214,7 +217,6 @@ class ConnectorBackedContentStrategy:
                         f"Connector content not found for record {record_id}"
                     )
                 if resp.status == 403:
-                    from .models import RecordAccessDeniedError
                     raise RecordAccessDeniedError(
                         f"Connector content endpoint denied access to record {record_id}"
                     )
@@ -250,9 +252,9 @@ class ConnectorBackedContentStrategy:
         try:
             if session is not None:
                 return await _do_fetch(session)
-            async with aiohttp.ClientSession() as http:
+            async with aiohttp.ClientSession(**aiohttp_tracing("record_content")) as http:
                 return await _do_fetch(http)
-        except (RecordContentUnavailableError, RecordTooLargeError):
+        except (RecordAccessDeniedError, RecordContentUnavailableError, RecordTooLargeError):
             raise
         except Exception as exc:
             raise RecordContentUnavailableError(

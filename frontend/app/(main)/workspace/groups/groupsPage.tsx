@@ -1,11 +1,14 @@
 'use client';
 
-import React, { useEffect, useMemo, useCallback, useRef, Suspense } from 'react';
+import React, { useEffect, useMemo, useCallback, useRef, useState, Suspense } from 'react';
 import { pagePaddingX } from '@/app/components/ui/responsive';
 import { useSearchParams, useRouter } from 'next/navigation';
 import { Flex, Text, Badge } from '@radix-ui/themes';
 import { useTranslation } from 'react-i18next';
 import { useToastStore } from '@/lib/store/toast-store';
+import { toastApiFailure } from '@/lib/api';
+import { getUserFacingErrorMessage } from '@/lib/api/api-error';
+import { useNewestRequest } from '@/lib/hooks/use-newest-request';
 import { useUserStore, selectIsAdmin, selectIsProfileInitialized } from '@/lib/store/user-store';
 import { formatDate } from '@/lib/utils/formatters';
 import { DateRangePicker } from '@/app/components/ui';
@@ -18,6 +21,7 @@ import {
   EntityEmptyState,
   EntityRowActionMenu,
   AvatarCell,
+  ConfirmationDialog,
 } from '../components';
 import type { ColumnConfig } from '../components';
 import type { FilterChipConfig } from '../components/entity-filter-bar';
@@ -29,6 +33,7 @@ import type { Group } from './types';
 import { CreateGroupSidebar } from './components/create-group-sidebar';
 import { GroupDetailSidebar } from './components/group-detail-sidebar';
 import { PAGE_PADDING_TOP } from '@/app/(main)/workspace/components/settings-page-container';
+import { resolveOpener } from '@/lib/hooks/use-focus-return';
 
 // ========================================
 // Constants
@@ -45,6 +50,10 @@ const GROUPS_FILTER_CHIPS: FilterChipConfig[] = [
 function GroupsPageContent() {
   const { t } = useTranslation();
   const addToast = useToastStore((s) => s.addToast);
+  const [groupPendingDelete, setGroupPendingDelete] = useState<Group | null>(null);
+  const [isDeletingGroup, setIsDeletingGroup] = useState(false);
+  // The row menu has closed by the time the dialog opens, so its ⋯ button is captured on click.
+  const deleteOpenerRef = useRef<HTMLElement | null>(null);
   const router = useRouter();
   const searchParams = useSearchParams();
   const isAdmin = useUserStore(selectIsAdmin);
@@ -87,7 +96,9 @@ function GroupsPageContent() {
   }, [isProfileInitialized, isAdmin, router]);
 
   // ── Fetch groups (server-paginated + server-filtered) ──────────────────
+  const beginRequest = useNewestRequest();
   const fetchGroups = useCallback(async () => {
+    const isStale = beginRequest();
     setLoading(true);
     setError(null);
     try {
@@ -98,14 +109,16 @@ function GroupsPageContent() {
         createdAfter: filters.createdAfter || undefined,
         createdBefore: filters.createdBefore || undefined,
       });
+      if (isStale()) return;
       setGroups(result.groups, result.totalCount);
     } catch (err: unknown) {
-      const message = err instanceof Error ? err.message : 'Failed to load groups';
+      if (isStale()) return;
+      const message = getUserFacingErrorMessage(err, 'Failed to load groups');
       setError(message);
     } finally {
-      setLoading(false);
+      if (!isStale()) setLoading(false);
     }
-  }, [page, limit, searchQuery, filters, setGroups, setLoading, setError]);
+  }, [beginRequest, page, limit, searchQuery, filters, setGroups, setLoading, setError]);
 
   useEffect(() => {
     if (isProfileInitialized && isAdmin) {
@@ -379,29 +392,35 @@ function GroupsPageContent() {
           tooltip: systemGroup
             ? t('workspace.groups.actions.deleteSystemTooltip', 'Only custom groups can be deleted')
             : undefined,
-          onClick: async () => {
-            try {
-              await GroupsApi.deleteGroup(group._id);
-              addToast({
-                variant: 'success',
-                title: t('workspace.groups.actions.deleteSuccess', 'Group deleted'),
-                duration: 3000,
-              });
-              fetchGroups();
-            } catch {
-              addToast({
-                variant: 'error',
-                title: t('workspace.groups.actions.deleteError', 'Failed to delete group'),
-                duration: 5000,
-              });
-            }
+          onClick: () => {
+            deleteOpenerRef.current = resolveOpener(document.activeElement);
+            setGroupPendingDelete(group);
           },
         },
       ];
       return <EntityRowActionMenu actions={actions} />;
     },
-    [t, navigateToDetailPanel, fetchGroups, addToast]
+    [t, navigateToDetailPanel]
   );
+
+  const handleConfirmDeleteGroup = useCallback(async () => {
+    if (!groupPendingDelete) return;
+    setIsDeletingGroup(true);
+    try {
+      await GroupsApi.deleteGroup(groupPendingDelete._id);
+      addToast({
+        variant: 'success',
+        title: t('workspace.groups.actions.deleteSuccess', 'Group deleted'),
+        duration: 3000,
+      });
+      setGroupPendingDelete(null);
+      fetchGroups();
+    } catch (error) {
+      toastApiFailure(error, t('workspace.groups.actions.deleteError', 'Failed to delete group'));
+    } finally {
+      setIsDeletingGroup(false);
+    }
+  }, [groupPendingDelete, fetchGroups, addToast, t]);
 
   // ── Empty state ──
   const hasActiveFilters = !!(
@@ -482,11 +501,11 @@ function GroupsPageContent() {
                 gap="2"
                 style={{ flex: 1, padding: 'var(--space-6)' }}
               >
-                <MaterialIcon name="filter_list_off" size={32} color="var(--slate-8)" />
+                <MaterialIcon name="filter_list_off" size={32} color="var(--slate-11)" />
                 <Text size="2" weight="medium" style={{ color: 'var(--slate-11)' }}>
                   {t('workspace.groups.noFilterResults', 'No groups match the applied filters')}
                 </Text>
-                <Text size="1" style={{ color: 'var(--slate-9)' }}>
+                <Text size="1" style={{ color: 'var(--slate-11)' }}>
                   {t('workspace.groups.noFilterResultsHint', 'Try adjusting or clearing the filters above')}
                 </Text>
               </Flex>
@@ -502,6 +521,7 @@ function GroupsPageContent() {
                   renderRowActions={renderRowActions}
                   isLoading={isLoading}
                   onRowClick={(group) => navigateToDetailPanel(group)}
+                  ariaLabel={t('workspace.groups.title')}
                 />
 
                 {/* Pagination */}
@@ -521,6 +541,27 @@ function GroupsPageContent() {
       {/* ── Panels ── */}
       <CreateGroupSidebar onCreateSuccess={fetchGroups} />
       <GroupDetailSidebar onUpdateSuccess={fetchGroups} />
+
+      <ConfirmationDialog
+        open={!!groupPendingDelete}
+        returnFocus
+        returnFocusFallback={() => deleteOpenerRef.current}
+        onOpenChange={(open) => {
+          if (!open && !isDeletingGroup) setGroupPendingDelete(null);
+        }}
+        title={t('workspace.groups.actions.deleteConfirmTitle', 'Delete group?')}
+        message={t('workspace.groups.actions.deleteConfirmMessage', {
+          name: groupPendingDelete?.name ?? '',
+          defaultValue:
+            '"{{name}}" will be deleted and its members will lose the permissions it gives them. This can\'t be undone.',
+        })}
+        confirmLabel={t('workspace.groups.actions.deleteConfirmButton', 'Delete group')}
+        cancelLabel={t('common.cancel', 'Cancel')}
+        confirmVariant="danger"
+        isLoading={isDeletingGroup}
+        confirmLoadingLabel={t('workspace.groups.actions.deleting', 'Deleting…')}
+        onConfirm={() => void handleConfirmDeleteGroup()}
+      />
     </Flex>
   );
 }

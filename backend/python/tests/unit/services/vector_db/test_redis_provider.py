@@ -2,10 +2,12 @@
 
 import asyncio
 import contextlib
+import dataclasses
 import threading
 from unittest.mock import AsyncMock, MagicMock, patch
 
 import pytest
+from redis.exceptions import ResponseError
 
 from app.services.vector_db.errors import OrgRequired
 from app.services.vector_db.models import (
@@ -20,6 +22,8 @@ from app.services.vector_db.models import (
 )
 from app.services.vector_db.redis.config import RedisVectorConfig
 from app.services.vector_db.redis.redis_vector import RedisVectorService, _check_version
+from tests.support.redis_schema import with_schema
+from tests.unit.services.vector_db.redis_mocks import holding
 
 # ---------------------------------------------------------------------------
 # Version check helper
@@ -61,7 +65,7 @@ def redis_config() -> RedisVectorConfig:
 
 @pytest.fixture
 def mock_redis_client() -> AsyncMock:
-    client = AsyncMock()
+    client = holding(AsyncMock())
     client.ping = AsyncMock(return_value=True)
     client.info = AsyncMock(return_value={"redis_version": "8.4.0"})
     client.execute_command = AsyncMock()
@@ -76,7 +80,7 @@ def mock_redis_client() -> AsyncMock:
 
 @pytest.fixture
 def service(redis_config: RedisVectorConfig, mock_redis_client: AsyncMock) -> RedisVectorService:
-    svc = RedisVectorService(redis_config)
+    svc = with_schema(RedisVectorService(redis_config))
     svc.client = mock_redis_client
     return svc
 
@@ -103,7 +107,7 @@ class TestRedisHealthCheck:
 
     @pytest.mark.asyncio
     async def test_unhealthy_when_not_connected(self, redis_config) -> None:
-        svc = RedisVectorService(redis_config)
+        svc = with_schema(RedisVectorService(redis_config))
         svc.client = None
         result = await svc.health_check()
         assert result.status == HealthStatus.UNHEALTHY
@@ -285,15 +289,9 @@ class TestRedisUpsert:
 
 class TestRedisHybridQuery:
     @pytest.mark.asyncio
-    async def test_ft_hybrid_called_with_correct_args(self, service, mock_redis_client) -> None:
-        """Verify FT.HYBRID is built with the correct parameter-count convention.
-
-        Spec (ON HASH):
-          FT.HYBRID idx SEARCH q VSIM @dense_embedding $vec KNN 2 K <w>
-          [FILTER fq] COMBINE RRF 4 WINDOW <w> CONSTANT 60
-          LIMIT 0 k LOAD 2 @__key @__score PARAMS 2 vec <bytes>
-        """
-        # FT.HYBRID returns an empty map; HGETALL (pipelined) returns empty dict.
+    async def test_hybrid_search_is_a_lexical_and_a_knn_search_fused_here(self, service, mock_redis_client) -> None:
+        """Each leg is its own FT.SEARCH (FT.HYBRID ranks a tie inside a leg by where Redis holds the points, which moves the fused
+        scores): the lexical one with BM25 scores and no content, the KNN one with its distance; the payloads come from HGETALL."""
         mock_redis_client.execute_command = AsyncMock(return_value=[0])
         hgetall_pipeline = MagicMock()
         hgetall_pipeline.hgetall = MagicMock()
@@ -307,42 +305,25 @@ class TestRedisHybridQuery:
         )
         await service.query_nearest_points("coll", [req])
 
-        calls = mock_redis_client.execute_command.call_args_list
-        hybrid_calls = [c for c in calls if c.args[0] == "FT.HYBRID"]
-        assert len(hybrid_calls) == 1
+        calls = [list(c.args) for c in mock_redis_client.execute_command.call_args_list]
+        assert not [c for c in calls if c[0] == "FT.HYBRID"]
+        searches = [c for c in calls if c[0] == "FT.SEARCH"]
+        assert len(searches) == 2
+        (lexical,) = [c for c in searches if "WITHSCORES" in c]
+        (knn,) = [c for c in searches if c is not lexical]
 
-        args = list(hybrid_calls[0].args)
-
-        assert "coll_idx" in args
-        assert "SEARCH" in args
+        assert lexical[1] == "coll_idx" and knn[1] == "coll_idx"
         # Each word is its own term, unioned: escaping the space would fuse them
         # into one token, and a bare space would require every word to match.
-        assert args[args.index("SEARCH") + 1] == "(hello | world)"
-        assert "VSIM" in args
-        assert "@dense_embedding" in args
-        assert "COMBINE" in args
-        assert "RRF" in args
-
-        # Argument-count convention: KNN 2 K <value>, COMBINE RRF 4 WINDOW <w> CONSTANT <c>
-        knn_idx = args.index("KNN")
-        assert args[knn_idx + 1] == "2", f"KNN arg-count must be '2', got {args[knn_idx + 1]!r}"
-        assert args[knn_idx + 2] == "K", f"Expected 'K' after KNN 2, got {args[knn_idx + 2]!r}"
-
-        rrf_idx = args.index("RRF")
-        assert args[rrf_idx + 1] == "4", f"COMBINE RRF arg-count must be '4', got {args[rrf_idx + 1]!r}"
-        assert args[rrf_idx + 2] == "WINDOW"
-
-        # LOAD must request @__key and @__score (no $ JSON blob for ON HASH)
-        assert "LOAD" in args, "LOAD must be present in FT.HYBRID command"
-        assert "@__key" in args, "LOAD must request @__key for the point id"
-        assert "@__score" in args, "LOAD must request @__score for the RRF score"
-        assert "$" not in args, "ON HASH: no JSON $ blob in LOAD"
-        assert "WITHSCORES" not in args, "WITHSCORES is not a valid FT.HYBRID option"
-        assert "RETURN" not in args, "RETURN is not a valid FT.HYBRID option"
-        # PARAMS uses the bare name 'vec' (the '$' sigil only appears in the
-        # VSIM query expression, never in the PARAMS block).
-        params_idx = args.index("PARAMS")
-        assert args[params_idx + 2] == "vec", "PARAMS name must be bare 'vec'"
+        assert lexical[2] == "(hello | world)"
+        assert "NOCONTENT" in lexical and lexical[lexical.index("LIMIT") + 2] == "22"         # 2 * limit, at least 20, and the margin
+        assert knn[2] == "*=>[KNN $k @dense_embedding $vec AS __knn_distance]"
+        assert knn[knn.index("SORTBY") + 1:knn.index("SORTBY") + 3] == ["__knn_distance", "ASC"]
+        assert knn[knn.index("RETURN"):knn.index("RETURN") + 3] == ["RETURN", "1", "__knn_distance"]
+        # PARAMS uses bare names ('k', 'vec'); the '$' sigil only appears in the query.
+        params = knn[knn.index("PARAMS"):]
+        assert params[:4] == ["PARAMS", "4", "k", "22"] and params[4] == "vec"
+        assert knn[knn.index("DIALECT") + 1] == "2" and lexical[lexical.index("DIALECT") + 1] == "2"
 
     @pytest.mark.asyncio
     async def test_ft_hybrid_hash_reply_parsing(self, service, mock_redis_client) -> None:
@@ -367,16 +348,9 @@ class TestRedisHybridQuery:
         assert abs(pairs[0][1] - 0.0167) < 1e-6
 
     @pytest.mark.asyncio
-    async def test_ft_hybrid_hgetall_provides_full_payload(self, service, mock_redis_client) -> None:
-        """Full payload must be fetched via HGETALL pipeline after FT.HYBRID key/score."""
-        hybrid_reply = [
-            b"total_results", 1,
-            b"results", [
-                [b"__key", b"coll:abc-123", b"__score", b"0.0167"],
-            ],
-            b"warnings", [],
-        ]
-        mock_redis_client.execute_command = AsyncMock(return_value=hybrid_reply)
+    async def test_hgetall_provides_full_payload(self, service, mock_redis_client) -> None:
+        """Full payload must be fetched via HGETALL pipeline after the KNN leg's keys."""
+        mock_redis_client.execute_command = AsyncMock(return_value=[1, b"coll:abc-123", [b"__knn_distance", b"0.25"]])
 
         hgetall_result = {
             b"page_content": b"hello",
@@ -394,7 +368,7 @@ class TestRedisHybridQuery:
 
         assert len(results) == 1
         assert results[0].id == "abc-123"
-        assert abs(results[0].score - 0.0167) < 1e-6
+        assert results[0].score == pytest.approx(1 / 61)     # first on its one leg: RRF with the constant 60
         assert results[0].payload["page_content"] == "hello"
         assert results[0].payload["metadata"]["orgId"] == "org1"
         # dense_embedding must not leak into metadata
@@ -491,7 +465,7 @@ def _make_redis_service() -> RedisVectorService:
     from app.services.vector_db.redis.redis_vector import RedisVectorService
     svc = RedisVectorService.__new__(RedisVectorService)
     svc.config = MagicMock()
-    svc.client = MagicMock()
+    svc.client = holding(MagicMock())
     svc.client.pipeline = MagicMock()
     svc.client.execute_command = AsyncMock()
     svc.client.delete = AsyncMock()
@@ -499,7 +473,7 @@ def _make_redis_service() -> RedisVectorService:
     svc.client.ping = AsyncMock()
     svc._dense_dtype = "FLOAT16"
     svc._collection_configs = {}
-    return svc
+    return with_schema(svc)
 
 
 class TestRedisDeletePointsEmptyFilter:
@@ -841,7 +815,7 @@ class TestConnectionLifecycle:
     async def test_connect_success(self, redis_config, mock_redis_client) -> None:
         """connect() establishes connection through the connection provider
         and verifies it with ping."""
-        svc = RedisVectorService(redis_config)
+        svc = with_schema(RedisVectorService(redis_config))
         mock_provider = MagicMock()
         mock_provider.create_client = MagicMock(return_value=mock_redis_client)
         with patch(
@@ -851,12 +825,12 @@ class TestConnectionLifecycle:
             await svc.connect()
 
         assert svc.client is not None
-        mock_redis_client.ping.assert_called_once()
+        assert mock_redis_client.ping.await_count == 2          # the client and the search legs' RESP3 client
 
     @pytest.mark.asyncio
     async def test_connect_failure_raises(self, redis_config) -> None:
         """connect() raises exception on connection failure."""
-        svc = RedisVectorService(redis_config)
+        svc = with_schema(RedisVectorService(redis_config))
         mock_client = AsyncMock()
         mock_client.ping = AsyncMock(side_effect=ConnectionError("Cannot reach Redis"))
 
@@ -883,7 +857,7 @@ class TestConnectionLifecycle:
     @pytest.mark.asyncio
     async def test_disconnect_without_client(self, redis_config) -> None:
         """disconnect() handles None client gracefully."""
-        svc = RedisVectorService(redis_config)
+        svc = with_schema(RedisVectorService(redis_config))
         svc.client = None
 
         await svc.disconnect()  # Should not raise
@@ -927,7 +901,7 @@ class TestPerLoopClients:
     """A redis.asyncio pool binds to one loop, so each loop gets its own client."""
 
     def test_each_loop_gets_its_own_client_with_the_same_options(self, redis_config) -> None:
-        svc = RedisVectorService(redis_config)
+        svc = with_schema(RedisVectorService(redis_config))
         provider = _per_loop_provider()
         a, b = asyncio.new_event_loop(), asyncio.new_event_loop()
         try:
@@ -940,16 +914,19 @@ class TestPerLoopClients:
             # connect() verified the calling loop's client, which that loop then keeps.
             client_a.ping.assert_awaited_once()
             assert a.run_until_complete(_current_client(svc)) is client_a
-            (first,), (second,) = (c.args for c in provider.create_client.call_args_list)
+            options = [c.args[0] for c in provider.create_client.call_args_list]
+            first, second = (o for o in options if o.protocol is None)
             assert first is second
             assert first.decode_responses is False
+            # the search legs' RESP3 client of loop a, the same options otherwise
+            assert [o for o in options if o.protocol is not None] == [dataclasses.replace(first, protocol=3)]
             assert (client_a.closed_on, client_b.closed_on) == (None, None)
         finally:
             a.close()
             b.close()
 
     def test_disconnect_closes_each_client_on_its_owning_loop(self, redis_config) -> None:
-        svc = RedisVectorService(redis_config)
+        svc = with_schema(RedisVectorService(redis_config))
         owner = asyncio.new_event_loop()
         thread = threading.Thread(target=owner.run_forever, daemon=True)
         thread.start()
@@ -976,13 +953,43 @@ class TestPerLoopClients:
         client.ping = AsyncMock(side_effect=ConnectionError("down"))
         provider = MagicMock()
         provider.create_client = MagicMock(return_value=client)
-        svc = RedisVectorService(redis_config)
+        svc = with_schema(RedisVectorService(redis_config))
 
         with patch(_GET_PROVIDER, return_value=provider), pytest.raises(ConnectionError):
             await svc.connect()
 
         assert client.closed_on is asyncio.get_running_loop()
         assert svc.client is None
+
+
+    @pytest.mark.asyncio
+    async def test_a_search_client_that_cannot_speak_resp3_fails_the_connect_and_closes_both(self, redis_config) -> None:
+        plain, search = _recording_redis_client(), _recording_redis_client()
+        search.ping = AsyncMock(side_effect=ResponseError("unknown command 'HELLO'"))
+        provider = MagicMock()
+        provider.create_client = MagicMock(side_effect=lambda options: search if options.protocol == 3 else plain)
+        svc = with_schema(RedisVectorService(redis_config))
+
+        with patch(_GET_PROVIDER, return_value=provider), pytest.raises(ResponseError):
+            await svc.connect()
+
+        assert plain.closed_on is asyncio.get_running_loop() and search.closed_on is asyncio.get_running_loop()
+        assert svc.client is None and svc.search_client is None
+
+    @pytest.mark.asyncio
+    async def test_a_connect_cancelled_during_a_ping_closes_both_clients(self, redis_config) -> None:
+        """Cancellation is not an Exception: the clients built for the connect are closed on it too, since none is stored yet."""
+        plain, search = _recording_redis_client(), _recording_redis_client()
+        search.ping = AsyncMock(side_effect=asyncio.CancelledError())
+        provider = MagicMock()
+        provider.create_client = MagicMock(side_effect=lambda options: search if options.protocol == 3 else plain)
+        svc = with_schema(RedisVectorService(redis_config))
+
+        with patch(_GET_PROVIDER, return_value=provider), pytest.raises(asyncio.CancelledError):
+            await svc.connect()
+
+        assert plain.closed_on is asyncio.get_running_loop() and search.closed_on is asyncio.get_running_loop()
+        assert svc.client is None and svc.search_client is None
 
 
 # ---------------------------------------------------------------------------
@@ -1031,7 +1038,7 @@ class TestKeysMatchingFilter:
     @staticmethod
     def _filter() -> FilterExpression:
         from app.services.vector_db.models import FieldCondition, FilterExpression
-        return FilterExpression(must=[FieldCondition(key="orgId", value="org1")])
+        return FilterExpression(must=[FieldCondition(key="metadata.orgId", value="org1")])
 
     @pytest.mark.asyncio
     async def test_reads_through_a_cursor_until_it_ends(self, service, mock_redis_client) -> None:
@@ -1050,8 +1057,9 @@ class TestKeysMatchingFilter:
         assert second[:4] == ("FT.CURSOR", "READ", first[1], 7)
 
     @pytest.mark.asyncio
-    async def test_a_repeated_key_is_counted_once_and_a_short_scan_raises(self, service, mock_redis_client) -> None:
+    async def test_a_repeated_key_is_counted_once_and_a_short_scan_raises(self, service, mock_redis_client, monkeypatch) -> None:
         """Offset paging repeated some keys and missed others; the cursor can still repeat one."""
+        monkeypatch.setattr("app.services.vector_db.redis.redis_vector._SETTLE_ATTEMPTS", 1)
         mock_redis_client.execute_command = AsyncMock(side_effect=[
             [3], _agg(3, [b"k1", b"k2"], cursor=9), _agg(0, [b"k2"], cursor=0),
         ])
@@ -1065,14 +1073,33 @@ class TestKeysMatchingFilter:
 
     @pytest.mark.asyncio
     async def test_a_misleading_first_integer_of_the_aggregate_does_not_hide_a_short_scan(
-        self, service, mock_redis_client,
+        self, service, mock_redis_client, monkeypatch,
     ) -> None:
         """The first integer of an aggregate reply is not defined as the number of matches: here it says 2,
         as many as came back, while the index counts 3. The count query is what the scan is held to."""
+        monkeypatch.setattr("app.services.vector_db.redis.redis_vector._SETTLE_ATTEMPTS", 1)
         mock_redis_client.execute_command = AsyncMock(side_effect=[[3], _agg(2, [b"k1", b"k2"], cursor=0)])
 
         with pytest.raises(RuntimeError, match="2 of 3 counted"):
             await service._keys_matching_filter("test_collection", self._filter())
+
+    @pytest.mark.asyncio
+    async def test_a_short_scan_is_read_again_while_the_index_settles(self, service, mock_redis_client, monkeypatch) -> None:
+        monkeypatch.setattr("app.services.vector_db.redis.redis_vector._SETTLE_DELAY_SECONDS", 0.0)
+        mock_redis_client.execute_command = AsyncMock(side_effect=[
+            [2], _agg(1, [b"k1"], cursor=0), [2], _agg(2, [b"k1", b"k2"], cursor=0),
+        ])
+
+        assert await service._keys_matching_filter("test_collection", self._filter()) == [b"k1", b"k2"]
+
+    @pytest.mark.asyncio
+    async def test_a_scan_that_stays_short_raises_after_every_attempt(self, service, mock_redis_client, monkeypatch) -> None:
+        monkeypatch.setattr("app.services.vector_db.redis.redis_vector._SETTLE_DELAY_SECONDS", 0.0)
+        mock_redis_client.execute_command = AsyncMock(side_effect=lambda cmd, *a: [2] if cmd == "FT.SEARCH" else _agg(1, [b"k1"], cursor=0))
+
+        with pytest.raises(RuntimeError, match="1 of 2 counted"):
+            await service._keys_matching_filter("test_collection", self._filter())
+        assert mock_redis_client.execute_command.await_count == 10
 
     @pytest.mark.asyncio
     async def test_documents_removed_during_the_scan_are_not_an_error(self, service, mock_redis_client) -> None:
@@ -1212,7 +1239,7 @@ class TestRedisFailuresAreLoud:
         mock_redis_client.delete = AsyncMock()
 
         filter_expr = FilterExpression(
-            must=[FieldCondition(key="metadata.orgId", value="o1"), FieldCondition(key="virtualRecordId", value="vr-1")]
+            must=[FieldCondition(key="metadata.orgId", value="o1"), FieldCondition(key="metadata.virtualRecordId", value="vr-1")]
         )
         with pytest.raises(RuntimeError, match="aborted after"):
             await service.delete_points("records", filter_expr)
@@ -1259,7 +1286,7 @@ class TestRedisFailuresAreLoud:
         pipeline.execute = AsyncMock(return_value=[Exception("OOM")])
 
         filter_expr = FilterExpression(
-            must=[FieldCondition(key="metadata.orgId", value="o1"), FieldCondition(key="virtualRecordId", value="vr-1")]
+            must=[FieldCondition(key="metadata.orgId", value="o1"), FieldCondition(key="metadata.virtualRecordId", value="vr-1")]
         )
         with pytest.raises(RuntimeError, match="failed HSET"):
             await service.set_payload("records", {"connectorIds": ["c1"]}, filter_expr)
@@ -1268,9 +1295,9 @@ class TestRedisFailuresAreLoud:
 class TestRedisScrollCeilingAndFanOut:
     @pytest.mark.asyncio
     async def test_scroll_returns_the_page_that_reaches_the_ceiling(self, service, mock_redis_client) -> None:
-        """Every point inside the window comes back, with a cursor; the call
-        for the offset past it is refused rather than answered with
-        next_offset=None, which the caller would read as the last page."""
+        """Every point inside the window comes back, with a cursor; the call for the offset past it goes to FT.AGGREGATE (FT.SEARCH
+        cannot go there), and if that cannot continue the scroll it is refused rather than answered with next_offset=None, which the
+        caller would read as the last page."""
         page = []
         for i in range(100):
             page.extend([f"records:{i}".encode(), [b"page_content", b"x"]])
@@ -1280,10 +1307,11 @@ class TestRedisScrollCeilingAndFanOut:
         assert len(result.points) == 100
         assert result.next_offset == "10050"
 
-        mock_redis_client.execute_command.reset_mock()
+        mock_redis_client.execute_command = AsyncMock(side_effect=RuntimeError("no aggregate"))
         with pytest.raises(ScrollWindowExceededError, match="ceiling"):
             await service.scroll("records", FilterExpression(), limit=100, offset=result.next_offset)
-        mock_redis_client.execute_command.assert_not_awaited()
+        first = mock_redis_client.execute_command.await_args_list[0].args
+        assert first[0] == "FT.AGGREGATE" and "WITHCURSOR" in first and "LIMIT" not in first  # a cursor, not an offset past the cap
 
     @pytest.mark.asyncio
     async def test_scroll_returns_cursor_below_ceiling(self, service, mock_redis_client) -> None:
@@ -1339,6 +1367,42 @@ class TestRedisUpdatePayloadByIds:
     @pytest.mark.asyncio
     async def test_no_ids_makes_no_call(self, service, mock_redis_client) -> None:
         await service.update_payload_by_ids("entities", [], {"x": 1}, org_id="o1")
+        mock_redis_client.pipeline.assert_not_called()
+
+
+class TestRedisUpdatePayloadsByIdsFence:
+    @staticmethod
+    def _pipeline(mock_redis_client: MagicMock, owners: list) -> MagicMock:
+        pipeline = mock_redis_client.pipeline.return_value
+        pipeline.execute_command = MagicMock()
+        pipeline.execute = AsyncMock(side_effect=[owners, [1] * len(owners)])
+        return pipeline
+
+    @pytest.mark.asyncio
+    async def test_without_a_fence_it_sends_what_update_payload_by_ids_sends(self, service, mock_redis_client) -> None:
+        pipeline = self._pipeline(mock_redis_client, [b"o1", b"o1"])
+        await service.update_payload_by_ids("entities", ["p1", "p2"], {"connectorIds": ["c1"]}, org_id="o1")
+        single = [c.args for c in pipeline.execute_command.call_args_list]
+        pipeline = self._pipeline(mock_redis_client, [b"o1", b"o1"])
+        await service.update_payloads_by_ids("entities", {"p1": {"connectorIds": ["c1"]}, "p2": {"connectorIds": ["c1"]}}, org_id="o1")
+        assert [c.args for c in pipeline.execute_command.call_args_list] == single
+
+    @pytest.mark.asyncio
+    async def test_a_fence_sends_one_script_per_point_with_the_org_the_fence_and_the_payload(self, service, mock_redis_client) -> None:
+        pipeline = mock_redis_client.pipeline.return_value
+        pipeline.execute_command = MagicMock()
+        pipeline.execute = AsyncMock(return_value=[1, 0])
+        await service.update_payloads_by_ids("entities", {"p1": {"a": "x"}, "p2": {"metadata.k": "y"}}, org_id="o1", fence=7)
+        script = type(service)._FENCED_HSET
+        assert [c.args for c in pipeline.execute_command.call_args_list] == [
+            ("EVAL", script, 1, "entities:p1", 7, "o1", "scopeFence", "a", "x"),
+            ("EVAL", script, 1, "entities:p2", 7, "o1", "scopeFence", "metadata_k", "y")]
+
+    @pytest.mark.asyncio
+    @pytest.mark.parametrize("org", [None, "", "  "])
+    async def test_a_missing_org_raises_with_a_fence(self, service, mock_redis_client, org) -> None:
+        with pytest.raises(OrgRequired):
+            await service.update_payloads_by_ids("entities", {"p1": {"x": 1}}, org_id=org, fence=7)
         mock_redis_client.pipeline.assert_not_called()
 
 
@@ -1521,3 +1585,51 @@ class TestRedisFilterOpsSeeEveryMatch:
         svc = self._svc()
         page = await svc.scroll("records", self.FILT, limit=40)
         assert len(page.points) == 40
+
+
+class TestRedisExistingPointIds:
+    @pytest.mark.asyncio
+    async def test_is_one_exists_per_key_in_one_round_trip_and_reads_no_hash(self, service, mock_redis_client) -> None:
+        pipeline = MagicMock()
+        pipeline.execute = AsyncMock(return_value=[1, 0, 1])
+        mock_redis_client.pipeline = MagicMock(return_value=pipeline)
+
+        found = await service.existing_point_ids("coll", ["a", "b", "c"])
+
+        assert found == {"a", "c"}
+        assert [c.args for c in pipeline.execute_command.call_args_list] == [
+            ("EXISTS", "coll:a"), ("EXISTS", "coll:b"), ("EXISTS", "coll:c"),
+        ]
+        pipeline.execute.assert_awaited_once()
+
+    @pytest.mark.asyncio
+    async def test_a_failed_reply_fails_the_call_rather_than_reading_as_absent(self, service, mock_redis_client) -> None:
+        pipeline = MagicMock()
+        pipeline.execute = AsyncMock(return_value=[1, RuntimeError("boom")])
+        mock_redis_client.pipeline = MagicMock(return_value=pipeline)
+
+        with pytest.raises(RuntimeError, match="boom"):
+            await service.existing_point_ids("coll", ["a", "b"])
+
+    @pytest.mark.asyncio
+    async def test_no_ids_makes_no_call(self, service, mock_redis_client) -> None:
+        mock_redis_client.pipeline = MagicMock()
+        assert await service.existing_point_ids("coll", []) == set()
+        mock_redis_client.pipeline.assert_not_called()
+
+
+class TestRedisCreateIndex:
+    SCHEMA = {"type": "keyword"}
+
+    @pytest.mark.asyncio
+    async def test_a_failure_that_is_not_a_duplicate_is_raised(self, service, mock_redis_client) -> None:
+        # Kills: swallowing the error, which let the registry treat an unindexed field as indexed.
+        mock_redis_client.execute_command = AsyncMock(side_effect=RuntimeError("ERR unknown command 'FT.ALTER'"))
+        with pytest.raises(RuntimeError):
+            await service.create_index("c", "metadata.contentRev", self.SCHEMA)
+
+    @pytest.mark.asyncio
+    @pytest.mark.parametrize("message", ["Field already exists", "Duplicate field in schema"])
+    async def test_a_field_already_in_the_schema_returns_quietly(self, service, mock_redis_client, message) -> None:
+        mock_redis_client.execute_command = AsyncMock(side_effect=RuntimeError(message))
+        await service.create_index("c", "metadata.contentRev", self.SCHEMA)

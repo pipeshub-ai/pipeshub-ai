@@ -12,6 +12,7 @@ from app.config.constants.arangodb import CollectionNames
 from app.migrations.record_link_migration import RecordLinkMigrationService
 from app.schema.node_validator import NodeSchemaValidator
 from app.services.graph_db.neo4j.neo4j_provider import Neo4jProvider
+from tests.support.config_double import bridge_cas
 
 
 def _provider(rows=None) -> tuple[Neo4jProvider, list]:
@@ -80,6 +81,20 @@ class TestReadsCoverBoth:
         assert deleted == 2 and "NODE_RELATION|RECORD_LINK" in queries[0][0]
 
     @pytest.mark.asyncio
+    async def test_a_failed_link_cleanup_raises_when_asked_and_reads_as_zero_otherwise(self) -> None:
+        """0 also means "nothing to delete": a caller that writes replacements next asks for the failure."""
+        provider, _ = _provider()
+
+        async def down(query, parameters=None, txn_id=None) -> list:
+            raise ConnectionError("neo4j unavailable")
+
+        provider.client.execute_query = down
+        args = ("a", "records", CollectionNames.NODE_RELATIONS.value, ["MODIFIES"])
+        assert await provider.delete_edges_by_relationship_types(*args) == 0
+        with pytest.raises(ConnectionError):
+            await provider.delete_edges_by_relationship_types(*args, raise_on_error=True)
+
+    @pytest.mark.asyncio
     async def test_a_single_pair_delete_stays_on_the_hierarchy(self) -> None:
         """Re-parenting deletes the old hierarchy edge; a link between the same
         pair must survive it."""
@@ -109,7 +124,9 @@ class TestMigration:
     def _service(provider, done=False) -> tuple[RecordLinkMigrationService, MagicMock]:
         config = MagicMock()
         config.get_config = AsyncMock(return_value={"done": True} if done else None)
+        bridge_cas(config)
         config.set_config = AsyncMock()
+        bridge_cas(config)
         return RecordLinkMigrationService(provider, config, MagicMock()), config
 
     @pytest.mark.asyncio

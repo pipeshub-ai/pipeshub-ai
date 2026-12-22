@@ -2,11 +2,12 @@
 
 import { useState } from 'react';
 import { useTranslation } from 'react-i18next';
-import { Badge, Flex, Switch, Text } from '@radix-ui/themes';
+import { Badge, Flex, IconButton, Switch, Text } from '@radix-ui/themes';
 import { MaterialIcon } from '@/app/components/ui/MaterialIcon';
 import { useUserStore, selectIsAdmin } from '@/lib/store/user-store';
-import type { SkillMetadata } from '../types';
+import { CONTENT_FLAGGED, type SkillMetadata, type SkillTrustStanding } from '../types';
 import { canToggleSkillAvailability } from '../skill-availability';
+import { skillReviewNoticeKey } from '@/config';
 import { useIsMobile } from '@/lib/hooks/use-is-mobile';
 import { touchTarget } from '@/app/components/ui/responsive';
 
@@ -38,13 +39,19 @@ interface SkillCardProps {
   /** Omitted for deprecated/candidate skills, and for builtins unless the
    *  caller is an org admin — see `canToggleSkillAvailability`. */
   onToggleAvailability?: (skill: SkillMetadata, nextEnabled: boolean) => void;
+  /** Opens the sharing panel; shown on the caller's own custom skills only. */
+  onShare?: (skill: SkillMetadata) => void;
 }
+
+/** A skill someone shared with the caller: as an editor or a viewer. */
+export const isSharedWithMe = (skill: Pick<SkillMetadata, 'role'>): boolean =>
+  skill.role === 'editor' || skill.role === 'viewer';
 
 // ========================================
 // SkillCard
 // ========================================
 
-export function SkillCard({ skill, onManage, onToggleAvailability }: SkillCardProps) {
+export function SkillCard({ skill, onManage, onToggleAvailability, onShare }: SkillCardProps) {
   const { t } = useTranslation();
   const isMobile = useIsMobile();
   const isAdmin = useUserStore(selectIsAdmin) === true;
@@ -54,6 +61,8 @@ export function SkillCard({ skill, onManage, onToggleAvailability }: SkillCardPr
   const isDisabled = skill.status === 'disabled';
   const canToggleAvailability =
     canToggleSkillAvailability(skill, isAdmin) && !!onToggleAvailability;
+  const sharedWithMe = isSharedWithMe(skill);
+  const canShare = !!onShare && !isBuiltin && !sharedWithMe;
 
   return (
     <Flex
@@ -86,9 +95,25 @@ export function SkillCard({ skill, onManage, onToggleAvailability }: SkillCardPr
               flexShrink: 0,
             }}
           >
-            <MaterialIcon name={SOURCE_ICON[skill.source] ?? 'psychology'} size={16} color="var(--gray-10)" />
+            <MaterialIcon name={SOURCE_ICON[skill.source] ?? 'psychology'} size={16} color="var(--gray-11)" />
           </Flex>
           <Flex align="center" gap="2">
+            {canShare && (
+              <IconButton
+                size="1"
+                variant="ghost"
+                color="gray"
+                aria-label={t('workspace.skills.sharing.share')}
+                title={t('workspace.skills.sharing.share')}
+                data-testid="skill-share-button"
+                onClick={(e) => {
+                  e.stopPropagation();
+                  onShare(skill);
+                }}
+              >
+                <MaterialIcon name="share" size={16} color="var(--gray-11)" />
+              </IconButton>
+            )}
             {canToggleAvailability && (
               // A visible caption, not just the screen-reader name; the label row is the tap area on phones.
               <Text
@@ -149,16 +174,28 @@ export function SkillCard({ skill, onManage, onToggleAvailability }: SkillCardPr
           >
             {skill.description}
           </Text>
+          {skill.review && skill.review.state !== 'trusted' && <ReviewNotice standing={skill.review} />}
+          {sharedWithMe && (
+            <Flex align="center" gap="1" data-testid="skill-shared-badge" style={{ marginTop: 4 }}>
+              <MaterialIcon name="group" size={14} color="var(--gray-11)" />
+              <Text size="1" style={{ color: 'var(--gray-11)' }}>
+                {t('workspace.skills.sharing.sharedBy', {
+                  author: skill.author || t('workspace.skills.sharing.formerMember'),
+                  role: t(skill.role === 'editor' ? 'workspace.skills.sharing.editor' : 'workspace.skills.sharing.viewer'),
+                })}
+              </Text>
+            </Flex>
+          )}
           <Flex align="center" gap="2" style={{ marginTop: 4 }}>
-            <Text size="1" style={{ color: 'var(--gray-9)' }}>v{skill.version}</Text>
+            <Text size="1" style={{ color: 'var(--gray-11)' }}>v{skill.version}</Text>
             {skill.category && (
-              <Text size="1" style={{ color: 'var(--gray-9)' }}>· {skill.category}</Text>
+              <Text size="1" style={{ color: 'var(--gray-11)' }}>· {skill.category}</Text>
             )}
           </Flex>
         </Flex>
       </Flex>
 
-      <ManageButton onClick={onManage} readOnly={isBuiltin} />
+      <ManageButton onClick={onManage} readOnly={isBuiltin || skill.role === 'viewer'} />
     </Flex>
   );
 }
@@ -166,6 +203,20 @@ export function SkillCard({ skill, onManage, onToggleAvailability }: SkillCardPr
 // ========================================
 // Sub-components
 // ========================================
+
+/** Why agents cannot use an imported skill's current content (ADR-SEC-01), in the reader's language. */
+function ReviewNotice({ standing }: { standing: SkillTrustStanding }) {
+  const { t } = useTranslation();
+  const flagged = standing.reasonCode === CONTENT_FLAGGED;
+  return (
+    <Flex align="start" gap="1" data-testid="skill-review-notice" style={{ marginTop: 4 }}>
+      <MaterialIcon name={standing.state === 'denied' ? 'block' : flagged ? 'warning' : 'hourglass_top'} size={14} color="var(--amber-11)" />
+      <Text size="1" style={{ color: 'var(--amber-11)' }}>
+        {t(skillReviewNoticeKey(standing) ?? (flagged ? 'workspace.skills.scan.flagged' : 'workspace.skills.scan.notUsable'))}
+      </Text>
+    </Flex>
+  );
+}
 
 function ManageButton({ onClick, readOnly }: { onClick: () => void; readOnly: boolean }) {
   const { t } = useTranslation();

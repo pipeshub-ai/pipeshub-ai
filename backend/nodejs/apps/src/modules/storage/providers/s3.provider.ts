@@ -1,13 +1,24 @@
+import { randomUUID } from 'crypto';
+import { isIP } from 'net';
+import {
+  PAID_RESULT_CALL_DEADLINE_MS,
+  withDeadline,
+} from '../utils/call-deadline';
 import {
   createS3Service as buildS3Service,
+  s3Addressing,
   type S3Service,
   type S3ServiceConfig,
+  resolveStorageS3Endpoint,
 } from './s3-client';
 import { StorageServiceInterface } from '../services/storage.service';
 import {
   FilePayload,
   StorageServiceResponse,
   Document,
+  ObjectPage,
+  ConditionalCapabilities,
+  ConditionalDeleteResult,
   SignObjectUrlOptions,
   SignedObjectUrl,
 } from '../types/storage.service.types';
@@ -22,14 +33,89 @@ import {
   MultipartUploadError,
   PresignedUrlError,
 } from '../../../libs/errors/storage.errors';
+import { vendorFailure } from './vendor-failure';
 import { Logger } from '../../../libs/services/logger.service';
 import { encodeRFC5987 } from '../utils/utils';
-import { normalizeEtag, type ObjectStat } from '../utils/storage-fingerprint';
+import {
+  normalizeEtag,
+  quoteEtag,
+  type ObjectStat,
+} from '../utils/storage-fingerprint';
 import {
   resolveS3Credentials,
   S3_PARTIAL_CREDENTIALS_MESSAGE,
 } from '../utils/s3-credentials.util';
 import { escapeRegExp } from '../../../utils/escape-regexp';
+
+/** A folder outside every record's, where the conditional-write probe puts its random sentinels. */
+const PROBE_FOLDER = 'paid-results-conditional-probe';
+
+/**
+ * Per (endpoint, bucket): the probe's answer, shared by concurrent callers, kept until `until` (ms since the epoch;
+ * Infinity for a definitive answer about the store). A denied probe and one that could not tell are kept for a while
+ * too, as "not supported", so the sweep and the purge take their safe path meanwhile and the probe is asked again after.
+ */
+const CONDITIONAL_MEMO = new Map<
+  string,
+  { answer: Promise<ConditionalCapabilities>; until: number }
+>();
+/** How long a denied probe (a 403 on its prefix) reads as "not supported" before it is asked again. */
+const PROBE_DENIED_TTL_MS = 10 * 60 * 1000;
+/** How long a probe that could not tell (after its retries) reads as "not supported" before it is asked again. */
+const PROBE_UNSURE_TTL_MS = 30 * 1000;
+
+/**
+ * Documents whose stored URL already got its "another host" WARNING in this process, oldest first: one line per document,
+ * not per read. Bounded, so a store full of old URLs cannot grow it; an evicted document warns again.
+ */
+const WARNED_OTHER_HOST_DOCS = new Set<string>();
+const WARNED_OTHER_HOST_DOCS_MAX = 1000;
+
+/** True the first time a document is seen (and remembers it); false after, until it is evicted. */
+function firstOtherHostWarning(documentId: string | undefined): boolean {
+  if (documentId === undefined) return true;
+  if (WARNED_OTHER_HOST_DOCS.has(documentId)) return false;
+  WARNED_OTHER_HOST_DOCS.add(documentId);
+  if (WARNED_OTHER_HOST_DOCS.size > WARNED_OTHER_HOST_DOCS_MAX) {
+    const oldest = WARNED_OTHER_HOST_DOCS.values().next().value;
+    if (oldest !== undefined) WARNED_OTHER_HOST_DOCS.delete(oldest);
+  }
+  return true;
+}
+
+/** `scheme://host[:port]` of a URL, without user info, path or query; undefined when it does not parse. */
+function originOf(url: string): string | undefined {
+  try {
+    const parsed = new URL(url);
+    return `${parsed.protocol}//${parsed.host}`;
+  } catch {
+    return undefined;
+  }
+}
+
+/** A bucket name the SDK puts in the host name (no dots, no capitals); any other goes in the path. */
+const VIRTUAL_HOSTABLE_BUCKET = /^[a-z0-9][a-z0-9-]{1,61}[a-z0-9]$/;
+
+/** One key segment escaped as the AWS SDK escapes it in a request URL (RFC 3986: `!'()*` too). */
+function encodeKeySegment(segment: string): string {
+  return encodeURIComponent(segment).replace(
+    /[!'()*]/g,
+    (c) => `%${c.charCodeAt(0).toString(16).toUpperCase()}`,
+  );
+}
+
+/** The parsed storage endpoint (`resolveStorageS3Endpoint`); undefined when unset or not an http(s) URL (the client then talks to AWS). */
+function parseEndpoint(endpoint: string | undefined): URL | undefined {
+  if (endpoint === undefined) return undefined;
+  try {
+    const url = new URL(endpoint);
+    return url.protocol === 'http:' || url.protocol === 'https:'
+      ? url
+      : undefined;
+  } catch {
+    return undefined;
+  }
+}
 
 /**
  * Implementation of StorageServiceInterface for Amazon S3
@@ -39,6 +125,13 @@ class AmazonS3Adapter implements StorageServiceInterface {
   private readonly s3: S3Service;
   private readonly bucketName: string;
   private readonly region: string;
+  /** The endpoint the client was built for ('' for AWS): the capability memo's key, so it never follows a later env change. */
+  private readonly endpointKey: string;
+  /** The S3-compatible store's endpoint (`resolveStorageS3Endpoint`); undefined on AWS. */
+  private readonly endpoint: URL | undefined;
+  private readonly forcePathStyle: boolean;
+  /** The URL shapes a stored document URL of this bucket can have; group 1 is the encoded key. */
+  private readonly storedUrlPatterns: RegExp[];
   private readonly usingIamRole: boolean;
   private readonly logger = Logger.getInstance({ service: 'AmazonS3Adapter' });
 
@@ -78,6 +171,8 @@ class AmazonS3Adapter implements StorageServiceInterface {
       }
       this.usingIamRole = resolvedCredentials.kind === 'iamRole';
 
+      // Read with the client, which resolves the same endpoint once, at construction.
+      this.endpointKey = resolveStorageS3Endpoint() ?? '';
       // Retries (maxAttempts) and Signature V4 live in createS3Service.
       this.s3 = buildS3Service({
         region: sanitizedRegion,
@@ -91,6 +186,10 @@ class AmazonS3Adapter implements StorageServiceInterface {
 
       this.bucketName = bucket;
       this.region = sanitizedRegion;
+      const addressing = s3Addressing();
+      this.endpoint = parseEndpoint(addressing.endpoint);
+      this.forcePathStyle = addressing.forcePathStyle;
+      this.storedUrlPatterns = this.buildStoredUrlPatterns();
 
       this.logger.debug(
         this.usingIamRole
@@ -103,7 +202,7 @@ class AmazonS3Adapter implements StorageServiceInterface {
         throw error;
       }
       throw new StorageConfigurationError('Failed to initialize S3 adapter', {
-        originalError: error instanceof Error ? error.message : 'Unknown error',
+        ...vendorFailure(error),
       });
     }
   }
@@ -127,13 +226,6 @@ class AmazonS3Adapter implements StorageServiceInterface {
         Body: documentInPayload.buffer,
         ContentType: documentInPayload.mimeType,
       };
-      if (process.env.NODE_ENV == 'development') {
-        this.logger.info('Starting S3 upload', {
-          path: documentInPayload.documentPath,
-          size: documentInPayload.buffer.length,
-        });
-      }
-
       const result = await this.s3.upload(uploadParams).promise();
 
       if (result.Key === undefined || result.Key === '') {
@@ -142,9 +234,8 @@ class AmazonS3Adapter implements StorageServiceInterface {
 
       const fileUrl = this.getS3Url(result.Key);
       if (process.env.NODE_ENV == 'development') {
-        this.logger.info('S3 upload successful', {
+        this.logger.debug('S3 upload successful', {
           path: documentInPayload.documentPath,
-          url: fileUrl,
         });
       }
 
@@ -157,7 +248,7 @@ class AmazonS3Adapter implements StorageServiceInterface {
         throw error;
       }
       throw new StorageUploadError('Failed to upload document to S3', {
-        originalError: error instanceof Error ? error.message : 'Unknown error',
+        ...vendorFailure(error),
       });
     }
   }
@@ -179,7 +270,7 @@ class AmazonS3Adapter implements StorageServiceInterface {
         throw new StorageNotFoundError('Document S3 URL not found');
       }
 
-      const key = this.extractKeyFromUrl(document.s3.url);
+      const key = this.extractKeyFromUrl(document.s3.url, document._id);
 
       const uploadParams = {
         Bucket: this.bucketName,
@@ -196,7 +287,7 @@ class AmazonS3Adapter implements StorageServiceInterface {
 
       const updatedUrl = this.getS3Url(result.Key);
       if (process.env.NODE_ENV == 'development') {
-        this.logger.info('S3 update successful', { key, updatedUrl });
+        this.logger.debug('S3 update successful', { key });
       }
       return { statusCode: 200, data: updatedUrl };
     } catch (error) {
@@ -204,7 +295,7 @@ class AmazonS3Adapter implements StorageServiceInterface {
         throw error;
       }
       throw new StorageUploadError('Failed to update document in S3', {
-        originalError: error instanceof Error ? error.message : 'Unknown error',
+        ...vendorFailure(error),
       });
     }
   }
@@ -231,7 +322,7 @@ class AmazonS3Adapter implements StorageServiceInterface {
     await this.s3
       .deleteObject({
         Bucket: this.bucketName,
-        Key: this.extractKeyFromUrl(document.s3.url),
+        Key: this.extractKeyFromUrl(document.s3.url, document._id),
       })
       .promise();
   }
@@ -245,7 +336,7 @@ class AmazonS3Adapter implements StorageServiceInterface {
       await this.s3
         .headObject({
           Bucket: this.bucketName,
-          Key: this.extractKeyFromUrl(document.s3.url),
+          Key: this.extractKeyFromUrl(document.s3.url, document._id),
         })
         .promise();
       return true;
@@ -266,7 +357,7 @@ class AmazonS3Adapter implements StorageServiceInterface {
    */
   async statObject(document: Document): Promise<ObjectStat | null> {
     if (!document.s3?.url) return null;
-    const key = this.extractKeyFromUrl(document.s3.url);
+    const key = this.extractKeyFromUrl(document.s3.url, document._id);
     try {
       const head = await this.s3
         .headObject({ Bucket: this.bucketName, Key: key })
@@ -314,7 +405,7 @@ class AmazonS3Adapter implements StorageServiceInterface {
         );
       }
 
-      const key = this.extractKeyFromUrl(s3Url);
+      const key = this.extractKeyFromUrl(s3Url, document._id);
 
       const response = await this.s3
         .getObject({
@@ -327,7 +418,7 @@ class AmazonS3Adapter implements StorageServiceInterface {
         throw new StorageDownloadError('Retrieved object has no content');
       }
       if (process.env.NODE_ENV == 'development') {
-        this.logger.info('S3 object fetched successfully', { key });
+        this.logger.debug('S3 object fetched successfully', { key });
       }
       return {
         statusCode: 200,
@@ -338,7 +429,7 @@ class AmazonS3Adapter implements StorageServiceInterface {
         throw error;
       }
       throw new StorageDownloadError('Failed to get document from S3', {
-        originalError: error instanceof Error ? error.message : 'Unknown error',
+        ...vendorFailure(error),
       });
     }
   }
@@ -376,7 +467,7 @@ class AmazonS3Adapter implements StorageServiceInterface {
         throw error;
       }
       throw new MultipartUploadError('Failed to initialize multipart upload', {
-        originalError: error instanceof Error ? error.message : 'Unknown error',
+        ...vendorFailure(error),
       });
     }
   }
@@ -413,7 +504,7 @@ class AmazonS3Adapter implements StorageServiceInterface {
         throw error;
       }
       throw new PresignedUrlError('Failed to generate presigned URL for part', {
-        originalError: error instanceof Error ? error.message : 'Unknown error',
+        ...vendorFailure(error),
       });
     }
   }
@@ -454,7 +545,7 @@ class AmazonS3Adapter implements StorageServiceInterface {
         throw error;
       }
       throw new MultipartUploadError('Failed to complete multipart upload', {
-        originalError: error instanceof Error ? error.message : 'Unknown error',
+        ...vendorFailure(error),
       });
     }
   }
@@ -486,7 +577,7 @@ class AmazonS3Adapter implements StorageServiceInterface {
         throw error;
       }
       throw new PresignedUrlError('Failed to generate presigned URL', {
-        originalError: error instanceof Error ? error.message : 'Unknown error',
+        ...vendorFailure(error),
       });
     }
   }
@@ -503,9 +594,24 @@ class AmazonS3Adapter implements StorageServiceInterface {
           Bucket: this.bucketName,
           Key: storageKey,
           ContentType: contentType,
+          // Signed into the URL: S3 applies a conditional header only when it is a signed one, and the
+          // uploader must then send the same value.
+          ...(options.ifAbsent === true && { IfNoneMatch: '*' }),
+          ...(options.ifMatch !== undefined && {
+            IfMatch: quoteEtag(options.ifMatch),
+          }),
           Expires: options.expiresInSeconds,
         });
-        return { url, headers: { 'Content-Type': contentType } };
+        return {
+          url,
+          headers: {
+            'Content-Type': contentType,
+            ...(options.ifAbsent === true && { 'If-None-Match': '*' }),
+            ...(options.ifMatch !== undefined && {
+              'If-Match': quoteEtag(options.ifMatch),
+            }),
+          },
+        };
       }
       const url = await this.s3.getSignedUrlPromise('getObject', {
         Bucket: this.bucketName,
@@ -518,7 +624,7 @@ class AmazonS3Adapter implements StorageServiceInterface {
         throw error;
       }
       throw new PresignedUrlError('Failed to generate signed URL', {
-        originalError: error instanceof Error ? error.message : 'Unknown error',
+        ...vendorFailure(error),
       });
     }
   }
@@ -555,7 +661,7 @@ class AmazonS3Adapter implements StorageServiceInterface {
         );
       }
 
-      const key = this.extractKeyFromUrl(s3Url);
+      const key = this.extractKeyFromUrl(s3Url, document._id);
       if (!key) {
         throw new PresignedUrlError('Failed to extract S3 key from URL');
       }
@@ -589,7 +695,7 @@ class AmazonS3Adapter implements StorageServiceInterface {
         throw error;
       }
       throw new PresignedUrlError('Failed to generate signed URL', {
-        originalError: error instanceof Error ? error.message : 'Unknown error',
+        ...vendorFailure(error),
       });
     }
   }
@@ -618,15 +724,484 @@ class AmazonS3Adapter implements StorageServiceInterface {
       if (response.Contents) {
         allObjects.push(...response.Contents);
       }
-      continuationToken = response.IsTruncated ? response.NextContinuationToken : undefined;
+      continuationToken = response.IsTruncated
+        ? response.NextContinuationToken
+        : undefined;
     } while (continuationToken);
     return allObjects;
+  }
+
+  async listObjects(
+    prefix: string,
+    options: { after?: string; limit: number },
+  ): Promise<ObjectPage> {
+    // A continuation token is opaque base64 this service handed out: anything else (a key, a path) is the
+    // caller's mistake and never reaches the store.
+    if (
+      options.after !== undefined &&
+      !/^[A-Za-z0-9+/=_~-]{1,2048}$/.test(options.after)
+    ) {
+      throw new StorageValidationError('The listing cursor is not valid');
+    }
+    try {
+      const response = await withDeadline(
+        this.s3
+          .listObjectsV2({
+            Bucket: this.bucketName,
+            Prefix: prefix,
+            MaxKeys: options.limit,
+            ...(options.after !== undefined && {
+              ContinuationToken: options.after,
+            }),
+          })
+          .promise(),
+        this.callDeadlineMs,
+        'listing',
+      );
+      return {
+        objects: (response.Contents ?? []).map((o) => ({
+          key: o.Key as string,
+          size: o.Size ?? 0,
+          lastModifiedMs: o.LastModified?.getTime() ?? 0,
+          ...(o.ETag !== undefined && { etag: normalizeEtag(o.ETag) }),
+        })),
+        ...(response.IsTruncated &&
+          response.NextContinuationToken && {
+            next: response.NextContinuationToken,
+          }),
+      };
+    } catch (error) {
+      if (error instanceof StorageError) throw error;
+      // A cursor this service did not issue: S3 rejects it with 400 InvalidArgument, MinIO with 501 or a 500
+      // whose message names the token. The caller's mistake, not an outage.
+      const {
+        statusCode: status,
+        code,
+        message,
+      } = error as {
+        statusCode?: number;
+        code?: string;
+        message?: string;
+      };
+      if (
+        options.after !== undefined &&
+        (status === 400 ||
+          status === 501 ||
+          code === 'InvalidArgument' ||
+          code === 'InvalidContinuationToken' ||
+          code === 'NotImplemented' ||
+          /continuation token|not implemented/i.test(message ?? ''))
+      ) {
+        throw new StorageValidationError('The listing cursor is not valid');
+      }
+      throw new StorageDownloadError('Failed to list objects in S3', {
+        ...vendorFailure(error),
+      });
+    }
+  }
+
+  async deleteObjects(storageKeys: string[]): Promise<void> {
+    try {
+      for (let i = 0; i < storageKeys.length; i += 1000) {
+        const result = await this.s3
+          .deleteObjects({
+            Bucket: this.bucketName,
+            Delete: {
+              Objects: storageKeys.slice(i, i + 1000).map((Key) => ({ Key })),
+              Quiet: true,
+            },
+          })
+          .promise();
+        // DeleteObjects resolves even when individual keys fail.
+        if (result.Errors && result.Errors.length > 0) {
+          throw new StorageUploadError(
+            'Failed to delete some objects from S3',
+            {
+              originalError: result.Errors.slice(0, 10)
+                .map((e) => `${e.Key}: ${e.Code} ${e.Message ?? ''}`.trim())
+                .join('; '),
+            },
+          );
+        }
+      }
+    } catch (error) {
+      if (error instanceof StorageError) throw error;
+      throw new StorageUploadError('Failed to delete objects from S3', {
+        ...vendorFailure(error),
+      });
+    }
+  }
+
+  /**
+   * `DeleteObjects` with a per-object `ETag`: the store removes an object only if its ETag still matches. An object
+   * that changed answers `PreconditionFailed` (or `ConditionalRequestConflict` while a write of it is in flight) and
+   * stays; one already gone (`NoSuchKey`) is a success. Any other per-key error rejects.
+   */
+  async deleteObjectsIfMatch(
+    items: { key: string; etag: string }[],
+  ): Promise<ConditionalDeleteResult> {
+    const changed: string[] = [];
+    try {
+      for (let i = 0; i < items.length; i += 1000) {
+        const batch = items.slice(i, i + 1000);
+        const result = await withDeadline(
+          this.s3
+            .deleteObjects({
+              Bucket: this.bucketName,
+              Delete: {
+                Objects: batch.map(({ key, etag }) => ({
+                  Key: key,
+                  ETag: quoteEtag(etag),
+                })),
+                Quiet: true,
+              },
+            })
+            .promise(),
+          this.callDeadlineMs,
+          'delete by version',
+        );
+        const failures: string[] = [];
+        for (const e of result.Errors ?? []) {
+          if (
+            e.Code === 'PreconditionFailed' ||
+            e.Code === 'ConditionalRequestConflict'
+          ) {
+            if (e.Key !== undefined) changed.push(e.Key);
+          } else if (e.Code !== 'NoSuchKey' && e.Code !== 'NotFound') {
+            failures.push(`${e.Key}: ${e.Code} ${e.Message ?? ''}`.trim());
+          }
+        }
+        if (failures.length > 0) {
+          throw new StorageUploadError(
+            'Failed to delete some objects from S3',
+            { originalError: failures.slice(0, 10).join('; ') },
+          );
+        }
+      }
+      return { changed };
+    } catch (error) {
+      if (error instanceof StorageError) throw error;
+      throw new StorageUploadError('Failed to delete objects from S3', {
+        ...vendorFailure(error),
+      });
+    }
+  }
+
+  /**
+   * What this bucket honours, asked of the store itself per (endpoint, bucket) and process, never an error and never a
+   * wait without end. A definitive answer about the store is kept for the life of the process. A probe that is denied
+   * (a 403 on its prefix) is kept as "not supported" for `probeDeniedTtlMs`, and one that could not tell (a timeout, a
+   * 5xx, after its bounded retries) for `probeUnsureTtlMs`; the probe is then asked again. Meanwhile the sweep and the
+   * purge take their safe re-list path. See `probeConditionalSupport`.
+   */
+  async conditionalCapabilities(): Promise<ConditionalCapabilities> {
+    const memoKey = `${this.endpointKey}|${this.bucketName}`;
+    // Never an error and never a wait without end: a probe that is denied or cannot tell answers "not supported" for a
+    // while (the sweep and the purge then take their safe re-list path, as before conditional deletes existed) and is
+    // asked again afterwards. Callers arriving meanwhile share the attempt in flight.
+    const known = CONDITIONAL_MEMO.get(memoKey);
+    if (known !== undefined && known.until > Date.now()) return known.answer;
+    const holder: { answer: Promise<ConditionalCapabilities>; until: number } =
+      {
+        answer: Promise.resolve({ conditionalDelete: false, bump: false }),
+        until: Number.POSITIVE_INFINITY,
+      };
+    holder.answer = this.resolveConditionalSupport().then((resolved) => {
+      holder.until =
+        resolved.ttlMs === Number.POSITIVE_INFINITY
+          ? resolved.ttlMs
+          : Date.now() + resolved.ttlMs;
+      return resolved.capabilities;
+    });
+    CONDITIONAL_MEMO.set(memoKey, holder);
+    return holder.answer;
+  }
+
+  private async resolveConditionalSupport(): Promise<{
+    capabilities: ConditionalCapabilities;
+    ttlMs: number;
+  }> {
+    let answer: ConditionalCapabilities | null;
+    for (let attempt = 0; ; attempt += 1) {
+      answer = await this.probeConditionalSupport();
+      if (answer !== null) break;
+      const delay = this.probeBackoffMs[attempt];
+      if (delay === undefined) break;
+      await new Promise((resolve) => setTimeout(resolve, delay));
+    }
+    if (answer === null) {
+      this.logger.warn(
+        'The object store could not say whether it honours conditional paid-result writes; they are treated as not supported for now',
+        { retryAfterMs: this.probeUnsureTtlMs },
+      );
+      return {
+        capabilities: { conditionalDelete: false, bump: false },
+        ttlMs: this.probeUnsureTtlMs,
+      };
+    }
+    if (answer.denied === true) {
+      return {
+        capabilities: { conditionalDelete: false, bump: false },
+        ttlMs: this.probeDeniedTtlMs,
+      };
+    }
+    if (!answer.conditionalDelete || !answer.bump) {
+      this.logger.warn(
+        'The object store does not honour conditional paid-result writes; falling back to unconditional sweeps',
+        { conditionalDelete: answer.conditionalDelete, bump: answer.bump },
+      );
+    }
+    return { capabilities: answer, ttlMs: Number.POSITIVE_INFINITY };
+  }
+
+  /** Waits between the attempts of a probe that met a transient failure (tests shorten it). */
+  probeBackoffMs: number[] = [250, 1000];
+
+  /** The deadline of each storage call this adapter makes on the paid-result sweep path (tests shorten it). */
+  callDeadlineMs = PAID_RESULT_CALL_DEADLINE_MS;
+
+  /** How long a denied probe, and one that could not tell, read as "not supported" (tests shorten them). */
+  probeDeniedTtlMs = PROBE_DENIED_TTL_MS;
+  probeUnsureTtlMs = PROBE_UNSURE_TTL_MS;
+
+  /** The deadline of the probe's conditional PUT (request and body). */
+  probeTimeoutMs = 10_000;
+
+  /**
+   * Probe, on a random sentinel outside every record folder: (1) a delete with a wrong ETag must answer
+   * precondition-failed and leave the object; (2) the right ETag must delete it, and a conditional delete of a
+   * missing key is gone either way; (3) a PUT `If-Match` the right ETag with other bytes must succeed and change the
+   * listed ETag, one with a wrong ETag must be refused. `null` = the probe was inconclusive (transient failure).
+   */
+  private async probeConditionalSupport(): Promise<ConditionalCapabilities | null> {
+    const key = `${PROBE_FOLDER}/${randomUUID()}.json`;
+    const status = (error: unknown): number | undefined =>
+      (error as { $metadata?: { httpStatusCode?: number } }).$metadata
+        ?.httpStatusCode ?? (error as { statusCode?: number }).statusCode;
+    // Every SDK call of the probe has the probe's deadline: one that never answers must not hold the answer every caller
+    // of this probe shares. The SDK wrapper takes no abort signal, so the call is raced and its late answer ignored.
+    const bounded = async <T>(call: Promise<T>): Promise<T> => {
+      let timer: NodeJS.Timeout | undefined;
+      try {
+        return await Promise.race([
+          call,
+          new Promise<never>((_resolve, reject) => {
+            timer = setTimeout(
+              () =>
+                reject(
+                  Object.assign(new Error('probe call timed out'), {
+                    name: 'TimeoutError',
+                  }),
+                ),
+              this.probeTimeoutMs,
+            );
+          }),
+        ]);
+      } finally {
+        if (timer !== undefined) clearTimeout(timer);
+        call.catch(() => undefined);
+      }
+    };
+    // Until the first conditional request runs, a failure is the setup's (an unconditional upload), not evidence about the
+    // store's conditions: it is no answer.
+    const stage = { conditionalStarted: false };
+    const exists = async (): Promise<string | null> => {
+      try {
+        const head = await bounded(
+          this.s3.headObject({ Bucket: this.bucketName, Key: key }).promise(),
+        );
+        return normalizeEtag(head.ETag);
+      } catch (error) {
+        const code = (error as { code?: string }).code;
+        if (
+          code === 'NotFound' ||
+          code === 'NoSuchKey' ||
+          status(error) === 404
+        )
+          return null;
+        throw error;
+      }
+    };
+    // A refusal of the request itself (not of the condition) is no answer about the store: it is asked again later.
+    const transient = new Error('transient');
+    const isTransientStatus = (n: number): boolean =>
+      n === 429 || n === 408 || (n >= 500 && n !== 501);
+    const isTransientCode = (c: string | undefined): boolean =>
+      c !== undefined &&
+      /^(InternalError|SlowDown|ServiceUnavailable|RequestTimeout|Throttl|RequestLimitExceeded|ThrottlingException)/.test(
+        c,
+      );
+    const delOnce = async (etag: string): Promise<string> => {
+      stage.conditionalStarted = true;
+      const result = await bounded(
+        this.s3
+          .deleteObjects({
+            Bucket: this.bucketName,
+            Delete: {
+              Objects: [{ Key: key, ETag: quoteEtag(etag) }],
+              Quiet: true,
+            },
+          })
+          .promise(),
+      );
+      const code = result.Errors?.[0]?.Code;
+      if (isTransientCode(code)) throw transient;
+      return code ?? 'OK';
+    };
+    const putIfMatch = async (etag: string, body: string): Promise<number> => {
+      const signed = await this.signObjectUrl(key, {
+        method: 'PUT',
+        contentType: 'application/json',
+        expiresInSeconds: 60,
+        ifMatch: etag,
+      });
+      stage.conditionalStarted = true;
+      // One deadline over the request and its body: a stalled probe must not hold every caller that shares it.
+      const signal = AbortSignal.timeout(this.probeTimeoutMs);
+      const response = await fetch(signed.url, {
+        method: 'PUT',
+        headers: signed.headers,
+        body,
+        signal,
+      });
+      await response.arrayBuffer();
+      if (isTransientStatus(response.status)) throw transient;
+      return response.status;
+    };
+    try {
+      await bounded(
+        this.s3
+          .upload({
+            Bucket: this.bucketName,
+            Key: key,
+            Body: Buffer.from('{"probe":1}'),
+            ContentType: 'application/json',
+          })
+          .promise(),
+      );
+      const e1 = await exists();
+      if (e1 === null) return null;
+      // (3) first, so a store that ignores the delete condition (and removes the sentinel in step 1) cannot hide that
+      // it honours the write condition: PUT If-Match, wrong ETag refused, right one replaces and the ETag moves.
+      const putWrong = await putIfMatch('0'.repeat(32), '{"probe":2}');
+      const putRight = await putIfMatch(e1, '{"probe":3}');
+      // Only a status that speaks of the condition is an answer: 412 (refused), 2xx (the condition was ignored or met) or
+      // 501 (not implemented). A denial, a throttle or anything else says nothing about the store: ask again later.
+      const speaksOfCondition = (n: number): boolean =>
+        n === 412 || n === 501 || (n >= 200 && n < 300);
+      if (!speaksOfCondition(putWrong) || !speaksOfCondition(putRight))
+        return null;
+      const e2 = await exists();
+      const bump =
+        putWrong === 412 &&
+        putRight >= 200 &&
+        putRight < 300 &&
+        e2 !== null &&
+        e2 !== e1;
+      const current = e2 ?? e1;
+      // (1) wrong ETag: refused, object kept.
+      const wrong = await delOnce('0'.repeat(32));
+      const keptAfterWrong = (await exists()) !== null;
+      const refusal = (c: string): boolean =>
+        c === 'PreconditionFailed' || c === 'ConditionalRequestConflict';
+      const deleteRefuses = keptAfterWrong && refusal(wrong);
+      if (!keptAfterWrong) {
+        // The store deleted on a wrong ETag: it ignores the condition. Nothing more to learn about deletes.
+        return { conditionalDelete: false, bump };
+      }
+      // The object stayed, but not because the store refused the condition (AccessDenied, a throttle, a code of its own):
+      // that is no evidence about conditional deletes. Not remembered.
+      if (wrong !== 'OK' && !refusal(wrong) && wrong !== 'NotImplemented')
+        return null;
+      // (2) the current ETag deletes; the missing key then answers gone (OK or NoSuchKey).
+      const right = await delOnce(current);
+      if (right !== 'OK' && !refusal(right) && right !== 'NotImplemented')
+        return null;
+      const goneAfterRight = (await exists()) === null;
+      const missing = await delOnce(current);
+      // A missing key answers OK, NoSuchKey or NotFound (gone). A refusal of the condition on it (412) is a store that
+      // does not treat it as gone: not supported. Any other answer (AccessDenied, a code of its own) is ambiguous, and the
+      // probe has just seen a conditional delete work: it is no answer.
+      if (
+        !['OK', 'NoSuchKey', 'NotFound'].includes(missing) &&
+        !refusal(missing)
+      )
+        return null;
+      const missingOk =
+        missing === 'OK' || missing === 'NoSuchKey' || missing === 'NotFound';
+      return {
+        conditionalDelete:
+          deleteRefuses && right === 'OK' && goneAfterRight && missingOk,
+        bump,
+      };
+    } catch (error) {
+      if (error === transient) return null;
+      const name = (error as { name?: string }).name;
+      if (name === 'TimeoutError' || name === 'AbortError') return null;
+      const httpStatus = status(error);
+      const errorCode = (error as { code?: string }).code ?? '';
+      // A denial is logged wherever it happens, the sentinel upload included: it is the operator's one signal that the
+      // probe prefix must be allowed. The answer is kept for a window as "not supported" (see below), so it is logged once
+      // per window, not on every call.
+      if (httpStatus === 403 || errorCode === 'AccessDenied') {
+        // A fixed policy, not a blip: "not supported" for a while, so the sweep and the purge keep working on their safe
+        // path instead of waiting on a probe that will keep being denied. Logged once per window (the answer is kept).
+        this.logger.warn(
+          'The object store denied the conditional-write probe; conditional paid-result writes are treated as not supported until it is asked again. Allow PutObject, GetObject and DeleteObject on the probe prefix to enable them',
+          { probePrefix: PROBE_FOLDER, retryAfterMs: this.probeDeniedTtlMs },
+        );
+        return { conditionalDelete: false, bump: false, denied: true };
+      }
+      // A failure before any conditional request (the sentinel upload, a 501 on it included) says nothing about the
+      // store's conditions.
+      if (!stage.conditionalStarted) return null;
+      if (httpStatus !== undefined && isTransientStatus(httpStatus))
+        return null;
+      // A 400 that is S3's own transient answer (RequestTimeout and its kin, which the SDK has already retried) says
+      // nothing about the store's conditions.
+      if (isTransientCode((error as { code?: string }).code)) return null;
+      // Only a refusal that says "the conditional form is not supported" (501, or a 400 whose code names the unsupported
+      // feature) is a definitive answer about the store, kept for the process. A 403 is handled just below: it is kept
+      // as "not supported" for `probeDeniedTtlMs`. A 400 with any other code (RequestTimeout among them) returns null:
+      // the caller retries within its bound and then keeps "not supported" for `probeUnsureTtlMs`. No path here makes a
+      // sweep or a purge fail or wait; they take the re-list path meanwhile.
+      if (
+        httpStatus === 501 ||
+        (httpStatus === 400 &&
+          /NotImplemented|InvalidRequest|UnsupportedOperation|InvalidArgument/.test(
+            errorCode,
+          ))
+      ) {
+        return { conditionalDelete: false, bump: false };
+      }
+      return null;
+    } finally {
+      // Bounded: a cleanup that never answers must not hold the answer every caller of this probe shares. A sentinel
+      // left behind is in a folder no listing shows.
+      let timer: NodeJS.Timeout | undefined;
+      await Promise.race([
+        this.s3
+          .deleteObjects({
+            Bucket: this.bucketName,
+            Delete: { Objects: [{ Key: key }], Quiet: true },
+          })
+          .promise()
+          .catch(() => undefined),
+        new Promise<void>((resolve) => {
+          timer = setTimeout(resolve, this.probeTimeoutMs);
+          timer.unref();
+        }),
+      ]);
+      if (timer !== undefined) clearTimeout(timer);
+    }
   }
 
   async deleteTree(storagePath: string): Promise<StorageServiceResponse<void>> {
     try {
       // List all objects with this prefix (across all pages) then delete them in batches
-      const prefix = storagePath.endsWith('/') ? storagePath : `${storagePath}/`;
+      const prefix = storagePath.endsWith('/')
+        ? storagePath
+        : `${storagePath}/`;
       const allObjects = await this._listAllObjects(prefix);
 
       // Batch delete in chunks of 1000 (S3 DeleteObjects API limit)
@@ -640,27 +1215,32 @@ class AmazonS3Adapter implements StorageServiceInterface {
           .promise();
         // DeleteObjects resolves even when individual keys fail (e.g. AccessDenied).
         if (result.Errors && result.Errors.length > 0) {
-          throw new StorageUploadError('Failed to delete some objects from S3', {
-            originalError: result.Errors.slice(0, 10)
-              .map((e) => `${e.Key}: ${e.Code} ${e.Message ?? ''}`.trim())
-              .join('; '),
-          });
+          throw new StorageUploadError(
+            'Failed to delete some objects from S3',
+            {
+              originalError: result.Errors.slice(0, 10)
+                .map((e) => `${e.Key}: ${e.Code} ${e.Message ?? ''}`.trim())
+                .join('; '),
+            },
+          );
         }
       }
 
       // Also try to delete the exact key in case storagePath itself is a file
       try {
-        await this.s3.deleteObject({ Bucket: this.bucketName, Key: storagePath }).promise();
+        await this.s3
+          .deleteObject({ Bucket: this.bucketName, Key: storagePath })
+          .promise();
       } catch {
         // ignore; the key may not exist as a standalone object
       }
 
-      this.logger.info('S3 delete successful', { path: storagePath });
+      this.logger.debug('S3 delete successful', { path: storagePath });
       return { statusCode: 200, data: undefined };
     } catch (error) {
       if (error instanceof StorageError) throw error;
       throw new StorageUploadError('Failed to delete object from S3', {
-        originalError: error instanceof Error ? error.message : 'Unknown error',
+        ...vendorFailure(error),
       });
     }
   }
@@ -672,15 +1252,22 @@ class AmazonS3Adapter implements StorageServiceInterface {
     try {
       const copySource = this.encodeCopySource(sourcePath);
       await this.s3
-        .copyObject({ Bucket: this.bucketName, CopySource: copySource, Key: destinationPath })
+        .copyObject({
+          Bucket: this.bucketName,
+          CopySource: copySource,
+          Key: destinationPath,
+        })
         .promise();
       const destUrl = this.getS3Url(destinationPath);
-      this.logger.info('S3 copy successful', { src: sourcePath, dst: destinationPath });
+      this.logger.debug('S3 copy successful', {
+        src: sourcePath,
+        dst: destinationPath,
+      });
       return { statusCode: 200, data: destUrl };
     } catch (error) {
       if (error instanceof StorageError) throw error;
       throw new StorageUploadError('Failed to copy object in S3', {
-        originalError: error instanceof Error ? error.message : 'Unknown error',
+        ...vendorFailure(error),
       });
     }
   }
@@ -696,7 +1283,9 @@ class AmazonS3Adapter implements StorageServiceInterface {
     destinationPrefix: string,
   ): Promise<StorageServiceResponse<void>> {
     try {
-      const srcPrefix = sourcePrefix.endsWith('/') ? sourcePrefix : `${sourcePrefix}/`;
+      const srcPrefix = sourcePrefix.endsWith('/')
+        ? sourcePrefix
+        : `${sourcePrefix}/`;
       const dstPrefix = destinationPrefix.endsWith('/')
         ? destinationPrefix
         : `${destinationPrefix}/`;
@@ -715,12 +1304,15 @@ class AmazonS3Adapter implements StorageServiceInterface {
           .promise();
       }
 
-      this.logger.info('S3 tree copy successful', { src: sourcePrefix, dst: destinationPrefix });
+      this.logger.debug('S3 tree copy successful', {
+        src: sourcePrefix,
+        dst: destinationPrefix,
+      });
       return { statusCode: 200, data: undefined };
     } catch (error) {
       if (error instanceof StorageError) throw error;
       throw new StorageUploadError('Failed to copy tree in S3', {
-        originalError: error instanceof Error ? error.message : 'Unknown error',
+        ...vendorFailure(error),
       });
     }
   }
@@ -732,16 +1324,25 @@ class AmazonS3Adapter implements StorageServiceInterface {
     try {
       const copySource = this.encodeCopySource(sourcePath);
       await this.s3
-        .copyObject({ Bucket: this.bucketName, CopySource: copySource, Key: destinationPath })
+        .copyObject({
+          Bucket: this.bucketName,
+          CopySource: copySource,
+          Key: destinationPath,
+        })
         .promise();
-      await this.s3.deleteObject({ Bucket: this.bucketName, Key: sourcePath }).promise();
+      await this.s3
+        .deleteObject({ Bucket: this.bucketName, Key: sourcePath })
+        .promise();
       const destUrl = this.getS3Url(destinationPath);
-      this.logger.info('S3 rename successful', { src: sourcePath, dst: destinationPath });
+      this.logger.debug('S3 rename successful', {
+        src: sourcePath,
+        dst: destinationPath,
+      });
       return { statusCode: 200, data: destUrl };
     } catch (error) {
       if (error instanceof StorageError) throw error;
       throw new StorageUploadError('Failed to rename object in S3', {
-        originalError: error instanceof Error ? error.message : 'Unknown error',
+        ...vendorFailure(error),
       });
     }
   }
@@ -753,12 +1354,15 @@ class AmazonS3Adapter implements StorageServiceInterface {
     try {
       await this.copyTree(sourcePrefix, destinationPrefix);
       await this.deleteTree(sourcePrefix);
-      this.logger.info('S3 tree rename successful', { src: sourcePrefix, dst: destinationPrefix });
+      this.logger.debug('S3 tree rename successful', {
+        src: sourcePrefix,
+        dst: destinationPrefix,
+      });
       return { statusCode: 200, data: undefined };
     } catch (error) {
       if (error instanceof StorageError) throw error;
       throw new StorageUploadError('Failed to rename tree in S3', {
-        originalError: error instanceof Error ? error.message : 'Unknown error',
+        ...vendorFailure(error),
       });
     }
   }
@@ -808,46 +1412,158 @@ class AmazonS3Adapter implements StorageServiceInterface {
   }
 
   /**
-   * Extracts the S3 key (path) from a full S3 URL.
+   * The URL shapes this adapter saves for a document of this bucket, each anchored at the start:
+   * - AWS, virtual-hosted: `https://<bucket>.s3[.<region>].amazonaws.com[.cn]/<key>` (what this adapter wrote
+   *   before it followed the configured endpoint; `.cn` in the China regions);
+   * - AWS, path-style: `https://s3[.<region>].amazonaws.com[.cn]/<bucket>/<key>`;
+   * - with a storage endpoint set, the endpoint path-style (`<endpoint>/<bucket>/<key>`) and
+   *   virtual-hosted (`<scheme>://<bucket>.<endpoint host>/<key>`), whichever path style is set now.
+   *   The virtual-hosted form may have one extra slash after a base path: the SDK signed
+   *   `<base>//<key>` when the variable ended in a slash, before that slash was stripped.
+   * Group 1 is the encoded key, without a query or fragment.
+   */
+  private buildStoredUrlPatterns(): RegExp[] {
+    const bucket = escapeRegExp(this.bucketName);
+    const region = escapeRegExp(this.region);
+    const patterns = [
+      new RegExp(
+        `^https?://${bucket}\\.s3\\.(?:${region}\\.)?amazonaws\\.com(?:\\.cn)?/([^?#]+)`,
+      ),
+      new RegExp(
+        `^https?://s3\\.(?:${region}\\.)?amazonaws\\.com(?:\\.cn)?/${bucket}/([^?#]+)`,
+      ),
+    ];
+    if (this.endpoint !== undefined) {
+      const host = escapeRegExp(this.endpoint.hostname);
+      // URL drops a default port; a saved URL may still spell it out.
+      const port =
+        this.endpoint.port !== ''
+          ? `:${this.endpoint.port}`
+          : `(?::${this.endpoint.protocol === 'https:' ? '443' : '80'})?`;
+      const path = escapeRegExp(this.endpoint.pathname.replace(/\/+$/, ''));
+      patterns.push(
+        new RegExp(`^https?://${host}${port}${path}/${bucket}/([^?#]+)`),
+        new RegExp(
+          `^https?://${bucket}\\.${host}${port}${path}/${path === '' ? '' : '/?'}([^?#]+)`,
+        ),
+      );
+    }
+    return patterns;
+  }
+
+  /**
+   * The bucket a virtual-hosted host name carries: `<bucket>.s3[.-]….amazonaws.com`
+   * or `<bucket>.<endpoint host>`. Undefined for any other host.
+   */
+  private virtualHostBucket(host: string): string | undefined {
+    const aws = /^(.+)\.s3[.-](?:[a-z0-9-]+\.)*amazonaws\.com(?:\.cn)?$/.exec(
+      host,
+    );
+    if (aws?.[1] !== undefined) return aws[1];
+    const endpointHost = this.endpoint?.hostname;
+    if (endpointHost !== undefined && host.endsWith(`.${endpointHost}`)) {
+      return host.slice(0, -(endpointHost.length + 1));
+    }
+    return undefined;
+  }
+
+  /**
+   * The encoded key of a URL of this bucket under a host this adapter does not
+   * use now, such as an endpoint since renamed or moved: the bucket is the
+   * first path segment (path style) or the host name's first label
+   * (virtual-hosted). Path style is tried first: keys start with an org id,
+   * never with the bucket name. Undefined for a virtual-hosted name of another
+   * bucket (AWS or the configured endpoint), a `user@` host or no key.
+   */
+  private keyUnderOtherHost(
+    url: string,
+  ): { encodedKey: string; host: string } | undefined {
+    const parts = /^https?:\/\/([^/?#]*)(\/[^?#]*)?/.exec(url);
+    const authority = parts?.[1] ?? '';
+    if (authority === '' || authority.includes('@')) return undefined;
+    const host = authority.replace(/:\d+$/, '').toLowerCase();
+    // Limit hostname length to prevent excessive regex backtracking.
+    // DNS allows 253 ASCII characters plus an optional trailing root dot.
+    if (host.length > (host.endsWith('.') ? 254 : 253)) return undefined;
+    const hostBucket = this.virtualHostBucket(host);
+    if (hostBucket !== undefined && hostBucket !== this.bucketName) {
+      return undefined;
+    }
+    const path = parts?.[2] ?? '';
+    const bucketSegment = `/${this.bucketName}/`;
+    let encodedKey = '';
+    if (path.startsWith(bucketSegment)) {
+      encodedKey = path.slice(bucketSegment.length);
+    } else if (host.startsWith(`${this.bucketName}.`)) {
+      encodedKey = path.slice(1);
+    }
+    return encodedKey === '' ? undefined : { encodedKey, host };
+  }
+
+  /**
+   * Extracts the S3 key (path) from a stored object URL of this bucket: one of
+   * the shapes `buildStoredUrlPatterns` lists or, failing those, the bucket
+   * under any other http(s) host (`keyUnderOtherHost`, with one WARNING per
+   * document per process). Only
+   * the key is taken: every read goes to the configured endpoint and bucket,
+   * whatever host the URL names.
    * Example: For URL 'https://bucket.s3.region.amazonaws.com/folder/file.pdf'
-   * returns 'folder/file.pdf'
+   * or 'http://store:8333/bucket/folder/file.pdf' returns 'folder/file.pdf'
    *
    * @param url - The full S3 URL to parse
+   * @param documentId - The document the URL belongs to, for the WARNING
    * @returns The extracted S3 key (path portion of the URL)
-   * @throws {StorageValidationError} If the URL format is invalid or doesn't match bucket/region
+   * @throws {StorageUrlParseError} If the URL names another bucket, has no key, or is malformed
    */
-  private extractKeyFromUrl(url: string): string {
+  private extractKeyFromUrl(url: string, documentId?: string): string {
     try {
-      const urlPattern = new RegExp(
-        `^https?://${escapeRegExp(this.bucketName)}\\.s3\\.(?:${escapeRegExp(this.region)}\\.)?amazonaws\\.com/(.+)`,
-      );
-      const match = url.match(urlPattern);
+      let encodedKey: string | undefined;
+      for (const pattern of this.storedUrlPatterns) {
+        encodedKey = pattern.exec(url)?.[1];
+        if (encodedKey !== undefined) break;
+      }
+      const otherHost =
+        encodedKey === undefined ? this.keyUnderOtherHost(url) : undefined;
+      encodedKey ??= otherHost?.encodedKey;
 
-      if (!match?.[1]) {
+      if (encodedKey === undefined) {
         throw new Error(
           `URL does not match expected pattern for bucket '${this.bucketName}' in region '${this.region}'`,
         );
       }
 
       // Decode any URL-encoded characters in the key
-      const decodedKey = decodeURIComponent(match[1]);
+      const decodedKey = decodeURIComponent(encodedKey);
+
+      if (otherHost !== undefined && firstOtherHostWarning(documentId)) {
+        // The host only: the key holds record names, and a saved URL never holds a signature.
+        this.logger.warn(
+          'A stored S3 URL names a host the store is not configured with; its key is read from the configured store',
+          { document_id: documentId, host: otherHost.host },
+        );
+      }
 
       // Remove any trailing slashes
       return decodedKey.replace(/\/$/, '');
     } catch (error) {
+      // Never the URL: its path holds record names. The origin says which store it named.
       throw new StorageUrlParseError('Invalid S3 URL format', {
-        url,
+        origin: originOf(url),
+        documentId,
         bucket: this.bucketName,
         region: this.region,
-        originalError: error instanceof Error ? error.message : 'Unknown error',
+        ...vendorFailure(error),
       });
     }
   }
 
   /**
-   * Generates a full S3 URL for a given key (path).
+   * Generates the full URL of the object at a key (path), as the S3 client
+   * addresses it: the same URL a presigned URL for that key has before its
+   * query, so every write saves one form.
    * Example: For key 'folder/file.pdf' returns
-   * 'https://bucket.s3.region.amazonaws.com/folder/file.pdf'
+   * 'https://bucket.s3.region.amazonaws.com/folder/file.pdf' on AWS, or
+   * 'http://store:8333/bucket/folder/file.pdf' for a path-style endpoint
    *
    * @param key - The S3 key (path) to convert to a URL
    * @returns The full S3 URL for the object
@@ -857,12 +1573,34 @@ class AmazonS3Adapter implements StorageServiceInterface {
   }
 
   private getS3Url(key: string): string {
-    // Ensure the key is URL-encoded (except for forward slashes)
-    const encodedKey = key
-      .split('/')
-      .map((part) => encodeURIComponent(part))
-      .join('/');
-    return `https://${this.bucketName}.s3.${this.region}.amazonaws.com/${encodedKey}`;
+    const encodedKey = key.split('/').map(encodeKeySegment).join('/');
+    return `${this.bucketBaseUrl()}/${encodedKey}`;
+  }
+
+  /**
+   * The bucket's URL as the AWS SDK builds it: the bucket in the host name
+   * unless path style is forced, the name is not DNS-safe, or the endpoint
+   * host is an IP address.
+   */
+  private bucketBaseUrl(): string {
+    const bucket = this.bucketName;
+    const virtualHost =
+      !this.forcePathStyle && VIRTUAL_HOSTABLE_BUCKET.test(bucket);
+    if (this.endpoint === undefined) {
+      // The SDK's aws-cn partition: the China regions are served under amazonaws.com.cn.
+      const domain = this.region.startsWith('cn-')
+        ? 'amazonaws.com.cn'
+        : 'amazonaws.com';
+      return virtualHost
+        ? `https://${bucket}.s3.${this.region}.${domain}`
+        : `https://s3.${this.region}.${domain}/${bucket}`;
+    }
+    const { protocol, host, hostname, pathname } = this.endpoint;
+    const path = pathname.replace(/\/+$/, '');
+    const ipHost = isIP(hostname.replace(/^\[|\]$/g, '')) !== 0;
+    return virtualHost && !ipHost
+      ? `${protocol}//${bucket}.${host}${path}`
+      : `${protocol}//${host}${path}/${bucket}`;
   }
 
   /**

@@ -192,10 +192,10 @@ class TestNeo4jStageStates:
         provider = _neo4j([{"id": "rec-1"}])
         await provider.compare_and_set_record_fields(["rec-1"], "rev-a", {"indexingStatus": "COMPLETED"})
         fields = provider.client.execute_query.await_args.kwargs["parameters"]["fields"]
-        assert fields == {"indexingStatus": "COMPLETED", "hasIndexedCopy": True}
+        assert fields == {"indexingStatus": "COMPLETED", "hasIndexedCopy": True, "parkedWhileOff": None}      # a status write leaves the park
         await provider.compare_and_set_record_fields(["rec-1"], "rev-a", {"indexingStatus": "EMPTY"})
         fields = provider.client.execute_query.await_args.kwargs["parameters"]["fields"]
-        assert fields == {"indexingStatus": "EMPTY", "hasIndexedCopy": False}
+        assert fields == {"indexingStatus": "EMPTY", "hasIndexedCopy": False, "parkedWhileOff": None}
 
     @pytest.mark.asyncio
     async def test_an_unconnected_client_raises(self) -> None:
@@ -346,7 +346,7 @@ class TestStageStatesWithRecords:
 def _connector_delete_ready(provider: ArangoHTTPProvider | Neo4jProvider, *, stages_ok: bool = True) -> None:
     """Stub every step of a connector delete but the stage states, which are what is checked."""
     provider.get_document = AsyncMock(return_value={"_key": "c1", "type": "Drive"})
-    provider._collect_connector_entities = AsyncMock(return_value={
+    provider.collect_connector_entities = AsyncMock(return_value={
         "record_keys": [], "record_ids": [], "virtual_record_ids": [], "record_group_keys": [],
         "role_keys": [], "group_keys": [], "all_node_ids": [],
     })
@@ -377,11 +377,15 @@ class TestAConnectorDeleteTakesItsStageStates:
     @pytest.mark.asyncio
     async def test_its_stage_states_go_in_the_delete_transaction(self, provider) -> None:
         _connector_delete_ready(provider)
+        order: list[object] = []
+        provider._delete_stage_states_by_connector_id.side_effect = lambda txn, _c: order.append(txn) or (3, True)
+        provider.commit_transaction.side_effect = lambda txn: order.append(f"commit {txn}")
 
         result = await provider.delete_connector_instance("c1", "org1")
 
         assert result["success"] is True
-        provider._delete_stage_states_by_connector_id.assert_awaited_once_with("txn1", "c1")
+        # In the delete transaction, then swept again after the commit, for states written meanwhile.
+        assert order == ["txn1", "commit txn1", None]
         assert "stageStates" in provider.begin_transaction.await_args.kwargs["write"]
         provider.commit_transaction.assert_awaited_once_with("txn1")
 
@@ -476,3 +480,211 @@ class TestRecordContentRevs:
         provider = _arango(side_effect=ConnectionError("graph down"))
         with pytest.raises(ConnectionError):
             await provider.get_record_content_revs(["r1"], **self._SELECTION)
+
+
+class TestAStatusThisReleaseDoesNotKnow:
+    """A later release may write a status value the stored schema accepts (any string)."""
+
+    def _document(self, **overrides: object) -> dict:
+        document = {
+            "id": "vr:rev:classify", "orgId": "o", "virtualRecordId": "vr", "rev": "rev", "stage": "classify",
+            "status": "IN_PROGRESS", "stageVersion": 1, "recordIds": ["r"], "connectorId": "c", "tier": "light",
+            "priority": "bulk", "trigger": "embed", "textDigest": "t", "blocksDigest": "b", "textChars": 1,
+            "hasTables": False, "hasImages": False, "updatedAtMs": 1, "sweepAtMs": 5,
+        }
+        return {**document, **overrides}
+
+    def test_reads_as_foreign_and_ignores_unknown_fields(self) -> None:
+        from app.modules.pipeline.models import ForeignStatus
+        from app.modules.pipeline.state import _from_document
+
+        state = _from_document(self._document(status="SPLIT"))
+
+        assert state.status == ForeignStatus("SPLIT")
+        assert state.attempt == 0
+
+    def test_a_known_status_is_unchanged(self) -> None:
+        from app.config.constants.arangodb import ProgressStatus
+        from app.modules.pipeline.state import _from_document
+
+        assert _from_document(self._document(status="COMPLETED")).status is ProgressStatus.COMPLETED
+
+
+class TestATierOrPriorityThisReleaseDoesNotKnow:
+    """A reader never raises on a value a newer writer may add; one such row never blocks the others."""
+
+    def _document(self, **overrides: object) -> dict:
+        return TestAStatusThisReleaseDoesNotKnow()._document(**overrides)
+
+    def test_an_unknown_tier_is_heavy_and_an_unknown_priority_is_bulk(self) -> None:
+        from app.modules.pipeline.models import Priority
+        from app.modules.pipeline.state import _from_document
+        from app.services.resource_governor.models import ParseTier
+
+        state = _from_document(self._document(tier="nano", priority="urgent"))
+
+        assert state.tier is ParseTier.HEAVY
+        assert state.priority is Priority.BULK
+
+    def test_known_values_are_unchanged(self) -> None:
+        from app.modules.pipeline.models import Priority
+        from app.modules.pipeline.state import _from_document
+        from app.services.resource_governor.models import ParseTier
+
+        state = _from_document(self._document(tier="light", priority="interactive"))
+
+        assert (state.tier, state.priority) == (ParseTier.LIGHT, Priority.INTERACTIVE)
+
+    def test_a_value_is_logged_once(self, caplog: pytest.LogCaptureFixture) -> None:
+        from app.modules.pipeline import models
+        from app.modules.pipeline.state import _from_document
+
+        models._REPORTED.discard(("tier", "pico"))
+        with caplog.at_level("WARNING", logger=models.__name__):
+            for _ in range(3):
+                _from_document(self._document(tier="pico"))
+
+        assert [r.getMessage() for r in caplog.records].count(
+            "Stage state with unknown tier 'pico' (written by a newer release): read as heavy"
+        ) == 1
+
+    @pytest.mark.asyncio
+    async def test_one_bad_row_does_not_stop_get_many_for_its_revision(self) -> None:
+        from app.modules.pipeline.state import GraphStageStateStore
+
+        graph = AsyncMock()
+        graph.stage_states_for_revision = AsyncMock(return_value=[
+            self._document(), self._document(id="vr:rev:entities", stage="entities", tier="nano", priority="urgent"),
+        ])
+
+        states = await GraphStageStateStore(graph).get_many("vr", "rev")
+
+        assert set(states) == {"classify", "entities"}
+
+
+class TestArangoOwedCopyWritesRetryWriteConflicts:
+    """A write-write conflict is not a fence mismatch: a copy whose due time was not written is never visited again."""
+
+    @pytest.fixture(autouse=True)
+    def _no_backoff(self, monkeypatch: pytest.MonkeyPatch) -> None:
+        monkeypatch.setattr("app.services.graph_db.arango.arango_http_provider.asyncio.sleep", AsyncMock())
+        monkeypatch.setattr("app.services.graph_db.arango.arango_http_provider.current_org_id", lambda: "org-1")
+
+    CALLS = (
+        ("settle_owed_copy", ("copy-1", "rev-a", "classify", {}), {}),
+        ("set_owed_due_time", ("copy-1", "rev-a", "classify", 5), {}),
+        ("remove_orphan_owed_markers", ("copy-1", "rev-a"), {}),
+    )
+
+    @pytest.mark.asyncio
+    @pytest.mark.parametrize(("method", "args", "kwargs"), CALLS)
+    async def test_a_conflict_is_retried_and_the_write_lands(self, method: str, args: tuple, kwargs: dict) -> None:
+        provider = _arango(side_effect=[_conflict(ARANGO_CONFLICT), _conflict(ARANGO_CONFLICT), [1]])
+        assert await getattr(provider, method)(*args, **kwargs) is True
+        assert provider.http_client.execute_aql.await_count == 3
+
+    @pytest.mark.asyncio
+    @pytest.mark.parametrize(("method", "args", "kwargs"), CALLS)
+    async def test_a_conflict_that_outlasts_the_retries_raises_for_the_caller_to_defer(self, method: str, args: tuple, kwargs: dict) -> None:
+        from app.exceptions.graph_db_exceptions import GraphLockUnavailableError
+
+        provider = _arango(side_effect=_conflict(ARANGO_CONFLICT))
+        with pytest.raises(GraphLockUnavailableError):
+            await getattr(provider, method)(*args, **kwargs)
+
+
+class TestOwedCopyFieldsAreWrittenOnlyWhereTheLiveSchemaDeclaresThem:
+    """A mixed fleet during an upgrade: the replicas share one database. While the live ``records`` schema does not declare the owed markers and the
+    reconcile token, a replica of this release writes a copy as before they existed (COMPLETED, owing nothing) and arms no token; once the schema is
+    widened, every replica writes them, an older one that started first included."""
+
+    @staticmethod
+    def _fleet() -> tuple[dict, ArangoHTTPProvider, ArangoHTTPProvider]:
+        from app.schema.arango.documents import record_schema
+
+        live = {"schema": {"rule": {"properties": {k: v for k, v in record_schema["rule"]["properties"].items()
+                                                   if k not in ("classifyOwed", "classifyOwedDueAt", "entitiesOwed", "entitiesOwedDueAt", "duplicateReconcileToken",
+                                                                "owedSince")}}}}
+        replicas = []
+        for _ in range(2):
+            provider = _arango()
+            provider.http_client.get_collection_schema = AsyncMock(side_effect=lambda _name: live["schema"])
+            replicas.append(provider)
+        return live, replicas[0], replicas[1]
+
+    @pytest.mark.asyncio
+    async def test_the_fields_wait_for_the_schema_on_every_replica_and_follow_it(self, monkeypatch: pytest.MonkeyPatch) -> None:
+        from app.schema.arango.documents import record_schema
+
+        live, first, second = self._fleet()
+        assert [await first.accepts_owed_copy_fields(), await second.accepts_owed_copy_fields()] == [False, False]
+        live["schema"] = {"rule": {"properties": record_schema["rule"]["properties"]}}      # a replica of this release widened it
+        assert await first.accepts_owed_copy_fields() is False, "a no is read again only after the recheck interval"
+        first._owed_schema_recheck_at = 0.0
+        second._owed_schema_recheck_at = 0.0
+        assert [await first.accepts_owed_copy_fields(), await second.accepts_owed_copy_fields()] == [True, True]
+        live["schema"] = {"rule": {"properties": {}}}
+        assert await first.accepts_owed_copy_fields() is True, "a yes is kept"
+
+    @pytest.mark.asyncio
+    async def test_a_copy_is_written_as_before_the_markers_while_the_schema_lacks_them(self) -> None:
+        from app.services.graph_db.interface.graph_db_provider import (
+            copy_enrichment_fields,
+        )
+
+        _live, first, _second = self._fleet()
+        twin = {"extractionStatus": "COMPLETED", "contentRev": "r1"}
+        fields = copy_enrichment_fields("COMPLETED", twin, 1, entities_owed=True, owed_markers=await first.accepts_owed_copy_fields())
+        assert fields == {"extractionStatus": "COMPLETED"}
+        assert "classifyOwed" in copy_enrichment_fields("COMPLETED", twin, 1, entities_owed=True)
+
+    @pytest.mark.asyncio
+    async def test_the_reconcile_token_is_not_written_while_the_schema_lacks_it(self) -> None:
+        _live, first, _second = self._fleet()
+        first.http_client.execute_aql = AsyncMock(return_value=[1])
+        assert await first.update_node_fields_if_match("r1", "records", {"duplicateReconcilePending": True, "duplicateReconcileToken": 2}, {"duplicateReconcilePending": None})
+        assert "duplicateReconcileToken" not in first.http_client.execute_aql.await_args.kwargs["bind_vars"]["updates"]
+
+    @pytest.mark.asyncio
+    async def test_a_schema_that_cannot_be_read_is_an_outage_not_a_narrow_schema(self) -> None:
+        """A failed read must not answer "no" (the copy would be written COMPLETED with no markers and never settled): it raises, and the
+        next call reads again."""
+        _live, first, _second = self._fleet()
+        first.http_client.get_collection_schema = AsyncMock(side_effect=ConnectionError("database down"))
+        with pytest.raises(ConnectionError):
+            await first.accepts_owed_copy_fields()
+        with pytest.raises(ConnectionError):
+            await first.accepts_owed_copy_fields()
+        assert first.http_client.get_collection_schema.await_count == 2, "a failed read is not remembered as a no"
+
+    @pytest.mark.asyncio
+    async def test_the_promotion_arms_the_primary_without_the_token_while_the_schema_lacks_it(self) -> None:
+        """``batch_update_nodes`` does not strip the token itself: the promotion leaves it out by the same answer its copies' payload was
+        built with, so the write is not refused and the copies are promoted from a payload that agrees with it."""
+        _live, first, _second = self._fleet()
+        primary = {"_key": "r1", "id": "r1", "md5Checksum": "m", "orgId": "org", "extractionStatus": "COMPLETED", "contentRev": "r1"}
+        queued = {"_key": "copy", "id": "copy", "indexingStatus": "QUEUED", "orgId": "org", "md5Checksum": "m"}
+        first.http_client.execute_aql = AsyncMock(side_effect=[[primary], [queued]])
+        first.batch_update_nodes = AsyncMock(return_value=True)
+        first._promote_queued_copies = AsyncMock(return_value=1)
+        assert await first.update_queued_duplicates_status("r1", "COMPLETED", "vr-1") == 1
+        nodes = first.batch_update_nodes.await_args.args[0]
+        assert "duplicateReconcileToken" not in nodes[0] and nodes[0]["duplicateReconcilePending"] is True
+        promoted = first._promote_queued_copies.await_args.args[0]
+        assert "classifyOwed" not in promoted[0], "the payload agrees: no owed markers either"
+
+
+class TestParkFlagOnTheStatusWrite:
+    @pytest.mark.asyncio
+    async def test_fields_without_a_reason_keep_the_flag_of_a_record_that_stays_parked(self) -> None:
+        provider = _neo4j([])
+        await provider.update_indexing_status_for_record_ids(["r1"], "AUTO_INDEX_OFF", fields={"refreshIntentId": "x"})
+        statement = _query(provider.client.execute_query)
+        assert "n.parkedWhileOff = CASE WHEN $status = 'AUTO_INDEX_OFF' THEN n.parkedWhileOff ELSE null END" in statement
+        assert "$fields.reason" not in statement
+
+    @pytest.mark.asyncio
+    async def test_fields_with_a_reason_set_or_clear_it_by_that_reason(self) -> None:
+        provider = _neo4j([])
+        await provider.update_indexing_status_for_record_ids(["r1"], "AUTO_INDEX_OFF", fields={"reason": "x"})
+        assert "$status = 'AUTO_INDEX_OFF' AND $fields.reason = " in _query(provider.client.execute_query)

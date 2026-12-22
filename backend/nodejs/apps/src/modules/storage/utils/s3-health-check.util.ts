@@ -3,6 +3,7 @@ import AmazonS3Adapter from '../providers/s3.provider';
 import { StorageError } from '../../../libs/errors/storage.errors';
 import { Document } from '../types/storage.service.types';
 import { Logger } from '../../../libs/services/logger.service';
+import { storageCause } from '../providers/vendor-failure';
 import {
   resolveS3Credentials,
   S3_PARTIAL_CREDENTIALS_MESSAGE,
@@ -44,7 +45,7 @@ const SIGNED_URL_FETCH_TIMEOUT_MS = 15_000;
 
 function formatError(error: unknown): string {
   if (error instanceof StorageError) {
-    const underlying = error.metadata?.originalError;
+    const underlying = error.vendorText;
     if (underlying) {
       return `${error.message}: ${underlying}`;
     }
@@ -120,7 +121,7 @@ export async function validateS3Capabilities(
     };
   }
 
-  logger.info('Starting S3 health check', {
+  logger.debug('Starting S3 health check', {
     bucketName,
     bucketNameLength: bucketName?.length,
     region,
@@ -155,8 +156,8 @@ export async function validateS3Capabilities(
       bucket: bucketName,
     });
   } catch (error) {
-    logger.error('S3 adapter initialization failed', {
-      error: formatError(error),
+    logger.warn('S3 adapter initialization failed', {
+      ...storageCause(error),
     });
     return {
       success: false,
@@ -185,12 +186,12 @@ export async function validateS3Capabilities(
     keysToCleanup.add(testKey);
     checks.push({ capability: 'bucketAccess', passed: true });
     checks.push({ capability: 'upload', passed: true });
-    logger.info('S3 upload check passed', { uploadedUrl });
+    logger.debug('S3 upload check passed');
   } catch (error) {
     const failedCapability = classifyUploadError(error);
-    logger.error('S3 upload check failed', {
+    logger.warn('S3 upload check failed', {
       capability: failedCapability,
-      error: formatError(error),
+      ...storageCause(error),
     });
     checks.push({
       capability: 'bucketAccess',
@@ -224,9 +225,9 @@ export async function validateS3Capabilities(
         );
       }
       checks.push({ capability: 'read', passed: true });
-      logger.info('S3 read check passed');
+      logger.debug('S3 read check passed');
     } catch (error) {
-      logger.error('S3 read check failed', { error: formatError(error) });
+      logger.warn('S3 read check failed', { ...storageCause(error) });
       checks.push({
         capability: 'read',
         passed: false,
@@ -239,10 +240,10 @@ export async function validateS3Capabilities(
       const signedUrlResult = await adapter.getSignedUrl(probeDocument);
       signedGetUrl = signedUrlResult.data;
       checks.push({ capability: 'signedUrlGet', passed: true });
-      logger.info('S3 signedUrlGet check passed');
+      logger.debug('S3 signedUrlGet check passed');
     } catch (error) {
-      logger.error('S3 signedUrlGet check failed', {
-        error: formatError(error),
+      logger.warn('S3 signedUrlGet check failed', {
+        ...storageCause(error),
       });
       checks.push({
         capability: 'signedUrlGet',
@@ -262,8 +263,11 @@ export async function validateS3Capabilities(
             signal: controller.signal,
           });
           if (!response.ok) {
-            throw new Error(
-              `Signed URL returned HTTP ${response.status}. This usually indicates a region mismatch — the configured region '${region}' may not match the bucket's actual region`,
+            throw Object.assign(
+              new Error(
+                `Signed URL returned HTTP ${response.status}. This usually indicates a region mismatch — the configured region '${region}' may not match the bucket's actual region`,
+              ),
+              { statusCode: response.status },
             );
           }
           const body = await response.text();
@@ -276,10 +280,10 @@ export async function validateS3Capabilities(
           clearTimeout(timeout);
         }
         checks.push({ capability: 'getContent', passed: true });
-        logger.info('S3 getContent check passed');
+        logger.debug('S3 getContent check passed');
       } catch (error) {
-        logger.error('S3 getContent check failed', {
-          error: formatError(error),
+        logger.warn('S3 getContent check failed', {
+          ...storageCause(error),
         });
         checks.push({
           capability: 'getContent',
@@ -317,9 +321,9 @@ export async function validateS3Capabilities(
   try {
     await adapter.generatePresignedUrlForDirectUpload(directUploadKey);
     checks.push({ capability: 'signedUrlPut', passed: true });
-    logger.info('S3 signedUrlPut check passed');
+    logger.debug('S3 signedUrlPut check passed');
   } catch (error) {
-    logger.error('S3 signedUrlPut check failed', { error: formatError(error) });
+    logger.warn('S3 signedUrlPut check failed', { ...storageCause(error) });
     checks.push({
       capability: 'signedUrlPut',
       passed: false,
@@ -336,6 +340,9 @@ export async function validateS3Capabilities(
   }
 
   const success = checks.every((check) => check.passed);
-  logger.info('S3 health check completed', { success, checks });
+  logger.info('S3 health check completed', {
+    success,
+    checks: checks.map(({ capability, passed }) => ({ capability, passed })),
+  });
   return { success, checks };
 }

@@ -31,10 +31,14 @@ from app.services.record_content import (
     RecordAccessDeniedError,
     RecordContentError,
     RecordContentResolver,
+    RecordContentUnavailableError,
     RecordNotFoundError,
     RecordTooLargeError,
     ResolvedRecordContent,
 )
+from app.utils.error_class import is_stamped, log_failure
+from app.utils.http_client_events import aiohttp_tracing
+from app.utils.record_access import knowledge_user_id_of
 
 logger = logging.getLogger(__name__)
 _audit_logger = logging.getLogger("pipeshub.attachment_audit")
@@ -153,7 +157,7 @@ async def resolve_attachments(
         return bundle
 
     org_id = state.get("org_id")
-    user_id = state.get("user_id")
+    user_id = knowledge_user_id_of(state)
     config_service = state.get("config_service")
     graph_provider = state.get("graph_provider")
     conversation_id = state.get("conversation_id")
@@ -198,7 +202,11 @@ async def resolve_attachments(
         ))
         return bundle
 
-    actor = Actor(org_id=org_id, user_id=user_id)
+    actor = Actor(
+        org_id=org_id, user_id=user_id,
+        run_id=state.get("run_id"), acl_version=state.get("acl_version"),
+        conversation_id=state.get("conversation_id"),
+    )
     # Knowledge records are read as the run's user; the chat's artifacts as their owner.
     artifact_actor = artifact_owner(state)
 
@@ -240,13 +248,18 @@ async def resolve_attachments(
                 return AttachmentFailure(ref=ref, error=str(exc), error_type="RecordAccessDeniedError")
             except RecordTooLargeError as exc:
                 return AttachmentFailure(ref=ref, error=str(exc), error_type="RecordTooLargeError")
+            except RecordContentUnavailableError as exc:
+                # db.query.failed stamps what it logged; a failure before any statement (no pooled connection) has no line yet.
+                if not is_stamped(exc.__cause__):
+                    log_failure(logger, "attachment.resolve.failed", exc, ref=ref, include_error_text=False)
+                return AttachmentFailure(ref=ref, error=str(exc), error_type="RecordContentError")
             except RecordContentError as exc:
                 return AttachmentFailure(ref=ref, error=str(exc), error_type="RecordContentError")
             except Exception as exc:
                 logger.exception("Unexpected error resolving attachment ref=%r", ref)
                 return AttachmentFailure(ref=ref, error=f"Unexpected error: {exc}", error_type=type(exc).__name__)
 
-    async with aiohttp.ClientSession() as session:
+    async with aiohttp.ClientSession(**aiohttp_tracing("record_content")) as session:
         results = await asyncio.gather(
             *(_resolve_one(r, session) for r in unique_refs),
             return_exceptions=False,

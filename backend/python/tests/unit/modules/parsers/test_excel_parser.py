@@ -1,12 +1,12 @@
 """Unit tests for pure functions in app.modules.parsers.excel.excel_parser."""
 
+import logging
 from datetime import datetime, time
 from unittest.mock import AsyncMock, MagicMock, patch
 
 import pytest
 
 from app.exceptions.indexing_exceptions import DocumentProcessingError
-
 from app.modules.parsers.excel.excel_parser import (
     BUILTIN_DATE_FORMATS,
     COMMON_FORMAT_WHITELIST,
@@ -16,6 +16,8 @@ from app.modules.parsers.excel.excel_parser import (
     _strip_leading_zeros,
     format_excel_datetime,
 )
+from tests.support.log_capture import failure_line
+from tests.support.table_model import keyed_answer
 
 
 # ---------------------------------------------------------------------------
@@ -600,6 +602,7 @@ class TestProcessCell:
 
     def _make_mock_cell(self, value, data_type="s", number_format="General"):
         from unittest.mock import MagicMock, PropertyMock
+
         from openpyxl.cell.cell import Cell
 
         cell = MagicMock(spec=Cell)
@@ -730,6 +733,7 @@ class TestFindTables:
     async def test_single_table_detected(self):
         """Single contiguous data region is detected as one table."""
         from unittest.mock import AsyncMock, patch
+
         from app.modules.parsers.excel.prompt_template import ExcelHeaderDetection
 
         ep = _make_excel_parser()
@@ -759,6 +763,25 @@ class TestFindTables:
             assert tables[0]["headers"] == ["Name", "Age"]
 
     @pytest.mark.asyncio
+    async def test_repeated_headers_keep_every_value_with_the_model(self) -> None:
+        """Two columns called Name: each row keeps both values, as the plain path names them (Name, Name_2)."""
+        from unittest.mock import AsyncMock, patch
+
+        from app.modules.parsers.excel.prompt_template import ExcelHeaderDetection
+
+        ep = _make_excel_parser()
+        sheet = self._make_mock_sheet([["Name", "Name", "Total"], ["a", "b", 1], ["c", "d", 2]])
+        detection = ExcelHeaderDetection(has_headers=True, num_header_rows=1, confidence="high", reasoning="row 1")
+
+        with patch.object(ep, "detect_excel_headers_with_llm", new_callable=AsyncMock, return_value=detection):
+            [table] = await ep.find_tables(sheet, AsyncMock())
+
+        assert table["headers"] == ["Name", "Name_2", "Total"]
+        assert [{c["header"]: c["value"] for c in row} for row in table["data"]] == [
+            {"Name": "a", "Name_2": "b", "Total": 1}, {"Name": "c", "Name_2": "d", "Total": 2},
+        ]
+
+    @pytest.mark.asyncio
     async def test_empty_sheet_no_tables(self):
         """Empty sheet produces no tables."""
         from unittest.mock import AsyncMock
@@ -784,6 +807,7 @@ class TestDetectExcelHeadersWithLlm:
     async def test_headers_detected_success(self):
         """LLM detects headers successfully."""
         from unittest.mock import AsyncMock, patch
+
         from app.modules.parsers.excel.prompt_template import ExcelHeaderDetection
 
         ep = _make_excel_parser()
@@ -852,6 +876,7 @@ class TestDetectExcelHeadersWithLlm:
     async def test_negative_num_header_rows_corrected(self):
         """Negative num_header_rows is corrected to 0."""
         from unittest.mock import AsyncMock, patch
+
         from app.modules.parsers.excel.prompt_template import ExcelHeaderDetection
 
         ep = _make_excel_parser()
@@ -875,6 +900,7 @@ class TestDetectExcelHeadersWithLlm:
     async def test_has_headers_true_zero_rows_corrected(self):
         """has_headers=True but num_header_rows=0 corrected to 1."""
         from unittest.mock import AsyncMock, patch
+
         from app.modules.parsers.excel.prompt_template import ExcelHeaderDetection
 
         ep = _make_excel_parser()
@@ -898,6 +924,7 @@ class TestDetectExcelHeadersWithLlm:
     async def test_has_headers_false_nonzero_rows_corrected(self):
         """has_headers=False but num_header_rows > 0 corrected to 0."""
         from unittest.mock import AsyncMock, patch
+
         from app.modules.parsers.excel.prompt_template import ExcelHeaderDetection
 
         ep = _make_excel_parser()
@@ -1102,6 +1129,7 @@ class TestProcessCellDeep:
 
     def _make_mock_cell(self, value, data_type="s", number_format="General"):
         from unittest.mock import MagicMock
+
         from openpyxl.cell.cell import Cell
 
         cell = MagicMock(spec=Cell)
@@ -1158,6 +1186,7 @@ class TestProcessCellDeep:
         """Cell style metadata is correctly captured."""
         ep = _make_excel_parser()
         from unittest.mock import MagicMock
+
         from openpyxl.cell.cell import Cell
 
         cell = MagicMock(spec=Cell)
@@ -1333,6 +1362,7 @@ class TestExcelProcessTableWithHeaderInfo:
     async def test_single_row_header_scenario(self):
         """Single-row header detection: first row used as headers, data starts from row 2."""
         from unittest.mock import AsyncMock, patch
+
         from app.modules.parsers.excel.prompt_template import ExcelHeaderDetection
 
         ep = _make_excel_parser()
@@ -1360,6 +1390,7 @@ class TestExcelProcessTableWithHeaderInfo:
     async def test_multi_row_header_scenario(self):
         """Multi-row header: first N rows concatenated, data starts after."""
         from unittest.mock import AsyncMock, patch
+
         from app.modules.parsers.excel.prompt_template import ExcelHeaderDetection
 
         ep = _make_excel_parser()
@@ -1389,6 +1420,7 @@ class TestExcelProcessTableWithHeaderInfo:
     async def test_no_headers_scenario(self):
         """No headers: LLM generates headers, all rows are data."""
         from unittest.mock import AsyncMock, patch
+
         from app.modules.parsers.excel.prompt_template import ExcelHeaderDetection
 
         ep = _make_excel_parser()
@@ -1496,17 +1528,17 @@ class TestExcelGetRowsText:
     @pytest.mark.asyncio
     async def test_success(self):
         """Rows are converted to natural language text."""
-        from unittest.mock import AsyncMock, MagicMock, patch
+        from unittest.mock import AsyncMock, patch
 
         ep = _make_excel_parser()
         ep.llm = AsyncMock()
 
-        mock_response = MagicMock()
-        mock_response.descriptions = ["Alice is 30.", "Bob is 25."]
+        async def answer(_llm, messages, *_a, **_k) -> object:
+            return keyed_answer(messages, ["Alice is 30.", "Bob is 25."])
 
         with patch(
-            "app.modules.parsers.excel.excel_parser.invoke_with_row_descriptions_and_reflection",
-            new_callable=AsyncMock, return_value=mock_response,
+            "app.utils.table_enrichment.invoke_with_structured_output_and_reflection",
+            side_effect=answer,
         ):
             rows = [
                 [{"header": "Name", "value": "Alice", "row": 2, "data_type": "s"},
@@ -1527,7 +1559,7 @@ class TestExcelGetRowsText:
         ep.llm = AsyncMock()
 
         with patch(
-            "app.modules.parsers.excel.excel_parser.invoke_with_row_descriptions_and_reflection",
+            "app.utils.table_enrichment.invoke_with_structured_output_and_reflection",
             new_callable=AsyncMock, return_value=None,
         ):
             rows = [
@@ -1672,6 +1704,7 @@ class TestFindTablesDeep:
     async def test_two_tables_separated_by_empty_rows(self):
         """Two data regions separated by empty row(s) detected as separate tables."""
         from unittest.mock import AsyncMock, patch
+
         from app.modules.parsers.excel.prompt_template import ExcelHeaderDetection
 
         ep = _make_excel_parser()
@@ -1734,14 +1767,22 @@ class TestProcessSheetWithSummariesDeep:
         with patch.object(ep, "get_tables_in_sheet", new_callable=AsyncMock, return_value=[table]):
             with patch.object(ep, "get_table_summary", new_callable=AsyncMock, return_value="Summary"):
                 with patch.dict("os.environ", {"MAX_TABLE_ROWS_FOR_LLM": "2"}):
+                    import logging
+
+                    from app.utils.indexing_metrics import track_indexing_enrichment
+
                     mock_llm = AsyncMock()
                     cumulative = [0]
-                    result = await ep.process_sheet_with_summaries(
-                        mock_llm, "Sheet1", cumulative
-                    )
+                    with track_indexing_enrichment(logging.getLogger("t")) as counters:
+                        result = await ep.process_sheet_with_summaries(
+                            mock_llm, "Sheet1", cumulative
+                        )
                     # 5 rows should be processed
                     assert cumulative[0] == 5
                     assert len(result["tables"][0]["rows"]) == 5
+                    # The cutoff is configuration: counted on its own, not as degraded rows
+                    assert counters.rows_over_row_budget == 5
+                    assert counters.degraded_rows == 0
                     # Should NOT have called get_rows_text since threshold exceeded
 
     @pytest.mark.asyncio
@@ -1770,7 +1811,7 @@ class TestProcessSheetWithSummariesDeep:
 
         get_rows_text_calls = []
 
-        async def mock_get_rows_text(rows, summary):
+        async def mock_get_rows_text(rows, summary, **_kwargs):
             get_rows_text_calls.append(len(rows))
             return [f"text {i}" for i in range(len(rows))]
 
@@ -1902,6 +1943,7 @@ class TestDetectMergedCells:
     async def test_find_tables_with_merged_cells(self):
         """Merged cell ranges are available to find_tables."""
         from unittest.mock import AsyncMock, patch
+
         from app.modules.parsers.excel.prompt_template import ExcelHeaderDetection
 
         ep = _make_excel_parser()
@@ -2156,20 +2198,23 @@ class TestGenerateExcelHeadersWithLlm:
         assert result == ["Column_1", "Column_2"]
 
     @pytest.mark.asyncio
-    async def test_exception_fallback(self):
-        """Exception in header generation falls back to generic headers."""
+    async def test_exception_fallback(self, caplog):
+        """Exception in header generation falls back to generic headers, logged without the model's error text."""
         ep = _make_excel_parser()
+        ep.logger = logging.getLogger("excel-header-test")
 
         with patch(
             "app.modules.parsers.excel.excel_parser.invoke_with_structured_output_and_reflection",
             new_callable=AsyncMock,
-            side_effect=RuntimeError("LLM error"),
-        ):
+            side_effect=RuntimeError("LLM error echoing the cell SECRETCELL"),
+        ), caplog.at_level(logging.WARNING, logger="excel-header-test"):
             result = await ep.generate_excel_headers_with_llm(
                 [(0, ["x"], 0)], 1, AsyncMock()
             )
 
         assert result == ["Column_1"]
+        line = failure_line(caplog.records, "excel.header_generation_failed", "internal", logging.ERROR, "SECRETCELL")
+        assert line["fallback"] == "generic_headers"
 
 
 # ---------------------------------------------------------------------------
@@ -2562,13 +2607,12 @@ class TestGetRowsText:
             [{"header": "Name", "value": "Alice"}, {"header": "Age", "value": 30}],
         ]
 
-        mock_response = MagicMock()
-        mock_response.descriptions = ["Alice is a 30-year-old person"]
+        async def answer(_llm, messages, *_a, **_k) -> object:
+            return keyed_answer(messages, ["Alice is a 30-year-old person"])
 
         with patch(
-            "app.modules.parsers.excel.excel_parser.invoke_with_row_descriptions_and_reflection",
-            new_callable=AsyncMock,
-            return_value=mock_response,
+            "app.utils.table_enrichment.invoke_with_structured_output_and_reflection",
+            side_effect=answer,
         ):
             result = await ep.get_rows_text(rows, "Table about people")
 
@@ -2586,7 +2630,7 @@ class TestGetRowsText:
         ]
 
         with patch(
-            "app.modules.parsers.excel.excel_parser.invoke_with_row_descriptions_and_reflection",
+            "app.utils.table_enrichment.invoke_with_structured_output_and_reflection",
             new_callable=AsyncMock,
             return_value=None,
         ):
@@ -2825,11 +2869,9 @@ class TestProcessSheetFormulaCells:
         formula_cell.fill = MagicMock(start_color=None)
         formula_cell.alignment = MagicMock(horizontal=None, vertical=None)
 
-        def iter_rows(min_row=1, max_row=None):
-            if min_row == 1 and max_row == 1:
-                yield [header_cell]
-            else:
-                yield [formula_cell]
+        def iter_rows():
+            yield [header_cell]
+            yield [formula_cell]
 
         sheet.iter_rows = iter_rows
 
@@ -2935,7 +2977,7 @@ class TestGetRowsTextExceptionHandler:
 
         # Pass rows that cause an error in processing (e.g., cell without 'header' key)
         with patch(
-            "app.modules.parsers.excel.excel_parser.format_rows_with_index",
+            "app.utils.table_enrichment.format_rows_with_keys",
             side_effect=RuntimeError("format error"),
         ):
             with pytest.raises(RuntimeError, match="format error"):

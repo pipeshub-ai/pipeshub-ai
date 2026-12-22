@@ -2,7 +2,7 @@ import 'reflect-metadata'
 import { expect } from 'chai'
 import sinon from 'sinon'
 import axios from 'axios'
-import { createSkillsRouter } from '../../../../src/modules/skills/routes/skills.routes'
+import { createSkillsRouter, skillTransferSchema } from '../../../../src/modules/skills/routes/skills.routes'
 
 // ---------------------------------------------------------------------------
 // Shared helpers (mirrors mcp_servers.routes.test.ts's pattern for this
@@ -24,6 +24,7 @@ function makeContainer(overrides: Record<string, any> = {}) {
       if (key === 'AuthMiddleware') return mockAuthMiddleware
       return undefined
     }),
+    isBound: () => false,
   }
   return { container, mockAuthMiddleware, mockAppConfig }
 }
@@ -46,8 +47,8 @@ function findRoute(router: any, path: string, method: string) {
 
 const READ_ROUTES: Array<[string, string]> = [
   ['get', '/'],
-  ['get', '/categories'],
-  ['get', '/search'],
+  ['get', '/_categories'],
+  ['get', '/_search'],
   ['get', '/candidates/pending'],
   ['get', '/:name'],
   ['get', '/:name/export'],
@@ -64,15 +65,22 @@ const WRITE_ROUTES: Array<[string, string]> = [
   ['post', '/import/url/preview'],
   ['post', '/import/upload/preview'],
   ['post', '/import/finalize'],
+  ['post', '/import/npm/save'],
+  ['post', '/import/url/save'],
+  ['post', '/import/upload/save'],
   ['post', '/'],
+  ['post', '/with-files'],
+  ['post', '/_transfer'],
   ['put', '/:name'],
   ['patch', '/:name/body'],
+  ['post', '/:name/rename'],
   ['post', '/:name/deprecate'],
   ['post', '/:name/disable'],
   ['post', '/:name/enable'],
   ['delete', '/:name'],
   ['post', '/:name/rollback'],
   ['put', '/:name/resource'],
+  ['put', '/:name/resource/file'],
   ['delete', '/:name/resource'],
 ]
 
@@ -88,6 +96,28 @@ describe('skills/routes/skills.routes', () => {
         const route = findRoute(router, path, method)
         expect(route, `${method.toUpperCase()} ${path} should be registered`).to.exist
       }
+    })
+
+    it('serves no admin review of imported skills: an import is trusted once the content scanner passes it', () => {
+      const { container } = makeContainer()
+      const router = createSkillsRouter(container)
+      expect(findRoute(router, '/reviews/pending', 'get')).to.equal(undefined)
+      expect(findRoute(router, '/:name/review', 'post')).to.equal(undefined)
+    })
+
+    it('serves no admin listing of members\' skills: a skill is reached only through a share', () => {
+      const { container } = makeContainer()
+      const router = createSkillsRouter(container)
+      expect(findRoute(router, '/admin/skills', 'get')).to.equal(undefined)
+      expect(findRoute(router, '/commands/share-targets', 'get')).to.equal(undefined)
+    })
+
+    it('checks a skill transfer body: two user ids and nothing else', () => {
+      const parse = (body: unknown) => skillTransferSchema.safeParse({ body }).success
+      expect(parse({ fromUserId: 'u1', toUserId: 'u2' })).to.equal(true)
+      expect(parse({ fromUserId: 'u1' })).to.equal(false)
+      expect(parse({ fromUserId: '', toUserId: 'u2' })).to.equal(false)
+      expect(parse({ fromUserId: 'u1', toUserId: 'u2', scope: 'org' })).to.equal(false)
     })
 
     it('every route should have authenticate + scope-check + handler middleware', () => {
@@ -231,6 +261,47 @@ describe('skills/routes/skills.routes', () => {
         'POST /import/upload/preview should be authenticate, requireScopes, limiter, multer, handler',
       )
       expect(upload!.handlers[2].handle).to.equal(npm!.handlers[2].handle)
+    })
+
+    it('save routes are limited like the import previews', () => {
+      const { container } = makeContainer()
+      const router = createSkillsRouter(container)
+      const limiter = findRoute(router, '/import/npm/preview', 'post')!.handlers[2].handle
+
+      for (const [method, path, length] of [
+        ['post', '/import/npm/save', 4],
+        ['post', '/import/url/save', 4],
+        ['post', '/import/upload/save', 5],
+      ] as const) {
+        const route = findRoute(router, path, method)
+        expect(route, `${method.toUpperCase()} ${path} should be registered`).to.exist
+        expect(route!.handlers.length).to.equal(length, `${method.toUpperCase()} ${path} handler count`)
+        expect(route!.handlers[2].handle, `${method.toUpperCase()} ${path} limiter before multer`).to.equal(limiter)
+      }
+    })
+
+    it('the skill file upload has a limiter of its own, before multer', () => {
+      const { container } = makeContainer()
+      const router = createSkillsRouter(container)
+      const importLimiter = findRoute(router, '/import/npm/preview', 'post')!.handlers[2].handle
+      const route = findRoute(router, '/:name/resource/file', 'put')
+      expect(route).to.exist
+      expect(route!.handlers.length).to.equal(5)
+      expect(route!.handlers[2].handle).to.be.a('function')
+      expect(route!.handlers[2].handle).to.not.equal(importLimiter)
+    })
+
+    it('a new skill with files takes a limiter of its own, before multer', () => {
+      const { container } = makeContainer()
+      const router = createSkillsRouter(container)
+      const fileLimiter = findRoute(router, '/:name/resource/file', 'put')!.handlers[2].handle
+      const importLimiter = findRoute(router, '/import/npm/preview', 'post')!.handlers[2].handle
+      const route = findRoute(router, '/with-files', 'post')
+      expect(route).to.exist
+      expect(route!.handlers.length).to.equal(5)
+      expect(route!.handlers[2].handle).to.be.a('function')
+      expect(route!.handlers[2].handle).to.not.equal(fileLimiter)
+      expect(route!.handlers[2].handle).to.not.equal(importLimiter)
     })
   })
 })

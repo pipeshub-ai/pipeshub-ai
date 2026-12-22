@@ -32,10 +32,11 @@ from app.models.entities import (
     PullRequestRecord,
     TicketRecord,
 )
+from app.schema.node_validator import SchemaValidationError
 from app.utils.time_conversion import get_epoch_timestamp_in_ms
 
 if TYPE_CHECKING:
-    from collections.abc import Callable
+    from collections.abc import Callable, Collection
     from logging import Logger
 
     from app.models.entities import Record, User
@@ -48,6 +49,14 @@ MAX_LINKED_PEOPLE = 100
 # members, so the edge cap alone does not bound the work.
 MAX_PERSON_LOOKUPS = 200
 
+# Roles a record names one person in. The first link in each is kept (a typed field's before the base record's
+# SourcePerson), so a record never holds two people in one; the record query reads someone else in one of these
+# roles as ruling a person out (``record_fields.SINGLE_PERSON_ROLES``).
+SINGLE_PERSON_EDGES: frozenset[EntityRelations] = frozenset({
+    EntityRelations.REPORTED_BY, EntityRelations.CREATED_BY, EntityRelations.AUTHORED_BY,
+    EntityRelations.LAST_MODIFIED_BY, EntityRelations.LEAD_BY,
+})
+
 # Edge types added with this module. During a rolling deploy an older pod can
 # restore an ArangoDB schema whose edge-type enum lacks them; these edges are
 # derived data that a later sync or the backfill repairs, so a rejected write
@@ -55,8 +64,10 @@ MAX_PERSON_LOOKUPS = 200
 _NEW_EDGE_TYPES = frozenset({
     EntityRelations.AUTHORED_BY.value, EntityRelations.ADDRESSED_TO.value,
     EntityRelations.REVIEWED_BY.value, EntityRelations.OWNED_BY.value,
-    EntityRelations.LAST_MODIFIED_BY.value,
+    EntityRelations.LAST_MODIFIED_BY.value, EntityRelations.SHARED_WITH.value,
 })
+
+_ARANGO_SCHEMA_VIOLATION = 1620
 
 # Roles in which someone who is not a member still gets a person node.
 _PERSON_NODE_ROLES = frozenset(EntityRelations) - {EntityRelations.ADDRESSED_TO}
@@ -81,7 +92,7 @@ class PersonLink:
 
 class PeopleStore(Protocol):
     async def get_users_by_emails(
-        self, emails: list[str], *, raise_on_error: bool = False, org_id: str | None = None,
+        self, emails: list[str], *, raise_on_error: bool = False, org_id: str,
     ) -> dict[str, User]: ...
     async def get_user_by_source_id(
         self, source_user_id: str, connector_id: str, *, raise_on_error: bool = False,
@@ -92,10 +103,10 @@ class PeopleStore(Protocol):
     async def get_person_by_source_key(self, source_key: str, org_id: str) -> Person | None: ...
     async def upsert_person_by_email(self, person: Person, *, raise_on_error: bool = False) -> str | None: ...
     async def upsert_person_by_source_key(self, person: Person, *, raise_on_error: bool = False) -> str | None: ...
-    async def delete_edges_between_collections(
-        self, from_id: str, from_collection: str, edge_collection: str, to_collection: str,
+    async def replace_record_entity_relations(
+        self, record_id: str, to_collections: list[str], origin: str, edges: list[dict],
+        *, keep_edge_types: Collection[str] = (),
     ) -> None: ...
-    async def batch_create_entity_relations(self, edges: list[dict]) -> None: ...
     def is_transient_error(self, error: BaseException) -> bool: ...
 
 
@@ -205,12 +216,22 @@ def _source_people_links(record: Record) -> list[PersonLink]:
         (EntityRelations.LAST_MODIFIED_BY, record.last_modified_by, updated),
         *((EntityRelations.OWNED_BY, owner, updated) for owner in record.owners),
     ]
-    return [
+    links = [
         PersonLink(role, email=person.email, source_id=person.source_id,
                    source_timestamp=timestamp, display_name=person.display_name)
         for role, person, timestamp in named
         if person is not None and person.identifiable
     ]
+    # Last, so the cap on a record's edges drops them before anyone it names by role.
+    owned = {_PersonResolver.identity(link) for link in links if link.edge_type is EntityRelations.OWNED_BY}
+    links.extend(
+        PersonLink(EntityRelations.SHARED_WITH, email=person.email, source_id=person.source_id,
+                   source_timestamp=updated, display_name=person.display_name)
+        for person in record.shared_with or []
+        if person.identifiable
+        and _PersonResolver.identity(PersonLink(EntityRelations.SHARED_WITH, person.email, person.source_id)) not in owned
+    )
+    return links
 
 
 def person_links(record: Record) -> list[PersonLink]:
@@ -290,10 +311,12 @@ class _PersonResolver:
         source_key = f"{self._record.connector_id}:{source_id}" if source_id else None
         # Read first: an upsert of a node that exists still takes its write lock
         # inside the sync transaction, so popular outsiders would serialise syncs.
-        # A failed read raises, as for members.
+        # A failed read raises, as for members. By email first: the node an
+        # upsert by email wrote may carry no source key, and one written under
+        # the source key alone would otherwise shadow it.
         existing = (
-            source_key and await self._store.get_person_by_source_key(source_key, org_id)
-        ) or (email and await self._store.get_person_by_email(email, org_id, raise_on_error=True))
+            email and await self._store.get_person_by_email(email, org_id, raise_on_error=True)
+        ) or (source_key and await self._store.get_person_by_source_key(source_key, org_id))
         if existing:
             return CollectionNames.PEOPLE.value, existing.id
         person = Person(email=email or None, source_key=source_key, org_id=org_id, full_name=link.display_name)
@@ -311,6 +334,11 @@ class _PersonResolver:
             self.failed += 1
             return None
         return (CollectionNames.PEOPLE.value, key) if key else None
+
+
+def _rejects_edge_type(exc: Exception) -> bool:
+    """The store refused the edges by schema, as an older pod's edge-type enum does during a rolling deploy."""
+    return isinstance(exc, SchemaValidationError) or getattr(exc, "error_num", None) == _ARANGO_SCHEMA_VIOLATION or "schema" in str(exc).lower()
 
 
 def is_programming_error(exc: Exception) -> bool:
@@ -347,7 +375,12 @@ async def link_record_people(
     # would delete that record's person edges.
     if record.is_placeholder:
         return 0
-    links = person_links(record)
+    # None means the connector did not read the shares this time: keep the stored ones, as for any role
+    # the connector could not tell.
+    keep = list(dict.fromkeys([
+        *record.people_unknown, *([EntityRelations.SHARED_WITH.value] if record.shared_with is None else []),
+    ]))
+    links = [link for link in person_links(record) if link.edge_type.value not in keep]
     if not links and not may_have_edges and not isinstance(record, LINKED_RECORD_TYPES):
         return 0
     propagate = must_propagate or (lambda _exc: False)
@@ -355,6 +388,8 @@ async def link_record_people(
     if links:
         await resolver.prefetch(links)
     seen: set[tuple[str, str, str]] = set()
+    held: set[EntityRelations] = set()
+    second_in_one_person_role = 0
     edges: list[dict] = []
     now = get_epoch_timestamp_in_ms()
     for link in links:
@@ -369,6 +404,11 @@ async def link_record_people(
         target = await resolver.resolve(link)
         if target is None or (*target, link.edge_type.value) in seen:
             continue
+        if link.edge_type in SINGLE_PERSON_EDGES:
+            if link.edge_type in held:
+                second_in_one_person_role += 1
+                continue
+            held.add(link.edge_type)
         seen.add((*target, link.edge_type.value))
         edge = {
             "_from": f"{CollectionNames.RECORDS.value}/{record.id}",
@@ -383,29 +423,35 @@ async def link_record_people(
             edge["sourceTimestamp"] = link.source_timestamp
         edges.append(edge)
 
-    # After the reads: where a store commits each statement, a failed read must leave the old edges.
-    for target in (CollectionNames.USERS.value, CollectionNames.PEOPLE.value):
-        try:
-            await store.delete_edges_between_collections(
-                record.id, CollectionNames.RECORDS.value, CollectionNames.ENTITY_RELATIONS.value, target,
-            )
-        except Exception as exc:  # stale edges are rewritten below
-            if propagate(exc) or is_programming_error(exc) or store.is_transient_error(exc) is True:
-                raise
-            logger.warning("Could not clear %s edges of record %s: %s", target, record.id, exc)
-
+    if second_in_one_person_role:
+        logger.info("Record %s names %d more people in a one-person role; linked the first",
+                    record.id, second_in_one_person_role)
     if resolver.failed:
         logger.warning("Record %s: %d people could not be written", record.id, resolver.failed)
-    established = [e for e in edges if e["edgeType"] not in _NEW_EDGE_TYPES]
-    added = [e for e in edges if e["edgeType"] in _NEW_EDGE_TYPES]
-    if established:
-        await store.batch_create_entity_relations(established)
-    if added:
-        try:
-            await store.batch_create_entity_relations(added)
-        except Exception as exc:  # see _NEW_EDGE_TYPES
-            if propagate(exc) or is_programming_error(exc):
-                raise
-            logger.warning("Record %s: %d person edges not written: %s", record.id, len(added), type(exc).__name__)
-            return len(established)
+    collections = [CollectionNames.USERS.value, CollectionNames.PEOPLE.value]
+    origin = EntityOrigin.INFERRED.value
+    # After the reads, and one replace: where a store commits each statement, a
+    # failed read or write must leave the old edges.
+    try:
+        await store.replace_record_entity_relations(
+            record.id, collections, origin, edges, keep_edge_types=keep,
+        )
+    except Exception as exc:  # see _NEW_EDGE_TYPES
+        established = [e for e in edges if e["edgeType"] not in _NEW_EDGE_TYPES]
+        if (
+            len(established) == len(edges)
+            or propagate(exc) or is_programming_error(exc) or store.is_transient_error(exc) is True
+            or not _rejects_edge_type(exc)  # the retry drops the new types' links, so only a rejection of them may
+        ):
+            raise
+        logger.warning(
+            "Record %s: %d person edges not written: %s", record.id, len(edges) - len(established), type(exc).__name__,
+        )
+        # An empty replace would clear the links this failure is meant to keep.
+        if not established:
+            return 0
+        await store.replace_record_entity_relations(
+            record.id, collections, origin, established, keep_edge_types=keep,
+        )
+        return len(established)
     return len(edges)

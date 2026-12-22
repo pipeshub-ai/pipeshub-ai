@@ -9,9 +9,13 @@ import { MaterialIcon } from '@/app/components/ui/MaterialIcon';
 import { ConnectorIcon } from '@/app/components/ui';
 import { WorkspaceRightPanel } from '@/app/(main)/workspace/components/workspace-right-panel';
 import { useToastStore } from '@/lib/store/toast-store';
+import { StoredSettingsBanner } from '@/app/components/stored-settings-banner';
+import { claimStoredSettingsError, type StoredSettingsErrorKind } from '@/lib/api/stored-settings-error';
+import { toastApiFailure } from '@/lib/api';
 import {
   useFeatureFlagsStore,
   selectActionsEnabled,
+  selectFeatureFlagsKnown,
   selectFeatureFlagsLoaded,
 } from '@/lib/store/feature-flags-store';
 import { primaryHttpDocumentationUrl } from '@/app/(main)/agents/agent-builder/components/toolset-agent-auth-helpers';
@@ -79,6 +83,8 @@ function PersonalActionsPageContent() {
   const addToast = useToastStore((s) => s.addToast);
   const actionsEnabled = useFeatureFlagsStore(selectActionsEnabled);
   const flagsLoaded = useFeatureFlagsStore(selectFeatureFlagsLoaded);
+  // A failed read's stand-in never redirects: only an answer that says it is off (UIADOPT1-FU-1).
+  const flagsKnown = useFeatureFlagsStore(selectFeatureFlagsKnown);
   const toolsetTypeParam = searchParams.get('toolsetType');
   const instanceTabParam = searchParams.get('instanceTab');
   const instanceFilterTab = useMemo((): ActionInstanceAuthTab => {
@@ -104,6 +110,8 @@ function PersonalActionsPageContent() {
   const [searchQuery, setSearchQuery] = useState('');
   const [debouncedCatalogSearch, setDebouncedCatalogSearch] = useState('');
   const [isLoading, setIsLoading] = useState(true);
+  // As on the team page: actions that cannot be read are one note, not a toast over "no actions match".
+  const [storedSettingsError, setStoredSettingsError] = useState<StoredSettingsErrorKind | null>(null);
   const [configureToolset, setConfigureToolset] = useState<BuilderSidebarToolset | null>(null);
   /** Adding a personal action of this type. */
   const [setupRow, setSetupRow] = useState<RegistryToolsetRow | null>(null);
@@ -116,6 +124,7 @@ function PersonalActionsPageContent() {
     typeListPage,
     setTypeListPage,
     typeListInstances,
+    typeListStoredSettingsError,
     typeListPagination,
     typeListFilterCounts,
     typeListLoading,
@@ -192,18 +201,22 @@ function PersonalActionsPageContent() {
       setMyToolsets(myRes);
       if (filterCounts) setCatalogTabCounts(filterCounts);
       else setCatalogTabCounts(null);
-    } catch {
-      addToast({ variant: 'error', title: t('workspace.actions.loadError') });
+      setStoredSettingsError(null);
+    } catch (error: unknown) {
+      const kind = claimStoredSettingsError(error);
+      setStoredSettingsError(kind);
+      if (kind) setMyToolsets([]);
+      else toastApiFailure(error, t('workspace.actions.loadError'));
     } finally {
       setIsLoading(false);
     }
   }, [addToast, t, catalogTab, debouncedCatalogSearch]);
 
   useEffect(() => {
-    if (flagsLoaded && !actionsEnabled) {
+    if (flagsKnown && !actionsEnabled) {
       router.replace('/workspace/general');
     }
-  }, [flagsLoaded, actionsEnabled, router]);
+  }, [flagsKnown, actionsEnabled, router]);
 
   useEffect(() => {
     if (toolsetTypeParam || (flagsLoaded && !actionsEnabled)) return;
@@ -417,6 +430,7 @@ function PersonalActionsPageContent() {
           scope="personal"
           registryRow={typeRegistryRow}
           instances={typeListInstances}
+          storedSettingsError={typeListStoredSettingsError}
           isLoading={typeListLoading}
           listRefreshing={typeListRefreshing}
           onBack={handleBackFromType}
@@ -499,11 +513,14 @@ function PersonalActionsPageContent() {
             : null
         }
         leadingSection={
-          <ApiActionsSection
-            manage={false}
-            searchQuery={searchQuery}
-            filter={API_ACTION_FILTER_BY_TAB[catalogTab]}
-          />
+          <>
+            <StoredSettingsBanner kind={storedSettingsError} />
+            <ApiActionsSection
+              manage={false}
+              searchQuery={searchQuery}
+              filter={API_ACTION_FILTER_BY_TAB[catalogTab]}
+            />
+          </>
         }
         itemsHeading={t('workspace.actions.appsHeading')}
         items={items}
@@ -512,7 +529,8 @@ function PersonalActionsPageContent() {
         onCardClick={handleCardClick}
         isLoading={isLoading}
         loadingLabel={t('workspace.actions.loading')}
-        emptyLabel={t('workspace.actions.empty')}
+        // The note above already says why the list is empty.
+        emptyLabel={storedSettingsError ? '' : t('workspace.actions.empty')}
       />
 
       {setupPanel}

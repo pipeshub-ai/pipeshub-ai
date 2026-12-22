@@ -36,6 +36,11 @@ export interface OAuthClient {
    * they act as whoever created it — the case the migration prompt is for.
    */
   tokenIdentityUserId?: string;
+  /** Id of the person who registered the app. */
+  createdBy?: string;
+  /** Who registered it; only on an administrator's list of every app in the organization. */
+  createdByName?: string;
+  createdByEmail?: string;
 }
 
 export interface OAuthClientsPagination {
@@ -98,8 +103,8 @@ export interface UpdateOAuthClientPayload {
   privacyPolicyUrl?: string;
   termsOfServiceUrl?: string;
   isConfidential?: boolean;
-  /** null lifts the limit. */
-  knowledgeLimit: KnowledgeLimit | null;
+  /** null lifts the limit; left out, the stored limit stays. */
+  knowledgeLimit?: KnowledgeLimit | null;
 }
 
 /** POST /api/v1/oauth-clients/:id/regenerate-secret */

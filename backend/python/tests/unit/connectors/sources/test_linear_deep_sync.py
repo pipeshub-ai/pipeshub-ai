@@ -28,7 +28,7 @@ from app.connectors.sources.linear.connector import (
     PROJECTS_CHECKPOINT_KEY,
     LinearConnector,
 )
-from app.connectors.sources.linear.team_access import WORKSPACE_MEMBERS_GROUP_ID
+from app.ee.permission_sync.linear_team_access import WORKSPACE_MEMBERS_GROUP_ID
 from app.models.entities import (
     AppUser,
     AppUserGroup,
@@ -100,6 +100,7 @@ def _use_memory_state(connector) -> None:
 def _make_connector():
     logger = MagicMock()
     dep = MagicMock()
+    dep.skips_permission_writes = AsyncMock(return_value=False)  # licensed
     dep.org_id = "org-1"
     dep.get_all_active_users = AsyncMock(return_value=[MagicMock(email="u@x.com")])
     dep.on_new_app_users = AsyncMock()
@@ -671,7 +672,7 @@ class TestSyncIssuesForTeams:
         await connector._sync_issues_for_teams([(rg, [])])
         connector.data_entities_processor.on_new_records.assert_awaited_once()
         # Stored under the team's id (a key can be renamed), at the run's start time.
-        assert connector.issues_sync_point.store == {"team_issues_v2_t1": {
+        assert connector.issues_sync_point.store == {"team_issues_v3_t1": {
             "last_sync_time": 1700000005000, "resume_cursor": "", "resume_since": 0,
             "resume_started_at": 0, "held_runs": 0,
         }}
@@ -697,7 +698,7 @@ class TestSyncIssuesForTeams:
         assert call_count == 2
         assert failed == ["Team T1"]
         assert full_sync_team_ids == {"t1", "t2"}
-        assert set(connector.issues_sync_point.store) == {"team_issues_v2_t2"}
+        assert set(connector.issues_sync_point.store) == {"team_issues_v3_t2"}
 
     @staticmethod
     def _connector_with_issue_pages(*responses: GraphQLResponse) -> tuple[LinearConnector, MagicMock]:
@@ -985,7 +986,7 @@ class TestFetchIssuesForTeamBatch:
         # The first page was handed over and its cursor saved; the listing did not
         # end quietly, so the caller cannot mistake it for complete.
         assert [[r.external_record_id for r, _ in b] for b in batches] == [["i1"]]
-        saved = connector.issues_sync_point.store["team_issues_v2_t1"]
+        saved = connector.issues_sync_point.store["team_issues_v3_t1"]
         assert saved["resume_cursor"] == "cur1"
         assert saved["resume_started_at"] == 1700000005000
         assert saved["last_sync_time"] == 0
@@ -995,7 +996,7 @@ class TestFetchIssuesForTeamBatch:
         connector = _make_connector()
         connector.sync_filters = None
         connector.indexing_filters = None
-        connector.issues_sync_point.store["team_issues_v2_t1"] = {
+        connector.issues_sync_point.store["team_issues_v3_t1"] = {
             "last_sync_time": 0, "resume_cursor": "cur1", "resume_since": 0,
             "resume_started_at": 1700000005000,
         }
@@ -1020,7 +1021,7 @@ class TestFetchIssuesForTeamBatch:
         connector.sync_filters = None
         connector.indexing_filters = None
         connector._extract_files_from_markdown = AsyncMock(return_value=([], []))
-        connector.issues_sync_point.store["team_issues_v2_t1"] = {
+        connector.issues_sync_point.store["team_issues_v3_t1"] = {
             "last_sync_time": 0, "resume_cursor": "stale", "resume_since": 0,
             "resume_started_at": 1700000005000,
         }
@@ -1052,9 +1053,10 @@ class TestFetchIssuesForTeamBatch:
     @pytest.mark.asyncio
     async def test_auth_error_on_resume_is_not_mistaken_for_a_bad_cursor(self) -> None:
         connector = _make_connector()
+        connector.config_service.get_config = AsyncMock(return_value={"auth": {"authType": "API_TOKEN"}})  # a key is not renewed
         connector.sync_filters = None
         connector.indexing_filters = None
-        connector.issues_sync_point.store["team_issues_v2_t1"] = {
+        connector.issues_sync_point.store["team_issues_v3_t1"] = {
             "last_sync_time": 0, "resume_cursor": "cur1", "resume_since": 0,
             "resume_started_at": 1700000005000,
         }
@@ -1072,7 +1074,7 @@ class TestFetchIssuesForTeamBatch:
                 pass
 
         ds.issues.assert_awaited_once()
-        assert connector.issues_sync_point.store["team_issues_v2_t1"]["resume_cursor"] == "cur1"
+        assert connector.issues_sync_point.store["team_issues_v3_t1"]["resume_cursor"] == "cur1"
 
     @pytest.mark.asyncio
     async def test_issue_that_cannot_be_converted_is_reported_to_the_caller(self) -> None:
@@ -1380,9 +1382,43 @@ class TestSyncProjectsForTeams:
 
         # One listing for all teams, not one per team.
         ds.projects.assert_awaited_once_with(
-            first=10, after=None,
+            first=10, after=None, includeArchived=True,
             filter={"accessibleTeams": {"some": {"id": {"in": ["t1", "t2"]}}}})
         connector._project_to_records.assert_awaited_once_with("p-shared", {"t1", "t2"})
+
+    @pytest.mark.asyncio
+    async def test_the_listing_includes_archived_projects_and_skips_trashed_ones(self) -> None:
+        connector = _make_connector()
+        connector.sync_filters = None
+        ds = MagicMock()
+        ds.projects = AsyncMock(return_value=_mock_gql_response({"projects": {"nodes": [
+            {"id": "live"}, {"id": "archived", "archivedAt": "2024-02-01T00:00:00.000Z"},
+            {"id": "trashed", "trashed": True, "archivedAt": "2024-02-01T00:00:00.000Z"},
+        ], "pageInfo": {"hasNextPage": False}}}))
+        connector._get_fresh_datasource = AsyncMock(return_value=ds)
+        connector._project_to_records = AsyncMock(return_value=[])
+
+        await connector._sync_projects_for_teams([(_team_rg(), [])])
+
+        assert ds.projects.await_args.kwargs["includeArchived"] is True
+        assert [c.args[0] for c in connector._project_to_records.await_args_list] == ["live", "archived"]
+
+    @pytest.mark.asyncio
+    async def test_a_checkpoint_from_before_archived_projects_were_listed_is_not_used(self) -> None:
+        connector = _make_connector()
+        connector.sync_filters = None
+        # What an earlier version stored under its own key.
+        connector.projects_sync_point.store["projects-by-lead-team"] = {"last_sync_time": 1700000000000}
+        ds = MagicMock()
+        ds.projects = AsyncMock(return_value=_mock_gql_response({
+            "projects": {"nodes": [], "pageInfo": {"hasNextPage": False}}}))
+        connector._get_fresh_datasource = AsyncMock(return_value=ds)
+
+        await connector._sync_projects_for_teams([(_team_rg(), [])])
+
+        # Listed in full: no updatedAt filter, so a project archived long ago is found once.
+        assert "updatedAt" not in ds.projects.await_args.kwargs["filter"]
+        assert connector.projects_sync_point.store[PROJECTS_CHECKPOINT_KEY]["last_sync_time"]
 
     @pytest.mark.asyncio
     async def test_unreadable_project_keeps_the_checkpoint_and_the_rest_is_synced(self) -> None:
