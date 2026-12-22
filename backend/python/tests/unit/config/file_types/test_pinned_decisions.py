@@ -61,8 +61,16 @@ async def test_gate_and_dispatch_decisions_are_unchanged(shard: int) -> None:
     assert not mismatches, f"{len(mismatches)} decisions changed:\n" + "\n".join(mismatches[:40])
 
 
+def _expected_per_extension(row: list[Any]) -> list[Any]:
+    """A raster image's extension maps to its own mime where main had none (reason raster-images)."""
+    ext, *_ = row
+    mime = delta_rules.raster_extension_mime(ext)
+    return [ext, mime, mime, *row[3:]] if mime else row
+
+
 def test_per_extension_and_per_mime_decisions_are_unchanged() -> None:
-    assert [[e, *gen.per_extension(e)] for e, *_ in _PINNED["extensions"]] == _PINNED["extensions"]
+    expected = [_expected_per_extension(row) for row in _PINNED["extensions"]]
+    assert [[e, *gen.per_extension(e)] for e, *_ in _PINNED["extensions"]] == expected
     expected = [[m, ALLOWED_MIME_DELTAS.get(m, {}).get("extension", e)] for m, e in _PINNED["mimes"]]
     assert [[m, *gen.per_mime(m)] for m, *_ in _PINNED["mimes"]] == expected
 

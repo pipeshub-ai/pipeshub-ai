@@ -400,8 +400,13 @@ class Processor:
             ) from e
         return pick_vision_model_config(ai_models.get("llm")) is not None
 
-    async def process_image(self, record_id, content, virtual_record_id, event_type: Optional[str] = None, prev_virtual_record_id: Optional[str] = None) -> AsyncGenerator[Dict[str, Any], None]:
-        """Process image content, yielding phase completion events."""
+    async def process_image(self, record_id, content, virtual_record_id, event_type: Optional[str] = None, prev_virtual_record_id: Optional[str] = None, image_type: str | None = None) -> AsyncGenerator[Dict[str, Any], None]:
+        """Process image content, yielding phase completion events.
+
+        *image_type* is the type the dispatch read off the record's extension or mime. It picks the parser before the
+        stored mime does: a source that stored a generic mime (``application/octet-stream``) for a ``.bmp`` reaches
+        here by its extension, and its mime names no parser.
+        """
         try:
             # Initialize image parser
             self.logger.debug("Processing image content")
@@ -456,9 +461,12 @@ class Processor:
                     ) from e
 
             mime_type = record.get("mimeType")
-            if mime_type is None:
-                raise Exception("No mime type present in the record from graph db")
-            extension = get_extension_from_mimetype(mime_type)
+            if image_type in self.parsers:
+                extension = image_type
+            else:
+                if mime_type is None:
+                    raise Exception("No mime type present in the record from graph db")
+                extension = get_extension_from_mimetype(mime_type)
 
             parser = self.parsers.get(extension)
             if not parser:

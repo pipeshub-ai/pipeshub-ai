@@ -66,7 +66,7 @@ REASONS: dict[str, str] = {
 GLOBAL_REASONS: dict[str, str] = {
     "ExtensionTypes": "new-type", "MimeTypes": "new-type",
     "EXCLUDABLE_FILE_EXTENSIONS": "filter-options", "file_extension_filter": "filter-options", "libreoffice_probe_inputs": "new-type",
-    "FILE_MIME_TYPES": "markdown-extension", "github.PREVIEW_RENDERABLE_EXTENSIONS": "markdown-extension",
+    "FILE_MIME_TYPES": "markdown-extension, raster-images", "github.PREVIEW_RENDERABLE_EXTENSIONS": "markdown-extension",
     "gitlab.PREVIEW_RENDERABLE_EXTENSIONS": "markdown-extension",
     "RECONCILIATION_ENABLED_EXTENSIONS": "sheets-reconciled", "RECONCILIATION_ENABLED_MIME_TYPES": "sheets-reconciled",
 }
@@ -98,6 +98,14 @@ _PPTM_MIME = "application/vnd.ms-powerpoint.presentation.macroenabled.12"
 _PPTM_COLUMNS = frozenset({"gate", "legacy", "parse_format", "kind"})
 RASTER_EXTENSIONS = {"gif": "gif", "bmp": "bmp", "tif": "tiff", "tiff": "tiff"}  # extension -> parse format
 RASTER_MIMES = {"image/gif": "gif", "image/bmp": "bmp", "image/tiff": "tiff"}  # mime -> parse format and hint
+
+
+def raster_extension_mime(extension: object) -> str | None:
+    """The mime a raster image's extension now maps to (FILE_MIME_TYPES, reason raster-images), else None."""
+    if not isinstance(extension, str):
+        return None
+    fmt = RASTER_EXTENSIONS.get(extension.strip().lstrip(".").lower())
+    return f"image/{fmt}" if fmt else None
 CODE_GRAMMARS = frozenset({"pyi", "mts", "cts", "scala", "groovy", "gradle", "lua"})
 
 COLUMNS = ("extension", "mime", "name", "record_type", "gate", "legacy", "parse_format",

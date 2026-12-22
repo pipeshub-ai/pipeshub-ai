@@ -4339,6 +4339,7 @@ class EventProcessor:
                         virtual_record_id,
                         event_type=event_type,
                         prev_virtual_record_id=prev_virtual_record_id,
+                        image_type=str(image_type) if image_type else None,
                     )
                 async for event in image_events:
                     if event.event == IndexingEvent.PARSING_COMPLETE:

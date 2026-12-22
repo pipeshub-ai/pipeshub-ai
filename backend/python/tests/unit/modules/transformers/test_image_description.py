@@ -16,6 +16,7 @@ from unittest.mock import AsyncMock, MagicMock, patch
 
 import pytest
 
+from app.exceptions.indexing_exceptions import AISettingsUnavailableError
 from app.models.blocks import (
     Block,
     BlocksContainer,
@@ -54,13 +55,13 @@ def _container(*blocks: Block) -> BlocksContainer:
 
 
 def _describer(response: str = "A bar chart of Q3 revenue", *, multimodal: bool = True) -> tuple:
-    """Returns (describer, vlm_mock) with the indexing model stubbed."""
+    """Returns (describer, vlm_mock) with the model that reads images stubbed (none when not *multimodal*)."""
     vlm = MagicMock()
     vlm.ainvoke = AsyncMock(return_value=MagicMock(content=response))
     describer = ImageDescriber(logging.getLogger("test"), MagicMock())
     patcher = patch(
-        "app.utils.llm.get_llm_for_role",
-        new=AsyncMock(return_value=(vlm, {"isMultimodal": multimodal})),
+        "app.utils.llm.get_vision_llm",
+        new=AsyncMock(return_value=(vlm, {"isMultimodal": True}) if multimodal else None),
     )
     return describer, vlm, patcher
 
@@ -134,10 +135,34 @@ class TestAnnotate:
         container = _container(_image_block(0))
 
         with patch(
-            "app.utils.llm.get_llm_for_role",
+            "app.utils.llm.get_vision_llm",
             new=AsyncMock(side_effect=RuntimeError("no model configured")),
         ):
             assert await describer.annotate(container) == 0
+
+    async def test_unreadable_ai_settings_fail_the_record_for_a_retry(self) -> None:
+        """An outage is not "no model reads images": the record must not be stored without its image text."""
+        describer = ImageDescriber(logging.getLogger("test"), MagicMock())
+        container = _container(_image_block(0))
+
+        with patch(
+            "app.utils.llm.get_vision_llm",
+            new=AsyncMock(side_effect=AISettingsUnavailableError("settings store down")),
+        ), pytest.raises(AISettingsUnavailableError):
+            await describer.annotate(container)
+
+        assert container.blocks[0].image_metadata is None
+
+    async def test_unreadable_ai_settings_reach_the_describer_from_the_settings_read(self) -> None:
+        """The same outage raised where it starts, the settings read under the vision-model rule."""
+        describer = ImageDescriber(logging.getLogger("test"), MagicMock())
+        container = _container(_image_block(0))
+
+        with patch(
+            "app.utils.llm.get_llm_for_role",
+            new=AsyncMock(side_effect=AISettingsUnavailableError("settings store down")),
+        ), pytest.raises(AISettingsUnavailableError):
+            await describer.annotate(container)
 
     async def test_records_without_images_do_no_work(self) -> None:
         describer, vlm, patcher = _describer()

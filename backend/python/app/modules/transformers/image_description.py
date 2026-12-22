@@ -32,6 +32,7 @@ import asyncio
 import hashlib
 from typing import TYPE_CHECKING, Any
 
+from app.exceptions.indexing_exceptions import IndexingError
 from app.models.blocks import BlockType, ImageMetadata
 from app.utils.env_utils import env_int
 from app.utils.image_utils import is_decorative_image, read_image_dimensions
@@ -124,13 +125,17 @@ class ImageDescriber:
     ) -> int:
         """Describe the image blocks that need it. Returns how many were written.
 
-        Never raises: a record that cannot be described is still a record worth
-        indexing, and the query side degrades to whatever text it does have.
+        A record that cannot be described is still a record worth indexing, and
+        the query side degrades to whatever text it does have. An ``IndexingError``
+        (the AI settings could not be read) is raised: the record is retried, never
+        stored as complete without its image text.
         With *budget_s*, descriptions not finished that many seconds after the
         first vision call starts are skipped.
         """
         try:
             return await self._annotate(block_containers, inherited or {}, budget_s)
+        except IndexingError:
+            raise
         except Exception:
             self.logger.warning(
                 "Image description failed for this record; indexing continues without it",
@@ -309,6 +314,8 @@ class ImageDescriber:
             found = await get_vision_llm(
                 self.config_service, reasoning_effort="low", sdk_retries=INDEXING_SDK_RETRIES,
             )
+        except IndexingError:
+            raise
         except Exception:
             self.logger.warning("Could not resolve the model that reads images", exc_info=True)
             return None

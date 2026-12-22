@@ -564,6 +564,24 @@ class TestWebConnectorMimeType:
         mime, ext = connector._determine_mime_type("https://example.com/data", "text/csv")
         assert mime == MimeTypes.CSV
 
+    @pytest.mark.parametrize(
+        ("content_type", "mime", "ext"),
+        [("image/bmp", MimeTypes.BMP, "bmp"), ("image/tiff", MimeTypes.TIFF, "tiff"), ("image/gif", MimeTypes.GIF, "gif")],
+    )
+    def test_a_raster_image_is_typed_by_its_content_type(self, content_type: str, mime: MimeTypes, ext: str) -> None:
+        """An image the indexer reads, served at a URL with no extension, is not taken for an HTML page."""
+        connector = _make_connector()
+        assert connector._determine_mime_type("https://example.com/scan", content_type) == (mime, ext)
+
+    @pytest.mark.parametrize(
+        ("url", "mime", "ext"),
+        [("https://example.com/a.bmp", MimeTypes.BMP, "bmp"), ("https://example.com/a.tif", MimeTypes.TIFF, "tif"),
+         ("https://example.com/a.tiff", MimeTypes.TIFF, "tiff")],
+    )
+    def test_a_raster_image_is_typed_by_its_extension(self, url: str, mime: MimeTypes, ext: str) -> None:
+        connector = _make_connector()
+        assert connector._determine_mime_type(url, "") == (mime, ext)
+
     def test_determine_mime_type_docx_from_url(self):
         connector = _make_connector()
         mime, ext = connector._determine_mime_type("https://example.com/file.docx", "")

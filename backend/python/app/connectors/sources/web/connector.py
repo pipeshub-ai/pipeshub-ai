@@ -3947,6 +3947,10 @@ class WebConnector(BaseConnector):
                 return MimeTypes.JPEG, 'jpeg'
             elif 'image/gif' in content_type_lower:
                 return MimeTypes.GIF, 'gif'
+            elif 'image/bmp' in content_type_lower:
+                return MimeTypes.BMP, 'bmp'
+            elif 'image/tiff' in content_type_lower:
+                return MimeTypes.TIFF, 'tiff'
             elif 'zip' in content_type_lower or 'compressed' in content_type_lower:
                 return MimeTypes.ZIP, 'zip'
 

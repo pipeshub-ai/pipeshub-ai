@@ -64,7 +64,7 @@ _ADDED: dict[str, object] = {
         **_RASTER,
     },
     "SUPPORTED_CODE_FILE_EXTENSIONS": (*_LINE_SPAN, "markdown"),
-    "FILE_MIME_TYPES": {".markdown": "text/markdown"},
+    "FILE_MIME_TYPES": {".markdown": "text/markdown", ".bmp": "image/bmp", ".tiff": "image/tiff", ".tif": "image/tiff"},
     "docling_name_ext": {"markdown": ".md"},
     "legacy_parser_extensions": ("markdown", *_RASTER),
     "mime_to_extension": {

@@ -436,6 +436,26 @@ class TestProcessImage:
         parser.parse_image.assert_called_once()
         gp.update_node.assert_not_awaited()
 
+    @pytest.mark.parametrize(("image_type", "mime"), [("bmp", "application/octet-stream"), ("tiff", None)])
+    @pytest.mark.asyncio
+    async def test_the_dispatched_type_picks_the_parser_when_the_stored_mime_names_none(self, image_type, mime) -> None:
+        """A source that stored a generic mime for a .bmp reaches the image route by its extension; the parse follows
+        the type the dispatch read, not the mime, which names no parser."""
+        proc, _, gp, _ = _make_processor()
+        gp.get_document.return_value = {"_key": "rec-1", "mimeType": mime, "recordType": "FILE"}
+        parser = MagicMock()
+        parser.parse_image.side_effect = RuntimeError("parsed")
+        proc.parsers = {image_type: parser, "png": MagicMock()}
+
+        with patch("app.events.processor.get_llm_for_role", new_callable=AsyncMock) as mock_llm:
+            mock_llm.return_value = (MagicMock(), {"isMultimodal": True})
+            with patch("app.events.processor.get_embedding_model_config", new_callable=AsyncMock) as mock_emb:
+                mock_emb.return_value = {"isMultimodal": False}
+                with pytest.raises(Exception, match="parsed"):
+                    await _collect(proc.process_image("rec-1", b"img", "vr-1", image_type=image_type))
+
+        parser.parse_image.assert_called_once_with(b"img", image_type)
+
     @pytest.mark.parametrize(
         ("parsing_before", "parsing_written"),
         [
