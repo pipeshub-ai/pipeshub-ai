@@ -307,8 +307,16 @@ class TextFormatter(RedactingFormatter):
     def formatMessage(self, record: logging.LogRecord) -> str:
         # Here rather than in format(): the fields then come before the traceback.
         line = super().formatMessage(record)
-        pairs = [f"{k}={_text_value(v)}" for k, v in log_record_fields(record).items() if v is not None]
-        return f"{line} | {' '.join(pairs)}" if pairs else line
+        fields = log_record_fields(record)
+        # The line's own fields (outcome, reason, error_class, ...) before the bound context (org, topic, ids):
+        # a reader, and an alert preview cut at a few hundred characters, sees what happened first.
+        bound = getattr(record, "_log_ctx", None) or {}
+        pairs = [(k, _text_value(v), k in record.__dict__ or k not in bound) for k, v in fields.items() if v is not None]
+        # Last of all, a value the redactor masks to the end of the line (a rejected pydantic value), so it cannot
+        # swallow the ids after it. The sort is stable: each group keeps the order the fields were passed in.
+        pairs.sort(key=lambda p: ("input_value=" in p[1], not p[2]))
+        text = " ".join(f"{k}={v}" for k, v, _ in pairs)
+        return f"{line} | {text}" if text else line
 
     def format(self, record: logging.LogRecord) -> str:
         formatted = super().format(record)
@@ -513,6 +521,16 @@ class AccessLogRedactionFilter(logging.Filter):
 # Created by create_logger only when the provider keeps file logging, so a
 # read-only container filesystem never has to be written.
 log_dir = "logs"
+# Off in a command-line tool run beside the services (recover): their log files are theirs, and a tool run as another
+# user would leave files they cannot open.
+_file_logs_allowed = True
+
+
+def disable_file_logs() -> None:
+    global _file_logs_allowed  # noqa: PLW0603 - one process-wide switch, set once before any logger is made
+    _file_logs_allowed = False
+
+
 # Set once the log folder could not be made or opened: every later logger skips
 # the file, so a command run from a read-only working directory (an operator's
 # step on a read-only code mount, KEYRING-FU-1) logs to the console instead of
@@ -760,7 +778,7 @@ def create_logger(service_name: str) -> logging.Logger:
 
     provider = get_provider()
     _route_root_handlers(provider)
-    if not logger.handlers and provider.file_logging_enabled():
+    if not logger.handlers and _file_logs_allowed and provider.file_logging_enabled():
         file_handler = _file_handler(service_name)
         if file_handler is not None:
             file_handler.setFormatter(_formatter(color=False))

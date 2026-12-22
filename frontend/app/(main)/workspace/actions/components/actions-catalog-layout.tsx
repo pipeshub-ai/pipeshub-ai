@@ -37,6 +37,7 @@ export interface ActionsCatalogLayoutProps {
   onCardClick?: (item: ActionCatalogItem) => void;
   isLoading?: boolean;
   loadingLabel: string;
+  /** Empty: no empty state, for a page that already says why there is nothing (a note above the list). */
   emptyLabel: string;
   /** When set, tab chip counts use these values (e.g. server filterCounts for my-toolsets). */
   tabCountsOverride?: Record<string, number> | null;
@@ -203,7 +204,7 @@ export function ActionsCatalogLayout({
 
       {isLoading ? (
         <CardGridSkeleton columns={{ initial: '1', sm: '2', md: '3', lg: '3' }}  label={loadingLabel} />
-      ) : filtered.length === 0 ? (
+      ) : filtered.length === 0 && !emptyLabel ? null : filtered.length === 0 ? (
         <Flex
           direction="column"
           align="center"

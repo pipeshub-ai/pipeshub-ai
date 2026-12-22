@@ -322,7 +322,7 @@ describe('Knowledge Base Routes', () => {
 
     it('should forward validation errors for unsafe multipart form fields', () => {
       const handlers = findRouteStack('/:kbId/upload', 'post');
-      const validateMultipart = handlers[3];
+      const validateMultipart = handlers[4];
       const req = {
         body: {
           folderName: '<script>alert(1)</script>',
@@ -359,7 +359,7 @@ describe('Knowledge Base Routes', () => {
         .returns(processMiddleware as any);
 
       const handlers = findRouteStack('/:kbId/upload', 'post');
-      const dynamicUpload = handlers[2];
+      const dynamicUpload = handlers[3];
       const req = { headers: {} };
       const res = mockRes();
       const next = sinon.stub();
@@ -390,7 +390,7 @@ describe('Knowledge Base Routes', () => {
       );
 
       const handlers = findRouteStack('/:kbId/upload', 'post');
-      const dynamicUpload = handlers[2];
+      const dynamicUpload = handlers[3];
       const next = sinon.stub();
 
       await dynamicUpload({ headers: {} }, mockRes(), next);

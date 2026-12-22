@@ -16,7 +16,7 @@ import {
   deleteSkill,
   searchSkills,
   getSkillCategories,
-  listOrgSkills,
+  transferSkills,
   patchSkillBody,
   deprecateSkill,
   getSkillUsage,
@@ -232,7 +232,7 @@ describe('SkillsController', () => {
 
       await searchSkills(appConfig)(req, makeRes(), sinon.stub<unknown[]>())
 
-      expect(stub.firstCall.args[0].url).to.equal('http://ai:8000/api/v1/skills/search')
+      expect(stub.firstCall.args[0].url).to.equal('http://ai:8000/api/v1/skills/_search')
       expect(stub.firstCall.args[0].params).to.deep.equal({ q: 'hello', category: 'email' })
     })
   })
@@ -244,20 +244,24 @@ describe('SkillsController', () => {
 
       await getSkillCategories(appConfig)(makeReq(), res, sinon.stub<unknown[]>())
 
-      expect(stub.firstCall.args[0].url).to.include('/categories')
+      expect(stub.firstCall.args[0].url).to.include('/_categories')
       expect(res.json.calledWith(['email', 'slack'])).to.be.true
     })
   })
 
-  describe('listOrgSkills', () => {
-    it('should GET /admin/skills', async () => {
-      const stub = sinon.stub(axios, 'request').resolves({ status: 200, data: { skills: [] } })
+  describe('transferSkills', () => {
+    it('should POST /_transfer with the body', async () => {
+      const stub = sinon.stub(axios, 'request').resolves({ status: 200, data: { transferred: 2 } })
       const res = makeRes()
+      const req = makeReq()
+      req.body = { fromUserId: 'u1', toUserId: 'u2' }
 
-      await listOrgSkills(appConfig)(makeReq(), res, sinon.stub<unknown[]>())
+      await transferSkills(appConfig)(req, res, sinon.stub<unknown[]>())
 
-      expect(stub.firstCall.args[0].url).to.equal('http://ai:8000/api/v1/skills/admin/skills')
-      expect(res.json.calledWith({ skills: [] })).to.be.true
+      expect(stub.firstCall.args[0].url).to.equal('http://ai:8000/api/v1/skills/_transfer')
+      expect(stub.firstCall.args[0].method).to.equal('POST')
+      expect(stub.firstCall.args[0].data).to.deep.equal({ fromUserId: 'u1', toUserId: 'u2' })
+      expect(res.json.calledWith({ transferred: 2 })).to.be.true
     })
   })
 
@@ -308,7 +312,9 @@ describe('SkillsController', () => {
       expect(stub.firstCall.args[0].params).to.deep.equal({ path: 'notes.md' })
       expect(res.setHeader.calledWith('Content-Type', 'text/plain; charset=utf-8')).to.be.true
       expect(res.setHeader.calledWith('X-Content-Type-Options', 'nosniff')).to.be.true
-      expect(res.setHeader.calledWith('Content-Disposition')).to.be.false
+      // A text file is a download too (an .html or .svg must never open inline), and no file is cached.
+      expect(res.setHeader.calledWith('Content-Disposition', 'attachment')).to.be.true
+      expect(res.setHeader.calledWith('Cache-Control', 'private, no-store')).to.be.true
       expect(res.send.firstCall.args[0].toString()).to.equal('abc')
     })
 
@@ -328,6 +334,7 @@ describe('SkillsController', () => {
       expect(res.setHeader.calledWith('Content-Type', 'application/octet-stream')).to.be.true
       expect(res.setHeader.calledWith('X-Content-Type-Options', 'nosniff')).to.be.true
       expect(res.setHeader.calledWith('Content-Disposition', 'attachment')).to.be.true
+      expect(res.setHeader.calledWith('Cache-Control', 'private, no-store')).to.be.true
       expect(Buffer.compare(res.send.firstCall.args[0], bytes)).to.equal(0)
       expect(res.json.called).to.be.false
     })
@@ -662,6 +669,8 @@ describe('SkillsController', () => {
       expect(res.setHeader.calledWith('Content-Type', 'text/markdown')).to.be.true
       expect(res.setHeader.calledWith('Content-Disposition', 'attachment; filename="my-skill.md"')).to.be.true
       expect(res.send.calledWith('# My Skill\nDoes stuff.')).to.be.true
+      expect(res.setHeader.calledWith('X-Content-Type-Options', 'nosniff')).to.be.true
+      expect(res.setHeader.calledWith('Cache-Control', 'private, no-store')).to.be.true
     })
 
     it('should default content-type to text/markdown when absent', async () => {

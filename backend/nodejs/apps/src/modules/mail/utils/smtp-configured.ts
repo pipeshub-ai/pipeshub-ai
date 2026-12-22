@@ -7,6 +7,7 @@ interface StoredSmtp {
   host?: unknown;
   port?: unknown;
   fromEmail?: unknown;
+  enabled?: unknown;
 }
 
 /**
@@ -22,4 +23,17 @@ export function assertSmtpConfigured<T extends StoredSmtp>(
       reasonCode: 'smtp_not_configured',
     });
   }
+}
+
+/** As `assertSmtpConfigured`, and refuses with `email_turned_off` when an admin turned sending off. */
+export function assertSmtpReady<T extends StoredSmtp>(
+  smtp: T | null | undefined,
+): asserts smtp is T {
+  if (smtp?.enabled === false) {
+    throw new BadRequestError(
+      'Email is turned off. An admin can turn it on in Mail settings.',
+      { reasonCode: 'email_turned_off' },
+    );
+  }
+  assertSmtpConfigured(smtp);
 }

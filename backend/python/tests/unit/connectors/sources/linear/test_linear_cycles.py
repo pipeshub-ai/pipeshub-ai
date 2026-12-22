@@ -6,7 +6,13 @@ from unittest.mock import AsyncMock, MagicMock
 
 import pytest
 
-from app.config.constants.arangodb import Connectors, MimeTypes, OriginTypes
+from app.config.constants.arangodb import (
+    Connectors,
+    MimeTypes,
+    OriginTypes,
+    ProgressStatus,
+)
+from app.connectors.core.registry.filters import IndexingFilterKey
 from app.connectors.core.work_periods import remembered_work_period_ids
 from app.connectors.sources.linear.api_gateway import LinearAuthError
 from app.connectors.sources.linear.cycles import cycle_status, cycles_sync_point_key
@@ -128,6 +134,28 @@ async def test_each_cycle_is_one_iteration_record_in_its_team_inheriting_it() ->
     assert (future.record_name, future.status, future.state_category) == (
         "Cycle 13", "future", StateCategory.NOT_STARTED,
     )
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("issues_indexed", [True, False])
+async def test_cycles_follow_the_issues_indexing_filter(issues_indexed: bool) -> None:
+    """With the issues left out (manual indexing), the cycles are too: indexing marks one COMPLETED
+    (fields only), which would make it searchable while its issues are not."""
+    connector = _make_connector()
+    _use_datasource(connector, _datasource(_page([CLOSED_CYCLE, ACTIVE_CYCLE])))
+    stored = _stored_processor(connector)
+    connector.indexing_filters = MagicMock()
+    connector.indexing_filters.is_enabled = MagicMock(return_value=issues_indexed)
+
+    await connector._sync_cycles_for_teams([(_team_rg(), [])])
+
+    assert len(stored) == 2
+    connector.indexing_filters.is_enabled.assert_called_with(IndexingFilterKey.ISSUES)
+    statuses = {r.indexing_status for r in stored.values()}
+    if issues_indexed:
+        assert ProgressStatus.AUTO_INDEX_OFF.value not in statuses
+    else:
+        assert statuses == {ProgressStatus.AUTO_INDEX_OFF.value}
 
 
 @pytest.mark.asyncio

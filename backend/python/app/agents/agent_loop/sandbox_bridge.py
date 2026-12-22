@@ -365,9 +365,8 @@ async def build_coding_sandbox_manager(
     # container joins the egress bridge), so coupling them would break
     # `install_packages` for everyone who disables code egress.
     if settings.backend == "e2b":
-        settings.backend_options.setdefault("e2b", {}).setdefault(
-            "allow_internet_access", network_enabled,
-        )
+        # Set, not defaulted: the loader fills it from the env, and the value resolved for this request wins.
+        settings.backend_options.setdefault("e2b", {})["allow_internet_access"] = network_enabled
 
     # PipesHub's own Docker defaults, applied only where the settings loader
     # left a gap so an explicitly configured value always wins.
