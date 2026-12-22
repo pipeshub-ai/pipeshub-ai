@@ -65,6 +65,10 @@ SEARCH_RETRY_BUDGET_SECONDS = _budget_from_env()
 # the load it adds.
 MIN_RETRY_SECONDS = 5.0
 _RETRY_DELAY_SECONDS = 0.25
+# A cut-off attempt ends late: the client has to unwind the cancelled call, and
+# a busy event loop resumes it later still. Without room for that, the lateness
+# comes out of the retry's minimum and the retry is refused.
+_CUT_OFF_MARGIN_SECONDS = 2.0
 
 
 def _reserve_from_env() -> float:
@@ -84,11 +88,18 @@ DEADLINE_RESERVE_SECONDS = _reserve_from_env()
 MIN_DEADLINE_BUDGET_SECONDS = 1.0
 
 
-def _first_attempt_seconds(budget: float) -> float:
-    """How long the first attempt may run: the budget less room for a retry,
-    unless the budget is too small to hold both."""
+def _first_attempt_seconds(budget: float, late_cut_off: float = _CUT_OFF_MARGIN_SECONDS) -> float:
+    """How long the first attempt may run: the budget less room for a retry and
+    for a late cut-off, unless the budget is too small to hold both attempts.
+    ``late_cut_off`` is 0 for a search whose cut-off is not retried.
+
+    A budget that only just holds both gets as much of the margin as it can
+    spare without making the first attempt shorter than the retry's reserve."""
     reserve = MIN_RETRY_SECONDS + _RETRY_DELAY_SECONDS
-    return budget - reserve if budget >= 2 * reserve else budget
+    spare = budget - 2 * reserve
+    if spare < 0:
+        return budget
+    return budget - reserve - min(late_cut_off, spare)
 
 
 class VectorSearchUnavailableError(Exception):
@@ -171,11 +182,14 @@ async def _query_with_retry(
     started = time.monotonic()
     deadline = started + budget
     attempts = 0
+    indexing = lane_of(service) is VectorLane.INDEXING
+    # An indexing search is not asked again after a cut-off, so its answer is waited for instead of leaving room for one.
+    first_attempt = _first_attempt_seconds(budget, 0.0 if indexing else _CUT_OFF_MARGIN_SECONDS)
 
     async def _attempt() -> list[list["SearchResult"]]:
         nonlocal attempts
         attempts += 1
-        until = started + _first_attempt_seconds(budget) if attempts == 1 else deadline
+        until = started + first_attempt if attempts == 1 else deadline
         # an attempt that is cut off or fails says nothing about the answer: only the one that answered reports what its store noted
         # The attempt's end is the deadline the store reads (seconds_left), so a store that bounds its query by it answers, flagged as
         # partial if it must, before wait_for gives up on it.
@@ -194,7 +208,7 @@ async def _query_with_retry(
             return False
         # An indexing search can wait for the record's next attempt; asking a store that just timed out again only
         # adds to the load that slowed it, and the governor is already narrowing indexing for it.
-        if kind is SearchFailureKind.TIMEOUT and lane_of(service) is VectorLane.INDEXING:
+        if kind is SearchFailureKind.TIMEOUT and indexing:
             platform_events.emit("vector_search.retried", provider=_provider_name(service), outcome="skipped_indexing")
             return False
         if deadline - time.monotonic() < MIN_RETRY_SECONDS:

@@ -58,6 +58,7 @@ from app.services.permissions.structure_generation import (
     ScopeGenerationConflict,
     new_unsafe_mark,
 )
+from app.utils.error_class import classify_error, level_for
 from app.utils.time_conversion import get_epoch_timestamp_in_ms
 
 _T = TypeVar("_T")
@@ -249,6 +250,15 @@ def will_retry(instance: object, exception: Exception) -> bool:
     return _RETRIES_TIMEOUTS.get() and budget is not None and budget.retries > 0 and is_timeout(
         instance, exception, explicit=_RETRIED_EXPLICIT.get()
     )
+
+
+def _retry_reports_conflict(exception: Exception) -> bool:
+    """Whether the retry_on_deadlock call this runs in reports this conflict itself. Only a Neo4j
+    deadlock or lock timeout with an attempt left: the decorator retries that one whatever it
+    decorates, and warns for each retry, so the transaction's own "hit a write conflict" line is
+    INFO. Every other conflict (no retried call around it, its last attempt, or one the decorator
+    retries only for some stores) keeps that line at WARNING."""
+    return not _ON_LAST_ATTEMPT.get() and _is_deadlock_error(exception)
 
 
 def retry_on_deadlock(max_retries: int = _RETRY_ATTEMPTS, *, timeout_attempts: int = _TIMEOUT_ATTEMPTS):
@@ -848,9 +858,6 @@ class GraphTransactionStore(TransactionStore):
 
     async def remove_user_access_to_connector(self, connector_id: str, user_id: str) -> int:
         return await self.graph_provider.remove_user_access_to_connector(connector_id, user_id, transaction=self.txn)
-
-    async def remove_unlinked_user_access_to_connector(self, connector_id: str) -> int:
-        return await self.graph_provider.remove_unlinked_user_access_to_connector(connector_id, transaction=self.txn)
 
     async def remove_grants_on_records_owned_by(
         self, connector_id: str, owner_ids: list[str], owned_group_ids: list[str] | None = None,
@@ -2003,9 +2010,13 @@ class GraphDataStore(DataStoreProvider):
                 # Whoever opened this decides what it means: a taken handle is retried or answered.
                 self.logger.info("Transaction hit a unique constraint, rolling back")
             elif isinstance(e, Exception) and self.graph_provider.is_write_conflict(e):
-                self.logger.warning("Transaction hit a write conflict, rolling back: %s", _error_kind(e))
+                # INFO when the retried call around this block warns for the retry itself; WARNING otherwise.
+                log = self.logger.info if _retry_reports_conflict(e) else self.logger.warning
+                log("Transaction hit a write conflict, rolling back: %s", _error_kind(e))
             elif isinstance(e, Exception):
-                self.logger.error(f"❌ Transaction error, rolling back: {str(e)}")
+                # The kind only: a driver's text quotes the query's values. An outage is a WARNING (the caller
+                # retries or reports it); anything else, our bug, is an ERROR.
+                self.logger.log(level_for(classify_error(e)), "Transaction failed, rolling back: %s", _error_kind(e))
             else:
                 self.logger.warning("Transaction interrupted (%s); rolling back", type(e).__name__)
             await self._mark_unsafe_after_failed_block(tx_store)
@@ -2349,7 +2360,6 @@ _CONNECTOR_WRITERS: dict[str, Callable[[dict], str | None]] = {
     "remove_user_access_to_record": lambda b: b["connector_id"],
     # the same for every grant the user holds on the connector: any of them may be the last on its record or group
     "remove_user_access_to_connector": lambda b: b["connector_id"],
-    "remove_unlinked_user_access_to_connector": lambda b: b["connector_id"],
 }
 for _name, _of in _CONNECTOR_WRITERS.items():
     _wrap_connector_writer(_name, _of)
