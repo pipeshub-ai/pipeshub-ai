@@ -41,7 +41,6 @@ from app.utils.aimodels import (
 from app.utils.env_config import env_int, env_positive_int
 from app.utils.error_class import (
     classify_error,
-    key_refusal_level,
     log_failure,
     model_key_level,
 )
@@ -366,7 +365,7 @@ Return ONLY the extracted markdown. No preamble, no explanations, no commentary.
             LLMUnavailableError: If the org's model placement rule could not be read
             DocumentProcessingError: If the model client could not be built
         """
-        self.logger.info("🔍 Getting multimodal LLM for VLM OCR")
+        self.logger.info("Getting multimodal LLM for VLM OCR")
 
         try:
             # 1. Check indexing role assignment first — use it if multimodal
@@ -376,7 +375,7 @@ Return ONLY the extracted markdown. No preamble, no explanations, no commentary.
                 )
                 if is_multimodal_llm(role_config):
                     self.logger.info(
-                        f"✅ Using indexing-role LLM for VLM OCR: {role_config.get('provider')}"
+                        f"Using indexing-role LLM for VLM OCR: {role_config.get('provider')}"
                     )
                     return await self._create_llm_from_config(role_config)
             except Exception as e:
@@ -420,10 +419,9 @@ Return ONLY the extracted markdown. No preamble, no explanations, no commentary.
                 return await self._create_llm_from_config(vision_config)
 
             error_msg = (
-                "❌ No multimodal LLM found in configuration. "
+                "No multimodal LLM found in configuration. "
                 "VLM OCR requires a multimodal LLM. Please configure at least one multimodal LLM."
             )
-            self.logger.error(error_msg)
             raise MultimodalModelNotConfiguredError(
                 error_msg,
                 details={"required": "multimodal LLM"},
@@ -433,7 +431,6 @@ Return ONLY the extracted markdown. No preamble, no explanations, no commentary.
             # An outage keeps its type: under a plain DocumentProcessingError the parse route answered it 500.
             raise
         except Exception as e:
-            self.logger.error(f"❌ Error getting multimodal LLM: {str(e)}")
             raise DocumentProcessingError(
                 f"Failed to get multimodal LLM: {str(e)}",
                 details={"error": str(e)},
@@ -574,7 +571,7 @@ Return ONLY the extracted markdown. No preamble, no explanations, no commentary.
         )
 
         # Call LLM
-        self.logger.debug(f"📤 Calling LLM for page {page_number}")
+        self.logger.debug(f"Calling LLM for page {page_number}")
         invoke_kwargs = self._invoke_kwargs(max_tokens)
 
         llm = self.llm
@@ -617,7 +614,7 @@ Return ONLY the extracted markdown. No preamble, no explanations, no commentary.
                 usage=_output_usage(response),
             )
 
-        self.logger.debug(f"✅ Received markdown for page {page_number} ({len(markdown_content)} chars)")
+        self.logger.debug(f"Received markdown for page {page_number} ({len(markdown_content)} chars)")
         return markdown_content
 
     async def process_page(self, page, page_number: Optional[int] = None) -> Dict[str, Any]:
@@ -633,7 +630,7 @@ Return ONLY the extracted markdown. No preamble, no explanations, no commentary.
         """
         if page_number is None:
             page_number = page.page_number
-        self.logger.info(f"📄 Processing page {page_number} with VLM OCR")
+        self.logger.info(f"Processing page {page_number} with VLM OCR")
 
         image_base64 = self._page_images.get(page_number)
         if image_base64 is None:
@@ -750,7 +747,7 @@ Return ONLY the extracted markdown. No preamble, no explanations, no commentary.
         """
         pages = self.doc.pages
         self._attempt_sent = False
-        self.logger.info(f"🚀 Processing {len(pages)} pages with VLM OCR (concurrency: {self.CONCURRENCY_LIMIT})")
+        self.logger.info(f"Processing {len(pages)} pages with VLM OCR (concurrency: {self.CONCURRENCY_LIMIT})")
 
         semaphore = asyncio.Semaphore(self.CONCURRENCY_LIMIT)
         # Pages that yielded no text at all. Only a count and the last error, without its frames, are kept, so failed
@@ -888,7 +885,7 @@ Return ONLY the extracted markdown. No preamble, no explanations, no commentary.
         try:
             await asyncio.gather(*tasks)
         except BaseException:
-            self.logger.error("❌ Cancelling all remaining tasks due to failure")
+            self.logger.debug("Cancelling all remaining tasks due to failure")
             for task in tasks:
                 if not task.done():
                     task.cancel()
@@ -917,9 +914,8 @@ Return ONLY the extracted markdown. No preamble, no explanations, no commentary.
 
         if pages and last_unreadable is not None and unreadable_count == len(pages):
             # Every page yielding no text at all (no rendered images, every answer a loop) is
-            # systemic: an empty document would be indexed as a success. Fail the record.
-            self.logger.log(key_refusal_level(last_unreadable) or logging.ERROR,
-                            "VLM OCR could not read any of the %d pages", len(pages))
+            # systemic: an empty document would be indexed as a success. Fail the record (its outcome line says so, once).
+            self.logger.info("VLM OCR could not read any of the %d pages", len(pages))
             raise last_unreadable
 
         doc_markdown = "\n\n---\n\n".join([page["markdown"] for page in pages_results])
@@ -932,7 +928,7 @@ Return ONLY the extracted markdown. No preamble, no explanations, no commentary.
             "failure_classes": failure_classes,
         }
 
-        self.logger.info(f"✅ Completed processing {len(pages)} pages")
+        self.logger.info(f"Completed processing {len(pages)} pages")
         return result
 
     @staticmethod
@@ -1014,14 +1010,14 @@ Return ONLY the extracted markdown. No preamble, no explanations, no commentary.
         Args:
             content: PDF document content as bytes
         """
-        self.logger.info("📥 Loading document for VLM OCR processing")
+        self.logger.info("Loading document for VLM OCR processing")
 
         try:
-            self.logger.debug("📄 Loading PDF with pdfplumber")
+            self.logger.debug("Loading PDF with pdfplumber")
             # Writing the file and parsing its page tree is blocking work that grows
             # with the PDF; scanned and damaged files make it the slowest part.
             self._pdf_path, self.doc, page_count = await self._open_pdf_off_loop(content)
-            self.logger.info(f"📚 Loaded PDF with {page_count} pages")
+            self.logger.info(f"Loaded PDF with {page_count} pages")
             max_pages = vlm_ocr_max_pages()
             if page_count > max_pages:
                 raise DocumentProcessingError(
@@ -1029,13 +1025,13 @@ Return ONLY the extracted markdown. No preamble, no explanations, no commentary.
                     f"{max_pages} read with OCR ({MAX_PAGES_ENV})"
                 )
 
-            self.logger.debug("🤖 Getting multimodal LLM")
+            self.logger.debug("Getting multimodal LLM")
             self.llm = await self._get_multimodal_llm()
 
-            self.logger.debug("⚙️ Processing document pages")
+            self.logger.debug("Processing document pages")
             self.document_analysis_result = await self._preprocess_document()
 
-            self.logger.info("✅ Document loaded and processed successfully")
+            self.logger.info("Document loaded and processed successfully")
         finally:
             doc, path = self.doc, self._pdf_path
             self.doc = None

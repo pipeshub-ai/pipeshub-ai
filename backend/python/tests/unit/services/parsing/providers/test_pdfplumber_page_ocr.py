@@ -237,7 +237,9 @@ async def test_a_refused_model_key_on_every_page_pages_once_across_documents(sma
             await _processor(ai_config()).parse_document_with_page_ocr("x.pdf", small_12)
     errors = [r.getMessage() for r in caplog.records if r.levelno >= logging.ERROR]
     assert errors == ["vlm_ocr.page_failed"]  # the first page of the first document; every later line warns
-    assert len([r for r in caplog.records if r.getMessage().startswith("VLM OCR could not read any")]) == 2
+    # The document's failure is its outcome line's; the strategy's own note of it is INFO.
+    notes = [r.levelno for r in caplog.records if r.getMessage().startswith("VLM OCR could not read any")]
+    assert notes == [logging.INFO, logging.INFO]
 
 
 @pytest.mark.asyncio

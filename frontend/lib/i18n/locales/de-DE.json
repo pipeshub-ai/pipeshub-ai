@@ -5511,6 +5511,7 @@
         "other": "{{name}} wurde hinzugefügt, funktioniert aber noch nicht. Den Grund finden Sie unten.",
         "dismiss": "Fertig"
       },
+      "unavailable": "Die MCP-Server sind vorübergehend nicht verfügbar, weil der Einstellungsspeicher nicht erreichbar ist. Es wurde nichts geändert. Bitte versuche es gleich noch einmal.",
       "searchYourServers": "Ihre Server durchsuchen",
       "categories": {
         "communication": "Kommunikation",
@@ -6539,7 +6540,9 @@
         "previewCut": "Die ersten 200 KB werden angezeigt. Laden Sie die Datei herunter, um alles zu sehen.",
         "previewError": "Die Datei konnte nicht geöffnet werden",
         "removeTitle": "{{path}} löschen?",
-        "removeBody": "Dadurch wird {{path}} aus dem Skill entfernt. Frühere Versionen im Verlauf des Skills behalten die Datei."
+        "removeBody": "Dadurch wird {{path}} aus dem Skill entfernt. Frühere Versionen im Verlauf des Skills behalten die Datei.",
+        "downloadWarnTitle": "{{path}} herunterladen?",
+        "downloadAnyway": "Herunterladen"
       },
       "versions": {
         "empty": "Noch kein Versionsverlauf.",
@@ -6567,15 +6570,16 @@
         "preview": "Vorschau",
         "previewError": "Vorschau dieses Skills konnte nicht geladen werden",
         "confirmImport": "Skill importieren",
+        "confirmWithoutRefused": "Ohne diese Dateien importieren",
         "source": "Quelle: {{source}}",
         "resourceCount_one": "{{count}} Ressource",
         "resourceCount_other": "{{count}} Ressourcen",
         "nameHint": "Kleinbuchstaben im Kebab-Case. Ändern Sie den Namen, wenn der ursprüngliche Name bereits von einem integrierten Skill verwendet wird (z. B. pptx).",
         "nameInvalid": "Der Name darf nur Kleinbuchstaben, Zahlen und einzelne Bindestriche enthalten.",
         "originalName": "Ursprünglicher Name: {{name}}",
-        "skippedBinary_one": "{{count}} Datei wurde nicht importiert. Siehe die Warnungen.",
-        "skippedBinary_other": "{{count}} Dateien wurden nicht importiert. Siehe die Warnungen.",
-        "filesLabel": "Dateien im Paket"
+        "filesLabel": "Dateien im Paket",
+        "refusedTitle": "Dateien, die nicht importiert werden können",
+        "refusedNote": "Es wird nichts importiert, es sei denn, Sie importieren den Skill ohne diese Dateien."
       },
       "candidates": {
         "title": "Ausstehende Skill-Vorschläge",
@@ -6614,16 +6618,29 @@
         "sampleArguments": "Beispielargumente",
         "tryIt": "Ausprobieren",
         "saveFirst": "Speichern Sie Ihre Änderungen, um sie auszuprobieren.",
-        "share": "Wer ihn verwenden kann",
-        "shareDescription": "Ein geteilter Befehl erscheint im /-Menü aller, mit denen er geteilt ist, zusammen mit dem Namen seines Autors.",
-        "sharePersonal": "Nur Sie",
-        "shareTeam": "Team: {{team}}",
-        "shareOrg": "Alle in Ihrer Organisation",
-        "shareError": "Gespeichert, aber der Befehl konnte nicht geteilt werden. Versuchen Sie es erneut.",
         "problemShadowed": "Durch den integrierten Befehl /{{name}} verdeckt. Benennen Sie ihn um, um ihn zu verwenden.",
         "shadowedTitle": "Einige Befehle werden von integrierten Befehlen verdeckt",
         "shadowedBody": "PipesHub hat jetzt integrierte Befehle mit diesen Namen, daher wird der integrierte ausgeführt. Benennen Sie diese um, um sie zu verwenden:",
         "shadowedDismiss": "Verstanden"
+      },
+      "sharing": {
+        "title": "{{name}} teilen",
+        "share": "Teilen",
+        "owner": "Eigentümer",
+        "editor": "Bearbeiter",
+        "editorDescription": "Kann Inhalt und Dateien ändern",
+        "viewer": "Betrachter",
+        "viewerDescription": "Kann ihn lesen und verwenden",
+        "org": "Alle in Ihrer Organisation",
+        "orgDescription": "Alle in der Organisation können diesen Skill finden und verwenden.",
+        "orgOff": "Kein Zugriff",
+        "orgError": "Der Zugriff der Organisation konnte nicht geändert werden. Versuchen Sie es erneut.",
+        "sharedBy": "Geteilt von {{author}} · {{role}}",
+        "formerMember": "ein ehemaliges Mitglied",
+        "viewerReadOnly": "Von {{author}} mit Ihnen zum Lesen und Verwenden geteilt. Nur der Eigentümer oder ein Bearbeiter kann ihn ändern.",
+        "editorNotice": "Von {{author}} mit Ihnen als Bearbeiter geteilt. Nur der Eigentümer kann ihn teilen oder löschen.",
+        "filterAll": "Alle",
+        "filterShared": "Mit mir geteilt"
       },
       "scan": {
         "findingsTitle": "Was der Scanner gefunden hat",
@@ -8309,6 +8326,7 @@
     "somethingWentWrong": "Etwas ist schiefgelaufen",
     "serverBusy": "Der Server ist ausgelastet",
     "connectedServiceProblem": "Problem mit einem verbundenen Dienst",
+    "settingsUnreadable": "Gespeicherte Einstellungen können nicht gelesen werden",
     "accessDeniedDescription": "Sie haben keine Berechtigung dafür. Bitten Sie Ihren Workspace-Admin um Zugriff.",
     "invalidRequestDescription": "Einige Angaben sind ungültig. Prüfen Sie sie und versuchen Sie es erneut.",
     "notFoundDescription": "Es wurde möglicherweise verschoben oder gelöscht. Laden Sie die Seite neu und versuchen Sie es erneut.",
@@ -9005,6 +9023,28 @@
     "fileTooLarge": "Jede Datei darf höchstens 5 MB groß sein.",
     "tooManyFiles": "Sie können höchstens 5 Dateien anhängen.",
     "filesTotalTooLarge": "Dateien dürfen zusammen höchstens 8 MB groß sein."
+  },
+  "storedSettings": {
+    "unreadable": "Diese Einstellungen sind gespeichert, können aber nicht gelesen werden, daher wurde nichts geändert. Der SECRET_KEY des Servers ist wahrscheinlich nicht der, mit dem sie gespeichert wurden: Stellen Sie diesen Schlüssel wieder her, um sie zurückzubekommen.",
+    "unreadableMember": "Diese Einstellungen sind gespeichert, können aber nicht gelesen werden, daher wurde nichts geändert. Bitten Sie Ihren Administrator, den SECRET_KEY des Servers zu prüfen.",
+    "conflict": "Jemand anderes hat dies geändert. Laden Sie neu und versuchen Sie es erneut.",
+    "badge": "Nicht lesbar",
+    "replace": "Gespeicherte Einstellungen ersetzen",
+    "replaceHint": "Sie können den Schlüssel nicht wiederherstellen? Ersetzen Sie stattdessen die Einstellungen: Sie geben jeden geheimen Wert neu ein, die alten Werte werden endgültig überschrieben, und das Audit-Protokoll hält es fest.",
+    "replacing": "Sie ersetzen die gespeicherten Einstellungen. Geben Sie alle erforderlichen geheimen Werte erneut ein, da die alten Werte nicht gelesen werden können.",
+    "replaceHintNoSecrets": "Sie können den Schlüssel nicht wiederherstellen? Ersetzen Sie stattdessen die Einstellungen: Sie legen jede Einstellung neu fest, die alten Werte werden endgültig überschrieben, und das Audit-Protokoll hält es fest.",
+    "replacingNoSecrets": "Sie ersetzen die gespeicherten Einstellungen. Prüfen Sie vor dem Speichern jede Einstellung, da die alten Werte nicht gelesen werden können.",
+    "replaceRequired": "Zum Ersetzen der gespeicherten Einstellungen erforderlich",
+    "replacePickType": "Wählen Sie die Aktion, die neu eingerichtet werden soll.",
+    "replacePickTypePlaceholder": "Aktion auswählen",
+    "deleteUnreadable": "Delete unreadable servers",
+    "deleteUnreadableHint": "Sie können den Schlüssel nicht wiederherstellen? Löschen Sie die Server, die nicht gelesen werden können, und fügen Sie sie dann erneut hinzu. Ihre Anmeldedaten werden ebenfalls gelöscht, und das Audit-Protokoll hält jede Löschung fest.",
+    "deleteUnreadableConfirm": "Delete every MCP server whose stored settings can't be read? Servers that can be read are not touched. Agents that use a deleted server lose it.",
+    "deletedUnreadable_one": "{{count}} Server, der nicht gelesen werden konnte, wurde gelöscht. Fügen Sie ihn erneut hinzu, um ihn zu verwenden.",
+    "deletedUnreadable_other": "{{count}} Server, die nicht gelesen werden konnten, wurden gelöscht. Fügen Sie sie erneut hinzu, um sie zu verwenden.",
+    "deletedUnreadableAgents_one": "{{count}} Agent hat einen gelöschten Server verloren. Fügen Sie den Server erneut hinzu und verbinden Sie ihn dann mit diesem Agenten:",
+    "deletedUnreadableAgents_other": "{{count}} Agenten haben einen gelöschten Server verloren. Fügen Sie den Server erneut hinzu und verbinden Sie ihn dann mit diesen Agenten:",
+    "dismiss": "Dismiss"
   },
   "aiAccounts": {
     "common": {

@@ -26,6 +26,7 @@ from app.utils.aimodels import (
     is_multimodal_llm,
     rate_limit_of,
 )
+from app.utils.encryption.encryption_service import SecretUnavailable
 from app.utils.error_class import log_failure
 from app.utils.model_placement import model_placement
 from app.utils.run_model_scope import scoped_helper_model, scoped_image_model
@@ -560,6 +561,12 @@ async def is_local_cpu_embedding_configured(
         return is_local_cpu_embedding_provider(
             config.get("provider"), configuration.get("endpoint"), rate_limit_of(configuration)
         )
+    except SecretUnavailable as e:
+        # Only sizes a CPU reservation at start: a boot that fails here would also block replacing the unreadable models.
+        logger.warning(
+            "The AI model settings cannot be read (%s); assuming a local CPU embedding model", e.reason,
+        )
+        return True
     except Exception:
         logger.warning(
             "Could not resolve the embedding provider; assuming a local CPU model",

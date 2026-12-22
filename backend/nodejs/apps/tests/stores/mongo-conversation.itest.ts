@@ -14,12 +14,18 @@ import { ChatSessionMessage } from '../../src/modules/enterprise_search/schema/c
 import { Conversation } from '../../src/modules/enterprise_search/schema/conversation.schema';
 import { AgentConversation } from '../../src/modules/enterprise_search/schema/agent.conversation.schema';
 import { MongoService } from '../../src/libs/services/mongo.service';
-import { MongoUnitOfWork } from '../../src/libs/repositories/mongo';
+import { ConflictError } from '../../src/libs/repositories/errors';
+import { MongoUnitOfWork, sessionOf } from '../../src/libs/repositories/mongo';
 import { transactionWrites } from '../../src/libs/repositories/agent-harness/transaction-writes/mongo';
 import { inMongoDurableTransaction } from '../../src/libs/repositories/agent-harness/durable-transaction/mongo';
 import type { Tx } from '../../src/libs/repositories/uow';
 import { MongoConversationRepository, UNLINK_BATCH } from '../../src/libs/repositories/conversation/mongo';
 import { describeConversationContract } from './contract/conversation.contract';
+import { describeConversationChangeContract } from './contract/conversation-changes.contract';
+import { OutboxEvent } from '../../src/libs/repositories/outbox/schema/outbox.schema';
+import { copySessionUpToMessage } from '../../src/modules/enterprise_search/utils/fork-conversation';
+import { setMessageFields } from '../../src/libs/repositories/conversation/row-writer/mongo';
+import type { ConversationChange } from '../../src/libs/repositories/conversation';
 import { CONVERSATION_ORG_ARGS, OrgLedger, inOrg, scoped } from './pg-store-harness';
 import {
   Fold,
@@ -77,9 +83,302 @@ describe('MongoConversationRepository against a real MongoDB', function () {
     },
   });
 
+  describeConversationChangeContract({
+    repo: scoped(
+      new MongoConversationRepository(),
+      ledger,
+      CONVERSATION_ORG_ARGS,
+    ),
+    uow: new MongoUnitOfWork(rsAvailable),
+    transactional: rsAvailable,
+    newId: () => new mongoose.Types.ObjectId().toHexString(),
+    changeRowsOf: async (orgId, sessionId) =>
+      (
+        await OutboxEvent.find({
+          orderingKey: `conversation:${orgId}:${sessionId}`,
+        })
+          .sort({ createdAt: 1, _id: 1 })
+          .lean()
+      ).map(
+        (row) =>
+          (JSON.parse(row.value) as { payload: ConversationChange }).payload,
+      ),
+    breakChangeRows: () => {
+      const stub = sinon
+        .stub(OutboxEvent, 'insertMany')
+        .rejects(new Error('the outbox is down'));
+      return () => stub.restore();
+    },
+    betweenReads: async (read, write) => {
+      // The write lands right after the messages were read, so whatever is read of their sessions comes after it.
+      const find = ChatSessionMessage.find.bind(ChatSessionMessage);
+      let wrote = false;
+      const stub = sinon.stub(ChatSessionMessage, 'find').callsFake(((
+        ...args: Parameters<typeof ChatSessionMessage.find>
+      ) => {
+        const query = find(...args);
+        const exec = query.exec.bind(query);
+        query.exec = (async () => {
+          const rows = await exec();
+          if (!wrote) {
+            wrote = true;
+            stub.restore();
+            await write();
+          }
+          return rows;
+        }) as typeof query.exec;
+        return query;
+      }) as never);
+      try {
+        const out = await read();
+        expect(wrote, 'the write landed between the reads').to.equal(true);
+        return out;
+      } finally {
+        stub.restore();
+      }
+    },
+    shareAsEdition: async (orgId, sessionId, share) => {
+      await ChatSession.collection.updateOne(
+        {
+          _id: new mongoose.Types.ObjectId(sessionId),
+          orgId: new mongoose.Types.ObjectId(orgId),
+        },
+        {
+          $set: { isShared: true },
+          $push: {
+            sharedWith: {
+              $each: [
+                {
+                  principalType: 'user',
+                  userId: new mongoose.Types.ObjectId(share.userId),
+                  accessLevel: 'read',
+                },
+                {
+                  principalType: 'team',
+                  teamId: share.teamId,
+                  accessLevel: 'read',
+                },
+              ],
+            },
+          },
+        } as never,
+      );
+    },
+    rawMemoryOn: async (sessionId) =>
+      ((
+        await ChatSession.collection.findOne({
+          _id: new mongoose.Types.ObjectId(sessionId),
+        })
+      )?.['memoryOn'] as boolean | undefined) ?? null,
+    classicFork: async (sourceId, orgId, userId, messageId) => {
+      const source = await ChatSession.findById(sourceId).lean();
+      const out = await inOrg(orgId, () =>
+        copySessionUpToMessage(source as never, messageId, userId, orgId, {
+          sessionType: 'chat',
+        }),
+      );
+      return String(out.conversation._id);
+    },
+    countStatements: async (fn) => {
+      let statements = 0;
+      mongoose.set('debug', () => {
+        statements += 1;
+      });
+      try {
+        return { out: await fn(), statements };
+      } finally {
+        mongoose.set('debug', false);
+      }
+    },
+  });
+
+  it("the audience descriptor names an edition's team share rows, and a row with neither a person nor a team names nobody", async () => {
+    const repo = new MongoConversationRepository();
+    const org = new mongoose.Types.ObjectId().toHexString();
+    const user = new mongoose.Types.ObjectId().toHexString();
+    const bob = new mongoose.Types.ObjectId();
+    const s = await repo.openSession(
+      {
+        orgId: org,
+        userId: user,
+        initiator: user,
+        lastActivityAt: 1,
+        status: 'Complete',
+        sessionType: 'chat',
+      },
+      { messageType: 'user_query', content: 'q' },
+    );
+    // As an edition's sharing stores them, past this schema: a team row, a row naming nobody, a person.
+    await ChatSession.collection.updateOne(
+      { _id: new mongoose.Types.ObjectId(s._id) },
+      {
+        $set: {
+          isShared: true,
+          sharedWith: [
+            { principalType: 'team', teamId: 't2', accessLevel: 'read' },
+            { accessLevel: 'read' },
+            { teamId: 't1' },
+            { userId: bob, accessLevel: 'read' },
+          ],
+        },
+      },
+    );
+    const [row] = await repo.listMessages(s._id, { orgId: org });
+    const [v] = await inOrg(org, () =>
+      repo.currentPartVersions(org, [row!.dto._id]),
+    );
+    expect(v!.session.audience).to.deep.equal({
+      owner: user,
+      shareUsers: [bob.toHexString()],
+      shareTeams: ['t1', 't2'],
+    });
+  });
+
   // Transactions need a replica set; the standalone job registers nothing here (it fails on a skip).
-  for (const [batched, empty] of rsAvailable ? ([[false, 'builder'], [true, 'builder'], [false, 'list'], [true, 'list']] as const) : [])
-    it(`an append that gives no rows (${empty}) is checked against the counters, even on a session this unit bound${batched ? ' (writes batched)' : ''}`, async () => {
+  if (rsAvailable)
+    it("a copy whose transaction began before its source's memory switch was turned off retries and comes out off", async () => {
+      const repo = new MongoConversationRepository();
+      const org = new mongoose.Types.ObjectId().toHexString();
+      const user = new mongoose.Types.ObjectId().toHexString();
+      const base = {
+        orgId: org,
+        userId: user,
+        initiator: user,
+        lastActivityAt: 1,
+        status: 'Complete',
+        sessionType: 'chat',
+      } as const;
+      const source = await repo.createSession({ ...base, title: 'source' });
+      const copyId = new mongoose.Types.ObjectId().toHexString();
+      let attempts = 0;
+      await new MongoUnitOfWork(true).run(async (tx) => {
+        attempts += 1;
+        // The copy's snapshot starts here, with memory on.
+        await ChatSession.findOne(
+          { _id: source._id },
+          { _id: 1 },
+          { session: sessionOf(tx) },
+        ).lean();
+        if (attempts === 1) {
+          // Another person's request turns the switch off and commits while the copy's transaction is open.
+          expect(
+            await inOrg(org, () =>
+              repo.setMemoryOn(source._id, { orgId: org, userId: user }, false),
+            ),
+          ).to.equal(true);
+        }
+        await repo.createSession(
+          { ...base, id: copyId, title: 'copy', copyOf: source._id },
+          tx,
+        );
+      });
+      expect(attempts, 'the copy conflicted and retried').to.equal(2);
+      const raw = await ChatSession.collection.findOne({
+        _id: new mongoose.Types.ObjectId(copyId),
+      });
+      expect(raw?.memoryOn).to.equal(false);
+    });
+
+  it("an edition's text write through setMessageFields moves the revision and writes its row, for a path inside the text or an unset of it", async () => {
+    const repo = new MongoConversationRepository();
+    const org = new mongoose.Types.ObjectId().toHexString();
+    const user = new mongoose.Types.ObjectId().toHexString();
+    const s = await repo.openSession(
+      {
+        orgId: org,
+        userId: user,
+        initiator: user,
+        lastActivityAt: 1,
+        status: 'Complete',
+        sessionType: 'chat',
+      },
+      { messageType: 'user_query', content: 'q' },
+    );
+    const [a] = await repo.appendMessages(s._id, org, [
+      {
+        messageType: 'bot_response',
+        content: 'answer',
+        parts: [{ type: 'text', content: 'answer' }],
+      } as never,
+    ]);
+    const rev = async () =>
+      (await inOrg(org, () => repo.currentPartVersions(org, [a!._id])))[0]
+        ?.contentRev;
+    const rows = async () =>
+      (
+        await OutboxEvent.find({
+          orderingKey: `conversation:${org}:${s._id}`,
+          value: { $regex: 'messages.rewritten' },
+        }).lean()
+      ).length;
+    expect(
+      await inOrg(org, () =>
+        setMessageFields(
+          s._id,
+          org,
+          { _id: a!._id },
+          { 'parts.0.content': 'edited' },
+        ),
+      ),
+    ).to.equal(true);
+    expect([await rev(), await rows()]).to.deep.equal([1, 1]);
+    const stored = async () => ChatSessionMessage.findById(a!._id).lean<{ content?: string; status?: string; parts: Array<{ content: string }> }>();
+    expect((await stored())?.parts[0]?.content, 'the path was written').to.equal('edited');
+    // The same text written again is the same version: no new revision, no row.
+    expect(
+      await inOrg(org, () =>
+        setMessageFields(s._id, org, { _id: a!._id }, { 'parts.0.content': 'edited' }),
+      ),
+    ).to.equal(true);
+    expect([await rev(), await rows()], 'same text again').to.deep.equal([1, 1]);
+    // Text that differs only by U+0000 is the same text on PostgreSQL, which cannot hold it: the same version here too.
+    expect(
+      await inOrg(org, () =>
+        setMessageFields(s._id, org, { _id: a!._id }, { 'parts.0.content': 'edi\u0000ted' }),
+      ),
+    ).to.equal(true);
+    expect([await rev(), await rows()], 'differs only by NUL').to.deep.equal([1, 1]);
+    expect((await stored())?.parts[0]?.content, 'kept as written').to.equal('edi\u0000ted');
+    expect(
+      await inOrg(org, () =>
+        setMessageFields(
+          s._id,
+          org,
+          { _id: a!._id },
+          { status: 'stopped' },
+          null,
+          ['content'],
+        ),
+      ),
+    ).to.equal(true);
+    expect([await rev(), await rows()]).to.deep.equal([2, 2]);
+    expect(await stored(), 'content removed, status set').to.not.have.property('content');
+    expect((await stored())?.status).to.equal('stopped');
+    const named = (
+      await OutboxEvent.find({ orderingKey: `conversation:${org}:${s._id}`, value: { $regex: 'messages.rewritten' } }).lean()
+    ).map((r) => (JSON.parse(r.value) as { payload: ConversationChange }).payload.messageIds);
+    expect(named, 'each notice names the row').to.deep.equal([[a!._id], [a!._id]]);
+    expect(
+      await inOrg(org, () =>
+        setMessageFields(s._id, org, { _id: a!._id }, {}, null, ['content']),
+      ),
+    ).to.equal(true);
+    expect([await rev(), await rows()], 'an unset of what is already gone').to.deep.equal([2, 2]);
+    // A write that changes a field that is not text: the field changes, the version does not.
+    expect(
+      await inOrg(org, () =>
+        setMessageFields(s._id, org, { _id: a!._id }, {}, null, ['status']),
+      ),
+    ).to.equal(true);
+    expect((await ChatSessionMessage.findById(a!._id).lean())?.status).to.equal(undefined);
+    expect([await rev(), await rows()], 'not a text write').to.deep.equal([
+      2, 2,
+    ]);
+  });
+
+  // Transactions need a replica set; the standalone job registers nothing here (it fails on a skip).
+  for (const [batched, empty] of rsAvailable ? ([[false, 'builder'], [true, 'builder'], [false, 'list'], [true, 'list'], [false, 'rows'], [true, 'rows']] as const) : [])
+    it(`a second append (${empty}) is checked against the counters, even on a session this unit bound${batched ? ' (writes batched)' : ''}`, async () => {
       const repo = new MongoConversationRepository();
       const org = new mongoose.Types.ObjectId().toHexString();
       const user = new mongoose.Types.ObjectId().toHexString();
@@ -93,10 +392,17 @@ describe('MongoConversationRepository against a real MongoDB', function () {
         digest: `${ledger.digest}+${String(rows.length)}`,
       });
       const held = { lastSeq: 0, ledger: { seq: 0, digest: 'd0' }, rev: 0 };
+      let firstRows: unknown[] | null = null;
+      let secondRefusedBeforeItReturned: unknown = null;
       const work = async (tx: Tx) => {
-        await repo.appendDurableRows(ref, [{ messageType: 'user_query', content: 'q' } as never], { accounted: held, ledgerAfter }, tx);
-        // The same held counters again, with a builder that gives nothing: they are stale now.
-        await repo.appendDurableRows(ref, empty === 'list' ? [] : { citations: [], build: () => [] }, { accounted: held, ledgerAfter, state: { status: 'Complete' } }, tx);
+        firstRows = await repo.appendDurableRows(ref, [{ messageType: 'user_query', content: 'q' } as never], { accounted: held, ledgerAfter }, tx);
+        // The same held counters again: they are stale now, and this call itself refuses them (not a later flush).
+        await repo
+          .appendDurableRows(ref, empty === 'list' ? [] : empty === 'rows' ? [{ messageType: 'bot_response', content: 'a' } as never] : { citations: [], build: () => [] }, { accounted: held, ledgerAfter, state: { status: 'Complete' } }, tx)
+          .catch((e: unknown) => {
+            secondRefusedBeforeItReturned = e;
+            throw e;
+          });
       };
       // As when the harness's bind created or bound the session in this unit: its held counters are taken as current.
       const owns = sinon.stub(transactionWrites, 'owns').returns(true);
@@ -104,8 +410,301 @@ describe('MongoConversationRepository against a real MongoDB', function () {
         .then(() => null, (e: unknown) => e)
         .finally(() => owns.restore());
       expect(owns.called, 'the owned path was taken').to.equal(true);
-      expect((refused as Error | null)?.message, 'stale counters on an empty build').to.match(/changed while its run was being saved/);
+      expect(firstRows, 'the first append returned its row').to.have.length(1);
+      expect(secondRefusedBeforeItReturned, 'the second call itself refused').to.be.instanceOf(ConflictError);
+      expect(refused, 'and it escaped the unit').to.equal(secondRefusedBeforeItReturned);
     });
+
+  // A replica set: there the change row's own transaction is what the cleanup could end.
+  if (rsAvailable)
+    it('a Compare-branch cleanup that fails after the repository committed its own unit undoes neither an archive nor a delete', async () => {
+      const repo = new MongoConversationRepository();
+      const org = new mongoose.Types.ObjectId().toHexString();
+      const user = new mongoose.Types.ObjectId().toHexString();
+      const make = () => repo.createSession({ orgId: org, userId: user, initiator: user, title: 't', lastActivityAt: 1, status: 'Complete', sessionType: 'chat' });
+      const [archived, deleted] = [await make(), await make()];
+      // As a server error would: the cleanup's failure ends the transaction it ran in.
+      const cleanup = sinon.stub(MongoConversationRepository.prototype, 'discardBranches').callsFake((async (...args: unknown[]) => {
+        const session = sessionOf(args[3] as never);
+        if (session?.inTransaction()) await session.abortTransaction();
+        throw new Error('branch cleanup failed');
+      }) as never);
+      let answers: [unknown, unknown];
+      try {
+        // No caller unit: the repository's own unit commits, then the cleanup runs and fails.
+        answers = [
+          await inOrg(org, () => repo.setArchived({ kind: 'chat' }, archived._id, org, { by: user }), user),
+          await inOrg(org, () => repo.softDelete(deleted._id, { orgId: org, userId: user }), user),
+        ];
+      } finally {
+        cleanup.restore();
+      }
+      expect(cleanup.callCount, 'the cleanup ran for both').to.equal(2);
+      expect((answers[0] as { isArchived?: boolean } | null)?.isArchived, 'the archive answers with the archived chat').to.equal(true);
+      expect((answers[1] as { session?: { isDeleted?: boolean } } | null)?.session?.isDeleted, 'the delete answers with the deleted chat').to.equal(true);
+      const noticed = async (id: string) =>
+        (await OutboxEvent.find({ orderingKey: `conversation:${org}:${id}` }).lean()).map((r) => (JSON.parse(r.value) as { payload: ConversationChange }).payload.kind);
+      expect(await noticed(archived._id)).to.include('session.visibility');
+      expect(await noticed(deleted._id)).to.include('session.deleted');
+      expect((await ChatSession.findById(archived._id).lean())?.isArchived, 'archived').to.equal(true);
+      expect((await ChatSession.findById(deleted._id).lean())?.isDeleted, 'deleted').to.equal(true);
+    });
+
+  if (rsAvailable)
+    it("a Compare-branch cleanup that fails undoes neither an archive nor a delete made in the caller's unit", async () => {
+      const repo = new MongoConversationRepository();
+      const org = new mongoose.Types.ObjectId().toHexString();
+      const user = new mongoose.Types.ObjectId().toHexString();
+      const make = () => repo.createSession({ orgId: org, userId: user, initiator: user, title: 't', lastActivityAt: 1, status: 'Complete', sessionType: 'chat' });
+      const [archived, deleted] = [await make(), await make()];
+      const cleanup = sinon.stub(MongoConversationRepository.prototype, 'discardBranches').callsFake((async (...args: unknown[]) => {
+        const session = sessionOf(args[3] as never);
+        if (session?.inTransaction()) await session.abortTransaction();
+        throw new Error('branch cleanup failed');
+      }) as never);
+      try {
+        await inOrg(org, () => new MongoUnitOfWork(true).run(async (tx) => {
+          await repo.setArchived({ kind: 'chat' }, archived._id, org, { by: user }, tx);
+          await repo.softDelete(deleted._id, { orgId: org, userId: user }, tx);
+        }), user);
+      } finally {
+        cleanup.restore();
+      }
+      expect(cleanup.callCount, 'the cleanup ran for both, after the commit').to.equal(2);
+      expect((await ChatSession.findById(archived._id).lean())?.isArchived, 'archived').to.equal(true);
+      expect((await ChatSession.findById(deleted._id).lean())?.isDeleted, 'deleted').to.equal(true);
+    });
+
+  it('a positional text write moves the revision and tells readers; unsetting an index past the end changes nothing', async () => {
+    const repo = new MongoConversationRepository();
+    const org = new mongoose.Types.ObjectId().toHexString();
+    const user = new mongoose.Types.ObjectId().toHexString();
+    const s = await repo.openSession(
+      { orgId: org, userId: user, initiator: user, title: 't', lastActivityAt: 1, status: 'Complete', sessionType: 'chat' },
+      { messageType: 'bot_response', content: 'x', parts: [{ type: 'text', content: 'X' }], createdAt: new Date(), updatedAt: new Date() } as never,
+    );
+    const [m] = await repo.listMessages(s._id, { orgId: org });
+    const id = m!.dto._id;
+    const state = async () => {
+      const row = await ChatSessionMessage.findById(id).select('+contentRev').lean<{ parts: Array<{ content: string }>; contentRev?: number }>();
+      const notices = (await OutboxEvent.find({ orderingKey: `conversation:${org}:${s._id}`, value: { $regex: 'messages.rewritten' } }).lean()).length;
+      return [row?.parts.map((p) => p.content), row?.contentRev ?? 0, notices];
+    };
+    expect(await inOrg(org, () => setMessageFields(s._id, org, { _id: id, 'parts.type': 'text' }, { 'parts.$.content': 'Y' }), user)).to.equal(true);
+    expect(await state(), 'positional write').to.deep.equal([['Y'], 1, 1]);
+    expect(await inOrg(org, () => setMessageFields(s._id, org, { _id: id }, {}, null, ['parts.3']), user)).to.equal(true);
+    expect(await state(), 'unset past the end').to.deep.equal([['Y'], 1, 1]);
+  });
+
+  // Standalone only, as above.
+  if (!rsAvailable)
+  it('a path write of text takes its revision in the same command: a text write right after it is a version of its own', async () => {
+    const repo = new MongoConversationRepository();
+    const org = new mongoose.Types.ObjectId().toHexString();
+    const user = new mongoose.Types.ObjectId().toHexString();
+    const s = await repo.openSession(
+      { orgId: org, userId: user, initiator: user, title: 't', lastActivityAt: 1, status: 'Complete', sessionType: 'chat' },
+      { messageType: 'bot_response', content: 'x', parts: [{ type: 'text', content: 'X' }], createdAt: new Date(), updatedAt: new Date() } as never,
+    );
+    const [m] = await repo.listMessages(s._id, { orgId: org });
+    const id = m!.dto._id;
+    // B is written right after A's first command reaches the server.
+    const write = ChatSessionMessage.updateOne.bind(ChatSessionMessage);
+    const stub = sinon.stub(ChatSessionMessage, 'updateOne').callsFake(((...args: Parameters<typeof ChatSessionMessage.updateOne>) => {
+      stub.restore();
+      const query = write(...args);
+      const exec = query.exec.bind(query);
+      query.exec = (async () => {
+        const out = await exec();
+        await inOrg(org, () => setMessageFields(s._id, org, { _id: id }, { 'parts.0.content': 'B' }), user);
+        return out;
+      }) as typeof query.exec;
+      return query;
+    }) as never);
+    try {
+      expect(await inOrg(org, () => setMessageFields(s._id, org, { _id: id }, { 'parts.0.content': 'A' }), user)).to.equal(true);
+    } finally {
+      stub.restore();
+    }
+    const row = await ChatSessionMessage.findById(id).select('+contentRev').lean<{ parts: Array<{ content: string }>; contentRev?: number }>();
+    // X, A and B are three versions.
+    expect([row?.parts[0]?.content, row?.contentRev]).to.deep.equal(['B', 2]);
+  });
+
+  // Standalone only: on a replica set the write and the edit are each a transaction, so one waits for the other.
+  if (!rsAvailable)
+  it('a text write that restores a question edited in between is a new version, and readers are told', async () => {
+    const repo = new MongoConversationRepository();
+    const org = new mongoose.Types.ObjectId().toHexString();
+    const user = new mongoose.Types.ObjectId().toHexString();
+    const s = await repo.openSession(
+      { orgId: org, userId: user, initiator: user, title: 't', lastActivityAt: 1, status: 'Complete', sessionType: 'chat' },
+      { messageType: 'user_query', content: 'A', createdAt: new Date(), updatedAt: new Date() } as never,
+    );
+    const [q] = await repo.listMessages(s._id, { orgId: org });
+    const id = q!.dto._id;
+    // The edit to B commits after the write of A read the row, before its write reaches the server.
+    const write = ChatSessionMessage.updateOne.bind(ChatSessionMessage);
+    const stub = sinon.stub(ChatSessionMessage, 'updateOne').callsFake(((...args: Parameters<typeof ChatSessionMessage.updateOne>) => {
+      stub.restore();
+      const query = write(...args);
+      const exec = query.exec.bind(query);
+      query.exec = (async () => {
+        await inOrg(org, () => repo.updateUserQueryContent(id, org, s._id, 'B'), user);
+        return exec();
+      }) as typeof query.exec;
+      return query;
+    }) as never);
+    try {
+      expect(await inOrg(org, () => setMessageFields(s._id, org, { _id: id }, { content: 'A' }), user)).to.equal(true);
+    } finally {
+      stub.restore();
+    }
+    const row = await ChatSessionMessage.findById(id).select('+contentRev').lean();
+    expect([row?.content, row?.contentRev]).to.deep.equal(['A', 2]);
+    const kinds = (await OutboxEvent.find({ orderingKey: `conversation:${org}:${s._id}` }).sort({ createdAt: 1, _id: 1 }).lean())
+      .map((r) => (JSON.parse(r.value) as { payload: ConversationChange }).payload.kind);
+    expect(kinds).to.deep.equal(['messages.added', 'messages.rewritten', 'messages.rewritten']);
+  });
+
+  it('an unshare of a chat whose stored share rows the schema would cast differently (no _id, an undeclared field, no accessLevel) still writes', async () => {
+    const repo = new MongoConversationRepository();
+    const org = new mongoose.Types.ObjectId().toHexString();
+    const user = new mongoose.Types.ObjectId().toHexString();
+    const bob = new mongoose.Types.ObjectId();
+    const s = await repo.createSession({ orgId: org, userId: user, initiator: user, title: 't', lastActivityAt: 1, status: 'Complete', sessionType: 'chat' });
+    // As an edition or an older build stored them: raw, past the schema.
+    await ChatSession.collection.updateOne(
+      { _id: new mongoose.Types.ObjectId(s._id) },
+      // one row with a field the schema does not declare, one from before `accessLevel` was stored
+      { $set: { isShared: true, sharedWith: [{ userId: bob, accessLevel: 'read', grantedVia: 'team-1' }, { userId: new mongoose.Types.ObjectId() }] } },
+    );
+    const cleared = await inOrg(org, () => repo.setSharing({ kind: 'chat' }, s._id, { isShared: false, sharedWith: [], orgId: org }), user);
+    expect(cleared, 'the unshare answers').to.not.equal(null);
+    expect((await ChatSession.findById(s._id).lean())?.sharedWith ?? []).to.deep.equal([]);
+  });
+
+  // Standalone only: in a transaction both tries read one snapshot.
+  if (!rsAvailable)
+  it('a question edit that keeps losing to concurrent edits is a conflict, never a missing question', async () => {
+    const repo = new MongoConversationRepository();
+    const org = new mongoose.Types.ObjectId().toHexString();
+    const user = new mongoose.Types.ObjectId().toHexString();
+    const s = await repo.openSession(
+      { orgId: org, userId: user, initiator: user, title: 't', lastActivityAt: 1, status: 'Complete', sessionType: 'chat' },
+      { messageType: 'user_query', content: 'A', createdAt: new Date(), updatedAt: new Date() } as never,
+    );
+    const [q] = await repo.listMessages(s._id, { orgId: org });
+    // Every try misses, as when another edit lands between each read and write.
+    const miss = sinon.stub(ChatSessionMessage, 'findOneAndUpdate').returns({ exec: () => Promise.resolve(null), then: (r: (v: null) => unknown) => Promise.resolve(null).then(r) } as never);
+    const outcome = await inOrg(org, () => repo.updateUserQueryContent(q!.dto._id, org, s._id, 'B'), user)
+      .then((value) => ({ value }), (error: unknown) => ({ error }))
+      .finally(() => miss.restore());
+    expect((outcome as { error?: unknown }).error, 'a conflict the caller can retry').to.be.instanceOf(ConflictError);
+  });
+
+  // Standalone only: on a replica set the bulk delete reads and writes one snapshot.
+  if (!rsAvailable)
+  it('a bulk delete deletes only the chats it read, so each deleted chat has its notice', async () => {
+    const repo = new MongoConversationRepository();
+    const org = new mongoose.Types.ObjectId().toHexString();
+    const user = new mongoose.Types.ObjectId().toHexString();
+    const make = () => repo.createSession({ orgId: org, userId: user, initiator: user, title: 't', lastActivityAt: 1, status: 'Complete', sessionType: 'chat' });
+    await make();
+    let late: { _id: string } | undefined;
+    // A chat of the same owner appears after the delete read its chats, before its write.
+    const write = ChatSession.updateMany.bind(ChatSession);
+    const stub = sinon.stub(ChatSession, 'updateMany').callsFake(((...args: Parameters<typeof ChatSession.updateMany>) => {
+      stub.restore();
+      const query = write(...args);
+      const exec = query.exec.bind(query);
+      query.exec = (async () => {
+        late = await make();
+        return exec();
+      }) as typeof query.exec;
+      return query;
+    }) as never);
+    try {
+      await inOrg(org, () => repo.softDeleteByOwner(org, user, Date.now()), user);
+    } finally {
+      stub.restore();
+    }
+    const deleted = (await ChatSession.find({ orgId: org, isDeleted: true }, { _id: 1 }).lean()).map((r) => String(r._id));
+    const told = new Set(
+      (await OutboxEvent.find({ value: { $regex: 'session.deleted' } }).lean())
+        .map((r) => (JSON.parse(r.value) as { payload: ConversationChange }).payload)
+        .filter((p) => p.orgId === org)
+        .map((p) => p.sessionId),
+    );
+    expect(late, 'the late chat was made').to.not.equal(undefined);
+    expect(deleted.filter((id) => !told.has(id)), 'deleted without a notice').to.deep.equal([]);
+  });
+
+  // Standalone only: on a replica set the share's transaction holds the chat until it commits.
+  if (!rsAvailable)
+  it("a share answers with what its own write saved, not a write that lands after it", async () => {
+    const repo = new MongoConversationRepository();
+    const org = new mongoose.Types.ObjectId().toHexString();
+    const user = new mongoose.Types.ObjectId().toHexString();
+    const bob = new mongoose.Types.ObjectId().toHexString();
+    const s = await repo.createSession({ orgId: org, userId: user, initiator: user, title: 't', lastActivityAt: 1, status: 'Complete', sessionType: 'chat' });
+    const write = ChatSession.findOneAndUpdate.bind(ChatSession);
+    const stub = sinon.stub(ChatSession, 'findOneAndUpdate').callsFake(((...args: Parameters<typeof ChatSession.findOneAndUpdate>) => {
+      stub.restore();
+      const query = write(...args);
+      const exec = query.exec.bind(query);
+      query.exec = (async () => {
+        const out = await exec();
+        // An unshare lands right after this share's write.
+        unshared = await repo.setSharing({ kind: 'chat' }, s._id, { isShared: false, sharedWith: [], orgId: org });
+        return out;
+      }) as typeof query.exec;
+      return query;
+    }) as never);
+    let answer: { isShared?: boolean } | null;
+    let unshared: { isShared?: boolean } | null = null;
+    try {
+      answer = await inOrg(org, () => repo.setSharing({ kind: 'chat' }, s._id, { isShared: true, sharedWith: [{ userId: bob, accessLevel: 'read' }], orgId: org }), user);
+    } finally {
+      stub.restore();
+    }
+    expect((unshared as { isShared?: boolean } | null)?.isShared, 'the unshare in between happened').to.equal(false);
+    expect((await ChatSession.findById(s._id).lean())?.isShared, 'stored: unshared').to.equal(false);
+    expect(answer?.isShared, "this write's own state").to.equal(true);
+  });
+
+  it('an unshare that lands right after a concurrent share is told to readers: the change is judged on what the write replaced', async () => {
+    const repo = new MongoConversationRepository();
+    const org = new mongoose.Types.ObjectId().toHexString();
+    const user = new mongoose.Types.ObjectId().toHexString();
+    const bob = new mongoose.Types.ObjectId().toHexString();
+    const s = await repo.createSession({
+      orgId: org, userId: user, initiator: user, title: 't', lastActivityAt: 1, status: 'Complete', sessionType: 'chat',
+    });
+    const sharing = async () =>
+      (await OutboxEvent.find({ orderingKey: `conversation:${org}:${s._id}` }).lean())
+        .map((row) => (JSON.parse(row.value) as { payload: ConversationChange }).payload.kind)
+        .filter((kind) => kind === 'session.sharing').length;
+    // The share commits just before the unshare's write reaches the server.
+    const write = ChatSession.findOneAndUpdate.bind(ChatSession);
+    const stub = sinon.stub(ChatSession, 'findOneAndUpdate').callsFake(((...args: Parameters<typeof ChatSession.findOneAndUpdate>) => {
+      stub.restore();
+      const query = write(...args);
+      const exec = query.exec.bind(query);
+      query.exec = (async () => {
+        await repo.setSharing({ kind: 'chat' }, s._id, { isShared: true, sharedWith: [{ userId: bob, accessLevel: 'read' }], orgId: org });
+        return exec();
+      }) as typeof query.exec;
+      return query;
+    }) as never);
+    try {
+      await inOrg(org, () => repo.setSharing({ kind: 'chat' }, s._id, { isShared: false, sharedWith: [], orgId: org }), user);
+    } finally {
+      stub.restore();
+    }
+    expect((await ChatSession.findById(s._id).lean())?.isShared).to.equal(false);
+    expect(await sharing(), 'the share and the unshare after it').to.equal(2);
+  });
 
   it('a quiet close of share asks moves neither the chat\'s rev nor the row\'s change stamp; a plain one moves both', async () => {
     const repo = new MongoConversationRepository();
