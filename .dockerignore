@@ -117,6 +117,8 @@ frontend/playwright*.config.ts
 # Misc
 **/.env*
 **/secrets/
+# Source modules named "secrets" are code, not credentials.
+!backend/nodejs/apps/src/**/libs/secrets/
 **/*.log
 **/*.bak
 **/*.tmp
@@ -129,3 +131,5 @@ frontend/playwright*.config.ts
 !deployment/sandbox-images/*/licenses/**
 !deployment/sandbox-images/opencode/tools/licenses/**
 !backend/python/harness_engines/pipeshub/AGENTS.md
+# The licence texts shipped beside the Docling models: `**/LICENSE*` above would drop the directory.
+!deployment/docling-models/LICENSES/**

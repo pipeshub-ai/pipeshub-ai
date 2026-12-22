@@ -132,7 +132,7 @@ export function FilesCard({
     return kbId;
   }, [linkedKnowledgeBaseId, projectId, onKbCreated]);
 
-  const { uploadFiles } = useKbStreamUpload({ getKbId });
+  const { uploadFiles } = useKbStreamUpload({ getKbId, projectId });
 
   const handleFilesSelected = useCallback(
     (fileList: FileList | null) => {

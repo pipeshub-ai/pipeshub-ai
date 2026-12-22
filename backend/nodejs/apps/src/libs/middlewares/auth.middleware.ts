@@ -33,16 +33,17 @@ import {
 import { assertDelegationStillHolds } from '../../modules/oauth_provider/services/delegation-guard';
 import { resolveOAuthTokenService } from '../services/oauth-token-service.provider';
 import {
+  hasEditableKnowledgeLimit,
   isPatClientId,
   PAT_TOKEN_PREFIX,
   SERVICE_TOKEN_PREFIX,
   stripTokenDisplayPrefix,
 } from '../../modules/oauth_provider/constants/constants';
 import {
-  AuthAttemptMethod,
-  recordAuthAttempt,
+  type AuthAttemptMethod,
   refusalOutcome,
-} from '../services/telemetry/telemetry-impl';
+} from '../utils/auth-attempt.utils';
+import { emitPlatformEvent } from '../platform-events';
 import { oauthPrincipalKind } from '../../modules/oauth_provider/utils/principal-kind';
 import { makeOrgContext, runWithOrgContext } from '../context/orgContext';
 import {
@@ -146,7 +147,7 @@ export class AuthMiddleware {
       }
 
       accepted = true;
-      recordAuthAttempt(method, 'success');
+      emitPlatformEvent('auth.attempted', { method, outcome: 'success' });
       recordAgentCall(req, res);
 
       // A build may refuse the request here, after its token is accepted and before it runs.
@@ -171,7 +172,10 @@ export class AuthMiddleware {
     } catch (error) {
       // A request with no credential is not an attempt; a handler's error after acceptance is not a refusal.
       if (presented && !accepted)
-        recordAuthAttempt(method, refusalOutcome(error));
+        emitPlatformEvent('auth.attempted', {
+          method,
+          outcome: refusalOutcome(error),
+        });
       next(error);
     }
   }
@@ -247,6 +251,11 @@ export class AuthMiddleware {
     let userId = payload.userId;
     const orgId = payload.orgId;
     let { fullName, accountType } = payload;
+
+    // A token is minted for an account of an org; one naming none is refused before anything is read for it.
+    if (typeof orgId !== 'string' || orgId === '') {
+      throw new UnauthorizedError('Token names no organization');
+    }
 
     // for client_credentials tokens (userId === client_id), resolve the
     // identity the token acts as.
@@ -435,10 +444,10 @@ export class AuthMiddleware {
       // A token issued before config:write was retired keeps it in its claim; it no longer counts.
       oauthScopes: grantedScopes,
       oauthAudience: payload.aud,
-      // The Python services take a personal access token's limit from here,
-      // via /api/v1/users/me/role, because its owner can change it after the
-      // token was signed. null: everything the owner can see.
-      ...(isPatClientId(payload.client_id)
+      // The Python services take an editable limit (a personal access
+      // token's) from here, via /api/v1/users/me/role, because it can change
+      // after the token was signed. null: everything the owner can see.
+      ...(hasEditableKnowledgeLimit(payload.client_id)
         ? { knowledgeLimit: payload.knowledgeLimit ?? null }
         : {}),
       // An OAuth app token keeps the limit its user agreed to, signed into the

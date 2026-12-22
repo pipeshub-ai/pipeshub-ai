@@ -26,7 +26,7 @@ import { PanelClose } from './panel-toggle';
 import { COLUMN_DEFAULT_PX, COLUMN_MAX_PX, COLUMN_MIN_PX, clampColumnWidth, storeColumnWidth, storedColumnWidth } from './column-width';
 import { useSlotPairs } from './use-slot-pairs';
 
-type PanelTab = 'sources' | 'citations' | 'context' | 'outputs';
+export type PanelTab = 'sources' | 'citations' | 'context' | 'outputs';
 
 const NO_MESSAGES: ThreadMessageLike[] = [];
 
@@ -45,6 +45,7 @@ export function AnswerPanelFrame({
   context,
   outputs,
   testId = 'answer-side-panel',
+  landOn = 'sources',
   enter = false,
   leaving = false,
   onLeft,
@@ -56,6 +57,8 @@ export function AnswerPanelFrame({
   context: ReactNode;
   outputs: ReactNode;
   testId?: string;
+  /** The tab it opens on, and goes to on an answer's Sources: an answer with no sources lands on one with something. */
+  landOn?: PanelTab;
   /** Slides open when it mounts. */
   enter?: boolean;
   /** Slides shut, then calls `onLeft`. */
@@ -63,8 +66,8 @@ export function AnswerPanelFrame({
   onLeft?: () => void;
 }) {
   const { t } = useTranslation();
-  const [tab, setTab] = useState<PanelTab>('sources');
-  useEffect(() => onSourcesRequest(slotId, () => setTab('sources')), [slotId]);
+  const [tab, setTab] = useState<PanelTab>(landOn);
+  useEffect(() => onSourcesRequest(slotId, () => setTab(landOn)), [slotId, landOn]);
   const [width, setWidth] = useSplitWidth(storedColumnWidth, clampColumnWidth);
   const gutterRef = useRef<HTMLDivElement>(null);
   const enterRef = useRef(enter);
@@ -295,7 +298,7 @@ export function previewWithAnswer(callbacks: CitationCallbacks, pair: MessagePai
 
 /**
  * The column beside a one-person or agent chat, from 1024px while it is open. It describes the answer being read
- * (the list's scroll spy) or the one picked, and starts shut on every chat.
+ * (the list's scroll spy) or the one picked, and starts each chat as `usePanelStart` says.
  */
 export function AnswerSidePanel({ slotId }: { slotId: string | null }) {
   const open = usePanelOpen();

@@ -14,6 +14,9 @@ from app.services.janitor.settings import TASK_NAME
 from app.services.janitor.stream_groups import StreamGroupsTask
 from app.services.janitor.tasks.agent_purge import AgentPurgeTask
 from app.services.janitor.tasks.artifact_orphans import ArtifactOrphansTask
+from app.services.janitor.tasks.conversation_record_redaction import (
+    ConversationRecordRedactionTask,
+)
 from app.services.janitor.tasks.dangling_graph_edges import DanglingGraphEdgesTask
 from app.services.janitor.tasks.orphan_graph_nodes import OrphanGraphNodesTask
 from app.services.janitor.tasks.orphan_vector_points import OrphanVectorPoints
@@ -49,6 +52,7 @@ def default_tasks(app_container: Any, graph_provider: IGraphDBProvider | None) -
         SkillOrphansTask(),
         ToolsetCredentialOrphansTask(),
         ArtifactOrphansTask(),
+        ConversationRecordRedactionTask(),
         TempDirsTask(),
         KbAbandonedUploads(),
         StreamGroupsTask(),

@@ -4,7 +4,7 @@ person, on the live text channel, the live overlay, or either path of the finali
 from __future__ import annotations
 
 import random
-from typing import Any
+from typing import TYPE_CHECKING, Any
 
 import pytest
 
@@ -21,6 +21,9 @@ from app.ai_mode.contract import load_contract
 from app.ai_mode.resolver import ResolvedMode
 from app.utils.chat_helpers import CitationRefMapper, build_block_web_url
 from tests.unit.agents.adapter.conftest import make_context
+
+if TYPE_CHECKING:
+    from app.agents.agent_loop.context import AgentContext
 
 _URL = build_block_web_url("https://app.example.com", "rec-1", 3)
 _ROOT = RunContext(role_name="pipeshub-agent", model="m")
@@ -39,7 +42,7 @@ def _mapper() -> CitationRefMapper:
     return mapper
 
 
-def _private_context() -> Any:  # noqa: ANN401
+def _private_context() -> AgentContext:
     contract = load_contract()
     context = make_context()
     context.tool_state[PROFILE_STATE_KEY] = ChatProfile(
@@ -82,10 +85,31 @@ class TestTheSettledPart:
             assert final.startswith(early), (answer[:end], early)
             assert "evil" not in early.lower()
 
-    def test_a_link_left_open_past_the_cap_is_released_without_its_target(self) -> None:
+    def test_a_long_open_link_stays_a_prefix_of_the_final_answer(self) -> None:
+        # A caption past any length, then a target outside the turn: the final answer drops the bracket and target.
         mapper = _mapper()
-        early, _, _ = accept_turn_citations(settled_for_stream("[" + "word " * 120 + "https://evil.example/x more"), mapper)
-        assert "word" in early and "evil" not in early
+        answer = "Intro. [" + "word " * 120 + "](https://evil.example/x) and the rest.\nNext line."
+        final, _, _ = accept_turn_citations(answer, mapper)
+        for end in range(0, len(answer) + 1, 7):
+            early, _, _ = accept_turn_citations(settled_for_stream(answer[:end]), mapper)
+            assert final.startswith(early), (end, early[-40:])
+            assert "evil" not in early
+
+    @pytest.mark.parametrize("target", ["ref1", "https://evil.example/x"])
+    def test_a_link_whose_title_holds_a_parenthesis_streams_as_a_prefix(self, target: str) -> None:
+        # A ")" inside a quoted title may read as the link's end while it streams; what is sent is still a prefix.
+        mapper = _mapper()
+        answer = f'Snapshots run often [the plan]({target} "Plan (v2) draft") then more.'
+        final, _, _ = accept_turn_citations(answer, mapper)
+        for end in range(len(answer) + 1):
+            early, _, _ = accept_turn_citations(settled_for_stream(answer[:end]), mapper)
+            assert final.startswith(early), (answer[:end], early)
+            assert "evil" not in early
+
+    def test_a_bracket_never_closed_is_released_at_the_end_of_its_line(self) -> None:
+        mapper = _mapper()
+        early, _, _ = accept_turn_citations(settled_for_stream("[" + "word " * 120 + "\nmore text here"), mapper)
+        assert early.startswith("[word") and "\n" in early
 
 
 class TestTheLiveTextChannel:
@@ -104,6 +128,13 @@ class TestTheLiveTextChannel:
         deltas = [e["data"]["delta"] for e in sink.events if e["event"] == "TEXT_MESSAGE_CONTENT"]
         assert all("evil" not in d.lower() for d in deltas)
         assert "".join(deltas) == accept_turn_citations(answer, _mapper())[0]
+
+    @pytest.mark.parametrize("loose", [str.upper, lambda ref: ref.replace("ref", "ref_"), lambda ref: f"#{ref}"])
+    async def test_a_loosely_written_id_of_this_turn_still_cites_it(self, loose) -> None:
+        context = _private_context()
+        ref = next(iter(context.tool_state["citation_ref_mapper"].ref_to_url))
+        answer = f"Il canone è € 1.850,00 [fonte]({loose(ref)})."
+        assert private_stream_text(context, answer, final=True) == f"Il canone è € 1.850,00 [fonte]({ref})."
 
     async def test_outside_a_private_mode_the_text_is_unchanged(self) -> None:
         context = make_context()

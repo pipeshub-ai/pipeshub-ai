@@ -19,6 +19,7 @@ import type { ResetLinkRepository } from '../../../src/libs/repositories/reset-l
 import { hashResetLink } from '../../../src/libs/repositories/reset-link/types';
 import type { PictureRepository } from '../../../src/libs/repositories/picture/types';
 import type { IdentityPort } from '../../../src/libs/repositories/identity/types';
+import { makeOrgContext, runWithOrgContext } from '../../../src/libs/context/orgContext';
 
 export interface IdentityFixture {
   users: UserRepository;
@@ -58,6 +59,9 @@ export function describeIdentityContract(fx: IdentityFixture): void {
     users.create(orgId, { email: email(), fullName: uniq('Name'), ...extra });
   /** The id of a live account in the organisation: a credential belongs to an account. */
   const acct = async (orgId: string): Promise<string> => (await person(orgId))._id;
+  /** Runs `fn` as a request of `org` does: methods that take no org argument act for the bound one. */
+  const asOrg = <T>(org: string, fn: () => Promise<T>): Promise<T> =>
+    runWithOrgContext(makeOrgContext({ orgId: org, userId: fx.newId(), kind: 'user', source: 'jwt' }), fn);
   const svcEmail = (orgId: string): string =>
     `svc-${uniq('s')}-${orgId}@service.pipeshub.internal`.toLowerCase();
 
@@ -419,9 +423,17 @@ export function describeIdentityContract(fx: IdentityFixture): void {
       await new Promise((r) => setTimeout(r, 5));
       await activities.record({ ...base, activityType: 'LOGIN' });
       await activities.record({ ...base, activityType: 'ROLE CHANGED' });
-      const all = await activities.listSessionEndingSince([uid], new Date(0));
+      const all = await asOrg(org, () => activities.listSessionEndingSince([uid], new Date(0)));
       expect(all.map((r) => r.activityType)).to.deep.equal(['ROLE CHANGED', 'LOGOUT']);
-      expect(await activities.listSessionEndingSince([uid], new Date(Date.now() + 60_000))).to.deep.equal([]);
+      expect(await asOrg(org, () => activities.listSessionEndingSince([uid], new Date(Date.now() + 60_000)))).to.deep.equal([]);
+    });
+
+    it('listSessionEndingSince reads only the activity of the org the call runs as', async () => {
+      const [orgA, orgB] = [await fx.newOrg(), await fx.newOrg()];
+      const uid = fx.newId();
+      await activities.record({ userId: uid, orgId: orgB, ipAddress: 'ip', activityType: 'LOGOUT' });
+      expect(await asOrg(orgA, () => activities.listSessionEndingSince([uid], new Date(0)))).to.deep.equal([]);
+      expect((await asOrg(orgB, () => activities.listSessionEndingSince([uid], new Date(0)))).map((r) => r.activityType)).to.deep.equal(['LOGOUT']);
     });
 
     it('listSessionEndingPage returns the newest session-ending entry per person of one organisation, in id order, in pages', async () => {
@@ -765,8 +777,15 @@ export function describeIdentityContract(fx: IdentityFixture): void {
     it('release hands the link back for another claim', async () => {
       const h = hashResetLink(uniq('tok'));
       expect(await claim(h)).to.equal(true);
-      await resetLinks.release(h);
+      await asOrg(linkOrg, () => resetLinks.release(h));
       expect(await claim(h)).to.equal(true);
+    });
+
+    it('release from another org leaves the link used', async () => {
+      const h = hashResetLink(uniq('tok'));
+      expect(await claim(h)).to.equal(true);
+      await asOrg(fx.newId(), () => resetLinks.release(h));
+      expect(await claim(h)).to.equal(false);
     });
   });
 
@@ -1206,6 +1225,39 @@ export function describeIdentityContract(fx: IdentityFixture): void {
       expect(await users.getAny(org, legacy._id)).to.equal(null);
     });
 
+    it('setPurgeState with whileRequestedAt writes only while that request is the stored one', async () => {
+      const org = await fx.newOrg();
+      const u = await person(org);
+      const at = (await users.markDeleted(org, u._id))!.deletedAt!;
+      const sent = 1_766_000_000_123;
+      expect(await users.setPurgeState(org, u._id, at, { requestedAt: sent, attempts: 2, heirUserId: 'h' })).to.equal(true);
+      expect(
+        await users.setPurgeState(org, u._id, at, { attempts: 1 }, undefined, { whileRequestedAt: sent + 1 }),
+      ).to.equal(false);
+      expect((await users.getAny(org, u._id))!.purge).to.deep.include({ requestedAt: sent, attempts: 2 });
+      expect(
+        await users.setPurgeState(org, u._id, at, { attempts: 1, heirUserId: 'h' }, undefined, { whileRequestedAt: sent }),
+      ).to.equal(true);
+      const back = (await users.getAny(org, u._id))!.purge;
+      expect(back).to.deep.include({ attempts: 1, heirUserId: 'h' });
+      expect(back?.requestedAt).to.equal(undefined);
+      // No stored request at all: nothing is undone either.
+      expect(await users.setPurgeState(org, u._id, at, null, undefined, { whileRequestedAt: sent })).to.equal(false);
+      expect(await users.setPurgeState(org, u._id, at, null, undefined, {})).to.equal(true);
+      expect((await users.getAny(org, u._id))!.purge ?? undefined).to.equal(undefined);
+    });
+
+    it('setPurgeState keeps the time of an answer a retry was sent after', async () => {
+      const org = await fx.newOrg();
+      const u = await person(org);
+      const at = (await users.markDeleted(org, u._id))!.deletedAt!;
+      const answered = 1_766_000_000_456;
+      expect(
+        await users.setPurgeState(org, u._id, at, { requestedAt: answered + 1, attempts: 2, retriedAnswerAt: answered }),
+      ).to.equal(true);
+      expect((await users.getAny(org, u._id))!.purge).to.deep.include({ retriedAnswerAt: answered });
+    });
+
     it('markDeleted with onlyMember removes a member, and leaves an admin exactly as it was', async () => {
       const org = await fx.newOrg();
       const actor = fx.newId();
@@ -1324,6 +1376,31 @@ export function describeIdentityContract(fx: IdentityFixture): void {
       expect((err as Error).message).to.equal('abort');
       const d = (await users.getLive(org, u._id))!.designation;
       expect(d).to.equal(fx.transactional ? undefined : 'tx');
+    });
+
+    it('setPurgeState inside a failing unit of work rolls back only when transactional', async () => {
+      const org = await fx.newOrg();
+      const u = await person(org);
+      const removed = await users.markDeleted(org, u._id);
+      let err: unknown;
+      try {
+        await fx.uow.run(async (tx) => {
+          expect(
+            await users.setPurgeState(org, u._id, removed!.deletedAt!, { requestedAt: 7, attempts: 1 }, tx),
+          ).to.equal(true);
+          throw new Error('abort');
+        }, { org });
+      } catch (e) {
+        err = e;
+      }
+      expect((err as Error).message).to.equal('abort');
+      const purge = (await users.getAny(org, u._id))!.purge;
+      if (fx.transactional) expect(purge?.requestedAt).to.equal(undefined);
+      else expect(purge).to.deep.include({ requestedAt: 7, attempts: 1 });
+      expect(
+        await fx.uow.run((tx) => users.setPurgeState(org, u._id, removed!.deletedAt!, { requestedAt: 8 }, tx), { org }),
+      ).to.equal(true);
+      expect((await users.getAny(org, u._id))!.purge).to.deep.include({ requestedAt: 8 });
     });
 
     it('create inside a failing unit of work rolls back only when transactional', async () => {

@@ -51,7 +51,7 @@
     },
     "gvisor_unavailable": {
       "kind": "ask_admin",
-      "text": "Coding engines need the gVisor sandbox runtime on this server. Ask your admin to install it."
+      "text": "Coding engines need the gVisor sandbox runtime, at a current release, on this server. Ask your admin to install or upgrade it."
     },
     "image_untrusted": {
       "kind": "ask_admin",

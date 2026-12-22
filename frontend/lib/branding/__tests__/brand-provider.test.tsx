@@ -46,4 +46,24 @@ describe('BrandProvider', () => {
     expect(loadBrand).toHaveBeenCalledTimes(1);
     expect(document.title).toBe('Acme Search');
   });
+
+  it('reports loaded only once loadBrand settles, including when it fails', async () => {
+    function Loaded() {
+      return <span data-testid="loaded">{String(useBrand().loaded)}</span>;
+    }
+    let reject: (e: Error) => void = () => {};
+    const loadBrand = () => new Promise<typeof DEFAULT_BRAND>((_, r) => { reject = r; });
+
+    render(
+      <BrandProvider loadBrand={loadBrand}>
+        <Loaded />
+        <ProductName />
+      </BrandProvider>,
+    );
+
+    expect(screen.getByTestId('loaded').textContent).toBe('false');
+    reject(new Error('offline'));
+    await waitFor(() => expect(screen.getByTestId('loaded').textContent).toBe('true'));
+    expect(screen.getByTestId('product').textContent).toBe('PipesHub');
+  });
 });

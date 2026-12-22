@@ -1,5 +1,6 @@
 import base64
 import html
+import re
 import uuid
 from collections.abc import AsyncGenerator, Awaitable, Callable
 from contextvars import ContextVar
@@ -17,11 +18,11 @@ from msgraph.generated.models.recipient import Recipient  # type: ignore
 
 from app.config.configuration_service import ConfigurationService
 from app.config.constants.arangodb import (
-    PermissionModel,
     CollectionNames,
     Connectors,
     MimeTypes,
     OriginTypes,
+    PermissionModel,
     ProgressStatus,
     RecordRelations,
 )
@@ -82,18 +83,18 @@ from app.connectors.core.registry.filters import (
     SyncFilterKey,
     load_connector_filters,
 )
+from app.connectors.core.sync.full_sync_coverage import FullSyncCoverage
 from app.connectors.sources.microsoft.common.apps import OutlookIndividualApp
-from app.connectors.sources.microsoft.common.content_type_utils import (
-    attachment_metadata_from_graph,
-)
 from app.connectors.sources.microsoft.common.constants import (
     MicrosoftGraphScopes,
     MicrosoftOAuth,
     MicrosoftOAuthParams,
     escape_odata_string,
 )
+from app.connectors.sources.microsoft.common.content_type_utils import (
+    attachment_metadata_from_graph,
+)
 from app.connectors.sources.microsoft.common.msgraph_client import RecordUpdate
-from app.connectors.core.sync.full_sync_coverage import FullSyncCoverage
 from app.connectors.sources.microsoft.common.outlook_constants import (
     MessagesDeltaResult,
     OutlookAPIFields,
@@ -160,6 +161,7 @@ from app.sources.external.microsoft.outlook.outlook import (
     OutlookMailFoldersResponse,
 )
 from app.utils.credential_refresh_log import EVENT_CHECK_FAILED, log_refresh_failure
+from app.utils.encryption.encryption_service import SecretUnavailable
 from app.utils.streaming import create_stream_record_response
 from app.utils.time_conversion import (
     datetime_to_epoch_ms,
@@ -171,6 +173,10 @@ from app.utils.time_conversion import (
 _shared_mailbox: ContextVar[str | None] = ContextVar("outlook_shared_mailbox", default=None)
 # A shared mailbox's source user id, so its mailbox root (``mailbox:shared:<address>``) names it.
 SHARED_MAILBOX_PREFIX = "shared:"
+# Anything else would reach Graph as a mailbox name. No "/" in the local part: the address is a path segment.
+_MAILBOX_ADDRESS = re.compile(
+    r"[A-Za-z0-9!#$%&'*+=?^_`{|}~-]+(?:\.[A-Za-z0-9!#$%&'*+=?^_`{|}~-]+)*@[A-Za-z0-9](?:[A-Za-z0-9-]*[A-Za-z0-9])?(?:\.[A-Za-z0-9](?:[A-Za-z0-9-]*[A-Za-z0-9])?)+"
+)
 _USERS_METHODS = {
     "me_list_mail_folders": "users_list_mail_folders",
     "me_get_mail_folders": "users_get_mail_folders",
@@ -422,6 +428,8 @@ class OutlookIndividualConnector(OutlookFolderInventoryMixin, BaseConnector):
 
         except ConnectorInitError:
             raise
+        except SecretUnavailable:
+            raise
         except Exception as e:
             self.logger.error(f"Failed to initialize Outlook Personal connector: {e}")
             return False
@@ -611,6 +619,8 @@ class OutlookIndividualConnector(OutlookFolderInventoryMixin, BaseConnector):
                 return False
             await refresh_service.refresh_now(self.connector_id, self.connector_name.value, refresh_token)
             await self._get_fresh_graph_client()
+        except SecretUnavailable:
+            raise
         except Exception as e:
             log_refresh_failure(self.logger, EVENT_CHECK_FAILED, e)
             self._token_renewal_failed = True
@@ -672,9 +682,28 @@ class OutlookIndividualConnector(OutlookFolderInventoryMixin, BaseConnector):
         mailboxes_filter = self.sync_filters.get(SyncFilterKey.SHARED_MAILBOXES)
         if not mailboxes_filter or mailboxes_filter.is_empty():
             return []
+        if mailboxes_filter.operator_value != FilterOperator.IN:
+            # The field offers only "in"; an exclusion saved through the API names mailboxes not to add.
+            return []
         own = (self.creator_email or "").lower()
         addresses = {str(a).strip().lower() for a in mailboxes_filter.get_value() or []}
-        return sorted(a for a in addresses if a and a != own)
+        return sorted(a for a in addresses if _MAILBOX_ADDRESS.fullmatch(a) and a != own)
+
+    @classmethod
+    def sync_filter_problems(cls, sync_values: dict) -> list[str]:
+        entry = sync_values.get(SyncFilterKey.SHARED_MAILBOXES.value)
+        raw = entry.get("value") if isinstance(entry, dict) else None
+        if raw is not None and not isinstance(raw, (str, list)):
+            # The filter loader skips such a value, so the save would silently add no mailbox.
+            return ["Shared Mailboxes: the value is not a list of email addresses."]
+        items = [raw] if isinstance(raw, str) else raw if isinstance(raw, list) else []
+        # A picked option is saved as {id, label}; the sync reads its id, so the id is what is checked.
+        saved = [value["id"] if isinstance(value, dict) and "id" in value else value for value in items]
+        return [
+            f"Shared Mailboxes: entry {n} is not an email address."
+            for n, value in enumerate(saved, start=1)
+            if not (isinstance(value, str) and (not value.strip() or _MAILBOX_ADDRESS.fullmatch(value.strip())))
+        ]
 
     async def _process_shared_mailbox(self, org_id: str, address: str) -> None:
         """Sync the folders of a shared mailbox the signed-in user can read, like their own mailbox.

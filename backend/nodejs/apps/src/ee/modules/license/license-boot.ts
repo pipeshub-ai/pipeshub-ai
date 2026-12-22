@@ -12,7 +12,7 @@ import {
 } from 'express';
 import { z } from 'zod';
 import type { Container } from 'inversify';
-import { spawnDetached } from '../../../libs/context/orgContext';
+import { spawnDetached, systemTick } from '../../../libs/context/orgContext';
 import { EncryptionService } from '../../../libs/encryptor/encryptor';
 import { NotFoundError } from '../../../libs/errors/http.errors';
 import {
@@ -44,6 +44,8 @@ import {
 import type { AuthenticatedUserRequest } from '../../../libs/middlewares/types';
 import {
   graceReminderSubject,
+  keyEndKeyName,
+  keyEndReminderSubject,
   reminderOutcome,
   sendGraceReminder,
   type GraceReminderDeps,
@@ -70,6 +72,7 @@ import {
   fetchSubscription,
   forgetCheckout,
   LICENSE_REVOKED,
+  plans,
   pollCheckout,
   refreshSubscriptionIfDue,
   refusedWith,
@@ -112,19 +115,22 @@ export function encryptedLicenseStore(
       : (JSON.parse(encryption.decrypt(stored)) as unknown);
   const encoded = (value: unknown): string =>
     encryption.encrypt(JSON.stringify(value));
+  // Compared against the ciphertext read, which the store keeps as written: another writer in between fails the swap.
+  // A stored value that cannot be decrypted raises here, so it is never overwritten as if it were absent.
+  const update: Required<LicenseStore>['update'] = async (key, next) => {
+    for (let attempt = 0; attempt < 5; attempt += 1) {
+      const stored = await kv.get<string>(key);
+      const value = next(decoded(stored));
+      if (value === undefined) return;
+      if (await kv.compareAndSet<string>(key, stored, encoded(value))) return;
+    }
+    throw new Error(`${key} kept changing while it was being updated`);
+  };
   return {
     read: async (key) => decoded(await kv.get<string>(key)),
-    write: (key, value) => kv.set(key, encoded(value)),
-    // Compared against the ciphertext read, which the store keeps as written: another writer in between fails the swap.
-    async update(key, next) {
-      for (let attempt = 0; attempt < 5; attempt += 1) {
-        const stored = await kv.get<string>(key);
-        const value = next(decoded(stored));
-        if (value === undefined) return;
-        if (await kv.compareAndSet<string>(key, stored, encoded(value))) return;
-      }
-      throw new Error(`${key} kept changing while it was being updated`);
-    },
+    // The store refuses set() over an encrypted key, so a write is an update to the given value.
+    write: (key, value) => update(key, () => value),
+    update,
   };
 }
 
@@ -254,7 +260,16 @@ function graceReminderDeps(licenseStore: LicenseStore): GraceReminderDeps {
     release: (key) => configuredClaims().release(key),
     admins: installAdmins,
     mailConfigured: async () => (await mailSender().getSmtpConfig()) !== null,
-    async send({ orgId, to, daysLeft, endsAt, key, keyDate, keyIncludesSync }) {
+    async send({
+      orgId,
+      to,
+      daysLeft,
+      endsAt,
+      key,
+      keyDate,
+      keyIncludesSync,
+      keyEnd,
+    }) {
       const sender = mailSender();
       const smtp = await sender.getSmtpConfig(orgId);
       if (smtp === null) return 'retry';
@@ -266,7 +281,9 @@ function graceReminderDeps(licenseStore: LicenseStore): GraceReminderDeps {
           dateStyle: 'long',
           timeZone: 'UTC',
         });
-      const subject = graceReminderSubject(key, keyIncludesSync, daysLeft);
+      const subject = keyEnd
+        ? keyEndReminderSubject(keyEnd.keyType, keyEnd.keyEnded, daysLeft)
+        : graceReminderSubject(key, keyIncludesSync, daysLeft);
       const result = await sender.send(
         {
           orgId,
@@ -283,6 +300,10 @@ function graceReminderDeps(licenseStore: LicenseStore): GraceReminderDeps {
             keyIncludesSync,
             keyEnded: key === 'ended',
             keyOn: keyDate === null ? '' : onDate(keyDate),
+            // The key in force running out, not the upgrade grace.
+            keyEnd: keyEnd !== undefined,
+            keyEndEnded: keyEnd?.keyEnded ?? false,
+            keyName: keyEnd ? keyEndKeyName(keyEnd.keyType) : '',
             link: `${frontendUrl}/workspace/license/`,
           },
         },
@@ -589,6 +610,11 @@ export function createLicenseRouter(
       ),
     ),
   );
+  router.get(
+    '/plans',
+    ...admin,
+    respond(() => plans()),
+  );
   router.post(
     '/checkout',
     ...admin,
@@ -745,7 +771,10 @@ export function startLicenseCheck(
   licenseStore: LicenseStore = defaultStore,
 ): void {
   if (timer) return;
-  const run = (): void => void checkLicense(licenseStore);
+  const run = systemTick(
+    (): void => void checkLicense(licenseStore),
+    'license-check',
+  );
   timer = spawnDetached(() => {
     run();
     return setInterval(run, LICENSE_CHECK_INTERVAL_MS);

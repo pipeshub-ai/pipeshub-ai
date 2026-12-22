@@ -7,6 +7,7 @@ import { setProjectRepository } from '../../../../src/libs/repositories/project'
 import { setSessionFamilyRepository } from '../../../../src/libs/repositories/session-family';
 import { setUserRepository, type UserDto } from '../../../../src/libs/repositories/user';
 import { ProjectService } from '../../../../src/modules/projects/services/project.service';
+import { currentOrgContext, getCurrentOrgId } from '../../../../src/libs/context/orgContext';
 import {
   deactivateUser,
   giveBackProjects,
@@ -118,6 +119,21 @@ describe('user lifecycle service', () => {
     ]);
   });
 
+  it('deactivateUser runs as the org it names when the caller has none bound (a claim, a directory-sync timer)', async () => {
+    const calls = install([{ _id: A1, createdAt: new Date(1) }]);
+    // Like the stores, these token writes take the org from the bound context.
+    setOAuthTokenRepository({
+      revokeAllForUser: async () => void calls.push(`tokens@${String(currentOrgContext().orgId)}`),
+      revokeAgentRegistrationsForUser: async () => void calls.push(`agentRegistrations@${String(currentOrgContext().orgId)}`),
+      deleteUnusedCodesForUser: async () => void calls.push(`codes@${String(currentOrgContext().orgId)}`),
+    } as never);
+    expect(getCurrentOrgId()).to.equal(undefined);
+    const { heirUserId } = await deactivateUser(ORG, U, { actorUserId: null, reason: 'delete' });
+    expect(heirUserId).to.equal(A1);
+    expect(calls.filter((c) => c.includes('@'))).to.deep.equal([`tokens@${ORG}`, `agentRegistrations@${ORG}`, `codes@${ORG}`]);
+    expect(calls.at(-1)).to.equal(`projects->${A1}`);
+  });
+
   it('deactivateUser delete with deleteData hands over only the projects someone else reaches', async () => {
     const calls = install([{ _id: A1, createdAt: new Date(1) }]);
     const { handedOverProjects } = await deactivateUser(ORG, U, { actorUserId: A1, reason: 'delete', deleteData: true });
@@ -132,6 +148,66 @@ describe('user lifecycle service', () => {
       expect(await settleProjectsForDataDelete(ORG, U, A1)).to.deep.equal({ transferred: 2, deleted: 1 });
       expect(marked.calledOnceWithExactly(ORG, 'p-private', U)).to.equal(true);
       expect(calls).to.deep.equal([`projects ${U}->${A1}:p-team,p-org`]);
+    } finally {
+      marked.restore();
+    }
+  });
+
+  it('settleProjectsForDataDelete starts no further project write once its signal aborts', async () => {
+    const before = new AbortController();
+    before.abort(new Error('batch took too long'));
+    const calls = install([{ _id: A1, createdAt: new Date(1) }]);
+    const marked = sinon.stub(ProjectService, 'markDeletedFor').resolves(true);
+    try {
+      let failed = false;
+      await settleProjectsForDataDelete(ORG, U, A1, before.signal).catch(() => {
+        failed = true;
+      });
+      expect(failed).to.equal(true);
+      expect(calls).to.deep.equal([]);
+      expect(marked.called).to.equal(false);
+
+      // Given up while the shared projects were handed over: the private ones are not deleted.
+      const during = new AbortController();
+      setProjectRepository({
+        transferOwner: async (_o: string, _f: string, _t: string, onlyIds?: string[]) => {
+          during.abort(new Error('batch took too long'));
+          return onlyIds ?? [];
+        },
+        list: async (_o: string, _u: string, q: { scope: string; skip: number }) => ({
+          rows: q.scope === 'mine' && q.skip === 0 ? OWNED : [],
+          total: OWNED.length,
+        }),
+      } as never);
+      failed = false;
+      await settleProjectsForDataDelete(ORG, U, A1, during.signal).catch(() => {
+        failed = true;
+      });
+      expect(failed).to.equal(true);
+      expect(marked.called).to.equal(false);
+    } finally {
+      marked.restore();
+    }
+  });
+
+  it('settleProjectsForDataDelete hands its signal to the transfer of the shared projects', async () => {
+    install([{ _id: A1, createdAt: new Date(1) }]);
+    const marked = sinon.stub(ProjectService, 'markDeletedFor').resolves(true);
+    const handed: Array<AbortSignal | undefined> = [];
+    setProjectRepository({
+      transferOwner: async (_o: string, _f: string, _t: string, onlyIds?: string[], signal?: AbortSignal) => {
+        handed.push(signal);
+        return onlyIds ?? [];
+      },
+      list: async (_o: string, _u: string, q: { scope: string; skip: number }) => ({
+        rows: q.scope === 'mine' && q.skip === 0 ? OWNED : [],
+        total: OWNED.length,
+      }),
+    } as never);
+    try {
+      const batch = new AbortController();
+      await settleProjectsForDataDelete(ORG, U, A1, batch.signal);
+      expect(handed).to.deep.equal([batch.signal]);
     } finally {
       marked.restore();
     }

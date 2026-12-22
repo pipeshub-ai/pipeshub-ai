@@ -21,31 +21,32 @@ from app.api.middlewares.request_log import install_request_logging
 from app.api.middlewares.service_auth import install_service_auth
 from app.api.validation_errors import input_free_422
 from app.capacity.kh_read import KNOB, kh_read_workers
-from app.core.db import refuse_writes
-from app.core.org_context import spawn_detached
-from app.edition_config import ensure_org_context, knowledge_hub_service_factory
-from app.utils.logger import install_log_redaction
-from app.utils.request_context import set_service_suffix
-
-set_service_suffix("-kh")
-from app.connectors.sources.localKB.api.knowledge_hub_router import (  # noqa: E402 - after set_service_suffix, like the imports around it
+from app.connectors.sources.localKB.api.knowledge_hub_router import (
     get_knowledge_hub_service,
     knowledge_hub_router,
 )
-from app.containers.connector import _kh_plan_keeper, kh_warm_before_serving  # noqa: E402
-from app.edition import check_runtime_settings  # noqa: E402
-from app.edition_containers import ConnectorAppContainer  # noqa: E402
-from app.edition_services import configure_app  # noqa: E402
-from app.modules.indexing.replay_set import check_main_redis_eviction_policy  # noqa: E402
-from app.services.permissions.wiring import (  # noqa: E402
+from app.containers.connector import _kh_plan_keeper, kh_warm_before_serving
+from app.core.db import refuse_writes
+from app.core.org_context import spawn_detached
+from app.edition import check_runtime_settings
+from app.edition_config import (
+    check_knowledge_hub_listing,
+    ensure_org_context,
+    knowledge_hub_service_factory,
+)
+from app.edition_containers import ConnectorAppContainer
+from app.edition_services import configure_app
+from app.modules.indexing.replay_set import check_main_redis_eviction_policy
+from app.services.permissions.wiring import (
     register_permission_epochs,
     register_viewer_scope_version,
 )
-from app.utils import error_class  # noqa: E402
-from app.utils.process_hardening import mark_process_non_dumpable  # noqa: E402
-from app.utils.time_conversion import get_epoch_timestamp_in_ms  # noqa: E402
-from app.utils.uvicorn_launcher import run_uvicorn, worker_count  # noqa: E402
-from app.utils.worker_scaling import set_process_worker_count  # noqa: E402
+from app.utils import error_class
+from app.utils.logger import install_log_redaction
+from app.utils.process_hardening import mark_process_non_dumpable
+from app.utils.time_conversion import get_epoch_timestamp_in_ms
+from app.utils.uvicorn_launcher import run_uvicorn, worker_count
+from app.utils.worker_scaling import set_process_worker_count
 
 check_runtime_settings()
 
@@ -114,6 +115,7 @@ async def health_check() -> JSONResponse:
     return JSONResponse(status_code=200, content={"status": "healthy", "timestamp": get_epoch_timestamp_in_ms()})
 
 
+check_knowledge_hub_listing()
 app.include_router(knowledge_hub_router)
 if knowledge_hub_service_factory is not None:
     app.dependency_overrides[get_knowledge_hub_service] = knowledge_hub_service_factory

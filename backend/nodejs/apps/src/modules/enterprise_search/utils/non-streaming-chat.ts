@@ -86,7 +86,8 @@ export const nonStreamingRunDeadlineMs = (): number => {
 
 /** Creates the session and its first message in one short unit of work. */
 export const openConversation = (
-  fields: NewSession,
+  // A first turn starts a conversation: it never copies one.
+  fields: Omit<NewSession, 'copyOf'>,
   userMessage: IMessage,
 ): Promise<{
   conversation: TurnSession;
@@ -161,6 +162,18 @@ const clientErrorFor = (error: unknown, failReason: string): HttpError => {
   return new InternalServerError(failReason);
 };
 
+/**
+ * Thrown once the turn's client has left and its AI call was aborted for that. Named as an abort, so the log
+ * taxonomy classes it `cancelled`; the route then answers nobody instead of passing it to the error middleware.
+ */
+export class ClientLeftError extends Error {
+  override readonly name = 'AbortError';
+
+  constructor() {
+    super('The client left before the answer was ready');
+  }
+}
+
 const errorCodeOf = (data: unknown): string => {
   const code = (data as { code?: unknown } | null)?.code;
   return typeof code === 'string' && code.trim()
@@ -185,6 +198,8 @@ export interface CompleteTurnOptions {
   /** Present for a follow-up turn: stamps the answer and fences its write on the lease. */
   run?: TurnRun;
   answer?: TurnAnswerHooks;
+  /** Aborts the AI call once the client stops waiting, so its run does not go on unread. */
+  signal?: AbortSignal;
 }
 
 export interface CompletedTurn {
@@ -243,15 +258,26 @@ export const completeTurn = async (
       // An LLM run is not idempotent: a retried request would answer twice
       // and repeat any tool side effects.
       maxAttempts: 1,
+      signal: options.signal,
       // Aborting the call also stops the run: the AI service checks for a gone client between frames.
       timeoutMs: nonStreamingRunDeadlineMs(),
     }).execute();
   } catch (error: unknown) {
-    logger.error('AI backend call failed', {
+    // Our own signal stopped the call because the client left: nobody is waiting, and nothing failed on our side.
+    const clientLeft = options.signal?.aborted === true;
+    logger[clientLeft ? 'info' : 'error']('AI backend call failed', {
       requestId,
       conversationId: String(conversation._id),
       error: error instanceof Error ? error.message : String(error),
+      ...(clientLeft && { reason: 'client_disconnect' }),
     });
+    if (clientLeft) {
+      return fail(
+        userFacingChatError(error),
+        'internal_error',
+        new ClientLeftError(),
+      );
+    }
     if (unansweredKind(error) === 'timeout') {
       return fail(
         CHAT_ERROR_MESSAGES.timedOut,

@@ -3,6 +3,7 @@ import { describe, it, expect, afterEach, vi } from 'vitest';
 import { render, screen, fireEvent, cleanup } from '@testing-library/react';
 import { Theme } from '@radix-ui/themes';
 import { AppliedFilters } from '../applied-filters';
+import { useChatStore } from '../../store';
 
 afterEach(() => cleanup());
 
@@ -33,5 +34,29 @@ describe('AppliedFilters', () => {
     expect(onOpenNode).toHaveBeenLastCalledWith(expect.objectContaining({ id: 'f1', nodeType: 'folder' }));
     fireEvent.click(screen.getByRole('button', { name: 'Handbook' }));
     expect(onOpenNode).toHaveBeenLastCalledWith(expect.objectContaining({ id: 'k1', nodeType: 'app' }));
+  });
+
+  it('names a chip stored by id alone (a scope an API caller sent) from what the session knows, else by its id', () => {
+    useChatStore.setState({
+      collectionNamesCache: { 'kb-1': 'Handbook' },
+      agentChatConnectors: [{ id: 'jira-1', label: 'Jira', connectorKind: 'JIRA' }],
+    });
+    try {
+      render(
+        React.createElement(
+          Theme,
+          null,
+          React.createElement(AppliedFilters, {
+            appliedFilters: { kb: [{ id: 'kb-1' }, { id: 'kb-2' }], apps: [{ id: 'jira-1' }] } as never,
+            onOpenNode: vi.fn(),
+          })
+        )
+      );
+      expect(screen.getByRole('button', { name: 'Handbook' })).toBeTruthy();
+      expect(screen.getByRole('button', { name: 'Jira' })).toBeTruthy();
+      expect(screen.getByRole('button', { name: 'kb-2' })).toBeTruthy();
+    } finally {
+      useChatStore.setState({ collectionNamesCache: {}, agentChatConnectors: [] });
+    }
   });
 });

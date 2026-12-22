@@ -353,7 +353,7 @@ export function FilePreviewInlinePanel({
                 overflow: 'auto',
                 boxSizing: 'border-box',
               }}
-              className="file-preview-scroll-area"
+              className="file-preview-scroll-area keep-scrollbar"
             >
               {isLoading ? (
                 <Flex
@@ -384,6 +384,7 @@ export function FilePreviewInlinePanel({
                   fileName={file.name}
                   fileType={file.type}
                   fileBlob={file.blob}
+                  rangeSource={file.rangeSource}
                   webUrl={linkedWebUrl}
                   previewRenderable={file.previewRenderable}
                   pagination={paginationControls}

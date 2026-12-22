@@ -17,6 +17,7 @@ import {
 } from '../../../../src/libs/errors/http.errors'
 import * as errorClass from '../../../../src/libs/utils/error-class'
 import type { IAIResponse } from '../../../../src/modules/enterprise_search/types/conversation.interfaces'
+import { LeaseLostError } from '../../../../src/modules/enterprise_search/services/conversation/turn/run-lease'
 import {
   ChatStreamRun,
   logBadFrame,
@@ -184,6 +185,44 @@ describe('ChatStreamRun', () => {
         level: 'warn',
       },
     ]
+    // The class follows the AI service's status for the code, as its own agent_turn.end line does.
+    for (const [code, error_class] of [
+      ['mcp_server_config_missing', 'bad_request'],
+      ['AI_MODE_PLACEMENT_REFUSED', 'bad_request'],
+      ['invalid_request', 'bad_request'],
+      ['code_vector_scope_not_ready', 'bad_request'],
+      ['rate_limit', 'rate_limited'],
+      ['model_access_denied', 'forbidden'],
+      ['needs_reconciliation', 'conflict'],
+      ['model_timeout', 'timeout'],
+      ['model_busy', 'unavailable'],
+      ['server_error', 'upstream_5xx'],
+    ] as const) {
+      it(`a RUN_ERROR ${code} is classed ${error_class}, a failure`, () => {
+        const run = new ChatStreamRun(req, makeRes())
+        run.sawRunError(code)
+        run.end({ kind: 'answered' })
+        expect(onlyEnd().meta).to.include({ reason: 'upstream_error', outcome: 'failure', error_class })
+      })
+    }
+
+    it('marks the request failed with its class when the stream failed, and only then', () => {
+      const failed = runWithRequestContext({ rootId: 'r1' } as RequestContextStore, () => {
+        const run = new ChatStreamRun(req, makeRes())
+        run.sawRunError('mcp_server_config_missing')
+        run.end({ kind: 'answered' })
+        return getRequestContext()?.failure
+      })
+      expect(failed).to.equal('bad_request')
+      const answered = runWithRequestContext({ rootId: 'r2' } as RequestContextStore, () => {
+        const run = new ChatStreamRun(req, makeRes())
+        run.sawResult(answer())
+        run.end({ kind: 'answered' })
+        return getRequestContext()?.failure
+      })
+      expect(answered).to.equal(undefined)
+    })
+
     for (const c of cases) {
       it(c.name, () => {
         const run = new ChatStreamRun(req, makeRes())
@@ -271,6 +310,14 @@ describe('ChatStreamRun', () => {
         expect(end.meta).to.not.have.property('error')
       })
     }
+
+    it('a run whose lease a removal or Stop cleared is INFO fenced, not an internal error (L6 P6)', () => {
+      const run = new ChatStreamRun(req, makeRes())
+      run.end({ kind: 'failed', error: new LeaseLostError('run-1') })
+      expect(onlyEnd().level).to.equal('info')
+      expect(onlyEnd().meta).to.include({ reason: 'fenced', outcome: 'partial' })
+      expect(onlyEnd().meta).to.not.have.property('error_class')
+    })
 
     it('a thrown non-error is ERROR internal_error without a type', () => {
       const run = new ChatStreamRun(req, makeRes())

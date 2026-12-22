@@ -22,6 +22,7 @@ from app.modules.indexing.vrid_guard import (
 )
 from app.services.graph_db.common.record_visibility import RecordVisibility
 from app.services.messaging.config import messaging_env
+from app.services.vector_db import membership_seq
 from app.services.vector_db.collection_locator import VirtualRecordCollectionLocator
 from app.services.vector_db.collection_registry import CollectionRegistry
 from app.services.vector_db.collections import CollectionType
@@ -57,6 +58,7 @@ from app.services.vector_db.strategy import (
     DeleteScope,
     RecordContext,
 )
+from app.utils.time_conversion import get_epoch_timestamp_in_ms
 
 # Module-level stub to allow tests to patch FastEmbedSparse even though
 # it is only lazily imported inside VectorStore (not used here directly).
@@ -155,6 +157,9 @@ class IndexingPipeline:
         self.config_service = config_service
         self.graph_provider = graph_provider
         self.stored_content = stored_content
+        # this pipeline's sync, purge and scope jobs are bump points: a refused bump leaves its mark in this graph, and Redis is found
+        # from this configuration
+        membership_seq.register(graph_provider, config_service)
 
         try:
             self.vector_db_service = vector_db_service
@@ -363,7 +368,7 @@ class IndexingPipeline:
         mapping = CollectionNames.VIRTUAL_RECORD_TO_DOC_ID_MAPPING.value
         if row is None:
             await self.graph_provider.create_node_if_absent(
-                virtual_record_id, mapping, {"id": virtual_record_id, "orgId": org_id}
+                virtual_record_id, mapping, {"id": virtual_record_id, "orgId": org_id, "updatedAt": get_epoch_timestamp_in_ms()}
             )
         elif not _mapping_row_org(row):
             await self.graph_provider.update_node_fields_if_match(

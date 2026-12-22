@@ -18,6 +18,7 @@ from app.modules.parsers.pdf.pdf_inspection import (
 from app.modules.parsers.pdf.pdfplumber_opencv_processor import (
     PDFPlumberOpenCVProcessor,
 )
+from tests.support.platform_event_capture import event_calls
 
 OCR_MARKDOWN = "| Nature of business | Contributions receivable |\n| --- | --- |\n| Total | 32,903,605 |"
 TEXT_LINE = "The quarterly report describes revenue, costs and the outlook for the coming year in detail."
@@ -185,6 +186,22 @@ async def test_cap_is_respected_and_logged(monkeypatch: pytest.MonkeyPatch, capl
     sent = handler.process_document.await_args.args[0]
     assert len(pypdfium2.PdfDocument(sent)) == 2
     assert any("cap" in r.getMessage() for r in caplog.records)
+
+
+@pytest.mark.asyncio
+async def test_summary_line_logs_counts_not_page_lists(
+    monkeypatch: pytest.MonkeyPatch, caplog: pytest.LogCaptureFixture,
+) -> None:
+    # A large textless PDF leaves every over-cap page unread: the summary line carries counts, never the page lists.
+    pdf = make_pdf(["outlined"] * 4 + ["text"])
+    monkeypatch.setenv(page_ocr.PAGE_OCR_MAX_PAGES_ENV, "2")
+    with patch.object(page_ocr, "_vlm_ocr_handler", AsyncMock(return_value=_stub_handler())), caplog.at_level(logging.INFO):
+        await _read(pdf)
+    (line,) = [r for r in caplog.records if r.getMessage().startswith("Page OCR: read")]
+    assert not hasattr(line, "ocr_pages") and not hasattr(line, "unread_pages")
+    assert (line.ocr_page_count, line.textless_page_count, line.unread_page_count) == (2, 4, 2)
+    fields = {k: v for k, v in vars(line).items() if k.endswith("_count")}
+    assert all(isinstance(v, int) for v in fields.values())
 
 
 @pytest.mark.asyncio
@@ -576,3 +593,89 @@ async def test_an_admission_timeout_leaves_the_processor_unwrapped(pdf: bytes, l
             pass
     assert type(raised.value) is ParseAdmissionTimeout
     assert labels[-1] == label
+
+
+LOCAL_VISION = {
+    "provider": "openAICompatible", "isMultimodal": True, "isDefault": True, "locality": "local",
+    "configuration": {"model": "gemma", "endpoint": "http://10.0.0.5:8080/v1"},
+}
+
+
+@pytest.mark.parametrize(("mode", "sent"), [("cpu", False), ("gpu_small", False), ("cloud", True), (None, True)])
+async def test_private_modes_never_send_textless_pages_to_a_vision_model(
+    pdf: bytes, mode: str | None, sent: bool, caplog: pytest.LogCaptureFixture
+) -> None:
+    """In a Private mode the OCR route read these pages with its own provider before this step ran; this step
+    sends nothing, even to a local multimodal model."""
+    from app.core.org_context import for_org
+    from tests.unit.modules.pipeline.ai_mode_support import FakeAiConfig, use_gate
+
+    config = FakeAiConfig(mode)
+    config.document = {**(config.document or {}), "llm": [LOCAL_VISION], "ocr": []}
+    use_gate(config)
+    handler = _stub_handler()
+    built = MagicMock(return_value=handler)
+    with patch.object(page_ocr, "OCRHandler", built), for_org("org-1", job="test"), caplog.at_level(logging.INFO):
+        _, parsed = await _read(pdf, config)
+    replaced = parsed.ocr_pages
+    assert (built.call_count, handler.process_document.await_count) == ((1, 1) if sent else (0, 0))
+    assert replaced == ([2] if sent else [])
+    # Not read is said, never dropped: a parse that did not go through the OCR route keeps the page named.
+    assert parsed.unread_pages == ([] if sent else [2])
+    if not sent:
+        assert any(r.getMessage() == "page_ocr.skipped" and getattr(r, "reason", "") == "ai_mode" for r in caplog.records)
+
+
+async def test_an_undecidable_mode_sends_nothing(pdf: bytes) -> None:
+    from app.ai_mode.errors import AiModeNotUnderstoodError
+    from app.core.org_context import for_org
+    from tests.unit.modules.pipeline.ai_mode_support import FakeAiConfig, use_gate
+
+    config = FakeAiConfig("a-mode-from-the-future")
+    config.document = {**(config.document or {}), "llm": [LOCAL_VISION], "ocr": []}
+    use_gate(config)
+    built = MagicMock(return_value=_stub_handler())
+    with patch.object(page_ocr, "OCRHandler", built), for_org("org-1", job="test"), \
+            pytest.raises(AiModeNotUnderstoodError):
+        await _read(pdf, config)  # the admin's to fix, never a partial parse
+    built.assert_not_called()
+
+
+async def test_a_private_parse_after_the_ocr_route_names_no_page_unread(pdf: bytes) -> None:
+    """Indexing ran the generic OCR route on the file first: it decided every page, so a short page it layered is not
+    named unread again here."""
+    from app.core.org_context import for_org
+    from tests.unit.modules.pipeline.ai_mode_support import FakeAiConfig, use_gate
+
+    config = FakeAiConfig("cpu")
+    config.document = {**(config.document or {}), "llm": [LOCAL_VISION], "ocr": []}
+    use_gate(config)
+    proc = PDFPlumberOpenCVProcessor(logger=logging.getLogger("t"), config=config)
+    with for_org("org-1", job="test"):
+        parsed = await proc.parse_document_with_page_ocr("x.pdf", pdf, private_ocr_done=True)
+
+    assert (parsed.ocr_pages, parsed.unread_pages) == ([], [])
+
+
+
+async def test_a_page_with_two_causes_is_counted_once_under_the_first_in_the_priority_order() -> None:
+    """``_UNREAD_CAUSES`` is the order of precedence: over_cap, unreadable, refused, no_model, error, uninspectable, whichever cause is noted first.
+    ``apply`` notes over_cap, then uninspectable, then the handler's unreadable and refused pages, so a page that has the second of those and an
+    earlier-ranked cause later (page 4: uninspectable, then unreadable) is what tells a ranking from "the first cause noted wins".
+    Page 1 is over the cap and refused, page 2 unreadable and refused, page 3 refused alone, page 4 uninspectable and unreadable."""
+    from app.modules.parsers.pdf.pdf_inspection import TextlessScan
+
+    pages = [SimpleNamespace(page_number=n, regions=[]) for n in (1, 2, 3, 4)]
+    handler = SimpleNamespace(process_document=AsyncMock(return_value={"pages": [], "unreadable_pages": [2, 4], "refused_pages": [1, 2, 3]}))
+    plan = page_ocr.PageOcrPlan(
+        scan=TextlessScan(selected=[1, 2, 3, 4], over_cap=[1], uninspectable=[4]), handler=handler, logger=logging.getLogger("t"),  # type: ignore[arg-type]
+    )
+    counted: list[str] = []
+    with (
+        patch.object(page_ocr.parse_pool, "submit", AsyncMock(return_value=b"subset")),
+        event_calls("document.page.left_unread", "reason", to=counted.append),
+    ):
+        parsed = await plan.apply(b"%PDF", pages)  # type: ignore[arg-type]
+
+    assert sorted(counted) == ["over_cap", "refused", "unreadable", "unreadable"]
+    assert parsed.unread_pages == [1, 2, 3, 4]

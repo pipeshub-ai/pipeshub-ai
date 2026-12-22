@@ -12,6 +12,7 @@ import {
   type PersonalInstanceEraser,
 } from '../../agent-harness/ports/personal-instances';
 import { currentOrgContext } from '../../../libs/context/orgContext';
+import { emitPlatformEvent } from '../../../libs/platform-events';
 import { Response, NextFunction } from 'express';
 import {
   SCHEDULE_ERASER,
@@ -72,9 +73,7 @@ import {
   ServiceUnavailableError,
   UnauthorizedError,
 } from '../../../libs/errors/http.errors';
-import {
-  markClientSafe,
-} from '../../../libs/errors/reader-friendly';
+import { markClientSafe } from '../../../libs/errors/reader-friendly';
 import { inject, injectable, optional } from 'inversify';
 import {
   PRINCIPAL_DEACTIVATION,
@@ -176,20 +175,26 @@ import {
   userDeletedEvent,
 } from '../services/user-lifecycle.service';
 import { ProjectKnowledgeBaseService } from '../../projects/services/project-kb.service';
+import { withoutHiddenEmail } from '../utils/hide-email';
+import { minuteBucket } from '../../notification/registry/audiences';
+import { notify } from '../../notification/registry/notifier';
+import { eventIsLive } from '../../notification/registry/notification-emitter';
+import {
+  AUTH_ACCOUNT_UNLOCKED,
+  USER_REMOVED,
+} from '../../notification/registry/security-events';
+import {
+  USER_ROLE_CHANGED,
+  USER_ROLE_CHANGED_ADMINS,
+  notifyOwner,
+} from '../../notification/registry/account-events';
+import { notifyConfigChanged } from '../../notification/registry/config-events';
 
 // What the auth service reads from an email lookup: the session and refresh
 // tokens it issues, the sign-in checks, and the first-login update.
 export const USER_LOOKUP_FIELDS = '_id orgId email fullName role hasLoggedIn';
 
-/**
- * With HIDE_EMAIL=true no read of other users carries their email: the single read, the
- * directory list and the bulk lookup alike, or the list would give away what the single read hides.
- */
-export function withoutHiddenEmail<T extends object>(user: T): T {
-  if (process.env.HIDE_EMAIL !== 'true') return user;
-  const { email: _email, ...rest } = user as T & { email?: unknown };
-  return rest as T;
-}
+export { withoutHiddenEmail };
 
 export const USER_LOOKUP_EMAIL_MISMATCH_MESSAGE =
   'This lookup token was issued for a different email address.';
@@ -642,6 +647,11 @@ export class UserController {
         outcome: 'success',
         reason: 'admin',
       });
+      void notify(AUTH_ACCOUNT_UNLOCKED, {
+        orgId: orgId as string,
+        recipientUserIds: [userId],
+        data: { userId, bucket: minuteBucket() },
+      });
       res.status(200).json({
         message: 'User unblocked successfully',
       });
@@ -715,6 +725,7 @@ export class UserController {
           );
         }
         await setAccountDisabled(orgId, userId, true);
+        emitPlatformEvent('user.deactivated', { orgId, userId });
       }
       // On every attempt, so a retry after a failed publish still reaches the graph.
       try {
@@ -1272,6 +1283,7 @@ export class UserController {
         auditUserChange('user.role.change', newUser._id, 'new_admin');
       }
       res.status(201).json(newUser);
+      void this.inviteCreatedUser(req, newUser, orgId);
     } catch (error) {
       auditUserRefusal('user.create', error);
       next(error);
@@ -1649,6 +1661,21 @@ export class UserController {
 
       // Role change: same as password change — invalidate every workspace
       // session for this email, then push force_logout to each connected tab.
+      if (roleChanging && id && orgId) {
+        const change = {
+          subjectId: id,
+          previousRole,
+          role: String(updateFields.role),
+        };
+        notifyOwner(USER_ROLE_CHANGED, orgId as string, id, change);
+        void notifyConfigChanged(
+          USER_ROLE_CHANGED_ADMINS,
+          String(orgId),
+          req.user.userId as string,
+          change,
+        );
+      }
+
       if (roleChanging && id && orgId) {
         try {
           const email = updatedUser.email;
@@ -2180,17 +2207,32 @@ export class UserController {
         );
       }
       auditUserChange('user.delete', userId);
+      emitPlatformEvent('user.removed', { orgId, userId });
+      void notify(USER_REMOVED, {
+        orgId,
+        recipientUserIds: [userId],
+        data: { userId, bucket: minuteBucket() },
+        mailData: { toEmail: removed.email || user.email },
+      });
       await getSeatGuard().afterChange();
 
       await this.eventService.start();
       await this.eventService.publishEvent(
-        userDeletedEvent(user, 'delete', {
-          heirUserId,
-          ...(deleteData ? { deleteData: true } : {}),
-          deletedAt: removed.deletedAt
-            ? new Date(removed.deletedAt).getTime()
-            : Date.now(),
-        }),
+        userDeletedEvent(
+          {
+            orgId: user.orgId,
+            _id: user._id,
+            email: removed.email || user.email,
+          },
+          'delete',
+          {
+            heirUserId,
+            ...(deleteData ? { deleteData: true } : {}),
+            deletedAt: removed.deletedAt
+              ? new Date(removed.deletedAt).getTime()
+              : Date.now(),
+          },
+        ),
       );
       await this.eventService.stop();
 
@@ -2393,6 +2435,7 @@ export class UserController {
       }
 
       auditUserChange('user.invite', id, 'resend');
+      emitPlatformEvent('user.invited', { orgId: String(orgId), userId: id });
       res.status(200).json({ message: 'Invite sent successfully' });
       return;
     } catch (error) {
@@ -3054,8 +3097,9 @@ export class UserController {
       if (statusCode !== 200) {
         mailFailed.push(email);
         mailErrorCode = statusCode;
-      } else if (pendingUser) {
-        auditUserChange('user.invite', userId, 'reinvite');
+      } else {
+        emitPlatformEvent('user.invited', { orgId, userId });
+        if (pendingUser) auditUserChange('user.invite', userId, 'reinvite');
       }
     }
 
@@ -3096,6 +3140,8 @@ export class UserController {
       if (statusCode !== 200) {
         mailFailed.push(email);
         mailErrorCode = statusCode;
+      } else {
+        emitPlatformEvent('user.invited', { orgId, userId });
       }
     }
 
@@ -3111,6 +3157,43 @@ export class UserController {
     };
   }
 
+  /**
+   * A user added one at a time gets the mail a bulk invite sends, but only when the org has SMTP: this route never
+   * required it. A demo account has its own password and no real inbox. Never throws.
+   */
+  protected async inviteCreatedUser(
+    req: AuthenticatedUserRequest,
+    user: { _id: string; email: string },
+    orgId: string,
+  ): Promise<void> {
+    try {
+      if (!eventIsLive('user.invited')) return;
+      if (!user.email || isDemoAccountEmail(user.email)) return;
+      const authResult = await this.authService.passwordMethodEnabled(
+        fetchConfigJwtGenerator(user._id, orgId, this.config.scopedJwtSecret),
+      );
+      // Without the answer the mail could carry the wrong way to sign in.
+      if (authResult.statusCode !== 200) return;
+      await this.sendInviteMail(
+        user.email,
+        user._id,
+        orgId,
+        req.user?.fullName as string | undefined,
+        await getOrgRepository().getLive(orgId),
+        false,
+        Boolean(
+          (authResult.data as { isPasswordAuthEnabled?: boolean } | undefined)
+            ?.isPasswordAuthEnabled,
+        ),
+        true,
+      );
+    } catch (error) {
+      this.logger.warn('Could not send the invite of a created user', {
+        error_class: classifyError(error),
+      });
+    }
+  }
+
   private async sendInviteMail(
     email: string,
     userId: string,
@@ -3119,6 +3202,7 @@ export class UserController {
     org: { registeredName?: string; shortName?: string } | null,
     rejoin: boolean,
     isPasswordAuthEnabled: boolean,
+    ifSmtpConfigured = false,
   ): Promise<number> {
     const subject = `You are invited to ${rejoin ? 're-join' : 'join'} ${org?.registeredName} `;
     const invitee = inviterName;
@@ -3144,6 +3228,7 @@ export class UserController {
           passwordResetLinkFor: { userId, orgId: orgId, email },
         }),
         deliverAsync: true,
+        ...(ifSmtpConfigured && { ifSmtpConfigured }),
       });
       return result.statusCode;
     } catch (error) {
@@ -3369,7 +3454,14 @@ export class UserController {
         }
       }
 
-      res.status(HTTP_STATUS.OK).json(data);
+      // The same rule as the other directory reads: with HIDE_EMAIL on, no row carries an email.
+      res
+        .status(HTTP_STATUS.OK)
+        .json(
+          Array.isArray(data?.users)
+            ? { ...data, users: data.users.map(withoutHiddenEmail) }
+            : data,
+        );
     } catch (error: any) {
       next(error);
     }

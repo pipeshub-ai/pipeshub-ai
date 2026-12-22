@@ -283,14 +283,14 @@ class TestParseToolsets:
         result = _parse_toolsets(raw)
         assert result["jira"]["instanceId"] == "inst-2"
 
-    def test_duplicate_toolset_does_not_overwrite_existing_instance_id(self) -> None:
-        from app.api.routes.agent import _parse_toolsets
+    def test_a_second_instance_of_one_type_is_refused(self) -> None:
+        from app.api.routes.agent import InvalidRequestError, _parse_toolsets
         raw = [
             {"name": "jira", "instanceId": "inst-1", "tools": []},
             {"name": "jira", "instanceId": "inst-2", "tools": []},
         ]
-        result = _parse_toolsets(raw)
-        assert result["jira"]["instanceId"] == "inst-1"
+        with pytest.raises(InvalidRequestError):
+            _parse_toolsets(raw)
 
 
 # =============================================================================
@@ -932,7 +932,7 @@ class TestGetAssistantAgentHelper:
                 return_value={"id": "u1", "_key": "u1"},
             )
             graph_provider.list_user_knowledge_bases = AsyncMock(return_value=([], 0, {}))
-            graph_provider.get_user_apps.return_value = []
+            graph_provider.get_gated_apps.return_value = []
 
             import app.api.routes.agent as agent_module
             result, _tsauth = await agent_module.get_assistant_agent("u1", "o1", config_service, graph_provider, toolset_registry, logger)
@@ -962,7 +962,7 @@ class TestGetAssistantAgentHelper:
                 return_value={"id": "u1", "_key": "u1"},
             )
             graph_provider.list_user_knowledge_bases = AsyncMock(return_value=(kbs, 2, {}))
-            graph_provider.get_user_apps = AsyncMock(return_value=[])
+            graph_provider.get_gated_apps = AsyncMock(return_value=[])
 
             import app.api.routes.agent as agent_module
             result, _tsauth = await agent_module.get_assistant_agent("u1", "o1", config_service, graph_provider, toolset_registry, logger)
@@ -992,7 +992,7 @@ class TestGetAssistantAgentHelper:
             mock_get_toolsets.side_effect = Exception("Error")
             graph_provider.get_user_by_user_id = AsyncMock(return_value={"id": "u1"})
             graph_provider.list_user_knowledge_bases = AsyncMock(return_value=([], 0, {}))
-            graph_provider.get_user_apps.side_effect = Exception("Error")
+            graph_provider.get_gated_apps.side_effect = Exception("Error")
 
             import app.api.routes.agent as agent_module
             result, _tsauth = await agent_module.get_assistant_agent("u1", "o1", config_service, graph_provider, toolset_registry, logger)

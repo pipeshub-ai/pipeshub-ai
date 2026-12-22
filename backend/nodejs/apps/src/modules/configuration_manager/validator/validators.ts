@@ -1,6 +1,7 @@
 import { z } from 'zod';
 import {
   AI_MODEL_TYPES,
+  HEALTH_CHECKED_MODEL_TYPES,
   googleWorkspaceTypes,
   storageTypes,
 } from '../constants/constants';
@@ -12,6 +13,10 @@ import {
 import { canSearch } from '../types/web-search.types';
 import { CONFIG_SECRET_PLACEHOLDER } from '../utils/maskConfigSecrets';
 import { normalizeSmtpHost } from '../../mail/utils/smtp-host';
+import {
+  LOCAL_MOUNT_NAME_RULE,
+  isValidLocalMountName,
+} from '../../storage/utils/local-mount-name';
 import { messageWhenMissing } from '../../../libs/utils/validation.utils';
 import {
   guidCheck,
@@ -130,8 +135,12 @@ export const azureBlobConfigSchemaRefined = azureBlobConfigSchema.refine(
 
 export const localConfigSchema = baseStorageSchema.extend({
   storageType: z.literal(storageTypes.LOCAL),
-  // You can add local storage specific fields here if needed
-  mountName: z.string().optional(),
+  mountName: z
+    .string()
+    .refine((name) => isValidLocalMountName(name), {
+      error: LOCAL_MOUNT_NAME_RULE,
+    })
+    .optional(),
   baseUrl: z.string().check(urlCheck()).optional(),
 });
 
@@ -574,43 +583,21 @@ export const publicUrlSchema = z.object({
   }),
 });
 
-export const metricsCollectionToggleSchema = z.object({
-  body: z
-    .object({
-      enableMetricCollection: z.boolean(),
-    })
-    .transform((data) => {
-      return {
-        enableMetricCollection: data.enableMetricCollection.toString(),
-      };
-    }),
-});
-
-export const metricsCollectionPushIntervalSchema = z.object({
-  body: z
-    .object({
-      pushIntervalMs: z.number(),
-    })
-    .transform((data) => {
-      return {
-        pushIntervalMs: data.pushIntervalMs.toString(),
-      };
-    }),
-});
-
-export const metricsCollectionRemoteServerSchema = z.object({
-  body: z.object({
-    serverUrl: z.string().check(urlCheck()),
-  }),
-});
-
-
 // Enum definitions. `AI_MODEL_TYPES` is the single list; Zod wants a mutable tuple.
 export const modelType = z.enum(
   AI_MODEL_TYPES as unknown as [AIModelTypeName, ...AIModelTypeName[]],
 );
 
 type AIModelTypeName = (typeof AI_MODEL_TYPES)[number];
+
+// Stored models of the other types stay readable and deletable; adding or
+// editing one would only reach a health check that refuses the type.
+const savableModelType = z.enum(
+  HEALTH_CHECKED_MODEL_TYPES as unknown as [
+    AIModelTypeName,
+    ...AIModelTypeName[],
+  ],
+);
 
 // Provider validation is now dynamic — the Python backend registry is the
 // source of truth.  We only enforce that a non-empty string is provided.
@@ -778,7 +765,7 @@ const nonEmbeddingModelConfigurationSchema =
 export const updateProviderRequestSchema = z
   .object({
     params: z.object({
-    modelType: modelType,
+    modelType: savableModelType,
     modelKey: z.string().min(1, { message: 'Model key is required' }),
   }),
   body: z.object({
@@ -866,7 +853,7 @@ const batchSharedConfigurationSchema = z.preprocess((value) => {
 
 export const batchAddModelsRequestSchema = z.object({
   body: z.object({
-    modelType: modelType,
+    modelType: savableModelType,
     provider: providerType,
     configuration: batchSharedConfigurationSchema,
     models: z.array(batchModelSchema).min(1).max(25),
@@ -917,7 +904,7 @@ export const rotateConnectionCredentialsSchema = z.object({
 export const addProviderRequestSchema = z.object({
   body: z
     .object({
-      modelType: modelType,
+      modelType: savableModelType,
       provider: providerType,
       configuration: configurationSchema,
       isMultimodal: z

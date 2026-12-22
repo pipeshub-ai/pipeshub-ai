@@ -296,7 +296,7 @@ def _stopped(call: ToolCall) -> list[dict[str, Any]]:
     waiting = "Waiting for your approval to run schedule_create on PipesHub."
     return [
         {"role": "user_query", "content": "tell me a joke in 10 minutes"},
-        {"role": "bot_response", "content": waiting, "tool_results": [{
+        {"role": "bot_response", "content": waiting, "_ref": "row-2", "tool_results": [{
             "tool_id": call.id, "tool_name": call.name, "args": call.arguments, "result": waiting, "status": "error",
         }]},
     ]

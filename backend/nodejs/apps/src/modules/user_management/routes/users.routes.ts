@@ -52,6 +52,7 @@ import {
 } from '../../../libs/middlewares/require-session-auth.middleware';
 import { OAuthScopeNames } from '../../../libs/enums/oauth-scopes.enum';
 import { emailCheck } from '../../../libs/utils/zod-formats';
+import { addChatPanelRoutes } from './chat-panel.routes';
 
 const UserIdUrlParams = z.object({
   id: z.string().regex(/^[a-fA-F0-9]{24}$/, 'Invalid UserId'),
@@ -404,6 +405,9 @@ export function createUserRouter(container: Container) {
       }
     },
   );
+
+  // The caller's own chat context-panel choices; before the `/:id` routes.
+  addChatPanelRoutes(router, container);
 
   router.get(
     '/:id/email',
@@ -802,6 +806,18 @@ export function createUserRouter(container: Container) {
     ValidationMiddleware.validate(updateUserEmailValidationSchema),
     userAdminOrSelfCheck,
     userExists,
+    // Only the owner gets a mail sent; anyone else is refused, and audited, by the controller.
+    (req: AuthenticatedUserRequest, res: Response, next: NextFunction) => {
+      if (req.user?.userId !== req.params.id) {
+        next();
+        return;
+      }
+      void smtpConfigCheck(config.cmBackend, config.scopedJwtSecret)(
+        req,
+        res,
+        next,
+      );
+    },
     async (
       req: AuthenticatedUserRequest,
       res: Response,

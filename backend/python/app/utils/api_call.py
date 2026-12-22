@@ -1,4 +1,5 @@
 import asyncio
+import hashlib
 import json
 from collections.abc import AsyncIterator, Awaitable, Callable, Mapping
 
@@ -20,6 +21,7 @@ from app.connectors.core.base.error.stream_errors import (
 )
 from app.exceptions.non_retryable import NonRetryableError
 from app.services.base_client import parse_retry_after
+from app.utils import http_client_events
 from app.utils.request_context import inject_request_headers
 from app.utils.spool import BodySink, SpoolBodyTooLarge, SpoolFull, SpoolHandle
 
@@ -31,7 +33,16 @@ from app.utils.spool import BodySink, SpoolBodyTooLarge, SpoolFull, SpoolHandle
 _RETRYABLE_4XX_STATUSES = {408, HttpStatusCode.TOO_MANY_REQUESTS.value}
 
 _MAX_ATTEMPTS = 3
+# Who these calls go to, as ``http.client.request.completed`` names it: a service of this product, by a signed route.
+_UPSTREAM = "internal_api"
 _MAX_RETRY_WAIT_SECONDS = 15
+# A call is held to account for a connection that does not finish and a read that stalls. A body written to a spool file
+# (a file being indexed) has no overall limit: a large file from a slow but steady source must finish. A body read into
+# memory keeps the 300 s overall limit the session's default used to give it.
+_CALL_CONNECT_S = 30.0
+_CALL_SOCK_CONNECT_S = 10.0
+_CALL_SOCK_READ_S = 120.0
+_CALL_TOTAL_S = 300.0
 
 
 class ResponseTooLargeError(NonRetryableError):
@@ -45,21 +56,49 @@ class ResponseTooLargeError(NonRetryableError):
 _LIMITED_READ_CHUNK = 1024 * 1024
 
 
-async def read_limited(response: aiohttp.ClientResponse, max_bytes: int) -> bytes:
-    """*response*'s body, stopping with ResponseTooLargeError once it passes *max_bytes*."""
+class ContentMismatchError(Exception):
+    """A download whose body is not what its sender declared (short, damaged, or another file): it is never parsed or indexed, and never retried."""
+
+
+def _declared_digest(headers: Mapping[str, str]) -> str | None:
+    """The sha-256 the sender says the body hashes to (``X-Content-SHA256``), or None when it said nothing."""
+    digest = (headers.get("X-Content-SHA256") or "").strip().lower()
+    return digest or None
+
+
+def _check_body(headers: Mapping[str, str], total: int, hashed: object, digest: str | None) -> None:
+    """The body's length is the declared one and its sha-256 is the sender's, else ``ContentMismatchError``. Whatever a proxy or a middleware did to the
+    stream, a body cut short or changed never gets past here."""
+    declared = _decoded_length(headers)
+    if declared is not None and declared != total:
+        raise ContentMismatchError(f"the body is {total} bytes, not the {declared} its sender declared")
+    if digest is not None and hashed.hexdigest() != digest:  # type: ignore[attr-defined]
+        raise ContentMismatchError(f"the body is not what its sender said (sha-256 {hashed.hexdigest()[:12]}, expected {digest[:12]})")  # type: ignore[attr-defined]
+
+
+async def read_limited(response: aiohttp.ClientResponse, max_bytes: int | None, digest: str | None = None) -> bytes:
+    """*response*'s body, stopping with ResponseTooLargeError once it passes *max_bytes* (None: no limit).
+
+    With *digest* (the sender's sha-256) the body is hashed as it arrives, off the event loop, and checked with its length at the end."""
     length = response.headers.get("Content-Length")
-    if length is not None and length.isdigit() and int(length) > max_bytes:
+    if max_bytes is not None and length is not None and length.isdigit() and int(length) > max_bytes:
         raise ResponseTooLargeError(max_bytes)
     body = bytearray()
+    hashed = hashlib.sha256()
     async for chunk in response.content.iter_chunked(_LIMITED_READ_CHUNK):
         body.extend(chunk)
-        if len(body) > max_bytes:
+        if max_bytes is not None and len(body) > max_bytes:
             raise ResponseTooLargeError(max_bytes)
+        if digest is not None:
+            await asyncio.to_thread(hashed.update, chunk)
+    if digest is not None:
+        _check_body(response.headers, len(body), hashed, digest)
     return bytes(body)
 
 
 async def _read_spooled(
-    response: aiohttp.ClientResponse, max_bytes: int | None, size_hint: int | None
+    response: aiohttp.ClientResponse, max_bytes: int | None, size_hint: int | None, digest: str | None = None,
+    *, deadline: float | None = None,
 ) -> object:
     """The body as bytes below the spool threshold, else a ``SpoolHandle`` of the file it was written to.
 
@@ -69,16 +108,41 @@ async def _read_spooled(
     if max_bytes is not None and declared is not None and declared > max_bytes:
         raise ResponseTooLargeError(max_bytes)
     sink = BodySink(size_hint=size_hint)
+    hashed = hashlib.sha256()
     try:
         await sink.begin(declared)
         total = 0
-        async for chunk in response.content.iter_chunked(_LIMITED_READ_CHUNK):
+        chunks = response.content.iter_chunked(_LIMITED_READ_CHUNK).__aiter__()
+        while True:
+            # Held in memory (below the threshold, or a spool that could not be opened), the body keeps the overall
+            # limit, the wait for its next chunk and for its end included. A body in the spool file has none, so a large
+            # file from a slow but steady source finishes.
+            in_memory = deadline is not None and sink.handle is None
+            try:
+                if in_memory:
+                    async with asyncio.timeout_at(deadline):
+                        chunk = await anext(chunks)
+                else:
+                    chunk = await anext(chunks)
+            except StopAsyncIteration:
+                break
             total += len(chunk)
             if max_bytes is not None and total > max_bytes:
                 raise ResponseTooLargeError(max_bytes)
+            if digest is not None:
+                await asyncio.to_thread(hashed.update, chunk)
+            # Before the write, which may move the body to the spool file: past its limit it never gets there.
+            if in_memory and asyncio.get_running_loop().time() > deadline:  # type: ignore[operator]
+                raise TimeoutError
             await sink.write(chunk)
+            # And after it, while the body is still in memory: a spool that could not be opened falls back to memory
+            # inside the write, and an end already received is read next without a wait the limit could cut.
+            if deadline is not None and sink.handle is None and asyncio.get_running_loop().time() > deadline:
+                raise TimeoutError
         if declared is not None and total != declared:
             raise aiohttp.ClientPayloadError(f"The body ended after {total} of {declared} bytes")
+        if digest is not None:
+            _check_body(response.headers, total, hashed, digest)
         return sink.finish()
     finally:
         sink.discard()
@@ -124,6 +188,16 @@ class ApiCallError(Exception):
         self.connector_paused = connector_paused
 
 
+class ApiCallTimedOut(ApiCallError):
+    """The connection or a read stalled past its limit. A download to the spool (indexing) is not retried here: retries
+    seconds apart would only stall again, and the record handler hands the record back to try later. Any other call keeps
+    the retries it always had (``retryable``), since its caller has no later try of its own."""
+
+    def __init__(self, message: str, *, retryable: bool) -> None:
+        super().__init__(message)
+        self.retryable = retryable
+
+
 def _source_reason(headers: object, body: str) -> str | None:
     """The detail of an answer marked as the source's refusal, else None."""
     if not hasattr(headers, "get") or headers.get(SOURCE_REFUSAL_HEADER) is None:
@@ -143,11 +217,19 @@ def _should_retry(exc: BaseException) -> bool:
     # A truncated/half-written chunked response is an upstream application
     # bug, not a transient transport error — retrying it just multiplies
     # log spam and delays the real failure surfacing to the caller.
-    if isinstance(exc, aiohttp.ClientPayloadError):
+    if isinstance(exc, (aiohttp.ClientPayloadError, ContentMismatchError)):
         return False
+    if isinstance(exc, ApiCallTimedOut):
+        return exc.retryable
     if isinstance(exc, ApiCallError):
         status = exc.status_code
         if status is None:
+            # A call that timed out waiting for the answer (the session's 300 s) is not tried again here: the next
+            # attempt waits it out too, and three of them held an indexing slot for 15 minutes per delivery. The
+            # caller's own retry, with its backoff, is the retry. A connect that timed out is still retried.
+            cause = exc.__cause__
+            if isinstance(cause, TimeoutError) and not isinstance(cause, aiohttp.ConnectionTimeoutError):
+                return False
             # Transport-level failure with no HTTP status — treat as transient.
             return True
         if 400 <= status < 500 and status not in _RETRYABLE_4XX_STATUSES:
@@ -209,8 +291,15 @@ async def _call_once(
     route: str, token: str, max_bytes: int | None, *, spool_body: bool, size_hint: int | None, held: list[SpoolHandle],
     raw_body: bool = False,
 ) -> dict:
+    # A body read into memory is held to the overall limit from the call's start even when the session has none (a
+    # download to the spool): an error body, a JSON body, or a body the spool could not take.
+    deadline = asyncio.get_running_loop().time() + _CALL_TOTAL_S
     try:
-        async with aiohttp.ClientSession() as session:
+        timeout = aiohttp.ClientTimeout(
+            total=None if spool_body else _CALL_TOTAL_S,
+            connect=_CALL_CONNECT_S, sock_connect=_CALL_SOCK_CONNECT_S, sock_read=_CALL_SOCK_READ_S,
+        )
+        async with aiohttp.ClientSession(timeout=timeout) as session:
             url = route
 
             headers = inject_request_headers({
@@ -219,60 +308,71 @@ async def _call_once(
             })
 
             # Make the request
-            async with session.get(url, headers=headers) as response:
-                # Check status code FIRST - before reading content
-                if response.status != HttpStatusCode.SUCCESS.value:
-                    if response.status == HttpStatusCode.PAYLOAD_TOO_LARGE.value and max_bytes is not None:
-                        # The connectors service refused a capped type before relaying it.
-                        raise ResponseTooLargeError(max_bytes)
-                    error_text = await response.text()
-                    raise ApiCallError(
-                        f"API call to {url} failed with status {response.status}: {error_text}",
-                        status_code=response.status,
-                        retry_after_seconds=parse_retry_after(response.headers.get("Retry-After")),
-                        source_reason=_source_reason(response.headers, error_text),
-                        connector_paused=_connector_paused(response.headers),
-                    )
+            with http_client_events.request(_UPSTREAM, "GET", library="aiohttp") as call:
+                async with session.get(url, headers=headers) as response:
+                    call.status = response.status
+                    # Check status code FIRST - before reading content
+                    if response.status != HttpStatusCode.SUCCESS.value:
+                        if response.status == HttpStatusCode.PAYLOAD_TOO_LARGE.value and max_bytes is not None:
+                            # The connectors service refused a capped type before relaying it.
+                            raise ResponseTooLargeError(max_bytes)
+                        async with asyncio.timeout_at(deadline):
+                            error_text = await response.text()
+                        raise ApiCallError(
+                            f"API call to {url} failed with status {response.status}: {error_text}",
+                            status_code=response.status,
+                            retry_after_seconds=parse_retry_after(response.headers.get("Retry-After")),
+                            source_reason=_source_reason(response.headers, error_text),
+                            connector_paused=_connector_paused(response.headers),
+                        )
 
-                content_type = response.headers.get("Content-Type", "").lower()
-                is_json = "application/json" in content_type and not raw_body
+                    content_type = response.headers.get("Content-Type", "").lower()
+                    is_json = "application/json" in content_type and not raw_body
+                    digest = _declared_digest(response.headers)  # said by a sender that knows what the body must be (a stored file): checked as it is read
 
-                if spool_body and not is_json:
-                    data = await _read_spooled(response, max_bytes, size_hint)
-                    if isinstance(data, SpoolHandle):
-                        held.append(data)
-                    return {"is_json": False, "data": data}
+                    if spool_body and not is_json:
+                        data = await _read_spooled(response, max_bytes, size_hint, digest, deadline=deadline)
+                        if isinstance(data, SpoolHandle):
+                            held.append(data)
+                        return {"is_json": False, "data": data}
 
-                if max_bytes is not None:
-                    # Held to a size: the body is read in chunks and refused once it passes it.
-                    body = await read_limited(response, max_bytes)
-                    if is_json:
-                        try:
-                            return {"is_json": True, "data": json.loads(body)}
-                        except ValueError:
-                            pass
-                    return {"is_json": False, "data": body}
+                    if max_bytes is not None or digest is not None:
+                        # Held to a size, or to what its sender says it hashes to: the body is read in chunks, refused once it passes the size, and checked.
+                        async with asyncio.timeout_at(deadline):
+                            body = await read_limited(response, max_bytes, digest)
+                        if is_json:
+                            try:
+                                return {"is_json": True, "data": json.loads(body)}
+                            except ValueError:
+                                pass
+                        return {"is_json": False, "data": body}
 
-                if response.status == HttpStatusCode.SUCCESS.value and is_json:
-                    try:
-                        data = await response.json()
-                        return {"is_json": True, "data": data}
-                    except ValueError:
-                        # A file served as JSON is not always JSON: Kafka's protocol schemas and
-                        # tsconfig.json carry // comments. Hand over its bytes as for any file.
-                        return {"is_json": False, "data": await response.read()}
-                else:
-                    data = await response.read()
-                    return {"is_json": False, "data": data}
+                    if response.status == HttpStatusCode.SUCCESS.value and is_json:
+                        async with asyncio.timeout_at(deadline):
+                            try:
+                                data = await response.json()
+                                return {"is_json": True, "data": data}
+                            except ValueError:
+                                # A file served as JSON is not always JSON: Kafka's protocol schemas and
+                                # tsconfig.json carry // comments. Hand over its bytes as for any file.
+                                return {"is_json": False, "data": await response.read()}
+                    else:
+                        async with asyncio.timeout_at(deadline):
+                            data = await response.read()
+                        return {"is_json": False, "data": data}
     except aiohttp.ClientPayloadError:
         # Server committed to 200/chunked and then died mid-stream. Don't
         # retry — surface the real cause unchanged so the upstream handler
         # logs the original parser error (e.g. TransferEncodingError) with
         # its traceback intact.
         raise
-    except (ApiCallError, ResponseTooLargeError, SpoolFull, SpoolBodyTooLarge):
+    except (ApiCallError, ResponseTooLargeError, SpoolFull, SpoolBodyTooLarge, ContentMismatchError):
         # Re-raise unwrapped; the generic handler below would hide status_code or the size refusal.
         raise
+    except TimeoutError as e:
+        # aiohttp's connect and read limits (ServerTimeoutError, ConnectionTimeoutError) and the overall limit. A call
+        # made to the spool is not retried here wherever its body was held: its caller hands the record back instead.
+        raise ApiCallTimedOut(f"API call to {route} timed out: {type(e).__name__}", retryable=not spool_body) from e
     except Exception as e:
         raise ApiCallError(f"Failed to make API call to {route}: {e}") from e
 
@@ -309,7 +409,8 @@ async def relay_stored_file(
     session = aiohttp.ClientSession(
         timeout=aiohttp.ClientTimeout(
             total=None, connect=_RELAY_CONNECT_S, sock_connect=_RELAY_SOCK_CONNECT_S, sock_read=_RELAY_SOCK_READ_S,
-        )
+        ),
+        **http_client_events.aiohttp_tracing(_UPSTREAM),
     )
     response: aiohttp.ClientResponse | None = None
     try:

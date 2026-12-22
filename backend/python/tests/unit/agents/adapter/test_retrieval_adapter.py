@@ -22,7 +22,7 @@ from tests.unit.agents.adapter.support.hook_helpers import run_post_tool
 
 
 class TestCitationCollector:
-    def test_reads_defaults_as_empty_when_unset(self) -> None:
+    def test_reads_defaults_as_empty_mode(self) -> None:
         context = make_context()
         collector = CitationCollector(context)
 

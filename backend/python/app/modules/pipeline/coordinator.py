@@ -8,6 +8,7 @@ happens. A claim whose publish fails is released so the caller's retry claims it
 if even the release fails, the state stays QUEUED and the sweeper publishes it.
 """
 
+import inspect
 import logging
 import time
 from collections.abc import Awaitable, Callable, Sequence
@@ -125,7 +126,8 @@ class Coordinator:
         headlines: HeadlineStatusWriter,
         producer: EventPublisher,
         *,
-        policy_for: Callable[[str], PipelinePolicy],
+        # May be async: the org's AI mode is read through the resolver.
+        policy_for: Callable[[str], PipelinePolicy | Awaitable[PipelinePolicy]],
         logger: logging.Logger,
         clock_ms: Callable[[], int] = _now_ms,
         pause_store: PauseStore | None = None,
@@ -153,18 +155,24 @@ class Coordinator:
         force: bool = False,
         keep_claim_on_publish_failure: bool = False,
         defer: frozenset[str] = frozenset(),
+        reason: str | None = None,
+        record_events: bool = False,
     ) -> list[str]:
         """A prerequisite produced outside the stage runtime finished for this revision.
+
+        ``reason`` is kept on the prerequisite's new state: the indexer names the steps the org's AI mode skipped
+        while the record was parsed and embedded (``ai_mode[...]``).
 
         ``keep_claim_on_publish_failure`` is for callers that cannot cheaply retry (the
         record is already searchable): a job the broker refused stays QUEUED for the
         sweeper instead of failing the caller. Stages in ``defer`` are left without a
-        state, as if never reached, until something redrives them.
+        state, as if never reached, until something redrives them. ``record_events`` is
+        carried on the jobs dispatched from here and on their successors' (``StageJob.record_events``).
         """
         if not self._registry.is_external(stage):
             raise ValueError(f"{stage!r} is not an external prerequisite")
         job = self._job_for(stage, 1, view, priority=priority, trigger=trigger, force=force)
-        state = StageState.from_job(job, ProgressStatus.COMPLETED, self._clock_ms())
+        state = StageState.from_job(job, ProgressStatus.COMPLETED, self._clock_ms(), reason=reason)
         if not await self._states.create_if_absent(state):
             existing = await self._states.get(state.key)
             # A row a newer release owns is left as it is, even by the prerequisite that names it.
@@ -176,7 +184,8 @@ class Coordinator:
                     patch=StageStatePatch.dispatch(job),
                 )
         return await self._dispatch_after(
-            stage, view, priority=priority, force=force, keep_claim=keep_claim_on_publish_failure, defer=defer
+            stage, view, priority=priority, force=force, keep_claim=keep_claim_on_publish_failure, defer=defer,
+            record_events=record_events,
         )
 
     async def on_stage_done(self, job: StageJob, result: StageResult) -> list[str]:
@@ -185,7 +194,9 @@ class Coordinator:
             return []
         if result.record_view is None:
             raise ValueError(f"stage {job.stage!r} finished without a record view; successors cannot be evaluated")
-        return await self._dispatch_after(job.stage, result.record_view, priority=job.priority, force=job.force)
+        return await self._dispatch_after(
+            job.stage, result.record_view, priority=job.priority, force=job.force, record_events=job.record_events
+        )
 
     async def redrive(
         self,
@@ -196,6 +207,7 @@ class Coordinator:
         force: bool,
         only_from: frozenset[ProgressStatus] | None = None,
         keep_claim_on_publish_failure: bool = False,
+        record_events: bool = False,
     ) -> str | None:
         """Re-dispatch one stage for one revision; None when it is already queued or running, or a newer
         release owns its state. With ``only_from``, the claim itself refuses a state whose status is not in
@@ -203,7 +215,9 @@ class Coordinator:
         caller looked is not queued again. With ``keep_claim_on_publish_failure`` a refused publish leaves the
         claim QUEUED and unpublished, for the sweep to publish, instead of releasing it and raising."""
         target = self._registry.get(stage)
-        job = self._job_for(target.name, target.version, view, priority=priority, trigger="redrive", force=force)
+        job = self._job_for(
+            target.name, target.version, view, priority=priority, trigger="redrive", force=force, record_events=record_events
+        )
         claimed_from = await self._claim(job, only_from)
         if claimed_from is None:
             return None
@@ -319,6 +333,7 @@ class Coordinator:
         recover_missing: bool = False,
         defer: frozenset[str] = frozenset(),
         keep_claim_on_publish_failure: bool = False,
+        record_events: bool = False,
     ) -> list[str] | None:
         """Re-dispatch ``stages`` for a revision the runtime has seen, from what its external
         prerequisite recorded. None when it has not seen the revision: the caller reindexes
@@ -346,7 +361,7 @@ class Coordinator:
         view = origin.to_job().view
         dispatched: list[str] = []
         by_stage = {s.stage: s for s in states.values()}
-        policy = self._policy_for(view.org_id)
+        policy = await self._policy(view.org_id)
         for stage in stages:
             if not self._registry.has(stage):
                 self._logger.warning("Cannot re-run unknown stage %r for %s", stage, virtual_record_id)
@@ -359,10 +374,12 @@ class Coordinator:
                     continue
                 if present is not None:
                     target = self._registry.get(stage)
-                    if not getattr(target, "runs_when_not_applicable", False) and not target.applies(view, policy):
+                    runs_anyway = getattr(target, "runs_when_not_applicable", False) and not policy.off_by_ai_mode(stage)
+                    if not runs_anyway and not target.applies(view, policy):
                         # Turned off since it was queued (or never applicable): it ends SKIPPED, as a normal dispatch
-                        # would have left it, instead of being claimed back to run and spend a model call.
-                        await self._skip_unfinished(target, present, view)
+                        # would have left it, instead of being claimed back to run and spend a model call. A stage the
+                        # AI mode turned off is never run to clear its output: the mode may allow it again.
+                        await self._skip_unfinished(target, present, view, policy)
                         continue
                 if present is None:
                     target = self._registry.get(stage)
@@ -371,13 +388,13 @@ class Coordinator:
                     ):
                         continue
                     if not target.applies(view, policy):
-                        await self._skip(target, view, priority=priority, trigger="redrive")
+                        await self._skip(target, view, policy, priority=priority, trigger="redrive")
                         by_stage = {s.stage: s for s in (await self._states.get_many(virtual_record_id, rev)).values()}
                         continue
                     only_from = frozenset({ProgressStatus.NOT_STARTED})
             job_id = await self.redrive(
                 view, stage, priority=priority, force=force, only_from=only_from,
-                keep_claim_on_publish_failure=keep_claim_on_publish_failure,
+                keep_claim_on_publish_failure=keep_claim_on_publish_failure, record_events=record_events,
             )
             if job_id is not None:
                 dispatched.append(job_id)
@@ -511,8 +528,9 @@ class Coordinator:
         force: bool,
         keep_claim: bool = False,
         defer: frozenset[str] = frozenset(),
+        record_events: bool = False,
     ) -> list[str]:
-        policy = self._policy_for(view.org_id)
+        policy = await self._policy(view.org_id)
         published: list[str] = []
         frontier = [upstream]
         evaluated: set[str] = set()
@@ -529,10 +547,12 @@ class Coordinator:
                 if stage.name in defer:
                     continue
                 if not stage.applies(view, policy):
-                    await self._skip(stage, view, priority=priority, trigger=done)
+                    await self._skip(stage, view, policy, priority=priority, trigger=done)
                     frontier.append(stage.name)
                     continue
-                job = self._job_for(stage.name, stage.version, view, priority=priority, trigger=done, force=force)
+                job = self._job_for(
+                    stage.name, stage.version, view, priority=priority, trigger=done, force=force, record_events=record_events
+                )
                 claimed_from = await self._claim(job)
                 if claimed_from is not None:
                     await self._publish(job, release_to=None if keep_claim else claimed_from)
@@ -543,19 +563,46 @@ class Coordinator:
                         )
         return published
 
-    async def _skip_unfinished(self, stage: Stage[Any], state: StageState, view: RecordView) -> None:
+    async def _policy(self, org_id: str) -> PipelinePolicy:
+        policy = self._policy_for(org_id)
+        return await policy if inspect.isawaitable(policy) else policy
+
+    async def _skip_unfinished(
+        self, stage: Stage[Any], state: StageState, view: RecordView, policy: PipelinePolicy
+    ) -> None:
         """End a FAILED, PAUSED or never-started stage that does not apply as SKIPPED, while it is still in that status."""
-        reason = "not applicable to this record"
-        if await self._states.cas(
-            state.key, expected=state.status, new=ProgressStatus.SKIPPED, patch=StageStatePatch(reason=reason)
-        ) and stage.headline is not None:
+        reason = policy.skip_reason(stage.name)
+        # A terminal outcome: a stage whose copies follow it carries their obligation in the same write, as the
+        # worker's settlement does, and its follower job goes out (``followers_due`` stands for the sweep otherwise).
+        from app.modules.pipeline.followers import (
+            FOLLOWER_STAGES,  # followers imports this module
+        )
+
+        follows = stage.name in FOLLOWER_STAGES
+        marks = StageStatePatch(
+            # What a pause kept goes too, as when the worker settles a skip.
+            reason=reason, paused_output=None, paused_fingerprint=None,
+            **({"followers_due": True, "followers_after_key": None, "published_at_ms": None} if follows else {}),
+        )
+        if not await self._states.cas(state.key, expected=state.status, new=ProgressStatus.SKIPPED, patch=marks):
+            return
+        if stage.headline is not None:
             _ = await self._headlines.set_headline(
                 view.record_ids, stage.headline, ProgressStatus.SKIPPED, rev=view.rev, reason=reason
             )
+        if follows and self._followers is not None:
+            _ = await self._followers.publish(
+                FollowerJob(
+                    org_id=view.org_id, virtual_record_id=view.virtual_record_id, rev=view.rev, stage=stage.name,
+                    row=True, attempt=state.attempt,
+                )
+            )
 
-    async def _skip(self, stage: Stage[Any], view: RecordView, *, priority: Priority, trigger: str) -> None:
+    async def _skip(
+        self, stage: Stage[Any], view: RecordView, policy: PipelinePolicy, *, priority: Priority, trigger: str
+    ) -> None:
         job = self._job_for(stage.name, stage.version, view, priority=priority, trigger=trigger, force=False)
-        reason = "not applicable to this record"
+        reason = policy.skip_reason(stage.name)
         # A stage that already produced output for this revision keeps it.
         if await self._states.create_if_absent(
             StageState.from_job(job, ProgressStatus.SKIPPED, self._clock_ms(), reason=reason)
@@ -657,8 +704,10 @@ class Coordinator:
 
     @staticmethod
     def _job_for(
-        stage: str, version: int, view: RecordView, *, priority: Priority, trigger: str, force: bool
+        stage: str, version: int, view: RecordView, *, priority: Priority, trigger: str, force: bool,
+        record_events: bool = False,
     ) -> StageJob:
         return StageJob.for_view(
-            view, stage=stage, stage_version=version, priority=priority, trigger=trigger, force=force
+            view, stage=stage, stage_version=version, priority=priority, trigger=trigger, force=force,
+            record_events=record_events,
         )

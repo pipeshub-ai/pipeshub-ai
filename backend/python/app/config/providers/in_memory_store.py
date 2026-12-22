@@ -3,7 +3,7 @@ import time
 from threading import Lock
 from typing import Any, Callable, Dict, Generic, List, Optional, TypeVar
 
-from app.config.key_value_store import KeyValueStore
+from app.config.key_value_store import KeyValueStore, RawBytes, WriteGuard
 from app.utils.logger import create_logger
 
 logger = create_logger("etcd")
@@ -49,6 +49,8 @@ class InMemoryKeyValueStore(KeyValueStore[T], Generic[T]):
         """Initialize an empty in-memory store."""
         logger.debug("🔧 Initializing InMemoryKeyValueStore")
         self.store: Dict[str, KeyData[T]] = {}
+        # Keys written with a TTL, the only ones that can expire: sweeping every key made each operation cost as many checks as the store has keys.
+        self._expiring: set[str] = set()
         self.watchers: Dict[str, List[tuple[Callable[[Optional[T]], None], Any]]] = {}
         self.lock = Lock()
 
@@ -71,11 +73,15 @@ class InMemoryKeyValueStore(KeyValueStore[T], Generic[T]):
 
     def _cleanup_expired_keys(self) -> None:
         """Clean up expired keys synchronously."""
-        expired_keys = [
-            key for key, data in self.store.items() if data.is_expired()
-        ]
-        for key in expired_keys:
-            del self.store[key]
+        expired_keys = []
+        for key in list(self._expiring):
+            data = self.store.get(key)
+            if data is None or data.expiry is None:
+                self._expiring.discard(key)  # deleted, or written again without a TTL
+            elif data.is_expired():
+                del self.store[key]
+                self._expiring.discard(key)
+                expired_keys.append(key)
         if expired_keys:
             logger.debug("Removed %d expired keys", len(expired_keys))
 
@@ -118,6 +124,8 @@ class InMemoryKeyValueStore(KeyValueStore[T], Generic[T]):
 
             logger.debug("🔄 Storing new key-value pair")
             self.store[key] = KeyData(value, ttl)
+            if ttl:
+                self._expiring.add(key)
             logger.debug("🔄 Notifying watchers")
             self._notify_watchers(key, value)
             logger.debug("✅ Key created successfully")
@@ -145,6 +153,8 @@ class InMemoryKeyValueStore(KeyValueStore[T], Generic[T]):
 
             logger.debug("🔄 Updating value")
             self.store[key] = KeyData(value, ttl)
+            if ttl:
+                self._expiring.add(key)
             logger.debug("🔄 Notifying watchers")
             self._notify_watchers(key, value)
             logger.debug("✅ Value updated successfully")
@@ -166,21 +176,61 @@ class InMemoryKeyValueStore(KeyValueStore[T], Generic[T]):
             if key in self.store:
                 data = self.store[key]
                 if not data.is_expired():
-                    return data.value
+                    return json.loads(data.value) if isinstance(data.value, RawBytes) else data.value
                 else:
                     logger.debug("⚠️ Key exists but has expired")
             else:
                 logger.debug("⚠️ Key not found")
             return None
 
-    async def compare_and_set(self, key: str, expected: Optional[T], new: T) -> bool:
+    @staticmethod
+    def _raw_of(value: object) -> bytes:
+        if isinstance(value, RawBytes):
+            return bytes(value)
+        return json.dumps(value, sort_keys=True, default=str).encode("utf-8")
+
+    async def get_raw(self, key: str) -> Optional[bytes]:
         with self.lock:
             self._cleanup_expired_keys()
-            current = self.store[key].value if key in self.store else None
-            if current != expected:
+            data = self.store.get(key)
+            if data is None or data.is_expired():
+                return None
+            return self._raw_of(data.value)
+
+    def _guard_holds(self, guard: "Optional[WriteGuard]") -> bool:
+        if guard is None:
+            return True
+        data = self.store.get(guard[0])
+        return data is not None and not data.is_expired() and self._raw_of(data.value) == guard[1]
+
+    async def compare_and_set(
+        self, key: str, expected_raw: Optional[bytes], new_value: T, *, guard: "Optional[WriteGuard]" = None
+    ) -> bool:
+        with self.lock:
+            self._cleanup_expired_keys()
+            if not self._guard_holds(guard):
                 return False
-            self.store[key] = KeyData(new)
-            self._notify_watchers(key, new)
+            data = self.store.get(key)
+            current = None if data is None or data.is_expired() else self._raw_of(data.value)
+            if current != expected_raw:
+                return False
+            swapped = KeyData(new_value, None)
+            if current is not None:
+                swapped.expiry = data.expiry  # kept, as Redis KEEPTTL does
+            self.store[key] = swapped
+            self._notify_watchers(key, new_value)
+            return True
+
+    async def compare_and_delete(self, key: str, expected_raw: bytes, *, guard: "Optional[WriteGuard]" = None) -> bool:
+        with self.lock:
+            self._cleanup_expired_keys()
+            if not self._guard_holds(guard):
+                return False
+            data = self.store.get(key)
+            if data is None or data.is_expired() or self._raw_of(data.value) != expected_raw:
+                return False
+            del self.store[key]
+            self._notify_watchers(key, None)
             return True
 
     async def delete_key(self, key: str) -> bool:

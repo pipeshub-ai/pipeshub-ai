@@ -18,6 +18,7 @@ import re
 from typing import TYPE_CHECKING
 
 from app.services.graph_db.neo4j import neo4j_provider
+from tests.support import edition_defaults
 from tests.support.function_sources import functions_of_source, segment, split_lines
 from tests.unit.schema.test_writer_payload_audit import _AUDITED_CYPHER_WRITERS
 
@@ -101,12 +102,14 @@ UNTOUCHED = {
     "update_drive_sync_state": "a drive edge's sync state",
     "update_kb_permission": "permission edges' roles",
     "update_knowledge_base": "a knowledge base App",
+    "create_sync_point_if_absent": "SyncPoint nodes",
     "update_sync_point_if": "SyncPoint nodes",
     "update_user_sync_state": "a user's edge sync state",
     "upsert_authenticated_as": "AUTHENTICATED_AS edges",
     "upsert_person_by_email": "Person nodes",
     "upsert_person_by_source_key": "Person nodes",
     "upsert_sync_point": "SyncPoint nodes",
+    **edition_defaults.neo4j_untouched_writers_extra(),
 }
 
 
@@ -151,6 +154,12 @@ def test_no_writer_is_listed_as_untouched_once_it_keeps_the_stamps_or_is_gone() 
     assert sorted(set(UNTOUCHED) - set(_AUDITED_CYPHER_WRITERS)) == []
 
 
+def test_a_writer_this_build_lists_as_untouched_is_one_it_audited() -> None:
+    """An edition's writers enter the audited set through ``edition_defaults.neo4j_audited_writers_extra``; one it lists as
+    untouched must be among them, as an OSS one must be in the audited literal."""
+    assert sorted(set(edition_defaults.neo4j_untouched_writers_extra()) - edition_defaults.neo4j_audited_writers_extra()) == []
+
+
 def test_a_writer_that_stamps_apart_does_so_on_every_way_out() -> None:
     """A return before the stamp statement leaves what the writer moved unstamped on that path (a migration that found nothing left to move
     after an earlier run moved the edges and stopped before its stamp)."""
@@ -181,6 +190,7 @@ MAPS_OF_ITS_OWN = {
     "backfill_role_carriers": "an App's role carrier properties, named by the method (roleCarrier:RECORD_TYPE:EDGE_TYPE)",
     "batch_create_entity_relations": "entity relation edges",
     "create_organization_if_absent": "Organization nodes",
+    "create_sync_point_if_absent": "SyncPoint nodes",
     "ensure_app_membership": "a principal's edge to an App",
     "link_record_to_group": "a map of fixed keys the method builds",
     "stage_state_compare_and_set": "StageState nodes",
@@ -228,6 +238,8 @@ _BOUND = re.compile(r"\((\w+):(?:Record|RecordGroup|\{[^}]*\})[^)]*\)|\[(\w+):(?
 # Public methods the scan flags whose result carries no whole document of those, and why.
 NO_DOCUMENT_HANDED_OUT = {
     "update_node": "returns whether a node was written",
+    "find_named_nodes": "returns named fields (id, names, email) of users and people; the subquery's node never leaves the statement",
+    "find_nodes_by_emails": "returns named fields (id, names, email) of users and people; the subquery's node never leaves the statement",
     "batch_update_nodes": "returns whether every node was written",
     "split_link_edges": "a migration: returns counts",
     "migrate_legacy_kb_to_app": "a migration: returns counts",

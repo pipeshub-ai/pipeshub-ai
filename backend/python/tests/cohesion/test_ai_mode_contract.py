@@ -40,20 +40,8 @@ DIGEST_CASES = REPO_ROOT / "contracts" / "ai-mode" / "digest-cases.json"
 # Settings whose reader is not built yet: each names "planned" until the change that adds its reader names the reader
 # instead. The set is pinned, so a key cannot be added or left as planned by accident, and the settings page hides
 # planned overrides.
-PLANNED = {
-    "agentChatMode",
-    "indexing.classify",
-    "indexing.imageDescription",
-    "indexing.knowledge",
-    "indexing.ner",
-    "indexing.relations",
-    "indexing.tableLlm",
-    "keepMax",
-    "promptProfile",
-    "reasoning",
-    "rerankTopN",
-    "webSearch",
-}
+# No indexing step in this repository reads the relations step yet.
+PLANNED = {"agentChatMode", "indexing.relations", "keepMax", "promptProfile", "reasoning", "rerankTopN", "webSearch"}
 
 
 @pytest.mark.parametrize("copy", [CONTRACT_PATH, NODE_COPY, FRONTEND_COPY], ids=["python", "node", "frontend"])
@@ -132,7 +120,8 @@ def test_the_contract_refuses_a_shape_it_cannot_read() -> None:
 def _compose_environment() -> dict[str, str]:
     compose = yaml.safe_load(COMPOSE.read_text(encoding="utf-8"))
     environment = compose["services"]["pipeshub-ai"]["environment"]
-    return dict(item.split("=", 1) for item in environment)
+    # A bare NAME passes the variable only when it is set: it carries no value to read here.
+    return dict(item.split("=", 1) for item in environment if "=" in item)
 
 
 def test_deploy_parity_the_release_switch_ships_off_everywhere() -> None:

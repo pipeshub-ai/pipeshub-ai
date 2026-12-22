@@ -7,7 +7,12 @@ from unittest.mock import AsyncMock, MagicMock
 
 import pytest
 
-from app.config.constants.arangodb import Connectors, MimeTypes, OriginTypes
+from app.config.constants.arangodb import (
+    Connectors,
+    MimeTypes,
+    OriginTypes,
+    ProgressStatus,
+)
 from app.connectors.core.work_periods import (
     WorkPeriod,
     WorkPeriodSaveStats,
@@ -330,3 +335,41 @@ async def test_a_sync_reads_the_stored_periods_of_a_container_in_one_read() -> N
     assert processor.get_records_by_external_ids.await_args.args[1] == [p.external_id for p in periods]
     processor.get_record_by_external_id.assert_not_awaited()
     assert (stats.unchanged, stats.new) == (30, 10)
+
+
+async def _save_off(processor: MagicMock, *periods: WorkPeriod) -> WorkPeriodSaveStats:
+    return await save_work_periods(
+        processor, periods, connector_name=Connectors.JIRA, connector_id="conn-1",
+        group_external_id="10000", group_type=RecordGroupType.PROJECT, indexing_off=True,
+    )
+
+
+def _written(processor: MagicMock) -> list[Record]:
+    new = [record for call in processor.on_new_records.await_args_list for record, _ in call.args[0]]
+    return new + [call.args[0] for call in processor.on_record_content_update.await_args_list]
+
+
+async def test_with_indexing_off_every_period_written_is_auto_index_off() -> None:
+    """The connector's filter leaves the container's tickets out: a period indexed anyway would end
+    COMPLETED (fields only), searchable while its tickets are not."""
+    changed, unchanged = _release(), _release(external_id="jira-version-10002", name="2.5")
+    stored = {changed.external_id: _stored(_release(name="2.4-rc")), unchanged.external_id: _stored(unchanged)}
+    processor = _processor(stored)
+    _full_sync(processor)
+
+    stats = await _save_off(processor, changed, unchanged, _release(external_id="jira-version-10003", name="2.6"))
+
+    assert (stats.new, stats.updated, stats.unchanged) == (1, 1, 1)
+    written = _written(processor)
+    assert len(written) == 3
+    assert {r.indexing_status for r in written} == {ProgressStatus.AUTO_INDEX_OFF.value}
+
+
+async def test_by_default_a_period_is_handed_to_indexing() -> None:
+    processor = _processor({"jira-version-10002": _stored(_release(external_id="jira-version-10002", name="2.4-rc"))})
+
+    await _save(processor, _release(), _release(external_id="jira-version-10002", name="2.5"))
+
+    written = _written(processor)
+    assert len(written) == 2
+    assert {r.indexing_status for r in written} == {ProgressStatus.QUEUED.value}

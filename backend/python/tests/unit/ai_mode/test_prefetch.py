@@ -3,7 +3,7 @@
 from __future__ import annotations
 
 import json
-from typing import TYPE_CHECKING
+from typing import TYPE_CHECKING, Any
 from unittest.mock import patch
 
 import pytest
@@ -22,6 +22,17 @@ if TYPE_CHECKING:
 SAVED_BGE_M3 = {"embedding": [
     {"provider": "default", "isDefault": True, "configuration": {"model": PRIVATE_MODE_EMBEDDING_MODEL}},
 ]}
+
+
+REAL_OCR_GAPS = prefetch.ocr_gaps
+
+
+@pytest.fixture(autouse=True)
+def ocr_models(monkeypatch) -> list[str]:
+    """The OCR model files ``ocr_gaps`` reports missing: none unless a test says otherwise."""
+    gaps: list[str] = []
+    monkeypatch.setattr(prefetch, "ocr_gaps", lambda: list(gaps))
+    return gaps
 
 
 @pytest.fixture(autouse=True)
@@ -70,7 +81,7 @@ def test_the_message_names_the_command_and_adds_a_model_it_does_not_fetch_by_def
         assert prefetch.missing_model_message(repo).endswith(prefetch.PREFETCH_COMMAND)
 
 
-def test_fetch_downloads_the_pinned_revisions_the_int8_reranker_files_and_doclings_models() -> None:
+def test_fetch_downloads_the_pinned_revisions_the_int8_reranker_files_and_doclings_models(hub) -> None:
     with (
         patch("huggingface_hub.snapshot_download") as snapshot,
         patch("huggingface_hub.hf_hub_download") as single,
@@ -91,7 +102,7 @@ def test_fetch_downloads_the_pinned_revisions_the_int8_reranker_files_and_doclin
     docling.assert_called_once_with()
 
 
-def test_a_repository_without_modules_json_does_not_fail_the_fetch() -> None:
+def test_a_repository_without_modules_json_does_not_fail_the_fetch(hub) -> None:
     from huggingface_hub.errors import EntryNotFoundError
 
     def single(repo: str, name: str, **_k: object) -> str:
@@ -105,6 +116,113 @@ def test_a_repository_without_modules_json_does_not_fail_the_fetch() -> None:
         patch("app.modules.parsers.pdf.docling_models.fetch"),
     ):
         prefetch.fetch(("org/plain",))
+
+
+def _fetch_offline_fakes() -> tuple[Any, Any, Any]:
+    return (
+        patch("huggingface_hub.snapshot_download"),
+        patch("huggingface_hub.hf_hub_download"),
+        patch("app.modules.parsers.pdf.docling_models.fetch"),
+    )
+
+
+def _main_ref(hub: Path, repo: str) -> Path:
+    return hub / f"models--{repo.replace('/', '--')}" / "refs" / "main"
+
+
+def test_the_fetch_points_main_at_each_pinned_revision_it_stored(hub) -> None:
+    snapshot, single, docling = _fetch_offline_fakes()
+    with snapshot, single, docling:
+        prefetch.fetch()
+    for repo, revision in prefetch.PINNED_REVISIONS.items():
+        assert _main_ref(hub, repo).read_text() == revision
+
+
+def test_cloud_mode_finds_the_fetched_embedder_without_the_hub(hub) -> None:
+    """Cloud mode loads ``main``; after a fetch it resolves to the pinned snapshot, as a baked image's does."""
+    _cache(hub, PRIVATE_MODE_EMBEDDING_MODEL, PRIVATE_MODE_EMBEDDING_REVISION, ST_FILES)
+    assert prefetch._cached(PRIVATE_MODE_EMBEDDING_MODEL, None, "modules.json") is None
+    snapshot, single, docling = _fetch_offline_fakes()
+    with snapshot, single, docling:
+        prefetch.fetch()
+    assert prefetch.pinned_revision(PRIVATE_MODE_EMBEDDING_MODEL) is None
+    assert prefetch._cached(PRIVATE_MODE_EMBEDDING_MODEL, None, "modules.json")
+
+
+def test_the_fetch_keeps_a_main_the_cache_already_has(hub) -> None:
+    newer = "b" * 40
+    _main_ref(hub, PRIVATE_MODE_EMBEDDING_MODEL).parent.mkdir(parents=True)
+    _main_ref(hub, PRIVATE_MODE_EMBEDDING_MODEL).write_text(newer)
+    snapshot, single, docling = _fetch_offline_fakes()
+    with snapshot, single, docling:
+        prefetch.fetch()
+    assert _main_ref(hub, PRIVATE_MODE_EMBEDDING_MODEL).read_text() == newer
+
+
+def test_a_ref_write_cut_short_leaves_no_main_and_the_next_fetch_writes_it(hub, monkeypatch) -> None:
+    """An empty or half-written ``main`` would pass the next fetch's "already there" check and never be repaired."""
+    from pathlib import Path as RealPath
+
+    write = RealPath.write_text
+
+    def cut_short(self: RealPath, data: str, *a: object, **k: object) -> int:
+        self.touch()
+        raise OSError("no space left on device")
+
+    snapshot, single, docling = _fetch_offline_fakes()
+    with snapshot, single, docling:
+        with monkeypatch.context() as patched:
+            patched.setattr(RealPath, "write_text", cut_short)
+            with pytest.raises(OSError, match="no space"):
+                prefetch.fetch()
+        ref = _main_ref(hub, PRIVATE_MODE_EMBEDDING_MODEL)
+        assert list(ref.parent.iterdir()) == []
+        monkeypatch.setattr(RealPath, "write_text", write)
+        prefetch.fetch()
+    assert ref.read_text() == PRIVATE_MODE_EMBEDDING_REVISION
+    assert [p.name for p in ref.parent.iterdir()] == ["main"]
+
+
+def test_a_main_published_between_the_check_and_the_write_is_kept(hub, monkeypatch) -> None:
+    """A hub download into the same cache can publish ``main`` after the fetch saw none: the fetch must not replace it."""
+    from pathlib import Path as RealPath
+
+    newer = "b" * 40
+    write = RealPath.write_text
+
+    def published_meanwhile(self: RealPath, data: str, *a: object, **k: object) -> int:
+        self.with_name("main").write_bytes(newer.encode())
+        return write(self, data, *a, **k)
+
+    monkeypatch.setattr(RealPath, "write_text", published_meanwhile)
+    snapshot, single, docling = _fetch_offline_fakes()
+    with snapshot, single, docling:
+        prefetch.fetch()
+    ref = _main_ref(hub, PRIVATE_MODE_EMBEDDING_MODEL)
+    assert ref.read_text() == newer
+    assert [p.name for p in ref.parent.iterdir()] == ["main"]
+
+
+def test_each_ref_write_uses_a_file_name_of_its_own(hub, monkeypatch) -> None:
+    """Two fetches into one cache (two containers, the same process id in each) must not write the same aside file: the
+    second would truncate the one the first already linked as ``main``."""
+    from pathlib import Path as RealPath
+
+    names: list[str] = []
+    write = RealPath.write_text
+
+    def recorded(self: RealPath, data: str, *a: object, **k: object) -> int:
+        names.append(self.name)
+        return write(self, data, *a, **k)
+
+    monkeypatch.setattr(RealPath, "write_text", recorded)
+    snapshot, single, docling = _fetch_offline_fakes()
+    with snapshot, single, docling:
+        prefetch.fetch()
+        _main_ref(hub, PRIVATE_MODE_EMBEDDING_MODEL).unlink()
+        prefetch.fetch()
+    assert len(names) >= 2
+    assert len(set(names)) == len(names)
 
 
 # A sentence-transformers snapshot as the hub serves it: the transformer at the root, then pooling and normalize.
@@ -153,6 +271,48 @@ def test_the_check_passes_on_a_full_cache_and_names_each_gap(hub, capsys) -> Non
     assert prefetch.missing() == [CPU_RERANKER_MODEL, "docling-project/docling-models"]
     assert prefetch.main(["--check"]) == 1
     assert prefetch.PREFETCH_COMMAND in capsys.readouterr().err
+
+
+def test_cache_holds_a_whole_snapshot_a_local_directory_and_nothing_else(hub, tmp_path) -> None:
+    """The embedding server asks this when an offline load fails: only a model that is not held is reported missing."""
+    assert not prefetch.cache_holds(PRIVATE_MODE_EMBEDDING_MODEL, PRIVATE_MODE_EMBEDDING_REVISION)
+    _fill(hub)
+    assert prefetch.cache_holds(PRIVATE_MODE_EMBEDDING_MODEL, PRIVATE_MODE_EMBEDDING_REVISION)
+    assert not prefetch.cache_holds(PRIVATE_MODE_EMBEDDING_MODEL, "0" * 40)
+    assert not prefetch.cache_holds("org/other", None)
+    (_snapshot_dir(hub, PRIVATE_MODE_EMBEDDING_MODEL, PRIVATE_MODE_EMBEDDING_REVISION) / "model.safetensors").unlink()
+    assert not prefetch.cache_holds(PRIVATE_MODE_EMBEDDING_MODEL, PRIVATE_MODE_EMBEDDING_REVISION)
+    # A model given as a directory is not fetched from the hub; a name the cache cannot look up is not held.
+    local = tmp_path / "local-model"
+    local.mkdir()
+    assert prefetch.cache_holds(str(local), None)
+    with patch.object(prefetch, "_whole", side_effect=ValueError("not a repository name")):
+        assert not prefetch.cache_holds("not a repository name", None)
+
+
+def test_cache_holds_a_bare_name_cached_under_the_sentence_transformers_organisation(hub) -> None:
+    """sentence-transformers loads a name without an organisation from ``sentence-transformers/<name>``: a failed
+    offline load of a model cached there is not a missing model."""
+    assert not prefetch.cache_holds("all-MiniLM-L6-v2", None)
+    _cache(hub, "sentence-transformers/all-MiniLM-L6-v2", "b" * 40, ST_FILES, ref="main")
+    assert prefetch.cache_holds("all-MiniLM-L6-v2", None)
+    assert prefetch.cache_holds("sentence-transformers/all-MiniLM-L6-v2", None)
+    # Only a bare name: one with an organisation is looked up as given.
+    assert not prefetch.cache_holds("org/all-MiniLM-L6-v2", None)
+
+
+@pytest.mark.parametrize("broken", ["{not json", '{"a": 1}', "[1]"])
+def test_cache_holds_a_snapshot_whose_modules_json_is_broken_though_the_check_names_it_missing(hub, broken) -> None:
+    """The file is there, so fetching would not help: the offline loader keeps the load's own error. The installer's
+    check (``missing``) still names the model, as it would not load."""
+    _fill(hub)
+    snapshot = _snapshot_dir(hub, PRIVATE_MODE_EMBEDDING_MODEL, PRIVATE_MODE_EMBEDDING_REVISION)
+    (snapshot / "modules.json").write_text(broken)
+    assert prefetch.cache_holds(PRIVATE_MODE_EMBEDDING_MODEL, PRIVATE_MODE_EMBEDDING_REVISION)
+    assert prefetch.missing() == [PRIVATE_MODE_EMBEDDING_MODEL]
+    # An absent modules.json is still a model that is not held.
+    (snapshot / "modules.json").unlink()
+    assert not prefetch.cache_holds(PRIVATE_MODE_EMBEDDING_MODEL, PRIVATE_MODE_EMBEDDING_REVISION)
 
 
 def test_another_revision_in_the_cache_does_not_count(hub) -> None:
@@ -485,3 +645,100 @@ def test_the_logged_fetch_command_is_not_held_offline_by_the_containers_settings
     command = command.replace("cd /app/python && ", "")
     env = {"PATH": "/usr/bin:/bin", "HF_HUB_OFFLINE": "1", "TRANSFORMERS_OFFLINE": "1"}
     assert subprocess.run(["sh", "-c", command], env=env, capture_output=True, text=True, check=True).stdout == "[|]\n"
+
+
+def test_the_check_fails_and_names_the_fix_for_a_missing_or_altered_ocr_model(hub, ocr_models, capsys) -> None:
+    _fill(hub)
+    ocr_models.append("crnn_mobilenet_v3_small-bded4d49.onnx")
+
+    assert prefetch.main(["--check"]) == 1
+    err = capsys.readouterr().err
+    assert "crnn_mobilenet_v3_small-bded4d49.onnx" in err and "app.modules.ocr.models fetch" in err
+
+
+def test_the_fetch_fetches_missing_ocr_models_into_the_ocr_folder(hub, ocr_models, monkeypatch) -> None:
+    ocr_models.append("crnn_mobilenet_v3_small-bded4d49.onnx")
+    fetched: list[object] = []
+
+    def fetch_ocr(directory: object) -> list[object]:
+        fetched.append(directory)
+        ocr_models.clear()
+        return []
+
+    monkeypatch.delenv("HF_HUB_OFFLINE", raising=False)
+    monkeypatch.setenv("OCR_MODEL_DIR", str(hub / "ocr"))
+    monkeypatch.setattr("app.modules.ocr.models.fetch", fetch_ocr)
+    monkeypatch.setattr(prefetch, "fetch", lambda extra: _fill(hub))
+
+    assert prefetch.main([]) == 0
+    assert [str(d) for d in fetched] == [str(hub / "ocr")]
+
+
+def test_without_ocr_model_dir_the_fetch_writes_under_the_user_s_cache_root(hub, tmp_path, monkeypatch) -> None:
+    """The CPU models CI job runs the prefetch as a user who is not root, with no OCR_MODEL_DIR: the OCR models go
+    to that user's cache root (XDG_CACHE_HOME, else ~/.cache), never to /root, and the app looks there too."""
+    from app.modules.ocr import models
+
+    monkeypatch.setattr(prefetch, "ocr_gaps", REAL_OCR_GAPS)
+    monkeypatch.delenv("OCR_MODEL_DIR", raising=False)
+    monkeypatch.delenv("HF_HUB_OFFLINE", raising=False)
+    monkeypatch.setenv("XDG_CACHE_HOME", str(tmp_path / "cache"))
+    monkeypatch.setattr(prefetch, "fetch", lambda extra: _fill(hub))
+    written: list[Path] = []
+
+    def fetch_ocr(directory: Path) -> list[Path]:
+        directory.mkdir(parents=True)  # as the real fetch does: fails where the user cannot write
+        for model in models.SHIPPED:
+            (directory / model.name).write_bytes(b"x")
+            written.append(directory / model.name)
+        return written
+
+    def checked_path(model: models.ModelFile, directory: Path | None = None) -> Path:
+        path = (directory or models.model_dir()) / model.name
+        if not path.is_file():
+            raise models.ModelUnavailable(model.name)
+        return path
+
+    monkeypatch.setattr(models, "fetch", fetch_ocr)
+    monkeypatch.setattr(models, "checked_path", checked_path)
+
+    assert models.model_dir() == tmp_path / "cache" / "pipeshub-ocr"
+    assert prefetch.main([]) == 0
+    assert written and all(path.parent == tmp_path / "cache" / "pipeshub-ocr" for path in written)
+    monkeypatch.delenv("XDG_CACHE_HOME")
+    monkeypatch.setenv("HOME", str(tmp_path / "home"))
+    assert models.model_dir() == tmp_path / "home" / ".cache" / "pipeshub-ocr"
+
+
+@pytest.mark.parametrize("args", [[], ["--check"]], ids=["fetch", "check"])
+def test_a_host_without_tesseract_or_its_hindi_model_passes(hub, monkeypatch, capsys, args) -> None:
+    """The CPU models CI job runs the prefetch where Tesseract is not installed: the Hindi model is the image's to
+    provide and is checked with the image, not by the prefetch, which owns only what it can fetch."""
+    from app.modules.ocr import models
+
+    monkeypatch.setattr(prefetch, "ocr_gaps", REAL_OCR_GAPS)
+    monkeypatch.setattr(models, "SHIPPED", ())  # OnnxTR's files present: only Tesseract is missing here
+    monkeypatch.setattr(models.shutil, "which", lambda name: None)
+    monkeypatch.delenv("HF_HUB_OFFLINE", raising=False)
+    monkeypatch.setattr(prefetch, "fetch", lambda extra: _fill(hub))
+    _fill(hub)
+
+    assert prefetch.main(args) == 0, capsys.readouterr().err
+
+
+def test_ocr_gaps_checks_every_pinned_ocr_model_by_its_hash(tmp_path, monkeypatch) -> None:
+    """The real check, not the fixture: OnnxTR's files by hash in OCR_MODEL_DIR; never Tesseract's Hindi model."""
+    import hashlib
+
+    from app.modules.ocr import models
+
+    monkeypatch.undo()
+    monkeypatch.setenv("OCR_MODEL_DIR", str(tmp_path))
+    monkeypatch.setattr(models, "hindi_problem", lambda: "missing")
+    assert set(prefetch.ocr_gaps()) == {m.name for m in models.SHIPPED}
+
+    good = models.ModelFile("m.onnx", "https://example.invalid/m.onnx", hashlib.sha256(b"m").hexdigest())
+    (tmp_path / "m.onnx").write_bytes(b"m")
+    (tmp_path / "bad.onnx").write_bytes(b"x")
+    monkeypatch.setattr(models, "SHIPPED", (good, models.ModelFile("bad.onnx", "https://example.invalid/b", "0" * 64)))
+    assert prefetch.ocr_gaps() == ["bad.onnx"]

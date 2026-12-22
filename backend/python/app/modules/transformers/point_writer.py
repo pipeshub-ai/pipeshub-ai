@@ -16,6 +16,7 @@ What it guarantees:
 from __future__ import annotations
 
 import asyncio
+import contextlib
 import contextvars
 import logging
 import time
@@ -24,6 +25,7 @@ from typing import TYPE_CHECKING, Any
 
 import numpy as np
 
+from app import platform_events
 from app.core.org_context import spawn_in_request
 from app.exceptions.indexing_exceptions import VectorStoreError
 from app.exceptions.non_retryable import NonRetryableError
@@ -40,10 +42,7 @@ from app.modules.transformers.vector_budget import (
 from app.services.messaging.precision_flip import PrecisionFlip
 from app.services.vector_db.interface.vector_db import IVectorDBService
 from app.services.vector_db.models import VectorWriteNotCompleted
-from app.telemetry.modules.vector_write_metrics import (
-    VECTOR_WRITE_FLUSHES,
-    VECTOR_WRITE_POINTS,
-)
+from app.services.vector_db.precision_guard import run_despite_cancellation
 from app.utils.error_class import log_failure
 from app.utils.threaded import settle_through_cancellation
 
@@ -395,6 +394,9 @@ class PointWriter:
                     outcome = "skipped"  # an earlier flush failed: nothing more is written for this record
                     return
                 async with self._wire.take(flush.take):
+                    if self._failure is not None:
+                        outcome = "skipped"  # a sibling failed while this flush waited for its wire bytes: nothing more is written
+                        return
                     started = time.monotonic()
                     if flush.key.precision and self._verify is not None:
                         await self._verify(flush.key)
@@ -406,10 +408,18 @@ class PointWriter:
                         if flush.key.precision and self._on_unconfirmed is not None:
                             await self._on_unconfirmed(flush.key, flush.docs)
                         raise
+                    except asyncio.CancelledError:
+                        # Cancelled while the write was in flight (a sibling flush failed and the record is leaving, or the record
+                        # was cancelled): the store may still apply it, so its points are noted as unconfirmed, then the
+                        # cancellation goes on. A cancellation during the confirm below is noted by the confirm itself.
+                        if flush.key.precision and self._on_unconfirmed is not None:
+                            with contextlib.suppress(Exception):  # the note logs its own failure; the cancellation must still be raised
+                                await run_despite_cancellation(self._on_unconfirmed(flush.key, flush.docs))
+                        raise
                     if flush.key.precision and self._confirm is not None:
                         await self._confirm(flush.key, flush.docs)
                     prepared = None  # the built messages go before the wire gate is given back: the gate bounds the memory they hold
-            VECTOR_WRITE_POINTS.inc(value=float(len(flush.points)))
+            platform_events.emit("vector.write.points_acknowledged", count=len(flush.points))
             if self._on_ack is not None:
                 await self._on_ack(flush.points)
         except asyncio.CancelledError:
@@ -435,5 +445,5 @@ class PointWriter:
             self._in_flight -= len(flush.points)
             if flush in self._flushes:
                 self._flushes.remove(flush)
-            VECTOR_WRITE_FLUSHES.inc(outcome)
+            platform_events.emit("vector.write.flush_finished", outcome=outcome)
             self._space.set()

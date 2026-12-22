@@ -6,6 +6,7 @@ import pytest
 
 from app.agents.chat_modes.evidence import (
     accept_turn_citations,
+    accepted_turn_citations,
     passages_from_units,
     render_doc,
 )
@@ -47,6 +48,27 @@ class TestEvidenceBudget:
         assert sum(p.tokens for p in shown) <= 300
         assert [p.text for p in shown] == [u["content"].strip() for u in self._units(len(shown))]
 
+    def test_a_table_returned_as_its_summary_alone_is_a_passage(self) -> None:
+        table = {"block_web_url": _url("rec-t", 0), "virtual_record_id": "vr", "block_type": "table",
+                 "content": ("Tide table: berth, height (m), date. 40 rows.", [])}
+        [shown] = passages_from_units([table], {"vr": {"record_name": "Tides"}}, CitationRefMapper(), max_tokens=300)
+        assert shown.text == "Tide table: berth, height (m), date. 40 rows."
+
+    def test_a_table_with_text_rows_shows_its_rows(self) -> None:
+        table = {"block_web_url": _url("rec-t", 0), "virtual_record_id": "vr", "block_type": "table",
+                 "content": ("Tide table", [{"content": "Berth 7: 4.2 m", "block_index": 1}])}
+        [shown] = passages_from_units([table], {"vr": {}}, CitationRefMapper(), max_tokens=300)
+        assert shown.text == "Berth 7: 4.2 m"
+
+    def test_a_cut_passage_lists_only_the_rows_it_still_shows_even_when_texts_repeat(self) -> None:
+        rows = [{"content": "Status: open", "block_index": 1}, {"content": "Owner: Ana " + "x" * 400, "block_index": 2},
+                {"content": "Status: open", "block_index": 3}]
+        table = {"block_web_url": _url("rec-t", 0), "virtual_record_id": "vr", "block_type": "table",
+                 "content": ("Tracker", rows)}
+        [shown] = passages_from_units([table], {"vr": {}}, CitationRefMapper(), max_tokens=60, trim_first=True)
+        urls = {url for url, _ in shown.blocks}
+        assert _url("rec-t", 3) not in urls, "the second 'Status: open' row is past the cut"
+
     def test_only_passages_shown_get_an_id(self) -> None:
         mapper = CitationRefMapper()
         shown = passages_from_units(self._units(10), {}, mapper, max_tokens=300)
@@ -75,6 +97,19 @@ class TestCitationsInAnAnswer:
         text, kept, _ = accept_turn_citations(f"See [1]({_url('rec-1', 3)}).", mapper)
         assert text == f"See [1]({_url('rec-1', 3)})." and kept == 1
 
+    def test_a_direct_link_to_a_shown_child_block_is_kept_and_an_unshown_one_is_not(self) -> None:
+        from app.agents.chat_modes.evidence import ShownPassage
+
+        mapper = CitationRefMapper()
+        ref = mapper.get_or_create_ref(_url("rec-t", 4))
+        # A two-row passage: one ref, two blocks shown.
+        passage = ShownPassage(ref, "Tides", "Berth 7: 4.2 m\nBerth 9: 3.1 m", 20,
+                               blocks=((_url("rec-t", 4), "Berth 7: 4.2 m"), (_url("rec-t", 5), "Berth 9: 3.1 m")))
+        text, kept, _ = accept_turn_citations(f"Berth 9 is 3.1 m [1]({_url('rec-t', 5)}).", mapper, [passage])
+        assert f"({_url('rec-t', 5)})" in text and kept == 1
+        text, kept, _ = accept_turn_citations(f"Berth 12 is 2 m [1]({_url('rec-t', 6)}).", mapper, [passage])
+        assert _url("rec-t", 6) not in text and kept == 0
+
     @pytest.mark.parametrize("target", [
         "ref7",                                         # an id this turn did not show
         "rec-sla-0002",                                 # a raw record id (Gemma's habit)
@@ -90,12 +125,56 @@ class TestCitationsInAnAnswer:
         assert (kept, removed) == (0, 2)
         assert target not in text
 
+    @pytest.mark.parametrize("loose", [
+        str.upper, lambda ref: ref.replace("ref", "ref "), lambda ref: ref.replace("ref", "ref_"), lambda ref: f"#{ref}",
+    ])
+    def test_a_link_to_a_loosely_written_id_of_this_turn_is_kept(self, loose) -> None:
+        mapper, ref = self._mapper()
+        text, kept, removed = accept_turn_citations(f"Every 14 days [fonte]({loose(ref)}).", mapper)
+        assert (text, kept, removed) == (f"Every 14 days [fonte]({ref}).", 1, 0)
+
+    @pytest.mark.parametrize("label", ["fonte", "Fonti", "fuente", "Quelle", "zdroj", "출처", "来源", "reference 2"])
+    def test_a_removed_link_whose_words_are_only_a_citation_label_leaves_nothing(self, label: str) -> None:
+        mapper, _ = self._mapper()
+        text, kept, removed = accept_turn_citations(f"Every 14 days [{label}](ref9).", mapper)
+        assert (text, kept, removed) == ("Every 14 days.", 0, 1)
+
     def test_bare_ids_and_urls_outside_the_set_are_removed(self) -> None:
         mapper, ref = self._mapper()
         text, _, _ = accept_turn_citations(
             f"A {ref} B ref9 C [ref9] D https://evil.example.com/x E {_url('rec-1', 3)}", mapper,
         )
         assert text == f"A {ref} B  C  D  E {_url('rec-1', 3)}"
+
+    def test_only_removed_citation_ids_count_as_ids(self) -> None:
+        # The unresolved-citation warning counts these: an ordinary link or URL removed is not a broken citation.
+        mapper, _ = self._mapper()
+        written = ("A [source](ref9) B [x](https://ref8.xyz) C [ref7] D ref6 E https://ref5.xyz "
+                   "F [mail](mailto:a@b.c) G [site](https://example.com) H https://example.com/x")
+        _, kept, removed, removed_refs = accepted_turn_citations(written, mapper)
+        assert (kept, removed, removed_refs) == (0, 8, 5)
+
+    def test_every_id_of_a_grouped_link_counts(self) -> None:
+        mapper, _ = self._mapper()
+        text, _, removed, removed_refs = accepted_turn_citations("A [source](ref8,ref9).", mapper)
+        assert (removed, removed_refs) == (1, 2)
+
+    @pytest.mark.parametrize(("written", "ids"), [
+        ("Fact [source]([ref8]).", 1),            # a wrapped id
+        ('Fact [source]("ref8").', 1),            # a quoted id
+        ("Fact https://ref8.xyz, and more", 1),   # a comma after it
+        ("Fact [source]('ref8').", 1), ("Fact [source](`ref8`).", 1), ("Fact [source]((ref8)).", 1),
+        ("Fact [source]([ref8].)", 1), ("Fact [source](<ref8>.)", 1),
+        ("Fact [source](ref8;ref9).", 2), ("Fact [source]([source](ref8)).", 1),
+        ("Fact [source](ref8,notes).", 0), ("Fact [source](notes,ref8).", 0),  # the normalizer reads no id in these
+        ("Fact [source](ref8!).", 0), ("Fact [source](.ref8).", 0),
+        ("Fact https://ref8.xyz.", 1),            # the full stop ends the sentence, not the URL
+        ("Fact https://ref8.xyz.example now", 0),  # a longer host is not an id
+        ("Fact [source](ref8).", 1),
+    ])
+    def test_a_removed_id_counts_once_in_each_form_the_normalizer_reads(self, written: str, ids: int) -> None:
+        mapper, _ = self._mapper()
+        assert accepted_turn_citations(written, mapper)[3] == ids
 
 
 # A link the model writes from injected document text: none may keep a target outside this turn's evidence.

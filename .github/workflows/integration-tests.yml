@@ -208,7 +208,7 @@ jobs:
        !contains(github.event.pull_request.labels.*.name, 'skip-it') &&
        (needs.changes.outputs.integration_shards != '[]' ||
         contains(github.event.pull_request.labels.*.name, 'it-all')))
-    runs-on: runs-on=${{ github.run_id }}/runner=4cpu-linux-x64/volume=100gb/ssh=true
+    runs-on: runs-on=${{ github.run_id }}/runner=4cpu-linux-x64/family=m7i+m8i+m6i+m6a+m7a/volume=100gb/ssh=true
     timeout-minutes: 300
 
     strategy:
@@ -436,7 +436,7 @@ jobs:
       NEEDS_SALESFORCE_SIM: ${{ (matrix.shard == 'connectors-3' || (matrix.shard == 'dispatch' && github.event.inputs.connectors == 'salesforce')) && 'true' || 'false' }}
       # The servicenow_sim suite runs against the ServiceNow simulator on shard 4. It needs no secrets: the
       # simulator generates its instance, and the connector reaches it by service name over http, which the
-      # override allows. So it never shares the live servicenow suite's shard 2, whose TC-SEC-01 must see an
+      # override allows. So it never shares a stack with the live servicenow suite (dispatch only), whose TC-SEC-01 must see an
       # http instance URL refused. CONNSIM_SERVICENOW_REF is connectors-simulator's main with the ServiceNow simulator
       # (pipeshub-ai/connectors-simulator#12) off Dropbox's default port (#21): before that, the simulator refused
       # to start because two simulators claimed 8109.
@@ -461,14 +461,16 @@ jobs:
       CONNSIM_LINEAR_REF: cfef895abaa20a803aa0d054119b2aa8ed676126
       LINEAR_SIM_IMAGE: pipeshub/connectors-simulator:linear-it
       NEEDS_LINEAR_SIM: ${{ (matrix.shard == 'connectors-6' || (matrix.shard == 'dispatch' && github.event.inputs.connectors == 'linear_sim')) && 'true' || 'false' }}
-      # The gitlab_sim suite runs against the GitLab simulator on shard 1. It needs no secret and no dataset: each test
-      # loads its own instance, and the connector reaches the simulator by service name (http://gitlab-sim), which
-      # docker-compose.integration.gitlab-sim.yml lets the GitLab client call over plain http
-      # (PIPESHUB_GITLAB_ALLOW_INSECURE_HTTP). The live gitlab suite (shard 4) calls gitlab.com over https.
-      # CONNSIM_GITLAB_REF is connectors-simulator's main with connsim/sources/gitlab.
-      CONNSIM_GITLAB_REF: c3626f6a62a2990c32d03fc949afbe723109d2be
+      # The gitlab_sim suite runs against the GitLab simulator on shard 4. It needs no secret and no dataset: each test
+      # loads its own instance. An OAuth app's instance URL must be https, so docker-compose.integration.gitlab-sim.yml
+      # puts a TLS front before the simulator (https://gitlab-sim.internal), with a certificate from a CA made for the run
+      # (sim-tls/make-certs.sh), and has the app trust that CA. The front takes no vendor's name, so live suites can share
+      # the stack; it must stay off shard 3, where the SharePoint simulator's front sets the app's SSL_CERT_FILE too.
+      # CONNSIM_GITLAB_REF is a connectors-simulator commit with the milestones, iterations, merge request diffs and
+      # GraphQL deleted-item reads the connector makes.
+      CONNSIM_GITLAB_REF: 7eca45deb05532e9d28c8bc7bfb62a1fb49b6b21
       GITLAB_SIM_IMAGE: pipeshub/connectors-simulator:gitlab-it
-      NEEDS_GITLAB_SIM: ${{ (matrix.shard == 'connectors-1' || (matrix.shard == 'dispatch' && github.event.inputs.connectors == 'gitlab_sim')) && 'true' || 'false' }}
+      NEEDS_GITLAB_SIM: ${{ (matrix.shard == 'connectors-4' || (matrix.shard == 'dispatch' && github.event.inputs.connectors == 'gitlab_sim')) && 'true' || 'false' }}
       # The github_teams_sim suite runs against the GitHub simulator on shard 5. The GitHub Teams and GitHub connectors
       # call GitHub's fixed host names over HTTPS, so docker-compose.integration.github-teams-sim.yml answers them through
       # a TLS front and has the app trust its CA (sim-tls/make-certs.sh). Every call to those names from that stack goes
@@ -500,8 +502,7 @@ jobs:
       # loads its own account. The connector calls https://<subdomain>.zendesk.com and the attachment CDN over HTTPS, so
       # docker-compose.integration.zendesk-sim.yml answers the names the suite uses through a TLS front, with a certificate
       # from a CA made for the run (sim-tls/make-certs.sh), and has the app trust that CA through SSL_CERT_FILE. It must
-      # stay off shard 2, whose live zendesk suite needs the real Zendesk, and off shard 3, where the SharePoint
-      # simulator's front sets the app's SSL_CERT_FILE too. CONNSIM_ZENDESK_REF is connectors-simulator's main with
+      # stay off shard 3, where the SharePoint simulator's front sets the app's SSL_CERT_FILE too. CONNSIM_ZENDESK_REF is connectors-simulator's main with
       # connsim/sources/zendesk.
       CONNSIM_ZENDESK_REF: c3626f6a62a2990c32d03fc949afbe723109d2be
       ZENDESK_SIM_IMAGE: pipeshub/connectors-simulator:zendesk-it
@@ -632,23 +633,18 @@ jobs:
       # Balanced on measured minutes across both graph legs (both legs run in
       # one job, so a shard's wall clock is the sum of the two plus ~15 min of
       # stack build and start-up, and the job times out at 300 min): shard 1
-      # ~238 min, shard 2 ~232 min, shard 3 ~230 min, shard 4 ~236 min,
-      # shard 5 ~238 min. Those totals count GitLab (shard 4) at ~33 min and
-      # Zendesk (shard 2) at ~15 min, what they take when they work; today
-      # their tests fail at setup and cost about a minute, so shards 2 and 4
-      # finish earlier until they are fixed. servicenow's 60 min (shard 2),
-      # servicenow_sim's 25 min (shard 4, ~261 min with it) and zammad_sim's
-      # 30 min (shard 2, ~262 min with it) are still estimates.
+      # ~238 min, shard 2 ~187 min, shard 3 ~260 min, shard 4 ~178 min,
+      # shard 5 ~256 min. servicenow_sim's 25 min (shard 4) and zammad_sim's
+      # 30 min (shard 2) are still estimates.
       # linear_sim's 27 min, zoom_sim's 42 min and zendesk_sim's 32 min (shard 6), github_teams_sim's
-      # 18 min (shard 5, ~256 min with it) and gitlab_sim's 14 min (shard 1,
-      # ~252 min with it) are one Neo4j leg each, measured locally, doubled.
+      # 18 min (shard 5) and gitlab_sim's 14 min (shard 4)
+      # are one Neo4j leg each, measured locally, doubled.
       # drupal_wiki_sim's 88 min (shard 6, ~189 min with all four) is still
       # an estimate.
       # Shard 1 keeps nextcloud and bookstack, the only suites needing
       # selfhosted-sources, and the bookstack_sim and local_fs_sim suites,
       # whose simulator steps run only there.
-      # Shard 2 keeps smb (smb-source),
-      # zendesk (its token is minted only there), the Gmail suites (the
+      # Shard 2 keeps smb (smb-source), the Gmail suites (the
       # Gmail simulator starts only there) and zammad_sim (the Zammad
       # simulator starts only there; shard 3, beside the live zammad suite,
       # would pass the job's 300 min with it). Shard 3 keeps zammad
@@ -656,26 +652,29 @@ jobs:
       # simulator answers Microsoft's host names for the whole stack, so the
       # live sharepoint and outlook suites must stay off shard 3. Jira and
       # Confluence need the Atlassian simulators, which start on shards 2
-      # and 3 only. Shard 4 starts the ServiceNow simulator, which must stay
-      # off shard 2 (see NEEDS_SERVICENOW_SIM). Shard 5 starts the GitHub
+      # and 3 only. Shard 4 starts the ServiceNow and GitLab simulators (the
+      # GitLab one must stay off shard 3, see NEEDS_GITLAB_SIM). Shard 5 starts the GitHub
       # simulator, which must stay off the github, github_teams and
       # sharepoint_sim shards (see NEEDS_GITHUB_SIM): google_drive_workspace
       # alone is ~184 min, so it shares shard 5 with s3 and github_teams_sim
-      # only. Shard 1 also starts the GitLab simulator (gitlab_sim), which
-      # needs nothing of the stack but its own service name.
+      # only.
       # Shard 6 starts the Linear, Zoom and Zendesk simulators for linear_sim,
       # zoom_sim and zendesk_sim; each answers its vendor's host names for the
-      # whole stack, so the live linear and zendesk suites stay off shard 6 and
+      # whole stack, so the live linear suite stays off shard 6 and
       # zoom_sim stays off shard 3 (see NEEDS_ZOOM_SIM and NEEDS_ZENDESK_SIM).
       # Shard 6 also starts the Drupal Wiki simulator for drupal_wiki_sim.
       # box_sim, jira_sim, google_drive_workspace_sim and slack_sim do not fit
-      # any shard and run on dispatch only.
+      # any shard and run on dispatch only. So do the live servicenow, gitlab,
+      # zendesk and google_drive_individual suites: they need a vendor account
+      # that is up and signed in, and a lapsed one failed ~400 tests a night.
+      # The *_sim suites cover the first three on the nightly;
+      # google_drive_individual has no simulator suite yet.
       # Rebalance with scripts/shard_balance.py when a suite grows, and keep
       # CONNECTOR_SHARDS in scripts/pr_changes.py the same as these lines.
-      CONN_SHARD_1: "nextcloud or bookstack or bookstack_sim or mariadb or minio or web or local_fs or local_fs_sim or github or sharepoint or gitlab_sim"
-      CONN_SHARD_2: "jira or azure_files or smb or zendesk or outlook or gmail_workspace or gmail_individual or servicenow or zammad_sim"
+      CONN_SHARD_1: "nextcloud or bookstack or bookstack_sim or mariadb or minio or web or local_fs or local_fs_sim or github or sharepoint"
+      CONN_SHARD_2: "jira or azure_files or smb or outlook or gmail_workspace or gmail_individual or zammad_sim"
       CONN_SHARD_3: "notion or confluence or gcs or zammad or sharepoint_sim or postgres or salesforce"
-      CONN_SHARD_4: "google_drive_individual or gitlab or azure_blob or rss or github_teams or linear or servicenow_sim"
+      CONN_SHARD_4: "azure_blob or rss or github_teams or linear or servicenow_sim or gitlab_sim"
       CONN_SHARD_5: "google_drive_workspace or s3 or github_teams_sim"
       CONN_SHARD_6: "linear_sim or drupal_wiki_sim or zoom_sim or zendesk_sim"
       # Routed through env (never interpolated into the shell) so untrusted
@@ -999,11 +998,14 @@ jobs:
           path: connectors-simulator-gitlab
           persist-credentials: false
 
-      # No dataset: each test loads its own instance.
+      # No dataset: each test loads its own instance. make-certs.sh makes a CA for this run only (its key is deleted,
+      # both certificates expire in two days).
       - name: Use the GitLab simulator
         if: env.NEEDS_GITLAB_SIM == 'true'
         run: |
           docker build -q -t "$GITLAB_SIM_IMAGE" connectors-simulator-gitlab
+          deployment/docker-compose/"$IT_COMPOSE"/sim-tls/make-certs.sh "$RUNNER_TEMP/sim-tls"
+          echo "SIM_TLS_DIR=$RUNNER_TEMP/sim-tls" >> "$GITHUB_ENV"
           echo "GITLAB_SIM_COMPOSE=-f $IT_COMPOSE/docker-compose.integration.gitlab-sim.yml" >> "$GITHUB_ENV"
           grep -Ev '^\s*(#|$)' integration-tests/connectors/gitlab_sim.env >> "$GITHUB_ENV"
       - name: Check out the GitHub simulator
@@ -1198,11 +1200,10 @@ jobs:
           uv sync --locked
 
       # client_credentials grant: a fresh token every run, nothing rotates or is written back.
-      # Must cover every job whose markers select zendesk, or that job runs the suite without a token.
-      # A failed mint fails the Zendesk tests (they find no token), not the shard's other
-      # connectors, which would otherwise stop here before their services start.
+      # The live suite runs on dispatch only (HELD_OUT_CONNECTORS in scripts/shard_balance.py), so only that job needs it.
+      # A failed mint fails the Zendesk tests, which find no token and say why.
       - name: Mint Zendesk test token
-        if: ${{ matrix.shard == 'connectors-2' || (github.event_name == 'workflow_dispatch' && github.event.inputs.connectors == 'zendesk') }}
+        if: ${{ github.event_name == 'workflow_dispatch' && github.event.inputs.connectors == 'zendesk' }}
         continue-on-error: true
         working-directory: integration-tests
         env:
@@ -1327,7 +1328,7 @@ jobs:
             connectors-4) MARKERS="$CONN_SHARD_4" ;;
             connectors-5) MARKERS="$CONN_SHARD_5" ;;
             connectors-6) MARKERS="$CONN_SHARD_6" ;;
-            core)         MARKERS="integration and not ($CONN_SHARD_1) and not ($CONN_SHARD_2) and not ($CONN_SHARD_3) and not ($CONN_SHARD_4) and not ($CONN_SHARD_5) and not ($CONN_SHARD_6) and not zendesk and not storage and not cifs and not snowflake and not box_sim and not jira_sim and not google_drive_workspace_sim and not slack_sim and not demo and not ai_agents and not parsing_page_ocr" ;;
+            core)         MARKERS="integration and not ($CONN_SHARD_1) and not ($CONN_SHARD_2) and not ($CONN_SHARD_3) and not ($CONN_SHARD_4) and not ($CONN_SHARD_5) and not ($CONN_SHARD_6) and not zendesk and not servicenow and not gitlab and not google_drive_individual and not storage and not cifs and not snowflake and not box_sim and not jira_sim and not google_drive_workspace_sim and not slack_sim and not demo and not ai_agents and not parsing_page_ocr" ;;
             demo)         MARKERS="demo" ;;
             parsing_page_ocr) MARKERS="parsing_page_ocr" ;;
             parsing_page_ocr_container) MARKERS="parsing_page_ocr" ;;
@@ -1539,7 +1540,7 @@ jobs:
             connectors-4) MARKERS="$CONN_SHARD_4" ;;
             connectors-5) MARKERS="$CONN_SHARD_5" ;;
             connectors-6) MARKERS="$CONN_SHARD_6" ;;
-            core)         MARKERS="integration and not ($CONN_SHARD_1) and not ($CONN_SHARD_2) and not ($CONN_SHARD_3) and not ($CONN_SHARD_4) and not ($CONN_SHARD_5) and not ($CONN_SHARD_6) and not zendesk and not storage and not cifs and not snowflake and not box_sim and not jira_sim and not google_drive_workspace_sim and not slack_sim and not demo and not ai_agents and not parsing_page_ocr" ;;
+            core)         MARKERS="integration and not ($CONN_SHARD_1) and not ($CONN_SHARD_2) and not ($CONN_SHARD_3) and not ($CONN_SHARD_4) and not ($CONN_SHARD_5) and not ($CONN_SHARD_6) and not zendesk and not servicenow and not gitlab and not google_drive_individual and not storage and not cifs and not snowflake and not box_sim and not jira_sim and not google_drive_workspace_sim and not slack_sim and not demo and not ai_agents and not parsing_page_ocr" ;;
             demo)         MARKERS="demo" ;;
             parsing_page_ocr) MARKERS="parsing_page_ocr" ;;
             parsing_page_ocr_container) MARKERS="parsing_page_ocr" ;;
@@ -2006,6 +2007,16 @@ jobs:
             reports/neo4j-results.xml \
             reports/neo4j-resilience-results.xml \
             reports/arango-results.xml >> "$GITHUB_STEP_SUMMARY"
+
+      # Connectors no CI job tests at all, so a suite held out of the shards is not forgotten. Once a run, on core.
+      - name: List the connectors no suite covers
+        if: ${{ !cancelled() && matrix.shard == 'core' }}
+        run: |
+          {
+            echo '```'
+            python3 scripts/connector_coverage.py
+            echo '```'
+          } >> "$GITHUB_STEP_SUMMARY"
 
       - name: Upload reports artifact
         if: always()

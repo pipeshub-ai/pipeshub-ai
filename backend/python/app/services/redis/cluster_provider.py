@@ -94,7 +94,7 @@ class ClusterRedisProvider(IRedisConnectionProvider):
             "startup_nodes": self._startup_nodes(),
             "max_connections": _UNBOUNDED_NODE_CONNECTIONS,
             "decode_responses": options.decode_responses,
-            "protocol": RESP_PROTOCOL,
+            "protocol": options.protocol or RESP_PROTOCOL,
             "socket_timeout": options.socket_timeout_seconds,
             "socket_connect_timeout": options.socket_connect_timeout_seconds,
             "read_from_replicas": self._config.scale_reads in ("slave", "all"),
@@ -105,7 +105,10 @@ class ClusterRedisProvider(IRedisConnectionProvider):
             # Not connection_error_retry_attempts: later redis-py releases
             # dropped it, and RedisCluster raises TypeError on it. A Retry is
             # what that argument built in 5.x.
-            "retry": Retry(default_backoff(), max(1, options.retry_attempts)),
+            # Exactly the requested count, zero included: a best-effort client (``ADVISORY_OPTIONS``) must not try a timed-out command again.
+            # (``cluster_error_retry_attempts`` above is kept at one for older redis-py, whose pipeline loop needs it; redis-py 8.1 ignores it once
+            # ``retry`` is passed, so this is the count that counts.)
+            "retry": Retry(default_backoff(), options.retry_attempts),
         }
         if self._config.username:
             kwargs["username"] = self._config.username

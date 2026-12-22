@@ -2,6 +2,10 @@
 # linguist-generated: collapsed in PR diffs, and left out of indexing by the repo and local-repo connectors.
 docs/test-plan/generated/** merge=regen linguist-generated
 
+# The Docling model fixture PDFs hold no NUL byte in their first bytes, so git would call them text and the edition
+# guard would fail decoding their diff; they are binary.
+backend/python/tests/fixtures/docling_baked/*.pdf binary
+
 # The schema pin ledger is append-only: a rebase keeps both sides' new lines, and the duplicate check then fails.
 backend/python/tests/unit/schema/schema_pins.ledger merge=union
 

@@ -11,6 +11,7 @@ from pydantic import BaseModel, Field
 from app.config.configuration_service import ConfigurationService
 from app.config.constants.arangodb import CollectionNames
 from app.config.constants.service import config_node_constants
+from app.connectors.core.address_policy import connector_public_only
 from app.exceptions.graph_db_exceptions import PermissionVerificationUnavailableError
 from app.harness.knowledge.read_gate import RecordReadGate
 from app.models.entities import (
@@ -46,6 +47,8 @@ from app.utils.chat_helpers import (
     keep_record_text_inside_connection,
     live_record_ids,
 )
+from app.utils.encryption.encryption_service import SecretUnavailable
+from app.utils.error_class import log_failure
 from app.utils.logger import create_logger
 from app.utils.not_indexed import record_metadata_lines
 from app.utils.time_conversion import get_epoch_timestamp_in_ms
@@ -56,6 +59,7 @@ if TYPE_CHECKING:
     from collections.abc import Iterable, Mapping
 
     from app.modules.pipeline.parse_now import ParseNow
+    from app.utils.chat_helpers import AdmitIds
 
 logger = create_logger(__name__)
 
@@ -96,11 +100,14 @@ async def _apply_live_ticket_context_metadata(
     connection_sources: Mapping[str, Iterable[str]] | None = None,
     org_id: str = "",
     user_id: str = "",
+    admit_ids: AdmitIds | None = None,
 ) -> None:
     """Upgrade ticket context_metadata with live Jira fields (fetch_full_record only).
 
     For a connected app whose limit does not cover the ticket's whole app, a
-    live line that names another issue or the project is left out."""
+    live line that names another issue or the project is left out. An issue the
+    turn's people scope (``admit_ids``) does not admit is not named either; if the
+    scope cannot answer, none is."""
     if not config_service:
         return
 
@@ -147,12 +154,21 @@ async def _apply_live_ticket_context_metadata(
         keys = await asyncio.gather(*(key_of(i) for i in issue_ids))
         key_to_ext = {k: i for i, k in zip(issue_ids, keys, strict=True) if k}
         ok = await accessible_node_ids_for_enrichment(graph_provider, set(key_to_ext), user_id, org_id)
+        if admit_ids is not None and ok:
+            from app.utils.chat_helpers import _not_admitted
+
+            try:
+                ok = set(ok) - await _not_admitted(admit_ids, set(ok))
+            except Exception:
+                logger.warning("Could not check the people for the issues related to %s", record_key, exc_info=True)
+                return set()
         return {key_to_ext[k] for k in ok}
 
     live = await record_instance.to_llm_context_with_live_fields(
         frontend_url=frontend_url,
         config_service=config_service,
         readable_issue_ids=readable_issue_ids,
+        public_only_for=lambda connector_id: connector_public_only(graph_provider, connector_id),
     )
     app_id = record.get("connector_id") or record.get("connectorId")
     if connection_sources is not None and app_id not in set(connection_sources.get("apps") or ()):
@@ -170,6 +186,7 @@ async def _enrich_sql_table_with_fk_relations(
     user_id: str = "",
     org_id: str = "",
     connection_sources: Mapping[str, Iterable[str]] | None = None,
+    admit_ids: AdmitIds | None = None,
 ) -> dict[str, Any]:
     """Add the tables a SQL_TABLE record is linked to by a foreign key.
 
@@ -177,7 +194,8 @@ async def _enrich_sql_table_with_fk_relations(
     ``fk_child_record_ids``: one dict per live related table the user may
     access, with its record id, table name and columns. ``user_id`` and
     ``org_id`` say whose fetch this is; ``connection_sources`` is a connected
-    app's limit, and a table outside it is not named.
+    app's limit, and a table outside it is not named; ``admit_ids`` is the turn's people scope, which holds the
+    same way.
     """
     from app.config.constants.arangodb import RecordRelations
 
@@ -225,6 +243,14 @@ async def _enrich_sql_table_with_fk_relations(
             allowed -= await outside_connection(graph_provider, user_id, org_id, allowed, connection_sources)
         except Exception:
             logger.warning("Could not check the limit for the tables related to %s", record_id, exc_info=True)
+            allowed = set()
+    if admit_ids is not None and allowed:
+        from app.utils.chat_helpers import _not_admitted
+
+        try:
+            allowed -= await _not_admitted(admit_ids, allowed)
+        except Exception:
+            logger.warning("Could not check the people for the tables related to %s", record_id, exc_info=True)
             allowed = set()
     fk_child_ids = [e for e in fk_child_ids if fk_id(e) in allowed]
     fk_parent_ids = [e for e in fk_parent_ids if fk_id(e) in allowed]
@@ -299,9 +325,11 @@ class _RecordResolver:
         known_own: set[str] | None = None,
         connection_sources: Mapping[str, Iterable[str]] | None = None,
         parse_now: ParseNow | None = None,
+        admit_ids: AdmitIds | None = None,
     ) -> None:
         self._map = virtual_record_id_to_result
         self._connection_sources = connection_sources
+        self._admit_ids = admit_ids
         self._gate = gate
         self._known_own = known_own or set()
         self._graph_provider = graph_provider
@@ -464,9 +492,9 @@ class _RecordResolver:
 
     async def _describe(
         self, record_id: str, graph_record: dict[str, Any], status: str, reason: str = NOT_INDEXED_YET,
-        **extra: str,
+        **extra: str | int,
     ) -> tuple[str, dict[str, Any] | None, str | None]:
-        # Past the access check, so describing it reveals nothing.
+        # Called only with a grant that admits the record (decided again after a parse-now wait), so it reveals nothing.
         self.not_indexed[record_id] = {
             "status": status,
             "name": str(graph_record.get("recordName") or ""),
@@ -506,8 +534,6 @@ class _RecordResolver:
         loop = asyncio.get_running_loop()
         deadline = loop.time() + seconds
         steps = itertools.chain(_POLL_STEPS, itertools.repeat(_POLL_THEN_EVERY))
-        # A FAILED marker written before this read asked (2 s skew allowed) is an earlier run's.
-        fresh_from = (self._started_ms or 0) - 2000
         while len(self._parse_outcomes) < len(self.waiting) and (left := deadline - loop.time()) > 0:
             await asyncio.sleep(min(next(steps), left))
             open_ids = [rid for rid in self.waiting if rid not in self._parse_outcomes]
@@ -525,13 +551,18 @@ class _RecordResolver:
                     continue
                 self.waiting[rid] = doc
                 outcome = parse_outcome(doc)
-                if outcome == "FAILED" and (doc.get("parseNowAt") or 0) < fresh_from:
+                # A FAILED marker written before the parse waited for was asked (2 s skew allowed) is an earlier run's.
+                if outcome == "FAILED" and (doc.get("parseNowAt") or 0) < self._asked_at(rid) - 2000:
                     continue
                 if outcome is not None:
                     self._parse_outcomes[rid] = outcome
         # A final outcome frees the dedup claim; on timeout it stays, the parse may still run.
         for rid in self._parse_outcomes:
             await self._parse_now.release(rid, self._org_id)
+
+    def _asked_at(self, record_id: str) -> int:
+        """When the parse this read waits for was asked for: by this read, or by an earlier one it joined."""
+        return self._parse_now.asked_at.get(record_id) or self._started_ms or 0
 
     async def _read_marker(self, record_id: str) -> dict[str, Any] | None:
         try:
@@ -546,14 +577,31 @@ class _RecordResolver:
         """The resolution of a record asked for, once the wait is over."""
         graph_record = await self._with_viewer_link(self.waiting[record_id])
         outcome = self._parse_outcomes.get(record_id)
-        if outcome == READY:
-            return await self._read_stored(record_id, graph_record, await self._grant(record_id))
         if outcome == _GONE:
             return record_id, None, UNAVAILABLE
+        # The wait can outlast a revocation: access is decided again, the caller's own records included, before the
+        # record is read or described.
+        if self._gate is None:
+            return record_id, None, UNAVAILABLE
+        try:
+            # The read gate's own rule, as before the wait (a caller's publication included), so both always agree.
+            grant = (await self._gate.decide_grants([record_id]))[record_id]
+        except Exception as exc:
+            log_failure(logger, "fetch_record.access_recheck_failed", exc, include_error_text=False, record_id=record_id)
+            return record_id, None, STORAGE_ERROR
+        if grant.decision == "denied":
+            return record_id, None, UNAVAILABLE
+        if grant.decision == "published_answer_only":
+            return record_id, None, PUBLICATION_ANSWER_ONLY
+        if outcome == READY:
+            return await self._read_stored(record_id, graph_record, grant)
         if outcome is not None:
             return await self._describe(record_id, graph_record, outcome)
+        # How long the parse has run so far, so the model can tell the person something true.
+        waited = max(0, (get_epoch_timestamp_in_ms() - self._asked_at(record_id)) // 1000)
         return await self._describe(
-            record_id, graph_record, graph_record.get("indexingStatus") or "unknown", PREPARING, preparing="waiting",
+            record_id, graph_record, graph_record.get("indexingStatus") or "unknown", PREPARING,
+            preparing="waiting", waited=waited,
         )
 
     async def _metadata(self, record_id: str, graph_record: dict[str, Any]) -> str:
@@ -617,6 +665,8 @@ class _RecordResolver:
             )
             if isinstance(endpoints, dict):
                 self._frontend_url = endpoints.get("frontend", {}).get("publicEndpoint")
+        except SecretUnavailable:
+            raise
         except Exception:
             logger.debug("Could not read the frontend endpoint", exc_info=True)
 
@@ -629,6 +679,7 @@ class _RecordResolver:
             connection_sources=self._connection_sources,
             org_id=self._org_id or "",
             user_id=self._user_id or "",
+            admit_ids=self._admit_ids,
         )
         record_type = record.get("record_type") or record.get("recordType")
         if record_type == "SQL_TABLE" and self._graph_provider:
@@ -637,6 +688,7 @@ class _RecordResolver:
             return await get_sql_extension().enrich_sql_table(
                 record, self._graph_provider, user_id=self._user_id or "", org_id=self._org_id or "",
                 connection_sources=self._connection_sources, blob_store=self._ensure_blob_store,
+                admit_ids=self._admit_ids,
             )
         return record
 
@@ -653,6 +705,7 @@ async def _fetch_multiple_records_impl(
     parse_now: ParseNow | None = None,
     caller_user_id: str | None = None,
     gate: RecordReadGate | None = None,
+    admit_ids: AdmitIds | None = None,
 ) -> dict[str, Any]:
     """
     Fetch multiple complete records at once.
@@ -687,7 +740,8 @@ async def _fetch_multiple_records_impl(
       "invalid_record_ids": {"id": "Invalid record ID"},          # malformed / non-UUID IDs
       "not_indexed_records": {"id": {"status": ..., "context": ...}}  # readable by the caller,
                                                                      # but no indexed content
-                                                                     # (+ "preparing" if parse-now is under way)
+                                                                     # (+ "preparing" if parse-now is under way,
+                                                                     # and "waited": seconds since it was asked for)
     }
     """
     started = asyncio.get_running_loop().time()  # the parse wait is what is left of one budget
@@ -726,6 +780,7 @@ async def _fetch_multiple_records_impl(
         known_own=accessible if caller_user_id is None else None,
         connection_sources=connection_sources,
         parse_now=parse_now,
+        admit_ids=admit_ids,
     )
     await resolver.decide(list(dict.fromkeys(record_ids)))
 
@@ -748,8 +803,9 @@ async def _fetch_multiple_records_impl(
             async with semaphore:
                 return await resolver.finish(record_id)
 
-        # Reading what became ready gets a short grace past the budget, so the call stays near it.
-        left = wait_seconds - (asyncio.get_running_loop().time() - started) + _FINISH_GRACE_SECONDS
+        # Reading what became ready gets a short grace past the budget, so the call stays near it. Never less than
+        # the grace: a slow claim release at the end of the wait must not leave no time to read what became ready.
+        left = max(wait_seconds - (asyncio.get_running_loop().time() - started), 0) + _FINISH_GRACE_SECONDS
         try:
             done = await asyncio.wait_for(asyncio.gather(*(_finish(rid) for rid in resolver.waiting)), max(left, 0))
         except TimeoutError:
@@ -758,10 +814,10 @@ async def _fetch_multiple_records_impl(
         resolutions = [finished.get(r[0], r) for r in resolutions]
     # Additive: callers that know nothing of it still get the reasons above.
     not_indexed = {rid: resolver.not_indexed[rid] for rid in record_ids if rid in resolver.not_indexed}
-    if not_indexed and connection_sources is not None:
+    if not_indexed and (connection_sources is not None or admit_ids is not None):
         described = [{"id": rid, "context_metadata": entry.get("context")} for rid, entry in not_indexed.items()]
         await keep_record_text_inside_connection(
-            described, graph_provider, user_id or "", org_id or "", connection_sources,
+            described, graph_provider, user_id or "", org_id or "", connection_sources, admit_ids=admit_ids,
         )
         not_indexed = {
             rec["id"]: {**not_indexed[rec["id"]], "context": rec["context_metadata"]} for rec in described
@@ -782,9 +838,10 @@ async def _fetch_multiple_records_impl(
         # id, a record does not pass through the search pipeline that adds them.
         await enrich_read_records_with_address_links(
             found_records, graph_provider, org_id, user_id=user_id, connection_sources=connection_sources,
+            admit_ids=admit_ids,
         )
         await keep_record_text_inside_connection(
-            found_records, graph_provider, user_id or "", org_id or "", connection_sources,
+            found_records, graph_provider, user_id or "", org_id or "", connection_sources, admit_ids=admit_ids,
         )
         result["ok"] = True
         result["records"] = found_records
@@ -796,7 +853,7 @@ async def _fetch_multiple_records_impl(
             "ok": False,
             "error": (
                 "No record IDs were provided." if not record_ids
-                else "The content of the requested records is being prepared; ask again shortly."
+                else "The content of the requested records is being prepared; this is not an error, see each record's note."
                 if not_available_ids and all(unavailable_reasons[r] == PREPARING for r in not_available_ids)
                 # Each one exists; saying "not available" would say otherwise.
                 else "None of the requested records has indexed content to read yet."
@@ -824,6 +881,7 @@ def create_fetch_full_record_tool(
     connection_sources: Mapping[str, Iterable[str]] | None = None,
     parse_now: ParseNow | None = None,
     caller_user_id: str | None = None,
+    admit_ids: AdmitIds | None = None,
 ) -> Callable:
     """
     Factory function to create the tool with runtime dependencies injected.
@@ -895,6 +953,7 @@ def create_fetch_full_record_tool(
                 connection_sources=connection_sources,
                 parse_now=parse_now,
                 caller_user_id=caller_user_id,
+                admit_ids=admit_ids,
             )
         except Exception as e:
             # Return error as dict

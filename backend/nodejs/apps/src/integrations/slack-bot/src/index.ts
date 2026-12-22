@@ -54,6 +54,7 @@ import { resolveSlackActor, type SlackActor } from "./identity/actor";
 import { dropPreOrgSlackUserLinkIndex } from "../../../libs/repositories/slack-user-link/mongo";
 import { asBotOrg, slackBotEdition } from "./edition";
 import { SLACK_REFUSAL_TEXT } from "./caller-identity";
+import { injectRequestHeaders } from '../../../libs/context/request-context';
 
 import {
   type ConversationData,
@@ -94,6 +95,7 @@ import {
   resolveSlackBotForEvent,
   resolveThreadId,
   slackClientMessageId,
+  slackMessageTime,
   sendUserFacingSlackErrorMessage,
   slackCallerDisplayName,
   isIgnoredSlackMessage,
@@ -578,7 +580,7 @@ async function processSlackMessage(
         // The default assistant's Agent mode asks for the agent harness as the web app's does (ASSIST1); the server
         // decides from the org's rollout, and a thread that began on the classic loop stays there.
         ...(currentAgentId ? {} : { harness: "durable" }),
-        currentTime: new Date().toISOString(),
+        currentTime: slackMessageTime(typedMessage),
         ...(userTimezone ? { timezone: userTimezone } : {}),
         ...(callerDisplayName ? { callerDisplayName } : {}),
         ...(caller.linked ? { callerEmail: email } : {}),
@@ -587,13 +589,13 @@ async function processSlackMessage(
         ...(attachmentRefs.length > 0 ? { attachments: attachmentRefs } : {}),
       },
       {
-        headers: {
+        headers: injectRequestHeaders({
           Authorization: `Bearer ${accessToken}`,
           "Content-Type": "application/json",
           Accept: "text/event-stream",
           // Gates Python has_ui_client so CUSTOM ask_user_question SSE is emitted.
           "client-name": "slack",
-        },
+        }),
         responseType: "stream",
         timeout: BACKEND_STREAM_TIMEOUT_MS,
       },

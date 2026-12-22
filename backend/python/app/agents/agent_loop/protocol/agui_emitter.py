@@ -40,7 +40,10 @@ from app.agent_loop_lib.events.base import EventEmitter, EventType, ToolCallStat
 from app.agents.agent_loop.protocol.agui import AGUIEventType, frame, new_id
 from app.agents.agent_loop.protocol.result_views import ResultViewBudget
 from app.agents.agent_loop.protocol.transcript_collector import serialize_tool_args
-from app.utils.streaming import parse_confidence_from_answer, strip_partial_confidence_trailer
+from app.utils.confidence_trailer import (
+    parse_confidence_from_answer,
+    strip_partial_confidence_trailer,
+)
 
 if TYPE_CHECKING:
     from collections.abc import Callable

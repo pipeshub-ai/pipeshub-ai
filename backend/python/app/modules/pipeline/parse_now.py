@@ -31,6 +31,7 @@ from app.services.graph_db.common.record_visibility import (
     is_readable_record,
 )
 from app.services.messaging.config import Topic
+from app.utils.not_indexed import READABLE_ON_REQUEST
 from app.utils.time_conversion import get_epoch_timestamp_in_ms
 
 if TYPE_CHECKING:
@@ -44,13 +45,8 @@ if TYPE_CHECKING:
 # Only a record whose content nobody has parsed, or whose parse is stuck or
 # failed, is worth asking for. The rest are final answers (password, file type,
 # empty, needs a model) or a deliberate skip.
-ELIGIBLE_STATUSES = frozenset({
-    ProgressStatus.NOT_STARTED.value,
-    ProgressStatus.QUEUED.value,
-    ProgressStatus.IN_PROGRESS.value,
-    ProgressStatus.AUTO_INDEX_OFF.value,
-    ProgressStatus.FAILED.value,
-})
+# One set with the not-indexed note, which tells the model such a record can be read.
+ELIGIBLE_STATUSES = READABLE_ON_REQUEST
 
 # The marker's final outcomes, as the status the not-indexed note describes.
 _TERMINAL_MARKERS = {
@@ -61,8 +57,11 @@ _TERMINAL_MARKERS = {
 }
 
 _DEFAULT_MAX_PER_CALL = 3
-# The longest wait plus slack; a lost event frees the record after it.
-_IN_FLIGHT_TTL_SECONDS = 90
+# A parse can take many minutes (a large file, a busy queue). The claim lasts as long, so each read of a record being
+# parsed joins that parse instead of asking again; a lost event frees the record after it. Indexing may run longer
+# (a PDF up to 40 min): such a parse is asked for once more, which beats keeping a record whose event was lost
+# unaskable for that long.
+_IN_FLIGHT_TTL_SECONDS = 15 * 60
 _REDIS_TIMEOUT_SECONDS = 2.0
 _PRODUCER_TIMEOUT_SECONDS = 5.0
 
@@ -167,6 +166,8 @@ class ParseNow:
         self._logger = logger
         self._producer = producer
         self._redis_provider = redis_provider
+        # Record id -> when the parse this read waits for was asked for (epoch ms), by this read or an earlier one.
+        self.asked_at: dict[str, int] = {}
 
     async def assess(self, graph_provider: IGraphDBProvider, doc: dict[str, Any]) -> tuple[bool, str]:
         """``(True, status)`` when the record should be parsed now; otherwise
@@ -198,10 +199,13 @@ class ParseNow:
         """True when the record is being parsed (this call sent the event, or another
         reader's is still in flight); False when it could not be asked for."""
         sent = False
-        claim: tuple[Any, str] | bool | None = None
+        claim: tuple[Any, str] | int | None = None
+        now = get_epoch_timestamp_in_ms()
         try:
-            claim = await self._claim(f"parse-now:{org_id}:{record_id}")
-            if claim is False:
+            claim = await self._claim(f"parse-now:{org_id}:{record_id}", now)
+            if isinstance(claim, int):
+                if claim:
+                    self.asked_at[record_id] = claim
                 return True
             # Bounded: a dead broker must not stall the read.
             async with asyncio.timeout(_PRODUCER_TIMEOUT_SECONDS):
@@ -212,13 +216,15 @@ class ParseNow:
         except Exception:
             self._logger.warning("Could not ask indexing to parse %s", record_id, exc_info=True)
         finally:
-            if not sent and claim:
+            if not sent and isinstance(claim, tuple):
                 await self._release(*claim)
+        if sent:
+            self.asked_at[record_id] = now
         return sent
 
-    async def _claim(self, key: str) -> tuple[Any, str] | bool | None:
-        """``(client, key)`` when this call is the one to send the event, False when
-        another reader's is in flight, None when Redis cannot say (send anyway)."""
+    async def _claim(self, key: str, now_ms: int) -> tuple[Any, str] | int | None:
+        """``(client, key)`` when this call is the one to send the event; when another reader's is in
+        flight, when that one was sent (epoch ms, 0 if unknown); None when Redis cannot say (send anyway)."""
         provider = self._redis_provider
         if provider is None:
             return None
@@ -226,11 +232,18 @@ class ParseNow:
             namespaced = self._namespaced(key)
             client = provider.get_client()
             async with asyncio.timeout(_REDIS_TIMEOUT_SECONDS):
-                taken = await client.set(namespaced, "1", nx=True, ex=_IN_FLIGHT_TTL_SECONDS)
-            return (client, namespaced) if taken else False
+                if await client.set(namespaced, str(now_ms), nx=True, ex=_IN_FLIGHT_TTL_SECONDS):
+                    return client, namespaced
         except Exception:
             self._logger.warning("Parse-now dedup unavailable; sending without it", exc_info=True)
             return None
+        # Held: this read joins that parse whatever the read below says; when it was asked is only for the wait.
+        try:
+            async with asyncio.timeout(_REDIS_TIMEOUT_SECONDS):
+                held = int(await client.get(namespaced))
+        except Exception:
+            return 0
+        return held if held > 1 else 0  # "1" is a claim taken before claims held their time
 
     def _namespaced(self, key: str) -> str:
         ns = self._redis_provider.key_namespace
@@ -241,11 +254,24 @@ class ParseNow:
         if self._redis_provider is None:
             return
         try:
-            await self._release(
-                self._redis_provider.get_client(), self._namespaced(f"parse-now:{org_id}:{record_id}"),
-            )
+            client = self._redis_provider.get_client()
+            key = self._namespaced(f"parse-now:{org_id}:{record_id}")
+            joined = self.asked_at.get(record_id)
+            # A later read's claim, taken after this one ended, is not this read's to free. Unreadable: freed as before.
+            # shortcut: read then delete, not atomic; a claim taken in between is freed (one extra parse at worst).
+            if joined is not None and await self._held_by_another(client, key, joined):
+                return
+            await self._release(client, key)
         except Exception:
             self._logger.warning("Could not release the parse-now claim for %s", record_id, exc_info=True)
+
+    async def _held_by_another(self, client: Any, key: str, joined: int) -> bool:  # noqa: ANN401
+        try:
+            async with asyncio.timeout(_REDIS_TIMEOUT_SECONDS):
+                held = await client.get(key)
+            return held is not None and int(held) != joined
+        except Exception:
+            return False
 
     async def _release(self, client: Any, key: str) -> None:  # noqa: ANN401
         try:

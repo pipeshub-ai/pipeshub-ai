@@ -30,6 +30,12 @@ from app.exceptions.graph_db_exceptions import (
     KnowledgeHubListingTooLarge,
 )
 from app.models.permission import ORG_SHARE_PERMISSION_TYPES
+from app.services.graph_db.common.utils import (
+    kh_author_edges,
+    kh_author_ids,
+    kh_modifier_edges,
+    kh_modifier_ids,
+)
 from app.services.graph_db.postgres import access as access_sql
 from app.services.graph_db.postgres.base import PgBase, _doc
 from app.services.graph_db.postgres.kg import counts as kg_counts
@@ -47,7 +53,6 @@ if TYPE_CHECKING:
 
 BUDGET_S = 1.0               # how long one request keeps scanning for rows before it hands back the position it reached
 MAX_SCANNED = 50_000         # candidates one request looks at, at most
-HIDDEN_MAX = 100_000        # rows hidden by groups that hide their children that one listing carries to its statements; more is a view too wide to list (measured at 20,000 of 20,050 rows: about 100 ms)
 # shortcut: a flatten below a start, or with a depth bound, carries the rows it may list to its statements: past this many it is refused as a view too wide. Upgrade to a
 # statement over the hierarchy if a folder that large must be searched whole.
 SCOPE_MAX = 100_000
@@ -185,6 +190,16 @@ class TopGrants:
         return found | (set(groups) & self.groups)
 
 
+def flat_row_fields(d: dict[str, Any], app_id: str, app_doc: dict[str, Any], f: Any) -> dict[str, Any]:  # noqa: ANN401
+    """The fields of a listing row that come from the node's document, its connector and its File node (``f``: ``ext`` and ``size`` of the record's file, or None): the one place
+    the flat page and the named listing (which has no kg rows) both take them from, so the two cannot drift."""
+    return {
+        "connector": d.get("connector") or app_doc.get("type"), "connectorId": d.get("connectorId") or app_id,
+        "sizeInBytes": d.get("sizeInBytes") if d.get("sizeInBytes") is not None else (int(f["size"]) if f and f["size"] not in (None, "") else None),
+        "extension": f["ext"] if f else d.get("extension"), "sharingStatus": d.get("sharingStatus"), "isInternal": bool(d.get("isInternal")),
+    }
+
+
 def _node_type(coll: str, doc: dict) -> str:
     if coll == "recordGroups":
         return "recordGroup"
@@ -236,7 +251,7 @@ def distrusted(org: str, app_id: str, held: KhGrants) -> bool:
     return bool(net.DISTRUSTED) and any((org, a) in net.DISTRUSTED for a in (app_id, *(held.access.get("gated_app_ids") or ())))
 
 
-async def cover_children(tx: Tx, org: str, sets: dict[str, Any], parents: list[int], hidden: list[int]) -> dict[str, Any] | None:
+async def cover_children(tx: Tx, org: str, sets: dict[str, Any], parents: list[int], hidden: int | None) -> dict[str, Any] | None:
     """Sets read for some classes (``class_sets`` with ``only``) extended, in place, by the classes of the live children of ``parents`` (what their arrows decide by class), or by every
     class of the connector when they have more than CLASS_COVER children. None when those cannot be decided by class (too many classes): the check decides the children then."""
     kids = await tx.fetch(kgl.CHILD_CLASSES, org, parents, CLASS_COVER + 1, hidden)
@@ -252,26 +267,30 @@ async def cover_children(tx: Tx, org: str, sets: dict[str, Any], parents: list[i
     return sets
 
 
-async def head(tx: Tx, org: str, app_id: str, held: KhGrants, *, by_class: bool, why: list[str] | None = None) -> tuple[int | None, dict, list[int], bool, dict[str, set[int]] | None]:
-    """A connector's listing state: its node key (None when kg holds no finished copy of it and it holds a node; :data:`NOTHING` when it holds none), its document, the rows groups
-    that hide their children hide, whether kg serves it, and what the viewer's grants open of it by class (None unless ``by_class``: the page reads one snapshot, so the stamps it
+async def head(tx: Tx, org: str, app_id: str, held: KhGrants, *, by_class: bool, why: list[str] | None = None) -> tuple[int | None, dict, int | None, bool, dict[str, set[int]] | None]:
+    """A connector's listing state: its node key (None when kg holds no finished copy of it and it holds a node; :data:`NOTHING` when it holds none), its document, its node key again when
+    a group of it hides its children (what the statements hand ``kgl.not_hidden``: each row is decided by its own ancestors, so no set of hidden rows is read or counted, and none
+    can refuse a listing), else None, whether kg serves it, and what the viewer's grants open of it by class (None unless ``by_class``: the page reads one snapshot, so the stamps it
     admits by are the ones the currency check saw). ``held``: every grant of every gated connector, since a clause's literals are the nodes a walk passes through, of any connector;
     a row's own grant is still the App's."""
     k = await tx.fetchrow(kgl.STATE, org, app_id)
-    hidden: list[int] = []
     # A finished copy made by this code is listed from whether or not it is verified yet: every change since the copy is in the log the drain projects, so its structure lags the graph
     # by the drain, as an enforced connector's does while it syncs, and who may see a row stays the live walk's until kg serves the connector. A copy of an older code lacks the
     # listing columns, and a copy whose verify found a difference is set back to epoch 0 (``backfill.backfill``): neither is listed from.
     ready = bool(k["sk"] is not None and k["code_epoch"] == CODE_EPOCH and k["backfill_cursor"] == "done")
     if not ready:
         holds = await tx.fetchval(kgl.HOLDS, org, app_id)
-        return (None if holds else NOTHING), (_doc(k["app_doc"]) if k["app_doc"] else {}), [], False, None
-    if await tx.fetchval(kgl.HAS_HIDER, org, k["sk"]):
-        hidden = list(await tx.fetchval(kgl.HIDDEN, org, k["sk"]))
-        if len(hidden) > HIDDEN_MAX:
-            raise KnowledgeHubListingTooLarge
+        return (None if holds else NOTHING), (_doc(k["app_doc"]) if k["app_doc"] else {}), None, False, None
+    hidden = k["sk"] if await tx.fetchval(kgl.HIDES, org, k["sk"]) else None
     served = kg_read.enabled() and await kg_read.serves(tx, org, app_id)      # PG_KG_READ=0, or a connector this process distrusts (as ``read.decide``): every row is the live check's
     return k["sk"], (_doc(k["app_doc"]) if k["app_doc"] else {}), hidden, served, (await class_sets(tx, org, k["sk"], held, app_id=app_id, why=why) if served and by_class else None)
+
+
+async def hidden_among(tx: Tx, org: str, hidden: int | None, sks: Collection[int]) -> set[int]:
+    """Which of the rows ``sks`` a group that hides its children hides (``hidden``: as :func:`head` gives it), each by its own ancestors (``kgl.HIDDEN_OF``)."""
+    if hidden is None or not sks:
+        return set()
+    return {r["sk"] for r in await tx.fetch(kgl.HIDDEN_OF, org, sorted(set(sks)), hidden)}
 
 
 def origin_of(app_doc: dict) -> str:
@@ -288,15 +307,16 @@ def filtered_out(app_id: str, app_doc: dict, filters: dict[str, Any]) -> bool:
     return bool((filters.get("connector_ids") and app_id not in filters["connector_ids"]) or (filters.get("origins") and origin_of(app_doc) not in filters["origins"]))
 
 
-def where_of(org: str, app_sk: int, app_doc: dict, filters: dict[str, Any], hidden: list[int], *, browse: bool = False) -> tuple[kgl.Params, str]:
-    """The parameters (``$1`` the org, ``$2`` the connector, ``$3`` the window) and the conditions on a row ``r`` of the filters and the hidden rows (``browse``: a browse's)."""
+def where_of(org: str, app_sk: int, app_doc: dict, filters: dict[str, Any], hidden: int | None, *, browse: bool = False) -> tuple[kgl.Params, str]:
+    """The parameters (``$1`` the org, ``$2`` the connector, ``$3`` the window) and the conditions on a row ``r`` of the filters and of what groups that hide their children hide
+    (``hidden``: as :func:`head` gives it; each row by its own ancestors) (``browse``: a browse's)."""
     base = kgl.Params([org, app_sk, None])
     where = kgl.filters_sql(filters, base, browse=browse)
     if origin_of(app_doc) == "COLLECTION" and (groups := filters.get("record_group_ids")):
         # As the other stores do: the list narrows a collection's record groups only; records and folders pass.
         where += f" AND (r.kind <> 2 OR r.id = ANY({base.add(list(groups))}::text[]))"
-    if hidden:
-        where += f" AND r.sk <> ALL({base.add(hidden)}::bigint[])"
+    if hidden is not None:
+        where += " AND NOT " + kgl.hidden_row("r", f"{base.add(hidden)}::bigint")
     return base, where
 
 
@@ -553,7 +573,7 @@ class KhListingMixin(PgBase):
         named = None
         if scoped:
             # a start of this connector that is live, not hidden by a group above it and that the viewer may open (else the flatten's 404, as the browse's)
-            if start["app_sk"] != app_sk or start["deleted"] or start["alien"] or start["sk"] in set(hidden) or start_id not in await opened_of([start]):
+            if start["app_sk"] != app_sk or start["deleted"] or start["alien"] or await self._kq(lambda tx: hidden_among(tx, org, hidden, [start["sk"]]), transaction) or start_id not in await opened_of([start]):
                 return self._kh_v3_empty_page(start_id, include_scope=include_scope, include_total=include_total, admitted=False)
             scope = await self._kh_flat_below(org, start["sk"], app_sk, hidden, opened_of, max_depth, transaction)
             if include_scope:
@@ -584,6 +604,13 @@ class KhListingMixin(PgBase):
             named = filters.get("search_query") if scope is None and sort_field != "name" else None
         if filtered_out(app_id, app_doc, filters):
             return self._kh_v3_empty_page(start_id, include_scope=include_scope, include_total=include_total, admitted=True)
+        authored = await self._kh_people_scope(org, app_sk, filters, hidden, admit, transaction)
+        if authored is not None:
+            # Read and admitted before the page: every window, scan bound and count below then meets readable rows only, so none of them depends on a
+            # record the viewer cannot read. A record must be in the scope of every people facet sent: the facets are intersected in the read, and the bound
+            # on a view too wide applies to that intersection.
+            scope = authored if scope is None else sorted(set(scope) & set(authored))
+            named = None      # a scope is read by its keys: the search is a condition of that read, not a window mark (``bare`` carries no keys)
         base, where = where_of(org, app_sk, app_doc, {**filters, "search_query": None} if named else filters, hidden)
         bare, name_mark = where, None
         if named:      # the classes' undecided rows are still read with the search as a condition (``_kh_flat_viewer``), its parameter shared with the windows' mark
@@ -686,7 +713,7 @@ class KhListingMixin(PgBase):
                         p = kgl.Params(list(pbase.values))
                         p.values[2] = window
                         branches = kgl.after(sort_field, order, direction, boundary, p) if boundary is not None else None
-                        sql = kgl.page_sql(sort_field, order, direction, page_where, branches, admit_sql, kgl.keyed_scope(keys), held_twice=by_class is not None)
+                        sql = kgl.page_sql(sort_field, order, direction, page_where, branches, admit_sql, kgl.keyed_scope(keys), mark=within, held_twice=by_class is not None)
                         got = await self._kq(lambda tx, s=sql, v=tuple(p.values): tx.fetch(s, *v), transaction)
                     cand = got if within is None else [r for r in got if r["hit"]]
                     if viewer is not None:
@@ -787,7 +814,34 @@ class KhListingMixin(PgBase):
             page["resume"] = resume
         return page
 
-    async def _kh_flat_below(self, org: str, start_sk: int, app_sk: int, hidden: list[int], admitted_of: Callable[[list[Any]], Awaitable[set[str]]], depth: int,
+    async def _kh_people_scope(self, org: str, app_sk: int, filters: dict[str, Any], hidden: int | None, admit: Callable[[list[str]], Awaitable[set[str]]],
+                               transaction: str | None) -> list[int] | None:
+        """The admitted rows meeting every people facet the request sent (Author, Last modified by), or None when it sent none."""
+        facets = [(ids, edges) for ids, edges in ((kh_author_ids(filters), kh_author_edges()), (kh_modifier_ids(filters), kh_modifier_edges())) if ids]
+        if not facets:
+            return None
+        return await self._kh_author_scope(org, app_sk, facets[0][0], hidden, admit, transaction, edges=facets[0][1], also=facets[1] if len(facets) > 1 else None)
+
+    async def _kh_author_scope(self, org: str, app_sk: int, author_ids: list[str], hidden: int | None, admit: Callable[[list[str]], Awaitable[set[str]]],
+                               transaction: str | None, *, edges: list[str] | None = None, also: tuple[list[str], list[str]] | None = None) -> list[int]:
+        """The rows of the connector the Author filter keeps that the viewer may open: the candidates by the authors' edges (``kgl.AUTHOR_ROWS``), then the
+        access check. ``also`` is a second people facet (ids, edge types) the rows must meet too, intersected in the read (``kgl.AUTHOR_ROWS_AND``).
+        More than SCOPE_MAX of them is a view too wide, decided on the admitted rows only, of the facets together."""
+        # An empty edge list is a registry that lost a facet's roles: refuse it, never read another facet's edges in its place.
+        edges = kh_author_edges() if edges is None else edges
+        if not edges or (also is not None and not also[1]):
+            raise ValueError("a people facet needs at least one edge type")
+        if also is None:
+            rows = await self._kq(lambda tx: tx.fetch(kgl.AUTHOR_ROWS, org, app_sk, author_ids, edges, hidden), transaction)
+        else:
+            rows = await self._kq(lambda tx: tx.fetch(kgl.AUTHOR_ROWS_AND, org, app_sk, author_ids, edges, hidden, also[0], also[1]), transaction)
+        allowed = await admit(sorted({r["id"] for r in rows})) if rows else set()
+        authored = sorted({r["sk"] for r in rows if r["id"] in allowed})
+        if len(authored) > SCOPE_MAX:
+            raise KnowledgeHubListingTooLarge
+        return authored
+
+    async def _kh_flat_below(self, org: str, start_sk: int, app_sk: int, hidden: int | None, admitted_of: Callable[[list[Any]], Awaitable[set[str]]], depth: int,
                              transaction: str | None) -> list[int]:
         """What a flatten below a start lists before its filters: the rows of the connector that browsing down from the start reaches in ``depth`` hops, each one a hierarchy child
         the viewer may open (the walk of Neo4j's and ArangoDB's flatten from a start, by the browse's rule: ``_kh_browse``). Not hidden by a group that hides its children."""
@@ -1100,7 +1154,7 @@ class KhListingMixin(PgBase):
         held = [c for c in page if read and c["sk"] in read[3] and c["sk"] not in lists]
         return await tops(held) if tops and held else set()
 
-    async def _kh_leads(self, stubs: list[Any], hidden: list[int], admitted_of: Callable[[list[Any]], Awaitable[set[str]]], org: str, transaction: str | None, *,
+    async def _kh_leads(self, stubs: list[Any], hidden: int | None, admitted_of: Callable[[list[Any]], Awaitable[set[str]]], org: str, transaction: str | None, *,
                         tops: Callable[[list[Any]], Awaitable[set[int]]] | None = None, budget: LeadBudget | None = None) -> tuple[set[int], set[int]]:
         """Of placeholders the viewer may open (rows, in the caller's order), the sks that lead somewhere (:meth:`_kh_lead`), and the sks left undecided. Each placeholder is decided by
         a walk of its own, so its answer is the same in any window, page or cursor. ``budget`` is the request's (:class:`LeadBudget`, shared by every call of one page: its rows,
@@ -1140,7 +1194,7 @@ class KhListingMixin(PgBase):
                 memo[r["sk"]] = found
         return {r["sk"] for r in stubs if memo.get(r["sk"])}, {r["sk"] for r in stubs if r["sk"] not in memo}
 
-    async def _kh_lead(self, root: Any, hidden: list[int], admitted_of: Callable[[list[Any]], Awaitable[set[str]]], org: str, transaction: str | None,  # noqa: ANN401
+    async def _kh_lead(self, root: Any, hidden: int | None, admitted_of: Callable[[list[Any]], Awaitable[set[str]]], org: str, transaction: str | None,  # noqa: ANN401
                        tops: Callable[[list[Any]], Awaitable[set[int]]] | None, *, allowance: int, first: tuple[list[Any], set[str]] | None = None) -> tuple[bool | None, int]:
         """Whether a path of nodes the viewer may open leads from the placeholder ``root`` to a node that is no placeholder, or to a placeholder group a chain-top is placed under
         (``tops``): its walk alone, level by level through the open placeholders below it, each node once, at most LEAD_NODES rows and group checks of its own; and the rows it read
@@ -1189,7 +1243,7 @@ class KhListingMixin(PgBase):
                 break
         return False, used
 
-    async def _kh_arrows_read(self, tx: Tx, org: str, page: list[Any], hidden: list[int], sets: dict[str, Any] | None, gset: KhGrants, access: dict[str, Any], *,
+    async def _kh_arrows_read(self, tx: Tx, org: str, page: list[Any], hidden: int | None, sets: dict[str, Any] | None, gset: KhGrants, access: dict[str, Any], *,
                               tops: TopGrants | None, bound: int | None = None, cut: set[int] | None = None) -> tuple[set[int], list[Any], set[str], set[int]]:
         """The read behind the arrows of a page's rows, in the caller's unit: the rows a statement over the classes finds a child for (a connector kg serves: exact), and for the
         others a sample of their children with the ones the viewer may open (the classes, then the live check for what they do not decide). Last, with ``tops``, the groups that
@@ -1239,7 +1293,7 @@ class KhListingMixin(PgBase):
             ok |= {r["id"] for r in await access_sql.accessible_rows(tx, org, ids[i:i + ADMIT_CHUNK], [], access)}
         return ok
 
-    async def _kh_lists(self, read: tuple[set[int], list[Any], set[str], set[int]], hidden: list[int], admitted_of: Callable[[list[Any]], Awaitable[set[str]]], org: str,
+    async def _kh_lists(self, read: tuple[set[int], list[Any], set[str], set[int]], hidden: int | None, admitted_of: Callable[[list[Any]], Awaitable[set[str]]], org: str,
                         transaction: str | None, tops: Callable[[list[Any]], Awaitable[set[int]]] | None = None, budget: LeadBudget | None = None, *,
                         undecided: set[int] | None = None) -> set[int]:
         """The rows of the page whose opening lists something (from :meth:`_kh_arrows_read`): a child the viewer may open, a placeholder only when it leads somewhere
@@ -1377,11 +1431,9 @@ class KhListingMixin(PgBase):
             key = c[col]
             out.append({
                 "id": c["id"], "name": d.get("name") or d.get("recordName") or d.get("groupName"), "nodeType": _node_type(coll, d), "parentId": None, "parentType": None,
-                "parentName": None, "parentIsInternal": False, "origin": "COLLECTION" if app_doc.get("type") == "KB" else "CONNECTOR", "connector": d.get("connector") or app_doc.get("type"),
-                "connectorId": d.get("connectorId") or app_id, "recordType": d.get("recordType"), "recordGroupType": d.get("groupType"), "indexingStatus": d.get("indexingStatus"),
+                "parentName": None, "parentIsInternal": False, "origin": "COLLECTION" if app_doc.get("type") == "KB" else "CONNECTOR", **flat_row_fields(d, app_id, app_doc, f), "recordType": d.get("recordType"), "recordGroupType": d.get("groupType"), "indexingStatus": d.get("indexingStatus"),
                 "reason": d.get("reason"), "uploadedBy": d.get("uploadedBy"), "embedDone": d.get("embedDone"), "embedTotal": d.get("embedTotal"), "createdAt": c["created_ms"], "updatedAt": c["updated_ms"],
-                "sizeInBytes": d.get("sizeInBytes") if d.get("sizeInBytes") is not None else (int(f["size"]) if f and f["size"] not in (None, "") else None),
-                "mimeType": d.get("mimeType"), "extension": f["ext"] if f else d.get("extension"), "webUrl": d.get("webUrl"), "sharingStatus": d.get("sharingStatus"),
-                "isInternal": bool(d.get("isInternal")), "isPlaceholder": bool(c["placeholder"]), "hasChildren": False, "userRole": None,
+                "mimeType": d.get("mimeType"), "webUrl": d.get("webUrl"),
+                "isPlaceholder": bool(c["placeholder"]), "hasChildren": False, "userRole": None,
                 "sortKey": key, "nullRank": 1 if c[order_col] is None else 0, "parentOptions": options})
         return out, more

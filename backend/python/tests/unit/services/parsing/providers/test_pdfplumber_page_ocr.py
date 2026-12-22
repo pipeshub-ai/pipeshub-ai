@@ -10,6 +10,7 @@ from app.exceptions.indexing_exceptions import AISettingsUnavailableError
 from app.exceptions.non_retryable import NonRetryableError
 from app.modules.parsers import parse_pool
 from app.modules.parsers.pdf import page_ocr, pdf_inspection
+from app.modules.parsers.pdf.layout_pages import ParsedPageData
 from app.modules.parsers.pdf.pdfplumber_opencv_processor import (
     PDFPlumberOpenCVProcessor,
 )
@@ -24,6 +25,8 @@ from app.utils.user_errors import page_detection_failed_note, unreadable_pages_n
 from tests.support import page_ocr_fixtures as fx
 from tests.support.log_capture import assert_text_free, failure_line
 from tests.support.page_ocr_model import PHRASE, ai_config, fake_vlm
+from tests.support.platform_event_capture import event_calls
+from tests.support.provider_errors import openai_error
 
 # A block's id and its place in the running count move with the pages before it; its content and page do not.
 _RUNNING = {"id", "index", "parent_index", "parent_block_index"}
@@ -133,7 +136,7 @@ async def test_a_partly_read_page_is_in_both_lists(small_12: bytes) -> None:
 async def test_over_cap_pages_are_the_lower_scoring_ones_and_are_listed(small_12: bytes, monkeypatch: pytest.MonkeyPatch) -> None:
     monkeypatch.setenv(page_ocr.PAGE_OCR_MAX_PAGES_ENV, "2")
     counter = MagicMock()
-    with fake_vlm() as sent, patch.object(page_ocr, "PAGES_UNREAD", counter):
+    with fake_vlm() as sent, event_calls("document.page.left_unread", "reason", to=counter.inc):
         read = await _processor(ai_config()).parse_document_with_page_ocr("x.pdf", small_12)
     assert sent == [1, 2]
     assert read.ocr_pages == [8, 10], "the dense pages are read, not the first two by number"
@@ -169,7 +172,7 @@ async def test_an_uncountable_file_notes_the_failed_search_and_lists_no_page(sma
 @pytest.mark.asyncio
 async def test_a_refused_page_costs_only_itself(small_12: bytes) -> None:
     counter = MagicMock()
-    with fake_vlm({2: NonRetryableError("refused")}), patch.object(page_ocr, "PAGES_UNREAD", counter):
+    with fake_vlm({2: NonRetryableError("refused")}), event_calls("document.page.left_unread", "reason", to=counter.inc):
         read = await _processor(ai_config()).parse_document_with_page_ocr("x.pdf", small_12)
     assert read.unread_pages == [5] and read.ocr_pages == [3, 8, 10]
     assert [c.args for c in counter.inc.call_args_list] == [("refused",)]
@@ -212,6 +215,34 @@ async def test_a_raised_ocr_failure_is_one_text_free_failure_line(small_12: byte
 
 
 @pytest.mark.asyncio
+async def test_a_refused_model_key_alerts_once_and_the_next_documents_warn(small_12: bytes, caplog: pytest.LogCaptureFixture) -> None:
+    # The customer's key, refused on every PDF: one alert per org and hour (error_class.model_key_level), not one per file.
+    handler = MagicMock()
+    handler.process_document = AsyncMock(side_effect=[openai_error(401), openai_error(401)])
+    with patch.object(page_ocr, "_vlm_ocr_handler", AsyncMock(return_value=handler)), \
+         caplog.at_level(logging.INFO, logger=LOGGER.name):
+        for _ in range(2):
+            await _processor(ai_config()).parse_document_with_page_ocr("x.pdf", small_12)
+    lines = [r for r in caplog.records if r.getMessage() == "page_ocr.all_pages_failed"]
+    assert [(r.error_class, r.levelno) for r in lines] == [("misconfigured", logging.ERROR), ("misconfigured", logging.WARNING)]
+
+
+@pytest.mark.asyncio
+async def test_a_refused_model_key_on_every_page_pages_once_across_documents(small_12: bytes, caplog: pytest.LogCaptureFixture) -> None:
+    # Not DEBUG for every logger: pdfminer's debug output makes parsing the file far slower.
+    caplog.set_level(logging.WARNING)
+    caplog.set_level(logging.INFO, logger=LOGGER.name)
+    for _ in range(2):
+        with fake_vlm({n: openai_error(401) for n in range(1, 5)}):
+            await _processor(ai_config()).parse_document_with_page_ocr("x.pdf", small_12)
+    errors = [r.getMessage() for r in caplog.records if r.levelno >= logging.ERROR]
+    assert errors == ["vlm_ocr.page_failed"]  # the first page of the first document; every later line warns
+    # The document's failure is its outcome line's; the strategy's own note of it is INFO.
+    notes = [r.levelno for r in caplog.records if r.getMessage().startswith("VLM OCR could not read any")]
+    assert notes == [logging.INFO, logging.INFO]
+
+
+@pytest.mark.asyncio
 async def test_contained_failures_on_every_page_log_one_failure_line_without_their_text(
     small_12: bytes, caplog: pytest.LogCaptureFixture
 ) -> None:
@@ -240,7 +271,7 @@ async def test_an_untyped_outage_on_every_page_completes_with_a_note_and_an_even
     small_12: bytes, caplog: pytest.LogCaptureFixture
 ) -> None:
     counter = MagicMock()
-    with fake_vlm({n: TimeoutError("slow") for n in range(1, 5)}), patch.object(page_ocr, "PAGES_UNREAD", counter), \
+    with fake_vlm({n: TimeoutError("slow") for n in range(1, 5)}), event_calls("document.page.left_unread", "reason", to=counter.inc), \
          caplog.at_level(logging.ERROR, logger=LOGGER.name):
         result = await _parser(ai_config()).parse(small_12, "x.pdf", {"skip_table_enrichment": True})
     assert result.metadata[INDEXING_NOTE_KEY] == unreadable_pages_note(fx.SMALL_12_PAGES)
@@ -249,18 +280,30 @@ async def test_an_untyped_outage_on_every_page_completes_with_a_note_and_an_even
     assert [c.args for c in counter.inc.call_args_list] == [("error",)] * 4
 
 
+def _bare_layout(total: int) -> AsyncMock:
+    """A layout parse that answers *total* pages with no regions, in place of reading every page's geometry with OpenCV.
+
+    The cause counting below happens in ``plan.apply``, which needs the page objects and nothing on them, and the real layout of a
+    12-page PDF (three parses here) is seconds of CPU that grows with the runner's slowness.
+    """
+    return AsyncMock(return_value=[ParsedPageData(page_number=n, width=612.0, height=792.0, regions=[]) for n in range(1, total + 1)])
+
+
 @pytest.mark.asyncio
+@pytest.mark.timeout(180)  # four full layout parses of a twelve-page PDF, each with its page OCR
 async def test_unread_pages_are_counted_by_cause(small_12: bytes, caplog: pytest.LogCaptureFixture) -> None:
     counter = MagicMock()
     # One refused, one unreadable, two read: no event, each counted once under its own cause.
     with fake_vlm({1: NonRetryableError("refused"), 2: RuntimeError("unreadable")}), \
-         patch.object(page_ocr, "PAGES_UNREAD", counter), caplog.at_level(logging.ERROR, logger=LOGGER.name):
+         patch.object(PDFPlumberOpenCVProcessor, "parse_document", _bare_layout(12)), \
+         event_calls("document.page.left_unread", "reason", to=counter.inc), caplog.at_level(logging.ERROR, logger=LOGGER.name):
         await _processor(ai_config()).parse_document_with_page_ocr("x.pdf", small_12)
     assert sorted(c.args[0] for c in counter.inc.call_args_list) == ["refused", "unreadable"]
     assert not [r for r in caplog.records if r.getMessage() == "page_ocr.all_pages_failed"]
     # No multimodal model: counted as no_model, with no error event.
     counter.reset_mock()
-    with patch.object(page_ocr, "PAGES_UNREAD", counter), caplog.at_level(logging.ERROR, logger=LOGGER.name):
+    with patch.object(PDFPlumberOpenCVProcessor, "parse_document", _bare_layout(12)), \
+         event_calls("document.page.left_unread", "reason", to=counter.inc), caplog.at_level(logging.ERROR, logger=LOGGER.name):
         await _processor(ai_config({"llm": [], "ocr": []})).parse_document_with_page_ocr("x.pdf", small_12)
     assert [c.args for c in counter.inc.call_args_list] == [("no_model",)] * 4
     assert not [r for r in caplog.records if r.getMessage() == "page_ocr.all_pages_failed"]
@@ -271,6 +314,7 @@ async def test_unread_pages_are_counted_by_cause(small_12: bytes, caplog: pytest
         "unreadable_pages": [1, 2, 3, 4], "failure_classes": ["ValueError", "ValueError"],
     })
     with patch.object(page_ocr, "_vlm_ocr_handler", AsyncMock(return_value=handler)), \
+         patch.object(PDFPlumberOpenCVProcessor, "parse_document", _bare_layout(12)), \
          caplog.at_level(logging.ERROR, logger=LOGGER.name):
         await _processor(ai_config()).parse_document_with_page_ocr("x.pdf", small_12)
     events = [r for r in caplog.records if r.getMessage() == "page_ocr.all_pages_failed"]
@@ -359,7 +403,7 @@ async def test_a_vlm_ocr_provider_with_no_multimodal_model_is_counted_as_no_mode
     handler.process_document = AsyncMock(side_effect=MultimodalModelNotConfiguredError("none"))
     counter = MagicMock()
     with patch.object(page_ocr, "_vlm_ocr_handler", AsyncMock(return_value=handler)), \
-         patch.object(page_ocr, "PAGES_UNREAD", counter), caplog.at_level(logging.ERROR, logger=LOGGER.name):
+         event_calls("document.page.left_unread", "reason", to=counter.inc), caplog.at_level(logging.ERROR, logger=LOGGER.name):
         read = await _processor(ai_config()).parse_document_with_page_ocr("x.pdf", small_12)
     assert read.ocr_pages == [] and read.unread_pages == [3, 5, 8, 10]
     assert [c.args for c in counter.inc.call_args_list] == [("no_model",)] * 4

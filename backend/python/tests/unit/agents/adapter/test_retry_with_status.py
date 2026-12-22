@@ -170,6 +170,20 @@ class TestRetryWithStatus:
         assert calls["count"] == 2
         assert "temporary error (529)" in sink.events[0]["data"]["message"]
 
+    async def test_524_gateway_timeout_is_not_retried_under_default_config(self) -> None:
+        """A gateway's 524 means the model already ran out of time behind it: the chat transport sends it once more
+        itself and then says the model is busy, so the retry schedule does not wait through it again."""
+        middleware = retry_with_status(None, RetryConfig(initial_delay=0.001, backoff_factor=1.0, max_delay=0.001))
+        calls = {"count": 0}
+
+        async def _next() -> str:
+            calls["count"] += 1
+            raise TransportError("origin timed out", status_code=524, retryable=True)
+
+        with pytest.raises(TransportError):
+            await middleware(_next)
+        assert calls["count"] == 1
+
     async def test_network_error_with_no_status_code_is_retried(self) -> None:
         sink = _RecordingSink()
         middleware = retry_with_status(sink, _fast_config())

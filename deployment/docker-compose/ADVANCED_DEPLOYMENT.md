@@ -12,6 +12,7 @@ For the standard interactive install, see the [Deployment Guide in the main READ
 - [Deployment types (slim vs. full vs. eval)](#deployment-types-slim-vs-full-vs-eval)
 - [Environment overrides for CI / scripted installs](#environment-overrides-for-ci--scripted-installs)
 - [Upgrading an existing Compose install](#upgrading-an-existing-compose-install)
+- [One-click upgrades from the update notice](#one-click-upgrades-from-the-update-notice)
 - [MongoDB replica set](#mongodb-replica-set)
 - [Qdrant storage upgrades](#qdrant-storage-upgrades)
 - [A second instance on the same host](#a-second-instance-on-the-same-host)
@@ -140,6 +141,8 @@ All variables are optional. When set, they suppress the corresponding interactiv
 | `APP_MEMSWAP_LIMIT` | combined memory+swap ceiling | `APP_MEMORY_LIMIT` + 6G |
 | `QDRANT_MEMORY_LIMIT` | memory ceiling for the Qdrant container; size it from [vector DB sizing](../../docs/deployment/vector-db-sizing.md) | `6G` |
 | `TELEMETRY_COLLECTION_FLAG` | `true` \| `false` — product metrics/event collection in every service; `false` turns all telemetry code off | empty: on |
+| `UPDATE_CHECK` | `off` turns off the daily check for a newer release (admins' update notice); it sends no data about the install. `install.sh` does not save it: add `UPDATE_CHECK=off` to `.env`, or to the `PIPESHUB_ENV_EXTRA` file on a first install | empty: on |
+| `PIPESHUB_UPDATE_HELPER` | `off` skips the [one-click upgrade helper](#one-click-upgrades-from-the-update-notice) and removes one already set up; `UPDATE_CHECK=off` does the same | empty: set up where supported |
 
 ### App container memory
 
@@ -203,6 +206,30 @@ docker compose -p pipeshub-ai logs -f pipeshub-ai
 - Compose creates a new network (`pipeshub-ai_pipeshub`) and does not delete `pipeshub-ai_network`. If that old network is unused: `docker network rm pipeshub-ai_network`.
 
 The installer prints this when it detects the old pinned names.
+
+## One-click upgrades from the update notice
+
+When a newer release is out, admins see an update notice with the upgrade command. Where the installer could set up a small helper on the host, the notice also offers **Upgrade now**.
+
+How it works:
+
+1. The admin clicks **Upgrade now** and confirms. The app writes only the release number into `updates/inbox/` next to `docker-compose.yml`. That folder is the only one the app can write to on the host.
+2. The helper (`scripts/pipeshub-updater.sh`) wakes up. On Linux, systemd starts it; on macOS, a launchd agent does. It checks that the number is a published release on GitHub (not a draft or pre-release) and is newer than the release the app container is running. Then it runs `./install.sh --upgrade --version X.Y.Z --yes`, with `-slim` added on a slim install: the same upgrade you would type.
+3. It reports progress in `updates/outbox/`, which the app can read but not change, and the notice shows it. It reports success only when the installer finished, the app came up healthy and the app container runs the new release. The full output goes to `.pipeshub-upgrade.log`.
+
+The helper stops, and leaves the upgrade to you, where the installer would otherwise ask before going on: when there is no room to copy the Qdrant storage before a Qdrant upgrade. An install that builds the app from source (`IMAGE_SOURCE=local`) never gets the helper: upgrade it by updating the checkout. Nor does one whose app image does not say which release it is: an image without a version label, started from a rolling tag such as `slim` or `latest` (the 1.3.0 images were published without the label). On Linux, where the helper runs the installer as root, it is not set up while anything in the install folder, or a folder above it, is writable by every user. The image-signature settings `install.sh` ran with when it set the helper up (`PIPESHUB_IMAGE_VERIFY`, `PIPESHUB_IMAGE_VERIFY_NO_TLOG`, `PIPESHUB_IMAGE_PUBKEY`, `PIPESHUB_SIGNER_REPOSITORY`, `PIPESHUB_SIGNER_WORKFLOW`) are kept in `.pipeshub-updater.env`, each until a later run sets it again (set to empty, it goes back to the installer's default), so a one-click upgrade checks signatures as strictly. `./install.sh --uninstall` refuses while a one-click upgrade is running, and no upgrade starts while it runs.
+
+Nothing is rolled back automatically. A release can change stored data when it upgrades, so going back is a decision for a person. If an upgrade fails, the notice says so. Read `.pipeshub-upgrade.log` first: each attempt starts with a line naming the release that was running and the one it was upgrading to, and the lines after it say what went wrong. A failure before the new release started can leave the old one running, with nothing to go back from. Going back changes the code, not the data: if the new release already rewrote stored records, restore a backup instead. In a clone of the repository, `./rollback.sh` goes back to the release the helper recorded in `.pipeshub-image-history`, and checks the older image before it does. An install made with the one-line `curl` installer has no `rollback.sh`; there, run `./install.sh --upgrade --version <the release that was running>` (add `-slim` on a slim install).
+
+Where it is set up (the installer does this after a healthy start, and prints whether it did):
+
+| Host | Set up when | Runs as |
+|---|---|---|
+| Linux | systemd is running and `install.sh` runs as root (or with sudo) | root, like `sudo ./install.sh` |
+| macOS | the install folder is not under Documents, Desktop or Downloads (macOS keeps background helpers out of those) | the user who ran `install.sh` |
+| Windows (WSL), others | not yet | |
+
+Anywhere it is not set up, the notice shows the command to run instead. To turn it off, run `PIPESHUB_UPDATE_HELPER=off ./install.sh --upgrade`; `UPDATE_CHECK=off` turns it off together with the notice. Either takes effect even when that run's containers fail to start or are not healthy, and with `--stop`; a request still waiting is dropped. `./install.sh --uninstall` removes it.
 
 ### Legacy compose file: secrets are required
 
@@ -648,15 +675,21 @@ Every store starts only with its credential, and the app refuses to start agains
 
 | Store | Credential | Notes |
 |---|---|---|
-| Redis | `REDIS_PASSWORD` | `--requirepass` always; `docker compose exec redis redis-cli` signs in by itself (`REDISCLI_AUTH`). |
+| Redis | `REDIS_PASSWORD` | `--requirepass` when the password is set; `docker compose exec redis redis-cli` signs in by itself (`REDISCLI_AUTH`). |
 | Qdrant | `QDRANT_API_KEY` | |
 | MongoDB | `MONGO_PASSWORD` | Kept on the volume: never change it in `.env` alone. |
 | Kafka (`broker-kafka`) | `KAFKA_PASSWORD` (user `KAFKA_USERNAME`, default `pipeshub`) | SCRAM-SHA-512. `kafka-init` writes the user at each start, so changing the password and restarting rotates it. ZooKeeper is reachable by Kafka alone. |
 | etcd (`kv-etcd`) | client certificates | TLS with `--client-cert-auth`. `etcd-tls` keeps a CA in its own volume and gives the app, the egress proxy and the sandbox broker one certificate each, renewed before expiry on any start. |
 
-Compose refuses to render with an empty `REDIS_PASSWORD`, `QDRANT_API_KEY`, `MONGO_PASSWORD` or `KAFKA_PASSWORD`.
-`KAFKA_PASSWORD` is required even with Redis Streams, because Compose renders every profile. `install.sh` generates all
-of them. `./install.sh --upgrade` fills in any that an older `.env` lacks and says which; MongoDB's and the graph
+On the hardened profile (`PIPESHUB_HARDENED=true`), the Redis and MongoDB containers also exit with an error when their password is empty, and name the variable on stderr. `STORE_AUTH_CHECK=warn` lets them start without one, for a store protected another way. The compatibility profile is unchanged: they start open and warn, and the app logs one warning at start that names the open stores. The admin health report (`GET /api/v1/health`, `deployment.securityProfile`) says `compatibility` or `hardened`.
+
+An interactive `./install.sh --upgrade` on the compatibility profile offers to switch to the hardened one (Enter accepts). Switching generates the missing store passwords, adds MongoDB's root user to its volume before MongoDB starts with authentication (the data is not changed), and keeps the app port where it is published: an install on every interface gets `APP_BIND_ADDRESS=0.0.0.0` written to `.env` (set `127.0.0.1` to keep it on this machine). Only a new install binds `127.0.0.1` by default. When MongoDB already has its root user but `.env` has no `MONGO_PASSWORD`, the switch stops before it writes or stops anything and says to set the password first. `PIPESHUB_HARDENED=true ./install.sh --upgrade --yes` switches without a prompt; `--yes` alone, or a run with no terminal, keeps the profile.
+
+`install.sh` generates `REDIS_PASSWORD`, `QDRANT_API_KEY`, `MONGO_PASSWORD` and `KAFKA_PASSWORD`. The main
+`docker-compose.yml` renders with any of them empty, and that store then has no login. On the hardened profile the app
+refuses to start against it unless `STORE_AUTH_CHECK=warn`; on the compatibility profile it starts and logs each
+finding. `docker-compose.build.neo4j.yml` and `docker-compose.prod-legacy.yml` refuse to render with an empty
+`REDIS_PASSWORD`, `QDRANT_API_KEY` or `MONGO_PASSWORD`. `./install.sh --upgrade` fills in any that an older `.env` lacks and says which; MongoDB's and the graph
 database's passwords are the exception, because those stores keep theirs on their volume.
 
 **Upgrading a manual (`cp env.template .env`) install:** set the missing values, each from `openssl rand -hex 24`,
@@ -681,18 +714,22 @@ so any tool that can populate the container environment will work.
 
 ### Internal routes and public access
 
-`INTERNAL_ROUTES_PUBLIC_ACCESS` controls requests that reach `/internal/` API routes from outside. `log` (the default) records them and lets them through. `deny` answers 404.
+`INTERNAL_ROUTES_PUBLIC_ACCESS` controls requests that reach `/internal/` API routes from outside. `deny` answers 404. `log` records them and lets them through. Left blank (the default), it is `deny` on either security profile. An explicit `log` or `deny` always wins, so an install that sets `log` keeps it.
 
 A request counts as internal only when its source address is loopback (`127.0.0.0/8`, `::1`) or inside `INTERNAL_ROUTES_TRUSTED_CIDRS`, and it carries no `Forwarded`, `X-Forwarded-For` or `X-Real-IP` header. Everything else is public. `log` records the request and lets it through; `deny` answers 404. A private address that is not loopback, such as the Docker gateway that a published port shows for an outside client, is public unless you list it.
 
-`INTERNAL_ROUTES_TRUSTED_CIDRS` is a comma-separated list such as `10.20.0.0/16,fd00::/8`. It is empty by default. Malformed entries are ignored with a warning and never widen access.
+`INTERNAL_ROUTES_TRUSTED_CIDRS` is a comma-separated list such as `10.20.0.0/16,fd00::/8`. It is empty by default. Each entry must lie wholly inside private address space (RFC 1918, `100.64.0.0/10`, `fc00::/7`); anything else, including a public or match-all range, is ignored with a warning and never widens access.
 
-- The all-in-one image and the Compose files in this repo run the services in one container and call each other over loopback, so they need nothing.
-- If your services call the API across a network, set `INTERNAL_ROUTES_TRUSTED_CIDRS` to the ranges they come from before you set `deny`. Check the `log` output first: a service address that is logged would be refused.
+`INTERNAL_ROUTES_TRUSTED_PATHS` limits what a peer in those ranges may reach: a comma-separated list of paths, each starting with `/` and naming an `/internal/` segment. An entry ending in `/` is a prefix, such as `/api/v1/document/internal/paid-results/`; any other entry is that exact path. A listed peer is admitted only on a matching path (a path with `..`, `%`, `\` or `//` never matches); every other internal route stays loopback-only. Unset means a listed peer reaches every internal route. Set but empty, or with no usable entry, means it reaches none (entries that are not valid are ignored with a warning). A listed range admits every address in it (other pods, a node's bridge address, a load balancer that targets pod addresses), so keep it as narrow as you can and enforce it with a NetworkPolicy that your network plugin applies. The Helm chart requires that in deny mode when the parsing pods are enabled, and refuses a CIDR or path the guard would ignore. The base `docker-compose.yml` does not pass this variable to the app container, so a value in `.env` alone does nothing: the parsing overlay passes it, and any other Compose setup that sets `INTERNAL_ROUTES_TRUSTED_CIDRS` should add `INTERNAL_ROUTES_TRUSTED_PATHS` to the `pipeshub-ai` service's `environment` in an override file.
+
+- The all-in-one image, the Compose files in this repo and the Helm chart run Node and the services that call it in one container (one pod on Kubernetes), so those calls arrive over loopback and need nothing. Parsing in its own container or pods is the exception.
+- The parsing overlay (`docker-compose.parsing.yml`) runs parsing in its own container, which calls the app's paid-result routes across the Compose network (`PIPESHUB_NODE_ENDPOINT`, `http://pipeshub-ai:3000` by default). With `deny`, the default, set `INTERNAL_ROUTES_TRUSTED_CIDRS` to that network's range (`docker network inspect`); the overlay sets `INTERNAL_ROUTES_TRUSTED_PATHS` to the paid-result prefix, so that range reaches nothing else. In `log` mode those calls are logged and served. The Helm chart's parsing pods are covered above.
+- If your services call the API across a network, set `INTERNAL_ROUTES_TRUSTED_CIDRS` to the ranges they come from. To find them, set `log` for a while: a service address that is logged is one `deny` refuses.
+- A test stack that calls these routes from the host, through the published port, sets `log` (the `integration/` Compose files do).
 
 A reverse proxy or tunnel that runs on the same host or in the same container reaches the API over loopback. It must set `X-Forwarded-For` (or `Forwarded` or `X-Real-IP`), as nginx, Traefik, Caddy and most load balancers do when configured for it. A proxy that strips these headers makes every public request look internal.
 
-The value is read without regard to case or surrounding spaces. An unknown value is logged at startup and treated as `log`.
+The value is read without regard to case or surrounding spaces. An unknown value is logged at startup and treated as blank, so a typo denies.
 
 These routes also require their scoped token.
 
@@ -1009,6 +1046,23 @@ command.
 Anthropic, …) and **external connectors** (Google, Slack, Microsoft, …) require
 the **`pipeshub-ai` container** to reach the public internet — not just your
 browser or host shell.
+
+### Docling PDF models
+
+The image carries the two models Docling's PDF pipeline loads (layout and table structure, both table modes) in
+`/opt/pipeshub/docling-models`, so the first PDF parse makes no Hugging Face request and works with no route out.
+Settings, none needed by default:
+
+- `PIPESHUB_DOCLING_MODELS_DIR`: another directory with the same layout, or `off` to read the Hugging Face cache
+  as before. A named directory is checked against the pinned hashes once per process.
+- `DOCLING_ARTIFACTS_PATH` (Docling's own setting) takes precedence over both.
+- `python -m app.modules.parsers.pdf.docling_models verify [DIR]` checks a directory against the pinned hashes and
+  downloads nothing (with no `DIR` it checks the configured or default one). To fill the Hugging Face cache for an
+  install that does not use the image's copy, run `python -m app.modules.parsers.pdf.docling_models` with no
+  subcommand, with `PIPESHUB_DOCLING_MODELS_DIR=off` set.
+- The log line `docling.models.source`, written when a process parses its first PDF (a process that parses none writes nothing), says where it reads the models: `image`, `operator` or `hub`
+  (with a `reason`). If Docling rejects the directory, the process logs an error and fetches the models from the
+  Hub instead of falling back to another parser.
 
 ### Symptoms
 

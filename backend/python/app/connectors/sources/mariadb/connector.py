@@ -138,6 +138,7 @@ from app.sources.external.mariadb.profiling import (
     ProfilingBudget,
     TableProfile,
 )
+from app.utils.encryption.encryption_service import SecretUnavailable
 from app.utils.streaming import create_stream_record_response
 from app.utils.time_conversion import get_epoch_timestamp_in_ms
 from app.utils.url_fetcher import HostCheckError
@@ -420,7 +421,7 @@ class MariaDBConnector(SqlSyncLifecycleMixin, BaseConnector):
                 self.logger.info("Ensured team-app edge for MariaDB connector")
             else:
                 if self.created_by:
-                    creator_user = await self.data_entities_processor.get_user_by_user_id(self.created_by)
+                    creator_user = await self.data_entities_processor.get_user_by_user_id(self.created_by, org_id=self.data_entities_processor.org_id)
                     if creator_user and getattr(creator_user, "email", None):
                         app_users = self.get_app_users([creator_user])
                         await self.data_entities_processor.on_new_app_users(app_users)
@@ -495,7 +496,7 @@ class MariaDBConnector(SqlSyncLifecycleMixin, BaseConnector):
             self.logger.info("MariaDB connector initialized successfully")
             return True
 
-        except ConnectorInitError:
+        except (SecretUnavailable, ConnectorInitError):
             raise
         except Exception as e:
             self.logger.error(f"Failed to initialize MariaDB connector: {e}", exc_info=True)

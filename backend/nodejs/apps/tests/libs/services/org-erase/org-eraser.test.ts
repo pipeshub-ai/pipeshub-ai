@@ -70,7 +70,7 @@ describe('OrgEraser', () => {
       },
       redis: () => ({
         scan: async function* (pattern: string) {
-          const re = new RegExp(`^${pattern.split('*').map((p) => p.replace(/[.+?^${}()|[\]\\]/g, '\\$&')).join('.*')}$`);
+          const re = new RegExp(`^${pattern.split('*').map((p) => p.replace(/[.+?^${}()|[\]\\]/g, '\\$&')).join('.*')}$`, 's');
           for (const k of [...redisKeys]) if (re.test(k)) yield k;
         },
         del: async (key: string) => {
@@ -172,26 +172,54 @@ describe('OrgEraser', () => {
     expect(kv.has(orgPurgeRequestedKey(ORG))).to.equal(false);
   });
 
-  it('once erased, removes session-end records written for the org after the purge, and no other org\'s', async () => {
+  it('removes the session-end records of the org before the zero check, and no other org\'s', async () => {
     const mine = [`${SESSION_ENDED_PREFIX}${ORG}/u1`, `${SESSION_ENDED_PREFIX}${ORG}/_org`];
     const other = `${SESSION_ENDED_PREFIX}o2/u1`;
     for (const key of [...mine, other]) kv.set(key, '{"at":1,"type":"LOGOUT"}');
-    // a record written while the erase ran, after its purge: still there when the erase is stamped
-    repo.markChecked = sinon.stub().callsFake(async () => {
-      expect(kv.has(mine[0]!)).to.equal(true);
+    let leftAtCheck: string[] | undefined;
+    repo.countOrgDocs.callsFake(async () => {
+      leftAtCheck = mine.filter((key) => kv.has(key));
+      return {};
     });
     answer({ state: 'done', graph: 0, vector: 0, kv: 0 });
     expect(await eraser().advance(org({ requestedAt: NOW }), NOW, opts)).to.equal('erased');
-    expect(mine.filter((key) => kv.has(key))).to.deep.equal([]);
+    expect(leftAtCheck).to.deep.equal([]);
+    expect(repo.markChecked.lastCall.args[2]).to.deep.equal({ at: NOW, ok: true, residual: {} });
     expect(kv.has(other)).to.equal(true);
+  });
+
+  it('session-end records the store keeps are residual, so the erase is not stamped', async () => {
+    const mine = [`${SESSION_ENDED_PREFIX}${ORG}/u1`, `${SESSION_ENDED_PREFIX}${ORG}/_org`];
+    for (const key of mine) kv.set(key, '{"at":1,"type":"LOGOUT"}');
+    deps.kv.delete = async (key: string) => {
+      if (key.startsWith(SESSION_ENDED_PREFIX)) throw new Error('refused');
+      kv.delete(key);
+    };
+    answer({ state: 'done', graph: 0, vector: 0, kv: 0 });
+    expect(await eraser().advance(org({ requestedAt: NOW }), NOW, opts)).to.equal('residual');
+    expect(repo.markChecked.lastCall.args[2]).to.deep.equal({ at: NOW, ok: false, residual: { 'kv:sessionEnded': 2 } });
+  });
+
+  it('once erased, removes session-end records written for the org after the zero check', async () => {
+    const late = `${SESSION_ENDED_PREFIX}${ORG}/u1`;
+    // a held record retried while the erase ran, written after the check: still there when the erase is stamped
+    repo.markChecked = sinon.stub().callsFake(async () => {
+      kv.set(late, '{"at":1,"type":"LOGOUT"}');
+    });
+    answer({ state: 'done', graph: 0, vector: 0, kv: 0 });
+    expect(await eraser().advance(org({ requestedAt: NOW }), NOW, opts)).to.equal('erased');
+    expect(kv.has(late)).to.equal(false);
   });
 
   it('an erase whose session-end sweep fails still completes, and says so', async () => {
     const clock = sinon.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] });
     try {
-      deps.kv.listKeysInDirectory = async () => {
-        throw new Error('store down');
-      };
+      // the store goes down once the erase is stamped
+      repo.markChecked = sinon.stub().callsFake(async () => {
+        deps.kv.listKeysInDirectory = async () => {
+          throw new Error('store down');
+        };
+      });
       answer({ state: 'done', graph: 0, vector: 0, kv: 0 });
       expect(await eraser().advance(org({ requestedAt: NOW }), NOW, opts)).to.equal('erased');
       expect((deps.logger.warn as unknown as sinon.SinonStub).calledWithMatch('Session-end records of an erased organisation not swept')).to.equal(true);
@@ -208,11 +236,16 @@ describe('OrgEraser', () => {
       kv.set(key, '{"at":1,"type":"LOGOUT"}');
       kv.set(other, '{"at":1,"type":"LOGOUT"}');
       const list = deps.kv.listKeysInDirectory;
-      let down = true;
+      let down = false;
       deps.kv.listKeysInDirectory = async (dir: string) => {
         if (down) throw new Error('store down');
         return list(dir);
       };
+      // written late, and the store goes down once the erase is stamped
+      repo.markChecked = sinon.stub().callsFake(async () => {
+        kv.set(key, '{"at":1,"type":"LOGOUT"}');
+        down = true;
+      });
       const e = eraser();
       answer({ state: 'done', graph: 0, vector: 0, kv: 0 });
       expect(await e.advance(org({ requestedAt: NOW }), NOW, opts)).to.equal('erased');
@@ -227,6 +260,32 @@ describe('OrgEraser', () => {
     } finally {
       clock.restore();
     }
+  });
+
+  it('a store that cannot list the session-end records stops the step before the erase is stamped', async () => {
+    deps.kv.listKeysInDirectory = async () => {
+      throw new Error('store down');
+    };
+    answer({ state: 'done', graph: 0, vector: 0, kv: 0 });
+    const failed = await eraser().advance(org({ requestedAt: NOW }), NOW, opts).catch((e: unknown) => e);
+    expect(failed).to.be.instanceOf(Error);
+    expect(repo.markChecked.called).to.equal(false);
+  });
+
+  it('a sweep that fails before the final check is not reported as the sweep of an erased organisation', async () => {
+    const key = `${SESSION_ENDED_PREFIX}${ORG}/u1`;
+    kv.set(key, '{"at":1,"type":"LOGOUT"}');
+    // the store refuses to remove the session-end records; the rest of the step goes on
+    const del = deps.kv.delete;
+    deps.kv.delete = async (k: string) => {
+      if (k.startsWith(SESSION_ENDED_PREFIX)) throw new Error('store down');
+      return del(k);
+    };
+    answer({ state: 'done', graph: 0, vector: 0, kv: 0 });
+    expect(await eraser().advance(org({ requestedAt: NOW }), NOW, opts)).to.equal('residual');
+    const warn = deps.logger.warn as unknown as sinon.SinonStub;
+    expect(warn.calledWithMatch('Session-end records not swept before the final check')).to.equal(true);
+    expect(warn.calledWithMatch('Session-end records of an erased organisation not swept')).to.equal(false);
   });
 
   it('a sweep that fails once is tried again and removes the records', async () => {
@@ -256,6 +315,28 @@ describe('OrgEraser', () => {
     expect(repo.markChecked.lastCall.args[2]).to.deep.equal({ at: NOW, ok: true, residual: {} });
   });
 
+  it('removes the keys of every pattern that names the org in one pass, and scans any other pattern on its own', async () => {
+    const inner = deps.redis()!;
+    const scanned: string[] = [];
+    deps.redis = () => ({
+      del: inner.del,
+      scan: (pattern: string) => {
+        scanned.push(pattern);
+        return inner.scan(pattern);
+      },
+    });
+    hooks.redisPatterns = () => ({ exact: [], scan: ['added:o1:*', 'cache:*:list'] });
+    // The pass over the org's keys also returns another org's keys whose id contains this one: the patterns keep them.
+    const others = ['added:o12:x', 'ns:harness:spend:{o12:run1}', 'ns:pc:deleted:{o12}'];
+    redisKeys = ['added:o1:x', 'added:o1:a\nb', 'ns:harness:spend:{o1:run1}', 'cache:o1:list', 'cache:x:list', 'ns:pc:deleted:{o1}', 'added:o2:x', ...others];
+    answer({ state: 'done', graph: 0, vector: 0, kv: 0 });
+    // Not asserted: the zero check counts every key that names the id, these included (real ids have one length).
+    await eraser().advance(org({ requestedAt: NOW }), NOW, opts);
+    // The pass over the org's keys, the pattern without the org, and the zero check.
+    expect(scanned).to.deep.equal(['*o1*', 'cache:*:list', '*o1*']);
+    expect(redisKeys).to.deep.equal(['ns:pc:deleted:{o1}', 'added:o2:x', ...others]);
+  });
+
   it('retained models are kept', async () => {
     hooks.retainedKinds = () => new Set(['Payment']);
     answer({ state: 'done' });
@@ -269,6 +350,40 @@ describe('OrgEraser', () => {
     answer({ state: 'done', graph: 2 });
     expect(await eraser().advance(org({ requestedAt: NOW }), NOW, opts)).to.equal('residual');
     expect(repo.markChecked.lastCall.args[2]).to.deep.include({ ok: false, residual: { graph: 2, 'docs:conversations': 3 } });
+  });
+
+  it('a failed check backs off 1 h, 2 h, 4 h ... up to 7 days, and the log line says when it tries again', async () => {
+    const hour = 3_600_000;
+    const waits: number[] = [];
+    for (let before = 0; before < 12; before += 1) {
+      repo.countOrgDocs.resolves({ conversations: 3 });
+      answer({ state: 'done' });
+      const stored = before ? { residualChecks: before, retryAt: new Date(NOW.getTime() - 1) } : {};
+      expect(await eraser().advance(org({ requestedAt: NOW, ...stored }), NOW, opts)).to.equal('residual');
+      waits.push(((repo.markChecked.lastCall.args[4] as Date).getTime() - NOW.getTime()) / hour);
+    }
+    expect(waits).to.deep.equal([1, 2, 4, 8, 16, 32, 64, 128, 168, 168, 168, 168]);
+    const error = deps.logger.error as unknown as sinon.SinonStub;
+    expect(error.lastCall.args).to.deep.equal([
+      'Org purge left data behind',
+      { org_id: ORG, residual: 'docs:conversations', residual_checks: 12, retry_at: new Date(NOW.getTime() + 168 * hour).toISOString() },
+    ]);
+  });
+
+  it('waits until the retry time, then asks again', async () => {
+    const retryAt = new Date(NOW.getTime() + 1);
+    expect(await eraser().advance(org({ residualChecks: 1, retryAt }), NOW, opts)).to.equal('waiting');
+    expect(order).to.deep.equal([]);
+    expect(await eraser().advance(org({ residualChecks: 1, retryAt }), retryAt, opts)).to.equal('requested');
+    expect(order).to.deep.equal(['publish', 'markRequested']);
+  });
+
+  it('a passed check after failed ones ends the cycle: erased, with no retry time', async () => {
+    answer({ state: 'done' });
+    const stored = { requestedAt: NOW, residualChecks: 3, retryAt: new Date(NOW.getTime() - 1) };
+    expect(await eraser().advance(org(stored), NOW, opts)).to.equal('erased');
+    expect(repo.markChecked.lastCall.args[2]).to.deep.equal({ at: NOW, ok: true, residual: {} });
+    expect(repo.markChecked.lastCall.args[4]).to.equal(undefined);
   });
 
   it('tombstone scrubbed per hook', async () => {

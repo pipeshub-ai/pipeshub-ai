@@ -234,6 +234,12 @@ def _rank_parent(snap: Snapshot, e: GEdge, app: str | None) -> tuple[int, int, i
     return (0 if e.doc.get("relationshipType") == "PARENT_CHILD" else 1, 0 if app_id_of(e.frm, pdoc) == app else 1, snap.sk[e.frm])
 
 
+def listing_flags(coll: str, doc: dict) -> tuple[bool, bool]:
+    """``(deleted, access-only group)`` of a node as the listing's rows hold them: deleted is a deleted node, or a GROUP the source deleted (kept only while trashed records belong to it); the
+    second is a record group that carries access only (what hangs under it is listed under its other parents). A record the source deleted, or one that carries access only, is neither."""
+    return (flag(doc.get("isDeleted")) or (coll == "recordGroups" and flag(doc.get("isDeletedAtSource"))), coll == "recordGroups" and flag(doc.get("accessOnly")))
+
+
 def record_row(k: Key, doc: dict, snap: Snapshot) -> dict:
     """The kg.records columns of a node (everything but the sk and the stamper's columns). ``w_records_upsert`` writes all but ``folder``, ``hide_children`` and ``alien``, which
     ``w_listing_set`` writes, ``deleted_ms`` and ``delete_batch``, which ``w_trash_set`` writes, ``pc_top``, which ``w_pc_top_set`` writes, and the knowledge-base listing's
@@ -255,10 +261,12 @@ def record_row(k: Key, doc: dict, snap: Snapshot) -> dict:
         "updated_ms": listing_ts(doc, "sourceLastModifiedTimestamp", "updatedAtTimestamp"),
         "created_ms": listing_ts(doc, "sourceCreatedAtTimestamp", "createdAtTimestamp"),
         "size_bytes": _ms(doc.get("sizeInBytes")), "record_type": _s(doc.get("recordType")), "origin": _s(doc.get("origin")),
-        "external_id": _s(doc.get("externalRecordId")), "deleted": flag(doc.get("isDeleted")), "placeholder": flag(doc.get("isPlaceholder")), "granted": granted,
+        "external_id": _s(doc.get("externalRecordId")),
+        # a group the source deleted, kept only while trashed records belong to it, is no row of a listing and opens nothing, as a deleted node
+        "deleted": listing_flags(coll, doc)[0], "placeholder": flag(doc.get("isPlaceholder")), "granted": granted,
         # a node of another organisation is no row of a listing (the walk reads its nodes by the viewer's orgId), nor is a group that carries access only
         # (neo4j_provider._cypher_read_by_app): what hangs under it is listed under its other parents
-        "alien": _stored_org(doc) != snap.org or (coll == "recordGroups" and flag(doc.get("accessOnly"))),
+        "alien": _stored_org(doc) != snap.org or listing_flags(coll, doc)[1],
         # the listing's order of names: a string by UTF-16 code unit (what the merge that pages the listing compares by), kept as the bytes of it
         "name_sort": name.lower().encode("utf-16-be", "surrogatepass") if name is not None else None,
         # the hub's node type 'folder': neo4j_provider._cypher_hub_type (mimeType in FOLDER_MIME_TYPES, or recordType FOLDER), of a record only

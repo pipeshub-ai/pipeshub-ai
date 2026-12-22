@@ -50,6 +50,8 @@ from app.modules.parsers.parse_pool import (
 from app.modules.parsers.parse_pool import shutdown_parse_pool
 from app.modules.parsers.pdf.docling_processor import (
     DoclingProcessor,
+    enable_recycled_conversions,
+    recycled_local_docling,
     shutdown_docling_pool,
 )
 from app.modules.parsers.pdf.docling_processor import (
@@ -83,6 +85,7 @@ from app.services.parsing.drain import (
 )
 from app.services.parsing.interface import ParserProvider
 from app.services.parsing.load import parse_load, render_metrics
+from app.services.parsing.pod_memory_wiring import build_pod_memory_guard
 from app.services.parsing.providers.docling_service_parser import DoclingServiceParser
 from app.services.parsing.providers.local_docling_parser import LocalDoclingParser
 from app.services.parsing.providers.ocr_parser import OCRParser
@@ -97,6 +100,7 @@ from app.services.parsing.shutdown_gate import (
 from app.services.resource_governor import ResourceGovernor
 from app.services.resource_governor.controller import run_for_health
 from app.services.resource_governor.lanes import lanes_health
+from app.services.resource_governor.pod_footprint import PDF_ROUTE_POOL
 from app.services.resource_governor.probe import (
     effective_cpu_count,
     effective_cpu_source,
@@ -149,7 +153,8 @@ def _build_registry(config_service: ConfigurationService, app_logger: logging.Lo
     # Shared parser instances
     # ----------------------------------------------------------------
     docling_client = DoclingClient(
-        service_url=os.getenv("DOCLING_SERVICE_URL", "http://localhost:8081")
+        service_url=os.getenv("DOCLING_SERVICE_URL", "http://localhost:8081"),
+        config_service=config_service,
     )
     docling_processor = DoclingProcessor(logger=app_logger, config=config_service)
     
@@ -178,8 +183,11 @@ def _build_registry(config_service: ConfigurationService, app_logger: logging.Lo
 
     from app.modules.parsers.pdf.ocr_handler import OCRHandler  # noqa: PLC0415
     ocr_handler = OCRHandler(app_logger, OCRProvider.VLM_OCR.value, config=config_service)
-    default_ocr_parser = OCRParser(ocr_handler, docling_md_parser)
-    docling_ocr_parser = OCRParser(ocr_handler, docling_md_parser)
+    from app.ai_mode.runtime import shared_resolver
+    # A private AI mode's OCR policy is applied by the in-process indexing path; here OCR is refused for it.
+    ai_mode_resolver = shared_resolver(config_service)
+    default_ocr_parser = OCRParser(ocr_handler, docling_md_parser, ai_mode_resolver)
+    docling_ocr_parser = OCRParser(ocr_handler, docling_md_parser, ai_mode_resolver)
     
     registry.register("blocks", ParserProvider.DEFAULT, BlocksParser(app_logger, config_service))
 
@@ -196,7 +204,7 @@ def _build_registry(config_service: ConfigurationService, app_logger: logging.Lo
     # Same flag as the in-process indexing path (app/events/events.py).
     use_pdfplumber = os.environ.get("ENABLE_PDFPLUMBER_PROCESSOR", "false").lower() == "true"
     if use_pdfplumber:
-        smart_pdf_default = SmartPDFParser(pdfplumber_parser, default_ocr_parser)
+        smart_pdf_default = SmartPDFParser(pdfplumber_parser, default_ocr_parser, primary_route=PDF_ROUTE_POOL)
     else:
         smart_pdf_default = SmartPDFParser(
             docling_svc_parser, default_ocr_parser, large_pdf_parser=pdfplumber_parser
@@ -318,7 +326,12 @@ async def lifespan(app: FastAPI) -> AsyncGenerator[None, None]:
     from app.modules.indexing.replay_set import check_main_redis_eviction_policy
 
     await check_main_redis_eviction_policy(config_service, app_logger, "parsing")
+    from app.modules.pipeline.ai_mode import install_indexing_gate
 
+    # Table summaries made while parsing follow the org's AI mode.
+    install_indexing_gate(config_service)
+
+    enable_recycled_conversions(recycled_local_docling())
     app.state.parser_registry = _build_registry(config_service, app_logger)
 
     # ------------------------------------------------------------------
@@ -338,6 +351,7 @@ async def lifespan(app: FastAPI) -> AsyncGenerator[None, None]:
         ),
     )
     app.state.governor = governor
+    app.state.pod_memory = await build_pod_memory_guard(governor, worker_count=worker_count, logger=app_logger)
     governor_task = asyncio.create_task(governor.run())
     # Both leaf modules run a worker-process OOM-kill (BrokenProcessPool)
     # straight into the governor's fast incident path instead of only the
@@ -407,9 +421,6 @@ async def lifespan(app: FastAPI) -> AsyncGenerator[None, None]:
 
 
 from app.api.middlewares.request_context import RequestContextMiddleware
-from app.utils.request_context import set_service_suffix
-
-set_service_suffix("-ps")
 
 app = FastAPI(
     title="PipesHub Parsing Service",
@@ -516,6 +527,9 @@ async def health_check() -> JSONResponse:
         },
     }
     governor: ResourceGovernor | None = getattr(app.state, "governor", None)
+    pod_memory = getattr(app.state, "pod_memory", None)
+    if pod_memory is not None:
+        content["pod_memory"] = pod_memory.stats()
     # Every section reads in a thread of the health executor, and all share one deadline: a held governor lock or
     # a slow statistic cannot hold the event loop, and cannot hold this answer past the startup probe's timeout.
     jobs: dict[str, asyncio.Future | None] = {

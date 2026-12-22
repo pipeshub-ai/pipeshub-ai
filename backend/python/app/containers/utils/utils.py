@@ -186,8 +186,16 @@ class ContainerUtils:
     async def create_entity_vector_store(
         self, logger, config_service, vector_db_service, collection_name: str,
         recreate_on_dimension_mismatch: bool = False,
+        collection_registry: CollectionRegistry | None = None,
     ) -> EntityVectorStore:
-        """Async factory for EntityVectorStore"""
+        """Async factory for EntityVectorStore.
+
+        ``collection_registry`` is the process's registry. The harness worker
+        passes it because it builds through whichever ``ContainerUtils``
+        ``app.edition.container_utils`` supplies, and a subclass may name the
+        entities collection through the registry; this factory names it from
+        ``collection_name``.
+        """
         from app.modules.transformers.entity_vectorstore import EntityVectorStore
 
         return EntityVectorStore(
@@ -342,11 +350,13 @@ class ContainerUtils:
         """The pipeline stage runtime. Its publisher is bound to a producer when the consumers
         start, and its duplicate release to the vector-membership sync with the event processor."""
         from app.models.record_convert import convert_record_dict_to_record
+        from app.modules.pipeline.ai_mode import install_indexing_gate
         from app.modules.pipeline.runtime import build_pipeline_runtime
 
         return build_pipeline_runtime(
             logger=logger,
             config_service=config_service,
+            ai_mode_gate=install_indexing_gate(config_service),
             graph=graph_provider,
             sink=sink_orchestrator,
             document_extraction=document_extractor,
@@ -406,6 +416,7 @@ class ContainerUtils:
         object or a record can be skipped as a duplicate of something living
         in a different collection.
         """
+        from app.ai_mode.runtime import shared_resolver
         from app.events.events import EventProcessor
 
         event_processor = EventProcessor(
@@ -418,6 +429,7 @@ class ContainerUtils:
             sink_orchestrator=sink_orchestrator,
             collection_strategy=collection_registry.strategy,
             stage_ingress=pipeline_runtime.ingress if pipeline_runtime else None,
+            ai_mode_resolver=shared_resolver(config_service),
         )
         if pipeline_runtime is not None:
             # The classify stage releases a record's QUEUED copies; their reconcile syncs membership.

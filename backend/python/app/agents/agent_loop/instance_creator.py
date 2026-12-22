@@ -42,6 +42,7 @@ from app.services.rate_budget import (
     budgeted_call,
     family_for_toolset,
 )
+from app.sources.client.config_error import ClientConfigError
 from app.utils.logging_fields import log_event
 from harness_core.credentials.errors import CredentialRefused
 from harness_core.effects.failures import ToolFailure
@@ -250,7 +251,7 @@ class ToolInstanceCreator:
                 # What the client was built from: a rejection withdraws the record only if it is still this one.
                 self._record_digests[cache_key] = record_digest(record)
                 self._log.debug("Cached client for %s (toolset: %s)", app_name, toolset_id)
-            except (ToolsetAuthError, CredentialRefused):
+            except (ToolsetAuthError, ClientConfigError, CredentialRefused):
                 raise
             except Exception as e:
                 # Raised `from e`: the tool loader logs it once (toolset.load_failed).
@@ -286,7 +287,7 @@ class ToolInstanceCreator:
                     config,
                     self._tool_state,
                 )
-            except ToolsetAuthError:
+            except (ToolsetAuthError, ClientConfigError):
                 raise
             except _TRANSIENT_EXCEPTIONS as e:
                 last_exc = e

@@ -1,4 +1,5 @@
 import type { TurnLabel } from '../../agent-harness/domain/turn-labels';
+import { turnDatesOf } from '../../../libs/validators/turn-dates';
 import { ProjectDto } from '../../projects/types/project.interfaces';
 import { applyProjectScope } from './project-context';
 
@@ -66,7 +67,7 @@ export const assignAgentCapabilitiesToPayload = (
 };
 
 /**
- * Forward the opt-in telemetry flag. Deliberately NOT folded into
+ * Forward the opt-in retrieval-context flag. Deliberately NOT folded into
  * `assignAgentCapabilitiesToPayload`: that one is only called in agent mode,
  * and this flag has to reach Python on every stream mode — `internal_search`
  * most of all, since that is the mode evaluations measure. Omitted when
@@ -94,6 +95,18 @@ export const assignKeywordSearchBudgetToPayload = (
   if (budget === 'short' || budget === 'full') {
     payload.keywordSearchBudget = budget;
   }
+};
+
+/**
+ * Forward the turn's date bounds (`createdAfter`, `createdBefore`, `modifiedAfter`, `modifiedBefore`) to every
+ * chat mode, as the AI service's request filters; the turn's search and `find_records` stay inside them.
+ * Omitted when absent, so a turn without them sends the payload it always did.
+ */
+export const assignTurnDatesToPayload = (
+  payload: Record<string, unknown>,
+  body: Record<string, unknown>,
+): void => {
+  Object.assign(payload, turnDatesOf(body));
 };
 
 /**
@@ -173,7 +186,11 @@ const resumeOf = (
  * `/chat`. The project's tool scope is applied after the request's own
  * `tools`, so a project always narrows what the caller asked for.
  */
-/** The answer to a tool approval card, for the agent paths (where MCP and toolset tools run). */
+/**
+ * The answer to a tool approval card, for the agent paths (where MCP and toolset tools run), with the row of
+ * the card it answers (`cardRowId`) that the turn guard bound it to: the AI backend runs the call only while
+ * the history it is sent still gives the model that row.
+ */
 const assignToolApprovalToPayload = (
   payload: Record<string, unknown>,
   body: Record<string, unknown>,
@@ -209,6 +226,7 @@ export const buildAiChatRequest = (
   };
   assignRetrievalContextToPayload(payload, body);
   assignKeywordSearchBudgetToPayload(payload, body);
+  assignTurnDatesToPayload(payload, body);
   assignCodeVectorScopeToPayload(payload, body);
 
   let path: string;
@@ -236,6 +254,6 @@ export const buildAiChatRequest = (
       assignToolApprovalToPayload(payload, body);
     }
   }
-  applyProjectScope(payload, context.project);
+  applyProjectScope(payload, context.project, body.noSources === true);
   return { path, payload };
 };

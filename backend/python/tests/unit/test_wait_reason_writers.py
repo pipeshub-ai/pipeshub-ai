@@ -21,10 +21,11 @@ from app.utils import user_errors
 APP = Path(__file__).resolve().parents[2] / "app"
 FRONTEND = Path(__file__).resolve().parents[4] / "frontend" / "lib" / "utils"
 
-# Trees whose ``reason`` is not a record's field (agent tools, the harness, connector API replies, telemetry) or that exist
-# in one build only.
+# Trees whose ``reason`` is not a record's field (agent tools, the harness, connector API replies, telemetry, the platform
+# events' field descriptions) or that exist in one build only.
 NOT_RECORDS = (
-    "agents/", "agent_loop_lib/", "harness/", "control_plane/", "toolsets/", "telemetry", "connectors/sources/localKB/",
+    "agents/", "agent_loop_lib/", "harness/", "control_plane/", "toolsets/", "telemetry", "plugins/telemetry/",
+    "platform_events/catalog.py", "connectors/sources/localKB/",
     "connectors/api/", "sandbox/", "capacity/", "core/", "utils/query_decompose", "utils/streaming", "utils/chat_helpers",
     "modules/retrieval",
     "ee/",  # a separately licensed tree: its writers sit outside this shared inventory
@@ -54,16 +55,23 @@ WRITERS: dict[tuple[str, str, str], int] = {
     ('api/routes/parsing.py', 'dict', "'max_concurrent'"): 1,
     ('api/routes/parsing.py', 'dict', "'memory'"): 1,
     ('api/routes/parsing.py', 'dict', 'DOCLING_UNAVAILABLE_REASON'): 1,
+    ('api/routes/parsing.py', 'dict', 'AI_SETTINGS_UNAVAILABLE_REASON'): 1,  # a key of a 424 answer's details, not a record's reason
     ('api/routes/parsing.py', 'dict', "'parse_pool'"): 1,  # the 429's error detail; the indexing side shows the capacity wait
+    ('api/routes/parsing.py', 'dict', "'pod_memory'"): 1,  # the 429's error detail (the pod has no memory for it now); retried like the pool's
     ('api/routes/search.py', 'dict', "'ai_mode_unavailable'"): 1,  # a log field: the rewrite skipped for an unreadable mode
+    ('api/routes/skills.py', 'dict', 'r'): 2,  # why an imported package leaves a file out: the import preview's answer, never a record's
     ('api/routes/toolsets.py', 'keyword', "'auth_failed'"): 1,
     ('api/routes/toolsets.py', 'keyword', "'missing_parameters'"): 1,
     ('api/routes/toolsets.py', 'keyword', "'provider_error'"): 1,
-    ('api/routes/toolsets.py', 'keyword', "'server_error'"): 1,
+    ('api/routes/toolsets.py', 'keyword', "'server_error'"): 2,  # request-failure log fields (a store outage too); never a record's
     ('api/routes/toolsets.py', 'keyword', "'toolset_setup_error'"): 1,
     ('api/routes/toolsets.py', 'keyword', 'err_param'): 1,
     ('api/routes/toolsets.py', 'keyword', 'type(e).__name__'): 1,
+    ('config/configuration_service.py', 'dict', 'grant.reason'): 1,  # the audit line of an explicit replacement; never a record's
+    ('config/configuration_service.py', 'dict', 'unreadable.reason'): 1,  # the same audit line: why the replaced value was unreadable
+    ('config/recover_main.py', 'dict', 'reason'): 1,  # the recover command's quarantine record of an unreadable value
     ('connectors/core/base/data_processor/data_source_entities_processor.py', 'attribute', 'existing_record.reason'): 1,
+    ('connectors/core/sync/resume_claim.py', 'dict', 'self.skew_reason()'): 1,  # the boot_resume component's /health reason (the pod's clock is outside the supported envelope); not a record's
     ('connectors/core/base/data_processor/data_source_entities_processor.py', 'attribute', 'reason'): 1,
     ('connectors/core/base/data_processor/data_source_entities_processor.py', 'dict', 'FOLDER_CHANGED_DURING_DELETE_MESSAGE'): 2,
     ('connectors/core/base/data_processor/data_source_entities_processor.py', 'dict', 'str(e)'): 1,
@@ -75,19 +83,32 @@ WRITERS: dict[tuple[str, str, str], int] = {
     ('connectors/core/base/token_service/token_refresh_service.py', 'keyword', "'access_token_rejected'"): 1,
     ('connectors/core/base/token_service/toolset_token_refresh_service.py', 'attribute', "'adopted'"): 1,
     ('connectors/core/base/token_service/toolset_token_refresh_service.py', 'attribute', "'superseded'"): 1,
+    ('connectors/sources/gitlab/repos.py', 'attribute', 'too_large_reason()'): 1,  # a file over the size limit: metadata only, never queued (AUTO_INDEX_OFF)
+    ('connectors/sources/gitlab/repos.py', 'attribute', 'refused'): 1,  # the indexer's own "file type not supported" text, stored at sync: an outcome, not a wait
     ('connectors/services/event_service.py', 'keyword', 'admission.value'): 1,
     ('connectors/services/vector_cleanup_events.py', 'subscript', 'reason'): 1,
     ('connectors/sources/box/connector.py', 'dict', 'e.code'): 1,
     ('connectors/sources/box/connector.py', 'dict', "redact_error_for_log(response.message or response.error or '', max_len=200)"): 1,
     ('connectors/sources/github_teams/git_source.py', 'attribute', 'reason'): 1,
-    ('connectors/sources/github_teams/repos.py', 'attribute', "f'File is {size} bytes, above the {CODE_FILE_MAX_SIZE_BYTES}-byte content-indexing limit; metadata synced, content not indexed'"): 1,
+    ('connectors/sources/github_teams/repos.py', 'attribute', 'too_large_reason(size)'): 1,
+    ('connectors/sources/google_cloud_storage/connector.py', 'keyword', '_problem_reason(code)'): 1,  # a log field: why init skipped a bucket
+    ('connectors/sources/google_cloud_storage/connector.py', 'keyword', 'reason'): 1,  # a log field: why a sync skipped a bucket or folder
+    # The repository store's refusals and commit outcome. None of them writes a record: each is a row of the push endpoint's ``rejected`` list
+    # (``insufficient_space``, ``invalid_path``: why one pushed file was refused, said to the client), or the repository's own commit state
+    # (``commit_reason``, written to the manifest's meta and read back by ``commit_status``). A record's ``indexingStatus``/``reason`` pair and its
+    # parked flag are not involved, so there is no sanctioned record writer to go through, and the UI never shows them as a record's wait text.
+    ('connectors/sources/local_repo/store.py', 'dict', "'insufficient_space'"): 2,
+    ('connectors/sources/local_repo/store.py', 'dict', 'None'): 2,                         # the commit state's reason when none is recorded (idle, and a queued commit whose repository went under the read)
+    ('connectors/sources/local_repo/store.py', 'dict', "get('commit_reason', '') or None"): 1,
     ('connectors/sources/local_repo/store.py', 'attribute', 'reason'): 1,
     ('connectors/sources/local_repo/store.py', 'dict', "'ignored'"): 1,
-    ('connectors/sources/local_repo/store.py', 'dict', "'invalid_path'"): 1,
+    ('connectors/sources/local_repo/store.py', 'dict', "'invalid_path'"): 2,                      # a path or entry the push refused: a row of the client's reply, never a record
     ('connectors/sources/local_repo/store.py', 'dict', "'too_large'"): 1,
     ('connectors/sources/local_repo/store.py', 'dict', "'too_many_files'"): 1,
     ('connectors/sources/local_repo/store.py', 'dict', 'exc.reason'): 4,
     ('connectors/sources/local_repo/store.py', 'dict', 'reason'): 1,
+    ('connectors/sources/s3/base_connector.py', 'keyword', '_skip_reason(code)'): 1,  # a log field: why init skipped a bucket
+    ('connectors/sources/s3/base_connector.py', 'keyword', 'reason'): 1,  # a log field: why a sync skipped a bucket or folder
     ('connectors/sources/web/connector.py', 'keyword', 'failed_page_reason(site_status)'): 1,
     ('connectors/sources/web/connector.py', 'keyword', 'reason'): 1,
     ('connectors/sources/web/connector.py', 'keyword', 'reason or failed_page_reason(status_code)'): 1,
@@ -99,20 +120,28 @@ WRITERS: dict[tuple[str, str, str], int] = {
     ('events/events.py', 'keyword', "'not_admitted'"): 1,
     ('events/events.py', 'keyword', 'binary_text_file(code_ext)'): 1,
     ('events/events.py', 'keyword', 'exc.reason'): 1,
+    ('events/events.py', 'keyword', 'signed_file_without_content()'): 1,  # a final refusal, like binary_text_file
     ('events/events.py', 'keyword', 'refusal'): 1,
     ('events/events.py', 'subscript', 'reason'): 1,
+    ('events/processor.py', 'dict', 'reason'): 1,  # a picture read with the local OCR: EMPTY with why, a final state
     ('events/processor.py', 'keyword', "'code_file_skipped'"): 1,
     ('events/processor.py', 'keyword', 'reason'): 1,
     ('events/processor.py', 'subscript', "''"): 1,
     ('events/processor.py', 'subscript', 'reason'): 1,
     ('indexing_main.py', 'dict', 'CONNECTOR_OFF'): 3,
     ('indexing_main.py', 'dict', 'CONNECTOR_REMOVED'): 1,
+    ('indexing_main.py', 'dict', 'None'): 1,  # the stranded sweep releases a manual connector's parked records (clears CONNECTOR_OFF)
     ('indexing_main.py', 'dict', 'RECOVERY_REQUEUED'): 2,
     ('indexing_main.py', 'dict', 'RECOVERY_RETRY'): 1,
     ('indexing_main.py', 'subscript', 'refresh_intent.REFRESH_EXPIRED_REASON'): 1,
     ('migrations/code_path_scope_migration.py', 'dict', "'rows remain that the backfill cannot fill'"): 1,
+    # The GitLab re-index migration's skip and failure log lines; never a record's reason.
+    ('migrations/gitlab_system_notes_requeue.py', 'keyword', "'no_lease'"): 1,
+    ('migrations/gitlab_system_notes_requeue.py', 'keyword', "'state_unreadable'"): 3,
+    ('migrations/gitlab_system_notes_requeue.py', 'keyword', "'switched_off'"): 1,
     ('models/entities.py', 'dict', 'self.reason'): 1,
     ('models/entities.py', 'keyword', "arango_base_record.get('reason')"): 2,
+    ('modules/code_graph/edge_build_runner.py', 'dict', 'type(exc).__name__'): 1,  # a log field (the exception class of a build that is waiting for memory or disk), never a record's; not shown
     ('modules/code_graph/edge_build_runner.py', 'keyword', 'str(exc)'): 1,
     ('modules/indexing/connector_off_events.py', 'dict', 'CONNECTOR_OFF'): 1,
     ('modules/indexing/connector_off_events.py', 'dict', "written_fields['reason']"): 1,
@@ -128,6 +157,11 @@ WRITERS: dict[tuple[str, str, str], int] = {
     ('modules/named_entities/strategies/agentic.py', 'dict', 'None'): 1,
     ('modules/named_entities/strategies/agentic.py', 'subscript', "'finish_ok'"): 1,
     ('modules/named_entities/strategies/agentic.py', 'subscript', "'no_progress'"): 1,
+    ('modules/ocr/cpu_chain.py', 'dict', 'check.reason'): 1,  # a log field: why the Hindi check left pages unchecked
+    ('modules/ocr/render.py', 'attribute', 'reason'): 1,  # PageNotRead's cause, named on the page; never a record's
+    ('modules/ocr/render.py', 'dict', 'verdict.reason'): 1,  # classify's verdict sent back by the pdfium process
+    ('modules/ocr/selection.py', 'dict', 'status.reason'): 1,  # a log field: why the optional backend is not ready
+    ('modules/ocr/text_layer.py', 'attribute', 'reason'): 1,  # TextLayerError's cause (timed_out, failed), never a record's
     ('modules/parsers/excel/excel_parser.py', 'dict', 'detail'): 1,
     ('modules/parsers/excel/workbook_model.py', 'attribute', 'reason'): 1,
     ('modules/parsers/pdf/opencv_layout_analyzer.py', 'dict', "'gutter window too narrow'"): 1,
@@ -146,6 +180,7 @@ WRITERS: dict[tuple[str, str, str], int] = {
     ('modules/parsers/pdf/opencv_layout_analyzer.py', 'dict', "'too few valid words'"): 1,
     ('modules/parsers/pdf/opencv_layout_analyzer.py', 'dict', "f'raster failed: {e!r}'"): 1,
     ('modules/parsers/pdf/opencv_layout_analyzer.py', 'dict', 'hard_reject_reason'): 1,
+    ('modules/parsers/pdf/page_ocr.py', 'dict', "'ai_mode'"): 1,  # a log field: page OCR skipped for the AI mode
     ('modules/parsers/pdf/page_ocr.py', 'dict', "'model_returned_no_text'"): 1,  # a log line's field, never a record's
     ('modules/parsers/pptx/chat_presentation.py', 'attribute', 'reason'): 1,
     ('modules/pipeline/coordinator.py', 'keyword', 'reason'): 3,
@@ -156,6 +191,7 @@ WRITERS: dict[tuple[str, str, str], int] = {
     ('modules/pipeline/followers.py', 'subscript', 'ENRICHMENT_FAILED'): 1,
     ('modules/pipeline/followers.py', 'subscript', 'None'): 1,
     ('modules/pipeline/followers.py', 'subscript', 'reason'): 1,
+    ('modules/pipeline/ingress.py', 'dict', 'ai_mode_reason(skipped)'): 1,  # on the embed stage once done: never a wait
     ('modules/pipeline/models.py', 'keyword', 'None'): 1,
     ('modules/pipeline/models.py', 'keyword', 'reason'): 4,
     ('modules/pipeline/models.py', 'keyword', "reason or f'Waiting for {MODEL_BUDGET}: the model gateway refused the call for budget'"): 1,
@@ -324,14 +360,16 @@ WRITERS: dict[tuple[str, str, str], int] = {
     ('services/messaging/kafka/consumer/indexing_consumer.py', 'dict', "'no_retry_tracker'"): 1,
     ('services/messaging/kafka/consumer/indexing_consumer.py', 'dict', "'terminal'"): 1,
     ('services/messaging/kafka/handlers/entity.py', 'dict', 'CONNECTOR_OFF'): 1,
-    ('services/messaging/kafka/handlers/entity.py', 'dict', 'None'): 1,
+    ('services/messaging/kafka/handlers/entity.py', 'dict', 'None'): 2,  # clearing CONNECTOR_OFF: the turn-on re-queue, and its release under manual indexing
     ('services/messaging/kafka/handlers/entity.py', 'keyword', 'CONNECTOR_OFF'): 1,
     ('services/messaging/kafka/handlers/record.py', 'dict', "'nothing_to_rerun'"): 1,
     ('services/messaging/kafka/handlers/record.py', 'dict', "'stage_rerun'"): 1,
     ('services/messaging/kafka/handlers/record.py', 'dict', 'MEMBERSHIP_SYNC_PENDING'): 3,
     ('services/messaging/kafka/handlers/record.py', 'dict', 'prior_reason'): 1,
     ('services/messaging/kafka/handlers/record.py', 'dict', 'prior_reason if isinstance(prior_reason, str) and prior_reason else None'): 2,
-    ('services/messaging/kafka/handlers/record.py', 'dict', 'reason'): 1,
+    ('services/messaging/kafka/handlers/record.py', 'dict', 'reason'): 2,  # the second: `_note_outage_wait`, the waiting text of a still-QUEUED record
+    ('services/messaging/kafka/handlers/record.py', 'keyword', "'auto_index_off'"): 1,  # the run note of a queued event skipped after automatic indexing was turned off
+    ('services/messaging/kafka/handlers/record.py', 'keyword', 'outage.reason'): 1,  # the queued reason of an outage hand-back (`retry_reason` stores it)
     ('services/messaging/kafka/handlers/record.py', 'keyword', "'connector_inactive'"): 1,
     ('services/messaging/kafka/handlers/record.py', 'keyword', "'connector_missing'"): 1,
     ('services/messaging/kafka/handlers/record.py', 'keyword', "'fields_only'"): 1,
@@ -348,7 +386,7 @@ WRITERS: dict[tuple[str, str, str], int] = {
     ('services/messaging/kafka/handlers/record.py', 'keyword', "'refresh_already_ran'"): 1,
     ('services/messaging/kafka/handlers/record.py', 'keyword', "'replayed' if replayed else 'already_indexed'"): 1,
     ('services/messaging/kafka/handlers/record.py', 'keyword', "'stage_moved'"): 1,
-    ('services/messaging/kafka/handlers/record.py', 'keyword', "'too_large'"): 1,
+    ('services/messaging/kafka/handlers/record.py', 'keyword', "'too_large'"): 2,
     ('services/messaging/kafka/handlers/record.py', 'keyword', "'too_large' if decision.refusal == 'too_large' else 'unsupported_type'"): 1,
     ('services/messaging/kafka/handlers/record.py', 'keyword', 'CONNECTOR_OFF'): 2,
     ('services/messaging/kafka/handlers/record.py', 'keyword', 'FIELDS_ONLY_NOTHING_TO_INDEX'): 1,
@@ -356,6 +394,8 @@ WRITERS: dict[tuple[str, str, str], int] = {
     ('services/messaging/kafka/handlers/record.py', 'keyword', 'RETRIES_EXHAUSTED'): 3,
     ('services/messaging/kafka/handlers/record.py', 'keyword', 'stored_reason'): 2,  # a terminal FAILED reason, never shown queued
     ('services/messaging/kafka/handlers/record.py', 'keyword', 'file_too_large_to_read(extension)'): 1,
+    # a stream 413: the record's AUTO_INDEX_OFF reason and the parse-now marker's FILE_TYPE_NOT_SUPPORTED reason; never shown queued
+    ('services/messaging/kafka/handlers/record.py', 'keyword', 'too_large'): 2,
     ('services/messaging/kafka/handlers/record.py', 'keyword', 'propagated_reason'): 1,
     ('services/messaging/kafka/handlers/record.py', 'keyword', 'reason'): 5,
     ('services/messaging/kafka/handlers/record.py', 'keyword', 'skip_reason'): 1,
@@ -379,12 +419,14 @@ WRITERS: dict[tuple[str, str, str], int] = {
     ('services/resource_governor/explain.py', 'dict', 'brake_reason(reason).value if isinstance(reason, str) else None'): 1,  # the same explanation, for the index pools
     ('services/resource_governor/explain.py', 'dict', "widest['reason']"): 1,  # the same explanation, for the widest wait
     ('services/sandbox_alerts/event.py', 'dict', 'reason'): 1,
+    ('services/vector_db/redis/redis_vector.py', 'dict', 'reason'): 1,  # a log field: why a search leg's reply was cut short (timeout, partial); never a record's
     ('sources/external/databricks/databricks.py', 'subscript', 'reason'): 1,
     ('sources/external/lumos/lumos.py', 'subscript', 'reason'): 1,
     ('sources/external/workday/workday.py', 'subscript', 'reason'): 1,
     ('utils/aimodels.py', 'attribute', 'reason if reason is not None else stt_refusal_reason(status_code)'): 1,
     ('utils/credential_refresh_log.py', 'dict', "'recursion'"): 1,
     ('utils/embedding_precision.py', 'dict', 'result.detail'): 1,
+    ('utils/encryption/encryption_service.py', 'attribute', 'reason'): 1,  # SecretUnavailable's code (decrypt_failed, ...); never a record's
     ('utils/indexing_timing.py', 'dict', 'reason'): 1,
     ('utils/spool.py', 'dict', "st.disabled_reason or 'not started'"): 1,
     ('web/errors.py', 'attribute', 'reason'): 1,
@@ -572,5 +614,5 @@ def test_a_new_waiting_text_has_to_be_listed() -> None:
         if isinstance(value, str) and name.isupper() and re.search(r"(WAIT|RETRY|REQUEUE|QUEUED)", name)
     }
     assert candidates <= {
-        "WAITING_FOR_PARSING_CAPACITY", "RETRY_SCHEDULED", "PARSE_WORKER_KILLED_RETRYING", "RECOVERY_REQUEUED", "RECOVERY_RETRY",
+        "WAITING_FOR_PARSING_CAPACITY", "WAITING_FOR_AI_SETTINGS", "RETRY_SCHEDULED", "PARSE_WORKER_KILLED_RETRYING", "RECOVERY_REQUEUED", "RECOVERY_RETRY",
     }, sorted(candidates)

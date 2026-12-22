@@ -8,7 +8,8 @@ COMPOSE = pathlib.Path(__file__).resolve().parents[5] / "deployment" / "docker-c
 
 
 def _env(service: dict) -> dict[str, str]:
-    return dict(item.split("=", 1) for item in service["environment"] if isinstance(item, str))
+    # A bare NAME passes the variable only when it is set: it carries no value to read here.
+    return dict(item.split("=", 1) for item in service["environment"] if isinstance(item, str) and "=" in item)
 
 
 def _services() -> tuple[dict, dict]:
@@ -87,3 +88,19 @@ def test_the_integration_parsing_overlay_splits_parsing_off_the_app() -> None:
     for key in ("PDF_PAGE_OCR_MAX_PAGES", "ENABLE_PDFPLUMBER_PROCESSOR", "REDIS_KV_PREFIX", "SECRET_KEY"):
         assert key in parsing, key
     assert services["parsing"]["mem_limit"] == "${PARSING_MEMORY_LIMIT:-8G}"
+
+
+def test_parsing_calls_the_apps_node_api_not_its_own_loopback() -> None:
+    """A parsing container runs no Node API: the stored endpoints name Node as http://localhost:3000, which in that
+    container is nothing, so it is given the app container's address (the service name on the Compose network)."""
+    overlay = yaml.safe_load((COMPOSE / "docker-compose.parsing.yml").read_text())["services"]
+    assert _env(overlay["parsing"])["PIPESHUB_NODE_ENDPOINT"] == "${PIPESHUB_NODE_ENDPOINT:-http://pipeshub-ai:3000}"
+    assert "PIPESHUB_NODE_ENDPOINT" not in _env(overlay["pipeshub-ai"])
+    # A trusted-network peer reaches only the paid-result routes the parsing container calls.
+    paths = _env(overlay["pipeshub-ai"])["INTERNAL_ROUTES_TRUSTED_PATHS"]
+    assert paths == "${INTERNAL_ROUTES_TRUSTED_PATHS:-/api/v1/document/internal/paid-results/}"
+    integration = yaml.safe_load((COMPOSE / "integration" / "docker-compose.integration.parsing.yml").read_text())["services"]
+    assert _env(integration["parsing"])["PIPESHUB_NODE_ENDPOINT"] == "http://pipeshub-ai:3000"
+    # The app listens on 3000 in its container (the port it publishes and its own health check).
+    base = yaml.safe_load((COMPOSE / "docker-compose.yml").read_text())["services"]["pipeshub-ai"]
+    assert any(str(p).endswith(":3000") for p in base["ports"])

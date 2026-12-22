@@ -100,7 +100,7 @@ WORLD_GROUPS: dict[str, tuple[str, ...]] = {
     # the organisation's All team, which it joins on the way in.
     "service_accounts": ("service_account", "service_account_email", "all_team"),
     # A team the creator made and owns; the other member has no role on it.
-    "teams": ("creator_team",),
+    "teams": ("creator_team", "creator_team_name"),
     # A team connector of the admin's, limited to its creator (the admin) by the
     # backend's own `set_access_limit`, since no route sets a limit; and an agent
     # shared with the whole org that searches it.
@@ -122,6 +122,8 @@ FRESH_KEYS = frozenset({
     # The admin's own /command, one the admin shared with the org, and a publication of the
     # creator's knowledge base, for a case that changes or revokes it.
     "fresh_admin_command", "fresh_org_command", "fresh_publication",
+    # An org /command the admin changed once after sharing it, so it has a past version.
+    "fresh_edited_org_command",
 })
 DERIVED_KEYS = frozenset({"target", "target_name", "target_state"})
 
@@ -198,6 +200,8 @@ def fill(value: Any, lookup: Callable[[str], str]) -> Any:
 # answers the same way for a connector that is not there and one that is not yours.
 NOT_YOURS = "This connector was removed, or you no longer have access"
 _CONNECTORS = "/api/v1/connectors"
+_NO_GRAPH_NODE = "No readable node matches the request."
+_NO_GRAPH_PATHS = "Paths are not available for the knowledge graph."
 _ROUTER = "connectors/api/router.py"
 
 
@@ -317,8 +321,8 @@ _OAUTH = f"/api/v1/oauth/{OAUTH_CONNECTOR_TYPE}"
 # is off, for the whole install (the switch) or for the org (its Labs flag, off by default).
 HARNESS_OFF = "The agent harness is not enabled on this install."
 HARNESS_OFF_FOR_ORG = "The agent harness is not turned on for this organization."
-_SHARED_ORG_COMMAND = "This command is shared; only an organization admin can change it."
-_NOT_YOURS_TO_CHANGE = "You cannot change this skill."
+_OWNER_ONLY_SKILL = "Only the skill's owner can disable, enable or delete it."
+_BUILTIN_NOT_DELETED = "A built-in skill cannot be deleted."
 _NOT_YOUR_CANDIDATE = "Only the person it was learned for or an admin can decide this."
 # A well-formed id no proposal has.
 ABSENT_CANDIDATE = "65f0c0ffee00000000000002"
@@ -931,74 +935,17 @@ CONDITIONAL_ROUTES: tuple[ConditionalRoute, ...] = (
         ),
         service=CONNECTOR_SERVICE,
     ),
-    # A shared /command is changed by those who govern it: an org command by an org admin only.
-    # The member sees the org command, so a refusal is the rule and not a missing skill. The
-    # admin changes one made for the case; the patch, whose text is not in the body, changes nothing.
-    *(
-        ConditionalRoute(
-            f"api/routes/skills.py::{name}", method, f"{_SKILLS}/{{target}}{suffix}",
-            cases=(
-                Case(target, MEMBER, False, 403, _SHARED_ORG_COMMAND),
-                Case(target, ADMIN, True, status, words, absent=(_SHARED_ORG_COMMAND,)),
-            ),
-            body=body, params=params or {},
-        )
-        for name, method, suffix, target, status, words, body, params in (
-            ("update_skill", "PUT", "", "fresh_org_command", 200, "{target}",
-             {"description": "Changed by the conditional-admin tests.", "body": "Say hello again.",
-              "invocation": {"user": True, "model": False}}, None),
-            ("patch_skill_body", "PATCH", "/body", "org_command", 400, "Patch failed",
-             {"old_string": "it-cond-not-in-the-body", "new_string": "x"}, None),
-            ("rename_skill", "POST", "/rename", "fresh_org_command", 200, "{target}",
-             {"displayName": "{unique_name}"}, None),
-            ("deprecate_skill", "POST", "/deprecate", "fresh_org_command", 200, '"status":"success"',
-             {"reason": "Made by the conditional-admin tests."}, None),
-            ("delete_skill", "DELETE", "", "fresh_org_command", 200, '"status":"success"', None, None),
-            # No such version: past the check the rollback finds nothing to restore.
-            ("rollback_skill", "POST", "/rollback", "org_command", 404, "not found",
-             {"version": "999"}, None),
-            ("write_resource", "PUT", "/resource", "fresh_org_command", 200, '"status":"success"',
-             {"path": "notes.md", "content": "Made by the conditional-admin tests."}, None),
-            ("remove_resource", "DELETE", "/resource", "org_command", 404, "Resource not found for this skill",
-             None, {"path": "it-cond-absent.md"}),
-        )
-    ),
+    # A custom skill is deleted by its owner alone: the member, who only uses the admin's org command, is
+    # refused, and the admin deletes their own. A built-in skill is deleted by nobody; only an admin gets
+    # past the availability check to be told so.
     ConditionalRoute(
-        "api/routes/skills.py::upload_resource", "PUT", f"{_SKILLS}/{{target}}/resource/file",
+        "api/routes/skills.py::delete_skill", "DELETE", f"{_SKILLS}/{{target}}",
         cases=(
-            Case("fresh_org_command", MEMBER, False, 403, _SHARED_ORG_COMMAND),
-            Case("fresh_org_command", ADMIN, True, 200, '"status":"success"', absent=(_SHARED_ORG_COMMAND,)),
+            Case("fresh_org_command", MEMBER, False, 403, _OWNER_ONLY_SKILL),
+            Case("fresh_org_command", ADMIN, True, 200, '"status":"success"', absent=(_OWNER_ONLY_SKILL,)),
+            Case("builtin_skill", MEMBER, False, 403, _ADMIN_ONLY_SKILL),
+            Case("builtin_skill", ADMIN, True, 403, _BUILTIN_NOT_DELETED, absent=(_ADMIN_ONLY_SKILL, _OWNER_ONLY_SKILL)),
         ),
-        params={"path": "notes.md"},
-        files={"file": ("notes.md", b"Made by the conditional-admin tests.", "text/plain")},
-    ),
-    # Only an org admin shares a /command with the whole org. The creator's own command is
-    # refused; the admin's is shared.
-    ConditionalRoute(
-        "api/routes/skills.py::publish_command", "POST", f"{_SKILLS}/{{target}}/publish",
-        cases=(
-            Case("member_command", CREATOR, False, 403, _NOT_YOURS_TO_CHANGE),
-            Case("fresh_admin_command", ADMIN, True, 200, "{target}", absent=(_NOT_YOURS_TO_CHANGE,)),
-        ),
-        body={"scope": "org"},
-    ),
-    # Where a /command may be shared: the org is offered to an org admin only.
-    ConditionalRoute(
-        "api/routes/skills.py::command_share_targets", "GET", f"{_SKILLS}/commands/share-targets",
-        cases=(
-            Case("org", MEMBER, False, 200, '"org":false', absent=('"org":true',)),
-            Case("org", ADMIN, True, 200, '"org":true', absent=('"org":false',)),
-        ),
-    ),
-    # The editor lists what the caller may change: an org command is left out for a member,
-    # who still finds it in the / menu. (The admin also authored it; the member side is the rule.)
-    ConditionalRoute(
-        "api/routes/skills.py::list_skills", "GET", f"{_SKILLS}/",
-        cases=(
-            Case("org_command", MEMBER, False, 200, "", absent=("{target}",)),
-            Case("org_command", ADMIN, True, 200, "{target}"),
-        ),
-        params={"q": "{target}"},
     ),
     # A learned proposal is decided by the person it was learned for or an org admin. A
     # proposal comes from a run, which the test world cannot make, so these aim at one that
@@ -1081,6 +1028,58 @@ CONDITIONAL_ROUTES: tuple[ConditionalRoute, ...] = (
             Case("fresh_publication", ADMIN, True, 200, "{target}"),
         ),
         forwards_to=f"{_KNOWLEDGE_PUBLICATIONS}/{{target}}", needs_harness=True,
+    ),
+    # The knowledge graph's team nodes: a member opens only their own teams, an admin any.
+    ConditionalRoute(
+        "api/routes/graph_view.py::expand", "POST", "/api/v1/graph/expand",
+        cases=(
+            Case("creator_team", MEMBER, False, 404, _NO_GRAPH_NODE),
+            Case("creator_team", ADMIN, True, 200, "team:{target}"),
+        ),
+        body={"source": "knowledge", "nodeIds": ["team:{target}"]},
+    ),
+    ConditionalRoute(
+        "api/routes/graph_view.py::revalidate", "POST", "/api/v1/graph/revalidate",
+        cases=(
+            Case("creator_team", MEMBER, False, 200, '"visible"', absent=("team:{target}",)),
+            Case("creator_team", ADMIN, True, 200, "team:{target}"),
+        ),
+        body={"source": "knowledge", "nodeIds": ["team:{target}"]},
+    ),
+    ConditionalRoute(
+        "api/routes/graph_view.py::access_path", "POST", "/api/v1/graph/access-path",
+        cases=(
+            Case("creator_team", MEMBER, False, 404, _NO_GRAPH_NODE),
+            Case("creator_team", ADMIN, True, 200, "team:{target}"),
+        ),
+        body={"source": "knowledge", "nodeId": "team:{target}"},
+    ),
+    ConditionalRoute(
+        "api/routes/graph_view.py::search", "POST", "/api/v1/graph/search",
+        cases=(
+            Case("creator_team", MEMBER, False, 200, '"nodes"', absent=("team:{target}",)),
+            Case("creator_team", ADMIN, True, 200, "team:{target}"),
+        ),
+        body={"source": "knowledge", "query": "{target_name}"},
+    ),
+    # A team's id is no record's, and the knowledge graph has no paths.
+    ConditionalRoute(
+        "api/routes/graph_view.py::resolve", "POST", "/api/v1/graph/resolve",
+        cases=(
+            Case("creator_team", MEMBER, True, 404, _NO_GRAPH_NODE),
+            Case("creator_team", ADMIN, True, 404, _NO_GRAPH_NODE),
+        ),
+        body={"source": "knowledge", "recordId": "{target}"},
+        same_for_everyone="no role reaches a record it holds no permission on",
+    ),
+    ConditionalRoute(
+        "api/routes/graph_view.py::path", "POST", "/api/v1/graph/path",
+        cases=(
+            Case("creator_team", MEMBER, True, 400, _NO_GRAPH_PATHS),
+            Case("creator_team", ADMIN, True, 400, _NO_GRAPH_PATHS),
+        ),
+        body={"source": "knowledge", "fromId": "team:{target}", "toId": "team:{target}"},
+        same_for_everyone="refused for every caller",
     ),
 )
 

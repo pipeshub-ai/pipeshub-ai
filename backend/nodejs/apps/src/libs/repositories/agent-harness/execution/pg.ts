@@ -81,6 +81,7 @@ import {
   priorityClassOf,
   priorityFields,
   priorityRank,
+  unrankedIsAbove,
   type ClaimOrder,
 } from '../../../../modules/agent-harness/domain/priority-class';
 import {
@@ -91,7 +92,10 @@ import {
   PreparedJournalAppend,
   PreparedJournalEvent,
 } from '../../../../modules/agent-harness/domain/journal';
-import type { RunSurface } from '../../../../modules/agent-harness/domain/admission';
+import {
+  earlierRunLabel,
+  type RunSurface,
+} from '../../../../modules/agent-harness/domain/admission';
 import {
   PinnedRunSpec,
   RunVia,
@@ -457,9 +461,10 @@ export class PgExecutionStore
         const now = `${p.add(await this.time.now(k))}::double precision`;
         const macros = {
           DUE: this.dueFor(role),
+          // A run admitted before classes (no rank) reads as interactive: above every lower class only.
           ABOVE:
             order.above !== undefined
-              ? `AND (priority_rank IS NULL OR priority_rank < ${p.add(priorityRank(order.above))})`
+              ? `AND (${unrankedIsAbove(order.above) ? 'priority_rank IS NULL OR ' : ''}priority_rank < ${p.add(priorityRank(order.above))})`
               : '',
           WAITED: this.waitedFor(role, tClaimMs, now, p),
           NOW: now,
@@ -894,7 +899,10 @@ export class PgExecutionStore
         notBefore: now,
         revision: (doc['revision'] as number) + 1,
         updatedAt: now,
-        ...(unattemptedRelease(command.reason)
+        ...(unattemptedRelease(
+          command.reason,
+          (doc['attemptFeatures'] as string[] | undefined) ?? [],
+        )
           ? {
               attempts: Math.max(
                 0,
@@ -972,6 +980,30 @@ export class PgExecutionStore
     return documents
       .map(toRun)
       .filter((run) => approvalWaitExpired(run, run.absoluteDeadlineAt));
+  }
+
+  async heldRuns(
+    minHoldMs: number,
+    ageMs: number,
+    limit: number,
+  ): Promise<HarnessRun[]> {
+    if (limit <= 0) return [];
+    return jobsUnitAcrossOrgs(
+      'agent-harness.held-runs',
+      { write: false },
+      async (k) =>
+        (
+          await runDocs(
+            k,
+            `/* pipeshub:harness.runs_held_for_check */ SELECT doc FROM harness.runs
+            WHERE status = 'queued' AND attempts = 0
+              AND COALESCE(not_before, 0) >= created_at + $2::double precision
+              AND created_at <= $1::double precision - $3::double precision
+            ORDER BY created_at, org_id, run_id LIMIT $4`,
+            [await this.time.now(k), minHoldMs, ageMs, limit],
+          )
+        ).map(toRun),
+    );
   }
 
   async unclaimedRuns(ageMs: number, limit: number): Promise<HarnessRun[]> {
@@ -2243,10 +2275,14 @@ export class PgExecutionStore
               [run.orgId, run.sessionId, seen.visible],
             );
       return [
-        ...(latest === undefined ? [] : [parseTurnLabel(latest['label'])]),
+        ...(latest === undefined
+          ? []
+          : [earlierRunLabel(latest, parseTurnLabel(latest['label']))]),
         ...(seen?.visible ?? []).map((runId) => {
           const found = visible.find((document) => document['runId'] === runId);
-          return found === undefined ? null : parseTurnLabel(found['label']);
+          return found === undefined
+            ? null
+            : earlierRunLabel(found, parseTurnLabel(found['label']));
         }),
       ];
     });

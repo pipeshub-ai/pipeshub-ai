@@ -188,7 +188,8 @@ def admit(
         return None, "tool_not_offered"
     if not _fits_schema(args, schema):
         return None, "arguments_rejected"
-    if any(rid not in shown_record_ids() for rid in _record_ids(args)):
+    # As the fetch resolves them: an id with spaces around it names the same record or ref.
+    if any(rid.strip() not in shown_record_ids() for rid in _record_ids(args)):
         return None, "record_not_shown"
     if _seen_in(text, messages):
         return None, "text_from_input"

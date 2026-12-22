@@ -24,6 +24,7 @@ from app.services.base_client import (
     ServiceUnavailableError,
 )
 from tests.support.log_capture import assert_not_logged, failure_line
+from tests.support.service_tokens import SecretsConfig
 
 SEED = "seed-7f3a91"  # stands in for a URL or a header value an httpx error can quote
 _RealAsyncClient = httpx.AsyncClient
@@ -434,7 +435,7 @@ async def test_a_dropped_docling_answer_leaves_the_fallback_line_its_level(caplo
     from app.services.docling.client import DoclingClient, DoclingUnavailableError
     from app.utils.error_class import log_failure
 
-    client = DoclingClient(service_url="http://docling.test", timeout=5.0, retry_delay=0.0)
+    client = DoclingClient(config_service=SecretsConfig(), service_url="http://docling.test", timeout=5.0, retry_delay=0.0)
     client._make_client = lambda: _raising_client(httpx.ReadError(f"connection reset {SEED}"))  # type: ignore[method-assign]
     caplog.set_level(logging.DEBUG)
 
@@ -490,6 +491,24 @@ async def test_scoped_client_sends_bearer_with_scope_org_and_expiry() -> None:
     assert time.time() < claims["exp"] <= time.time() + 3600
 
 
+class _NoSecretsConfigService:
+    async def get_config(self, key, **kwargs) -> None:
+        return None
+
+
+@pytest.mark.asyncio
+async def test_a_token_that_cannot_be_minted_is_unavailable_and_sends_nothing() -> None:
+    client = _ConcreteClient(config_service=_NoSecretsConfigService(), service_scope=TokenScopes.DOCUMENT_PARSE)
+    mock_httpx = _recording_httpx(_make_response(200))
+
+    with patch.object(client, "_make_client", return_value=mock_httpx), pytest.raises(ServiceUnavailableError) as raised:
+        await client._post_multipart("/test", files={}, data={}, org_id="org-1")
+
+    assert raised.value.delivered is False
+    assert isinstance(raised.value.__cause__, ValueError)
+    mock_httpx.request.assert_not_awaited()
+
+
 @pytest.mark.asyncio
 async def test_orgless_call_omits_org_claim() -> None:
     client = _ConcreteClient(
@@ -503,6 +522,66 @@ async def test_orgless_call_omits_org_claim() -> None:
     claims = _sent_claims(mock_httpx)
     assert claims["scopes"] == ["document:parse"]
     assert "orgId" not in claims
+
+
+class _ClaimingClient(_ConcreteClient):
+    def _extra_claims(self) -> dict[str, Any]:
+        return {"note": "from-subclass", "scopes": ["other:scope"], "orgId": "other-org", "pcp": {"org": "other-org"}}
+
+
+@pytest.mark.asyncio
+async def test_a_subclass_adds_claims_but_never_replaces_scope_or_org() -> None:
+    assert _ConcreteClient()._extra_claims() == {}
+    client = _ClaimingClient(
+        config_service=_SecretsConfigService(), service_scope=TokenScopes.DOCUMENT_PARSE
+    )
+    mock_httpx = _recording_httpx(_make_response(200))
+
+    with patch.object(client, "_make_client", return_value=mock_httpx):
+        await client._post_json("/test", {}, org_id="org-1")
+
+    claims = _sent_claims(mock_httpx)
+    assert claims["note"] == "from-subclass"
+    assert claims["scopes"] == ["document:parse"]
+    assert claims["orgId"] == "org-1"
+    assert "pcp" not in claims
+
+
+@pytest.mark.asyncio
+async def test_an_orgless_call_keeps_no_org_or_caller_a_subclass_named() -> None:
+    client = _ClaimingClient(
+        config_service=_SecretsConfigService(), service_scope=TokenScopes.DOCUMENT_PARSE
+    )
+    mock_httpx = _recording_httpx(_make_response(200))
+
+    with patch.object(client, "_make_client", return_value=mock_httpx):
+        await client._get_json("/test")
+
+    claims = _sent_claims(mock_httpx)
+    assert claims["note"] == "from-subclass"
+    assert "orgId" not in claims
+    assert "pcp" not in claims
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    ("caller_org", "sent_pcp"),
+    [("org-1", {"org": "org-1", "sub": "caller"}), ("org-2", None)],
+    ids=["caller-of-this-org", "caller-of-another-org"],
+)
+async def test_only_the_client_names_the_caller(caller_org: str, sent_pcp: dict | None) -> None:
+    client = _ClaimingClient(
+        config_service=_SecretsConfigService(), service_scope=TokenScopes.DOCUMENT_PARSE
+    )
+    mock_httpx = _recording_httpx(_make_response(200))
+
+    with (
+        patch("app.services.base_client.encode_pcp", return_value={"org": caller_org, "sub": "caller"}),
+        patch.object(client, "_make_client", return_value=mock_httpx),
+    ):
+        await client._post_json("/test", {}, org_id="org-1")
+
+    assert _sent_claims(mock_httpx).get("pcp") == sent_pcp
 
 
 @pytest.mark.asyncio

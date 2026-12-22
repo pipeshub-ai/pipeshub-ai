@@ -163,6 +163,10 @@ async def resolve_attachments_for_goal(
     _merge_records_into_state(state, attachment_records)
     if own:
         state["resolved_attachment_blocks"] = blocks
+        # The records this turn's own attachments rendered: a citation id they show may name them in a fetch.
+        state[CURRENT_ATTACHMENT_RECORDS_KEY] = {
+            str(record["id"]) for record in attachment_records.values() if isinstance(record, dict) and record.get("id")
+        }
 
     if not blocks:
         return "", []
@@ -405,6 +409,9 @@ def _register_fetch_tool(
 
     if run_scope is not None and getattr(run_scope, "visible_tools", None) is not None:
         run_scope.visible_tools.add(_FETCH_FULL_RECORD_TOOL_NAME)
+
+
+CURRENT_ATTACHMENT_RECORDS_KEY = "current_attachment_record_ids"
 
 
 def _merge_records_into_state(

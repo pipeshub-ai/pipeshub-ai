@@ -128,8 +128,14 @@ def _token_url(store: InMemoryConfigService, url: str) -> None:
 
 
 @pytest.fixture
-async def local_endpoint(store: InMemoryConfigService) -> AsyncIterator[Callable[[Callable[[], web.Response]], None]]:
-    """Serves the token URL from a local aiohttp server answering ``answer()`` (a Response is sent once: one per request)."""
+async def local_endpoint(
+    store: InMemoryConfigService, monkeypatch: pytest.MonkeyPatch,
+) -> AsyncIterator[Callable[[Callable[[], web.Response]], None]]:
+    """Serves the token URL from a local aiohttp server answering ``answer()`` (a Response is sent once: one per request).
+
+    The server is plain http, which the destination check refuses before any exchange (the refusal is
+    TOKEN_URLS_REFUSED below), so the check is skipped for it, as the SSRF guard is for its loopback address."""
+    monkeypatch.setattr(routes, "pin_oauth_urls", lambda *_: None)
     runners: list[web.AppRunner] = []
 
     async def serve(answer: Callable[[], web.Response]) -> None:
@@ -158,12 +164,6 @@ def _refusing(status: int, body: str, *, raises: Callable[[], BaseException] | N
     return arrange
 
 
-def _saved_url(url: str) -> Callable[..., Any]:
-    async def arrange(_monkeypatch: pytest.MonkeyPatch, store: InMemoryConfigService, _serve: Any) -> None:  # noqa: ANN401
-        _token_url(store, url)
-    return arrange
-
-
 def _answering(answer: Callable[[], web.Response]) -> Callable[..., Any]:
     async def arrange(_monkeypatch: pytest.MonkeyPatch, _store: InMemoryConfigService, serve: Any) -> None:  # noqa: ANN401
         await serve(answer)
@@ -182,8 +182,6 @@ def _json_answer(body: dict[str, Any]) -> Callable[[], Any]:
 # (arrange, error_class, level). The classes are the refresh's for the same answer (credential_refresh_log), except a
 # refused code, which only a code exchange can get.
 EXCHANGE_FAILURES = {
-    "schemeless-token-url": (lambda: _saved_url(f"idp.example/token?{QUERY}"), "misconfigured", logging.ERROR),
-    "ftp-token-url": (lambda: _saved_url(f"ftp://idp.example/token?{QUERY}"), "misconfigured", logging.ERROR),
     "400-invalid-grant": (lambda: _refusing(400, json.dumps({"error": "invalid_grant", "error_description": BODY})),
                           "auth_expired", logging.WARNING),
     "401-invalid-client": (lambda: _refusing(401, json.dumps({"error": "invalid_client", "error_description": BODY})),
@@ -206,7 +204,7 @@ EXCHANGE_FAILURES = {
     "200-no-access-token": (_json_answer({"token_type": "bearer", "error_description": BODY}),
                             "misconfigured", logging.ERROR),
 }
-# The 2xx answers and token URLs a refresh can also get (test_credential_refresh_log.py), not a refused code.
+# The 2xx answers a refresh can also get (test_credential_refresh_log.py), not a refused code.
 REFRESH_ANSWERS = [case for case, (_, cls, _) in EXCHANGE_FAILURES.items()
                    if (cls == "misconfigured" and not case.startswith("401")) or case == "200-slack-ratelimited"]
 
@@ -608,8 +606,23 @@ def _no_token(_store: InMemoryConfigService, monkeypatch: pytest.MonkeyPatch) ->
     monkeypatch.setattr(oauth_service.OAuthProvider, "handle_callback", AsyncMock(return_value=None))
 
 
+def _saved_token_url(url: str) -> Callable[[InMemoryConfigService, pytest.MonkeyPatch], None]:
+    def arrange(store: InMemoryConfigService, _monkeypatch: pytest.MonkeyPatch) -> None:
+        _token_url(store, url)
+    return arrange
+
+
+# A saved token URL that is not https is refused before the exchange: the client secret is never sent to it.
+TOKEN_URLS_REFUSED = {
+    "schemeless-token-url": f"idp.example/token?{QUERY}",
+    "ftp-token-url": f"ftp://idp.example/token?{QUERY}",
+    "http-token-url": f"http://idp.example/token?{QUERY}",
+}
+
 # (arrange, the body's error, error_class, level): answered 200 after the bind, so a failure line that names the connector
 BOUND_FAILURES = {
+    **{case: (_saved_token_url(url), "oauth_config_fetch_error", "misconfigured", logging.ERROR)
+       for case, url in TOKEN_URLS_REFUSED.items()},
     "config-not-found": (_no_oauth_config, "config_not_found", "misconfigured", logging.ERROR),
     "oauth-config-fetch-error": (_flow_config_refused, "oauth_config_fetch_error", "misconfigured", logging.ERROR),
     "no-oauth-client": (_no_oauth_client, "oauth_config_fetch_error", "misconfigured", logging.ERROR),
@@ -628,7 +641,7 @@ async def test_a_failure_answered_after_the_checks_is_a_failure_line_naming_the_
     body = await _callback(client, code="auth-code", state=_state())
 
     assert (body["success"], body["error"]) == (False, error)
-    fields = failure_line(caplog.records, EVENT, cls, level)
+    fields = failure_line(caplog.records, EVENT, cls, level, QUERY)
     assert (fields["status"], fields["reason"], fields["connector_id"]) == (200, error, CONNECTOR_ID)
     assert "has_refresh_token" not in fields
     assert [r for r in caplog.records if r.name == ROUTE_LOGGER and r.levelno >= logging.WARNING] == []  # no line of its own

@@ -11,6 +11,7 @@ from fastapi import APIRouter, Depends, HTTPException, Request
 from fastapi.responses import JSONResponse
 from pydantic import BaseModel, Field, field_validator
 
+from app import platform_events
 from app.agents.actions.knowledge_graph.ops.outside_dates import (
     OUTSIDE_DATES_SEARCH_LIMIT,
     outside_dates_payload,
@@ -19,7 +20,10 @@ from app.agents.actions.knowledge_graph.ops.outside_dates import (
     shown_ids,
     wants_outside_dates,
 )
-from app.agents.actions.knowledge_graph.ops.time_range import parse_time_range
+from app.agents.actions.knowledge_graph.ops.time_range import (
+    parse_time_range,
+    with_request_field_names,
+)
 from app.agents.actions.knowledge_graph.ops.timeline import (
     PERIOD_SEARCH_LIMIT,
     auto_timeline_field,
@@ -44,6 +48,7 @@ from app.exceptions.fastapi_responses import Status
 from app.models.blocks import BlockSubType, BlockType
 from app.modules.artifacts.reader import record_artifact_reader
 from app.modules.demo_data.chat import demo_exclusions_for_run
+from app.modules.retrieval.allowed_scope import is_record_level
 from app.modules.retrieval.entity_permissions import (
     SEARCH_DEADLINE_SECONDS as ENTITY_SEARCH_DEADLINE_SECONDS,
 )
@@ -53,8 +58,12 @@ from app.modules.retrieval.filter_schema import (
     TAXONOMY_FILTER_KEYS,
     validate_request_filters,
 )
-from app.modules.retrieval.retrieval_service import RetrievalService
+from app.modules.retrieval.retrieval_service import (
+    SEARCH_TIMED_OUT_MESSAGE,
+    RetrievalService,
+)
 from app.modules.retrieval.selection_scope import (
+    has_selection,
     limits_rows,
     resolve_request_scopes,
     resolve_user_key,
@@ -70,11 +79,11 @@ from app.services.graph_db.interface.graph_db_provider import (
 from app.services.model_identity.boundary import principal_from_request_user
 from app.services.model_identity.runtime import call_scope
 from app.services.model_identity.workload import Workload
-from app.telemetry.event_buffer import record_event
-from app.telemetry.identity import domain_from_email
-from app.utils.error_class import log_failure
+from app.utils.email_domain import domain_from_email
+from app.utils.error_class import classify_error, log_failure
 from app.utils.opik import get_llm_invoke_config
 from app.utils.query_transform import setup_query_transformation
+from app.utils.request_context import current_request_id
 from app.utils.request_deadline import deadline_after, search_deadline_seconds
 from app.utils.stage_timer import StageTimer, collect_spans, format_spans
 from app.utils.user_errors import provider_error_code
@@ -183,29 +192,6 @@ class RetrieveQuery(BaseModel):
         return query
 
 
-# The parser names the assistant tool's parameters; this route receives the
-# camelCase fields of the request body.
-_REQUEST_FIELD_NAMES = {
-    "created_after": "createdAfter",
-    "created_before": "createdBefore",
-    "modified_after": "modifiedAfter",
-    "modified_before": "modifiedBefore",
-}
-_LABEL = "|".join(_REQUEST_FIELD_NAMES)
-# Only the parser's labels: the one that opens the message, and the second
-# bound of "x must be on or before y". A rejected value quoted later in the
-# message is left as the caller sent it.
-_LEADING_LABEL = re.compile(rf"^({_LABEL})\b")
-_RANGE_LABEL = re.compile(rf"^(\w+ must be on or before )({_LABEL})( — )")
-
-
-def _with_request_field_names(message: str) -> str:
-    message = _LEADING_LABEL.sub(lambda m: _REQUEST_FIELD_NAMES[m.group(1)], message)
-    return _RANGE_LABEL.sub(
-        lambda m: m.group(1) + _REQUEST_FIELD_NAMES[m.group(2)] + m.group(3), message
-    )
-
-
 # The request fields that bound a timeline's span, and the time-range keys
 # they parse to, by the date the timeline places records by.
 _TIMELINE_SPAN = {
@@ -229,7 +215,7 @@ def _search_time_range(body: "SearchQuery | RetrieveQuery") -> dict[str, int] | 
     )
     if error is not None:
         message = json.loads(error).get("message", "Invalid date filter.")
-        raise HTTPException(status_code=400, detail=_with_request_field_names(message))
+        raise HTTPException(status_code=400, detail=with_request_field_names(message))
     return time_range
 
 
@@ -480,10 +466,7 @@ async def _timeline_search(
 # fixed sentence: Node passes a 503's message on only when it is listed word for
 # word in READER_WRITTEN_MESSAGES (backend/nodejs/apps/src/libs/errors/
 # reader-friendly.ts), so the deadline itself is logged, not said.
-SEARCH_TIMED_OUT_MESSAGE = (
-    "This search took too long, so it was stopped and no results are shown. "
-    "Try again, or narrow it with filters or a shorter date range."
-)
+# (``SEARCH_TIMED_OUT_MESSAGE`` lives in retrieval_service: a search under people that runs out of time says it too.)
 
 
 def _timed_out_response(seconds: float) -> dict[str, Any]:
@@ -580,6 +563,11 @@ async def _unindexed_matches(
         if store is None:
             return []
         source_ids = [*(filter_groups.get("apps") or []), *(filter_groups.get("kb") or [])]
+        strict = bool(filter_groups.get(STRICT_SCOPE_FILTER_KEY))
+        if strict and not source_ids and not has_selection(filter_groups):
+            # A strict search that picks nothing (a project left with no source) reaches nothing:
+            # a connected app's limit only bounds a pick, it never stands in for one.
+            return []
         if limits_rows(filter_groups):
             # Apps a selection or limit reaches only through folders or records
             # are not in ``apps``; without them a strict scope reaches nothing.
@@ -593,7 +581,7 @@ async def _unindexed_matches(
             org_id=org_id,
             user_id=user_id,
             source_ids=source_ids,
-            strict=bool(filter_groups.get(STRICT_SCOPE_FILTER_KEY)),
+            strict=strict,
             exclude_app_ids=await demo_exclusions_for_run(graph_provider, container.config_service(), user, logger),
             filters=filter_groups,
         )
@@ -643,6 +631,28 @@ async def _model_rewrite_allowed(config_service: ConfigurationService) -> bool:
         _logger.warning("search.rewrite_skipped", extra={"reason": "ai_mode_unavailable"})
         return False
     return profile.side_call("rewrite") and profile.side_call("expansion")
+def _announce_search_end(
+    user: dict[str, Any], search_type: str, started: float, *,
+    status_code: int = 200, count: int = 0, exc: BaseException | None = None,
+) -> None:
+    """Announce how a search or retrieval ended. A 404 is a search that found nothing, not a failure."""
+    if not platform_events.has_listeners("search.completed"):
+        return
+    failed = exc is not None or (status_code >= 400 and status_code != 404)
+    platform_events.emit(
+        "search.completed",
+        org_id=ctx.org_id if (ctx := peek()) is not None else None,
+        user_id=user.get("userId"),
+        email_domain=domain_from_email(user.get("email")),
+        search_type=search_type,
+        outcome="failure" if failed else "success",
+        duration_seconds=time.monotonic() - started,
+        # A 500 the search answered is its own failure; the status table would call it an upstream one.
+        error_class=(classify_error(exc) if exc is not None else "internal" if status_code == 500
+                     else classify_error(status_code)) if failed else None,
+        count=0 if failed else count,
+        request_id=current_request_id(),
+    )
 
 
 # Node's POST /search accepts semantic:read or semantic:write.
@@ -655,6 +665,7 @@ async def search(
     graph_provider: IGraphDBProvider = Depends(get_graph_provider),
 )-> JSONResponse :
     """Perform semantic search across documents"""
+    started = time.monotonic()
     container = request.app.container
     logger = container.logger()
     time_range = _search_time_range(body)
@@ -696,9 +707,9 @@ async def search(
                         **_code_scope_kwargs(body),
                     )
 
-                # Names are not matched by date or entity filters, so a search with
-                # either would list records outside it. Runs beside the content search.
-                if span is None and not time_range and not any(
+                # Names are not matched by date, entity, people or type filters, so a search
+                # with any of them would list records outside it. Runs beside the content search.
+                if span is None and not time_range and not is_record_level(filter_groups) and not any(
                     filter_groups.get(key) for key in (ENTITY_FILTERS_KEY, *TAXONOMY_FILTER_KEYS)
                 ):
                     by_name_task = spawn_in_request(
@@ -718,7 +729,10 @@ async def search(
                 if span is None:
                     # A timeline's ``limit`` is per period, so only a ranked search is cut.
                     results = _apply_result_limit(results, limit, body.query)
-                if by_name_task is not None and (matches := await by_name_task):
+                if by_name_task is not None and results.get("status_code") not in (200, 404):
+                    # An error (a filter too broad, an outage) lists no titles: the lookup stops here.
+                    by_name_task.cancel()
+                elif by_name_task is not None and (matches := await by_name_task):
                     results = _with_unindexed_matches(results, matches)
                 await hide_record_parents_outside_connection(
                     request, graph_provider, request.state.user.get("orgId"), request.state.user.get("userId"), results,
@@ -740,23 +754,30 @@ async def search(
                 logger.info(f"Custom status code: {custom_status_code}")
 
                 _su_email = request.state.user.get("email")
-                record_event("search_performed", {
-                    "orgId": request.state.user.get("orgId"),
-                    "userId": request.state.user.get("userId"),
-                    "email": _su_email,
-                    "domain": domain_from_email(_su_email),
-                    "status_code": custom_status_code,
-                    "num_queries": len(queries),
-                    "search_type": "timeline" if timeline else "search",
-                })
+                platform_events.emit(
+                    "search.performed",
+                    org_id=request.state.user.get("orgId"),
+                    user_id=request.state.user.get("userId"),
+                    user_email=_su_email,
+                    email_domain=domain_from_email(_su_email),
+                    status_code=custom_status_code,
+                    query_count=len(queries),
+                    search_type="timeline" if timeline else "search",
+                )
+                _announce_search_end(
+                    request.state.user, "timeline" if timeline else "search", started,
+                    status_code=custom_status_code, count=len(results.get("searchResults") or []),
+                )
 
                 return JSONResponse(
                     status_code=custom_status_code, content=results, headers=_failed_search_headers(results),
                 )
 
-    except HTTPException:
+    except (HTTPException, asyncio.CancelledError) as e:
+        _announce_search_end(request.state.user, "timeline" if timeline else "search", started, exc=e)
         raise
     except TimeoutError as e:
+        _announce_search_end(request.state.user, "timeline" if timeline else "search", started, exc=e)
         if deadline is None or not guard.expired():
             # Not this route's deadline: a step's own timeout that got out.
             logger.error("Search failed: %s", e, exc_info=True)
@@ -766,6 +787,7 @@ async def search(
         logger.warning("Search stopped at its %gs deadline", deadline)
         return JSONResponse(status_code=503, content=_timed_out_response(deadline))
     except Exception as e:
+        _announce_search_end(request.state.user, "timeline" if timeline else "search", started, exc=e)
         logger.error("Search failed: %s", e, exc_info=True)
         raise HTTPException(status_code=500, detail=action_failed("run this search")) from e
     finally:
@@ -1023,6 +1045,11 @@ FILTERS_MATCH_NOTHING_MESSAGE = (
 )
 
 
+def _incomplete(results: dict) -> bool:
+    """A retrieve answer is partial when a search source did not run or a filter's narrowing read stopped early (it then matched only part of the filter)."""
+    return bool(results.get("searchIncomplete") or results.get("narrowingIncomplete"))
+
+
 def _has_filters(filters: dict[str, Any] | None) -> bool:
     return any(bool(values) for values in (filters or {}).values())
 
@@ -1037,6 +1064,7 @@ async def retrieve(
 ) -> JSONResponse:
     """Permission-filtered chunks with citations. Unlike /search, nothing is
     stored: no search history and no citation documents."""
+    started = time.monotonic()
     container = request.app.container
     logger = container.logger()
     time_range = _search_time_range(body)
@@ -1089,13 +1117,14 @@ async def retrieve(
                     rewrite="on" if body.rewriteQuery else "off", queries=len(queries),
                 )
                 status_code = results.get("status_code", 500)
-                record_event("retrieve_performed", {
-                    "orgId": user.get("orgId"),
-                    "userId": user.get("userId"),
-                    "domain": domain_from_email(user.get("email")),
-                    "status_code": status_code,
-                    "num_queries": len(queries),
-                })
+                platform_events.emit(
+                    "retrieval.performed",
+                    org_id=user.get("orgId"),
+                    user_id=user.get("userId"),
+                    email_domain=domain_from_email(user.get("email")),
+                    status_code=status_code,
+                    query_count=len(queries),
+                )
                 if not results.get("searchResults"):
                     # Nothing matched, nothing accessible, nothing indexed yet: still an
                     # answer. A failure (index or permission check down, bad filter) is not.
@@ -1106,23 +1135,29 @@ async def retrieve(
                             and _has_filters(body.filters)
                         ):
                             message = FILTERS_MATCH_NOTHING_MESSAGE
+                        _announce_search_end(user, "retrieve", started)
                         return JSONResponse(status_code=200, content={
                             "chunks": [],
-                            # A source that did not run makes "nothing found" unreliable.
-                            "incomplete": bool(results.get("searchIncomplete")),
+                            # A source that did not run, or a filter read that was cut short, makes "nothing found" unreliable.
+                            "incomplete": _incomplete(results),
                             "message": message,
                         })
+                    _announce_search_end(user, "retrieve", started, status_code=status_code)
                     return JSONResponse(
                         status_code=status_code, content={"message": results.get("message")},
                         headers=_failed_search_headers(results),
                     )
+                chunks = _retrieve_chunks(results, body.maxChunksPerRecord)[: body.limit]
+                _announce_search_end(user, "retrieve", started, count=len(chunks))
                 return JSONResponse(status_code=200, content={
-                    "chunks": _retrieve_chunks(results, body.maxChunksPerRecord)[: body.limit],
-                    "incomplete": bool(results.get("searchIncomplete")),
+                    "chunks": chunks,
+                    "incomplete": _incomplete(results),
                 })
-    except HTTPException:
+    except (HTTPException, asyncio.CancelledError) as e:
+        _announce_search_end(user, "retrieve", started, exc=e)
         raise
     except TimeoutError as e:
+        _announce_search_end(user, "retrieve", started, exc=e)
         if deadline is None or not guard.expired():
             # Not this route's deadline: a step's own timeout that got out.
             logger.error("Retrieve failed: %s", e, exc_info=True)
@@ -1132,5 +1167,6 @@ async def retrieve(
         logger.warning("Retrieve stopped at its %gs deadline", deadline)
         return JSONResponse(status_code=503, content={"message": SEARCH_TIMED_OUT_MESSAGE})
     except Exception as e:
+        _announce_search_end(user, "retrieve", started, exc=e)
         logger.error("Retrieve failed: %s", e, exc_info=True)
         raise HTTPException(status_code=500, detail=action_failed("retrieve passages")) from e

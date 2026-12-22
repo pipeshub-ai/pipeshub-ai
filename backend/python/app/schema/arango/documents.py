@@ -230,7 +230,21 @@ app_schema = {
             # app.services.messaging.kafka.handlers.entity: rewritten while a user-link pass runs, left to go stale after it.
             "userLinkStartedAtTimestamp": {"type": ["number", "null"]},
             "lastSyncOutcome": {"type": ["string", "null"]},
+            # The boot resume licence whose start event began the last run: a second delivery of the same event finds its own token
+            # here (app.connectors.core.sync.resume_claim.begin_licence) and is dropped.
+            "bootResumeToken": {"type": ["string", "null"]},
+            # Which clock lastSyncStartedAtTimestamp is on ("pod": written before the process knew the claim store's clock; "store"), and the
+            # same start on the store's clock once known, and the start it was made for (app.connectors.core.sync.resume_claim).
+            "syncStartClock": {"type": ["string", "null"]},
+            "syncStartedAtStore": {"type": ["number", "null"]},
+            "syncStartedAtStoreFor": {"type": ["number", "null"]},
+            # Which clock the running row's heartbeat (updatedAtTimestamp) is on, and a reader's note of a pod-clock heartbeat and the store's time then
+            # (app.connectors.core.sync.resume_claim).
+            "syncHeartbeatClock": {"type": ["string", "null"]},
+            "syncHeartbeatSeen": {"type": ["number", "null"]},
+            "syncHeartbeatSeenAt": {"type": ["number", "null"]},
             "lastSyncSummary": {"type": ["string", "null"]},
+            "failedSyncsInARow": {"type": ["number", "null"]},
             # What the connector's admin has to do (JSON text, see ActionItem); null when nothing.
             "actionItems": {"type": ["string", "null"]},
             "queuedAtTimestamp": {"type": ["number", "null"]},
@@ -366,9 +380,9 @@ app_schema = {
     "message": "Document does not match the app schema.",
 }
 
-# Raised by one with every change to ``app_schema``; applied as ``RECORD_SCHEMA_GENERATION`` is (see below).
+# Raised by one with every change to ``app_schema`` (8: bootResumeToken; 9: syncStartClock, syncStartedAtStore (the round-14 rule); 10: + syncStartedAtStoreFor, syncHeartbeatClock, syncHeartbeatSeen, syncHeartbeatSeenAt; 11: + failedSyncsInARow); applied as ``RECORD_SCHEMA_GENERATION`` is (see below).
 # tests/unit/schema/test_record_schema_generation.py pins a hash of the rule to this number.
-APP_SCHEMA_GENERATION = 7
+APP_SCHEMA_GENERATION = 11
 app_schema["rule"]["$comment"] = f"pipeshub-app-schema gen={APP_SCHEMA_GENERATION}"
 
 # Record schema for ArangoDB
@@ -449,6 +463,10 @@ record_schema = {
             # The hex md5 of the bytes that were last fully indexed (internal; never returned by the API). Written only
             # when an index completes from those bytes, so unlike md5Checksum a connector sync never overwrites it.
             "indexedMd5": {"type": ["string", "null"]},
+            # A scanned PDF's layered copy kept for viewing (app/modules/ocr/viewing.py; internal; never returned by the API):
+            # its storage document and the content revision it was made from. Written only where the OCR text layer runs.
+            "ocrLayerDocumentId": {"type": ["string", "null"]},
+            "ocrLayerRev": {"type": ["string", "null"]},
             # The taxonomy entities a record linked to, kept (internal; never returned by the API) only while taking its
             # index back is unfinished, so a retry can still clean up the entity points that nothing else reaches.
             "pendingTaxonomyRefs": {"type": ["array", "null"], "items": {"type": "object"}},
@@ -587,6 +605,8 @@ record_schema = {
             # The virtual record the record is indexing a replacement copy into; it keeps serving `virtualRecordId` until the
             # copy commits, and the field is removed (never null) by the commit and by every other end of the run.
             "pendingVirtualRecordId": {"type": ["string", "null"]},
+            # The externalRevisionId the indexed copy was built from, read before its download; an update at that revision is skipped.
+            "indexedRevisionId": {"type": ["string", "null"]},
             "embedVrid": {"type": ["string", "null"]},
             "embedRev": {"type": ["string", "null"]},
             "embedKey": {"type": ["string", "null"]},
@@ -617,7 +637,7 @@ record_schema = {
 # Raised by one with every change to ``record_schema``. A process applies its own schema only while the live
 # collection's generation is lower, so an older image cannot narrow a newer one without being re-widened.
 # tests/unit/schema/test_record_schema_generation.py pins a hash of the rule to this number.
-RECORD_SCHEMA_GENERATION = 16
+RECORD_SCHEMA_GENERATION = 18
 record_schema["rule"]["$comment"] = f"pipeshub-record-schema gen={RECORD_SCHEMA_GENERATION}"
 
 
@@ -663,6 +683,9 @@ stage_state_schema = {
             "workerId": {"type": ["string", "null"]},
             "reason": {"type": ["string", "null"]},
             "output": {"type": ["string", "null"]},
+            # What a paused run already had when the pause budget could not keep it, and the fingerprint it is valid for.
+            "pausedOutput": {"type": ["string", "null"]},
+            "pausedFingerprint": {"type": ["string", "null"]},
             # The stage ended STALE: its revision moved on, so followers redrive it.
             "superseded": {"type": ["boolean", "null"]},
             # Followers still owe the copies of this terminal state; progress of that chain.
@@ -1023,6 +1046,8 @@ code_file_record_schema={
             # type_definition | generated -- see parsers/code_parser/file_role.py
             "fileRole": {"type": ["string", "null"]},
             "commitSha": {"type": ["string", "null"]},
+            # Set by a connector that found the file over its download limit without reading it; every write replaces it.
+            "sourceOverSizeLimit": {"type": ["boolean", "null"]},
             # The record's connector and record group, copied from it, so a path is looked up within one repo.
             "connectorId": {"type": ["string", "null"]},
             "recordGroupId": {"type": ["string", "null"]},
@@ -1076,6 +1101,8 @@ block_schema = {
             "referencedNames": {"type": ["array", "null"], "items": {"type": "string"}},
             # `specifier:name` of the library calls the block makes, rewritten by each edge build.
             "externalRefs": {"type": ["array", "null"], "items": {"type": "string"}},
+            # the build generation that wrote externalRefs: a build writes the list only over an equal or older one
+            "externalRefsGeneration": {"type": ["number", "null"]},
             "createdAtTimestamp": {"type": ["number", "null"]},
             "updatedAtTimestamp": {"type": ["number", "null"]},
         },
@@ -2058,6 +2085,8 @@ agent_skills_schema = {
             "resourceSizes": {"type": "array", "items": {"type": "number"}},
             "resourceSha256": {"type": "array", "items": {"type": "string"}},
             "resourceContentTypes": {"type": "array", "items": {"type": "string"}},
+            # A warning per file ("" for none), index-aligned with `resourcePaths`; absent on older documents.
+            "resourceWarnings": {"type": "array", "items": {"type": "string"}},
             # Inline file contents of documents written before blob storage; emptied on their next write.
             "resourceContents": {"type": "array", "items": {"type": "string"}, "default": []},
             # Legacy nested {path: content} map from before the parallel-array
@@ -2081,9 +2110,13 @@ agent_skills_schema = {
             "invocationUser": {"type": "boolean"},
             "invocationModel": {"type": "boolean"},
             "commandArguments": {"type": ["string", "null"]},
-            # Sharing (SLASH1 S4): absent is personal; `teamId` names the team of a team skill.
+            # Sharing (SLASH1 S4): absent is personal; `teamId` names the team of a team skill. Written before shares
+            # had roles; a skill with `shares` holds "personal" here.
             "scope": {"type": "string", "enum": ["personal", "team", "org"]},
             "teamId": {"type": ["string", "null"]},
+            # Who it is shared with: `user:<user key>:<role>`, `team:<team key>:<role>` or `org::<role>`, role
+            # `editor` or `viewer` (`graph_store.SkillShare`).
+            "shares": {"type": "array", "items": {"type": "string"}},
             # The author was erased and the skill passed to the org (`createdBy` is then null).
             "authorFormer": {"type": "boolean"},
             # The conversations whose runs wrote its content (FOLLOWUPS1-1): erasing one erases the skill.
@@ -2094,6 +2127,9 @@ agent_skills_schema = {
             "changeNote": {"type": ["string", "null"]},
             "createdBy": {"type": ["string", "null"]},
             "updatedBy": {"type": ["string", "null"]},
+            # Who approved a learned skill's proposal and when (the store stamps them on that create).
+            "approvedBy": {"type": "string"},
+            "approvedAtTimestamp": {"type": "number"},
             # Random id drawn when the skill is created; its revisions carry it, so a
             # name created again never inherits the previous skill's history.
             "generation": {"type": "string"},
@@ -2153,6 +2189,8 @@ agent_skill_versions_schema = {
             "resourceSizes": {"type": "array", "items": {"type": "number"}},
             "resourceSha256": {"type": "array", "items": {"type": "string"}},
             "resourceContentTypes": {"type": "array", "items": {"type": "string"}},
+            # A warning per file ("" for none), index-aligned with `resourcePaths`; absent on older documents.
+            "resourceWarnings": {"type": "array", "items": {"type": "string"}},
             # Inline file contents of documents written before blob storage; emptied on their next write.
             "resourceContents": {"type": "array", "items": {"type": "string"}, "default": []},
             "resources": {"type": "object"},
@@ -2162,6 +2200,7 @@ agent_skill_versions_schema = {
             # The revised skill's author and scope as archived, so an erased author's revisions are found after a delete.
             "createdBy": {"type": ["string", "null"]},
             "scope": {"type": "string"},
+            "shares": {"type": "array", "items": {"type": "string"}},
             # The archived state's own updatedAtTimestamp: a version superseded in more than one state (a resource
             # write keeps the version) has a row per state, and readers take the latest.
             "stateUpdatedAtTimestamp": {"type": "number"},
@@ -2178,7 +2217,7 @@ agent_skill_versions_schema = {
 
 # Raised by one with every change to ``agent_skills_schema`` or ``agent_skill_versions_schema``; applied as
 # ``RECORD_SCHEMA_GENERATION`` is, so an older start that put its schema back is repaired by a newer process's poll.
-AGENT_SKILLS_SCHEMA_GENERATION = 2
+AGENT_SKILLS_SCHEMA_GENERATION = 4
 agent_skills_schema["rule"]["$comment"] = f"pipeshub-agent-skills-schema gen={AGENT_SKILLS_SCHEMA_GENERATION}"
 agent_skill_versions_schema["rule"]["$comment"] = (
     f"pipeshub-agent-skill-versions-schema gen={AGENT_SKILLS_SCHEMA_GENERATION}"

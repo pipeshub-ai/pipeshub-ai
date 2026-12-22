@@ -1,22 +1,12 @@
 """Restore from the trash against a real Neo4j and a real ArangoDB.
 
-Drives the production code: ``KnowledgeBaseService.restore_record`` over a real
-provider, with the KB's ``DataSourceEntitiesProcessor`` on a real
-``GraphDataStore`` and ``ENABLE_SOFT_DELETE`` on. A collection holds a folder
-"Docs" with two files (one with an attachment), and two files at its root.
+Drives the production code: the ``DataSourceEntitiesProcessor`` and the graph's
+``restore_records`` on a real ``GraphDataStore`` with ``ENABLE_SOFT_DELETE`` on.
+Deleting from a collection is permanent, so a collection has no restore of its
+own; its records are only the fixture the trash machinery runs on here.
 
-- A folder delete restored by the folder's id, or by any id in its batch, brings
-  back the whole subtree: every delete field cleared, visible again in the
-  collection and folder listings and the live-only reads, its files queued
-  for indexing again and the folder not.
-- A file whose folder went to the trash after it waits for the folder, also
-  when the folder goes to the trash after the restore looked: the write checks
-  again. ``restore_records`` checks the parent only when asked, as the KB
-  restore does; the connector's restore does not.
-- A file whose name a new upload has taken comes back as "name (restored)",
-  in the graph and in its type doc.
-- A record that gave its external id up gets it back when it is free, and is
-  refused, unchanged, while a live record holds it.
+- ``restore_records`` checks the parent only when asked; the connector's restore
+  does not.
 - A sync that sees again an item the connector deleted restores it, and ends
   on the indexing status it always did. The restore's own write puts it in
   line for indexing. A failure inside the write rolls the restore back; one
@@ -27,9 +17,6 @@ provider, with the KB's ``DataSourceEntitiesProcessor`` on a real
   when the graph refuses one of the writes.
 - Taking an external id back from another record in the trash happens in the
   same write as the restore, so a refused restore leaves that record holding it.
-- A collection file whose re-index is lost after its restore committed is
-  queued again by a retried restore, or by the stranded sweep if nobody retries,
-  once.
 
 Arango enforces the records schema strictly, so its run also proves restore
 writes only declared fields.
@@ -49,7 +36,7 @@ import os
 import uuid
 from dataclasses import dataclass, field
 from typing import TYPE_CHECKING
-from unittest.mock import AsyncMock, MagicMock
+from unittest.mock import AsyncMock
 
 import pytest
 
@@ -69,19 +56,13 @@ from app.connectors.core.base.data_processor.data_source_entities_processor impo
     DataSourceEntitiesProcessor,
 )
 from app.connectors.core.base.data_store.graph_data_store import GraphDataStore
-from app.connectors.sources.localKB.handlers import kb_service as kb_service_module
-from app.connectors.sources.localKB.handlers.kb_service import KnowledgeBaseService
 from app.models.entities import FileRecord, RecordType
 from app.services.graph_db.common.record_visibility import RecordVisibility
 from app.services.graph_db.common.utils import (
-    TRASH_STATE_FIELDS,
     TRASHED_EXTERNAL_ID_PREFIX,
 )
-from app.services.graph_db.neo4j import neo4j_provider as neo4j_provider_module
 from app.services.graph_db.neo4j.neo4j_provider import Neo4jProvider
 from app.utils.time_conversion import get_epoch_timestamp_in_ms
-from tests.integration.kb_org import bound_to_org
-from tests.integration.test_record_visibility_e2e import _ids_anywhere
 from tests.integration.test_soft_delete_e2e import (
     _connect_arango,
     _connect_neo4j,
@@ -106,7 +87,6 @@ FOLDER_FILES = ("file_a", "file_b", "attachment")
 class _World:
     graph: IGraphDBProvider
     processor: DataSourceEntitiesProcessor
-    service: KnowledgeBaseService
     producer: _Producer
     org_id: str
     user_id: str
@@ -127,9 +107,6 @@ class _World:
             delete_source=DeleteSource.USER, deleted_by_user_id=self.user_key,
         )
         assert result["success"] is True and result["softDeleted"] is True, result
-
-    async def restore(self, name: str) -> dict:
-        return await self.service.restore_record(self.ids[name], self.user_id, self.org_id)
 
     def reindexed(self) -> set[str]:
         return {e["payload"]["recordId"] for e in self.producer.of_type(EventTypes.REINDEX_RECORD.value)}
@@ -257,136 +234,18 @@ async def world(request: pytest.FixtureRequest, monkeypatch: pytest.MonkeyPatch)
         monkeypatch.setattr(processor, "_get_storage_cleanup", lambda: None)
         monkeypatch.setattr(processor_module, "is_soft_delete_enabled", AsyncMock(return_value=True))
         monkeypatch.setattr(processor_module, "notify_kb_records_changed", AsyncMock())
-        monkeypatch.setattr(kb_service_module, "is_soft_delete_enabled", AsyncMock(return_value=True))
-        service = KnowledgeBaseService(
-            logger, graph, AsyncMock(), processor_for_kb=AsyncMock(return_value=processor),
-            config_service=MagicMock(),
-        )
         w = _World(
-            graph=graph, processor=processor, service=service, producer=producer,
+            graph=graph, processor=processor, producer=producer,
             org_id=f"org-rst-{suffix}", user_id=f"user-rst-{suffix}", user_key=f"ukey-rst-{suffix}",
             kb_id=f"kb-rst-{suffix}", drive_id=f"drive-rst-{suffix}",
         )
         processor.org_id = w.org_id
-        bound_to_org(service, w.org_id)
         cleanup.push_async_callback(_remove, graph, w)
         await _seed(w)
         yield w
 
 
 # ---------------------------------------------------------------------------
-
-
-@pytest.mark.parametrize("by", ["folder", "file_a"], ids=["by-folder", "by-a-file-inside"])
-async def test_a_folder_comes_back_whole_and_is_visible_again(world: _World, by: str) -> None:
-    subtree = ("folder", *FOLDER_FILES)
-    await world.trash("folder")
-    assert await world.live(subtree) == set()
-    world.producer.events.clear()
-
-    result = await world.restore(by)
-
-    assert result["success"] is True, result
-    assert {r["recordId"] for r in result["restoredRecords"]} == {world.ids[n] for n in subtree}
-    assert await world.live(subtree) == set(subtree)
-    for name in subtree:
-        doc = await world.stored(name)
-        assert {k: doc.get(k) for k in TRASH_STATE_FIELDS} == dict.fromkeys(TRASH_STATE_FIELDS), name
-
-    ids = [world.ids[n] for n in subtree]
-    assert {r.get("_key") or r.get("id") for r in await world.graph.get_records_by_record_ids(ids, world.org_id)} == set(ids)
-    root = _ids_anywhere(await world.graph.get_kb_children(world.kb_id, 0, 100))
-    assert world.ids["folder"] in root
-    inside = _ids_anywhere(await world.graph.get_folder_children(world.kb_id, world.ids["folder"], 0, 100))
-    assert {world.ids["file_a"], world.ids["file_b"]} <= inside
-
-    # Their vectors went with the delete: the files are indexed again, the folder is not.
-    assert world.reindexed() == {world.ids[n] for n in FOLDER_FILES}
-    for name in FOLDER_FILES:
-        assert (await world.stored(name))["indexingStatus"] == ProgressStatus.QUEUED.value, name
-    assert (await world.stored("folder"))["indexingStatus"] == ProgressStatus.COMPLETED.value
-
-    again = await world.restore(by)
-    assert again["success"] is True and again["restoredRecords"] == []
-
-
-async def test_a_file_whose_folder_was_trashed_after_it_waits_for_the_folder(world: _World) -> None:
-    await world.trash("file_a")
-    await world.trash("folder")
-    assert (await world.stored("file_a"))["deleteBatchId"] != (await world.stored("folder"))["deleteBatchId"]
-
-    refused = await world.restore("file_a")
-    assert refused["code"] == 409, refused
-    assert refused["reason"] == "'file_a.pdf' was in 'Docs', which is also in the trash. Restore 'Docs' first, then restore 'file_a.pdf'."
-    assert await world.live(("file_a",)) == set()
-
-    assert (await world.restore("folder"))["success"] is True
-    assert await world.live(("folder", "file_a", "file_b")) == {"folder", "file_b"}
-    assert (await world.restore("file_a"))["success"] is True
-    assert await world.live(("file_a",)) == {"file_a"}
-
-
-async def _restore_while_the_folder_goes_to_the_trash(
-    world: _World, monkeypatch: pytest.MonkeyPatch, owner: object, method: str,
-) -> dict:
-    """Restore file_a, trashing its folder when *owner*.*method* is first called."""
-    original = getattr(owner, method)
-    trashed_the_folder = False
-
-    async def trash_the_folder_first(*args: object, **kwargs: object) -> object:
-        nonlocal trashed_the_folder
-        if not trashed_the_folder:
-            trashed_the_folder = True
-            await world.trash("folder")
-        return await original(*args, **kwargs)
-
-    monkeypatch.setattr(owner, method, trash_the_folder_first)
-    result = await world.restore("file_a")
-    monkeypatch.setattr(owner, method, original)
-    assert trashed_the_folder, "the restore never reached its write"
-    return result
-
-
-async def _assert_refused_for_the_folder(world: _World, refused: dict, batch: str) -> None:
-    assert (refused["success"], refused["code"]) == (False, 409), refused
-    assert refused["reason"] == (
-        "'file_a.pdf' was in 'Docs', which is also in the trash. Restore 'Docs' first, then restore 'file_a.pdf'."
-    )
-    assert refused["parentId"] == world.ids["folder"]
-    file_a = await world.stored("file_a")
-    assert (file_a["isDeleted"], file_a["deleteBatchId"]) == (True, batch), "the file came back under a trashed folder"
-    assert world.reindexed() == set()
-
-
-async def test_a_folder_trashed_after_the_check_keeps_its_file_in_the_trash(
-    world: _World, monkeypatch: pytest.MonkeyPatch,
-) -> None:
-    """The KB restore reads the folder before its write, which used to trust that read."""
-    await world.trash("file_a")
-    batch = (await world.stored("file_a"))["deleteBatchId"]
-    world.producer.events.clear()
-
-    refused = await _restore_while_the_folder_goes_to_the_trash(
-        world, monkeypatch, world.processor, "restore_trashed_records"
-    )
-
-    await _assert_refused_for_the_folder(world, refused, batch)
-
-
-# Neo4j only, and not collected for Arango at all: the graph jobs fail on any skip. Arango
-# runs this write in the caller's stream transaction, whose snapshot is taken when the
-# transaction begins, so a folder trashed inside that transaction is not seen there.
-@pytest.mark.parametrize("world", ["neo4j"], indirect=True)
-async def test_a_folder_trashed_just_before_the_write_keeps_its_file_in_the_trash(
-    world: _World, monkeypatch: pytest.MonkeyPatch,
-) -> None:
-    await world.trash("file_a")
-    batch = (await world.stored("file_a"))["deleteBatchId"]
-    world.producer.events.clear()
-
-    refused = await _restore_while_the_folder_goes_to_the_trash(world, monkeypatch, world.graph, "restore_records")
-
-    await _assert_refused_for_the_folder(world, refused, batch)
 
 
 async def test_restore_records_checks_the_parent_only_when_asked(world: _World) -> None:
@@ -426,25 +285,6 @@ async def test_a_sync_restore_does_not_wait_for_the_parent(world: _World) -> Non
     assert (await world.stored("drive_folder"))["isDeleted"] is True
 
 
-async def test_a_file_whose_name_was_taken_comes_back_renamed(world: _World) -> None:
-    await world.trash("report")
-    world.ids["new_report"] = f"new-report-{uuid.uuid4().hex[:12]}"
-    await world.graph.batch_upsert_records([_file(world, "new_report", record_name="report.pdf")])
-    await _link_to_kb(world, ("new_report",))
-
-    result = await world.restore("report")
-
-    assert result["success"] is True, result
-    assert result["restoredRecords"] == [
-        {"recordId": world.ids["report"], "name": "report (restored).pdf", "renamedFrom": "report.pdf"}
-    ]
-    assert (await world.stored("report"))["recordName"] == "report (restored).pdf"
-    typed = await world.graph.get_file_record_by_id(world.ids["report"])
-    assert typed is not None and typed.record_name == "report (restored).pdf" and typed.is_deleted is False
-    assert (await world.stored("new_report"))["recordName"] == "report.pdf"
-    assert world.ids["report"] in world.reindexed()
-
-
 async def _give_up_external_id(world: _World, name: str, external_id: str) -> None:
     """As a move onto its id does: the record keeps the id in trashedExternalRecordId."""
     await world.graph.update_node(
@@ -452,39 +292,6 @@ async def _give_up_external_id(world: _World, name: str, external_id: str) -> No
         {"externalRecordId": f"{TRASHED_EXTERNAL_ID_PREFIX}{world.ids[name]}",
          "trashedExternalRecordId": external_id},
     )
-
-
-async def test_the_external_id_comes_back_only_when_it_is_free(world: _World) -> None:
-    original = f"ext-{world.ids['solo']}"
-    await world.trash("solo")
-    await _give_up_external_id(world, "solo", original)
-    await world.graph.update_node(world.ids["report"], CollectionNames.RECORDS.value, {"externalRecordId": original})
-
-    refused = await world.restore("solo")
-    assert refused["code"] == 409, refused
-    assert refused["reason"] == (
-        "'solo.pdf' can't be restored because 'report.pdf' has taken its place. That usually means the same "
-        "item was added again after this one was deleted. To restore this one, delete 'report.pdf' first, "
-        "then try again."
-    )
-    solo = await world.stored("solo")
-    assert (solo["isDeleted"], solo["externalRecordId"]) == (True, f"{TRASHED_EXTERNAL_ID_PREFIX}{world.ids['solo']}")
-    assert world.reindexed() == set()
-
-    await world.trash("report")
-    result = await world.restore("solo")
-    assert result["success"] is True, result
-    solo = await world.stored("solo")
-    assert (solo["isDeleted"], solo["externalRecordId"], solo.get("trashedExternalRecordId")) == (False, original, None)
-    holder = await world.graph.get_record_by_external_id(world.kb_id, original, visibility=RecordVisibility.ALL)
-    assert holder is not None and holder.id == world.ids["solo"]
-    report = await world.stored("report")
-    assert (report["isDeleted"], report["externalRecordId"], report["trashedExternalRecordId"]) == (
-        True, f"{TRASHED_EXTERNAL_ID_PREFIX}{world.ids['report']}", original,
-    )
-
-    # And the other way round, the record that gave it up now waits.
-    assert (await world.restore("report"))["code"] == 409
 
 
 async def test_a_sync_restores_an_item_the_connector_deleted(world: _World) -> None:
@@ -711,56 +518,6 @@ async def test_the_stranded_sweep_republishes_a_restore_whose_index_event_was_lo
     assert doc["virtualRecordId"] == f"vr-{world.ids['drive_file']}"
 
 
-async def _restore_whose_reindex_is_lost(world: _World, monkeypatch: pytest.MonkeyPatch) -> None:
-    """A collection file is restored, and the re-index published after the write never lands."""
-    await world.graph.update_node(world.ids["solo"], CollectionNames.RECORDS.value, {"md5Checksum": "md5-solo"})
-    await world.trash("solo")
-
-    async def times_out(_topic: str, _messages: list) -> list[bool]:
-        raise TimeoutError("broker did not answer")
-
-    with monkeypatch.context() as patched:
-        patched.setattr(world.producer, "send_messages", times_out)
-        await world.restore("solo")
-    doc = await world.stored("solo")
-    assert (doc["isDeleted"], doc["indexingStatus"]) == (False, ProgressStatus.NOT_STARTED.value)
-    assert world.reindexed() == set()
-
-
-async def test_a_retried_restore_queues_a_file_whose_reindex_was_lost(
-    world: _World, monkeypatch: pytest.MonkeyPatch,
-) -> None:
-    """The file's vectors went with the delete, so a retry that only said "not in the trash"
-    left it out of search for good."""
-    await _restore_whose_reindex_is_lost(world, monkeypatch)
-
-    retried = await world.restore("solo")
-
-    assert retried["success"] is True and "reindexPending" not in retried, retried
-    assert world.reindexed() == {world.ids["solo"]}
-    assert (await world.stored("solo"))["indexingStatus"] == ProgressStatus.QUEUED.value
-    again = await world.restore("solo")
-    assert "nothing to restore" in again["message"]
-    assert len(world.producer.of_type(EventTypes.REINDEX_RECORD.value)) == 1
-
-
-async def test_the_stranded_sweep_reindexes_a_restored_file_whose_reindex_was_lost(
-    world: _World, monkeypatch: pytest.MonkeyPatch,
-) -> None:
-    """Nobody retries: the indexing service's sweep sends it, once, though it is an upload
-    with the checksum and content id it was indexed with."""
-    await _restore_whose_reindex_is_lost(world, monkeypatch)
-
-    sent = await _run_stranded_sweep_an_hour_later(monkeypatch, world.graph, world.org_id)
-    sent_again = await _run_stranded_sweep_an_hour_later(monkeypatch, world.graph, world.org_id)
-
-    assert [(event, payload["virtualRecordId"]) for event, payload in sent
-            if payload["recordId"] == world.ids["solo"]] == [
-        (EventTypes.REINDEX_RECORD.value, f"vr-{world.ids['solo']}")
-    ]
-    assert not [payload for _event, payload in sent_again if payload["recordId"] == world.ids["solo"]]
-
-
 async def test_restore_records_changes_only_its_own_batch(world: _World) -> None:
     await world.trash("solo")
     batch = (await world.stored("solo"))["deleteBatchId"]
@@ -770,76 +527,6 @@ async def test_restore_records_changes_only_its_own_batch(world: _World) -> None
 
     assert await world.graph.restore_records([{"id": world.ids["solo"]}], batch) == [world.ids["solo"]]
     assert await world.graph.restore_records([{"id": world.ids["solo"]}], batch) == []
-
-
-async def _add_sibling_written_before_soft_delete(world: _World, name: str, **extra: object) -> None:
-    """A live record stored without ``isDeleted``, as everything written before soft delete is."""
-    world.ids[name] = f"{name}-{uuid.uuid4().hex[:12]}"
-    await world.graph.batch_upsert_records([_file(world, name, **extra)])
-    await _link_to_kb(world, (name,))
-    if isinstance(world.graph, Neo4jProvider):
-        await world.graph.client.execute_query(
-            "MATCH (r:Record {id: $id}) REMOVE r.isDeleted", parameters={"id": world.ids[name]}
-        )
-    else:
-        await world.graph.http_client.execute_aql(
-            "UPDATE @key WITH { isDeleted: null } IN records OPTIONS { keepNull: false }",
-            {"key": world.ids[name]},
-        )
-    assert "isDeleted" not in await world.stored(name)
-
-
-async def test_a_file_is_renamed_past_a_sibling_stored_without_is_deleted(world: _World) -> None:
-    await world.trash("report")
-    await _add_sibling_written_before_soft_delete(world, "old_report", record_name="report.pdf")
-
-    result = await world.restore("report")
-
-    assert result["success"] is True, result
-    assert (await world.stored("report"))["recordName"] == "report (restored).pdf"
-    assert (await world.stored("old_report"))["recordName"] == "report.pdf"
-
-
-async def test_a_root_folder_is_renamed_past_a_sibling_stored_without_is_deleted(world: _World) -> None:
-    await world.trash("folder")
-    await _add_sibling_written_before_soft_delete(world, "old_docs", folder=True)
-
-    result = await world.restore("folder")
-
-    assert result["success"] is True, result
-    assert (await world.stored("folder"))["recordName"] == "Docs (restored)"
-    assert (await world.stored("old_docs"))["recordName"] == "Docs"
-
-
-@pytest.mark.parametrize("kind", ["file", "folder"])
-async def test_a_failed_name_lookup_fails_the_restore_and_keeps_the_record_in_the_trash(
-    world: _World, monkeypatch: pytest.MonkeyPatch, kind: str,
-) -> None:
-    """Read as "no clash", a failed lookup would bring the record back under a taken name."""
-    name = "report" if kind == "file" else "folder"
-    await world.trash(name)
-    world.producer.events.clear()
-    neo4j = isinstance(world.graph, Neo4jProvider)
-    owner = world.graph.client if neo4j else world.graph
-    marker = "name_lower" if kind == "file" else ("$folder_name" if neo4j else "@name_variants")
-    original = owner.execute_query
-    failed = False
-
-    async def fail_the_name_lookup(query, *args, **kwargs) -> object:
-        nonlocal failed
-        if marker in query:
-            failed = True
-            raise RuntimeError("graph unavailable")
-        return await original(query, *args, **kwargs)
-
-    monkeypatch.setattr(owner, "execute_query", fail_the_name_lookup)
-    result = await world.restore(name)
-    monkeypatch.setattr(owner, "execute_query", original)
-
-    assert failed, "the restore never looked the name up"
-    assert result["success"] is False and result["code"] == 500, result
-    assert (await world.stored(name))["isDeleted"] is True
-    assert world.reindexed() == set()
 
 
 async def test_restore_records_brings_back_all_of_its_items_or_none(world: _World) -> None:
@@ -853,45 +540,6 @@ async def test_restore_records_brings_back_all_of_its_items_or_none(world: _Worl
     assert await world.live((*subtree, "solo")) == set()
 
     assert sorted(await world.graph.restore_records([{"id": i} for i in ids], batch)) == sorted(ids)
-
-
-# Neo4j only, and not collected for Arango at all: the graph jobs fail on any skip,
-# and Arango's restore runs inside the caller's stream transaction.
-@pytest.mark.parametrize("world", ["neo4j"], indirect=True)
-async def test_a_restore_the_graph_refuses_partway_leaves_the_whole_batch_in_the_trash(
-    world: _World, monkeypatch: pytest.MonkeyPatch,
-) -> None:
-    """Each Neo4j statement commits on its own, so a restore split over statements kept what came before a refusal."""
-    # A restore used to run in chunks, each its own auto-commit; one key per chunk makes
-    # any record restored before the refused one visible here.
-    monkeypatch.setattr(neo4j_provider_module, "SOFT_DELETE_CHUNK", 1, raising=False)
-    subtree = ("folder", *FOLDER_FILES)
-    await world.trash("folder")
-    batch = (await world.stored("folder"))["deleteBatchId"]
-    world.producer.events.clear()
-    client = world.graph.client
-    await client.execute_query(
-        "CREATE CONSTRAINT restore_it_poison IF NOT EXISTS "
-        "FOR (n:RestoreItPoison) REQUIRE n.updatedAtTimestamp IS UNIQUE"
-    )
-    try:
-        # Restore stamps one update time on every record it brings back, so of two records
-        # that may not share one, whichever comes back second is refused.
-        poisoned = [world.ids["file_a"], world.ids["attachment"]]
-        await client.execute_query(
-            "UNWIND range(0, size($ids) - 1) AS i MATCH (r:Record {id: $ids[i]}) "
-            "SET r.updatedAtTimestamp = -1 - i, r:RestoreItPoison",
-            parameters={"ids": poisoned},
-        )
-        result = await world.restore("folder")
-    finally:
-        await client.execute_query("DROP CONSTRAINT restore_it_poison IF EXISTS")
-
-    assert result["success"] is False and result["code"] == 500, result
-    restored = {n for n in subtree if (await world.stored(n)).get("isDeleted") is not True}
-    assert restored == set(), f"a refused restore brought part of the folder back: {restored}"
-    assert {n: (await world.stored(n)).get("deleteBatchId") for n in subtree} == dict.fromkeys(subtree, batch)
-    assert world.reindexed() == set()
 
 
 @contextlib.asynccontextmanager

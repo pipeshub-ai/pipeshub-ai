@@ -1,5 +1,5 @@
-"""The root browse's facts are kept per kg epoch (``grant_marks.root_facts``, ``kg.read.ROOT_FACTS_KEPT``): the rows behind the grants a root judges, its judges' rows and the
-App's hidden rows, nothing of a viewer. Its judges' classes are judged from the connector's kept class index (``kg.read.CLASSES_KEPT``) when it holds them. For many viewers, by id and by kg key, a root lists the same rows whatever the process keeps (nothing, part, all); after every kind of
+"""The root browse's facts are kept per kg epoch (``grant_marks.root_facts``, ``kg.read.ROOT_FACTS_KEPT``): the rows behind the grants a root judges, its judges' rows, nothing of
+a viewer (which rows a group hides is decided per request, row by row, never kept). Its judges' classes are judged from the connector's kept class index (``kg.read.CLASSES_KEPT``) when it holds them. For many viewers, by id and by kg key, a root lists the same rows whatever the process keeps (nothing, part, all); after every kind of
 write it lists what a process that keeps nothing lists; a grant or a membership changes the answer without moving the epoch; a unit of an older epoch neither keeps nor uses
 facts; the cap and the checks that turn kg's judging off hold."""
 from __future__ import annotations
@@ -8,11 +8,12 @@ import dataclasses
 import os
 import random
 from collections import Counter
-from typing import Any
+from typing import TYPE_CHECKING, Any
 
 import asyncpg
 import pytest
 
+from app import platform_events
 from app.services.graph_db.postgres import kh_browse
 from app.services.graph_db.postgres.kg import grant_marks
 from app.services.graph_db.postgres.kg import read as kg_read
@@ -22,6 +23,9 @@ from .pg_support import new_org, statements
 from .test_kg_derivation import ctx, edge
 from .test_kg_grant_marks import _flag, _rec, _shown
 from .test_kg_read import _admin, flip
+
+if TYPE_CHECKING:
+    from collections.abc import Iterator
 
 pytestmark = [pytest.mark.integration, pytest.mark.timeout(900)]
 
@@ -104,15 +108,14 @@ async def _uncached(p, org: str, monkeypatch, users: list[str] = VIEWERS, **kw: 
 
 
 @pytest.fixture
-def counted(monkeypatch) -> Counter:
+def counted(monkeypatch) -> Iterator[Counter]:
     """The root facts counter by result, and every validation's differences under ``differ``, with PG_KG_ROOT_FACTS_VALIDATE=1: every kept fact used is read again, and every
     class verdict of the kept index is judged again from the classes read by id. ``indexed``: the roots whose judges a kept class index judged."""
     seen: Counter = Counter()
 
-    class _Count:
-        def inc(self, *labels: str, value: float = 1.0) -> None:
-            seen[labels[0]] += value
-    monkeypatch.setattr(kg_read, "ROOT_FACTS", _Count())
+    def count(_name: str, payload: Any) -> None:  # noqa: ANN401
+        seen[payload["result"]] += payload["count"]
+    unsubscribe = platform_events.on("knowledge_graph.root_facts.looked_up", count)
     monkeypatch.setenv("PG_KG_ROOT_FACTS_VALIDATE", "1")
     real = grant_marks._validate
 
@@ -126,7 +129,8 @@ def counted(monkeypatch) -> Counter:
         seen["indexed"] += kw.get("classes") is not None
         return await decide(*a, **kw)
     monkeypatch.setattr(grant_marks, "decide_sks", decide_sks)
-    return seen
+    yield seen
+    unsubscribe()
 
 
 async def _epoch(db, org: str) -> int:
@@ -166,7 +170,7 @@ async def test_a_kept_fact_that_differs_from_the_rows_is_counted_by_the_check(pg
     await _roots(p, org, VIEWERS[:2])
     (key, (epoch, facts)), = kg_read.ROOT_FACTS_KEPT.by_key.items()
     sk, fact = next((sk, f) for sk, f in facts.judges.items() if f is not None and f.verdict == grant_marks.CLASS)
-    kg_read.ROOT_FACTS_KEPT.by_key[key] = (epoch, grant_marks.RootFacts(facts.chains, {**facts.judges, sk: fact._replace(verdict=grant_marks.DENY)}, facts.hidden))
+    kg_read.ROOT_FACTS_KEPT.by_key[key] = (epoch, grant_marks.RootFacts(facts.chains, {**facts.judges, sk: fact._replace(verdict=grant_marks.DENY)}))
     await _roots(p, org, VIEWERS[:2])
     assert counted["differ"] >= 1, counted
 
@@ -328,12 +332,12 @@ async def test_a_unit_of_an_older_epoch_neither_keeps_nor_uses_facts_and_a_newer
     assert not kg_read.ROOT_FACTS_KEPT.by_key                       # the first read at an epoch keeps nothing
     assert await facts(0) == first and len(kg_read.ROOT_FACTS_KEPT.by_key) == 1     # the second keeps
     (key, (epoch, kept)), = kg_read.ROOT_FACTS_KEPT.by_key.items()
-    assert kept == first and kept.chains and kept.judges and kept.hidden
+    assert kept == first and kept.chains and kept.judges
     await facts(-1)                                                 # older: not used, and the kept epoch's facts stay
     assert kg_read.ROOT_FACTS_KEPT.by_key[key] == (epoch, kept)
-    planted = grant_marks.RootFacts({}, {}, frozenset({-1}))
+    planted = grant_marks.RootFacts({}, {})
     kg_read.ROOT_FACTS_KEPT.by_key[key] = (epoch, planted)
-    assert (await facts(-1)).hidden != planted.hidden               # an older unit reads its own
+    assert (await facts(-1)).chains != planted.chains               # an older unit reads its own
     await facts(1)                                                  # newer: the older epoch's facts go, and its first read keeps nothing
     assert key not in kg_read.ROOT_FACTS_KEPT.by_key
 

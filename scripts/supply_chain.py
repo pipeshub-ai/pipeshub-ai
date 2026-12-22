@@ -225,6 +225,34 @@ def _pyproject(repo: Path) -> dict:
     return tomllib.loads((repo / PY_DIR / "pyproject.toml").read_text(encoding="utf-8"))
 
 
+def vendored_wheels(repo: Path) -> dict[str, list[Path]]:
+    """[tool.uv.sources] packages that come from wheels committed in the repository, by name: their files.
+
+    A compiled package has one wheel per platform, each a source of its own with a platform marker. The locks
+    pin each file by its sha256 like any other package; install.sh finds them with --find-links. All of a
+    package's wheels must be one version: the locks pin it as a single name==version, which pip and uv then
+    match to the platform by the wheel's tags.
+    """
+    sources = _pyproject(repo).get("tool", {}).get("uv", {}).get("sources", {})
+    wheels: dict[str, list[Path]] = {}
+    for name, entry in sources.items():
+        for src in entry if isinstance(entry, list) else [entry]:
+            if isinstance(src, dict) and str(src.get("path", "")).endswith(".whl"):
+                files = wheels.setdefault(canonicalize_name(name), [])
+                if (path := repo / PY_DIR / src["path"]) not in files:
+                    files.append(path)
+    for name, files in wheels.items():
+        if len({_wheel_version(w) for w in files}) > 1:
+            raise SystemExit(f"[tool.uv.sources] {name}: the committed wheels must all be one version: "
+                             + ", ".join(w.name for w in files))
+    return wheels
+
+
+def _wheel_version(wheel: Path) -> Version:
+    """The version field of a wheel file name (name-version-...-platform.whl, PEP 427), compared as PEP 440."""
+    return Version(wheel.name.split("-")[1])
+
+
 def fingerprint(repo: Path) -> str:
     """What the locks are resolved from; a change here without `lock` leaves them stale."""
     pp = _pyproject(repo)
@@ -357,6 +385,23 @@ def _vcs_names(repo: Path) -> dict[str, str]:
     return out
 
 
+def _own_extras(project: dict, reqs: list[str], seen: frozenset[str] = frozenset()) -> list[str]:
+    """``reqs`` with a requirement on the project itself ("name[extra]") replaced by what those extras require.
+
+    The project is not locked (it is installed from its source), but what its extras bring in is.
+    """
+    me = canonicalize_name(project.get("name", ""))
+    out: list[str] = []
+    for spec in reqs:
+        req = Requirement(spec)
+        if canonicalize_name(req.name) != me:
+            out.append(spec)
+            continue
+        for extra in sorted(set(req.extras) - seen):
+            out += _own_extras(project, project.get("optional-dependencies", {}).get(extra, []), seen | req.extras)
+    return out
+
+
 def _check_agreement(repo: Path, locks: dict[str, Lock]) -> list[Finding]:
     """Every direct requirement is locked at a version its specifier admits, and nothing excluded is locked."""
     pp = _pyproject(repo)
@@ -365,8 +410,9 @@ def _check_agreement(repo: Path, locks: dict[str, Lock]) -> list[Finding]:
     vcs = _vcs_names(repo)
     findings = []
     wanted = {
-        "runtime": list(project.get("dependencies", [])),
-        "dev": list(project.get("dependencies", [])) + list(project.get("optional-dependencies", {}).get("dev", [])),
+        "runtime": _own_extras(project, list(project.get("dependencies", []))),
+        "dev": _own_extras(project, list(project.get("dependencies", []))
+                           + list(project.get("optional-dependencies", {}).get("dev", []))),
         "build": _in_lines(repo / REQ_DIR / "build.in"),
         "tools": _in_lines(repo / REQ_DIR / "tools.in"),
         **{name: _in_lines(repo / spec.source) for name, spec in STANDALONE_LOCKS.items()},
@@ -558,6 +604,12 @@ def check_node_locks(repo: Path) -> list[Finding]:
 
 # --- install commands -----------------------------------------------------------------------------------------
 
+def _npm_flag_on(cmd: str, flag: str) -> bool:
+    """The flag as npm reads it: bare or `=true` is on, any other value or `--no-<flag>` off; the last one wins."""
+    found = re.findall(rf"(?:^|\s)--(no-)?{re.escape(flag)}(=\S*)?(?=\s|$)", cmd)
+    return bool(found) and not found[-1][0] and found[-1][1] in ("", "=true")
+
+
 _NPM_INSTALL = re.compile(r"\b(?:npm\s+(?:install|i|add)|yarn\s+(?:install|add)|pnpm\s+(?:install|i|add))(?=\s|$)|^\s*yarn\s*$")
 # A path-prefixed pip may be quoted (`"$VENV/bin/pip" install`): the closing quote sits before the space.
 _PIP_INSTALL = re.compile(r"\b(?:pip3?|python3?(?:\.\d+)?\s+-m\s+pip|uv\s+pip)[\"']?\s+install\b")
@@ -687,7 +739,10 @@ def check_install_commands(repo: Path) -> list[Finding]:
     def scan(rel: str, n: int, code: str) -> None:
         for cmd in re.split(r"&&|\|\||;|\|", code):
             text = cmd.strip()[:100]
-            if _NPM_INSTALL.search(cmd):
+            # npm's `--package-lock-only` installs nothing: it writes the lock that `npm ci` then installs from. Only
+            # with `--ignore-scripts`, so no lifecycle script runs either. yarn and pnpm have no such flag.
+            lock_only = re.search(r"\bnpm\s", cmd) and _npm_flag_on(cmd, "package-lock-only") and _npm_flag_on(cmd, "ignore-scripts")
+            if _NPM_INSTALL.search(cmd) and not lock_only:
                 found.append((Finding("NODE-CI", f"{rel}:{n}", f"use `npm ci` against a committed package-lock.json: {text}"), rel, cmd))
             if _PIP_INSTALL.search(cmd) and not _HASH_OPT.search(cmd):
                 found.append((Finding("PY-INSTALL", f"{rel}:{n}",
@@ -729,8 +784,17 @@ _NPM_REBUILD = re.compile(r"\bnpm\s+rebuild\b(?P<names>[^&|;]*)")
 
 def check_install_scripts(repo: Path) -> list[Finding]:
     """SEC-SC-08: an image build or a CI job runs no npm install script but those named in install-scripts.json."""
-    path = repo / INSTALL_SCRIPTS
-    contract = json.loads(path.read_text(encoding="utf-8")) if path.exists() else {"packages": {}, "scriptedInstalls": []}
+    contract: dict = {"packages": {}, "scriptedInstalls": []}
+    source: dict[tuple[str, str], str] = {}  # (lock, package) -> the contract file that lists it
+    # A build that adds files of its own lists their classification in a file of the same name under EXTRA_CONTRACTS.
+    for rel_contract in (INSTALL_SCRIPTS, EXTRA_CONTRACTS / INSTALL_SCRIPTS.name):
+        path = repo / rel_contract
+        if path.exists():
+            part = json.loads(path.read_text(encoding="utf-8"))
+            for lock, pkgs in part.get("packages", {}).items():
+                contract["packages"].setdefault(lock, {}).update(pkgs)
+                source.update({(lock, name): str(rel_contract) for name in pkgs})
+            contract["scriptedInstalls"] += part.get("scriptedInstalls", [])
     findings = []
     for rel, data in _node_locks(repo):
         scripted = {key.rsplit("node_modules/", 1)[-1] for key, pkg in data.get("packages", {}).items()
@@ -739,7 +803,8 @@ def check_install_scripts(repo: Path) -> list[Finding]:
         for name in sorted(scripted - listed):
             findings.append(Finding("NODE-SCRIPTS", rel, f"{name} has an install script; list it in {INSTALL_SCRIPTS}"))
         for name in sorted(listed - scripted):
-            findings.append(Finding("NODE-SCRIPTS", str(INSTALL_SCRIPTS), f"{rel}: {name} has no install script now; drop it"))
+            findings.append(Finding("NODE-SCRIPTS", source.get((rel, name), str(INSTALL_SCRIPTS)),
+                                    f"{rel}: {name} has no install script now; drop it"))
     rebuild = {name for pkgs in contract["packages"].values() for name, how in pkgs.items() if how["run"] == "rebuild"}
     allowed = {(item["file"], item["command"]) for item in contract["scriptedInstalls"]}
     for path in _install_script_files(repo):
@@ -916,9 +981,15 @@ def generate_locks(repo: Path, out_dir: Path, uv: str, cutoff: str, constraints:
     # [tool.uv] in pyproject.toml configures the resolve; UV_* settings (an index mirror, say) do not, and the
     # index flags in UV_FLAGS win over a user uv.toml.
     env = {k: v for k, v in os.environ.items() if not k.startswith("UV_") or k == "UV_CACHE_DIR"}
+    # A vendored wheel resolves from its directory as name==version with its sha256, not as a file: URL. Only
+    # those packages drop their [tool.uv.sources] entry; any other source still applies.
+    wheels = vendored_wheels(repo)
+    wheel_dirs = sorted({str(w.parent) for files in wheels.values() for w in files})
+    local = [*(a for n in sorted(wheels) for a in ("--no-sources-package", n)),
+             *(a for d in wheel_dirs for a in ("--find-links", d))]
     for name in HASHED_LOCKS:
         target = out_dir / "requirements" / f"{name}.lock"
-        cmd = [uv, "pip", "compile", *LOCK_INPUTS[name], *UV_FLAGS, "--exclude-newer", cutoff,
+        cmd = [uv, "pip", "compile", *LOCK_INPUTS[name], *UV_FLAGS, *local, "--exclude-newer", cutoff,
                "-o", f"requirements/{name}.lock"]
         for c in constraints:
             cmd += ["-c", c]
@@ -1057,12 +1128,18 @@ def cmd_verify_hashes(repo: Path) -> int:
     locks, findings = load_locks(repo)
     cache: dict = {}
     sdist_builds: set[str] = set()
-    checked: dict[tuple[str, str], dict[str, str]] = {}
-    for lock in locks.values():
+    checked: dict[tuple[str, str, bool], dict[str, str]] = {}
+    wheels = vendored_wheels(repo)
+    for lock_name, lock in locks.items():
+        # Only the backend's locks resolve [tool.uv.sources]; a standalone lock's pins come from the index.
+        backend = lock_name in HASHED_LOCKS
         for e in lock.entries:
-            k = (e.key, e.version)
+            k = (e.key, e.version, backend)
             if k not in checked:
-                checked[k] = published_files(e.name, e.version, cache)
+                own = [w for w in wheels.get(e.key, []) if backend and w.is_file() and _wheel_version(w) == Version(e.version)]
+                # A vendored wheel is published nowhere: its hash must be a committed file's of the locked version.
+                checked[k] = ({hashlib.sha256(w.read_bytes()).hexdigest(): w.name for w in own} if own
+                              else published_files(e.name, e.version, cache))
             files = checked[k]
             if "YANKED" in files.values():
                 findings.append(Finding("PY-HASH", f"{lock.path}:{e.line}", f"{e.name}=={e.version} is yanked"))

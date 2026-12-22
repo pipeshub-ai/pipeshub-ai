@@ -31,6 +31,7 @@ from app.modules.indexing.duplicate_reconcile import (
 )
 from app.modules.indexing.vrid_guard import guard_virtual_record
 from app.modules.pipeline.connector_gate import connector_gone
+from app.modules.pipeline.record_indexed import run_record_indexed_hook
 from app.services.cache.invalidation_hooks import notify_record_indexed
 from app.services.graph_db.common.record_visibility import is_live_record
 from app.services.graph_db.interface.graph_db_provider import (
@@ -84,11 +85,23 @@ async def release_queued_copies(
     virtual_record_id = record.get("virtualRecordId")
     # Read before the promotion, which arms the flag afresh.
     had_pending = bool(record.get(DUPLICATE_RECONCILE_PENDING_FIELD))
+    promoted_ids: list[str] = []
     promoted = await graph.update_queued_duplicates_status(
-        record_id, indexing_status, virtual_record_id, entities_owed=entities_owed
+        record_id, indexing_status, virtual_record_id, entities_owed=entities_owed, promoted_ids=promoted_ids
     )
     if promoted < 0:
         raise QueuedCopiesNotReleasedError(record_id)
+    if promoted > 0 and indexing_status == ProgressStatus.COMPLETED.value:
+        org_id = record.get("orgId")
+        await notify_record_indexed(
+            connector_name=record.get("connectorName"),
+            connector_id=record.get("connectorId"),
+            external_record_group_id=record.get("externalGroupId"),
+            org_id=org_id,
+        )
+        # Before the reconcile: a retry promotes nothing, so these copies are told now or never.
+        for copy_id in promoted_ids:
+            await run_record_indexed_hook(graph, org_id, copy_id, virtual_record_id)
     if promoted > 0 or had_pending:
         await steps.reconcile(record_id, virtual_record_id)
     elif trigger is ReleaseTrigger.ENRICHMENT_END and await steps.has_copies(record_id, virtual_record_id):
@@ -96,13 +109,6 @@ async def release_queued_copies(
         await steps.reconcile(record_id, virtual_record_id)
     if promoted > 0 and steps.after_promotion is not None:
         await steps.after_promotion(record_id, virtual_record_id)
-    if promoted > 0 and indexing_status == ProgressStatus.COMPLETED.value:
-        await notify_record_indexed(
-            connector_name=record.get("connectorName"),
-            connector_id=record.get("connectorId"),
-            external_record_group_id=record.get("externalGroupId"),
-            org_id=record.get("orgId"),
-        )
     return promoted
 
 
@@ -149,7 +155,7 @@ class QueuedCopies:
     async def _release_one(self, record_id: str) -> None:
         record = await self._graph.get_document(record_id, CollectionNames.RECORDS.value, raise_on_error=True)
         if record is None or not is_live_record(record):
-            # A record in the trash is losing its vectors: its copies are left QUEUED, and the stranded-record sweep
+            # A record in the trash is headed for the purge, which takes its vectors: its copies are left QUEUED, and the stranded-record sweep
             # sends them to be indexed themselves.
             if record is not None:
                 self._logger.info("Release of the copies of %s skipped: reference not live", record_id)

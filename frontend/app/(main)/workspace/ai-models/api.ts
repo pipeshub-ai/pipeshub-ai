@@ -78,8 +78,12 @@ export const AIModelsApi = {
       }>;
       defaultModel?: string;
       connectionId?: string;
+      /** Explicit recovery of unreadable stored models: admin sessions only, every secret field fresh. */
+      replaceUnreadable?: boolean;
       /** One declaration for the endpoint every model in the batch shares. */
       locality?: 'local';
+      /** Fields an edition adds to the add request. */
+      [field: string]: unknown;
     },
     options: SSEStreamingOptions,
     // Rows fail one by one through onError while others are saved, so refresh however it ends.
@@ -162,7 +166,11 @@ export const AIModelsApi = {
     isReasoning?: boolean;
     isDefault?: boolean;
     contextLength?: number | null;
+    /** Explicit recovery of unreadable stored models: admin sessions only, every secret field fresh. */
+    replaceUnreadable?: boolean;
     locality?: 'local';
+    /** Fields an edition adds to the add request. */
+    [field: string]: unknown;
   }) => {
     const { modelName, ...rest } = payload;
     const body =

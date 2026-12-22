@@ -12,8 +12,10 @@ The adaptation process:
 """
 
 import copy
+from collections.abc import Iterable
 
 from app.config.constants.arangodb import CollectionNames
+from app.edition import extra_edge_schemas
 from app.schema.arango.documents import (
     agent_schema,
     agent_skill_candidates_schema,
@@ -242,6 +244,21 @@ EDGE_SCHEMA_REGISTRY: dict[str, dict | None] = {
 }
 
 
+def added_edge_schemas(built_in: Iterable[str]) -> dict[str, dict]:
+    """``app.edition.extra_edge_schemas()``, refused at import when it names a built-in edge collection: an added
+    schema replaces nothing."""
+    extra = extra_edge_schemas()
+    clash = sorted(set(extra) & set(built_in))
+    if clash:
+        raise ValueError(f"extra_edge_schemas() names built-in edge collections: {', '.join(clash)}")
+    return extra
+
+
+EDGE_SCHEMA_REGISTRY.update(
+    {name: adapt_schema(schema) for name, schema in added_edge_schemas(EDGE_SCHEMA_REGISTRY).items()}
+)
+
+
 def get_edge_schema(collection: str) -> dict | None:
     """Adapted JSON Schema for an edge collection, or None if it has none."""
     return EDGE_SCHEMA_REGISTRY.get(collection)
@@ -301,7 +318,7 @@ JSON_ENCODED_FIELDS: dict[str, frozenset[str]] = {
     for collection, fields in {
         **{c: _json_object_fields(s) for c, s in NODE_SCHEMA_REGISTRY.items()},
         # Has no schema. ``retired`` is a list of maps, so Neo4j stores it as a JSON
-        # string; no compare-and-set ever compares it (``switchSeq`` is the guard).
+        # string. The stored-write switch is guarded on ``switchSeq``, not on this list.
         CollectionNames.VIRTUAL_RECORD_TO_DOC_ID_MAPPING.value: frozenset({"retired"}),
     }.items()
     if fields

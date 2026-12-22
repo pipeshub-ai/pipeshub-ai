@@ -6,6 +6,7 @@ from typing import TYPE_CHECKING
 import pytest
 
 if TYPE_CHECKING:
+    from collections.abc import Iterator
     from unittest.mock import AsyncMock
 
 pytest.importorskip("qdrant_client", reason="qdrant_client not installed")
@@ -19,10 +20,10 @@ from app.services.vector_db.models import (
     VectorPoint,
     VectorWriteNotCompleted,
 )
-from app.services.vector_db.qdrant import write_status
 from app.services.vector_db.qdrant.config import QdrantConfig
 from app.services.vector_db.qdrant.qdrant import QdrantService
 from app.services.vector_db.traffic import transient_failure_kind
+from tests.support.platform_event_capture import event_calls
 from tests.support.qdrant_writes import completed_client, update_result
 
 ORG = "a" * 24
@@ -38,10 +39,10 @@ class _RecordingCounter:
 
 
 @pytest.fixture(autouse=True)
-def counter(monkeypatch: pytest.MonkeyPatch) -> _RecordingCounter:
+def counter() -> Iterator[_RecordingCounter]:
     recording = _RecordingCounter()
-    monkeypatch.setattr(write_status, "WRITE_STATUS", recording)
-    return recording
+    with event_calls("vector.write.status_reported", "operation", "status", to=recording.inc):
+        yield recording
 
 
 def _service(client) -> QdrantService:
@@ -186,3 +187,16 @@ def test_the_pinned_client_raises_the_message_the_mapping_reads() -> None:
 @pytest.mark.parametrize(("status", "kind"), [("wait_timeout", SearchFailureKind.TIMEOUT), ("acknowledged", None), ("clock_rejected", None)])
 def test_only_a_wait_timeout_reads_as_a_slow_store(status: str, kind) -> None:
     assert transient_failure_kind(_service(completed_client()), VectorWriteNotCompleted("upsert", status)) is kind
+
+
+@pytest.mark.parametrize("status", BAD, ids=lambda s: s.value)
+async def test_a_nested_part_of_a_set_payload_that_is_not_completed_fails_the_call(status: UpdateStatus, counter: _RecordingCounter) -> None:
+    """A dotted key is written as one call for the flat keys and one for each object it names. The first completes; the nested one is not completed
+    by the server: the call raises, naming that status, instead of ending as a success with half the payload unwritten."""
+    client = completed_client()
+    client.set_payload.side_effect = [update_result(), update_result(status)]
+    with pytest.raises(VectorWriteNotCompleted) as caught:
+        await _service(client).set_payload("c", {"flat": 1, "metadata.unitKind": "symbol"}, _filter())
+    assert (caught.value.op, caught.value.status) == ("set_payload", status.value)
+    assert client.set_payload.await_count == 2
+    assert counter.incs == [("set_payload", "completed"), ("set_payload", status.value)]

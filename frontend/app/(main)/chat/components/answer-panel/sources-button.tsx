@@ -3,6 +3,7 @@
 import { Button, Text } from '@radix-ui/themes';
 import { useTranslation } from 'react-i18next';
 import { ConnectorIcon } from '@/app/components/ui/ConnectorIcon';
+import { MaterialIcon } from '@/app/components/ui/MaterialIcon';
 import type { CitationMaps } from '../message-area/response-tabs/citations';
 import { getConnectorConfig } from '../message-area/response-tabs/citations/utils';
 import { openSources, setReadingAnswer } from './answer-panel-store';
@@ -21,7 +22,8 @@ export function sourceConnectors({ sourcesOrder, sources, citations }: CitationM
 /**
  * An answer's Sources: the marks of the places it drew on, then the word, at the end of its actions. The one item
  * there that opens something: the column beside the chat, on its Sources tab. With `answerKey`, the column describes
- * this answer; without, the answer being read.
+ * this answer; without, the answer being read. With no connectors (an answer that used no sources), a plain info mark
+ * stands in for the marks, and the column opens on its first tab with something in it.
  */
 export function SourcesButton({
   slotId,
@@ -40,7 +42,8 @@ export function SourcesButton({
       variant="ghost"
       color="gray"
       data-testid="answer-sources"
-      aria-label={t('chat.answerPanel.sourcesLabel', { names })}
+      // With no sources, the word alone names it.
+      aria-label={connectors.length > 0 ? t('chat.answerPanel.sourcesLabel', { names }) : undefined}
       onClick={() => {
         if (answerKey) setReadingAnswer(slotId, answerKey);
         openSources(slotId);
@@ -54,13 +57,19 @@ export function SourcesButton({
         cursor: 'pointer',
       }}
     >
-      <LogoStack
-        marks={connectors.map((connector) => ({
-          key: connector,
-          label: getConnectorConfig(connector).label,
-          logo: <ConnectorIcon type={connector} size={12} />,
-        }))}
-      />
+      {connectors.length > 0 ? (
+        <LogoStack
+          marks={connectors.map((connector) => ({
+            key: connector,
+            label: getConnectorConfig(connector).label,
+            logo: <ConnectorIcon type={connector} size={12} />,
+          }))}
+        />
+      ) : (
+        <span aria-hidden data-testid="answer-sources-none" style={{ display: 'inline-flex' }}>
+          <MaterialIcon name="info" size={14} color="var(--text-secondary)" />
+        </span>
+      )}
       <Text size="1" style={{ color: 'var(--text-secondary)' }}>
         {t('chat.answerPanel.sources')}
       </Text>

@@ -5,6 +5,9 @@ schedule, a chart with its labels) inside a document that is otherwise text is n
 about as many characters as a page number and thousands of curves. ``plan_page_ocr`` finds those
 pages (``pdf_inspection.textless_pages``), and ``PageOcrPlan.apply`` reads only them with the configured VLM OCR and replaces
 each page's text regions with the OCR text (pictures stay), so page order, page numbers and every other page stay as they were.
+
+In a Private AI mode this step sends nothing: the generic OCR route (``app.modules.ocr``) already decided every page
+with the same drawn-content score and read these pages with the mode's own provider before the layout parse.
 """
 from __future__ import annotations
 
@@ -13,6 +16,7 @@ import re
 from dataclasses import dataclass, field
 from typing import TYPE_CHECKING, Any
 
+from app import platform_events
 from app.config.constants.ai_models import OCRProvider
 from app.config.constants.service import config_node_constants
 from app.exceptions.indexing_exceptions import (
@@ -30,9 +34,9 @@ from app.modules.parsers.pdf.pdf_inspection import (
     extract_pages,
     textless_pages,
 )
+from app.modules.pipeline.ai_mode import indexing_mode
 from app.services.paid_cache.orphan import RecordGone
 from app.services.resource_governor.kinds import ParseKind
-from app.telemetry.modules.page_ocr_metrics import PAGES_UNREAD
 from app.utils import error_class
 from app.utils.aimodels import is_multimodal_llm
 from app.utils.env_config import env_int
@@ -253,7 +257,7 @@ class PageOcrPlan:
                 # Logged once, below, as the failure of every selected page.
                 unread(extracted, "error")
         for number in causes:
-            PAGES_UNREAD.inc(causes[number])
+            platform_events.emit("document.page.left_unread", reason=causes[number])
         asked = bool(extracted) and (self.handler is not None or self.handler_error is not None)
         asked = asked and not isinstance(raised, MultimodalModelNotConfiguredError)
         if asked and not (set(replaced) - set(causes)):
@@ -263,14 +267,18 @@ class PageOcrPlan:
                 # stay as parsed). Never the error's text: a model's answer can quote the page.
                 if raised is not None:
                     error_class.log_failure(
-                        logger, "page_ocr.all_pages_failed", raised, level=logging.ERROR, include_error_text=False,
+                        logger, "page_ocr.all_pages_failed", raised, include_error_text=False,
+                        level=error_class.key_refusal_level(raised) or logging.ERROR,
                         pages=len(extracted), error_classes=type(raised).__name__, record_id=record_id,
                     )
                 else:
                     # Each page failed on its own and the strategy contained it: no one exception, so the line names
                     # the classes that failed (comma-separated: a log field is a scalar).
+                    # Every page refused as misconfigured is the model key (each page's line already passed the gate).
+                    refused = set(failure_classes) == {"misconfigured"}
                     log_event(
-                        logger, "page_ocr.all_pages_failed", level=logging.ERROR, outcome="failure",
+                        logger, "page_ocr.all_pages_failed", outcome="failure",
+                        level=(error_class.model_key_level("misconfigured") if refused else None) or logging.ERROR,
                         error_classes=",".join(sorted(set(failure_classes))), pages=len(extracted), record_id=record_id,
                     )
             else:
@@ -282,10 +290,16 @@ class PageOcrPlan:
         ocr_pages = sorted(replaced)
         unread_pages = sorted(causes)
         if ocr_pages or unread_pages:
+            # Counts only: a log field is a scalar, and the page lists grow with the document (every over-cap page is
+            # unread). The page numbers stay on the result, which the record keeps.
+            textless = len(scan.selected) + len(scan.over_cap) + len(scan.uninspectable)
             logger.info(
                 "Page OCR: read %d of %d pages without a text layer; %d left as parsed",
-                len(ocr_pages), len(scan.selected) + len(scan.over_cap) + len(scan.uninspectable), len(unread_pages),
-                extra={"record_id": _record_id(), "ocr_pages": ocr_pages, "unread_pages": unread_pages},
+                len(ocr_pages), textless, len(unread_pages),
+                extra={
+                    "record_id": _record_id(), "ocr_page_count": len(ocr_pages),
+                    "textless_page_count": textless, "unread_page_count": len(unread_pages),
+                },
             )
         return PdfPagesParsed(
             pages=pages, ocr_pages=ocr_pages, unread_pages=unread_pages, detection_failed=self.detection_failed,
@@ -296,6 +310,8 @@ async def plan_page_ocr(
     source: bytes | SpoolHandle,
     config: ConfigurationService,
     logger: logging.Logger,
+    *,
+    private_ocr_done: bool = False,
 ) -> PageOcrPlan:
     """Look for the pages of *source* without a text layer and, only when there are some to read, read the AI settings.
 
@@ -334,6 +350,14 @@ async def plan_page_ocr(
         )
     if not scan.selected:
         return PageOcrPlan(scan, None, logger)
+    # Read before any model is built, and raised as it is: an outage is retried, a mode this release does not know is
+    # the admin's to fix, and neither sends anything.
+    if (await indexing_mode()).private:
+        # Nothing is sent. ``private_ocr_done``: the generic OCR route already decided every page of this file (and named
+        # the ones it could not read), so this step adds nothing. Otherwise (the parsing service, which gets the file
+        # as it was) the pages found here are left as parsed and named as unread.
+        logger.info("page_ocr.skipped", extra={"reason": "ai_mode", "pages": len(scan.selected)})
+        return PageOcrPlan(empty if private_ocr_done else scan, None, logger)
     try:
         handler = await _vlm_ocr_handler(config, logger)
     except Exception as e:

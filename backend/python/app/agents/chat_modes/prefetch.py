@@ -16,6 +16,7 @@ from __future__ import annotations
 from dataclasses import dataclass, field
 from typing import TYPE_CHECKING, Any
 
+from app.config.configuration_service import ConfigStoreUnavailable
 from app.exceptions.fastapi_responses import Status
 from app.modules.retrieval.context.builder import KnowledgeContextBuilder
 from app.modules.retrieval.context.ordering import relevance_ordered_context
@@ -31,6 +32,7 @@ from app.modules.retrieval.context.targeted import (
 from app.modules.retrieval.context.units import unit_children
 from app.modules.retrieval.selection_scope import connection_sources_of
 from app.utils.chat_helpers import CitationRefMapper, ImageBudget, is_base64_image
+from app.utils.encryption.encryption_service import SecretUnavailable
 from app.utils.error_class import failure_reason, log_failure
 
 if TYPE_CHECKING:
@@ -38,6 +40,7 @@ if TYPE_CHECKING:
 
     from app.modules.transformers.blob_storage import BlobStorage
     from app.services.graph_db.interface.graph_db_provider import IGraphDBProvider
+    from app.utils.chat_helpers import AdmitIds
     from app.utils.image_admission import ImageAdmission
 
 __all__ = [
@@ -64,8 +67,11 @@ _SEARCH_FAILED_STATUSES = frozenset({
     Status.SEARCH_INDEX_UNAVAILABLE.value,
     Status.EMBEDDING_OUT_OF_CREDIT.value,
     Status.EMBEDDING_RATE_LIMITED.value,
+    Status.EMBEDDING_REFUSED.value,
     Status.PERMISSION_CHECK_UNAVAILABLE.value,
     Status.VECTOR_DB_NOT_READY.value,
+    # A record filter that ran out of time: what it found so far is not the answer.
+    Status.SEARCH_TIMED_OUT.value,
 })
 # The raised exception's text describes our infrastructure, not the search.
 _SEARCH_RAISED_NOTICE = "The search could not run."
@@ -130,7 +136,9 @@ async def prefetch_retrieval(
     caller_user_id: str | None = None,
     read_in_full: bool = False,
     can_fetch: bool = True,
+    time_range: dict[str, int] | None = None,
     code_vector_scope: str | None = None,
+    admit_ids: "AdmitIds | None" = None,
 ) -> PrefetchResult | None:
     """Runs upfront retrieval for the current query.
 
@@ -158,6 +166,11 @@ async def prefetch_retrieval(
     passages and how to read them. `read_in_full` (THOROUGH_RETRIEVAL's
     full-read policy, where the fetch tool takes no `query`) asks for a whole
     read instead; `can_fetch=False` (a turn with no tools) leaves the note out.
+
+    `time_range` is the turn's dates (``turn_filters``). The prefetch searches inside them and runs no search
+    without them: whatever ``strictDates`` says, nothing from outside a turn's dates is added to its context.
+
+    `admit_ids` is the turn's people scope: the graph context added to the hits names only records it admits.
     """
     if not force and _is_followup(previous_conversations):
         return None
@@ -170,11 +183,16 @@ async def prefetch_retrieval(
             user_id=user_id,
             limit=limit,
             filter_groups=filters,
+            time_range=time_range,
             caller_user_id=caller_user_id,
             # Only when set, so a turn without the option makes the call it always made.
             **({"code_vector_scope": code_vector_scope} if code_vector_scope else {}),
             evidence_for=query,
         )
+    except (ConfigStoreUnavailable, SecretUnavailable):
+        # The settings the search needs cannot be reached or read: the turn fails now (503), instead of answering
+        # without the knowledge it was asked to search, or retrying a search that cannot run.
+        raise
     except Exception as exc:  # noqa: BLE001 - surfaced as a graceful empty prefetch
         # The turn carries on without it. No error text: a search error can quote the query.
         log_failure(logger, "prefetch.failed", exc, include_error_text=False)
@@ -229,6 +247,7 @@ async def prefetch_retrieval(
         user_id=user_id,
         config_service=getattr(blob_store, "config_service", None),
         connection_sources=connection_sources_of(filters),
+        admit_ids=admit_ids,
     ).build(
         search_results,
         virtual_to_record_map,
