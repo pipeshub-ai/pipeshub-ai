@@ -39,7 +39,7 @@ class ContextSearch(KeyedProvider):
             raise failure from None
         return collect(self.id, data.get("results"), MAX_RESULTS, self._result)
 
-    def _result(self, item: dict) -> WebResult:
+    def _result(self, item: dict[str, Any]) -> WebResult:
         highlights = item.get("highlights")
         joined = " ".join(text(h) for h in highlights if text(h)) if isinstance(highlights, list) else ""
         return web_result(self.id, item.get("url"), item.get("title"), joined or text(item.get("description")))
