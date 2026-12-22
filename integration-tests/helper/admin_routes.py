@@ -23,6 +23,7 @@ from __future__ import annotations
 
 import ast
 import re
+import unicodedata
 from dataclasses import dataclass, replace
 from pathlib import Path
 
@@ -353,9 +354,24 @@ _PY_DEF_START = re.compile(r"[ \t\f]*(?:async\s+)?(?:def|class)\b")
 _PY_METHOD_CALL = re.compile(r"\.(?:\s|\\|#[^\n]*+)*+(?:get|post|put|patch|delete)(?:\s|\\|#[^\n]*+|\))*+\(")
 
 
+def _block_may_route(block: list[str]) -> bool:
+    text = "\n".join(block)
+    if not text.isascii():
+        # Python reads identifiers in NFKC form (a fullwidth ``ｇｅｔ`` is ``get``); ASCII text is already in it.
+        text = unicodedata.normalize("NFKC", text)
+    return bool(_PY_METHOD_CALL.search(text))
+
+
+def _may_be_in_a_string(block: list[str]) -> bool:
+    """Whether the line after ``block`` may sit inside a string. Only a triple-quoted string, or a backslash that ends
+    the line before it, carries a string across lines; a def-like line inside one does not end the decorator list."""
+    return block[-1].endswith("\\") or any('"""' in line or "'''" in line for line in block)
+
+
 def _may_declare_route(text: str) -> bool:
-    """False only for a file whose decorators call no HTTP method: such a file has no route. Text that merely looks like
-    a decorator (an ``@`` at a line start inside a string) only makes the file parsed.
+    """False only for a file whose decorators call no HTTP method: such a file has no route. Whatever the scan cannot
+    rule out (text that merely looks like a decorator, or a def-like line that may sit in a string)
+    only makes the file parsed.
 
     One pass over the lines: each decorator list, from its first ``@`` line to its def or class (or the end of the
     file), is searched once, so lines that look like decorators but lead nowhere are not rescanned.
@@ -363,12 +379,12 @@ def _may_declare_route(text: str) -> bool:
     block: list[str] = []
     for line in text.split("\n"):  # not splitlines(): a form feed would split a line
         if block and _PY_DEF_START.match(line):
-            if _PY_METHOD_CALL.search("\n".join(block)):
+            if _block_may_route(block) or _may_be_in_a_string(block):
                 return True
             block = []
         elif block or _PY_DECORATOR_START.match(line):
             block.append(line)
-    return bool(_PY_METHOD_CALL.search("\n".join(block)))
+    return _block_may_route(block)
 
 
 def discover_python_routes(app_root: Path = PYTHON_APP, prefilter: bool = True) -> dict[str, str]:

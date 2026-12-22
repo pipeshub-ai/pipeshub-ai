@@ -224,8 +224,11 @@ def test_the_python_route_reader_parses_only_files_with_a_route_decorator(
     ("@(router.  # a comment\n    get)(\"/items\")\ndef handler(): ...\n", "GET /items"),
     ("@(router.get  # a comment\n)(\"/items\")\ndef handler(): ...\n", "GET /items"),
     ("if True:\n\f    @router.get(\"/items\")\n    def handler(): ...\n", "GET /items"),
+    ("@router.\uff47\uff45\uff54(\"/items\")\ndef handler(): ...\n", "GET /items"),
+    ("@(\n\"\"\"\ndef x\n\"\"\".join(['a']).get)('/a')\ndef handler(): pass\n", "GET /a"),
 ], ids=["parenthesised over lines", "space after the dot", "line continuation", "second of two", "comment inside",
-        "parenthesised callee", "comment after the dot", "comment before the call", "form feed indent"])
+        "parenthesised callee", "comment after the dot", "comment before the call", "form feed indent",
+        "fullwidth method name", "def-like line inside a string"])
 def test_the_prefilter_keeps_every_decorator_form_the_reader_accepts(tmp_path: Path, source: str, route: str) -> None:
     # One file per form, with no other decorator in it to make the file pass the prefilter by accident.
     (tmp_path / "routes.py").write_text(source)
