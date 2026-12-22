@@ -73,11 +73,14 @@ describe('an answer whose cited source was deleted', () => {
       referenceData: [
         { recordId: DELETED, name: 'policy.md', webUrl: 'https://drive.test/policy.md' },
         { recordId: OPEN, name: 'trains.md' },
+        { id: 'vendor-17', name: 'policy (shared link)', webUrl: 'https://drive.test/s/abc' },
       ],
     })
     const readable = known()
     readable.asked.add(`i:${OPEN}`)
     readable.ids.add(OPEN)
+    // A deleted record's address matches no stored record: the check reports it as a plain web address.
+    readable.unmatched.add('https://drive.test/s/abc')
     const shown = (await redactMessagesFor(appConfig, viewerOf(ASKER, ORG), messages, ownerOf, {
       known: readable,
       askerKeepsDeleted: true,
