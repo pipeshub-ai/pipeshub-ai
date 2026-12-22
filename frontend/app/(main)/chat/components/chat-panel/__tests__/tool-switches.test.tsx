@@ -4,7 +4,7 @@ import { afterEach, describe, expect, it, vi } from 'vitest';
 import { cleanup, fireEvent, render, screen } from '@testing-library/react';
 import { Theme } from '@radix-ui/themes';
 import { en } from '@/lib/__tests__/test-i18n';
-import { hasNonDefaultSearchCapabilities, PlusMenuButton, PlusMenuContent, type ToolSwitch } from '../plus-menu-button';
+import { hasNonDefaultSearchCapabilities, PlusMenuButton, PlusMenuContent, PlusMenuSheet, type ToolSwitch } from '../plus-menu-button';
 
 vi.mock('@/app/components/ui/MaterialIcon', () => ({ MaterialIcon: () => null }));
 
@@ -116,6 +116,33 @@ describe('the desktop "+" menu', () => {
   it('leaves the switch out where the chat cannot use tools', () => {
     open();
     expect(screen.queryAllByLabelText(en.chat.agentCapabilities.actions)).toHaveLength(0);
+  });
+});
+
+describe('the mobile "+" sheet', () => {
+  const rowOf = (label: string) => screen.getByText(label).closest('[style*="height"]') as HTMLElement | null;
+
+  it('gives every switch row a 44px touch target, while the desktop rows stay 32px', () => {
+    render(
+      <Theme>
+        <PlusMenuSheet
+          open
+          onOpenChange={vi.fn()}
+          onAttachFiles={vi.fn()}
+          internalSearch
+          webSearch
+          onToggleInternalSearch={vi.fn()}
+          onToggleWebSearch={vi.fn()}
+          actions={actionsSwitchProps().actions}
+        />
+      </Theme>,
+    );
+    for (const label of [en.chat.agentCapabilities.actions, en.chat.agentCapabilities.internalSearch]) {
+      expect(rowOf(label)?.style.minHeight).toBe('44px');
+    }
+    cleanup();
+    menu(actionsSwitchProps().actions);
+    expect(rowOf(en.chat.agentCapabilities.actions)?.style.height).toBe('32px');
   });
 });
 

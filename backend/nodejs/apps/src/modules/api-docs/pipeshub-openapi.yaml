@@ -13669,7 +13669,9 @@ components:
             Whether the agent may use its attached actions for this turn: its toolsets (including
             API toolsets) and its MCP servers. `false` leaves out every one of those tools,
             whatever `tools` lists. `true` only keeps what the agent has attached and the
-            organization allows; it never adds a tool.
+            organization allows; it never adds a tool. A harness run that works on a repository
+            (`repository`) keeps that repository's pull-request tool, which is not an attached action
+            and asks for approval on its own.
     Filters:
       type: object
       nullable: true

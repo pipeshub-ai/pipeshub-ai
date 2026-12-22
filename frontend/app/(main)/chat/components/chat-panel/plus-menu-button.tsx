@@ -270,6 +270,9 @@ function PlusMenuRow({
   );
 }
 
+/** Set by the mobile sheet: its switch rows are touch-sized (44px), the desktop menu's stay 32px. */
+const TouchSizedRows = React.createContext(false);
+
 function PlusMenuToggleRow({
   label,
   checked,
@@ -291,9 +294,11 @@ function PlusMenuToggleRow({
   badge?: React.ReactNode;
   onCheckedChange: (checked: boolean) => void;
 }) {
+  const touchSized = React.useContext(TouchSizedRows);
   const row = (
     <PlusMenuRow
       disabled={disabled}
+      tall={touchSized}
       onClick={() => onCheckedChange(!checked)}
     >
       <Flex align="center" gap="2" style={{ minWidth: 0 }}>
@@ -522,14 +527,16 @@ export function PlusMenuSheet({
       onOpenChange={onOpenChange}
       title={t('chat.plusMenu.title', { defaultValue: 'Add & capabilities' })}
     >
-      <PlusMenuContent
-        onAttachFiles={() => {
-          onOpenChange(false);
-          onAttachFiles();
-        }}
-        {...capabilities}
-        repository={closingOnSelect(capabilities.repository, () => onOpenChange(false))}
-      />
+      <TouchSizedRows.Provider value>
+        <PlusMenuContent
+          onAttachFiles={() => {
+            onOpenChange(false);
+            onAttachFiles();
+          }}
+          {...capabilities}
+          repository={closingOnSelect(capabilities.repository, () => onOpenChange(false))}
+        />
+      </TouchSizedRows.Provider>
     </MobileBottomSheet>
   );
 }
