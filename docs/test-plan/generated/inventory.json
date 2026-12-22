@@ -1,9 +1,9 @@
 {
  "generatedBy": "scripts/harness_test_inventory.py",
  "componentMap": "docs/test-plan/data/components.json",
- "harnessTestFiles": 2160,
- "claimedTestFiles": 4662,
- "claimedTests": 51121,
+ "harnessTestFiles": 2161,
+ "claimedTestFiles": 4663,
+ "claimedTests": 51125,
  "claimedFilesByLevel": {
   "cohesion": 64,
   "component": 41,
@@ -18,7 +18,7 @@
   "live": 6,
   "perf": 3,
   "replay": 17,
-  "unit": 3877
+  "unit": 3878
  },
  "components": [
   {
@@ -11690,8 +11690,8 @@
    "id": "SBX",
    "name": "Sandbox broker and run_code",
    "status": "built (runc proven; gVisor/Kata not)",
-   "files": 197,
-   "tests": 2718,
+   "files": 198,
+   "tests": 2720,
    "filesByLevel": {
     "cohesion": 5,
     "contract": 3,
@@ -11699,7 +11699,7 @@
     "gate-slow": 1,
     "integration": 1,
     "integration-docker": 26,
-    "unit": 159
+    "unit": 160
    },
    "testsByLevel": {
     "cohesion": 29,
@@ -11708,7 +11708,7 @@
     "gate-slow": 2,
     "integration": 2,
     "integration-docker": 337,
-    "unit": 2238
+    "unit": 2240
    },
    "markers": {
     "chaos": 1,
@@ -12624,6 +12624,12 @@
       "docker"
      ],
      "tests": 11
+    },
+    {
+     "path": "backend/python/tests/unit/harness/sandbox_broker/test_warm_sweep_log_level.py",
+     "level": "unit",
+     "markers": [],
+     "tests": 2
     },
     {
      "path": "backend/python/tests/unit/harness/sandbox_broker/test_workspace_fs_docker.py",
@@ -17084,7 +17090,7 @@
    "name": "Erasure and retention (E7, E7B)",
    "status": "built",
    "files": 71,
-   "tests": 421,
+   "tests": 422,
    "filesByLevel": {
     "cohesion": 1,
     "contract": 6,
@@ -17095,7 +17101,7 @@
    "testsByLevel": {
     "cohesion": 15,
     "contract": 58,
-    "integration": 85,
+    "integration": 86,
     "integration-docker": 16,
     "unit": 247
    },
@@ -17247,7 +17253,7 @@
      "path": "backend/nodejs/apps/tests/modules/agent-harness/org-data.mongo.itest.ts",
      "level": "integration",
      "markers": [],
-     "tests": 14
+     "tests": 15
     },
     {
      "path": "backend/nodejs/apps/tests/modules/agent-harness/pending-reaps.mongo.itest.ts",
@@ -17923,7 +17929,7 @@
    "name": "Shared sessions",
    "status": "built (collaborator turns off by default)",
    "files": 35,
-   "tests": 316,
+   "tests": 317,
    "filesByLevel": {
     "contract": 3,
     "gate-slow": 1,
@@ -17931,7 +17937,7 @@
     "unit": 22
    },
    "testsByLevel": {
-    "contract": 57,
+    "contract": 58,
     "gate-slow": 1,
     "integration": 66,
     "unit": 192
@@ -18085,7 +18091,7 @@
      "path": "backend/nodejs/apps/tests/modules/agent-harness/support/session-fork-contract.ts",
      "level": "contract",
      "markers": [],
-     "tests": 20
+     "tests": 21
     },
     {
      "path": "backend/nodejs/apps/tests/modules/agent-harness/support/session-participant-recorder-contract.ts",
