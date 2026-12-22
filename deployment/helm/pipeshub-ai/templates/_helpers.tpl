@@ -2705,6 +2705,18 @@ adds what is specific to its role after it (the main pod: Node and the agent har
               value: {{ toString $value | quote }}
             {{- end }}
             {{- end }}
+            {{- $slow := (.Values.logging | default dict).slowQuery | default dict }}
+            {{- $slowQueryEnv := dict
+                  "DB_SLOW_QUERY_MS" $slow.ms
+                  "DB_SLOW_QUERY_LEVEL" $slow.level
+                  "DB_SLOW_QUERY_STATEMENT" $slow.statement
+                  "DB_SLOW_QUERY_PARAMETERS" $slow.parameters }}
+            {{- range $name, $value := $slowQueryEnv }}
+            {{- if and (not (kindIs "invalid" $value)) (ne (toString $value) "") }}
+            - name: {{ $name }}
+              value: {{ toString $value | quote }}
+            {{- end }}
+            {{- end }}
 
             - name: HOME
               value: /home/user
