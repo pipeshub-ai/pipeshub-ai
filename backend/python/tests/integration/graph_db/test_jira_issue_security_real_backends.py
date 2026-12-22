@@ -785,23 +785,97 @@ async def _link(world: dict[str, Any], user_key: str, source_user_id: str) -> No
         collection=CollectionNames.USER_APP_RELATION.value)
 
 
-async def _add_dave_twin(world: dict[str, Any]) -> str:
-    """A second PipesHub user whose address is dave's in other case, linked to its own Jira account."""
+async def _add_person(world: dict[str, Any], name: str, email: str) -> str:
+    """Another PipesHub user of the org, linked to nothing."""
     graph, org_id, run = world["graph"], world["org_id"], world["run"]
     now = get_epoch_timestamp_in_ms()
-    twin_key = f"{run}-dave-twin"
-    world["user_keys"].append(twin_key)
+    key = f"{run}-{name}"
+    world["user_keys"].append(key)
     assert await graph.batch_upsert_nodes(
-        [{"id": twin_key, "userId": f"user-{run}-dave-twin", "orgId": org_id, "email": _email("dave", run).upper(),
-          "fullName": "dave twin", "isActive": True, "createdAtTimestamp": now, "updatedAtTimestamp": now}],
+        [{"id": key, "userId": f"user-{run}-{name}", "orgId": org_id, "email": email,
+          "fullName": name, "isActive": True, "createdAtTimestamp": now, "updatedAtTimestamp": now}],
         collection=CollectionNames.USERS.value)
     assert await graph.batch_create_edges(
-        [{"from_id": twin_key, "from_collection": CollectionNames.USERS.value, "to_id": org_id,
+        [{"from_id": key, "from_collection": CollectionNames.USERS.value, "to_id": org_id,
           "to_collection": CollectionNames.ORGS.value, "entityType": "ORGANIZATION",
           "createdAtTimestamp": now, "updatedAtTimestamp": now}], collection=CollectionNames.BELONGS_TO.value)
+    world["user_ids"][name] = f"user-{run}-{name}"
+    return key
+
+
+async def _add_dave_twin(world: dict[str, Any]) -> str:
+    """A second PipesHub user whose address is dave's in other case, linked to its own Jira account."""
+    twin_key = await _add_person(world, "dave-twin", _email("dave", world["run"]).upper())
     await _link(world, twin_key, "acc-dave-twin")
-    world["user_ids"]["dave-twin"] = f"user-{run}-dave-twin"
     return twin_key
+
+
+@pytest.mark.parametrize("shared", [False, True], ids=["one_user_at_the_old_address", "two_users_share_it"])
+async def test_an_account_that_changes_its_email_leaves_nothing_at_its_old_address(
+    world: dict[str, Any], shared: bool,
+) -> None:
+    """dave reads PROJ-1 only as its reporter. His Jira account keeps its id and changes its email to another
+    address, held by another PipesHub user, and nobody shows dave's address any more. After a complete user read the
+    user at dave's address reads nothing of his and holds no link naming his account; the user at the new address
+    reads PROJ-1 once it is read again; later passes remove nothing; carol keeps her own grant (PROJ-14, reporter).
+    Two users sharing dave's address (in other case) are left as on main: both keep their links."""
+    await _sync_project(world)
+    processor, connector = world["processor"], world["connector"]
+    graph, org_id, connector_id, run = world["graph"], world["org_id"], world["connector_id"], world["run"]
+    connector._issue_security[PROJECT_ID].browse_holders = [{"type": "reporter"}]
+    if shared:
+        await _add_dave_twin(world)
+    new_key = await _add_person(world, "dave-new", _email("dave-new", run))
+    by_key = await _ticket_ids(world)
+    readers = {issue["key"]: set(who) for issue, who in ISSUES.values()}
+    task = _edited("plain task", "2024-06-16T10:00:00.000+0000", reporter={"accountId": PEOPLE["dave"]})
+    await _write(world, [task])
+    ids, proj1 = list(by_key.values()), by_key["PROJ-1"]
+    dave_new = world["user_ids"]["dave-new"]
+    # Shared, the reporter grant goes to whichever of the two users the address resolves to.
+    holders = ("dave", "dave-twin") if shared else ("dave",)
+    assert proj1 in {r for n in holders for r in await graph.filter_accessible_record_ids([proj1], world["user_ids"][n], org_id)}
+
+    moved = AppUser(app_name=Connectors.JIRA, connector_id=connector_id, source_user_id=PEOPLE["dave"], org_id=org_id,
+                    email=_email("dave-new", run), full_name="dave", is_active=True)
+    listed = [*(u for u in _users(world) if u.source_user_id != PEOPLE["dave"]), moved]
+    if shared:
+        listed.append(AppUser(app_name=Connectors.JIRA, connector_id=connector_id, source_user_id="acc-dave-twin",
+                              org_id=org_id, email=_email("dave", run).upper(), full_name="dave twin", is_active=True))
+    connector._user_read_unfinished = False
+    connector._seen_account_ids = connector._listed_account_ids = {u.source_user_id for u in listed}
+    before = {u.id for u in await processor.get_all_app_users(connector_id)}
+    connector._stored_app_users = await processor.get_all_app_users(connector_id)
+    await connector._link_app_users(listed)  # what a sync and a link pass between syncs both do
+
+    linked = {u.id for u in await processor.get_all_app_users(connector_id)}
+    assert new_key in linked
+    if shared:
+        assert before <= linked, "an address two users share is left as it was"
+        return
+    assert not await _mismatches(world, readers, by_key)  # nothing of dave's at his old address, carol keeps PROJ-14
+    assert f"{run}-dave" not in linked
+    assert (await processor.get_user_by_source_id(PEOPLE["dave"], connector_id)).email == _email("dave-new", run)
+    assert PEOPLE["dave"] not in {u.source_user_id for u in connector._stored_app_users}
+
+    await _write(world, [task], again=True, users=listed)  # the reread of the unchanged issue naming dave's account
+    assert proj1 in await graph.filter_accessible_record_ids([proj1], dave_new, org_id)
+    assert not await _mismatches(world, readers, by_key)
+
+    withdrawn: list[str] = []
+    withdraw = processor.withdraw_user_from_connector
+
+    async def spy(c: str, node: str) -> int:
+        withdrawn.append(node)
+        return await withdraw(c, node)
+
+    processor.withdraw_user_from_connector = spy
+    for _ in range(2):
+        connector._stored_app_users = await processor.get_all_app_users(connector_id)
+        await connector._link_app_users(listed)
+        assert not await _mismatches(world, readers, by_key)
+        assert proj1 in await graph.filter_accessible_record_ids(ids, dave_new, org_id)
+    assert withdrawn == []
 
 
 async def test_an_account_already_linked_elsewhere_that_takes_an_address_reads_its_issues_there_once_reread(
