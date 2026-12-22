@@ -509,11 +509,12 @@ config:
   # Off, every caller allowed to read the config gets the stored values, API tokens included.
   hideSecretConfig: true
   # READ_ONLY_SOURCES: true hides the agent toolsets and MCP catalog servers that can write to Box or SharePoint,
-  # and runs stop using any already set up. The connectors only read either way.
-  readOnlySources: false
+  # and runs stop using any already set up. The connectors only read either way. Empty renders nothing, so a value
+  # from extraEnvFrom applies; unset everywhere means off.
+  readOnlySources: ""
   # SHAREPOINT_PERMISSION_RESCAN_HOURS: hours from the start of the last sync that read every SharePoint permission to
-  # the next full re-read, when the app has no Microsoft Graph Sites.FullControl.All. Access not re-confirmed within
-  # twice this time is withdrawn until read again. Empty means 1.
+  # the next full re-read, when the app has no Microsoft Graph Sites.FullControl.All. The first sync that comes to a
+  # part it cannot read after twice this time withdraws that part's access until it is read again. Empty means 1.
   sharepointPermissionRescanHours: ""
   # NOTE: with the Kafka broker, per-partition ordering means only one
   # message per partition is processed at a time — actual concurrency is

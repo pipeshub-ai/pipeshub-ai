@@ -236,9 +236,10 @@ class TestTheConnectorsOnlyRead:
         assert BOX_READS | BOX_HELPERS <= _box_methods()
         assert GRAPH_READS <= _graph_methods()
 
-    def test_the_box_setup_text_asks_for_no_write_scope(self) -> None:
+    def test_the_box_setup_text_says_the_write_scope_is_for_downloads_only(self) -> None:
+        """Box ties downloading file content to Write all files and folders; the guard refuses every write."""
         text = (ROOT / "app/connectors/sources/box/example.py").read_text().lower()
-        assert "write all files" not in text and "read and write" not in text
+        assert "write all files and folders to download" in text and "refuses every write" in text
 
 
 def helper_writes(method: ast.AST, name: str) -> list[str]:

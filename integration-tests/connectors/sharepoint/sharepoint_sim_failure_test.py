@@ -109,16 +109,16 @@ class TestSharePointSimFailures:
             "the connector was enabled although its app cannot read any site"
         )
 
-    async def test_tc_spsim_fail_006_connection_test_refuses_app_without_full_control(
+    async def test_tc_spsim_fail_006_an_app_without_graph_full_control_enables(
         self, sharepoint_world: SharePointWorld,
     ) -> None:
+        """A read-only app is a supported setup: without the permission, every item's permissions are re-read on an
+        interval instead (SHAREPOINT_PERMISSION_RESCAN_HOURS), so the connection test does not ask for it."""
         w = sharepoint_world
         tenant = base_tenant(app={"graph_roles": ["Sites.Read.All", "Files.Read.All", "User.Read.All",
                                                   "Group.Read.All", "GroupMember.Read.All", "Directory.Read.All"]})
         await w.start(tenant, behaviours=QUIET, enable=False)
-        # The refusal names the permission, so the admin knows what to grant.
-        with pytest.raises(PipeshubClientError, match="Sites.FullControl.All"):
-            w.client.toggle_sync(w.connector_id, enable=True)
-        assert not w.client.get_connector(w.connector_id).get("isActive"), (
-            "the connector was enabled although its app lacks Graph Sites.FullControl.All"
+        w.client.toggle_sync(w.connector_id, enable=True)
+        assert w.client.get_connector(w.connector_id).get("isActive"), (
+            "the connector was refused although Graph Sites.FullControl.All is not required"
         )

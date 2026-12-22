@@ -102,7 +102,7 @@ async def example_box_sync_with_config() -> None:
     logger.info("1. Create a Box app at https://developer.box.com")
     logger.info("2. Choose Client Credentials Grant")
     logger.info("3. Enable the scopes listed at https://docs.pipeshub.com/connectors/box")
-    logger.info("   PipesHub only reads from Box: enable Read all files and folders, and no write scope")
+    logger.info("   Box needs Write all files and folders to download file content; PipesHub refuses every write")
     logger.info("4. Store credentials in your configuration service")
     logger.info("5. Run the connector with: await box_connector.run_sync()")
 

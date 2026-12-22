@@ -106,6 +106,16 @@ def test_the_settings_reach_the_container(name: str) -> None:
     assert f"- name: {name}" in (DEPLOYMENT / "helm/pipeshub-ai/templates/_helpers.tpl").read_text()
 
 
+@pytest.mark.parametrize(("name", "value"), [(READ_ONLY_SOURCES_ENV, "readOnlySources"),
+                                             ("SHAREPOINT_PERMISSION_RESCAN_HOURS", "sharepointPermissionRescanHours")])
+def test_helm_leaves_an_unset_setting_to_extra_env_from(name: str, value: str) -> None:
+    """A container env entry wins over the same key from envFrom, so an unset value must render no entry at all."""
+    helpers = (DEPLOYMENT / "helm/pipeshub-ai/templates/_helpers.tpl").read_text()
+    entry = helpers.index(f"- name: {name}")
+    assert helpers[:entry].rstrip().endswith(f'{{{{- if ne (toString .Values.config.{value}) "" }}}}')
+    assert f'  {value}: ""' in (DEPLOYMENT / "helm/pipeshub-ai/values.yaml").read_text()
+
+
 def _standalone_compose_files() -> list[Path]:
     """Every Compose file that runs the app on its own: it lists the app's settings itself (an overlay does not)."""
     return sorted(
