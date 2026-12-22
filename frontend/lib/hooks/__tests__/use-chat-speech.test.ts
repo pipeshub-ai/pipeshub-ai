@@ -169,6 +169,29 @@ describe('useChatSpeechRecognition', () => {
     expect(result.current.transcript).toBe('browser');
   });
 
+  it('keeps a running browser dictation when the server check answers in the middle of it', () => {
+    const failed = { hasStt: false, hasTts: false, tts: null, stt: null, isLoading: false, error: new Error('503'), checkFailed: true };
+    const answered = {
+      hasStt: true, hasTts: false, tts: null, stt: { provider: 'openAI', model: 'whisper-1' },
+      isLoading: false, error: null, checkFailed: false,
+    };
+    mockedConfig.mockReturnValue(failed);
+    mockedBrowserStt.mockReturnValue({ ...makeSttResult('browser'), isListening: true });
+    const { result, rerender } = renderHook(() => useChatSpeechRecognition());
+    expect(result.current.usingServerStt).toBe(false);
+
+    mockedConfig.mockReturnValue(answered); // the retry succeeded while the user is dictating
+    rerender();
+    expect(result.current.usingServerStt).toBe(false);
+    expect(result.current.isListening).toBe(true);
+    expect(result.current.transcript).toBe('browser');
+
+    mockedBrowserStt.mockReturnValue(makeSttResult('browser')); // the dictation ended
+    rerender();
+    expect(result.current.usingServerStt).toBe(true);
+    expect(result.current.transcript).toBe('server');
+  });
+
   it('asks for server STT configuration on Brave even when browser recognition is present', () => {
     mockedConfig.mockReturnValue({
       hasStt: false,
