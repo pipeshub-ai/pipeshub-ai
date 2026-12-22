@@ -203,7 +203,7 @@ export default function WebSearchPage() {
     ({ provider, isEdit }: { provider: ConfigurableProvider; isEdit: boolean }) => {
       const meta = WEB_SEARCH_PROVIDER_META.find((m) => m.type === provider);
       const label = meta?.label ?? provider;
-      // The server makes the first search provider the default; a later one waits for "Set as default".
+      // The server makes the first search provider the default; later ones can also serve fallback searches.
       const becomesDefault = !!meta?.searches && !configuredProviders.some((p) => p.isDefault);
       addToast({
         variant: 'success',
@@ -213,7 +213,9 @@ export default function WebSearchPage() {
           : becomesDefault
             ? `${label} is now the default web search provider. Web search is on for everyone.`
             : meta?.searches
-              ? `${label} is now configured. Click "Set as default" to start using it.`
+              ? provider === 'context'
+                ? t('workspace.webSearch.context.configuredFallback')
+                : `${label} is now configured. Click "Set as default" to start using it.`
               : `${label} is now configured. It reads pages for web search${
                   configuredProviders.some((p) => p.isDefault) ? '.' : '; add a search provider to turn web search on.'
                 }`,
@@ -221,7 +223,7 @@ export default function WebSearchPage() {
       });
       loadData(false);
     },
-    [addToast, loadData, configuredProviders],
+    [addToast, loadData, configuredProviders, t],
   );
 
   const handleConfigureDeleteSuccess = useCallback(

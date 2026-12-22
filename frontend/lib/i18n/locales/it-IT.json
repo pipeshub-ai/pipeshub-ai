@@ -6358,6 +6358,13 @@
         "firecrawl": "Cerca e legge le pagine, anche sui siti ricchi di JavaScript",
         "keenable": "API di ricerca web; funziona senza chiave, con una chiave i limiti di richieste aumentano",
         "crawl4ai": "Lettore di pagine self-hosted per siti ricchi di JavaScript"
+      },
+      "context": {
+        "apiKeyLabel": "Chiave API",
+        "apiKeyPlaceholder": "Inserisci la tua chiave API di Context.dev",
+        "apiKeyHelper": "Ottieni la tua chiave API su {{url}}",
+        "fallbackNotice": "Salvando Context.dev, potrà ricevere query come fornitore alternativo quando la ricerca web è attiva.",
+        "configuredFallback": "Context.dev è configurato e può ricevere query come fornitore alternativo. Impostalo come predefinito per interrogarlo per primo."
       }
     },
     "profile": {

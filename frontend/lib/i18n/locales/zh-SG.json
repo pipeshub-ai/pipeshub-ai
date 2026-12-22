@@ -6235,6 +6235,13 @@
         "firecrawl": "搜索并读取网页，包括大量使用 JavaScript 的网站",
         "keenable": "网页搜索 API；无需密钥即可使用，提供密钥可提高速率限制",
         "crawl4ai": "适用于大量使用 JavaScript 网站的自托管网页阅读器"
+      },
+      "context": {
+        "apiKeyLabel": "API 密钥",
+        "apiKeyPlaceholder": "输入你的 Context.dev API 密钥",
+        "apiKeyHelper": "在 {{url}} 获取 API 密钥",
+        "fallbackNotice": "保存 Context.dev 后，启用网页搜索时，它可能作为备用提供方接收搜索查询。",
+        "configuredFallback": "Context.dev 已配置，可能作为备用提供方接收搜索查询。将其设为默认提供方可优先使用。"
       }
     },
     "profile": {

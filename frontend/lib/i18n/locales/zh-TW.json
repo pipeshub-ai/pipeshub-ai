@@ -6235,6 +6235,13 @@
         "firecrawl": "搜尋並讀取網頁，包括大量使用 JavaScript 的網站",
         "keenable": "網頁搜尋 API；不需金鑰即可使用，提供金鑰可提高速率限制",
         "crawl4ai": "適用於大量使用 JavaScript 網站的自行託管網頁閱讀器"
+      },
+      "context": {
+        "apiKeyLabel": "API 金鑰",
+        "apiKeyPlaceholder": "輸入你的 Context.dev API 金鑰",
+        "apiKeyHelper": "在 {{url}} 取得 API 金鑰",
+        "fallbackNotice": "儲存 Context.dev 後，啟用網頁搜尋時，它可能作為備用供應商接收搜尋查詢。",
+        "configuredFallback": "Context.dev 已設定，可能作為備用供應商接收搜尋查詢。將其設為預設供應商可優先使用。"
       }
     },
     "profile": {

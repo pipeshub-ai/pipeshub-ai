@@ -5894,6 +5894,13 @@
         "firecrawl": "Sucht und liest Seiten, auch auf JavaScript-lastigen Websites",
         "keenable": "Websuche-API; funktioniert ohne Schlüssel, ein Schlüssel hebt die Ratenlimits an",
         "crawl4ai": "Selbst gehosteter Seitenleser für JavaScript-lastige Websites"
+      },
+      "context": {
+        "apiKeyLabel": "API-Schlüssel",
+        "apiKeyPlaceholder": "Gib deinen Context.dev-API-Schlüssel ein",
+        "apiKeyHelper": "Deinen API-Schlüssel findest du unter {{url}}",
+        "fallbackNotice": "Wenn du Context.dev speicherst, kann es bei aktivierter Websuche Suchanfragen als Ersatzanbieter erhalten.",
+        "configuredFallback": "Context.dev ist eingerichtet und kann Suchanfragen als Ersatzanbieter erhalten. Lege es als Standard fest, um es zuerst abzufragen."
       }
     },
     "profile": {

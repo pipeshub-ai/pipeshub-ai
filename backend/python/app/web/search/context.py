@@ -1,9 +1,10 @@
+import asyncio
 from typing import Any
 
 import httpx
 
 from app.web.deadline import Deadline
-from app.web.errors import UpstreamError, WebError
+from app.web.errors import TimedOut, UpstreamError, WebError
 from app.web.models import WebResult
 from app.web.search._api import KeyedProvider
 from app.web.search._parse import collect, text, web_result
@@ -24,12 +25,15 @@ class ContextSearch(KeyedProvider):
         failure = None
         data = {}
         try:
-            data = await self.post_json(
-                "https://api.context.dev/v1/search",
-                headers={"Authorization": f"Bearer {key}", "Content-Type": "application/json"},
-                payload={"query": query, "index": {"id": "web", "highlights": {}}, "limit": MAX_RESULTS},
-                deadline=deadline,
-            )
+            async with asyncio.timeout(deadline.remaining()):
+                data = await self.post_json(
+                    "https://api.context.dev/v1/search",
+                    headers={"Authorization": f"Bearer {key}", "Content-Type": "application/json"},
+                    payload={"query": query, "index": {"id": "web", "highlights": {}}, "limit": MAX_RESULTS},
+                    deadline=deadline,
+                )
+        except TimeoutError:
+            failure = TimedOut("Context.dev search timed out", source=self.id)
         except WebError as error:
             # Keep the typed failure without retaining transport/JSON causes that may contain credentials.
             failure = type(error)(error.message, source=self.id, status=error.status, retry_after_s=error.retry_after_s)

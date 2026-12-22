@@ -6438,6 +6438,13 @@
         "firecrawl": "Vyhledává a čte stránky, včetně webů s množstvím JavaScriptu",
         "keenable": "API pro vyhledávání na webu; funguje bez klíče, s klíčem se zvýší limity požadavků",
         "crawl4ai": "Čtečka stránek na vlastním serveru pro weby s množstvím JavaScriptu"
+      },
+      "context": {
+        "apiKeyLabel": "Klíč API",
+        "apiKeyPlaceholder": "Zadejte svůj klíč API Context.dev",
+        "apiKeyHelper": "Klíč API získáte na {{url}}",
+        "fallbackNotice": "Po uložení může Context.dev při zapnutém webovém vyhledávání přijímat dotazy jako záložní poskytovatel.",
+        "configuredFallback": "Context.dev je nastaven a může přijímat dotazy jako záložní poskytovatel. Nastavte jej jako výchozí, aby se použil jako první."
       }
     },
     "profile": {

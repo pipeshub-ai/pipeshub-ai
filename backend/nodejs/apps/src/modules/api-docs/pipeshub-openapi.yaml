@@ -104569,9 +104569,9 @@ paths:
         web search is set to `provider`. Used before removing a web search
         provider configuration to show what still depends on it.
 
-        The provider is trimmed and lower-cased before matching. A provider
-        that is not one of the supported ones (`duckduckgo`, `serper`,
-        `tavily`, `exa`) is not an error: the list is simply empty. A check
+        The provider is trimmed and lower-cased before matching. Registered
+        web search providers, including `context`, are supported. Any other
+        provider is not an error: the list is simply empty. A check
         that fails is an error, never an empty list: the AI backend's `4xx` is
         passed on with its words, a `5xx` is a `500`, and a `503` stays a `503`.
 
