@@ -577,7 +577,9 @@ class NamedNode:
     def _date(self, source: str, ingest: str) -> int | None:
         # As the knowledge hub dates a node, an app included: its own source date
         # (a collection file's is the file's own date) first, else when it was added.
-        return self.doc.get(source) or self.doc.get(ingest) or None
+        # A stored 0 is a date and stays 0, as the graph expressions read it; only a missing one falls back.
+        value = self.doc.get(source)
+        return value if value is not None else self.doc.get(ingest)
 
     @property
     def created_at(self) -> int | None:

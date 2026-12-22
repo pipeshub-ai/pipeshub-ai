@@ -40,3 +40,15 @@ def test_a_collection_item_without_a_source_date_is_dated_by_when_it_was_added()
 def test_a_named_collection_file_reads_its_own_dates() -> None:
     named = NamedNode("records", "r1", {**KB_FILE, "sourceLastModifiedTimestamp": SEP, "updatedAtTimestamp": DEC})
     assert named.created_at == SEP and named.updated_at == SEP
+
+
+def test_a_stored_zero_source_date_stays_zero_and_is_not_replaced_by_the_date_added() -> None:
+    """As the graph expressions and ``_listing_date`` read it: 0 is a date (outside gte 4000), only a missing one falls back."""
+    doc = {"connectorName": "KB", "sourceCreatedAtTimestamp": 0, "createdAtTimestamp": 5_000,
+           "sourceLastModifiedTimestamp": 0, "updatedAtTimestamp": 5_000}
+    named = NamedNode("records", "r1", doc)
+    assert named.created_at == 0 and named.updated_at == 0
+    assert _listing_date(doc, "sourceCreatedAtTimestamp", "createdAtTimestamp") == 0
+    missing = NamedNode("records", "r2", {"createdAtTimestamp": 5_000, "updatedAtTimestamp": 5_000})
+    assert missing.created_at == 5_000 and missing.updated_at == 5_000
+    assert NamedNode("records", "r3", {}).created_at is None
