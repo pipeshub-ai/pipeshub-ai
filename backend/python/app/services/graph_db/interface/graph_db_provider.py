@@ -29,7 +29,11 @@ from app.config.constants.arangodb import (
 )
 from app.connectors.sources.localKB.handlers.kh_merge import key_for
 from app.core.org_context import instrument_org_methods
-from app.exceptions.graph_db_exceptions import PermissionVerificationUnavailableError
+from app.exceptions.graph_db_exceptions import (
+    KnowledgeHubListingBusy,
+    PermissionVerificationUnavailableError,
+    listing_busy,
+)
 from app.models.entities import Person
 from app.services.graph_db.common.record_group_stamp import (
     stamp_generic_record_group_writes,
@@ -48,6 +52,7 @@ from app.utils import error_class
 from app.utils.concurrency import GRAPH_FANOUT_CONCURRENCY, gather_with_concurrency
 from app.utils.kh_breadcrumbs import browse_scope
 from app.utils.kh_chain_tops import place_chain_tops
+from app.utils.request_deadline import request_deadline
 from app.utils.time_conversion import get_epoch_timestamp_in_ms
 
 _T = TypeVar("_T")
@@ -9713,15 +9718,41 @@ class IGraphDBProvider(ABC):
         """``compute()``, shared by the callers that ask for ``key`` while it runs:
         one click sends the main pane and the sidebar together, and both need the
         same grants and chain-tops. Nothing is kept once it completes, so no answer
-        is older than the request that waited for it. Callers must not mutate it."""
-        running: dict[tuple, asyncio.Future] = self.__dict__.setdefault("_kh_v3_running", {})
-        task = running.get(key)
-        if task is None:
-            task = asyncio.ensure_future(compute())
-            running[key] = task
-            task.add_done_callback(lambda _done, k=key: running.pop(k, None))
-        # Shielded: one caller going away must not cancel it for the others.
-        return await asyncio.shield(task)
+        is older than the request that waited for it. Callers must not mutate it.
+
+        It runs under the deadline of the caller that started it. When that deadline
+        ends it, a caller with a later one (or none) asks again under its own; a caller
+        with an earlier one stops waiting at its own, answered as took too long."""
+        running: dict[tuple, tuple[asyncio.Future, float | None]] = self.__dict__.setdefault("_kh_v3_running", {})
+        deadline = request_deadline()
+
+        def finished(done: asyncio.Future) -> None:
+            if key in running and running[key][0] is done:
+                del running[key]
+
+        while True:
+            entry = running.get(key)
+            if entry is None or entry[0].done():
+                task = asyncio.ensure_future(compute())
+                running[key] = (task, deadline)
+                task.add_done_callback(finished)
+                # Shielded: one caller going away must not cancel it for the others.
+                return await asyncio.shield(task)
+            task, its_deadline = entry
+            # Not ``wait_for``: a ``TimeoutError`` of the lookup's own must stay that. ``wait`` leaves the task running.
+            done, _ = await asyncio.wait({task}, timeout=None if deadline is None else max(deadline - time.monotonic(), 0))
+            if not done:
+                raise KnowledgeHubListingBusy(timed_out=True)
+            try:
+                return task.result()
+            except Exception as e:
+                busy = listing_busy(e)
+                # The database's own limit says the same before that deadline: another run would only meet it again.
+                now = time.monotonic()
+                ended_by_its_deadline = its_deadline is not None and now >= its_deadline
+                outlasts = deadline is None or deadline > now
+                if busy is None or not busy.timed_out or not ended_by_its_deadline or not outlasts:
+                    raise
 
     async def _kh_v3_scoped_start_access(
         self,
