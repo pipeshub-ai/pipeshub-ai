@@ -20724,6 +20724,11 @@
      "markers": []
     },
     {
+     "path": "frontend/app/(main)/chat/__tests__/saved-tool-switches.test.ts",
+     "level": "unit",
+     "markers": []
+    },
+    {
      "path": "frontend/app/(main)/chat/__tests__/search-results-meta.test.tsx",
      "level": "unit",
      "markers": []
@@ -20885,6 +20890,11 @@
     },
     {
      "path": "frontend/app/(main)/chat/__tests__/tool-result-view.test.ts",
+     "level": "unit",
+     "markers": []
+    },
+    {
+     "path": "frontend/app/(main)/chat/__tests__/tool-switches-request.test.ts",
      "level": "unit",
      "markers": []
     },
@@ -21290,6 +21300,11 @@
     },
     {
      "path": "frontend/app/(main)/chat/components/chat-panel/__tests__/chat-input-wrapper.test.tsx",
+     "level": "unit",
+     "markers": []
+    },
+    {
+     "path": "frontend/app/(main)/chat/components/chat-panel/__tests__/tool-switches.test.tsx",
      "level": "unit",
      "markers": []
     },
