@@ -5,8 +5,9 @@ from __future__ import annotations
 
 import asyncio
 import contextvars
+import logging
 from typing import TYPE_CHECKING
-from unittest.mock import ANY, AsyncMock, MagicMock, patch
+from unittest.mock import AsyncMock, patch
 
 import pytest
 from fastapi import HTTPException
@@ -16,6 +17,9 @@ from app.core.org_context import OrgContext, bind
 from app.models.blocks import BlockType
 from app.modules.demo_data import access as demo_access
 from app.utils.chat_helpers import get_enhanced_metadata
+from app.utils.error_class import classify_error
+from app.utils.fetch_full_record import STORAGE_ERROR, UNAVAILABLE
+from tests.support.log_capture import assert_text_free, failure_line
 from tests.unit.api.routes.test_records_read import _request
 
 if TYPE_CHECKING:
@@ -54,9 +58,14 @@ def _demo_data_visible() -> Iterator[None]:
         yield
 
 
-async def _position(record: dict | None, block_index: int, *, access: bool = True) -> dict:
+def _unavailable(reason: str) -> dict:
+    """What the reader answers for a record it produced no content for, as it does (not raised)."""
+    return {"ok": False, "not_available_ids": ["r-1"], "unavailable_reasons": {"r-1": reason}}
+
+
+async def _position(record: dict | None, block_index: int, *, access: bool = True, reason: str = UNAVAILABLE) -> dict:
     request, _, _ = _request(access=access)
-    fetched = {"ok": True, "records": [record]} if record else {"ok": False}
+    fetched = {"ok": True, "records": [record]} if record else _unavailable(reason)
     with patch.object(route, "_fetch_multiple_records_impl", AsyncMock(return_value=fetched)):
         return await route.get_block_position("r-1", request, block_index)
 
@@ -110,6 +119,13 @@ async def test_a_block_the_record_does_not_hold_is_the_same_404_as_a_refusal(rec
     assert (err.value.status_code, err.value.detail) == (404, "Record not found")
 
 
+async def test_a_store_that_failed_is_a_500_not_the_404_of_a_missing_block() -> None:
+    """The reader answers a failed graph or blob read with a reason, not an exception: it is still a read failure."""
+    with pytest.raises(HTTPException) as err:
+        await _position(None, 0, reason=STORAGE_ERROR)
+    assert (err.value.status_code, err.value.detail) == (500, "Failed to read the block")
+
+
 async def test_a_hidden_demo_record_is_the_same_404_and_nothing_is_read() -> None:
     request, _, _ = _request()
     fetch = AsyncMock()
@@ -148,12 +164,16 @@ async def test_no_bound_org_is_a_500_not_a_read() -> None:
     fetch.assert_not_awaited()
 
 
-async def test_a_failed_read_is_a_500_logged_once_without_its_text() -> None:
+async def test_a_failed_read_is_a_500_logged_once_without_its_text(caplog: pytest.LogCaptureFixture) -> None:
     request, _, _ = _request()
+    logger = logging.getLogger("test.record_block")
+    request.app.container.logger = lambda: logger
     boom = RuntimeError("secret block text")
-    log = MagicMock()
-    with patch.object(route, "_fetch_multiple_records_impl", AsyncMock(side_effect=boom)), \
-            patch.object(route, "log_failure", log), pytest.raises(HTTPException) as err:
+    with caplog.at_level(logging.DEBUG, logger=logger.name), \
+            patch.object(route, "_fetch_multiple_records_impl", AsyncMock(side_effect=boom)), \
+            pytest.raises(HTTPException) as err:
         await route.get_block_position("r-1", request, 0)
     assert (err.value.status_code, err.value.detail) == (500, "Failed to read the block")
-    log.assert_called_once_with(ANY, "record_block.read", boom, include_error_text=False, record_id="r-1", block_index=0)
+    fields = failure_line(caplog.records, "record_block.read", classify_error(boom), logging.ERROR, "secret block text")
+    assert (fields.get("record_id"), fields.get("block_index")) == ("r-1", 0)
+    assert_text_free(caplog.records, "secret block text")

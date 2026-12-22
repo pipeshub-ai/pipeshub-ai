@@ -31,7 +31,7 @@ from app.services.model_identity.runtime import call_scope
 from app.services.model_identity.workload import Workload
 from app.utils.chat_helpers import accessible_node_ids, get_enhanced_metadata
 from app.utils.error_class import log_failure
-from app.utils.fetch_full_record import _fetch_multiple_records_impl
+from app.utils.fetch_full_record import STORAGE_ERROR, _fetch_multiple_records_impl
 from app.utils.fetch_slack_thread import (
     _fetch_thread_records_impl,
     _resolve_slack_channel_record,
@@ -367,6 +367,9 @@ async def get_block_position(
         raise HTTPException(
             status_code=HttpStatusCode.INTERNAL_SERVER_ERROR.value, detail="Failed to read the block",
         ) from exc
+    if meta is None and (result.get("unavailable_reasons") or {}).get(record_id) == STORAGE_ERROR:
+        # The store failed (the reader logged it where it failed): a read failure, not a block the record lacks.
+        raise HTTPException(status_code=HttpStatusCode.INTERNAL_SERVER_ERROR.value, detail="Failed to read the block")
     if meta is None:
         # The refusal's own answer: an out-of-range link and a record the caller can't open look alike.
         raise HTTPException(status_code=HttpStatusCode.NOT_FOUND.value, detail="Record not found")
