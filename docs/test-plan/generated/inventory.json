@@ -19317,6 +19317,11 @@
      "markers": []
     },
     {
+     "path": "backend/python/tests/unit/api/routes/test_record_block_position.py",
+     "level": "unit",
+     "markers": []
+    },
+    {
      "path": "backend/python/tests/unit/api/routes/test_records_read.py",
      "level": "unit",
      "markers": []
@@ -22242,6 +22247,11 @@
     },
     {
      "path": "frontend/app/(main)/chat/components/message-area/response-tabs/citations/__tests__/citation-popover-link-scheme.test.tsx",
+     "level": "unit",
+     "markers": []
+    },
+    {
+     "path": "frontend/app/(main)/chat/components/message-area/response-tabs/citations/__tests__/citation-position.test.ts",
      "level": "unit",
      "markers": []
     },
@@ -26915,6 +26925,11 @@
     },
     {
      "path": "frontend/app/(main)/chat/components/message-area/response-tabs/citations/__tests__/citation-popover-link-scheme.test.tsx",
+     "level": "unit",
+     "markers": []
+    },
+    {
+     "path": "frontend/app/(main)/chat/components/message-area/response-tabs/citations/__tests__/citation-position.test.ts",
      "level": "unit",
      "markers": []
     },

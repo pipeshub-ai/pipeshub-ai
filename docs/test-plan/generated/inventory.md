@@ -3894,6 +3894,7 @@ Globs in the component map that match nothing. A test glob here names a planned 
 - `backend/python/tests/unit/api/routes/test_qa23_instance_race_replicas.py` unit
 - `backend/python/tests/unit/api/routes/test_record_access_reader.py` unit
 - `backend/python/tests/unit/api/routes/test_record_access_route.py` unit
+- `backend/python/tests/unit/api/routes/test_record_block_position.py` unit
 - `backend/python/tests/unit/api/routes/test_records_read.py` unit
 - `backend/python/tests/unit/api/routes/test_retrieve.py` unit
 - `backend/python/tests/unit/api/routes/test_review_s5_probes.py` unit
@@ -4479,6 +4480,7 @@ Globs in the component map that match nothing. A test glob here names a planned 
 - `frontend/app/(main)/chat/components/message-area/response-tabs/citations/__tests__/citation-connector-id.test.ts` unit
 - `frontend/app/(main)/chat/components/message-area/response-tabs/citations/__tests__/citation-popover-header.test.tsx` unit
 - `frontend/app/(main)/chat/components/message-area/response-tabs/citations/__tests__/citation-popover-link-scheme.test.tsx` unit
+- `frontend/app/(main)/chat/components/message-area/response-tabs/citations/__tests__/citation-position.test.ts` unit
 - `frontend/app/(main)/chat/components/message-area/response-tabs/citations/__tests__/citation-source-kind.test.tsx` unit
 - `frontend/app/(main)/chat/components/message-area/response-tabs/citations/__tests__/citation-source-label.test.ts` unit
 - `frontend/app/(main)/chat/components/message-area/response-tabs/citations/__tests__/citation-unavailable.test.tsx` unit
@@ -5410,6 +5412,7 @@ Globs in the component map that match nothing. A test glob here names a planned 
 - `frontend/app/(main)/chat/components/message-area/response-tabs/citations/__tests__/citation-connector-id.test.ts` unit
 - `frontend/app/(main)/chat/components/message-area/response-tabs/citations/__tests__/citation-popover-header.test.tsx` unit
 - `frontend/app/(main)/chat/components/message-area/response-tabs/citations/__tests__/citation-popover-link-scheme.test.tsx` unit
+- `frontend/app/(main)/chat/components/message-area/response-tabs/citations/__tests__/citation-position.test.ts` unit
 - `frontend/app/(main)/chat/components/message-area/response-tabs/citations/__tests__/citation-source-kind.test.tsx` unit
 - `frontend/app/(main)/chat/components/message-area/response-tabs/citations/__tests__/citation-source-label.test.ts` unit
 - `frontend/app/(main)/chat/components/message-area/response-tabs/citations/__tests__/citation-unavailable.test.tsx` unit

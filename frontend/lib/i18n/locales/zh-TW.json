@@ -2148,6 +2148,7 @@
     },
     "citationPopover": {
       "page": "第 {{page}} 頁",
+      "slide": "投影片 {{page}}",
       "paragraph": "第 {{paragraph}} 段"
     },
     "searchDegraded": "結果可能不完整。",
@@ -7069,6 +7070,7 @@
     "fileInformation": "檔案資訊",
     "citationLabel": "引用 {{index}}",
     "page": "第 {{number}} 頁",
+    "slide": "投影片 {{number}}",
     "paragraph": "第 {{number}} 段",
     "showMore": "顯示更多",
     "showLess": "顯示較少",

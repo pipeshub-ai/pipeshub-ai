@@ -2148,6 +2148,7 @@
     },
     "citationPopover": {
       "page": "第 {{page}} 页",
+      "slide": "幻灯片 {{page}}",
       "paragraph": "第 {{paragraph}} 段"
     },
     "searchDegraded": "结果可能不完整。",
@@ -7069,6 +7070,7 @@
     "fileInformation": "文件信息",
     "citationLabel": "引用 {{index}}",
     "page": "第 {{number}} 页",
+    "slide": "幻灯片 {{number}}",
     "paragraph": "第 {{number}} 段",
     "showMore": "显示更多",
     "showLess": "收起",
