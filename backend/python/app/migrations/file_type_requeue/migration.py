@@ -222,9 +222,19 @@ def _carry_held_back(flag: dict[str, Any], disabled: dict[str, frozenset[str]], 
             result.skipped_disabled.setdefault(org_id, set()).update(still)
 
 
+def _off_at_last_run(flag: dict[str, Any]) -> dict[str, set[str]]:
+    """The types turned off when the flag was saved, by org. A run limited to what a version bump changed never reads a
+    record such a type refused, so this is what tells the next start that the type was turned back on."""
+    by_org = flag.get("disabled_by_org")
+    if not isinstance(by_org, dict):  # written before the flag recorded them
+        return {}
+    return {str(org_id): {k for k in types or [] if isinstance(k, str)} for org_id, types in by_org.items()}
+
+
 def _reenabled(flag: dict[str, Any], disabled: dict[str, frozenset[str]]) -> bool:
     by_org = _held_back_by_org(flag, disabled)
-    return any(by_org.get(org_id, set()) - off for org_id, off in disabled.items())
+    was_off = _off_at_last_run(flag)
+    return any((by_org.get(org_id, set()) | was_off.get(org_id, set())) - off for org_id, off in disabled.items())
 
 
 def _org_of(app: dict[str, Any]) -> str | None:
@@ -600,7 +610,7 @@ async def run_file_type_requeue(
                 if result.scope is not None and isinstance(flag, dict):
                     _carry_held_back(flag, disabled, result)
                 # Before the lease goes: a replica that takes it next must find the run done.
-                await _save_flag(config_service, result, logger)
+                await _save_flag(config_service, result, disabled, logger)
                 await _log_left(graph_provider, disabled, logger)
         else:
             result.complete = complete
@@ -661,11 +671,14 @@ async def _walk_all(
     return complete
 
 
-async def _save_flag(config_service: ConfigurationService, result: RequeueResult, logger: Logger) -> None:
+async def _save_flag(
+    config_service: ConfigurationService, result: RequeueResult, disabled: dict[str, frozenset[str]], logger: Logger,
+) -> None:
     saved = await _save_entry(config_service, FLAG_KEY, {
         "version": file_types.REGISTRY_VERSION,
         "skipped_disabled": sorted(result.all_skipped),
         "skipped_disabled_by_org": {org_id: sorted(types) for org_id, types in sorted(result.skipped_disabled.items())},
+        "disabled_by_org": {org_id: sorted(types) for org_id, types in sorted(disabled.items())},
         "requeued": result.requeued,
         "parked": result.parked,
         "timestamp": get_epoch_timestamp_in_ms(),

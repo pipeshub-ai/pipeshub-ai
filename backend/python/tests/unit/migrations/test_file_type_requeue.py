@@ -293,6 +293,39 @@ async def test_a_type_held_back_before_a_version_bump_is_still_taken_back_once_t
     assert again.ids() == ["r1"]
 
 
+async def test_a_type_turned_off_after_the_last_run_is_still_taken_back_once_turned_on() -> None:
+    """The version-6 run saw docm on; docm was turned off afterwards and a docm upload refused as turned off. The run the
+    version bump asks for looks only at the raster types, so it never reads that record: the flag records the types
+    turned off at each run, and turning docm back on still takes the record back."""
+    graph = FakeGraph([DRIVE], [_file("r1", "plan.docm", ext="docm"), _file("r2", "scan.tif", ext="tif")])
+    config = FakeConfig({
+        FLAG_KEY: {"version": 6, "skipped_disabled": [], "skipped_disabled_by_org": {"org-1": []}},
+        file_types.FILE_TYPES_CONFIG_KEY: {"disabled": ["docm"]},
+    })
+    _, config, kafka = await _run(graph, config=config)
+    assert kafka.ids() == ["r2"] and graph.status("r1") == FTNS
+    assert config.values[FLAG_KEY]["disabled_by_org"] == {"org-1": ["docm"]}
+
+    config.values[file_types.FILE_TYPES_CONFIG_KEY] = {"disabled": []}
+    _, config, again = await _run(graph, config=config)
+    assert again.ids() == ["r1"]
+    assert config.values[FLAG_KEY]["disabled_by_org"] == {"org-1": []}
+
+    _, _, nothing = await _run(graph, config=config)
+    assert nothing.events == []
+
+
+async def test_scope_from_a_version_3_flag_still_takes_back_every_type_added_since() -> None:
+    """A v3 flag: pptm (route since 4), markdown (5), p7m (6) and the raster types (7) are all taken back."""
+    graph = FakeGraph([DRIVE], [
+        _file("r1", "deck.pptm", ext="pptm"), _file("r2", "notes.markdown", ext="markdown"),
+        _file("r3", "contract.pdf.p7m", ext="p7m"), _file("r4", "scan.tiff", ext="tiff"), _file("r5", "x.zzqx", ext="zzqx"),
+    ])
+    config = FakeConfig({FLAG_KEY: {"version": 3, "skipped_disabled": []}})
+    _, config, kafka = await _run(graph, config=config)
+    assert sorted(kafka.ids()) == ["r1", "r2", "r3", "r4"] and graph.status("r5") == FTNS
+
+
 async def test_a_signed_envelope_refused_at_registry_version_5_is_requeued_once() -> None:
     """A .p7m is judged as the file it holds from version 6: the ones that hold a readable file are taken back."""
     graph = FakeGraph([DRIVE], [
