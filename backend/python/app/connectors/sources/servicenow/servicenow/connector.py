@@ -1247,7 +1247,7 @@ class ServiceNowConnector(ServiceNowPermissionsMixin, BaseConnector):
         return True
 
     @classmethod
-    def auth_config_problems(cls, auth_config: dict) -> list[str]:
+    def auth_config_problems(cls, auth_config: dict, *, public_only: bool = True) -> list[str]:
         """An instance URL in the settings about to be saved must pass check_servicenow_instance_url.
         The token and authorize URLs are checked against it in init: a save may still carry the
         registry's placeholder URLs, which the save drops."""

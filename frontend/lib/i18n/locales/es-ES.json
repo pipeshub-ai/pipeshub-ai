@@ -584,7 +584,11 @@
     "sortDescending": "Descendente",
     "otherMembers": "Otros miembros",
     "otherMembersNote": "No hay nada reciente suyo en lo que puedes ver aquí.",
-    "authorsMore": "Se muestran las primeras {{count}} personas. Escribe un nombre para encontrar a otras."
+    "authorsMore": "Se muestran las primeras {{count}} personas. Escribe un nombre para encontrar a otras.",
+    "modifier": "Modificado por última vez por",
+    "modifiers": "Editores",
+    "modifiersNone": "Ninguna persona que modificó por última vez coincide. Escribe más del nombre.",
+    "modifiersLimit": "Puedes filtrar por hasta {{max}} personas. Solo se usan las primeras {{max}}."
   },
   "form": {
     "leaveBlankToKeep": "Déjalo vacío para conservar el valor existente.",
@@ -776,7 +780,8 @@
     "redo": "Rehacer",
     "discard": "Descartar",
     "showDetails": "Ver detalles",
-    "clearAll": "Borrar todo"
+    "clearAll": "Borrar todo",
+    "discardChanges": "Descartar cambios"
   },
   "units": {
     "bytes": "Bytes",
@@ -868,6 +873,7 @@
     "emptyCollection": "Esta colección está vacía",
     "addFirstItem": "Agrega tu primer elemento para comenzar",
     "folderEmpty": "Esta carpeta está vacía",
+    "emptyPageMore": "No hay elementos en esta página. Puede haber más.",
     "itemStats": "Tienes {{collections}} colecciones, {{files}} archivos dentro de esta carpeta de colección",
     "searchPlaceholder": "ej: Documentos de ventas",
     "searchMinChars": "La búsqueda requiere al menos 2 caracteres",
@@ -877,6 +883,7 @@
     "noRecords": "No se han encontrado registros",
     "collectionsLoadFailed": "No se han podido cargar sus colecciones. Compruebe su conexión y, a continuación, seleccione «{{action}}».",
     "searchEmptyHint": "No se ha encontrado lo que busca. Pruebe a buscar otra cosa.",
+    "filtersUnread": "Aún no se han podido comprobar algunos filtros. Esta lista se carga en cuanto se puedan comprobar, o quita los filtros para verlo todo.",
     "adjustFiltersHint": "Seleccione otra fuente o ajuste los filtros",
     "addFromCollectionsHint": "Puede añadir los archivos o las carpetas de su empresa desde Colecciones",
     "addFilesHint": "Añada sus archivos o carpetas",
@@ -961,7 +968,9 @@
     "uploadExtrasNotice": "Indexar estos archivos primero",
     "uploadExtrasNoticeEnterprise": "Elegir qué cargas se indexan primero forma parte de la Enterprise Edition.",
     "replaceFileWrongType": "Elige un archivo .{{extension}} para reemplazar este.",
-    "authorFilterEmptyHint": "Nada de los autores elegidos coincide con estos filtros. Elige otros autores o quita los filtros."
+    "authorFilterEmptyHint": "Nada de los autores elegidos coincide con estos filtros. Elige otros autores o quita los filtros.",
+    "modifierFilterEmptyHint": "Nada modificado por última vez por las personas elegidas coincide con estos filtros. Elige otras personas o quita los filtros.",
+    "peopleFilterEmptyHint": "Nada coincide con estos autores y editores a la vez. Cambia la selección o quita los filtros."
   },
   "connectorTypes": {
     "slack": "Slack",
@@ -2319,7 +2328,7 @@
       "buttonWithCount_one": "Filtros, {{count}} aplicado",
       "buttonWithCount_many": "Filtros, {{count}} aplicados",
       "buttonWithCount_other": "Filtros, {{count}} aplicados",
-      "tooltip": "Filtros: responder solo con los autores que elijas",
+      "tooltip": "Filtros: responder solo con las personas y fechas que elijas",
       "title": "Responder solo con",
       "helper": "Se aplica a tu próxima pregunta y se mantiene hasta que lo quites.",
       "author": "Autor",
@@ -2334,24 +2343,47 @@
       "setCount_many": "{{count}} aplicados",
       "setCount_other": "{{count}} aplicados",
       "peopleMinChars": "Escribe al menos 2 letras para buscar personas.",
-      "peopleNone": "Ningún autor coincide",
-      "peopleError": "No se pudieron cargar las personas. Inténtalo de nuevo.",
+      "peopleNone": "Ninguna persona coincide. Escribe más del nombre.",
+      "peopleTypeMore": "Ninguna persona coincide. Escribe al menos 3 letras para buscar parte de un nombre.",
+      "peopleError": "No se pudieron cargar las personas.",
       "unnamedPerson": "Persona sin nombre",
       "otherPeople": "Personas",
-      "peopleLimit_one": "Puedes elegir hasta {{count}} autores.",
-      "peopleLimit_many": "Puedes elegir hasta {{count}} autores.",
-      "peopleLimit_other": "Puedes elegir hasta {{count}} autores.",
       "searchPeople": "Buscar personas",
       "groupPeople": "Personas",
       "cleared": "Filtros borrados",
-      "clearedDescription": "La siguiente pregunta ya no está limitada por autor.",
+      "clearedDescription": "La siguiente pregunta ya no está limitada por persona ni fecha.",
       "removeChip": "Quitar {{name}}",
       "selectedCount_one": "{{count}} seleccionado",
       "selectedCount_many": "{{count}} seleccionados",
       "selectedCount_other": "{{count}} seleccionados",
       "groupOtherMembers": "Otros miembros",
       "otherMembersNote": "No hay nada reciente suyo en lo que puedes ver aquí.",
-      "peopleMore": "Se muestran las primeras {{count}} personas. Escribe un nombre para encontrar a otras."
+      "peopleMore": "Se muestran las primeras {{count}} personas. Escribe un nombre para encontrar a otras.",
+      "dateCreated": "Fecha de creación",
+      "dateModified": "Última actualización",
+      "dateRange": "{{from}} a {{to}}",
+      "noEditorNote": "Las fuentes que no registran quién las modificó por última vez se omiten mientras Última modificación por esté aplicado.",
+      "peopleLimit_one": "Puedes elegir hasta {{count}} personas.",
+      "peopleLimit_other": "Puedes elegir hasta {{count}} personas.",
+      "anyone": "Cualquiera",
+      "anyDate": "Cualquier fecha",
+      "anyValue": "Cualquiera",
+      "valueAndMore_one": "{{first}} y {{count}} más",
+      "valueAndMore_other": "{{first}} y {{count}} más",
+      "backToFilters": "Volver a los filtros",
+      "showAll": "Ver todo en {{kind}}",
+      "clearDate": "Quitar fecha",
+      "searchIn": "Buscar en {{kind}}",
+      "tryAgain": "Reintentar",
+      "rowLabel": "{{kind}}: {{value}}",
+      "dateGroup": "Fecha",
+      "dateOp_on": "el",
+      "dateOp_before": "antes del",
+      "dateOp_after": "después del",
+      "dateRefused": "Ese filtro de fecha no se puede usar. Cámbialo o quítalo y vuelve a enviar.",
+      "dateRefusedFuture": "Una fecha no puede empezar en el futuro. Elige hoy o un día anterior y vuelve a enviar.",
+      "peopleLimit_many": "Puedes elegir hasta {{count}} personas.",
+      "valueAndMore_many": "{{first}} y {{count}} más"
     },
     "quickFilters": {
       "tab": "Filtros rápidos",
@@ -2497,7 +2529,8 @@
         "pending": "Pendiente",
         "expired": "Expirado",
         "deactivated": "Desactivado",
-        "blocked": "Bloqueado"
+        "blocked": "Bloqueado",
+        "inactive": "Inactivo"
       },
       "invite": {
         "title": "Invitar usuarios",
@@ -3454,7 +3487,7 @@
           "CAPS_TOO_LOW": "Los servidores de modelos locales son demasiado pequeños para este modo.",
           "SETTINGS_LOCKED": "La configuración de modelos de IA de este espacio de trabajo se gestiona en otro lugar y aquí es de solo lectura.",
           "PRIVATE_ENDPOINTS_BLOCKED": "La política de endpoints de modelos bloquea las direcciones de red privadas.",
-          "BELOW_DEPLOYMENT_FLOOR": "Esta implementación está configurada en un modo privado, por lo que no se puede elegir este modo."
+          "BELOW_DEPLOYMENT_FLOOR": "Este servidor se instaló para exigir un modo privado, así que aquí no se pueden elegir Modelos en la nube. Solo quien administra el servidor puede cambiarlo."
         },
         "liveness": {
           "live": "Inmediato",
@@ -3471,7 +3504,7 @@
         "errors": {
           "AI_MODE_NOT_AVAILABLE": "Los modos privados no están activados en esta implementación.",
           "AI_MODE_CONTRACT_MISMATCH": "La configuración de modos del servidor ha cambiado. Recarga la página e inténtalo de nuevo.",
-          "AI_MODE_BELOW_DEPLOYMENT_FLOOR": "Esta implementación no permite ese modo.",
+          "AI_MODE_BELOW_DEPLOYMENT_FLOOR": "Este servidor se instaló para exigir un modo privado, así que aquí no se pueden elegir Modelos en la nube. Solo quien administra el servidor puede cambiarlo.",
           "AI_MODE_CARD_BLOCKED": "Este modo aún no se puede elegir.",
           "AI_MODE_SETTINGS_LOCKED": "La configuración de modelos de IA de este espacio de trabajo se gestiona en otro lugar y aquí es de solo lectura.",
           "AI_MODE_DIFF_CHANGED": "La configuración de modelos de IA cambió desde esta vista previa. Revisa los cambios actualizados y vuelve a confirmar.",
@@ -3589,7 +3622,8 @@
             "keepMax": "Resultados conservados",
             "sparseList": "Listas de búsqueda por palabras clave"
           }
-        }
+        },
+        "howToChange": "Cómo cambiarlo"
       },
       "locality": {
         "label": "Se ejecuta en esta red (local)",
@@ -4157,6 +4191,7 @@
         "saveSuccessDescription": "Podrás cambiar el límite más adelante",
         "languageSaveSuccess": "Idioma de respuesta guardado",
         "languageSaveSuccessDescription": "Las nuevas respuestas lo usarán desde el próximo mensaje",
+        "saveWarning": "Guardado, con una advertencia",
         "saveError": "Failed updating labs settings",
         "discardSuccess": "Cambios descartados",
         "discardSuccessDescription": "Se han revertido tus cambios"
@@ -4581,6 +4616,9 @@
             "retrying": "Reintentando",
             "failed": "Error",
             "too_large": "Demasiado grande",
+            "partial": "Parcialmente creado",
+            "waiting_on_memory": "Esperando memoria",
+            "deferred_disk": "Esperando espacio en disco",
             "unknown": "Desconocido"
           }
         },
@@ -5341,6 +5379,8 @@
         "apiToken": "Token de API",
         "credentialsHeading": "Credenciales (opcional)",
         "credentialsHint": "Añádelas ahora o inicia sesión más tarde desde la página del servidor.",
+        "credentialsHeadingRequired": "Credenciales",
+        "credentialsHintRequired": "Son necesarias para guardar este servidor.",
         "multiEnvIncomplete": "Completa todas las variables de entorno obligatorias, o déjalas todas en blanco para conectar más tarde.",
         "oauthPairRequired": "Introduce tanto el ID de cliente como el secreto de cliente, o deja ambos vacíos.",
         "timeoutsHeading": "Tiempos de espera",
@@ -5576,6 +5616,12 @@
         "addedSignIn": "Se ha añadido {{name}}. Inicia sesión desde la lista para usar sus herramientas.",
         "emptyBuilder": "Aún no hay servidores MCP. Añade uno para dar a este agente herramientas de apps como Linear, Slack o GitHub.",
         "noAddedMatch": "Ninguno de tus servidores coincide."
+      },
+      "authModes": {
+        "none": "Sin autenticación",
+        "apiToken": "Token de API",
+        "oauth": "OAuth 2.0",
+        "headers": "Encabezado personalizado"
       }
     },
     "bots": {
@@ -5869,7 +5915,20 @@
         "title": "La búsqueda web aún no está configurada.",
         "description": "Elige un proveedor abajo para activarla. Hasta entonces, nadie de tu organización puede buscar en la web desde el chat."
       },
-      "loadError": "No se ha podido cargar la configuración de la búsqueda web."
+      "loadError": "No se ha podido cargar la configuración de la búsqueda web.",
+      "providersHeading": "Proveedores de búsqueda web",
+      "providersSubtitle": "Configura los proveedores que quieras y elige uno como predeterminado",
+      "providerDescriptions": {
+        "duckduckgo": "Gratis, sin clave de API",
+        "serper": "API rápida de búsqueda de Google con un plan gratuito generoso",
+        "tavily": "API de búsqueda optimizada para IA",
+        "exa": "API de búsqueda web neuronal",
+        "brave": "Índice web independiente con su propia API",
+        "searxng": "Metabuscador autoalojado, sin clave de API",
+        "firecrawl": "Busca y lee páginas, incluidos sitios con mucho JavaScript",
+        "keenable": "API de búsqueda web; funciona sin clave y con una clave aumentan los límites de uso",
+        "crawl4ai": "Lector de páginas autoalojado para sitios con mucho JavaScript"
+      }
     },
     "profile": {
       "subtitle": "Gestiona aquí todos los datos de tu perfil personal",
@@ -7194,7 +7253,7 @@
     "systemPromptLabel": "Instrucción del sistema",
     "startMessageLabel": "Mensaje inicial",
     "modelSection": "Modelo",
-    "toolsetsSection": "Conjuntos de herramientas",
+    "toolsetsSection": "Acciones",
     "mcpServersSection": "Servidores MCP",
     "skillsSection": "Skills",
     "noSkillsAvailable": "No hay Skills disponibles",
@@ -8352,6 +8411,12 @@
       "mismatch": "Las contraseñas no coinciden."
     }
   },
+  "dateRangePicker": {
+    "on": "El",
+    "before": "Antes",
+    "after": "Después",
+    "between": "Entre"
+  },
   "filterDropdown": {
     "selectedCount": "{{count}} seleccionados",
     "is": "es",
@@ -8535,6 +8600,9 @@
       "building": "El grafo se está generando, así que lo que ves puede estar incompleto.",
       "retrying": "La generación del grafo tuvo un problema y se está reintentando.",
       "failed": "La última generación del grafo falló, por lo que esta vista puede estar desactualizada.",
+      "partial": "Una parte del grafo aún se está creando; pueden faltar algunos vínculos.",
+      "waiting_on_memory": "El grafo espera memoria en el host, por lo que lo que ves puede estar incompleto.",
+      "deferred_disk": "El grafo espera espacio en disco en el host, por lo que lo que ves puede estar incompleto.",
       "unknown": "No se pudo leer el estado de este grafo."
     },
     "empty": {
@@ -12023,5 +12091,26 @@
       "hideDetails": "Ocultar detalles",
       "showDetails": "Mostrar detalles"
     }
+  },
+  "updateNotice": {
+    "available": "PipesHub {{latest}} está disponible. Usas la versión {{current}}.",
+    "whatsNew": "Novedades",
+    "howToUpgrade": "Cómo actualizar",
+    "hideSteps": "Ocultar pasos",
+    "comparePlans": "Comparar planes",
+    "composeSteps": "Primero haz una copia de seguridad de tus datos. Después ejecuta esto en la carpeta que contiene install.sh:",
+    "copy": "Copiar",
+    "copied": "Copiado",
+    "otherInstalls": "¿Lo instalaste de otra forma, por ejemplo con Helm? Sigue los pasos de actualización de las notas de la versión.",
+    "dismiss": "Descartar",
+    "upgradeNow": "Actualizar ahora",
+    "confirmUpgrade": "PipesHub se reinicia durante la actualización y no estará disponible durante unos minutos.",
+    "confirm": "Actualizar a {{latest}}",
+    "cancel": "Cancelar",
+    "requested": "Actualización a {{latest}} solicitada. Esperando al asistente de actualización del servidor…",
+    "upgrading": "Actualizando a {{latest}}. PipesHub se reiniciará en unos minutos y esta página se volverá a conectar sola.",
+    "upgradeFailed": "La actualización a {{latest}} ha fallado y no se ha revertido nada. Lee .pipeshub-upgrade.log en la carpeta de instalación antes de volver atrás: indica la versión que estaba en marcha y qué ha fallado.",
+    "upgradeRefused": "El asistente de actualización del servidor ha rechazado la actualización a {{latest}}.",
+    "requestFailed": "No se ha podido solicitar la actualización. Inténtalo de nuevo o ejecuta el comando de actualización."
   }
 }

@@ -301,7 +301,7 @@ class SmbConnector(BaseConnector):
             return False
 
     @classmethod
-    def auth_config_problems(cls, auth_config: dict[str, Any]) -> list[str]:
+    def auth_config_problems(cls, auth_config: dict[str, Any], *, public_only: bool = True) -> list[str]:
         return auth_problems(auth_config)
 
     @classmethod

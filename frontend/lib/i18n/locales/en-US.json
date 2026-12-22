@@ -591,7 +591,11 @@
     "sortDescending": "Descending",
     "otherMembers": "Other members",
     "otherMembersNote": "Nothing recent by them is in what you can access here.",
-    "authorsMore": "Showing the first {{count}} people. Type a name to find others."
+    "authorsMore": "Showing the first {{count}} people. Type a name to find others.",
+    "modifier": "Last modified by",
+    "modifiers": "Editors",
+    "modifiersNone": "No people who last modified a record match. Type more of the name.",
+    "modifiersLimit": "You can filter by up to {{max}} people. Only the first {{max}} are used."
   },
   "form": {
     "leaveBlankToKeep": "Leave blank to keep the existing value.",
@@ -781,7 +785,8 @@
     "redo": "Redo",
     "discard": "Discard",
     "showDetails": "Show details",
-    "clearAll": "Clear all"
+    "clearAll": "Clear all",
+    "discardChanges": "Discard changes"
   },
   "units": {
     "bytes": "Bytes",
@@ -878,6 +883,7 @@
     "emptyCollection": "This collection is empty",
     "addFirstItem": "Add your first item to get started",
     "folderEmpty": "This folder is empty",
+    "emptyPageMore": "No items on this page. More may follow.",
     "itemStats": "You have {{collections}} Collections, {{files}} Files inside this collection folder",
     "searchPlaceholder": "eg: Sales Docs",
     "searchMinChars": "Minimum 2 characters required for search",
@@ -887,6 +893,7 @@
     "noRecords": "No records found",
     "collectionsLoadFailed": "We couldn't load your collections. Check your connection, then select {{action}}.",
     "searchEmptyHint": "Couldn't find what you are searching for. Try searching for something else.",
+    "filtersUnread": "Some filters could not be checked yet. This list loads as soon as they can be, or clear the filters to see everything.",
     "adjustFiltersHint": "Select a different source or adjust your filters",
     "addFromCollectionsHint": "You can add your company files or folders from the Collections",
     "addFilesHint": "Add your files or folders",
@@ -966,7 +973,9 @@
     "uploadExtrasNotice": "Index these files first",
     "uploadExtrasNoticeEnterprise": "Choosing which uploads are indexed first is part of the Enterprise Edition.",
     "replaceFileWrongType": "Pick a .{{extension}} file to replace this one.",
-    "authorFilterEmptyHint": "Nothing by the chosen authors matches these filters. Choose other authors or clear the filters."
+    "authorFilterEmptyHint": "Nothing by the chosen authors matches these filters. Choose other authors or clear the filters.",
+    "modifierFilterEmptyHint": "Nothing last modified by the chosen people matches these filters. Choose other people or clear the filters.",
+    "peopleFilterEmptyHint": "Nothing matches these author and last modified by choices together. Change them or clear the filters."
   },
   "connectorTypes": {
     "slack": "Slack",
@@ -2299,7 +2308,7 @@
       "button": "Filters",
       "buttonWithCount_one": "Filters, {{count}} set",
       "buttonWithCount_other": "Filters, {{count}} set",
-      "tooltip": "Filters: answer only from the authors you choose",
+      "tooltip": "Filters: answer only from the people and dates you choose",
       "title": "Answer only from",
       "helper": "Applies to your next question and stays until you remove it.",
       "author": "Author",
@@ -2312,22 +2321,44 @@
       "setCount_one": "{{count}} set",
       "setCount_other": "{{count}} set",
       "peopleMinChars": "Type at least 2 letters to find people.",
-      "peopleNone": "No authors match",
-      "peopleError": "Couldn't load people. Try again.",
+      "peopleNone": "No people match. Type more of the name.",
+      "peopleTypeMore": "No people match. Type at least 3 letters to search part of a name.",
+      "peopleError": "Couldn't load people.",
       "unnamedPerson": "Unnamed person",
       "otherPeople": "People",
-      "peopleLimit_one": "You can choose up to {{count}} authors.",
-      "peopleLimit_other": "You can choose up to {{count}} authors.",
       "searchPeople": "Search people",
       "groupPeople": "People",
       "cleared": "Filters cleared",
-      "clearedDescription": "Your next question is no longer limited by author.",
+      "clearedDescription": "Your next question is no longer limited by person or date.",
       "removeChip": "Remove {{name}}",
       "selectedCount_one": "{{count}} selected",
       "selectedCount_other": "{{count}} selected",
       "groupOtherMembers": "Other members",
       "otherMembersNote": "Nothing recent by them is in what you can access here.",
-      "peopleMore": "Showing the first {{count}} people. Type a name to find others."
+      "peopleMore": "Showing the first {{count}} people. Type a name to find others.",
+      "dateCreated": "Date created",
+      "dateModified": "Last updated",
+      "dateRange": "{{from}} to {{to}}",
+      "noEditorNote": "Sources that don't record who last modified them are left out while Last modified by is set.",
+      "peopleLimit_one": "You can choose up to {{count}} people.",
+      "peopleLimit_other": "You can choose up to {{count}} people.",
+      "anyone": "Anyone",
+      "anyDate": "Any time",
+      "anyValue": "Any",
+      "valueAndMore_one": "{{first}} and {{count}} more",
+      "valueAndMore_other": "{{first}} and {{count}} more",
+      "backToFilters": "Back to filters",
+      "showAll": "Show all in {{kind}}",
+      "clearDate": "Clear date",
+      "searchIn": "Search in {{kind}}",
+      "tryAgain": "Try again",
+      "rowLabel": "{{kind}}: {{value}}",
+      "dateGroup": "Date",
+      "dateOp_on": "on",
+      "dateOp_before": "before",
+      "dateOp_after": "after",
+      "dateRefused": "That date filter can't be used. Change or clear it, then send again.",
+      "dateRefusedFuture": "A date can't start in the future. Pick today or an earlier day, then send again."
     },
     "quickFilters": {
       "tab": "Quick filters",
@@ -2473,7 +2504,8 @@
         "pending": "Pending",
         "expired": "Expired",
         "deactivated": "Deactivated",
-        "blocked": "Blocked"
+        "blocked": "Blocked",
+        "inactive": "Inactive"
       },
       "invite": {
         "title": "Invite users",
@@ -3508,7 +3540,7 @@
           "CAPS_TOO_LOW": "The local model servers are too small for this mode.",
           "SETTINGS_LOCKED": "AI model settings for this workspace are managed elsewhere and are read-only here.",
           "PRIVATE_ENDPOINTS_BLOCKED": "The model endpoint policy blocks private network addresses.",
-          "BELOW_DEPLOYMENT_FLOOR": "This deployment is set to a Private mode, so this mode can't be chosen."
+          "BELOW_DEPLOYMENT_FLOOR": "This server was installed to require a Private mode, so Cloud models can't be chosen here. Only whoever runs the server can change it."
         },
         "liveness": {
           "live": "Live",
@@ -3525,7 +3557,7 @@
         "errors": {
           "AI_MODE_NOT_AVAILABLE": "Private modes are not turned on for this deployment.",
           "AI_MODE_CONTRACT_MISMATCH": "The server's mode settings have changed. Reload the page and try again.",
-          "AI_MODE_BELOW_DEPLOYMENT_FLOOR": "This deployment doesn't allow that mode.",
+          "AI_MODE_BELOW_DEPLOYMENT_FLOOR": "This server was installed to require a Private mode, so Cloud models can't be chosen here. Only whoever runs the server can change it.",
           "AI_MODE_CARD_BLOCKED": "This mode can't be chosen yet.",
           "AI_MODE_SETTINGS_LOCKED": "AI model settings for this workspace are managed elsewhere and are read-only here.",
           "AI_MODE_DIFF_CHANGED": "The AI model settings changed since this preview. Review the updated changes and confirm again.",
@@ -3643,7 +3675,8 @@
             "keepMax": "Results kept",
             "sparseList": "Keyword search lists"
           }
-        }
+        },
+        "howToChange": "How to change this"
       },
       "locality": {
         "label": "Runs on this network (local)",
@@ -4220,6 +4253,7 @@
         "saveSuccessDescription": "You can change the limit in the future",
         "languageSaveSuccess": "Response language saved",
         "languageSaveSuccessDescription": "New answers use it from the next message",
+        "saveWarning": "Saved, with a warning",
         "saveError": "Failed updating labs settings",
         "discardSuccess": "Discarded edits",
         "discardSuccessDescription": "Your changes have been reverted"
@@ -4642,6 +4676,9 @@
             "retrying": "Retrying",
             "failed": "Failed",
             "too_large": "Too large",
+            "partial": "Partly built",
+            "waiting_on_memory": "Waiting for memory",
+            "deferred_disk": "Waiting for disk space",
             "unknown": "Unknown"
           }
         },
@@ -5397,6 +5434,8 @@
         "apiToken": "API token",
         "credentialsHeading": "Credentials (optional)",
         "credentialsHint": "Add them now, or sign in later from the server's page.",
+        "credentialsHeadingRequired": "Credentials",
+        "credentialsHintRequired": "Required to save this server.",
         "multiEnvIncomplete": "Fill in every required environment variable, or leave them all blank to connect later.",
         "oauthPairRequired": "Enter both the client ID and client secret, or leave both blank.",
         "timeoutsHeading": "Timeouts",
@@ -5624,6 +5663,12 @@
         "addedSignIn": "{{name}} is added. Sign in to it from the list to use its tools.",
         "emptyBuilder": "No MCP servers yet. Add one to give this agent tools from apps like Linear, Slack or GitHub.",
         "noAddedMatch": "None of your servers match."
+      },
+      "authModes": {
+        "none": "No authentication",
+        "apiToken": "API token",
+        "oauth": "OAuth 2.0",
+        "headers": "Custom header"
       }
     },
     "bots": {
@@ -6171,7 +6216,20 @@
         "title": "Web search isn't set up yet.",
         "description": "Pick a provider below to turn it on. Until then, people in your organization can't search the web in chat."
       },
-      "loadError": "Couldn't load web search settings."
+      "loadError": "Couldn't load web search settings.",
+      "providersHeading": "Web Search Providers",
+      "providersSubtitle": "Configure any providers you want, then pick one as the default",
+      "providerDescriptions": {
+        "duckduckgo": "Free, no API key",
+        "serper": "Fast Google Search API with generous free tier",
+        "tavily": "AI-optimised search API",
+        "exa": "Neural web search API",
+        "brave": "Independent web index with its own API",
+        "searxng": "Self-hosted metasearch, no API key needed",
+        "firecrawl": "Searches and reads pages, including JavaScript-heavy sites",
+        "keenable": "Web search API; works without a key, a key raises rate limits",
+        "crawl4ai": "Self-hosted page reader for JavaScript-heavy sites"
+      }
     },
     "profile": {
       "subtitle": "Manage all your personal profile details here",
@@ -7181,7 +7239,7 @@
     "systemPromptLabel": "System prompt",
     "startMessageLabel": "Start message",
     "modelSection": "Model",
-    "toolsetsSection": "Toolsets",
+    "toolsetsSection": "Actions",
     "mcpServersSection": "MCP servers",
     "skillsSection": "Skills",
     "noSkillsAvailable": "No skills available",
@@ -8320,6 +8378,12 @@
       "mismatch": "Passwords do not match."
     }
   },
+  "dateRangePicker": {
+    "on": "On",
+    "before": "Before",
+    "after": "After",
+    "between": "Between"
+  },
   "filterDropdown": {
     "selectedCount": "{{count}} selected",
     "is": "is",
@@ -8501,6 +8565,9 @@
       "building": "The graph is being built, so what you see may be incomplete.",
       "retrying": "The graph build hit a problem and is trying again.",
       "failed": "The last graph build failed, so this view may be out of date.",
+      "partial": "Part of the graph is still being built; some links may be missing.",
+      "waiting_on_memory": "The graph is waiting for memory on the host, so what you see may be incomplete.",
+      "deferred_disk": "The graph is waiting for disk space on the host, so what you see may be incomplete.",
       "unknown": "The state of this graph could not be read."
     },
     "empty": {
@@ -11812,5 +11879,26 @@
       "hideDetails": "Hide details",
       "showDetails": "Show details"
     }
+  },
+  "updateNotice": {
+    "available": "PipesHub {{latest}} is available. You're on {{current}}.",
+    "whatsNew": "What's new",
+    "howToUpgrade": "How to upgrade",
+    "hideSteps": "Hide steps",
+    "comparePlans": "Compare plans",
+    "composeSteps": "Back up your data first. Then run this in the folder that holds install.sh:",
+    "copy": "Copy",
+    "copied": "Copied",
+    "otherInstalls": "Installed another way, such as with Helm? Follow the upgrade steps in the release notes.",
+    "dismiss": "Dismiss",
+    "upgradeNow": "Upgrade now",
+    "confirmUpgrade": "PipesHub restarts during the upgrade and is unavailable for a few minutes.",
+    "confirm": "Upgrade to {{latest}}",
+    "cancel": "Cancel",
+    "requested": "Upgrade to {{latest}} requested. Waiting for the upgrade helper on the server…",
+    "upgrading": "Upgrading to {{latest}}. PipesHub restarts in a few minutes, and this page reconnects on its own.",
+    "upgradeFailed": "The upgrade to {{latest}} failed, and nothing was rolled back. Read .pipeshub-upgrade.log in the install folder before going back: it names the release that was running and what went wrong.",
+    "upgradeRefused": "The server's upgrade helper refused the upgrade to {{latest}}.",
+    "requestFailed": "The upgrade could not be requested. Try again, or run the upgrade command instead."
   }
 }

@@ -12,7 +12,7 @@ import {
 } from 'express';
 import { z } from 'zod';
 import type { Container } from 'inversify';
-import { spawnDetached } from '../../../libs/context/orgContext';
+import { spawnDetached, systemTick } from '../../../libs/context/orgContext';
 import { EncryptionService } from '../../../libs/encryptor/encryptor';
 import { NotFoundError } from '../../../libs/errors/http.errors';
 import {
@@ -771,7 +771,10 @@ export function startLicenseCheck(
   licenseStore: LicenseStore = defaultStore,
 ): void {
   if (timer) return;
-  const run = (): void => void checkLicense(licenseStore);
+  const run = systemTick(
+    (): void => void checkLicense(licenseStore),
+    'license-check',
+  );
   timer = spawnDetached(() => {
     run();
     return setInterval(run, LICENSE_CHECK_INTERVAL_MS);

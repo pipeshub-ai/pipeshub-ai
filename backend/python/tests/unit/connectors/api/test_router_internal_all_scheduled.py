@@ -110,8 +110,8 @@ def _manual_sync() -> dict:
 def _one_store_for_every_org() -> Iterator[None]:
     """Most tests here give every org the caller's store; the per-org tests at the end replace this."""
     with patch(
-        "app.connectors.api.router.resolve_config_service",
-        side_effect=lambda container, org_id: container.config_service(),
+        "app.connectors.api.router.resolve_job_config_service",
+        side_effect=lambda container, org_id, job: container.config_service(),
     ):
         yield
 
@@ -808,7 +808,7 @@ class TestSettingsAreReadInTheConnectorsOrg:
         request = _graph_request(_Graph(scoped=scoped))
         _caller_store_must_not_be_read(request)
 
-        with patch("app.connectors.api.router.resolve_config_service", side_effect=store.for_org), bind(SWEEP_TOKEN):
+        with patch("app.connectors.api.router.resolve_job_config_service", side_effect=lambda c, org, job: store.for_org(c, org)), bind(SWEEP_TOKEN):
             result = await get_all_scheduled_connector_instances_internal(request, page=1, limit=50)
 
         every = {i["connectorId"]: i["sync"]["scheduledConfig"]["intervalMinutes"] for i in result["items"]}
@@ -823,7 +823,7 @@ class TestSettingsAreReadInTheConnectorsOrg:
         request = _graph_request(_Graph(scoped=scoped))
         _caller_store_must_not_be_read(request)
 
-        with patch("app.connectors.api.router.resolve_config_service", side_effect=store.for_org), bind(SWEEP_TOKEN):
+        with patch("app.connectors.api.router.resolve_job_config_service", side_effect=lambda c, org, job: store.for_org(c, org)), bind(SWEEP_TOKEN):
             result = await get_all_scheduled_connector_instances_internal(
                 request, page=1, limit=50, connector_ids="conn-a,conn-b",
             )
@@ -840,7 +840,7 @@ class TestSettingsAreReadInTheConnectorsOrg:
         request = _graph_request(_Graph(scoped=True))
         _caller_store_must_not_be_read(request)
 
-        with patch("app.connectors.api.router.resolve_config_service", side_effect=store.for_org), bind(SWEEP_TOKEN):
+        with patch("app.connectors.api.router.resolve_job_config_service", side_effect=lambda c, org, job: store.for_org(c, org)), bind(SWEEP_TOKEN):
             result = await get_all_scheduled_connector_instances_internal(
                 request, page=1, limit=50, connector_ids="conn-a",
             )
@@ -855,7 +855,7 @@ class TestSettingsAreReadInTheConnectorsOrg:
         request = _graph_request(graph)
         _caller_store_must_not_be_read(request)
 
-        with patch("app.connectors.api.router.resolve_config_service", side_effect=store.for_org), bind(SWEEP_TOKEN):
+        with patch("app.connectors.api.router.resolve_job_config_service", side_effect=lambda c, org, job: store.for_org(c, org)), bind(SWEEP_TOKEN):
             listed = await get_all_scheduled_connector_instances_internal(request, page=1, limit=50)
             by_id = await get_all_scheduled_connector_instances_internal(request, page=1, limit=50, connector_ids="legacy")
 

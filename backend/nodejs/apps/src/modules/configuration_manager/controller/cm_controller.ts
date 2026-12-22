@@ -63,18 +63,7 @@ import {
   secretKeyConfigured,
   secretKeyRing,
 } from '../../../libs/encryptor/secret-key-ring';
-import {
-  COLLECTION_NEEDS_CONSENT,
-  RENAMED_SIGN_IN_METHODS,
-} from '../../../edition';
-import {
-  isCollecting,
-  isTelemetryEnabled,
-  normalizeOrgId,
-  setCollectionConsent,
-  setMetricCollectionEnabled,
-} from '../../../libs/services/telemetry/telemetry-impl';
-import { TelemetryService } from '../../../libs/services/telemetry/telemetry-runtime';
+import { RENAMED_SIGN_IN_METHODS } from '../../../edition';
 import { loadConfigurationManagerConfig } from '../config/config';
 import {
   readMembership,
@@ -163,7 +152,7 @@ import {
   canSearch,
 } from '../types/web-search.types';
 import { getCurrentOrgId } from '../../../libs/context/orgContext';
-import { localStorageReplicaProblem } from '../../storage/utils/replicas';
+import { localStorageSaveRefusal } from '../../storage/utils/replicas';
 import {
   CONFIG_SECRET_PLACEHOLDER,
   SMTP_SECRET_KEYS,
@@ -174,6 +163,9 @@ import {
   maskConnectorSecrets,
   maskSmtpConfig,
   mergeSmtpConfigPlaceholders,
+  smtpHostMovedWithSavedLogin,
+  webSearchBaseUrlMovedWithSavedKey,
+  CREDENTIAL_REENTRY_REQUIRED,
   stripAiModelsStoredConfig,
   stripAiModelSecrets,
   mergeAiModelCredentials,
@@ -448,7 +440,7 @@ export const createStorageConfig =
         }
 
         case storageTypes.LOCAL.toLowerCase(): {
-          const replicaProblem = localStorageReplicaProblem();
+          const replicaProblem = localStorageSaveRefusal();
           if (replicaProblem) {
             throw new BadRequestError(replicaProblem);
           }
@@ -633,6 +625,10 @@ export const createSmtpConfig =
         (key) => smtpConfig[key] === CONFIG_SECRET_PLACEHOLDER,
       );
       if (hasPlaceholder && existing) {
+        if (smtpHostMovedWithSavedLogin(smtpConfig, existing)) {
+          res.status(HTTP_STATUS.BAD_REQUEST).json(CREDENTIAL_REENTRY_REQUIRED);
+          return;
+        }
         smtpConfig = mergeSmtpConfigPlaceholders(smtpConfig, existing);
       }
       // Editing the settings must not quietly turn email back on.
@@ -3003,162 +2999,7 @@ export const setConnectorPublicUrl =
     }
   };
 
-const metricsCipher = (): EncryptionService => {
-  const configManagerConfig = loadConfigurationManagerConfig();
-  return EncryptionService.getInstance(
-    configManagerConfig.algorithm,
-    configManagerConfig.secretKey,
-  );
-};
-
-/**
- * Absent is {}. A stored value that cannot be read raises SecretUnavailable (503); plaintext is tolerated for this one
- * key only, until the startup re-encryption has run.
- */
-const getMetricsCollectionConfig = async (
-  keyValueStoreService: RawKv,
-): Promise<StoredConfig> => {
-  const { value } = await readConfig<StoredConfig>(
-    keyValueStoreService,
-    metricsCipher(),
-    configPaths.metricsCollection,
-  );
-  return value !== null && typeof value === 'object' ? value : {};
-};
-
-/** Read-modify-write through updateConfig: written only if nobody changed the key since it was read. */
-const updateMetricsCollectionConfig = (
-  keyValueStoreService: RawKv,
-  mutate: (config: StoredConfig) => void,
-): Promise<void> =>
-  updateConfig<StoredConfig>(
-    keyValueStoreService,
-    metricsCipher(),
-    configPaths.metricsCollection,
-    (current) => {
-      const next = { ...(current ?? {}) };
-      mutate(next);
-      return next;
-    },
-  );
-
-export const toggleMetricsCollection =
-  (keyValueStoreService: KeyValueStoreService) =>
-  async (req: AuthenticatedUserRequest, res: Response, next: NextFunction) => {
-    try {
-      const { enableMetricCollection } = req.body;
-      const metricsCollection =
-        await getMetricsCollectionConfig(keyValueStoreService);
-
-      const enabled = !(
-        enableMetricCollection === false || enableMetricCollection === 'false'
-      );
-      if (!COLLECTION_NEEDS_CONSENT) {
-        // Recording does not wait for consent: every toggle sets this org's gauge, and an opt-out ships what was
-        // gathered, the opt-out included, before the push stops.
-        setMetricCollectionEnabled(normalizeOrgId(req.user?.orgId), enabled);
-        if (!enabled) {
-          await TelemetryService.current()?.flush();
-        }
-      } else if (!enabled) {
-        // Opting out sends nothing: stop recording and drop what was gathered, where recording waits for consent.
-        setCollectionConsent(false);
-        if (!isCollecting()) TelemetryService.current()?.discardCollected();
-      }
-
-      if (enableMetricCollection !== metricsCollection.enableMetricCollection) {
-        await updateMetricsCollectionConfig(keyValueStoreService, (config) => {
-          config.enableMetricCollection = enableMetricCollection;
-        });
-      }
-
-      if (COLLECTION_NEEDS_CONSENT && enabled) {
-        // Consent first: the gauge is dropped while consent is still off. The same single series as the one the
-        // service writes at start-up, so a restart followed by an opt-in leaves one series, not two.
-        setCollectionConsent(true);
-        setMetricCollectionEnabled('', true);
-      }
-
-      res
-        .status(200)
-        .json({ message: 'Metrics collection toggled successfully' });
-    } catch (error: any) {
-      next(error);
-    }
-  };
-
-export const getMetricsCollection =
-  (keyValueStoreService: KeyValueStoreService) =>
-  async (_req: AuthenticatedUserRequest, res: Response, next: NextFunction) => {
-    try {
-      const metricsCollection = await getMetricsCollectionConfig(
-        keyValueStoreService,
-      );
-      if (!COLLECTION_NEEDS_CONSENT) {
-        res.status(200).json(metricsCollection).end();
-        return;
-      }
-      // The page shows Data Collection only while telemetry can run, so whatever
-      // is collected can always be seen and switched off.
-      const telemetryEnabled = isTelemetryEnabled();
-      if (!telemetryEnabled) {
-        metricsCollection.enableMetricCollection = 'false';
-      }
-      res
-        .status(200)
-        .json({ ...metricsCollection, telemetryEnabled })
-        .end();
-    } catch (error: any) {
-      next(error);
-    }
-  };
-
-export const setMetricsCollectionPushInterval =
-  (keyValueStoreService: KeyValueStoreService) =>
-  async (req: AuthenticatedUserRequest, res: Response, next: NextFunction) => {
-    try {
-      const { pushIntervalMs } = req.body;
-
-      const metricsCollection =
-        await getMetricsCollectionConfig(keyValueStoreService);
-
-      if (pushIntervalMs !== metricsCollection.pushIntervalMs) {
-        await updateMetricsCollectionConfig(keyValueStoreService, (config) => {
-          config.pushIntervalMs = pushIntervalMs;
-        });
-      }
-      res
-        .status(200)
-        .json({ message: 'Metrics collection push interval set successfully' });
-    } catch (error: any) {
-      next(error);
-    }
-  };
-
-export const setMetricsCollectionRemoteServer =
-  (keyValueStoreService: KeyValueStoreService) =>
-  async (req: AuthenticatedUserRequest, res: Response, next: NextFunction) => {
-    try {
-      const { serverUrl } = req.body;
-      const metricsCollection =
-        await getMetricsCollectionConfig(keyValueStoreService);
-      if (serverUrl !== metricsCollection.serverUrl) {
-        await updateMetricsCollectionConfig(keyValueStoreService, (config) => {
-          config.serverUrl = serverUrl;
-        });
-      }
-      res
-        .status(200)
-        .json({ message: 'Metrics collection remote server set successfully' });
-    } catch (error: any) {
-      next(error);
-    }
-  };
-
-async function sendEvent(
-  eventService: EntitiesEventProducer | AiConfigEventProducer,
-  event: Event,
-) {
+async function sendEvent(eventService: EntitiesEventProducer | AiConfigEventProducer, event: Event) {
   try {
     await eventService.start();
     await eventService.publishEvent(event);
@@ -5520,6 +5361,23 @@ export const updateWebSearchProvider =
           status: 'error',
           message: `Provider with key '${providerKey}' not found`,
         });
+        return;
+      }
+
+      // A saved key must not follow a changed server address.
+      const savedProvider = targetProvider as {
+        configuration?: Record<string, unknown>;
+        provider?: unknown;
+      };
+      if (
+        webSearchBaseUrlMovedWithSavedKey(
+          configuration as Record<string, unknown>,
+          savedProvider.configuration ?? {},
+          provider,
+          savedProvider.provider,
+        )
+      ) {
+        res.status(400).json(CREDENTIAL_REENTRY_REQUIRED);
         return;
       }
 

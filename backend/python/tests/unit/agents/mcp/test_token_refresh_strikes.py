@@ -43,7 +43,6 @@ from app.connectors.core.base.token_service import (
     mcp_token_refresh_service as svc_module,
 )
 from app.utils import logging_fields
-from app.utils import request_context as rc
 from app.utils.structured_logging import DefaultLoggingProvider
 from tests.support.refresh_log_fakes import (
     SEEDED_RT,
@@ -133,7 +132,6 @@ class Clock:
 def clock(monkeypatch: pytest.MonkeyPatch, caplog: pytest.LogCaptureFixture) -> Clock:
     monkeypatch.setattr("app.utils.logger.get_provider", lambda: DefaultLoggingProvider())
     monkeypatch.setattr(logging_fields, "_log_once_last", {})
-    monkeypatch.setattr(rc, "_service_suffix", "")
     caplog.set_level(logging.DEBUG)
     c = Clock()
     monkeypatch.setattr(token_refresh, "get_epoch_timestamp_in_ms", c)

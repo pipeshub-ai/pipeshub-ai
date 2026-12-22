@@ -49,6 +49,8 @@ class InMemoryKeyValueStore(KeyValueStore[T], Generic[T]):
         """Initialize an empty in-memory store."""
         logger.debug("🔧 Initializing InMemoryKeyValueStore")
         self.store: Dict[str, KeyData[T]] = {}
+        # Keys written with a TTL, the only ones that can expire: sweeping every key made each operation cost as many checks as the store has keys.
+        self._expiring: set[str] = set()
         self.watchers: Dict[str, List[tuple[Callable[[Optional[T]], None], Any]]] = {}
         self.lock = Lock()
 
@@ -71,11 +73,15 @@ class InMemoryKeyValueStore(KeyValueStore[T], Generic[T]):
 
     def _cleanup_expired_keys(self) -> None:
         """Clean up expired keys synchronously."""
-        expired_keys = [
-            key for key, data in self.store.items() if data.is_expired()
-        ]
-        for key in expired_keys:
-            del self.store[key]
+        expired_keys = []
+        for key in list(self._expiring):
+            data = self.store.get(key)
+            if data is None or data.expiry is None:
+                self._expiring.discard(key)  # deleted, or written again without a TTL
+            elif data.is_expired():
+                del self.store[key]
+                self._expiring.discard(key)
+                expired_keys.append(key)
         if expired_keys:
             logger.debug("Removed %d expired keys", len(expired_keys))
 
@@ -118,6 +124,8 @@ class InMemoryKeyValueStore(KeyValueStore[T], Generic[T]):
 
             logger.debug("🔄 Storing new key-value pair")
             self.store[key] = KeyData(value, ttl)
+            if ttl:
+                self._expiring.add(key)
             logger.debug("🔄 Notifying watchers")
             self._notify_watchers(key, value)
             logger.debug("✅ Key created successfully")
@@ -145,6 +153,8 @@ class InMemoryKeyValueStore(KeyValueStore[T], Generic[T]):
 
             logger.debug("🔄 Updating value")
             self.store[key] = KeyData(value, ttl)
+            if ttl:
+                self._expiring.add(key)
             logger.debug("🔄 Notifying watchers")
             self._notify_watchers(key, value)
             logger.debug("✅ Value updated successfully")

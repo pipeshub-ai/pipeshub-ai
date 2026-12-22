@@ -22,16 +22,23 @@ logger = logging.getLogger(__name__)
 LEARNED_ROOT: Final = "/services/connectors/github/learned"
 
 
-def learned_key(org_id: str, account: str) -> str:
-    """Per org and account: what one org's fetches taught is not another org's, and an org-bound store can bind the org
-    from the key (the org is the first segment below the root)."""
-    return f"{LEARNED_ROOT}/{segment(org_id)}/{segment(account)}"
+def learned_root(connector_type: str = "github") -> str:
+    """Learned rates are kept per connector type: one host's measured throughput says nothing of another's."""
+    return f"/services/connectors/{segment(connector_type)}/learned"
 
 
-async def load(kv: KeyValueConfig, org_id: str, account: str, bootstrap: RssModel) -> tuple[ObservedRates, FittedRss]:
+def learned_key(org_id: str, account: str, connector_type: str = "github") -> str:
+    """Per connector type, org and account: what one org's fetches taught is not another org's, and an org-bound store can
+    bind the org from the key (the org is the first segment below the root)."""
+    return f"{learned_root(connector_type)}/{segment(org_id)}/{segment(account)}"
+
+
+async def load(
+    kv: KeyValueConfig, org_id: str, account: str, bootstrap: RssModel, connector_type: str = "github"
+) -> tuple[ObservedRates, FittedRss]:
     """The account's saved rates and memory samples, or fresh ones when none exist or the store cannot be read."""
     try:
-        value = await kv.get_config(learned_key(org_id, account), None)
+        value = await kv.get_config(learned_key(org_id, account, connector_type), None)
     except Exception as exc:
         logger.warning("learned.unreadable error_class=%s", type(exc).__name__)
         value = None
@@ -41,10 +48,12 @@ async def load(kv: KeyValueConfig, org_id: str, account: str, bootstrap: RssMode
     return rates, FittedRss(bootstrap, samples=saved_samples if isinstance(saved_samples, list) else None)  # type: ignore[arg-type]
 
 
-async def save(kv: KeyValueConfig, org_id: str, account: str, rates: ObservedRates, rss: FittedRss) -> None:
+async def save(
+    kv: KeyValueConfig, org_id: str, account: str, rates: ObservedRates, rss: FittedRss, connector_type: str = "github"
+) -> None:
     """Best effort: what could not be saved is learned again."""
     try:
         learned = {"rates": rates.to_dict(), "rss": rss.to_list()}
-        await kv.update_config(learned_key(org_id, account), lambda _current: learned)
+        await kv.update_config(learned_key(org_id, account, connector_type), lambda _current: learned)
     except Exception as exc:
         logger.warning("learned.unsaved error_class=%s", type(exc).__name__)

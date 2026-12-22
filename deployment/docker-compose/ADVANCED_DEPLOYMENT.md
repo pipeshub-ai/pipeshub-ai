@@ -12,6 +12,7 @@ For the standard interactive install, see the [Deployment Guide in the main READ
 - [Deployment types (slim vs. full vs. eval)](#deployment-types-slim-vs-full-vs-eval)
 - [Environment overrides for CI / scripted installs](#environment-overrides-for-ci--scripted-installs)
 - [Upgrading an existing Compose install](#upgrading-an-existing-compose-install)
+- [One-click upgrades from the update notice](#one-click-upgrades-from-the-update-notice)
 - [MongoDB replica set](#mongodb-replica-set)
 - [Qdrant storage upgrades](#qdrant-storage-upgrades)
 - [A second instance on the same host](#a-second-instance-on-the-same-host)
@@ -139,6 +140,8 @@ All variables are optional. When set, they suppress the corresponding interactiv
 | `APP_MEMSWAP_LIMIT` | combined memory+swap ceiling | `APP_MEMORY_LIMIT` + 6G |
 | `QDRANT_MEMORY_LIMIT` | memory ceiling for the Qdrant container; size it from [vector DB sizing](../../docs/deployment/vector-db-sizing.md) | `6G` |
 | `TELEMETRY_COLLECTION_FLAG` | `true` \| `false` — product metrics/event collection in every service; `false` turns all telemetry code off | empty: on |
+| `UPDATE_CHECK` | `off` turns off the daily check for a newer release (admins' update notice); it sends no data about the install. `install.sh` does not save it: add `UPDATE_CHECK=off` to `.env`, or to the `PIPESHUB_ENV_EXTRA` file on a first install | empty: on |
+| `PIPESHUB_UPDATE_HELPER` | `off` skips the [one-click upgrade helper](#one-click-upgrades-from-the-update-notice) and removes one already set up; `UPDATE_CHECK=off` does the same | empty: set up where supported |
 
 ### App container memory
 
@@ -202,6 +205,30 @@ docker compose -p pipeshub-ai logs -f pipeshub-ai
 - Compose creates a new network (`pipeshub-ai_pipeshub`) and does not delete `pipeshub-ai_network`. If that old network is unused: `docker network rm pipeshub-ai_network`.
 
 The installer prints this when it detects the old pinned names.
+
+## One-click upgrades from the update notice
+
+When a newer release is out, admins see an update notice with the upgrade command. Where the installer could set up a small helper on the host, the notice also offers **Upgrade now**.
+
+How it works:
+
+1. The admin clicks **Upgrade now** and confirms. The app writes only the release number into `updates/inbox/` next to `docker-compose.yml`. That folder is the only one the app can write to on the host.
+2. The helper (`scripts/pipeshub-updater.sh`) wakes up. On Linux, systemd starts it; on macOS, a launchd agent does. It checks that the number is a published release on GitHub (not a draft or pre-release) and is newer than the release the app container is running. Then it runs `./install.sh --upgrade --version X.Y.Z --yes`, with `-slim` added on a slim install: the same upgrade you would type.
+3. It reports progress in `updates/outbox/`, which the app can read but not change, and the notice shows it. It reports success only when the installer finished, the app came up healthy and the app container runs the new release. The full output goes to `.pipeshub-upgrade.log`.
+
+The helper stops, and leaves the upgrade to you, where the installer would otherwise ask before going on: when there is no room to copy the Qdrant storage before a Qdrant upgrade. An install that builds the app from source (`IMAGE_SOURCE=local`) never gets the helper: upgrade it by updating the checkout. Nor does one whose app image does not say which release it is: an image without a version label, started from a rolling tag such as `slim` or `latest` (the 1.3.0 images were published without the label). On Linux, where the helper runs the installer as root, it is not set up while anything in the install folder, or a folder above it, is writable by every user. The image-signature settings `install.sh` ran with when it set the helper up (`PIPESHUB_IMAGE_VERIFY`, `PIPESHUB_IMAGE_VERIFY_NO_TLOG`, `PIPESHUB_IMAGE_PUBKEY`, `PIPESHUB_SIGNER_REPOSITORY`, `PIPESHUB_SIGNER_WORKFLOW`) are kept in `.pipeshub-updater.env`, each until a later run sets it again (set to empty, it goes back to the installer's default), so a one-click upgrade checks signatures as strictly. `./install.sh --uninstall` refuses while a one-click upgrade is running, and no upgrade starts while it runs.
+
+Nothing is rolled back automatically. A release can change stored data when it upgrades, so going back is a decision for a person. If an upgrade fails, the notice says so. Read `.pipeshub-upgrade.log` first: each attempt starts with a line naming the release that was running and the one it was upgrading to, and the lines after it say what went wrong. A failure before the new release started can leave the old one running, with nothing to go back from. Going back changes the code, not the data: if the new release already rewrote stored records, restore a backup instead. In a clone of the repository, `./rollback.sh` goes back to the release the helper recorded in `.pipeshub-image-history`, and checks the older image before it does. An install made with the one-line `curl` installer has no `rollback.sh`; there, run `./install.sh --upgrade --version <the release that was running>` (add `-slim` on a slim install).
+
+Where it is set up (the installer does this after a healthy start, and prints whether it did):
+
+| Host | Set up when | Runs as |
+|---|---|---|
+| Linux | systemd is running and `install.sh` runs as root (or with sudo) | root, like `sudo ./install.sh` |
+| macOS | the install folder is not under Documents, Desktop or Downloads (macOS keeps background helpers out of those) | the user who ran `install.sh` |
+| Windows (WSL), others | not yet | |
+
+Anywhere it is not set up, the notice shows the command to run instead. To turn it off, run `PIPESHUB_UPDATE_HELPER=off ./install.sh --upgrade`; `UPDATE_CHECK=off` turns it off together with the notice. Either takes effect even when that run's containers fail to start or are not healthy, and with `--stop`; a request still waiting is dropped. `./install.sh --uninstall` removes it.
 
 ### Legacy compose file: secrets are required
 
@@ -690,9 +717,12 @@ so any tool that can populate the container environment will work.
 
 A request counts as internal only when its source address is loopback (`127.0.0.0/8`, `::1`) or inside `INTERNAL_ROUTES_TRUSTED_CIDRS`, and it carries no `Forwarded`, `X-Forwarded-For` or `X-Real-IP` header. Everything else is public. `log` records the request and lets it through; `deny` answers 404. A private address that is not loopback, such as the Docker gateway that a published port shows for an outside client, is public unless you list it.
 
-`INTERNAL_ROUTES_TRUSTED_CIDRS` is a comma-separated list such as `10.20.0.0/16,fd00::/8`. It is empty by default. Malformed entries are ignored with a warning and never widen access.
+`INTERNAL_ROUTES_TRUSTED_CIDRS` is a comma-separated list such as `10.20.0.0/16,fd00::/8`. It is empty by default. Each entry must lie wholly inside private address space (RFC 1918, `100.64.0.0/10`, `fc00::/7`); anything else, including a public or match-all range, is ignored with a warning and never widens access.
 
-- The all-in-one image, the Compose files in this repo and the Helm chart run Node and the services that call it in one container (one pod on Kubernetes), so those calls arrive over loopback and need nothing.
+`INTERNAL_ROUTES_TRUSTED_PATHS` limits what a peer in those ranges may reach: a comma-separated list of paths, each starting with `/` and naming an `/internal/` segment. An entry ending in `/` is a prefix, such as `/api/v1/document/internal/paid-results/`; any other entry is that exact path. A listed peer is admitted only on a matching path (a path with `..`, `%`, `\` or `//` never matches); every other internal route stays loopback-only. Unset means a listed peer reaches every internal route. Set but empty, or with no usable entry, means it reaches none (entries that are not valid are ignored with a warning). A listed range admits every address in it (other pods, a node's bridge address, a load balancer that targets pod addresses), so keep it as narrow as you can and enforce it with a NetworkPolicy that your network plugin applies. The Helm chart requires that in deny mode when the parsing pods are enabled, and refuses a CIDR or path the guard would ignore. The base `docker-compose.yml` does not pass this variable to the app container, so a value in `.env` alone does nothing: the parsing overlay passes it, and any other Compose setup that sets `INTERNAL_ROUTES_TRUSTED_CIDRS` should add `INTERNAL_ROUTES_TRUSTED_PATHS` to the `pipeshub-ai` service's `environment` in an override file.
+
+- The all-in-one image, the Compose files in this repo and the Helm chart run Node and the services that call it in one container (one pod on Kubernetes), so those calls arrive over loopback and need nothing. Parsing in its own container or pods is the exception.
+- The parsing overlay (`docker-compose.parsing.yml`) runs parsing in its own container, which calls the app's paid-result routes across the Compose network (`PIPESHUB_NODE_ENDPOINT`, `http://pipeshub-ai:3000` by default). With `deny`, the default, set `INTERNAL_ROUTES_TRUSTED_CIDRS` to that network's range (`docker network inspect`); the overlay sets `INTERNAL_ROUTES_TRUSTED_PATHS` to the paid-result prefix, so that range reaches nothing else. In `log` mode those calls are logged and served. The Helm chart's parsing pods are covered above.
 - If your services call the API across a network, set `INTERNAL_ROUTES_TRUSTED_CIDRS` to the ranges they come from. To find them, set `log` for a while: a service address that is logged is one `deny` refuses.
 - A test stack that calls these routes from the host, through the published port, sets `log` (the `integration/` Compose files do).
 

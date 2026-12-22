@@ -30,9 +30,11 @@ import type { ReindexStage } from '../workspace/connectors/types';
 const BASE_URL = '/api/v1/knowledgeBase';
 
 /** A 422 (view too large to list) and a 503 (busy, retried by the page) are explained in the All Records table, not in a toast. */
-function quietListingRefusals(cursor: string | null | undefined) {
+function quietListingRefusals(cursor: string | null | undefined, quietBadRequest = false) {
   const quietCursor = quietRejectedCursor(cursor);
-  return (error: ProcessedError) => error.statusCode === 422 || error.statusCode === 503 || quietCursor(error);
+  // A listing narrowed by an edition's extra parameters explains its refusals itself, so its 400 is quiet too.
+  return (error: ProcessedError) =>
+    error.statusCode === 422 || error.statusCode === 503 || (quietBadRequest && error.statusCode === 400) || quietCursor(error);
 }
 
 /** How often a listing answered 503 (the database briefly unavailable or busy) is asked again before the failure is shown. */
@@ -198,7 +200,8 @@ export const KnowledgeHubApi = {
     nodeType: NodeType,
     nodeId: string,
     params?: Partial<KnowledgeHubQueryParams>,
-    options?: { suppressErrorToast?: boolean; quietRefusals?: boolean; signal?: AbortSignal }
+    /** `background`: a refresh nobody asked for; it shows no error and is not retried here (its caller asks again later). */
+    options?: { suppressErrorToast?: boolean; quietRefusals?: boolean; quietBadRequest?: boolean; background?: boolean; signal?: AbortSignal }
   ) {
     const { data } = await getRetryingBusy<KnowledgeHubApiResponse>(
       `${BASE_URL}/knowledge-hub/nodes/${nodeType}/${nodeId}`,
@@ -210,12 +213,12 @@ export const KnowledgeHubApi = {
           ...params,
         },
         signal: options?.signal,
-        suppressErrorToast:
-          options?.suppressErrorToast ||
-          (options?.quietRefusals ? quietListingRefusals : quietRejectedCursor)(params?.cursor),
+        suppressErrorToast: options?.background ||
+          (options?.suppressErrorToast ||
+          options?.quietRefusals ? quietListingRefusals(params?.cursor, options.quietBadRequest) : quietRejectedCursor(params?.cursor)),
       },
       // The All Records table counts a 503 down on screen and asks again itself.
-      options?.quietRefusals ? 0 : BUSY_RETRIES
+      options?.quietRefusals || options?.background ? 0 : BUSY_RETRIES
     );
     return data;
   },
@@ -253,15 +256,17 @@ export const KnowledgeHubApi = {
    * `connectorIds` (the open collection or app; every source when omitted). Asked only when the filter is opened or
    * typed into, never with the listing. An empty `q` returns the caller, then the authors of the caller's most recent readable records.
    * With `members`, other members of the org follow, marked `linked: false`: no record the lookup read links them.
+   * `role: 'editor'` looks up last editors instead of authors (the Last modified by filter).
    */
   async searchAuthors(
-    params: { q: string; connectorIds?: string[] },
+    params: { q: string; connectorIds?: string[]; role?: 'author' | 'editor' },
     signal?: AbortSignal,
   ): Promise<KnowledgeHubPerson[]> {
     const { data } = await apiClient.get<unknown>('/api/v1/search/people', {
       params: {
         q: params.q,
         ...(params.connectorIds?.length ? { connectorIds: params.connectorIds.join(',') } : {}),
+        ...(params.role && params.role !== 'author' ? { role: params.role } : {}),
         limit: PEOPLE_LOOKUP_LIMIT,
         members: true,
       },
@@ -424,7 +429,7 @@ export const KnowledgeHubApi = {
    */
   async getAllRootItems(
     params?: Partial<KnowledgeHubQueryParams>,
-    options?: { signal?: AbortSignal }
+    options?: { signal?: AbortSignal; quietBadRequest?: boolean }
   ) {
     const { data } = await apiClient.get<KnowledgeHubApiResponse>(
       `${BASE_URL}/knowledge-hub/nodes`,
@@ -436,7 +441,7 @@ export const KnowledgeHubApi = {
           ...params,
         },
         signal: options?.signal,
-        suppressErrorToast: quietListingRefusals(params?.cursor),
+        suppressErrorToast: quietListingRefusals(params?.cursor, options?.quietBadRequest),
       }
     );
     return data;

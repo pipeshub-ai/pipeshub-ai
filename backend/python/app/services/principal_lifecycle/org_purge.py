@@ -217,9 +217,8 @@ async def _delete_kbs(deps: OrgPurgeDeps, org_id: str, kbs: list[dict[str, Any]]
 def org_keyed_directories() -> tuple[str, ...]:
     """Directories in which the key ``<directory><org>``, and every key under ``<directory><org>/``, belongs to that
     org alone. A test checks that every key this service writes named by an org is under one of them or is removed by
-    another step of the erase."""
+    another step of the erase. Not the session ends: Node writes them and its org erase removes them."""
     # Deferred: these modules import widely.
-    from app.api.middlewares.auth import SESSION_ENDED_PREFIX
     from app.connectors.services.conversation_redaction_intents import (
         DIRECTORY as REDACTION_INTENTS,
     )
@@ -230,13 +229,13 @@ def org_keyed_directories() -> tuple[str, ...]:
     from app.modules.record_index.stores import CATALOG_ROOT, CHECKPOINT_ROOT
     from app.services.principal_lifecycle.user_handover import HANDOVER_DIRECTORY
 
-    return (STATE_DIRECTORY, PROGRESS_DIRECTORY, DEMO_DATA_DIRECTORY, f"{VAULT_ROOT}/", HANDOVER_DIRECTORY, SESSION_ENDED_PREFIX,
+    return (STATE_DIRECTORY, PROGRESS_DIRECTORY, DEMO_DATA_DIRECTORY, f"{VAULT_ROOT}/", HANDOVER_DIRECTORY,
             f"{CATALOG_ROOT}/", f"{CHECKPOINT_ROOT}/", REDACTION_INTENTS)
 
 
 async def delete_org_global_keys(config_service: ConfigurationService, org_id: str) -> None:
     """Keys outside the org's own prefix that are named by it: those of ``org_keyed_directories`` (points repair and
-    storage migration state, demo data choices, harness credentials, session ends, the record index's attribute catalog
+    storage migration state, demo data choices, harness credentials, the record index's attribute catalog
     and backfill checkpoints, the conversation redaction intents of deleted connectors), and the epoch state and precision pins of the
     org's collections and its pins in shared collections (``<collection>/<org>``). Org ids are unique tokens, so a
     collection whose name carries the id is the org's."""

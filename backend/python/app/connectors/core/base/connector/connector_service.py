@@ -1,28 +1,34 @@
-from abc import ABC, abstractmethod
 import asyncio
-from collections.abc import AsyncIterator, Iterator
-from contextlib import asynccontextmanager, contextmanager
 import copy
 import json
-from logging import Logger
-from typing import Any, ClassVar, Dict, List, Literal, Optional
 import weakref
+from abc import ABC, abstractmethod
+from collections.abc import AsyncIterator, Iterator
+from contextlib import asynccontextmanager, contextmanager
+from logging import Logger
+from typing import Any, ClassVar, Literal, Optional
 
 from fastapi.responses import StreamingResponse
 from pydantic import BaseModel, Field
 
 from app.config.configuration_service import ConfigurationService
 from app.config.constants.arangodb import CollectionNames, Connectors
+from app.connectors.core.base.connector.listed_authenticators import (
+    read_listed_authenticators,
+)
+from app.connectors.core.base.connector.source_user_listing import (
+    Presence,
+    SourceUserListing,
+)
 from app.connectors.core.base.data_processor.data_source_entities_processor import (
     AuthenticatorLink,
     AuthenticatorLinkResult,
     DataSourceEntitiesProcessor,
 )
-from app.connectors.core.base.connector.listed_authenticators import read_listed_authenticators
-from app.connectors.core.base.connector.source_user_listing import Presence, SourceUserListing
 from app.connectors.core.base.data_store.data_store import DataStoreProvider
 from app.connectors.core.constants import INTERNAL_CONNECTOR_GROUP_NAME
 from app.connectors.core.interfaces.connector.apps import App, AppGroup
+from app.connectors.core.registry.connector_builder import ConnectorScope
 from app.connectors.core.registry.filters import (
     FilterCollection,
     FilterOption,
@@ -38,9 +44,14 @@ from app.connectors.core.thread_pool import (
 from app.models.entities import AppUser, AppUserGroup, Record
 from app.models.permission import EntityType, Permission, PermissionType
 from app.services.cache.invalidation_hooks import notify_principals_changed
-from app.services.notification.types import NotificationSeverity, NotificationType, NotificationOrigin, NotificationRecipientRole, NotificationOutcome
-from app.connectors.core.registry.connector_builder import ConnectorScope
 from app.services.notification.notification_service import NotificationService
+from app.services.notification.types import (
+    NotificationOrigin,
+    NotificationOutcome,
+    NotificationRecipientRole,
+    NotificationSeverity,
+    NotificationType,
+)
 from app.services.rate_budget import AccountBudget, account_budget, family_for_connector
 from app.sources.client.http.http_client import HTTPClient
 from app.sources.client.resilience import ResiliencePolicy
@@ -258,7 +269,7 @@ class BaseConnector(ABC):
         self.instance_name: Optional[str] = None
 
     @property
-    def connector_metadata(self) -> Dict[str, Any]:
+    def connector_metadata(self) -> dict[str, Any]:
         """Metadata recorded by the ``@Connector`` decorator."""
         return getattr(self.__class__, '_connector_metadata', {})
 
@@ -410,10 +421,12 @@ class BaseConnector(ABC):
         raise NotImplementedError(f"{cls.__name__} has no connection check")
 
     @classmethod
-    def auth_config_problems(cls, auth_config: dict[str, Any]) -> list[str]:
+    def auth_config_problems(cls, auth_config: dict[str, Any], *, public_only: bool = True) -> list[str]:
         """What is wrong with auth settings about to be saved, each fit to show the user.
 
-        Called with the merged settings a save would store. None by default."""
+        Called with the merged settings a save would store. ``public_only`` is the address
+        rule of the instance's scope, taken from the server's record (see
+        ``public_only_for_scope``), never from the settings. None by default."""
         return []
 
     @classmethod
@@ -426,14 +439,15 @@ class BaseConnector(ABC):
 
     @classmethod
     def auth_save_problem(
-        cls, auth_config: dict[str, Any], stored_auth_config: dict[str, Any] | None
+        cls, auth_config: dict[str, Any], stored_auth_config: dict[str, Any] | None, *, public_only: bool = True
     ) -> str | None:
         """Why these auth settings may not be saved, in words for the user; None when they may.
 
         Unlike ``auth_config_problems``, it also sees what is saved now: ``auth_config`` is
         what the save would store, laid over ``stored_auth_config``, which is None while
         the instance is being created. Checked on the server for every save, so a rule
-        holds for API callers as well as the setup form."""
+        holds for API callers as well as the setup form. ``public_only`` is as for
+        ``auth_config_problems``."""
         return None
 
     @classmethod
@@ -485,7 +499,7 @@ class BaseConnector(ABC):
     full_sync_deletes_unseen: ClassVar[bool] = False
 
     @abstractmethod
-    def handle_webhook_notification(self, notification: Dict) -> None:
+    def handle_webhook_notification(self, notification: dict) -> None:
         raise NotImplementedError("This method is not supported")
 
     def request_sync(self) -> "asyncio.Task[None]":
@@ -582,7 +596,7 @@ class BaseConnector(ABC):
         raise NotImplementedError("This method should be implemented by the subclass")
 
     @abstractmethod
-    async def reindex_records(self, record_results: List[Record]) -> None:
+    async def reindex_records(self, record_results: list[Record]) -> None:
         raise NotImplementedError("This method should be implemented by the subclass")
 
     async def requeue_records(self, records: list[Record]) -> None:
@@ -1115,19 +1129,25 @@ class BaseConnector(ABC):
         if isinstance(prepared, NotificationOutcome):
             return prepared
         svc, publish_kwargs = prepared
+        def release_reservations() -> None:
+            # The suppression check reserved each recipient's backoff before publishing.
+            for key, before in reservations_before.items():
+                if before is None:
+                    self._notification_cache.pop(key, None)
+                else:
+                    self._notification_cache[key] = before
+
         try:
             published = await svc.publish_notification(**publish_kwargs) is True
+        except asyncio.CancelledError:
+            release_reservations()  # a send the caller gave up on (a timeout, a stop) was never delivered
+            raise
         except Exception as e:
             self.logger.warning("Notification \"%s\" was not published for connector %s: %s", title, self.connector_id, e)
             published = False
         if published:
             return NotificationOutcome.SENT
-        # The suppression check reserved each recipient's backoff before publishing.
-        for key, before in reservations_before.items():
-            if before is None:
-                self._notification_cache.pop(key, None)
-            else:
-                self._notification_cache[key] = before
+        release_reservations()
         return NotificationOutcome.FAILED
 
     def _prepare_notification(

@@ -29,6 +29,7 @@ from app.config.constants.arangodb import (
     ProgressStatus,
 )
 from app.config.constants.http_status_code import HttpStatusCode
+from app.connectors.core.address_policy import public_only_for_scope
 from app.connectors.core.base.connector.connector_service import (
     BaseConnector,
     ConnectorInitError,
@@ -686,7 +687,11 @@ class NextcloudConnector(BaseConnector):
             self.batch_size = sync_batch_size(config.get("sync"))
             try:
                 client = NextcloudRESTClientViaUsernamePassword(
-                    base_url, username, password, resilience=self.resilience
+                    base_url,
+                    username,
+                    password,
+                    resilience=self.resilience,
+                    public_only=public_only_for_scope(self.scope),
                 )
             except ValueError as e:
                 # The reason (https, '?', a blocked address) is what the person must fix.

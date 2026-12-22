@@ -27,10 +27,6 @@ import {
   setFrontendUrl,
   getConnectorPublicUrl,
   setConnectorPublicUrl,
-  toggleMetricsCollection,
-  getMetricsCollection,
-  setMetricsCollectionPushInterval,
-  setMetricsCollectionRemoteServer,
   getAvailableModelsByType,
   addAIModelProvider,
   prepareEmbeddingModel,
@@ -95,9 +91,6 @@ import {
   googleWorkspaceConfigSchema,
   platformSettingsSchema,
   urlSchema,
-  metricsCollectionPushIntervalSchema,
-  metricsCollectionToggleSchema,
-  metricsCollectionRemoteServerSchema,
   modelTypeSchema,
   updateDefaultModelSchema,
   deleteProviderSchema,
@@ -126,6 +119,7 @@ import { FileProcessingType } from '../../../libs/middlewares/file_processor/fp.
 
 import { userAdminCheck } from '../../user_management/middlewares/userAdminCheck';
 import { allowReplaceUnreadable } from '../../../libs/secrets/replaceUnreadable';
+import { addDataCollectionDefaultRoute } from './data-collection-default';
 import {
   decideSlackLinkRequest,
   inspectSlackLinkRequest,
@@ -1421,51 +1415,12 @@ export function createConfigurationManagerRouter(container: Container): Router {
     setConnectorPublicUrl(adminStore, syncEventService),
   );
 
-  // metrics collection routes
-  router.put(
-    '/metricsCollection/toggle',
-    authMiddleware.authenticate,
-    requireSessionAuth,
-    requireScopes(OAuthScopeNames.CONFIG_WRITE),
-    userAdminCheck,
-    ValidationMiddleware.validate(metricsCollectionToggleSchema),
-    toggleMetricsCollection(adminStore),
-  );
-
-  router.post(
-    '/internal/metricsCollection/toggle',
-    authMiddleware.scopedTokenValidator(TokenScopes.FETCH_CONFIG),
-    ValidationMiddleware.validate(metricsCollectionToggleSchema),
-    toggleMetricsCollection(serviceStore),
-  );
-
-  router.get(
-    '/metricsCollection',
+  // The Data Collection read a build without usage data collection answers.
+  addDataCollectionDefaultRoute(router, [
     authMiddleware.authenticate,
     requireScopes(OAuthScopeNames.CONFIG_READ),
     userAdminCheck,
-    getMetricsCollection(serviceStore),
-  );
-
-  router.patch(
-    '/metricsCollection/pushInterval',
-    authMiddleware.authenticate,
-    requireSessionAuth,
-    requireScopes(OAuthScopeNames.CONFIG_WRITE),
-    userAdminCheck,
-    ValidationMiddleware.validate(metricsCollectionPushIntervalSchema),
-    setMetricsCollectionPushInterval(adminStore),
-  );
-
-  router.patch(
-    '/metricsCollection/serverUrl',
-    authMiddleware.authenticate,
-    requireSessionAuth,
-    requireScopes(OAuthScopeNames.CONFIG_WRITE),
-    userAdminCheck,
-    ValidationMiddleware.validate(metricsCollectionRemoteServerSchema),
-    setMetricsCollectionRemoteServer(adminStore),
-  );
+  ]);
 
   return router;
 }

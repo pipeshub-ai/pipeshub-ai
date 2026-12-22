@@ -26,7 +26,9 @@ from app.modules.transformers.blob_storage import (
     _upload_succeeded,
 )
 from app.services.featureflag.platform_settings import PLATFORM_SETTINGS_KEY
+from app.utils.http_client_events import aiohttp_tracing
 from app.utils.jwt import generate_jwt
+from app.utils.request_context import inject_request_headers
 
 if TYPE_CHECKING:
     import logging
@@ -329,7 +331,7 @@ class StorageDocuments:
         size = os.path.getsize(file_path)
         tag_list: list[CustomMetadataEntry] = [{"key": k, "value": v} for k, v in tags.items()]
         try:
-            async with aiohttp.ClientSession(timeout=_TIMEOUT) as session:
+            async with aiohttp.ClientSession(**aiohttp_tracing("storage"), timeout=_TIMEOUT) as session:
                 with open(file_path, "rb") as source:
                     form = aiohttp.FormData()
                     form.add_field("file", source, filename=f"{name}.{extension}", content_type=content_type)
@@ -340,7 +342,7 @@ class StorageDocuments:
                     async with session.post(
                         f"{base}/api/v1/document/internal/upload",
                         data=form,
-                        headers={"Authorization": f"Bearer {token}"},
+                        headers=inject_request_headers({"Authorization": f"Bearer {token}"}),
                         allow_redirects=False,
                     ) as resp:
                         if resp.status in _REDIRECTS:
@@ -380,8 +382,8 @@ class StorageDocuments:
         token = await generate_jwt(self.config_service, {"orgId": org_id, "scopes": ["storage:token"]})
         base = await self._storage_url()
         try:
-            async with aiohttp.ClientSession(timeout=aiohttp.ClientTimeout(total=15)) as session, session.get(
-                f"{base}/api/v1/document/internal/{document_id}", headers={"Authorization": f"Bearer {token}"},
+            async with aiohttp.ClientSession(**aiohttp_tracing("storage"), timeout=aiohttp.ClientTimeout(total=15)) as session, session.get(
+                f"{base}/api/v1/document/internal/{document_id}", headers=inject_request_headers({"Authorization": f"Bearer {token}"}),
             ) as resp:
                 if resp.status in (404, 410):
                     return False
@@ -404,10 +406,10 @@ class StorageDocuments:
         base = await self._storage_url()
         params = {"verify": "1"} if verify else None
         try:
-            async with aiohttp.ClientSession(timeout=aiohttp.ClientTimeout(total=30)) as session, session.get(
+            async with aiohttp.ClientSession(**aiohttp_tracing("storage"), timeout=aiohttp.ClientTimeout(total=30)) as session, session.get(
                 f"{base}/api/v1/document/internal/{document_id}",
                 params=params,
-                headers={"Authorization": f"Bearer {token}"},
+                headers=inject_request_headers({"Authorization": f"Bearer {token}"}),
             ) as resp:
                 if resp.status in (404, 410):
                     return None
@@ -443,12 +445,12 @@ class StorageDocuments:
         token = await generate_jwt(self.config_service, {"orgId": org_id, "scopes": ["storage:token"]})
         base = await self._storage_url()
         route = f"{base}/api/v1/document/internal/{document_id}/download"
-        session = aiohttp.ClientSession(timeout=aiohttp.ClientTimeout(total=None, sock_connect=10, sock_read=60))
+        session = aiohttp.ClientSession(**aiohttp_tracing("storage"), timeout=aiohttp.ClientTimeout(total=None, sock_connect=10, sock_read=60))
         try:
             if info.storage_vendor == "local":
-                resp = await session.get(route, params={"ifMatch": etag}, headers={"Authorization": f"Bearer {token}", **range_header})
+                resp = await session.get(route, params={"ifMatch": etag}, headers=inject_request_headers({"Authorization": f"Bearer {token}", **range_header}))
             else:
-                hop = await session.get(route, headers={"Authorization": f"Bearer {token}"})
+                hop = await session.get(route, headers=inject_request_headers({"Authorization": f"Bearer {token}"}))
                 try:
                     if hop.status != 200:
                         raise StorageUploadError(f"the storage service answered {hop.status}")
@@ -494,7 +496,7 @@ class StorageDocuments:
         async def one(session: aiohttp.ClientSession, doc_id: str) -> StorageDocumentInfo | None:
             async with gate:
                 try:
-                    async with session.get(f"{base}/api/v1/document/internal/{doc_id}", params=params, headers={"Authorization": f"Bearer {token}"}) as resp:
+                    async with session.get(f"{base}/api/v1/document/internal/{doc_id}", params=params, headers=inject_request_headers({"Authorization": f"Bearer {token}"})) as resp:
                         if resp.status in (404, 410):
                             return None
                         if resp.status != 200:
@@ -508,7 +510,7 @@ class StorageDocuments:
             return parsed
 
         ids = list(dict.fromkeys(document_ids))
-        async with aiohttp.ClientSession(timeout=aiohttp.ClientTimeout(total=30)) as session:
+        async with aiohttp.ClientSession(**aiohttp_tracing("storage"), timeout=aiohttp.ClientTimeout(total=30)) as session:
             tasks = [spawn_in_request(one(session, i)) for i in ids]
             try:
                 results = await asyncio.gather(*tasks)
@@ -535,9 +537,9 @@ class StorageDocuments:
         if after:
             params["after"] = after
         try:
-            async with aiohttp.ClientSession(timeout=aiohttp.ClientTimeout(total=30)) as session, session.get(
+            async with aiohttp.ClientSession(**aiohttp_tracing("storage"), timeout=aiohttp.ClientTimeout(total=30)) as session, session.get(
                 f"{base}{Routes.STORAGE_CONNECTOR_DOCUMENTS.value.format(connector_id=connector_id)}",
-                params=params, headers={"Authorization": f"Bearer {token}"},
+                params=params, headers=inject_request_headers({"Authorization": f"Bearer {token}"}),
             ) as resp:
                 if resp.status != 200:
                     raise StorageUploadError(f"the storage service answered {resp.status}", status=resp.status)
@@ -574,8 +576,8 @@ class StorageDocuments:
             params["afterPath"] = after["afterPath"]
             params["afterId"] = after["afterId"]
         try:
-            async with aiohttp.ClientSession(timeout=aiohttp.ClientTimeout(total=60)) as session, session.get(
-                f"{base}{Routes.STORAGE_UPLOADS_PAGE.value}", params=params, headers={"Authorization": f"Bearer {token}"},
+            async with aiohttp.ClientSession(**aiohttp_tracing("storage"), timeout=aiohttp.ClientTimeout(total=60)) as session, session.get(
+                f"{base}{Routes.STORAGE_UPLOADS_PAGE.value}", params=params, headers=inject_request_headers({"Authorization": f"Bearer {token}"}),
             ) as resp:
                 if resp.status != 200:
                     raise StorageUploadError(f"the storage service answered {resp.status}", status=resp.status)

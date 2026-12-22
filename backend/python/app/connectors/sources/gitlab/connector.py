@@ -56,6 +56,8 @@ from app.connectors.core.registry.auth_builder import (
 from app.connectors.core.registry.code_indexing_flags import (
     branch_filter_field,
     exclude_paths_filter_field,
+    include_paths_filter_field,
+    pinned_revisions_filter_field,
 )
 from app.connectors.core.registry.connector_builder import (
     AuthField,
@@ -96,6 +98,7 @@ from .models import GitlabLiterals
 from .projects import ProjectsSync
 from .removed_projects import RemovedProjects
 from .repos import ReposSync
+from .pins import EntryLookup
 from .runtime import RuntimeHelper, is_rate_limited
 from .scope import ScopeHelper
 from .streaming import StreamingHelper
@@ -249,6 +252,8 @@ class GitLabSyncIncompleteError(SyncIncompleteError, IncompleteSyncError):
             filter_type=FilterType.BOOLEAN, category=FilterCategory.INDEXING, default_value=True,
         ))
         .add_filter_field(exclude_paths_filter_field())
+        .add_filter_field(include_paths_filter_field(nested=True))
+        .add_filter_field(pinned_revisions_filter_field(nested=True))
         .add_filter_field(FilterField(
             name=IndexingFilterKey.CODE_FILES.value,
             display_name="Index Code Files",
@@ -322,6 +327,7 @@ class GitLabConnector(BaseConnector):
         self._auditor_fallback_warned: bool = False
         self._code_file_timestamp_backfill_task = None
         self.sync_problems: list[str] = []
+        self.planned_pauses: set[str] = set()
         self.run_state = SyncRunState()
 
         # Dedicated executor: isolates blocking python-gitlab threads from the
@@ -345,6 +351,8 @@ class GitLabConnector(BaseConnector):
         self.users = UsersSync(self)
         self.projects = ProjectsSync(self)
         self.repos = ReposSync(self)
+        # Pinned revisions and Include paths name projects by path: they are looked up here when the filters are saved.
+        self.entry_lookup = EntryLookup(self)
         self.issues = IssuesSync(self)
         self.work_periods = WorkPeriodsSync(self)
         self.merge_requests = MergeRequestsSync(self)
@@ -502,16 +510,19 @@ class GitLabConnector(BaseConnector):
         try:
             await self.repos.cancel_timestamp_backfill()
             self.sync_problems = []
+            self.planned_pauses = set()
             self.deletion_checks.clear()
             await self.runtime.refresh_token_if_needed()
             self.logger.info("Starting GitLab sync")
             self.sync_filters, self.indexing_filters = await load_connector_filters(
                 self.config_service, "gitlab", self.connector_id, self.logger
             )
+            self.repos.forget_targets()  # the saved pins now apply: an earlier run's targets must not answer reads before each project runs
             self._gitlab_included_group_paths = None
             # Who is linked and granted may change between runs (a re-authentication).
             self.creator_email = await self.authenticator_email()
             await self._read_token_account()
+            self.repos.git.start_run()
             self.logger.info("Starting sync of GitLab users")
             # Decides the creator's token view too (_decide_creator_token_view), once its listing is finished.
             # A failed user step still removes the link of an authenticator a page of its listing named.
@@ -522,6 +533,13 @@ class GitLabConnector(BaseConnector):
             await self.projects.sync_all_projects()
             self.repos.schedule_timestamp_backfill()
             self.raise_if_sync_incomplete()
+        except GitLabSyncIncompleteError as e:
+            if self.sync_problems and all(problem in self.planned_pauses for problem in self.sync_problems):
+                # Only a walk that stopped on purpose and continues next run: the run is incomplete, but nothing went wrong.
+                self.logger.warning("GitLab sync paused: %s", e)
+            else:
+                self.logger.error("Error in GitLab sync: %s", e, exc_info=True)
+            raise
         except Exception as e:
             self.logger.error("Error in GitLab sync: %s", e, exc_info=True)
             raise
@@ -579,6 +597,10 @@ class GitLabConnector(BaseConnector):
         """Release connector resources (background tasks, HTTP client, thread pool)."""
         self.logger.info("Cleaning up GitLab connector resources.")
         await self.repos.cancel_timestamp_backfill()
+        try:
+            await self.repos.git.close()
+        except Exception as e:
+            self.logger.warning("Failed to close the git listing helpers: %s", e)
         if self.data_source is not None:
             try:
                 await self.data_source.aclose()
@@ -596,6 +618,12 @@ class GitLabConnector(BaseConnector):
 
     def note_sync_problem(self, problem: str) -> None:
         """Record a part of the source this sync could not read; the sync carries on."""
+        self.sync_problems.append(problem)
+
+    def note_planned_pause(self, problem: str) -> None:
+        """A part of the source this run left for the next one on purpose (a walk that spent its share). It keeps the sync
+        incomplete, like any problem, but is not logged as an error."""
+        self.planned_pauses.add(problem)
         self.sync_problems.append(problem)
 
     def note_failed_read(self, what: str, response: object) -> None:

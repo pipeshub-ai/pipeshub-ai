@@ -70,6 +70,7 @@ return 1
 # Retry configuration
 RETRY_BASE_DELAY = 0.5  # seconds
 RETRY_MAX_DELAY = 30.0  # seconds
+CLEAR_ALL = "__CLEAR_ALL__"
 
 
 class RedisDistributedKeyValueStore(KeyValueStore[T], Generic[T]):
@@ -649,6 +650,7 @@ class RedisDistributedKeyValueStore(KeyValueStore[T], Generic[T]):
             retry_count = 0
             max_retry_delay = RETRY_MAX_DELAY
             base_delay = RETRY_BASE_DELAY
+            subscribed_before = False
 
             while not self._is_closing:
                 pubsub = None
@@ -671,7 +673,17 @@ class RedisDistributedKeyValueStore(KeyValueStore[T], Generic[T]):
                     async for message in pubsub.listen():
                         if self._is_closing:
                             break
-                        if message["type"] == "message":
+                        if message["type"] == "subscribe":
+                            if subscribed_before:
+                                # Messages published while no connection was subscribed are lost: tell this process's
+                                # listeners to drop everything, not every process's (the sentinel is not published).
+                                logger.info("Re-subscribed to cache invalidation channel; dropping every cached value")
+                                try:
+                                    callback(CLEAR_ALL)
+                                except Exception as e:
+                                    logger.error("Error in cache invalidation callback: %s", str(e))
+                            subscribed_before = True
+                        elif message["type"] == "message":
                             key = message["data"]
                             if isinstance(key, bytes):
                                 key = key.decode("utf-8")

@@ -90,7 +90,6 @@ class Endpoint:
 def _raw_ids_fresh_gate_no_waits(monkeypatch: pytest.MonkeyPatch) -> None:
     monkeypatch.setattr("app.utils.logger.get_provider", lambda: DefaultLoggingProvider())
     monkeypatch.setattr(logging_fields, "_log_once_last", {})
-    monkeypatch.setattr(rc, "_service_suffix", "")
     monkeypatch.setattr(svc_module, "MIN_IMMEDIATE_RECHECK_DELAY_SECONDS", 0)
     monkeypatch.setattr(svc_module, "REFRESH_COOLDOWN_SECONDS", 0)
 

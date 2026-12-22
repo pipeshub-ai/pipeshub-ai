@@ -346,6 +346,10 @@ jobs:
         if: steps.changes.outputs.changed == 'true'
         run: bash deployment/docker-compose/tests/installer_test.sh
 
+      - name: One-click upgrade helper tests
+        if: steps.changes.outputs.changed == 'true'
+        run: bash deployment/docker-compose/tests/updater_test.sh
+
       # install.sh promises bash 3.2 (macOS /bin/bash), which the runner does not have. bash 3.2 cannot parse a
       # `case` inside `$( )` whose patterns have no leading "(", and one such line stopped every macOS install
       # before it printed anything: parse the scripts that promise 3.2 with 3.2 itself.
@@ -354,7 +358,7 @@ jobs:
         run: |
           docker run --rm --network none -v "$PWD:/w:ro" -w /w \
             bash:3.2@sha256:2556c2da19c32c1614d318645c73a7bf64d38be21cf69e98e3ca51f053983719 \
-            bash -c 'for f in install.sh deployment/docker-compose/install.sh deployment/native/lib.sh deployment/docker-compose/tests/*.sh deployment/model-server/*.sh deployment/docker-compose/scripts/local-ai-model.sh; do bash -n "$f" || { echo "bash 3.2 cannot parse $f" >&2; exit 1; }; done'
+            bash -c 'for f in install.sh deployment/docker-compose/install.sh deployment/native/lib.sh deployment/docker-compose/tests/*.sh deployment/model-server/*.sh deployment/docker-compose/scripts/local-ai-model.sh deployment/docker-compose/scripts/pipeshub-updater.sh; do bash -n "$f" || { echo "bash 3.2 cannot parse $f" >&2; exit 1; }; done'
 
       - name: Model server package tests
         if: steps.changes.outputs.changed == 'true'
@@ -507,6 +511,11 @@ jobs:
 
       - name: Test the coverage script
         run: python3 -m unittest discover -s scripts -p 'test_*.py'
+
+      # The committed test inventory, the gap totals and every harness file's claim stay current: its unit tests ran
+      # above, but nothing ran the check itself, and it sat red on main from 2026-12-12 unnoticed.
+      - name: Check the harness test inventory is current
+        run: python3 scripts/harness_test_inventory.py --check
 
       # Fails only when a connector is registered without an integration test
       # that was not already recorded as a known gap. Existing gaps do not fail

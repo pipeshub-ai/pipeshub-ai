@@ -438,7 +438,7 @@ export default function LabsPage() {
     try {
       // Only what the admin changed: a flag nobody touched keeps following its release default (UX1). A replacement has
       // no stored settings to keep, so it sends every setting the form shows.
-      await LabsApi.saveSettings(
+      const warnings = await LabsApi.saveSettings(
         replacing
           ? {
               fileUploadMaxSizeBytes: mbToBytes(Number(form.fileSizeLimitMb)),
@@ -466,6 +466,14 @@ export default function LabsPage() {
           variant: 'success',
           title: t('workspace.labs.toasts.languageSaveSuccess'),
           description: t('workspace.labs.toasts.languageSaveSuccessDescription'),
+        });
+      }
+      // Last, so it replaces the success toast (one shows at a time), and as one toast so no warning replaces another.
+      if (warnings?.length > 0) {
+        addToast({
+          variant: 'warning',
+          title: t('workspace.labs.toasts.saveWarning'),
+          description: warnings.map((warning) => warning.message).join(' '),
         });
       }
 

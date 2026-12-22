@@ -188,6 +188,7 @@ class TokenRefreshService:
         self.logger = logging.getLogger("connector_service.refresh")
         self._refresh_tasks: dict[str, asyncio.Task] = {}
         self._scheduled_at: dict[str, datetime] = {}  # last logged refresh time, so a re-arm of the same one is DEBUG
+        self._stops = 0  # bumped by stop(), so a schedule waiting on the graph when it ran arms nothing
         self._running = False
         self._refresh_lock = asyncio.Lock()  # Prevent concurrent refresh operations
         self._processing_connectors: set = set()  # Track connectors currently being processed to prevent recursion
@@ -235,6 +236,7 @@ class TokenRefreshService:
     async def stop(self) -> None:
         """Stop the token refresh service"""
         self._running = False
+        self._stops += 1
 
         # Cancel all refresh tasks
         for task in self._refresh_tasks.values():
@@ -704,7 +706,8 @@ class TokenRefreshService:
         oauth_flow_config[AuthFieldKeys.CLIENT_ID] = client_id
         oauth_flow_config[AuthFieldKeys.CLIENT_SECRET] = client_secret
 
-        return self._with_address_rule(oauth_flow_config, connector_scope, shared_oauth_config)
+        # The URLs and credentials here are the connector's own, not the org app's: it vouches for none of them.
+        return self._with_address_rule(oauth_flow_config, connector_scope, {})
 
     @staticmethod
     def _with_address_rule(
@@ -1321,6 +1324,14 @@ class TokenRefreshService:
 
         old_task = self._refresh_tasks[connector_id]
 
+        try:
+            current = asyncio.current_task()
+        except RuntimeError:  # called with no event loop running
+            current = None
+        if old_task is current:
+            # The timer rescheduling itself must not cancel itself (its next await, a graph read, would be torn down
+            # mid-query). It stays tracked, so stop() or another schedule can still cancel it, until its successor replaces it.
+            return
         if old_task.done():
             del self._refresh_tasks[connector_id]
             self.logger.debug(f"Removed completed/cancelled task for connector {connector_id}")
@@ -1399,6 +1410,7 @@ class TokenRefreshService:
             return
 
         self.logger.debug(f"Scheduling token refresh for connector {connector_id} (type: {connector_type})")
+        stops = self._stops  # before any await: a stop() during the immediate refresh or the graph read arms nothing
 
         # Calculate refresh delay
         delay, refresh_time = self._calculate_refresh_delay(token)
@@ -1428,6 +1440,7 @@ class TokenRefreshService:
 
         # Cancel any existing task
         self._cancel_existing_refresh_task(connector_id)
+        before = self._refresh_tasks.get(connector_id)
 
         try:
             if not await self._connector_writable(connector_id):
@@ -1438,6 +1451,15 @@ class TokenRefreshService:
             # The save is guarded too, so a graph that cannot answer here does not stop the timer.
             self.logger.debug(f"Could not read connector {connector_id} before scheduling its refresh: {e}")
 
+        # The graph read awaits: stop() may have run, or another schedule armed a timer. Of two timers the earlier
+        # deadline wins (a timer already refreshing is past its deadline, so it is never cancelled mid-rotation).
+        if self._stops != stops:
+            return
+        armed = self._refresh_tasks.get(connector_id)
+        if armed is not None and armed is not before and not armed.done():
+            if self._scheduled_at.get(connector_id, refresh_time) <= refresh_time:
+                return
+            armed.cancel()
         # Create new refresh task
         self._create_refresh_task(connector_id, connector_type, delay, refresh_time)
 

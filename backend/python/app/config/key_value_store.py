@@ -265,6 +265,11 @@ class KeyValueStore(ABC, Generic[T]):
         """Notify other processes that ``key`` changed. No-op by default."""
         return None
 
+    async def publish_heartbeat(self, key: str) -> None:
+        """Make a notification for ``key``, which no value stands behind, reach every subscriber, this process's
+        included. :meth:`publish_change` unless the store's notifications come only from writes."""
+        await self.publish_change(key)
+
     async def unsubscribe_changes(self, handle: Any) -> None:  # noqa: ANN401
         """Cancel a subscription returned by :meth:`subscribe_changes`. No-op by default."""
         return None

@@ -687,7 +687,11 @@ async def generate_grep_command_via_llm(
     """
     from app.agent_loop_lib.transport.opik_tracing import build_langchain_opik_callbacks
     from app.modules.agents.privacy.ledger import CallKind, model_call_scope
-    from app.utils.streaming import _apply_structured_output, answer_error_class
+    from app.utils.streaming import (
+        _apply_structured_output,
+        _model_call_level,
+        answer_error_class,
+    )
 
     messages = [
         SystemMessage(content=_GREP_GENERATION_SYSTEM_PROMPT),
@@ -723,7 +727,7 @@ async def generate_grep_command_via_llm(
         except Exception as exc:
             log_failure(
                 logger_instance, "grep_generation.failed", exc, include_error_text=False,
-                error_class=answer_error_class(exc), attempt=attempt,
+                error_class=answer_error_class(exc), level=_model_call_level(exc), attempt=attempt,
             )
             continue
         _report_llm_usage(response, on_llm_usage, logger_instance)
@@ -731,8 +735,8 @@ async def generate_grep_command_via_llm(
         valid_commands = _valid_llm_grep_commands(commands or [], logger_instance)
         if valid_commands:
             logger_instance.info(
-                "generate_grep_command_via_llm: generated %d command(s) on attempt %d: %r",
-                len(valid_commands), attempt, valid_commands,
+                "generate_grep_command_via_llm: generated %d command(s) on attempt %d",
+                len(valid_commands), attempt,
             )
             return valid_commands
     return None
@@ -761,9 +765,10 @@ def _valid_llm_grep_commands(commands: list[str], logger_instance: logging.Logge
         if ok:
             valid_commands.append(cmd.strip())
         else:
+            # Neither the command nor the reason: both can quote the user's search words.
             logger_instance.warning(
-                "generate_grep_command_via_llm: rejected %r: %s",
-                cmd[:100] if cmd else "", reason,
+                "generate_grep_command_via_llm: rejected a command of %d characters",
+                len(cmd or ""),
             )
     return valid_commands
 
@@ -1481,7 +1486,7 @@ async def _run_pattern_match_with_llm_grep(
                 cmd, result = await next_done
                 if isinstance(result, BaseException):
                     logger_instance.warning(
-                        "pattern_match: LLM grep pipeline failed for %r: %s", cmd[:100], result,
+                        "pattern_match: LLM grep pipeline failed (%s)", type(result).__name__,
                     )
                     if coverage is not None:
                         coverage.stop("one of its keyword searches failed")
@@ -1748,8 +1753,8 @@ async def execute_pattern_match_pipeline(
                 grep_command = validated
             else:
                 logger_instance.warning(
-                    "pattern_match pipeline: grep_command rejected (unsafe): %r",
-                    grep_command[:100],
+                    "pattern_match pipeline: grep_command rejected (unsafe), %d characters",
+                    len(grep_command),
                 )
                 grep_command = build_grep_command_from_query(query)
     else:
@@ -1757,7 +1762,7 @@ async def execute_pattern_match_pipeline(
     if grep_command:
         grep_command = _cap_grep_output(_ensure_null_delimited_pipeline(grep_command))
     if not grep_command:
-        logger_instance.info("pattern_match pipeline: no grep command from query=%r", query[:80])
+        logger_instance.info("pattern_match pipeline: no grep command from a query of %d characters", len(query or ""))
         return []
     connector_ids = await resolve_connector_ids_for_search(
         graph_provider, org_id, filters
@@ -1766,8 +1771,8 @@ async def execute_pattern_match_pipeline(
         logger_instance.info("pattern_match pipeline: no connector IDs resolved")
         return []
     logger_instance.info(
-        "pattern_match pipeline: grep=%r connectors=%s",
-        grep_command, connector_ids,
+        "pattern_match pipeline: grep of %d characters, connectors=%s",
+        len(grep_command), connector_ids,
     )
     return await run_pattern_match(
         config_service=config_service,
@@ -1820,7 +1825,7 @@ async def run_pattern_match(
 
     valid, err = _validate_command(command)
     if not valid:
-        logger_instance.warning("Pattern match command rejected: %s", err)
+        logger_instance.warning("Pattern match command rejected, %d characters", len(command))
         return []
 
     containers: AccessibleContainers | None = None
@@ -1900,18 +1905,19 @@ async def run_pattern_match(
             outcomes[connector_id] = "failed"
             return None
         if not success:
-            logger_instance.info(
-                "pattern_match: grep failed for cid=%s: %s", connector_id, output[:300],
-            )
             outcomes[connector_id] = (
                 "timed_out" if str(output).startswith(_GREP_TIMEOUT_PREFIX) else "failed"
+            )
+            # Grep's output quotes the pattern and matched lines: only the outcome is logged.
+            logger_instance.info(
+                "pattern_match: grep %s for cid=%s", outcomes[connector_id], connector_id,
             )
             return None
         try:
             parsed = json.loads(output)
         except (json.JSONDecodeError, TypeError):
             logger_instance.warning(
-                "pattern_match: unreadable grep output for cid=%s: %r", connector_id, str(output)[:200],
+                "pattern_match: unreadable grep output for cid=%s, %d characters", connector_id, len(str(output)),
             )
             outcomes[connector_id] = "failed"
             return None
@@ -1998,8 +2004,8 @@ async def run_pattern_match(
             if scoped_cmd != command:
                 logger_instance.debug(
                     "pattern_match _search_connector: cid=%s RECORD_GROUP_LEVEL, "
-                    "scoped grep paths=%d cmd=%r",
-                    connector_id, len(search_paths), scoped_cmd[:200],
+                    "scoped grep paths=%d",
+                    connector_id, len(search_paths),
                 )
                 scoped_records = await _run_grep(connector_id, scoped_cmd)
                 if scoped_records is not None:
@@ -2081,7 +2087,7 @@ async def run_pattern_match(
             all_records = []
             for cid, result in zip(dirs, results):
                 if isinstance(result, Exception):
-                    logger_instance.info("Pattern match connector %s error: %s", cid, result)
+                    logger_instance.info("Pattern match connector %s error: %s", cid, type(result).__name__)
                     outcomes[cid] = "failed"
                     continue
                 logger_instance.debug(
@@ -2188,7 +2194,7 @@ async def await_pattern_match(
             coverage.stop("it was cancelled before it finished")
     except Exception as exc:
         logger_instance.warning(
-            "Pattern match failed, continuing with semantic results only: %s", exc,
+            "Pattern match failed, continuing with semantic results only: %s", type(exc).__name__,
         )
         if coverage is not None:
             coverage.stop("it failed before it finished")

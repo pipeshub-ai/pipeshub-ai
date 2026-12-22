@@ -302,7 +302,7 @@ describe('LabsPage load failures', () => {
   });
 
   it('still saves the loaded values after a successful load', async () => {
-    vi.mocked(LabsApi.saveSettings).mockResolvedValue(undefined);
+    vi.mocked(LabsApi.saveSettings).mockResolvedValue([]);
     renderPage();
 
     fireEvent.change(await screen.findByRole('spinbutton'), { target: { value: '40' } });

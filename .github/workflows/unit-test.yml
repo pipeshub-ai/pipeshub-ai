@@ -56,6 +56,12 @@ on:
       - '.github/workflows/unit-test.yml'
       # The integration-suite guards run in integration-suite-guards.yml.
 
+  # Main canary: every suite on main each night, so a shard that goes red on main is seen the next morning rather
+  # than inherited by the next pull request that touches it. Any event but pull_request runs every check.
+  schedule:
+    - cron: '23 0 * * *'
+  workflow_dispatch:
+
   workflow_call:
     inputs:
       # Only ever raise the Python minimum; never lower it to make a PR pass. Add tests instead.
@@ -103,6 +109,22 @@ jobs:
             .github/actions
       - id: changes
         uses: ./.github/actions/pr-changes
+
+  # main.yml checks the inventory on each pull request, but two that each regenerate it can merge into a stale main;
+  # the nightly canary catches that on main itself.
+  harness-test-inventory:
+    if: github.event_name != 'pull_request'
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
+        with:
+          python-version: '3.12'
+      - name: Check the harness test inventory is current
+        run: python3 scripts/harness_test_inventory.py --check
 
   nodejs-unit-tests:
     needs: changes
@@ -231,7 +253,7 @@ jobs:
       matrix:
         # Must list exactly the shards in scripts/unit_shards.py, in its order;
         # scripts/test_unit_shards.py checks this.
-        shard: [connectors-a, api, connectors-ms, connectors-b, connectors-c, messaging, sharepoint, agents, pipeline, services, gateway, governor, modules, harness, harness-contracts, core]
+        shard: [connectors-a, api, connectors-ms, connectors-b, code-graph, connectors-c, git-hosts, messaging, sharepoint, agents, pipeline, services, gateway, governor, modules, harness, harness-contracts, core]
 
     steps:
       - name: Checkout code
@@ -988,6 +1010,9 @@ jobs:
           REDIS_MODE: cluster
           REDIS_CLUSTER_ENDPOINTS: 127.0.0.1:17000,127.0.0.1:17001,127.0.0.1:17002
           TS_NODE_PROJECT: tsconfig.test.json
+          # One process loads every spec (the parallel jobs split them over workers), and its peak is close to
+          # V8's default heap on the runner: the run died at "heap out of memory" near 3.9 GB.
+          NODE_OPTIONS: --max-old-space-size=6144
         run: npx mocha --no-parallel
 
       - name: Dump Redis Cluster logs

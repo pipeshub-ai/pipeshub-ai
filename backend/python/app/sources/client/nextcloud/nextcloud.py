@@ -3,7 +3,7 @@ import http.cookiejar
 import logging
 import os
 from dataclasses import asdict, dataclass
-from typing import Any, Dict, Union
+from typing import Any
 from urllib.parse import urlsplit
 
 import httpx
@@ -40,8 +40,11 @@ def insecure_http_allowed() -> bool:
     return os.getenv(ALLOW_INSECURE_HTTP_ENV, "").strip().lower() in {"1", "true", "yes"}
 
 
-def check_nextcloud_base_url(base_url: str) -> str:
+def check_nextcloud_base_url(base_url: str, *, public_only: bool = False) -> str:
     """The base URL without a trailing slash; raises ValueError when it may not be used.
+
+    ``public_only`` (a personal connector) refuses every non-public address whatever the
+    deployment setting.
 
     Paths are appended to it as text, so a '?' or '#' would turn them into a query or
     fragment. The app password goes in a Basic auth header on every request, so plain
@@ -63,15 +66,19 @@ def check_nextcloud_base_url(base_url: str) -> str:
             "The Nextcloud server URL must use https: the app password is sent with every request. "
             f"http is allowed only when the server sets {ALLOW_INSECURE_HTTP_ENV}=true."
         )
-    allow_private = not private_addresses_blocked()
+    allow_private = not public_only and not private_addresses_blocked()
     try:
         check_http_url_without_resolving(url, block_non_global=not allow_private, allow_private=allow_private)
     except FetchError as e:
-        raise ValueError(f"The Nextcloud server URL is not allowed: {nextcloud_address_rule()}") from e
+        raise ValueError(
+            f"The Nextcloud server URL is not allowed: {nextcloud_address_rule(public_only=public_only)}"
+        ) from e
     return url.rstrip("/")
 
 
-def nextcloud_address_rule() -> str:
+def nextcloud_address_rule(*, public_only: bool = False) -> str:
+    if public_only:
+        return "it must be a public address; a private network address needs a team connector set up by an admin"
     rule = "it must not point to this server (loopback), a link-local or a cloud metadata address"
     if private_addresses_blocked():
         rule += f", or a private network address ({PRIVATE_ADDRESS_SWITCH_ENV} is on)"
@@ -89,6 +96,9 @@ class NextcloudRESTClientViaUsernamePassword(HTTPClient):
         username: The username
         password: The App Password (generated in Security settings)
         resilience: The connector's rate limit and retry policy, if it declares one
+        public_only: Reach public addresses only. Strict by default; a client for a team
+            connector is built with ``public_only_for_scope(scope)``
+            (see ``app.connectors.core.address_policy``)
     """
 
     def __init__(
@@ -97,12 +107,15 @@ class NextcloudRESTClientViaUsernamePassword(HTTPClient):
         username: str,
         password: str,
         resilience: ResiliencePolicy | None = None,
+        *,
+        public_only: bool = True,
     ) -> None:
         # HTTP Basic Auth requires "username:password" to be Base64 encoded
         auth_string = f"{username}:{password}"
         encoded_auth = base64.b64encode(auth_string.encode("utf-8")).decode("utf-8")
         super().__init__(encoded_auth, token_type="Basic", resilience=resilience)
-        self.base_url = check_nextcloud_base_url(base_url)
+        self.public_only = public_only
+        self.base_url = check_nextcloud_base_url(base_url, public_only=public_only)
         if self.base_url.startswith("http:"):
             logging.getLogger(__name__).warning(
                 "Sending the Nextcloud app password over plain http because %s is set", ALLOW_INSECURE_HTTP_ENV
@@ -125,7 +138,10 @@ class NextcloudRESTClientViaUsernamePassword(HTTPClient):
                 follow_redirects=self.follow_redirects,
                 headers=self.headers,
                 transport=NextcloudGuardedTransport(
-                    self.base_url, allow_private=not private_addresses_blocked(), inner=inner
+                    self.base_url,
+                    allow_private=not self.public_only and not private_addresses_blocked(),
+                    inner=inner,
+                    public_only=self.public_only,
                 ),
                 # The guard applies the environment proxy itself; httpx's own would route around it.
                 trust_env=False,
@@ -139,7 +155,7 @@ class NextcloudRESTClientViaUsernamePassword(HTTPClient):
 class NextcloudGuardedTransport(GuardedTransport):
     """A redirect to another origin is refused, and each connection goes to an address that
     passed the check: loopback, link-local and cloud metadata never, private ones only while
-    the deployment allows them."""
+    the deployment allows them (never for a personal connector, ``public_only``)."""
 
     async def handle_async_request(self, request: httpx.Request) -> httpx.Response:
         try:
@@ -148,7 +164,7 @@ class NextcloudGuardedTransport(GuardedTransport):
             # The guard's message names MCP servers; this client isn't one.
             raise NextcloudAddressNotAllowedError(
                 "Nextcloud request refused: requests must stay on the configured server, and "
-                f"{nextcloud_address_rule()}"
+                f"{nextcloud_address_rule(public_only=self._public_only)}"
             ) from e
 
 class NextcloudRESTClientViaToken(HTTPClient):
@@ -156,9 +172,18 @@ class NextcloudRESTClientViaToken(HTTPClient):
     Args:
         base_url: The URL of the Nextcloud instance
         token: The Bearer token
+        public_only: Reach public addresses only (strict by default). Every request, redirects
+            included, goes through the HTTP client's address guard; a client for a team
+            connector is built with ``public_only_for_scope(scope)``
+            (see ``app.connectors.core.address_policy``)
     """
-    def __init__(self, base_url: str, token: str, token_type: str = "Bearer") -> None:
+    def __init__(
+        self, base_url: str, token: str, token_type: str = "Bearer", *, public_only: bool = True
+    ) -> None:
         super().__init__(token, token_type)
+        self.public_only = public_only
+        if public_only:
+            self.require_public_addresses()
         self.base_url = base_url
         self.token = token
 
@@ -183,8 +208,10 @@ class NextcloudUsernamePasswordConfig:
     password: str
     ssl: bool = True
 
-    def create_client(self) -> NextcloudRESTClientViaUsernamePassword:
-        return NextcloudRESTClientViaUsernamePassword(self.base_url, self.username, self.password)
+    def create_client(self, *, public_only: bool = True) -> NextcloudRESTClientViaUsernamePassword:
+        return NextcloudRESTClientViaUsernamePassword(
+            self.base_url, self.username, self.password, public_only=public_only
+        )
 
     def to_dict(self) -> dict:
         return asdict(self)
@@ -196,8 +223,8 @@ class NextcloudTokenConfig:
     token: str
     ssl: bool = True
 
-    def create_client(self) -> NextcloudRESTClientViaToken:
-        return NextcloudRESTClientViaToken(self.base_url, self.token)
+    def create_client(self, *, public_only: bool = True) -> NextcloudRESTClientViaToken:
+        return NextcloudRESTClientViaToken(self.base_url, self.token, public_only=public_only)
 
     def to_dict(self) -> dict:
         return asdict(self)
@@ -207,33 +234,38 @@ class NextcloudClient(IClient):
 
     def __init__(
         self,
-        client: Union[NextcloudRESTClientViaUsernamePassword, NextcloudRESTClientViaToken],
+        client: NextcloudRESTClientViaUsernamePassword | NextcloudRESTClientViaToken,
     ) -> None:
         """Initialize with a Nextcloud client object"""
         self.client = client
 
-    def get_client(self) -> Union[NextcloudRESTClientViaUsernamePassword, NextcloudRESTClientViaToken]:
+    def get_client(self) -> NextcloudRESTClientViaUsernamePassword | NextcloudRESTClientViaToken:
         """Return the Nextcloud client object"""
         return self.client
 
     @classmethod
     def build_with_config(
         cls,
-        config: Union[NextcloudUsernamePasswordConfig, NextcloudTokenConfig],
+        config: NextcloudUsernamePasswordConfig | NextcloudTokenConfig,
+        *,
+        public_only: bool = True,
     ) -> "NextcloudClient":
         """Build NextcloudClient with configuration object"""
-        return cls(config.create_client())
+        return cls(config.create_client(public_only=public_only))
 
     @classmethod
     async def build_from_services(
         cls,
         logger: logging.Logger,
         config_service: ConfigurationService,
+        *,
+        public_only: bool = True,
     ) -> "NextcloudClient":
         """Build NextcloudClient using configuration service (ETCD/Env)
         Args:
             logger: Logger instance
             config_service: Configuration service instance
+            public_only: Reach public addresses only (strict by default)
         Returns:
             NextcloudClient instance
         """
@@ -267,7 +299,9 @@ class NextcloudClient(IClient):
                 if not username or not password:
                     raise ValueError("Username and Password required for BASIC_AUTH type")
 
-                client = NextcloudRESTClientViaUsernamePassword(base_url, username, password)
+                client = NextcloudRESTClientViaUsernamePassword(
+                    base_url, username, password, public_only=public_only
+                )
 
             elif auth_type == "BEARER_TOKEN":
                 # SSO / OIDC Flow
@@ -275,7 +309,7 @@ class NextcloudClient(IClient):
                 if not token:
                     raise ValueError("Token required for BEARER_TOKEN auth type")
 
-                client = NextcloudRESTClientViaToken(base_url, token)
+                client = NextcloudRESTClientViaToken(base_url, token, public_only=public_only)
 
             else:
                 raise ValueError(f"Invalid auth type for Nextcloud: {auth_type}")
@@ -287,7 +321,7 @@ class NextcloudClient(IClient):
             raise
 
     @staticmethod
-    async def _get_connector_config(logger: logging.Logger, config_service: ConfigurationService) -> Dict[str, Any]:
+    async def _get_connector_config(logger: logging.Logger, config_service: ConfigurationService) -> dict[str, Any]:
         """Fetch connector config from etcd for Nextcloud."""
         try:
             config = await config_service.get_config("/services/connectors/nextcloud/config")

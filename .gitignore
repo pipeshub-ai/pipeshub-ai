@@ -135,8 +135,14 @@ celerybeat.pid
 deployment/docker-compose/.env
 # --reconfigure's copies of it (they hold the same secrets)
 deployment/docker-compose/.env.bak.*
+deployment/docker-compose/.env.pipeshub-previous
 deployment/docker-compose/backups/
 deployment/docker-compose/.engines-src/
+# One-click upgrades: the helper's folders, log, lock and watcher output
+deployment/docker-compose/updates/
+deployment/docker-compose/.pipeshub-upgrade*
+deployment/docker-compose/.pipeshub-updater.out
+deployment/docker-compose/.pipeshub-updater.env
 deployment/docker-compose/pgbackrest.env
 deployment/docker-compose/local-ai/
 deployment/model-server/.env

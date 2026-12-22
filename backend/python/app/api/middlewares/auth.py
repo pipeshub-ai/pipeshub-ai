@@ -401,7 +401,7 @@ async def authMiddleware(request: Request) -> Request:
 
 # Pre-org routes: the only paths that accept a service token with no ``orgId``. Any other
 # route receiving one answers 401 (same as ``service_token_org``). Keep in sync with docs/org-context.md.
-PRE_ORG_SERVICE_ROUTES = frozenset({"/api/v1/parse/providers"})
+PRE_ORG_SERVICE_ROUTES = frozenset({"/api/v1/parse/providers", "/parse-pdf"})
 
 
 def _bind_org_context(request: Request, payload: dict[str, Any]) -> None:

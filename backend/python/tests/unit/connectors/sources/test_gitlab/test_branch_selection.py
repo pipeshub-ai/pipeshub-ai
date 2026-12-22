@@ -15,7 +15,7 @@ import pytest
 
 from app.connectors.core.registry.filters import FilterCollection, SyncFilterKey
 from app.connectors.sources.gitlab.filters import FiltersHelper
-from app.connectors.sources.gitlab.repos import ReposSync
+from app.connectors.sources.gitlab.repos import ReposSync, WalkOutcome
 from app.modules.parsers.code_parser.path_policy import EXCLUDE_MEANING_VERSION
 from app.sources.external.gitlab.gitlab_data_source import GitLabDataSource
 
@@ -46,7 +46,7 @@ def _routed(sync_filters: FilterCollection | None, checkpoint: tuple) -> tuple[M
     repos._load_linguist_exclusions = AsyncMock(return_value=None)
     repos._get_code_repo_checkpoint = AsyncMock(return_value=checkpoint)
     repos._update_code_repo_checkpoint = AsyncMock()
-    repos._sync_repo_full = AsyncMock(return_value=True)
+    repos._sync_repo_full = AsyncMock(return_value=WalkOutcome.COMPLETE)
     repos._sync_repo_incremental = AsyncMock(return_value=True)
     repos._keep_stored_code = AsyncMock()
     return c, repos
@@ -61,15 +61,15 @@ def _page(trees: list[dict], blobs: list[dict]) -> MagicMock:
 
 
 class TestSyncRouting:
-    async def test_unset_branch_walks_head_on_the_default_branch(self) -> None:
+    async def test_unset_branch_walks_the_default_branch_at_its_head_commit(self) -> None:
         c, repos = _routed(None, (None, None, None))
 
         await repos.run(_PROJECT_ID, _PROJECT_PATH, "main")
 
         assert c.runtime.ds_call.await_args.kwargs["branch"] == "main"
-        repos._sync_repo_full.assert_awaited_once_with(_PROJECT_ID, _PROJECT_PATH, "HEAD")
+        repos._sync_repo_full.assert_awaited_once_with(_PROJECT_ID, _PROJECT_PATH, "head-sha")
         repos._update_code_repo_checkpoint.assert_awaited_once_with(
-            _PROJECT_ID, "head-sha", _PROJECT_PATH, "main",
+            _PROJECT_ID, "head-sha", _PROJECT_PATH, "main", stamp=True,
         )
 
     async def test_chosen_branch_is_walked_at_its_head_commit(self) -> None:
@@ -80,7 +80,7 @@ class TestSyncRouting:
         assert c.runtime.ds_call.await_args.kwargs["branch"] == "release/2.x"
         repos._sync_repo_full.assert_awaited_once_with(_PROJECT_ID, _PROJECT_PATH, "head-sha")
         repos._update_code_repo_checkpoint.assert_awaited_once_with(
-            _PROJECT_ID, "head-sha", _PROJECT_PATH, "release/2.x",
+            _PROJECT_ID, "head-sha", _PROJECT_PATH, "release/2.x", stamp=True,
         )
 
     async def test_switching_branch_syncs_the_difference(self) -> None:
@@ -93,7 +93,7 @@ class TestSyncRouting:
         )
         repos._sync_repo_full.assert_not_awaited()
         repos._update_code_repo_checkpoint.assert_awaited_once_with(
-            _PROJECT_ID, "head-sha", _PROJECT_PATH, "release/2.x",
+            _PROJECT_ID, "head-sha", _PROJECT_PATH, "release/2.x", stamp=True,
         )
 
     async def test_switching_branch_falls_back_to_a_walk_at_its_head(self) -> None:
@@ -104,7 +104,7 @@ class TestSyncRouting:
 
         repos._sync_repo_full.assert_awaited_once_with(_PROJECT_ID, _PROJECT_PATH, "head-sha")
         repos._update_code_repo_checkpoint.assert_awaited_once_with(
-            _PROJECT_ID, "head-sha", _PROJECT_PATH, "release/2.x",
+            _PROJECT_ID, "head-sha", _PROJECT_PATH, "release/2.x", stamp=True,
         )
 
     async def test_switching_to_a_branch_at_the_same_commit_only_moves_the_checkpoint(self) -> None:
@@ -115,7 +115,7 @@ class TestSyncRouting:
         repos._sync_repo_incremental.assert_not_awaited()
         repos._sync_repo_full.assert_not_awaited()
         repos._update_code_repo_checkpoint.assert_awaited_once_with(
-            _PROJECT_ID, "head-sha", _PROJECT_PATH, "release/2.x",
+            _PROJECT_ID, "head-sha", _PROJECT_PATH, "release/2.x", stamp=True,
         )
 
     async def test_checkpoint_from_before_branches_counts_as_default_branch(self) -> None:
@@ -243,7 +243,7 @@ class TestWalkAtCommit:
 
         assert blobs[0]["webPath"] == "/ns/proj/-/blob/HEAD/src/a.py"
 
-    async def test_head_walk_is_left_as_gitlab_returned_it(self) -> None:
+    async def test_a_head_walk_keeps_gitlab_s_folder_link(self) -> None:
         c = make_mock_connector()
         tree = {"name": "src", "path": "src", "sha": "t1", "type": "tree",
                 "webPath": "/ns/proj/-/tree/HEAD/src", "webUrl": "https://gitlab.com/ns/proj/-/tree/HEAD/src"}
@@ -252,7 +252,7 @@ class TestWalkAtCommit:
         _kind, trees, *_ = await ReposSync(c)._fetch_entries_page_once(_PROJECT_PATH, _PROJECT_ID, "")
 
         assert c.runtime.ds_call_async.await_args.kwargs["ref"] == "HEAD"
-        assert trees == [tree]
+        assert trees == [{**tree, "movedFrom": None}]
 
     async def test_files_walked_at_a_commit_are_pinned_to_it(self) -> None:
         c = make_mock_connector()
@@ -264,7 +264,7 @@ class TestWalkAtCommit:
         repos.build_code_file_records = AsyncMock(return_value=True)
         repos._remove_unwalked = AsyncMock(return_value=True)
 
-        assert await repos._sync_repo_full(_PROJECT_ID, _PROJECT_PATH, "head-sha") is True
+        assert await repos._sync_repo_full(_PROJECT_ID, _PROJECT_PATH, "head-sha") is WalkOutcome.COMPLETE
 
         assert repos.build_code_file_records.await_args.kwargs["commit_sha"] == "head-sha"
         repos._remove_unwalked.assert_awaited_once_with(_PROJECT_ID, {"/ns/proj/-/blob/HEAD/a.py"})
@@ -336,7 +336,7 @@ class TestExcludeMeaning:
 
         repos._sync_repo_full.assert_awaited_once()
         repos._sync_repo_incremental.assert_not_awaited()
-        repos._update_code_repo_checkpoint.assert_awaited_once_with(_PROJECT_ID, "head-sha", _PROJECT_PATH, "main")
+        repos._update_code_repo_checkpoint.assert_awaited_once_with(_PROJECT_ID, "head-sha", _PROJECT_PATH, "main", stamp=True)
 
     async def test_a_project_synced_under_this_reading_is_left_alone(self) -> None:
         _c, repos = _routed(self._excludes("web_tests"), ("head-sha", _PROJECT_PATH, "main"))
@@ -501,3 +501,93 @@ class TestUncompilableExcludeEntry:
         repos._update_code_repo_checkpoint.assert_not_awaited()
         repos._keep_stored_code.assert_awaited_once_with(_PROJECT_ID, _PROJECT_PATH)
         assert "[z-a]/x" in c.note_sync_problem.call_args.args[0]
+
+
+class TestCodeIdStamp:
+    """The checkpoint write carries the id stamp only when it was earned (valid already, nothing encoded
+    stored, or a walk completed), so a failed id walk is never stamped by the run after it."""
+
+    @staticmethod
+    def _site(site: str) -> tuple[MagicMock, ReposSync]:
+        if site == "branch_changed":
+            c, repos = _routed(_branch_filters(["release/2.x"]), ("head-sha", _PROJECT_PATH, "main"))
+        else:
+            c, repos = _routed(None, ("old-sha", _PROJECT_PATH, "main"))
+        repos._sync_repo_incremental = AsyncMock(return_value=site != "fallback_walk")
+        return c, repos
+
+    @pytest.mark.parametrize("site", ["incremental", "fallback_walk", "branch_changed"])
+    @pytest.mark.parametrize("state", ["valid", "nothing_encoded", "encoded_not_due"])
+    async def test_the_stamp_is_written_only_when_earned(self, site: str, state: str) -> None:
+        from app.utils.time_conversion import get_epoch_timestamp_in_ms
+
+        _c, repos = self._site(site)
+        last_sha = "head-sha" if site == "branch_changed" else "old-sha"
+        extras = {
+            "valid": {"idScheme": f"2:{last_sha}:{_PROJECT_PATH}"},
+            "nothing_encoded": {},
+            "encoded_not_due": {"idSchemeEncoded": True, "idSchemeTriedAt": get_epoch_timestamp_in_ms()},
+        }[state]
+        repos._get_code_sync_point = AsyncMock(return_value=extras)
+        repos._stored_code_has_encoded_ids = AsyncMock(return_value=state != "nothing_encoded")
+
+        await repos.run(_PROJECT_ID, _PROJECT_PATH, "main")
+
+        # A walk that completed earns the stamp whatever came before it.
+        earned = state != "encoded_not_due" or site == "fallback_walk"
+        assert repos._update_code_repo_checkpoint.await_args.kwargs["stamp"] is earned
+        if state == "encoded_not_due":
+            repos._stored_code_has_encoded_ids.assert_not_awaited()  # the marker spares the scan
+        if site != "fallback_walk":
+            repos._sync_repo_full.assert_not_awaited()
+
+    async def test_the_attempt_time_is_written_before_the_walk(self) -> None:
+        import asyncio
+
+        c, repos = _routed(None, ("old-sha", _PROJECT_PATH, "main"))
+        repos._stored_code_has_encoded_ids = AsyncMock(return_value=True)
+        repos._sync_repo_full = AsyncMock(side_effect=asyncio.CancelledError)
+
+        with pytest.raises(asyncio.CancelledError):
+            await repos.run(_PROJECT_ID, _PROJECT_PATH, "main")
+
+        [(_key, written)] = [call.args for call in c.record_sync_point.update_sync_point.await_args_list]
+        assert written["idSchemeEncoded"] is True
+        assert isinstance(written["idSchemeTriedAt"], int)
+
+        # The restart finds the attempt: no second walk inside the day, and no scan.
+        repos._get_code_sync_point = AsyncMock(return_value=written)
+        repos._sync_repo_full.reset_mock()
+        repos._stored_code_has_encoded_ids.reset_mock()
+        await repos.run(_PROJECT_ID, _PROJECT_PATH, "main")
+        repos._sync_repo_full.assert_not_awaited()
+        repos._stored_code_has_encoded_ids.assert_not_awaited()
+        assert repos._update_code_repo_checkpoint.await_args.kwargs["stamp"] is False
+
+    @pytest.mark.parametrize("walk", ["fails", "raises"])
+    async def test_a_failed_forced_walk_is_not_followed_by_a_full_walk(self, walk: str) -> None:
+        c, repos = _routed(None, ("old-sha", _PROJECT_PATH, "main"))
+        repos._stored_code_has_encoded_ids = AsyncMock(return_value=True)
+        repos._sync_repo_full = AsyncMock(
+            return_value=WalkOutcome.FAILED, side_effect=RuntimeError("graph down") if walk == "raises" else None,
+        )
+        repos._sync_repo_incremental = AsyncMock(return_value=False)
+
+        await repos.run(_PROJECT_ID, _PROJECT_PATH, "main")
+
+        repos._sync_repo_full.assert_awaited_once()  # the id walk only, no fallback walk
+        repos._sync_repo_incremental.assert_awaited_once_with(_PROJECT_ID, _PROJECT_PATH, "old-sha", "head-sha")
+        repos._update_code_repo_checkpoint.assert_not_awaited()
+        c.note_sync_problem.assert_called_once_with(f"code of project {_PROJECT_PATH}: changes since old-sha are pending")
+
+    async def test_a_completed_forced_walk_stamps_and_ends_the_run(self) -> None:
+        _c, repos = _routed(None, ("old-sha", _PROJECT_PATH, "main"))
+        repos._stored_code_has_encoded_ids = AsyncMock(return_value=True)
+
+        await repos.run(_PROJECT_ID, _PROJECT_PATH, "main")
+
+        repos._sync_repo_full.assert_awaited_once_with(_PROJECT_ID, _PROJECT_PATH, "head-sha")
+        repos._sync_repo_incremental.assert_not_awaited()
+        repos._update_code_repo_checkpoint.assert_awaited_once_with(
+            _PROJECT_ID, "head-sha", _PROJECT_PATH, "main", stamp=True,
+        )

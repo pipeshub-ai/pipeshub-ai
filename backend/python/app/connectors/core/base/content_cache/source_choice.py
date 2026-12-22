@@ -454,6 +454,11 @@ class ObservedRates:
 LEDGER_ROOT = "/services/connectors/github/owed"
 
 
+def ledger_root(connector_type: str = "github") -> str:
+    """The owed-calls ledger of one connector type: calls owed on one host's API quota are no other host's."""
+    return f"/services/connectors/{quote(connector_type, safe='')}/owed"
+
+
 class LedgerUnavailable(RuntimeError):
     """The shared store could not be read. The outstanding calls are unknown, so the caller must not assume zero."""
 
@@ -475,16 +480,16 @@ def segment(value: str) -> str:
     return out.replace(".", "%2E") if set(out) == {"."} else out
 
 
-def ledger_directory(account: str) -> str:
-    return f"{LEDGER_ROOT}/{segment(account)}/"
+def ledger_directory(account: str, connector_type: str = "github") -> str:
+    return f"{ledger_root(connector_type)}/{segment(account)}/"
 
 
-def ledger_key(account: str, key: RepoKey) -> str:
-    return f"{LEDGER_ROOT}/{segment(account)}/{segment(key.org_id)}/{segment(key.connector_id)}/{segment(key.repo_id)}"
+def ledger_key(account: str, key: RepoKey, connector_type: str = "github") -> str:
+    return f"{ledger_root(connector_type)}/{segment(account)}/{segment(key.org_id)}/{segment(key.connector_id)}/{segment(key.repo_id)}"
 
 
-def _parse_key(account: str, full_key: str) -> RepoKey | None:
-    prefix = ledger_directory(account)
+def _parse_key(account: str, full_key: str, connector_type: str = "github") -> RepoKey | None:
+    prefix = ledger_directory(account, connector_type)
     if not full_key.startswith(prefix):
         return None
     parts = full_key[len(prefix) :].split("/")
@@ -546,10 +551,11 @@ class OwedLedger:
     count is scoped to that org); everything else counts at the snapshot, the safe upper bound.
     """
 
-    def __init__(self, kv: KeyValueConfig, *, org_id: str, connector_id: str) -> None:
+    def __init__(self, kv: KeyValueConfig, *, org_id: str, connector_id: str, connector_type: str = "github") -> None:
         self._kv = kv
         self._org_id = org_id
         self._connector_id = connector_id
+        self._type = connector_type
 
     def _owns(self, key: RepoKey) -> bool:
         return key.org_id == self._org_id and key.connector_id == self._connector_id
@@ -561,7 +567,7 @@ class OwedLedger:
             raise ValueError("snapshot must be a non-negative integer")
         owed = {"snapshot": snapshot, "persisted": bool(persisted)}
         try:
-            stored = await self._kv.update_config(ledger_key(account, key), lambda _current: owed)
+            stored = await self._kv.update_config(ledger_key(account, key, self._type), lambda _current: owed)
         except ConnectionError as e:
             raise LedgerUnavailable("owed snapshot not stored") from e
         if not stored:
@@ -571,21 +577,22 @@ class OwedLedger:
         """Only the owner removes its key (on drain, or when the repository leaves scope)."""
         if not self._owns(key):
             raise PermissionError("a ledger key is deleted only by its owning connector")
-        await self._kv.delete_config(ledger_key(account, key))
+        await self._kv.delete_config(ledger_key(account, key, self._type))
 
     async def forget_other_accounts(self, current_account: str) -> int:
         """Removes this connector's keys filed under any account other than ``current_account``: the subtrees an older
         key scheme (a hash of the access token, which changes at every refresh) left behind. Only the owner's own
         (org, connector) keys are touched. Returns how many were removed."""
+        root = ledger_root(self._type)
         try:
-            keys = await self._kv.list_keys_in_directory(LEDGER_ROOT + "/")
+            keys = await self._kv.list_keys_in_directory(root + "/")
         except Exception as exc:
             raise LedgerUnavailable("owed keys unreadable") from exc
         removed = 0
         for full_key in keys:
-            if not full_key.startswith(LEDGER_ROOT + "/"):
+            if not full_key.startswith(root + "/"):
                 continue
-            parts = full_key[len(LEDGER_ROOT) + 1 :].split("/")
+            parts = full_key[len(root) + 1 :].split("/")
             if len(parts) != 4 or not all(parts):
                 continue
             account, org, connector, _repo = (unquote(p) for p in parts)
@@ -609,12 +616,12 @@ class OwedLedger:
         """A value that cannot be read as a snapshot counts as ``full_window`` calls (one whole window of the
         pool): the conservative answer for the REST quota, which only pushes a choice toward git or deferral."""
         try:
-            keys = await self._kv.list_keys_in_directory(ledger_directory(account))
+            keys = await self._kv.list_keys_in_directory(ledger_directory(account, self._type))
         except Exception as exc:
             raise LedgerUnavailable("owed keys unreadable") from exc
         total = 0
         for full_key in keys:
-            key = _parse_key(account, full_key)
+            key = _parse_key(account, full_key, self._type)
             if key is None:
                 continue
             try:

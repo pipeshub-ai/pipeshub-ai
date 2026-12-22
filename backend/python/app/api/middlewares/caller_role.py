@@ -31,6 +31,7 @@ from app.config.constants.service import (
 from app.utils.encryption.encryption_service import SecretUnavailable
 from app.utils.jwt import mint_service_token
 from app.utils.logger import create_logger
+from app.utils.request_context import inject_request_headers
 
 if TYPE_CHECKING:
     import ssl
@@ -181,7 +182,7 @@ async def fetch_caller_role(
         return _UNKNOWN
     try:
         async with httpx.AsyncClient(timeout=_TIMEOUT_SECONDS, verify=ssl_context) as client:
-            response = await client.get(url, headers=headers)
+            response = await client.get(url, headers=inject_request_headers(headers))
     except httpx.HTTPError as exc:
         logger.warning("Caller role lookup failed: %s", type(exc).__name__)
         return _UNKNOWN
@@ -231,7 +232,7 @@ async def fetch_own_identity(
     )
     url = f"{await nodejs_endpoint(config_service)}{path}"
     async with httpx.AsyncClient(timeout=_TIMEOUT_SECONDS, verify=_ssl_context()) as client:
-        response = await client.get(url, headers={"authorization": f"Bearer {token}"})
+        response = await client.get(url, headers=inject_request_headers({"authorization": f"Bearer {token}"}))
     if response.status_code == HttpStatusCode.NOT_FOUND.value:
         return None
     response.raise_for_status()
