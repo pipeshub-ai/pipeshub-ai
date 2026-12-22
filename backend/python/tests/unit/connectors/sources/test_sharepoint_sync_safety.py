@@ -137,6 +137,25 @@ class TestSyncHealth:
 
         assert connector._health.error_class == "forbidden"
 
+    @pytest.mark.parametrize("read", [
+        lambda c: c._list_site_drives("site"),
+        lambda c: c._list_site_pages("site"),
+        lambda c: c._drive_root_id("drive"),
+        lambda c: c._get_drive_sharepoint_ids("drive"),
+    ])
+    @pytest.mark.parametrize(("behind", "error_class"), [(TypeError("bug"), "internal"), (_graph_error(403), "forbidden")])
+    async def test_a_listing_read_as_none_takes_the_class_of_what_failed(self, read, behind, error_class) -> None:
+        connector = _permission_connector([])
+        connector._health, connector._drive_roots, connector.site_cache = SyncHealth(), {}, {}
+        connector.client = MagicMock()
+        connector.client.drives.by_drive_id.return_value.get = AsyncMock(side_effect=behind)
+        connector._graph_read = AsyncMock(side_effect=behind)
+
+        assert await read(connector) is None
+        connector._health.skipped("part", "unreadable", source=True)
+
+        assert connector._health.error_class == error_class
+
     async def test_an_unreadable_item_permission_read_takes_the_class_of_what_failed(self) -> None:
         connector = _permission_connector([])
         connector._health = SyncHealth()

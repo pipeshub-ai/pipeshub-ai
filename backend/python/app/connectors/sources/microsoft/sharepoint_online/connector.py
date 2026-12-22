@@ -1567,6 +1567,7 @@ class SharePointConnector(SharePointPermissionsMixin, FolderIdScoped, BaseConnec
                 response = await self._graph_read(builder.with_url(next_link).get)
         except Exception as e:
             self.logger.warning(f"⚠️ Could not list the libraries of site {site_id}: {e}")
+            self._health.note(e)
             return None
         return drives
 
@@ -1771,6 +1772,7 @@ class SharePointConnector(SharePointPermissionsMixin, FolderIdScoped, BaseConnec
                 self._drive_roots[drive_id] = getattr(root, 'id', None)
             except Exception as e:
                 self.logger.warning(f"⚠️ Could not read the root folder of library {drive_id}: {e}")
+                self._health.note(e)
                 return None
         return self._drive_roots[drive_id]
 
@@ -2377,6 +2379,7 @@ class SharePointConnector(SharePointPermissionsMixin, FolderIdScoped, BaseConnec
                 except Exception as e:
                     error_class.log_failure(self.logger, "sharepoint.folder_children_unread", e, level=logging.WARNING,
                                             include_error_text=False, drive_id=drive_id, item_id=folder_id)
+                    self._health.note(e)
                     listing.unlisted = True
                     return
                 items = list(getattr(response, 'value', None) or [])
@@ -3587,6 +3590,7 @@ class SharePointConnector(SharePointPermissionsMixin, FolderIdScoped, BaseConnec
                 response = await self._graph_read(builder.with_url(next_link).get)
         except Exception as e:
             self.logger.warning(f"⚠️ Could not list the pages of site {site_id}: {e}")
+            self._health.note(e)
             return None
         return pages
 
@@ -4190,6 +4194,7 @@ class SharePointConnector(SharePointPermissionsMixin, FolderIdScoped, BaseConnec
                     continue
             except Exception as e:
                 self.logger.error(f"Could not confirm user {u.source_user_id} is gone; keeping the access: {e}")
+                self._health.note(e)
                 trusted = False
                 continue
             gone.append(u)

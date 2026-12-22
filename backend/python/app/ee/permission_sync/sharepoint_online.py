@@ -604,6 +604,7 @@ class SharePointPermissionsMixin:
             return getattr(drive, 'share_point_ids', None)
         except Exception as e:
             self.logger.warning(f"Could not read the SharePoint ids of drive {drive_id}: {e}")
+            self._note_unreadable(e)
             return None
 
     async def _get_library_scope(self, drive_id: str, drive: object = None) -> ListPermissionScope | None:
