@@ -100,6 +100,8 @@ def reference_class(registry: dict, key: str) -> str:
         return "plain"
     if path in registry["legacyPlaintextKeys"]:
         return "legacy-plaintext"
+    if path in registry["componentSealedKeys"]:
+        return "component-sealed"
     return "secret"
 
 
@@ -142,7 +144,7 @@ def fuzz_keys(registry: dict, seed: int, count: int) -> list[str]:
 
     rng = random.Random(seed)
     bases = list(registry["unencryptedKeys"]) + [p + "x" for p in registry["unencryptedPrefixes"]]
-    bases += list(registry["legacyPlaintextKeys"]) + [k.replace("*", "x") for k in registry["recoverySecretFields"]]
+    bases += list(registry["legacyPlaintextKeys"]) + list(registry["componentSealedKeys"]) + [k.replace("*", "x") for k in registry["recoverySecretFields"]]
     bases += ["/services/smtp", "/services/storagex", "/migrations/x_v1", "/migrationsX/y", "/services/"]
     alphabet = "abcXYZ019_-./:" + "".join(_ODD)
     keys = []

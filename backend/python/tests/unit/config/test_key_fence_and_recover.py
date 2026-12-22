@@ -97,6 +97,46 @@ async def test_a_fresh_install_and_a_proven_key_establish_the_fence_and_a_wrong_
     assert record.state == "ok" and record.fp == fingerprint_of_secret(A)
 
 
+COMPONENT_KEY = "c0a1b2c3d4e5f60718293a4b5c6d7e8f9a0b1c2d3e4f5061728394a5b6c7d8e9"
+SEALED = "/services/agentHarness/components/sandboxBroker"
+
+
+async def _install_with_a_component_document(inner: InMemoryKeyValueStore) -> None:
+    """Node seals the broker's document under the broker's own key, so SECRET_KEY can never open it."""
+    assert await _service(inner, COMPONENT_KEY).create_config_if_absent(SEALED, {"role": "x"})
+    assert await _service(inner, A).create_config_if_absent("/services/arangodb", {"url": "http://a", "password": "p"})
+
+
+async def test_a_component_sealed_document_does_not_stop_the_fence_but_a_wrong_key_still_does() -> None:
+    inner = InMemoryKeyValueStore(log)
+    await _install_with_a_component_document(inner)
+    with pytest.raises(SecretUnavailable):  # the premise: SECRET_KEY cannot open it
+        _store(inner, A).decode_raw(SEALED, bytes(await inner.get_raw(SEALED)))
+    # the wrong key fails the tag on the one real secret: still no fence
+    assert (await ensure_key_fence(_store(inner, B), "connectors", log)).state == "absent"
+    record = await ensure_key_fence(_store(inner, A), "connectors", log)
+    assert record.state == "ok" and record.fp == fingerprint_of_secret(A)
+
+
+async def test_a_store_holding_only_component_sealed_documents_is_a_fresh_install() -> None:
+    """Nothing in the store is a SECRET_KEY secret, so the proof set is empty: the fence is created under the key in use
+    (before, the sealed document counted as a tag failure and the fence was never created)."""
+    inner = InMemoryKeyValueStore(log)
+    assert await _service(inner, COMPONENT_KEY).create_config_if_absent(SEALED, {"role": "x"})
+    record = await ensure_key_fence(_store(inner, A), "connectors", log)
+    assert record.state == "ok" and record.fp == fingerprint_of_secret(A)
+    assert await inner.get_raw(FENCE_KEY) is not None
+    # once established, the fence names key A, so a replica started with key B reads a fence that is not its own
+    assert (await ensure_key_fence(_store(inner, B), "connectors", log)).fp == fingerprint_of_secret(A)
+
+
+async def test_recover_list_does_not_report_a_component_sealed_document_as_unreadable() -> None:
+    inner = InMemoryKeyValueStore(log)
+    await _install_with_a_component_document(inner)
+    code, out = await _recover(inner, A, "list")
+    assert SEALED not in out and "tag_failure" not in out, out
+
+
 @pytest.mark.parametrize("service", ["query", "indexing"])
 async def test_only_the_connectors_service_creates_the_fence_the_others_read_it(service: str) -> None:
     """Under PostgreSQL only the connectors role may write the fence (platform_0012), so the others never try."""

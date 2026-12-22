@@ -38,7 +38,7 @@ from msgraph.generated.models.site import Site
 from msgraph.generated.models.site_page import SitePage
 from msgraph.generated.models.subscription import Subscription
 
-from app.config.configuration_service import ConfigurationService
+from app.config.configuration_service import NO_CHANGE, ConfigurationService
 from app.config.constants.arangodb import (
     CollectionNames,
     Connectors,
@@ -2227,9 +2227,12 @@ class SharePointConnector(SharePointPermissionsMixin, FolderIdScoped, BaseConnec
             )
             if outcome is not NotificationOutcome.SENT:
                 return
-        await self.config_service.update_config(
-            path, lambda current: {**(current if isinstance(current, dict) else {}), "told": now}, keep_in_cache=False,
-        )
+
+        def remember(current: object) -> object:
+            # Another run told something else meanwhile: its record stays, and the next run compares against it.
+            return {**state, "told": now} if (current or {}) == state else NO_CHANGE
+
+        await self.config_service.update_config(path, remember, keep_in_cache=False)
 
     async def _keep_unwritten(
         self, external_id: str, found_outside: dict[str, tuple[Record, Ancestry]], below: _ListedBelow,

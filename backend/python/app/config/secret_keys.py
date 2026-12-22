@@ -20,10 +20,13 @@ UNENCRYPTED_PREFIXES: tuple[str, ...] = tuple(REGISTRY["unencryptedPrefixes"])
 # Keys released builds stored as plaintext although the stores encrypt them; re-encrypted once at startup
 # (``app.config.legacy_plaintext``). Anywhere else plaintext under an encrypted key is an error.
 LEGACY_PLAINTEXT_KEYS: tuple[str, ...] = tuple(REGISTRY["legacyPlaintextKeys"])
+# Documents Node seals for a sandbox-plane component under that component's own key (``component_key.COMPONENT_DOCUMENTS``;
+# a test pins the two equal). The stores still encrypt them, but ``SECRET_KEY`` never opens them.
+COMPONENT_SEALED_KEYS: tuple[str, ...] = tuple(REGISTRY["componentSealedKeys"])
 
 _logger = logging.getLogger(__name__)
 
-KeyClass = Literal["plain", "secret", "legacy-plaintext"]
+KeyClass = Literal["plain", "secret", "legacy-plaintext", "component-sealed"]
 
 _SCOPED = re.compile(r"[^/]+(/(?:services|migrations)/.*)", re.DOTALL)
 # Control characters (C0, DEL, C1) and the Unicode line and paragraph separators: never part of a key name.
@@ -72,12 +75,15 @@ def attributed_to_org(key: str, org_id: str, *, sole_org: bool) -> bool:
 
 def classify(key: str) -> KeyClass:
     """How the stores hold ``key``: ``plain`` JSON, ``secret`` (encrypted), or ``legacy-plaintext`` (encrypted, but
-    released builds wrote it plain). The one rule both languages use (backend/config/secret_key_classification_cases.json)."""
+    released builds wrote it plain), or ``component-sealed`` (encrypted under a sandbox component's own key, never
+    ``SECRET_KEY``: the key fence proof and lost-key recovery leave it out). The one rule both languages use (backend/config/secret_key_classification_cases.json)."""
     path = unscoped_path(key)
     if path in UNENCRYPTED_KEYS or path.startswith(UNENCRYPTED_PREFIXES):
         return "plain"
     if path in LEGACY_PLAINTEXT_KEYS:
         return "legacy-plaintext"
+    if path in COMPONENT_SEALED_KEYS:
+        return "component-sealed"
     return "secret"
 
 
@@ -88,6 +94,12 @@ def is_unencrypted_key(key: str) -> bool:
 def is_secret_bearing(key: str) -> bool:
     """True for every key the encrypted store encrypts."""
     return classify(key) != "plain"
+
+
+def holds_secret_key_secret(key: str) -> bool:
+    """True only for a key whose stored value ``SECRET_KEY`` seals: what the key fence proof and lost-key recovery
+    check. A legacy-plaintext key may still be plain, and a component-sealed one is opened by its component's key."""
+    return classify(key) == "secret"
 
 
 _legacy_tolerance_active = True

@@ -1,7 +1,6 @@
 import {
   type StoredConfig,
   NO_CHANGE,
-  RawKv,
   compareAndSetConfig,
   decodeStored,
   readConfig,

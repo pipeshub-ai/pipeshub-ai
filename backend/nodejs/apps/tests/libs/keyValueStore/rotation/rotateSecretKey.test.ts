@@ -98,6 +98,18 @@ describe('rotateEncryptedValues', () => {
     expect(JSON.stringify(r)).to.not.contain('SENSITIVE-VALUE');
   });
 
+  it('leaves a component-sealed document as stored and still rotates the rest', async () => {
+    // Node seals it under the component's own random key, which SECRET_KEY never opens (secretKeys COMPONENT_SEALED_KEYS).
+    const sealedKey = '/services/agentHarness/components/sandboxBroker';
+    const sealed = cipher('the-broker-component-key-0003-Xy9!').encrypt('{"role":"x"}');
+    await store.createKey(sealedKey, sealed);
+    const r = await rotateEncryptedValues(store, OLD, NEW, { dryRun: false });
+    expect(r.failed).to.deep.equal([]);
+    expect(r.skipped).to.deep.equal([sealedKey]);
+    expect(r.rotated).to.be.greaterThan(0);
+    expect(await store.getKey(sealedKey)).to.equal(sealed);
+  });
+
   it('is safe to re-run after a partial run', async () => {
     await rotateEncryptedValues(store, OLD, NEW, { dryRun: false });
     // simulate: one key still on the old key, the other already rotated

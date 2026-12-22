@@ -562,6 +562,22 @@ describe('ADR-KEY-01: rotating SECRET_KEY', () => {
       expect(report.moved).to.equal(2);
     });
 
+    it('KR-18: a component-sealed document is left as stored and never refuses the rotation', async () => {
+      const w = await world();
+      const component = cipherOf(secret()).encrypt('{"brokerKey":"k"}');
+      w.kv.values.set('/services/agentHarness/components/sandboxBroker', component);
+      w.kv.values.set('org-a/services/agentHarness/components/egressProxy', component);
+      const step = new ConfigStoreReencryptStep(w.kv, cipherOf(w.newKey, w.oldKey));
+      const report = await step.run({ apply: true, checkpoint: () => undefined, progress: () => undefined });
+      expect(report.unreadable).to.equal(0);
+      expect(report.moved).to.equal(3);
+      expect(w.kv.values.get('/services/agentHarness/components/sandboxBroker')).to.equal(component);
+      expect(w.kv.values.get('org-a/services/agentHarness/components/egressProxy')).to.equal(component);
+      const run = await rotation(w.steps()).run('rotate');
+      expect(run.ok).to.equal(true);
+      await allUnderNewKey(w);
+    });
+
     it('KR-16: an OAuth secret changed between read and write is counted, not overwritten; a store with a stale wrap loses', async () => {
       const w = await world();
       const apps = w.apps;

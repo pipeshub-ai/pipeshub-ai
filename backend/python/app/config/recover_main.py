@@ -56,7 +56,7 @@ from app.config.secret_key_registry_data import REGISTRY
 from app.config.secret_keys import (
     classify,
     deletion_allowed,
-    is_secret_bearing,
+    holds_secret_key_secret,
     recovery_fields_for,
     unscoped_path,
     writes_encrypted,
@@ -156,8 +156,8 @@ class Recovery:
         """``{key: reason}`` of every stored value this key cannot read (recovery records excluded)."""
         found: dict[str, str] = {}
         for key in sorted(k for k in await self.raw.get_all_keys() if isinstance(k, str)):
-            if key.startswith(("/recovery/", "/services/keyFence")):
-                continue
+            if key.startswith(("/recovery/", "/services/keyFence")) or classify(key) == "component-sealed":
+                continue  # a component-sealed document is opened by its component's key, never SECRET_KEY
             raw = await self.raw.get_raw(key)
             if not raw:
                 continue
@@ -170,7 +170,7 @@ class Recovery:
     async def readable_secret_count(self) -> tuple[int, int]:
         total = readable = 0
         for key in await self.raw.get_all_keys():
-            if not isinstance(key, str) or not is_secret_bearing(key) or classify(key) == "legacy-plaintext":
+            if not isinstance(key, str) or not holds_secret_key_secret(key):
                 continue
             raw = await self.raw.get_raw(key)
             if not raw:

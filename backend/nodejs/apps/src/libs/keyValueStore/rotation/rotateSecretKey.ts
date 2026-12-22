@@ -5,6 +5,7 @@ import {
   weakSecretReason,
 } from '../../encryptor/secret-key-ring';
 import { isPlaceholderSecretKey } from '../../../modules/configuration_manager/config/config';
+import { classify } from '../../secrets/secretKeys';
 import type { DistributedKeyValueStore } from '../keyValueStore';
 
 // compareAndSet keeps a key's expiry on every store (Redis KEEPTTL, etcd lease, Postgres expires_at),
@@ -155,6 +156,12 @@ export async function rotateEncryptedValues(
   const pending: { key: string; raw: string; next: string }[] = [];
 
   for (const key of await store.getAllKeys()) {
+    // A component-sealed document is under its component's own key, never SECRET_KEY: rotation leaves it as stored
+    // (reported as skipped) instead of counting it unreadable, which would abort the run or need --skip-unreadable.
+    if (classify(key) === 'component-sealed') {
+      result.skipped.push(key);
+      continue;
+    }
     let raw: string | null;
     try {
       raw = await store.getKey(key);

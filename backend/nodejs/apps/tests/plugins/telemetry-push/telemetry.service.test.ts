@@ -1,4 +1,4 @@
-import { flagAbsent } from '../../../helpers/mock-kv-store';
+import { flagAbsent } from '../../helpers/mock-kv-store';
 import { expect } from 'chai';
 import sinon from 'sinon';
 import axios from 'axios';

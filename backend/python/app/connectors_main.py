@@ -34,6 +34,9 @@ from app.config.boot_keys import boot_guard
 from app.config.configuration_service import ConfigurationService
 from app.config.constants.arangodb import AccountType, AppStatus, CollectionNames
 from app.config.constants.service import OAuthScopes, config_node_constants
+from app.config.secret_unavailable_handler import (
+    install as install_secret_unavailable_handlers,
+)
 from app.connectors.api.artifacts_router import artifacts_router
 from app.connectors.api.permission_explain_router import permission_explain_router
 from app.connectors.api.user_access_router import user_access_router

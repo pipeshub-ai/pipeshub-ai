@@ -1,4 +1,5 @@
 import { FENCE_KEY, parseFence } from '../../../libs/secrets/keyFence';
+import { classify } from '../../../libs/secrets/secretKeys';
 import type { DataKeyStore, KeyEncryptionKeyRing } from '../ports/data-keys';
 import {
   emptyReport,
@@ -116,7 +117,11 @@ export class ConfigStoreReencryptStep implements RotationStep {
 
   async run(context: StepContext): Promise<StepReport> {
     const report = emptyReport(this.name);
-    const keys = [...(await this.kv.getAllKeys())].sort();
+    // A component-sealed document is under its component's own key, never SECRET_KEY: neither key opens it, and counting it
+    // unreadable would refuse every rotation on an install that has run the agent harness.
+    const keys = [...(await this.kv.getAllKeys())]
+      .filter((key) => classify(key) !== 'component-sealed')
+      .sort();
     for (const [index, key] of keys.entries()) {
       context.checkpoint();
       await this.one(key, context, report);

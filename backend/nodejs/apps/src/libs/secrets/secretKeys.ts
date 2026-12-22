@@ -23,6 +23,7 @@ interface SecretKeyRegistry {
   unencryptedKeys: string[];
   unencryptedPrefixes: string[];
   legacyPlaintextKeys: string[];
+  componentSealedKeys: string[];
   recoverySecretFields: Record<string, string[]>;
   recoveryDeletableKeys: string[];
   bootKeys: Record<
@@ -50,6 +51,13 @@ export const UNENCRYPTED_PREFIXES: readonly string[] =
 /** Keys released builds wrote as plaintext although the stores encrypt them; re-encrypted once at startup. */
 export const LEGACY_PLAINTEXT_KEYS: readonly string[] =
   SECRET_KEY_REGISTRY.legacyPlaintextKeys;
+
+/**
+ * Documents Node seals for a sandbox-plane component under that component's own key (Python's
+ * component_key.COMPONENT_DOCUMENTS); the stores still encrypt them, but SECRET_KEY never opens them.
+ */
+export const COMPONENT_SEALED_KEYS: readonly string[] =
+  SECRET_KEY_REGISTRY.componentSealedKeys;
 
 /**
  * The exact plain keys released builds wrote encrypted, with the shape their decrypted value must have: only there is
@@ -164,7 +172,11 @@ export function featureFlagSafeValues(): SecretKeyRegistry['featureFlags'] {
   return mergedFeatureFlags;
 }
 
-export type KeyClass = 'plain' | 'secret' | 'legacy-plaintext';
+export type KeyClass =
+  | 'plain'
+  | 'secret'
+  | 'legacy-plaintext'
+  | 'component-sealed';
 
 // `[\s\S]` rather than `.` with the `s` flag (the build targets ES2016): any character, line terminators included,
 // exactly as Python's re.DOTALL fullmatch.
@@ -222,6 +234,7 @@ export const classify = (key: string): KeyClass => {
   )
     return 'plain';
   if (LEGACY_PLAINTEXT_KEYS.includes(path)) return 'legacy-plaintext';
+  if (COMPONENT_SEALED_KEYS.includes(path)) return 'component-sealed';
   return 'secret';
 };
 

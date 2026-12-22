@@ -235,10 +235,10 @@ async def ensure_key_fence(encrypted_store: Any, service: str, log: logging.Logg
     found.
 
     Proof: no secret is stored at all (a fresh install), or at least one stored secret decrypts with this key and none
-    fails its tag check (legacy plaintext keys are skipped; other unreadable reasons are logged). A boot that cannot
+    fails its tag check (legacy plaintext keys and the documents sealed under a sandbox component's own key are not SECRET_KEY secrets and are skipped; other unreadable reasons are logged). A boot that cannot
     establish the fence logs an ERROR and leaves it absent.
     """
-    from app.config.secret_keys import classify, is_secret_bearing
+    from app.config.secret_keys import holds_secret_key_secret
     from app.utils.encryption.encryption_service import SecretUnavailable
 
     raw_store = encrypted_store.store
@@ -251,7 +251,7 @@ async def ensure_key_fence(encrypted_store: Any, service: str, log: logging.Logg
             log.error("Key fence not established: SECRET_KEY is a template default. Set a random SECRET_KEY.")
         else:
             secret_keys = sorted(k for k in await raw_store.get_all_keys()
-                                 if isinstance(k, str) and is_secret_bearing(k) and classify(k) != "legacy-plaintext")
+                                 if isinstance(k, str) and holds_secret_key_secret(k))
             readable = tag_failures = 0
             for checked, key in enumerate(secret_keys):
                 # 40 keys decide, unless every one of them was skipped: then the first that reads (or fails its tag) does

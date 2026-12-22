@@ -109,3 +109,23 @@ def test_the_sandbox_alert_claims_are_stored_plain_as_their_writer_expects(org: 
     key = f"{org + '/' if org else ''}{config_node_constants.SANDBOX_ALERTS.value.lstrip('/') if org else config_node_constants.SANDBOX_ALERTS.value}/scope-1/{level}"
     assert classify(key) == "plain"
     assert not is_secret_bearing(key)
+
+
+def test_component_sealed_documents_are_not_secret_key_secrets_and_are_the_component_key_documents() -> None:
+    """One definition: the registry's list is component_key.COMPONENT_DOCUMENTS."""
+    from app.config.secret_keys import COMPONENT_SEALED_KEYS, holds_secret_key_secret
+    from app.utils.encryption.component_key import COMPONENT_DOCUMENTS
+
+    assert sorted(COMPONENT_SEALED_KEYS) == sorted(COMPONENT_DOCUMENTS.values())
+    for path in COMPONENT_DOCUMENTS.values():
+        for key in (path, f"org1{path}"):
+            assert classify(key) == "component-sealed"
+            assert is_secret_bearing(key) and not is_unencrypted_key(key)  # the stores still encrypt it
+            assert not holds_secret_key_secret(key)
+    assert holds_secret_key_secret("/services/agentHarness/components/other")
+    assert holds_secret_key_secret("/services/smtp")
+
+
+def test_chat_panel_choices_are_plain() -> None:
+    for choice in ("introSeen", "openByDefault"):
+        assert classify(f"/services/chatPanel/org1/users/u1/{choice}") == "plain"
