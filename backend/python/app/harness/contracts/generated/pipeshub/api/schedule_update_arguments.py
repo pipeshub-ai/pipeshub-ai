@@ -86,7 +86,7 @@ class ScheduleUpdateArguments(BaseModel):
             description="The schedule's name; not only spaces.",
             max_length=120,
             min_length=1,
-            pattern='\\S',
+            pattern='[^\\t-\\r\\x1c-\\x20\\x85\\xa0\\u1680\\u2000-\\u200a\\u2028\\u2029\\u202f\\u205f\\u3000\\ufeff]',
         ),
     ] = None
     ask: Annotated[
@@ -95,7 +95,7 @@ class ScheduleUpdateArguments(BaseModel):
             description='What each run is asked, written so it stands alone; not only spaces.',
             max_length=10000,
             min_length=1,
-            pattern='\\S',
+            pattern='[^\\t-\\r\\x1c-\\x20\\x85\\xa0\\u1680\\u2000-\\u200a\\u2028\\u2029\\u202f\\u205f\\u3000\\ufeff]',
         ),
     ] = None
     when: Annotated[

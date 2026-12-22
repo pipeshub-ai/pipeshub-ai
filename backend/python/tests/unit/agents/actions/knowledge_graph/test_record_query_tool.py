@@ -3,6 +3,8 @@ query errors, and what the model reads back."""
 
 from __future__ import annotations
 
+import asyncio
+import gc
 from typing import Any
 from unittest.mock import AsyncMock, MagicMock
 
@@ -17,6 +19,7 @@ from app.agents.agent_loop.knowledge_graph_policy import (
 )
 from app.modules.agents.privacy.ledger import LabelLedger, bind_ledger
 from app.modules.retrieval.entity_permissions import EntityAccessError
+from app.modules.retrieval.record_query.engine import QueryNotRunnable
 from app.modules.retrieval.record_query.model import Group, RecordQueryResult
 
 
@@ -64,6 +67,25 @@ async def test_a_failed_lookup_is_an_error_not_zero(engine: AsyncMock) -> None:
     engine.side_effect = EntityAccessError("down")
     ok, text = await op.execute_find_records(_state())
     assert (ok, text) == (False, op.LOOKUP_FAILED_MSG)
+
+
+async def _fails_after_the_search_ran(*_args: Any, **_kwargs: Any) -> list[str]:  # noqa: ANN401
+    await asyncio.sleep(0)  # the recall search runs here and fails: the state has no retrieval service
+    raise QueryNotRunnable("too broad")
+
+
+async def test_a_call_failing_after_the_engine_leaves_no_recall_search_error_unread(
+    engine: AsyncMock, monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    monkeypatch.setattr(op, "describe_attributes", _fails_after_the_search_ran)
+    unread: list[dict[str, Any]] = []
+    asyncio.get_running_loop().set_exception_handler(lambda _loop, context: unread.append(context))
+
+    ok, text = await op.execute_find_records(_state(), where=[{"field": "status", "in": ["OPEN"]}])
+    gc.collect()
+
+    assert (ok, text) == (False, "too broad")
+    assert unread == []
 
 
 async def test_the_total_comes_first_and_rows_are_remembered_for_citing(engine: AsyncMock) -> None:

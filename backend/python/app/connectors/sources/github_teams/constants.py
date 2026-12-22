@@ -6,7 +6,19 @@ operational knowledge about real-world GitHub REST/Search API limits. Do not
 change them without reading those comments first.
 """
 
+from enum import Enum
+
 from app.config import file_types
+from app.connectors.core.code_file_limits import CODE_FILE_MAX_SIZE_BYTES  # noqa: F401  (shared with the other code hosts)
+
+
+class ReindexSkip(Enum):
+    """A reindex check's answer for a record that must not be re-queued this round."""
+
+    SKIP = "skip"
+
+
+REINDEX_SKIP = ReindexSkip.SKIP
 
 # ---------------------------------------------------------------------------
 # Rate limiting
@@ -81,11 +93,7 @@ COMPARE_COMMITS_FILES_LIMIT = 300
 # `total_commits` beyond this is unreliable evidence of the true delta size.
 COMPARE_COMMITS_TOTAL_LIMIT = 250
 
-# Content-indexing ceiling for code blobs (bytes). Files above it still get a
-# record (visible, name-searchable) but their content is not indexed — the
-# record is stamped AUTO_INDEX_OFF at full sync, or refused with 413 at stream
-# time on the incremental path where blob size is unknown until first fetch.
-CODE_FILE_MAX_SIZE_BYTES = 5 * 1024 * 1024  # 5 MB
+# CODE_FILE_MAX_SIZE_BYTES (the content-indexing ceiling for code blobs) lives in app.connectors.core.code_file_limits.
 
 # GitHub's maximum page size. Listings carry everything we store, so a full
 # page is one API call per 100 items and the page doubles as the batch —

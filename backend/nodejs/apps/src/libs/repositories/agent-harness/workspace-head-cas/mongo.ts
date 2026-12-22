@@ -38,7 +38,7 @@ export async function moveWorkspaceHead(
             }
           : { revision: move.revision, runId: move.runId, updatedAt },
       },
-      { upsert: true, new: false, session },
+      { upsert: true, returnDocument: 'before', session },
     ).lean();
     return prior === null;
   }

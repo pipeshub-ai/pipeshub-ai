@@ -9,7 +9,7 @@ import {
   readableRecordIds,
   redactMessagesFor,
 } from '../../../../src/modules/enterprise_search/utils/viewer-redaction'
-import { accessCheckBreaker } from '../../../../src/modules/enterprise_search/utils/access-check-breaker'
+import { accessCheckBreakers } from '../../../../src/modules/enterprise_search/utils/access-check-breaker'
 import { AIServiceCommand } from '../../../../src/libs/commands/ai_service/ai.service.command'
 
 /**
@@ -48,10 +48,10 @@ const openTheBreaker = async (): Promise<void> => {
 }
 
 describe('the viewer access check of one read', () => {
-  beforeEach(() => accessCheckBreaker.reset())
+  beforeEach(() => accessCheckBreakers.reset())
   afterEach(() => {
     sinon.restore()
-    accessCheckBreaker.reset()
+    accessCheckBreakers.reset()
   })
 
   it('asks for every id of a read in one request', async () => {
@@ -205,6 +205,42 @@ describe('the viewer access check of one read', () => {
       expect((await readableRecordIds(appConfig, VIEWER, ['r2'], [], known, 15_000)).failed).to.equal(true)
       expect(execute.callCount).to.equal(1)
     } finally {
+      clock.restore()
+    }
+  })
+
+  it('a deadline timer that fires before the clock reaches the deadline does not end the read early', async () => {
+    // A timer can fire up to a millisecond before Date.now() reaches its mark: the two read different clocks. Here the
+    // read's deadline timer fires 1 ms early, and the next read starts the moment the first one settles.
+    const clock = sinon.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout', 'Date'] })
+    const fakeSetTimeout = globalThis.setTimeout
+    let early = true
+    globalThis.setTimeout = ((fn: () => void, ms?: number) => {
+      const fireEarly = early && ms === 40
+      if (fireEarly) early = false
+      return fakeSetTimeout(fn, fireEarly ? ms - 1 : ms)
+    }) as typeof setTimeout
+    try {
+      const execute = sinon.stub(AIServiceCommand.prototype, 'execute').callsFake(timesOut)
+      const known = newReadable()
+      known.deadline = Date.now() + 40
+      let settled = false
+      const first = readableRecordIds(appConfig, VIEWER, ['r1'], [], known, 15_000)
+      const next = first.then((read) => {
+        settled = true
+        return [read, readableRecordIds(appConfig, VIEWER, ['r2'], [], known, 15_000)] as const
+      })
+      await clock.tickAsync(39)
+      expect(early).to.equal(false)                            // the deadline timer was armed, and fired here
+      const settledBeforeTheDeadline = settled
+      await clock.tickAsync(1)
+      const [read, after] = await next
+      expect(read.failed).to.equal(true)
+      expect((await after).failed).to.equal(true)
+      expect(execute.callCount).to.equal(1)                    // the read after the deadline asked nothing
+      expect(settledBeforeTheDeadline).to.equal(false)
+    } finally {
+      globalThis.setTimeout = fakeSetTimeout
       clock.restore()
     }
   })

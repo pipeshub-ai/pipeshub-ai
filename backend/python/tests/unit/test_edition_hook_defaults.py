@@ -68,6 +68,11 @@ def test_the_database_gets_no_org_limits_hook() -> None:
     assert edition.db_org_limits() is None
 
 
+@pytest.mark.skipif(edition_tree_present(), reason="this checkout adds its own flags")
+def test_no_platform_flag_defaults_are_added() -> None:
+    assert edition.extra_platform_flag_defaults() == {}
+
+
 APP = Path(edition.__file__).parent
 # The sandbox's Docker socket proxy reads no PipesHub setting.
 READS_NO_SETTINGS = {"docker_proxy_main.py"}
@@ -149,3 +154,34 @@ def test_sandbox_org_share_is_the_editions_default() -> None:
     from tests.support import edition_defaults
 
     assert edition.sandbox_org_share() == edition_defaults.SANDBOX_ORG_SHARE
+
+
+def _is_set(hook: str, default: object) -> bool:
+    from app import edition_config
+
+    return getattr(edition_config, hook, default) != default
+
+
+@pytest.mark.skipif(_is_set("domain_packs", None), reason="domain_packs is set")
+def test_domain_packs_default_to_none_and_none_loads() -> None:
+    from app import edition_config
+    from app.modules.record_index.packs import load_packs
+
+    assert edition_config.domain_packs is None
+    assert load_packs().packs() == []
+
+
+RECORD_QUERY_EXTENSIONS = ("app.modules.retrieval.record_query.inside:INSIDE",)
+
+
+@pytest.mark.skipif(_is_set("record_query_extensions", RECORD_QUERY_EXTENSIONS),
+                    reason="record_query_extensions is not the default")
+def test_record_query_extensions_default_to_inside() -> None:
+    from app.modules.retrieval.record_query.extensions import registry
+
+    registry.cache_clear()
+    try:
+        assert set(registry().conditions) == {"inside"}
+        assert registry().aggregates == {}
+    finally:
+        registry.cache_clear()

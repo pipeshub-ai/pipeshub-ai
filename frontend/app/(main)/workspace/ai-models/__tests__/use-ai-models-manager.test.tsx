@@ -22,6 +22,7 @@ vi.mock('react-i18next', async (importOriginal) => ({
 import { useAiModelsManager } from '../hooks/use-ai-models-manager';
 import { clearSessionCache } from '@/lib/api/session-cache';
 import { refusal } from '../../__tests__/refusal';
+import { SEVERAL_MODELS_WITH_MODE } from './fixtures/ai-models-response';
 
 const REGISTRY = { providers: [{ providerId: 'openAI', name: 'OpenAI' }] };
 const MODELS = { models: { llm: [{ modelKey: 'k1', provider: 'openAI' }] } };
@@ -166,5 +167,29 @@ describe('useAiModelsManager cache', () => {
     expect(view.result.current).toBe(true);
     expect(toast.error).toHaveBeenCalledWith('m', expect.objectContaining({ showCloseButton: true }));
     expect(effectRuns).toHaveBeenCalledTimes(1);
+  });
+
+  it('hands the pages only the model lists of the real response, the same object on every render', async () => {
+    // GET /ai-models sends the stored document: `modelRoles` and `aiMode` sit beside the lists.
+    api.getAllModels.mockResolvedValue(SEVERAL_MODELS_WITH_MODE);
+    const effectRuns = vi.fn();
+    const view = renderHook(() => {
+      const { configuredModels } = useAiModelsManager({ providerErrorKey: 'p', modelsErrorKey: 'm' });
+      useEffect(() => {
+        effectRuns();
+      }, [configuredModels]);
+      return configuredModels;
+    });
+    await settle(100);
+    view.rerender();
+    view.rerender();
+
+    const lists = view.result.current;
+    expect(lists).not.toHaveProperty('modelRoles');
+    expect(lists).not.toHaveProperty('aiMode');
+    expect(Object.values(lists).every((entries) => Array.isArray(entries))).toBe(true);
+    expect(lists.llm.map((m) => m.modelKey)).toEqual(['k-cloud', 'k-local']);
+    // Once for the empty start, once for the response; never again for the same data.
+    expect(effectRuns).toHaveBeenCalledTimes(2);
   });
 });

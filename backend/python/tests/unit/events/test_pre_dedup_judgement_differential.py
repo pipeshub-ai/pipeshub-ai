@@ -4,7 +4,9 @@ The same event runs twice with the dedup finding no twin: once with the pre-dedu
 route's own late verdict decides. Any difference in outcome (skipped for a cause, marked empty, handed to a reader) means the early
 refusal is wider or narrower than the route's: it would refuse a file its reader indexes, or leave a refused one to the dedup.
 The cases are drawn from fixed seeds over connector, record type, name, mime, bytes (or str), both USE_PARSING_SERVICE settings
-and files whose credentials, whitespace or mime change what the route judges.
+and files whose credentials, whitespace or mime change what the route judges. A second mode runs the early judgement with a finished
+identical twin present (the dedup attaches whatever reaches it): a file is attached exactly when the route does not refuse it.
+Fixed cases make redaction move a file across the size limit, so judging unredacted bytes cannot pass.
 """
 from __future__ import annotations
 
@@ -16,6 +18,7 @@ from unittest.mock import AsyncMock, MagicMock
 import pytest
 
 from app.events import events as ev_mod
+from app.events.dedup import DedupDecision
 from app.events.events import PreDedupJudgement
 from app.modules.parsers.code_parser import engine
 from app.modules.parsers.code_parser.routing import (
@@ -75,9 +78,22 @@ def _ext(name: str) -> str:
     return base.rsplit(".", 1)[-1].lower() if "." in base[1:] else ""
 
 
+# A private-key block: redaction replaces all of it with a short marker, so a file of one crosses the size limit by it.
+PEM = b"-----BEGIN RSA PRIVATE KEY-----\n" + b"A" * 300 + b"\n-----END RSA PRIVATE KEY-----\n"
+# Over the limit as it arrived, under it once its credentials are redacted: a judgement made before the redaction refuses a file
+# its route indexes. Both a code-route file and a lines-route data file, in both pipelines.
+REDACTION_CROSSES = [
+    (conn, rtype, name, mime, ext, content, as_str)
+    for conn, rtype in (("GITHUB", "CODE_FILE"), ("GITLAB", "CODE_FILE"))
+    for name, mime, ext in (("a.py", "text/x-python", "py"), ("a.json", "application/json", "json"), ("a.txt", "text/plain", "txt"))
+    for content in (b"x = 1\n" + PEM, b'{"k": "' + PEM.replace(b"\n", b"\\n") + b'"}\n')
+    for as_str in (False, True)
+]
+
+
 def _cases(seed: int) -> list[Case]:
     rng = random.Random(seed)
-    cases: list[Case] = []
+    cases: list[Case] = list(REDACTION_CROSSES)
     for _ in range(CASES_PER_SEED):
         conn, rtype = rng.choice(CONNS)
         name = rng.choice(NAMES)
@@ -96,7 +112,9 @@ def _cases(seed: int) -> list[Case]:
     return cases
 
 
-async def _outcome(case: Case, *, early: bool, service: bool, monkeypatch: pytest.MonkeyPatch) -> list[tuple[Any, ...]]:
+async def _outcome(
+    case: Case, *, early: bool, service: bool, monkeypatch: pytest.MonkeyPatch, twin: bool = False,
+) -> list[tuple[Any, ...]]:
     conn, rtype, name, mime, extension, content, as_str = case
     base = name.rsplit("/", 1)[-1]
     monkeypatch.setenv("USE_PARSING_SERVICE", "true" if service else "false")
@@ -142,6 +160,13 @@ async def _outcome(case: Case, *, early: bool, service: bool, monkeypatch: pytes
         world.ep.sink_orchestrator = MagicMock()
     if not early:
         world.ep._judge_before_dedup = AsyncMock(return_value=PreDedupJudgement())
+    if twin:
+        async def attach(*_a: Any, **_k: Any) -> DedupDecision:  # noqa: ANN401
+            out.append(("attached",))
+            return DedupDecision(virtual_record_id="vr-twin", skip_indexing=True)
+
+        world.ep._check_duplicate_by_md5 = attach
+        world.ep._discard_embed_marker = AsyncMock()
     buffer: bytes | str = content.decode("utf-8") if as_str else content
     try:
         await world.run(world.event(buffer=buffer, event_type="newRecord", mime=mime, ext=extension, name=base,
@@ -175,3 +200,35 @@ async def test_the_early_judgement_gives_the_outcome_the_route_gives_later(monke
                     f"early {early} != late {late}"
                 )
     assert not mismatches, f"{len(mismatches)} mismatches:\n" + "\n".join(mismatches[:8])
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("seed", SEEDS)
+async def test_a_file_attaches_to_a_finished_twin_exactly_when_the_route_does_not_refuse_it(
+    monkeypatch: pytest.MonkeyPatch, seed: int,
+) -> None:
+    """With an identical finished twin, the dedup attaches whatever reaches it: the early judgement must keep a refused file from
+    it and let every other file through, as the route's own verdict (no twin, no early judgement) says."""
+    monkeypatch.setattr(engine, "MAX_FILE_SIZE_BYTES", LIMIT)
+    monkeypatch.setenv("RECORD_PARSER_IDENTITY_WRITE", "false")
+    monkeypatch.setattr(ev_mod, "notify_record_indexed", AsyncMock())
+    wrong: list[str] = []
+    for case in _cases(seed):
+        for service in (False, True):
+            pi.end_run_identity()
+            with_twin = await _outcome(case, early=True, service=service, monkeypatch=monkeypatch, twin=True)
+            pi.end_run_identity()
+            route = await _outcome(case, early=False, service=service, monkeypatch=monkeypatch)
+            refused = any(item[0] == "skip" for item in route)
+            attached = any(item[0] == "attached" for item in with_twin)
+            skipped = any(item[0] == "skip" for item in with_twin)
+            empty_or_error = any(item[0] in ("mark", "raised") for item in route)
+            if empty_or_error:
+                continue  # not a refusal or a read: the dedup is not reached (an empty file) or the case itself is unreadable
+            if refused != skipped or (refused and attached):
+                conn, rtype, name, mime, _ext_field, content, as_str = case
+                wrong.append(
+                    f"{conn or '-'}/{rtype} {name} {mime} {'str' if as_str else 'bytes'} {len(content)}B service={service}: "
+                    f"route {route} but with a twin {with_twin}"
+                )
+    assert not wrong, f"{len(wrong)} wrong:\n" + "\n".join(wrong[:8])

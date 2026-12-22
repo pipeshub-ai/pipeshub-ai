@@ -352,7 +352,7 @@ class LocalSyncCoordinator:
 
 
 class SyncCoordinator(Protocol):
-    """What the start path needs, whichever edition supplies it.
+    """What the start path needs, whichever implementation supplies it.
 
     A Protocol rather than a union: an alternative implementation may not be
     importable in this build, so a union naming it would not resolve.

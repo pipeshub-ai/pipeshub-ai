@@ -64,6 +64,16 @@ describe('user-session.utils', () => {
       expect(read.called).to.equal(false)
     })
 
+    // Every session is minted for an account of an org: one naming none is not read as any org's.
+    it('refuses a session that names no org, before reading anything', async () => {
+      const read = sinon.stub()
+      setUserRepository({ getLiveById: read } as never)
+      for (const orgId of [undefined, '']) {
+        expect(await findSessionRefusal(claims({ orgId }), logger)).to.equal('Session expired, please login again')
+      }
+      expect(read.called).to.equal(false)
+    })
+
     it('refuses a removed user', async () => {
       stores({ users: {} })
       expect(await findSessionRefusal(claims(), logger)).to.equal('User not found, please login again')
@@ -166,6 +176,19 @@ describe('user-session.utils', () => {
       setUserRepository({ listLiveFieldsByIds: read } as never)
       expect(await findSessionRefusals([])).to.deep.equal([])
       expect(read.called).to.equal(false)
+    })
+
+    it('refuses a session that names no org without reading it, and still reads the others', async () => {
+      stores()
+      const read = sinon.spy(async (ids: string[]) => ids.map((id) => ({ _id: id })))
+      setUserRepository({ listLiveFieldsByIds: read } as never)
+      expect(
+        await findSessionRefusals([
+          { userId: USER_A, orgId: '', sst: START },
+          { userId: USER_A, orgId: ORG, sst: START },
+        ]),
+      ).to.deep.equal(['Session expired, please login again', null])
+      expect(read.calledOnce).to.equal(true)
     })
 
     it('refuses removed, disabled and ended sessions, in input order', async () => {

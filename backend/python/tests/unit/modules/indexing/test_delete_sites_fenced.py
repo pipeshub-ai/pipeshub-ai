@@ -166,7 +166,7 @@ def test_the_scan_sees_a_delete_taken_by_alias_or_by_name(source: str) -> None:
 
 
 def test_every_release_of_an_orphaned_virtual_record_confirms_the_lease() -> None:
-    releasing = set(_calls_by_function("rewrite_or_delete_virtual_record"))
+    releasing = set(_calls_by_function("_release_abandoned"))
     assert releasing == {"_cleanup_orphaned_embeddings_if_needed", "_resync_membership_after_write"}, sorted(releasing)
     for function in releasing:
         source = ast.get_source_segment(SOURCE, next(n for n in ast.walk(ast.parse(SOURCE))
@@ -201,7 +201,7 @@ def _sites(store: VectorStore) -> dict[str, object]:
     return {
         "delete_blocks_by_ids": lambda: store.delete_blocks_by_ids({"b"}, VRID, COLL, org_id=ORG),
         "delete_embeddings": lambda: store.delete_embeddings(VRID, COLL, org_id=ORG),
-        "_fence_and_verify": lambda: store._fence_and_verify(attempt, "key", [], "rec", VRID, COLL, ORG),
+        "_fence_and_verify": lambda: store._fence_and_verify(attempt, "key", [], "rec", VRID, COLL, ORG, documents=[], fence=MagicMock()),
         "orphan_release": lambda: VectorStore._cleanup_orphaned_embeddings_if_needed(store, "rec", VRID, ORG, MagicMock(md5_hash=None)),
     }
 

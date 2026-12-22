@@ -6,6 +6,7 @@ look like one. The store-level raise (and that the provider logs nothing) is pin
 """
 from __future__ import annotations
 
+from collections.abc import Iterator
 from typing import TYPE_CHECKING
 from unittest.mock import AsyncMock, MagicMock, patch
 
@@ -14,6 +15,7 @@ from fastapi import HTTPException
 
 from app.api.routes.agent import get_model_usage, get_web_search_provider_usage
 from app.core.org_context import OrgContext, OrgMismatch, bind
+from tests.support.ai_mode_config import cloud_mode
 from tests.unit.services.graph_db.test_provider_failure_logs_no_driver_text import (
     _driver_error,
     _provider,
@@ -60,3 +62,10 @@ async def test_on_postgres_another_org_reads_nothing_without_asking_the_store(mo
     assert await provider.get_agents_by_model_key("org-2", "model-1") == []
     assert await provider.get_agents_by_web_search_provider("org-2", "serper") == []
     provider._q.assert_not_awaited()
+
+
+@pytest.fixture(autouse=True)
+def _cloud_mode() -> Iterator[None]:
+    """These tests are about the route, not AI modes: the org reads as cloud (`tests/support/ai_mode_config`)."""
+    with cloud_mode():
+        yield

@@ -12,6 +12,7 @@ import { setSlackUserLinkRepository } from '../../../../src/libs/repositories/sl
 import { SLACK_LINK_REQUIRED_MESSAGE } from '../../../../src/modules/enterprise_search/utils/scoped-request'
 import { InMemorySlackUserLinks } from '../../../support/slack/in-memory-slack-links'
 import { chatListScope, withCallerScope, withListScope } from '../helpers/list-scope'
+import { asRequestUser } from '../../../helpers/request-org-context'
 import { FakeAIBackend, FakeSSEResponse, InMemoryChatStore, oid, settle } from './chat-test-harness'
 import { registerUpstreams } from '../../../../src/libs/http/upstream-call'
 import { registerAppUpstreams } from '../../../../src/modules/tokens_manager/config/config'
@@ -53,7 +54,9 @@ async function call<T = Record<string, unknown>>(
   const res = new FakeSSEResponse()
   const next = sinon.stub()
   const req = withOwnerGrant({ headers: { authorization: 'Bearer token' }, params, query, body, user, context: { requestId: 'req-list' } })
-  await handler(req as never, res as never, next as never)
+  // As the auth middleware runs it: in the org of the signed-in user, whose ids arrive as strings.
+  const signedIn = user?.orgId ? { userId: String(user.userId), orgId: String(user.orgId) } : undefined
+  await asRequestUser(signedIn, () => handler(req as never, res as never, next as never))
   await settle()
   return { status: res.statusCode, body: res.jsonBody as T, error: next.firstCall?.args[0] as Outcome<T>['error'] }
 }

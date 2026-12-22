@@ -104,14 +104,14 @@ async def test_the_orphan_sweep_filters_the_mapping_scan_on_its_organisation(gra
     for org in orgs:
         await graph.batch_upsert_nodes([{"_key": f"v-{run}-{org}", "id": f"v-{run}-{org}", "orgId": org, "virtualRecordId": f"v-{run}-{org}"}], mapping)
     seen: list[str] = []
-    original = graph.get_documents_paginated
+    original = graph.get_virtual_record_mappings_page
 
-    async def spy(collection: str, *a: object, **k: object) -> list[dict]:
-        rows = await original(collection, *a, **k)
+    async def spy(org_id: str | None, *a: object, **k: object) -> list[dict]:
+        rows = await original(org_id, *a, **k)
         seen.extend(str(r.get("orgId")) for r in rows)
         return rows
 
-    graph.get_documents_paginated = spy  # type: ignore[method-assign]
+    graph.get_virtual_record_mappings_page = spy  # type: ignore[method-assign]
     pipeline = MagicMock()
     pipeline.rewrite_or_delete_vector_membership = AsyncMock(return_value="kept")
     m._orphan_sweep_cursor = {}
@@ -119,7 +119,7 @@ async def test_the_orphan_sweep_filters_the_mapping_scan_on_its_organisation(gra
         with for_org(orgs[0], job="test.orphan_sweep"):
             await m._sweep_orphaned_virtual_record_mappings(graph_provider=graph, pipeline=pipeline, logger=logger, page_size=500, org_id=orgs[0])
     finally:
-        graph.get_documents_paginated = original  # type: ignore[method-assign]
+        graph.get_virtual_record_mappings_page = original  # type: ignore[method-assign]
         m._orphan_sweep_cursor = {}
     assert seen and set(seen) == {orgs[0]}
 
@@ -141,12 +141,12 @@ async def test_a_mapping_without_an_organisation_is_found_by_the_unscoped_pass_a
     pipeline = MagicMock()
     pipeline.orgs_holding_points = AsyncMock(return_value=set())            # no points are left under any organisation
     pipeline.release_orphan_mapping = AsyncMock(return_value=True)
-    m._unscoped_mapping_cursor = 0
+    m._unscoped_mapping_cursor = ""
     try:
         for _ in range(200):       # the slice is bounded; walk it until the pass has been over this row
             await m._clean_mappings_without_org(graph_provider=graph, pipeline=pipeline, logger=logger, page_size=500)
             if any(c.args == (key,) for c in pipeline.release_orphan_mapping.await_args_list):
                 break
     finally:
-        m._unscoped_mapping_cursor = 0
+        m._unscoped_mapping_cursor = ""
     assert any(c.args == (key,) for c in pipeline.release_orphan_mapping.await_args_list)

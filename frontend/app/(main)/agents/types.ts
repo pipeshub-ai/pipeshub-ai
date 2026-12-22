@@ -8,6 +8,7 @@ import type {
   ForkOrigin,
   ModelInfo,
   ReasoningEffort,
+  SharedByInfo,
   SharedWithEntry,
   ConversationsListResponse,
 } from '@/chat/types';
@@ -175,6 +176,10 @@ export interface AgentMcpServer {
   /** Absent on attachments saved before it existed — those use exactly `tools`. */
   allTools?: boolean;
   tools: AgentMcpTool[];
+  /** `false` when the person viewing may not use this server: chat leaves it out, the builder still shows it. */
+  usableByViewer?: false;
+  /** Why it can't be used here, when the edition says: a short code the edition sets. */
+  unusableReason?: string;
 }
 
 /**
@@ -478,6 +483,8 @@ export interface AgentConversationDetailApi {
   forkedFrom?: ForkOrigin;
   forks?: ForkChild[];
   access: { isOwner: boolean; accessLevel: string };
+  /** For a chat shared with the caller: who shared it. */
+  sharedBy?: SharedByInfo;
   /** The project the conversation belongs to, and whether the project's members may read it. */
   projectId?: string;
   projectVisibility?: 'private' | 'project';
@@ -567,6 +574,11 @@ export interface AgentRunAdmissionInput {
   recordIds?: string[];
   filters?: Record<string, unknown>;
   appliedFilters?: Record<string, unknown>;
+  /** The turn's date bounds, as on a chat request. */
+  createdAfter?: string;
+  createdBefore?: string;
+  modifiedAfter?: string;
+  modifiedBefore?: string;
   attachments?: Array<{
     recordId: string;
     recordName?: string;

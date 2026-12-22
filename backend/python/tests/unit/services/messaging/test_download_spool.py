@@ -6,7 +6,6 @@ import asyncio
 import errno
 import os
 import tracemalloc
-from typing import TYPE_CHECKING
 
 import pytest
 from aiohttp import web
@@ -15,32 +14,14 @@ from app.services.messaging.consumer_concurrency import RequeueWithoutAttempt
 from app.services.messaging.spool_requeue import SpoolFullRequeue
 from app.utils import spool as sp
 from app.utils.api_call import ResponseTooLargeError
-from tests.unit.services.messaging.spool_support import MIB, serve, spool, spool_files  # noqa: F401
+from tests.unit.services.messaging.spool_support import (  # noqa: F401
+    MIB,
+    serve,
+    sized_handler,
+    spool,
+    spool_files,
+)
 from tests.unit.services.messaging.test_record_handler import _make_handler
-
-if TYPE_CHECKING:
-    from collections.abc import Awaitable, Callable
-
-CHUNK = b"x" * MIB
-
-
-def sized_handler(total: int, *, hits: list[int] | None = None, content_length: bool = True) -> Callable[[web.Request], Awaitable[web.StreamResponse]]:
-    async def handler(request: web.Request) -> web.StreamResponse:
-        if hits is not None:
-            hits.append(1)
-        response = web.StreamResponse()
-        if content_length:
-            response.content_length = total
-        await response.prepare(request)
-        left = total
-        while left > 0:
-            part = CHUNK[: min(left, MIB)]
-            await response.write(part)
-            left -= len(part)
-        await response.write_eof()
-        return response
-
-    return handler
 
 
 async def test_large_body_spools_small_body_stays_bytes(serve, spool) -> None:  # noqa: F811

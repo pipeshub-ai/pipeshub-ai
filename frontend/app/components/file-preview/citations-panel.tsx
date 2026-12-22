@@ -88,7 +88,7 @@ export function CitationsPanel({
       <Flex
         direction="column"
         gap="2"
-        className="file-preview-scroll-area"
+        className="file-preview-scroll-area keep-scrollbar"
         style={{
           flex: 1,
           overflow: 'auto',
@@ -250,7 +250,7 @@ export const CitationCard = React.forwardRef<HTMLDivElement, CitationCardProps>(
                 color="gray"
                 style={{ fontWeight: 500 }}
               >
-                {t('filePreview.page', { number: p })}
+                {t(citation.slideNumber ? 'filePreview.slide' : 'filePreview.page', { number: p })}
               </Badge>
             ))}
             {citation.paragraphNumbers?.map((b) => (

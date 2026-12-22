@@ -21,8 +21,11 @@ from app.agents.actions.knowledge_graph.ops.entity_discovery import (
 )
 from app.agents.actions.knowledge_graph.ops.entity_filters import (
     ENTITY_INDEX_CACHE_KEY,
+    dated_cursor,
+    dates_note,
     limited_scope_note,
     load_entity_access_context,
+    undated_cursor,
 )
 from app.agents.actions.knowledge_graph.views import (
     CITE_NOTE,
@@ -124,7 +127,9 @@ async def execute_find_records_by_entity(
     wanted_types = [str(t).strip().upper() for t in (record_types or []) if str(t).strip()] or None
     bounded_limit = min(max(1, limit or _DEFAULT_LIMIT), _MAX_LIMIT)
     try:
-        context = await load_entity_access_context(state)
+        # The turn's dates hold the listing, its total and the alias counts, in the store's query.
+        context = await load_entity_access_context(state, turn_dates=True)
+        cursor = undated_cursor(cursor, context)
         page = await _first_readable_page(
             state, context, resolved_id, resolved_type, wanted_types, bounded_limit, cursor,
             allowed_types=policy.entity_types,
@@ -141,8 +146,8 @@ async def execute_find_records_by_entity(
         # After a page of results, "none found" reads as "this entity is empty"
         # and contradicts what the caller was just shown; it depends only on the call.
         if cursor:
-            return True, NO_FURTHER_RECORDS_MSG
-        empty = " ".join(filter(None, (NO_ACCESSIBLE_RECORDS_MSG, limited_scope_note(context))))
+            return True, " ".join(filter(None, (NO_FURTHER_RECORDS_MSG, dates_note(context))))
+        empty = " ".join(filter(None, (NO_ACCESSIBLE_RECORDS_MSG, limited_scope_note(context), dates_note(context))))
         note, _ = await _first_page_counts(state, context, resolved_id, resolved_type, wanted_types, page)
         return True, empty + note
 
@@ -168,7 +173,7 @@ async def execute_find_records_by_entity(
         entity_ref=raw_id,
         entity_type=resolved_type,
         entity_name=name,
-        next_cursor=page.next_cursor,
+        next_cursor=dated_cursor(page.next_cursor, context),
         capped=page.capped,
         # Later pages carry no total: the first page stated it.
         shown=f"{len(page.records)} shown" if cursor else _shown(len(page.records), total, wanted_types),
@@ -364,6 +369,8 @@ def _render_page(
         lines.append(f"More records may exist: {_continue_call(entity_ref, entity_type, next_cursor)}")
     if capped:
         lines.append(_CAPPED_NOTE)
+    if note := dates_note(context):
+        lines.append(note)
     record_ids = [r["_key"] for r in records[:_MAX_READ_HINT_IDS]]
     lines.append(
         f"Next: {_read_hint(record_ids, shortener)}, or knowledgegraph__navigate(node_id=...) "
@@ -450,10 +457,11 @@ async def resolve_entity_virtual_ids(
     each ``(entity_id, entity_type)`` of a type the request's policy allows, used
     to scope ``search(entity_ids=[...])``.
     Bounded per call; raises ``EntityAccessError`` on failure so search never
-    silently widens to an unscoped query."""
-    context = await load_entity_access_context(state)
+    silently widens to an unscoped query. The turn's dates hold the records listed, so its newest records outside them
+    never fill the scope before the ones inside."""
+    context = await load_entity_access_context(state, turn_dates=True)
     graph_provider = state["graph_provider"]
-    allowed_types = knowledge_graph_policy_in(state).entity_types
+    allowed_types = knowledge_graph_policy_in(state).scope_types
     seen: set[str] = set()
     virtual_ids: list[str] = []
     unique = [entity for entity in dict.fromkeys(entities) if entity[1] in allowed_types]

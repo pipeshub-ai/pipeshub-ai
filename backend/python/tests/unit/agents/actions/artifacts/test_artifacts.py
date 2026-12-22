@@ -421,6 +421,64 @@ class TestGetRecordDownloadUrl:
         assert "No record found" in json.loads(payload)["error"]
         blob.get_download_url.assert_not_awaited()
 
+    @pytest.mark.parametrize(("people_ids", "minted"), [(["u-author"], True), (["u-someone-else"], False)])
+    async def test_a_record_not_by_the_turns_people_gets_no_signed_url(self, people_ids, minted, monkeypatch) -> None:
+        """Readable, in no limited source, but the turn names people: only a record by them gets a link."""
+        from app.modules.retrieval.allowed_scope import frozen_scope
+
+        blob = MagicMock()
+        blob.get_download_url = AsyncMock(return_value="https://s3.example/signed")
+        graph = _record_graph(record=_upload_record(), acl_access=True)
+        graph.get_nodes_by_field_in = AsyncMock(return_value=[{"id": "rec-1", "isFile": True}])
+        # The record's own edges agree with the scope: by the author, not by anyone else.
+        graph.get_record_ids_matching = AsyncMock(return_value=frozenset({"rec-1"}) if minted else frozenset())
+        monkeypatch.setattr("app.modules.retrieval.people_filter.resolve_people_refs", AsyncMock(return_value=[
+            {"userIds": people_ids, "personIds": [], "edgeTypes": ["AUTHORED_BY"]},
+        ]))
+        retrieval = MagicMock()
+        mine = {"v-1": "rec-1"} if minted else {}
+        retrieval.allowed_scope = AsyncMock(return_value=frozen_scope(checked=mine, accessible=mine, record_level=True)
+                                            if mine else frozen_scope(early={"status": "empty_response"}))
+        manager, _ = _make_manager(
+            graph_provider=graph, blob_store=blob, retrieval_service=retrieval,
+            filters={"kb": [], "people": [{"roles": ["author"], "ids": people_ids}]},
+        )
+
+        success, payload = await manager.get_record_download_url(record_id="rec-1")
+
+        assert success is minted
+        if not minted:
+            assert "No record found" in json.loads(payload)["error"]
+            blob.get_download_url.assert_not_awaited()
+
+    @pytest.mark.parametrize(("created_day", "minted"), [(15, True), (30, False)])
+    async def test_a_record_outside_the_turns_dates_gets_no_signed_url(self, created_day, minted) -> None:
+        """Readable, in no limited source, but the turn is dated: only a record inside the dates gets a link."""
+        from app.modules.retrieval.turn_filters import TURN_TIME_RANGE_STATE_KEY
+
+        day, base = 86_400_000, 1_760_000_000_000
+        created = base + created_day * day
+        blob = MagicMock()
+        blob.get_download_url = AsyncMock(return_value="https://s3.example/signed")
+        graph = _record_graph(record=_upload_record(), acl_access=True)
+        graph.get_nodes_by_field_in = AsyncMock(return_value=[{
+            "id": "rec-1", "isFile": True, "mimeType": "text/plain", "orgId": "org-1", "origin": "CONNECTOR",
+            "connectorId": "jira-1", "sourceCreatedAtTimestamp": created, "sourceLastModifiedTimestamp": created,
+        }])
+        manager, _ = _make_manager(
+            graph_provider=graph, blob_store=blob, filters={"kb": []},
+            **{TURN_TIME_RANGE_STATE_KEY: {
+                "source_created_after_ms": base + 10 * day, "source_created_before_ms": base + 20 * day,
+            }},
+        )
+
+        success, payload = await manager.get_record_download_url(record_id="rec-1")
+
+        assert success is minted
+        if not minted:
+            assert "No record found" in json.loads(payload)["error"]
+            blob.get_download_url.assert_not_awaited()
+
     async def test_kb_access_without_direct_edge_gets_signed_url(self) -> None:
         blob = MagicMock()
         blob.get_download_url = AsyncMock(return_value="https://s3.example/signed")

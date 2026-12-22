@@ -11,9 +11,11 @@ from app.config.constants.arangodb import Connectors, MimeTypes, OriginTypes
 from app.config.constants.http_status_code import HttpStatusCode
 from app.connectors.core.registry.filters import ListOperator, SyncFilterKey
 from app.connectors.sources.atlassian.jira_data_center.connector import (
+    JiraDataCenterConnector,
+)
+from app.ee.permission_sync.jira_data_center import (
     GroupMemberships,
     GroupPickerPage,
-    JiraDataCenterConnector,
 )
 from app.models.entities import AppUser, RecordGroupType, RecordType, TicketRecord
 from app.models.permission import EntityType, PermissionType
@@ -34,11 +36,13 @@ def _make_connector() -> JiraDataCenterConnector:
     dep.on_new_user_groups = AsyncMock()
     dep.on_new_records = AsyncMock()
     dep.on_new_record_groups = AsyncMock()
+    dep.skips_permission_writes = AsyncMock(return_value=False)
     dep.on_record_deleted = AsyncMock()
     dep.on_new_app_roles = AsyncMock()
     dep.reindex_existing_records = AsyncMock()
     dep.get_all_active_users = AsyncMock(return_value=[MagicMock(email="admin@example.com")])
     dep.get_all_app_users = AsyncMock(return_value=[])
+    dep.get_records_by_parent = AsyncMock(return_value=[])  # no comment records stored
 
     dsp = MagicMock()
     dsp.transaction.return_value.__aenter__.return_value.get_sync_point = AsyncMock(return_value=None)  # nothing stored yet
@@ -243,6 +247,7 @@ class TestIssueDeletionGaps:
         conn.data_entities_processor.get_record_by_issue_key = AsyncMock(
             side_effect=lambda connector_id, issue_key: issues[issue_key]
         )
+        conn.data_entities_processor.get_records_by_parent = AsyncMock(return_value=[])
 
         async def cascade(record_ids: list[str], *_a: object, **_k: object) -> dict:
             if record_ids == ["issue-1"]:
@@ -643,7 +648,7 @@ class TestIssueLinkAndEpicDiscoveryGaps:
         conn.data_entities_processor.on_new_app_roles = AsyncMock()
 
         with patch(
-            "app.connectors.sources.atlassian.jira_data_center.connector.AppRole",
+            "app.ee.permission_sync.jira_data_center.AppRole",
             side_effect=RuntimeError("role build failed"),
         ):
             await conn._sync_project_lead_roles([{"key": "P"}], [])

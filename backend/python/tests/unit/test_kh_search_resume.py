@@ -285,3 +285,24 @@ def test_a_numbered_page_placed_past_the_end_is_empty() -> None:
     fetch, seen = _placing([row(f"r{i:03d}", f"r{i:03d}") for i in range(120)])
     got = asyncio.run(KnowledgeHubService._walk_pages(_svc(), fetch, None, 4, 50, placing=True))      # type: ignore[arg-type]
     assert (got.rows, got.next_cursor, got.prev_cursor, got.start_index) == ([], None, None, 0) and len(seen) == 1
+
+
+@pytest.mark.parametrize("direction", ["next", "prev"])
+def test_a_page_with_no_rows_that_stopped_at_a_bound_has_a_cursor_both_ways(direction: str) -> None:
+    """A scoped page whose scan stopped at its bound before it found a row: it goes on from where it got to, and back from there too (the page it came from), so a
+    page with no rows never strands the reader in either direction."""
+    import logging
+    from unittest.mock import AsyncMock
+
+    from app.utils.kh_cursor import Boundary, KnowledgeHubCursor, decode
+
+    service = KnowledgeHubService(logger=logging.getLogger("t"), graph_provider=AsyncMock(), config_service=AsyncMock())
+    came_from = KnowledgeHubCursor(boundary=Boundary.of(row("r010", "name010")), direction=direction, items_seen=7, total=20)
+    resume = {"nullRank": 0, "sortKey": "name500", "id": "r500"}
+    part = {"rows": [], "hasMore": True, "total": None, "ids": [], "resume": resume}
+    page = service._page_from_partition(part, came_from, SECRET, filters={}, sort_field="name", sort_dir="ASC", parent_id="app1", parent_type="app",
+                                        mode="flat", user_id=USER_ID, org_id=ORG, want_counts=False)
+    assert page.rows == [] and page.next_cursor and page.prev_cursor, page
+    for token, way in ((page.next_cursor, "next"), (page.prev_cursor, "prev")):
+        got = decode(token, SECRET)
+        assert got.direction == way and got.boundary.as_after() == resume, (way, got)

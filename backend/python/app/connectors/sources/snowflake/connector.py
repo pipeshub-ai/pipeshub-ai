@@ -154,6 +154,7 @@ from app.sources.external.snowflake.profiling import (
 from app.sources.external.snowflake.snowflake_ import SnowflakeDataSource
 from app.sources.external.snowflake.statements import SnowflakeStatementRunner
 from app.utils.api_call import ApiCallError
+from app.utils.encryption.encryption_service import SecretUnavailable
 from app.utils.streaming import create_stream_record_response, stream_content
 from app.utils.time_conversion import get_epoch_timestamp_in_ms
 
@@ -681,6 +682,8 @@ class SnowflakeConnector(SyncLifecycleMixin, BaseConnector):
             self.logger.info("Snowflake connector initialized successfully")
             return True
 
+        except SecretUnavailable:
+            raise
         except Exception as e:
             self.logger.error(f"Failed to initialize Snowflake connector: {e}", exc_info=True)
             return False
@@ -1013,7 +1016,7 @@ class SnowflakeConnector(SyncLifecycleMixin, BaseConnector):
                 return
 
             creator_user = await self.data_entities_processor.get_user_by_user_id(
-                self.created_by
+                self.created_by, org_id=self.data_entities_processor.org_id
             )
             if not creator_user or not getattr(creator_user, "email", None):
                 self.logger.warning(
@@ -1558,7 +1561,13 @@ class SnowflakeConnector(SyncLifecycleMixin, BaseConnector):
             raise not_found_at_source(self.display_name)
 
         return create_stream_record_response(
-            stream_content(signed_url, record.id, record.record_name, connector=self.display_name),
+            stream_content(
+                signed_url,
+                record.id,
+                record.record_name,
+                connector=self.display_name,
+                public_only=public_only_for_scope(self.scope),
+            ),
             filename=record.record_name,
             mime_type=record.mime_type,
         )

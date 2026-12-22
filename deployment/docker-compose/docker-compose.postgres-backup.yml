@@ -41,7 +41,7 @@ services:
 
   pg-backup:
     profiles: ["postgres"]
-    image: ${PG_IMAGE:-pipeshubai/postgres}:${PG_MAJOR:-18}-${PG_IMAGE_REV:-2}
+    image: ${PG_IMAGE:-pipeshubai/postgres}:${PG_MAJOR:-18}-${PG_IMAGE_REV:-4}
     user: postgres
     # Runs as postgres from the start, so it needs no capability and gains none.
     cap_drop: [ALL]

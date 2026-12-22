@@ -18,6 +18,11 @@ COPY tsconfig.json ./
 RUN npm config set legacy-peer-deps true && \
     npm ci --prefix ./ --ignore-scripts
 COPY src ./src
+# The licence public keys the image trusts, written into the source before it is compiled (see the root Dockerfile).
+ARG PIPESHUB_LICENSE_PUBLIC_KEYS=""
+ARG PIPESHUB_LICENSE_KEYS_REQUIRED=""
+COPY docker/pin-license-keys.js ./docker/
+RUN node docker/pin-license-keys.js src/ee/modules/license/license-trust.ts
 RUN npm run build --prefix ./
 # tsc does not emit .hbs, and emailTemplates.ts reads them from ${process.cwd()}/src
 # at runtime, so every template under src is staged here with its path kept.

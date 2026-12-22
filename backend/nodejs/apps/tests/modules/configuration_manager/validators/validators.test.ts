@@ -38,11 +38,13 @@ import {
   updateWebSearchSettingsSchema,
   urlSchema,
   publicUrlSchema,
+  modelTypeSchema,
+} from '../../../../src/modules/configuration_manager/validator/validators'
+import {
   metricsCollectionToggleSchema,
   metricsCollectionPushIntervalSchema,
   metricsCollectionRemoteServerSchema,
-  modelTypeSchema,
-} from '../../../../src/modules/configuration_manager/validator/validators'
+} from '../../../../src/plugins/telemetry/settings/validators'
 
 describe('CM Validators', () => {
   describe('baseStorageSchema', () => {
@@ -441,6 +443,14 @@ describe('CM Validators', () => {
       expect(webSearchSettingsSchema.safeParse({ includeImages: true, maxImages: 10 }).success).to.be.true
       expect(webSearchSettingsSchema.safeParse({ includeImages: true }).success).to.be.false
       expect(webSearchSettingsSchema.safeParse({ includeImages: false }).success).to.be.true
+    })
+
+    it('webSearchSettingsSchema accepts an enable-only update but not an empty one', () => {
+      expect(webSearchSettingsSchema.safeParse({ enabled: false }).success).to.be.true
+      expect(webSearchSettingsSchema.safeParse({ enabled: true, includeImages: false }).success).to.be.true
+      expect(webSearchSettingsSchema.safeParse({}).success).to.be.false
+      expect(webSearchSettingsSchema.safeParse({ maxImages: 5 }).success).to.be.false
+      expect(webSearchSettingsSchema.safeParse({ enabled: 'no' }).success).to.be.false
     })
 
     it('updateWebSearchSettingsSchema should wrap in body', () => {

@@ -134,7 +134,12 @@ describe('every shared session check fails closed when the activity read fails',
       expect(error.message).to.equal('Unable to check the session right now');
       expect(socket.data.forceLogoutReason).to.equal(undefined);
     } finally {
-      service.io.close();
+      // The service keeps a self-rescheduling session recheck and a queue interval: left running they outlive this test and a
+      // later test's fake clock adopts them ("Aborting after running 1000 timers").
+      expect(service.sessionRecheckInterval, 'the recheck should be running before the shutdown').to.not.equal(null);
+      service.shutdown();
+      expect(service.sessionRecheckInterval, 'the recheck must not outlive the test').to.equal(null);
+      expect(service.queueProcessingInterval, 'the queue interval must not outlive the test').to.equal(null);
       server.close();
     }
   });

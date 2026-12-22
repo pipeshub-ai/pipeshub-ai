@@ -1,4 +1,5 @@
 import { randomUUID } from 'node:crypto';
+import { createIfAbsent } from '../../../libs/secrets/migrationFlag';
 import { isActiveContentType } from '../../../libs/utils/untrusted-content.utils';
 import { Mutex } from 'async-mutex';
 import { inject, injectable } from 'inversify';
@@ -28,8 +29,8 @@ import {
   S3StorageConfig,
 } from '../config/storage.config';
 import { Logger } from '../../../libs/services/logger.service';
+import { isClientSafeError } from '../../../libs/errors/reader-friendly';
 import { releaseOnClientClose } from '../../../libs/utils/release-on-close';
-import { parseKvObject } from '../../../libs/utils/kv-object.utils';
 import { ConfigurationManagerServiceCommand } from '../../../libs/commands/configuration_manager/cm.service.command';
 import { HttpMethod } from '../../../libs/enums/http-methods.enum';
 import { StorageServiceAdapter } from '../adapter/base-storage.adapter';
@@ -66,6 +67,7 @@ import {
   extractUserId,
   requireId,
   isHexId,
+  downloadBaseName,
   getBaseUrl,
   getDocumentInfo,
   getFullDocumentPath,
@@ -74,6 +76,7 @@ import {
   hasExtension,
   isValidStorageVendor,
   normalizeExtension,
+  savedStorageType,
   serveFileFromLocalStorage,
   storageUnavailable,
   writeToStorage,
@@ -365,11 +368,12 @@ export class StorageController {
     defaultValue: string,
   ) {
     const value = await keyValueStoreService.get<string>(key);
-    if (!value) {
-      await keyValueStoreService.set(key, defaultValue);
+    if (value) return value;
+    // Created only if nobody stored a value since the read; otherwise the stored one is the answer.
+    if (await createIfAbsent(keyValueStoreService, key, defaultValue)) {
       return defaultValue;
     }
-    return value;
+    return (await keyValueStoreService.get<string>(key)) ?? defaultValue;
   }
 
   async watchStorageType(keyValueStoreService: KeyValueStoreService) {
@@ -417,7 +421,8 @@ export class StorageController {
     try {
       return await this.initializeStorageAdapter(req);
     } catch (error) {
-      if (!(error instanceof StorageError)) {
+      // A refusal written for the admin (an invalid mount name) is passed on, not hidden behind the generic line.
+      if (!(error instanceof StorageError) || isClientSafeError(error)) {
         throw error;
       }
       throw storageUnavailable(STORAGE_WRITE_FAILED_MESSAGE, error);
@@ -435,10 +440,7 @@ export class StorageController {
   protected async readConfiguredStorageType(
     _req: AuthenticatedUserRequest | AuthenticatedServiceRequest,
   ): Promise<string | undefined> {
-    const storageConfig =
-      (await this.keyValueStoreService.get<string>(storageEtcdPaths)) || '{}';
-    const { storageType } = parseKvObject(storageConfig);
-    return storageType ?? undefined;
+    return savedStorageType(this.keyValueStoreService);
   }
 
   /** A missing or empty saved type is local, as in StorageService.initialize. */
@@ -2396,6 +2398,13 @@ export class StorageController {
           'newPath must not be a descendant of oldPath',
         );
       }
+      // Body strings arrive trimmed, so a path ending in a space can equal its trimmed twin.
+      // Moving a tree onto itself moves nothing; trying would answer 404 when the folder on
+      // disk keeps the space.
+      if (newFullPath === oldFullPath) {
+        res.status(HTTP_STATUS.OK).json({ moved: 0 });
+        return;
+      }
 
       await this.withLocalStorageLock(req, orgId, async () => {
         // Org isolation comes from the "${orgId}/PipesHub/" prefix baked into
@@ -2529,10 +2538,22 @@ export class StorageController {
     try {
       await adapter.renameTree(oldFullPath, newFullPath);
     } catch (error) {
-      // A retry after a rename that went through while its row updates did not:
-      // the files are already at newFullPath, so only the rows need fixing.
       if (!(error instanceof StorageNotFoundError)) throw error;
+      // The store keeps documentPath trimmed, so a folder whose name ends in a
+      // space is not at oldFullPath; the rows' own file URLs say where it is.
+      const source = this.untrimmedSource(adapter, oldFullPath, matched);
       renamed = false;
+      if (source !== null) {
+        try {
+          await adapter.renameTree(source, newFullPath);
+          renamed = true;
+        } catch (retry) {
+          if (!(retry instanceof StorageNotFoundError)) throw retry;
+        }
+      }
+      // Not renamed: a retry after a rename that went through while its row
+      // updates did not; the files are already at newFullPath, so only the rows
+      // need fixing.
     }
 
     // Rows written under oldFullPath after the snapshot moved with the directory.
@@ -2554,9 +2575,6 @@ export class StorageController {
     if (!renamed && located.size === 0) {
       throw new StorageNotFoundError(
         'Source prefix does not exist in local storage',
-        {
-          src: oldFullPath,
-        },
       );
     }
 
@@ -2599,6 +2617,53 @@ export class StorageController {
       );
     }
     return { failedIds };
+  }
+
+  /**
+   * The folder on disk that oldFullPath names when the stored path was trimmed:
+   * oldFullPath plus the trailing whitespace every row's own local file URL
+   * shows. Null when no row shows any (nothing to fall back to). Refuses when
+   * the rows disagree or one cannot say, so a guess never moves a folder.
+   */
+  private untrimmedSource(
+    adapter: StorageServiceAdapter,
+    oldFullPath: string,
+    rows: MatchedTreeDocument[],
+  ): string | null {
+    const segments = (url: string): string[] =>
+      new URL(url).pathname.split('/').map(decodeURIComponent);
+    const base = segments(adapter.getObjectUrl(oldFullPath));
+    const last = base.length - 1;
+    const name = base[last] ?? '';
+    // undefined: this row's URL does not name a folder for oldFullPath.
+    const suffixes = new Set<string | undefined>();
+    for (const row of rows) {
+      let suffix: string | undefined;
+      try {
+        const own = row.local?.localPath
+          ? segments(row.local.localPath)
+          : undefined;
+        const seg = own?.[last];
+        if (
+          own &&
+          seg !== undefined &&
+          base.slice(0, last).every((s, i) => s === own[i]) &&
+          seg.startsWith(name) &&
+          seg.slice(name.length).trim() === ''
+        ) {
+          suffix = seg.slice(name.length);
+        }
+      } catch {
+        suffix = undefined; // not a file URL
+      }
+      suffixes.add(suffix);
+    }
+    const found = [...suffixes];
+    if (!found.some((x) => x)) return null;
+    if (found.length === 1) return `${oldFullPath}${found[0]}`;
+    throw new ConflictError(
+      'The documents under this path do not agree on where their folder is stored; nothing was moved',
+    );
   }
 
   // For S3/Azure, renameObject is copy-then-delete-the-source: the old blob
@@ -2861,13 +2926,27 @@ export class StorageController {
 
       // A stored document may lack an extension, whatever the schema type says.
       const stored: { extension?: string } = document;
+      // A named request is always an attachment: a name with nothing usable left falls back to the document's.
+      const fileName =
+        typeof req.query.fileName === 'string'
+          ? (downloadBaseName(req.query.fileName, stored.extension) ??
+            document.documentName)
+          : undefined;
+      if (
+        fileName !== undefined &&
+        document.storageVendor !== StorageVendor.Local
+      ) {
+        // A named link goes to a browser: a missing object is our 404, not the bucket's error page.
+        await this.assertObjectPresent(adapter, document);
+      }
       const signedUrlResult = await adapter.getSignedUrl(
         document,
         resolvedVersion,
         // An active type (HTML, SVG) through a signed URL is a download, never a page (SEC-FS-04).
-        isActiveContentType(getMimeType(stored.extension ?? ''))
-          ? document.documentName
-          : undefined,
+        fileName ??
+          (isActiveContentType(getMimeType(stored.extension ?? ''))
+            ? document.documentName
+            : undefined),
         Math.min(
           expirationTimeInSeconds ? Number(expirationTimeInSeconds) : 3600,
           MAX_SIGNED_URL_TTL_SECONDS,
@@ -2879,18 +2958,39 @@ export class StorageController {
         const ifMatch =
           typeof req.query.ifMatch === 'string' ? req.query.ifMatch : undefined;
         const range = req.headers.range;
+        const ifRange = req.headers['if-range'];
         serveFileFromLocalStorage(
           document,
           res,
           resolvedVersion,
           ifMatch,
           typeof range === 'string' ? range : undefined,
+          typeof ifRange === 'string' ? ifRange : undefined,
+          fileName,
         );
       } else {
         res.status(200).json({ signedUrl: signedUrlResult.data });
       }
     } catch (error) {
       next(error);
+    }
+  }
+
+  private async assertObjectPresent(
+    adapter: StorageServiceAdapter,
+    document: Document,
+  ): Promise<void> {
+    let present: boolean;
+    try {
+      present = await adapter.objectExists(document);
+    } catch (error) {
+      throw storageUnavailable(
+        'Could not check that the file is in storage; try the download again',
+        error,
+      );
+    }
+    if (!present) {
+      throw new NotFoundError('The file is no longer in storage');
     }
   }
 

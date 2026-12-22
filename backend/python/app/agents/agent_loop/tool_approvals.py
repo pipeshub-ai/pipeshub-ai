@@ -473,6 +473,22 @@ async def claim_pending(
     return Claim("claimed", pending)
 
 
+async def expire_claims(config_service: "ConfigurationService", approval_ids: list[str]) -> None:
+    """Settles saved calls as expired, so no later answer runs them: the cards they belong to showed a deleted
+    record's text and were cleared. A call already answered keeps its outcome. A store failure raises."""
+    record = {
+        "claimedAt": time.time(),
+        "outcome": Outcome(
+            answer="expired", status="blocked", result="The approval request expired.",
+            preview="The approval request expired.",
+        ).model_dump(by_alias=True),
+    }
+    for approval_id in dict.fromkeys(a for a in approval_ids if isinstance(a, str) and a):
+        await config_service.create_config_if_absent(
+            get_mcp_tool_approval_claim_path(approval_id), record, ttl_seconds=_RECORD_TTL_SECONDS,
+        )
+
+
 def _outcome_of(raw: Any) -> Optional[Outcome]:  # noqa: ANN401
     try:
         return Outcome.model_validate(raw["outcome"]) if isinstance(raw, dict) and isinstance(raw.get("outcome"), dict) else None
@@ -889,7 +905,9 @@ def resume_parked_call(context: "AgentContext") -> Any:  # noqa: ANN401
             await next_fn()
             return
         settled = await _settle(context, ctx.scope, answer)
-        names = await parked_turn.restore(context, history, call_id=settled.call_id)
+        # A turn the history no longer gives the model (the person lost access to something it used) never goes back:
+        # not its calls, not their arguments. Only the outcome, without them (`_Settled.unshown`), is bound.
+        names = await parked_turn.restore(context, history, call_id=settled.call_id) if settled.carried else None
         if names:
             _show_tools(ctx.scope, names)
         await _answer_after_others(context, history, settled.call_id)
@@ -955,16 +973,23 @@ class _Settled:
 _NOT_RUN_REASON = {"expired": "expired", "declined": "declined"}
 
 
+def _given(row: dict[str, Any]) -> bool:
+    """Whether the app's server gave the model this history row: sealed with its id (`_ref`), as it seals every row it
+    gives, and not one a check withheld (`_withheld`), which goes empty and unsealed."""
+    return isinstance(row.get("_ref"), str) and row["_ref"] != "" and row.get("_withheld") is not True
+
+
 def _turn_carried(context: "AgentContext", answer: ToolApprovalAnswer, pending: PendingCall) -> bool:
     """Whether the history the app's server sent with the answer still gives the model the turn the card stopped:
-    the row that held the card (`card_row_id`), sealed with its id as every row given to the model is. With no row
-    named, the call's own result in that history; a sub-agent's call, whose row is nested in its parent's reply,
-    can only be checked by its row."""
-    rows = [row for row in context.previous_conversations or () if isinstance(row, dict)]
+    the row that held the card (`card_row_id`, which the server binds to every answer), sealed with its id as every
+    row given to the model is. With no row named, the call's own result in a row that history gives the model. A
+    sub-agent's call, whose row is nested in its parent's reply, can only be checked by its row: with none named it
+    is not carried, so access lost since the card was shown never lets it run."""
+    rows = [row for row in context.previous_conversations or () if isinstance(row, dict) and _given(row)]
     if answer.card_row_id is not None:
-        return any(row.get("_ref") == answer.card_row_id for row in rows)
+        return any(row["_ref"] == answer.card_row_id for row in rows)
     if pending.nested:
-        return True
+        return False
     return any(
         isinstance(result, dict) and result.get("tool_id") == pending.tool_call_id
         for row in rows if row.get("role") == "bot_response"
@@ -1211,6 +1236,11 @@ async def _show(run: Any, call_id: str, tool_name: str, pending: PendingCall, ta
         # The card says why it didn't run. A call refused for lost access shows none of its arguments: they may
         # hold what the person can no longer read.
         start.update(args={}, approval_reason=outcome.reason)
+        start.pop("args_summary", None)
+    elif outcome.answer == "expired":
+        # An expired call ran nothing, and its card may have been cleared of a deleted record's text
+        # (`expire_claims`): its saved arguments are not shown again.
+        start.update(args={})
         start.pop("args_summary", None)
     if outcome.ran:
         # Kept on the reply's part: regenerating that reply could run the action again.

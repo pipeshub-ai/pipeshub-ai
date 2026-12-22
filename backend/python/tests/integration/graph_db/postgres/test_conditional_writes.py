@@ -20,6 +20,7 @@ import pytest
 from tests.integration.graph_db.test_conditional_writes_real_backends import (
     SEED,
     delete_in_a_rolled_back_transaction,
+    expect_a_nested_value_as_read,
     race_deleters_updaters_and_a_re_creator,
 )
 
@@ -28,6 +29,11 @@ if TYPE_CHECKING:
 
 pytestmark = pytest.mark.integration
 
+APPS = "apps"
+
+
+def _app_doc(key: str) -> dict:
+    return {"id": key, "name": "S3", "type": "S3", "appGroup": "Storage", "scope": "personal", "isActive": True, "createdAtTimestamp": 1, "status": "IDLE"}
 MAPPING = "virtualRecordToDocIdMapping"
 SKILLS = "agentSkills"
 RELATION = "agentSkillRelation"
@@ -218,6 +224,11 @@ async def test_deleters_updaters_and_a_re_creator_leave_one_winner(pg_provider, 
             await race_deleters_updaters_and_a_re_creator(pg_provider, org, f"cw-mixed-{trial}", rnd)
 
 
+async def test_update_node_fields_if_match_can_expect_a_nested_value(pg_provider, org, org_ctx) -> None:
+    with org_ctx(org):
+        await expect_a_nested_value_as_read(pg_provider, "cw-nested")
+
+
 async def test_a_delete_in_the_callers_transaction_is_undone_by_its_rollback(pg_provider, org, org_ctx) -> None:
     with org_ctx(org):
         await delete_in_a_rolled_back_transaction(pg_provider, org, "cw-txn")
@@ -257,3 +268,60 @@ async def test_a_delete_that_fails_after_the_node_is_gone_changes_nothing(pg_pro
         assert (await pg_provider.get_document(key, SKILLS), await _edges_of(pg_provider, key)) == before
         assert await pg_provider.delete_node_if_match(key, SKILLS, {"generation": "g1"})
         assert await _edges_of(pg_provider, key) == (0, 0)
+
+
+async def test_update_if_match_stored_null(pg_provider, org, org_ctx) -> None:
+    """A reason stored as null matches ``reason: None``; the clear lets the next write match again."""
+    wait = "Waiting for parsing capacity. Indexing continues automatically."
+    with org_ctx(org):
+        key = "cw-reason-null"
+        node = {"id": key, "switchSeq": 1, "documentId": "seed", "indexingStatus": "IN_PROGRESS", "reason": None}
+        assert await pg_provider.create_node_if_absent(key, MAPPING, node)
+
+        write = ({"reason": wait}, {"indexingStatus": "IN_PROGRESS", "reason": None})
+        clear = ({"reason": None}, {"reason": wait, "indexingStatus": "IN_PROGRESS"})
+        assert await pg_provider.update_node_fields_if_match(key, MAPPING, *write)
+        assert (await pg_provider.get_document(key, MAPPING))["reason"] == wait
+        assert not await pg_provider.update_node_fields_if_match(key, MAPPING, *write)
+        assert await pg_provider.update_node_fields_if_match(key, MAPPING, *clear)
+        assert await pg_provider.update_node_fields_if_match(key, MAPPING, *write)
+
+
+async def test_update_if_match_reason_fenced_on_the_attempt(pg_provider, org, org_ctx) -> None:
+    """A late wait write from an earlier attempt (``processingStartedAt``, epoch ms) does not land on the next one."""
+    wait = "Waiting for parsing capacity. Indexing continues automatically."
+    first, second = 1_796_646_808_937, 1_796_646_868_937
+    with org_ctx(org):
+        key = "cw-reason-fence"
+        node = {"id": key, "switchSeq": 1, "documentId": "seed", "indexingStatus": "IN_PROGRESS", "processingStartedAt": first}
+        assert await pg_provider.create_node_if_absent(key, MAPPING, node)
+
+        def write(started: int) -> tuple[dict, dict]:
+            return {"reason": wait}, {"indexingStatus": "IN_PROGRESS", "processingStartedAt": started, "reason": None}
+
+        assert await pg_provider.update_node_fields_if_match(key, MAPPING, *write(first))
+        assert await pg_provider.update_node_fields_if_match(
+            key, MAPPING, {"reason": None}, {"indexingStatus": "IN_PROGRESS", "processingStartedAt": first, "reason": wait},
+        )
+        assert await pg_provider.update_node_fields_if_match(key, MAPPING, {"processingStartedAt": second}, {"processingStartedAt": first})
+        assert not await pg_provider.update_node_fields_if_match(key, MAPPING, *write(first))
+        assert (await pg_provider.get_document(key, MAPPING)).get("reason") is None
+        assert await pg_provider.update_node_fields_if_match(key, MAPPING, *write(second))
+
+
+async def test_begin_licence_lets_one_delivery_of_a_resume_licence_in(pg_provider, org, org_ctx) -> None:
+    """The boot resume's fence at the first status write: N deliveries of one licence race on the app's row, one begins the run, the
+    row carries the token, and a delivery after it (or a later licence) behaves."""
+    from app.connectors.core.sync.resume_claim import begin_licence
+
+    with org_ctx(org):
+        for trial in range(TRIALS):
+            key = f"cw-licence-{trial}"
+            assert await pg_provider.create_node_if_absent(key, APPS, _app_doc(key))
+            results = await asyncio.gather(*(begin_licence(pg_provider, key, "tok-1", "SYNCING") for _ in range(WRITERS)))
+            assert sorted(results, key=bool) == [False] * (WRITERS - 1) + [True], (trial, results)
+            stored = await pg_provider.get_document(key, APPS)
+            assert stored["bootResumeToken"] == "tok-1" and stored["status"] == "SYNCING" and stored["lastSyncStartedAtTimestamp"] > 0
+            assert await begin_licence(pg_provider, key, "tok-1", "SYNCING") is False
+            assert await begin_licence(pg_provider, key, "tok-2", "FULL_SYNCING") is True
+            assert (await pg_provider.get_document(key, APPS))["status"] == "FULL_SYNCING"

@@ -259,6 +259,20 @@ class TestRetrieve:
         assert search.call_args.kwargs["limit"] == 3
 
     @pytest.mark.asyncio
+    async def test_an_empty_answer_from_a_cut_filter_read_says_it_is_incomplete(self) -> None:
+        _, body, _, _ = await _retrieve(
+            RetrieveQuery(query="q"),
+            {"searchResults": [], "records": [], "status": Status.EMPTY_RESPONSE.value, "status_code": 200,
+             "message": "nothing where the filter was read", "narrowingIncomplete": True},
+        )
+        assert (body["chunks"], body["incomplete"]) == ([], True)
+
+    @pytest.mark.asyncio
+    async def test_reports_an_answer_from_a_cut_filter_read_as_incomplete(self) -> None:
+        _, body, _, _ = await _retrieve(RetrieveQuery(query="q"), _results(_hit("r1", 0, "x"), narrowingIncomplete=True))
+        assert body["incomplete"] is True
+
+    @pytest.mark.asyncio
     async def test_reports_an_incomplete_search(self) -> None:
         _, body, _, _ = await _retrieve(
             RetrieveQuery(query="q"), _results(_hit("r1", 0, "x"), searchIncomplete="some sources timed out"),

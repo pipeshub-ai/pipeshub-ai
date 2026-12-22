@@ -15,6 +15,7 @@ from typing import TYPE_CHECKING, Any
 
 import pytest
 
+from app.plugins.telemetry.modules import kg_metrics
 from app.services.graph_db.postgres.kg import drainer, restamp
 from app.services.graph_db.postgres.kg import hierarchy as kg_hier
 from tests.permissions import gen
@@ -58,7 +59,7 @@ def _ids_only(pg_provider, monkeypatch: pytest.MonkeyPatch) -> None:
 @pytest.fixture
 def tally(monkeypatch: pytest.MonkeyPatch) -> Tally:
     t = Tally()
-    monkeypatch.setattr(kg_hier, "HIERARCHY", t)
+    monkeypatch.setattr(kg_metrics.HIERARCHY, "inc", t.inc)
     return t
 
 
@@ -614,3 +615,23 @@ def _scans(node: dict[str, Any]) -> list[str]:
         return bool(re.search(r"\b(sk|id|parent_sk|group_sk|child_sk|from_id|to_id)\b|ROW\(", re.sub(r"(org_id|coll) = [^)]*", "", cond)))
     return [f"{n['Node Type']} on {n['Relation Name']}: {plan_gate.bounds(n) or 'no index condition'}" for n in plan_gate.scans(node, "")
             if not (b := plan_gate.bounds(n)) or not all(keyed(cond) for _, cond in b)]
+
+
+async def test_a_cycle_check_whose_kg_read_times_out_is_answered_by_the_walk(pg_provider, pg_db, tally, monkeypatch) -> None:
+    """A move's cycle guard (``is_record_descendant_of``) whose kg read runs past its limit still gets the walk's answer: its caller reads a failure as no cycle, so a
+    timeout raised there would let a folder move into its own child. Only a read that asks for it (the trash listing) raises a timeout."""
+    import app.core.db.uow as uow
+    org = new_org()
+    await _tree(pg_provider, pg_db, org)
+    real = uow.Tx.fetchrow
+
+    async def fetchrow(self: Any, sql: str, *args: Any) -> Any:  # noqa: ANN401
+        if "pipeshub:kg.hier_pc_ancestor */" in sql:
+            await self.fetchval("SELECT set_config('statement_timeout', '1ms', true)")
+            await self.fetchval("SELECT pg_sleep(0.05)")
+        return await real(self, sql, *args)
+    monkeypatch.setattr(uow.Tx, "fetchrow", fetchrow)
+    tally.c.clear()
+    with _bound(org):
+        assert await pg_provider.is_record_descendant_of("b", "f") is True             # f > a > b
+    assert tally.c[("pc_ancestor", "error")] == 1 and not tally.c[("pc_ancestor", "kg")], dict(tally.c)

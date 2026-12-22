@@ -71,6 +71,7 @@ from app.services.notification.types import NotificationSeverity, NotificationTy
 from app.sources.client.smb.errors import describe
 from app.sources.client.smb.smb import SmbClient
 from app.sources.external.smb.smb import SmbDataSource
+from app.utils.encryption.encryption_service import SecretUnavailable
 
 if TYPE_CHECKING:
     from logging import Logger
@@ -254,6 +255,8 @@ class SmbConnector(BaseConnector):
         except NetworkShareAuthError as exc:
             await self._auth_error("Authentication failed", str(exc))
             return False
+        except SecretUnavailable:
+            raise
         except Exception as exc:
             self.logger.exception("SMB init failed")
             await self._auth_error("Connection failed", await self._describe(exc))
@@ -298,7 +301,7 @@ class SmbConnector(BaseConnector):
             return False
 
     @classmethod
-    def auth_config_problems(cls, auth_config: dict[str, Any]) -> list[str]:
+    def auth_config_problems(cls, auth_config: dict[str, Any], *, public_only: bool = True) -> list[str]:
         return auth_problems(auth_config)
 
     @classmethod
@@ -496,7 +499,7 @@ class SmbConnector(BaseConnector):
             return
         if not self.created_by:
             return
-        creator = await self.data_entities_processor.get_user_by_user_id(self.created_by)
+        creator = await self.data_entities_processor.get_user_by_user_id(self.created_by, org_id=self.data_entities_processor.org_id)
         if creator and getattr(creator, "email", None):
             await self.data_entities_processor.on_new_app_users(self.get_app_users([creator]))
 

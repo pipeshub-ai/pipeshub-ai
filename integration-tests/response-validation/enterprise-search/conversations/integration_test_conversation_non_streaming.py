@@ -49,6 +49,7 @@ SEARCH_QUERY = "every year asana undertakes which exercise?"
 KB_ANSWER_KEYWORDS = ("disaster recovery",)
 CONVERSATION_ID_HEADER = "X-Conversation-Id"
 _MISSING_CONVERSATION_ID = "507f1f77bcf86cd799439011"
+_RECORD_ID = "9c65ca7d-feef-4612-910c-d8acf2e9fcc6"
 
 
 def _json(resp: requests.Response) -> dict[str, Any]:
@@ -97,6 +98,9 @@ class TestNonStreamingOpenApiRequestContract:
             ("createConversation", {"query": "hello"}),
             ("createConversation", {"query": "hello", "chatMode": "agent", "tools": ["jira.search"]}),
             ("addMessage", {"query": "and then?"}),
+            ("createConversation", {"query": "hello", "recordIds": [_RECORD_ID]}),
+            ("addMessage", {"query": "and then?", "recordIds": [_RECORD_ID]}),
+            ("addAgentConversationMessage", {"query": "and then?", "recordIds": [_RECORD_ID]}),
             ("createAgentConversation", {"query": "hello"}),
             ("createAgentConversation", {"query": "hello", "chatMode": "quick"}),
             ("addAgentConversationMessage", {"query": "and then?"}),
@@ -132,6 +136,7 @@ class _Base:
         self.agent_conversations = agent_conversations_client
         self.agent_session = agent_session
         self.reasoning_model = reasoning_multimodal_llm_model
+        self.session_kb = session_kb
         self.timeout = int(os.getenv("PIPESHUB_TEST_TIMEOUT", "60"))
         override = os.getenv("PIPESHUB_TEST_STREAM_TIMEOUT", "").strip()
         self.answer_timeout = int(override) if override else max(self.timeout, 180)
@@ -199,6 +204,20 @@ class TestConversationNonStreaming(_Base):
         stored = _json(self.conversations.get_conversation(conversation_id, timeout=self.timeout))
         assert len(_messages(stored)) == before + 2
 
+    def test_record_ids_limit_every_turn(self) -> None:
+        record_ids = [self.session_kb["record_id"]]
+        created = self._create(query=SEARCH_QUERY, chatMode="internal_search", recordIds=record_ids)
+        assert created.status_code == 201, f"{created.status_code}: {created.text}"
+        _assert_grounded(_last_answer(_json(created)))
+
+        resp = self.conversations.add_message(
+            _json(created)["conversation"]["_id"],
+            json={"query": SEARCH_QUERY, "chatMode": "internal_search", "recordIds": record_ids},
+            timeout=self.answer_timeout,
+        )
+        assert resp.status_code == 200, f"{resp.status_code}: {resp.text}"
+        _assert_grounded(_last_answer(_json(resp)))
+
     def test_agent_mode_runs_the_universal_agent(self) -> None:
         resp = self._create(
             query="What is two plus two? Answer with just the number.",
@@ -217,7 +236,8 @@ class TestConversationNonStreaming(_Base):
             {"query": ""},
             {"query": "<script>alert(1)</script>"},
             {"query": "hello", "chatMode": "not-a-mode"},
-            {"query": "hello", "recordIds": ["not-an-object-id"]},
+            {"query": "hello", "recordIds": ["not-a-record-id"]},
+            {"query": "hello", "recordIds": ["507f1f77bcf86cd799439011"]},
         ],
     )
     def test_invalid_payload_returns_400(self, body: dict) -> None:
