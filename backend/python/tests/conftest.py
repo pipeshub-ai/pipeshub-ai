@@ -499,6 +499,18 @@ def _vrid_lease_binding_is_per_test() -> Iterator[None]:
 
 
 @pytest.fixture(autouse=True)
+def _membership_sync_publisher_binding_is_per_test() -> Iterator[None]:
+    """The publisher of a deferred membership sync is a class attribute too, set by the same start-up: left bound, a later test
+    whose resync times out would publish on an earlier test's producer."""
+    module = sys.modules.get("app.modules.transformers.vectorstore")
+    before = None if module is None else module.VectorStore.membership_sync_publisher
+    yield
+    module = sys.modules.get("app.modules.transformers.vectorstore")
+    if module is not None:
+        module.VectorStore.membership_sync_publisher = before
+
+
+@pytest.fixture(autouse=True)
 def _membership_seq_is_per_test(monkeypatch: pytest.MonkeyPatch) -> Iterator[None]:
     """The membership token store is chosen by the deployment's Redis mode, and the refused mark's graph is registered by the vector store
     that is built. A test gets an in-memory store and no registered graph, so no test dials a Redis that is not there and none sees

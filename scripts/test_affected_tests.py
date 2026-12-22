@@ -191,6 +191,11 @@ class FailSafeTest(unittest.TestCase):
         self.assert_everything(NODE + "src/modules/agent-harness/contracts/generated/core/enums.ts", "shared")
         self.assert_everything(NODE + "src/modules/control-plane/contracts/release-catalog.generated.ts", "shared")
 
+    def test_a_test_package_marker(self):
+        # An __init__.py changes how every test module under it is imported and named.
+        self.assert_everything(PY + "tests/unit/harness/__init__.py", "shared")
+        self.assert_everything(PY + "tests/unit/harness_core/__init__.py", "shared")
+
     def test_shared_test_support(self):
         self.assert_everything(PY + "harness_core/testing/scripted_model.py", "shared")
         self.assert_everything(PY + "tests/support/record_access.py", "shared")

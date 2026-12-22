@@ -101,9 +101,11 @@ frontend vitest and Node mocha; `scripts/verify.sh --list` shows what would run.
    rows; the upgrade suite with runs in flight; isolation lane once QA-25's runner exists (until then the release
    notes say runc only was verified).
 5. **Counts only grow** (the execution plan §5 regression rule): a test removed must be named in the PR with the test
-   that replaces it; `scripts/harness_test_inventory.py --base` lists files that are gone or have fewer tests in the
-   PR's job summary, with a warning on the PR. It compares counts per file, so it does not see one test swapped for
-   another in the same file.
+   that replaces it. A test function removed shows in the diff of its own test file; `scripts/harness_test_inventory.py
+   --base` lists files that are gone or have fewer tests in the PR's job summary, with a warning on the PR. It compares
+   counts per file, so it does not see one test swapped for another in the same file; `skip`, `skipif` and `xfail` are
+   not counted, so skipping a test is not seen either. To compare totals by hand, run `--counts` on the PR and on its
+   base.
 6. **Skips:** a real-service lane fails on any skip (backend matrix rule; `PXH_REQUIRE_DOCKER=1` for Docker). A
    platform skip (no `runsc`, no KVM) is allowed only with a reason string naming the
    lane that runs the case.
@@ -162,7 +164,8 @@ Lanes that call a real model run only where an operator supplies a key and opts 
   component, because a change there runs the whole suite. The inventory lists such a file as unmapped unless a
   component's glob already claims it (`test_durable_*.py`, for one).
 - **A branch that changed the inventory before it was removed** conflicts on it once (deleted on main, modified on the
-  branch). Delete it on the branch too: `git rm docs/test-plan/generated/inventory.json docs/test-plan/generated/inventory.md`,
+  branch). Delete it on the branch too: `git rm -q --ignore-unmatch docs/test-plan/generated/inventory.json docs/test-plan/generated/inventory.md`
+  (`--ignore-unmatch`: after a merge of main, one of the two may already be gone),
   commit and push; no merge of main is needed for this. Resolving the conflict by keeping the branch's copy fails `--check`.
 - The e2e lanes write one line per row: row id, stack, oracle expectation, observed route, card, outcome, effects,
   pass or fail, so a red row shows which factor combination broke.

@@ -28,6 +28,7 @@ Regenerate the data-driven parts with:
 python3 scripts/harness_test_inventory.py          # tests per component, into generated/ (not committed)
 python3 scripts/harness_test_inventory.py --check  # every harness file has a component; gap totals are current
 python3 scripts/harness_test_inventory.py --base origin/main  # also lists the tests lost since the base
+python3 scripts/harness_test_inventory.py --counts # files and tests per component, and the totals
 python3 scripts/e2e_covering_array.py              # covering arrays (add --check to verify coverage and constraints)
 python3 -m unittest discover -s scripts -p 'test_*.py'   # the tools' own tests (CI: main.yml connector-coverage job)
 ```

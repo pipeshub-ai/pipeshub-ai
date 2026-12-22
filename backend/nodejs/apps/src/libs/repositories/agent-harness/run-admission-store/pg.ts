@@ -3,7 +3,6 @@ import { isValidId } from '../../ids';
 import { newObjectId } from '../../pg-util';
 import { canonicalJson } from '../../../../modules/agent-harness/contracts/canonical-json';
 import { admittedRunKind } from '../../../../modules/agent-harness/domain/run-kind';
-import { memoryPin } from '../../../../modules/agent-harness/domain/memory';
 import {
   AnsweredRun,
   answeredRunFrom,
@@ -612,12 +611,12 @@ export class PgRunAdmissionStore
       run.input.previousConversations = previousConversations;
     }
     // A chat others read is shared for memory as for its history: the actor's personal memories stay out.
-    const memory = memoryPin(
-      command.memory,
+    const shared =
       audience !== null ||
-        binding?.readByOthers === true ||
-        command.pinnedHistory !== undefined,
-    );
+      binding?.readByOthers === true ||
+      command.pinnedHistory !== undefined;
+    const memory =
+      (shared ? command.memory?.shared : command.memory?.personal) ?? null;
     const requires = withPinnedHistory(
       withAnswersOnlyHistory(
         rootRunRequirements(
@@ -788,6 +787,34 @@ export class PgRunAdmissionStore
       : { payloadHash: row.payload_hash, result: decodeDoc(row.result) };
   }
 
+  async releaseClaimHold(run: HarnessRun): Promise<boolean> {
+    return inOrgTransaction(run.orgId, async (tx, k) => {
+      const now = await this.time.now(k);
+      const { rowCount } = await k.query(
+        `/* pipeshub:harness.runs_release_claim_hold */ UPDATE harness.runs
+          SET doc = jsonb_set(jsonb_set(doc, '{notBefore}', to_jsonb($3::double precision)), '{revision}', to_jsonb($4::bigint + 1))
+          WHERE org_id = $1 AND run_id = $2 AND status = 'queued' AND revision = $4 AND not_before > $3`,
+        [run.orgId, run.runId, now, run.revision],
+      );
+      if (rowCount !== 1) return false;
+      if (run.profile === 'dispatched') {
+        await this.dispatches.enqueue(
+          [
+            {
+              orgId: run.orgId,
+              commandId: `${run.runId}:claim-hold-released`,
+              runId: run.runId,
+              kind: 'run_ready',
+              createdAt: now,
+            },
+          ],
+          tx,
+        );
+      }
+      return true;
+    });
+  }
+
   private async storeReceipt(
     k: PgKernelTx,
     command: AdmitRunCommand,
@@ -899,7 +926,8 @@ export class PgRunAdmissionStore
           runId: command.runId,
           behindRunId: activeRun.runId,
           status: 'pending',
-          command: structuredClone(command),
+          // A next turn is held, if at all, when its own admission runs.
+          command: structuredClone({ ...command, claimHoldMs: undefined }),
           createdAt: now,
         }),
         rowRegion(),

@@ -345,6 +345,7 @@ export function ProjectConversationsSidebar({ projectId }: ProjectConversationsS
     <SidebarBase
       header={<ChatSidebarHeader />}
       footer={<ChatSidebarFooter />}
+      footerHeight="auto"
       isMobile={isMobile}
       mobileOpen={isMobileOpen}
       onMobileClose={closeMobile}

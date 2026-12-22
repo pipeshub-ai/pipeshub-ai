@@ -17,7 +17,6 @@ import type { ExternalStoreAdapter } from '@assistant-ui/react';
 import type { ThreadMessageLike } from '@assistant-ui/react';
 import { useChatStore, ctxKeyFromAgent, getEffectiveModel, getRequestReasoningEffort, projectAgentCapabilities } from './store';
 import { streamMessageForSlot, cancelStreamForSlot } from './streaming';
-import { showNoModelToast } from './utils/no-model-toast';
 import { showRemoteRunInProgressToast } from './utils/remote-run-toast';
 import { fetchModelsForContext } from './utils/fetch-models-for-context';
 import {
@@ -310,9 +309,7 @@ export function buildStreamChatRequestForSlot(
   const modelCtxKey = ctxKeyFromAgent(effectiveAgentId ?? null);
   // A compared slot keeps its own model for card and approval follow-ups, whatever the composer shows.
   const rawModel = compareModelForSlot(slotId) ?? getEffectiveModel(modelCtxKey);
-  if (!rawModel) {
-    showNoModelToast();
-  }
+  // No model in the list (yet): the server picks the org's default, or refuses with SETUP_REQUIRED and the setup card.
   const effectiveModel = rawModel ?? { modelKey: '', modelName: '', modelFriendlyName: '' };
   const reasoningEffort = getRequestReasoningEffort(modelCtxKey, effectiveModel);
 
@@ -1033,7 +1030,8 @@ export function loadHistoricalMessages(
       }
 
       if (mergeNextBotIntoId) {
-        if (!answerText.trim() && !msg.parts?.length && !stoppedUnwritten) {
+        // A reply removed because a record it used was deleted is empty, and still carries its notice to the card's row.
+        if (!answerText.trim() && !msg.parts?.length && !stoppedUnwritten && msg.sourceRemoved !== true) {
           mergeNextBotIntoId = null;
           continue;
         }
@@ -1045,6 +1043,7 @@ export function loadHistoricalMessages(
           delete prevCustomRest.status;
           // The row shows this reply's answer: its not-found fact is this reply's, never the asking row's.
           delete prevCustomRest.notFound;
+          delete prevCustomRest.sourceRemoved;
           delete prevCustomRest.limits;
           // Whether this reader may see the answer is the reply's own: a hidden card says nothing of it, nor a shown one.
           delete prevCustomRest.answerHidden;
@@ -1069,6 +1068,7 @@ export function loadHistoricalMessages(
                 ...(msg.truncatedBy ? { truncatedBy: msg.truncatedBy } : {}),
                 ...(msg.budgetScope ? { budgetScope: msg.budgetScope } : {}),
                 ...(msg.notFound !== undefined ? { notFound: msg.notFound } : {}),
+                ...(msg.sourceRemoved !== undefined ? { sourceRemoved: msg.sourceRemoved } : {}),
             ...(msg.limits !== undefined ? { limits: msg.limits } : {}),
                 ...(msg.limits !== undefined ? { limits: msg.limits } : {}),
                 ...(msg.answerHidden ? { answerHidden: msg.answerHidden } : {}),
@@ -1101,6 +1101,7 @@ export function loadHistoricalMessages(
             ...(msg.truncatedBy ? { truncatedBy: msg.truncatedBy } : {}),
             ...(msg.budgetScope ? { budgetScope: msg.budgetScope } : {}),
             ...(msg.notFound !== undefined ? { notFound: msg.notFound } : {}),
+            ...(msg.sourceRemoved !== undefined ? { sourceRemoved: msg.sourceRemoved } : {}),
             ...(msg.answerHidden ? { answerHidden: msg.answerHidden } : {}),
             ...(capturedPayload
               ? { persistedAskUserQuestion: capturedPayload }

@@ -93,6 +93,19 @@ class ComponentMapTest(unittest.TestCase):
             self.assertIn(c["owner"], data["owners"])
 
 
+class CountsTest(unittest.TestCase):
+    """--counts prints files and tests per component and level."""
+
+    def test_counts_list_files_and_tests_per_component(self):
+        tf = {"path": "t/test_a.py", "level": "unit", "markers": [], "tests": 2}
+        built = {"generatedBy": "g", "componentMap": "m", "harnessTestFiles": 1, "claimedTestFiles": 1,
+                 "claimedTests": 2, "claimedFilesByLevel": {"unit": 1}, "unmappedHarnessTestFiles": [],
+                 "components": [{"id": "A", "name": "a", "status": "built", "files": 1, "tests": 2,
+                                 "filesByLevel": {"unit": 1}, "testsByLevel": {"unit": 2}, "markers": {},
+                                 "unmatchedTestGlobs": [], "unmatchedSourceGlobs": [], "testFiles": [tf]}]}
+        self.assertIn("| A a | 1 | 2 | 1/2 |", inv.render_counts(built))
+
+
 class ExtraComponentsTest(unittest.TestCase):
     """docs/test-plan/data/extra-components.json, when a build has one, adds globs to components of the map."""
 
@@ -295,6 +308,20 @@ class BaseReportTest(RepoFixture, unittest.TestCase):
         self.assertIn(f"glob of RTE now matches nothing: `{self.OTHER}`", done.stdout)
         self.assertIn("::warning title=Test inventory::4 losses", done.stderr)
         self.assertNotIn("::warning", done.stdout)
+        self.assertEqual(len(self.git("worktree", "list").splitlines()), 1)
+
+    def test_a_failing_checkout_hook_does_not_stop_the_base_report(self) -> None:
+        hooks = self.root / ".git" / "hooks"
+        hooks.mkdir(parents=True, exist_ok=True)
+        (hooks / "post-checkout").write_text("#!/bin/sh\nexit 1\n")
+        (hooks / "post-checkout").chmod(0o755)
+        (self.root / self.OTHER).unlink()
+        self.commit()
+
+        done = self.inventory("--base", "HEAD^1")
+
+        self.assertEqual(done.returncode, 0, done.stderr)
+        self.assertIn(f"gone (deleted, moved or no longer claimed): `{self.OTHER}`, 1 tests", done.stdout)
         self.assertEqual(len(self.git("worktree", "list").splitlines()), 1)
 
     def test_added_tests_are_no_loss(self) -> None:

@@ -16,8 +16,15 @@ vi.mock('@/config', async () => {
   const auth = await vi.importActual<typeof import('@/lib/store/auth-store')>('@/lib/store/auth-store');
   return { useAuthStore: auth.useAuthStore, logoutAndRedirect: vi.fn() };
 });
+const toast = vi.hoisted(() => ({ showErrorToast: vi.fn() }));
+vi.mock('@/lib/api/error-toast', async (importOriginal) => ({
+  ...(await importOriginal<typeof import('@/lib/api/error-toast')>()),
+  showErrorToast: toast.showErrorToast,
+}));
 
 const { useAuthStore } = await import('@/lib/store/auth-store');
+const { ErrorType } = await import('@/lib/api/api-error');
+const { i18n } = await import('@/lib/i18n');
 const { apiClient } = await import('@/lib/api/axios-instance');
 const { RecordContentCache, RECORD_CONTENT_CACHE_MAX_ENTRY_BYTES } = await import('../cache');
 const { fetchRecordContent } = await import('../fetch');
@@ -33,6 +40,8 @@ interface Script {
   total: number;
   chunk: number;
   everyMs: number;
+  /** Stop sending after this many progress events, without finishing (a stalled transfer). */
+  stallAfter?: number;
 }
 
 const instances: FakeXhr[] = [];
@@ -59,6 +68,8 @@ class FakeXhr {
   conf!: Script;
   private listeners: ((e: unknown) => void)[] = [];
   private timer: ReturnType<typeof setTimeout> | null = null;
+  private timeoutTimer: ReturnType<typeof setTimeout> | null = null;
+  private steps = 0;
   constructor() {
     instances.push(this);
   }
@@ -79,6 +90,14 @@ class FakeXhr {
   }
   send() {
     this.conf = script(this.recordId, this.variant);
+    // As a browser does: a request not finished within `timeout` ms of being sent times out.
+    if (this.timeout > 0) {
+      this.timeoutTimer = setTimeout(() => {
+        if (this.finished || this.aborted) return;
+        if (this.timer) clearTimeout(this.timer);
+        this.ontimeout?.();
+      }, this.timeout);
+    }
     this.timer = setTimeout(() => {
       this.status = 200;
       this.step();
@@ -91,15 +110,18 @@ class FakeXhr {
     for (const l of this.listeners) l(event);
     if (this.received >= this.conf.total) {
       this.finished = true;
+      if (this.timeoutTimer) clearTimeout(this.timeoutTimer);
       this.response = new Blob([new Uint8Array(8)], { type: 'application/pdf' });
       this.onloadend?.({ target: this });
       return;
     }
+    if (++this.steps === this.conf.stallAfter) return;
     this.timer = setTimeout(() => this.step(), this.conf.everyMs);
   }
   abort() {
     this.aborted = true;
     if (this.timer) clearTimeout(this.timer);
+    if (this.timeoutTimer) clearTimeout(this.timeoutTimer);
   }
 }
 
@@ -210,5 +232,54 @@ describe('aborts and the in-flight bound through the real xhr adapter', () => {
   it('without the throttle term the same run exceeds the bound, so the term is needed', async () => {
     const { overBudget } = await quickSwitches();
     expect(overBudget).toBeGreaterThan(0);
+  });
+});
+
+describe('a whole-record load has no total time cap, only a stall timer (through the real xhr adapter)', () => {
+  const STALL_MS = 90_000;
+  const load = (signal = new AbortController().signal) => {
+    const settled = { value: undefined as unknown, error: undefined as unknown, done: false };
+    void fetchRecordContent({ recordId: 'a', variant: 'original', ifNoneMatch: null, signal, onProgress: () => {} }).then(
+      (value) => Object.assign(settled, { value, done: true }),
+      (error) => Object.assign(settled, { error, done: true }),
+    );
+    return settled;
+  };
+  const timeoutToasts = () => toast.showErrorToast.mock.calls.filter(([e]) => e?.type === ErrorType.TIMEOUT_ERROR);
+
+  beforeEach(() => toast.showErrorToast.mockClear());
+
+  it('a transfer that keeps moving (a byte every 60 s for 5 minutes) is never cut', async () => {
+    script = () => ({ etag: '"v1"', total: 6 * MIB, chunk: MIB, everyMs: 60_000 });
+    const out = load();
+    await tick(5 * 60_000 + 100);
+    expect(out.error).toBeUndefined();
+    expect(out.value).toMatchObject({ status: 200, etag: '"v1"' });
+    expect(open('a')[0].aborted).toBe(false);
+  });
+
+  it('a transfer with no progress for 90 s fails with the timeout error and toast it always had', async () => {
+    script = () => ({ etag: '"v1"', total: 10 * MIB, chunk: MIB, everyMs: 10, stallAfter: 1 });
+    const out = load();
+    await tick(STALL_MS - 1_000);
+    expect(out.done).toBe(false);
+    await tick(1_100);
+    expect(out.error).toMatchObject({ type: ErrorType.TIMEOUT_ERROR, message: i18n.t('apiError.timedOut') });
+    expect(timeoutToasts()).toHaveLength(1);
+  });
+
+  it("the caller's abort cancels the request and leaves no timer behind", async () => {
+    script = () => ({ etag: '"v1"', total: 10 * MIB, chunk: MIB, everyMs: 10, stallAfter: 1 });
+    const before = vi.getTimerCount();
+    const caller = new AbortController();
+    const out = load(caller.signal);
+    await tick(30);
+    caller.abort();
+    await tick(0);
+    expect(out.error).toMatchObject({ type: ErrorType.REQUEST_CANCELLED });
+    expect(open('a')[0].aborted).toBe(true);
+    expect(vi.getTimerCount()).toBe(before);
+    await tick(STALL_MS + 1_000);
+    expect(timeoutToasts()).toHaveLength(0);
   });
 });

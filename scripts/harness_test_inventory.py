@@ -9,6 +9,7 @@
     scripts/harness_test_inventory.py --base REF      # also report what the change since REF takes out of the
                                                       # inventory: tests gone, new unmapped files, new stale globs
                                                       # (with --check, the check runs too)
+    scripts/harness_test_inventory.py --counts        # print files and tests per component, and the totals
     scripts/harness_test_inventory.py --component ADM # print one component's tests
 
 The component map is data: docs/test-plan/data/components.json gives each component's source and test
@@ -407,6 +408,26 @@ def source_paths(root: Path = ROOT) -> list[str]:
     return paths
 
 
+def render_counts(inv: dict) -> str:
+    """Files and tests per component and level, and the totals: what --counts prints."""
+    cols = [lv for lv in LEVELS if any(lv in c["filesByLevel"] for c in inv["components"])]
+    lines = [
+        f"{inv['claimedTestFiles']} files claimed by a component (any area), {inv['claimedTests']} test functions in them; "
+        f"{inv['harnessTestFiles']} test files in the harness areas, {len(inv['unmappedHarnessTestFiles'])} unmapped.",
+        "Cells are files/tests. A file may count for more than one component (cohesion and contract suites often do).",
+        "",
+        "| Component | Files | Tests | " + " | ".join(cols) + " |",
+        "|---|---|---|" + "|".join("---" for _ in cols) + "|",
+    ]
+    for c in inv["components"]:
+        cells = []
+        for lv in cols:
+            f = c["filesByLevel"].get(lv)
+            cells.append(f"{f}/{c['testsByLevel'].get(lv, 0)}" if f else "–")
+        lines.append(f"| {c['id']} {c['name']} | {c['files']} | {c['tests']} | " + " | ".join(cells) + " |")
+    return "\n".join(lines) + "\n"
+
+
 def render_md(inv: dict) -> str:
     cols = [lv for lv in LEVELS if any(lv in c["filesByLevel"] for c in inv["components"])]
     lines = [
@@ -478,7 +499,8 @@ def build_at(ref: str, root: Path = ROOT) -> dict | None:
     sha = git("merge-base", ref, "HEAD")
     with tempfile.TemporaryDirectory() as tmp:
         tree = Path(tmp).resolve() / "base"
-        git("worktree", "add", "--quiet", "--detach", str(tree), sha)
+        # A post-checkout hook of the repository would run in this throwaway tree, and its failure would stop the report.
+        git("-c", "core.hooksPath=/dev/null", "worktree", "add", "--quiet", "--detach", str(tree), sha)
         try:
             return build(tree)
         # load_components reads the map as plain JSON: a malformed entry surfaces as any of these.
@@ -549,6 +571,7 @@ def main(argv: list[str] | None = None) -> int:
     ap.add_argument("--base", metavar="REF", help="also write the inventory and report the tests, claims and globs lost "
                     "since this commit or branch; it never fails the run")
     ap.add_argument("--component", help="print the test files of one component id")
+    ap.add_argument("--counts", action="store_true", help="print files and tests per component, and the totals")
     args = ap.parse_args(argv)
     if args.check and not args.base:
         return check()
@@ -561,6 +584,9 @@ def main(argv: list[str] | None = None) -> int:
                 return 0
         print(f"unknown component {args.component}", file=sys.stderr)
         return 2
+    if args.counts:
+        print(render_counts(inv), end="")
+        return 0
     js = json.dumps(inv, indent=1, sort_keys=False) + "\n"
     md = render_md(inv)
     jpath, mpath = (OUT_DIR / name for name in OUTPUTS)
