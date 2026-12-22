@@ -29,7 +29,10 @@ from app.config.constants.arangodb import (
 )
 from app.connectors.sources.localKB.handlers.kh_merge import key_for
 from app.core.org_context import instrument_org_methods
-from app.exceptions.graph_db_exceptions import PermissionVerificationUnavailableError, listing_busy
+from app.exceptions.graph_db_exceptions import (
+    PermissionVerificationUnavailableError,
+    listing_busy,
+)
 from app.models.entities import Person
 from app.services.graph_db.common.record_group_stamp import (
     stamp_generic_record_group_writes,
