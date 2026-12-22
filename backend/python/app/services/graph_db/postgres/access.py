@@ -468,14 +468,14 @@ async def below_seed(tx: Tx, org: str, ids: list[str], colls: list[str], appids:
 # scanned the parent's edges once per node, then the org's inherit edges once per child (seconds for a few thousand children, past the statement timeout
 # for more). The children by parent in byte order (edges_by_neighbour_out, as kg.dependents reads them), each child by its primary key, its inherit edge
 # to that parent by the primary key with the child as a range of one value (as hierarchy.py spells a key).
-# ``open``: nothing to test on the child but that it is live.
+# ``open``: nothing to test on the child but that it is live. A node deleted at the source is not live to the walks up either (``NODE_INFO``).
 CHILDREN_OPEN = """/* pipeshub:graph.access_children_open */ SELECT e.from_coll, e.from_id, e.to_coll, e.to_id, n.doc->>'permissionModel' AS model, n.doc->>'connectorId' AS cid
     FROM unnest($2::text[], $3::text[]) AS k(c, i) CROSS JOIN LATERAL (
       SELECT e.from_coll, e.from_id, e.to_coll, e.to_id FROM graph.edges e WHERE e.org_id = $1 AND e.coll = 'nodeRelations' AND e.from_coll = k.c
         AND e.from_id COLLATE "C" = k.i COLLATE "C" AND e.doc->>'relationshipType' = ANY($4::text[])
       ORDER BY e.from_coll, e.from_id COLLATE "C", e.to_coll COLLATE "C", e.to_id COLLATE "C" OFFSET 0) e
     CROSS JOIN LATERAL (SELECT n.id, n.doc FROM graph.nodes n WHERE n.org_id = $1 AND n.coll = e.to_coll AND n.id = e.to_id OFFSET 0) n
-    WHERE NOT coalesce((n.doc->>'isDeleted')::boolean, false)
+    WHERE NOT coalesce((n.doc->>'isDeleted')::boolean, false) AND NOT coalesce((n.doc->>'isDeletedAtSource')::boolean, false)
     LIMIT $5"""
 # The hop rule of ``$5`` on the child's rule, whether it inherits from this parent and whether it is granted (``$6``), so a child the walk cannot take is
 # never read back.
@@ -487,7 +487,7 @@ CHILDREN = """/* pipeshub:graph.access_children */ SELECT e.from_coll, e.from_id
     CROSS JOIN LATERAL (SELECT n.id, n.doc FROM graph.nodes n WHERE n.org_id = $1 AND n.coll = e.to_coll AND n.id = e.to_id OFFSET 0) n
     LEFT JOIN LATERAL (SELECT 1 AS hit FROM graph.edges i WHERE i.org_id = $1 AND i.coll = 'inheritPermissions' AND i.from_id >= e.to_id AND i.from_id <= e.to_id
       AND i.from_coll = e.to_coll AND i.to_coll = e.from_coll AND i.to_id = e.from_id ORDER BY i.from_id LIMIT 1) i ON true
-    WHERE NOT coalesce((n.doc->>'isDeleted')::boolean, false)
+    WHERE NOT coalesce((n.doc->>'isDeleted')::boolean, false) AND NOT coalesce((n.doc->>'isDeletedAtSource')::boolean, false)
       AND CASE $5 WHEN 'app' THEN (i.hit IS NOT NULL AND coalesce(n.doc->>'accessRule', 'OPEN') IN ('STRICT', 'OPEN'))
                     OR (n.id = ANY($6::text[]) AND ((i.hit IS NOT NULL AND coalesce(n.doc->>'accessRule', 'OPEN') IN ('RESTRICTED', 'PARENT_AND_GRANT'))
                                                      OR coalesce(n.doc->>'accessRule', 'OPEN') IN ('STRICT', 'OPEN')))

@@ -16,6 +16,7 @@ from __future__ import annotations
 from dataclasses import dataclass, field
 from typing import TYPE_CHECKING, Any
 
+from app.config.configuration_service import ConfigStoreUnavailable
 from app.exceptions.fastapi_responses import Status
 from app.modules.retrieval.context.builder import KnowledgeContextBuilder
 from app.modules.retrieval.context.ordering import relevance_ordered_context
@@ -31,6 +32,7 @@ from app.modules.retrieval.context.targeted import (
 from app.modules.retrieval.context.units import unit_children
 from app.modules.retrieval.selection_scope import connection_sources_of
 from app.utils.chat_helpers import CitationRefMapper, ImageBudget, is_base64_image
+from app.utils.encryption.encryption_service import SecretUnavailable
 from app.utils.error_class import failure_reason, log_failure
 
 if TYPE_CHECKING:
@@ -186,6 +188,10 @@ async def prefetch_retrieval(
             **({"code_vector_scope": code_vector_scope} if code_vector_scope else {}),
             evidence_for=query,
         )
+    except (ConfigStoreUnavailable, SecretUnavailable):
+        # The settings the search needs cannot be reached or read: the turn fails now (503), instead of answering
+        # without the knowledge it was asked to search, or retrying a search that cannot run.
+        raise
     except Exception as exc:  # noqa: BLE001 - surfaced as a graceful empty prefetch
         # The turn carries on without it. No error text: a search error can quote the query.
         log_failure(logger, "prefetch.failed", exc, include_error_text=False)

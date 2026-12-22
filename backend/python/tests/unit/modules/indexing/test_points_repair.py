@@ -13,6 +13,7 @@ from unittest.mock import AsyncMock
 import pytest
 import pytest_asyncio
 
+from app.config.configuration_service import ConfigStoreUnavailable
 from app.config.constants.arangodb import CollectionNames, EventTypes
 from app.core.org_context import for_org
 from app.modules.indexing import points_repair, vrid_guard
@@ -27,6 +28,7 @@ from app.modules.indexing.run import IndexingPipeline
 from app.modules.transformers.vectorstore import VectorStore
 from app.services.principal_lifecycle.purge_results import org_requested_key
 from app.services.vector_db.models import CollectionConfig, VectorPoint
+from tests.support.config_double import bridge_cas_class
 from tests.support.in_memory_vector_db import InMemoryVectorDBService
 from tests.support.log_capture import logged_line
 from tests.support.vector_db import make_collection_registry
@@ -82,6 +84,7 @@ class Graph:
         return {"recordId": record["_key"], "orgId": record.get("orgId")}
 
 
+@bridge_cas_class  # the code writes with update_config; the fake keeps what it saved
 class KV:
     def __init__(self) -> None:
         self.data: dict[str, Any] = {}
@@ -91,7 +94,7 @@ class KV:
         return self.data.get(key, default)
 
     async def set_config(self, key: str, value: Any) -> bool:  # noqa: ANN401
-        if self.refuse_writes:  # as ConfigurationService answers a failed write: False, not raised
+        if self.refuse_writes:  # the bridged update_config raises ConfigStoreUnavailable on it, as the real store does
             return False
         self.data[key] = value
         return True
@@ -567,7 +570,8 @@ async def test_a_report_whose_state_write_failed_is_not_repeated(sweep: Sweep, c
 
     with caplog.at_level(logging.WARNING, logger="repair"):
         sweep.kv.refuse_writes = True
-        await sweep.run(now=NOW + HOUR_MS)  # reported; its state write fails
+        with pytest.raises(ConfigStoreUnavailable):
+            await sweep.run(now=NOW + HOUR_MS)  # reported; its state write fails
         sweep.kv.refuse_writes = False
         await sweep.run(now=NOW + 2 * HOUR_MS)  # not reported again; this save lands
 

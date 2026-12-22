@@ -486,7 +486,9 @@ services:
       # only — the shrink brake always reads true cgroup occupancy.
       - GOVERNOR_BASELINE_MEMORY_MB=${GOVERNOR_BASELINE_MEMORY_MB:-}
       - MAX_PENDING_INDEXING_TASKS=${MAX_PENDING_INDEXING_TASKS:-}
-      # LLM calls in flight per LLM-calling service (default 24). Blank keeps it.
+      # Indexing LLM calls in flight per LLM-calling service (default 4, which leaves the
+      # model's rate limit room for chat). Blank keeps it. MAX_CONCURRENT_INDEXING_LLM_CALLS is its older name.
+      - INDEXING_LLM_MAX_CONCURRENCY=${INDEXING_LLM_MAX_CONCURRENCY:-}
       - MAX_CONCURRENT_INDEXING_LLM_CALLS=${MAX_CONCURRENT_INDEXING_LLM_CALLS:-}
       # CPUs and bytes of memory the capacity plan may use, instead of the container's
       # limits. Blank derives them from the container.
@@ -678,6 +680,14 @@ services:
       - VECTOR_INDEXING_CONCURRENCY=${VECTOR_INDEXING_CONCURRENCY:-}
       - VECTOR_SEARCH_CONCURRENCY=${VECTOR_SEARCH_CONCURRENCY:-}
       - VECTOR_SLOW_CALL_SECONDS=${VECTOR_SLOW_CALL_SECONDS:-}
+      # Slow database calls, one db.query.slow record each (docs/logging.md); empty keeps each default. The record names
+      # the statement by its template, never a value, unless DB_SLOW_QUERY_PARAMETERS=true asks for the bound values.
+      - DB_SLOW_QUERY_MS=${DB_SLOW_QUERY_MS:-}
+      - DB_SLOW_QUERY_LEVEL=${DB_SLOW_QUERY_LEVEL:-}
+      - DB_SLOW_QUERY_STATEMENT=${DB_SLOW_QUERY_STATEMENT:-}
+      - DB_SLOW_QUERY_PARAMETERS=${DB_SLOW_QUERY_PARAMETERS:-}
+      - VECTOR_SLOW_SEARCH_MS=${VECTOR_SLOW_SEARCH_MS:-}
+      - VECTOR_SLOW_WRITE_MS=${VECTOR_SLOW_WRITE_MS:-}
       - QDRANT_OVERSAMPLING=${QDRANT_OVERSAMPLING:-}
       - QDRANT_WAL_CAPACITY_MB=${QDRANT_WAL_CAPACITY_MB:-}
       - QDRANT_MAX_SEGMENT_SIZE_KB=${QDRANT_MAX_SEGMENT_SIZE_KB:-}
@@ -698,6 +708,11 @@ services:
       # is erased (only traces written by this version or later); nothing else sent is deleted by PipesHub.
       - OPIK_API_KEY=${OPIK_API_KEY:-}
       - OPIK_WORKSPACE=${OPIK_WORKSPACE:-}
+      # A self-hosted Opik's address, and the Opik project traces go to (unset: Opik's "Default Project").
+      # Bare names: passed only when set in .env, so the container never gets an empty one (the Opik SDK
+      # reads these itself).
+      - OPIK_URL_OVERRIDE
+      - OPIK_PROJECT_NAME
 
       # Custom (non-catalog) STDIO MCP servers run an admin-entered command on this
       # host as the app user, with its network access. Off unless "true"; catalog

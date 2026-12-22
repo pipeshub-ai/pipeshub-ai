@@ -8,7 +8,8 @@ COMPOSE = pathlib.Path(__file__).resolve().parents[5] / "deployment" / "docker-c
 
 
 def _env(service: dict) -> dict[str, str]:
-    return dict(item.split("=", 1) for item in service["environment"] if isinstance(item, str))
+    # A bare NAME passes the variable only when it is set: it carries no value to read here.
+    return dict(item.split("=", 1) for item in service["environment"] if isinstance(item, str) and "=" in item)
 
 
 def _services() -> tuple[dict, dict]:

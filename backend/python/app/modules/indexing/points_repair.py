@@ -358,15 +358,14 @@ async def _save(
     tried: dict[str, str], reported: set[str],
 ) -> None:
     kept = {k for k in reported if k in tried}
-    # Remembered until a write lands: a failed one (False, or raised) must not make the next pass report these again.
+    # Remembered until a write lands: a failed one (raised) must not make the next pass report these again.
     _unsaved_reported[org_id] = kept
-    if await config_service.set_config(
-        state_key(org_id), {
-            "connectorId": connector_id, "afterKey": after, "lastRunAt": now, "tried": tried,
-            "reported": sorted(kept),
+    await config_service.update_config(
+        state_key(org_id), lambda _current: {
+            "connectorId": connector_id, "afterKey": after, "lastRunAt": now, "tried": tried, "reported": sorted(kept),
         },
-    ) is not False:
-        _unsaved_reported.pop(org_id, None)
+    )
+    _unsaved_reported.pop(org_id, None)
 
 
 __all__ = [
