@@ -16,6 +16,7 @@ import concurrent.futures as cf
 import json
 import logging
 import multiprocessing as mp
+import os
 import random
 import shlex
 import subprocess
@@ -35,8 +36,9 @@ def _spec(a: argparse.Namespace) -> WorldSpec:
 
 def read_progress(prog: Path) -> list[dict]:
     """The entries of a progress file. A build killed in the middle of an append leaves a last line without its newline: a
-    partial entry is cut off (its chunk is written again; every write is an upsert), a complete one kept, and the file rewritten
-    so the next append starts on a line of its own. A bad line anywhere else is not a cut-off append, and is refused."""
+    complete entry gets its newline, a partial one is cut off (its chunk is written again; every write is an upsert), so the
+    next append starts on a line of its own. A bad line anywhere else is not a cut-off append, and is refused. The repair never
+    truncates the file in place: a failed repair leaves the checkpoint as it was."""
     raw = prog.read_text()
     lines = raw.splitlines()
     out = []
@@ -48,8 +50,22 @@ def read_progress(prog: Path) -> list[dict]:
                 raise ValueError(f"{prog}: line {i + 1} is not a progress entry") from None
     if not out or "spec" not in out[0]:
         raise ValueError(f"{prog} does not start with the world's spec")
-    if raw and not raw.endswith("\n"):
-        prog.write_text("".join(f"{x}\n" for x in lines[:len(out)]))
+    if raw.endswith("\n"):
+        return out
+    if len(out) == len(lines):
+        with prog.open("a") as f:
+            f.write("\n")
+        return out
+    tmp = prog.with_name(f"{prog.name}.tmp")
+    try:
+        with tmp.open("w") as f:
+            f.write("".join(f"{x}\n" for x in lines[:-1]))
+            f.flush()
+            os.fsync(f.fileno())
+        os.replace(tmp, prog)
+    except BaseException:
+        tmp.unlink(missing_ok=True)
+        raise
     return out
 
 

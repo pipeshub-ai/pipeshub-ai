@@ -48,6 +48,21 @@ def test_a_complete_last_entry_without_its_newline_is_kept_and_the_next_append_s
     assert [x.get("chunk") for x in read_progress(prog)][-2:] == [json.loads(lines[-1])["chunk"], "next"]
 
 
+def test_a_failed_cut_off_repair_leaves_the_checkpoint_as_it_was(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    prog = tmp_path / "progress.jsonl"
+    lines = progress(prog, SPEC)
+    prog.write_text("".join(f"{x}\n" for x in lines[:-1]) + lines[-1][:40])
+    before = prog.read_text()
+
+    def disk_full(fd: int) -> None:
+        raise OSError(28, "No space left on device")
+    monkeypatch.setattr("tests.worldgen.__main__.os.fsync", disk_full)
+    with pytest.raises(OSError, match="No space left"):
+        read_progress(prog)
+    assert prog.read_text() == before
+    assert [p.name for p in tmp_path.iterdir()] == ["progress.jsonl"]                # no temporary file left behind
+
+
 @pytest.mark.parametrize("bad", ["middle", "last-complete"])
 def test_a_bad_line_that_is_not_a_cut_off_append_is_refused(tmp_path: Path, bad: str) -> None:
     prog = tmp_path / "progress.jsonl"
