@@ -73,17 +73,20 @@ async def test_the_grants_read_of_an_opened_connector_keeps_its_plan_and_is_plan
     assert sent["parameters"] == {"user_key": "u1", "connector_id": "app1", "org_id": "org1", "only_group": None}
 
     age(p, 7200)
-    await open_connector("u2")
+    assert await open_connector("u2") == (["r1", "r2"], [{"ownGroups": ["g1"], "ids": ["r1"]}])
+    assert client.calls[-1]["parameters"] == {**sent["parameters"], "user_key": "u2"}
     client.calls.clear()
     assert await p.kh_refresh_plans(max_age=3600) == 1
     [call] = client.calls
     assert call["query"].startswith("CYPHER replan=force EXPLAIN MATCH (u:User") and "byGroups" in call["query"]
+    assert call["parameters"] == sent["parameters"]  # a stand-in for the plan: it returns no rows to anyone
 
     # Inside a transaction the statement runs on that transaction, as it is.
     client.calls.clear()
     await open_connector("u1", "txn-1")
     [call] = client.calls
     assert call["txn_id"] == "txn-1" and "replan" not in call["query"]
+    assert call["parameters"] == sent["parameters"]
 
 
 @pytest.mark.asyncio
