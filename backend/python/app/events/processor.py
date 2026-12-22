@@ -164,11 +164,13 @@ from app.utils.libreoffice_convert import (
 )
 from app.utils.llm import (
     LLMUnavailableError,
-    any_model_reads_images,
+    ModelNotAllowedError,
     get_embedding_model_config,
     get_llm,
     get_llm_for_role,
     load_ai_models,
+    require_placement,
+    vision_model_config,
 )
 from app.utils.spool import SpoolHandle
 from app.utils.table_enrichment import enhance_tables_with_llm
@@ -392,14 +394,30 @@ class Processor:
         yield PipelineEvent(event=IndexingEvent.INDEXING_COMPLETE, data=PipelineEventData(record_id=record_id))
 
     async def _any_model_reads_images(self, record_id: str) -> bool:
-        """Whether a configured model can read images, by the rule image descriptions and VLM OCR follow."""
+        """Whether a configured model can read images, by the rule image descriptions and VLM OCR follow.
+
+        One a placement rule refuses reads none: counted, the image would be indexed with nothing to read it instead
+        of waiting for a model that can.
+        """
         try:
             ai_models = await load_ai_models(self.config_service, raise_on_error=True)
         except Exception as e:
             raise AISettingsUnavailableError(
                 "Could not read the workspace's AI settings", record_id=record_id,
             ) from e
-        return any_model_reads_images(ai_models)
+        found = vision_model_config(ai_models)
+        if found is None:
+            return False
+        model_type, config = found
+        try:
+            await require_placement(self.config_service, config.get("provider", ""), config, model_type=model_type)
+        except ModelNotAllowedError as e:
+            log_failure(
+                self.logger, "image.reader_not_allowed", e, level=logging.WARNING, include_error_text=False,
+                record_id=record_id,
+            )
+            return False
+        return True
 
     async def process_image(self, record_id, content, virtual_record_id, event_type: Optional[str] = None, prev_virtual_record_id: Optional[str] = None, image_type: str | None = None) -> AsyncGenerator[Dict[str, Any], None]:
         """Process image content, yielding phase completion events.

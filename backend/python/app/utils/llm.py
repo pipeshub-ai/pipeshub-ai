@@ -474,14 +474,20 @@ def pick_vision_model_config(llm_configs: object) -> dict[str, Any] | None:
     return next((c for c in vision if c.get("isDefault")), vision[0] if vision else None)
 
 
-def any_model_reads_images(ai_models: dict | None) -> bool:
-    """Whether a model ``get_vision_llm`` would return reads images: the indexing role's model (from any bucket its
-    assignment names), else ``pick_vision_model_config`` over the ``llm`` models. The AI Models settings notice
-    (``imageReadingModel`` in ``model-roles-section.tsx``) counts the same models."""
+def vision_model_config(ai_models: dict | None) -> tuple[str, dict[str, Any]] | None:
+    """The ``(modelType, config)`` of the model ``get_vision_llm`` would return: the indexing role's model (from any
+    bucket its assignment names) when it reads images, else ``pick_vision_model_config`` over the ``llm`` models."""
     role = _role_config(ai_models, "indexing")
     if role and is_multimodal_llm(role[1]):
-        return True
-    return pick_vision_model_config((ai_models or {}).get("llm")) is not None
+        return role
+    config = pick_vision_model_config((ai_models or {}).get("llm"))
+    return ("llm", config) if config is not None else None
+
+
+def any_model_reads_images(ai_models: dict | None) -> bool:
+    """Whether a model ``get_vision_llm`` would return reads images (``vision_model_config``). The AI Models settings
+    notice (``imageReadingModel`` in ``model-roles-section.tsx``) counts the same models."""
+    return vision_model_config(ai_models) is not None
 
 
 async def get_vision_llm(
