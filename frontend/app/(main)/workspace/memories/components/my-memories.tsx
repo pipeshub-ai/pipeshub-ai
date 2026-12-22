@@ -42,13 +42,13 @@ export function MyMemories() {
 
   if (!ready) return null;
 
-  /** A refused card shows why itself, unless the reload took it off the list (decided in another tab). */
+  /** A refused card shows why itself, unless the reload took it off the list (decided in another tab) or failed. */
   const decide = async (memoryId: string, work: Promise<void>) => {
     try {
       await work;
     } catch (failure) {
       const { own: now } = useMemoriesStore.getState();
-      if (now.status === 'ready' && !now.data.some((m) => m.memoryId === memoryId)) {
+      if (now.status !== 'ready' || !now.data.some((m) => m.memoryId === memoryId)) {
         toast.error(refusalText(t, MEMORY_REFUSALS, isHarnessError(failure) ? failure : toHarnessError(failure, true)));
       }
       throw failure;

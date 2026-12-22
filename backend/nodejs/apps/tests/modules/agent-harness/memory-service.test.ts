@@ -681,6 +681,27 @@ describe('P7.3 memory service (SV)', () => {
       expect((await store.get(ORG, newest.memoryId))?.supersededBy ?? null).to.equal(null);
     });
 
+    it('edited after the named version changed again: MEMORY_CHANGED, the words stay, and it waits naming the newest', async () => {
+      const july = await correctAs(RUN, 'Our fiscal year starts in July.', april.memoryId);
+      const june = await correctAs(RUN2, 'Our fiscal year starts in June.', april.memoryId);
+      await service.settleRun(RUN, cleanOf());
+      await service.settleRun(RUN2, cleanOf());
+      const newest = await seed({ ownerId: 'alice', content: 'Our fiscal year starts in May.' });
+      await store.update(ORG, july.memoryId, { supersededBy: newest.memoryId, updatedAt: 6 });
+      expect(await refusal(service.editOwn(viewerOf('alice'), june.memoryId, 'Starts in June.', july.memoryId))).to.equal(
+        'MEMORY_CHANGED',
+      );
+      expect(await store.get(ORG, june.memoryId)).to.deep.include({
+        content: 'Our fiscal year starts in June.',
+        status: 'proposed',
+        settleReason: 'target_changed',
+        currentHead: newest.memoryId,
+      });
+      expect((await service.editOwn(viewerOf('alice'), june.memoryId, 'Starts in June.', newest.memoryId)).content).to.equal(
+        'Starts in June.',
+      );
+    });
+
     it('a correction whose memory was deleted meanwhile waits; accepted, it is kept as a memory of its own', async () => {
       const july = await correctAs(RUN, 'Our fiscal year starts in July.', april.memoryId);
       await store.delete(ORG, april.memoryId);
@@ -880,6 +901,24 @@ describe('P7.3 memory service (SV)', () => {
         const tombstoneId = tombstoneIdOf(july)!;
         expect(await store.buried(ORG, [tombstoneId])).to.deep.equal(new Set());
         expect(logged.some((l) => l.meta['decision'] === 'rejected')).to.equal(false);
+      });
+
+      it('a reject whose last delete loses to an accept leaves the accepted fact unburied', async () => {
+        const july = await waiting();
+        const remove = store.delete.bind(store);
+        let deletes = 0;
+        // The first two deletes lose to edits; the last, to an accept the loop does not read again.
+        store.delete = async (orgId, id, expected) => {
+          deletes += 1;
+          if (deletes < 3) await store.update(ORG, july.memoryId, { content: `Starts in July (${deletes}).`, updatedAt: 6 });
+          else await service.reviewOwn(viewerOf('alice'), july.memoryId, 'accepted');
+          return remove(orgId, id, expected);
+        };
+        expect(await refusal(service.reviewOwn(viewerOf('alice'), july.memoryId, 'rejected'))).to.equal('MEMORY_NOT_REVIEWABLE');
+        expect(deletes).to.equal(3);
+        const kept = (await store.get(ORG, july.memoryId))!;
+        expect(kept.status).to.equal('accepted');
+        expect(await store.buried(ORG, [tombstoneIdOf(kept)!])).to.deep.equal(new Set());
       });
 
       it('a settlement that discards leaves it', async () => {

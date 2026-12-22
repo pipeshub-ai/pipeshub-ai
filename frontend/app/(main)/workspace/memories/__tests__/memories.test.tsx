@@ -343,6 +343,46 @@ describe('MyMemories', () => {
     expect(screen.queryByText('Lives in Lisbon')).toBeNull();
   });
 
+  it('a refused accept whose reload fails still says why, though the list that held its card is gone', async () => {
+    const said = vi.spyOn(toast, 'error');
+    own = [memory({ memoryId: 'm9', status: 'proposed', content: 'Fiscal year starts in June' })];
+    renderMine();
+    const item = await rowWith('Fiscal year starts in June');
+    fail['POST /api/v1/agent-harness/memories/m9/review'] = nodeRefusal(409, 'MEMORY_CHANGED');
+    fail['GET /api/v1/agent-harness/memories'] = new Error('down');
+    fireEvent.click(within(item).getByRole('button', { name: 'Accept' }));
+    await waitFor(() => expect(said).toHaveBeenCalledTimes(1));
+    expect(said.mock.calls[0][0]).toMatch(/changed meanwhile/);
+    expect(screen.queryByText('Fiscal year starts in June')).toBeNull();
+  });
+
+  it('an older load answering last never puts back the words a newer load read', async () => {
+    own = [
+      memory({ memoryId: 'm8', status: 'accepted', content: 'Fiscal year starts in July' }),
+      memory({ memoryId: 'm9', status: 'proposed', content: 'Fiscal year starts in June', targetChanged: { currentMemoryId: 'm8' } }),
+    ];
+    const answer = get.getMockImplementation()!;
+    let release!: () => void;
+    const held = new Promise<void>((resolve) => {
+      release = resolve;
+    });
+    let hold = true;
+    get.mockImplementation(async (url: string, config?: unknown) => {
+      if (!(hold && url.endsWith('/m8'))) return answer(url, config as never);
+      hold = false;
+      const old = await answer(url, config as never);
+      await held;
+      return old;
+    });
+    const first = useMemoriesStore.getState().loadOwn('review');
+    await waitFor(() => expect(hold).toBe(false));
+    own = own.map((m) => (m.memoryId === 'm8' ? { ...m, content: 'Fiscal year starts in August' } : m));
+    await useMemoriesStore.getState().loadOwn('review');
+    release();
+    await first;
+    expect(useMemoriesStore.getState().quotes).toEqual({ m8: 'Fiscal year starts in August' });
+  });
+
   it('MEMSW: the person turns their own memory off and on at the top of the page; a failed save says so', async () => {
     renderMine();
     const toggle = await screen.findByRole('switch', { name: 'Remember things about me' });

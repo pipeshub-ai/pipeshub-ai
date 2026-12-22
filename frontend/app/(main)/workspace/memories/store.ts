@@ -41,19 +41,24 @@ const initial = {
   remember: { status: 'loading' } as Load<boolean>,
 };
 
+/** Bumped by each list load; an older load's answer, arriving after a newer one began, is dropped. */
+let loads = 0;
+
 export const useMemoriesStore = create<MemoriesState>()(
   devtools(
     (set, get) => ({
       ...initial,
 
       loadOwn: async (filter = get().filter, quiet = false) => {
+        const load = ++loads;
         set({ filter, ...(quiet ? {} : { own: { status: 'loading' } }) });
         let data: Memory[];
         try {
           data = await MemoriesApi.listOwn(filter);
+          if (load !== loads) return;
           set({ own: { status: 'ready', data } });
         } catch (error) {
-          set({ own: failed(error) });
+          if (load === loads) set({ own: failed(error) });
           return;
         }
         // "Waiting for review" does not list the accepted version a correction would replace: read it to quote it.
@@ -63,6 +68,7 @@ export const useMemoriesStore = create<MemoriesState>()(
         ].filter((id) => !listed.has(id));
         // An unreadable version is shown without its words.
         const read = await Promise.all(heads.map((id) => MemoriesApi.get(id).catch(() => null)));
+        if (load !== loads) return;
         set({ quotes: Object.fromEntries(read.flatMap((m) => (m ? [[m.memoryId, m.content]] : []))) });
       },
 

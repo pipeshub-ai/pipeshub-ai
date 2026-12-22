@@ -907,6 +907,22 @@ export class MemoryService {
     return (await this.versionReplacedBy(entry, hops - 1)) ?? entry;
   }
 
+  /**
+   * The version a held correction would replace now. Not the one its card names (replaced or deleted since): it is
+   * held again naming the current one, and the caller gets `MEMORY_CHANGED`, so nothing is decided from a stale card.
+   */
+  private async heldTarget(
+    correction: MemoryEntry,
+    now: number,
+  ): Promise<MemoryEntry | null> {
+    const target = await this.versionReplacedBy(correction);
+    if ((target?.memoryId ?? null) !== (correction.currentHead ?? null)) {
+      await this.holdForChangedTarget(correction, now);
+      throw memoryChanged();
+    }
+    return target;
+  }
+
   /** The version `correction` would replace now: of the one its card names or, that one gone, of what it corrected. */
   private async versionReplacedBy(
     correction: MemoryEntry,
@@ -1155,10 +1171,14 @@ export class MemoryService {
         'A memory is 1 to 500 characters of text',
       );
     }
+    const now = this.now();
+    if (entry.settleReason === 'target_changed') {
+      await this.heldTarget(entry, now);
+    }
     const updated = await this.store.update(
       viewer.orgId,
       memoryId,
-      { content: text, origin: 'user', updatedAt: this.now() },
+      { content: text, origin: 'user', updatedAt: now },
       { current: true },
     );
     if (updated === null) {
@@ -1321,6 +1341,12 @@ export class MemoryService {
         return entry;
       }
     }
+    // The last delete lost to a decision the loop no longer re-reads: as above, a memory kept is not left buried.
+    const last =
+      statuses === undefined ? null : await this.store.get(orgId, memoryId);
+    if (last !== null && statuses?.includes(last.status) === false) {
+      await this.unbury(last);
+    }
     throw memoryNotReviewable();
   }
 
@@ -1384,11 +1410,7 @@ export class MemoryService {
     const { replaces = null } = entry;
     let target: Pick<MemoryEntry, 'memoryId' | 'status'> | null = null;
     if (waited) {
-      target = await this.versionReplacedBy(entry);
-      if ((target?.memoryId ?? null) !== (entry.currentHead ?? null)) {
-        await this.holdForChangedTarget(entry, now);
-        throw memoryChanged();
-      }
+      target = await this.heldTarget(entry, now);
     } else if (replaces !== null) {
       target = { memoryId: replaces, status: 'accepted' };
     }
