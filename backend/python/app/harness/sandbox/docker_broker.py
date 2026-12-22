@@ -1958,7 +1958,11 @@ class DockerSandboxBroker:
                 await self._remove_container(found)
             except Exception as exc:
                 if not _is_not_found(exc):
-                    self._log.error("sandbox.remove_failed", exc=exc, sandboxId=sandbox_id, errorType=type(exc).__name__)
+                    kind = type(exc).__name__
+                    if docker_unreachable(exc):
+                        self._log.warning("sandbox.remove_failed", sandboxId=sandbox_id, errorType=kind)
+                    else:
+                        self._log.error("sandbox.remove_failed", exc=exc, sandboxId=sandbox_id, errorType=kind)
                     raise
         if sandbox_id and self._egress is not None:
             await self._egress.detach(sandbox_id)
@@ -2675,14 +2679,23 @@ def _is_removal_running(exc: Exception) -> bool:
 def docker_unreachable(exc: BaseException) -> bool:
     """Whether ``exc`` is the Docker endpoint not answering (refused, unresolved, dropped or timed out), itself or as
     the explicit cause: docker-py wraps it in a ``DockerException`` when the client is first built. An answer from the
-    daemon, a TLS failure and a bug of ours are not. ``error_class.retry_later`` is not used here: importing it loads
-    the HTTP client stack the broker process stays free of (R25OPS-FU-1)."""
+    daemon, a TLS failure (the proxy's included) and a bug of ours are not. ``error_class.retry_later`` is not used
+    here: importing it loads the HTTP client stack the broker process stays free of (R25OPS-FU-1)."""
     import requests
+    import urllib3
 
     link: BaseException | None = exc
     while link is not None:
         if isinstance(link, requests.exceptions.SSLError):
             return False
+        # requests passes urllib3's error as the argument of these two and sets no cause.
+        failed = link.args[0] if link.args else None
+        if isinstance(link, requests.exceptions.ProxyError):
+            refused = getattr(failed, "reason", None)
+            return not isinstance(getattr(refused, "original_error", None), urllib3.exceptions.SSLError)
+        if isinstance(link, requests.exceptions.ChunkedEncodingError):
+            # The body stopped part-way, unless what did arrive is not chunked encoding.
+            return not isinstance(getattr(failed, "__cause__", None), urllib3.exceptions.InvalidChunkLength)
         if isinstance(link, (requests.exceptions.ConnectionError, requests.exceptions.Timeout)):
             return True
         link = link.__cause__
