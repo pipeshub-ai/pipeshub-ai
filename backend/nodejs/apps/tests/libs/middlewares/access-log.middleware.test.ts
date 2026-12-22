@@ -5,7 +5,7 @@ import express, { Request } from 'express'
 import http from 'node:http'
 import { EventEmitter } from 'node:events'
 import { AddressInfo } from 'node:net'
-import { accessLog, pathForLog, routeParams } from '../../../src/libs/middlewares/access-log.middleware'
+import { accessLog, matchedBaseUrl, pathForLog, routeParams } from '../../../src/libs/middlewares/access-log.middleware'
 import { ErrorMiddleware } from '../../../src/libs/middlewares/error.middleware'
 import { requestContextMiddleware } from '../../../src/libs/middlewares/request.context'
 import { Logger } from '../../../src/libs/services/logger.service'
@@ -313,6 +313,56 @@ describe('accessLog: one http.request.end line per request', () => {
     })
     res.emit('close')
     expect(records[0]).to.include({ request_id: 'req-outside', org_id: ORG, status: 204, client_ip: '10.0.0.1', route: 'unmatched' })
+  })
+})
+
+describe('matchedBaseUrl: the mount of the matched route', () => {
+  type Mounts = { express: string | undefined; matched: string | undefined }
+
+  /** What the request says once it is over: Express's own `baseUrl`, and the recorded mount. */
+  const mountsAfter = async (tracked: boolean, path: string): Promise<Mounts> => {
+    const app = express()
+    const over = new Promise<Mounts>((resolve) => {
+      app.use((req, res, next) => {
+        res.once('close', () => resolve({ express: req.baseUrl, matched: matchedBaseUrl(req) }))
+        next()
+      })
+    })
+    if (tracked) app.use(accessLog())
+    const router = express.Router()
+    router.get('/ok', (_req, res) => {
+      res.json({ ok: true })
+    })
+    router.get('/fail', (_req, _res, next) => next(new Error('down')))
+    app.use('/api/v1/things', router)
+    app.use((_err: unknown, _req: Request, res: express.Response, _next: express.NextFunction) => {
+      res.status(503).end()
+    })
+    const server = app.listen(0, '127.0.0.1')
+    await new Promise<void>((resolve) => server.once('listening', () => resolve()))
+    try {
+      const { port } = server.address() as AddressInfo
+      http.get({ host: '127.0.0.1', port, path, agent: false }, (res) => res.resume())
+      return await over
+    } finally {
+      server.close()
+    }
+  }
+
+  it('is still the mount after next(err) has unwound req.baseUrl', async () => {
+    expect(await mountsAfter(true, '/api/v1/things/fail')).to.deep.equal({ express: '', matched: '/api/v1/things' })
+  })
+
+  it('is the mount of a request that was answered', async () => {
+    expect((await mountsAfter(true, '/api/v1/things/ok')).matched).to.equal('/api/v1/things')
+  })
+
+  it('falls back to req.baseUrl when no route matched or nothing recorded one', async () => {
+    for (const [tracked, path] of [[true, '/nowhere'], [false, '/api/v1/things/fail']] as const) {
+      const mounts = await mountsAfter(tracked, path)
+      expect(mounts.matched).to.equal(mounts.express)
+      expect(mounts.matched).to.be.oneOf(['', undefined])
+    }
   })
 })
 
