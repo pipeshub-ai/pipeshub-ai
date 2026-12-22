@@ -531,3 +531,25 @@ async def test_a_body_in_memory_is_cut_while_it_waits_for_its_end(serve, spool, 
     finally:
         release.set()
     assert spool_files(spool) == []
+
+
+async def test_a_body_in_memory_is_held_to_the_overall_limit_after_its_last_write(serve, spool, monkeypatch) -> None:  # noqa: F811
+    """The whole body already received, and its last write (where a spool that could not be opened falls back to
+    memory) ends past the overall limit: reading the end then never waits, so the check after the write cuts it."""
+    from app.utils import api_call
+    from app.utils.api_call import ApiCallTimedOut
+
+    monkeypatch.setattr(api_call, "_CALL_TOTAL_S", 0.3)
+    write = sp.BodySink.write
+
+    async def slow_write(self: sp.BodySink, chunk: bytes) -> None:
+        await asyncio.sleep(0.6)  # past the overall limit before the write returns
+        await write(self, chunk)
+
+    monkeypatch.setattr(sp.BodySink, "write", slow_write)
+    serve.add("/small", body_handler(10 * 1024))
+    base = await serve.up()
+    with pytest.raises(ApiCallTimedOut) as raised:
+        await make_api_call(f"{base}/small", "t", spool_body=True)
+    assert raised.value.retryable is False
+    assert spool_files(spool) == []

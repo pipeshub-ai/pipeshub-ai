@@ -135,6 +135,10 @@ async def _read_spooled(
             if in_memory and asyncio.get_running_loop().time() > deadline:  # type: ignore[operator]
                 raise TimeoutError
             await sink.write(chunk)
+            # And after it, while the body is still in memory: a spool that could not be opened falls back to memory
+            # inside the write, and an end already received is read next without a wait the limit could cut.
+            if deadline is not None and sink.handle is None and asyncio.get_running_loop().time() > deadline:
+                raise TimeoutError
         if declared is not None and total != declared:
             raise aiohttp.ClientPayloadError(f"The body ended after {total} of {declared} bytes")
         if digest is not None:
@@ -360,7 +364,8 @@ async def _call_once(
         # Re-raise unwrapped; the generic handler below would hide status_code or the size refusal.
         raise
     except TimeoutError as e:
-        # aiohttp's connect and read limits (ServerTimeoutError, ConnectionTimeoutError) and the overall limit.
+        # aiohttp's connect and read limits (ServerTimeoutError, ConnectionTimeoutError) and the overall limit. A call
+        # made to the spool is not retried here wherever its body was held: its caller hands the record back instead.
         raise ApiCallTimedOut(f"API call to {route} timed out: {type(e).__name__}", retryable=not spool_body) from e
     except Exception as e:
         raise ApiCallError(f"Failed to make API call to {route}: {e}") from e
