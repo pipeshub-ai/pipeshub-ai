@@ -175,7 +175,7 @@ end
 return {kind, removed, more}
 """
 # Streams the Node services produce that have no entry in the Python ``Topic`` enum.
-_NODE_ONLY_TOPICS = ("token-events", "mail-events")
+_NODE_ONLY_TOPICS = ("token-events", "mail-events", "conversation-changes")
 # Capped on write by its producer and never consumed.
 _UNTRIMMED_TOPICS = ("health-check",)
 

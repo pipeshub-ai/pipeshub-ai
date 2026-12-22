@@ -121,6 +121,8 @@ jobs:
           # that stops partway never leaves that branch reset without the file. A branch left by an earlier run is replaced,
           # so the pull request holds one fresh commit.
           tmp="${branch}-run-${GITHUB_RUN_ID}"
+          # A re-run keeps the run id: an earlier attempt's branch goes first.
+          gh api -X DELETE "repos/$repo/git/refs/heads/$tmp" >/dev/null 2>&1 || true
           gh api "repos/$repo/git/refs" -f ref="refs/heads/$tmp" -f sha="$BASE_SHA" >/dev/null
           blob="$(gh api "repos/$repo/contents/$path?ref=$tmp" --jq .sha)"
           commit="$(gh api -X PUT "repos/$repo/contents/$path" -f branch="$tmp" -f sha="$blob" \
