@@ -135,6 +135,8 @@ CHECKS: dict[str, tuple[str, ...]] = {
         "deployment/neo4j/**",
         "deployment/docker-compose/neo4j/**",
         "deployment/helm/pipeshub-ai/files/neo4j-memory-entrypoint.sh",
+        # test_pipe_readers_under_pipefail.py reads every deployment shell script.
+        "deployment/**/*.sh",
         ".github/workflows/unit-test.yml",
     ),
     # main.yml
