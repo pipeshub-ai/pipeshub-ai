@@ -9,7 +9,11 @@ from fastapi import HTTPException
 
 from app.config.constants.arangodb import Connectors, OriginTypes
 from app.config.constants.http_status_code import HttpStatusCode
-from app.connectors.api.router import stream_record, stream_record_internal
+from app.connectors.api.router import (
+    _authorize_record_read,
+    stream_record,
+    stream_record_internal,
+)
 from app.models.entities import (
     ArtifactRecord,
     ArtifactType,
@@ -123,5 +127,8 @@ async def test_user_stream_non_artifact_skips_display_policy():
 
 def test_internal_stream_source_does_not_apply_display_policy():
     """STAGING artifacts remain readable on the agent-internal path."""
-    assert "ArtifactDisplayPolicy" in inspect.getsource(stream_record)
+    # The user-facing gate is shared by the stream and the download link.
+    assert "_authorize_record_read(" in inspect.getsource(stream_record)
+    assert "ArtifactDisplayPolicy" in inspect.getsource(_authorize_record_read)
     assert "ArtifactDisplayPolicy" not in inspect.getsource(stream_record_internal)
+    assert "_authorize_record_read(" not in inspect.getsource(stream_record_internal)

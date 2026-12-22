@@ -335,48 +335,55 @@ describe('Legacy routes, health probe and stored config: one line per failure', 
 
   describe('stored configuration', () => {
     const DECRYPTED_MARKER = 'xYz-unique'
-    let kv: { get: sinon.SinonStub; set: sinon.SinonStub }
+    let kv: { get: sinon.SinonStub; set: sinon.SinonStub; compareAndSet: sinon.SinonStub }
     let service: any
 
     beforeEach(() => {
-      kv = { get: sinon.stub(), set: sinon.stub().resolves() }
+      kv = { get: sinon.stub(), set: sinon.stub().resolves(), compareAndSet: sinon.stub().resolves(true) }
       service = Object.create(ConfigService.prototype)
       service.keyValueStoreService = kv
       service.encryptionService = { encrypt: (t: string) => t, decrypt: sinon.stub() }
     })
 
-    it('a value that cannot be decrypted falls back to the environment with one WARN naming the path', async () => {
+    const failureOf = async (run: () => Promise<unknown>): Promise<any> => {
+      try {
+        await inRequestContext(requestId, run)
+      } catch (error) {
+        return error
+      }
+      return undefined
+    }
+
+    it('a value that cannot be decrypted raises and is never replaced by the environment', async () => {
       kv.get.resolves('stored')
       service.encryptionService.decrypt.throws(new Error('Unsupported state or unable to authenticate data'))
 
-      expect(await inRequestContext(requestId, () => service.getEncryptedConfig('/services/kafka', { brokers: ['env'] }))).to.deep.equal({
-        brokers: ['env'],
-      })
+      const error = await failureOf(() => service.getEncryptedConfig('/services/kafka', { brokers: ['env'] }))
 
-      expect(mine().map((r) => [level(r), r.message, r.metadata?.path])).to.deep.equal([
-        ['warn', 'Stored config unreadable; using the environment defaults', '/services/kafka'],
-      ])
+      expect(error).to.be.instanceOf(Error)
+      expect(kv.set.called).to.equal(false)
+      expect(byMessage('Stored config unreadable; using the environment defaults')).to.have.length(0)
     })
 
-    it('a decrypted value that is not JSON is never quoted (JSON.parse quotes it in its message)', async () => {
+    it('a decrypted value that is not JSON is CONFIG_UNREADABLE and is never quoted (JSON.parse quotes it in its message)', async () => {
       kv.get.resolves('stored')
       service.encryptionService.decrypt.returns(`{"uri":${DECRYPTED_MARKER}-42}`)
 
-      await inRequestContext(requestId, () => service.getEncryptedConfig('/services/kafka', {}))
+      const error = await failureOf(() => service.getEncryptedConfig('/services/kafka', {}))
 
-      expect(byMessage('Stored config unreadable; using the environment defaults')).to.have.length(1)
+      expect(error?.code).to.equal('CONFIG_UNREADABLE')
+      expect(String(error?.message)).to.not.include(DECRYPTED_MARKER)
+      expect(kv.set.called).to.equal(false)
       expect(JSON.stringify(records)).to.not.include(DECRYPTED_MARKER)
     })
 
-    it('an unreadable deployment record is rewritten with one WARN, without quoting it', async () => {
+    it('an unreadable deployment record raises, is not rewritten, and is not quoted', async () => {
       kv.get.resolves(`{"dataStoreType":${DECRYPTED_MARKER}}`)
 
-      const config = await inRequestContext(requestId, () => service.getDeploymentConfig())
+      const error = await failureOf(() => service.getDeploymentConfig())
 
-      expect(Object.keys(config).sort()).to.deep.equal(['kvStoreType', 'messageBrokerType'])
-      expect(mine().map((r) => [level(r), r.message])).to.deep.equal([
-        ['warn', 'Deployment config unreadable; rewriting it with the Node-owned keys only'],
-      ])
+      expect(error?.code).to.equal('CONFIG_UNREADABLE')
+      expect(kv.set.called || kv.compareAndSet.called).to.equal(false)
       expect(JSON.stringify(records)).to.not.include(DECRYPTED_MARKER)
     })
   })

@@ -83,6 +83,7 @@ from app.agents.agent_loop.converters import (
 from app.agents.agent_loop.image_guard import cap_images
 from app.agents.agent_loop.langchain_output_limit import limited, output_limit_field
 from app.agents.agent_loop.prompt_cache import NoCacheStrategy, cache_target
+from app.utils.embedding_retry import is_quota_exhausted
 from app.utils.is_truncated import is_truncated
 from app.utils.llm_api_mode_store import (
     REASONING_MANDATORY_FALLBACK_EFFORT,
@@ -620,7 +621,8 @@ class LangChainTransport(LLMTransport):
         # Below 400 (or no status) the HTTP exchange itself succeeded or never happened, so the error came from the
         # network or from inside the stream, and its type says whether it is transient.
         http_failed = bool(status_code) and status_code >= 400
-        retryable = is_retryable(
+        # A used-up balance answers 429, which is otherwise retried: it comes back the same however long the wait.
+        retryable = not is_quota_exhausted(exc) and is_retryable(
             status_code if http_failed else None,
             network=_is_network_error(exc) or _is_transient_provider_error(exc),
         )

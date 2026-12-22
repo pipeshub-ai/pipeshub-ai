@@ -39,6 +39,7 @@ from app.services.messaging.record_titles import (
     build_record_title_message,
     clean_record_title,
 )
+from app.utils.error_class import log_failure
 
 if TYPE_CHECKING:
     from collections.abc import Awaitable, Callable, Coroutine
@@ -199,8 +200,8 @@ class RecordTitleWriter:
                     await self.flush()
             except asyncio.CancelledError:
                 raise
-            except Exception:
-                self.logger.error("Record title flush failed", exc_info=True)
+            except Exception as e:
+                log_failure(self.logger, "record_title.flush_failed", e, include_error_text=False)
 
     # ------------------------------------------------------------------
     # Writing
