@@ -233,11 +233,16 @@ class RealMapTest(unittest.TestCase):
         sel = at.select(["backend/nodejs/apps/src/modules/agent-harness/composition.ts"], [], [])
         self.assertEqual(sel.reasons, ["shared: backend/nodejs/apps/src/modules/agent-harness/composition.ts"])
 
-    def test_the_harness_test_package_marker_selects_every_harness_unit_test_of_the_real_map(self):
-        sel = at.select(["backend/python/tests/unit/harness/__init__.py"], at.load_components()["components"], at.walk())
+    def test_a_claimed_test_conftest_of_the_real_map_selects_every_test_beneath_it(self):
+        # Not a fail-safe path, so this is the folder rule at work on the real map, not "run everything".
+        folder = PY + "tests/harness_replay/"
+        files = at.walk()
+        sel = at.select([folder + "conftest.py"], at.load_components()["components"], files)
         self.assertFalse(sel.everything, sel.reasons)
-        self.assertIn("tests/unit/harness/test_node_workspace_contract.py", sel.python)
-        self.assertNotIn("tests/unit/harness/__init__.py", sel.python)
+        beneath = {t[len(PY):] for t in files if t.startswith(folder) and at._looks_like_test(t)}
+        self.assertTrue(beneath)
+        self.assertLessEqual(beneath, set(sel.python))
+        self.assertNotIn("tests/harness_replay/conftest.py", sel.python)
 
     def test_a_worker_change_selects_the_worker_suites_of_the_real_map(self):
         comps = at.load_components()["components"]
