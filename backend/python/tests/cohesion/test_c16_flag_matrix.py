@@ -422,7 +422,10 @@ def test_cpd10_45_the_policy_store_mode_lists_its_python_reader() -> None:
 
 
 def test_fm2_every_listed_env_setting_is_read_somewhere() -> None:
-    node_text = "\n".join(p.read_text(encoding="utf-8") for p in (NODE_SRC / "modules" / "agent-harness").rglob("*.ts"))
+    # The Node trees the Node half scans as matrix readers (c16-flag-matrix.test.ts MATRIX_SRCS).
+    node_roots = ("modules/agent-harness", "modules/control-plane", "libs/repositories/agent-harness",
+                  "libs/repositories/control-plane")
+    node_text = "\n".join(p.read_text(encoding="utf-8") for root in node_roots for p in (NODE_SRC / root).rglob("*.ts"))
     read = set().union(*python_reads().values(), *wide_reads().values()) | shell_names()
     stale = {name for name in setting_names("env") if name not in read and name not in node_text}
     assert stale == set()

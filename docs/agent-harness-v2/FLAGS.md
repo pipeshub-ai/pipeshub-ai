@@ -765,6 +765,7 @@ so C-16 can tell "not a flag" from "forgotten".
 | `SANDBOX_BROKER_COMPONENT_KEY` | env | key material: the sandbox broker's own key, held by Node and the broker (ADR-KEY-02); install.sh generates it |
 | `EGRESS_PROXY_COMPONENT_KEY_PREVIOUS` | env | key material: the egress proxy's key before a rotation, held by Node alone and only while the key is rotated (ADR-KEY-02) |
 | `SANDBOX_BROKER_COMPONENT_KEY_PREVIOUS` | env | key material: the sandbox broker's key before a rotation, held by Node alone and only while the key is rotated (ADR-KEY-02) |
+| `READ_ONLY_SOURCES` | env | policy: the Box and SharePoint toolsets and catalog items are not offered while on (any value but 0/false/no/off; default on). Read by Python (app/agents/read_only_sources.py) and by the Node release catalog, which parses it the same way |
 
 ## Deep-run defaults (WP-62, not flags)
 
