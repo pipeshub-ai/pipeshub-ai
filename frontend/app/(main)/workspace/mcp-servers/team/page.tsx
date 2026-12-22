@@ -58,7 +58,12 @@ function TeamMcpServersPageContent() {
   const openSettings = searchParams.get('tab') === 'settings';
   const openedSettingsFor = useRef<string | null>(null);
   useEffect(() => {
-    if (!openSettings || !selectedServer || openedSettingsFor.current === selectedServer._id) return;
+    // Cleared once the link is left, so following it again reopens them; kept while it stays, so a save does not.
+    if (!openSettings) {
+      openedSettingsFor.current = null;
+      return;
+    }
+    if (!selectedServer || openedSettingsFor.current === selectedServer._id) return;
     if (isMcpInstanceReadOnly(selectedServer)) return;
     openedSettingsFor.current = selectedServer._id;
     store.openEditInstance(selectedServer);

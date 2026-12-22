@@ -1,4 +1,5 @@
 import { apiClient } from '@/lib/api';
+import { i18n } from '@/lib/i18n';
 import {
   refreshSwrKey,
   revalidateSwrNamespace,
@@ -299,7 +300,7 @@ export function buildAgentChatUnusableMcpServers(agent: AgentDetail | null | und
     .filter((server) => server.usableByViewer === false && typeof server.instanceId === 'string')
     .map((server) => ({
       instanceId: server.instanceId,
-      label: (server.displayName || server.name || 'MCP Server').trim(),
+      label: (server.displayName || server.name || i18n.t('agentBuilder.mcpServerDefaultName')).trim(),
       ...(server.unusableReason ? { reason: server.unusableReason } : {}),
     }));
 }

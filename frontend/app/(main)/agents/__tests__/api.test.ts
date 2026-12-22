@@ -204,6 +204,13 @@ describe('buildAgentChatUnusableMcpServers', () => {
     expect(buildAgentChatUnusableMcpServers(null)).toEqual([]);
   });
 
+  it('names a server with no name by the translated default', () => {
+    const agent = {
+      mcpServers: [{ _key: 'x', instanceId: 'x', tools: [], usableByViewer: false }],
+    } as unknown as AgentDetail;
+    expect(buildAgentChatUnusableMcpServers(agent)).toEqual([{ instanceId: 'x', label: 'MCP server' }]);
+  });
+
   it('lists nothing when every server is usable', () => {
     expect(buildAgentChatUnusableMcpServers({ mcpServers: [] } as unknown as AgentDetail)).toEqual([]);
   });
