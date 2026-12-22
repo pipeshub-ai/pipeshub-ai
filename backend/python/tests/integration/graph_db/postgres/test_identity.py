@@ -16,7 +16,7 @@ from unittest.mock import AsyncMock, MagicMock
 
 import pytest
 
-from app.config.constants.arangodb import Connectors
+from app.config.constants.arangodb import Connectors, OriginTypes
 from app.connectors.core.base.connector.source_user_listing import Presence
 from app.connectors.core.base.data_processor.data_source_entities_processor import (
     DataSourceEntitiesProcessor,
@@ -24,7 +24,16 @@ from app.connectors.core.base.data_processor.data_source_entities_processor impo
 from app.connectors.core.base.data_store.graph_data_store import GraphDataStore
 from app.core import org_context
 from app.core.org_context import MissingOrgContext, OrgMismatch, SystemContextNotAllowed
-from app.models.entities import AppRole, AppUser, AppUserGroup
+from app.models.entities import (
+    AppRole,
+    AppUser,
+    AppUserGroup,
+    FileRecord,
+    RecordGroup,
+    RecordGroupType,
+    RecordType,
+)
+from app.models.permission import EntityType, Permission, PermissionType
 from tests.support.in_memory_config import InMemoryConfigService
 
 from .test_access import APP, World, rec
@@ -598,30 +607,40 @@ async def test_withdrawing_the_org_team_from_the_app_leaves_unlinked_users_nothi
 
 
 async def test_the_configuring_user_reads_through_the_source_account_only_while_it_is_linked(w: World) -> None:
-    """The user who configured a connector reads what its source account reads (``authenticatedAs``), and the link
-    passes the gate on its own: after the account is withdrawn with its grants, the ORG grant still reaches the
-    configuring user, who has no account of their own. Removing the link, as the Jira Cloud sync does once the account
-    is ineligible, leaves them nothing."""
+    """The user who configured a connector reads what its source account reads (``authenticatedAs``). The account's grant is
+    written by the processor, as a sync writes it: on the account's user, or on its SourceAccount with the source-account
+    writers on. Once the account is withdrawn with its grants, the link alone still passes the gate to the ORG grant, except
+    with the writers on, where a withdrawn account links nobody. Removing the link, as the Jira Cloud sync does once the
+    account is ineligible, leaves them nothing."""
     await w.nodes("organizations", {"_key": w.org})
     await member(w, "admin", userId="u-admin", email="admin@x.com", isActive=True)
     await member(w, "sa", userId="u-sa", email="sa@x.com", isActive=False)
-    await w.nodes("records", rec("own"), rec("public"))
-    await w.edge("permission", ("users", "sa"), ("records", "own"), type="USER", role="READER")
+    await w.nodes("records", rec("public"))
     await w.edge("permission", ("organizations", w.org), ("records", "public"), type="ORG", role="READER")
     processor = DataSourceEntitiesProcessor(logging.getLogger("t"), GraphDataStore(logging.getLogger("t"), w.p),
                                             InMemoryConfigService())      # empty: no one listed
     processor.org_id = w.org
     processor.messaging_producer = MagicMock(send_message=AsyncMock(return_value=True), send_messages=AsyncMock(return_value=[]))
     await processor.on_new_app_users([app_user("sa@x.com", "sa")])
-    assert await w.allowed("admin", "own", "public") == set()
+    space = RecordGroup(org_id=w.org, name="Project", external_group_id="project-1", connector_name=Connectors.JIRA, connector_id=APP,
+                        group_type=RecordGroupType.DRIVE, inherit_permissions=False)
+    await processor.on_new_record_groups([(space, [])])
+    own = FileRecord(id=str(uuid.uuid4()), org_id=w.org, record_name="own", record_type=RecordType.FILE,
+                     record_group_type=RecordGroupType.DRIVE.value, external_record_group_id="project-1", external_record_id="own-1",
+                     version=0, origin=OriginTypes.CONNECTOR.value, connector_name=Connectors.JIRA, connector_id=APP, is_file=True,
+                     extension="pdf", mime_type="application/pdf", inherit_permissions=False, rewrite_permissions=True)
+    await processor.on_new_records([(own, [Permission(email="sa@x.com", external_id="src-sa", type=PermissionType.READ,
+                                                      entity_type=EntityType.USER)])])
+    assert await w.allowed("admin", own.id, "public") == set()
 
     await processor.link_authenticator_to_source_user(APP, "u-admin", "sa@x.com", "src-sa", Connectors.JIRA, presence=Presence.UNKNOWN)
-    assert await w.allowed("admin", "own", "public") == {"own", "public"}
+    assert await w.allowed("admin", own.id, "public") == {own.id, "public"}
     assert await processor.get_linked_source_user_id(APP, "u-admin") == "src-sa"      # the account the link points at
     await processor.withdraw_app_user_access(APP, [app_user("sa@x.com", "sa")], drop_grants=True)
-    assert await w.allowed("admin", "own", "public") == {"public"}         # the link alone passes the gate
+    accounts_on = os.environ.get("PERM_SOURCE_ACCOUNTS") == "1"
+    assert await w.allowed("admin", own.id, "public") == (set() if accounts_on else {"public"})   # a withdrawn account links nobody
     await processor.unlink_authenticator(APP)
-    assert await w.allowed("admin", "own", "public") == set()
+    assert await w.allowed("admin", own.id, "public") == set()
 
 
 async def test_a_link_written_in_an_open_transaction_is_read_inside_it(w: World) -> None:

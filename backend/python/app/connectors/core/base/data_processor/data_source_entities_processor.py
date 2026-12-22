@@ -66,9 +66,11 @@ from app.connectors.core.base.data_processor.record_organizations import (
 from app.connectors.core.base.data_processor.record_people import link_record_people
 from app.connectors.core.base.data_processor.source_accounts import (
     ACCOUNTS,
+    AUTHENTICATOR,
     NOT_SOURCE_ACCOUNTS,
     SourceAccountGraph,
     SourceAccounts,
+    account_node_id,
     grant_fence,
     graph_mode_key,
 )
@@ -7133,26 +7135,46 @@ class DataSourceEntitiesProcessor:
         return authenticated_by, user or {}
 
     async def get_linked_source_user_id(self, connector_id: str, created_by: str | None) -> str | None:
-        """The source account id (``sourceUserId`` of its user-app relation) of the account this connector's
-        ``authenticatedAs`` link points at; None when there is no link or the account carries no id. A failed read
-        raises: a caller decides from it whether the credentials moved."""
+        """The source account id of the account this connector's authenticator link points at: the ``sourceUserId`` of
+        the SourceAccount node when the link is to one (source accounts on), else of the linked user's user-app relation.
+        None when there is no link, the account carries no id, or the node is not this org's account of this connector.
+        A failed read raises: a caller decides from it whether the credentials moved."""
         async with self.data_store_provider.transaction() as tx_store:
-            _, authenticator = await self._authenticator(tx_store, connector_id, created_by)
+            _, authenticator = await self._authenticator(tx_store, connector_id, created_by, org_id=self.org_id)
             key = authenticator.get("_key") or authenticator.get("id")
             if not key:
                 return None
+            # The authenticator link only: with source accounts on, the user may also hold directory links to accounts
+            # that carry their address (``via: directory``).
             links = [e for e in await tx_store.get_edges_from_node(
                 f"{CollectionNames.USERS.value}/{key}", CollectionNames.AUTHENTICATED_AS.value, raise_on_error=True,
-            ) if e.get("connectorId") == connector_id]
+            ) if e.get("connectorId") == connector_id and (e.get("via") or AUTHENTICATOR) == AUTHENTICATOR]
             if not links:
                 return None
-            target = str(links[0].get("_to") or "").split("/", 1)[-1]
-            relation = await tx_store.get_edge(
-                target, CollectionNames.USERS.value, connector_id, CollectionNames.APPS.value,
-                CollectionNames.USER_APP_RELATION.value, raise_on_error=True,
-            ) if target else None
-        source_user_id = (relation or {}).get("sourceUserId")
+            collection, slash, target = str(links[0].get("_to") or "").partition("/")
+            if not slash:
+                collection, target = CollectionNames.USERS.value, collection
+            if collection == ACCOUNTS:
+                source_user_id = await self._linked_account_source_id(tx_store, connector_id, target)
+            else:
+                relation = await tx_store.get_edge(
+                    target, CollectionNames.USERS.value, connector_id, CollectionNames.APPS.value,
+                    CollectionNames.USER_APP_RELATION.value, raise_on_error=True,
+                ) if target else None
+                source_user_id = (relation or {}).get("sourceUserId")
         return str(source_user_id) if source_user_id not in (None, "") else None
+
+    async def _linked_account_source_id(self, tx_store: "TransactionStore", connector_id: str, node: str) -> str | None:
+        """The ``sourceUserId`` of SourceAccount ``node``, only when it is this org's account of ``connector_id``: its
+        connector matches and its key is the one this org and connector derive for that id (``account_node_id``)."""
+        if not node or not self.org_id:
+            return None
+        for account in await SourceAccountGraph.stored(tx_store, [node]):
+            sid = account.get("sourceUserId")
+            if ((account.get("_key") or account.get("id")) == node and account.get("connectorId") == connector_id and sid
+                    and account_node_id(self.org_id, connector_id, str(sid)) == node):
+                return str(sid)
+        return None
 
     async def get_app_authenticator_user(self, connector_id: str, created_by: str | None) -> dict:
         """The user document of whoever authenticated this connector; empty when there is none."""
