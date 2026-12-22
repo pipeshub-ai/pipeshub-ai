@@ -53,6 +53,7 @@ function renderList() {
 
 beforeEach(() => {
   get.mockReset();
+  useSetupRequiredStore.setState({ panel: null });
   push.mockReset();
   who.isAdmin = true;
   window.localStorage.clear();
@@ -132,7 +133,7 @@ describe('SetupList', () => {
     serve({ llm: [{}] });
     renderList();
     fireEvent.click(await screen.findByRole('button', { name: 'Let’s start' }));
-    expect(useSetupRequiredStore.getState().panel).toBeTruthy();
+    expect(useSetupRequiredStore.getState().panel).toBe('embedding');
   });
 });
 
