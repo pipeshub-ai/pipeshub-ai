@@ -998,7 +998,8 @@ which every Postgres graph provider runs through) write one record per call that
   context carries a caller. The per-statement graph metrics use the same name, so a
   wait for the app lock has no name of its own: it shows in the server time of the method that took it. In a Postgres provider
   transaction the statement runs in another task, so `_Txn.run` finds the caller while its stack is live and hands it over; the
-  unit's own `begin` and `prologue` there have `caller=unknown`.
+  unit's own `begin` and `prologue` there have `caller=unknown`. The first run of a Knowledge Hub listing statement on Neo4j is
+  a task too, and `_kh_run` hands its caller over the same way.
 
 ## Search access reads (Python)
 

@@ -128,7 +128,8 @@ def _statement_fields(text: object, parameters: object, facts: Mapping[str, obje
 
 
 CALLER_FRAME: ContextVar[FrameType | None] = ContextVar("db_query_caller_frame", default=None)
-"""The caller of a call that runs in another task (a Postgres provider transaction): found while that caller's stack was live."""
+"""The caller of a call that runs in another task (a Postgres provider transaction, the first run of a Knowledge Hub listing
+statement on Neo4j): found while that caller's stack was live."""
 
 EXPECTED_CODES: ContextVar[frozenset[str | int]] = ContextVar("db_query_expected_codes", default=frozenset())
 """Driver codes the caller expects as an ordinary answer (an insert that finds the row already there)."""
