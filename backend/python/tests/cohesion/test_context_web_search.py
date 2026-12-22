@@ -15,6 +15,7 @@ import pytest
 from app.web.chain import Cooldowns
 from app.web.container import search_providers
 from app.web.deadline import Deadline
+from app.web.health import check_provider
 from app.web.errors import NotConfigured, TimedOut, UpstreamError, WebError
 from app.web.models import CallerContext
 from app.web.ports import AccessDecision
@@ -170,3 +171,11 @@ async def test_rotated_configuration_uses_new_key(recipient):
         assert first.cooldown_key != second.cooldown_key
         await second.search("public example", Deadline.after(2))
     assert recipient["received"][0][1] == "Bearer synthetic-rotated-key"
+
+
+async def test_admin_health_check_uses_registered_provider(recipient, monkeypatch):
+    async with httpx.AsyncClient(transport=LoopbackTransport(recipient["port"])) as http:
+        monkeypatch.setattr("app.web.health.shared_http_client", lambda: http)
+        await check_provider("context", {"apiKey": KEY}, Deadline.after(2))
+    assert recipient["received"][0][1] == f"Bearer {KEY}"
+    assert recipient["received"][0][2]["query"] == "health check test"
