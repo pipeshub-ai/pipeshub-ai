@@ -3,6 +3,7 @@ import 'reflect-metadata';
 import '../../../../src/config';
 import { expect } from 'chai';
 import sinon from 'sinon';
+import type { NextFunction } from 'express';
 import { AIServiceCommand } from '../../../../src/libs/commands/ai_service/ai.service.command';
 import {
   resetNotifier,
@@ -82,7 +83,7 @@ describe('notices for people reached through a team, and for another person’s 
         }),
         req({ params: { tokenId: 't1' } }),
         res as any,
-        sinon.stub(),
+        sinon.stub() as unknown as NextFunction,
       );
 
     await run();

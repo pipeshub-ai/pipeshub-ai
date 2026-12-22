@@ -3,6 +3,7 @@ import 'reflect-metadata';
 import '../../../../src/config';
 import { expect } from 'chai';
 import sinon from 'sinon';
+import type { NextFunction } from 'express';
 import { getCredentialRepository } from '../../../../src/libs/repositories/credential';
 import { getGroupRepository } from '../../../../src/libs/repositories/group';
 import {
@@ -126,7 +127,7 @@ describe('handlers that trigger a notification', () => {
         { patService: { revokeToken: revoke } } as any,
         req({ params: { tokenId: GROUP }, body: {} }),
         { json: sinon.stub() } as any,
-        sinon.stub(),
+        sinon.stub() as unknown as NextFunction,
       );
 
     await run();
