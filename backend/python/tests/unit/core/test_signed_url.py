@@ -361,6 +361,9 @@ class TestSignedUrlHandler:
         with pytest.raises(HTTPException) as exc_info:
             handler.validate_token(token)
         assert exc_info.value.status_code == 401
+        # An expired link is the caller's to renew: logged, but never an alert.
+        handler.logger.error.assert_not_called()
+        handler.logger.warning.assert_called_once()
 
     def test_validate_token_wrong_key(self):
         handler = self._make_handler(private_key="correct-key")
@@ -392,7 +395,7 @@ class TestSignedUrlHandler:
         handler.validate_token(token)
         logged = " ".join(
             str(arg)
-            for method in (handler.logger.debug, handler.logger.info, handler.logger.error)
+            for method in (handler.logger.debug, handler.logger.info, handler.logger.warning, handler.logger.error)
             for call in method.call_args_list
             for arg in call.args
         )

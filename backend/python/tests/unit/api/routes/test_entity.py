@@ -1490,9 +1490,10 @@ class TestUpdateTeamIsAllOrNothing:
         _bump.assert_not_awaited()
         logger = _logger(req)
         assert _transaction_errors(logger) == []
-        # PEOPLE_GONE keeps main's one lookup line; no other refusal logs at ERROR.
+        # A refusal is the caller's to fix, so nothing reaches ERROR; gone members are named once at WARNING.
+        assert logger.error.call_args_list == []
         expected = ["Team member lookup failed: %s"] if detail == PEOPLE_GONE else []
-        assert [c.args[0] for c in logger.error.call_args_list] == expected
+        assert [c.args[0] for c in logger.warning.call_args_list if c.args[0].startswith("Team member")] == expected
 
     @pytest.mark.asyncio
     @pytest.mark.parametrize(("fail", "detail"), [
