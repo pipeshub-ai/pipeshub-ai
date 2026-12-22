@@ -64,7 +64,11 @@ class ConfigCatalogStore:
         for key, page in zip(wanted, pages):
             if key in stored and await self._config.get_config(key, use_cache=False, raise_on_error=True) == page:
                 continue
-            if not await self._config.set_config(key, page):
+            try:
+                saved = await self._config.update_config(key, lambda _current, page=page: page)
+            except ConnectionError as e:  # the store refused the write, as a False from it did
+                raise StoreWriteFailed(f"catalog scope {scope} of org {org_id} was not saved") from e
+            if not saved:
                 raise StoreWriteFailed(f"catalog scope {scope} of org {org_id} was not saved")
         for key in sorted(stored - set(wanted)):
             if not await delete_config_confirmed(self._config, key):
@@ -88,7 +92,11 @@ class ConfigCheckpointStore:
         return raw if isinstance(raw, dict) else {}
 
     async def save(self, org_id: str, connector_id: str, checkpoint: dict[str, Any]) -> None:
-        if not await self._config.set_config(self._key(org_id, connector_id), checkpoint):
+        try:
+            saved = await self._config.update_config(self._key(org_id, connector_id), lambda _current: checkpoint)
+        except ConnectionError as e:  # the store refused the write, as a False from it did
+            raise StoreWriteFailed(f"backfill checkpoint of connector {connector_id} was not saved") from e
+        if not saved:
             raise StoreWriteFailed(f"backfill checkpoint of connector {connector_id} was not saved")
 
 

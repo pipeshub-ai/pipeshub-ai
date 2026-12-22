@@ -1,3 +1,4 @@
+import { casViaSet, flagAbsent } from '../../helpers/mock-kv-store';
 import { expect } from 'chai';
 import sinon from 'sinon';
 import axios from 'axios';
@@ -38,7 +39,8 @@ const CONFIG = {
 function statefulKvStore(initial: string | null = JSON.stringify(CONFIG)) {
   let value = initial;
   return {
-    get: sinon.stub().callsFake(async () => value),
+    get: sinon.stub().callsFake(async (key: string) => flagAbsent(value)(key)),
+    compareAndSet: casViaSet(),
     set: sinon.stub().callsFake(async (_key: string, next: string) => {
       value = next;
     }),
@@ -322,7 +324,7 @@ describe('TelemetryService: usage telemetry v3', () => {
     expect(kv.set.callCount).to.equal(writes);
     // The push itself went through; the secret is stored once the store reads again.
     expect(collector.total('pipeshub.usage.sdk.requests', SDK)).to.equal(1);
-    kv.get.callsFake(async () => kv.current());
+    kv.get.callsFake(async (key: string) => flagAbsent(kv.current())(key));
     await svc.flush();
     expect(kv.set.callCount).to.equal(writes + 1);
     expect(decrypt(kv.current()!).installSecret).to.equal(
