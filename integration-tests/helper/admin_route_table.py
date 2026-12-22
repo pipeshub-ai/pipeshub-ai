@@ -201,6 +201,10 @@ NODE_ADMIN_ROUTES: tuple[AdminRoute, ...] = (
     AdminRoute("GET", "/api/v1/health/vector-db/memory"),
     # Same file (read-only: status of the health checks that are not critical)
     AdminRoute("GET", "/api/v1/health/services/extra"),
+    # Same file (read-only: whether a newer release is out)
+    AdminRoute("GET", "/api/v1/health/updates"),
+    # Same file. The admin's request names no offered release, so it is refused before anything is written.
+    AdminRoute("POST", "/api/v1/health/updates/upgrade", admin="invalid", member_body={"version": "0.0.0"}),
     # ee/modules/license/license-boot.ts (ORG_ADMIN scope, then userAdminCheck)
     AdminRoute("GET", "/api/v1/license"),
     # The admin's body is not a licence file, so the licence check refuses it (400) before anything is stored.

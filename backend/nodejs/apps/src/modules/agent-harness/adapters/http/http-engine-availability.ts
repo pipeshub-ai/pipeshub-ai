@@ -6,6 +6,7 @@ import {
   harnessLogMeta,
   type HarnessLogger,
 } from '../../application/harness-log';
+import { engineModes } from '../../domain/engine-isolation';
 
 /** How long one admission waits for the broker before it admits without the answer. */
 export const AVAILABILITY_TIMEOUT_MS = 2_000;
@@ -22,6 +23,8 @@ export const ENGINE_SANDBOX_MISSING = 'missing';
 export const ENGINE_IMAGES = 'engineImages';
 /** `BrokerHealth.detail` key, only while gVisor is offered: `on` or `off` (harness_core.sandbox.types `GVISOR_SYSCALL_FILTER`). */
 export const GVISOR_SYSCALL_FILTER = 'gvisorSyscallFilter';
+/** `BrokerHealth.detail` key, only while gVisor is offered and its release is recorded: `YYYYMMDD.N` (harness_core.sandbox.types `GVISOR_RELEASE`). */
+export const GVISOR_RELEASE = 'gvisorRelease';
 const IMAGE_ENTRY = /^([^=,\s]+)=(sha256:[0-9a-f]{64})$/;
 
 /** The broker's `engineImages` field: a malformed entry is dropped, never pinned (a bad pin fails the run). */
@@ -235,9 +238,13 @@ export class HttpEngineAvailability implements EngineAvailability {
       configured: true,
       unavailable: engineSet(fields[ENGINES_UNAVAILABLE]),
       untrusted: engineSet(fields[ENGINES_UNTRUSTED]),
+      // The runtimes engines may use: a gVisor whose release the floor refuses, or does not know, is not one of them.
       modes: Array.isArray(modes)
-        ? new Set(
-            modes.filter((mode): mode is string => typeof mode === 'string'),
+        ? engineModes(
+            new Set(
+              modes.filter((mode): mode is string => typeof mode === 'string'),
+            ),
+            fields[GVISOR_RELEASE],
           )
         : null,
       sandboxMissing: fields[ENGINE_SANDBOX] === ENGINE_SANDBOX_MISSING,

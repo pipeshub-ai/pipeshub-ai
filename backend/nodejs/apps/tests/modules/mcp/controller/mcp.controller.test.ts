@@ -4,9 +4,16 @@ import sinon from 'sinon'
 import { createMockRequest, createMockResponse, createMockNext, createAuthenticatedRequest } from '../../../helpers/mock-request'
 import { createMockAppConfig } from '../../../helpers/fixtures/config.fixture'
 import { Logger } from '../../../../src/libs/services/logger.service'
-import { eventBuffer } from '../../../../src/libs/services/telemetry/event-buffer'
+import { useTelemetryPlugin } from '../../../helpers/telemetry-plugin'
+import { eventBuffer } from '../../../../src/plugins/telemetry/event-buffer'
 import { requestContextMiddleware } from '../../../../src/libs/middlewares/request.context'
 import { isMcpRelay, MCP_RELAY_HEADER, relayKey } from '../../../../src/libs/middlewares/mcp-relay'
+import {
+  HEADER_CHANNEL,
+  currentChannel,
+  runWithRequestContext,
+} from '../../../../src/libs/context/request-context'
+import { classifyCaller } from '../../../../src/libs/utils/request-client.utils'
 import { makeOrgContext, runWithOrgContext } from '../../../../src/libs/context/orgContext'
 
 // The controller is imported AFTER mock-mcp-global.ts has patched require.cache
@@ -109,6 +116,8 @@ describe('MCP Controller — handleMCPRequest', () => {
   // Activation events
   // =========================================================================
   describe('activation events', () => {
+    useTelemetryPlugin()
+
     // `clientInfo` is what the server reports once it has accepted initialize.
     const arm = (clientInfo?: { name: string; version: string }) => {
       mcpServerExports.createMCPServer = sinon.stub().returns({
@@ -732,6 +741,50 @@ describe('MCP Controller — handleMCPRequest', () => {
       const key = relayKey(appConfig.scopedJwtSecret)
       expect(isMcpRelay(relayed as any, key)).to.be.true
       expect(isMcpRelay({ headers: { ...relayed.headers, authorization: 'Bearer other' } } as any, key)).to.be.false
+    })
+
+    it("sends the tools' API calls under this request's id, still classified as MCP", async () => {
+      let capturedOpts: any
+      mcpCoreExports.PipeshubCore = function (opts: any) { capturedOpts = opts }
+      mcpServerExports.createMCPServer = sinon.stub().callsFake((opts: any) => {
+        opts.getSDK()
+        return { server: { registerTool: () => undefined, connect: sinon.stub().resolves() } }
+      })
+      const req = createMockRequest({ headers: { authorization: 'Bearer tok-1' }, body: {} })
+
+      await runWithRequestContext({ rootId: 'web-outer', client: { channel: 'api' } }, () =>
+        handleMCPRequest(appConfig)(req, createMockResponse() as any, createMockNext()),
+      )
+
+      const outgoing = new Request('http://localhost:3000/api/v1/search', {
+        headers: { authorization: 'Bearer tok-1', 'x-request-id': 'mcp-u1-fresh' },
+      })
+      await runWithRequestContext({ rootId: 'web-outer', client: { channel: 'api' } }, async () => {
+        for (const hook of capturedOpts.httpClient.hooks) hook(outgoing)
+      })
+      expect(outgoing.headers.get('x-request-id')).to.equal('web-outer')
+      const headers = Object.fromEntries(outgoing.headers.entries())
+      expect(classifyCaller(headers).channel).to.equal('mcp')
+    })
+
+    it('logs a browser-sent /mcp request, and its tool calls, as channel mcp', async () => {
+      let capturedOpts: any
+      mcpCoreExports.PipeshubCore = function (opts: any) { capturedOpts = opts }
+      mcpServerExports.createMCPServer = sinon.stub().callsFake((opts: any) => {
+        opts.getSDK()
+        return { server: { registerTool: () => undefined, connect: sinon.stub().resolves() } }
+      })
+      const req = createMockRequest({ headers: { authorization: 'Bearer tok-1' }, body: {} })
+      const outgoing = new Request('http://localhost:3000/api/v1/search', {
+        headers: { authorization: 'Bearer tok-1' },
+      })
+
+      await runWithRequestContext({ rootId: 'web-outer', client: { channel: 'web' } }, async () => {
+        await handleMCPRequest(appConfig)(req, createMockResponse() as any, createMockNext())
+        expect(currentChannel()).to.equal('mcp')
+        for (const hook of capturedOpts.httpClient.hooks) hook(outgoing)
+      })
+      expect(outgoing.headers.get(HEADER_CHANNEL)).to.equal('mcp')
     })
 
     it('closes the server when the client hangs up, which aborts the running tool call', async () => {
@@ -1700,6 +1753,25 @@ describe('MCP Controller — handleMCPRequest', () => {
 
     afterEach(() => {
       oauthScopesExports.requiredOAuthScopes = origRequired
+    })
+
+    it('serves no tool the server extension point adds, while a tool it changes stays', async () => {
+      const edition = require('../../../../src/edition')
+      const stub = sinon.stub(edition, 'extendMcpServer').callsFake(async (server: any) => {
+        server._registeredTools.pipeshub_search.changed = true
+        server._registeredTools.added_tool = { remove: () => { removed.push('added_tool') } }
+      })
+      try {
+        await handleMCPRequest(appConfig)(
+          createMockRequest({ user: sessionUser, body: { jsonrpc: '2.0', id: 1, method: 'tools/list' } }),
+          policyRes(),
+          createMockNext(),
+        )
+        expect(stub.calledOnce).to.equal(true)
+        expect(removed).to.deep.equal(['added_tool'])
+      } finally {
+        stub.restore()
+      }
     })
 
     it('changes nothing with the defaults: same scopes, chat actions, no chat override, no tool removed', async () => {

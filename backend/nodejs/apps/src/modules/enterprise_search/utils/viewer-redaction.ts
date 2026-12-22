@@ -39,7 +39,7 @@ import { AIServiceCommand } from '../../../libs/commands/ai_service/ai.service.c
 import { Logger } from '../../../libs/services/logger.service';
 import { apiStoredRecords } from './internal-record-fields';
 import {
-  accessCheckBreaker,
+  accessCheckBreakers,
   CheckOutcome,
   timeoutOutcome,
 } from './access-check-breaker';
@@ -107,6 +107,22 @@ class AccessCheckDeadline extends Error {
   constructor() {
     super('the read ran past its deadline');
     this.name = 'AccessCheckDeadline';
+  }
+}
+
+/** The query service answered that the check is unavailable (503): it ran out of its own budget, or its graph failed. */
+class AccessCheckUnavailable extends Error {
+  constructor() {
+    super('record access returned 503');
+    this.name = 'AccessCheckUnavailable';
+  }
+}
+
+/** The query service refused this request (a 4xx): about this reader or request, not the service's health. */
+class AccessCheckRefused extends Error {
+  constructor(status: number) {
+    super(`record access returned ${String(status)}`);
+    this.name = 'AccessCheckRefused';
   }
 }
 
@@ -378,6 +394,9 @@ const askAccess = async (
           },
     timeoutMs: left,
   }).execute();
+  if (response.statusCode === 503) throw new AccessCheckUnavailable();
+  if (response.statusCode >= 400 && response.statusCode < 500)
+    throw new AccessCheckRefused(response.statusCode);
   if (response.statusCode !== 200) {
     throw new Error(`record access returned ${String(response.statusCode)}`);
   }
@@ -428,7 +447,7 @@ const askAccess = async (
  * time, asking only what `known` has not already settled (and adding the answer to
  * it), with the ids that are deleted said apart and how long the answers hold.
  * `timeoutMs` is one deadline for the whole read, never one per query. Fails closed:
- * an error, the deadline, or the breaker (`accessCheckBreaker`) leaves the new ones
+ * an error, the deadline, or the viewer's org's breaker (`accessCheckBreakers`) leaves the new ones
  * unknown, which nothing treats as readable.
  *
  * With `provenance`, this is a display pass, never a verdict: run only after the
@@ -562,8 +581,9 @@ const askReadable = async (
   );
   if (known.askNoOne === true || deadline <= Date.now()) return giveUp();
   const display = opts.provenance === true;
-  if (display && !accessCheckBreaker.isClosed()) return giveUp();
-  const ticket = display ? undefined : accessCheckBreaker.allow();
+  const breaker = accessCheckBreakers.for(viewer.orgId);
+  if (display && !breaker.isClosed()) return giveUp();
+  const ticket = display ? undefined : breaker.allow();
   if (!display && ticket === undefined) {
     logger.debug(
       'Viewer access check not asked while it keeps failing; redacting every source',
@@ -675,7 +695,11 @@ const askReadable = async (
     // A timeout is seen in the turn of the event loop its timer fired in: this is how late it fired.
     outcome = isTimeout(error)
       ? timeoutOutcome(leftAtSend, Date.now() - deadline)
-      : 'failed';
+      : error instanceof AccessCheckUnavailable
+        ? 'unavailable'
+        : error instanceof AccessCheckRefused
+          ? 'refused'
+          : 'failed';
     if (display) {
       logger.info('Viewer provenance read skipped', { outcome });
       return giveUp();
@@ -687,9 +711,7 @@ const askReadable = async (
     return giveUp();
   } finally {
     const change =
-      ticket === undefined
-        ? undefined
-        : accessCheckBreaker.record(ticket, outcome);
+      ticket === undefined ? undefined : breaker.record(ticket, outcome);
     if (change === 'opened') {
       logger.warn(
         'Viewer access check keeps failing; reads hide sourced answers without asking for 15 s',
@@ -1528,7 +1550,7 @@ export const withoutOthersSteps = (
 const TURN_READ_ROWS = 50;
 const TURN_READ_STEPS = 10;
 /** How long a read that names no deadline of its own waits for the turns it reads: as long as a read's access check. */
-const TURN_READ_TIMEOUT_MS = 2_500;
+const TURN_READ_TIMEOUT_MS = 5_500;
 
 /** Rows of a chat before a place in it, newest first. */
 export type RowsBefore = (

@@ -145,6 +145,7 @@ from app.agents.agent_loop.hooks.progressive_tools import (
     RECORD_QUERY_TOOL_NAME,
     progressive_tool_name,
 )
+from app.agents.agent_loop.hooks.provider_failures import provider_failures
 from app.agents.agent_loop.hooks.unnamed_sources import keep_unnamed_sources_out
 from app.agents.agent_loop.image_guard import with_image_cap
 from app.agents.agent_loop.knowledge_graph_policy import (
@@ -1342,6 +1343,11 @@ class PipesHubAgentFactory:
         )
         for layer in build_context_pipeline(profile):
             hooks.on(HookEvent.PRE_MODEL).use(layer)
+
+        # Registered first, so outside the retry: it counts a call only once every retry failed.
+        hooks.wrapper(HookEvent.PRE_MODEL_CALL).use(provider_failures(
+            getattr(context, "org_id", ""), getattr(context, "llm_provider", ""), getattr(context, "config_service", None),
+        ))
 
         # LLM transport retry (429/5xx/network) with SSE "retrying..." status
         # feedback — see retry_with_status.py's docstring for why this lives

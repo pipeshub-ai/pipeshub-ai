@@ -138,3 +138,32 @@ services:
         limits:
           memory: 512M
           pids: 4096
+
+  # The oldest Redis the product supports (6.2), for the tests in tests/integration/coordination that run Lua: the claim scripts
+  # read the server clock before a write, which 6.2 allows only with effects replication.
+  redis-coordination-floor-it:
+    <<: [*hardened, *read-only-root]
+    cap_add: [SETUID, SETGID]  # the 6.2 entrypoint drops to the redis user with gosu; only Redis 8's stops without SETPCAP
+    image: redis:6.2.24@sha256:25e5c748e65892d29c2682a0f42d3b12765f9406cbe8eabe7acdc569f4708542
+    ulimits:
+      nofile:
+        soft: 65536
+        hard: 65536
+    ports:
+      - "6402:6379"
+    command:
+      - redis-server
+      - --appendonly
+      - "no"
+      - --save
+      - ""
+    healthcheck:
+      test: ["CMD", "redis-cli", "ping"]
+      interval: 5s
+      timeout: 5s
+      retries: 20
+    deploy:
+      resources:
+        limits:
+          memory: 512M
+          pids: 4096

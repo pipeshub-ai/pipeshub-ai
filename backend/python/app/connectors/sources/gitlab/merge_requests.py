@@ -117,7 +117,13 @@ class MergeRequestsSync:
         )
         if not prs_res.success:
             self.logger.error("Error fetching merge requests for project %s: %s", project_id, prs_res.error)
-            c.note_failed_read(f"merge requests of project {project_id}", prs_res)
+            if getattr(prs_res, "status_code", None) == 403:
+                c.note_sync_problem(
+                    f"the connected account cannot read the merge requests of project {project_id} (it needs "
+                    "Reporter or higher, or the feature is private); its content is kept as last synced"
+                )
+            else:
+                c.note_failed_read(f"merge requests of project {project_id}", prs_res)
             return
 
         all_prs = prs_res.data or []

@@ -1,4 +1,4 @@
-{{- if eq .Values.messageBroker.type "kafka" }}
+{{- if eq (include "pipeshub-ai.brokerType" .) "kafka" }}
 apiVersion: v1
 kind: Service
 metadata:

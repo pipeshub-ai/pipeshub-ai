@@ -261,8 +261,8 @@ class TestResponses:
         response = await self._data_source(s3_client).list_buckets()
         assert not response.success
         assert response.error == (
-            "Cloudflare refused the secure connection, as it does for an account ID it does not know; "
-            "check the Account ID on the R2 overview page"
+            "TlsHandshakeRefused: Cloudflare refused the secure connection, "
+            "as it does for an account ID it does not know; check the Account ID on the R2 overview page"
         )
 
     async def test_another_secure_connection_failure_is_named_without_driver_text(self) -> None:
@@ -273,7 +273,7 @@ class TestResponses:
         )
         response = await self._data_source(s3_client).list_buckets()
         assert not response.success
-        assert response.error == "Could not open a secure connection to Cloudflare R2"
+        assert response.error == "TlsConnectionFailed: could not open a secure connection to Cloudflare R2"
 
     async def test_an_empty_answer_is_a_failure_that_does_not_name_another_product(self) -> None:
         s3_client = AsyncMock()

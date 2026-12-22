@@ -23,6 +23,7 @@ from langchain_core.documents import Document
 from langchain_core.embeddings import Embeddings
 from langchain_core.language_models.chat_models import BaseChatModel
 
+from app import platform_events
 from app.config.configuration_service import ConfigurationService
 from app.config.constants.ai_models import (
     LOCAL_QUERY_EMBEDDING_DEADLINE_SECONDS,
@@ -140,7 +141,6 @@ from app.services.llm_gateway.fleet_breaker import install_secret_bound
 from app.services.model_identity.call_context import narrow_workload
 from app.services.model_identity.workload import Workload
 from app.services.permissions import access_status
-from app.services.permissions.metrics import SERVING_DEGRADED
 from app.services.spend_guard.retry_policy import RetryKind
 from app.services.vector_db.code_scope import summary_only_for_code
 from app.services.vector_db.collection_registry import CollectionRegistry
@@ -150,6 +150,7 @@ from app.services.vector_db.const.const import (
     ROOT_RECORD_GROUP_IDS_FIELD,
 )
 from app.services.vector_db.embedder_fingerprint import EmbedderMismatchError
+from app.services.vector_db.filters import FilterTooLarge
 from app.services.vector_db.interface.vector_db import IVectorDBService
 from app.services.vector_db.models import (
     FusionMethod,
@@ -193,6 +194,7 @@ from app.utils.llm import (
     get_llm,
     require_embeddings_placement,
 )
+from app.utils.logging_fields import log_event
 from app.utils.query_instruction import instruct_query
 from app.utils.stage_timer import nested_spans, span, spanned
 from app.utils.user_lookup import get_caller_user
@@ -547,6 +549,10 @@ SEARCH_INDEX_UNREACHABLE_MESSAGE = (
     "We couldn't reach the search index just now, so no results are shown. "
     "Please try again in a minute."
 )
+# The store refused a filter listing more records than one search sends (``FilterTooLarge``); nothing was searched.
+FILTER_TOO_LARGE_MESSAGE = (
+    "This search covers too many records to filter at once. Narrow it: choose fewer sources or add a filter."
+)
 EMBEDDER_MISMATCH_MESSAGE = (
     "Search can't run because the knowledge base was indexed with a different embedding model than the one now "
     "configured. An admin can switch back to that model, or reindex."
@@ -792,6 +798,49 @@ def _naming_rate_limits() -> Iterator[None]:
         if EmbeddingGateway.retry_kind(exc) is not RetryKind.THROTTLE:
             raise
         raise QueryEmbeddingRateLimitedError from exc
+def _result_count(result: object) -> int:
+    """How many results a search returned: the list of a semantic search, the hits of every query of a lexical one."""
+    if isinstance(result, dict):
+        found = result.get("searchResults")
+        return len(found) if isinstance(found, list) else 0
+    hits = getattr(result, "hits", None)
+    return sum(len(query_hits) for query_hits in hits) if isinstance(hits, list) else 0
+
+
+def _announced(search_type: str) -> Callable[[Callable[..., Awaitable[Any]]], Callable[..., Awaitable[Any]]]:
+    """Announce each call of a ``RetrievalService`` search as ``retrieval.completed``: which kind of search, how many
+    queries and results, how long it took and how it ended (a semantic search answers a failure with a status
+    instead of raising). Never a query or a result."""
+
+    def decorate(search: Callable[..., Awaitable[Any]]) -> Callable[..., Awaitable[Any]]:
+        @functools.wraps(search)
+        async def announced(self: "RetrievalService", queries: list[str], user_id: str, org_id: str, *args: Any, **kwargs: Any) -> Any:  # noqa: ANN401 - the search's own signature
+            started = time.perf_counter()
+            result: Any = None
+            ok = False
+            try:
+                result = await search(self, queries, user_id, org_id, *args, **kwargs)
+                status = result.get("status_code") if isinstance(result, dict) else None
+                ok = not isinstance(status, int) or status < _FAILURE_STATUS
+                return result
+            finally:
+                if platform_events.has_listeners("retrieval.completed"):
+                    platform_events.emit(
+                        "retrieval.completed",
+                        org_id=org_id,
+                        search_type=search_type,
+                        query_count=len(queries),
+                        count=_result_count(result),
+                        duration_seconds=time.perf_counter() - started,
+                        outcome="success" if ok else "failure",
+                    )
+
+        return announced
+
+    return decorate
+
+
+_FAILURE_STATUS = 400
 
 
 
@@ -1251,6 +1300,8 @@ class RetrievalService:
             )
 
         published_via: dict[str, Publication] = {}
+        # An entity filter reads the map beyond the pinned ids (its "too broad" count), so it keeps the whole map.
+        pinned = virtual_record_ids_from_tool if entity_filters is None else None
         fallback_on = narrow_access_fallback_enabled()
         memo_key = narrow_access_memo.key(org_id, user_id, filters)
         # A search with people always takes the record-id path, so the route memo is neither read nor
@@ -1277,7 +1328,7 @@ class RetrievalService:
                     containers, accessible_virtual_id_to_record_id, user = (
                         await self._resolve_search_scope(
                             user_id, org_id, filters, time_range, prefer_record_ids=remembered,
-                            record_level=record_level,
+                            record_level=record_level, pinned_virtual_record_ids=pinned,
                         )
                     )
                 except PermissionVerificationUnavailableError as exc:
@@ -1292,7 +1343,7 @@ class RetrievalService:
                     containers, accessible_virtual_id_to_record_id, user = (
                         await self._resolve_search_scope(
                             user_id, org_id, filters, time_range,
-                            record_level=record_level,
+                            record_level=record_level, pinned_virtual_record_ids=pinned,
                         )
                     )
                 if remembered and containers is None and not accessible_virtual_id_to_record_id:
@@ -1309,7 +1360,7 @@ class RetrievalService:
                     containers, accessible_virtual_id_to_record_id, user = (
                         await self._resolve_search_scope(
                             user_id, org_id, filters, time_range,
-                            record_level=record_level,
+                            record_level=record_level, pinned_virtual_record_ids=pinned,
                         )
                     )
         except PermissionVerificationUnavailableError as exc:
@@ -1619,6 +1670,7 @@ class RetrievalService:
             kept |= passed
         return kept
 
+    @_announced("semantic")
     @search_trace.traced_call
     @_evidence_timed
     async def search_with_filters(
@@ -1960,6 +2012,12 @@ class RetrievalService:
                         replacement = None
                         plan.failed_collections, plan.collections_searched = kept_failed, kept_searched
                         plan.degraded, plan.degraded_reasons = kept_partial
+                        if isinstance(exc, FilterTooLarge):
+                            # The admitted hits stand (a 422 would throw them away), but this fill pass can never run for this
+                            # scope: the page may miss what the user reads, and says so.
+                            plan.degraded = True
+                            plan.degraded_reasons.add("filter_too_large")
+                            degraded_notice.note("filter_too_large")
                     if replacement is None:
                         search_results, accessible_virtual_id_to_record_id = adjudicated
                     elif replacement.empty_scope:
@@ -2099,14 +2157,15 @@ class RetrievalService:
             self.logger.debug(f"Search results count: {len(search_results) if search_results else 0}")
 
             self.logger.debug("Extracting virtualRecordIds from search results")
-            returned_virtual_record_ids = list({
+            # In ranking order (a set would follow the hash seed), as the map built from these ids is the response's.
+            returned_virtual_record_ids = list(dict.fromkeys(
                 result["metadata"]["virtualRecordId"]
                 for result in search_results
                 if result
                 and isinstance(result, dict)
                 and result.get("metadata")
                 and result["metadata"].get("virtualRecordId") is not None
-            })
+            ))
 
             self.logger.debug(f"Vector DB returned {len(returned_virtual_record_ids)} unique virtualRecordIds")
 
@@ -2175,7 +2234,8 @@ class RetrievalService:
                         **entry, "publicationId": publication.id, "publicationMode": publication.mode,
                     }
 
-            unique_record_ids = {r.get("_key") for r in virtual_to_record_map.values() if r}
+            # Id order: it fixes the order the records are fetched in, which must not depend on the process's hash seed (replicas differ).
+            unique_record_ids = sorted({r.get("_key") for r in virtual_to_record_map.values() if r}, key=str)
 
             if not unique_record_ids:
                 return empty(ACCESSIBLE_RECORDS_NOT_FOUND_MESSAGE, Status.ACCESSIBLE_RECORDS_NOT_FOUND)
@@ -2477,10 +2537,21 @@ class RetrievalService:
                     else:
                         final_search_results.append(result)
 
+            # Equal scores keep the search's order. A hit whose file or mail was fetched is appended after the others,
+            # and a section's passages are new objects, so each is placed by its own position in the search, or by
+            # the first hit on its record.
+            hit_rank = {id(hit): i for i, hit in enumerate(search_results)}
+            record_first_hit: dict[Any, int] = {}
+            for i, hit in enumerate(search_results):
+                if isinstance(hit, dict):
+                    record_first_hit.setdefault((hit.get("metadata") or {}).get("virtualRecordId"), i)
+            unranked = len(search_results)
             final_search_results = sorted(
                 final_search_results,
-                key=lambda x: x.get("score") or 0,
-                reverse=True,
+                key=lambda x: (
+                    -(x.get("score") or 0),
+                    hit_rank.get(id(x), record_first_hit.get((x.get("metadata") or {}).get("virtualRecordId"), unranked)),
+                ),
             )
             if record_rank:
                 # The varied first page, then the records it demoted; each
@@ -2541,6 +2612,11 @@ class RetrievalService:
                     org_id=org_id, viewer_user_key=user_key, logger=self.logger, trails=display_trails,
                     failed=display_failed,
                 )
+            # Records in the order of their best passage, then the rest by id: the same list on every replica for the same ranking.
+            first_seen: dict[Any, int] = {}
+            for result in search_results:
+                first_seen.setdefault((result.get("metadata") or {}).get("recordId"), len(first_seen))
+            records.sort(key=lambda rec: (first_seen.get(rec.get("_key"), len(first_seen)), str(rec.get("_key"))))
             if search_results or records:
                 response_data = {
                     "searchResults": search_results,
@@ -2582,6 +2658,9 @@ class RetrievalService:
             return self._create_empty_response(
                 _SEARCH_INDEX_FAILURE_MESSAGES[exc.kind], Status.SEARCH_INDEX_UNAVAILABLE,
             )
+        except FilterTooLarge as exc:
+            log_event(self.logger, "search.filter_too_large", level=logging.WARNING, store=exc.store, values=exc.count, cap=exc.cap)
+            return self._create_empty_response(FILTER_TOO_LARGE_MESSAGE, Status.INVALID_FILTER)
         except FilterFieldNotIndexed as exc:
             if "metadata_unitKind" not in exc.fields:      # any other missing field is the failure it always was
                 log_failure(self.logger, "search.failed", exc, include_error_text=False)
@@ -2901,6 +2980,7 @@ class RetrievalService:
         *,
         prefer_record_ids: bool = False,
         record_level: bool = False,
+        pinned_virtual_record_ids: list[str] | None = None,
     ) -> tuple["AccessibleContainers | None", dict[str, str], dict[str, Any] | None]:
         """Decide how this search's permission filter is built.
 
@@ -2909,13 +2989,24 @@ class RetrievalService:
         record-level predicate no container can express, or the graph declined
         (an unbacklogged connector, a filter too large). The two are never both
         authoritative.
+
+        ``pinned_virtual_record_ids``: the search reads only these, so the record-id path reads the map of these ids alone
+        (every later use of the map looks up only them). When none of them is accessible the whole map is read, so
+        "reaches nothing" and the route memo decide on what they always read.
         """
         excluded = await self._excluded_demo_apps(user_id, org_id)
 
         # Built on demand, never eagerly: an un-awaited coroutine is a
         # RuntimeWarning on every search, and the ON path does not want one.
-        def _legacy():
-            return self._get_accessible_virtual_ids_task(
+        async def _legacy() -> dict[str, str]:
+            if pinned_virtual_record_ids and not record_level:
+                found = await self._get_accessible_virtual_ids_task(
+                    user_id, org_id, filters, self.graph_provider, time_range=time_range,
+                    exclude_app_ids=excluded, virtual_record_ids=pinned_virtual_record_ids,
+                )
+                if found:
+                    return found
+            return await self._get_accessible_virtual_ids_task(
                 user_id, org_id, filters, self.graph_provider, time_range=time_range,
                 exclude_app_ids=excluded, copies=record_level,
             )
@@ -3493,6 +3584,7 @@ class RetrievalService:
             return None
         return sum(counts)
 
+    @_announced("lexical")
     @search_trace.traced_call
     async def search_lexical(
         self,
@@ -3829,10 +3921,12 @@ class RetrievalService:
         exclude_app_ids: frozenset[str] = frozenset(),
         *,
         copies: bool = False,
+        virtual_record_ids: list[str] | None = None,
     ) -> dict[str, str]:
         """
         Separate task for getting accessible virtualRecordId -> recordId mapping (optimized version).
         With ``copies`` (people), a ``_RecordCopies`` that keeps every enumerated record of each vrid.
+        With ``virtual_record_ids``, the map of those ids only (``get_accessible_virtual_record_ids``).
 
         Returns a dict mapping each accessible virtualRecordId to the specific recordId that the
         user has permission to access, preventing cross-connector leakage.
@@ -3850,6 +3944,7 @@ class RetrievalService:
             return await graph_provider.get_accessible_virtual_record_ids(
                 user_id=user_id, org_id=org_id, filters=filters, time_range=time_range,
                 raise_on_error=True, exclude_app_ids=exclude_app_ids,
+                **({} if virtual_record_ids is None else {"virtual_record_ids": virtual_record_ids}),
             )
         except PermissionVerificationUnavailableError:
             raise
@@ -4149,7 +4244,10 @@ class RetrievalService:
         if degraded and plan is not None:
             plan.degraded = True
             plan.degraded_reasons.update(degraded)
-            SERVING_DEGRADED.inc("scopes" if requests and requests[0].scope_filter is not None and _SHADOW_SCOPE_FILTER.get() is None else "legacy")
+            platform_events.emit(
+                "permission.serving.degraded",
+                plan="scopes" if requests and requests[0].scope_filter is not None and _SHADOW_SCOPE_FILTER.get() is None else "legacy",
+            )
         # Before the record cut, so the cut keeps the pinned hit.
         search_results = pin_exact_matches(queries, search_results)
         if record_cut is not None:
@@ -4270,7 +4368,8 @@ class RetrievalService:
         # the other collections' answer would leave its code units out silently, so the refusal reaches the caller. When every collection fails, the all-failed rule below decides which error is reported.
         if failures and len(failures) < len(collections):
             for failure in failures:
-                if _is_symbol_scope_not_ready(failure):
+                # A refused filter is not an outage either: the other collections' answer would leave its records out.
+                if _is_symbol_scope_not_ready(failure) or isinstance(failure, FilterTooLarge):
                     raise failure
         if failures and len(failures) == len(collections):
             # A store that timed out everywhere reads differently from a bug;

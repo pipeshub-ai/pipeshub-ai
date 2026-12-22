@@ -413,6 +413,7 @@ class ConfiguredModelAccess:
             pricing_model=model_name,
             secrets=SecretSet.of(api_key),
             admission_key=upstream_key(provider, _configuration(keyed)),
+            metering={"provider": provider, "model": model_name, "entry": public},
         )
         self._cache[key, model_name] = (digest, key_version, resolved)
         self._log.info(
