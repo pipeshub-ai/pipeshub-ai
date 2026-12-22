@@ -219,13 +219,16 @@ class TestFlattenedResultsIncompleteGraphRecords:
         assert [r["content"] for r in results] == ["kept", "also kept"]
         assert "r1.pdf" in vr_map["v1"]["context_metadata"]
 
-    async def test_unknown_connector_on_a_record_with_type_data_only_loses_its_header(self) -> None:
+    async def test_unknown_connector_on_a_record_with_type_data_keeps_its_header_and_gives_its_page(self) -> None:
+        # Read as the parsers read it (the knowledge base), but the name it held decides the link: none is kept.
         store = InMemoryBlobStore({"v1": blob("v1", [text(0, "kept")])})
         graph = InMemoryTypeDocs({"files": {"r1": {"isFile": True, "extension": "pdf"}}})
         vmap = {"v1": graph_record("r1", connectorName="NOT_A_CONNECTOR")}
         results, vr_map = await flatten(store, [hit("v1", 0)], vmap, graph=graph)
         assert [r["content"] for r in results] == ["kept"]
-        assert vr_map["v1"]["context_metadata"] == ""
+        header = vr_map["v1"]["context_metadata"]
+        assert "r1.pdf" in header and "Web URL: https://app.test/record/r1" in header
+        assert "drive.test" not in header
 
     async def test_unknown_record_type_only_loses_its_header(self) -> None:
         store = InMemoryBlobStore({"v1": blob("v1", [text(0, "kept")])})
