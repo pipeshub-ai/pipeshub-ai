@@ -7,7 +7,7 @@ from typing import TYPE_CHECKING
 from unittest.mock import AsyncMock, MagicMock, patch
 
 import pytest
-from neo4j.exceptions import ClientError, Neo4jError, ServiceUnavailable
+from neo4j.exceptions import ClientError, Neo4jError, NotALeader, ServiceUnavailable
 
 from app.exceptions.graph_db_exceptions import GraphMemoryLimitError
 from app.services.graph_db.neo4j import neo4j_client as nc
@@ -96,7 +96,10 @@ class TestExecuteQuery:
         logger, records = capture
         with pytest.raises(Neo4jError):
             await provider_upsert(_client(logger, AsyncMock(side_effect=error)))
-        (record,) = _db(records)
+        *retries, record = _db(records)
+        # NotALeader is sent once more before it fails; the other errors here are not retried.
+        assert [r.getMessage() for r in retries] == ["db.query.retry"] * isinstance(error, NotALeader)
+        assert record.getMessage() == "db.query.failed"
         assert log_record_fields(record)["error_class"] == cls and record.levelno == level
 
     async def test_lost_connection_retried_on_the_pool_is_a_retry_not_a_failure(self, capture) -> None:
