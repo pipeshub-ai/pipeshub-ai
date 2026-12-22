@@ -5,6 +5,7 @@
 import 'reflect-metadata';
 import { expect } from 'chai';
 import express from 'express';
+import { Container } from 'inversify';
 import { existsSync } from 'node:fs';
 import http from 'node:http';
 import { AddressInfo } from 'node:net';
@@ -17,6 +18,11 @@ import {
   requestByteCap,
   requestDiskStorage,
 } from '../../../src/libs/utils/multer.utils';
+import * as composition from '../../../src/modules/agent-harness/composition';
+import {
+  createChatHarnessSessionRouter,
+  UPLOADS_IN_FLIGHT_PER_PERSON,
+} from '../../../src/modules/agent-harness/transport/session-routes';
 
 const CAP = 64 * 1024;
 const BOUNDARY = 'meter';
@@ -152,21 +158,8 @@ describe('SEC-C-08: metered multipart uploads', () => {
   });
 });
 
-describe('SEC-C-08: one person streams at most two workspace uploads at once', function () {
-  let Container: typeof import('inversify').Container;
-  let composition: typeof import('../../../src/modules/agent-harness/composition');
-  let routes: typeof import('../../../src/modules/agent-harness/transport/session-routes');
-  // The harness composition, imported cold in a fresh mocha worker, took about 10 s, and more than the test's whole 20 s
-  // on a busy runner: it is imported here, under its own limit, so the test's limit times only the uploads.
-  before(async function () {
-    this.timeout(120_000);
-    ({ Container } = await import('inversify'));
-    composition = await import('../../../src/modules/agent-harness/composition');
-    routes = await import('../../../src/modules/agent-harness/transport/session-routes');
-  });
-  this.timeout(20_000);
+describe('SEC-C-08: one person streams at most two workspace uploads at once', () => {
   it('a third upload while two are still arriving is refused with a plain 429; the first two finish', async () => {
-    const { createChatHarnessSessionRouter, UPLOADS_IN_FLIGHT_PER_PERSON } = routes;
     const container = new Container();
     container.bind('AuthMiddleware').toConstantValue({
       authenticate: (req: { user?: unknown }, _res: unknown, next: () => void) => {

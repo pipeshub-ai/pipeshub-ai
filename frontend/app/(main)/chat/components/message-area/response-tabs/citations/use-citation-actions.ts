@@ -101,6 +101,9 @@ export function useCitationActions(): CitationCallbacks {
               pageNumbers: c.pageNum,
               paragraphNumbers: c.blockNum,
               boundingBox: c.boundingBox,
+              sheetName: c.sheetName,
+              sheetNum: c.sheetNum,
+              slideNumber: c.slideNumber,
             }))
         : [];
 
