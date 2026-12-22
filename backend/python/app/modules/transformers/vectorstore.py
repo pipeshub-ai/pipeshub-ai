@@ -48,7 +48,7 @@ from langchain_core.embeddings import Embeddings
 
 from app import platform_events
 from app.config.constants.ai_models import TOKENIZE_MAX_CHARS, TOKENIZE_MAX_ITEMS
-from app.config.constants.arangodb import CollectionNames
+from app.config.constants.arangodb import CollectionNames, EventTypes
 from app.connectors.core.constants import ConnectorStateKeys
 from app.core.org_context import (
     MissingOrgContext,
@@ -144,7 +144,7 @@ from app.services.llm_gateway.embedding_gateway import (
 from app.services.llm_gateway.limiter import Reservation, ReservationHold
 from app.services.llm_gateway.rate_bucket import RepackNeeded
 from app.services.messaging.backpressure import get_default_backpressure_coordinator
-from app.services.messaging.config import messaging_env
+from app.services.messaging.config import Topic, messaging_env
 from app.services.messaging.consumer_concurrency import RecordLeaseHeld
 from app.services.messaging.error_classifier import format_exception_chain
 from app.services.messaging.precision_flip import FenceMoved, PrecisionFlip
@@ -226,8 +226,11 @@ _REKEY_BLOCKS_PER_READ = 100
 _REKEY_PAGE = 500
 # Records whose stray sweep stopped at its bound, with where to resume (per process; losing it only restarts that record's sweep).
 _SWEEP_RESUME_RECORDS = 2048
+# Bound on the graph read that names the connector of a queued membership sync.
+_CONNECTOR_READ_TIMEOUT_S = 5.0
 if TYPE_CHECKING:
     from app.modules.pipeline.leases import LeaseHandle, RecordLeases
+    from app.modules.pipeline.publisher import DeferredPublisher
 
 RECORD_SUMMARY_BLOCK_ID_SUFFIX = "_summary"
 CODE_RESIDUE_BLOCK_ID_SUFFIX = "_code_residue"
@@ -1993,6 +1996,10 @@ class VectorStore(Transformer):
     #: without a lease manager) nothing is held.
     vrid_leases: ClassVar["RecordLeases | None"] = None
 
+    #: Bound by the indexing service before its record consumer starts: where a resync that a store outage stopped is queued again.
+    #: Unbound (another service, tests) nothing is queued, and the ``membership.resync_deferred`` line is all that is left.
+    membership_sync_publisher: ClassVar["DeferredPublisher | None"] = None
+
     def _vrid_lease(self, owner: str, org_id: str | None, virtual_record_id: str | None) -> AbstractAsyncContextManager[None]:
         return hold_virtual_record(owner, org_id, virtual_record_id)
 
@@ -2958,9 +2965,11 @@ class VectorStore(Transformer):
             await mark_scope_stale(
                 self.vector_db_service, self.collection_locator, virtual_record_id, None if unavailable else self.logger,
             )
-            if not unavailable:
+            if unavailable:
                 # A store outage is not a membership problem: a walk now would only fail every VRID of the connector on
-                # the same slow store, and spend the backfill's attempts. The stale marker is what is redone afterwards.
+                # the same slow store, and spend the backfill's attempts. This one VRID is synced again from the broker.
+                await self._queue_membership_sync(record_id, virtual_record_id)
+            else:
                 await self._request_membership_repair(record_id, virtual_record_id)
 
     @staticmethod
@@ -2973,6 +2982,50 @@ class VectorStore(Transformer):
         if bound is None or bound.sync_token is None or not (coverage.vrid == virtual_record_id == bound.vrid):
             return None
         return bound
+
+    async def _queue_membership_sync(self, record_id: str | None, virtual_record_id: str) -> None:
+        """Queue one ``syncVectorMembership`` for a VRID whose resync a store outage stopped: the indexing consumer recomputes
+        the membership from the graph and retries it with its own backoff. The consumer does not come through here, so a sync
+        that fails again queues nothing more. Never raises: the points are written, and the index must not fail for this."""
+        publisher = self.membership_sync_publisher
+        if publisher is None:
+            return
+        try:
+            org_id = org_for_filter()
+            sent = await publisher.send_event(
+                Topic.RECORD_EVENTS.value,
+                EventTypes.SYNC_VECTOR_MEMBERSHIP.value,
+                {
+                    "virtualRecordId": virtual_record_id,
+                    "orgId": org_id,
+                    "connectorId": await self._connector_of(record_id),
+                },
+                key=virtual_record_id,
+            )
+            if not sent:
+                raise VectorStoreError("The broker did not accept the membership sync")
+        except Exception as exc:
+            log_failure(
+                self.logger, "membership.sync_queue_failed", exc,
+                level=logging.ERROR, include_error_text=False,
+                virtual_record_id=virtual_record_id, record_id=record_id,
+            )
+
+    async def _connector_of(self, record_id: str | None) -> str | None:
+        """The record's connector, which only picks the queued sync's scheduling lane. The graph may be the store that is out,
+        so the read is short, and None (the shared lane) is a good enough answer."""
+        if not record_id:
+            return None
+        try:
+            async with asyncio.timeout(_CONNECTOR_READ_TIMEOUT_S):
+                doc = await self.graph_provider.get_document(record_id, CollectionNames.RECORDS.value)
+        except Exception as exc:
+            log_failure(
+                self.logger, "membership.connector_read_failed", exc,
+                level=logging.DEBUG, include_error_text=False, record_id=record_id,
+            )
+            return None
+        return (doc or {}).get("connectorId")
 
     async def _request_membership_repair(self, record_id: str | None, virtual_record_id: str) -> None:
         """Have the record's connector walked again by the vector membership backfill, which recomputes every VRID it
