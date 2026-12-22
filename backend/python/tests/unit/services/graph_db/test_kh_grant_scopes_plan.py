@@ -66,6 +66,22 @@ async def test_the_warm_up_plans_the_text_a_listing_runs(monkeypatch: pytest.Mon
 
 
 @pytest.mark.asyncio
+async def test_the_warm_up_gives_up_on_a_slow_plan_and_the_planning_goes_on(monkeypatch: pytest.MonkeyPatch) -> None:
+    p, client = provider(monkeypatch)
+    monkeypatch.setattr(Neo4jProvider, "_KH_PLAN_WAIT_S", 0.01)
+    warming = asyncio.create_task(p.kh_warm_flat_reads("u1", "app-1"))
+    await asyncio.wait({warming}, timeout=2)
+    assert warming.done(), "the warm-up waited for the planning"
+    assert isinstance(warming.exception(), TimeoutError)
+    planning, planned = p._kh_plans()
+    [task] = planning.values()  # not cancelled with the wait
+    client.release.set()
+    await task
+    await asyncio.sleep(0)
+    assert len(planned) == 1 and len(client.calls) == 1
+
+
+@pytest.mark.asyncio
 async def test_inside_a_transaction_the_read_runs_in_it(monkeypatch: pytest.MonkeyPatch) -> None:
     p, client = provider(monkeypatch, {**ROW, "fresh": False})
     client.release.set()
