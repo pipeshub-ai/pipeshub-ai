@@ -40,7 +40,8 @@ def _shown(text: str, *sources: dict[str, Any]) -> str:
     ("text", "sources", "shown"),
     [
         ("The rules are enforceable. [FDA guidance](ref1) [FDA guidance, scope and status](ref2)\n\nNext.",
-         (FDA, {**FDA, "url": "https://www.fda.gov/media/2"}), "The rules are enforceable. [1] [2]\n\nNext."),
+         (FDA, {"title": "Scope and Status of FDA Guidance", "url": "https://www.fda.gov/media/2"}),
+         "The rules are enforceable. [1] [2]\n\nNext."),
         ("- **Validate systems.** Keep records. [21 CFR 211.68](ref1)", (CFR,), "- **Validate systems.** Keep records. [1]"),
         ("The stock is 60 gowns. [gown inventory note](ref1)", (GOWNS,), "The stock is 60 gowns. [1]"),
         ("Ask your **line manager.** [Travel policy](ref1)", (TRAVEL,), "Ask your **line manager.** [1]"),
@@ -93,6 +94,8 @@ def test_before_a_next_sentence_the_name_goes_in_brackets() -> None:
         ("Please note this. [Travel is not reimbursable](ref1).", (TRAVEL,), "Please note this. Travel is not reimbursable [1]."),
         ("Note this. [Travel policy, not the handbook, applies](ref1).", (TRAVEL,),
          "Note this. Travel policy, not the handbook, applies [1]."),
+        ("Please note this. [Travel policy, reimbursement denied](ref1).", (TRAVEL,),
+         "Please note this. Travel policy, reimbursement denied [1]."),
         # The subject of the next sentence, a clause after it.
         ("It changed. [Travel policy](ref1), however, still sets the limits.", (TRAVEL,),
          "It changed. Travel policy [1], however, still sets the limits."),

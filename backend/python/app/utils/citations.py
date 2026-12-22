@@ -711,8 +711,6 @@ _LEADS_INTO_NAME = _FILLER_WORDS | frozenset(
     "those its their our your my his her which who while where when if not both either into like over between "
     "owns own owned uses use used covers says said shows states defines requires follows cites updates replaces".split()
 )
-# Words that make a label a clause of the answer rather than a title: "Travel is not reimbursable".
-_CLAUSE_WORDS = _LEADS_INTO_NAME - _FILLER_WORDS
 # What a document is, singular as `_name_words` gives it: "FDA guidance" names fda.gov whatever the page's title.
 _DOCUMENT_WORDS = frozenset(
     "article book database doc document file fact faq guidance guide guideline information label manual note notice "
@@ -755,17 +753,11 @@ def _source_words(citation: dict[str, Any]) -> frozenset[str]:
 
 
 def _names_only_source(kept: str, source_words: Collection[str]) -> bool:
-    """Whether ``kept`` reads as the source's name and nothing the answer says: its words, up to a first comma or
-    colon, are the source's own or kinds of document ("FDA guidance"), and what follows reads as more of a title
-    ("FDA guidance, scope and status"), not a clause ("Travel is not reimbursable")."""
-    split = re.search(r'[,:]', kept)
-    head, rest = (kept[:split.start()], kept[split.end():]) if split else (kept, '')
-    head_words = set(_name_words(head))
-    return (
-        bool(head_words)
-        and set(source_words) >= head_words - _DOCUMENT_WORDS
-        and not any(word in _CLAUSE_WORDS for word in _WORD_RE.findall(rest.lower()))
-    )
+    """Whether ``kept`` is the source's name and nothing the answer says: every word is the source's own (its title or
+    site) or a kind of document ("FDA guidance"). One word more ("Travel policy, reimbursement denied") may be the
+    answer, so the label stays."""
+    words = set(_name_words(kept))
+    return bool(words) and set(source_words) >= words - _DOCUMENT_WORDS
 
 
 def _source_label_as_shown(kept: str, written: str, following: str, source_words: Collection[str]) -> str:
