@@ -409,6 +409,232 @@ def test_a_router_mounted_on_a_mounted_router_is_pinned_to_the_joined_prefix(tmp
     assert not routes_serving("PATCH", "/api/v1/settings/value", tmp_path)
 
 
+@pytest.mark.parametrize("mount, own", [
+    ("/api/v1/configurationManager", "/metricsCollection/PUSHINTERVAL"),
+    ("/API/v1/ConfigurationManager", "/metricsCollection/pushInterval"),
+])
+def test_paths_and_mounts_that_differ_only_in_case_are_the_same_route(tmp_path: Path, mount: str, own: str) -> None:
+    """Express matches a route and its mount ignoring case, so a route registered in other letters still answers."""
+    _write(tmp_path, "app.ts", f"this.app.use('{mount}', createConfigRouter(container));")
+    _write(tmp_path, "routes.ts", f"""
+        export function createConfigRouter() {{
+          const router = Router();
+          router.patch('{own}', handler);
+          return router;
+        }}
+    """)
+    assert routes_serving("PATCH", "/api/v1/configurationManager/metricsCollection/pushInterval", tmp_path)
+    assert not routes_serving("PATCH", "/api/v1/configurationManager/metricsCollection/other", tmp_path)
+
+
+@pytest.mark.parametrize("where", ["after", "between"])
+def test_a_helper_outside_every_factory_body_is_not_pinned_to_the_factory_before_it(tmp_path: Path, where: str) -> None:
+    """A helper that adds routes to a router it is handed may be called from a router mounted anywhere, wherever in the
+    file it is defined: the factory above it does not pin it."""
+    helper = """
+        function addRoutes(router) {
+          router.patch('/metricsCollection/pushInterval', handler);
+        }
+    """
+    other = """
+        export function createOtherRouter() {
+          const router = Router();
+          router.get('/x', handler);
+          return router;
+        }
+    """
+    last = """
+        export function createLastRouter() {
+          const router = Router();
+          return router;
+        }
+    """
+    _write(tmp_path, "app.ts", "this.app.use('/api/v1/other', createOtherRouter(container));\n"
+           "this.app.use('/api/v1/last', createLastRouter(container));\n"
+           "this.app.use('/api/v1/configurationManager', createConfigRouter(container));")
+    _write(tmp_path, "helpers.ts", other + helper + last if where == "between" else other + last + helper)
+    _write(tmp_path, "config.ts", """
+        export function createConfigRouter() {
+          const router = Router();
+          addRoutes(router);
+          return router;
+        }
+    """)
+    assert routes_serving("PATCH", "/api/v1/configurationManager/metricsCollection/pushInterval", tmp_path) == [
+        str(tmp_path / "helpers.ts")
+    ]
+    # The factory's own route is still pinned to its mount.
+    assert routes_serving("GET", "/api/v1/other/x", tmp_path) == [str(tmp_path / "helpers.ts")]
+    assert not routes_serving("GET", "/api/v1/configurationManager/x", tmp_path)
+
+
+_NO_SUCH_ROUTES = ("/api/v1/configurationManager/no-such-route", "/api/v1/definitely-not-a-route")
+
+
+@pytest.mark.parametrize("method", ["GET", "POST", "PUT", "PATCH", "DELETE"])
+def test_a_route_this_tree_does_not_serve_reads_as_not_served(method: str) -> None:
+    # A router with a root, catch-all or named path must not answer for every path of its method: then no
+    # NOT_SERVED entry for that method could ever hold.
+    for path in _NO_SUCH_ROUTES:
+        assert routes_serving(method, path) == [], f"{method} {path}"
+    rows = tuple(AdminRoute(method, path) for path in _NO_SUCH_ROUTES)
+    entries = tuple(NotServed(method, path, "replaced") for path in _NO_SUCH_ROUTES)
+    problems = _unserved_problems(entries, rows)
+    # The reader answers [] for every method on this tree; the inventory check still takes NOT_SERVED entries only for
+    # the methods in PROVABLE_UNSERVED_METHODS, which issue #8323 widens.
+    if method in PROVABLE_UNSERVED_METHODS:
+        assert problems == []
+    else:
+        assert problems and all("can be proven unserved until the generated route inventory" in p for p in problems), problems
+
+
+# Each tree serves PATCH /api/v1/settings/value through a mount or path shape the reader reads, and nothing else.
+_PINNED = {
+    "a mount with middleware ahead of the router": {
+        "app.ts": """
+            this.app.use('/api/v1/settings', applyCsp(policy), createSettingsRouter(container));
+            this.app.use('/api/v1/docs', applyCsp(policy), createDocsRouter(container));
+        """,
+        "routes.ts": """
+            export function createSettingsRouter() {
+              const router = Router();
+              router.patch('/value', handler);
+              return router;
+            }
+            export function createDocsRouter() {
+              const router = Router();
+              router.get('*', handler);
+              return router;
+            }
+        """,
+    },
+    "a router held in a name and mounted at an array of prefixes": {
+        "app.ts": """
+            const settings = createSettingsRouter(container);
+            this.app.use(['/api/v1/settings', '/api/v2/settings'], settings);
+        """,
+        "routes.ts": """
+            export function createSettingsRouter() {
+              const router = Router();
+              router.patch('/value', handler);
+              router.get('/', handler);
+              return router;
+            }
+        """,
+    },
+    "a private factory an exported one returns": {
+        "app.ts": "this.app.use(SETTINGS_PREFIX, createSettingsRouter(container));",
+        "routes.ts": """
+            export const SETTINGS_PREFIX = '/api/v1/settings';
+            function createBaseRouter(container, kind) {
+              const router = Router();
+              router.patch(kind === 'a' ? '/value' : '/other/value', handler);
+              router.post('/', handler);
+              return router;
+            }
+            export function createSettingsRouter(container) {
+              return createBaseRouter(container, 'a');
+            }
+        """,
+    },
+    "paths held in local names, one built from another": {
+        "app.ts": "this.app.use('/api/v1', createSettingsRouter(container));",
+        "routes.ts": """
+            export function createSettingsRouter(kind) {
+              const router = Router();
+              const base = kind === 'a' ? '/settings' : '/:agentKey/settings';
+              const value = `${base}/value`;
+              router.patch(value, handler);
+              router.delete(`${value}/:key`, handler);
+              return router;
+            }
+        """,
+    },
+    "a helper of a plug-in's routes module": {
+        "plugin/index.ts": """
+            import { SETTINGS_MOUNT_PATH } from './routes';
+            export function register(ctx) {
+              const router = Router();
+              addSettingsRoutes(router);
+              ctx.useRouter(SETTINGS_MOUNT_PATH, router);
+            }
+        """,
+        "plugin/routes.ts": """
+            export const SETTINGS_MOUNT_PATH = '/api/v1/settings';
+            export function addSettingsRoutes(router) {
+              router.patch('/value', handler);
+              router.get('/', handler);
+            }
+        """,
+    },
+    "a router of another server, not this app": {
+        "app.ts": "this.app.use('/api/v1/settings', createSettingsRouter(container));",
+        "routes.ts": """
+            export function createSettingsRouter() {
+              const router = Router();
+              router.patch('/value', handler);
+              return router;
+            }
+        """,
+        "bot.ts": """
+            receiver.router.get('/', handler);
+            receiver.router.post('/', handler);
+        """,
+    },
+}
+
+
+@pytest.mark.parametrize("case", sorted(_PINNED))
+def test_a_route_the_reader_pins_answers_only_its_own_path(tmp_path: Path, case: str) -> None:
+    for name, body in _PINNED[case].items():
+        (tmp_path / name).parent.mkdir(parents=True, exist_ok=True)
+        _write(tmp_path, name, body)
+    assert routes_serving("PATCH", "/api/v1/settings/value", tmp_path)
+    for method in ("GET", "POST", "PUT", "PATCH", "DELETE"):
+        assert routes_serving(method, "/api/v1/settings/no-such-route", tmp_path) == [], method
+
+
+# Shapes the reader still cannot pin: their routes must keep reading as served for any path.
+_STILL_UNPINNED = {
+    "a name whose binding is not in scope where the route uses it": """
+        export function createOtherRouter() {
+          const router = Router();
+          const path = '/other';
+          router.get(path, handler);
+          return router;
+        }
+        export function createSettingsRouter(path) {
+          const router = Router();
+          { const path = '/nowhere'; }
+          router.patch(path, handler);
+          return router;
+        }
+    """,
+    "a factory built inside another one and not mounted where it is read": """
+        export function createOuterRouter() {
+          const router = Router();
+          const inner = createSettingsRouter();
+          router.use(innerPath(), inner);
+          return router;
+        }
+        export function createSettingsRouter() {
+          const router = Router();
+          router.patch('/', handler);
+          return router;
+        }
+    """,
+}
+
+
+@pytest.mark.parametrize("case", sorted(_STILL_UNPINNED))
+def test_what_the_reader_still_cannot_pin_reads_as_served(tmp_path: Path, case: str) -> None:
+    # The second router is also mounted where it is read, which must not pin it there alone.
+    _write(tmp_path, "app.ts", "this.app.use('/api/v1/elsewhere', createOuterRouter(container));\n"
+           "this.app.use('/api/v1/elsewhere', createSettingsRouter(container));" if "inside" in case else "")
+    _write(tmp_path, "routes.ts", _STILL_UNPINNED[case])
+    assert routes_serving("PATCH", "/api/v1/settings/value", tmp_path) == [str(tmp_path / "routes.ts")]
+
+
 def test_a_row_whose_route_is_gone_still_fails_unless_it_is_taken_out(monkeypatch: pytest.MonkeyPatch) -> None:
     gone = AdminRoute("PATCH", "/api/v1/configurationManager/no-such-route")
     monkeypatch.setattr(sys.modules[__name__], "NODE_ADMIN_ROUTES", NODE_ADMIN_ROUTES + (gone,))
@@ -933,6 +1159,9 @@ def test_an_admin_probe_of_the_sso_settings_skips_while_sso_is_not_licensed() ->
     # Every listed row: a build that does not serve these routes still keeps the rule for the table's rows.
     rows = [r for r in LISTED_NODE_ADMIN_ROUTES if r.path.endswith("/authConfig/sso")]
     assert {r.method for r in rows} == {"GET", "POST"}
+    # Needs no source: checked even on a build that serves neither route, or a rule that matches any 403 would pass.
+    for row in rows:
+        assert not any(rule.applies(row, 403, NODE_REFUSAL_MESSAGE) for rule in SWITCHED_OFF)
     if not any(r in NODE_ADMIN_ROUTES for r in rows):
         return  # a build that serves neither route has no probe to skip, and may not have the source either
     source = (NODE_SRC / "ee/modules/auth/routes/saml.routes.ts").read_text(encoding="utf-8")
@@ -941,5 +1170,19 @@ def test_an_admin_probe_of_the_sso_settings_skips_while_sso_is_not_licensed() ->
     body = '{"error":{"message":"%s"}}' % not_available.group(1)
     for row in rows:
         assert any(rule.applies(row, 403, body) for rule in SWITCHED_OFF)
-        # The admin check's own refusal still fails the probe.
-        assert not any(rule.applies(row, 403, NODE_REFUSAL_MESSAGE) for rule in SWITCHED_OFF)
+
+
+def test_a_switched_off_rule_that_matches_the_admin_refusal_fails_with_the_sso_routes_not_served(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """The admin check's own refusal must still fail the probe when this build serves neither SSO route."""
+
+    class _MatchesAny:
+        def applies(self, *_args: object) -> bool:
+            return True
+
+    module = sys.modules[__name__]
+    monkeypatch.setattr(module, "NODE_ADMIN_ROUTES", tuple(r for r in NODE_ADMIN_ROUTES if not r.path.endswith("/authConfig/sso")))
+    monkeypatch.setattr(module, "SWITCHED_OFF", (*SWITCHED_OFF, _MatchesAny()))
+    with pytest.raises(AssertionError):
+        test_an_admin_probe_of_the_sso_settings_skips_while_sso_is_not_licensed()
