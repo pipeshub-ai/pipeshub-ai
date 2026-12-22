@@ -707,11 +707,9 @@ async def _stream_artifact_from_storage(
     except Exception as e:
         # make_api_call raises ApiCallError carrying the storage service's own
         # status; without this it falls through to a blanket 500.
-        logger.error(
-            "Failed to fetch artifact buffer for record %s: %s",
-            record.id, str(e), exc_info=True,
-        )
-        raise to_internal_service_error(e) from e
+        err = to_internal_service_error(e)
+        _log_by_answer(err, "Failed to fetch artifact buffer for record %s: %s", record.id, str(e))
+        raise err from e
 
     if isinstance(response["data"], dict):
         data = response["data"].get("data")
@@ -2464,8 +2462,9 @@ async def download_file(
         logger.log(level, "HTTPException: %s", str(e))
         raise e
     except Exception as e:
-        logger.error("Error downloading file: %s", str(e), exc_info=True)
-        raise to_stream_error(e) from e
+        err = to_stream_error(e)
+        _log_by_answer(err, "Error downloading file: %s", str(e))
+        raise err from e
 
 
 async def _authorize_record_read(

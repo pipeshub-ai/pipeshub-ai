@@ -3254,6 +3254,27 @@ class TestFailureLevelFollowsTheAnswer:
         assert exc_info.value.status_code >= HttpStatusCode.INTERNAL_SERVER_ERROR.value
         assert logged_line(caplog.records, logging.ERROR, "bug").exc_info is not None
 
+    async def test_a_file_gone_from_storage_on_conversion_is_404_at_warning(self, caplog: pytest.LogCaptureFixture) -> None:
+        from app.connectors.api import router as router_module
+        from app.connectors.api.router import _stream_artifact_from_storage
+        from app.utils.api_call import ApiCallError
+
+        record = MagicMock()
+        record.external_record_id = "ext-1"
+        record.mime_type = "application/vnd.ms-powerpoint"
+        cs = AsyncMock()
+        cs.get_config = AsyncMock(return_value={"storage": {"endpoint": "http://store"}})
+        gone = AsyncMock(side_effect=ApiCallError("not found", status_code=404))
+        with patch.object(router_module, "logger", logging.getLogger("test.convert")), \
+                patch.object(router_module, "generate_jwt", AsyncMock(return_value="tok")), \
+                patch.object(router_module, "make_api_call", gone), \
+                patch.object(router_module, "get_pdf_conversion_info", return_value=(True, "slides.pptx", ".pptx")), \
+                caplog.at_level(logging.DEBUG, logger="test.convert"), pytest.raises(HTTPException) as exc_info:
+            await _stream_artifact_from_storage(record, "o1", cs, convert_to="application/pdf")
+        assert exc_info.value.status_code == HttpStatusCode.NOT_FOUND.value
+        assert [r for r in caplog.records if r.levelno >= logging.ERROR] == []
+        logged_line(caplog.records, logging.WARNING, "Failed to fetch artifact buffer")
+
     def test_a_file_over_its_size_cap_is_413_at_warning(self, caplog: pytest.LogCaptureFixture) -> None:
         from app.connectors.api import router as router_module
         from app.connectors.api.router import _log_by_answer, _relay_failure
