@@ -698,11 +698,9 @@ async def _stream_artifact_from_storage(
                 headers=untrusted_content_headers(mime), max_bytes=_relay_cap(record),
             )
         except Exception as e:
-            logger.error(
-                "Failed to fetch artifact buffer for record %s: %s",
-                record.id, str(e), exc_info=True,
-            )
-            raise _relay_failure(e) from e
+            err = _relay_failure(e)
+            _log_by_answer(err, "Failed to fetch artifact buffer for record %s: %s", record.id, str(e))
+            raise err from e
 
     try:
         response = await make_api_call(route=buffer_url, token=storage_token)
@@ -735,6 +733,15 @@ async def _stream_artifact_from_storage(
             status_code=HttpStatusCode.INTERNAL_SERVER_ERROR.value,
             detail="Failed to convert artifact to PDF",
         ) from e
+
+
+def _log_by_answer(err: HTTPException, msg: str, *args: object) -> None:
+    """Log a failure at the level of the answer it becomes. Call inside ``except``: a 5xx is ours and keeps its traceback;
+    a 4xx (the source refused, the file is too large, reconnect needed) is not ours to fix and must not alert."""
+    if err.status_code >= HttpStatusCode.INTERNAL_SERVER_ERROR.value:
+        logger.error(msg, *args, exc_info=True)
+    else:
+        logger.warning(msg, *args)
 
 
 def _relay_failure(exc: BaseException) -> HTTPException:
@@ -794,11 +801,9 @@ async def _invoke_connector_stream(
     except HTTPException:
         raise
     except Exception as e:
-        logger.error(
-            "Error streaming record %s from %s: %s",
-            record.id, connector_display, str(e), exc_info=True,
-        )
-        raise to_stream_error(e, connector=connector_display) from e
+        err = to_stream_error(e, connector=connector_display)
+        _log_by_answer(err, "Error streaming record %s from %s: %s", record.id, connector_display, str(e))
+        raise err from e
 
 
 _NOT_MODIFIED = 304
@@ -2289,11 +2294,9 @@ async def stream_record_internal(
                     buffer_url, token, media_type=mime_type, max_bytes=_relay_cap(record),
                 )
             except Exception as e:
-                logger.error(
-                    "Failed to fetch KB buffer for record %s: %s",
-                    record.id, str(e), exc_info=True,
-                )
-                raise _relay_failure(e) from e
+                err = _relay_failure(e)
+                _log_by_answer(err, "Failed to fetch KB buffer for record %s: %s", record.id, str(e))
+                raise err from e
 
         connector_id = record.connector_id
         connector_instance = await get_document_or_503(graph_provider, connector_id, CollectionNames.APPS.value)

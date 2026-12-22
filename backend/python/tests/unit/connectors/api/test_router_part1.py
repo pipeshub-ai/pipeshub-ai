@@ -41,6 +41,7 @@ from app.connectors.api.router import (
 from app.connectors.core.registry.connector_builder import ConnectorScope
 from app.models.entities import RecordType
 from app.utils.user_messages import action_failed, not_found
+from tests.support.log_capture import logged_line
 from tests.support.record_access import InMemoryRecordAccess
 
 # ============================================================================
@@ -813,7 +814,9 @@ _TEAM_CONNECTOR = "app.connectors.sources.google.drive.team.connector"
 
 
 def _make_stream_connector():
-    from app.connectors.sources.google.drive.team.connector import GoogleDriveTeamConnector
+    from app.connectors.sources.google.drive.team.connector import (
+        GoogleDriveTeamConnector,
+    )
 
     conn = object.__new__(GoogleDriveTeamConnector)
     conn.logger = MagicMock()
@@ -3218,23 +3221,73 @@ class TestStreamRecordInternal:
 # ============================================================================
 
 
+class TestFailureLevelFollowsTheAnswer:
+    """A source or storage failure is logged at the level of the answer it becomes: a 4xx never alerts."""
+
+    async def test_a_source_refusal_streams_a_4xx_at_warning(self, caplog: pytest.LogCaptureFixture) -> None:
+        from app.connectors.api import router as router_module
+        from app.connectors.api.router import _invoke_connector_stream
+
+        class RefreshTokenInvalidError(Exception):
+            pass
+
+        connector = MagicMock()
+        connector.display_name = "Drive"
+        connector.stream_record = AsyncMock(side_effect=RefreshTokenInvalidError("refresh token revoked"))
+        with patch.object(router_module, "logger", logging.getLogger("test.stream")), \
+                caplog.at_level(logging.DEBUG, logger="test.stream"), pytest.raises(HTTPException) as exc_info:
+            await _invoke_connector_stream(connector, _mock_record())
+        assert exc_info.value.status_code == HttpStatusCode.CONFLICT.value
+        assert [r for r in caplog.records if r.levelno >= logging.ERROR] == []
+        logged_line(caplog.records, logging.WARNING, "refresh token revoked")
+
+    async def test_our_own_stream_failure_still_alerts(self, caplog: pytest.LogCaptureFixture) -> None:
+        from app.connectors.api import router as router_module
+        from app.connectors.api.router import _invoke_connector_stream
+
+        connector = MagicMock()
+        connector.display_name = "Drive"
+        connector.stream_record = AsyncMock(side_effect=RuntimeError("bug"))
+        with patch.object(router_module, "logger", logging.getLogger("test.stream")), \
+                caplog.at_level(logging.DEBUG, logger="test.stream"), pytest.raises(HTTPException) as exc_info:
+            await _invoke_connector_stream(connector, _mock_record())
+        assert exc_info.value.status_code >= HttpStatusCode.INTERNAL_SERVER_ERROR.value
+        assert logged_line(caplog.records, logging.ERROR, "bug").exc_info is not None
+
+    def test_a_file_over_its_size_cap_is_413_at_warning(self, caplog: pytest.LogCaptureFixture) -> None:
+        from app.connectors.api import router as router_module
+        from app.connectors.api.router import _log_by_answer, _relay_failure
+        from app.utils.api_call import ResponseTooLargeError
+
+        with patch.object(router_module, "logger", logging.getLogger("test.relay")), \
+                caplog.at_level(logging.DEBUG, logger="test.relay"):
+            try:
+                raise ResponseTooLargeError(1024)
+            except ResponseTooLargeError as e:
+                err = _relay_failure(e)
+                _log_by_answer(err, "Failed to fetch KB buffer for record %s: %s", "rec-1", str(e))
+        assert err.status_code == HttpStatusCode.PAYLOAD_TOO_LARGE.value
+        assert [r for r in caplog.records if r.levelno >= logging.ERROR] == []
+        logged_line(caplog.records, logging.WARNING, "larger than 1024 bytes")
+
+
 class TestDownloadFile:
     """Tests for download_file route handler."""
 
     @pytest.mark.parametrize("status", [401, 400])
-    async def test_a_refused_link_never_logs_an_error(self, status: int) -> None:
+    async def test_a_refused_link_never_logs_an_error(self, status: int, caplog: pytest.LogCaptureFixture) -> None:
         from app.connectors.api import router as router_module
         from app.connectors.api.router import download_file
 
         handler = MagicMock()
         handler.validate_token = MagicMock(side_effect=HTTPException(status_code=status, detail="Invalid or expired token"))
 
-        with patch.object(router_module, "logger") as logger, pytest.raises(HTTPException) as exc_info:
+        with patch.object(router_module, "logger", logging.getLogger("test.download_file")), \
+                caplog.at_level(logging.DEBUG, logger="test.download_file"), pytest.raises(HTTPException) as exc_info:
             await download_file(_mock_request(), "org-1", "rec-1", "drive", "tok", handler, AsyncMock())
         assert exc_info.value.status_code == status
-        assert logger.error.call_args_list == logger.exception.call_args_list == logger.critical.call_args_list == []
-        levels = [c.args[0] for c in logger.log.call_args_list]
-        assert levels == [logging.WARNING], "the refusal keeps its reason at WARNING, never ERROR"
+        assert [r for r in caplog.records if r.levelno >= logging.ERROR] == []
+        logged_line(caplog.records, logging.WARNING, "Invalid or expired token")
 
     async def test_our_own_failure_still_logs_an_error(self) -> None:
         from app.connectors.api import router as router_module
