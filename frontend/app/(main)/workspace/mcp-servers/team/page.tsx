@@ -66,6 +66,21 @@ function TeamMcpServersPageContent() {
     [serverId, store.instances]
   );
 
+  // A link to one server's settings: `?serverId=<id>&tab=settings` opens them once, for someone who can edit it.
+  const openSettings = searchParams.get('tab') === 'settings';
+  const openedSettingsFor = useRef<string | null>(null);
+  useEffect(() => {
+    // Cleared once the link is left, so following it again reopens them; kept while it stays, so a save does not.
+    if (!openSettings) {
+      openedSettingsFor.current = null;
+      return;
+    }
+    if (!selectedServer || openedSettingsFor.current === selectedServer._id) return;
+    if (isMcpInstanceReadOnly(selectedServer)) return;
+    openedSettingsFor.current = selectedServer._id;
+    store.openEditInstance(selectedServer);
+  }, [openSettings, selectedServer, store]);
+
   useEffect(() => {
     if (!legacyInstance || serverId) return;
     const tab = focusAdminSection ? '&tab=hub' : '';

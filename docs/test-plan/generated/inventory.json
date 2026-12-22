@@ -3,7 +3,7 @@
  "componentMap": "docs/test-plan/data/components.json",
  "harnessTestFiles": 2160,
  "claimedTestFiles": 4658,
- "claimedTests": 51014,
+ "claimedTests": 51020,
  "claimedFilesByLevel": {
   "cohesion": 64,
   "component": 41,
@@ -8250,7 +8250,7 @@
    "name": "MCP hub and runners",
    "status": "built, flags off (MCP_HUB, MCP_STDIO_RUNNERS)",
    "files": 130,
-   "tests": 2194,
+   "tests": 2196,
    "filesByLevel": {
     "contract": 2,
     "integration-docker": 2,
@@ -8259,7 +8259,7 @@
    "testsByLevel": {
     "contract": 30,
     "integration-docker": 22,
-    "unit": 2142
+    "unit": 2144
    },
    "markers": {
     "docker": 2
@@ -8573,7 +8573,7 @@
      "path": "backend/python/tests/unit/api/routes/test_mcp_resolvers.py",
      "level": "unit",
      "markers": [],
-     "tests": 10
+     "tests": 12
     },
     {
      "path": "backend/python/tests/unit/api/routes/test_mcp_servers.py",
@@ -16736,7 +16736,7 @@
    "name": "Scheduler",
    "status": "built, Labs off by default",
    "files": 50,
-   "tests": 471,
+   "tests": 472,
    "filesByLevel": {
     "component": 2,
     "contract": 1,
@@ -16751,7 +16751,7 @@
     "e2e-browser": 1,
     "integration": 16,
     "integration-docker": 1,
-    "unit": 398
+    "unit": 399
    },
    "markers": {
     "docker": 1
@@ -17037,7 +17037,7 @@
      "path": "frontend/app/(main)/workspace/schedules/__tests__/schedules-api.test.ts",
      "level": "unit",
      "markers": [],
-     "tests": 5
+     "tests": 6
     },
     {
      "path": "frontend/app/(main)/workspace/schedules/__tests__/schedules-page.test.tsx",
@@ -18149,7 +18149,7 @@
    "name": "Legacy query path (today's loop)",
    "status": "built (reference and kill-switch target)",
    "files": 996,
-   "tests": 21171,
+   "tests": 21173,
    "filesByLevel": {
     "contract": 7,
     "integration": 3,
@@ -18164,7 +18164,7 @@
     "integration-docker": 25,
     "live": 39,
     "replay": 7,
-    "unit": 20990
+    "unit": 20992
    },
    "markers": {
     "ai_agents": 6,
@@ -23437,7 +23437,7 @@
      "path": "backend/python/tests/unit/api/routes/test_mcp_resolvers.py",
      "level": "unit",
      "markers": [],
-     "tests": 10
+     "tests": 12
     },
     {
      "path": "backend/python/tests/unit/api/routes/test_mcp_route_logging.py",
@@ -29072,14 +29072,14 @@
    "name": "Frontend workspace and admin surfaces",
    "status": "built",
    "files": 416,
-   "tests": 3098,
+   "tests": 3102,
    "filesByLevel": {
     "e2e-browser": 16,
     "unit": 400
    },
    "testsByLevel": {
     "e2e-browser": 56,
-    "unit": 3042
+    "unit": 3046
    },
    "markers": {},
    "unmatchedTestGlobs": [],
@@ -29110,7 +29110,7 @@
      "path": "frontend/app/(main)/agents/__tests__/api.test.ts",
      "level": "unit",
      "markers": [],
-     "tests": 11
+     "tests": 14
     },
     {
      "path": "frontend/app/(main)/agents/__tests__/durable-api.test.ts",
@@ -31018,7 +31018,7 @@
      "path": "frontend/app/(main)/workspace/schedules/__tests__/schedules-api.test.ts",
      "level": "unit",
      "markers": [],
-     "tests": 5
+     "tests": 6
     },
     {
      "path": "frontend/app/(main)/workspace/schedules/__tests__/schedules-page.test.tsx",

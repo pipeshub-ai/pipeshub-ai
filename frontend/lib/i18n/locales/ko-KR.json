@@ -11953,6 +11953,111 @@
       }
     }
   },
+  "gettingStarted": {
+    "title": "시작하기",
+    "complete": "모두 완료",
+    "progress": "{{total}}개 중 {{done}}개 완료",
+    "hide": "시작하기 숨기기",
+    "startTour": "둘러보기 시작",
+    "doneSuffix": "완료",
+    "dismiss": "안내 닫기",
+    "steps": {
+      "ask": {
+        "label": "첫 질문하기",
+        "description": "업무에 대해 평소 말로 물어보세요. 모든 답변에 출처가 표시됩니다."
+      },
+      "connector": {
+        "label": "첫 커넥터 추가하기",
+        "description": "팀이 쓰는 앱을 연결하면 우리 업무에서 답을 찾습니다."
+      },
+      "askConnector": {
+        "label": "커넥터에 직접 묻기",
+        "description": "@로 커넥터를 지정하면 그 앱만 읽고 답합니다."
+      },
+      "skill": {
+        "label": "첫 스킬 사용하기",
+        "description": "스킬은 저장해 둔 작업 방식입니다. /로 추가하세요."
+      },
+      "createProject": {
+        "label": "프로젝트 만들기",
+        "description": "하나의 작업에 필요한 채팅, 파일, 지침을 한곳에 모읍니다."
+      },
+      "instructions": {
+        "label": "파일과 지침 추가",
+        "description": "프로젝트의 모든 채팅이 지침으로 시작하므로 같은 맥락을 다시 붙여넣지 않아도 됩니다."
+      },
+      "askProject": {
+        "label": "프로젝트 안에서 질문",
+        "description": "답변은 프로젝트의 파일과 지침을 먼저 사용합니다."
+      },
+      "upload": {
+        "label": "첫 파일 업로드",
+        "description": "앱 밖에 있는 PDF, 발표 자료, 메모를 추가하면 답변에 활용됩니다."
+      },
+      "collection": {
+        "label": "첫 컬렉션 만들기",
+        "description": "한 주제의 파일을 모아 최신 상태로 관리하세요."
+      },
+      "askCollection": {
+        "label": "컬렉션 안에서 질문",
+        "description": "컬렉션을 지정해 질문하면 그 파일만 사용해 답합니다."
+      },
+      "createAgent": {
+        "label": "첫 에이전트 만들기",
+        "description": "반복하는 작업을 설명하고 그 일을 할 에이전트를 설정하세요."
+      },
+      "callAgent": {
+        "label": "에이전트에게 질문",
+        "description": "에이전트와의 채팅에서 작업을 맡기세요."
+      },
+      "approveAction": {
+        "label": "첫 작업 승인",
+        "description": "실행하기 전에 물어보므로 무엇을 하려는지 정확히 알 수 있습니다."
+      },
+      "createSchedule": {
+        "label": "첫 스케줄 만들기",
+        "description": "매일 또는 정한 시간에 저절로 실행될 작업을 고르세요."
+      },
+      "runSchedule": {
+        "label": "한 번 실행해 보기",
+        "description": "정한 시간을 기다리지 말고 지금 스케줄을 실행해 보세요."
+      }
+    },
+    "guides": {
+      "ask": "업무에 관해 무엇이든 물어보세요.\n답변에 출처가 표시됩니다.",
+      "connector": "팀이 쓰는 앱을 골라 연결하세요.",
+      "askConnector": "@를 입력하고 직접 물어볼 커넥터를 고르세요.",
+      "skill": "/를 입력하고 질문에 쓸 스킬을 고르세요.",
+      "createProject": "새 프로젝트를 눌러 시작하세요.",
+      "instructions": "여기에 파일을 추가하고 지침을 작성하세요. 추가한 컬렉션과 커넥터도 사용됩니다.",
+      "askProject": "여기서 질문하세요. 답변은 이 프로젝트의 파일과 지침에서 출발합니다.",
+      "upload": "새로 만들기로 이 컬렉션에 파일을 올리세요.",
+      "collection": "+로 주제별 컬렉션을 만드세요.",
+      "askCollection": "@를 입력하고 컬렉션을 고르세요. 그 파일만 사용해 답합니다.",
+      "createAgent": "새 에이전트를 눌러 설정하세요.",
+      "callAgent": "에이전트를 열고 무엇이든 물어보세요.",
+      "createProjectName": "프로젝트 이름을 정하고 목적을 적으세요.",
+      "openProject": "프로젝트를 열어 파일과 지침을 추가하세요.",
+      "createFirst": "새 프로젝트부터 시작하세요.",
+      "createAgentFirst": "먼저 새 에이전트로 에이전트를 만드세요.",
+      "openProjectAsk": "프로젝트를 열어 그 안에서 질문하세요.",
+      "openCollection": "먼저 컬렉션을 연 다음 새로 만들기로 파일을 올리세요.",
+      "createCollectionFirst": "먼저 +로 컬렉션을 만든 다음 파일을 올리세요.",
+      "createSchedule": "새 스케줄을 눌러 스케줄을 만드세요.",
+      "runSchedule": "지금 실행을 눌러 이 스케줄을 실행해 보세요.",
+      "createScheduleFirst": "먼저 새 스케줄로 스케줄을 만드세요."
+    },
+    "back": "뒤로",
+    "goals": {
+      "answers": "내 업무에서 답 얻기",
+      "projects": "프로젝트에서 작업하기",
+      "knowledge": "지식 베이스 만들기",
+      "agents": "에이전트 만들기",
+      "automate": "반복 작업 자동화하기"
+    },
+    "completeHint": "이제 사용법을 익혔습니다.",
+    "open": "열기: {{step}}"
+  },
   "updateNotice": {
     "available": "PipesHub {{latest}}을(를) 사용할 수 있습니다. 현재 버전은 {{current}}입니다.",
     "whatsNew": "새로운 기능",
