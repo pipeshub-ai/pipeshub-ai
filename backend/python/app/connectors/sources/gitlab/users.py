@@ -733,7 +733,9 @@ class UsersSync:
         listing = self._listing
         creator = (c.creator_email or "").strip().lower()
         creator_holds_token = bool(creator) and c._token_account_email == creator
-        total_users_synced = total_users_skipped = total_users_outside = 0
+        # ``skipped`` counts only members no email is shown for; an account or membership that is not active is
+        # left unlinked on purpose and counted apart, so the warning below is about missing emails alone.
+        total_users_synced = total_users_skipped = total_users_inactive = total_users_outside = 0
         app_users: list[AppUser] = []
         blocked: set[str] = set()
         linkable = self._linkable_ids()
@@ -762,7 +764,7 @@ class UsersSync:
                     listing.add_row(email, str(member_id))
                 if not own:
                     listing.add_row(None, str(member_id))
-                total_users_skipped += 1
+                total_users_inactive += 1
                 continue
             raw_email = getattr(member, "public_email", None)
             if isinstance(raw_email, str) and raw_email.strip():
@@ -875,12 +877,16 @@ class UsersSync:
         await LeaverWithdrawal(self, {str(i) for i in dict_member}).run()
 
         self.logger.info(
-            "Total users synced: %s, Total users skipped: %s, outside the configured project: %s",
-            total_users_synced, total_users_skipped, total_users_outside,
+            "Total users synced: %s, Total users skipped: %s, not active in GitLab: %s, "
+            "outside the configured project: %s",
+            total_users_synced, total_users_skipped, total_users_inactive, total_users_outside,
         )
         if total_users_skipped:
-            # A skipped member's grants sit on a pseudo-group no PipesHub user is in, so they see nothing.
+            # A skipped member's grants sit on a pseudo-group no PipesHub user is in, so they see nothing. Only a
+            # missing email raises this: a blocked, banned, deactivated or awaiting member is meant to see nothing,
+            # and is given in ``inactive`` for the reader of the line.
             log_event(
                 self.logger, "gitlab.users.skipped_without_email", level=logging.WARNING,
                 skipped=total_users_skipped, members=len(dict_member), admin_token=bool(c._is_admin),
+                inactive=total_users_inactive,
             )

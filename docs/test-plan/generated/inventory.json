@@ -10205,6 +10205,11 @@
      ]
     },
     {
+     "path": "backend/python/tests/unit/harness/sandbox_broker/test_warm_sweep_log_level.py",
+     "level": "unit",
+     "markers": []
+    },
+    {
      "path": "backend/python/tests/unit/harness/sandbox_broker/test_workspace_fs_docker.py",
      "level": "integration-docker",
      "markers": [

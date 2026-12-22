@@ -681,6 +681,9 @@ stage_state_schema = {
             "workerId": {"type": ["string", "null"]},
             "reason": {"type": ["string", "null"]},
             "output": {"type": ["string", "null"]},
+            # What a paused run already had when the pause budget could not keep it, and the fingerprint it is valid for.
+            "pausedOutput": {"type": ["string", "null"]},
+            "pausedFingerprint": {"type": ["string", "null"]},
             # The stage ended STALE: its revision moved on, so followers redrive it.
             "superseded": {"type": ["boolean", "null"]},
             # Followers still owe the copies of this terminal state; progress of that chain.
