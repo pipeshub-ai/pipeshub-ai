@@ -58,6 +58,7 @@ from app.services.permissions.structure_generation import (
     ScopeGenerationConflict,
     new_unsafe_mark,
 )
+from app.utils.error_class import classify_error, level_for
 from app.utils.time_conversion import get_epoch_timestamp_in_ms
 
 _T = TypeVar("_T")
@@ -857,9 +858,6 @@ class GraphTransactionStore(TransactionStore):
 
     async def remove_user_access_to_connector(self, connector_id: str, user_id: str) -> int:
         return await self.graph_provider.remove_user_access_to_connector(connector_id, user_id, transaction=self.txn)
-
-    async def remove_unlinked_user_access_to_connector(self, connector_id: str) -> int:
-        return await self.graph_provider.remove_unlinked_user_access_to_connector(connector_id, transaction=self.txn)
 
     async def remove_grants_on_records_owned_by(
         self, connector_id: str, owner_ids: list[str], owned_group_ids: list[str] | None = None,
@@ -2016,7 +2014,9 @@ class GraphDataStore(DataStoreProvider):
                 log = self.logger.info if _retry_reports_conflict(e) else self.logger.warning
                 log("Transaction hit a write conflict, rolling back: %s", _error_kind(e))
             elif isinstance(e, Exception):
-                self.logger.error(f"❌ Transaction error, rolling back: {str(e)}")
+                # The kind only: a driver's text quotes the query's values. An outage is a WARNING (the caller
+                # retries or reports it); anything else, our bug, is an ERROR.
+                self.logger.log(level_for(classify_error(e)), "Transaction failed, rolling back: %s", _error_kind(e))
             else:
                 self.logger.warning("Transaction interrupted (%s); rolling back", type(e).__name__)
             await self._mark_unsafe_after_failed_block(tx_store)
@@ -2360,7 +2360,6 @@ _CONNECTOR_WRITERS: dict[str, Callable[[dict], str | None]] = {
     "remove_user_access_to_record": lambda b: b["connector_id"],
     # the same for every grant the user holds on the connector: any of them may be the last on its record or group
     "remove_user_access_to_connector": lambda b: b["connector_id"],
-    "remove_unlinked_user_access_to_connector": lambda b: b["connector_id"],
 }
 for _name, _of in _CONNECTOR_WRITERS.items():
     _wrap_connector_writer(_name, _of)

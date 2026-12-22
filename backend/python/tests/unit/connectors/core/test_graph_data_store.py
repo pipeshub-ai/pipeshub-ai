@@ -25,6 +25,7 @@ from app.models.entities import Person
 from app.services.graph_db.common.record_visibility import RecordVisibility
 from app.services.graph_db.errors import UniqueConstraintViolation
 from app.services.graph_db.interface.graph_db_provider import IGraphDBProvider
+from tests.support.log_capture import assert_not_logged_mock
 
 
 def create_deadlock_error() -> Exception:
@@ -1886,6 +1887,7 @@ class TestAUniqueConstraintHitIsNoError:
         provider.rollback_transaction.assert_awaited_once()
         provider.commit_transaction.assert_not_awaited()
         logger.error.assert_not_called()
+        assert not [c for c in logger.log.call_args_list if c.args[0] >= logging.ERROR]
         assert "taken-handle" not in str(logger.mock_calls)
 
     @pytest.mark.asyncio
@@ -1899,7 +1901,9 @@ class TestAUniqueConstraintHitIsNoError:
             await store.execute_in_transaction(broken)
 
         provider.rollback_transaction.assert_awaited_once()
-        logger.error.assert_called_once()
+        (call,) = logger.log.call_args_list
+        assert call.args[0] == logging.ERROR
+        assert_not_logged_mock(logger, "connection reset")  # the kind, never the text
 
 
 class TestExecuteInTransactionRetriesTransientFailures:
