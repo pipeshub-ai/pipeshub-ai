@@ -5890,7 +5890,9 @@
         "previewCut": "仅显示前 200 KB。下载文件可查看全部内容。",
         "previewError": "无法打开文件",
         "removeTitle": "删除 {{path}}？",
-        "removeBody": "这会从技能中移除 {{path}}。技能历史中的早期版本仍保留该文件。"
+        "removeBody": "这会从技能中移除 {{path}}。技能历史中的早期版本仍保留该文件。",
+        "downloadWarnTitle": "下载 {{path}}？",
+        "downloadAnyway": "下载"
       },
       "versions": {
         "empty": "暂无版本历史。",
@@ -5918,13 +5920,15 @@
         "preview": "预览",
         "previewError": "预览此技能失败",
         "confirmImport": "导入技能",
+        "confirmWithoutRefused": "不带这些文件导入",
         "source": "来源：{{source}}",
         "nameHint": "使用小写加连字符。如果原始名称已是内置技能（例如 pptx），请改用其他名称。",
         "nameInvalid": "名称只能包含小写字母、数字和单个连字符。",
         "originalName": "原始名称：{{name}}",
         "resourceCount_other": "{{count}} 个资源",
-        "skippedBinary_other": "有 {{count}} 个文件未导入。请查看警告。",
-        "filesLabel": "包中的文件"
+        "filesLabel": "包中的文件",
+        "refusedTitle": "无法导入的文件",
+        "refusedNote": "除非不带这些文件导入技能，否则不会导入任何内容。"
       },
       "candidates": {
         "title": "待审核的候选技能",
@@ -5963,16 +5967,29 @@
         "sampleArguments": "示例参数",
         "tryIt": "试用",
         "saveFirst": "保存更改后即可试用。",
-        "share": "谁可以使用",
-        "shareDescription": "共享的命令会显示在所有共享对象的 / 菜单中，并附带作者姓名。",
-        "sharePersonal": "仅你自己",
-        "shareTeam": "团队：{{team}}",
-        "shareOrg": "你组织中的所有人",
-        "shareError": "已保存，但无法共享该命令。请重试。",
         "problemShadowed": "被内置的 /{{name}} 隐藏。请重命名后再使用。",
         "shadowedTitle": "部分命令被内置命令隐藏",
         "shadowedBody": "PipesHub 现已内置同名命令，因此会运行内置命令。请重命名以下命令后再使用：",
         "shadowedDismiss": "知道了"
+      },
+      "sharing": {
+        "title": "共享 {{name}}",
+        "share": "共享",
+        "owner": "所有者",
+        "editor": "编辑者",
+        "editorDescription": "可以更改其内容和文件",
+        "viewer": "查看者",
+        "viewerDescription": "可以阅读和使用",
+        "org": "组织中的所有人",
+        "orgDescription": "让组织中的所有人都能找到并使用此技能。",
+        "orgOff": "无访问权限",
+        "orgError": "无法更改组织的访问权限。请重试。",
+        "sharedBy": "由 {{author}} 共享 · {{role}}",
+        "formerMember": "一位前成员",
+        "viewerReadOnly": "{{author}} 已与你共享，供阅读和使用。只有其所有者或编辑者可以更改。",
+        "editorNotice": "{{author}} 已以编辑者身份与你共享。只有其所有者可以共享或删除。",
+        "filterAll": "全部",
+        "filterShared": "与我共享"
       },
       "scan": {
         "findingsTitle": "扫描器发现的内容",

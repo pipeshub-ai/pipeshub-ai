@@ -6622,7 +6622,9 @@
         "previewCut": "Se muestran los primeros 200 KB. Descarga el archivo para verlo entero.",
         "previewError": "No se ha podido abrir el archivo",
         "removeTitle": "¿Eliminar {{path}}?",
-        "removeBody": "Esto quita {{path}} de la habilidad. Las versiones anteriores del historial de la habilidad lo conservan."
+        "removeBody": "Esto quita {{path}} de la habilidad. Las versiones anteriores del historial de la habilidad lo conservan.",
+        "downloadWarnTitle": "¿Descargar {{path}}?",
+        "downloadAnyway": "Descargar"
       },
       "versions": {
         "empty": "Todavía no hay historial de versiones.",
@@ -6650,6 +6652,7 @@
         "preview": "Vista previa",
         "previewError": "No se ha podido previsualizar esta skill",
         "confirmImport": "Importar Skill",
+        "confirmWithoutRefused": "Importar sin estos archivos",
         "source": "Origen: {{source}}",
         "nameHint": "En minúsculas y con guiones. Cámbielo si el nombre original ya corresponde a una skill integrada (por ejemplo, pptx).",
         "nameInvalid": "El nombre solo puede contener letras minúsculas, números y guiones simples.",
@@ -6657,10 +6660,9 @@
         "resourceCount_one": "{{count}} recurso",
         "resourceCount_other": "{{count}} recursos",
         "resourceCount_many": "{{count}} de recursos",
-        "skippedBinary_one": "No se ha importado {{count}} archivo. Consulta las advertencias.",
-        "skippedBinary_many": "No se han importado {{count}} de archivos. Consulta las advertencias.",
-        "skippedBinary_other": "No se han importado {{count}} archivos. Consulta las advertencias.",
-        "filesLabel": "Archivos del paquete"
+        "filesLabel": "Archivos del paquete",
+        "refusedTitle": "Archivos que no se pueden importar",
+        "refusedNote": "No se importa nada a menos que importes la habilidad sin estos archivos."
       },
       "candidates": {
         "title": "Skills candidatas pendientes",
@@ -6693,16 +6695,29 @@
         "sampleArguments": "Argumentos de ejemplo",
         "tryIt": "Probar",
         "saveFirst": "Guarda los cambios para probarlos.",
-        "share": "Quién puede usarlo",
-        "shareDescription": "Un comando compartido aparece en el menú / de todas las personas con las que se comparte, con el nombre de su autor.",
-        "sharePersonal": "Solo tú",
-        "shareTeam": "Equipo: {{team}}",
-        "shareOrg": "Todos en tu organización",
-        "shareError": "Guardado, pero no se pudo compartir el comando. Vuelve a intentarlo.",
         "problemShadowed": "Oculto por el comando integrado /{{name}}. Cámbiale el nombre para usarlo.",
         "shadowedTitle": "Algunos comandos están ocultos por comandos integrados",
         "shadowedBody": "PipesHub ahora tiene comandos integrados con estos nombres, por lo que se ejecuta el integrado. Cámbiales el nombre para usarlos:",
         "shadowedDismiss": "Entendido"
+      },
+      "sharing": {
+        "title": "Compartir {{name}}",
+        "share": "Compartir",
+        "owner": "Propietario",
+        "editor": "Editor",
+        "editorDescription": "Puede cambiar su contenido y sus archivos",
+        "viewer": "Lector",
+        "viewerDescription": "Puede leerla y usarla",
+        "org": "Todos en tu organización",
+        "orgDescription": "Permite que todos en la organización encuentren y usen esta habilidad.",
+        "orgOff": "Sin acceso",
+        "orgError": "No se pudo cambiar el acceso de la organización. Inténtalo de nuevo.",
+        "sharedBy": "Compartida por {{author}} · {{role}}",
+        "formerMember": "un antiguo miembro",
+        "viewerReadOnly": "{{author}} la compartió contigo para leerla y usarla. Solo su propietario o un editor pueden cambiarla.",
+        "editorNotice": "{{author}} la compartió contigo como editor. Solo su propietario puede compartirla o eliminarla.",
+        "filterAll": "Todas",
+        "filterShared": "Compartidas conmigo"
       },
       "scan": {
         "findingsTitle": "Qué encontró el analizador",
