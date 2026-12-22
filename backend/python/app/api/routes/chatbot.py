@@ -187,6 +187,7 @@ from app.utils.attachment_mime_types import (
 from app.utils.attachment_utils import is_chat_attachment, keep_accessible_attachments
 from app.utils.concurrency import gather_with_concurrency
 from app.utils.email_domain import domain_from_email
+from app.utils.encryption.encryption_service import SecretUnavailable
 from app.utils.entity_vector_store import (  # noqa: F401 - warm_up is imported from here by query_main
     load_entity_vector_store,
     warm_up_entity_vector_store,
@@ -591,9 +592,9 @@ async def get_model_config(config_service: ConfigurationService, model_key: str 
         """Find config by modelKey"""
         return next((config for config in configs if config.get("modelKey") == key), None)
 
-    # Get initial config
+    # Get initial config. A store that cannot be reached raises (503): it is not "no model configured".
     ai_models = await config_service.get_config(
-        config_node_constants.AI_MODELS.value, use_cache=True,
+        config_node_constants.AI_MODELS.value, use_cache=True, raise_on_error=True,
     ) or {}
     llm_configs = ai_models.get("llm") or []
 
@@ -615,7 +616,7 @@ async def get_model_config(config_service: ConfigurationService, model_key: str 
     if model_key is not None:
         new_ai_models = await config_service.get_config(
             config_node_constants.AI_MODELS.value,
-            use_cache=False
+            use_cache=False, raise_on_error=True,
         ) or {}
         llm_configs = new_ai_models.get("llm") or []
         if key_config := _find_config_by_key(llm_configs, model_key):
@@ -2357,6 +2358,46 @@ async def erase_artifacts(
         raise HTTPException(status_code=500, detail=action_failed("erase these artifacts")) from e
 
 
+class ArtifactRedactRequest(BaseModel):
+    """Records deleted from the org, and the runs that read them: their artifacts lose their content. Never the org."""
+
+    model_config = ConfigDict(extra="forbid")
+
+    recordIds: list[Annotated[str, Field(min_length=1, max_length=128)]] = Field(min_length=1, max_length=200)
+    runIds: list[Annotated[str, Field(min_length=1, max_length=128)]] = Field(default_factory=list, max_length=5000)
+    # The last artifact key the previous page looked at.
+    after: str | None = Field(default=None, min_length=1, max_length=256)
+
+
+@router.post("/chat/artifacts/redact")
+@inject
+async def redact_artifacts(
+    request: Request,
+    graph_provider: IGraphDBProvider = Depends(get_graph_provider),
+    config_service: ConfigurationService = Depends(get_config_service),
+    claims: Mapping[str, Any] = Depends(require_service_token(TokenScopes.CONVERSATION_ERASE)),
+) -> dict[str, Any]:
+    """One page of a record delete's artifacts: each made from a deleted record, or by a run that read one, keeps a
+    tombstone and loses its content (every version's bytes). Node calls again from ``next`` until it is null; a
+    failure answers 500 and nothing of that artifact is marked, so the retry finds it again."""
+    org_id = bound_org_id()
+    if not org_id:
+        raise HTTPException(status_code=400, detail="Service token must carry orgId")
+    payload = await _parse_body(request, ArtifactRedactRequest, "Invalid request payload")
+    try:
+        container: QueryAppContainer = request.app.container
+        report = await ArtifactEraser(
+            graph_provider,
+            BlobStorage(logger=container.logger(), config_service=config_service, graph_provider=graph_provider),
+        ).redact_records(org_id, payload.recordIds, payload.runIds, after=payload.after)
+        logger.info("artifacts.redacted artifacts=%d blobs=%d more=%s", report.artifacts, report.blobs, report.next is not None)
+        return {"artifacts": report.artifacts, "blobs": report.blobs, "next": report.next}
+    except HTTPException:
+        raise
+    except Exception as e:
+        raise HTTPException(status_code=500, detail=action_failed("remove these artifacts' content")) from e
+
+
 class OrgEraseRequest(BaseModel):
     """One page of a deleted org's erasure (CLEANUP-G1). Never the org: that is the token's."""
 
@@ -2755,6 +2796,10 @@ async def load_system_prompts(
                 for k in ("customSystemPrompt", "customSystemPromptWebSearch", "customSystemPromptAgent")
                 if k in ai_raw
             }
+    except SecretUnavailable as e:
+        # An optional customization, read for every chat: unreadable is answered with the built-in prompts, never a
+        # broken stream. Nothing here is written back.
+        logger_.warning("The custom system prompts cannot be read (%s); using the built-in prompts", e.reason)
     except Exception:
         logger_.debug("Could not load system prompts config", exc_info=True)
     return {}

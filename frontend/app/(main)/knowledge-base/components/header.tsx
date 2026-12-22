@@ -460,6 +460,7 @@ export function Header({
                       style={{ cursor: createPermissionDenied ? 'not-allowed' : 'pointer' }}
                       aria-label={t('action.new')}
                       data-testid="new-dropdown-trigger"
+                      data-tour={onUpload ? 'kb-new' : undefined}
                       disabled={createPermissionDenied}
                     >
                       <MaterialIcon name="add" size={18} color="white" />
@@ -471,6 +472,7 @@ export function Header({
                       size="1"
                       style={{ cursor: createPermissionDenied ? 'not-allowed' : 'pointer' }}
                       data-testid="new-dropdown-trigger"
+                      data-tour={onUpload ? 'kb-new' : undefined}
                       disabled={createPermissionDenied}
                     >
                       <MaterialIcon name="add" size={16} color="white" />

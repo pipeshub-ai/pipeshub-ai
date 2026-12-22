@@ -17,7 +17,7 @@ const speech = vi.hoisted(() => ({
     isSupported: true,
     transcript: '',
     interimTranscript: '',
-    unavailableReason: null as null | 'stt-not-configured' | 'stt-loading',
+    unavailableReason: null as null | 'stt-not-configured' | 'stt-loading' | 'stt-check-failed',
   },
   toggle: vi.fn(),
   stop: vi.fn(),
@@ -2576,6 +2576,17 @@ describe('ChatInput — model, voice and search view', () => {
       name: 'Configure a Speech-to-Text (STT) model in AI models settings to enable voice input.',
     }) as HTMLButtonElement;
     expect(mic.disabled).toBe(true);
+  });
+
+  it('says voice input could not be checked when the capabilities check failed, not to set up a model', () => {
+    speech.state = { ...speech.state, isSupported: false, unavailableReason: 'stt-check-failed' };
+    renderInput();
+
+    const mic = screen.getByRole('button', {
+      name: 'Voice input could not be checked right now. Try again in a moment.',
+    }) as HTMLButtonElement;
+    expect(mic.disabled).toBe(true);
+    expect(screen.queryByRole('button', { name: /Configure a Speech-to-Text/ })).toBeNull();
   });
 
   it('hides the composer filters in the search view, which has its own filter row', () => {

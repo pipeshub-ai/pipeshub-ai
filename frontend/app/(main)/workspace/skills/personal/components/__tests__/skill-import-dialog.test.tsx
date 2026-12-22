@@ -142,16 +142,25 @@ describe('SkillImportDialog', () => {
     expect(rows).toEqual(['notes.md1 B', 'assets/template.pptx2.0 KB', 'assets/logo.png512 B']);
   });
 
-  it('says how many files were not imported, without blaming them for being binary', async () => {
+  it('lists each refused file with its reason and imports without them only when the button says so', async () => {
     mocks.api.previewNpmImport.mockResolvedValue({
       ...preview('deck', 'sha256:deck'),
-      skippedBinaryResources: ['assets/a.bin', 'assets/b.bin'],
-      warnings: ['assets/a.bin: this kind of file is not imported.'],
+      files: [{ path: 'assets/deck.pptm', size: 2, binary: true, warning: 'contains macros; macros are removed from generated files' }],
+      skippedBinaryResources: ['assets/setup.pptx'],
+      refused: [{ path: 'assets/setup.pptx', reason: 'assets/setup.pptx: an executable program, not an Office file' }],
     });
     renderInTheme(<SkillImportDialog />);
     fireEvent.change(screen.getByRole('textbox'), { target: { value: 'deck' } });
     fireEvent.click(screen.getByRole('button', { name: 'Preview' }));
-    expect(await screen.findByText("2 files weren't imported. See the warnings.")).toBeTruthy();
+    const refused = await screen.findByRole('list', { name: "Files that can't be imported" });
+    expect(within(refused).getAllByRole('listitem').map((row) => row.textContent)).toEqual([
+      'assets/setup.pptx: an executable program, not an Office file',
+    ]);
+    expect(screen.getByText(/contains macros; macros are removed from generated files/)).toBeTruthy();
+    expect(screen.queryByRole('button', { name: 'Import skill' })).toBeNull();
+    fireEvent.click(screen.getByRole('button', { name: 'Import without these files' }));
+    await waitFor(() => expect(mocks.api.saveNpmImport).toHaveBeenCalledTimes(1));
+    expect(mocks.api.saveNpmImport).toHaveBeenCalledWith('deck', { digest: 'sha256:deck', name: 'deck', acceptRefusals: true });
   });
 
   it.each([

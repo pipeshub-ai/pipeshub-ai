@@ -52,4 +52,4 @@ async def test_a_failed_read_is_logged_once_by_its_error_class(caplog: pytest.Lo
         for _ in range(3):
             assert await platform_settings.named_entities_owed(_unreadable_config()) is True
     lines = [r.getMessage() for r in caplog.records if "named_entities_owed" in r.getMessage()]
-    assert len(lines) == 1 and "ConnectionError" in lines[0] and "the store went away" not in lines[0], lines
+    assert len(lines) == 1 and "ConfigStoreUnavailable" in lines[0] and "the store went away" not in lines[0], lines

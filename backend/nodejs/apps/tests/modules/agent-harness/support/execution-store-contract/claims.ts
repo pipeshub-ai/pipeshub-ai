@@ -25,6 +25,9 @@ import { PolicyPinning } from '../../../../../src/modules/agent-harness/applicat
 import { silentHarnessLogger } from '../../../../../src/modules/agent-harness/application/harness-log';
 import { aPin, pinnerOf } from '../a-pin';
 import { ContractHarness, START, DEADLINE_MS, conflictCode, DURABLE_CAPABILITIES, revisionsOf } from './harness';
+import { HELD_FOR_CHECK_MIN_MS, HELD_RUN_CANCEL_AFTER_MS, recheckHeldRuns, withAdmittedHistoryCheck } from '../../../../../src/modules/agent-harness/application/admitted-history-check';
+import { RunAdmissionService } from '../../../../../src/modules/agent-harness/application/run-admission-service';
+import { fixedRollout } from '../rollout';
 
 const A_PIN = aPin();
 
@@ -34,6 +37,165 @@ export function describeClaimCases(
   let h: ContractHarness;
   beforeEach(() => {
     h = harness();
+  });
+
+  for (const passes of [true, false]) {
+    it(`no worker claims a run, dispatched or polling, while its admitted-history check runs; ${passes ? 'a passed check makes it due and dispatches it' : 'a failed check cancels it unclaimed'}`, async () => {
+      let resume!: () => void;
+      const paused = new Promise<void>((resolve) => {
+        resume = resolve;
+      });
+      let started!: () => void;
+      const checking = new Promise<void>((resolve) => {
+        started = resolve;
+      });
+      const cancelled: HarnessRun[] = [];
+      const store = withAdmittedHistoryCheck(
+        h.backend.admissionStore,
+        () => async () => {
+          started();
+          await paused;
+          if (!passes) throw new Error('conversation store down');
+        },
+        async (run) => {
+          cancelled.push(run);
+          await h.service.control({
+            orgId: run.orgId,
+            runId: run.runId,
+            expectedRevision: run.revision,
+            action: 'cancel',
+            commandId: `check:${run.runId}`,
+            dispatchCommandId: `check:${run.runId}:dispatch`,
+          });
+        },
+      );
+      const runId = randomUUID();
+      const admissions = new RunAdmissionService({ store, rollout: fixedRollout(), clock: h.clock, newId: () => runId });
+      const submitted = admissions.submit({
+        ...h.tenant,
+        idempotencyKey: randomUUID(),
+        deadlineMs: 600_000,
+        input: { query: 'q', recordIds: [], filters: {}, attachments: [], model: { chatMode: 'auto' } },
+      });
+      const settled = submitted.then(() => null, (error: unknown) => error);
+      await checking;
+
+      const run = { orgId: h.tenant.orgId, runId } as HarnessRun;
+      expect(await conflictCode(h.claim(run, 'worker-a', 1_000))).to.equal('RUN_NOT_CLAIMABLE');
+      expect(
+        await h.service.claimNext({ role: 'dispatched', workerId: 'worker-b', attemptId: 'attempt-worker-b', leaseDurationMs: 1_000 }),
+      ).to.equal(null);
+
+      const admittedAt = (await h.service.get(run.orgId, runId))!.revision;
+      resume();
+      const failure = await settled;
+      if (passes) {
+        expect(failure).to.equal(null);
+        // The release moved past the admission revision: a cancel of the unchecked run (a sweep's) no longer matches.
+        expect((await h.service.get(run.orgId, runId))!.revision).to.be.greaterThan(admittedAt);
+        await conflictCode(
+          h.service.control({
+            orgId: run.orgId,
+            runId,
+            expectedRevision: admittedAt,
+            action: 'cancel',
+            commandId: `recheck:${runId}`,
+            dispatchCommandId: `recheck:${runId}:dispatch`,
+          }),
+        );
+        expect((await h.backend.dispatches(run.orgId, runId)).map((item) => item.commandId)).to.include(`${runId}:claim-hold-released`);
+        expect((await h.claim(run, 'worker-a', 1_000)).status).to.equal('running');
+      } else {
+        expect((failure as Error).message).to.equal('conversation store down');
+        expect(cancelled.length).to.equal(1);
+        expect((await h.service.get(run.orgId, runId))?.status).to.equal('cancelled');
+      }
+    });
+  }
+
+  for (const passes of [true, false]) {
+    it(`a run whose admitting Node never released its hold stays unclaimable, however long it waits, until the sweep checks it; ${passes ? 'a passed check releases it' : 'a failed check cancels it'}`, async () => {
+      // The admitting Node dies mid-check: its check never ends well and its cancel never lands, so nothing releases.
+      const store = withAdmittedHistoryCheck(
+        h.backend.admissionStore,
+        () => async () => {
+          throw new Error('node died');
+        },
+        async () => {
+          throw new Error('node died');
+        },
+      );
+      const runId = randomUUID();
+      const admissions = new RunAdmissionService({ store, rollout: fixedRollout(), clock: h.clock, newId: () => runId });
+      const failure = await admissions
+        .submit({
+          ...h.tenant,
+          idempotencyKey: randomUUID(),
+          deadlineMs: 2 * HELD_RUN_CANCEL_AFTER_MS,
+          input: { query: 'q', recordIds: [], filters: {}, attachments: [], model: { chatMode: 'auto' } },
+        })
+        .then(() => null, (error: unknown) => error);
+      expect((failure as Error).message).to.equal('node died');
+      const run = { orgId: h.tenant.orgId, runId } as HarnessRun;
+
+      // Well past any time-bound hold, still inside the run's deadline.
+      h.setNow(START + 300_000);
+      expect(await conflictCode(h.claim(run, 'worker-a', 1_000))).to.equal('RUN_NOT_CLAIMABLE');
+      expect(
+        await h.service.claimNext({ role: 'dispatched', workerId: 'worker-b', attemptId: 'attempt-worker-b', leaseDurationMs: 1_000 }),
+      ).to.equal(null);
+
+      const cancelled: HarnessRun[] = [];
+      const sweep = (check: () => Promise<void>) =>
+        recheckHeldRuns(
+          (minHoldMs, ageMs, limit) => h.backend.executionStore.heldRuns(minHoldMs, ageMs, limit),
+          h.backend.admissionStore,
+          check,
+          async (held) => {
+            cancelled.push(held);
+            await h.service.control({
+              orgId: held.orgId,
+              runId: held.runId,
+              expectedRevision: held.revision,
+              action: 'cancel',
+              commandId: `recheck:${held.runId}`,
+              dispatchCommandId: `recheck:${held.runId}:dispatch`,
+            });
+          },
+          10,
+          () => h.clock.now(),
+        );
+      if (!passes) {
+        // A failing check may be the admitting Node's redaction still running: the run stays held, and is checked again.
+        expect(await sweep(async () => {
+          throw new Error('conversation store down');
+        })).to.equal(0);
+        expect(cancelled).to.deep.equal([]);
+        expect(await conflictCode(h.claim(run, 'worker-a', 1_000))).to.equal('RUN_NOT_CLAIMABLE');
+        h.setNow(START + HELD_RUN_CANCEL_AFTER_MS);
+      }
+      expect(await sweep(async () => {
+        if (!passes) throw new Error('conversation store down');
+      })).to.equal(1);
+      if (passes) {
+        expect(cancelled).to.deep.equal([]);
+        expect((await h.claim(run, 'worker-a', 1_000)).status).to.equal('running');
+      } else {
+        expect(cancelled.map((held) => held.runId)).to.deep.equal([runId]);
+        expect((await h.service.get(run.orgId, runId))?.status).to.equal('cancelled');
+      }
+      // Released or cancelled, it is no longer held: a later sweep leaves it alone.
+      expect(await h.backend.executionStore.heldRuns(HELD_FOR_CHECK_MIN_MS, 0, 10)).to.deep.equal([]);
+      expect(await sweep(async () => {
+        throw new Error('must not be asked again');
+      })).to.equal(0);
+    });
+  }
+
+  it('a run admitted with no hold, or released by its check, is never a held run', async () => {
+    const { run } = await h.admit();
+    h.setNow(START + 300_000);
+    expect((await h.backend.executionStore.heldRuns(HELD_FOR_CHECK_MIN_MS, 0, 10)).map((held) => held.runId)).to.not.include(run.runId);
   });
 
   it('fences an expired worker and rejects its later commit', async () => {

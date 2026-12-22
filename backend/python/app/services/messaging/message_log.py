@@ -29,7 +29,7 @@ from pydantic import ValidationError
 from app.core import org_context
 from app.core.envelope import ctx_of
 from app.services.messaging import broker_events
-from app.utils.error_class import classify_error, level_for, log_failure, logged_level
+from app.utils.error_class import classify_error, log_failure, logged_level
 from app.utils.logging_fields import log_event, log_fields
 from app.utils.request_context import (
     RequestContext,
@@ -164,7 +164,8 @@ def _level(disposition: str, error_class: str | None) -> int:
         return logging.INFO
     if disposition == "dead_letter":
         return logging.ERROR  # acknowledged and dropped: nothing else records it
-    return max(logging.WARNING, level_for(error_class)) if error_class else logging.WARNING
+    # Read again: a WARNING whatever the class. If every attempt fails, the dead-letter line is the ERROR.
+    return logging.WARNING
 
 
 def _quotes_input(exc: BaseException) -> bool:
@@ -216,3 +217,33 @@ def _end(current: _Delivery, disposition: str, **overrides: object) -> None:
         current.logger, EVENT_END, exc, level=level, error_class=cls,
         include_error_text=fields.get("reason") != "unparseable" and not _quotes_input(exc), **fields,
     )
+
+
+class LoopFailures:
+    """Failures of a consume loop that sleeps briefly and reads again: each one a WARNING with its type, and one ERROR
+    every ``ERROR_EVERY`` in a row (about half a minute of a broker or store that stays down). A pause of
+    ``STREAK_GAP_S`` without a failure starts the count again."""
+
+    ERROR_EVERY = 30
+    STREAK_GAP_S = 10.0
+
+    def __init__(self, logger: logging.Logger) -> None:
+        self.logger = logger
+        self.consecutive = 0
+        self._last = float("-inf")
+
+    def failed(self, exc: BaseException, *, retry_in_s: float) -> None:
+        now = time.monotonic()
+        self.consecutive = self.consecutive + 1 if now - self._last < self.STREAK_GAP_S else 1
+        self._last = now
+        level = logging.ERROR if self.consecutive % self.ERROR_EVERY == 0 else logging.WARNING
+        fields = {"consecutive": self.consecutive, "retry_in_s": retry_in_s}
+        prior = logged_level(exc)
+        if prior is not None and prior >= level:
+            # A delivery already wrote this failure at this level or higher: the loop's line keeps its level, without the text.
+            log_event(self.logger, "consumer.loop_failed", level=level, error_class=classify_error(exc),
+                      error_type=type(exc).__name__, **fields)
+            return
+        log_failure(self.logger, "consumer.loop_failed", exc, level=level, include_error_text=not _quotes_input(exc),
+                    stacklevel=2, **fields)
+

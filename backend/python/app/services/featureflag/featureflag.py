@@ -136,6 +136,10 @@ class FeatureFlagService:
         except KeyError:
             return False
 
+    def flags_known(self) -> bool:
+        """Whether the provider has read the flags from their source at least once."""
+        return self._provider.flags_known()
+
     async def refresh(self) -> None:
         """Refresh feature flags from the provider"""
         await self._provider.refresh()
