@@ -2210,7 +2210,7 @@ services:
       # startup (record-events with 32 partitions, KAFKA_TOPIC_PARTITIONS to
       # change it). Kept in step with that for anyone reading it here.
       - KAFKA_CREATE_TOPICS=record-events:32:1,entity-events:1:1,sync-events:1:1
-      - KAFKA_LOG_RETENTION_HOURS=24
+      - KAFKA_LOG_RETENTION_HOURS=168
       - KAFKA_NUM_NETWORK_THREADS=3
       - KAFKA_NUM_IO_THREADS=8
     entrypoint:
