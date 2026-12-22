@@ -535,21 +535,35 @@ async def test_a_body_in_memory_is_cut_while_it_waits_for_its_end(serve, spool, 
 
 async def test_a_body_in_memory_is_held_to_the_overall_limit_after_its_last_write(serve, spool, monkeypatch) -> None:  # noqa: F811
     """The whole body already received, and its last write (where a spool that could not be opened falls back to
-    memory) ends past the overall limit: reading the end then never waits, so the check after the write cuts it."""
+    memory) ends past the overall limit: reading the end then never waits, so the check after the write cuts it.
+    The write is let finish only once the loop's clock has passed the deadline, and the test checks it did finish, so
+    a deadline that expired before the write (the check before it) cannot pass for this one."""
     from app.utils import api_call
     from app.utils.api_call import ApiCallTimedOut
+    from tests.support.eventually import until
 
-    monkeypatch.setattr(api_call, "_CALL_TOTAL_S", 0.3)
+    held: dict[str, float] = {}
+    read_spooled = api_call._read_spooled
+
+    async def with_a_deadline_ahead(*args, deadline=None, **kwargs):  # noqa: ANN002, ANN003, ANN202
+        held["deadline"] = asyncio.get_running_loop().time() + 1.0  # the body is local and arrives at once: within it
+        return await read_spooled(*args, deadline=held["deadline"], **kwargs)
+
+    written = asyncio.Event()
     write = sp.BodySink.write
 
-    async def slow_write(self: sp.BodySink, chunk: bytes) -> None:
-        await asyncio.sleep(0.6)  # past the overall limit before the write returns
+    async def write_then_pass_the_deadline(self: sp.BodySink, chunk: bytes) -> None:
         await write(self, chunk)
+        written.set()
+        loop = asyncio.get_running_loop()
+        assert await until(lambda: loop.time() > held["deadline"], timeout=60.0)
 
-    monkeypatch.setattr(sp.BodySink, "write", slow_write)
+    monkeypatch.setattr(api_call, "_read_spooled", with_a_deadline_ahead)
+    monkeypatch.setattr(sp.BodySink, "write", write_then_pass_the_deadline)
     serve.add("/small", body_handler(10 * 1024))
     base = await serve.up()
     with pytest.raises(ApiCallTimedOut) as raised:
         await make_api_call(f"{base}/small", "t", spool_body=True)
+    assert written.is_set(), "cut after the write, not before it"
     assert raised.value.retryable is False
     assert spool_files(spool) == []
