@@ -141,6 +141,8 @@ class EntitySearchTimedOut(EntityAccessError):
     """The deadline passed before any match was confirmed reachable. Not an
     empty result: reported as "no entities matched", it reads as a fact."""
 
+    log_error_class = "timeout"  # a slow graph, not our bug: its failure lines are WARNINGs
+
 
 @dataclass(frozen=True)
 class EntityAccessContext:

@@ -30,6 +30,7 @@ from app.agents.agent_loop.langchain_transport import (
     _supports_multipart_tool_result,
 )
 from app.utils.llm_api_mode_store import REASONING_MANDATORY_FALLBACK_EFFORT, LLMApiMode
+from tests.support.provider_errors import openai_error
 from tests.unit.agents.adapter.support.provider_stall import (
     ProviderStall,
     pending_since,
@@ -223,6 +224,14 @@ class TestComplete:
             await transport.complete([UserMessage(content="hi")])
         assert exc_info.value.retryable is True
         assert exc_info.value.status_code == 529
+
+    async def test_a_used_up_balance_is_not_retryable_though_it_answers_429(self) -> None:
+        exc = openai_error(429, {"message": "out of credit", "type": "insufficient_quota", "code": "insufficient_quota"})
+        transport = LangChainTransport(_FakeModel(raise_on_invoke=exc))
+        with pytest.raises(TransportError) as exc_info:
+            await transport.complete([UserMessage(content="hi")])
+        assert exc_info.value.status_code == 429
+        assert exc_info.value.retryable is False
 
     async def test_400_status_code_is_not_retryable(self) -> None:
         exc = RuntimeError("bad request")

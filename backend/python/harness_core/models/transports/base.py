@@ -7,7 +7,7 @@ from typing import Any
 
 from pydantic import BaseModel
 
-from harness_core.kernel.core.exceptions import TransportError
+from harness_core.kernel.core.exceptions import TOOLS_UNSUPPORTED_CODE, TransportError
 from harness_core.kernel.core.messages import Message
 from harness_core.kernel.core.responses import ModelResponse, StructuredResponse
 from harness_core.kernel.core.streaming import StreamEvent
@@ -15,12 +15,29 @@ from harness_core.kernel.core.tool_schema import ToolChoice, ToolSchema
 from harness_core.log_lines import classify_error
 from harness_core.models.transports.failures import RETRYABLE_STATUS_CODES
 
+# A failure the transport named without an HTTP status, in the customer's model or its account, not our code: the class
+# its status would have given (a filtered or oversized request is a 400, a used-up balance a 429, a wrong model a 404).
+_CUSTOMER_MODEL_CODES = {
+    "content_filter": "bad_request",
+    "context_length_exceeded": "bad_request",
+    "context_window_exceeded": "bad_request",
+    TOOLS_UNSUPPORTED_CODE: "bad_request",
+    "insufficient_quota": "rate_limited",
+    "model_not_found": "not_found",
+}
+
 
 def llm_error_class(exc: BaseException) -> str:
     """`classify_error` for a failed model call. A provider 401/403 refused the key
-    this deployment configured, so it is `misconfigured`, not a user's `auth_expired`."""
-    if isinstance(exc, TransportError) and exc.status_code in (401, 403):
-        return "misconfigured"
+    this deployment configured, so it is `misconfigured`, not a user's `auth_expired`.
+    A transport's own code for the customer's model (`_CUSTOMER_MODEL_CODES`) wins over
+    `internal`, which a failure with no status otherwise falls to."""
+    if isinstance(exc, TransportError):
+        if exc.status_code in (401, 403):
+            return "misconfigured"
+        for code in (exc.code, exc.provider_code):
+            if code in _CUSTOMER_MODEL_CODES:
+                return _CUSTOMER_MODEL_CODES[code]
     return classify_error(exc)
 
 

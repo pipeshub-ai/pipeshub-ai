@@ -13,6 +13,7 @@ from app.services.llm_gateway.gateway import (
     provider_key,
 )
 from app.utils.llm import LLMUnavailableError
+from tests.support.provider_errors import openai_error
 
 
 class _Model:
@@ -114,6 +115,20 @@ async def test_a_rate_limit_is_retried_outside_the_permit(monkeypatch: pytest.Mo
     model = _Model(_Status(429))
     assert (await gateway.invoke(model, [], provider="p")).content == "ok"
     assert model.calls == 2 and len(slept) == 1 and gateway.limiter.in_use == 0
+
+
+@pytest.mark.asyncio
+async def test_a_used_up_balance_is_not_sent_again(monkeypatch: pytest.MonkeyPatch) -> None:
+    slept: list[float] = []
+
+    async def no_sleep(seconds: float) -> None:
+        slept.append(seconds)
+
+    monkeypatch.setattr(gateway_module.asyncio, "sleep", no_sleep)
+    model = _Model(openai_error(429, {"message": "out of credit", "type": "insufficient_quota", "code": "insufficient_quota"}))
+    with pytest.raises(Exception):  # noqa: B017 - whichever type the gateway gives it, the point is the single send
+        await LLMGateway(1).invoke(model, [], provider="p")
+    assert model.calls == 1 and slept == []
 
 
 @pytest.mark.asyncio
