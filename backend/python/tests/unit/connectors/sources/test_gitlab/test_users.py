@@ -12,7 +12,7 @@ from __future__ import annotations
 
 import logging
 from types import SimpleNamespace
-from unittest.mock import AsyncMock, MagicMock, patch
+from unittest.mock import AsyncMock, MagicMock
 
 import pytest
 
@@ -20,7 +20,7 @@ from app.connectors.core.base.connector.failure_notices import ReconnectRequired
 from app.connectors.sources.gitlab.users import UsersSync, _filter_op_val, _note_member
 from tests.support.log_capture import assert_not_logged_mock
 
-from .conftest import make_mock_connector, paged_res, failed_res
+from .conftest import make_mock_connector
 
 pytestmark = pytest.mark.anyio
 
@@ -875,3 +875,45 @@ def test_a_membership_awaiting_approval_never_replaces_an_active_one() -> None:
         for row in rows:
             _note_member(dict_member, row)
         assert dict_member[7] is active
+
+
+class TestAfterFailedMemberRead:
+    """Why a configured project's member read failed, read from the project itself: a member list may be refused
+    while the project reads."""
+
+    @staticmethod
+    def _users(found: SimpleNamespace | None) -> UsersSync:
+        c = make_mock_connector()
+        c.runtime.ds_call = AsyncMock(return_value=found)
+        return UsersSync(c)
+
+    async def test_a_project_that_reads_is_not_refused_whatever_its_member_list_answered(self) -> None:
+        users = self._users(SimpleNamespace(success=True, status_code=200,
+                                            data=SimpleNamespace(id=11, path_with_namespace="acme/web")))
+        assert await users._after_failed_member_read("acme/web") == (False, None)
+        (method, *args), _ = users.c.runtime.ds_call.await_args
+        assert (method, args) == (users.c.data_source.get_project, ["acme/web"])
+
+    @pytest.mark.parametrize("status", [403, 404])
+    @pytest.mark.parametrize("project", ["acme/web", 11])
+    async def test_a_project_gitlab_refuses_is_refused(self, status: int, project: str | int) -> None:
+        users = self._users(SimpleNamespace(success=False, status_code=status, data=None))
+        assert await users._after_failed_member_read(project) == (True, None)
+
+    async def test_a_moved_project_is_read_again_under_its_id(self) -> None:
+        moved = SimpleNamespace(id=11, path_with_namespace="acme/web-renamed")
+        users = self._users(SimpleNamespace(success=True, status_code=200, data=moved))
+        assert await users._after_failed_member_read("acme/web") == (False, 11)
+
+    @pytest.mark.parametrize("found", [
+        SimpleNamespace(success=True, status_code=200, data=SimpleNamespace(id=11, path_with_namespace="acme/web")),
+        SimpleNamespace(success=False, status_code=503, data=None),
+    ])
+    async def test_a_project_still_at_its_path_or_unread_is_neither(self, found: SimpleNamespace) -> None:
+        users = self._users(found)
+        assert await users._after_failed_member_read("acme/web") == (False, None)
+
+    async def test_a_read_by_id_is_never_redirected_again(self) -> None:
+        users = self._users(SimpleNamespace(success=True, status_code=200,
+                                            data=SimpleNamespace(id=11, path_with_namespace="acme/web-renamed")))
+        assert await users._after_failed_member_read(11) == (False, None)

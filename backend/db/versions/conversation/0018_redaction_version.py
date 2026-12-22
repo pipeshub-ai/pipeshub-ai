@@ -2,8 +2,8 @@
 from alembic import op
 from db.lib.run_sql import run_sql
 
-revision = "conversation_0015"
-down_revision = "conversation_0014"
+revision = "conversation_0018"
+down_revision = "conversation_0017"
 branch_labels = None
 depends_on = None
 older_code_compatible = "adds three nullable columns no older code reads; older code's inserts leave them NULL, which reads as unfinished"

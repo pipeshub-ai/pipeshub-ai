@@ -160,12 +160,13 @@ async def test_a_failing_head_is_not_re_read_until_its_backoff_passes(
 ) -> None:
     _produce(broker, 5)
     keys = Keys(down={2})
-    caplog.set_level(logging.ERROR, logger="test.f25")
+    caplog.set_level(logging.WARNING, logger="test.f25")
     async with Running(fair, keys) as run:
         assert await _until(lambda: _held(run, 2, 1))
         per_read = keys.opens[2]
         assert await _stays(broker, lambda: keys.opens[2] == per_read), f"re-read while held: {keys.opens[2]} opens"
-        assert len([r for r in caplog.records if r.levelno >= logging.ERROR]) == 1  # one line per attempt
+        # One line per attempt, a WARNING: the message is read again once its backoff passes.
+        assert [r.levelno for r in caplog.records] == [logging.WARNING]
         assert broker.committed_offset(GROUP, TOPIC) == 2
 
         clock.advance(BASE_S)

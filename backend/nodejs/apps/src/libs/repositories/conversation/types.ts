@@ -119,6 +119,14 @@ export interface NewSession {
   harnessLedger?: HarnessLedgerDto;
   isTemporary?: boolean;
   expiresAt?: Date;
+  /** False: the person turned memory off for this conversation. Absent: on (unless `copyOf` says otherwise). */
+  memoryOn?: boolean;
+  /**
+   * The conversation of the org this one is a copy of (a fork, a Compare branch). The copy takes the settings that follow
+   * a conversation's content from it, in the same write: today its memory switch, so a copy of a conversation kept out
+   * of memory stays out of it. Every path that copies a conversation names its source here.
+   */
+  copyOf?: string;
 }
 
 export interface MessageCitationDto {
@@ -681,6 +689,8 @@ export interface HarnessSessionRow {
   harnessVersion?: HarnessVersionDto;
   harnessLedger?: HarnessLedgerDto;
   erasureRequestedAt?: number;
+  /** Present only when the person turned memory off for this conversation. */
+  memoryOff?: true;
 }
 
 /** The agent harness's fields a write sets, with the session's status and activity when given. Only the fields present are written. */
@@ -830,6 +840,77 @@ export interface UndatedDeletedSession {
   id: string;
   lastActivityAt?: number;
   updatedAt?: number;
+}
+
+/**
+ * What a write did to a conversation, as the change row written in the write's own transaction says it (on a
+ * standalone MongoDB server, after it: there a row can be missing, and reconciliation repairs that). A row only
+ * names what changed: a reader takes the current state from the store (`currentPartVersions`), so rows that arrive late,
+ * twice or out of order mislead nobody.
+ */
+export type ConversationChangeKind =
+  /** Rows appended: a turn, a durable run's rows, a fork's copies. */
+  | 'messages.added'
+  /** A row's text changed in place: a regenerate, an edited question, a redaction. */
+  | 'messages.rewritten'
+  /** Rows removed: retired to an emptied marker, or deleted. */
+  | 'messages.removed'
+  /** The conversation was deleted, discarded, expired or erased. */
+  | 'session.deleted'
+  /** Who it is shared with changed. */
+  | 'session.sharing'
+  /** It was linked to, moved between or unlinked from a project. */
+  | 'session.project'
+  /** Who can see it changed with no share change: its visibility within its project, or it was archived or restored. */
+  | 'session.visibility'
+  /** It was handed to another owner. */
+  | 'session.owner'
+  /** Its memory switch was turned on or off. */
+  | 'session.memory'
+  /** An edition's own write of the session. */
+  | 'session.updated';
+
+export interface ConversationChange {
+  orgId: string;
+  sessionId: string;
+  kind: ConversationChangeKind;
+  /** The rows the change touched; empty for a change of the conversation itself. */
+  messageIds: readonly string[];
+}
+
+/**
+ * Who can read a conversation, as the store says it now: its owner, the people and teams it is shared with, and the
+ * project it is open to. A descriptor, never expanded members: no project or team directory is asked.
+ */
+export interface AudienceDescriptor {
+  owner: string;
+  /** Sorted, each once. */
+  shareUsers: string[];
+  /** Sorted, each once. Teams an edition shares with (its `teamId` share rows); none in this edition's own sharing. */
+  shareTeams: string[];
+  /** The project the conversation is open to; absent when private to its owner (in a project or not). */
+  openProject?: string;
+}
+
+/** A message's current version and the state of its conversation, as one batched read gives them. */
+export interface PartVersionDto {
+  messageId: string;
+  sessionId: string;
+  /** Moves on every write that changes the row's text (`content`, `parts`); 0 for a row never rewritten. */
+  contentRev: number;
+  /** Retired: the row stays only as an emptied marker. */
+  removed: boolean;
+  session: {
+    /** Not deleted. */
+    live: boolean;
+    temporary: boolean;
+    /** The conversation's own memory switch (`setMemoryOn`); on unless the person turned it off. */
+    memoryOn: boolean;
+    ownerId: string;
+    agentKey: string | null;
+    projectId: string | null;
+    audience: AudienceDescriptor;
+  };
 }
 
 export interface ConversationRepository {
@@ -1595,6 +1676,25 @@ export interface ConversationRepository {
     write: DurableRowsWrite,
     tx: Tx,
   ): Promise<MessageDto[] | null>;
+  /**
+   * The current version of each of `messageIds` that the org holds, with its conversation's state, in a constant
+   * number of reads whatever the count. A message the org does not hold (deleted with its conversation, another org's,
+   * a malformed id) is left out. Read from the primary, never from a cache: it is the authority on what exists now.
+   */
+  currentPartVersions(
+    orgId: string,
+    messageIds: readonly string[],
+  ): Promise<PartVersionDto[]>;
+  /**
+   * Turns the conversation's memory switch on or off, with its change row. Its owner only; false when no such
+   * conversation of the org is theirs (a deleted one included), and then nothing is written.
+   */
+  setMemoryOn(
+    id: string,
+    actor: SessionActor,
+    on: boolean,
+    tx?: Tx,
+  ): Promise<boolean>;
   /** False when the session does not exist. */
   setHarnessFields(
     id: string,

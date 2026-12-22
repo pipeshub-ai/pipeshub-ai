@@ -352,7 +352,9 @@ describe('Kafka Service', () => {
         mockProd.send.rejects(new Error('send error'));
         const result = await producer.healthCheck();
         expect(result).to.be.false;
-        expect(mockLogger.error.called).to.be.true;
+        expect(
+          mockLogger.warn.calledWithMatch('Kafka producer health check failed'),
+        ).to.be.true;
       });
 
     });
@@ -776,7 +778,9 @@ describe('Kafka Service', () => {
 
         const result = await freshConsumer.healthCheck();
         expect(result).to.be.false;
-        expect(mockLogger.error.called).to.be.true;
+        expect(
+          mockLogger.warn.calledWithMatch('Kafka consumer health check failed'),
+        ).to.be.true;
       });
 
     });

@@ -2402,6 +2402,7 @@
         "backend/python/tests/unit/harness/sandbox_broker/test_bu04_*.py",
         "backend/python/tests/unit/harness/sandbox_broker/test_c907_broker_metrics.py",
         "backend/python/tests/unit/harness/sandbox_broker/test_ops07_engine_registry.py",
+        "backend/python/tests/unit/harness/sandbox_broker/test_warm_sweep_log_level.py",
         "backend/nodejs/apps/tests/modules/agent-harness/http-sandbox-reaper.test.ts",
         "scripts/test_pf09_runtime_bench.py"
       ]
