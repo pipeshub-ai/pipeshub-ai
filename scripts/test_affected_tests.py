@@ -115,6 +115,20 @@ class SelectTest(unittest.TestCase):
         self.assertIn("tests/contracts", sel.python)
         self.assertIn("tests/contracts/**/*.test.ts", sel.node)
 
+    def test_a_test_package_marker_or_conftest_selects_every_test_beneath_it(self):
+        # The marker sets the import name of every module under its folder, and a conftest the fixtures they get, so
+        # a component that claims only the marker does not own all the tests it changes.
+        comps = [*COMPONENTS, {"id": "PKG", "depends": [], "source": [],
+                               "tests": [PY + "tests/unit/shared/__init__.py", PY + "tests/unit/shared/conftest.py"]}]
+        files = [*TEST_FILES, PY + "tests/unit/shared/test_a.py", PY + "tests/unit/shared/sub/test_b.py",
+                 PY + "tests/unit/shared_other/test_c.py"]
+        for marker in ("__init__.py", "conftest.py"):
+            sel = at.select([PY + "tests/unit/shared/" + marker], comps, files)
+            self.assertFalse(sel.everything, marker)
+            self.assertEqual(sel.components, ["PKG"], marker)
+            self.assertEqual(sel.python, ["tests/cohesion", "tests/unit/shared/sub/test_b.py",
+                                          "tests/unit/shared/test_a.py"], marker)
+
     def test_top_level_script_selects_the_scripts_tests(self):
         sel = select("scripts/qa_matrix.py")
         self.assertFalse(sel.everything)
@@ -218,6 +232,12 @@ class RealMapTest(unittest.TestCase):
     def test_composition_roots_are_shared_not_one_component(self):
         sel = at.select(["backend/nodejs/apps/src/modules/agent-harness/composition.ts"], [], [])
         self.assertEqual(sel.reasons, ["shared: backend/nodejs/apps/src/modules/agent-harness/composition.ts"])
+
+    def test_the_harness_test_package_marker_selects_every_harness_unit_test_of_the_real_map(self):
+        sel = at.select(["backend/python/tests/unit/harness/__init__.py"], at.load_components()["components"], at.walk())
+        self.assertFalse(sel.everything, sel.reasons)
+        self.assertIn("tests/unit/harness/test_node_workspace_contract.py", sel.python)
+        self.assertNotIn("tests/unit/harness/__init__.py", sel.python)
 
     def test_a_worker_change_selects_the_worker_suites_of_the_real_map(self):
         comps = at.load_components()["components"]
