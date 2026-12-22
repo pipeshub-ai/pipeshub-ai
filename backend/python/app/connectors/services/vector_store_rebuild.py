@@ -117,10 +117,12 @@ async def _reset_app(
     graph_provider: IGraphDBProvider,
     connector_id: str,
 ) -> None:
+    # AUTO_INDEX_OFF records stay parked: NOT_STARTED would hand them to the
+    # stranded sweep, which fully indexes records the admin opted out of.
     await graph_provider.reset_indexing_status_for_connector(
         connector_id,
         ProgressStatus.NOT_STARTED.value,
-        exclude_statuses=[ProgressStatus.IN_PROGRESS.value],
+        exclude_statuses=[ProgressStatus.IN_PROGRESS.value, ProgressStatus.AUTO_INDEX_OFF.value],
     )
 
 
@@ -455,6 +457,10 @@ async def start_vector_store_reindex(
                 deduplicated = []
                 for r in records:
                     vrid = getattr(r, "virtual_record_id", None)
+                    # A parked record that was never indexed has nothing to rebuild; a
+                    # publish would only mark it QUEUED for the stranded sweep to index.
+                    if not vrid and r.indexing_status == ProgressStatus.AUTO_INDEX_OFF.value:
+                        continue
                     if vrid and vrid in seen_vrids:
                         continue
                     if vrid:
