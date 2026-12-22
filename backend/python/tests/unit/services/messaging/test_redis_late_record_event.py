@@ -57,12 +57,14 @@ def _enforced(monkeypatch: pytest.MonkeyPatch, caplog: pytest.LogCaptureFixture)
     return key
 
 
-def _entry(key: bytes, event_type: str = "newRecord", *, signed_ago: int = WAITED, added_ago: float | None = None) -> tuple[str, dict[str, str]]:
+def _entry(
+    key: bytes, event_type: str = "newRecord", *, signed_ago: int = WAITED, added_ago: float | None = None, **extra: object,
+) -> tuple[str, dict[str, str]]:
     """A stream entry (id, fields) of a message signed ``signed_ago`` seconds ago and added ``added_ago`` seconds ago
-    (by default one second after it was signed)."""
+    (by default one second after it was signed), its payload with ``extra``."""
     issued = int(time.time()) - signed_ago
     added = issued + 1 if added_ago is None else time.time() - added_ago
-    message = envelope.sign(key, STREAM, PAYLOAD, OrgContext("org_a", None, "service", "test", "req-1"),
+    message = envelope.sign(key, STREAM, {**PAYLOAD, **extra}, OrgContext("org_a", None, "service", "test", "req-1"),
                             event_type=event_type, issued_at=issued)
     return f"{int(added * 1000)}-0", {"value": json.dumps(message)}
 
@@ -151,6 +153,23 @@ class TestParse:
         parsed = await _redis()._parse_message(message_id, fields, STREAM)
 
         assert parsed is not None and parsed.late_seconds is None and _late() == late
+
+    @INDEXING_EVENTS
+    async def test_a_late_event_loses_the_download_url_it_was_published_with(self, _enforced: bytes, event_type: str) -> None:
+        """That URL can serve the file as it was then; without it the record handler asks the connector for the content."""
+        message_id, fields = _entry(_enforced, event_type, signedUrl="https://files.test/v1")
+
+        parsed = await _redis()._parse_message(message_id, fields, STREAM)
+
+        assert parsed is not None and parsed.late_seconds is not None
+        assert "signedUrl" not in parsed.payload and parsed.payload["recordId"] == "rec-1"
+
+    async def test_an_event_inside_the_signature_age_keeps_its_download_url(self, _enforced: bytes) -> None:
+        message_id, fields = _entry(_enforced, "updateRecord", signed_ago=30, signedUrl="https://files.test/v1")
+
+        parsed = await _redis()._parse_message(message_id, fields, STREAM)
+
+        assert parsed is not None and parsed.payload["signedUrl"] == "https://files.test/v1"
 
 
 class TestDelivery:

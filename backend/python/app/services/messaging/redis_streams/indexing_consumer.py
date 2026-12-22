@@ -4325,9 +4325,14 @@ class IndexingRedisStreamsConsumer(IMessagingConsumer):
                 # signed inside the signature age of it, is not stale for having waited behind a backlog since
                 # (envelope.fresh_when_accepted).
                 entry_ms = broker_events.stream_entry_ms(message_id)
-                return await open_stream_message(
+                message = await open_stream_message(
                     stream_name, raw, StreamMessage, accepted_at=entry_ms / 1000.0 if entry_ms else None,
                 )
+                if message.late_seconds is not None:
+                    # The download URL it was published with can serve the file as it was then: without it the record
+                    # handler asks the connector, which reads what the source holds now.
+                    message.payload.pop("signedUrl", None)
+                return message
             except EnvelopeRejected as e:
                 self.logger.error("Envelope rejected for %s on %s: %s", message_id, stream_name, e.describe())
             except (json.JSONDecodeError, ValidationError, TypeError) as e:
