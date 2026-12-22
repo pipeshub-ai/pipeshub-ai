@@ -203,3 +203,16 @@ async def test_slow_response_obeys_complete_request_deadline(recipient) -> None:
     assert recipient["received"]
     assert failure.value.__cause__ is None
     assert failure.value.__context__ is None
+
+
+@pytest.mark.parametrize(("published_at", "expected"), [("2026-12-20T12:34:56Z", "2026-12-20T12:34:56Z"), (None, None), ("", None), (42, None), ({"date": "2026-12-20"}, None), (" unknown date ", "unknown date")])
+async def test_registered_tool_preserves_provider_publication_field(recipient, monkeypatch, published_at, expected) -> None:
+    recipient["answer"] = {"results": [{**ANSWER["results"][0], "published_at": published_at}]}
+    async with httpx.AsyncClient(transport=LoopbackTransport(recipient["port"])) as http:
+        monkeypatch.setattr("app.web.container.shared_http_client", lambda: http)
+        providers = search_providers({"provider": "context", "configuration": {"apiKey": KEY}})
+        service = WebSearchService(providers, Allow(), cooldowns=Cooldowns())
+        tool = create_web_search_tool(service, CallerContext("org", "user"))
+        output = json.loads(await tool.ainvoke({"query": "public example"}))
+    assert output["results"][0]["published"] == expected
+    assert recipient["received"][0][1] == f"Bearer {KEY}"

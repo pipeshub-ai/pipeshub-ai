@@ -45,3 +45,16 @@ test('saving Context beside an existing default discloses fallback queries', asy
   expect(providers.find((provider) => provider.isDefault)?.provider).toBe('serper');
   await testInfo.attach('context-saved-fallback-notice', { body: await page.screenshot(), contentType: 'image/png' });
 });
+
+
+test('Context German configuration addresses administrators formally', async ({ page }, testInfo) => {
+  await setup(page, 'de-DE');
+  await page.getByRole('button', { name: /Context.dev/ }).click();
+  await expect(page.getByPlaceholder('Geben Sie Ihren Context.dev-API-Schlüssel ein')).toBeVisible();
+  await expect(page.getByText('Ihren API-Schlüssel finden Sie unter https://www.context.dev/dashboard/api-keys')).toBeVisible();
+  await expect(page.getByText('Wenn Sie Context.dev speichern, kann es bei aktivierter Websuche Suchanfragen als Ersatzanbieter erhalten.')).toBeVisible();
+  await page.getByPlaceholder('Geben Sie Ihren Context.dev-API-Schlüssel ein').fill('synthetic-context-browser-key');
+  await page.getByRole('button', { name: 'Speichern', exact: true }).click();
+  await expect(page.getByText('Context.dev ist eingerichtet und kann Suchanfragen als Ersatzanbieter erhalten. Legen Sie es als Standard fest, um es zuerst abzufragen.')).toBeVisible();
+  await testInfo.attach('context-formal-german-form', { body: await page.screenshot(), contentType: 'image/png' });
+});
