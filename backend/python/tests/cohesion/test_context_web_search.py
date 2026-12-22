@@ -7,6 +7,7 @@ JSON are checked before the ordinary HTTPX socket transport sends the request.
 import json
 import threading
 import traceback
+from collections.abc import Iterator
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 
 import httpx
@@ -15,9 +16,9 @@ import pytest
 from app.web.chain import Cooldowns
 from app.web.container import search_providers
 from app.web.deadline import Deadline
-from app.web.health import check_provider
 from app.web.errors import NotConfigured, TimedOut, UpstreamError, WebError
-from app.web.models import CallerContext
+from app.web.health import check_provider
+from app.web.models import CallerContext, WebResult
 from app.web.ports import AccessDecision
 from app.web.search import spec_for
 from app.web.services import WebSearchService
@@ -28,11 +29,11 @@ ANSWER = {"results": [{"url": "https://example.org/page", "title": "Example", "h
 
 
 @pytest.fixture
-def recipient():
+def recipient() -> Iterator[dict]:
     state = {"status": 200, "answer": ANSWER, "received": [], "headers": {}}
 
     class Handler(BaseHTTPRequestHandler):
-        def do_POST(self):  # noqa: N802 - HTTP server protocol
+        def do_POST(self) -> None:
             payload = json.loads(self.rfile.read(int(self.headers["Content-Length"])))
             state["received"].append((self.path, self.headers.get("Authorization"), payload))
             self.send_response(state["status"])
@@ -42,7 +43,7 @@ def recipient():
             body = state["answer"]
             self.wfile.write(body if isinstance(body, bytes) else json.dumps(body).encode())
 
-        def log_message(self, format, *args):  # noqa: A002 - HTTP server protocol
+        def log_message(self, format, *args) -> None:  # noqa: A002 - HTTP server protocol
             pass
 
     server = ThreadingHTTPServer(("127.0.0.1", 0), Handler)
@@ -59,31 +60,31 @@ def recipient():
 
 
 class LoopbackTransport(httpx.AsyncHTTPTransport):
-    def __init__(self, port):
+    def __init__(self, port) -> None:
         super().__init__()
         self.port = port
 
-    async def handle_async_request(self, request):
+    async def handle_async_request(self, request) -> httpx.Response:
         assert str(request.url) == "https://api.context.dev/v1/search"
         request.url = request.url.copy_with(scheme="http", host="127.0.0.1", port=self.port)
         return await super().handle_async_request(request)
 
 
 class Allow:
-    async def check(self, request):
+    async def check(self, request) -> AccessDecision:
         return AccessDecision(True)
 
-    async def after_search(self, request, attempts):
+    async def after_search(self, request, attempts) -> None:
         pass
 
 
-async def search(recipient, configuration=None):
+async def search(recipient, configuration=None) -> list[WebResult]:
     async with httpx.AsyncClient(transport=LoopbackTransport(recipient["port"])) as http:
         provider = spec_for("context").build(configuration if configuration is not None else {"apiKey": KEY}, http)
         return await provider.search("public example", Deadline.after(2))
 
 
-async def test_registered_native_tool_uses_highlights_and_bearer(recipient, monkeypatch):
+async def test_registered_native_tool_uses_highlights_and_bearer(recipient, monkeypatch) -> None:
     async with httpx.AsyncClient(transport=LoopbackTransport(recipient["port"])) as http:
         monkeypatch.setattr("app.web.container.shared_http_client", lambda: http)
         providers = search_providers({"provider": "context", "configuration": {"apiKey": KEY}})
@@ -95,32 +96,32 @@ async def test_registered_native_tool_uses_highlights_and_bearer(recipient, monk
 
 
 @pytest.mark.parametrize("highlights", [[], ["", " \n"], None])
-async def test_blank_highlights_use_description(recipient, highlights):
+async def test_blank_highlights_use_description(recipient, highlights) -> None:
     recipient["answer"] = {"results": [{**ANSWER["results"][0], "highlights": highlights}]}
     assert (await search(recipient))[0].snippet == "Fallback"
 
 
-async def test_empty_results_are_success(recipient):
+async def test_empty_results_are_success(recipient) -> None:
     recipient["answer"] = {"results": []}
     assert await search(recipient) == []
 
 
 @pytest.mark.parametrize("answer", [{}, {"results": None}, {"results": {}}, {"results": [{"url": "bad"}]}, []])
-async def test_malformed_response_is_static_failure(recipient, answer):
+async def test_malformed_response_is_static_failure(recipient, answer) -> None:
     recipient["answer"] = answer
     with pytest.raises(UpstreamError):
         await search(recipient)
 
 
 @pytest.mark.parametrize("key", [None, "", " ", {"token": KEY}, [KEY], True, 42, "prefix-${UNSET}", "prefix-<MISSING:UNSET>"])
-async def test_invalid_configuration_never_reaches_recipient(recipient, key):
+async def test_invalid_configuration_never_reaches_recipient(recipient, key) -> None:
     with pytest.raises(NotConfigured):
         await search(recipient, {"apiKey": key})
     assert recipient["received"] == []
 
 
 @pytest.mark.parametrize(("status", "kind"), [(401, "auth_failed"), (403, "auth_failed"), (402, "quota_exceeded"), (429, "rate_limited"), (500, "upstream_error")])
-async def test_http_failures_remain_typed_and_static(recipient, status, kind):
+async def test_http_failures_remain_typed_and_static(recipient, status, kind) -> None:
     recipient.update(status=status, answer={"error": KEY}, headers={"Retry-After": "7"})
     with pytest.raises(WebError) as failure:
         await search(recipient)
@@ -130,7 +131,7 @@ async def test_http_failures_remain_typed_and_static(recipient, status, kind):
         assert failure.value.retry_after_s == 7
 
 
-async def test_invalid_json_does_not_retain_provider_payload(recipient):
+async def test_invalid_json_does_not_retain_provider_payload(recipient) -> None:
     recipient["answer"] = KEY.encode()
     with pytest.raises(UpstreamError) as failure:
         await search(recipient)
@@ -140,7 +141,7 @@ async def test_invalid_json_does_not_retain_provider_payload(recipient):
     assert repr(KEY) not in "".join(traceback.format_exception(failure.value))
 
 
-async def test_expired_deadline_never_sends(recipient):
+async def test_expired_deadline_never_sends(recipient) -> None:
     async with httpx.AsyncClient(transport=LoopbackTransport(recipient["port"])) as http:
         provider = spec_for("context").build({"apiKey": KEY}, http)
         with pytest.raises(TimedOut):
@@ -148,9 +149,9 @@ async def test_expired_deadline_never_sends(recipient):
     assert recipient["received"] == []
 
 
-async def test_transport_failure_does_not_retain_credentials(recipient):
+async def test_transport_failure_does_not_retain_credentials(recipient) -> None:
     class UnavailableTransport(httpx.AsyncBaseTransport):
-        async def handle_async_request(self, request):
+        async def handle_async_request(self, request) -> httpx.Response:
             raise httpx.ConnectError(f"Synthetic unavailable connection: {KEY!r}", request=request)
 
     async with httpx.AsyncClient(transport=UnavailableTransport()) as http:
@@ -164,7 +165,7 @@ async def test_transport_failure_does_not_retain_credentials(recipient):
     assert repr(KEY) not in "".join(traceback.format_exception(failure.value))
 
 
-async def test_rotated_configuration_uses_new_key(recipient):
+async def test_rotated_configuration_uses_new_key(recipient) -> None:
     async with httpx.AsyncClient(transport=LoopbackTransport(recipient["port"])) as http:
         first = spec_for("context").build({"apiKey": KEY}, http)
         second = spec_for("context").build({"apiKey": "synthetic-rotated-key"}, http)
@@ -173,7 +174,7 @@ async def test_rotated_configuration_uses_new_key(recipient):
     assert recipient["received"][0][1] == "Bearer synthetic-rotated-key"
 
 
-async def test_admin_health_check_uses_registered_provider(recipient, monkeypatch):
+async def test_admin_health_check_uses_registered_provider(recipient, monkeypatch) -> None:
     async with httpx.AsyncClient(transport=LoopbackTransport(recipient["port"])) as http:
         monkeypatch.setattr("app.web.health.shared_http_client", lambda: http)
         await check_provider("context", {"apiKey": KEY}, Deadline.after(2))
