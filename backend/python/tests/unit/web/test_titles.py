@@ -1,0 +1,36 @@
+"""A web source's title reaches the reader without the markup its page or search API put in it."""
+
+import pytest
+
+from app.web.fetch.parsers import parse_body
+from app.web.fetch.remote import markdown_page
+from app.web.search._parse import web_result
+from app.web.titles import plain_title
+
+LABEL = '<content styleCode="bold">METFORMIN tablets, for oral use <br/>Initial U.S. Approval: 1995</content>'
+PLAIN = "METFORMIN tablets, for oral use Initial U.S. Approval: 1995"
+
+
+@pytest.mark.parametrize(
+    ("title", "shown"),
+    [
+        (LABEL, PLAIN),
+        ("The <b>best</b>  plan\n today", "The best plan today"),
+        ("How List<String> differs from List<Integer>", "How List<String> differs from List<Integer>"),
+        ("Effect at p < 0.05 and x > 3", "Effect at p < 0.05 and x > 3"),
+        ("", ""),
+    ],
+)
+def test_markup_goes_and_text_stays(title: str, shown: str) -> None:
+    assert plain_title(title) == shown
+
+
+def test_search_hits_and_fetched_pages_have_plain_titles() -> None:
+    assert web_result("s", "https://fda.gov", LABEL, "").title == PLAIN
+    assert markdown_page("https://fda.gov", "Some text.", LABEL, "s").title == PLAIN
+
+
+def test_a_title_escaped_in_the_page_is_plain_too() -> None:
+    escaped = LABEL.replace("<", "&lt;").replace(">", "&gt;")
+    body = f"<html><head><title>{escaped}</title></head><body><p>Some readable text here.</p></body></html>"
+    assert parse_body("text/html", body.encode(), url="https://fda.gov").title == PLAIN
