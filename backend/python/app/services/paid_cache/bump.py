@@ -24,7 +24,7 @@ from dataclasses import dataclass, field
 from typing import Any, Protocol
 
 from app import platform_events
-from app.core.org_context import spawn_detached
+from app.core.org_context import for_org, spawn_detached
 from app.services.paid_cache import locks as lock_limits
 from app.services.paid_cache.run import RunScope
 from app.services.paid_cache.store import (
@@ -316,7 +316,9 @@ class BumpQueue:
         async def write(org_id: str, record_id: str, entries: list[BumpEntry]) -> list[tuple[BumpEntry, bytes]]:
             async with gate:
                 try:
-                    return await self._write_record(org_id, record_id, entries)
+                    # The worker is detached, so no org is bound: the store reads this record's org inside its scope.
+                    with for_org(org_id, job="paid_cache_bump"):
+                        return await self._write_record(org_id, record_id, entries)
                 except Exception as exc:
                     self._log.warning("Paid-result bump of a record failed (%s); dropped", type(exc).__name__)
                     return []
@@ -331,7 +333,8 @@ class BumpQueue:
         async def check(org_id: str, record_id: str, items: list[tuple[BumpEntry, bytes]]) -> None:
             async with gate:
                 try:
-                    await self._post_check(org_id, record_id, items)
+                    with for_org(org_id, job="paid_cache_bump"):
+                        await self._post_check(org_id, record_id, items)
                 except Exception as exc:
                     self._log.warning("Paid-result bump check of a record failed (%s)", type(exc).__name__)
 
