@@ -83,7 +83,12 @@ interface MailFailure {
 export type MailSendResult =
   | { status: 'sent' }
   | ({ status: 'transient'; problem?: SmtpProblem } & MailFailure)
-  | ({ status: 'permanent'; problem?: SmtpProblem } & MailFailure)
+  | ({
+      status: 'permanent';
+      problem?: SmtpProblem;
+      // The template refused the data: the sender's request is at fault, not the mail server.
+      invalidTemplateData?: true;
+    } & MailFailure)
   // Deadline fired while SMTP may still be in flight — retrying risks a duplicate.
   | ({ status: 'indeterminate' } & MailFailure)
   // Not attempted: the SMTP server kept failing to connect and is cooling down.

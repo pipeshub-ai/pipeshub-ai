@@ -91,8 +91,20 @@ async def test_headline_write_stamps_its_timestamp_and_checks_the_revision() -> 
     ) == ["rec-1"]
     graph.compare_and_set_record_fields.assert_awaited_once_with(
         ["rec-1"], "rev-a",
-        {"extractionStatus": "SKIPPED", "lastExtractionTimestamp": 7, "reason": "No LLM configured"},
+        {"extractionStatus": "SKIPPED", "lastExtractionTimestamp": 7},
+        if_searchable={"reason": "No LLM configured"},
     )
+
+
+@pytest.mark.asyncio
+async def test_an_indexing_outcome_writes_its_reason_on_any_record() -> None:
+    graph = AsyncMock()
+    graph.compare_and_set_record_fields = AsyncMock(return_value=["rec-1"])
+    await GraphHeadlineStatusWriter(graph, clock_ms=lambda: 7).set_headline(
+        ("rec-1",), HeadlineField.INDEXING, ProgressStatus.FAILED, rev="rev-a", reason="We couldn't index this file."
+    )
+    assert graph.compare_and_set_record_fields.await_args.args[2]["reason"] == "We couldn't index this file."
+    assert "if_searchable" not in graph.compare_and_set_record_fields.await_args.kwargs
 
 
 @pytest.mark.asyncio
@@ -112,7 +124,9 @@ async def test_a_completed_stage_can_clear_a_stale_reason() -> None:
     await GraphHeadlineStatusWriter(graph, clock_ms=lambda: 1).set_headline(
         ("rec-1",), HeadlineField.EXTRACTION, ProgressStatus.COMPLETED, rev="rev-a", clear_reason=True
     )
-    assert graph.compare_and_set_record_fields.await_args.args[2]["reason"] is None
+    # Cleared only on a searchable record: a record that could not be indexed keeps the reason why.
+    assert graph.compare_and_set_record_fields.await_args.kwargs["if_searchable"] == {"reason": None}
+    assert "reason" not in graph.compare_and_set_record_fields.await_args.args[2]
 
 
 @pytest.mark.asyncio

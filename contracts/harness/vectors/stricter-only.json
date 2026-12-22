@@ -495,6 +495,18 @@
       "widen": 601
     },
     {
+      "path": "aiMode.locality",
+      "top": "any",
+      "narrow": "local_only",
+      "widen": "any"
+    },
+    {
+      "path": "aiMode.builtAgents",
+      "top": true,
+      "narrow": false,
+      "widen": true
+    },
+    {
       "path": "triggers.webhookMaxBytes",
       "top": 131072,
       "narrow": 65536,

@@ -491,3 +491,43 @@ async def test_an_issue_under_its_security_level_is_stamped_exactly() -> None:
         for rid, p in projected.items():
             if not p.skipped and not p.refused:
                 assert fields_filter(stamped, scopes, rid, p.fields) == truth[rid].admitted, (viewer, rid, p.fields)
+
+
+
+async def test_a_container_stamp_names_the_record_groups_it_was_decided_on() -> None:
+    checked = 0
+    for name, world in sorted(CASES.items()):
+        graph = stamp_graph(world)
+        for rid, p in (await project(world)).items():
+            if p.fields.stamp is Stamp.CONTAINER:
+                assert set(p.groups) == set(graph.node_map[rid].groups), (name, rid)
+                checked += bool(p.groups)
+    assert checked
+
+
+async def test_a_container_stamp_names_the_tops_of_the_group_chains_it_was_decided_on() -> None:
+    from .model import Node, Parent, WorldBuilder
+
+    b = WorldBuilder()
+    b.principal("x")
+    b.node(Node("app", "app", app_type="SLACK"))
+    b.node(Node("c", "group", connector="app", rule="OPEN", parents=(Parent("app"),), inherits=("app",), belongs=("app",)))
+    b.node(Node("t", "group", connector="app", rule="OPEN", parents=(Parent("c"),), inherits=("c",), belongs=("c",)))
+    b.node(Node("r", "record", connector="app", rule="OPEN", parents=(Parent("t"),), inherits=("t",), belongs=("t",)))
+    got = await project(b.build())
+    assert got["r"].fields.stamp is Stamp.CONTAINER and got["r"].groups == ("t",) and got["r"].roots == ("c",)
+    checked = 0
+    for name, world in sorted(CASES.items()):
+        graph = stamp_graph(world)
+        nodes = graph.node_map
+        for rid, p in (await project(world)).items():
+            if p.fields.stamp is Stamp.CONTAINER:
+                chain, stack = set(), [g for g in nodes[rid].groups if g in nodes]
+                while stack:
+                    g = stack.pop()
+                    if g not in chain:
+                        chain.add(g)
+                        stack += [u for u in nodes[g].groups if u in nodes]
+                assert set(p.roots) == {g for g in chain if not any(u in nodes for u in nodes[g].groups)}, (name, rid)
+                checked += bool(p.roots)
+    assert checked

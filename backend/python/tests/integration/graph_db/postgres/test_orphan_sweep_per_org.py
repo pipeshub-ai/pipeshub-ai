@@ -23,6 +23,7 @@ import pytest
 import app.indexing_main as m
 from app.config.constants.arangodb import CollectionNames
 from app.modules.indexing.run import IndexingPipeline
+from app.modules.indexing.stored_content_cleanup import StoredContentCleanup
 from app.services.vector_db import membership
 from app.services.vector_db.collection_locator import StaticCollectionLocator
 from app.services.vector_db.models import VectorPoint
@@ -63,8 +64,7 @@ async def world(pg_provider, pg_db, org_ctx, monkeypatch: pytest.MonkeyPatch) ->
     vdb.delete_points = spy
     pipeline = IndexingPipeline(
         logger=logger, config_service=AsyncMock(), graph_provider=pg_provider,
-        collection_registry=make_collection_registry(), vector_db_service=vdb,
-    )
+        collection_registry=make_collection_registry(), vector_db_service=vdb, stored_content=StoredContentCleanup(logger, pg_provider, AsyncMock()))
     pipeline.collection_locator = StaticCollectionLocator([COLL])
     try:
         for org in (o1, o2):

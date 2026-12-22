@@ -5,10 +5,11 @@ import { create } from 'zustand';
 
 /**
  * The right column beside a chat ("About this answer"): open or shut, and which answer it describes. In memory only:
- * a chat always opens with the column shut, and the reader opens it from the top bar or an answer's Sources.
+ * a chat opens with the column shut unless the reader's setting or the one-time intro opens it (`panel-preference`),
+ * and the reader opens or shuts it from the top bar or an answer's Sources.
  */
 interface AnswerPanelState {
-  /** Open or shut; unset (shut) again whenever the reader leaves the chat. */
+  /** Open or shut; unset (shut, and not yet chosen) again whenever the reader leaves the chat. */
   panelOpen?: boolean;
   /** Per chat slot, the answer the column describes (its row key): the one being read, or the one picked. */
   readingAnswer: Record<string, string>;

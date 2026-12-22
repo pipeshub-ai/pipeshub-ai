@@ -27,14 +27,14 @@
       "type": "string",
       "minLength": 1,
       "maxLength": 120,
-      "pattern": "\\S",
+      "pattern": "[^\\t-\\r\\x1c-\\x20\\x85\\xa0\\u1680\\u2000-\\u200a\\u2028\\u2029\\u202f\\u205f\\u3000\\ufeff]",
       "description": "The schedule's name; not only spaces."
     },
     "ask": {
       "type": "string",
       "minLength": 1,
       "maxLength": 10000,
-      "pattern": "\\S",
+      "pattern": "[^\\t-\\r\\x1c-\\x20\\x85\\xa0\\u1680\\u2000-\\u200a\\u2028\\u2029\\u202f\\u205f\\u3000\\ufeff]",
       "description": "What each run is asked, written so it stands alone; not only spaces."
     },
     "when": {

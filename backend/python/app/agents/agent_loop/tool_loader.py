@@ -15,7 +15,7 @@ The loader's responsibility is loading and registration: of each attached
 toolset, only the tools picked for the agent (`agent_toolsets[].tools`).
 Policy on how tools are called is a separate concern. It does, however,
 record WHY a toolset failed to load into `context.toolset_load_failures`
-(`"not_authenticated"` vs `"error"`) and WHICH loaded toolsets are
+(`"not_authenticated"`, `"misconfigured"` or `"error"`) and WHICH loaded toolsets are
 `essential=True` metadata into `context.essential_toolset_names`, and which
 instance each external toolset tool runs on, for the approval gate
 (`tool_approvals.TOOLSET_TOOLS_BY_PATH`) — all facts only this loop can
@@ -62,6 +62,7 @@ from app.connectors.core.registry.tool_builder import ToolProvider
 from app.harness.tool_identity.settings import instance_tool_ids_enabled
 from app.services.artifact_registry.models import artifact_owner_id
 from app.services.graph_db.interface.graph_db_provider import CONNECTION_APPS_FILTER_KEY
+from app.sources.client.config_error import ClientConfigError
 from app.utils.error_class import log_failure
 from app.utils.logging_fields import log_event, log_once
 from app.utils.record_access import knowledge_user_id_of
@@ -456,6 +457,17 @@ class PipesHubToolLoader:
                 # summary) can proactively tell the user to authenticate
                 # instead of the toolset silently vanishing with no signal
                 # (see AgentContext.toolset_load_failures's docstring).
+                if isinstance(e, ClientConfigError):
+                    # Settings whoever set the toolset up must fix: our own message, for the agent to pass on.
+                    context.toolset_load_failures[ts_name] = "misconfigured"
+                    context.toolset_misconfigurations[ts_name] = str(e)
+                    if e.fix:
+                        context.toolset_config_fixes[ts_name] = e.fix
+                    log_failure(
+                        logger, "toolset.load_failed", e, toolset=ts_name, outcome="failure", reason="misconfigured",
+                        level=logging.WARNING, include_error_text=False,
+                    )
+                    continue
                 reason = "not_authenticated" if _is_auth_error(e) else "error"
                 context.toolset_load_failures[ts_name] = reason
                 # Once, here (the instance creator raises): no error text, a provider's answer can quote the request.

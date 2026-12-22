@@ -15,7 +15,7 @@ import { stripNulCounted } from '../../../src/scripts/docstore-migrate/canonical
 import { idFilter, idString } from '../../../src/scripts/docstore-migrate/mongo-read'
 import { loadConfig } from '../../../src/scripts/docstore-migrate/config'
 import { canon } from '../../../src/scripts/docstore-migrate/state'
-import { sha256 } from '../../../src/scripts/docstore-migrate/decode'
+import { decodeDoc, sha256 } from '../../../src/scripts/docstore-migrate/decode'
 import { identityDocs } from './fixtures/identity'
 import { conversationDocs } from './fixtures/conversation'
 
@@ -194,6 +194,16 @@ describe('docstore-migrate source preparation', () => {
     expect(idFilter(I).constructor.name).to.equal('ObjectId')
     expect(idFilter('abc')).to.equal('abc')
     expect(idString(I.toUpperCase())).to.equal(I)
+  })
+
+  it('a composed string id (redactedRecords) keeps its case: in a checkpoint and in the document a rollback writes back', () => {
+    const id = `${I}/Rec-AbC`
+    expect(idString(id)).to.equal(id)
+    const m = MAPPINGS.find((x) => x.collection === 'redactedRecords')!
+    expect(m.stringId).to.equal(true)
+    expect(decodeDoc(m, { org_id: I, id, record_id: 'Rec-AbC', at: new Date(0) }, {})._id).to.equal(id)
+    // an ObjectId's text is still lower-case
+    expect(decodeDoc(m, { org_id: I, id: I.toUpperCase(), record_id: 'r', at: new Date(0) }, {})._id).to.equal(I)
   })
 
   it('the configuration names the variable that is missing; json is stored with keys in one order; hashes are SHA-256', () => {

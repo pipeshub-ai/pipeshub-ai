@@ -99,6 +99,8 @@ export class ExplorerController {
 
   /** Bumped by a new session and by clear(): a read started before either is dropped when it returns. */
   private generation = 0;
+  /** Per expanded node, what its expansions brought into the view (nodes and groups): a second double click takes them out. */
+  private expanded = new Map<string, Set<string>>();
 
   setSession(session: ExplorerSession | null): void {
     this.session = session;
@@ -252,7 +254,33 @@ export class ExplorerController {
       cleared() ? Promise.resolve(null) : this.run((s) => this.api.expand(s, { collection, id: key, edgeCollection: c.edgeCollection, direction: c.direction, limit: GROUP_AT }), false));
     if (cleared()) return; // cleared or a new session meanwhile: nothing of this expansion comes back
     // Merged now, not copied before the reads: a group paged in meanwhile keeps its cursor and count.
-    this.add(mergePages(pages), id, { groups: { ...this.snap.groups, ...created } });
+    const added = this.add(mergePages(pages), id, { groups: { ...this.snap.groups, ...created } });
+    this.noteExpanded(id, [...added, ...Object.keys(created)]);
+  }
+
+  /** A double click, as in Neo4j: expands a node, or collapses it when it is already expanded. */
+  toggle(id: string): Promise<void> {
+    if (!this.expanded.has(id)) return this.expand(id);
+    this.collapse(id);
+    return Promise.resolve();
+  }
+
+  /**
+   * Takes out what expanding `id` brought in, keeping any of it that now also links to something else in view (it was
+   * reached another way too) and anything that was already in view before.
+   */
+  collapse(id: string): void {
+    const brought = this.expanded.get(id);
+    this.expanded.delete(id);
+    if (!brought) return;
+    const out = [...brought].filter((n) => n !== id && this.graph.hasNode(n)
+      && this.graph.neighbors(n).every((m) => m === id || brought.has(m)));
+    if (out.length) this.hide(out);
+  }
+
+  private noteExpanded(anchor: string, ids: string[]): void {
+    if (!ids.length) return;
+    this.expanded.set(anchor, new Set([...(this.expanded.get(anchor) ?? []), ...ids]));
   }
 
   async expandEdge(id: string, c: Pick<EdgeCount, 'edgeCollection' | 'direction' | 'count' | 'capped'>): Promise<void> {
@@ -262,12 +290,13 @@ export class ExplorerController {
       if (!this.snap.groups[gid]) {
         upsertGroup(this.graph, group);
         this.set({ groups: { ...this.snap.groups, [gid]: group } }, true);
+        this.noteExpanded(id, [gid]);
       }
       return;
     }
     const [collection, key] = splitId(id);
     const page = await this.run((s) => this.api.expand(s, { collection, id: key, edgeCollection: c.edgeCollection, direction: c.direction, limit: GROUP_AT }));
-    if (page) this.add(page, id);
+    if (page) this.noteExpanded(id, this.add(page, id));
   }
 
   async expandGroup(gid: string, limit = PAGE): Promise<void> {
@@ -282,7 +311,7 @@ export class ExplorerController {
     if (!page) return;
     const next: NeighbourGroup = { ...group, loaded: group.loaded + page.edges.length, cursor: page.nextCursor ?? null };
     if (!next.cursor) next.total = next.loaded;
-    this.add(page, gid);
+    this.noteExpanded(group.anchor, this.add(page, gid));
     upsertGroup(this.graph, next);
     const groups = { ...this.snap.groups };
     if (this.graph.hasNode(gid)) groups[gid] = next;
@@ -292,6 +321,7 @@ export class ExplorerController {
 
   hide(ids: string[]): void {
     removeNodes(this.graph, ids);
+    for (const id of ids) this.expanded.delete(id);
     const groups = Object.fromEntries(Object.entries(this.snap.groups).filter(([g, v]) => this.graph.hasNode(g) && this.graph.hasNode(v.anchor)));
     const selected = this.snap.selected && this.graph.hasNode(this.snap.selected) ? this.snap.selected : null;
     this.lastAdded = [];
@@ -302,6 +332,7 @@ export class ExplorerController {
   clear(): void {
     this.generation += 1;
     this.graph.clear();
+    this.expanded.clear();
     this.lastAdded = [];
     this.set({ groups: {}, selected: null, selectedEdge: null, detail: null, search: null, full: false, lastResponse: null }, true);
   }

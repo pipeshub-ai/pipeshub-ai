@@ -17,8 +17,8 @@ func TestHandwritten_ConversationStreams(t *testing.T) {
 
 	chat, err := s.Conversations.StreamChat(ctx, components.ConversationStreamRequest{
 		Query:    "Reply with the single word OK.",
-		ChatMode: components.ConversationStreamRequestChatModeInternalSearch,
-	})
+		ChatMode: components.ConversationStreamRequestChatModeInternalSearch.ToPointer(),
+	}, nil)
 	require.NoError(t, err)
 	events := readAll(t, chat.ConversationStreamSSEEvent)
 	conversationID := createdConversationID(t, events)
@@ -30,8 +30,8 @@ func TestHandwritten_ConversationStreams(t *testing.T) {
 
 	followUp, err := s.Conversations.AddMessageStream(ctx, conversationID, components.ConversationMessageStreamRequest{
 		Query:    "Reply with the single word YES.",
-		ChatMode: components.ConversationMessageStreamRequestChatModeInternalSearch,
-	})
+		ChatMode: components.ConversationMessageStreamRequestChatModeInternalSearch.ToPointer(),
+	}, nil)
 	require.NoError(t, err)
 	requireFinishedRun(t, readAll(t, followUp.ConversationMessageStreamSSEEvent))
 
@@ -41,8 +41,8 @@ func TestHandwritten_ConversationStreams(t *testing.T) {
 	require.NoError(t, err)
 	answerID := lastAnswerID(t, detail.Object.Conversation.Messages)
 
-	regenerated, err := s.Conversations.RegenerateAnswer(ctx, conversationID, answerID, &components.RegenerateRequest{
-		ChatMode: pipeshub.Pointer("internal_search"),
+	regenerated, err := s.Conversations.RegenerateAnswer(ctx, conversationID, answerID, nil, &components.RegenerateRequest{
+		ChatMode: components.RegenerateRequestChatModeInternalSearch.ToPointer(),
 	})
 	require.NoError(t, err)
 	requireFinishedRun(t, readAll(t, regenerated.SSEEvent))

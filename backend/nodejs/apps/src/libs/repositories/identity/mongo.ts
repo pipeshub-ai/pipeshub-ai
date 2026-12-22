@@ -42,6 +42,46 @@ export class MongoIdentityPort
     return org ? String(org._id) : null;
   }
 
+  async orgsForSessionEnds(
+    since: Date,
+  ): Promise<Array<{ orgId: string; removedAt: Date | null }>> {
+    // Removed organisations count from when they were removed (`deletedAt`, else the last change); an erased one is left out,
+    // its records go with the erase.
+    const rows = await Org.find(
+      {
+        pendingCreate: { $ne: true },
+        $or: [
+          { isDeleted: { $ne: true } },
+          {
+            isDeleted: true,
+            'erase.erasedAt': { $exists: false },
+            $or: [
+              { deletedAt: { $gte: since } },
+              { deletedAt: { $exists: false }, updatedAt: { $gte: since } },
+            ],
+          },
+        ],
+      },
+      { _id: 1, isDeleted: 1, deletedAt: 1, updatedAt: 1 },
+    )
+      .lean<
+        Array<{
+          _id: unknown;
+          isDeleted?: boolean;
+          deletedAt?: Date;
+          updatedAt?: Date;
+        }>
+      >()
+      .exec();
+    return rows.map((r) => {
+      const at = r.deletedAt ?? r.updatedAt;
+      return {
+        orgId: String(r._id),
+        removedAt: r.isDeleted === true && at instanceof Date ? at : null,
+      };
+    });
+  }
+
   async recordPreOrgActivity(entry: PreOrgActivity): Promise<void> {
     await UserActivities.create(entry as unknown as IUserActivity);
   }

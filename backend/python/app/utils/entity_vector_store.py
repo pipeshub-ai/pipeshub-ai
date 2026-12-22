@@ -46,12 +46,33 @@ async def warm_up_entity_vector_store(container: Any, logger_: Any) -> None:  # 
     store = await load_entity_vector_store(container, logger_, None)
     if store is None:
         return
+    await _wait_for_the_bundled_embedder(container, logger_)
     try:
         logger_.info("Warming up entity vector store in background")
         await store.embedding_fingerprint()
         logger_.info("Entity vector store warmup complete")
     except Exception as exc:
         logger_.warning("Entity vector store warmup failed (a later search retries): %s", exc)
+
+
+async def _wait_for_the_bundled_embedder(container: Any, logger_: Any) -> None:  # noqa: ANN401
+    """When the deployment embeds with the bundled server, wait for it to listen: started with the stack, it binds its
+    port only once its model is loaded, and a warm-up before that logged a warning for each refused attempt. Read as
+    start-up reads the embedding models, with no org bound. Settings that cannot be read: no wait, the warm-up retries
+    as it did."""
+    from app.config.constants.ai_models import (
+        LOCAL_EMBEDDING_PROVIDERS,
+        embedder_in_use,
+    )
+    from app.edition_services import startup_embedding_configs
+    from app.utils.embedding_server_client import wait_until_serving
+
+    try:
+        configs = await startup_embedding_configs(container.config_service())
+    except Exception:
+        return
+    if embedder_in_use({"embedding": configs})[0] in LOCAL_EMBEDDING_PROVIDERS:
+        await wait_until_serving(logger_)
 
 
 __all__ = ["load_entity_vector_store", "warm_up_entity_vector_store"]

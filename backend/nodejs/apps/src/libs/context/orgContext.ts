@@ -1,6 +1,10 @@
 import { AsyncLocalStorage } from 'node:async_hooks';
 import { Logger } from '../services/logger.service';
-import { getRootId } from './request-context';
+import {
+  getRootId,
+  newSystemRoot,
+  runWithRequestContext,
+} from './request-context';
 
 /**
  * Ambient org identity for the work in flight (AsyncLocalStorage). Mirrors
@@ -129,6 +133,23 @@ export function asAccount<T>(
   );
 }
 
+/**
+ * `fn` for an account the server itself resolved (see `asAccount`), as its own org when no org is bound yet: a sign-in that
+ * exchanges an address-verified session, a claim. Inside a request or job of an org, `fn` runs as that org.
+ */
+export function inAccountOrg<T>(
+  orgId: string,
+  userId: string,
+  source: string,
+  fn: () => T,
+): T {
+  if (getCurrentOrgId() !== undefined) return fn();
+  // an account that names no org is read as no org's: fail closed
+  if (typeof orgId !== 'string' || orgId === '')
+    throw new MissingOrgContext(`'${source}' has no org id`);
+  return asAccount(orgId, userId, source, fn);
+}
+
 /** Explicit cross-org scope (enumeration, boot). A read of one org's data must still be inside `forOrg`. */
 export function system<T>(reason: string, fn: () => T): T {
   return runWithOrgContext(
@@ -184,6 +205,15 @@ export function spawnDetached<T>(fn: () => T): T {
   return orgContextStorage.exit(fn);
 }
 
+/** `tick`, run each time under a fresh `sys-<name>-` root: one id per tick of a timer, never the starter's. */
+export function systemTick<A extends unknown[], R>(
+  tick: (...args: A) => R,
+  name?: string,
+): (...args: A) => R {
+  return (...args) =>
+    runWithRequestContext({ rootId: newSystemRoot(name) }, () => tick(...args));
+}
+
 /**
  * A repeating timer started with an empty context (see `spawnDetached`): its ticks never carry the org of the request or job
  * that started it. Unref'd unless `keepAlive`, so a periodic job does not hold a process open. Every repeating timer starts
@@ -192,9 +222,11 @@ export function spawnDetached<T>(fn: () => T): T {
 export function detachedInterval(
   tick: () => void,
   ms: number,
-  opts: { keepAlive?: boolean } = {},
+  opts: { keepAlive?: boolean; name?: string } = {},
 ): NodeJS.Timeout {
-  const timer = spawnDetached(() => setInterval(tick, ms));
+  const timer = spawnDetached(() =>
+    setInterval(systemTick(tick, opts.name), ms),
+  );
   if (!opts.keepAlive) timer.unref();
   return timer;
 }

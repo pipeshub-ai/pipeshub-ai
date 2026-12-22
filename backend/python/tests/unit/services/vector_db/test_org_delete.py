@@ -10,6 +10,7 @@ import pytest
 
 from app.services.vector_db.collections import CollectionType
 from app.services.vector_db.org_delete import count_org_vectors, delete_org_vectors
+from app.services.vector_db.record_index import WriteOutcome
 from app.services.vector_db.strategy import (
     CollectionStrategy,
     IncompleteCollectionContext,
@@ -18,6 +19,21 @@ from app.services.vector_db.strategy import (
 pytestmark = pytest.mark.asyncio
 
 A, B = "507f1f77bcf86cd799439011", "507f1f77bcf86cd799439012"
+
+
+class _RecordIndex:
+    """The record index: one document per record of each org, outside the registry's collections."""
+
+    def __init__(self, docs: dict[str, int], status: str = "completed") -> None:
+        self.docs, self.status = docs, status
+
+    async def delete_org(self, org_id: str) -> WriteOutcome:
+        if self.status == "completed":
+            self.docs[org_id] = 0
+        return WriteOutcome(completed=self.status == "completed", status=self.status)
+
+    async def count_org(self, org_id: str) -> int:
+        return self.docs.get(org_id, 0)
 
 
 class Vectors:
@@ -36,6 +52,9 @@ class Vectors:
 
     async def collection_exists(self, name: str) -> bool:
         return name in self.points
+
+    def record_index(self) -> _RecordIndex | None:
+        return None
 
     async def scroll(self, name: str, flt: dict, limit: int, **_: object) -> SimpleNamespace:
         self.scrolled.append(name)
@@ -137,3 +156,33 @@ async def test_a_filtered_erase_touches_only_the_collections_that_can_hold_the_o
     assert await count_org_vectors(A, registry, vectors, None) == 0
     assert f"org_{B}" not in vectors.scrolled
     assert vectors.points[f"org_{B}"] == {B: 5}
+
+
+async def test_the_record_index_loses_the_orgs_documents_and_the_count_sees_them() -> None:
+    vectors, registry = Vectors(), _registry("shared", ["shared"])
+    index = _RecordIndex({A: 7, B: 2})
+    vectors.record_index = lambda: index  # type: ignore[method-assign]
+    assert await count_org_vectors(A, registry, vectors, None) == 2 + 7
+    await delete_org_vectors(MagicMock(), A, registry, vectors, None)
+    assert index.docs == {A: 0, B: 2}
+    assert await count_org_vectors(A, registry, vectors, None) == 0
+    assert await count_org_vectors(B, registry, vectors, None) == 4 + 2
+
+
+async def test_dropping_the_orgs_own_collection_still_erases_its_record_index_documents() -> None:
+    own = f"records_{A}"
+    vectors, registry = Vectors(), _registry(own, [own, "shared"])
+    index = _RecordIndex({A: 7, B: 2})
+    vectors.record_index = lambda: index  # type: ignore[method-assign]
+    await delete_org_vectors(MagicMock(), A, registry, vectors, None)
+    registry.delete_collection.assert_awaited_once_with(own)
+    assert index.docs == {A: 0, B: 2}
+
+
+async def test_a_record_index_delete_still_applying_fails_the_erase() -> None:
+    vectors, registry = Vectors(), _registry("shared", ["shared"])
+    index = _RecordIndex({A: 7}, status="wait_timeout")
+    vectors.record_index = lambda: index  # type: ignore[method-assign]
+    with pytest.raises(RuntimeError, match="record index"):
+        await delete_org_vectors(MagicMock(), A, registry, vectors, None)
+    assert await count_org_vectors(A, registry, vectors, None) == 7

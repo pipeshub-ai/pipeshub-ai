@@ -49,6 +49,7 @@ from app.services.vector_db.models import (
     VectorDBCapabilities,
     VectorDBHealth,
     VectorPoint,
+    WireCosts,
 )
 from app.services.vector_db.pgvector import (
     dense,
@@ -256,6 +257,15 @@ class PgVectorService(IVectorDBService):
 
     def get_service_client(self) -> object:
         return self._assert_connected()[0]
+
+    def wire_costs(self) -> WireCosts:
+        # `.6g` <= 12 characters + ","; 20 B per term (bigint[] 4 + 8, real[] 4 + 4); per_point the fixed columns. Bounded for
+        # flushes of 2 or more points and memberships of at most 20 ids: a larger membership is sent once per record, not per point.
+        # per_flush: the statement's text, which the client re-sends in a Parse (two Parse messages) on every call when its
+        # statement cache is off, as behind a pooler, or on a cache miss; plus the fixed parameters and the Bind, Execute and
+        # Sync framing. A flush runs the insert and then, for points that already exist, the update: the larger one is bounded.
+        per_flush = 736 + 2 * max(len(writes._INSERT_NEW.encode()), len(writes._UPDATE_OLD.encode()))
+        return WireCosts(per_point=256, dense_per_dim=13, sparse_per_nnz=20, payload_factor=1.0, per_key=0, text_escaped=False, per_flush=per_flush)
 
     def get_capabilities(self) -> VectorDBCapabilities:
         return _CAPABILITIES

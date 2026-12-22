@@ -5,10 +5,11 @@ import { Box, Flex, Text } from '@radix-ui/themes';
 import { useTranslation } from 'react-i18next';
 import { ChatApi } from '../../api';
 import { approvalSendKey } from '../../approvals';
+import { recordStep } from '@/app/(main)/components/getting-started/store';
 import { cardSendRunning, sendCard } from '../../card-send';
 import { CardSendNotice } from './card-send-notice';
 import { runStillActive, withRunEnded } from '../../durable-run-ui';
-import { withEngineSteps } from '../../engine-steps';
+import { withEngineSteps, withHeldAsks, type HeldAsk } from '../../engine-steps';
 import { useDecisionAuthority } from '../../hooks/use-decision-authority';
 import { approvalAskRules } from '@/config';
 import type { DurableSessionRoute } from '../../hooks/use-run-timeline';
@@ -107,25 +108,6 @@ export function stepsOf(parts: MessagePart[], ended: boolean): { steps: MessageP
   return { steps: rows.filter((part) => part !== answer), answer };
 }
 
-/** An ask as the job's stream or timeline last told it: what the step it holds reads as. */
-export type HeldAsk = Pick<PendingApproval, 'interactionId'> & { status: string };
-
-/**
- * A call that waits on its ask reads as waiting on it, not running; a refused one as blocked (FUQUICK-FU-2). The
- * Activity panel folds the ask into its step the same way (`engineRunTools`); here the ask's card stays where it is.
- */
-export function withHeldAsks(steps: MessagePart[], asks: ReadonlyArray<HeldAsk>): MessagePart[] {
-  if (asks.length === 0) return steps;
-  const status = new Map(asks.map((ask) => [ask.interactionId, ask.status] as const));
-  return steps.map((step) => {
-    if (step.type !== 'tool_call' || !step.interactionId || step.status !== 'running') return step;
-    const ask = status.get(step.interactionId);
-    if (ask === 'pending' || ask === 'sending') return { ...step, status: 'awaiting_approval' };
-    if (ask === 'denied') return { ...step, status: 'blocked' };
-    return step;
-  });
-}
-
 /**
  * A job's inline body (CLASSIC-JOBS D2, D13): its steps, its asks and, once it ended, its answer, merge report and
  * cost. Live steps come from the job's stream through the card; the timeline is read when the body opens, when an
@@ -181,6 +163,7 @@ export function ChildRunPanel({ session, runId, liveParts = [], ended, readTimel
       { again: () => void decide(interactionId, decision) },
     );
     if ('cancelled' in outcome) return;
+    if ('sent' in outcome && decision === 'approved') recordStep('approveAction');
     setDecisions((all) => ({
       ...all,
       [interactionId]:

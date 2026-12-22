@@ -17,6 +17,7 @@ import {
   FullSyncButton,
 } from './primitives';
 import { InlineEditableName } from '../inline-editable-name';
+import { ConnectorLicenseBadge } from '@/app/components/license-notices/connector-license-badge';
 import { DeletionProgress } from './deletion-progress';
 import {
   InstanceRemovingBadge,
@@ -212,7 +213,8 @@ export function InstanceCard({
             disabledReason={removing ? removingReason : undefined}
           />
 
-          <InstanceLimitedBadge instance={instance} />
+          {/* One limit badge: the licence notice's, which says why and what restores access, when it lists this connector. */}
+          <ConnectorLicenseBadge connectorId={instance._key} fallback={<InstanceLimitedBadge instance={instance} />} />
           {removing ? (
             <>
               <span id={removingReasonId} hidden>

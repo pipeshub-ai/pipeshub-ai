@@ -19,7 +19,6 @@ from app.config.constants.arangodb import Connectors, ProgressStatus
 from app.config.constants.http_status_code import HttpStatusCode
 from app.connectors.sources.atlassian.confluence_cloud.connector import (
     CONTENT_EXPAND_PARAMS,
-    PSEUDO_USER_GROUP_PREFIX,
     TIME_OFFSET_HOURS,
     ConfluenceConnector,
 )
@@ -48,6 +47,7 @@ def _make_mock_deps():
     dep.on_new_user_groups = AsyncMock()
     dep.on_new_records = AsyncMock()
     dep.on_new_record_groups = AsyncMock()
+    dep.skips_permission_writes = AsyncMock(return_value=False)
     dep.on_record_deleted = AsyncMock()
     dep.get_all_active_users = AsyncMock(return_value=[])
     dep.get_record_by_external_id = AsyncMock(return_value=None)
@@ -847,7 +847,7 @@ class TestFetchSpacePermissions:
         connector = _make_connector()
         ds = MagicMock()
         ds.get_space_permissions_assignments = AsyncMock(return_value=_resp(200, {
-            "results": [{"group": {"id": "g1"}, "operations": ["read"]}],
+            "results": [{"principal": {"type": "group", "id": "g1"}, "group": {"id": "g1"}, "operations": ["read"]}],
             "_links": {},
         }))
         connector._get_fresh_datasource = AsyncMock(return_value=ds)
@@ -869,11 +869,11 @@ class TestFetchSpacePermissions:
             call_count += 1
             if call_count == 1:
                 return _resp(200, {
-                    "results": [{"group": {"id": "g1"}}],
+                    "results": [{"principal": {"type": "group", "id": "g1"}, "group": {"id": "g1"}}],
                     "_links": {"next": "/rest?cursor=abc"},
                 })
             return _resp(200, {
-                "results": [{"group": {"id": "g2"}}],
+                "results": [{"principal": {"type": "group", "id": "g2"}, "group": {"id": "g2"}}],
                 "_links": {},
             })
 

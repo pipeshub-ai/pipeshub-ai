@@ -6,6 +6,7 @@ from typing import Any
 from docling_core.types.doc.document import DoclingDocument
 from fastapi import (
     BackgroundTasks,
+    Depends,
     FastAPI,
     File,
     Form,
@@ -16,13 +17,21 @@ from fastapi import (
 from fastapi.responses import JSONResponse
 from pydantic import BaseModel
 
+from app.api.middlewares.auth import authMiddleware, require_service_token
 from app.capacity.admission import docling_demand, parse_class, reserve_or_adopt
 from app.capacity.member_budget import AdmissionTimeout, Permit
-from app.core.org_context import spawn_in_request
+from app.config.constants.service import TokenScopes
+from app.core.org_context import spawn_detached, spawn_in_request
 from app.modules.parsers.pdf.docling_processor import (
     DoclingProcessor,
+    docling_worker_count,
+    is_out_of_memory,
     lanes_active,
     lease_scope,
+    models_state,
+    pdfs_convert_in_worker_processes,
+    preload_enabled,
+    preload_seconds,
 )
 from app.services.resource_governor import (
     ParseTier,
@@ -87,7 +96,37 @@ class DoclingService:
             config=self.config_service
         )
 
+        await self._preload_models()
         self.logger.info("Docling service initialized")
+
+    async def _preload_models(self) -> None:
+        """Load the PDF models before the service answers, when ``DOCLING_PRELOAD_MODELS`` says so (a parse pod does): the
+        pod's memory is then what the parsing service's guard reads, not what the first PDF will add. Bounded: past the
+        deadline the service serves without them and says so in ``/health``; only a lack of memory stops it."""
+        if not preload_enabled() or self.processor is None:
+            return
+        if docling_worker_count() > 1:
+            self.logger.warning("DOCLING_PRELOAD_MODELS is ignored: DOCLING_UVICORN_WORKERS is above 1, each worker loads its own")
+            return
+        if pdfs_convert_in_worker_processes():
+            self.logger.warning(
+                "DOCLING_PRELOAD_MODELS is ignored: LOCAL_DOCLING_PARSE_WORKERS is above 1, each PDF worker loads its own"
+            )
+            return
+        task = spawn_detached(self.processor.warm_up(), name="docling-preload")
+
+        def _done(finished: asyncio.Future) -> None:
+            if not finished.cancelled() and finished.exception() is not None:
+                log_failure(self.logger, "docling.preload_failed", finished.exception(), include_error_text=False)
+
+        task.add_done_callback(_done)
+        try:
+            await asyncio.wait_for(asyncio.shield(task), timeout=preload_seconds())
+        except TimeoutError:
+            self.logger.error("docling.preload_failed reason=deadline seconds=%s", preload_seconds())
+        except Exception as exc:  # only a lack of memory is fatal; the rest is reported by /health
+            if is_out_of_memory(exc):
+                raise
 
     async def parse_pdf_only(
         self,
@@ -226,6 +265,7 @@ async def health_check() -> dict[str, Any]:
     return {
         "status": "healthy",
         "service": "docling",
+        **models_state(),
         # A conversion that outlives its caller's timeout keeps its permit; a
         # growing age here is how a hung one shows up.
         "parse_tasks_in_flight": len(_parse_tasks),
@@ -241,7 +281,15 @@ def serialize_docling_doc(doc: DoclingDocument) -> str:
         raise TypeError(f"Failed to serialize DoclingDocument: {e}") from e
 
 
-@app.post("/parse-pdf", response_model=ParseResponse)
+require_parse_token = require_service_token(TokenScopes.DOCUMENT_PARSE)
+
+
+# The parsing service's token, as on its own parse route: refused before any conversion starts.
+@app.post(
+    "/parse-pdf",
+    response_model=ParseResponse,
+    dependencies=[Depends(authMiddleware), Depends(require_parse_token)],
+)
 async def parse_pdf_endpoint(
     background_tasks: BackgroundTasks,
     file: UploadFile = File(...),

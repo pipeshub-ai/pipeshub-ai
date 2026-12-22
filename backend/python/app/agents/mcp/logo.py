@@ -100,7 +100,7 @@ def _decode_data_url(data_url: str) -> bytes:
 
 async def save_logo(config_service: ConfigurationService, instance_id: str, logo: str) -> bool:
     """Store a logo `normalize_logo` made. Kept out of the config cache: logos are many and large."""
-    return await config_service.set_config(get_mcp_logo_path(instance_id), {"dataUrl": logo}, keep_in_cache=False)
+    return await config_service.update_config(get_mcp_logo_path(instance_id), lambda _current: {"dataUrl": logo}, keep_in_cache=False)
 
 
 async def load_logo(config_service: ConfigurationService, instance_id: str) -> Optional[str]:

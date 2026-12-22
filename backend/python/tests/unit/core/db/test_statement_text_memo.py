@@ -1,0 +1,79 @@
+"""``Tx._run`` judges a statement's text once per text: the kept answer is the one judging it again gives, and a refused text stays refused."""
+from __future__ import annotations
+
+from typing import TYPE_CHECKING
+from unittest.mock import AsyncMock, MagicMock
+
+import pytest
+
+from app.core.db import UowUsageError, uow
+from app.core.db.uow import Tx
+
+if TYPE_CHECKING:
+    from collections.abc import Iterator
+
+REBIND = "a statement may not change the unit's org, role or settings"
+TXN = "transaction control statements are not allowed inside a unit; use tx.savepoint()"
+# (text, refusal, writes graph.nodes/edges, names the graph schema, writes when fetched, site)
+CASES = [
+    ("/* pipeshub:kg.read */ SELECT 1 FROM graph.nodes WHERE org_id = $1", None, False, True, None, "kg.read"),
+    ("SELECT set_config('app.org_id', $1, true)", REBIND, False, False, None, "untagged"),
+    ("SELECT set_config('role', 'x', true)", REBIND, False, False, None, "untagged"),
+    ("DO $$BEGIN SET ROLE x; END$$", REBIND, False, False, None, "untagged"),
+    ("EXECUTE 'SET LOCAL ROLE x'", REBIND, False, False, None, "untagged"),
+    ("SELECT 1; COMMIT", TXN, False, False, None, "untagged"),
+    ("rollback", TXN, False, False, None, "untagged"),
+    ("SAVEPOINT s", TXN, False, False, None, "untagged"),
+    ("UPDATE t SET role = $1", None, False, False, True, "untagged"),
+    ("SELECT 'commit; set role x' AS s", REBIND, False, False, None, "untagged"),     # a quoted SET ROLE is refused too (EXECUTE 'SET ROLE ..')
+    ("SELECT 'commit' AS s /* COMMIT */", None, False, False, None, "untagged"),
+    ("/* pipeshub:p.w */ INSERT INTO graph.edges (a) VALUES ($1) RETURNING a", None, True, True, True, "p.w"),
+    ("/* pipeshub:p.l */ SELECT * FROM graph.nodes FOR UPDATE", None, False, True, None, "p.l"),
+    ("SELECT 'graph.nodes'", None, False, False, None, "untagged"),
+]
+
+
+@pytest.fixture(autouse=True)
+def _empty_text_memo() -> Iterator[None]:
+    """Each test starts with an empty memo, so a count of its hits does not depend on what an earlier test or run left in it."""
+    uow._text_memo.cache_clear()
+    yield
+    uow._text_memo.cache_clear()
+
+
+@pytest.mark.parametrize(("sql", "refusal", "graph_dml", "on_graph", "writes", "site"), CASES)
+def test_the_kept_answer_is_the_judged_one(sql: str, refusal: str | None, graph_dml: bool, on_graph: bool, writes: bool | None, site: str) -> None:
+    want = uow._Text(refusal, graph_dml, on_graph, writes, site)
+    assert uow._judge(sql) == want
+    assert uow._text(sql) == want
+    assert uow._text(sql) == want      # from the memo
+    assert (uow._on_graph(sql), uow._writes("fetch", sql), uow._site(sql)) == (on_graph, writes, site)
+
+
+@pytest.mark.parametrize("sql", [c[0] for c in CASES if c[1]])
+async def test_a_refused_text_is_refused_every_time_before_it_reaches_the_server(sql: str) -> None:
+    con = MagicMock()
+    con.execute = AsyncMock()
+    tx = Tx(con, MagicMock(), klass="query", idempotent=False, request_id="r")
+    for _ in range(3):
+        with pytest.raises(UowUsageError):
+            await tx.execute(sql)
+        with pytest.raises(UowUsageError):
+            Tx._check_usage(sql)
+    con.execute.assert_not_awaited()
+
+
+def test_the_memo_is_bounded_and_skips_long_texts() -> None:
+    assert uow._text_memo.cache_info().maxsize == uow.TEXT_MEMO_MAX
+    long = "SELECT 1 /*" + "x" * uow.TEXT_MEMO_CHARS + "*/; COMMIT"
+    before = uow._text_memo.cache_info().currsize
+    assert uow._text(long).refusal == TXN
+    assert uow._text_memo.cache_info().currsize == before
+
+
+def test_a_text_is_judged_once() -> None:
+    sql = "/* pipeshub:memo.once */ SELECT 42 FROM graph.nodes"
+    hits = uow._text_memo.cache_info().hits
+    for _ in range(5):
+        uow._text(sql)
+    assert uow._text_memo.cache_info().hits - hits == 4

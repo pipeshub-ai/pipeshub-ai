@@ -27,6 +27,7 @@ from app.services.llm_gateway.fleet_breaker import (
     FleetBreaker,
     FleetBreakerUnavailable,
 )
+from app.services.notification.notification_service import event_is_live
 from app.services.notification.types import (
     NotificationOrigin,
     NotificationRecipientRole,
@@ -46,6 +47,8 @@ SCAN_COUNT = 500
 NOTICE_TTL_SECONDS = 30 * 24 * 3600
 # How long a notice claim stays pending while its send is in flight; it lapses if the sender never confirms.
 PENDING_CLAIM_SECONDS = 300
+# A provider that keeps going on and off hold mails the admins about one episode a day; the inbox notices keep coming.
+MAIL_QUIET_SECONDS = 24 * 3600
 _PENDING, _SENT = "pending", "sent"
 
 # Removes an index entry only while it still holds the value the caller read: a newer hold episode noted at the
@@ -188,6 +191,19 @@ class HoldKeeper:
         value = await self._fleet.client().get(self._claim_key(episode, edge))
         return value is not None and _s(value) == _SENT
 
+    async def _may_mail(self, entry: HoldEntry, edge: str) -> bool:
+        """Whether this notice is also mailed. A release is mailed only for an episode whose hold was."""
+        client = self._fleet.client()
+        mailed = self._claim_key(entry.episode, "mailed")
+        if edge == "release":
+            return bool(await client.exists(mailed))
+        quiet = self._fleet.key(f"pipeshub:notice:{{hold:{entry.pk}:{entry.cls}}}:quiet")
+        # A retry of the episode that took the day's mail keeps it.
+        if not await client.set(quiet, entry.episode, nx=True, ex=MAIL_QUIET_SECONDS) and _s(await client.get(quiet)) != entry.episode:
+            return False
+        await client.set(mailed, _SENT, ex=NOTICE_TTL_SECONDS)
+        return True
+
     async def _notify(self, entry: HoldEntry, edge: str) -> None:
         if self._sender is None:
             return
@@ -199,7 +215,8 @@ class HoldKeeper:
             return
         sent = False
         try:
-            sent = await self._sender(notice_document(entry, edge, now_ms=self._clock_ms()))
+            mail = await self._may_mail(entry, edge)
+            sent = await self._sender(notice_document(entry, edge, now_ms=self._clock_ms(), mail=mail))
         except asyncio.CancelledError:
             await asyncio.shield(client.delete(claim))
             raise
@@ -217,24 +234,40 @@ def _glob_escape(text: str) -> str:
 
 
 async def scan_keys(fleet: FleetRedis, prefix: str, suffix: str) -> AsyncIterator[str]:
-    """Every key of the namespace named ``<prefix>…<suffix>`` (a SCAN, so it never blocks Redis; on a cluster the client
-    walks every primary). Each step is bounded by ``REDIS_OP_TIMEOUT_S`` and a Redis error ends the scan with
-    ``FleetBreakerUnavailable``, like every other read here."""
+    """Every key of the namespace named ``<prefix>…<suffix>`` (a SCAN, so it never blocks Redis; on a cluster it walks
+    every primary). Each SCAN call is bounded by ``REDIS_OP_TIMEOUT_S`` and a Redis error ends the scan with
+    ``FleetBreakerUnavailable``, like every other read here. The bound is per call, not per key found: with no key
+    matching, one step of ``scan_iter`` walks the whole keyspace, which grows with the install."""
     pattern = _glob_escape(fleet.key(prefix)) + "*" + _glob_escape(suffix)
-    pages = fleet.client().scan_iter(match=pattern, count=SCAN_COUNT).__aiter__()
-    try:
+    client = fleet.client()
+    # A cluster keeps a cursor per primary and answers ``({node: cursor}, keys)``; a single server one cursor.
+    nodes: list[Any] = [None]
+    if callable(getattr(type(client), "get_primaries", None)):
+        # A cluster client's node list is empty until it loads the slot map (a client per loop, so a fresh one here is
+        # common), and an empty list must not read as "nothing owed".
+        try:
+            await asyncio.wait_for(client.initialize(), REDIS_OP_TIMEOUT_S)
+        except Exception as exc:
+            raise FleetBreakerUnavailable(f"{type(exc).__name__}: {exc}") from exc
+        nodes = client.get_primaries()
+        if not nodes:
+            raise FleetBreakerUnavailable("Redis Cluster reported no primaries")
+    for node in nodes:
+        target = {} if node is None else {"target_nodes": node}
+        cursor: Any = 0
         while True:
             try:
-                key = await asyncio.wait_for(pages.__anext__(), REDIS_OP_TIMEOUT_S)
-            except StopAsyncIteration:
-                return
+                cursor, keys = await asyncio.wait_for(
+                    client.scan(cursor=cursor, match=pattern, count=SCAN_COUNT, **target), REDIS_OP_TIMEOUT_S
+                )
             except Exception as exc:
                 raise FleetBreakerUnavailable(f"{type(exc).__name__}: {exc}") from exc
-            yield _s(key)
-    finally:
-        closer = getattr(pages, "aclose", None)
-        if closer is not None:
-            await closer()
+            if isinstance(cursor, dict):
+                cursor = next(iter(cursor.values()), 0)
+            for key in keys:
+                yield _s(key)
+            if not cursor:
+                break
 
 
 def _scope_of(key: str, prefix: str, suffix: str) -> str | None:
@@ -246,13 +279,16 @@ def _scope_of(key: str, prefix: str, suffix: str) -> str | None:
     return scope or None
 
 
-def notice_document(entry: HoldEntry, edge: str, *, now_ms: int) -> dict[str, Any]:
+_HOLD_EMAIL = "indexing.providerHoldEmail"
+
+
+def notice_document(entry: HoldEntry, edge: str, *, now_ms: int, mail: bool = True) -> dict[str, Any]:
     """The notification document of a hold (``enter``) or its release. No credential, no provider key digest."""
     entering = edge == "enter"
     size = "large" if entry.cls == "l" else "small"
     minutes = max(0, int((now_ms - entry.since_ms) / 60000))
     notice_type = NotificationType.INDEXING_PROVIDER_ON_HOLD if entering else NotificationType.INDEXING_PROVIDER_HOLD_RELEASED
-    return {
+    document: dict[str, Any] = {
         "orgId": entry.org_id,
         "type": notice_type.value,
         "severity": (NotificationSeverity.WARNING if entering else NotificationSeverity.SUCCESS).value,
@@ -278,6 +314,10 @@ def notice_document(entry: HoldEntry, edge: str, *, now_ms: int) -> dict[str, An
         "recipientRoles": [NotificationRecipientRole.ADMIN.value],
         "isDeleted": False,
     }
+    # The inbox notice is long live; its email is new and has its own switch.
+    if mail and event_is_live(_HOLD_EMAIL, shadow=False):
+        document["emailIntent"] = {"template": _HOLD_EMAIL, "title": document["title"], "message": document["message"]}
+    return document
 
 
 async def run_hold_leader(

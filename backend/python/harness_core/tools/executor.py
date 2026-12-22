@@ -27,6 +27,7 @@ from dataclasses import dataclass, replace
 from types import MappingProxyType
 from typing import TYPE_CHECKING
 
+from harness_core import bindings
 from harness_core.deadline import call_deadline, remaining_s
 from harness_core.effects.ambiguity import (
     note_ambiguous_send,
@@ -35,6 +36,7 @@ from harness_core.effects.ambiguity import (
 )
 from harness_core.effects.failures import known_code, retry_after_s, tool_error_code
 from harness_core.effects.types import EffectUnknown
+from harness_core.kernel.core.exceptions import RunAborted
 from harness_core.kernel.core.messages import malformed_call_error
 from harness_core.kernel.core.tool_content import UNKNOWN_TOOL_ERROR_PREFIX
 from harness_core.kernel.core.types import Source, ToolCall
@@ -71,7 +73,7 @@ if TYPE_CHECKING:
     from harness_core.tools.base import Tool
     from harness_core.tools.invocation import InvocationJournal
 
-__all__ = ["UNKNOWN_TOOL_ERROR_PREFIX", "ToolExecutor", "collapse_repeated_name", "log_tool_call_end"]
+__all__ = ["UNKNOWN_TOOL_ERROR_PREFIX", "ToolExecutor", "collapse_repeated_name", "log_tool_call_end", "resolved_tool_name"]
 
 logger = logging.getLogger("harness_core.tools")
 
@@ -143,6 +145,27 @@ class _Ended:
     deny_reason: str | None = None
 
 
+def resolved_tool_name(registry: ToolRegistry, name: str) -> str:
+    """``ToolExecutor.resolve_tool_name`` over ``registry``: what a policy reads to judge the call its executor runs."""
+    if registry.has(name):
+        return name
+    collapsed = collapse_repeated_name(name)
+    if collapsed is not None and collapsed != name and registry.has(collapsed):
+        return collapsed
+    # The model addressed a toolset by its group name (e.g. a
+    # `KnowledgeHub`-style toolset with one tool, called as
+    # `"knowledgehub"` instead of `"knowledgehub__list_files"`) instead
+    # of the concrete `app__tool` name. `expand_tool_names` already
+    # knows how to turn a group/prefix name into its member tool names
+    # for schema listing (see `registry.py`) — reuse it here so a call
+    # that unambiguously means one tool still succeeds instead of
+    # round-tripping an "unknown tool" error back to the model.
+    candidates = registry.expand_tool_names([name])
+    if len(candidates) == 1:
+        return candidates[0]
+    return name
+
+
 def collapse_repeated_name(name: str) -> str | None:
     """If *name* is a shorter string repeated back-to-back 2+ times (e.g.
     ``"knowledgegraph__searchknowledgegraph__search"`` ->
@@ -188,6 +211,23 @@ def _usage_hint(tool: "Tool") -> str:
             description = description[: _USAGE_HINT_DESCRIPTION_LIMIT - 3] + "..."
         lines.append(f"  - {param.name} ({', '.join(bits)}): {description}")
     return "\n".join(lines)
+
+
+UNREGISTERED_TOOL = "unregistered"
+
+
+def _tell_observer(observer: bindings.ToolCallObserver, tool: "Tool | None", ended: _Ended, started: float) -> None:
+    """One call ended: the registered tool's own name (a name the model made up is ``unregistered``), its kind, how
+    it ended and how long it took. A failing observer never fails the call."""
+    try:
+        observer.ended(
+            tool=tool.name if tool is not None else UNREGISTERED_TOOL,
+            kind=tool.log_kind if tool is not None else None,
+            outcome=ended.outcome,
+            duration_seconds=time.perf_counter() - started,
+        )
+    except Exception:
+        logger.debug("tool call observer failed", exc_info=True)
 
 
 class ToolExecutor:
@@ -305,6 +345,11 @@ class ToolExecutor:
         tool = self._registry.resolve_by_name(resolved_name) if self._registry.has(resolved_name) else None
         ids = tool.log_ids if tool is not None else {}
         ended = _Ended()
+        observer = bindings.current().tool_call_observer
+        if observer is not None and not observer.wanted():
+            observer = None
+        # Read only for the observer, so only when somebody listens.
+        started = time.perf_counter() if observer is not None else 0.0
         with log_fields(
             tool=resolved_name[:MAX_LOGGED_TOOL_NAME], tool_call_id=call.id,
             mcp_server_id=ids.get("mcp_server_id"), toolset_id=ids.get("toolset_id"),
@@ -318,8 +363,12 @@ class ToolExecutor:
                 )
             except BaseException as exc:
                 self._log_end(ended, tool, raised=exc)
+                if observer is not None:
+                    _tell_observer(observer, tool, ended, started)
                 raise
             self._log_end(ended, tool)
+            if observer is not None:
+                _tell_observer(observer, tool, ended, started)
         return result
 
     @staticmethod
@@ -387,7 +436,7 @@ class ToolExecutor:
                 await on_denied(reason)
             ended.outcome, ended.reason = "skipped", "denied"
             ended.deny_reason = pre_ctx.decision_code
-            return CoreToolResult(tool_call_id=call.id, name=call.name, content=reason, is_error=True)
+            return CoreToolResult(tool_call_id=call.id, name=call.name, content=reason, is_error=True, denied=True)
 
         from harness_core.models.transports.opik_tracing import (
             maybe_start_tool_span,
@@ -489,6 +538,7 @@ class ToolExecutor:
                     sources=list(final.sources),
                     artifact_meta=post_ctx.metadata.get("artifact_meta"),
                     error_code=None if final.success else (final.error_code or "failed"),
+                    public_reason=None if final.success else final.public_reason,
                     retry_after_s=None if final.success else final.retry_after_s,
                 )
 
@@ -522,23 +572,7 @@ class ToolExecutor:
         silently skip a check that should have applied to the tool that
         actually runs.
         """
-        if self._registry.has(name):
-            return name
-        collapsed = collapse_repeated_name(name)
-        if collapsed is not None and collapsed != name and self._registry.has(collapsed):
-            return collapsed
-        # The model addressed a toolset by its group name (e.g. a
-        # `KnowledgeHub`-style toolset with one tool, called as
-        # `"knowledgehub"` instead of `"knowledgehub__list_files"`) instead
-        # of the concrete `app__tool` name. `expand_tool_names` already
-        # knows how to turn a group/prefix name into its member tool names
-        # for schema listing (see `registry.py`) — reuse it here so a call
-        # that unambiguously means one tool still succeeds instead of
-        # round-tripping an "unknown tool" error back to the model.
-        candidates = self._registry.expand_tool_names([name])
-        if len(candidates) == 1:
-            return candidates[0]
-        return name
+        return resolved_tool_name(self._registry, name)
 
     def unknown_tool_error(
         self, name: str, *, callable_: Callable[[str], bool] | None = None
@@ -672,6 +706,7 @@ class ToolExecutor:
                     error=str(core_result.content) if core_result.is_error else None,
                     sources=list(core_result.sources),
                     error_code=known_code(core_result.error_code),
+                    public_reason=core_result.public_reason if core_result.is_error else None,
                     retry_after_s=core_result.retry_after_s,
                     cause=core_result.cause,
                     end_fields=core_result.end_fields,
@@ -696,6 +731,8 @@ class ToolExecutor:
             # `ToolErrorTracker`'s 3-strike limit blocks the tool outright.
             return ToolOutput(
                 success=False, error=f"{exc}\n\n{_usage_hint(tool)}", error_code="invalid_call",
+                # The harness's own words about the arguments, never a dependency's; the tool's path is internal.
+                public_reason=str(exc).removeprefix(f"{tool.path}: "),
                 end_fields={"reason": "bad_args", "error_class": "bad_request"},
             )
         except Exception as exc:
@@ -703,6 +740,8 @@ class ToolExecutor:
 
         try:
             return await tool.execute(**normalized)
+        except RunAborted:
+            raise
         except EffectUnknown as exc:
             # A tool's own "may have happened" is an ambiguous send of this call.
             note_ambiguous_send(type(exc).__name__)
@@ -723,7 +762,9 @@ def _without_secrets(output: ToolOutput) -> ToolOutput:
     stay (the model needs them to correct its call), a key, token or password in them is masked."""
     if output.success:
         return output
-    return replace(output, error=_masked(output.error), data=_masked(output.data))
+    return replace(
+        output, error=_masked(output.error), data=_masked(output.data), public_reason=_masked(output.public_reason),
+    )
 
 
 def _masked(value: object) -> object:

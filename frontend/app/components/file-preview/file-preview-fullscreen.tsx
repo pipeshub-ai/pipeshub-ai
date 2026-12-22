@@ -299,7 +299,7 @@ export function FilePreviewFullscreen({
             background: 'linear-gradient(180deg, var(--slate-2) 0%, var(--slate-1) 100%)',
             boxSizing: 'border-box',
           }}
-          className="file-preview-scroll-area"
+          className="file-preview-scroll-area keep-scrollbar"
         >
           {isLoading ? (
             <Flex align="center" justify="center" style={{ flex: 1, minHeight: '12rem' }}>
@@ -333,6 +333,7 @@ export function FilePreviewFullscreen({
                 fileName={file.name}
                 fileType={file.type}
                 fileBlob={file.blob}
+                rangeSource={file.rangeSource}
                 webUrl={linkedWebUrl}
                 previewRenderable={file.previewRenderable}
                 pagination={paginationControls}

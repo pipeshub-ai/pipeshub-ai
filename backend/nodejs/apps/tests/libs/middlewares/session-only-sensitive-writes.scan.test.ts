@@ -8,10 +8,14 @@ import { createServiceTokenRouter } from '../../../src/modules/oauth_provider/ro
 import { createServiceAccountsRouter } from '../../../src/modules/user_management/routes/service-accounts.routes';
 import { createCrawlingManagerRouter } from '../../../src/modules/crawling_manager/routes/cm_routes';
 import { createOrgRouter } from '../../../src/modules/user_management/routes/org.routes';
+import { createMcpServersRouter } from '../../../src/modules/mcp_servers/routes/mcp_servers.routes';
+import { createApiToolsetsRouter } from '../../../src/modules/api_toolsets/routes/api_toolsets.routes';
 import {
+  API_TOOLSETS_ROUTER_SPEC,
   CONNECTORS_ROUTER_SPEC,
   CRAWLING_ROUTER_SPEC,
   IdentityControlSpec,
+  MCP_SERVERS_ROUTER_SPEC,
   OAUTH_CONFIG_ROUTER_SPEC,
   ORG_ROUTER_SPEC,
   SERVICE_ACCOUNT_ROUTER_SPEC,
@@ -96,6 +100,16 @@ describe('credential, connector and org writes are session-only (shared routers)
       CRAWLING_ROUTER_SPEC,
     ],
     ['org', () => routeChains(createOrgRouter(wide)), ORG_ROUTER_SPEC],
+    [
+      'MCP servers',
+      () => routeChains(createMcpServersRouter(wide)),
+      MCP_SERVERS_ROUTER_SPEC,
+    ],
+    [
+      'API toolsets',
+      () => routeChains(createApiToolsetsRouter(wide)),
+      API_TOOLSETS_ROUTER_SPEC,
+    ],
   ];
 
   for (const [name, build, spec] of cases) {

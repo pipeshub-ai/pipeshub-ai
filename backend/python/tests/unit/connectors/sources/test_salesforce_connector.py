@@ -1,5 +1,6 @@
 """Tests for app.connectors.sources.salesforce.connector."""
 
+import inspect
 import logging
 from collections.abc import AsyncIterator, Iterator
 from datetime import datetime, timezone
@@ -62,6 +63,7 @@ from app.connectors.sources.salesforce.connector import (
 )
 from app.exceptions.graph_db_exceptions import GraphQueryError
 from app.models.entities import FileRecord, Record, RecordGroupType, RecordType
+from app.models.work_state import StateCategory
 from app.sources.client.salesforce.salesforce import SalesforceResponse
 from tests.support.data_store import runs_in_its_transaction
 
@@ -75,6 +77,11 @@ def _make_mock_deps():
 
     dep = MagicMock()
     dep.org_id = "org-sf-1"
+    # A real account state over an in-memory config: grants are judged as in production (empty: everyone holds).
+    from app.connectors.core.base.data_processor.source_accounts import SourceAccounts
+    from tests.support.in_memory_config import InMemoryConfigService
+    dep.account_config = InMemoryConfigService()
+    dep.source_accounts = MagicMock(return_value=SourceAccounts(dep, "conn-sf-1", dep.account_config, logger))
     dep.on_new_app_users = AsyncMock()
     dep.on_new_app_roles = AsyncMock()
     dep.on_new_user_groups = AsyncMock()
@@ -121,6 +128,10 @@ def _make_connector() -> SalesforceConnector:
         connector_id="conn-sf-1",
     )
     connector.salesforce_instance_url = "https://myinstance.salesforce.com"
+    # No checkpoints stored: the writers' owed-backfill bookkeeping reads them.
+    connector.records_sync_point = MagicMock(
+        read_sync_point=AsyncMock(return_value={}), update_sync_point=AsyncMock(),
+    )
     return connector
 
 
@@ -1097,6 +1108,38 @@ class TestBuildCaseRecord:
         assert "00001236" in record.record_name
 
 
+class TestCaseStateCategory:
+    """Case rows as the SOQL query returns them, IsClosed included."""
+
+    @pytest.mark.parametrize(("status", "is_closed", "category"), [
+        ("Closed", True, StateCategory.DONE),
+        # An org's own closed status: IsClosed, not the name, says it is closed.
+        ("Resolved - No Fix", True, StateCategory.DONE),
+        ("New", False, StateCategory.NOT_STARTED),
+        ("In Progress", False, StateCategory.IN_PROGRESS),
+        ("Working", False, StateCategory.OPEN),
+        ("Escalated", False, StateCategory.OPEN),
+        # A status named like a closed one on an open case is still open.
+        ("Done", False, StateCategory.OPEN),
+        ("Working", None, None),
+    ])
+    def test_is_closed_decides_done(self, status: str, is_closed: bool | None, category: StateCategory | None) -> None:
+        case = SalesforceCase.model_validate({
+            "Id": "case-9", "CaseNumber": "00009999", "Subject": "Sync stalls",
+            "Status": status, "IsClosed": is_closed, "AccountId": "acc-1",
+        })
+        record = _make_connector()._build_case_record(case)
+        assert record.state_category == category
+        assert record.status == status
+
+    def test_the_case_queries_select_is_closed(self) -> None:
+        from app.connectors.sources.salesforce.steps import CASE_SOQL
+
+        # The sync's query and the reindex freshness check's.
+        assert CASE_SOQL.endswith("SystemModstamp, IsClosed FROM Case")
+        assert inspect.getsource(SalesforceConnector).count("SystemModstamp, IsClosed FROM Case") == 1
+
+
 # ===========================================================================
 # SalesforceConnector._build_task_record
 # ===========================================================================
@@ -1173,6 +1216,30 @@ class TestBuildTaskRecord:
         })
         record = connector._build_task_record(task)
         assert record.external_record_group_id == "UNASSIGNED-TASK"
+
+    def test_a_task_due_date_is_stored_where_the_due_filter_reads_it(self) -> None:
+        connector = _make_connector()
+        task = SalesforceTask.model_validate({
+            "Id": "task-5",
+            "Subject": "Send the quote",
+            "Status": "Open",
+            "WhatId": None,
+            "What": None,
+            "Owner": {},
+            "CreatedBy": {},
+            "ActivityDate": "2025-03-31",
+        })
+        record = connector._build_task_record(task)
+        assert record.due_date == 1743379200000  # 2025-03-31T00:00Z
+        assert record.to_arango_record()["dueDateTimestamp"] == 1743379200000
+
+    def test_a_task_without_an_activity_date_has_no_due_date(self) -> None:
+        connector = _make_connector()
+        task = SalesforceTask.model_validate({
+            "Id": "task-6", "Subject": "Call", "Status": "Open", "WhatId": None, "What": None,
+            "Owner": {}, "CreatedBy": {}, "ActivityDate": None,
+        })
+        assert connector._build_task_record(task).due_date is None
 
 
 # ===========================================================================
@@ -1357,6 +1424,55 @@ class TestSyncUsers:
         assert len(call_args) == 2
 
     @pytest.mark.asyncio
+    async def test_a_frozen_user_is_not_linked(self) -> None:
+        """Salesforce emails are not unique: a frozen duplicate must not take an active user's address."""
+        connector = _make_connector()
+        users = [
+            {"Id": "u1", "FirstName": "Maya", "LastName": "A", "Email": "maya@example.com", "UserType": "Standard"},
+            {"Id": "u2", "FirstName": "Maya", "LastName": "Old", "Email": "maya@example.com", "UserType": "Standard"},
+        ]
+        await connector._sync_users(_async_iter_pages(users), frozen={"u2"})
+        linked = connector.data_entities_processor.on_new_app_users.call_args[0][0]
+        assert [u.source_user_id for u in linked] == ["u1"]
+
+    @staticmethod
+    def _user_step(frozen_answers: list) -> SalesforceConnector:
+        """A connector whose user list has U (active), and whose frozen-user list gives ``frozen_answers`` in turn."""
+        connector = _make_connector()
+        connector.user_sync_point = MagicMock(read_sync_point=AsyncMock(return_value={}),
+                                              update_sync_point=AsyncMock())
+        connector.data_entities_processor.get_all_app_users = AsyncMock(return_value=[])
+        connector.data_entities_processor.withdraw_app_user_access = AsyncMock()
+
+        async def pages(api_version: str, q: str, **_: object) -> AsyncIterator[list[dict]]:
+            if "UserLogin" in q:
+                answer = frozen_answers.pop(0)
+                if isinstance(answer, Exception):
+                    raise answer
+                yield [{"UserId": uid} for uid in answer]
+            elif q.startswith("SELECT Id, FirstName"):
+                yield [{"Id": "U", "FirstName": "Una", "LastName": "F", "Email": "una@example.com", "IsActive": True,
+                        "UserType": "Standard"}]
+
+        connector._soql_query_paginated = pages
+        return connector
+
+    @pytest.mark.asyncio
+    async def test_a_user_unfrozen_during_the_run_stays_in_the_frozen_checkpoint(self) -> None:
+        """Skipped as frozen, U must be in the checkpoint, or its unfreezing is never seen and it is never linked."""
+        connector = self._user_step([{"U"}, set()])
+        await connector._sync_user_list("59.0", 1_000)
+        connector.data_entities_processor.on_new_app_users.assert_not_awaited()
+        connector.user_sync_point.update_sync_point.assert_any_await("frozen_users", {"userIds": ["U"]})
+
+    @pytest.mark.asyncio
+    async def test_an_unreadable_frozen_list_links_nobody_and_keeps_the_checkpoint(self) -> None:
+        connector = self._user_step([RuntimeError("HTTP 403"), RuntimeError("HTTP 403")])
+        await connector._sync_user_list("59.0", 1_000)
+        connector.data_entities_processor.on_new_app_users.assert_not_awaited()
+        assert not any(c.args[0] == "users" for c in connector.user_sync_point.update_sync_point.await_args_list)
+
+    @pytest.mark.asyncio
     async def test_only_accounts_people_sign_in_with_are_linked(self) -> None:
         """A site's guest user is no one's account, and a Chatter Free user reads no CRM
         record: neither links a PipesHub user. Internal and external accounts do; a type the
@@ -1437,7 +1553,7 @@ class TestOnlyAccountsReadThroughTheConnector:
         connector.data_entities_processor.get_all_app_users = AsyncMock(return_value=[guest_link])
         connector.data_entities_processor.withdraw_app_user_access = AsyncMock()
 
-        await connector._withdraw_ineligible_users("59.0", set())
+        await connector._withdraw_ineligible_users("59.0", set(), set())
 
         connector.data_entities_processor.withdraw_app_user_access.assert_awaited_once_with(
             "conn-sf-1", [guest_link], drop_grants=True)
@@ -3836,6 +3952,107 @@ class TestSyncPermissionsEdges:
         mock_tx.batch_create_edges.assert_awaited()
 
 
+class TestSyncPermissionsEdgesReusedAddress:
+
+    @pytest.mark.asyncio
+    async def test_an_earlier_account_at_a_reused_address_is_not_read_for(self) -> None:
+        """alice@ belongs to another account now: the earlier account's record access must not be read and written
+        onto alice's PipesHub user (these edges are written by email, not through the processor's grant check)."""
+        from app.connectors.core.base.data_processor.source_accounts import (
+            _bucket,
+            source_accounts_key,
+        )
+
+        connector = _make_connector()
+        connector._soql_query_paginated = _mock_pages([{"Id": "sf-user-1", "Email": "alice@example.com"}])
+        dep = connector.data_entities_processor
+        await dep.account_config.set_config(source_accounts_key("conn-sf-1", _bucket("alice@example.com")),
+                                            {"linked": {"alice@example.com": "sf-new"},
+                                             "reused": {"alice@example.com": "sf-new"}})
+        mock_tx = dep.data_store_provider.transaction.return_value
+        mock_tx.get_nodes_by_field_in = AsyncMock(side_effect=[
+            [{"externalRecordId": "opp-1", "id": "deal-1", "connectorId": "conn-sf-1"}], [],
+            [{"email": "alice@example.com", "id": "user-1", "orgId": "org-sf-1"}],
+        ])
+        connector._sync_permissions_for_user = AsyncMock(return_value=[("alice@example.com", "opp-1", "READER", False)])
+        connector._sync_product_readers = AsyncMock()
+
+        await connector._sync_permissions_edges(api_version="59.0")
+
+        connector._sync_permissions_for_user.assert_not_awaited()
+
+
+class TestSyncPermissionsEdgesHolderChangesDuringTheCrawl:
+
+    @pytest.mark.asyncio
+    @pytest.mark.parametrize("max_age", [0, 60])     # 60: the copy loaded before the crawl still counts as fresh
+    async def test_an_address_admitted_to_another_account_during_the_crawl_gets_none_of_the_earlier_ones_records(
+        self, max_age: int,
+    ) -> None:
+        """Another process gives alice@ to a new account while the earlier one's record access is being read: the edges,
+        written by email, must not put the earlier account's records on alice's PipesHub user."""
+        from app.connectors.core.base.data_processor.source_accounts import (
+            _bucket,
+            source_accounts_key,
+        )
+
+        connector = _make_connector()
+        connector._soql_query_paginated = _mock_pages([{"Id": "sf-user-1", "Email": "alice@example.com"}])
+        dep = connector.data_entities_processor
+        mock_tx = dep.data_store_provider.transaction.return_value
+        mock_tx.get_nodes_by_field_in = AsyncMock(side_effect=[
+            [{"externalRecordId": "opp-1", "id": "deal-1", "connectorId": "conn-sf-1"}], [],
+            [{"email": "alice@example.com", "id": "user-1", "orgId": "org-sf-1"}],
+        ])
+        mock_tx.batch_create_edges = AsyncMock()
+
+        async def crawl(**_: object) -> list:
+            # Another replica admits sf-new for alice@ and publishes a new version.
+            await dep.account_config.set_config(
+                source_accounts_key("conn-sf-1", _bucket("alice@example.com")),
+                {"linked": {"alice@example.com": "sf-new"}, "reused": {"alice@example.com": "sf-new"}})
+            await dep.account_config.set_config(source_accounts_key("conn-sf-1"), {"seeded": True, "version": "v2"})
+            return [("alice@example.com", "opp-1", "READER", False)]
+
+        connector._sync_permissions_for_user = AsyncMock(side_effect=crawl)
+        connector._sync_product_readers = AsyncMock()
+
+        with patch("app.connectors.core.base.data_processor.source_accounts.STATE_MAX_AGE_SECONDS", max_age):
+            await connector._sync_permissions_edges(api_version="59.0")
+
+        connector._sync_permissions_for_user.assert_awaited_once()
+        written = [e for c in mock_tx.batch_create_edges.await_args_list for e in c.args[0]]
+        assert not [e for e in written if "user-1" in str(e)]
+
+
+class TestSyncPermissionsEdgesFrozenUnreadable:
+
+    @pytest.mark.asyncio
+    async def test_an_unreadable_frozen_list_writes_no_record_permission(self) -> None:
+        """Unknown is not empty: an active but frozen user would be read for and granted. Nothing is written."""
+        connector = _make_connector()
+        connector._soql_query_paginated = _mock_pages([{"Id": "sf-user-1", "Email": "alice@example.com"}])
+        connector._eligibility = MagicMock(return_value=MagicMock(frozen_user_ids=AsyncMock(return_value=None)))
+        connector._sync_permissions_for_user = AsyncMock(return_value=[])
+        await connector._sync_permissions_edges(api_version="59.0")
+        connector._sync_permissions_for_user.assert_not_awaited()
+        connector.data_entities_processor.data_store_provider.transaction.assert_not_called()
+
+
+class TestProductReaderGrants:
+
+    @pytest.mark.asyncio
+    async def test_a_product_reader_grant_names_its_account(self) -> None:
+        """Address-only, it would be refused at a re-used address, and the current holder would lose Products."""
+        connector = _make_connector()
+        connector.data_entities_processor.on_new_record_groups = AsyncMock()
+        eligibility = MagicMock(product_reader_ids=AsyncMock(return_value={"sf-1"}))
+        await connector._sync_product_readers(eligibility, [{"Id": "sf-1", "Email": "a@x.com", "UserType": "Standard"},
+                                                            {"Id": "sf-2", "Email": "b@x.com", "UserType": "Standard"}])
+        (_group, permissions), = connector.data_entities_processor.on_new_record_groups.call_args[0][0]
+        assert [(p.email, p.external_id) for p in permissions] == [("a@x.com", "sf-1")]
+
+
 class TestSyncPermissionsEdgesSkipsUnlinkedRecords:
 
     @pytest.mark.asyncio
@@ -3968,7 +4185,7 @@ class TestSyncPermissionsEdgesDropsCachedAccess:
     """Rewriting the permission edges can take access away, so the search cache's
     access lists for the connector are dropped once the transaction has ended."""
 
-    _NOTIFY = "app.connectors.sources.salesforce.connector.notify_connector_permissions_changed"
+    _NOTIFY = "app.ee.permission_sync.salesforce.notify_connector_permissions_changed"
 
     def _connector(
         self, events: list, records: list[dict[str, Any]] | None = None
@@ -5367,7 +5584,8 @@ class TestRunSyncIncrementalPaths:
 
             # Step 11.5 (getDeleted) is covered by the deletions module's own tests.
             deletions = MagicMock()
-            deletions.run = AsyncMock()
+            deletions.run_one = AsyncMock()
+            deletions.release_held_account_groups = AsyncMock()
             connector._deletions = MagicMock(return_value=deletions)
 
             await connector.run_sync()
@@ -5376,7 +5594,9 @@ class TestRunSyncIncrementalPaths:
             assert any("LastModifiedDate" in q for q in soql_calls), (
                 "Expected at least one incremental SOQL with LastModifiedDate filter"
             )
-            deletions.run.assert_awaited_once()
+            from app.connectors.sources.salesforce.deletions import TRACKED
+            assert [c.args[1] for c in deletions.run_one.await_args_list] == list(TRACKED)
+            deletions.release_held_account_groups.assert_awaited_once()
 
     @pytest.mark.asyncio
     async def test_run_sync_full_paths_when_no_sync_points(self):
@@ -8693,7 +8913,8 @@ class TestRunSyncDateFilterWrapping:
             connector.records_sync_point.update_sync_point = AsyncMock()
             # Step 11.5 (getDeleted) is covered by the deletions module's own tests.
             deletions = MagicMock()
-            deletions.run = AsyncMock()
+            deletions.run_one = AsyncMock()
+            deletions.release_held_account_groups = AsyncMock()
             connector._deletions = MagicMock(return_value=deletions)
 
             await connector.run_sync()
@@ -8826,6 +9047,34 @@ class TestSyncAccountsNewAccountTracking:
         })
         ids = await connector._sync_accounts(_async_iter_pages([account]))
         assert "001000000000001AAA" in ids
+
+    @pytest.mark.asyncio
+    async def test_a_new_account_s_children_are_owed_before_a_later_page_fails(self) -> None:
+        connector = _make_connector()
+        mock_tx = connector.data_entities_processor.data_store_provider.transaction.return_value
+        mock_tx.get_all_orgs = AsyncMock(return_value=[])
+        connector.records_sync_point.read_sync_point = AsyncMock(
+            side_effect=lambda key: {"lastSyncTimestamp": 1} if key in ("tasks", "files") else {},
+        )
+
+        def account(n: int) -> SalesforceAccount:
+            return SalesforceAccount.model_validate({
+                "Id": f"00100000000000{n}AAA", "Name": f"Co {n}", "Opportunities": {"records": []},
+            })
+
+        async def pages() -> AsyncIterator[list[SalesforceAccount]]:
+            yield [account(1)]
+            yield [account(2)]
+            raise RuntimeError("the third page could not be read")
+
+        with pytest.raises(RuntimeError):
+            await connector._sync_accounts(pages())
+
+        owed = [c.args[1] for c in connector.records_sync_point.update_sync_point.await_args_list
+                if c.args[0] == "owed_parent_backfill"]
+        # One write per page, each naming only that page's account.
+        assert owed[0] == {"Task": ["001000000000001AAA"], "ContentVersion": ["001000000000001AAA"]}
+        assert owed[-1] == {"Task": ["001000000000002AAA"], "ContentVersion": ["001000000000002AAA"]}
 
 
 class TestProcessTaskRecordSerializeError:
@@ -10032,8 +10281,10 @@ class TestAuthenticatorLink:
         connector.records_sync_point = MagicMock()
         connector.records_sync_point.read_sync_point = AsyncMock(return_value={})
 
-        def stream(*_a: object, **_k: object) -> AsyncIterator[list]:
+        def stream(*_a: object, q: str = "", **_k: object) -> AsyncIterator[list]:
             async def _gen() -> AsyncIterator[list]:
+                if "FROM UserLogin" in q:          # the frozen users, read before the list: none
+                    return
                 order.append("list")
                 connector._soql_cut = cut
                 for p in pages:

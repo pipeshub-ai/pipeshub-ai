@@ -30,6 +30,7 @@ def _provider(*answers: list[dict], admits: set[str]) -> Neo4jProvider:
     provider._kh_v3_chain_tops = AsyncMock(return_value={})
     provider._kh_v3_scoped_start_access = AsyncMock(return_value=(True, [], []))
     provider._kh_v3_app_declared_scope = AsyncMock(return_value=[])
+    provider._kh_v3_app_seeds = AsyncMock(return_value=[])
     provider._kh_v3_org_hides = AsyncMock(return_value=True)
     provider._kh_query = AsyncMock(side_effect=list(answers))
     provider.check_access = AsyncMock(side_effect=lambda _u, _o, node_ids=(), **_: AccessCheck(node_ids=frozenset(set(node_ids) & admits)))

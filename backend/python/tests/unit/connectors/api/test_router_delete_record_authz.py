@@ -19,6 +19,8 @@ from app.core.org_context import OrgContext, bind
 from app.services.graph_db.neo4j.neo4j_provider import Neo4jProvider
 from tests.support.record_access import InMemoryRecordAccess
 
+pytestmark = pytest.mark.usefixtures("hard_delete_by_default")  # these cover the hard delete
+
 ORG_A = "org-A"
 ORG_B = "org-B"
 RECORD_ID = "rec-1"
@@ -39,6 +41,8 @@ def _request(user_id: str = "user-a", org_id: str | None = ORG_A) -> MagicMock:
     req = MagicMock()
     req.state.user.get = lambda k, default=None: user.get(k, default)
     req.app.container.logger.return_value = MagicMock()
+    # Platform settings never saved (soft delete off). A config service that cannot be read refuses the delete.
+    req.app.container.config_service.return_value.get_config = AsyncMock(return_value={})
     return req
 
 
