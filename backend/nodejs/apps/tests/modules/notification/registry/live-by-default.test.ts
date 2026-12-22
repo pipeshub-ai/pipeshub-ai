@@ -12,7 +12,7 @@ describe('notification/live by default', () => {
     const registry = buildNotificationRegistry();
     const { sent, payloads } = await sendEveryKind(registry, {});
     const kinds = registry.list().map((d) => d.type);
-    expect(kinds.length).to.be.greaterThan(5);
+    expect(kinds.length).to.be.greaterThan(15);
     expect(sent.sort()).to.deep.equal([...kinds].sort());
     for (const def of registry.list()) {
       expect(def.shadow, def.type).to.not.equal(true);
