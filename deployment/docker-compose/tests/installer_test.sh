@@ -94,7 +94,7 @@ done
 if [[ -n "$out" ]]; then
   case "$url" in
     *install.sh)       cp "$FAKE_INNER" "$out" ;;
-    *docker-compose.yml) printf '%s\n' "${FAKE_COMPOSE:-fake-compose}" >"$out" ;;
+    *docker-compose.yml) if [[ -n "${FAKE_COMPOSE_FILE:-}" ]]; then cp "$FAKE_COMPOSE_FILE" "$out"; else echo fake-compose >"$out"; fi ;;
     *)                 echo "x" >"$out" ;;
   esac
   exit 0
@@ -151,7 +151,8 @@ echo "== Root wrapper: standalone mode downloads the files the release's compose
   export CURL_LOG="$TMP_ROOT/curl_seccomp.log"; : >"$CURL_LOG"
   export RELEASE_JSON='{"tag_name":"v9.9.9"}'
   # The compose file the wrapper downloads is this tree's, so what it names is what a release of it needs.
-  export FAKE_COMPOSE="$(cat "$REPO_ROOT/deployment/docker-compose/docker-compose.yml")"
+  # By path: one environment string is capped at 128 KiB (MAX_ARG_STRLEN), and the compose file is near that.
+  export FAKE_COMPOSE_FILE="$REPO_ROOT/deployment/docker-compose/docker-compose.yml"
   export PIPESHUB_DIR="$work/pipeshub"
   out="$(PATH="$bindir:$PATH" bash "$work/install.sh" 2>&1)"
   check "a compose file that names Qdrant's seccomp profile still runs the installer" "$out" "INNER_RAN"
@@ -175,7 +176,7 @@ echo "== Root wrapper: standalone mode downloads every file the compose file bin
   export FAKE_INNER="$TMP_ROOT/fake_inner.sh"; make_fake_inner "$FAKE_INNER"
   export CURL_LOG="$TMP_ROOT/curl_mounts.log"; : >"$CURL_LOG"
   export RELEASE_JSON='{"tag_name":"v9.9.9"}'
-  export FAKE_COMPOSE="$(cat "$REPO_ROOT/deployment/docker-compose/docker-compose.yml")"
+  export FAKE_COMPOSE_FILE="$REPO_ROOT/deployment/docker-compose/docker-compose.yml"
   export PIPESHUB_DIR="$work/pipeshub"
   ec=0; out="$(PATH="$bindir:$PATH" bash "$work/install.sh" 2>&1)" || ec=$?
   check_exact "the install reaches the inner installer (exit status)" "$ec" "0"
