@@ -65,6 +65,10 @@ SEARCH_RETRY_BUDGET_SECONDS = _budget_from_env()
 # the load it adds.
 MIN_RETRY_SECONDS = 5.0
 _RETRY_DELAY_SECONDS = 0.25
+# A cut-off attempt ends late: the client has to unwind the cancelled call, and
+# a busy event loop resumes it later still. Without room for that, the lateness
+# comes out of the retry's minimum and the retry is refused.
+_CUT_OFF_MARGIN_SECONDS = 2.0
 
 
 def _reserve_from_env() -> float:
@@ -85,10 +89,16 @@ MIN_DEADLINE_BUDGET_SECONDS = 1.0
 
 
 def _first_attempt_seconds(budget: float) -> float:
-    """How long the first attempt may run: the budget less room for a retry,
-    unless the budget is too small to hold both."""
+    """How long the first attempt may run: the budget less room for a retry and
+    for a late cut-off, unless the budget is too small to hold both attempts.
+
+    A budget that only just holds both gets as much of the margin as it can
+    spare without making the first attempt shorter than the retry's reserve."""
     reserve = MIN_RETRY_SECONDS + _RETRY_DELAY_SECONDS
-    return budget - reserve if budget >= 2 * reserve else budget
+    spare = budget - 2 * reserve
+    if spare < 0:
+        return budget
+    return budget - reserve - min(_CUT_OFF_MARGIN_SECONDS, spare)
 
 
 class VectorSearchUnavailableError(Exception):
