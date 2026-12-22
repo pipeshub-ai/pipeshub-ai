@@ -421,7 +421,7 @@ def _node_records_complete() -> MagicMock:
 # ---------------------------------------------------------------------------
 
 
-def test_importing_the_auth_module_raises_no_wiring_warning():
+def test_importing_the_auth_module_raises_no_wiring_warning() -> None:
     """Every Python service imports this module at start; a redundant ``@inject`` put one WARN line in each one's log."""
     with warnings.catch_warnings(record=True) as caught:
         warnings.simplefilter("always")
