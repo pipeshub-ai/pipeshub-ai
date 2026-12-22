@@ -2,8 +2,8 @@
  "generatedBy": "scripts/harness_test_inventory.py",
  "componentMap": "docs/test-plan/data/components.json",
  "harnessTestFiles": 2160,
- "claimedTestFiles": 4623,
- "claimedTests": 50698,
+ "claimedTestFiles": 4624,
+ "claimedTests": 50711,
  "claimedFilesByLevel": {
   "cohesion": 64,
   "component": 41,
@@ -18,7 +18,7 @@
   "live": 6,
   "perf": 3,
   "replay": 17,
-  "unit": 3843
+  "unit": 3844
  },
  "components": [
   {
@@ -18082,15 +18082,15 @@
    "id": "LEG",
    "name": "Legacy query path (today's loop)",
    "status": "built (reference and kill-switch target)",
-   "files": 985,
-   "tests": 21031,
+   "files": 986,
+   "tests": 21039,
    "filesByLevel": {
     "contract": 7,
     "integration": 3,
     "integration-docker": 2,
     "live": 6,
     "replay": 1,
-    "unit": 966
+    "unit": 967
    },
    "testsByLevel": {
     "contract": 93,
@@ -18098,7 +18098,7 @@
     "integration-docker": 25,
     "live": 39,
     "replay": 7,
-    "unit": 20850
+    "unit": 20858
    },
    "markers": {
     "ai_agents": 6,
@@ -20248,6 +20248,12 @@
      "level": "unit",
      "markers": [],
      "tests": 17
+    },
+    {
+     "path": "backend/python/tests/unit/agents/actions/knowledge_graph/test_tool_records_accumulation.py",
+     "level": "unit",
+     "markers": [],
+     "tests": 8
     },
     {
      "path": "backend/python/tests/unit/agents/actions/knowledge_graph/test_turn_filters_by_id.py",
@@ -32350,7 +32356,7 @@
    "name": "Artifacts and citations",
    "status": "built",
    "files": 39,
-   "tests": 294,
+   "tests": 299,
    "filesByLevel": {
     "cohesion": 1,
     "contract": 3,
@@ -32363,7 +32369,7 @@
     "contract": 30,
     "e2e-browser": 8,
     "integration-docker": 3,
-    "unit": 248
+    "unit": 253
    },
    "markers": {
     "docker": 1
@@ -32509,7 +32515,7 @@
      "path": "backend/python/tests/unit/harness/test_citations.py",
      "level": "unit",
      "markers": [],
-     "tests": 5
+     "tests": 10
     },
     {
      "path": "backend/python/tests/unit/harness/test_citations_record_redacted.py",
