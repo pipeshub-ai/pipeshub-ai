@@ -1789,6 +1789,7 @@
     },
     "voiceSttNotConfigured": "Configura un modello di riconoscimento vocale (STT) nelle impostazioni dei modelli AI per abilitare l'input vocale.",
     "voiceSttLoading": "Verifica delle funzionalità vocali…",
+    "voiceSttCheckFailed": "Al momento non è stato possibile verificare l'input vocale. Riprova tra poco.",
     "expandComposer": "Espandi l'editor",
     "stopGenerating": "Interrompi generazione",
     "backToChat": "Torna alla chat",

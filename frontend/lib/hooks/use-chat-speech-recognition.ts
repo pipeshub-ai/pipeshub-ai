@@ -41,9 +41,11 @@ interface UseChatSpeechRecognitionReturn {
    * server STT path, and some browsers do not expose the Web Speech
    * recognizer at all. `'stt-not-configured'` when no provider is set;
    * `'stt-loading'` while the capabilities probe is still in flight;
+   * `'stt-check-failed'` when the probe failed, so whether a provider is set
+   * is not known (the probe is asked again by itself);
    * `null` when voice input is available.
    */
-  unavailableReason: 'stt-not-configured' | 'stt-loading' | null;
+  unavailableReason: 'stt-not-configured' | 'stt-loading' | 'stt-check-failed' | null;
 }
 
 function isBraveBrowser(): boolean {
@@ -71,7 +73,7 @@ function isEdgeBrowser(): boolean {
 export function useChatSpeechRecognition(
   options: UseChatSpeechRecognitionOptions = {}
 ): UseChatSpeechRecognitionReturn {
-  const { hasStt, isLoading } = useChatSpeechConfig();
+  const { hasStt, isLoading, checkFailed } = useChatSpeechConfig();
 
   const browser = useSpeechRecognition(options);
   const server = useServerSpeechRecognition({
@@ -92,14 +94,17 @@ export function useChatSpeechRecognition(
   // route instead of the browser recognizer. Some browsers expose no
   // recognizer at all. Surface these cases to the UI so the mic button can be
   // disabled with an explanatory "configure STT" tooltip instead of silently
-  // failing.
+  // failing. A probe that failed is not "no provider": the tooltip then says
+  // the check could not be made, not to configure a model that may be set.
   const requiresServerStt =
     isElectron() || isBraveBrowser() || isEdgeBrowser() || !browser.isSupported;
   const unavailableReason: UseChatSpeechRecognitionReturn['unavailableReason'] =
     requiresServerStt && !useServer
       ? isLoading
         ? 'stt-loading'
-        : 'stt-not-configured'
+        : checkFailed
+          ? 'stt-check-failed'
+          : 'stt-not-configured'
       : null;
 
   return {
