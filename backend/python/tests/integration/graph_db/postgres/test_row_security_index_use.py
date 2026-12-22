@@ -25,6 +25,7 @@ a migrated database and PG_ADMIN_URL (a superuser, to plan as each role).
 from __future__ import annotations
 
 import ast
+import functools
 import json
 import os
 import re
@@ -47,14 +48,17 @@ MIN_PLANNED = 1000          # far fewer means the harvest broke, not that the co
 ORG = "0" * 24
 OPS = (" = ANY ", " <> ", " <= ", " >= ", " = ", " < ", " > ", " @> ", " <@ ", " && ", " ~~* ", " ~~ ", " !~~ ", " % ", " ?| ", " ?& ",
        " ? ", " @@ ", " IS NOT NULL", " IS NULL")
+NODE_STRING = re.compile(r"""(['"])(/\*\s*pipeshub:(?:(?!\1)[^\\\n]|\\.)*)\1""")
+QUOTED = re.compile(r"'(?:[^']|'')*'")
 ARRAY = re.compile(r"ARRAY\[((?:'(?:[^']|'')*'::(\w+)(?:, )?)+)\]")
 LIKE_OPS = {"~~", "~~*", "!~~"}                      # only a trigram or pattern_ops index serves LIKE
 
 
-def statements() -> dict[str, str]:
-    """Each tagged SELECT, WITH, UPDATE or DELETE written as a constant: Python string constants, Node template literals without
-    ``${``. The first text of a tag wins (a tag names one statement)."""
-    found: dict[str, str] = {}
+@functools.cache       # parsing every source file takes 15 s or more; the tests share one harvest
+def statements() -> dict[str, list[str]]:
+    """Each distinct tagged SELECT, WITH, UPDATE or DELETE written as a constant, by tag (a tag can name several texts): Python string
+    constants, and Node string and template literals (without ``${``)."""
+    found: dict[str, dict[str, None]] = {}
     for root in APPS:
         for f in sorted(root.rglob("*.py" if root.name == "app" else "*.ts")):
             if re.search(r"\.(test|spec|itest)\.ts$", f.name):
@@ -64,12 +68,13 @@ def statements() -> dict[str, str]:
                 texts = [n.value for n in ast.walk(ast.parse(src)) if isinstance(n, ast.Constant) and isinstance(n.value, str)]
             else:
                 texts = [m.group(1) for m in re.finditer(r"`(/\*\s*pipeshub:[^`]*)`", src) if "${" not in m.group(1)]
+                texts += [re.sub(r"\\(.)", r"\1", m.group(2)) for m in NODE_STRING.finditer(src)]
             for text in texts:
                 tag = TAG.search(text)
                 body = TAG.sub("", text).strip().lower()
                 if tag and text.lstrip().startswith("/*") and body.startswith(("select", "with", "update", "delete")):
-                    found.setdefault(tag.group(1), text)
-    return found
+                    found.setdefault(tag.group(1), {})[text] = None
+    return {tag: list(texts) for tag, texts in found.items()}
 
 
 def norm(expr: str) -> str:
@@ -79,10 +84,15 @@ def norm(expr: str) -> str:
     return re.sub(r"[()\s]", "", re.sub(r"\b[a-z_][a-z0-9_]*\.(?=[a-z_\"])", "", expr))
 
 
+def masked(text: str) -> str:
+    """``text`` with the inside of each string constant blanked, same length: what is quoted is neither grouping nor an operator."""
+    return QUOTED.sub(lambda m: "'" + "_" * (len(m[0]) - 2) + "'", text)
+
+
 def wrapped(text: str) -> bool:
     """Whether the whole of ``text`` sits inside one pair of parentheses."""
     depth = 0
-    for i, ch in enumerate(text):
+    for i, ch in enumerate(masked(text)):
         depth += {"(": 1, ")": -1}.get(ch, 0)
         if depth == 0:
             return i == len(text) - 1 and i > 0
@@ -93,9 +103,10 @@ def conjuncts(cond: str) -> list[str]:
     """The top-level AND terms of a printed condition, each without the parentheses around it."""
     out, depth, start = [], 0, 0
     cond = unwrap(cond)
-    for i, ch in enumerate(cond):
+    bare = masked(cond)
+    for i, ch in enumerate(bare):
         depth += {"(": 1, ")": -1}.get(ch, 0)
-        if depth == 0 and cond.startswith(" AND ", i):
+        if depth == 0 and bare.startswith(" AND ", i):
             out.append(cond[start:i])
             start = i + 5
     out.append(cond[start:])
@@ -114,13 +125,14 @@ def split(clause: str) -> tuple[str, str] | None:
     """(left side, operator) of a comparison at the top level of ``clause``; None for an OR of terms, which no single index
     condition is."""
     depth, found = 0, None
-    for i, ch in enumerate(clause):
+    bare = masked(clause)
+    for i, ch in enumerate(bare):
         depth += {"(": 1, ")": -1}.get(ch, 0)
         if depth == 0:
-            if clause.startswith(" OR ", i):
+            if bare.startswith(" OR ", i):
                 return None
             for op in OPS if found is None else ():
-                if clause.startswith(op, i):
+                if bare.startswith(op, i):
                     found = clause[:i], op
                     break
     return found
@@ -128,7 +140,7 @@ def split(clause: str) -> tuple[str, str] | None:
 
 def qualifiers(clause: str) -> set[str]:
     """The names a printed condition qualifies columns with (its table aliases), outside its string constants."""
-    return set(re.findall(r"\b([a-z_][a-z0-9_]*)\.(?=[a-z_\"])", re.sub(r"'(?:[^']|'')*'", "''", clause)))
+    return set(re.findall(r"\b([a-z_][a-z0-9_]*)\.(?=[a-z_\"])", masked(clause)))
 
 
 def scans(node: dict) -> list[dict]:
@@ -203,11 +215,12 @@ def top_level_nodes(tree: str) -> list[str]:
     return out
 
 
-async def usable(tables: Tables, indexes: list[dict], clause: str, quals: set[str]) -> bool | None:
+async def usable(tables: Tables, indexes: list[dict], clause: str, quals: set[str], alias: str) -> bool | None:
     """Whether an index of the table could serve ``clause`` for a role under row security (True), could serve it only for a role
-    that bypasses it (False), or serves it for no one (None)."""
+    that bypasses it (False), or serves it for no one (None). EXPLAIN VERBOSE qualifies every column with its table's alias, so a
+    right side that names ``alias`` reads the same row, and an index cannot be searched for that."""
     parts = split(clause)
-    if not parts:
+    if not parts or alias in qualifiers(clause[len(parts[0]) + len(parts[1]):]):
         return None
     lhs, op = norm(parts[0]), parts[1].strip().removesuffix(" ANY")
     verdicts = []
@@ -253,7 +266,7 @@ async def findings(conn: asyncpg.Connection, tables: Tables, sql: str) -> set[st
         # a condition that names another table is a join condition, which is not judged
         own = [c for c in conjuncts(s["filter"]) if qualifiers(c) <= {s["alias"]}] if s["filter"] else []
         quals = {norm(c) for c in own}
-        verdicts = [await usable(tables, indexes, c, quals) for c in own]
+        verdicts = [await usable(tables, indexes, c, quals, s["alias"]) for c in own]
         if True in verdicts:
             continue                            # a safe condition an index serves bounds the read
         if False in verdicts:
@@ -270,13 +283,14 @@ async def test_no_new_statement_reads_an_org_table_past_an_index_row_security_ke
         await conn.execute("""CREATE FUNCTION pg_temp.plan(q text) RETURNS text LANGUAGE plpgsql AS $f$
             DECLARE j text; BEGIN EXECUTE 'EXPLAIN (GENERIC_PLAN, VERBOSE, FORMAT JSON) ' || q INTO j; RETURN j; END $f$""")
         tables, found, planned = Tables(conn), {}, 0
-        for tag, sql in statements().items():
-            got = await findings(conn, tables, sql)
-            if got is None:
-                continue
-            planned += 1
-            if got:
-                found[tag] = sorted(got)
+        for tag, texts in statements().items():
+            for sql in texts:
+                got = await findings(conn, tables, sql)
+                if got is None:
+                    continue
+                planned += 1
+                if got:
+                    found[tag] = sorted(set(found.get(tag, [])) | got)
     finally:
         await conn.close()
     listed = set(json.loads(LISTED.read_text()))
@@ -286,3 +300,28 @@ async def test_no_new_statement_reads_an_org_table_past_an_index_row_security_ke
     assert not new, ("these statements read an org table past an index row security keeps them from (use a vetted read or a plain "
                      f"column): {json.dumps(new, indent=1)}")
     assert not gone, f"these listed statements no longer read past an index: take them off {LISTED.name}: {gone}"
+
+
+def test_quoted_text_is_neither_grouping_nor_an_operator() -> None:
+    cond = "((m.content ~~ '% OR (x'::text) AND (m.org_id = $1))"
+    assert conjuncts(cond) == ["m.content ~~ '% OR (x'::text", "m.org_id = $1"]
+    assert split(conjuncts(cond)[0]) == ("m.content", " ~~ ")
+    assert split("(m.a = $1) OR (m.b = $2)") is None
+
+
+class _Catalog:
+    async def operator(self, opclass: int, op: str) -> bool:
+        return True
+
+
+async def test_a_comparison_with_the_same_row_is_no_index_bound() -> None:
+    pkey = [{"key": "id", "safe": True, "opclass": 0, "likes": False, "pred": []}]
+    assert await usable(_Catalog(), pkey, "n.id = $3", set(), "n") is True
+    assert await usable(_Catalog(), pkey, "n.id = (n.doc ->> 'externalRecordId'::text)", set(), "n") is None
+
+
+@pytest.mark.timeout(300)
+def test_every_text_of_a_tag_and_quoted_node_statements_are_planned() -> None:
+    found = statements()
+    assert len(found["graph.get_waiting_split_page"]) == 3
+    assert found["conversation.message_chat"][0].startswith("/* pipeshub:conversation.message_chat */ SELECT m.session_id")
