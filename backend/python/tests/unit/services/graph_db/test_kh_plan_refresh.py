@@ -55,6 +55,38 @@ async def test_a_statement_in_use_is_planned_again_once_its_plan_is_old() -> Non
 
 
 @pytest.mark.asyncio
+async def test_the_grants_read_of_an_opened_connector_keeps_its_plan_and_is_planned_again_by_the_keeper() -> None:
+    p, client = provider()
+
+    async def open_connector(user_key: str, transaction: str | None = None) -> tuple:
+        return await p._kh_v3_grants_and_chain_top_groups(
+            user_key, "org1", "app1", None, transaction, with_ids=False, app_children_only=True)
+
+    async def answer(query, parameters=None, txn_id=None, **kw) -> list[dict]:
+        client.calls.append({"query": query, "parameters": parameters, "txn_id": txn_id, **kw})
+        return [{"granted": ["r1", "r1", "r2"], "byGroups": [{"ownGroups": ["g1"], "ids": ["r1"]}]}]
+
+    client.execute_query = answer
+    assert await open_connector("u1") == (["r1", "r2"], [{"ownGroups": ["g1"], "ids": ["r1"]}])
+    [sent] = [c for c in client.calls if "byGroups" in c["query"]]
+    assert sent["query"].startswith("CYPHER replan=skip MATCH (u:User") and sent["plain"] is True
+    assert sent["parameters"] == {"user_key": "u1", "connector_id": "app1", "org_id": "org1", "only_group": None}
+
+    age(p, 7200)
+    await open_connector("u2")
+    client.calls.clear()
+    assert await p.kh_refresh_plans(max_age=3600) == 1
+    [call] = client.calls
+    assert call["query"].startswith("CYPHER replan=force EXPLAIN MATCH (u:User") and "byGroups" in call["query"]
+
+    # Inside a transaction the statement runs on that transaction, as it is.
+    client.calls.clear()
+    await open_connector("u1", "txn-1")
+    [call] = client.calls
+    assert call["txn_id"] == "txn-1" and "replan" not in call["query"]
+
+
+@pytest.mark.asyncio
 async def test_an_idle_statement_is_forgotten_and_zero_turns_it_off() -> None:
     p, client = provider()
     await p._kh_query(QUERY, {"app_id": "a1", "gated": []})
