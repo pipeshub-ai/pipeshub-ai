@@ -33,6 +33,7 @@ import {
 } from './types';
 import type { RecordDetailsResponse } from '@/knowledge-base/types';
 import type { PreviewCitation } from '@/app/components/file-preview/types';
+import type { RecordRangeSource } from '@/lib/record-content/pdf-range-transport';
 import type { AgentSidebarRowMenuAccess } from './sidebar/agent-sidebar-row-access';
 import type { ProjectSummary } from './project-types';
 import type { AgentGates } from '@/app/(main)/agents/agent-gates';
@@ -218,6 +219,8 @@ export interface ChatPreviewFile {
   jumpSeq?: number;
   /** Hold on the cached content behind `url`/`blob`; released when the preview is replaced or closed. */
   lease?: { release(): void };
+  /** A large PDF read by byte ranges (`url` is empty); `lease` destroys it. */
+  rangeSource?: RecordRangeSource;
   /**
    * External URL for the record (e.g. Jira ticket, Confluence page).
    * Used by UnknownPreview to open the source in a new browser tab.

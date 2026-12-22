@@ -2141,6 +2141,13 @@ class Neo4jProvider(Neo4jExplorerMixin, NamedEntityGraphMixin, IGraphDBProvider)
             "FOR (n:Record) ON (n.externalRecordId)"
         )
 
+        # SINGLE: externalRevisionId. The GitLab git cache looks stored records up by blob id, 500 at a time and by this
+        # property alone (repos._blob_state, repos._holders); unindexed, each batch scans the records of every connector.
+        indexes.append(
+            "CREATE INDEX record_external_revision_id IF NOT EXISTS "
+            "FOR (n:Record) ON (n.externalRevisionId)"
+        )
+
         # SINGLE: File.path (get_records_by_file_path: a delete reported by path only)
         indexes.append(
             "CREATE INDEX file_path IF NOT EXISTS "
@@ -2554,6 +2561,12 @@ class Neo4jProvider(Neo4jExplorerMixin, NamedEntityGraphMixin, IGraphDBProvider)
             "FOR (n:Codefiles) ON (n.orgId, n.filePath, n.connectorId, n.recordGroupId)"
         )
 
+        # SINGLE: fileHash. The over-limit half of the GitLab blob lookup (repos._holders) filters on it alone.
+        indexes.append(
+            "CREATE INDEX code_file_file_hash IF NOT EXISTS "
+            "FOR (n:Codefiles) ON (n.fileHash)"
+        )
+
         # COMPOSITE: orgId + qualifiedName — symbol lookup by identity.
         indexes.append(
             "CREATE INDEX block_org_qualified_name IF NOT EXISTS "
@@ -2619,7 +2632,7 @@ class Neo4jProvider(Neo4jExplorerMixin, NamedEntityGraphMixin, IGraphDBProvider)
 
     async def _await_indexes_online(self, seconds: int = 20) -> None:
         """Give the replacements a moment to come online, so a retirement can follow in the same start on a small store. A large label takes
-        longer: the retirement then waits for the next start."""
+        longer: the retirement then waits for the next start. A start with nothing to retire does not call this."""
         try:
             # An index still populating when the wait ends is an answer this step expects (the server fails the procedure call):
             # the client's record is debug, and the INFO line below is the one that says it. Any other failure keeps its level.
@@ -2925,7 +2938,8 @@ class Neo4jProvider(Neo4jExplorerMixin, NamedEntityGraphMixin, IGraphDBProvider)
             retiring = await allowed_by_fleet(self.fleet_verdict, self.logger)
             await self._apply_schema(without_retired(self._generate_performance_indexes(), retiring), "performance indexes")
             await self._apply_schema(self._generate_replacement_indexes(), "replacement indexes")
-            await self._await_indexes_online()
+            if retiring:        # only a drop needs the replacements online; with nothing to retire the wait would only delay the start
+                await self._await_indexes_online()
             await drop_retired(self.client, retiring, self.logger, self.fleet_verdict)
             await self._apply_schema(
                 self._generate_fulltext_indexes(), "full-text indexes", failure_level=logging.DEBUG,
@@ -16476,7 +16490,9 @@ class Neo4jProvider(Neo4jExplorerMixin, NamedEntityGraphMixin, IGraphDBProvider)
         self,
         org_id: str,
         connector_id: str,
-        transaction: str | None = None
+        transaction: str | None = None,
+        *,
+        include_entities: bool = True,
     ) -> dict:
         """
         Get connector statistics for a specific connector or KB collection.
@@ -16485,6 +16501,7 @@ class Neo4jProvider(Neo4jExplorerMixin, NamedEntityGraphMixin, IGraphDBProvider)
             org_id (str): Organization ID
             connector_id (str): Connector ID (or KB app ID)
             transaction (Optional[str]): Optional transaction ID
+            include_entities (bool): False skips the stage state read per record; ``entitiesStatus`` is then all zero
 
         Returns:
             Dict: Statistics data with success status
@@ -16515,6 +16532,14 @@ class Neo4jProvider(Neo4jExplorerMixin, NamedEntityGraphMixin, IGraphDBProvider)
                 else "MATCH (:App {id: $connector_id})<-[:BELONGS_TO*1..10]-(:RecordGroup)"
                      "<-[:BELONGS_TO]-(r:Record)"
             )
+            # Named entities have no record field: their stage state on the record's revision, by id.
+            entities_match = (
+                f"OPTIONAL MATCH (s:{collection_to_label(CollectionNames.STAGE_STATES.value)} "
+                "{id: r.virtualRecordId + ':' + r.contentRev + ':entities'})"
+                if include_entities
+                else ""
+            )
+            entities_status = "s.status" if include_entities else "null"
 
             query = f"""
             {linkage}
@@ -16523,11 +16548,9 @@ class Neo4jProvider(Neo4jExplorerMixin, NamedEntityGraphMixin, IGraphDBProvider)
               AND coalesce(r.isDeleted, false) = false
               AND NOT coalesce(r.mimeType, '') IN $folder_mime_types
             WITH DISTINCT r
-            // Named entities have no record field: their stage state on the record's revision, by id.
-            OPTIONAL MATCH (s:{collection_to_label(CollectionNames.STAGE_STATES.value)}
-                {{id: r.virtualRecordId + ':' + r.contentRev + ':entities'}})
+            {entities_match}
             RETURN r.recordType AS recordType, r.indexingStatus AS indexingStatus,
-                   r.extractionStatus AS extractionStatus, s.status AS entitiesStatus, count(r) AS cnt
+                   r.extractionStatus AS extractionStatus, {entities_status} AS entitiesStatus, count(r) AS cnt
             """
 
             results = await self.client.execute_query(
@@ -24077,8 +24100,10 @@ class Neo4jProvider(Neo4jExplorerMixin, NamedEntityGraphMixin, IGraphDBProvider)
         grant order, and the stamp those scopes belong to: ``(stampedAt, generation)``
         of a fresh connector, read BEFORE the grants so a restamp that starts later
         shows as a different stamp to whoever compares; None when not fresh.
-        A collection opens everything it holds, so no grant of one is read."""
-        rows = await self.client.execute_query(
+        A collection opens everything it holds, so no grant of one is read.
+        Costly to plan, and a flat listing asks it for several connectors at once:
+        through ``_kh_query``, so one request plans it and the plan is kept."""
+        rows = await self._kh_query(
             f"""
             CALL () {{
                 OPTIONAL MATCH (kh_m:KhScopeMeta {{connectorId: $connector_id}})
@@ -24098,7 +24123,7 @@ class Neo4jProvider(Neo4jExplorerMixin, NamedEntityGraphMixin, IGraphDBProvider)
                    stampedAt, generation, fresh
             """,
             parameters={"user_key": user_key, "connector_id": connector_id},
-            txn_id=transaction, plain=True,
+            txn_id=transaction,
         )
         row = (rows or [{}])[0]
         out: dict[str, str | None] = {}
@@ -24135,7 +24160,7 @@ class Neo4jProvider(Neo4jExplorerMixin, NamedEntityGraphMixin, IGraphDBProvider)
             )
         else:
             granted = "[c IN kh_all | c.id]" if with_ids else "[]"
-        rows = await self.client.execute_query(
+        rows = await self._kh_query(
             f"""{self._kh_v3_connector_grants_cypher()}
             OPTIONAL MATCH (app:App {{id: $connector_id}})
             WITH kh_all, app, (app IS NOT NULL
@@ -24155,7 +24180,7 @@ class Neo4jProvider(Neo4jExplorerMixin, NamedEntityGraphMixin, IGraphDBProvider)
             parameters={
                 "user_key": user_key, "connector_id": connector_id, "org_id": org_id, "only_group": only_group,
             },
-            txn_id=transaction, plain=True,
+            txn_id=transaction,
         )
         row = (rows or [{}])[0]
         granted = list(dict.fromkeys(g for g in (row.get("granted") or []) if g))
@@ -27790,6 +27815,11 @@ class Neo4jProvider(Neo4jExplorerMixin, NamedEntityGraphMixin, IGraphDBProvider)
                     samples.append({"userId": user["userId"], "orgId": app_org, "appId": row["appId"], **place})
                     break
         return samples
+
+    async def kh_warm_flat_reads(self, user_key: str, app_id: str) -> None:
+        """See the interface: the grants of a flat listing, one text for every user and connector. The keeper has no request
+        deadline, so the wait is bounded here as a request's is; past it the planning goes on and the browses are not held up."""
+        await asyncio.wait_for(self._kh_v3_connector_grant_scopes(user_key, app_id, None), self._KH_PLAN_WAIT_S)
 
     async def kh_scope_restamp_stale(self, org_id: str) -> list[dict[str, Any]]:
         """Stamp every connector of the org without a fresh stamp of this version, one by one, when the listing is enabled.
