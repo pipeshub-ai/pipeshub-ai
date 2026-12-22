@@ -12,6 +12,10 @@ the order of the fields after ` | ` (see "Text" below).
 | `LOG_LEVELS` | `name=LEVEL,name=LEVEL` | empty | Per-logger levels, applied last. Any logger can be named, `root` included. `LOG_LEVELS=app.services.graph_db=DEBUG,aiokafka=WARNING`. `LOG_LEVELS=root=DEBUG` opens third-party debug output on purpose. |
 | `LOG_FORMAT` | `text`, `json` | `text` | Both runtimes: Node reads it at start-up (`Logger.applyEnv`) with the same line shape. |
 | `DB_SLOW_QUERY_MS` | milliseconds, `0` = off | `500` | A database client call (ArangoDB, Neo4j) or Postgres statement that succeeds after at least this long writes `db.query.slow` at WARNING. An unusable value means `500`. |
+| `DB_SLOW_QUERY_LEVEL` | `INFO`, `WARNING` | unset | The level of every `db.query.slow` record. Unset: WARNING for the graph and Postgres clients, INFO for the vector store's. Set `INFO` once slow calls are counted by statement (`fingerprint`) and no longer read one by one. |
+| `DB_SLOW_QUERY_STATEMENT` | `template`, `off` | `template` | `off` leaves `statement` out of `db.query.slow` and `db.query.failed` and keeps `fingerprint`. |
+| `DB_SLOW_QUERY_PARAMETERS` | `true`, `false` | `false` | `true` adds `parameters`, the bound values of the statement (each cut to 200 characters). They are the deployment's data: leave it off unless a statement cannot be understood without them. |
+| `VECTOR_SLOW_SEARCH_MS`, `VECTOR_SLOW_WRITE_MS` | milliseconds, `0` = off | `1000`, `2000` | A vector store call that takes at least this long writes `db.query.slow`: the first for reads, the second for writes (an upsert is allowed it once per 500 points). |
 
 A bad value never stops a service: an unknown `LOG_LEVEL` (or `notset`) means `info`, a malformed `LOG_LEVELS` entry is skipped,
 an unknown `LOG_FORMAT` means `text`; each logs one warning. Values are read at import and again whenever they change before a
@@ -900,7 +904,7 @@ which every Postgres graph provider runs through) write one record per call that
 | Event | Level | Fields |
 | --- | --- | --- |
 | `db.query.failed` | `level_for(error_class)`: WARNING, except `internal` and `misconfigured` (ERROR), and DEBUG for a code the caller declared expected with `db_query_log.expecting` (claiming an existing stage state: unique-constraint violation; Neo4j's wait for the replacement indexes at start, `_await_indexes_online`: a failed procedure call, an index still populating) | `backend` (`arango`, `neo4j`, `postgres`), `op` (the client method, or `fetch`/`execute`/... and `begin`, `prologue`, `check_alive`, `commit`, `copy`, `rollback_to` on Postgres), `site` (Postgres `/* pipeshub:<site> */` tag), `caller`, `code` (ArangoDB errorNum, Neo4j code, SQLSTATE), `status` (ArangoDB HTTP status), `error_class`, `error_type`, `duration_ms`, `outcome`; Neo4j memory limit adds `bulk`, `size`; Postgres adds `db_request_id` |
-| `db.query.slow` | WARNING | `backend`, `op`, `site`, `caller`, `duration_ms`, `threshold_ms`; Postgres `db_request_id` |
+| `db.query.slow` | WARNING, or `DB_SLOW_QUERY_LEVEL` | `backend`, `db_system` (the store as every slow record names it: `neo4j`, `arangodb`, `postgresql`, `qdrant`), `op`, `site`, `caller`, `duration_ms`, `threshold_ms`; Postgres `db_request_id`; Neo4j `server_ms` and the statement fields below |
 | `db.query.retry` | WARNING | `backend=neo4j`, `op`, `reason=connection_lost`, `error_type` |
 | `db.connect.failed`, `db.disconnect.failed`, `db.schema.failed`, `db.edge.failed` | `log_failure` | `backend`, `op` (schema or edge) |
 | `db.schema.read_timed_out`, `db.schema.no_time_left` | WARNING | `collection`, `timeout_s`: an ArangoDB schema update whose live-schema read did not finish within its timeout, or left no time for the write; no write was sent |
@@ -908,6 +912,28 @@ which every Postgres graph provider runs through) write one record per call that
 | `graph.provider.failed` | `log_failure` with `include_error_text=False`; DEBUG for Neo4j's edition read (`op=_supports_existence_constraints`: an edition that cannot be read is tried as Enterprise) | `op` (the provider method that answered its default instead of raising), and the id fields its old message named (`connector_id`, `record_id`, `agent_id`, `kb_id`, `collection`); `service_type` on ArangoDB `update_user_sync_state` |
 | `graph.provider.duplicates_removed` | WARNING | `op=ensure_pipeline_schema`, `removed` (stage states removed so their unique constraint could be created) |
 
+- **A graph record names its statement, never a value.** `fingerprint` is sixteen hex characters of the SHA-256 of the
+  statement's template and `statement` is the template, cut to 2000 characters: the Cypher as the code wrote it, `$name`
+  parameters as written, every quoted string and number replaced by `?`, a bracketed list of them by `[?..]`, white space
+  single (`db_query_log.statement_template`). One statement has one fingerprint whatever it was run with, in every service, so
+  slow calls are counted by statement. With them: `rows` (returned), `query_type` (`r`, `w`, `rw`, `s`), `database`,
+  `available_ms` (the server's time to the first row: planning and the work before it); after a retry inside the call they
+  are those of the run the server spent longest on. `server_ms`
+  against `duration_ms` tells a heavy statement from a wait for a pooled connection or the event loop. `db.query.failed`
+  carries `fingerprint` and `statement` too, and so does an ArangoDB record (its AQL, `@name` bind variables as written). Comments are left out of the template, a name in backticks is kept as written, and
+  only the first 20,000 characters of a statement are read (a quote still open there takes the rest with it). It is a text rule, not a parser: a value the code writes into
+  a label or property name is not a literal and stays. `DB_SLOW_QUERY_STATEMENT=off` keeps the fingerprint
+  alone; `DB_SLOW_QUERY_PARAMETERS=true` adds the bound values as `parameters` and is off by default. Neo4j Community
+  writes no query log and has no metrics endpoint, so this record is the statement-level view of it: lock wait, CPU,
+  page hits and the plan are not in it, and are read with `PROFILE` when a statement is analysed.
+- **A slow vector store call writes the same record.** `app/services/vector_db/slow_log.py`, from the traffic lanes
+  (`traffic.py`), for every governed call whose duration says something about the store (not index builds): `backend` and
+  `db_system` are the provider (`qdrant`), `op` the provider method, `collection`, `caller`, `duration_ms` (the store call,
+  without the wait for a lane permit), `loop_held_ms`, `threshold_ms`, `outcome` (`success`, `failure`, `cancelled`), and
+  `statement`: the op and the fields its filter names, such as `scroll scroll_filter=must(metadata.orgId)
+  should(connectorIds[])` (`[]` marks a field matched against a list), with its `fingerprint`. Flags and sizes are
+  `arg_<name>`: `arg_limit`, `arg_with_payload`, `arg_points` (how many points an upsert carried), `arg_requests` (searches
+  in a batch). No filter value, id, payload or vector is written. INFO unless `DB_SLOW_QUERY_LEVEL` says otherwise.
 - **A graph provider that re-raises writes nothing.** A Neo4j, ArangoDB or PostgreSQL provider method whose handler re-raises
   (as is, or `raise … from e`) has no log line of its own: `db.query.failed` (with `caller`, the provider method) and the handler
   that catches the exception are the record of that failure. A Neo4j knowledge-hub listing that ran out of transaction memory

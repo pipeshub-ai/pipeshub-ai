@@ -47,6 +47,7 @@ from app.core.db.errors import TooManyConnections
 from app.services.llm_gateway.limiter import CrossLoopSemaphore
 from app.services.resource_governor.feedback import get_default_downstream_feedback
 from app.services.vector_db.models import SearchFailureKind, VectorWriteNotCompleted
+from app.services.vector_db.slow_log import log_if_slow
 from app.utils.indexing_workers import indexing_worker_count
 from app.utils.logging_fields import log_event
 from app.utils.loop_lag_monitor import loop_held_seconds
@@ -292,12 +293,24 @@ async def _observed(
         # A caller's deadline (the search retry's attempt budget, a request deadline) cancels the call it gave up
         # on; that call was slow all the same.
         _report_if_slow(store, op, slow_allowance, started)
+        _log_if_slow(fn, store, op, slow_allowance, started, args, kwargs, "cancelled")
         raise
     except Exception as error:
         report_vector_failure(store, error)
+        _log_if_slow(fn, store, op, slow_allowance, started, args, kwargs, "failure")
         raise
     _report_if_slow(store, op, slow_allowance, started)
+    _log_if_slow(fn, store, op, slow_allowance, started, args, kwargs, "success")
     return result
+
+
+def _log_if_slow(
+    fn: Callable[..., Coroutine[Any, Any, Any]], store: Any, op: str, slow_allowance: int, started: float,  # noqa: ANN401
+    args: tuple[Any, ...], kwargs: dict[str, Any], outcome: str,
+) -> None:
+    """The slow call's own record (``slow_log``), for the calls whose duration says something about the store."""
+    if slow_allowance:
+        log_if_slow(fn, _service_name(store), op, started, args, kwargs, outcome=outcome, allowance=slow_allowance)
 
 
 def _report_if_slow(store: Any, op: str, slow_allowance: int, started: float) -> None:  # noqa: ANN401
