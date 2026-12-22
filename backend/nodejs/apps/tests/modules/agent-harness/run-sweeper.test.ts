@@ -404,6 +404,7 @@ describe('RunSweeper', () => {
         logger: log,
         holderId: 'a',
         now: () => clock.now(),
+        monotonicMs: () => clock.now(),
       });
       await sweeper.tick();
 
@@ -451,6 +452,7 @@ describe('RunSweeper', () => {
         logger: log,
         holderId: 'b',
         now: () => clock.now(),
+        monotonicMs: () => clock.now(),
       });
       // Another replica stamped the record long ago; this process has not ticked yet.
       await liveness.observe();
@@ -489,6 +491,42 @@ describe('RunSweeper', () => {
         gapMs: 30_000,
         lastTickOutcome: 'failed',
         sinceLastTickMs: 30_000,
+      });
+    });
+
+    it('a wall clock stepped back during and after a tick does not bend the times a gap reports', async () => {
+      const clock = contractClock();
+      let wall = Date.parse('2026-01-01T12:00:00.000Z');
+      let monotonic = 1_000.25;
+      const sweep = sinon.stub().resolves(0);
+      sweep.onFirstCall().callsFake(async () => {
+        // The tick runs 2 s while the wall clock is set back an hour.
+        monotonic += 2_000.5;
+        wall -= 60 * 60_000;
+        return 0;
+      });
+      const log = recording();
+      const sweeper = new RunSweeper({
+        executions: { sweep },
+        lease: leader(),
+        liveness: new InMemoryControlPlaneLiveness(clock),
+        logger: log,
+        holderId: 'a',
+        now: () => wall,
+        monotonicMs: () => monotonic,
+      });
+      await sweeper.tick();
+
+      // A minute of silence, in which the wall clock is set back again.
+      clock.set(clock.now() + 60_000);
+      monotonic += 60_000;
+      wall -= 60 * 60_000;
+      await sweeper.tick();
+      expect(gapMeta(log)).to.have.length(1);
+      expect(gapMeta(log)[0]).to.include({
+        lastTickMs: 2_001,
+        lastTickEndedAt: '2026-01-01T11:00:00.000Z',
+        sinceLastTickMs: 60_000,
       });
     });
 

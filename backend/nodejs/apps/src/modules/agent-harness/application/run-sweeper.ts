@@ -1,3 +1,4 @@
+import { performance } from 'perf_hooks';
 import {
   ControlPlaneLiveness,
   LivenessObservation,
@@ -96,21 +97,26 @@ export interface RunSweeperOptions {
   approverNotices?: Pick<WaitingRunNotices, 'sweepDue'> | null;
   /** ADR-OPS-01 D4: every operator control re-applied each tick, which bounds a stop at 60 s. */
   operatorControls?: Pick<OperatorStops, 'enforceAll'> | null;
-  /** This process's clock, for timing its own ticks; the liveness record keeps DB time. */
+  /** This process's wall clock, for when its last tick ended; the liveness record keeps DB time. */
   now?: () => number;
+  /** This process's monotonic clock, in ms, for how long its ticks took: a wall clock step cannot bend it. */
+  monotonicMs?: () => number;
 }
 
 /** How a tick of this replica ended; `failed` is the one that logged `sweeper.tick_failed`. */
 export type SweeperTickOutcome = 'swept' | 'not_leader' | 'held_off' | 'failed';
 
 /**
- * This replica's previous tick, on its own clock. `sweeper.gap` carries it:
+ * This replica's previous tick, on its own clocks. `sweeper.gap` carries it:
  * the shared record only says nobody stamped it, and this says whether this
  * replica was the one that was slow (a long tick, timer ticks skipped behind
  * it), was not leading, failed, or did not tick at all.
  */
 interface LastTick {
+  /** Wall clock, only for the timestamp in the line. */
   endedAt: number;
+  /** The same moment on the monotonic clock, for the time since. */
+  endedAtMonotonicMs: number;
   durationMs: number;
   outcome: SweeperTickOutcome;
   /** Timer ticks that found it still running and did nothing. */
@@ -134,6 +140,7 @@ export class RunSweeper {
   private skippedTicks = 0;
 
   private readonly now: () => number;
+  private readonly monotonicMs: () => number;
   private readonly executions: Pick<ExecutionService, 'sweep'>;
   private readonly lease: LeaderLease;
   private readonly liveness: ControlPlaneLiveness;
@@ -159,6 +166,7 @@ export class RunSweeper {
     this.nextRuns = options.nextRuns ?? null;
     this.memories = options.memories ?? null;
     this.now = options.now ?? (() => Date.now());
+    this.monotonicMs = options.monotonicMs ?? (() => performance.now());
   }
 
   /** Ticks at once: a starting replica takes a free lease now, not an interval later. */
@@ -208,7 +216,7 @@ export class RunSweeper {
       return 0;
     }
     this.running = true;
-    const startedAt = this.now();
+    const startedAtMonotonicMs = this.monotonicMs();
     let outcome: SweeperTickOutcome = 'failed';
     try {
       const leader = await this.lease.tryAcquire(
@@ -292,10 +300,11 @@ export class RunSweeper {
       );
       return 0;
     } finally {
-      const endedAt = this.now();
+      const endedAtMonotonicMs = this.monotonicMs();
       this.lastTick = {
-        endedAt,
-        durationMs: endedAt - startedAt,
+        endedAt: this.now(),
+        endedAtMonotonicMs,
+        durationMs: Math.round(endedAtMonotonicMs - startedAtMonotonicMs),
         outcome,
         skipped: this.skippedTicks,
       };
@@ -392,7 +401,9 @@ export class RunSweeper {
           lastTickEndedAt:
             last === null ? undefined : new Date(last.endedAt).toISOString(),
           sinceLastTickMs:
-            last === null ? undefined : this.now() - last.endedAt,
+            last === null
+              ? undefined
+              : Math.round(this.monotonicMs() - last.endedAtMonotonicMs),
           ticksSkipped: last?.skipped,
         }),
       );
