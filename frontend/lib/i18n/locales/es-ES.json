@@ -5954,6 +5954,7 @@
         "serper": "API rápida de búsqueda de Google con un plan gratuito generoso",
         "tavily": "API de búsqueda optimizada para IA",
         "exa": "API de búsqueda web neuronal",
+        "context": "Búsqueda web con fragmentos relevantes para la consulta",
         "brave": "Índice web independiente con su propia API",
         "searxng": "Metabuscador autoalojado, sin clave de API",
         "firecrawl": "Busca y lee páginas, incluidos sitios con mucho JavaScript",

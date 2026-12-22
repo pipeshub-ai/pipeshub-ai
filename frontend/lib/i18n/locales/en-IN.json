@@ -5873,6 +5873,7 @@
         "serper": "Fast Google Search API with generous free tier",
         "tavily": "AI-optimised search API",
         "exa": "Neural web search API",
+        "context": "Web search with query-relevant excerpts",
         "brave": "Independent web index with its own API",
         "searxng": "Self-hosted metasearch, no API key needed",
         "firecrawl": "Searches and reads pages, including JavaScript-heavy sites",

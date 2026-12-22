@@ -5887,6 +5887,7 @@
         "serper": "Schnelle Google-Such-API mit großzügigem kostenlosem Kontingent",
         "tavily": "Für KI optimierte Such-API",
         "exa": "Neuronale Websuche-API",
+        "context": "Websuche mit abfragerelevanten Textauszügen",
         "brave": "Unabhängiger Webindex mit eigener API",
         "searxng": "Selbst gehostete Metasuche, kein API-Schlüssel nötig",
         "firecrawl": "Sucht und liest Seiten, auch auf JavaScript-lastigen Websites",

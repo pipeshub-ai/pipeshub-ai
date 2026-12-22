@@ -1002,6 +1002,7 @@ export const webSearchProviderType = z.enum([
   'serper',
   'tavily',
   'exa',
+  'context',
   'brave',
   'searxng',
   'firecrawl',

@@ -6431,6 +6431,7 @@
         "serper": "Rychlé API pro vyhledávání Google s velkorysým bezplatným tarifem",
         "tavily": "Vyhledávací API optimalizované pro AI",
         "exa": "Neuronové API pro vyhledávání na webu",
+        "context": "Webové vyhledávání s úryvky relevantními k dotazu",
         "brave": "Nezávislý webový index s vlastním API",
         "searxng": "Metavyhledávač na vlastním serveru, bez klíče API",
         "firecrawl": "Vyhledává a čte stránky, včetně webů s množstvím JavaScriptu",

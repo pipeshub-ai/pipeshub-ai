@@ -6228,6 +6228,7 @@
         "serper": "넉넉한 무료 등급을 제공하는 빠른 Google 검색 API",
         "tavily": "AI에 최적화된 검색 API",
         "exa": "신경망 기반 웹 검색 API",
+        "context": "검색어와 관련된 발췌문을 제공하는 웹 검색",
         "brave": "자체 API를 갖춘 독립 웹 인덱스",
         "searxng": "자체 호스팅 메타검색, API 키 불필요",
         "firecrawl": "JavaScript가 많은 사이트를 포함해 페이지를 검색하고 읽습니다",

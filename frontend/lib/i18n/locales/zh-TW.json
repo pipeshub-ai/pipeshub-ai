@@ -6228,6 +6228,7 @@
         "serper": "快速的 Google 搜尋 API，免費額度充裕",
         "tavily": "為 AI 最佳化的搜尋 API",
         "exa": "基於神經網路的網頁搜尋 API",
+        "context": "提供查詢相關摘錄的網頁搜尋",
         "brave": "擁有自有 API 的獨立網頁索引",
         "searxng": "自行託管的元搜尋，不需 API 金鑰",
         "firecrawl": "搜尋並讀取網頁，包括大量使用 JavaScript 的網站",
