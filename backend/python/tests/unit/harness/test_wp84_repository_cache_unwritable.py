@@ -10,7 +10,7 @@ from __future__ import annotations
 
 import os
 import shutil
-from typing import TYPE_CHECKING, NamedTuple
+from typing import TYPE_CHECKING, Any, NamedTuple
 
 import pytest
 
@@ -108,10 +108,10 @@ class _Store:
         self.written: list[tuple[str, dict[str, object]]] = []
         self.fails = fails
 
-    async def set_config(self, key: str, value: dict[str, object]) -> bool:
+    async def update_config(self, key: str, mutate: Any) -> bool:  # noqa: ANN401
         if self.fails:
             raise ConnectionError("store down")
-        self.written.append((key, value))
+        self.written.append((key, mutate(None)))
         return True
 
 

@@ -38,7 +38,7 @@ from msgraph.generated.models.site import Site
 from msgraph.generated.models.site_page import SitePage
 from msgraph.generated.models.subscription import Subscription
 
-from app.config.configuration_service import ConfigurationService
+from app.config.configuration_service import NO_CHANGE, ConfigurationService
 from app.config.constants.arangodb import (
     CollectionNames,
     Connectors,
@@ -2227,7 +2227,12 @@ class SharePointConnector(SharePointPermissionsMixin, FolderIdScoped, BaseConnec
             )
             if outcome is not NotificationOutcome.SENT:
                 return
-        await self.config_service.set_config(path, {**state, "told": now}, keep_in_cache=False)
+
+        def remember(current: object) -> object:
+            # Another run told something else meanwhile: its record stays, and the next run compares against it.
+            return {**state, "told": now} if (current or {}) == state else NO_CHANGE
+
+        await self.config_service.update_config(path, remember, keep_in_cache=False)
 
     async def _keep_unwritten(
         self, external_id: str, found_outside: dict[str, tuple[Record, Ancestry]], below: _ListedBelow,
@@ -2510,7 +2515,9 @@ class SharePointConnector(SharePointPermissionsMixin, FolderIdScoped, BaseConnec
             if outcome is not NotificationOutcome.SENT:
                 return False
             told = True
-        await self.config_service.set_config(path, {**state, "not_synced": now}, keep_in_cache=False)
+        await self.config_service.update_config(
+            path, lambda _current: {**state, "not_synced": now}, keep_in_cache=False,
+        )
         return told
 
     @override
@@ -2835,7 +2842,9 @@ class SharePointConnector(SharePointPermissionsMixin, FolderIdScoped, BaseConnec
             if outcome is not NotificationOutcome.SENT:
                 return
         try:
-            await self.config_service.set_config(path, {"told": now, "not_in": scope.exclude}, keep_in_cache=False)
+            await self.config_service.update_config(
+                path, lambda _current: {"told": now, "not_in": scope.exclude}, keep_in_cache=False,
+            )
         except Exception as e:  # told again by the next run, which is the lesser harm
             error_class.log_failure(self.logger, "sharepoint.created_by.notice_unsaved", e, level=logging.WARNING,
                                     include_error_text=False, connector_id=self.connector_id)

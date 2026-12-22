@@ -219,3 +219,25 @@ POST /conversations/{sessionId}/runs added the new `engine_error` enum value to 
 POST /conversations/{sessionId}/runs added the new `provider` enum value to the `admission/run/truncatedBy` response property for the response status `202`
 POST /conversations/{sessionId}/runs added the new `secret_blocked` enum value to the `admission/run/truncatedBy` response property for the response status `202`
 POST /conversations/{sessionId}/runs added the new `stall` enum value to the `admission/run/truncatedBy` response property for the response status `202`
+
+# Names only, no change on the wire. The object member of Agent.models gets the title Model, and
+# oasdiff tells oneOf members apart by title, so it reads the titled member as a new one.
+GET /agents/{agentKey} added `subschema #2: Model` to the `agent/models/items/` response property `oneOf` list for the response status `200`
+# The fields both regenerate bodies share moved from RegenerateRequest to RegenerateRequestFields,
+# and the assistant body took the name RegenerateRequest. oasdiff tells allOf members apart by
+# their $ref, so it reads the renamed one as a new member. The oasdiff the action pins (1.34.1)
+# reports these two as warnings; newer releases report them as errors.
+POST /agents/{agentKey}/conversations/{conversationId}/message/{messageId}/regenerate added `#/components/schemas/RegenerateRequestFields` to the request body `allOf` list
+POST /conversations/{conversationId}/message/{messageId}/regenerate added `#/components/schemas/RegenerateRequestFields` to the request body `allOf` list
+
+# Skills routes that no client of the SDK calls (none carries x-pipeshub-sdk), removed with the
+# owner, editor and viewer sharing rules: the org-wide admin listing (an admin has no access to
+# members' skills), the command share targets (any owner shares with people, teams or the org),
+# and the search and category reads the Skills page no longer uses (GET /skills takes q).
+GET /skills/admin/skills API path removed without deprecation
+GET /skills/categories API path removed without deprecation
+GET /skills/commands/share-targets API path removed without deprecation
+GET /skills/search API path removed without deprecation
+# A refused file upload names the file with the reason (`detail` is an object with `message`
+# and `path`), so the editor can say which file was refused.
+PUT /skills/{name}/resource/file the `detail` response's property `type` changed from `string` to `object` for status `415`

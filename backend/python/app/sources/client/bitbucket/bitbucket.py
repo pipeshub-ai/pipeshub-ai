@@ -6,6 +6,7 @@ from typing import Any, Dict
 from app.config.configuration_service import ConfigurationService
 from app.sources.client.http.http_client import HTTPClient
 from app.sources.client.iclient import IClient
+from app.utils.encryption.encryption_service import SecretUnavailable
 
 
 class BitbucketRESTClientViaBasicAuth(HTTPClient):
@@ -185,6 +186,8 @@ class BitbucketClient(IClient):
         try:
             config = await config_service.get_config("/services/connectors/bitbucket/config")
             return config or {}
+        except SecretUnavailable:
+            raise
         except Exception as e:
             logger.error(f"Failed to get Bitbucket connector config: {e}")
             return {}
