@@ -30,7 +30,7 @@ ANSWER = {"results": [{"url": "https://example.org/page", "title": "Example", "h
 
 @pytest.fixture
 def recipient() -> Iterator[dict]:
-    state = {"status": 200, "answer": ANSWER, "received": [], "headers": {}}
+    state = {"status": 200, "answer": ANSWER, "received": [], "headers": {}, "response_stop": threading.Event()}
 
     class Handler(BaseHTTPRequestHandler):
         def do_POST(self) -> None:
@@ -41,7 +41,18 @@ def recipient() -> Iterator[dict]:
                 self.send_header(name, value)
             self.end_headers()
             body = state["answer"]
-            self.wfile.write(body if isinstance(body, bytes) else json.dumps(body).encode())
+            encoded = body if isinstance(body, bytes) else json.dumps(body).encode()
+            if state.get("slow_response"):
+                for offset in range(0, len(encoded), 20):
+                    if state["response_stop"].wait(0.06):
+                        break
+                    try:
+                        self.wfile.write(encoded[offset:offset + 20])
+                        self.wfile.flush()
+                    except BrokenPipeError:
+                        break
+            else:
+                self.wfile.write(encoded)
 
         def log_message(self, format, *args) -> None:  # noqa: A002 - HTTP server protocol
             pass
@@ -53,6 +64,7 @@ def recipient() -> Iterator[dict]:
     try:
         yield state
     finally:
+        state["response_stop"].set()
         server.shutdown()
         server.server_close()
         thread.join(timeout=2)
@@ -180,3 +192,14 @@ async def test_admin_health_check_uses_registered_provider(recipient, monkeypatc
         await check_provider("context", {"apiKey": KEY}, Deadline.after(2))
     assert recipient["received"][0][1] == f"Bearer {KEY}"
     assert recipient["received"][0][2]["query"] == "health check test"
+
+
+async def test_slow_response_obeys_complete_request_deadline(recipient) -> None:
+    recipient["slow_response"] = True
+    async with httpx.AsyncClient(transport=LoopbackTransport(recipient["port"])) as http:
+        provider = spec_for("context").build({"apiKey": KEY}, http)
+        with pytest.raises(TimedOut) as failure:
+            await provider.search("public example", Deadline.after(0.2))
+    assert recipient["received"]
+    assert failure.value.__cause__ is None
+    assert failure.value.__context__ is None
