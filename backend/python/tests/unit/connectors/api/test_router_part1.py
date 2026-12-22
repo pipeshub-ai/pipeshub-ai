@@ -3220,6 +3220,30 @@ class TestStreamRecordInternal:
 class TestDownloadFile:
     """Tests for download_file route handler."""
 
+    @pytest.mark.parametrize("status", [401, 400])
+    async def test_a_refused_link_never_logs_an_error(self, status: int) -> None:
+        from app.connectors.api import router as router_module
+        from app.connectors.api.router import download_file
+
+        handler = MagicMock()
+        handler.validate_token = MagicMock(side_effect=HTTPException(status_code=status, detail="Invalid or expired token"))
+
+        with patch.object(router_module, "logger") as logger, pytest.raises(HTTPException) as exc_info:
+            await download_file(_mock_request(), "org-1", "rec-1", "drive", "tok", handler, AsyncMock())
+        assert exc_info.value.status_code == status
+        assert logger.error.call_args_list == []
+
+    async def test_our_own_failure_still_logs_an_error(self) -> None:
+        from app.connectors.api import router as router_module
+        from app.connectors.api.router import download_file
+
+        handler = MagicMock()
+        handler.validate_token = MagicMock(side_effect=HTTPException(status_code=500, detail="Error validating token"))
+
+        with patch.object(router_module, "logger") as logger, pytest.raises(HTTPException):
+            await download_file(_mock_request(), "org-1", "rec-1", "drive", "tok", handler, AsyncMock())
+        logger.error.assert_called_once()
+
     async def test_token_mismatch_raises_401(self):
         from app.connectors.api.router import download_file
 

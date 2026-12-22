@@ -1491,7 +1491,7 @@ class TestUpdateTeamIsAllOrNothing:
         logger = _logger(req)
         assert _transaction_errors(logger) == []
         # A refusal is the caller's to fix, so nothing reaches ERROR; gone members are named once at WARNING.
-        assert logger.error.call_args_list == []
+        assert _error_lines(logger) == []
         expected = ["Team member lookup failed: %s"] if detail == PEOPLE_GONE else []
         assert [c.args[0] for c in logger.warning.call_args_list if c.args[0].startswith("Team member")] == expected
 

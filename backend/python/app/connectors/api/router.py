@@ -2392,7 +2392,7 @@ async def download_file(
 
         # Verify file_id matches the token
         if payload.record_id != record_id:
-            logger.error(
+            logger.warning(
                 f"""Token does not match requested file: {
                          payload.record_id} != {record_id}"""
             )
@@ -2455,7 +2455,9 @@ async def download_file(
         )
 
     except HTTPException as e:
-        logger.error("HTTPException: %s", str(e))
+        # A 4xx is the link holder's to fix and the request line records it; only our own failure alerts.
+        if e.status_code >= HttpStatusCode.INTERNAL_SERVER_ERROR.value:
+            logger.error("HTTPException: %s", str(e))
         raise e
     except Exception as e:
         logger.error("Error downloading file: %s", str(e), exc_info=True)

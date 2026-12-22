@@ -10,6 +10,7 @@ from fastapi import HTTPException
 from pydantic import ValidationError
 
 from app.core.signed_url import SignedUrlConfig, SignedUrlHandler, TokenPayload
+from tests.support.log_capture import assert_not_logged_mock
 
 
 # ---------------------------------------------------------------------------
@@ -363,6 +364,7 @@ class TestSignedUrlHandler:
         assert exc_info.value.status_code == 401
         # An expired link is the caller's to renew: logged, but never an alert.
         handler.logger.error.assert_not_called()
+        handler.logger.log.assert_not_called()
         handler.logger.warning.assert_called_once()
 
     def test_validate_token_wrong_key(self):
@@ -381,25 +383,21 @@ class TestSignedUrlHandler:
         assert exc_info.value.status_code == 401
 
     def test_validate_token_never_logs_the_token(self):
-        """A signed URL token is a bearer credential and must stay out of logs."""
+        """A signed URL token is a bearer credential and must stay out of logs, the rejection line included."""
         handler = self._make_handler(private_key="secret")
         now = datetime.now(timezone.utc)
         payload = {
             "record_id": "rec1",
             "user_id": "user1",
-            "exp": (now + timedelta(hours=1)).timestamp(),
-            "iat": now.timestamp(),
+            "exp": (now - timedelta(hours=1)).timestamp(),
+            "iat": (now - timedelta(hours=2)).timestamp(),
             "additional_claims": {},
         }
         token = jwt.encode(payload, "secret", algorithm="HS256")
-        handler.validate_token(token)
-        logged = " ".join(
-            str(arg)
-            for method in (handler.logger.debug, handler.logger.info, handler.logger.warning, handler.logger.error)
-            for call in method.call_args_list
-            for arg in call.args
-        )
-        assert token not in logged
+        with pytest.raises(HTTPException):
+            handler.validate_token(token)
+        handler.logger.warning.assert_called_once()
+        assert_not_logged_mock(handler.logger, token)
 
     def test_validate_token_with_required_claims_pass(self):
         handler = self._make_handler(private_key="secret")
