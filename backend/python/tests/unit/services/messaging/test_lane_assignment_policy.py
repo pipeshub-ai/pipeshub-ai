@@ -1,16 +1,17 @@
 """The OSS lane rule, as a table of cases.
 
 The rule is a pure function of a connector and a snapshot of every lane's
-load, so each case builds the snapshot by hand and asks it directly. The
-store's own tests (``test_lane_assignment.py``) run the same rule through the
-Redis scripts.
+load and owner, so each case builds the snapshot by hand and asks it directly.
+The store's own tests (``test_lane_assignment.py``) run the same rule through
+the Redis scripts.
 """
 from __future__ import annotations
 
-import pytest
+from typing import TYPE_CHECKING
 
 from app.services.messaging.lanes.assignment_policy import (
     KEEP_CURRENT,
+    NO_ORG,
     ConnectorClass,
     LaneLoad,
     LaneRequest,
@@ -18,135 +19,114 @@ from app.services.messaging.lanes.assignment_policy import (
     admin_lane_move_allowed,
     choose_connector_lane,
     is_large_class,
+    max_lanes_per_org,
 )
 
-LANES = 8
+if TYPE_CHECKING:
+    import pytest
 
 
-def _snapshot(**loads: tuple[int, int] | tuple[int, int, bool]) -> LaneSnapshot:
-    """``lane3=(large, small)`` or ``lane3=(large, small, busy)``; unnamed lanes are empty."""
+def _snapshot(owners: dict[int, str], **loads: tuple[int, int] | tuple[int, int, bool]) -> LaneSnapshot:
+    """One lane per owner entry (``None`` for unowned); ``lane3=(large, small[, busy])``."""
     lanes = []
-    for lane in range(LANES):
+    for lane in sorted(owners):
         large, small, *busy = loads.get(f"lane{lane}", (0, 0))
         lanes.append(LaneLoad(lane=lane, large=large, small=small, busy=bool(busy and busy[0])))
-    return LaneSnapshot(lane_count=LANES, lanes=tuple(lanes))
+    fields = {f"org:{lane}": org for lane, org in owners.items() if org}
+    return LaneSnapshot(lane_count=len(owners), lanes=tuple(lanes), fields=fields)
 
 
-def _request(hash_lane: int, connector_class: str = ConnectorClass.TEAM.value) -> LaneRequest:
-    return LaneRequest(connector_id="c", connector_class=connector_class, hash_lane=hash_lane)
+def _request(org: str | None = "a", current: int | None = None, hash_lane: int = 0) -> LaneRequest:
+    return LaneRequest(
+        connector_id="c", connector_class=ConnectorClass.TEAM.value, hash_lane=hash_lane, org_id=org, current_lane=current,
+    )
 
 
-def _place_all(classes: list[str], hash_lanes: list[int]) -> list[int]:
-    """Place connectors one after another, as the store would."""
-    large = [0] * LANES
-    small = [0] * LANES
-    placed = []
-    for connector_class, hash_lane in zip(classes, hash_lanes, strict=True):
-        snapshot = LaneSnapshot(
-            lane_count=LANES,
-            lanes=tuple(LaneLoad(lane, large[lane], small[lane]) for lane in range(LANES)),
-        )
-        lane = choose_connector_lane(_request(hash_lane, connector_class), snapshot)
-        assert isinstance(lane, int)
-        placed.append(lane)
-        if is_large_class(connector_class):
-            large[lane] += 1
-        else:
-            small[lane] += 1
-    return placed
+def test_an_orgs_first_connector_gets_a_new_lane() -> None:
+    assert choose_connector_lane(_request("b"), _snapshot({0: "a", 1: "a"}, lane0=(1, 0), lane1=(1, 0))) == 2
 
 
-class TestLargeConnectorsNeverShareWhileALaneIsFree:
-    def test_eight_team_connectors_that_all_hash_to_one_lane_get_eight_lanes(self) -> None:
-        placed = _place_all([ConnectorClass.TEAM.value] * 8, [3] * 8)
-
-        assert sorted(placed) == list(range(LANES))
-        assert placed[0] == 3, "the first keeps its hash lane"
-
-    def test_the_ninth_goes_to_a_lane_that_is_not_busy(self) -> None:
-        snapshot = _snapshot(**{f"lane{lane}": (1, 0, lane != 6) for lane in range(LANES)})
-
-        assert choose_connector_lane(_request(hash_lane=2), snapshot) == 6
-
-    def test_among_idle_lanes_with_a_large_connector_the_one_with_fewer_small_ones_wins(
-        self,
-    ) -> None:
-        snapshot = _snapshot(**{f"lane{lane}": (1, 1 if lane == 4 else 5) for lane in range(LANES)})
-
-        assert choose_connector_lane(_request(hash_lane=0), snapshot) == 4
+def test_a_connector_never_joins_another_orgs_lane_however_idle() -> None:
+    assert choose_connector_lane(_request("b"), _snapshot({0: "a"})) == 1
 
 
-class TestSmallConnectorsStayOffBusyLanes:
-    def test_a_knowledge_base_avoids_lanes_with_a_large_connector(self) -> None:
-        snapshot = _snapshot(lane0=(1, 0), lane1=(1, 0), lane2=(1, 0))
-
-        lane = choose_connector_lane(_request(1, ConnectorClass.KB.value), snapshot)
-
-        assert lane not in (0, 1, 2)
-
-    def test_three_team_connectors_and_seventy_small_ones_never_share_with_a_team_one(
-        self,
-    ) -> None:
-        classes = [ConnectorClass.TEAM.value] * 3 + [ConnectorClass.PERSONAL.value] * 70
-        hash_lanes = [i % LANES for i in range(len(classes))]
-
-        placed = _place_all(classes, hash_lanes)
-
-        team_lanes = set(placed[:3])
-        small_lanes = placed[3:]
-        assert len(team_lanes) == 3
-        assert not team_lanes & set(small_lanes)
-        counts = [small_lanes.count(lane) for lane in sorted(set(small_lanes))]
-        assert max(counts) - min(counts) <= 1, f"spread evenly, got {counts}"
+def test_a_free_lane_of_its_own_org_is_reused_before_a_new_one() -> None:
+    snapshot = _snapshot({0: "a", 1: "b", 2: "a"}, lane0=(1, 0), lane2=(0, 0, True))
+    assert choose_connector_lane(_request("a"), snapshot) == 2
 
 
-class TestTheHashLaneIsKeptWhenItTies:
-    @pytest.mark.parametrize("hash_lane", range(LANES))
-    def test_on_an_empty_install_every_connector_keeps_its_hash_lane(self, hash_lane: int) -> None:
-        assert choose_connector_lane(_request(hash_lane), _snapshot()) == hash_lane
-
-    def test_connectors_that_never_collided_see_no_change(self) -> None:
-        assert _place_all([ConnectorClass.TEAM.value] * 4, [5, 1, 7, 2]) == [5, 1, 7, 2]
-
-    def test_a_taken_hash_lane_is_not_kept(self) -> None:
-        assert choose_connector_lane(_request(3), _snapshot(lane3=(1, 0))) == 0
-
-    def test_a_busy_hash_lane_does_not_tie_with_an_idle_one(self) -> None:
-        assert choose_connector_lane(_request(3), _snapshot(lane3=(0, 0, True))) == 0
-
-    def test_a_hash_lane_outside_the_snapshot_is_ignored(self) -> None:
-        assert choose_connector_lane(_request(12), _snapshot()) == 0
+def test_the_least_busy_free_lane_wins() -> None:
+    snapshot = _snapshot({0: "a", 1: "a"}, lane0=(0, 0, True))
+    assert choose_connector_lane(_request("a"), snapshot) == 1
 
 
-class TestAMoveStaysPutUnlessALaneIsBetter:
-    def test_when_every_lane_ties_a_moving_connector_keeps_its_lane(self) -> None:
-        """Every lane already holds one large connector: hopping to the hash
-        lane would gain nothing and split the connector's order."""
-        snapshot = _snapshot(**{f"lane{lane}": (1, 0) for lane in range(LANES)})
-        request = LaneRequest(connector_id="slack", connector_class="team", hash_lane=0, current_lane=1)
-
-        assert choose_connector_lane(request, snapshot) == 1
-
-    def test_a_strictly_better_lane_still_wins(self) -> None:
-        snapshot = _snapshot(**{f"lane{lane}": (1, 0) for lane in range(LANES) if lane != 5})
-        request = LaneRequest(connector_id="slack", connector_class="team", hash_lane=0, current_lane=1)
-
-        assert choose_connector_lane(request, snapshot) == 5
+def test_among_equal_free_lanes_its_hash_lane_wins_so_a_connector_from_before_the_map_stays_with_its_events() -> None:
+    assert choose_connector_lane(_request("a", hash_lane=2), _snapshot({0: None, 1: None, 2: None})) == 2
+    assert choose_connector_lane(_request("a", hash_lane=2), _snapshot({0: None, 1: None, 2: None}, lane2=(0, 0, True))) == 0
 
 
-class TestDeterminism:
-    def test_ties_go_to_the_lowest_lane(self) -> None:
-        snapshot = _snapshot(lane0=(1, 0), lane1=(1, 0))
+def test_at_the_limit_it_joins_its_orgs_least_loaded_lane(monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setenv("INDEXING_MAX_LANES_PER_ORG", "3")
+    snapshot = _snapshot(
+        {0: "a", 1: "a", 2: "a", 3: "b"}, lane0=(1, 2), lane1=(1, 0, True), lane2=(1, 1), lane3=(0, 0),
+    )
+    assert choose_connector_lane(_request("a"), snapshot) == 2
 
-        assert choose_connector_lane(_request(0), snapshot) == 2
 
-    def test_no_lanes_at_all_falls_back_to_the_hash_lane(self) -> None:
-        empty = LaneSnapshot(lane_count=0, lanes=())
+def test_the_limit_is_per_org(monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setenv("INDEXING_MAX_LANES_PER_ORG", "1")
+    snapshot = _snapshot({0: "a"}, lane0=(1, 0))
+    assert choose_connector_lane(_request("a"), snapshot) == 0
+    assert choose_connector_lane(_request("b"), snapshot) == 1
 
-        assert choose_connector_lane(_request(4), empty) == 4
 
-    def test_the_oss_rule_never_keeps_a_lane_by_saying_so(self) -> None:
-        assert choose_connector_lane(_request(4), _snapshot()) is not KEEP_CURRENT
+def test_a_connector_alone_on_an_unowned_lane_keeps_it() -> None:
+    """A lane from before lanes had owners: claimed in place, no move."""
+    assert choose_connector_lane(_request("a", current=0), _snapshot({0: None, 1: None})) == 0
+
+
+def test_claiming_an_unowned_lane_in_place_counts_toward_the_limit(monkeypatch: pytest.MonkeyPatch) -> None:
+    """Two connectors of one org from before lanes had owners, each alone on its lane, limit 1: the first claims lane 0 in
+    place; the second must join lane 0, not claim lane 1 as a second lane of the org."""
+    monkeypatch.setenv("INDEXING_MAX_LANES_PER_ORG", "1")
+    assert choose_connector_lane(_request("a", current=1), _snapshot({0: "a", 1: None}, lane0=(1, 0))) == 0
+
+
+def test_a_lane_its_org_owns_is_kept_past_a_lowered_limit(monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setenv("INDEXING_MAX_LANES_PER_ORG", "1")
+    assert choose_connector_lane(_request("a", current=1), _snapshot({0: "a", 1: "a"}, lane0=(1, 0), lane1=(1, 0))) == 1
+
+
+def test_a_connector_sharing_an_unowned_lane_moves_to_its_own() -> None:
+    snapshot = _snapshot({0: None, 1: None}, lane0=(1, 0))  # someone else (of any org) is still on it
+    assert choose_connector_lane(_request("a", current=0), snapshot) == 1  # an empty unowned lane before a new one
+    taken = _snapshot({0: None, 1: "b"}, lane0=(1, 0))
+    assert choose_connector_lane(_request("a", current=0), taken) == 2
+
+
+def test_a_new_install_uses_its_configured_lanes_first() -> None:
+    assert choose_connector_lane(_request("a"), _snapshot({0: "a", 1: None, 2: None}, lane0=(1, 0))) == 1
+
+
+def test_a_connector_keeps_a_lane_its_org_owns() -> None:
+    assert choose_connector_lane(_request("a", current=1), _snapshot({0: "a", 1: "a"}, lane1=(3, 3))) == 1
+
+
+def test_events_without_an_org_get_lanes_of_their_own() -> None:
+    snapshot = _snapshot({0: "a", 1: NO_ORG}, lane1=(0, 1))
+    assert choose_connector_lane(_request(None), snapshot) == 2
+    assert choose_connector_lane(_request(None, current=1), snapshot) == 1
+
+
+def test_the_default_limit_is_sixteen(monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.delenv("INDEXING_MAX_LANES_PER_ORG", raising=False)
+    assert max_lanes_per_org() == 16
+    monkeypatch.setenv("INDEXING_MAX_LANES_PER_ORG", "junk")
+    assert max_lanes_per_org() == 16
+
+
+def test_the_oss_rule_never_keeps_a_lane_by_saying_so() -> None:
+    assert choose_connector_lane(_request(), _snapshot({})) is not KEEP_CURRENT
 
 
 def test_only_team_connectors_count_as_large() -> None:

@@ -26,6 +26,7 @@ Redis older than 6.2 has no ``MINID``: that is logged once and trimming stops.
 from __future__ import annotations
 
 import asyncio
+import inspect
 import logging
 import time
 from dataclasses import dataclass, field
@@ -695,15 +696,21 @@ class StreamRetention:
 
 async def run_retention_loop(
     retention: StreamRetention,
-    streams: "Iterable[str]",
+    streams: "Iterable[str] | Callable[[], Iterable[str]]",
     interval: float = DEFAULT_INTERVAL_SECONDS,
     max_age_ms: "Mapping[str, int] | Callable[[], Awaitable[Mapping[str, int]]] | None" = None,
 ) -> None:
-    """``max_age_ms`` may be a callable: it is awaited before every pass, so a changed setting applies without a restart."""
-    streams = list(streams)
+    """``max_age_ms`` may be a callable: it is awaited before every pass, so a changed setting applies without a restart.
+    So may ``streams``, called (and awaited, if async) before every pass, for lanes added while the loop runs."""
+    fixed = None if callable(streams) else list(streams)
     while True:
         try:
-            await retention.trim_once(streams, await max_age_ms() if callable(max_age_ms) else max_age_ms)
+            if fixed is not None:
+                current = fixed
+            else:
+                listed = streams()  # type: ignore[operator]
+                current = list(await listed if inspect.isawaitable(listed) else listed)
+            await retention.trim_once(current, await max_age_ms() if callable(max_age_ms) else max_age_ms)
         except asyncio.CancelledError:
             raise
         except Exception as e:

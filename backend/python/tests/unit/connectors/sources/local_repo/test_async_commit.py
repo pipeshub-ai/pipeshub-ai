@@ -162,7 +162,7 @@ def test_the_build_reports_progress(repo, monkeypatch):
 
     monkeypatch.setattr(store.Repo, "_changes_code", paused)
     status = repo.request_commit()
-    assert repo.wait_commit(status["epoch"], 60)
+    assert repo.wait_commit(status["epoch"])  # no timeout: the wait's own clock reads would otherwise spend the fake clock's ticks (and its 60 s) in the middle of the build
     assert seen and seen[0]["total"] == 30 and seen[0]["done"] >= 29  # the persisted progress advanced, not only the calls
 
 
