@@ -480,7 +480,11 @@
     "clearFilters": "Borrar filtros",
     "gridView": "Vista de cuadrícula",
     "listView": "Vista de lista",
-    "closeSearch": "Cerrar búsqueda"
+    "closeSearch": "Cerrar búsqueda",
+    "sourceRemoved": {
+      "label": "Fuente eliminada",
+      "hint": "Su contenido se eliminó porque se eliminó una fuente de la que procedía. Vuelve a ejecutar el chat para crearlo de nuevo."
+    }
   },
   "notifications": {
     "title": "Notificaciones",
@@ -635,6 +639,8 @@
     "deleteCollectionBody": "Se eliminará de forma permanente '{{name}}' y todo su contenido. También se quitará de los agentes que la usen. Esta acción no se puede deshacer.",
     "deleteFolderBody": "Se eliminará '{{name}}' y todo su contenido de esta colección.",
     "deleteFileBody": "Se eliminará '{{name}}' de esta colección.",
+    "deleteAnswersNote": "Las respuestas que lo usaban se eliminarán. Puedes volver a hacer esas preguntas.",
+    "deleteAnswersNoteBulk": "Las respuestas que los usaban se eliminarán. Puedes volver a hacer esas preguntas.",
     "typedConfirmMismatch": "No coincide. Escríbelo exactamente como se muestra.",
     "deleteCollectionTitle": "¿Eliminar la colección?",
     "deleteFolderTitle": "¿Eliminar la carpeta?",
@@ -2291,6 +2297,9 @@
       "sources_many": "Leyó {{count}} fuentes."
     },
     "responseTabs": "Vistas de la respuesta",
+    "sourceRemoved": {
+      "notice": "Esta respuesta se eliminó porque se borró un archivo que usaba."
+    },
     "notFound": {
       "title": "No encontré nada sobre «{{subject}}» en tu conocimiento.",
       "nothing": "Esta respuesta no se basa en ninguno de tus documentos sobre el tema.",

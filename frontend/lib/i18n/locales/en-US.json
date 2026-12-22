@@ -487,7 +487,11 @@
     "clearFilters": "Clear filters",
     "gridView": "Grid view",
     "listView": "List view",
-    "closeSearch": "Close search"
+    "closeSearch": "Close search",
+    "sourceRemoved": {
+      "label": "Source deleted",
+      "hint": "Its content was removed because a source it came from was deleted. Run the chat again to make it again."
+    }
   },
   "notifications": {
     "title": "Notifications",
@@ -642,6 +646,8 @@
     "deleteCollectionBody": "'{{name}}' and everything in it will be permanently deleted. It will also be removed from any agents that use it. This can't be undone.",
     "deleteFolderBody": "'{{name}}' and everything in it will be deleted from this collection.",
     "deleteFileBody": "'{{name}}' will be deleted from this collection.",
+    "deleteAnswersNote": "Answers that used it will be removed. You can ask those questions again.",
+    "deleteAnswersNoteBulk": "Answers that used them will be removed. You can ask those questions again.",
     "typedConfirmMismatch": "Doesn't match. Type it exactly as shown.",
     "deleteCollectionTitle": "Delete collection?",
     "deleteFolderTitle": "Delete folder?",
@@ -2278,6 +2284,9 @@
       "retry": "Try again"
     },
     "responseTabs": "Answer views",
+    "sourceRemoved": {
+      "notice": "This answer was removed because a file it used was deleted."
+    },
     "notFound": {
       "title": "I couldn't find anything about “{{subject}}” in your knowledge.",
       "nothing": "This answer is not based on any of your documents about it.",
