@@ -56,6 +56,7 @@ from tests.integration.gitlab_simulated.glsim.model import (
 )
 from tests.integration.gitlab_simulated.glsim.model import World as GitLab
 from tests.integration.gitlab_simulated.glsim.server import Server
+from tests.integration.gitlab_simulated.helpers import virtual_call_budget
 from tests.integration.real_graph import (
     backend_unavailable,
     connect_arango,
@@ -469,6 +470,7 @@ class World:
             connector.repos._dates = GitLabDates(
                 connector.repos, cache_root=Path(self.git_dir) / "cache", ca_file=self.git_ca, base_url=git_url,
             )
+        connector.repos.dates.budget = virtual_call_budget()
         self.connector = connector
         return connector
 
