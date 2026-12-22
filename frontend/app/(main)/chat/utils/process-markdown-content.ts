@@ -1,3 +1,5 @@
+import { unescapeNewlines } from './unescape-newlines';
+
 /**
  * Normalizes assistant markdown before `ReactMarkdown` runs.
  *
@@ -55,9 +57,7 @@ export function processMarkdownContent(content: string): string {
   const seen = new Map<string, number>();
 
   return (
-    content
-      // Fix escaped newlines
-      .replace(/\\n/g, '\n')
+    unescapeNewlines(content)
       // Strip ALL numbered citation links [N](url) / [[N]](url) → [N] / [[N]]
       .replace(NUMBERED_CITATION_LINK, '$1$2$3')
       // Convert citation links using tiny-ref URLs [source](refN) or

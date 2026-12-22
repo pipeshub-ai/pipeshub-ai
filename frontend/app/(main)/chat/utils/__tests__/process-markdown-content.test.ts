@@ -75,3 +75,31 @@ describe('processMarkdownContent', () => {
     expect(processMarkdownContent(input)).toBe(expected);
   });
 });
+
+describe('processMarkdownContent — a backslash-n the answer means literally', () => {
+  it('keeps it in a code block, an inline code span and a formula', () => {
+    for (const text of [
+      '```python\nprint("a\\nb")\n```',
+      '~~~\ngrep "\\n" file\n~~~',
+      '- Run:\n  ```sh\n  printf "a\\nb"\n  ```\n- Done',
+      'Split on `\\n`, or on ``\\r\\n``.',
+      '$$\n\\nabla \\cdot E \\neq 0\n$$',
+      'Here \\(\\nu\\) is the frequency and \\[\\nabla f\\] the gradient.',
+    ]) {
+      expect(processMarkdownContent(text)).toBe(text);
+    }
+  });
+
+  it('keeps it in code that is still being written', () => {
+    expect(processMarkdownContent('```js\nconst s = "a\\nb')).toBe('```js\nconst s = "a\\nb');
+    expect(processMarkdownContent('Use `\\n')).toBe('Use `\\n');
+  });
+
+  it('still turns an escaped newline in prose into a line break, beside code that keeps its own', () => {
+    expect(processMarkdownContent('One\\nTwo `\\n` three')).toBe('One\nTwo `\\n` three');
+  });
+
+  it('still reads a code block whose own line breaks arrived escaped', () => {
+    expect(processMarkdownContent('```js\\nlet a;\\n```')).toBe('```js\nlet a;\n```');
+  });
+});

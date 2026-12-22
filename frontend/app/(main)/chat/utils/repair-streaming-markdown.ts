@@ -1,3 +1,5 @@
+import { unescapeNewlines } from './unescape-newlines';
+
 /**
  * Repairs incomplete / unterminated markdown content that arrives mid-stream
  * via SSE so that `ReactMarkdown + remark-gfm` always receives valid input.
@@ -11,7 +13,7 @@
  * 1. **Escaped newlines** — Some SSE payloads encode newlines as the two-char
  *    sequence `\n` (backslash + n). These must become real newlines before any
  *    structural analysis is done, otherwise the entire table/code block appears
- *    as a single paragraph of text.
+ *    as a single paragraph of text. Code and maths keep theirs (`"a\nb"`, `\nabla`).
  *
  * 2. **Unclosed code fences** — If an opening ``` (or ~~~) has no matching
  *    closing fence yet, every subsequent line is swallowed into the code block.
@@ -72,7 +74,7 @@ export function repairStreamingMarkdown(content: string): string {
   if (!content) return content;
 
   // ── 1. Convert escaped newlines; leave out citations not numbered yet ─────
-  const result = withoutRawCitations(content.replace(/\\n/g, '\n'));
+  const result = withoutRawCitations(unescapeNewlines(content));
 
   const lines = result.split('\n');
 

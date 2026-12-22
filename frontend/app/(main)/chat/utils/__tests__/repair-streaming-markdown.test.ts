@@ -6,6 +6,12 @@ describe('repairStreamingMarkdown', () => {
     expect(repairStreamingMarkdown('line one\\nline two')).toBe('line one\nline two');
   });
 
+  it('keeps a backslash-n inside code and formulas as the answer wrote it', () => {
+    const code = '```python\nprint("a\\nb")\n```\nThen `\\n` and more.';
+    expect(repairStreamingMarkdown(code)).toBe(code);
+    expect(repairStreamingMarkdown('$$\n\\nabla f')).toBe('$$\n\\nabla f');
+  });
+
   it('returns empty/falsy content unchanged', () => {
     expect(repairStreamingMarkdown('')).toBe('');
   });
