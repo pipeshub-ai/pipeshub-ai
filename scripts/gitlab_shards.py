@@ -31,7 +31,8 @@ _S = SUITE + "/test_gitlab_sim_"
 
 # Minutes, Neo4j / ArangoDB: the files up to git_shapes from the gitlab jobs of nightly run 50960583147 (2026-12-22, file to file on
 # the progress lines; ArangoDB within a minute of Neo4j there), the rest from local runs of single files (ArangoDB with other runs
-# beside it, so high). Shard totals, Neo4j: about 21, 14, 18, 15, 11.
+# beside it, so high). Job times of #8402's first CI run (set-up included), Neo4j / ArangoDB: 32 / 32, 24 / 24, 25 / 38, 24 / 20,
+# 14 / 16; walk_resume.py (about 6 / 8 min of tests) then moved from shard 3 to the last shard, which runs every file not named here.
 NAMED: dict[int, tuple[str, ...]] = {
     1: (
         _S + "git_walk_move.py",  # 21 / 28
@@ -50,7 +51,6 @@ NAMED: dict[int, tuple[str, ...]] = {
     ),
     3: (
         _S + "sync.py",  # 8.2 / 9.4
-        _S + "walk_resume.py",  # 6.2 / -
         _S + "large_delta.py",  # 2.7 / 5.1
         _S + "harness.py",  # 0.1 / no ArangoDB case
         _S + "work_item_reads.py",  # 0.2 / no ArangoDB case
