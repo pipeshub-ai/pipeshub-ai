@@ -125,7 +125,10 @@ def _verb_arg(node: ast.Call) -> ast.AST | None:
 def _is_guarded_graph_client(node: ast.Call) -> bool:
     """``GraphServiceClient(request_adapter=credential_graph_adapter(..., read_only=...))``."""
     adapter = next((k.value for k in node.keywords if k.arg == "request_adapter"), None)
-    return isinstance(adapter, ast.Call) and any(k.arg == "read_only" for k in adapter.keywords)
+    return isinstance(adapter, ast.Call) and any(
+        k.arg == "read_only" and not (isinstance(k.value, ast.Constant) and k.value.value is None)
+        for k in adapter.keywords
+    )
 
 
 def source_writes(source: str, name: str, client_methods: frozenset[str], allowed: frozenset[str]) -> list[str]:
@@ -250,6 +253,7 @@ def graph_read_writes(method: ast.AST, name: str) -> list[str]:
     allowed_lines = {
         node.lineno for node in ast.walk(ast.parse(source))
         if isinstance(node, ast.Call) and ast.unparse(node.func).endswith("RequestInformation") and len(node.args) == 2
+        and ast.unparse(node.args[0]).endswith("Method.POST")
         and isinstance(node.args[1], ast.Constant) and node.args[1].value == GRAPH_READ_POSTS.get(name)
     }
     return [hit for hit in source_writes(source, name, frozenset(), frozenset())
@@ -285,6 +289,7 @@ class TestTheListsHoldOnlyReads:
     @pytest.mark.parametrize("body", [
         "async def read_user(self, u):\n    return await self.client.users.by_user_id(u).patch(body)\n",
         "async def search_query(self):\n    ri = RequestInformation(Method.POST, 'https://graph.microsoft.com/v1.0/sites')\n",
+        "async def search_query(self):\n    ri = RequestInformation(Method.DELETE, 'https://graph.microsoft.com/v1.0/search/query')\n",
         "async def get_signed_url(self, d, i):\n    return await self.client.drives.by_drive_id(d).items.by_drive_item_id(i)"
         ".create_link.post(b)\n",
     ])
@@ -361,9 +366,10 @@ class TestPlantedWritesAreCaught:
         "import httpx\nasync def f(u):\n    async with httpx.AsyncClient() as c:\n        await c.get(u)\n",
         "async def f(c, u):\n    await c.request('post', u)\n",
         "def f(cred):\n    return GraphServiceClient(request_adapter=credential_graph_adapter(cred))\n",
+        "def f(cred):\n    return GraphServiceClient(request_adapter=credential_graph_adapter(cred, read_only=None))\n",
     ], ids=["uncalled write to the read helper", "change notification", "partial", "getattr", "sharing link uncalled",
             "aliased Method", "Method subscript", "verb in a variable", "httpx.Request", "method keyword",
-            "requests.post", "a client of its own", "lowercase verb", "a Graph client without the guard"])
+            "requests.post", "a client of its own", "lowercase verb", "a Graph client without the guard", "a Graph client whose guard is None"])
     def test_a_graph_or_sharepoint_write_in_the_forms_qa_found(self, source: str) -> None:
         assert source_writes(source, "planted.py", _graph_methods(), GRAPH_READS)
 

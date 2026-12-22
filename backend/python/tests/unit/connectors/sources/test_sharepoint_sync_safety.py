@@ -504,7 +504,8 @@ class TestMissingGraphPermission:
                    AsyncMock(return_value=(no_filters, MagicMock()))):
             assert await connector.test_connection_and_access() is True
 
-    async def test_the_admin_is_told_once_while_it_stays_missing(self) -> None:
+    async def test_the_admin_is_told_once_while_it_stays_missing(self, monkeypatch: pytest.MonkeyPatch) -> None:
+        monkeypatch.delenv(PERMISSION_RESCAN_HOURS_ENV, raising=False)
         connector = _permission_connector(NOT_GRANTED)
 
         assert await connector._report_missing_graph_permission() is True

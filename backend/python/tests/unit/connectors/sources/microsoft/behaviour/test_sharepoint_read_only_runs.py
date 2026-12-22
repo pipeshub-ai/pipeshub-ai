@@ -120,7 +120,7 @@ class TestARefusedWriteFailsTheOperation:
     ) -> None:
         # Past the interval, inside the bound: this run reads every item, so a clean one would confirm them.
         await confirmed_hours_ago(synced, 1.5)
-        before = checkpoints.values_for(PERMISSION_RESCAN_SYNC_POINT_KEY)
+        before = dict(checkpoints.values_for(PERMISSION_RESCAN_SYNC_POINT_KEY))
         plant_in_run(synced, monkeypatch, plant)
 
         with pytest.raises(SourceWriteRefused):
