@@ -335,8 +335,9 @@ describe('matchedBaseUrl: the mount of the matched route', () => {
     })
     router.get('/fail', (_req, _res, next) => next(new Error('down')))
     app.use('/api/v1/things', router)
-    app.use((_err: unknown, _req: Request, res: express.Response, _next: express.NextFunction) => {
-      res.status(503).end()
+    app.use((err: unknown, _req: Request, res: express.Response, next: express.NextFunction) => {
+      if (res.headersSent) next(err)
+      else res.status(503).end()
     })
     const server = app.listen(0, '127.0.0.1')
     await new Promise<void>((resolve) => server.once('listening', () => resolve()))
