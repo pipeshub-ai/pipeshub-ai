@@ -61,8 +61,12 @@ def _details(connector: str = Connectors.ONEDRIVE.value) -> dict[str, Any]:
     }
 
 
-def _graph(readable: set[str], *, adjacency: dict | None = None, check: Exception | type[Exception] | None = None) -> MagicMock:
+def _graph(readable: set[str], *, adjacency: dict | None = None, check: Exception | type[Exception] | None = None,
+           app_type: str = "OneDrive") -> MagicMock:
     graph = MagicMock()
+    # The record's app ("app"), which the link rule reads from the store.
+    graph.get_document = AsyncMock(side_effect=lambda key, coll, *a, **k: {"_key": key, "type": app_type}
+                                   if (key, coll) == ("app", "apps") else None)
     graph.get_user_by_user_id = AsyncMock(return_value={"id": "user-key", "userId": "user-1"})
     graph.get_record_parent_adjacency = AsyncMock(return_value=_adjacency() if adjacency is None else adjacency)
     source_of = {"visible": "ext-visible", "hidden": "ext-hidden", "root": "ext-root"}
@@ -223,8 +227,19 @@ async def test_a_source_not_known_to_keep_its_link_gives_every_reader_the_record
 async def test_a_source_whose_link_names_only_the_item_keeps_it(connector: str) -> None:
     details = _details(connector)
     details["record"]["webUrl"] = "https://app.box.com/file/123"
-    await _run(_graph({"file"}), details)
+    await _run(_graph({"file"}, app_type=connector), details)
     assert details["record"]["webUrl"] == "https://app.box.com/file/123" and "hideWeburl" not in details["record"]
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("app_type", ["SharePoint Online", "Drive", None])
+async def test_a_source_name_that_is_not_its_apps_keeps_no_link(app_type: str | None) -> None:
+    """The app decides. A Box name on a record of another app, or of an app the store did not answer, gives
+    the record's page."""
+    details = _details(Connectors.BOX.value)
+    details["record"]["webUrl"] = "https://app.box.com/file/123"
+    await _run(_graph({"file"}, app_type=app_type), details)
+    assert (details["record"]["webUrl"], details["record"]["hideWeburl"]) == ("/record/file", True)
 
 
 @pytest.mark.asyncio
@@ -278,9 +293,12 @@ def test_the_model_is_given_no_source_parent_id_and_the_records_page_for_a_folde
 
 
 def test_shown_web_url_keeps_a_hidden_link_hidden_and_an_id_link_as_it_is() -> None:
-    assert shown_web_url("https://s3.example/b/k", True, Connectors.S3.value, "r", "https://app.example") is None
-    assert shown_web_url("https://app.box.com/file/1", False, Connectors.BOX.value, "r", None) == "https://app.box.com/file/1"
-    assert shown_web_url("https://x/Hidden/f", False, Connectors.DROPBOX.value, "r", "https://app.example") == "https://app.example/record/r"
+    entities.remember_app_types({"s3": "S3", "box": "Box", "dropbox": "Dropbox"})
+    assert shown_web_url("https://s3.example/b/k", True, Connectors.S3.value, "r", "https://app.example", connector_id="s3") is None
+    assert shown_web_url("https://app.box.com/file/1", False, Connectors.BOX.value, "r", None,
+                         connector_id="box") == "https://app.box.com/file/1"
+    assert shown_web_url("https://x/Hidden/f", False, Connectors.DROPBOX.value, "r", "https://app.example",
+                         connector_id="dropbox") == "https://app.example/record/r"
 
 
 @pytest.mark.parametrize("name", ["SOURCE_PATH_AS_STORED", "ITEM_ONLY_LINKS"])
@@ -294,8 +312,10 @@ def test_the_node_api_keeps_links_and_paths_for_the_same_sources(name: str) -> N
 
 
 def test_an_unknown_source_keeps_no_link() -> None:
-    assert not keeps_source_link("SOME_NEW_CONNECTOR") and not keeps_source_link(None)
-    assert shown_web_url("https://x/Hidden/f", False, "SOME_NEW_CONNECTOR", "r", "https://app.example") == "https://app.example/record/r"
+    entities.remember_app_types({"new": "Some New Connector"})
+    assert not keeps_source_link("SOME_NEW_CONNECTOR", "new") and not keeps_source_link(None, "new")
+    assert shown_web_url("https://x/Hidden/f", False, "SOME_NEW_CONNECTOR", "r", "https://app.example",
+                         connector_id="new") == "https://app.example/record/r"
 
 
 @pytest.mark.asyncio
@@ -313,5 +333,5 @@ async def test_an_empty_relative_path_reads_like_one_spelling_a_hidden_folder() 
 
 def test_a_records_page_is_given_relative_when_the_apps_address_is_unknown() -> None:
     """Without the app's address the record page is the app's own relative page, never no link."""
-    assert shown_web_url("https://x/Hidden/f", False, "SOME_NEW_CONNECTOR", "r", None) == "/record/r"
-    assert shown_web_url("https://x/Hidden/f", False, Connectors.ONEDRIVE.value, "r", None) == "/record/r"
+    assert shown_web_url("https://x/Hidden/f", False, "SOME_NEW_CONNECTOR", "r", None, connector_id="new") == "/record/r"
+    assert shown_web_url("https://x/Hidden/f", False, Connectors.ONEDRIVE.value, "r", None, connector_id="od") == "/record/r"

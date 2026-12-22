@@ -48,7 +48,9 @@ def _graph_provider(graph_record: dict) -> MagicMock:
     # The shared VRID resolves to the record this user can read.
     graph.filter_accessible_virtual_record_ids = AsyncMock(return_value={VRID: RECORD_ID})
     graph.get_records_by_record_ids = AsyncMock(return_value=[graph_record])
-    graph.get_document = AsyncMock(return_value=graph_record)
+    # The record, and its app (the link rule reads the app's type from the store).
+    graph.get_document = AsyncMock(side_effect=lambda *a, **k: {"type": "Drive"}
+                                   if k.get("collection", a[1] if len(a) > 1 else None) == "apps" else graph_record)
     graph.access = InMemoryRecordAccess().readable(USER, ORG, RECORD_ID)
     return graph.access.serve(graph)
 
@@ -143,8 +145,8 @@ async def test_neo4j_shaped_hit_is_served_from_the_map_after_the_one_batch_acces
     assert result["ok"] is True
     # One access check for the fetch (the map entry is checked too); its content still comes from the map.
     assert graph.access.asked_about == [(USER, ORG, RECORD_ID)]
-    # The record is not read again; only its connector's name is looked up.
-    assert [c.args for c in graph.get_document.await_args_list] == [("conn-1", "apps")]
+    # The record is not read again; only its connector is looked up (its name, and its type for the link rule).
+    assert {c.args for c in graph.get_document.await_args_list} == {("conn-1", "apps")}
 
 
 async def test_a_hit_in_the_map_is_not_served_once_the_batch_check_refuses_it() -> None:

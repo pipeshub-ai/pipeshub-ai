@@ -175,9 +175,14 @@ export const ITEM_ONLY_LINKS: ReadonlySet<string> = new Set([
   'ZOOM',
 ]);
 
-/** Whether a record of this source keeps its stored link. */
+/**
+ * Whether a stored copy of a record keeps its stored link. The service decides a live record's link by its app, with
+ * the name it holds as a check; a stored copy carries no app. The one name a write can have put over another is the
+ * knowledge base's (a parser's default for a missing or unknown name), so a copy naming it gives the record's own page.
+ */
 export const keepsSourceLink = (connector: unknown): boolean =>
   typeof connector === 'string' &&
+  connector !== 'KB' &&
   (SOURCE_PATH_AS_STORED.has(connector) || ITEM_ONLY_LINKS.has(connector));
 
 /** The link fields a stored copy of a record is answered with unless its source keeps its link: its own page. */

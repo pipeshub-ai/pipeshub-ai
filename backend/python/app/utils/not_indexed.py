@@ -162,6 +162,7 @@ def record_metadata_lines(doc: dict[str, Any], frontend_url: str | None = None) 
         lines.extend(dates.header_lines(lambda ms: _date(ms) or "N/A"))
     web_url = shown_web_url(
         doc.get("webUrl"), doc.get("hideWeburl"), doc.get("connectorName"), record_id or None, frontend_url,
+        connector_id=doc.get("connectorId"),
     ) if doc.get("webUrl") else None
     if web_url:
         lines.append(f"Web URL: {web_url}")

@@ -30,6 +30,16 @@ from tests.support.provider_errors import SENTINELS, httpx_error, openai_error
 # Helpers to build a RetrievalService without real FastEmbedSparse / model load
 # ---------------------------------------------------------------------------
 
+@pytest.fixture(autouse=True)
+def _record_apps() -> None:
+    """The apps of the records these searches read, as the store holds them: the link rule reads each record's app."""
+    from app.models.entities import remember_app_types
+
+    remember_app_types({f"app-{n.lower().replace(' ', '-')}": t for n, t in {
+        "DRIVE": "Drive", "GMAIL WORKSPACE": "Gmail Workspace", "GMAIL": "Gmail", "POSTGRESQL": "PostgreSQL", "S3": "S3",
+    }.items()})
+
+
 
 @pytest.fixture(autouse=True)
 def _clear_user_cache():
@@ -1474,7 +1484,7 @@ class TestSearchWithFilters:
                 "_key": "rec1",
                 "virtualRecordId": "vr1",
                 "origin": "gmail",
-                "connectorName": "GMAIL",
+                "connectorName": "GMAIL", "connectorId": "app-gmail",
                 "recordName": "Email Subject",
                 "webUrl": "https://mail.google.com/mail?authuser={user.email}",
                 "mimeType": "text/html",
@@ -1681,7 +1691,7 @@ class TestSearchWithFilters:
             {
                 "_key": "rec1",
                 "virtualRecordId": "vr1",
-                "connectorName": "DRIVE",   # a source that keeps its link
+                "connectorName": "DRIVE", "connectorId": "app-drive",   # a source that keeps its link
                 "origin": "google_drive",
                 "recordName": "NoMime.bin",
                 "webUrl": "https://example.com/doc",
@@ -1727,7 +1737,7 @@ class TestSearchWithFilters:
         mock_graph_provider.get_accessible_virtual_record_ids.return_value = {"vr1": "rec1"}
         mock_graph_provider.get_user_by_user_id.return_value = {"_key": "user-key", "email": "u@t.com"}
         mock_graph_provider.get_records_by_record_ids.return_value = [{
-            "_key": "rec1", "virtualRecordId": "vr1", "connectorName": "S3", "origin": "CONNECTOR",
+            "_key": "rec1", "virtualRecordId": "vr1", "connectorName": "S3", "connectorId": "app-s3", "origin": "CONNECTOR",
             "recordName": "plan.pdf", "webUrl": console, "hideWeburl": True, "recordType": "FILE",
             **({"mimeType": mime} if mime else {}),
         }]
@@ -1783,7 +1793,7 @@ class TestSearchWithFilters:
                 "_key": "rec1",
                 "virtualRecordId": "vr1",
                 "origin": "gmail",
-                "connectorName": "GMAIL",
+                "connectorName": "GMAIL", "connectorId": "app-gmail",
                 "recordName": "Email Subject",
                 "webUrl": "https://example.com/mail",
                 "recordType": "MAIL",
@@ -1828,7 +1838,7 @@ class TestSearchWithFilters:
             {
                 "_key": "rec1",
                 "virtualRecordId": "vr1",
-                "connectorName": "DRIVE",   # a source that keeps its link
+                "connectorName": "DRIVE", "connectorId": "app-drive",   # a source that keeps its link
                 "origin": "sharepoint",
                 "recordName": "Doc.pdf",
                 "mimeType": "application/pdf",
@@ -1869,7 +1879,7 @@ class TestSearchWithFilters:
                 "recordName": "mx_keep",
                 "recordType": "SQL_TABLE",
                 "mimeType": "application/vnd.sql.table",
-                "connectorName": "POSTGRESQL",
+                "connectorName": "POSTGRESQL", "connectorId": "app-postgresql",
                 "webUrl": "",
             }
         ]
@@ -1957,7 +1967,7 @@ class TestSearchWithFilters:
         mock_graph_provider.get_records_by_record_ids.return_value = [
             {
                 "_key": "rec1", "virtualRecordId": "vr1", "origin": "gmail",
-                "connectorName": "GMAIL WORKSPACE",
+                "connectorName": "GMAIL WORKSPACE", "connectorId": "app-gmail-workspace",
                 "recordName": "resume.pdf", "recordType": "FILE",
                 "mimeType": "application/pdf", "webUrl": template,
             }
@@ -1988,7 +1998,7 @@ class TestSearchWithFilters:
                 "_key": "rec1",
                 "virtualRecordId": "vr1",
                 "origin": "gmail",
-                "connectorName": "GMAIL",
+                "connectorName": "GMAIL", "connectorId": "app-gmail",
                 "recordName": "resume.pdf",
                 "recordType": "FILE",
                 # webUrl and mimeType intentionally absent -- forces the files fetch
@@ -2026,7 +2036,7 @@ class TestSearchWithFilters:
             {
                 "_key": "rec1",
                 "virtualRecordId": "vr1",
-                "connectorName": "DRIVE",   # a source that keeps its link
+                "connectorName": "DRIVE", "connectorId": "app-drive",   # a source that keeps its link
                 "origin": "gmail",
                 "recordName": "Mail Subject",
                 "mimeType": "text/html",
@@ -2076,7 +2086,7 @@ class TestSearchWithFilters:
                 "_key": "rec2",
                 "virtualRecordId": "vr2",
                 "origin": "gmail",
-                "connectorName": "GMAIL",
+                "connectorName": "GMAIL", "connectorId": "app-gmail",
                 "recordName": "Mail Subject",
                 "webUrl": "https://mail.google.com/x",
                 "recordType": "MAIL",
@@ -2993,7 +3003,7 @@ class TestSearchWithFiltersBranches:
         mock_graph_provider.get_records_by_record_ids.return_value = [
             {
                 "_key": "rec1", "virtualRecordId": "vr1", "origin": "gmail",
-                "connectorName": "GMAIL",
+                "connectorName": "GMAIL", "connectorId": "app-gmail",
                 "recordName": "Email", "mimeType": "text/html",
                 "webUrl": "https://mail.google.com/mail?authuser={user.email}#inbox/1",
             }
@@ -3104,7 +3114,7 @@ class TestSearchWithFiltersBranches:
         mock_graph_provider.get_records_by_record_ids.return_value = [
             {
                 "_key": "rec1", "virtualRecordId": "vr1", "origin": "gmail",
-                "connectorName": "GMAIL WORKSPACE",
+                "connectorName": "GMAIL WORKSPACE", "connectorId": "app-gmail-workspace",
                 "recordName": "Mail Subject", "recordType": "MAIL",
                 "webUrl": "https://example.com",
                 # no mimeType to trigger fetch

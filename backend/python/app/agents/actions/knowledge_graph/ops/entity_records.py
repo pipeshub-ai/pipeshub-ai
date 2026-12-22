@@ -433,7 +433,7 @@ def record_line(
     if dated:
         parts.append(f"{dated[0]}: {_compact_date(dated[1])}")
     url = shown_web_url(record.get("webUrl"), record.get("hideWeburl"), record.get("connectorName"),
-                        record.get("_key") or record.get("id"), frontend_url)
+                        record.get("_key") or record.get("id"), frontend_url, connector_id=record.get("connectorId"))
     if url:
         parts.append(f"url={url}")
     return " | ".join(parts)

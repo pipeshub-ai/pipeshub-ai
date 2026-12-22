@@ -22,6 +22,7 @@ from typing import TYPE_CHECKING, Any
 from pydantic import BaseModel
 
 from app.config.constants.arangodb import Connectors
+from app.models.entities import learn_app_types
 from app.modules.demo_data.chat import excluded_app_ids
 
 if TYPE_CHECKING:
@@ -147,6 +148,8 @@ class ConnectorCatalog:
                 logger.warning("ConnectorCatalog: filter_options fallback failed: %s", exc)
 
         catalog = cls(infos)
+        # Each record's link is decided by its app's type as the store holds it (``keeps_source_link``).
+        await learn_app_types(graph_provider, [i.id for i in infos])
         state[_STATE_KEY] = catalog
         return catalog
 

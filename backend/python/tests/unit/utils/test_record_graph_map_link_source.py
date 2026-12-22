@@ -42,11 +42,15 @@ def _parsed(conn: object, web_url: str = _SHAREPOINT_URL) -> FileRecord:
 class _Graph:
     def __init__(self, record: Record) -> None:
         self._record = record
+        # The record's app as the store holds it: the link rule reads it (``learn_app_types`` in ``get_record``).
+        self._app_type = "Box" if record.weburl == _BOX_URL else "SharePoint Online"
 
     async def get_record_by_id(self, record_id: str) -> Record | None:
         return self._record if record_id == "r1" else None
 
     async def get_document(self, document_key: str, collection: str) -> dict[str, Any] | None:
+        if collection == "apps" and document_key == "c1":
+            return {"_key": "c1", "type": self._app_type}
         return dict(_FILE_DOC) if collection == "files" and document_key == "r1" else None
 
 
@@ -67,7 +71,8 @@ async def _fetched_via_slack_thread(record: Record) -> dict[str, Any]:
 def _reader_links(record: dict[str, Any]) -> tuple[str, str | None, str | None]:
     """The header, the citation link and the retrieval frame link a reader is given for a fetched record."""
     citation = get_enhanced_metadata(record, None, {}).get("webUrl")
-    frame = answered_link(record.get("weburl"), record.get("hide_weburl"), record.get("connector_name"), record["id"])
+    frame = answered_link(record.get("weburl"), record.get("hide_weburl"), record.get("connector_name"), record["id"],
+                          connector_id=record.get("connector_id"))
     return record.get("context_metadata") or "", citation, frame
 
 
@@ -108,7 +113,8 @@ def test_the_graph_map_of_a_record_a_connector_built_reads_its_own_source() -> N
                                                       "external_record_id", "connector_name", "connector_id",
                                                       "weburl", "origin", "version")})
     assert record_graph_map(built, "r1")["connectorName"] == "BOX"
-    assert record_graph_map(record.model_dump(), "r1")["connectorName"] == "BOX"
+    # A dump has lost the name the document held (``held_name``): it names no source, so it keeps no link.
+    assert record_graph_map(record.model_dump(), "r1")["connectorName"] is None
 
 
 def test_a_header_built_from_an_unknown_source_name_loads_and_gives_its_page() -> None:

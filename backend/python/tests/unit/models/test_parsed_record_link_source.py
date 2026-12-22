@@ -4,7 +4,7 @@ one keeps no link (the record's own page instead)."""
 
 import pytest
 
-from app.models.entities import FileRecord, Record, answered_link
+from app.models.entities import FileRecord, Record, answered_link, remember_app_types
 from app.models.record_convert import convert_record_dict_to_record
 from app.utils.chat_helpers import create_record_instance_from_dict
 
@@ -20,6 +20,11 @@ def _doc(**overrides) -> dict:
     }
     doc.update(overrides)
     return {k: v for k, v in doc.items() if v is not None}
+
+
+@pytest.fixture(autouse=True)
+def _box_app() -> None:
+    remember_app_types({"c1": "Box"})       # the records' app, as the store holds it
 
 
 _FILE_DOC = {"_key": "r1", "orgId": "o1", "name": "plan.docx", "isFile": True, "extension": "docx"}
@@ -39,7 +44,8 @@ def test_a_parsed_record_with_no_known_source_prints_no_folder(conn) -> None:
     for record in _parsed(conn):
         context = record.to_llm_context(frontend_url="https://app.example")
         assert "Board%20Secret" not in context and "sharepoint.com" not in context, type(record).__name__
-        assert answered_link(record.weburl, record.hide_weburl, record.link_source, record.id) == "/record/r1"
+        assert answered_link(record.weburl, record.hide_weburl, record.link_source, record.id,
+                             connector_id=record.connector_id) == "/record/r1"
 
 
 def test_a_parsed_record_of_a_source_that_keeps_its_link_keeps_it() -> None:

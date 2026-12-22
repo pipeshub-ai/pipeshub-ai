@@ -115,3 +115,15 @@ async def test_spec_worlds_tell_the_reader_the_same_with_or_without_their_hidden
 @pytest.mark.parametrize(("spec", "shape"), _hub_cases())
 async def test_spec_worlds_list_the_same_knowledge_hub_rows(stores, spec: str, shape: str) -> None:
     await twins.case_spec_twins(*stores, ORG, shape, spec, hub=True)
+
+
+# A write never stores a parser's default source name, and the link follows the record's app.
+@pytest.mark.parametrize("via", ["processor", "batch_upsert"])
+@pytest.mark.parametrize("name", [None, "NEW_CONNECTOR"])
+async def test_a_parsed_record_written_back_keeps_the_stored_source_name(stores, name: object, via: str) -> None:
+    await twins.case_write_back_keeps_the_source_name(*stores, ORG, name, via)
+
+
+@pytest.mark.parametrize("shape", ["onedrive", "sharepoint", "box"])
+async def test_a_source_name_that_is_not_the_apps_keeps_no_link(stores, shape: str) -> None:
+    await twins.case_a_source_name_that_is_not_the_apps_keeps_no_link(*stores, ORG, shape)

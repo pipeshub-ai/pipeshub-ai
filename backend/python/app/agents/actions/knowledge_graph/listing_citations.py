@@ -12,6 +12,7 @@ from __future__ import annotations
 import logging
 from typing import TYPE_CHECKING, Any
 
+from app.models.entities import learn_app_types
 from app.modules.retrieval.selection_scope import connection_sources_of
 from app.utils.chat_helpers import (
     CitationRefMapper,
@@ -104,6 +105,7 @@ async def cite_listed_records(
     # A citation quotes the listing's facts about each of these records.
     note_shown(records=list(listed))
     await attach_connector_instance_names(graph_provider, listed.values(), connection_sources_of(state.get("filters")))
+    await learn_app_types(graph_provider, [doc.get("connectorId") for doc in listed.values()])
 
     ref_mapper = state.get("citation_ref_mapper")
     if not isinstance(ref_mapper, CitationRefMapper):

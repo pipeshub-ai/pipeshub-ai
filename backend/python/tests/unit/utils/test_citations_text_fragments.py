@@ -2,12 +2,23 @@
 
 from unittest.mock import patch
 
+import pytest
+
 from app.utils.citations import (
     _enrich_metadata_from_fragment,
     _fragment_children_format,
     _page_of,
 )
 from app.utils.text_fragments import SourceFormat
+
+
+@pytest.fixture(autouse=True)
+def _record_apps() -> None:
+    """The apps of the records here, as the store holds them: the link rule keeps a link only for a record of its own
+    app."""
+    from app.models.entities import remember_app_types
+
+    remember_app_types({"conf-1": "Confluence"})
 
 
 class TestPageOf:
@@ -47,7 +58,8 @@ class TestFragmentChildrenFormat:
 
 
 class TestEnrichMetadataFromFragment:
-    record = {"weburl": "https://x.io/doc", "origin": "CONNECTOR", "record_type": "FILE", "connector_name": "CONFLUENCE"}
+    record = {"weburl": "https://x.io/doc", "origin": "CONNECTOR", "record_type": "FILE", "connector_name": "CONFLUENCE",
+              "connector_id": "conf-1"}
 
     def test_builds_web_url_with_the_given_format(self) -> None:
         metadata: dict = {}

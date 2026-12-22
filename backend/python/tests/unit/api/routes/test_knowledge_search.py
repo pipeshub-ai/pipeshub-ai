@@ -68,6 +68,9 @@ def _graph(accessible: bool) -> MagicMock:
         "origin": "CONNECTOR", "indexingStatus": "COMPLETED", "version": 0,
     }])
     graph.get_user_by_user_id = AsyncMock(return_value={"id": "user-key"})
+    # The record's app (c1), whose type the link rule reads.
+    graph.get_document = AsyncMock(side_effect=lambda key, coll, *a, **k: {"_key": key, "type": "Drive"}
+                                   if (key, coll) == ("c1", "apps") else None)
     graph.config_service = MagicMock()
     return graph
 

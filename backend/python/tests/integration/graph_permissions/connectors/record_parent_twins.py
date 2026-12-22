@@ -34,6 +34,7 @@ from app.models.entities import (
     RecordGroup,
     RecordGroupType,
     RecordType,
+    learn_app_types,
 )
 from app.models.permission import EntityType, Permission, PermissionType
 
@@ -266,6 +267,8 @@ async def model_view(provider: Any, w: World, person: str) -> dict[str, Any]:  #
     )
 
     stored = dict(await provider.get_document(w.file.id, CollectionNames.RECORDS.value) or {})
+    # Retrieval reads the record's app from the store before it decides a link (``learn_app_types``).
+    await learn_app_types(provider, [stored.get("connectorId")])
     locations = await resolve_ancestor_locations([w.file.id], graph_provider=provider, org_id=w.org_id,
                                                  user_key=w.users[person][0], record_docs={w.file.id: stored})
     rec_dict = _build_record_dict_from_graph_base({**stored, "location": locations.get(w.file.id, "")})
@@ -392,6 +395,8 @@ async def link_view(provider: Any, w: World, person: str) -> dict[str, Any]:  # 
 
     stored = dict(await provider.get_document(w.file.id, CollectionNames.RECORDS.value) or {})
     stored.setdefault("_key", w.file.id)
+    # The tools' connector catalog reads each app from the store first (``ConnectorCatalog.build``).
+    await learn_app_types(provider, [stored.get("connectorId")])
     record = create_record_instance_from_dict(_build_record_dict_from_graph_base(stored))
     match = _record_to_match(record, w.file.id, FRONTEND) if record else None
     row = NodeRow(id=w.file.id, name=FILE, node_type="record", sub_type=None, is_record=True, has_children=False, detail=None)
@@ -402,7 +407,7 @@ async def link_view(provider: Any, w: World, person: str) -> dict[str, Any]:  # 
         "navigate": row.web_url,
         "entity": record_line(stored, SimpleNamespace(app_names={}), None, FRONTEND),
         "knowledge search": shown_web_url(stored.get("webUrl"), stored.get("hideWeburl"), stored.get("connectorName"),
-                                          w.file.id, FRONTEND),
+                                          w.file.id, FRONTEND, connector_id=stored.get("connectorId")),
     }
 
 
@@ -591,3 +596,80 @@ async def case_spec_twins(writer: Any, reader: Any, org_id: str, shape: str, spe
     differ = {pair: [s for s in seen["with"] if seen["with"][s] != seen[other][s]]
               for pair, other in (("name", "renamed"), ("existence", "without"))}
     assert not any(differ.values()), f"{spec}/{shape}: the twins differ: {differ}"
+
+
+# -- The stored source name ---------------------------------------------------------------------------------------
+
+#: What ArangoDB's own collection schema answers for a source name it does not list.
+REFUSED = object()
+
+
+async def store_source_name(writer: Any, reader: Any, rid: str, name: object) -> dict | object:  # noqa: ANN401
+    """Store ``name`` as the record's ``connectorName`` (None: no name), as another build or older code wrote it: the
+    app's schema check is off. ArangoDB's collection schema refuses a name it does not list (``REFUSED``); a missing
+    name is removed there with ``keepNull`` false."""
+    provider = writer.provider
+    if "arango" in str(getattr(writer, "name", "")).lower() and name is None:
+        await reader.execute_query(
+            "UPDATE {_key: @k} WITH {connectorName: null} IN records OPTIONS {keepNull: false}", bind_vars={"k": rid})
+    else:
+        try:
+            with patch("app.schema.node_validator._enforced", return_value=False):
+                await provider.update_node(rid, CollectionNames.RECORDS.value, {"connectorName": name})
+        except Exception as exc:
+            if "1620" in str(exc):
+                return REFUSED
+            raise
+    return dict(await provider.get_document(rid, CollectionNames.RECORDS.value) or {})
+
+
+async def case_write_back_keeps_the_source_name(writer: Any, reader: Any, org_id: str, name: object, via: str) -> None:  # noqa: ANN401
+    """A parsed record written back (the sync processor: KB rename, move and push, Box descendants, the Jira close, the
+    Slack edit, the OneDrive and Confluence DC permission syncs; ``batch_upsert_records`` itself: the Confluence mime
+    fix) leaves a missing or unknown stored name as it was, and a file-only reader keeps getting the record page."""
+    w = await build_world(writer, org_id, "sharepoint", "exists", "without")
+    doc = await store_source_name(writer, reader, w.file.id, name)
+    if doc is REFUSED:
+        # Only ArangoDB refuses it, on the server: such a name cannot be stored there to be overwritten.
+        assert "arango" in str(getattr(writer, "name", "")).lower(), writer
+        return
+    before = doc.get("connectorName")
+    parsed = await writer.provider.get_record_by_id(w.file.id)
+    assert parsed is not None and parsed.connector_name.value == "KB", parsed
+    parsed = parsed.model_copy(update={"record_name": "renamed.pdf"})
+    if via == "processor":
+        processor, _ = build_processor(writer.provider, org_id)
+        await processor.on_record_metadata_update(parsed)
+    else:
+        await writer.provider.batch_upsert_records([parsed])
+    after = dict(await reader.get_document(w.file.id, CollectionNames.RECORDS.value) or {})
+    assert after.get("recordName") == "renamed.pdf", after       # the write happened
+    assert after.get("connectorName") == before, (repr(name), via, before, after.get("connectorName"))
+    for person in ("ana", "cal"):
+        record = _record(await record_api(reader, w, person))
+        assert record.get("webUrl") == f"/record/{w.file.id}", (repr(name), via, person, record.get("webUrl"))
+        assert w.file.weburl not in json.dumps(record), (repr(name), via, person)
+
+
+async def case_a_source_name_that_is_not_the_apps_keeps_no_link(writer: Any, reader: Any, org_id: str, shape: str) -> None:  # noqa: ANN401
+    """The link follows the record's app: a SharePoint or OneDrive file whose stored name an older write turned into the
+    knowledge base's, or a Box file stored with another source's name, gives every reader its page on the record API,
+    the model's header and citation, the tools' links and the Knowledge Hub rows. A file holding its own app's name
+    keeps what its source keeps (the controls)."""
+    w = await build_world(writer, org_id, shape, "exists", "without")
+    own = SHAPES[shape].connector.value
+    other = "KB" if shape != "box" else "DRIVE"
+    for name, kept in ((own, shape in ITEM_LINK_SHAPES), (other, False)):
+        doc = await store_source_name(writer, reader, w.file.id, name)
+        assert doc is not REFUSED and doc.get("connectorName") == name, doc
+        page = f"/record/{w.file.id}"
+        for person in ("ana", "cal"):
+            record = _record(await record_api(reader, w, person))
+            assert record.get("webUrl") == (w.file.weburl if kept else page), (shape, name, person, record.get("webUrl"))
+            model = await model_view(reader, w, person)
+            assert (w.file.weburl in json.dumps(model)) is kept, (shape, name, person, model)
+            assert f"Connector: {own}" in (model["header"] or ""), model["header"]     # the app's, whatever is stored
+            links = await link_view(reader, w, person)
+            assert (w.file.weburl in json.dumps(links)) is kept, (shape, name, person, links)
+            row = _file_row(await knowledge_hub(reader, w, person)).get("webUrl")
+            assert row == (w.file.weburl if kept else page), (shape, name, person, row)

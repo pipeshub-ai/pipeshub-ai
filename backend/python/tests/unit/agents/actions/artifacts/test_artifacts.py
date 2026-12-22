@@ -320,6 +320,10 @@ def _record_graph(
     graph.get_record_by_id = AsyncMock(return_value=record)
     graph.get_user_by_user_id = AsyncMock(return_value={"_key": "ukey-1"})
     graph.get_edge = AsyncMock(return_value={"role": "READER"} if has_edge else None)
+    # The record's app ("app-1"), of the type its source name names: the link rule reads the app.
+    own = getattr(getattr(record, "connector_name", None), "value", getattr(record, "connector_name", None))
+    graph.get_document = AsyncMock(side_effect=lambda key, coll, *a, **k: {"_key": key, "type": own}
+                                   if (key, coll) == ("app-1", "apps") else None)
     access = (access or InMemoryRecordAccess()).user("user-1", "org-1")
     if record is not None:
         access.record(record.id, record.org_id, isDeleted=getattr(record, "is_deleted", False))
@@ -334,6 +338,7 @@ def _upload_record(**overrides) -> SimpleNamespace:
         "id": "rec-1", "org_id": "org-1", "origin": OriginTypes.UPLOAD,
         "external_record_id": "doc-1", "record_name": "salaries.xlsx",
         "mime_type": "application/vnd.ms-excel", "weburl": "https://drive.example/x", "hide_weburl": False,
+        "connector_id": "app-1",
     }
     fields.update(overrides)
     return SimpleNamespace(**fields)

@@ -51,6 +51,8 @@ from app.models.entities import (
     TicketRecord,
     clean_edition_fields,
     edition_fields_of,
+    held_name,
+    learn_app_types,
     link_source_of,
     parsed_connector,
     shown_web_url,
@@ -970,7 +972,7 @@ def record_graph_map(record: object, record_id: str) -> dict[str, Any]:
     knowledge base, which keeps its stored link, so the parsed ``connector_name`` must never stand in for it."""
     if isinstance(record, dict):
         get = record.get
-        source = record.get("connector_name")
+        source = held_name(record.get("connector_name"))
     else:
         def get(key: str, default: object = None) -> object:
             return getattr(record, key, default)
@@ -1090,7 +1092,7 @@ def create_record_instance_from_dict(record_dict: dict[str, Any], graph_doc: dic
                 record_name=record_dict.get("record_name", ""),
                 record_type=RecordType(record_dict.get("record_type")),
                 connector_name=parsed_connector(record_dict.get("connector_name")),
-                stored_connector_name=record_dict.get("connector_name"),
+                stored_connector_name=held_name(record_dict.get("connector_name")),
                 mime_type=record_dict.get("mime_type", ""),
                 external_record_id=record_dict.get("external_record_id", ""),
                 weburl=record_dict.get("weburl", ""),
@@ -1120,7 +1122,7 @@ def create_record_instance_from_dict(record_dict: dict[str, Any], graph_doc: dic
             "version": version,
             "origin": OriginTypes(record_dict.get("origin")) if record_dict.get("origin") else OriginTypes.UPLOAD,
             "connector_name": parsed_connector(record_dict.get("connector_name")),
-            "stored_connector_name": record_dict.get("connector_name"),
+            "stored_connector_name": held_name(record_dict.get("connector_name")),
             "connector_id": connector_id,
             "mime_type": record_dict.get("mime_type", ""),
             **_record_date_args(record_dict),
@@ -1348,7 +1350,8 @@ def _merge_graph_into_blob_record(
     # A link the graph hides stays hidden, whatever the blob copy says; another
     # record's copy does not hide this one's.
     stored_hides = not copy_of_another and merged.get("hide_weburl")
-    merged["hide_weburl"] = bool(stored_hides or hides_web_url(base_doc.get("hideWeburl"), base_doc.get("connectorName")))
+    merged["hide_weburl"] = bool(stored_hides or hides_web_url(
+        base_doc.get("hideWeburl"), base_doc.get("connectorName"), base_doc.get("connectorId")))
     # The source's fields are this record's own in the graph; a stored copy's are never used.
     merged["edition_fields"] = edition_fields_of(base_doc)
     return merged
@@ -1393,7 +1396,8 @@ def _build_record_dict_from_graph_base(base_doc: dict[str, Any]) -> dict[str, An
     record_dict["source_created_at"] = base_doc.get("sourceCreatedAtTimestamp")
     record_dict["source_updated_at"] = base_doc.get("sourceLastModifiedTimestamp")
     record_dict.update(graph_record_dates(base_doc))
-    record_dict["hide_weburl"] = hides_web_url(base_doc.get("hideWeburl"), base_doc.get("connectorName"))
+    record_dict["hide_weburl"] = hides_web_url(
+        base_doc.get("hideWeburl"), base_doc.get("connectorName"), base_doc.get("connectorId"))
     record_dict["location"] = base_doc.get("location") or ""
     record_dict["parent_external_record_id"] = base_doc.get("externalParentId")
     record_dict["edition_fields"] = edition_fields_of(base_doc)
@@ -1493,7 +1497,7 @@ def _base_record_context_metadata_from_graph(
     mime_type = base_graph_doc.get("mimeType")
     web_url = shown_web_url(
         base_graph_doc.get("webUrl"), base_graph_doc.get("hideWeburl"), base_graph_doc.get("connectorName"),
-        base_graph_doc.get("id") or base_graph_doc.get("_key"), frontend_url,
+        base_graph_doc.get("id") or base_graph_doc.get("_key"), frontend_url, connector_id=base_graph_doc.get("connectorId"),
     )
 
     lines = [
@@ -3114,11 +3118,13 @@ async def enrich_virtual_record_id_to_result_with_fk_children(
                         rec["connector_name"] = graph_rec.get("connectorName")
                         rec["connector_id"] = graph_rec.get("connectorId")
                         await attach_connector_instance_names(graph_provider, [graph_rec], connection_sources)
+                        await learn_app_types(graph_provider, [graph_rec.get("connectorId")])
                         rec["connector_instance_name"] = graph_rec.get("connectorInstanceName")
                         rec["preview_renderable"] = graph_rec.get("previewRenderable", True)
                         rec["mime_type"] = graph_rec.get("mimeType")
                         rec["weburl"] = graph_rec.get("webUrl")
-                        rec["hide_weburl"] = hides_web_url(graph_rec.get("hideWeburl"), graph_rec.get("connectorName"))
+                        rec["hide_weburl"] = hides_web_url(
+                            graph_rec.get("hideWeburl"), graph_rec.get("connectorName"), graph_rec.get("connectorId"))
                         rec["source_created_at"] = graph_rec.get("sourceCreatedAtTimestamp")
                         rec["source_updated_at"] = graph_rec.get("sourceLastModifiedTimestamp")
                         _put_graph_dates(rec, graph_rec, copy_of_another=copy_of_another)
@@ -4165,6 +4171,7 @@ def get_enhanced_metadata(record:dict[str, Any],block:dict[str, Any]|None,meta:d
             # Either flag hides the link: a hit cannot reopen a link its record hides.
             hide_weburl = hides_web_url(
                 meta.get("hideWeburl") or record.get("hide_weburl"), meta.get("connector") or record.get("connector_name"),
+                meta.get("connectorId") or record.get("connector_id"),
             )
 
             web_url = meta.get("webUrl") or record.get("weburl", "")
@@ -4270,6 +4277,9 @@ async def get_record(virtual_record_id: str,virtual_record_id_to_result: dict[st
             # same bytes. They come from the record's own graph document below, or the record holds none.
             record.pop("edition_fields", None)
             graphDb_record = (virtual_to_record_map or {}).get(virtual_record_id)
+            if graphDb_record and graph_provider is not None:
+                # The link rule reads the record's app (``keeps_source_link``).
+                await learn_app_types(graph_provider, [graphDb_record.get("connectorId")])
             if graphDb_record:
                 record_type = graphDb_record.get("recordType")
                 record_key = graphDb_record.get("id") or graphDb_record.get("_key")

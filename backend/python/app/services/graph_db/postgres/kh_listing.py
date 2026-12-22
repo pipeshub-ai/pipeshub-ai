@@ -195,6 +195,8 @@ def flat_row_fields(d: dict[str, Any], app_id: str, app_doc: dict[str, Any], f: 
     the flat page and the named listing (which has no kg rows) both take them from, so the two cannot drift."""
     return {
         "connector": d.get("connector") or app_doc.get("type"), "connectorId": d.get("connectorId") or app_id,
+        # The record's own source name: the link rule checks it against its app (``keeps_source_link``).
+        "connectorName": d.get("connectorName"),
         "sizeInBytes": d.get("sizeInBytes") if d.get("sizeInBytes") is not None else (int(f["size"]) if f and f["size"] not in (None, "") else None),
         "extension": f["ext"] if f else d.get("extension"), "sharingStatus": d.get("sharingStatus"), "isInternal": bool(d.get("isInternal")),
     }

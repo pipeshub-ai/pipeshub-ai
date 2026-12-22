@@ -250,6 +250,7 @@ from app.models.entities import (
     RecordType,
     answered_link,
     deserialize_artifact_versions,
+    learn_app_types,
 )
 from app.modules.authz.chat_content_access import (
     SERVED_VERSION,
@@ -3121,6 +3122,7 @@ async def _named_root_view(
     root, every record of the apps wholly inside the limit, leaves out the
     folders and files it names."""
     named = await named_inside_connection(request, graph_provider, org_id, user_id)
+    await learn_app_types(graph_provider, [node.doc.get("connectorId") for node in named])
     rows = [
         NodeRow(
             id=node.id,
@@ -3133,7 +3135,7 @@ async def _named_root_view(
             detail=None,
             web_url=answered_link(
                 node.doc.get("webUrl"), node.doc.get("hideWeburl"), node.doc.get("connectorName"), node.id,
-                is_record=node.node_type in ("record", "folder"),
+                connector_id=node.doc.get("connectorId"), is_record=node.node_type in ("record", "folder"),
             ),
             indexing_status=node.doc.get("indexingStatus"),
             source_created_at=node.created_at,

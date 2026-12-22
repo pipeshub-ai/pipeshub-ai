@@ -84,6 +84,19 @@ describe('stored copies give the record page for a source link that spells folde
     const out = apiStoredRecords({ 'rec-1': { _key: 'rec-1', connectorName: 'BOX', webUrl: 'https://app.box.com/file/9' } }) as Record<string, any>
     expect(out['rec-1']).to.deep.equal({ _key: 'rec-1', connectorName: 'BOX', webUrl: 'https://app.box.com/file/9' })
   })
+
+  // A write could store the knowledge base's name over a missing one, and a stored copy has no app to check it by.
+  it('a copy naming the knowledge base gives the record page', async () => {
+    const out = apiStoredRecords({ 'rec-1': { ...saved(), connectorName: 'KB', webUrl: link('sharepoint') } }) as Record<string, any>
+    expect(out['rec-1']).to.include({ webUrl: '/record/rec-1', hideWeburl: true })
+    const rows = [{
+      _id: 'a1', messageType: 'bot_response', content: 'a [1]',
+      citations: [{ citationData: { _id: 'c1', content: 't', metadata: { recordId: 'rec-1', connector: 'KB', webUrl: link('sharepoint') } } }],
+    }]
+    const shown: any[] = await withShownProvenance({} as any, viewerOf('cccccccccccccccccccccccc', 'bbbbbbbbbbbbbbbbbbbbbbbb'), rows)
+    expect(shown[0].citations[0].citationData.metadata).to.include({ webUrl: '/record/rec-1', hideWeburl: true })
+    expect(JSON.stringify(shown)).not.to.include(HIDDEN)
+  })
 })
 
 /**

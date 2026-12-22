@@ -61,6 +61,7 @@ from app.exceptions.graph_db_exceptions import (
 from app.models.entities import (
     RecordType,
     answered_link,
+    learn_app_types,
     substitute_user_email,
 )
 from app.modules.demo_data.access import excluded_demo_connector_ids
@@ -844,6 +845,7 @@ class KnowledgeHubService:
         """The listing rows of a provider page as response items: collection roles, the item, its people and the viewer's own web address. One place, so a row the listing
         builds anywhere is the row ``get_nodes`` builds."""
         await self._stamp_collection_roles(rows, user_key, org_id)
+        await learn_app_types(self.graph_provider, [row.get("connectorId") for row in rows])
         items = [self._doc_to_node_item(row) for row in rows]
         await self.attach_people(items, org_id, user_key)
         user_email = user.get('email')
@@ -1558,6 +1560,7 @@ class KnowledgeHubService:
                 "nodeType": node.node_type,
                 "origin": "COLLECTION" if node.in_collection else "CONNECTOR",
                 "connector": doc.get("connectorName"),
+                "connectorName": doc.get("connectorName"),
                 "connectorId": doc.get("connectorId"),
                 "recordType": doc.get("recordType"),
                 "recordGroupType": doc.get("groupType"),
@@ -1579,6 +1582,7 @@ class KnowledgeHubService:
             })
         if user and user.get("_key"):
             await self._stamp_collection_roles(rows, user["_key"], org_id)
+        await learn_app_types(self.graph_provider, [row.get("connectorId") for row in rows])
         items = [self._doc_to_node_item(row) for row in rows]
         for item, extra in zip(items, extras, strict=True):
             # Set after the row is built, and never over a field the row has: a node cannot change what the listing says of it.
@@ -1639,8 +1643,8 @@ class KnowledgeHubService:
         """A node's link: none when it hides it; for a source whose links spell folders, a record's own page (none for
         a group)."""
         return answered_link(
-            doc.get('webUrl'), doc.get('hideWeburl'), doc.get('connector'), doc_id or None,
-            is_record=node_type in (NodeType.RECORD, NodeType.FOLDER),
+            doc.get('webUrl'), doc.get('hideWeburl'), doc.get('connectorName'), doc_id or None,
+            connector_id=doc.get('connectorId'), is_record=node_type in (NodeType.RECORD, NodeType.FOLDER),
         )
 
     def _doc_to_node_item(self, doc: dict[str, Any]) -> NodeItem:

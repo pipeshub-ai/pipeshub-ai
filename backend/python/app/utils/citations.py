@@ -1016,6 +1016,7 @@ def _enrich_metadata_from_fragment(
         return
     base_url = answered_link(
         record.get("weburl"), False, metadata.get("connector") or record.get("connector_name"), None,
+        connector_id=metadata.get("connectorId") or record.get("connector_id"),
     )
     if not base_url:
         return

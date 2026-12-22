@@ -6,7 +6,12 @@ from unittest.mock import patch
 
 import pytest
 
-from app.models.entities import answered_link, keeps_source_link, shown_web_url
+from app.models.entities import (
+    answered_link,
+    keeps_source_link,
+    remember_app_types,
+    shown_web_url,
+)
 from app.utils import pattern_match
 from app.utils.not_indexed import record_metadata_lines
 
@@ -18,6 +23,12 @@ BOX_LINK = "https://app.box.com/file/123"
 FOLDER_SPELLING = [("ONEDRIVE", ONEDRIVE_LINK), ("SHAREPOINT ONLINE", ONEDRIVE_LINK), ("DROPBOX", DROPBOX_LINK),
                    ("GITLAB", f"https://gitlab.example/{HIDDEN}/proj/-/blob/abc/a.py"), (None, ONEDRIVE_LINK),
                    ("onedrive", ONEDRIVE_LINK), ("NEW_CONNECTOR", ONEDRIVE_LINK)]
+
+
+@pytest.fixture(autouse=True)
+def _box_app() -> None:
+    # Every document here is of app c1, a Box app as the store holds it: the rule keeps a link only for its own app.
+    remember_app_types({"c1": "Box"})
 
 
 def _doc(connector, link, hide=None, rid="r1") -> dict:
@@ -75,8 +86,8 @@ def test_metadata_lines_with_no_record_id_give_no_link_for_a_folder_spelling_sou
 
 @pytest.mark.parametrize("name", [["BOX"], {"BOX": 1}, 7, None])
 def test_a_connector_name_that_is_not_a_string_keeps_no_link(name) -> None:
-    assert keeps_source_link(name) is False
-    assert answered_link(BOX_LINK, None, name, "n1") == "/record/n1"
+    assert keeps_source_link(name, "c1") is False
+    assert answered_link(BOX_LINK, None, name, "n1", connector_id="c1") == "/record/n1"
 
 
 # --- pattern_match bare-document fallback -----------------------------------------------------------------------
@@ -101,23 +112,24 @@ def test_pattern_hint_typed_path_never_spells_a_hidden_folder(connector, link) -
 # --- answered_link (router._named_root_view) --------------------------------------------------------------------
 @pytest.mark.parametrize("connector,link", FOLDER_SPELLING)
 def test_answered_link_for_a_record_folder_and_group(connector, link) -> None:
-    assert answered_link(link, None, connector, "n1") == "/record/n1"
-    assert answered_link(link, None, connector, "n1", is_record=False) is None
-    assert answered_link(link, True, connector, "n1") is None
-    assert answered_link(link, None, connector, None) is None
+    assert answered_link(link, None, connector, "n1", connector_id="c1") == "/record/n1"
+    assert answered_link(link, None, connector, "n1", connector_id="c1", is_record=False) is None
+    assert answered_link(link, True, connector, "n1", connector_id="c1") is None
+    assert answered_link(link, None, connector, None, connector_id="c1") is None
 
 
 @pytest.mark.parametrize("bad", [{"href": "x"}, ["x"], 12345, b"https://x/"])
 def test_a_link_that_is_not_a_string_is_never_answered_as_stored(bad) -> None:
-    assert answered_link(bad, None, "BOX", "n1") is None
-    assert shown_web_url(bad, None, "BOX", "n1", "https://app.example") is None
+    assert answered_link(bad, None, "BOX", "n1", connector_id="c1") is None
+    assert shown_web_url(bad, None, "BOX", "n1", "https://app.example", connector_id="c1") is None
 
 
 def test_shown_web_url_and_answered_link_agree_on_every_connector() -> None:
     from app.config.constants.arangodb import Connectors
     for c in Connectors:
-        a = answered_link(ONEDRIVE_LINK, None, c.value, "n1")
-        s = shown_web_url(ONEDRIVE_LINK, None, c.value, "n1", None)
+        remember_app_types({"own": c.value})
+        a = answered_link(ONEDRIVE_LINK, None, c.value, "n1", connector_id="own")
+        s = shown_web_url(ONEDRIVE_LINK, None, c.value, "n1", None, connector_id="own")
         assert a == s, (c, a, s)
 
 
@@ -132,4 +144,6 @@ def test_stored_link_fields_give_the_page_for_a_link_the_record_hides(connector)
 
 def test_stored_link_fields_keep_a_kept_link_that_is_not_hidden() -> None:
     from app.models.entities import stored_link_fields
-    assert stored_link_fields({"webUrl": BOX_LINK, "connectorName": "BOX"}, "r1") == {"webUrl": BOX_LINK, "hideWeburl": False}
+    doc = {"webUrl": BOX_LINK, "connectorName": "BOX", "connectorId": "c1"}
+    assert stored_link_fields(doc, "r1") == {"webUrl": BOX_LINK, "hideWeburl": False}
+    assert stored_link_fields({**doc, "connectorName": "KB"}, "r1") == {"webUrl": "/record/r1", "hideWeburl": True}

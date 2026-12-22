@@ -11,8 +11,9 @@ it does not depend on a folder they cannot read, not even on whether one exists:
   keeps of a null;
 - the source path is rebuilt from the reader's trail (its readable folders, the library ``root`` left out), for every
   reader, unless the source's access is never finer than its containers (``SOURCE_PATH_AS_STORED``);
-- the source link is kept only for a source that keeps its link (``keeps_source_link``) and a record that does not
-  hide it (``hideWeburl``); every other record gives every reader its own page.
+- the source link is kept only for a record whose app is of a source that keeps its link and whose stored source
+  name is that app's (``keeps_source_link``), and that does not hide it (``hideWeburl``); every other record gives
+  every reader its own page.
 
 When the check cannot run, every parent goes and the path is withheld: names are lost, never shown unchecked.
 """
@@ -30,7 +31,12 @@ from app.api.connection_limit import (
     _RECORD_PARENT_FIELDS,
     SOURCE_PATH_FIELDS,
 )
-from app.models.entities import SOURCE_PATH_AS_STORED, hides_web_url, record_page
+from app.models.entities import (
+    SOURCE_PATH_AS_STORED,
+    hides_web_url,
+    learn_app_types,
+    record_page,
+)
 from app.modules.retrieval.selection_scope import resolve_user_key
 from app.utils.error_class import log_failure
 
@@ -114,8 +120,9 @@ async def hide_record_parents_from_reader(
     are answered when the reader may read them. Every parent field is set, None when not answered."""
     holder = payload if isinstance(payload, dict) else {}
     records = list(_record_holders(payload))
+    await learn_app_types(graph_provider, [doc.get("connectorId") for doc in records])
     for doc in records:
-        if hides_web_url(doc.get("hideWeburl"), _connector(doc)):
+        if hides_web_url(doc.get("hideWeburl"), _connector(doc), doc.get("connectorId")):
             _own_page(doc, _record_id(doc) or "")
     boxed = {key: holder[key].get("id") for key in containers if isinstance(holder.get(key), dict)}
     if not records and not boxed:

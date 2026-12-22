@@ -45,7 +45,12 @@ from app.exceptions.fastapi_responses import Status
 from app.exceptions.graph_db_exceptions import PermissionVerificationUnavailableError
 from app.harness.knowledge.service import KnowledgePublications, PublishedMap
 from app.models.blocks import GroupType
-from app.models.entities import hides_web_url, stored_link_fields, substitute_user_email
+from app.models.entities import (
+    hides_web_url,
+    learn_app_types,
+    stored_link_fields,
+    substitute_user_email,
+)
 from app.modules.demo_data.access import excluded_demo_connector_ids
 from app.modules.pipeline.first_use import classify_on_first_use_later
 from app.modules.retrieval import degraded_notice, search_trace
@@ -2147,6 +2152,8 @@ class RetrievalService:
                 await attach_connector_instance_names(
                     self.graph_provider, fetched_records, connection_sources_of(filter_groups)
                 )
+                # The link rule reads each record's app; every link of this answer is decided after this.
+                await learn_app_types(self.graph_provider, [r.get("connectorId") for r in fetched_records if r])
 
             record_id_to_record_map = {}
             for r in fetched_records:
@@ -2413,7 +2420,8 @@ class RetrievalService:
                     weburl = mail.get("webUrl")
                     fallback_mimetype = "text/html"
 
-                if weburl and not hides_web_url(record.get("hideWeburl"), record.get("connectorName")):
+                if weburl and not hides_web_url(record.get("hideWeburl"), record.get("connectorName"),
+                                                record.get("connectorId")):
                     resolved_weburl = substitute_user_email(
                         weburl, user_email, record.get("connectorName")
                     )

@@ -179,7 +179,8 @@ def _linked_dict_to_row(d: dict[str, Any]) -> NodeRow:
         is_record=True,
         has_children=d.get("hasChildren", False),
         detail=d.get("relationshipType"),
-        web_url=answered_link(d.get("webUrl"), d.get("hideWeburl"), d.get("connectorName"), d.get("id")),
+        web_url=answered_link(d.get("webUrl"), d.get("hideWeburl"), d.get("connectorName"), d.get("id"),
+                              connector_id=d.get("connectorId")),
         indexing_status=d.get("indexingStatus"),
     )
 
@@ -289,7 +290,8 @@ class GraphNavigator:
             record = typed_records[row.id]
             if not row.web_url and getattr(record, "weburl", None):
                 row.web_url = shown_web_url(record.weburl, getattr(record, "hide_weburl", False),
-                                            link_source_of(record), row.id, self._frontend_url)
+                                            link_source_of(record), row.id, self._frontend_url,
+                                            connector_id=getattr(record, "connector_id", None))
             if not row.source_modified_at and getattr(record, "source_updated_at", None):
                 row.source_modified_at = record.source_updated_at
             try:
@@ -415,7 +417,7 @@ class GraphNavigator:
                 )
                 web_url = answered_link(
                     node_info.get("webUrl"), node_info.get("hideWeburl"), node_info.get("connector"), node_id,
-                    is_record=node_info["nodeType"] in ("record", "folder"),
+                    connector_id=node_info.get("connectorId"), is_record=node_info["nodeType"] in ("record", "folder"),
                 )
                 indexing_status = node_info.get("indexingStatus")
                 connector = node_info.get("connector")

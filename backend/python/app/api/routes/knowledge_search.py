@@ -48,7 +48,7 @@ from app.core.org_context import (
     spawn_in_request,
 )
 from app.exceptions.graph_db_exceptions import PermissionVerificationUnavailableError
-from app.models.entities import shown_web_url
+from app.models.entities import learn_app_types, shown_web_url
 from app.models.source_dates import RecordDates
 from app.modules.artifacts.reader import record_artifact_reader
 from app.modules.retrieval.allowed_scope import is_record_level
@@ -449,8 +449,9 @@ async def grep(
             if not complete:
                 coverage.stop("some records were not read in full within the time limit")
             record_id = graph_rec.get("_key") or graph_rec.get("id")
+            await learn_app_types(graph_provider, [graph_rec.get("connectorId")])
             url = shown_web_url(graph_rec.get("webUrl"), graph_rec.get("hideWeburl"), graph_rec.get("connectorName"),
-                                record_id, frontend_url)
+                                record_id, frontend_url, connector_id=graph_rec.get("connectorId"))
             for m in matches:
                 m["citation"] = {"recordId": record_id, "blockIndex": m.pop("blockIndex"), "line": m["line"]}
             item: dict[str, Any] = {
@@ -673,12 +674,14 @@ async def entity_neighbors(
     except EntityAccessError as exc:
         logger.warning("entity neighbors failed", exc_info=True)
         raise HTTPException(status_code=503, detail="Entity lookup failed - try again.") from exc
+    await learn_app_types(graph_provider, [r.get("connectorId") for r in page.records])
     records = [{
         "recordId": r["_key"],
         "recordName": r.get("recordName"),
         "recordType": r.get("recordType"),
         "app": context.app_names.get(r.get("connectorId")),
-        "webUrl": shown_web_url(r.get("webUrl"), r.get("hideWeburl"), r.get("connectorName"), r["_key"], frontend_url),
+        "webUrl": shown_web_url(r.get("webUrl"), r.get("hideWeburl"), r.get("connectorName"), r["_key"], frontend_url,
+                                connector_id=r.get("connectorId")),
         **_listing_date(r),
     } for r in page.records]
     return JSONResponse(content={

@@ -10,7 +10,7 @@ from app.agents.actions.knowledge_graph.knowledge_graph import KnowledgeGraph
 from app.agents.actions.knowledge_graph.models import LookupMatch
 from app.agents.actions.knowledge_graph.navigator import _linked_dict_to_row
 from app.agents.actions.knowledge_graph.resolver import RecordResolver, _record_to_match
-from app.models.entities import answered_link
+from app.models.entities import answered_link, remember_app_types
 from app.services.graph_db.interface.graph_db_provider import AccessCheck
 
 _ONEDRIVE_URL = "https://contoso-my.sharepoint.com/personal/dana/Documents/Board%20Secret/plan.docx"
@@ -21,22 +21,24 @@ _HIDDEN = ("Board%20Secret", "Merger%20Hidden", "Layoffs%202027")
 
 class TestAnsweredLink:
     def test_a_source_whose_links_spell_folders_answers_the_record_page(self) -> None:
-        assert answered_link(_ONEDRIVE_URL, False, "ONEDRIVE", "r1") == "/record/r1"
-        assert answered_link(_SHAREPOINT_URL, None, "SHAREPOINT ONLINE", "r1") == "/record/r1"
-        assert answered_link(_DROPBOX_URL, False, "DROPBOX", "r1") == "/record/r1"
+        assert answered_link(_ONEDRIVE_URL, False, "ONEDRIVE", "r1", connector_id="app") == "/record/r1"
+        assert answered_link(_SHAREPOINT_URL, None, "SHAREPOINT ONLINE", "r1", connector_id="app") == "/record/r1"
+        assert answered_link(_DROPBOX_URL, False, "DROPBOX", "r1", connector_id="app") == "/record/r1"
 
     def test_an_unknown_source_answers_the_record_page(self) -> None:
-        assert answered_link("https://x.example/a/b", False, None, "r1") == "/record/r1"
+        assert answered_link("https://x.example/a/b", False, None, "r1", connector_id="app") == "/record/r1"
 
     def test_a_group_of_such_a_source_answers_no_link(self) -> None:
-        assert answered_link(_SHAREPOINT_URL, False, "SHAREPOINT ONLINE", "g1", is_record=False) is None
+        assert answered_link(_SHAREPOINT_URL, False, "SHAREPOINT ONLINE", "g1", connector_id="app", is_record=False) is None
 
     def test_an_item_only_link_is_kept(self) -> None:
-        assert answered_link("https://app.box.com/file/42", False, "BOX", "r1") == "https://app.box.com/file/42"
+        remember_app_types({"app": "Box"})      # the record's own app, as the store holds it
+        assert answered_link("https://app.box.com/file/42", False, "BOX", "r1", connector_id="app") == "https://app.box.com/file/42"
 
     def test_a_hidden_or_absent_link_is_none(self) -> None:
-        assert answered_link("https://app.box.com/file/42", True, "BOX", "r1") is None
-        assert answered_link(None, False, "ONEDRIVE", "r1") is None
+        remember_app_types({"app": "Box"})
+        assert answered_link("https://app.box.com/file/42", True, "BOX", "r1", connector_id="app") is None
+        assert answered_link(None, False, "ONEDRIVE", "r1", connector_id="app") is None
 
 
 def test_a_related_row_answers_the_record_page() -> None:

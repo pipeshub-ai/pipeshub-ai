@@ -27,6 +27,15 @@ from app.utils.chat_helpers import (
     record_to_text,
 )
 
+
+@pytest.fixture(autouse=True)
+def _record_apps() -> None:
+    """The apps of the records here, as the store holds them: the link rule keeps a link only for a record of its own
+    app."""
+    from app.models.entities import remember_app_types
+
+    remember_app_types({"conn-1": "Drive", "conf-1": "Confluence"})
+
 if TYPE_CHECKING:
     from app.utils.image_admission import ImageAdmission
 
@@ -387,7 +396,7 @@ class TestEnhancedMetadataMissingFields:
         assert get_enhanced_metadata(record, text(0, "x"), {})["webUrl"] == "/record/r1"
 
     @pytest.mark.parametrize("record,expect_fragment", [
-        ({"id": "r1", "weburl": "https://x.test/a", "connector_name": "CONFLUENCE", "record_name": "a"}, True),
+        ({"id": "r1", "weburl": "https://x.test/a", "connector_name": "CONFLUENCE", "connector_id": "conf-1", "record_name": "a"}, True),
         ({"id": "r1", "weburl": "https://x.test/a", "origin": "UPLOAD"}, False),
         ({"id": "r1", "weburl": "https://x.test/a", "record_type": "MAIL"}, False),
     ])

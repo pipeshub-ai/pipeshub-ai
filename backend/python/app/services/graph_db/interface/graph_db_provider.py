@@ -8300,7 +8300,8 @@ class IGraphDBProvider(ABC):
         holds any permission role on it.
 
         Returns a dict with keys: id, name, nodeType, subType, connector,
-        webUrl, recordType, indexingStatus, userRole.
+        connectorId (the node's app, which the link rule reads), webUrl,
+        recordType, indexingStatus, userRole.
         Returns None for missing nodes AND for permission-denied — callers
         must not distinguish between the two cases.
 

@@ -48,6 +48,14 @@ from app.services.graph_db.interface.graph_db_provider import AccessCheck
 from app.utils.attachment_utils import keep_accessible_attachments
 from tests.support.record_access import InMemoryRecordAccess
 
+
+@pytest.fixture(autouse=True)
+def _apps() -> None:
+    """The apps the records here belong to, as the store holds them (the link rule reads each record's app)."""
+    from app.models.entities import remember_app_types
+
+    remember_app_types({"app-in": "KB"})
+
 ROUTER = "app.connectors.api.router"
 DEMO_CHECK = "app.modules.demo_data.access.is_hidden_demo_record"  # looked up there by refuse_hidden_demo_record
 
@@ -417,14 +425,18 @@ class TestBrowsing:
         stored = "https://x.example/Secret%20Folder/a.docx"
         node = NamedNode(key="records", id="rec-od", doc={
             "recordName": "a.docx", "recordType": "FILE", "connectorName": connector, "webUrl": stored,
-            "hideWeburl": hide,
+            "hideWeburl": hide, "connectorId": "app-named",
         })
+        graph = _graph()
+        # The record's app, of the type its name names: the link rule reads the app from the store.
+        graph.get_document = AsyncMock(side_effect=lambda key, coll, *a, **k: {"_key": key, "type": connector}
+                                       if (key, coll) == ("app-named", "apps") else None)
         limit = {"apps": [], "recordGroups": [], "records": ["rec-od"]}
         catalog = MagicMock(connector_ids=MagicMock(return_value=[]), connectors=[])
         with patch(f"{ROUTER}.ConnectorCatalog.build", AsyncMock(return_value=catalog)), \
              patch(f"{ROUTER}.named_inside_connection", AsyncMock(return_value=[node])):
             result = await knowledge_graph_navigate(
-                request=_request(limit), graph_provider=_graph(), node_id=None, page=1, limit=50, depth=1,
+                request=_request(limit), graph_provider=graph, node_id=None, page=1, limit=50, depth=1,
                 node_types=None, created_after=None, created_before=None,
                 modified_after=None, modified_before=None, cursor=None,
             )

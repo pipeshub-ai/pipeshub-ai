@@ -36,13 +36,15 @@ def _state(**extra: object) -> dict:
 def _graph(*docs: dict) -> AsyncMock:
     graph = AsyncMock()
     graph.get_records_by_record_ids.return_value = list(docs)
+    # The records' app, whose type the link rule reads.
+    graph.get_document.side_effect = lambda key, coll, *a, **k: {"_key": key, "type": "Confluence"} if coll == "apps" else None
     return graph
 
 
 def _doc(record_id: str, name: str) -> dict:
     return {
         "_key": record_id, "recordName": name, "recordType": "CONFLUENCE_PAGE",
-        "connectorName": "CONFLUENCE", "webUrl": f"https://wiki.example/{record_id}",
+        "connectorName": "CONFLUENCE", "connectorId": "conf-1", "webUrl": f"https://wiki.example/{record_id}",
     }
 
 
@@ -241,6 +243,7 @@ async def test_a_listing_that_states_nothing_new_keeps_the_earlier_facts() -> No
 ])
 async def test_a_listed_records_citation_names_its_connector_inside_the_limit(filters: dict, named: str) -> None:
     graph = _graph({**_doc("r1", "Checklist"), "connectorId": "c-wiki"})
+    graph.get_document.side_effect = None
     graph.get_document.return_value = {"_key": "c-wiki", "name": "Eng wiki"}
     state = _state(filters=filters)
     refs = await cite_listed_records(state, graph, "org", {"r1": "Created 2026-10-26"})

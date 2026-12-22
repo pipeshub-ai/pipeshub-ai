@@ -138,22 +138,28 @@ class TestRecordMetadataLines:
         lines = record_metadata_lines(doc)
         assert not any(line.startswith("Web URL") for line in lines)
 
+    @pytest.fixture(autouse=True)
+    def _confluence_app(self) -> None:
+        from app.models.entities import remember_app_types
+
+        remember_app_types({"conf-1": "Confluence"})        # the record's app, as the store holds it
+
     def test_a_relative_web_url_is_joined_to_the_frontend_url(self) -> None:
         lines = record_metadata_lines(
-            {"_key": "abc", "connectorName": "CONFLUENCE", "webUrl": "/records/abc"},
+            {"_key": "abc", "connectorName": "CONFLUENCE", "connectorId": "conf-1", "webUrl": "/records/abc"},
             frontend_url="https://app.example",
         )
         assert "Web URL: https://app.example/records/abc" in lines
 
     def test_an_absolute_web_url_is_kept_as_it_is(self) -> None:
         lines = record_metadata_lines(
-            {"_key": "abc", "connectorName": "CONFLUENCE", "webUrl": "https://files.example/a"},
+            {"_key": "abc", "connectorName": "CONFLUENCE", "connectorId": "conf-1", "webUrl": "https://files.example/a"},
             frontend_url="https://app.example",
         )
         assert "Web URL: https://files.example/a" in lines
 
     def test_a_relative_web_url_without_a_frontend_url_is_left_out(self) -> None:
-        lines = record_metadata_lines({"_key": "abc", "connectorName": "CONFLUENCE", "webUrl": "/records/abc"})
+        lines = record_metadata_lines({"_key": "abc", "connectorName": "CONFLUENCE", "connectorId": "conf-1", "webUrl": "/records/abc"})
         assert not any(line.startswith("Web URL") for line in lines)
 
     @pytest.mark.parametrize("connector", ["ONEDRIVE", "SHAREPOINT ONLINE", "DROPBOX", None])

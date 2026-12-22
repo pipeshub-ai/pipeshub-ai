@@ -199,7 +199,11 @@ class TestLedger:
     def test_the_frame_gives_the_readers_link_never_the_stored_one(
         self, connector: str | None, link: str, hide: bool | None, expected: str | None,
     ) -> None:
-        entry = {"id": "r1", "record_name": "plan.docx", "weburl": link, "hide_weburl": hide, "connector_name": connector}
+        from app.models.entities import remember_app_types
+
+        remember_app_types({"app-1": connector or "OneDrive"})     # the record's app, as retrieval read it
+        entry = {"id": "r1", "record_name": "plan.docx", "weburl": link, "hide_weburl": hide, "connector_name": connector,
+                 "connector_id": "app-1"}
         state = _state(virtual_record_id_to_result={"vr1": entry})
 
         assert RetrievalContextLedger().take_delta(state).records[0].webUrl == expected

@@ -817,6 +817,8 @@ class TestMergePatternMatchResults:
         graph_provider = AsyncMock()
         graph_provider.filter_accessible_virtual_record_ids = AsyncMock(return_value={"vr-1": "rec-1"})
         graph_provider.get_records_by_record_ids = AsyncMock(return_value=[graph_rec])
+        # The record's app, which the link rule reads from the store.
+        graph_provider.get_document = AsyncMock(side_effect=lambda key, coll, *a, **k: {"type": "KB"} if coll == "apps" else None)
         vr_map: dict[str, dict] = {}
         await merge_pattern_match_results(
             raw_records=[{"virtual_record_id": "vr-1", **raw}],
@@ -2641,6 +2643,9 @@ class TestRenderPatternMatchHint:
         assert render_pattern_match_hint([], {}) == ""
 
     def test_single_record_renders_full_metadata(self):
+        from app.models.entities import remember_app_types
+
+        remember_app_types({"conn-1": "Drive"})           # the record's app, as the store holds it
         entries = [{"virtual_record_id": "vrid-1", "score": 0.0, "source": "pattern_match"}]
         vr_map = {
             "vrid-1": {

@@ -16,6 +16,14 @@ from app.utils import chat_helpers as ch
 URL = "https://jira.acme-demo.example/browse/INC-2031"
 
 
+@pytest.fixture(autouse=True)
+def _jira_app() -> None:
+    # The records' app, as the store holds it: the link rule keeps a link only for a record of its own app.
+    from app.models.entities import remember_app_types
+
+    remember_app_types({"demo-connector": "Jira"})
+
+
 def _graph_doc(hidden: bool) -> dict:
     return {
         "id": "rec-1",
@@ -36,6 +44,7 @@ def _record_dict(hidden: bool) -> dict:
         "record_name": "INC-2031: Synchronised billing retries",
         "record_type": "TICKET",
         "connector_name": "JIRA",
+        "connector_id": "demo-connector",
         "origin": "CONNECTOR",
         "weburl": URL,
         "hide_weburl": hidden,
@@ -132,7 +141,7 @@ def test_a_citation_of_a_hidden_link_gives_the_records_page_when_it_has_one(reco
 
 def test_a_live_citation_of_a_kept_link_still_gives_it() -> None:
     record = {"id": "live:ext-1", "org_id": "o", "record_name": "INC-1", "record_type": "TICKET", "origin": "CONNECTOR",
-              "version": 1, "connector_name": "JIRA", "weburl": URL, "hide_weburl": False}
+              "version": 1, "connector_name": "JIRA", "connector_id": "demo-connector", "weburl": URL, "hide_weburl": False}
     assert ch.get_enhanced_metadata(record, _BLOCK, {})["webUrl"].startswith(URL)
 
 

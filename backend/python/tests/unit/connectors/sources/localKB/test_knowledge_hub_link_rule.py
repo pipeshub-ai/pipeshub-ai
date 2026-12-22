@@ -38,9 +38,24 @@ def _service() -> KnowledgeHubService:
     ("record", None, ONEDRIVE_LINK, None, "/record/r1"),
 ])
 def test_a_row_gives_the_link_the_rule_answers(node_type, connector, link, hide, expected) -> None:
+    from app.models.entities import remember_app_types
+
+    remember_app_types({"app-1": connector or "OneDrive"})      # the row's app, as the store holds it
     doc: dict[str, Any] = {"id": "r1", "name": "plan.docx", "nodeType": node_type, "connector": connector,
-                           "webUrl": link, "hideWeburl": hide}
+                           "connectorName": connector, "connectorId": "app-1", "webUrl": link, "hideWeburl": hide}
     assert _service()._doc_to_node_item(doc).webUrl == expected
+
+
+@pytest.mark.parametrize("stored", ["KB", None, "JIRA"])
+def test_a_row_whose_stored_name_is_not_its_apps_gives_its_page(stored: str | None) -> None:
+    """The row's app decides, and the name the record holds must be that app's."""
+    from app.models.entities import remember_app_types
+
+    remember_app_types({"app-1": "Confluence"})
+    doc: dict[str, Any] = {"id": "r1", "name": "page", "nodeType": "record", "connector": "Confluence",
+                           "connectorName": stored, "connectorId": "app-1",
+                           "webUrl": "https://acme.atlassian.net/wiki/spaces/K/pages/1/T"}
+    assert _service()._doc_to_node_item(doc).webUrl == "/record/r1"
 
 
 async def test_a_named_file_that_hides_its_link_is_listed_without_it() -> None:

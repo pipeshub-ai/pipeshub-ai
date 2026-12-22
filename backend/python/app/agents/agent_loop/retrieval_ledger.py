@@ -171,7 +171,9 @@ class RetrievalContextLedger:
         # The frame reaches the reader: their link, never the stored one (a graph read's map holds it raw).
         web_url = answered_link(
             record.get("weburl"), record.get("hide_weburl"), record.get("connector_name"), record_id,
-        ) if record else answered_link(meta.get("webUrl"), meta.get("hideWeburl"), meta.get("connector"), record_id)
+            connector_id=record.get("connector_id"),
+        ) if record else answered_link(meta.get("webUrl"), meta.get("hideWeburl"), meta.get("connector"), record_id,
+                                       connector_id=meta.get("connectorId"))
         delta = _RecordDelta(
             virtual_record_id=virtual_record_id,
             record_id=record_id,

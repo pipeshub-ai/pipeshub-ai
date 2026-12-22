@@ -1,8 +1,9 @@
+import asyncio
 import builtins
 import json
 import logging
 import os
-from collections.abc import Awaitable, Callable
+from collections.abc import Awaitable, Callable, Iterable
 from datetime import datetime, timezone
 from enum import Enum
 from typing import Any, Dict, List, Literal, Optional, TypeVar
@@ -33,6 +34,7 @@ from app.models.stamps import StampedOnce
 from app.models.work_state import StateCategory, state_category_of
 from app.modules.indexing.record_diagnostics import STORED_RUN_FIELDS
 from app.utils.jinja_templates import one_line
+from app.utils.text_fragments.cache import TtlCache
 from app.utils.time_conversion import (
     format_day_for_llm,
     format_epoch_ms_for_llm,
@@ -134,16 +136,75 @@ ITEM_ONLY_LINKS = _sources(
 )
 
 
-def keeps_source_link(connector_name: object) -> bool:
-    """Whether a record of this source keeps its stored link (every other source answers the record's own page)."""
+def app_source(app_type: object) -> str | None:
+    """The connector name an app's type stands for: an app of type "SharePoint Online" holds SHAREPOINT ONLINE records."""
+    return app_type.replace("_", " ").upper() if isinstance(app_type, str) and app_type.strip() else None
+
+
+# The type of each app (connector instance) by its id, read from the store by ``learn_app_types``. A record write can
+# change the source name a record holds but never its app, so the link rule reads the app. A type that names no
+# connector (a stub app not yet registered) and a missing app are asked again soon; a real type does not change.
+_app_types = TtlCache(maxsize=50_000, ttl_seconds=3600.0)
+_app_type_misses = TtlCache(maxsize=50_000, ttl_seconds=30.0)
+_CONNECTOR_NAMES = frozenset(c.value for c in Connectors)
+APP_TYPE_LOOKUP_TIMEOUT_SECONDS = 2.0
+
+
+def app_type_of(connector_id: object) -> str | None:
+    """The app type ``learn_app_types`` read for an app id, or None when it is not known (the link rule fails closed)."""
+    if not isinstance(connector_id, str) or not connector_id:
+        return None
+    hit, app_type = _app_types.get(connector_id)
+    return app_type if hit else None
+
+
+async def learn_app_types(graph_provider: object, connector_ids: Iterable[object]) -> None:
+    """Read the type of each app not yet known from the store (``get_document`` on the apps collection, which every
+    store answers by id), before a reader-facing link is decided. A failed or slow read leaves the app unknown."""
+    wanted = sorted({c for c in connector_ids if isinstance(c, str) and c and not app_type_of(c)
+                     and not _app_type_misses.get(c)[0]})
+    if not wanted or graph_provider is None:
+        return
+    async def read(connector_id: str) -> object:
+        return await asyncio.wait_for(graph_provider.get_document(connector_id, CollectionNames.APPS.value),
+                                      APP_TYPE_LOOKUP_TIMEOUT_SECONDS)
+
+    found = await asyncio.gather(*(read(c) for c in wanted), return_exceptions=True)
+    for connector_id, app in zip(wanted, found):
+        app_type = app.get("type") if isinstance(app, dict) else None
+        if not isinstance(app_type, str) or not app_type:
+            _app_type_misses.set(connector_id, None)
+            continue
+        if app_source(app_type) in _CONNECTOR_NAMES:
+            _app_types.set(connector_id, app_type)
+        else:
+            _app_type_misses.set(connector_id, None)
+
+
+def remember_app_types(types: dict[str, str]) -> None:
+    """Record app types already read from the store (tests, and a caller that read the app itself)."""
+    for connector_id, app_type in types.items():
+        _app_types.set(connector_id, app_type)
+
+
+def forget_app_types() -> None:
+    _app_types.clear()
+    _app_type_misses.clear()
+
+
+def keeps_source_link(connector_name: object, connector_id: object) -> bool:
+    """Whether a record keeps its stored link: its app (``connector_id``) is of a source that keeps links, and the
+    source name the record holds is that app's. A missing, unknown or other name, or an app not known, keeps none: a
+    write can change the name, and a parser reads a missing one as the knowledge base."""
     name = getattr(connector_name, "value", connector_name)
     # A name that is not a string (a corrupt document) keeps nothing.
-    return isinstance(name, str) and (name in SOURCE_PATH_AS_STORED or name in ITEM_ONLY_LINKS)
+    return (isinstance(name, str) and name == app_source(app_type_of(connector_id))
+            and (name in SOURCE_PATH_AS_STORED or name in ITEM_ONLY_LINKS))
 
 
-def hides_web_url(hide_weburl: object, connector_name: object) -> bool:
+def hides_web_url(hide_weburl: object, connector_name: object, connector_id: object) -> bool:
     """Whether a record's source link is withheld: its own ``hideWeburl``, or a source not known to keep its link."""
-    return bool(hide_weburl) or not keeps_source_link(connector_name)
+    return bool(hide_weburl) or not keeps_source_link(connector_name, connector_id)
 
 
 def record_page(record_id: str) -> str:
@@ -152,13 +213,14 @@ def record_page(record_id: str) -> str:
 
 
 def answered_link(
-    web_url: str | None, hide_weburl: object, connector_name: object, node_id: str | None, *, is_record: bool = True,
+    web_url: str | None, hide_weburl: object, connector_name: object, node_id: str | None, *, connector_id: object,
+    is_record: bool = True,
 ) -> str | None:
     """A stored link as answered to a reader: none when hidden or absent; for a source whose links may spell folders,
     a record's own page (a group or app has none); the stored link otherwise. A link that is not a string gives none."""
     if hide_weburl or not web_url:
         return None
-    if not keeps_source_link(connector_name):
+    if not keeps_source_link(connector_name, connector_id):
         return record_page(node_id) if is_record and node_id else None
     return web_url if isinstance(web_url, str) else None
 
@@ -166,19 +228,20 @@ def answered_link(
 def stored_link_fields(doc: dict[str, Any], record_id: str) -> dict[str, Any]:
     """A record document's ``webUrl`` and ``hideWeburl`` as answered to a reader: the record's page, hidden, when the
     record hides its link or its source may not keep it; its own otherwise."""
-    if hides_web_url(doc.get("hideWeburl"), doc.get("connectorName")):
+    if hides_web_url(doc.get("hideWeburl"), doc.get("connectorName"), doc.get("connectorId")):
         return {"webUrl": record_page(record_id), "hideWeburl": True}
     return {"webUrl": doc.get("webUrl"), "hideWeburl": False}
 
 
 def shown_web_url(
     web_url: str | None, hide_weburl: object, connector_name: object, record_id: str | None, frontend_url: str | None,
+    *, connector_id: object,
 ) -> str | None:
     """The link a reader is given for a record: none when it hides its link, its own page unless its source keeps
     its link, else the source link (absolute)."""
     if hide_weburl:
         return None
-    if not keeps_source_link(connector_name):
+    if not keeps_source_link(connector_name, connector_id):
         # Relative when the app's address is unknown: the page is the app's own, never a guessed host.
         return (resolve_weburl(record_page(record_id), frontend_url) or record_page(record_id)) if record_id else None
     return resolve_weburl(web_url, frontend_url)
@@ -643,11 +706,18 @@ class Record(StampedOnce):
             return self.stored_connector_name
         return self.connector_name
 
+    @property
+    def source_label(self) -> str:
+        """The source the header names: the record's app type, else the name its document held. Never the knowledge
+        base a parser defaults a missing or unknown name to."""
+        source = app_source(app_type_of(self.connector_id)) or getattr(self.link_source, "value", self.link_source)
+        return source if isinstance(source, str) and source else "unknown"
+
     def to_llm_context(self, frontend_url: str | None = None, *, include_full_semantic: bool = True) -> str:
         lines = [
             f"Record ID: {self.id}",
             f"Name: {self.record_name}",
-            f"Connector: {self.connector_name.value}",
+            f"Connector: {self.source_label}",
             f"Type: {self.record_type.value}",
             f"External ID: {self.external_record_id}",
             *self.source_dates().header_lines(self._format_timestamp),
@@ -660,7 +730,8 @@ class Record(StampedOnce):
         if self.mime_type:
             lines.append(f"MIME Type: {self.mime_type}")
 
-        weburl = shown_web_url(self.weburl, self.hide_weburl, self.link_source, self.id, frontend_url)
+        weburl = shown_web_url(self.weburl, self.hide_weburl, self.link_source, self.id, frontend_url,
+                               connector_id=self.connector_id)
         if weburl:
             lines.append(f"Web URL: {weburl}")
 
@@ -728,6 +799,10 @@ class Record(StampedOnce):
             "accessRule": self.access_rule.value,
             "storageDocumentId": self.storage_document_id,
         }
+        # A parser reads a missing or unknown stored name as the knowledge base. That default is never written back over
+        # what the document held: every store merges an update, so an omitted name stays as stored.
+        if "stored_connector_name" in self.model_fields_set and self.stored_connector_name != self.connector_name.value:
+            del base["connectorName"]
         # Omitted rather than null: the Neo4j upsert is `SET n +=`, where a null
         # key deletes the stored value, and most writers never set this field.
         # ``incarnationId`` is never written from a record: the graph store mints it when it inserts the vertex and a restore
@@ -874,6 +949,12 @@ class Record(StampedOnce):
 def link_source_of(record: object) -> object:
     """The source name the link rule reads for a record: ``Record.link_source``, else a record-like object's own."""
     return record.link_source if isinstance(record, Record) else getattr(record, "connector_name", None)
+
+
+def held_name(value: object) -> object:
+    """The stored source name a record dict carries. A ``Connectors`` member comes from a model dump, which has lost the
+    name the document held (a parser's knowledge-base default stands in for it), so it counts as none."""
+    return None if isinstance(value, Connectors) else value
 
 
 def parsed_connector(stored: object) -> Connectors:

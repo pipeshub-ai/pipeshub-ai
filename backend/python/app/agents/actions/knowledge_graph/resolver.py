@@ -194,7 +194,8 @@ def _record_to_match(
             name=record.record_name or "",
             record_type=record.record_type.value if record.record_type else None,
             connector_name=record.connector_name.value if record.connector_name else None,
-            web_url=answered_link(record.weburl, record.hide_weburl, record.link_source, record.id),
+            web_url=answered_link(record.weburl, record.hide_weburl, record.link_source, record.id,
+                                  connector_id=record.connector_id),
             indexing_status=_lookup_status(
                 record.indexing_status, getattr(record, "is_file", None), record.mime_type,
             ),
@@ -210,7 +211,7 @@ def _record_to_match(
             connector_name=record.get("connectorName"),
             web_url=answered_link(
                 record.get("webUrl"), record.get("hideWeburl"), record.get("connectorName"),
-                record.get("id") or record.get("_key"),
+                record.get("id") or record.get("_key"), connector_id=record.get("connectorId"),
             ),
             indexing_status=_lookup_status(
                 record.get("indexingStatus"), record.get("isFile"), record.get("mimeType"),
@@ -370,7 +371,8 @@ class RecordResolver:
                     match.connector_name = node.get("connector")
                 if not match.web_url:
                     match.web_url = answered_link(
-                        node.get("webUrl"), node.get("hideWeburl"), match.connector_name, match.id,
+                        node.get("webUrl"), node.get("hideWeburl"), node.get("connector"), match.id,
+                        connector_id=node.get("connectorId"),
                         is_record=node.get("nodeType") in (None, "record", "folder"),
                     )
                 if not match.name:

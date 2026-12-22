@@ -41,7 +41,9 @@ async def test_a_read_gives_the_files_link_as_its_reader_may_see_it(kwargs, conn
 
 
 async def test_a_kept_github_link_still_cites_the_lines_read() -> None:
-    out = await _read(_file_graph("GITHUB", GITHUB_FILE), qualified_name="function:target")
+    graph = _file_graph("GITHUB", GITHUB_FILE)
+    graph.app_types[CONN] = "GitHub"
+    out = await _read(graph, qualified_name="function:target")
     assert out["web_url"].startswith(f"{GITHUB_FILE}#L1-L")
 
 
