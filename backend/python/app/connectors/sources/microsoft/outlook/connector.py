@@ -84,6 +84,7 @@ from app.connectors.core.registry.filters import (
 )
 from app.connectors.core.registry.types import FieldType
 from app.connectors.sources.microsoft.common.account_check import (
+    GroupMemberGrace,
     withdraw_unconfirmed_accounts,
 )
 from app.connectors.sources.microsoft.common.apps import OutlookApp
@@ -996,6 +997,11 @@ class OutlookConnector(OutlookPermissionsMixin, OutlookFolderInventoryMixin, Bas
             all_synced_user_groups: list[AppUserGroup] = []
             batch_size = OutlookSyncConfig.USER_GROUPS_SYNC_BATCH_SIZE
 
+            grace = GroupMemberGrace(self, self.user_sync_point)
+            await grace.load()
+            # Cleared only once the batch holding the group is written: cleared first, a write that fails would
+            # leave a closed group uncounted and its stored members as they were.
+            batch_read: list[str] = []
             # groups are Pydantic Group objects from _get_all_microsoft_365_groups
             for group in groups:
                 try:
@@ -1044,17 +1050,22 @@ class OutlookConnector(OutlookPermissionsMixin, OutlookFolderInventoryMixin, Bas
                     group_record_group = self._transform_group_to_record_group(group)
 
                     # Fetch members for this group. Unknown is not empty: a failed read keeps
-                    # the stored members, while the mailbox and its conversations sync as usual.
+                    # the stored members, within the grace, while the mailbox and its conversations sync as usual.
                     try:
                         # who holds each address now must be known before a member is written by address
                         await self.source_accounts.ensure_loaded()
                         members = await self._get_group_members(group_id)
+                        batch_read.append(group_id)
                     except Exception as e:
-                        self.logger.error(f"Keeping stored members of group {group_id}: {e}")
                         self._full_sync_incomplete = True
                         self._skipped["groups"] += 1
-                        await self.data_entities_processor.note_kept_user_group(self.connector_id, group_id)
-                        members = None
+                        if await grace.refused(group_id, e):
+                            self.logger.error(f"Withdrawing the stored members of group {group_id}: {e}")
+                            members = []
+                        else:
+                            self.logger.error(f"Keeping stored members of group {group_id}: {e}")
+                            await self.data_entities_processor.note_kept_user_group(self.connector_id, group_id)
+                            members = None
 
                     # Convert to AppUser objects - members are Pydantic User objects from _get_group_members
                     app_users = []
@@ -1087,6 +1098,9 @@ class OutlookConnector(OutlookPermissionsMixin, OutlookFolderInventoryMixin, Bas
                     # Process batch if size reached
                     if len(user_groups_batch) >= batch_size:
                         await self.data_entities_processor.on_new_user_groups(user_groups_batch)
+                        for read_id in batch_read:
+                            grace.read(read_id)
+                        batch_read = []
                         self.logger.info(f"Processed batch of {len(user_groups_batch)} groups")
                         user_groups_batch = []
 
@@ -1109,6 +1123,9 @@ class OutlookConnector(OutlookPermissionsMixin, OutlookFolderInventoryMixin, Bas
             if user_groups_batch:
                 await self.data_entities_processor.on_new_user_groups(user_groups_batch)
                 self.logger.info(f"Processed final batch of {len(user_groups_batch)} groups")
+            for read_id in batch_read:
+                grace.read(read_id)
+            await grace.finish()
 
             # Process remaining group mailbox RecordGroups
             if group_record_groups_batch:
