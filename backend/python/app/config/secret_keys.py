@@ -11,11 +11,30 @@ import re
 from collections.abc import Callable
 from typing import Literal
 
+from app import edition
 from app.config.secret_key_registry_data import REGISTRY
+
+
+def merged_unencrypted_keys(extra: tuple[str, ...]) -> tuple[str, ...]:
+    """The shared registry's ``unencryptedKeys`` plus the plain keys this build adds (``edition.extra_unencrypted_keys``).
+    An extra key must be an unscoped path the shared registry does not already classify (plain, legacy-plaintext or
+    component-sealed): one key has one class, listed in one place. Node's ``mergedUnencryptedKeys`` is the same rule."""
+    refused = sorted(
+        key for key in extra
+        if not key.startswith("/")
+        or key in REGISTRY["unencryptedKeys"]
+        or key.startswith(tuple(REGISTRY["unencryptedPrefixes"]))
+        or key in REGISTRY["legacyPlaintextKeys"]
+        or key in REGISTRY["componentSealedKeys"]
+    )
+    if refused:
+        raise RuntimeError(f"plain keys this build adds must be unscoped paths the shared registry does not classify: {refused}")
+    return (*REGISTRY["unencryptedKeys"], *extra)
+
 
 # The lists below are the shared registry (backend/config/secret_key_registry.json, embedded by
 # scripts/gen_secret_key_registry.py); Node reads the same data. Nothing here is a hand-kept copy.
-UNENCRYPTED_KEYS: tuple[str, ...] = tuple(REGISTRY["unencryptedKeys"])
+UNENCRYPTED_KEYS: tuple[str, ...] = merged_unencrypted_keys(tuple(edition.extra_unencrypted_keys()))
 UNENCRYPTED_PREFIXES: tuple[str, ...] = tuple(REGISTRY["unencryptedPrefixes"])
 # Keys released builds stored as plaintext although the stores encrypt them; re-encrypted once at startup
 # (``app.config.legacy_plaintext``). Anywhere else plaintext under an encrypted key is an error.

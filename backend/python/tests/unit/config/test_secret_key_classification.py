@@ -78,6 +78,8 @@ def test_the_key_scan_reads_code_literals_not_paths_quoted_in_docstrings() -> No
     assert generator.keys_in(source, python=True) == {"/services/real/key", "/services/real/x/item"}
     assert generator.keys_in("const k = `/services/node/${id}/config`;", python=False) == {"/services/node/x/config"}
     assert "/services/mcp/v1/all" not in generator.literal_keys()
+    assert generator.is_generated_module(generator.python_module('{"k": "/services/data/copy"}'))
+    assert not generator.is_generated_module(source)
     assert "/services/mcp/v1/suiteapp/com.netsuite.mcpstandardtools" not in generator.literal_keys()
 
 

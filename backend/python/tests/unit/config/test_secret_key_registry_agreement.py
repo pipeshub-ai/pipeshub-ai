@@ -3,6 +3,7 @@
 import json
 from pathlib import Path
 
+from app import edition
 from app.config.secret_keys import (
     COMPONENT_SEALED_KEYS,
     LEGACY_PLAINTEXT_KEYS,
@@ -17,7 +18,7 @@ REGISTRY = Path(__file__).resolve().parents[4] / "config" / "secret_key_registry
 
 def test_the_python_lists_equal_the_shared_registry() -> None:
     data = json.loads(REGISTRY.read_text())
-    assert sorted(UNENCRYPTED_KEYS) == sorted(data["unencryptedKeys"])
+    assert sorted(UNENCRYPTED_KEYS) == sorted([*data["unencryptedKeys"], *edition.extra_unencrypted_keys()])  # + this build's
     assert sorted(UNENCRYPTED_PREFIXES) == sorted(data["unencryptedPrefixes"])
     assert sorted(LEGACY_PLAINTEXT_KEYS) == sorted(data["legacyPlaintextKeys"])
     assert {k: list(v) for k, v in RECOVERY_SECRET_FIELDS.items()} == data["recoverySecretFields"]
