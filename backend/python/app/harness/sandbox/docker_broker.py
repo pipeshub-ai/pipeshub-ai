@@ -17,6 +17,7 @@ from __future__ import annotations
 
 import asyncio
 import contextlib
+import http.client
 import io
 import json
 import posixpath
@@ -1920,9 +1921,11 @@ class DockerSandboxBroker:
             if entry is not None:
                 _ = self.ledger.record(entry.key, sandbox_id, LeaseRef(entry.holder, entry.fence))
                 self.ledger.keep_warm(sandbox_id, 0)
-            self._log.error(
-                "sandbox.copy_out_failed", exc=exc, sandboxId=sandbox_id, errorType=type(exc).__name__, kept=True
-            )
+            kind = type(exc).__name__
+            if reason == "warm_expired" and docker_unreachable(exc):
+                self._log.warning("sandbox.copy_out_failed", sandboxId=sandbox_id, errorType=kind, kept=True)
+            else:
+                self._log.error("sandbox.copy_out_failed", exc=exc, sandboxId=sandbox_id, errorType=kind, kept=True)
             raise SandboxReleaseIncomplete(
                 f"sandbox {sandbox_id} is kept: its persistent changes could not be copied out yet"
             ) from exc
@@ -2679,8 +2682,9 @@ def _is_removal_running(exc: Exception) -> bool:
 def docker_unreachable(exc: BaseException) -> bool:
     """Whether ``exc`` is the Docker endpoint not answering (refused, unresolved, dropped or timed out), itself or as
     the explicit cause: docker-py wraps it in a ``DockerException`` when the client is first built. An answer from the
-    daemon, a TLS failure (the proxy's included) and a bug of ours are not. ``error_class.retry_later`` is not used
-    here: importing it loads the HTTP client stack the broker process stays free of (R25OPS-FU-1)."""
+    daemon (a malformed one too), a TLS failure (the proxy's included) and a bug of ours are not.
+    ``error_class.retry_later`` is not used here: importing it loads the HTTP client stack the broker process stays
+    free of (R25OPS-FU-1)."""
     import requests
     import urllib3
 
@@ -2688,18 +2692,20 @@ def docker_unreachable(exc: BaseException) -> bool:
     while link is not None:
         if isinstance(link, requests.exceptions.SSLError):
             return False
-        # requests passes urllib3's error as the argument of these two and sets no cause.
+        # requests passes on urllib3's error as its argument and sets no cause.
         failed = link.args[0] if link.args else None
         if isinstance(link, requests.exceptions.ProxyError):
             refused = getattr(failed, "reason", None)
             return not isinstance(getattr(refused, "original_error", None), urllib3.exceptions.SSLError)
-        if isinstance(link, requests.exceptions.ChunkedEncodingError):
-            # A read that failed is the cause. With no cause, urllib3 found the body ended where a chunk size was due (it
-            # was handling the ValueError of parsing an empty line) or a line longer than it reads (it was not).
-            cause = getattr(failed, "__cause__", None)
-            if cause is None:
-                return isinstance(getattr(failed, "__context__", None), ValueError)
-            return not isinstance(cause, urllib3.exceptions.InvalidChunkLength)
+        if isinstance(failed, urllib3.exceptions.ProtocolError):
+            # The answer was dropped or malformed: the second argument is what reading it met. With none, the body ended
+            # where a chunk size was due (urllib3 was handling the ValueError of parsing an empty line) or held a line
+            # longer than urllib3 reads (it was not).
+            if len(failed.args) == 1:
+                return isinstance(failed.__context__, ValueError)
+            met = failed.args[1]
+            malformed = isinstance(met, urllib3.exceptions.InvalidChunkLength)
+            return isinstance(met, (OSError, http.client.IncompleteRead)) and not malformed
         if isinstance(link, (requests.exceptions.ConnectionError, requests.exceptions.Timeout)):
             return True
         link = link.__cause__
