@@ -8,6 +8,7 @@ import {
   resolvePreviewMimeAfterStream,
 } from '@/app/components/file-preview/utils';
 import { openRecordContent, PartyLeftError, SessionEndedError, type Pending, type Variant } from '@/lib/record-content';
+import { openPreviewRange } from '@/lib/record-content/open-preview-range';
 import { getUserFacingErrorMessage, isGoneError, isProcessedError } from '@/lib/api/api-error';
 import { i18n } from '@/lib/i18n';
 import { useChatStore, type ChatPreviewFile } from './store';
@@ -28,6 +29,11 @@ export interface RecordPreviewTarget {
 interface PreviewSetters {
   setPreviewFile: (file: ChatPreviewFile | null) => void;
   setPreviewMode: (mode: 'sidebar' | 'fullscreen') => void;
+}
+
+interface LoadOptions {
+  /** Skip byte ranges: range mode ended for the record on screen, so it is opened again as one file. */
+  wholeOnly?: boolean;
 }
 
 /** Newest load of the chat preview. A load that is no longer current drops its answer. */
@@ -67,11 +73,16 @@ function currentAnchor(recordId: string, fallback: Anchor): Anchor {
 
 /**
  * Opens a record in the file preview: shown loading at once, then the record's details (a record that cannot be
- * drawn skips the stream and offers its source), then the file from the record-content cache. The record already on
- * screen only moves to the new anchor. A failure is shown in the preview, never thrown. One path for every caller,
- * so the stream's options (PDF conversion and its fallback, DOCX blobs, cached leases) never drift between them.
+ * drawn skips the stream and offers its source), then the file from the record-content cache, or, for a large PDF the
+ * cache cannot hand out without a request, by byte ranges (the pages shown). The record already on screen only moves to the new anchor. A failure is shown in
+ * the preview, never thrown. One path for every caller, so the stream's options (PDF conversion and its fallback,
+ * DOCX blobs, cached leases) never drift between them.
  */
-export async function loadRecordPreview(target: RecordPreviewTarget, store: PreviewSetters): Promise<void> {
+export async function loadRecordPreview(
+  target: RecordPreviewTarget,
+  store: PreviewSetters,
+  options: LoadOptions = {},
+): Promise<void> {
   const { setPreviewFile, setPreviewMode } = store;
   const recordCitations = target.citations ?? [];
   const variant = variantOfTarget(target);
@@ -82,7 +93,9 @@ export async function loadRecordPreview(target: RecordPreviewTarget, store: Prev
     initialCitationId: target.initialCitationId,
     citations: current && sameCitationSet(current.citations, recordCitations) ? current.citations : recordCitations,
   };
-  if (current && current.id === target.recordId && variant && current.variant === variant && !current.error) {
+  // No type hint (a citation can carry none): the same record would open as the variant already shown.
+  const sameVariant = !!current?.variant && (variant ?? current.variant) === current.variant;
+  if (!options.wholeOnly && current && current.id === target.recordId && sameVariant && !current.error) {
     // The record is on screen, or its load is running: only the anchor moves. No request, no remount.
     setPreviewFile({
       ...current,
@@ -94,6 +107,8 @@ export async function loadRecordPreview(target: RecordPreviewTarget, store: Prev
 
   const token = ++loadToken;
   const isCurrent = () => token === loadToken;
+  // A newer load, or a preview closed meanwhile (closing does not move the load token).
+  const isStale = () => !isCurrent() || useChatStore.getState().previewFile?.id !== target.recordId;
   activePending?.leave();
   activePending = null;
 
@@ -110,7 +125,8 @@ export async function loadRecordPreview(target: RecordPreviewTarget, store: Prev
       ...anchor,
       citations: recordCitations,
     });
-    setPreviewMode('sidebar');
+    // The fallback re-opens the record on screen: a fullscreen reader stays fullscreen.
+    if (!options.wholeOnly) setPreviewMode('sidebar');
 
     // Details first, so a record that cannot be drawn skips the stream. This call also mints the grant
     // that lets a connector record's retained copy be reused. A 403 or 404 is said in the preview itself (below),
@@ -118,7 +134,8 @@ export async function loadRecordPreview(target: RecordPreviewTarget, store: Prev
     const { details: recordDetails, grant } = await KnowledgeBaseApi.getRecordDetailsForOpen(target.recordId, {
       suppressErrorToast: isGoneError,
     });
-    if (!isCurrent()) return;
+    // A preview closed during the details call stays closed: no source card, no stream.
+    if (isStale()) return;
     const record = recordDetails?.record;
     if (!record) {
       throw new Error('Record details unavailable');
@@ -141,15 +158,61 @@ export async function loadRecordPreview(target: RecordPreviewTarget, store: Prev
       return;
     }
 
+    if (!options.wholeOnly) {
+      const rangeSource = await openPreviewRange({
+        recordId: target.recordId,
+        record,
+        grant,
+        isStale,
+        onFallback: (source) => {
+          // Range mode ended mid-document: open the record shown again, whole, at the anchor shown now.
+          if (useChatStore.getState().previewFile?.rangeSource !== source) return;
+          // Typed as the PDF it is, so its loading state holds the variant and a citation click meanwhile only moves the anchor.
+          void loadRecordPreview(
+            { ...target, mimeType: 'application/pdf', ...currentAnchor(target.recordId, anchor) },
+            store,
+            { wholeOnly: true },
+          );
+        },
+      });
+      if (isStale()) return;
+      if (rangeSource) {
+        const latest = useChatStore.getState().previewFile;
+        setPreviewFile({
+          id: target.recordId,
+          name: target.recordName,
+          url: '',
+          rangeSource,
+          lease: { release: () => rangeSource.destroy() },
+          variant: 'original',
+          type: 'application/pdf',
+          size: record.sizeInBytes,
+          isLoading: false,
+          recordDetails,
+          webUrl: record.webUrl ?? undefined,
+          previewRenderable: record.previewRenderable,
+          jumpSeq: (latest?.jumpSeq ?? 0) + 1,
+          ...currentAnchor(target.recordId, anchor),
+        });
+        return;
+      }
+    }
+
     // Fresh record metadata decides the conversion; what the caller knew is the fallback.
     const previewMime = record.mimeType || target.mimeType || '';
     const previewName = record.recordName || target.recordName;
     const opened = await acquireRecordForPreview(
       async (want) => {
+        if (isStale()) return null;
         const pending = openRecordContent(target.recordId, want, grant ?? undefined);
         activePending = pending;
-        const lease = await pending.promise;
-        if (!isCurrent()) {
+        // Closing the preview (or showing another file) leaves the load, as the record page and Collections do, so
+        // the cache can abort a large one nobody waits for.
+        const unsubscribe = useChatStore.subscribe((s) => {
+          if (s.previewFile?.id !== target.recordId) pending.leave();
+        });
+        const lease = await pending.promise.finally(unsubscribe);
+        if (isStale()) {
           lease.release();
           return null;
         }
@@ -190,7 +253,8 @@ export async function loadRecordPreview(target: RecordPreviewTarget, store: Prev
       ...currentAnchor(target.recordId, anchor),
     });
   } catch (error) {
-    if (!isCurrent()) return;
+    // A failure that lands after the preview closed is not shown: it would open the preview again.
+    if (isStale()) return;
     if (error instanceof PartyLeftError || error instanceof SessionEndedError) return;
     console.error('Failed to load file preview:', error);
     setPreviewFile({

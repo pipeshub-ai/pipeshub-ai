@@ -1428,6 +1428,11 @@ function ChatContent() {
   const backgroundAgentsShown = useLingeringValue((backgroundAgentsOpen && !activityPanel.visible) || null);
   // The split keeps its preview a moment after it closes, so the preview slides out before the chat widens.
   const splitShown = useLingeringValue(showSplitPane || null);
+  // The docked viewer slides out only when the preview closed from it. A fullscreen Close has already let the file go
+  // (a byte-range source is destroyed), so the docked viewer must not mount on it again.
+  const [wasDocked, setWasDocked] = useState(false);
+  const dockedShown = showSplitPane || (!previewFile && wasDocked);
+  if (dockedShown !== wasDocked) setWasDocked(dockedShown);
   // Fullscreen hands back to whichever preview it was opened from.
   const exitFullscreenModeRef = useRef<'sidebar' | 'panel'>('sidebar');
 
@@ -2029,8 +2034,9 @@ function ChatContent() {
                   : 'side-panel-out 180ms ease-in both',
               }}
             >
-              {/* The file stays while the pane slides out. */}
-              {lingeringPreview.value && (
+              {/* The file stays while the pane slides out, but not while fullscreen shows it: a hidden second viewer of a
+                  large PDF would cost its own pdf.js worker and fetch the same pages again. */}
+              {lingeringPreview.value && dockedShown && (
                 <FilePreviewInlinePanel
                   source="chat"
                   file={{
@@ -2038,6 +2044,7 @@ function ChatContent() {
                     name: lingeringPreview.value.name,
                     url: lingeringPreview.value.url,
                     blob: lingeringPreview.value.blob,
+                    rangeSource: lingeringPreview.value.rangeSource,
                     type: lingeringPreview.value.type,
                     sourceType: lingeringPreview.value.sourceType,
                     size: lingeringPreview.value.size,
