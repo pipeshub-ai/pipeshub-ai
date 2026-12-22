@@ -11,6 +11,7 @@ from __future__ import annotations
 import contextlib
 import functools
 from datetime import datetime, timezone
+from unittest.mock import AsyncMock
 
 import pytest
 from kiota_abstractions.method import Method
@@ -18,15 +19,24 @@ from kiota_abstractions.request_information import RequestInformation
 from ms_graph_fakes import _StubAdapter
 from msgraph.generated.models.drive_item import DriveItem
 from test_sharepoint_online_sync_behaviour import (  # noqa: F401  (fixtures)
+    DRIVE_ID,
+    PAGES,
+    OPS_DRIVE,
     OPS_ID,
     RECORD_GROUPS,
+    SITE_ID,
     RECORDS,
     api,
     connector,
+    delta_pages,
+    delta_url,
     drive_path,
+    file_item,
     graph_error,
     page,
+    root_item,
     serve_eng_and_ops,
+    site_page,
     stored_nodes,
 )
 
@@ -191,3 +201,93 @@ class TestTheRunLevelBound:
 
         assert f"{RECORD_GROUPS}/{OPS_ID}" not in stored_nodes(db)
         assert f"{RECORDS}/i1" in stored_nodes(db)
+
+    async def test_a_site_whose_withdrawal_did_not_remove_it_leaves_the_run_unconfirmed(
+        self, synced, api, checkpoints, monkeypatch: pytest.MonkeyPatch  # noqa: F811
+    ) -> None:
+        """A chosen site answering 403 is withdrawn; when the store keeps it (the delete failed), its grants remain."""
+        synced.config_service.config["filters"] = {"sync": {"values": {
+            "site_ids": {"operator": "in", "value": [SITE_ID, OPS_ID], "type": "multiselect"},
+        }}}
+        api.on("GET", f"/v1.0/sites/{OPS_ID}", graph_error(403, "accessDenied"))
+        await confirmed_hours_ago(synced, 1.5)
+        before = checkpoints.values_for(PERMISSION_RESCAN_SYNC_POINT_KEY)["at"]
+        monkeypatch.setattr(synced.data_entities_processor, "on_record_group_deleted", AsyncMock(return_value=False))
+
+        with pytest.raises(SharePointSyncIncomplete):
+            await synced.run_sync()
+
+        assert checkpoints.values_for(PERMISSION_RESCAN_SYNC_POINT_KEY)["at"] == before
+
+
+class TestALibraryTheListingLeftOutThatCannotBeProbed:
+    """Ops's library listing comes back without its library, and Graph's read of that library fails."""
+
+    @pytest.fixture
+    def unprobed(self, api) -> None:  # noqa: F811
+        api.on("GET", drive_path(OPS_ID), page([]))
+        api.on("GET", f"/v1.0/drives/{OPS_DRIVE}", graph_error(503, "serviceNotAvailable"))
+
+    async def test_it_confirms_nothing(self, synced, unprobed, checkpoints) -> None:
+        await confirmed_hours_ago(synced, 1.5)
+        before = checkpoints.values_for(PERMISSION_RESCAN_SYNC_POINT_KEY)["at"]
+
+        await synced.run_sync()  # not a failed listing: the run completes and unlinks as before
+
+        assert checkpoints.values_for(PERMISSION_RESCAN_SYNC_POINT_KEY)["at"] == before
+
+    async def test_past_the_bound_it_is_withdrawn(self, synced, unprobed, db) -> None:
+        assert f"{RECORD_GROUPS}/{OPS_DRIVE}" in stored_nodes(db)
+        await confirmed_hours_ago(synced, 2.5)
+
+        with contextlib.suppress(SharePointSyncIncomplete):
+            await synced.run_sync()
+
+        assert f"{RECORD_GROUPS}/{OPS_DRIVE}" not in stored_nodes(db)
+
+
+class TestARecordTheListingLeftOutThatCannotBeProbed:
+    """A complete listing leaves out a stored page or file, and Graph's read of it fails: it is kept, unread."""
+
+    async def test_a_page_confirms_nothing(self, synced, api, checkpoints) -> None:  # noqa: F811
+        api.on("GET", PAGES, page([site_page("pg1", "Home"), site_page("pg2", "News")]))
+        api.on("GET", f"{PAGES}/pg-old", graph_error(503, "serviceNotAvailable"))
+        await confirmed_hours_ago(synced, 1.5)
+        before = checkpoints.values_for(PERMISSION_RESCAN_SYNC_POINT_KEY)["at"]
+
+        await synced.run_sync()  # not a failed listing: the run completes and unlinks as before
+
+        assert checkpoints.values_for(PERMISSION_RESCAN_SYNC_POINT_KEY)["at"] == before
+
+    async def test_a_file_confirms_nothing(self, synced, api, checkpoints) -> None:  # noqa: F811
+        delta_pages(api, {None: page([root_item(), file_item("i1", "plan.pdf"), file_item("i2", "budget.pdf")],
+                                     delta_link=delta_url("d2"))})
+        api.on("GET", f"/v1.0/drives/{DRIVE_ID}/items/i-old", graph_error(503, "serviceNotAvailable"))
+        await confirmed_hours_ago(synced, 1.5)
+        before = checkpoints.values_for(PERMISSION_RESCAN_SYNC_POINT_KEY)["at"]
+
+        await synced.run_sync()  # not a failed listing: the run completes and unlinks as before
+
+        assert checkpoints.values_for(PERMISSION_RESCAN_SYNC_POINT_KEY)["at"] == before
+
+
+class TestAReindexJudgesFreshnessItself:
+    @pytest.mark.parametrize(("hours", "left_over", "stale"), [(0.5, True, False), (2.5, False, True)])
+    async def test_it_reads_the_stored_confirmation_not_the_last_run_s_flag(
+        self, synced, db, monkeypatch: pytest.MonkeyPatch, hours: float, left_over: bool, stale: bool
+    ) -> None:
+        await confirmed_hours_ago(synced, hours)
+        synced._permissions_stale = left_over
+        seen: list[bool] = []
+        original = synced._check_and_fetch_updated_record
+
+        async def spy(*args: object, **kwargs: object) -> object:
+            seen.append(synced._permissions_stale)
+            return await original(*args, **kwargs)
+
+        monkeypatch.setattr(synced, "_check_and_fetch_updated_record", spy)
+
+        await synced.reindex_records([db.records["i1"]])
+
+        assert seen == [stale]
+

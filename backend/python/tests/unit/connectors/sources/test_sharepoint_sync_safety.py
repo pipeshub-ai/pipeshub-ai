@@ -53,6 +53,7 @@ from app.models.entities import AppUser
 from app.models.permission import PermissionType
 from app.services.notification.types import NotificationOutcome, NotificationSeverity
 from app.utils.error_class import classify_error, level_for
+from tests.support.log_capture import assert_not_logged_mock
 
 
 class _Refused(Exception):
@@ -534,12 +535,15 @@ class TestMissingGraphPermission:
         connector.created_by = "admin"
 
         await connector._report_missing_graph_permission()
-        assert await connector.drive_delta_sync_point.read_sync_point(GRAPH_PERMISSION_SYNC_POINT_KEY) == {}
+        # Kept as not told, so the next run tells it, and a later grant still reads as a change.
+        assert await connector.drive_delta_sync_point.read_sync_point(GRAPH_PERMISSION_SYNC_POINT_KEY) == {
+            "missing": True, "told": False}
         await connector._report_missing_graph_permission()
         await connector._report_missing_graph_permission()
 
         assert publish.await_count == 2  # sent by the second run, then told once
-        assert await connector.drive_delta_sync_point.read_sync_point(GRAPH_PERMISSION_SYNC_POINT_KEY) == {"missing": True}
+        assert await connector.drive_delta_sync_point.read_sync_point(GRAPH_PERMISSION_SYNC_POINT_KEY) == {
+            "missing": True, "told": True}
 
     async def test_a_store_failure_behind_an_untrusted_user_listing_is_ours(self) -> None:
         connector = _permission_connector(NOT_GRANTED)
@@ -675,6 +679,36 @@ class TestPermissionRescan:
         assert await connector._full_read_due(graph_missing=False) is True
         await connector._record_permissions_confirmed(1, full_read=True)
         assert await connector._full_read_due(graph_missing=False) is False
+
+    async def test_a_grant_after_a_notice_that_was_not_sent_still_reads_everything_once(self) -> None:
+        """The missing-permission notice failed, so nothing told was saved; the permission is granted after that."""
+        connector = self._connector(10)
+        connector.credential = _credential(NOT_GRANTED)
+        connector.logger = MagicMock()
+        connector.created_by = "admin"
+        connector.notify_and_wait = AsyncMock(return_value=NotificationOutcome.FAILED)
+        assert await connector._report_missing_graph_permission() is True
+        connector.notify_and_wait = AsyncMock(return_value=NotificationOutcome.SENT)
+        assert await connector._report_missing_graph_permission() is True
+        connector.notify_and_wait.assert_awaited_once()  # told again, as it was not sent before
+
+        connector.credential = _credential(GRANTED)
+        assert await connector._report_missing_graph_permission() is False
+
+        assert await connector._full_read_due(graph_missing=False) is True
+
+    async def test_a_grant_right_after_a_notice_that_was_not_sent_reads_everything_once(self) -> None:
+        connector = self._connector(10)
+        connector.credential = _credential(NOT_GRANTED)
+        connector.logger = MagicMock()
+        connector.created_by = "admin"
+        connector.notify_and_wait = AsyncMock(return_value=NotificationOutcome.FAILED)
+        assert await connector._report_missing_graph_permission() is True
+
+        connector.credential = _credential(GRANTED)
+        assert await connector._report_missing_graph_permission() is False
+
+        assert await connector._full_read_due(graph_missing=False) is True
 
     async def test_a_permission_granted_all_along_reads_nothing_again(self) -> None:
         connector = self._connector(10)
@@ -865,6 +899,16 @@ class TestSitesSelected:
         assert connector._withdrawn_site_ids == set()
         assert not connector._health.complete
         assert connector._discovery_complete is False
+
+    async def test_a_chosen_site_read_that_failed_on_our_side_gives_the_run_our_class(self) -> None:
+        """A failure of ours behind the read is not recorded as a SharePoint outage."""
+        connector = _selected_sites_connector({_SITE_A: _site(_SITE_A, "pilot"), _SITE_B: RuntimeError("bug")},
+                                              _SITE_A, _SITE_B)
+
+        await connector._get_all_sites()
+
+        assert connector._health.error_class == "internal"
+        assert_not_logged_mock(connector.logger, "bug")
 
     async def test_the_connection_test_reads_the_chosen_site_and_its_permissions(self) -> None:
         site = _site(_SITE_A, "pilot")
