@@ -235,44 +235,44 @@ async def test_a_run_whose_flag_was_not_saved_moves_and_sends_nothing_twice() ->
 
 
 async def test_a_flag_of_an_older_registry_runs_it_again() -> None:
-    graph = FakeGraph([DRIVE], [_file("r1", "plan.docm", ext="docm")])
-    # Version 3: types became indexable after it, so every refused record is looked at again.
-    config = FakeConfig({FLAG_KEY: {"version": 3, "skipped_disabled": []}})
+    graph = FakeGraph([DRIVE], [_file("r1", "plan.docm", ext="docm"), _file("r2", "deck.pptm", ext="pptm")])
+    # Version 1: docm became indexable at 2, so its refused records are looked at again.
+    config = FakeConfig({FLAG_KEY: {"version": 1, "skipped_disabled": []}})
 
     _, config, kafka = await _run(graph, config=config)
 
-    assert kafka.ids() == ["r1"] and config.values[FLAG_KEY]["version"] == file_types.REGISTRY_VERSION
+    assert "r1" in kafka.ids() and config.values[FLAG_KEY]["version"] == file_types.REGISTRY_VERSION
 
 
-@pytest.fixture
-def _before_raster_images(monkeypatch: pytest.MonkeyPatch) -> None:
-    """The registry as an install at version 4 or 5 saw it until version 7 made gif, bmp and tiff indexable: the re-queue
-    from 4 or 5 was scoped to the extensions added since, which is what these tests pin."""
-    from dataclasses import replace
+async def test_a_flag_after_a_type_was_added_looks_only_at_the_types_added_since() -> None:
+    """From version 3 only pptm (routed at 4) and the raster types changed: a refused docm (read since 2) stays as it is."""
+    graph = FakeGraph([DRIVE], [_file("r1", "plan.docm", ext="docm"), _file("r2", "scan.bmp", ext="bmp")])
+    config = FakeConfig({FLAG_KEY: {"version": 3, "skipped_disabled": []}})
 
-    monkeypatch.setattr(file_types, "FILE_TYPES", tuple(
-        replace(ft, since=1, route_since=1) if max(ft.since, ft.route_since) == 7 else ft for ft in file_types.FILE_TYPES
-    ))
+    _, _, kafka = await _run(graph, config=config)
+
+    assert kafka.ids() == ["r2"] and graph.status("r1") == FTNS
 
 
 async def test_a_raster_image_refused_at_registry_version_6_is_requeued_once() -> None:
-    """Version 7 made gif, bmp and tiff indexable: every refused record the gate now takes is taken back, by its
-    extension or by its mime alone."""
+    """Version 7 made gif, bmp and tiff indexable: a refused record the gate now reads as one of them is taken back, by
+    its extension or by its mime alone. A refused record of a type that was already read stays as it is."""
     graph = FakeGraph([DRIVE], [
         _file("r1", "scan.tif", ext="tif"), _file("r2", "fax", ext=None, mime="image/tiff"),
         _file("r3", "logo.gif", ext="gif"), _file("r4", "x.zzqx", ext="zzqx"),
+        _file("r5", "plan.docm", ext="docm"), _file("r6", "scan.zzqx", ext="zzqx", mime="image/tiff"),
     ])
     config = FakeConfig({FLAG_KEY: {"version": 6, "skipped_disabled": []}})
 
     _, config, kafka = await _run(graph, config=config)
-    assert sorted(kafka.ids()) == ["r1", "r2", "r3"] and graph.status("r4") == FTNS
+    assert sorted(kafka.ids()) == ["r1", "r2", "r3", "r6"]
+    assert graph.status("r4") == FTNS and graph.status("r5") == FTNS
     assert config.values[FLAG_KEY]["version"] == file_types.REGISTRY_VERSION == 7
 
     _, _, again = await _run(graph, config=config)
     assert again.events == []
 
 
-@pytest.mark.usefixtures("_before_raster_images")
 async def test_a_signed_envelope_refused_at_registry_version_5_is_requeued_once() -> None:
     """A .p7m is judged as the file it holds from version 6: the ones that hold a readable file are taken back."""
     graph = FakeGraph([DRIVE], [
@@ -289,7 +289,6 @@ async def test_a_signed_envelope_refused_at_registry_version_5_is_requeued_once(
     assert again.events == []
 
 
-@pytest.mark.usefixtures("_before_raster_images")
 async def test_a_markdown_file_refused_at_registry_version_4_is_requeued_once() -> None:
     """`.markdown` became readable after version 4: an install already at 4 must still take its refused records back."""
     graph = FakeGraph([DRIVE], [
@@ -306,7 +305,6 @@ async def test_a_markdown_file_refused_at_registry_version_4_is_requeued_once() 
     assert again.events == []
 
 
-@pytest.mark.usefixtures("_before_raster_images")
 async def test_source_types_are_taken_back_at_version_4_by_the_extension_the_gate_judges() -> None:
     """The scope reads the gate's judged extension: a name stands in for an extension the event calls "unknown", but not for an
     empty one, which the handler refuses again (so it is not re-sent)."""

@@ -18,7 +18,7 @@ import sys
 from dataclasses import dataclass, replace
 from enum import StrEnum
 from pathlib import Path
-from typing import TYPE_CHECKING, Final, Literal
+from typing import TYPE_CHECKING, Final, Literal, NamedTuple
 
 if TYPE_CHECKING:
     from collections.abc import Iterable, Iterator
@@ -318,14 +318,24 @@ _EXT_HINT_OVERRIDES: dict[str, str] = {
 }
 
 
-def requeue_extensions_since(version: int) -> frozenset[str] | None:
-    """The extensions a re-queue from registry *version* must look at, or None when it must look at every refused record.
+class RequeueScope(NamedTuple):
+    """What a re-queue from an older registry version looks at: the records the gate judges by an extension an existing
+    type gained since, and the records it reads as a type made indexable or routed since (by extension or by mime). A
+    refused record of any other type is as it was, and stays so."""
 
-    When no type became indexable or routed after *version*, the only news is an extension an existing type gained
-    (``EXTENSION_ADDED_IN``): a refused record of any other extension is as it was, and stays so."""
-    if any(max(ft.since, ft.route_since) > version for ft in FILE_TYPES):
-        return None
-    return frozenset(ext for ext, added in EXTENSION_ADDED_IN.items() if added > version)
+    extensions: frozenset[str]
+    type_keys: frozenset[str]
+
+    def covers(self, judged_extension: object, type_key: str | None) -> bool:
+        return str(judged_extension or "").lstrip(".").lower() in self.extensions or type_key in self.type_keys
+
+
+def requeue_scope_since(version: int) -> RequeueScope:
+    """The ``RequeueScope`` of a re-queue from registry *version*."""
+    return RequeueScope(
+        extensions=frozenset(ext for ext, added in EXTENSION_ADDED_IN.items() if added > version),
+        type_keys=frozenset(ft.key for ft in FILE_TYPES if max(ft.since, ft.route_since) > version),
+    )
 
 
 def _offer(**kw: object) -> FileType:

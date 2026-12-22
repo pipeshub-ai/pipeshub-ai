@@ -211,12 +211,12 @@ def test_the_import_time_checks_catch_a_type_offered_to_repositories_that_is_not
 
 
 def _requeue_scope(version: int) -> set[str]:
-    """The extensions a re-queue from *version* takes back: those of a type made indexable or routed since (the re-queue
-    then looks at every refused record) and those ``EXTENSION_ADDED_IN`` names since."""
-    scope = file_types.requeue_extensions_since(version)
-    newer = {e for ft in _TYPES if max(ft.since, ft.route_since) > version for e in ft.extensions}
-    assert (scope is None) == bool(newer)
-    return newer | {ext for ext, added in file_types.EXTENSION_ADDED_IN.items() if added > version}
+    """The extensions a re-queue from *version* takes back: those of a type made indexable or routed since and those
+    ``EXTENSION_ADDED_IN`` names since."""
+    scope = file_types.requeue_scope_since(version)
+    newer = {e for ft in _TYPES if ft.key in scope.type_keys for e in ft.extensions}
+    assert scope.type_keys == {ft.key for ft in _TYPES if max(ft.since, ft.route_since) > version}
+    return newer | set(scope.extensions)
 
 
 def test_every_extension_the_gate_now_accepts_that_the_first_gate_refused_and_this_version_added_is_in_the_requeue_scope() -> None:
