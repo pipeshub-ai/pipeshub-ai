@@ -130,6 +130,11 @@ class TestReadMachineSize:
         assert machine == MachineSize(OWN_MEM, float(os.cpu_count()), None, "proc_fallback")
         assert info is None
 
+    async def test_an_explicit_pid_limit_counts_without_docker_access(self, monkeypatch: pytest.MonkeyPatch) -> None:
+        monkeypatch.setattr(capacity_module, "_docker_info", _no_docker)
+        machine, _ = await read_machine_size("compose", CapacitySettings(host_pid_limit=2048), docker_access=False)
+        assert machine == MachineSize(OWN_MEM, float(os.cpu_count()), 2048, "proc_fallback")
+
     async def test_host_env_wins_without_docker_access(self, monkeypatch: pytest.MonkeyPatch) -> None:
         monkeypatch.setattr(capacity_module, "_docker_info", _no_docker)
         machine, _ = await read_machine_size(

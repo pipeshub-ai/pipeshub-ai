@@ -454,11 +454,12 @@ def _refused(exc: BaseException) -> bool:
     return getattr(exc, "status_code", None) == 403
 
 
-async def _own_view() -> MachineSize:
+async def _own_view(pid_limit: int | None) -> MachineSize:
     """The machine as this container sees it, for when the daemon cannot be
-    asked. No process term: nothing shows the daemon shares this kernel."""
+    asked. Its process term is the configured *pid_limit* only, never read
+    here: nothing shows the daemon shares this kernel."""
     own = await asyncio.to_thread(read_own_mem_total)
-    return MachineSize(own, float(os.cpu_count() or 0) or None, None, "proc_fallback")
+    return MachineSize(own, float(os.cpu_count() or 0) or None, pid_limit, "proc_fallback")
 
 
 async def read_machine_size(
@@ -487,7 +488,7 @@ async def read_machine_size(
         )
         return machine, None
     if not docker_access:
-        return await _own_view(), None
+        return await _own_view(settings.host_pid_limit), None
     try:
         raw = await (docker_info or _docker_info)()
     except Exception as exc:
@@ -498,7 +499,7 @@ async def read_machine_size(
             "sandbox capacity: /info refused by the docker proxy (an older proxy image?); "
             "sizing from this container's view",
         )
-        return await _own_view(), None
+        return await _own_view(settings.host_pid_limit), None
     info = DockerInfo.from_api(raw if isinstance(raw, dict) else {})
     same = fingerprint_same_machine(info, await asyncio.to_thread(read_own_mem_total))
     pid_limit = settings.host_pid_limit
