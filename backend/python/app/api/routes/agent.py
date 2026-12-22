@@ -106,7 +106,10 @@ from app.api.routes.chatbot import (
 )
 from app.api.routes.control_plane_directory import directory_events, owner_team_from
 from app.config.ai_models.display import model_display_name
-from app.config.configuration_service import ConfigurationService
+from app.config.configuration_service import (
+    ConfigStoreUnavailable,
+    ConfigurationService,
+)
 from app.config.constants.ai_models import (
     validate_reasoning_effort,
 )
@@ -214,6 +217,7 @@ from app.utils.attachment_utils import (
     resolve_attachments,  # noqa: F401 - re-exported, see above
 )
 from app.utils.email_domain import domain_from_email
+from app.utils.encryption.encryption_service import SecretUnavailable
 from app.utils.llm import LLM_MISSING_FOR_CHAT, LLMNotConfiguredError
 from app.utils.logging_fields import log_event
 from app.utils.stage_timer import StageTimer
@@ -1260,6 +1264,8 @@ async def _enrich_agent_models(agent: dict[str, Any], config_service: Configurat
                 })
 
         agent["models"] = enriched_models
+    except SecretUnavailable:
+        raise
     except Exception as e:
         error_class.log_failure(logger, "agent.route.failed", e, op="enrich_models", include_error_text=False)
 # The base implementations, under names nothing rebinds. An edition may replace
@@ -2860,6 +2866,28 @@ async def get_agent_names_internal(
     return answer
 
 
+async def _shared_with(graph_provider: IGraphDBProvider, agent_id: str, logger: Logger) -> dict[str, list[str]]:
+    """The users (by user id) and teams an agent is shared with, read before it is deleted so Node can tell them.
+    A failed read tells no one and does not stop the delete."""
+    from app.agents.agent_purge import _source
+
+    try:
+        edges = await graph_provider.get_edges_to_node(
+            f"{CollectionNames.AGENT_INSTANCES.value}/{agent_id}", CollectionNames.PERMISSION.value, raise_on_error=True,
+        )
+        grantees = [_source(edge) for edge in edges or []]
+        users = []
+        for coll, key in grantees:
+            if coll == CollectionNames.USERS.value:
+                user = await graph_provider.get_document(key, CollectionNames.USERS.value)
+                if isinstance(user, dict) and user.get("userId"):
+                    users.append(user["userId"])
+    except Exception as e:
+        error_class.log_failure(logger, "agent.route.failed", e, op="delete_audience", include_error_text=False)
+        return {}
+    return {"notifyUsers": users, "notifyTeams": [key for coll, key in grantees if coll == CollectionNames.TEAMS.value]}
+
+
 @router.delete("/{agent_id}", dependencies=[_AGENT_ID_LOG, Depends(require_scopes(OAuthScopes.AGENT_WRITE))])
 async def delete_agent(request: Request, agent_id: str) -> JSONResponse:
     """Soft-delete an agent (tombstone) using a transaction to ensure atomicity."""
@@ -2884,6 +2912,7 @@ async def delete_agent(request: Request, agent_id: str) -> JSONResponse:
             raise AgentNotFoundError(agent_id)
 
         agent.update(perm)
+        audience = await _shared_with(services["graph_provider"], agent_id, services["logger"])
 
         # Begin transaction for atomic deletion
         txn_id = await services["graph_provider"].begin_transaction(
@@ -2930,6 +2959,8 @@ async def delete_agent(request: Request, agent_id: str) -> JSONResponse:
             content={
                 "status": "success",
                 "message": "Agent deleted successfully",
+                **audience,
+                "name": agent.get("name"),
                 "deleted": {
                     "agents": 1,
                     "toolsets": 0,
@@ -3006,7 +3037,7 @@ async def get_agent_readiness(request: Request, agent_id: str) -> AgentReadiness
 
             # As in the run: a server this person wasn't given is left out, never reported or waited on.
             unusable_mcp_server_ids = await unusable_agent_mcp_server_ids(
-                mcp_servers, config_service, org_key, user_context["userId"],
+                mcp_servers, config_service, org_key, user_context["userId"], agent=agent,
             )
             mcp_servers = [s for s in mcp_servers if s.get("instanceId") not in unusable_mcp_server_ids]
         return await compute_agent_readiness(
@@ -3112,6 +3143,8 @@ async def _resolve_toolset_configs(
             etcd_path = get_toolset_config_path(lookup_key, credential_lookup_id)
             config = await config_service.get_config(etcd_path)
             return toolset, config
+        except SecretUnavailable:
+            raise
         except Exception as exc:
             logger.warning(f"Failed to load config for toolset '{toolset_name}' (lookup_key='{lookup_key}'): {exc}")
             return toolset, None
@@ -3940,6 +3973,7 @@ async def chat_stream(request: Request, agent_id: str) -> StreamingResponse:
                     # The chat's files it picked: with every member's, the only ones a turn others read is told of.
                     "pickedFileIds": picked_file_ids(chat_query.filters),
                     "skills": [s["name"] for s in agent.get("skills", []) if isinstance(s, dict) and s.get("name")] or None,
+                    "agentOwnerKey": agent.get("createdBy"),
                     "connector_configs": connector_configs,
                     "toolsetConfigs": toolset_configs,
                     # Attached tools left out of this run (no credentials): the prompt names them.
@@ -4019,6 +4053,8 @@ async def chat_stream(request: Request, agent_id: str) -> StreamingResponse:
                 async with aclosing(generator):
                     async for _evt in generator:
                         yield _evt
+            except SecretUnavailable:
+                raise
             except Exception as exc:
                 error_code, user_message = classify_exception(exc)
                 log_turn_end(
@@ -4166,6 +4202,8 @@ async def get_assistant_agent(
                 registry=toolset_registry,
                 include_withdrawn=include_withdrawn_toolsets,
             )
+        except (SecretUnavailable, ConfigStoreUnavailable):
+            raise  # an unreadable or unreachable store must fail the turn, not run it without tools
         except Exception as e:
             logger.error(f"Error fetching authenticated toolsets: {e}", exc_info=True)
             authenticated_toolsets_list = []
@@ -4188,8 +4226,8 @@ async def get_assistant_agent(
                 instances=mcp_instances,
                 resolved=mcp_prefetch,
             )
-        except MCPInstancesUnavailable:
-            # The org's servers are unknown, not absent: the run says so instead of losing their tools (FB-3).
+        except (SecretUnavailable, ConfigStoreUnavailable, MCPInstancesUnavailable):
+            # An unreadable or unreachable store fails the turn: the org's servers are unknown, not absent (FB-3).
             raise
         except Exception as e:
             logger.error(f"Error fetching authenticated MCP servers: {e}", exc_info=True)

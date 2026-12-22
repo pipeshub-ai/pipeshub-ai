@@ -26,6 +26,7 @@ import { normalizeKbId } from './utils/resolve-root-kb-id';
 import { quietRejectedCursor } from './utils/cursor-recovery';
 import { ConnectorsApi } from '../workspace/connectors/api';
 import type { ReindexStage } from '../workspace/connectors/types';
+import { recordStep } from '@/app/(main)/components/getting-started/store';
 
 const BASE_URL = '/api/v1/knowledgeBase';
 
@@ -538,6 +539,7 @@ export const KnowledgeBaseApi = {
     }, {
       suppressErrorToast: true,
     });
+    recordStep('collection');
     return data;
   },
 

@@ -5,6 +5,7 @@ import { Box, Flex, Text } from '@radix-ui/themes';
 import { useTranslation } from 'react-i18next';
 import { ChatApi } from '../../api';
 import { approvalSendKey } from '../../approvals';
+import { recordStep } from '@/app/(main)/components/getting-started/store';
 import { cardSendRunning, sendCard } from '../../card-send';
 import { CardSendNotice } from './card-send-notice';
 import { runStillActive, withRunEnded } from '../../durable-run-ui';
@@ -162,6 +163,7 @@ export function ChildRunPanel({ session, runId, liveParts = [], ended, readTimel
       { again: () => void decide(interactionId, decision) },
     );
     if ('cancelled' in outcome) return;
+    if ('sent' in outcome && decision === 'approved') recordStep('approveAction');
     setDecisions((all) => ({
       ...all,
       [interactionId]:
