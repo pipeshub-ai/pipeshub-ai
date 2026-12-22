@@ -814,6 +814,15 @@ class TestFreshnessBound:
         confirmed = None if minutes_ago is None else now - minutes_ago * _MINUTE_MS
         assert permissions_stale(confirmed_at_ms=confirmed, now_ms=now) is stale
 
+    @pytest.mark.parametrize("ahead_ms", [1, _MINUTE_MS, 10 * 60 * _MINUTE_MS])
+    def test_a_confirmation_in_the_future_is_stale_and_due(self, ahead_ms: int, monkeypatch: pytest.MonkeyPatch) -> None:
+        """A stamp written by a clock running fast, or read after the clock was set back, proves nothing."""
+        monkeypatch.delenv(PERMISSION_RESCAN_HOURS_ENV, raising=False)
+        now = 1_800_000_000_000
+        assert permissions_stale(confirmed_at_ms=now + ahead_ms, now_ms=now) is True
+        assert permission_rescan_due(graph_missing=True, last_rescan_at_ms=now + ahead_ms, now_ms=now) is True
+        assert permissions_stale(confirmed_at_ms=now, now_ms=now) is False
+
 
 class TestSitesSelected:
     """An app granted full control on chosen sites only (Sites.Selected): it reads those sites and nothing else."""

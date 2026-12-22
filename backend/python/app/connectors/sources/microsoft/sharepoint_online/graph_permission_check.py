@@ -55,11 +55,11 @@ def permission_rescan_due(*, graph_missing: bool | None, last_rescan_at_ms: int 
 
     Only a granted permission (False) lets delta be trusted; one that is missing or could not be told (None) is
     read in full once the interval since the start of the last run that confirmed every item's permissions has
-    passed, or when there never was one.
+    passed, or when there never was one. A time in the future proves nothing (a clock running fast, or set back).
     """
     if graph_missing is False:
         return False
-    if last_rescan_at_ms is None:
+    if last_rescan_at_ms is None or last_rescan_at_ms > now_ms:
         return True
     return now_ms - last_rescan_at_ms >= permission_rescan_hours() * _MS_PER_HOUR
 
@@ -67,8 +67,9 @@ def permission_rescan_due(*, graph_missing: bool | None, last_rescan_at_ms: int 
 def permissions_stale(*, confirmed_at_ms: int | None, now_ms: int) -> bool:
     """Whether the stored access is past its freshness bound: no run that confirmed every item's permissions started
     within FRESHNESS_BOUND_INTERVALS re-scan intervals. Then what a run cannot read loses its access in PipesHub until
-    it is read again; inside the bound a throttled or failing read keeps what was stored. Never confirmed is stale."""
-    if confirmed_at_ms is None:
+    it is read again; inside the bound a throttled or failing read keeps what was stored. Never confirmed is stale, and
+    so is a confirmation in the future: written by a clock running fast, or read after the clock was set back."""
+    if confirmed_at_ms is None or confirmed_at_ms > now_ms:
         return True
     return now_ms - confirmed_at_ms >= FRESHNESS_BOUND_INTERVALS * permission_rescan_hours() * _MS_PER_HOUR
 
