@@ -7178,7 +7178,7 @@
     "systemPromptLabel": "Systemprompt",
     "startMessageLabel": "Startnachricht",
     "modelSection": "Modell",
-    "toolsetsSection": "Toolsets",
+    "toolsetsSection": "Aktionen",
     "mcpServersSection": "MCP-Server",
     "skillsSection": "Skills",
     "noSkillsAvailable": "Keine Skills verfügbar",
@@ -11881,6 +11881,15 @@
     "copy": "Kopieren",
     "copied": "Kopiert",
     "otherInstalls": "Anders installiert, etwa mit Helm? Folgen Sie den Upgrade-Schritten in den Versionshinweisen.",
-    "dismiss": "Schließen"
+    "dismiss": "Schließen",
+    "upgradeNow": "Jetzt aktualisieren",
+    "confirmUpgrade": "PipesHub startet während des Upgrades neu und ist einige Minuten nicht erreichbar.",
+    "confirm": "Auf {{latest}} aktualisieren",
+    "cancel": "Abbrechen",
+    "requested": "Upgrade auf {{latest}} angefordert. Warten auf den Upgrade-Helfer auf dem Server…",
+    "upgrading": "Upgrade auf {{latest}} läuft. PipesHub startet in wenigen Minuten neu, und diese Seite verbindet sich von selbst wieder.",
+    "upgradeFailed": "Das Upgrade auf {{latest}} ist fehlgeschlagen, und nichts wurde zurückgesetzt. Lesen Sie .pipeshub-upgrade.log im Installationsordner, bevor Sie zurückkehren: Dort stehen die zuvor laufende Version und der Fehler.",
+    "upgradeRefused": "Der Upgrade-Helfer auf dem Server hat das Upgrade auf {{latest}} abgelehnt.",
+    "requestFailed": "Das Upgrade konnte nicht angefordert werden. Versuchen Sie es erneut, oder führen Sie stattdessen den Upgrade-Befehl aus."
   }
 }

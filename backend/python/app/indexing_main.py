@@ -210,7 +210,6 @@ from app.utils.logger import install_log_redaction
 from app.utils.loop_lag_monitor import LoopLagMonitor, loop_lag_monitor_from_env
 from app.utils.loop_share import LoopShare
 from app.utils.process_hardening import mark_process_non_dumpable
-from app.utils.request_context import set_service_suffix
 from app.utils.spool import spool_status
 from app.utils.time_conversion import get_epoch_timestamp_in_ms
 from app.utils.user_errors import (
@@ -4653,8 +4652,6 @@ async def lifespan(app: FastAPI) -> AsyncGenerator[None, None]:
     except Exception as e:
         logger.error(f"❌ Error shutting down PDF rasterization pool: {e}")
 
-
-set_service_suffix("-is")
 
 app = FastAPI(
     lifespan=lifespan,
