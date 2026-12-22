@@ -1486,7 +1486,7 @@ async def handle_model_change(
                 logger.info("The org's vector space accepts the embedding: allowed")
                 return
         else:
-            logger.error(
+            logger.warning(
                 "Rejected embedding change: the org's vector space is pinned to the previous model and there is no space flip yet."
             )
             raise HTTPException(
@@ -1506,7 +1506,7 @@ async def handle_model_change(
             )
 
     if points_count > 0:
-        logger.error(
+        logger.warning(
             f"Rejected embedding change: the managed collection(s) contain "
             f"{points_count} point(s) indexed with the previous model."
         )

@@ -53,6 +53,7 @@ from typing import (
     runtime_checkable,
 )
 
+from app import platform_events
 from app.config.constants.arangodb import CollectionNames
 from app.core.org_context import (
     MissingOrgContext,
@@ -60,7 +61,6 @@ from app.core.org_context import (
     current_org_id,
 )
 from app.services.graph_db.common.utils import ROOT_SCOPED_CONNECTOR_TYPES
-from app.services.permissions.metrics import SCOPE_REFUSED, SCOPE_STAMP_FAILED
 from app.services.permissions.mode import scope_fields_enabled
 from app.services.permissions.projector import ScopeProjector
 from app.services.permissions.scope_fields import ScopeFields
@@ -487,12 +487,13 @@ class VirtualRecordState:
     record_group_ids: list[str]
     records: list[Any]
     #: False when the graph did not return a document for every record key it
-    #: reported for this VRID. Both providers' ``get_document`` swallow every
-    #: exception and return ``None``, so a dropped connection is otherwise
-    #: indistinguishable from "this record does not exist" — and a shorter
-    #: ``records`` list makes a collection look abandoned when it is not.
-    #: Destructive callers must refuse to act on an incomplete read.
+    #: reported for this VRID: the read failed (see ``read_error``) or the record
+    #: was deleted meanwhile. A shorter ``records`` list makes a collection look
+    #: abandoned when it is not, so destructive callers must refuse to act on it.
     complete: bool = True
+    #: The first record read that failed, when one did; None when every missing
+    #: document is a record that is gone. A sync raises it so its caller retries.
+    read_error: Exception | None = None
     #: Root of each record's group chain; empty for connectors that don't set it.
     root_record_group_ids: list[str] = field(default_factory=list)
     #: False when a root had to be derived from the graph and that walk failed.
@@ -570,6 +571,7 @@ async def resolve_virtual_record_state(
     seen_roots: set[str] = set()
     root_cache: dict[str, Optional[str]] = {}
     roots_resolved = True
+    read_errors: list[Exception] = []
 
     record_keys: list[str] = []
     docs: list[Any] = []
@@ -594,11 +596,16 @@ async def resolve_virtual_record_state(
         # everything else — and the backfill repeats it for every VRID.
         semaphore = asyncio.Semaphore(MEMBERSHIP_RESOLVE_CONCURRENCY)
 
-        async def _get_document(key: str):
+        async def _get_document(key: str) -> dict[str, Any] | None:
             async with semaphore:
-                return await graph_provider.get_document(
-                    key, CollectionNames.RECORDS.value
-                )
+                try:
+                    return await graph_provider.get_document(
+                        key, CollectionNames.RECORDS.value, raise_on_error=True
+                    )
+                except Exception as exc:
+                    # Kept, not raised: the state is incomplete either way, and each caller decides what a failed read means to it.
+                    read_errors.append(exc)
+                    return None
 
         async def _get_edges(key: str):
             async with semaphore:
@@ -655,6 +662,7 @@ async def resolve_virtual_record_state(
         # record deleted mid-flight. Neither is safe to read as "no record
         # here" on a destructive path, so both count as incomplete.
         complete=len(resolved) == len(record_keys),
+        read_error=read_errors[0] if read_errors else None,
     )
 
 
@@ -682,13 +690,13 @@ async def scope_fields_for_state(
         projector = projector or ScopeProjector(graph_provider.permission_stamp_graph())
         fields, outcomes = await projector.project_virtual_record(org_id, records)
     except Exception as exc:
-        SCOPE_STAMP_FAILED.inc("membership")
+        platform_events.emit("permission.scope_fields.failed", stage="membership")
         if logger is not None:
             logger.warning("Scope fields not computed (the point stays on the legacy filter): %s", type(exc).__name__)
         return STALE_SCOPE
     for p in outcomes:
         if p.refused:
-            SCOPE_REFUSED.inc(p.reason.split(":", 1)[-1].strip()[:60])
+            platform_events.emit("permission.scope_fields.refused", reason=p.reason.split(":", 1)[-1].strip()[:60])
     return fields
 
 
@@ -697,7 +705,7 @@ def scope_org_id() -> str | None:
     try:
         return current_org_id()
     except (MissingOrgContext, SystemContextNotAllowed):
-        SCOPE_STAMP_FAILED.inc("no_org")
+        platform_events.emit("permission.scope_fields.failed", stage="no_org")
         return None
 
 
@@ -765,7 +773,7 @@ async def mark_scope_stale(vector_db, locator: CollectionLocator, virtual_record
     try:
         await write_scope_fields(vector_db, await locator.all_collections(fresh=True), [virtual_record_id], STALE_SCOPE, scope_org_id())
     except Exception as exc:
-        SCOPE_STAMP_FAILED.inc("marker")
+        platform_events.emit("permission.scope_fields.failed", stage="marker")
         if logger is not None:
             logger.error("could not mark the scope fields of %s stale: %s", virtual_record_id, type(exc).__name__)
 
@@ -1004,6 +1012,9 @@ async def _resolve_and_write_membership(
         if logger is not None:
             logger.warning("Skipping vector membership write for %s: not every record of it could be read", virtual_record_id)
         await mark_scope_stale(vector_db, locator, virtual_record_id, logger)
+        if state.read_error is not None:
+            # Returning would report a sync that never happened as done; raised, the event is delivered again.
+            raise state.read_error
         return None
 
     # Every record carries a connectorId, so an empty result means the graph

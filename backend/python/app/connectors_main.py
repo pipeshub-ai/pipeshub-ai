@@ -16,52 +16,36 @@ from fastapi import Depends, FastAPI, Request
 from fastapi.exceptions import RequestValidationError
 from fastapi.responses import JSONResponse
 
-import app.utils.runtime_threads  # noqa: E402 - must precede all ML library imports
-from app.api.middlewares.request_log import install_request_logging
-from app.api.middlewares.service_auth import install_service_auth
-from app.api.validation_errors import input_free_422
-from app.core.envelope import configure_from_config as configure_envelope
-from app.core.org_context import for_org, spawn_detached, system
-from app.core.org_jobs import for_each_org, of_org
-from app.edition_config import (
-    check_knowledge_hub_listing,
-    connector_router,
-    ensure_org_context,
-    entity_extension_router,
-    knowledge_hub_service_factory,
-    oauth_apps_router,
-    sharing_router,
-)
-from app.modules.demo_data.router import demo_data_router
-from app.utils import error_class
-from app.utils.gc_startup import freeze_startup_heap
-from app.utils.logger import install_log_redaction
-from app.utils.logging_fields import log_event
-from app.utils.loop_lag_monitor import loop_lag_monitor_from_env
-from app.utils.request_context import set_service_suffix
-
-set_service_suffix("-cs")
+import app.utils.runtime_threads  # must precede all ML library imports
+from app import platform_events
 from app.agents.mcp.registry import get_mcp_registry
 from app.agents.registry.toolset_registry import get_toolset_registry
-from app.api.middlewares.auth import require_scopes  # noqa: E402
-from app.api.routes.api_toolsets import router as api_toolsets_router  # noqa: E402 - after set_service_suffix, like its neighbours
+from app.api.middlewares.auth import require_scopes
+from app.api.middlewares.request_log import install_request_logging
+from app.api.middlewares.service_auth import install_service_auth
+from app.api.routes.api_toolsets import router as api_toolsets_router
 from app.api.routes.entity import router as entity_router
-from app.api.routes.local_repos import BodyLimit as LocalReposBodyLimit  # noqa: E402
-from app.api.routes.local_repos import router as local_repos_router  # noqa: E402
+from app.api.routes.local_repos import BodyLimit as LocalReposBodyLimit
+from app.api.routes.local_repos import router as local_repos_router
 from app.api.routes.mcp_servers import router as mcp_servers_router
 from app.api.routes.toolsets import router as toolsets_router
+from app.api.validation_errors import input_free_422
+from app.config.boot_keys import boot_guard
 from app.config.configuration_service import ConfigurationService
 from app.config.constants.arangodb import AccountType, AppStatus, CollectionNames
 from app.config.constants.service import OAuthScopes, config_node_constants
+from app.config.secret_unavailable_handler import (
+    install as install_secret_unavailable_handlers,
+)
 from app.connectors.api.artifacts_router import artifacts_router
-from app.connectors.api.permission_explain_router import permission_explain_router  # noqa: E402
-from app.connectors.api.user_access_router import user_access_router  # noqa: E402
+from app.connectors.api.permission_explain_router import permission_explain_router
+from app.connectors.api.user_access_router import user_access_router
 from app.connectors.core.base.connector.instance_lock import connector_init_lock
 from app.connectors.core.base.data_store.graph_data_store import GraphDataStore
 from app.connectors.core.base.token_service.startup_service import startup_service
 from app.connectors.core.constants import ConnectorStateKeys, SyncRunOutcome
 from app.connectors.core.factory.connector_factory import ConnectorFactory
-from app.connectors.core.sync.resume_claim import (  # noqa: E402 - after set_service_suffix(), like the imports around it
+from app.connectors.core.sync.resume_claim import (
     ERROR_AFTER_SECONDS,
     ERROR_EVERY_SECONDS,
     HB_CLOCK,
@@ -118,14 +102,32 @@ from app.connectors.core.sync.task_manager import (
     reindex_task_manager,
 )
 from app.connectors.core.thread_pool import get_shared_connector_thread_pool
+from app.connectors.services.records_snapshot import EVENT as RECORDS_SNAPSHOT_EVENT
+from app.connectors.services.records_snapshot import (
+    RecordsSnapshot,
+    interval_seconds,
+    run_records_snapshot,
+)
 from app.connectors.sources.localKB.api.kb_router import install_push_routes, kb_router
 from app.connectors.sources.localKB.api.knowledge_hub_router import (
     get_knowledge_hub_service,
     knowledge_hub_router,
 )
-from app.connectors.sources.web.crawl4ai_fetcher import close_shared_fetcher  # noqa: E402 - after set_service_suffix(), like the imports around it
+from app.connectors.sources.web.crawl4ai_fetcher import close_shared_fetcher
 from app.containers.connector import initialize_container
-from app.edition import check_runtime_settings  # noqa: E402 - after set_service_suffix, like its neighbours
+from app.core.envelope import configure_from_config as configure_envelope
+from app.core.org_context import for_org, spawn_detached, system
+from app.core.org_jobs import for_each_org, of_org
+from app.edition import check_runtime_settings
+from app.edition_config import (
+    check_knowledge_hub_listing,
+    connector_router,
+    ensure_org_context,
+    entity_extension_router,
+    knowledge_hub_service_factory,
+    oauth_apps_router,
+    sharing_router,
+)
 from app.edition_containers import ConnectorAppContainer
 from app.edition_services import (
     build_sync_dispatcher,
@@ -144,8 +146,10 @@ from app.edition_services import (
     stop_sync_reaper,
     sync_executor_enabled,
 )
-from app.modules.code_graph.edge_build_reconciler import reconcile_forever  # noqa: E402 - after set_service_suffix(), like the imports around it
-from app.services.graph_db.interface.graph_db_provider import IGraphDBProvider  # noqa: E402 - like the imports around it, after set_service_suffix()
+from app.modules.code_graph.edge_build_reconciler import reconcile_forever
+from app.modules.demo_data.router import demo_data_router
+from app.plugins import load_plugins
+from app.services.graph_db.interface.graph_db_provider import IGraphDBProvider
 from app.services.messaging.config import (
     ConsumerType,
     MessageBrokerType,
@@ -155,13 +159,15 @@ from app.services.messaging.config import (
 from app.services.messaging.kafka.utils.utils import KafkaUtils
 from app.services.messaging.messaging_factory import MessagingFactory
 from app.services.messaging.utils import MessagingUtils
-from app.telemetry.flag import telemetry_enabled  # noqa: E402 - like the imports around it, after set_service_suffix()
-from app.telemetry.modules.connector_metrics import set_connector_active
-from app.telemetry.setup import setup_telemetry
-from app.utils.pdf_stream_conversion import document_conversion_available  # noqa: E402 - after set_service_suffix(), like the imports around it
+from app.utils import error_class
+from app.utils.gc_startup import freeze_startup_heap
+from app.utils.logger import install_log_redaction
+from app.utils.logging_fields import log_event
+from app.utils.loop_lag_monitor import loop_lag_monitor_from_env
+from app.utils.pdf_stream_conversion import document_conversion_available
 from app.utils.process_hardening import mark_process_non_dumpable
 from app.utils.time_conversion import get_epoch_timestamp_in_ms
-from harness_core.logs import HarnessLog  # noqa: E402 - after set_service_suffix(), like the imports around it
+from harness_core.logs import HarnessLog
 
 # Stop at load on a store setting this edition does not run.
 check_runtime_settings()
@@ -1571,7 +1577,7 @@ async def refresh_connector_metrics(graph_provider, logger, interval_s: int = 60
             # A count of every org's Apps; PostgreSQL counts them org by org only under a system context.
             with system("connector_metrics"):
                 counts = await graph_provider.count_active_apps_by_type()
-            set_connector_active(counts)
+            platform_events.emit("connector.inventory.counted", active_by_type=counts)
         except asyncio.CancelledError:
             raise
         except Exception as e:
@@ -1642,14 +1648,21 @@ async def lifespan(app: FastAPI) -> AsyncGenerator[None, None]:
 
     await register_scope_generation(app_container.config_service(), logger)
 
-    try:
-        await telemetry.bind(app_container.config_service(), logger).start()
-    except Exception as e:
-        logger.warning(f"❌ Failed to start telemetry pusher: {e}")
+    await plugin_host.start(config_service=app_container.config_service(), logger=logger)
 
-    if telemetry_enabled():
+    # The count reads every org's Apps: only worth it while something listens for it.
+    if platform_events.has_listeners("connector.inventory.counted"):
         app.state.connector_metrics_task = spawn_detached(
             refresh_connector_metrics(graph_provider, logger, interval_s=60*5), name="connector_metrics_refresh"
+        )
+
+    # Counting records reads every connector of the orgs it covers: started only while something listens, and
+    # RECORDS_SNAPSHOT_INTERVAL_SECONDS=0 turns it off.
+    records_snapshot_interval = interval_seconds()
+    if records_snapshot_interval and platform_events.has_listeners(RECORDS_SNAPSHOT_EVENT):
+        app.state.records_snapshot_task = spawn_detached(
+            run_records_snapshot(RecordsSnapshot(graph_provider, logger), logger, records_snapshot_interval),
+            name="records_snapshot",
         )
 
     # Every connector's blocking vendor-SDK calls run here, each through a capped
@@ -1715,6 +1728,17 @@ async def lifespan(app: FastAPI) -> AsyncGenerator[None, None]:
             )
     except Exception as e:
         logger.error(f"❌ Connector OAuth app repair failed: {e}", exc_info=True)
+
+    # Before anything reads it: keys that released builds wrote as plaintext are encrypted once, in place (compare-and-set),
+    # and refused as plaintext from then on. A failure leaves the key untouched and the flag unset, so the next start retries.
+    try:
+        from app.config.legacy_plaintext import reencrypt_legacy_plaintext_keys
+
+        reencrypted = await reencrypt_legacy_plaintext_keys(app_container.config_service(), logger)
+        if reencrypted.get("reencrypted"):
+            logger.warning("Re-encrypted %s legacy plaintext configuration key(s)", reencrypted["reencrypted"])
+    except Exception as e:
+        logger.error(f"Legacy plaintext re-encryption failed; the key was left as it is: {e}", exc_info=True)
 
     # Before syncs resume: S3 and MinIO no longer read the created filter, so a saved one must move first.
     try:
@@ -2071,7 +2095,7 @@ async def lifespan(app: FastAPI) -> AsyncGenerator[None, None]:
     # The code-edge reconciler stops before the task managers drain, so its
     # sweep cannot start a build into the unwind.
     for task_name in (
-        "connector_metrics_task", "trash_purge_task", "storage_release_task", "link_reconcile_task",
+        "connector_metrics_task", "records_snapshot_task", "trash_purge_task", "storage_release_task", "link_reconcile_task",
         "late_write_sweep_task", "stored_content_heal_task", "code_edge_build_reconcile_task",
         "flat_storage_migration_task", "skill_resources_blob_migration_task",
         "stale_sync_repair_task", "licence_watch_task", "janitor_task",
@@ -2083,8 +2107,7 @@ async def lifespan(app: FastAPI) -> AsyncGenerator[None, None]:
                 await task
             except (asyncio.CancelledError, Exception):
                 pass
-    if telemetry.pusher is not None:
-        await telemetry.pusher.stop()
+    await plugin_host.stop()
     try:
         accessible_records_cache = getattr(app.state, "accessible_records_cache", None)
         if accessible_records_cache is not None:
@@ -2116,11 +2139,16 @@ _app_dependencies = [Depends(get_initialized_container)]
 if ensure_org_context is not None:
     _app_dependencies.append(Depends(ensure_org_context))
 
+def _boot_store(app: FastAPI) -> object | None:
+    container = getattr(app, "container", None)
+    return container.key_value_store() if container is not None else None
+
+
 app = FastAPI(
     title="Connectors Sync Service",
     description="Service for syncing content from connectors to GraphDB",
     version="1.0.0",
-    lifespan=lifespan,
+    lifespan=boot_guard("connectors", lifespan, _boot_store, logging.getLogger("connectors.boot")),
     dependencies=_app_dependencies,
     exception_handlers={RequestValidationError: input_free_422},
 )
@@ -2145,8 +2173,9 @@ authenticate_requests = install_service_auth(app, EXCLUDE_PATHS)
 
 # Trace context and the request line — outside auth, so both see every request.
 install_request_logging(app)
-# Telemetry: outermost metrics middleware; pusher started/stopped in lifespan.
-telemetry = setup_telemetry(app, service_name="connector_service")
+# Plug-ins (app.plugins_manifest) add their request middleware here; started and stopped in lifespan.
+plugin_host = load_plugins("connector_service")
+plugin_host.install(app)
 
 
 @app.get("/health")
@@ -2514,6 +2543,7 @@ app.include_router(demo_data_router)
 app.include_router(connector_router)
 app.add_middleware(LocalReposBodyLimit)
 app.include_router(local_repos_router)
+install_secret_unavailable_handlers(app)
 app.include_router(artifacts_router)
 app.include_router(permission_explain_router)
 app.include_router(user_access_router)

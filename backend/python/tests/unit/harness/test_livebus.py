@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import asyncio
 import json
 import os
 import uuid
@@ -33,11 +34,18 @@ VECTOR = (
 )
 
 
+# These tests are about what a publish writes. The product's 0.25 s publish timeout would fail them whenever the
+# worker stalls; ``test_l5_a_redis_that_never_answers_...`` covers that timeout.
+UNHURRIED_S = 20.0
+
+
 class TestRedisLiveBusContract(LiveBusContract):
     @pytest.fixture
     def bus(self) -> RedisLiveBus:
         return RedisLiveBus(
-            fakeredis.FakeAsyncRedis(decode_responses=True), maxlen=self.MAXLEN
+            fakeredis.FakeAsyncRedis(decode_responses=True),
+            maxlen=self.MAXLEN,
+            timeout_s=UNHURRIED_S,
         )
 
 
@@ -52,7 +60,9 @@ class TestRealRedisLiveBusContract(LiveBusContract):
 
         client = Redis.from_url(os.environ["REDIS_IT_URL"], decode_responses=True)
         namespace = f"it-{uuid.uuid4().hex[:8]}"
-        yield RedisLiveBus(client, key_namespace=namespace, maxlen=self.MAXLEN)
+        yield RedisLiveBus(
+            client, key_namespace=namespace, maxlen=self.MAXLEN, timeout_s=UNHURRIED_S
+        )
         async for key in client.scan_iter(f"{namespace}:*"):
             _ = await client.delete(key)
         await client.aclose()
@@ -86,7 +96,7 @@ def test_the_wire_shape_matches_the_shared_vector() -> None:
 
 async def test_every_publish_refreshes_the_ttl_and_uses_the_namespace() -> None:
     client = fakeredis.FakeAsyncRedis(decode_responses=True)
-    bus = RedisLiveBus(client, key_namespace="tenant-a", ttl_s=120)
+    bus = RedisLiveBus(client, key_namespace="tenant-a", ttl_s=120, timeout_s=UNHURRIED_S)
     await bus.publish(frame())
     assert await client.exists("tenant-a:harness:live:run-1") == 1
     assert 0 < await client.ttl("tenant-a:harness:live:run-1") <= 120
@@ -99,7 +109,7 @@ async def test_each_frame_wakes_the_run_readers_on_its_notify_channel() -> None:
     pubsub = client.pubsub()
     await pubsub.subscribe("tenant-a:harness:live-notify:run-1")
     assert (await pubsub.get_message(timeout=1))["type"] == "subscribe"
-    bus = RedisLiveBus(client, key_namespace="tenant-a")
+    bus = RedisLiveBus(client, key_namespace="tenant-a", timeout_s=UNHURRIED_S)
     await bus.publish(frame())
     message = await pubsub.get_message(ignore_subscribe_messages=True, timeout=1)
     assert message is not None
@@ -131,6 +141,21 @@ async def test_l5_redis_down_raises_once_then_backs_off_without_paying_a_timeout
     client = _DownClient()
     bus = RedisLiveBus(client, backoff_s=60)  # type: ignore[arg-type]
     with pytest.raises(ConnectionError):
+        await bus.publish(frame(n=1))
+    with pytest.raises(ConnectionError):
+        await bus.publish(frame(n=2))
+    assert client.pipelines == 1
+
+
+class _SilentClient(_DownClient):
+    async def execute(self) -> None:
+        await asyncio.Event().wait()
+
+
+async def test_l5_a_redis_that_never_answers_costs_one_publish_timeout_then_backs_off() -> None:
+    client = _SilentClient()
+    bus = RedisLiveBus(client, backoff_s=60)  # type: ignore[arg-type]
+    with pytest.raises(TimeoutError):
         await bus.publish(frame(n=1))
     with pytest.raises(ConnectionError):
         await bus.publish(frame(n=2))

@@ -16,13 +16,23 @@ import os
 import re
 from typing import TYPE_CHECKING, Any
 
-from app.agents.actions.knowledge_graph.ops.scope import ids_outside_scope
-from app.agents.actions.knowledge_graph.ops.turn_people import ids_by_turn_people
+from app.agents.actions.knowledge_graph.ops.scope import (
+    ids_by_turn_dates,
+    ids_by_turn_filters,
+    ids_outside_scope,
+    ids_refused_by_turn_filters,
+    turn_dates_of,
+)
+from app.agents.actions.knowledge_graph.ops.turn_people import (
+    ids_by_turn_people,
+    turn_people_clauses,
+)
 from app.exceptions.graph_db_exceptions import PermissionVerificationUnavailableError
 from app.modules.retrieval.selection_scope import (
     connection_sources_of,
     unavailable_message,
 )
+from app.utils.error_class import log_failure
 
 if TYPE_CHECKING:
     from app.agent_loop_lib.tools.base import ToolOutput
@@ -126,11 +136,33 @@ def resolve_block_cap(requested_max: int | None) -> int:
 # "try again shortly" is not buried among ids that will never resolve.
 _UNAVAILABLE_PHRASING = {
     "not_indexed_yet": "exists, but its content is not indexed yet",
-    "content_being_prepared": "exists, and its content is being prepared — ask again shortly",
+    "content_being_prepared": "exists, and its content is being prepared — read it again a little later",
     "storage_error": "could not be read right now (storage error) — retrying may work",
     "not_available": "not available",
     "publication_answer_only": "published for answers only — use what search returned, it cannot be opened in full",
+    "outside_filters": "outside the filters set on this conversation (its people or dates) — do not cite it",
 }
+
+# A record the user can read that only the people or dates set on the turn leave out.
+OUTSIDE_FILTERS = "outside_filters"
+OUTSIDE_FILTERS_NOTE = (
+    "These records are outside the filters set on this conversation (its people or dates), so they are not used "
+    "here. Do not cite them; answer from records inside the filters, or tell the user they fall outside them."
+)
+
+
+def is_unread_answer(data: object) -> bool:
+    """Whether a successful fetch's text is a typed answer that read nothing (``outside_filters``,
+    ``index_not_ready``): a result for the model, never document text."""
+    from app.utils.not_indexed import INDEX_NOT_READY
+
+    if not isinstance(data, str) or not data.startswith("{"):
+        return False
+    try:
+        body = json.loads(data)
+    except ValueError:
+        return False
+    return isinstance(body, dict) and body.get("status") in (OUTSIDE_FILTERS, INDEX_NOT_READY)
 
 
 def _unavailable_note(
@@ -160,7 +192,9 @@ def _unavailable_note(
             block = entry.get("context") or f"Record ID: {record_id}"
             if record_id_shortener is not None:
                 block = record_id_shortener.shorten_record_ids_in_text(block)
-            note = not_indexed_note(entry.get("status"), preparing=entry.get("preparing"), name=entry.get("name"))
+            note = not_indexed_note(
+                entry.get("status"), preparing=entry.get("preparing"), name=entry.get("name"), waited=entry.get("waited"),
+            )
             described.append(f"{block}\n{note}")
             continue
         # `shorten_if_known` never mints a label for an id the model has not
@@ -182,26 +216,32 @@ def _unavailable_note(
 def _index_not_ready(
     not_available: list[str],
     reasons: dict[str, str],
-    not_indexed: dict[str, dict[str, str]],
+    not_indexed: dict[str, dict[str, Any]],
     record_id_shortener: Any = None,  # noqa: ANN401
 ) -> dict[str, Any] | None:
     """The typed ``index_not_ready`` answer when every id of a fetch that read nothing is a record the caller may
-    read that is still being indexed (KN-09); ``None`` otherwise. Only ids past the access check are described, so
-    a record the caller may not read never lands here (ADR-OWD-02)."""
-    from app.utils.fetch_full_record import NOT_INDEXED_YET
+    read that is still being indexed (KN-09), or whose content this read asked indexing to prepare and that was not
+    ready in time (with ``waitedSeconds``, how long ago its parse was asked for); ``None`` otherwise. Only ids past
+    the access check are described, so a record the caller may not read never lands here (ADR-OWD-02). Neither is
+    a failure: a preparation can outlast many reads, and three failures in a row block the tool for the turn."""
+    from app.utils.fetch_full_record import NOT_INDEXED_YET, PREPARING
     from app.utils.not_indexed import INDEX_NOT_READY, is_index_pending
 
     if not not_available:
         return None
-    records: list[dict[str, str]] = []
+    records: list[dict[str, Any]] = []
     for record_id in not_available:
-        entry = not_indexed.get(record_id)
-        if reasons.get(record_id) != NOT_INDEXED_YET or entry is None or not is_index_pending(entry.get("status")):
+        entry = not_indexed.get(record_id) or {}
+        reason = reasons.get(record_id)
+        if reason != PREPARING and (reason != NOT_INDEXED_YET or not is_index_pending(entry.get("status"))):
             return None
         shown = (
             record_id_shortener.shorten_if_known(record_id) if record_id_shortener is not None else record_id
         )
-        records.append({"recordId": shown, "name": entry.get("name") or "", "indexingStatus": entry["status"]})
+        records.append({
+            "recordId": shown, "name": entry.get("name") or "", "indexingStatus": entry.get("status") or "unknown",
+            **({"waitedSeconds": entry["waited"]} if "waited" in entry else {}),
+        })
     return {"status": INDEX_NOT_READY, "records": records}
 
 
@@ -224,8 +264,10 @@ def _not_read_note(
 
 async def _ids_outside_scope(context: "AgentContext", record_ids: list[str]) -> list[str]:
     state = context.tool_state or {}
-    # The turn's sources and its people both hold here (``ids_outside_scope``); a chat attachment is exempt from both.
-    outside = await ids_outside_scope(state, context.graph_provider, context.user_id, context.org_id, record_ids)
+    # The turn's sources, people and dates all hold here (``ids_outside_scope``); a chat attachment is exempt from all.
+    outside = await ids_outside_scope(
+        state, context.graph_provider, context.user_id, context.org_id, record_ids, with_dates=True,
+    )
     if not outside:
         return outside
     # Publications lay over the scope (SYNC4 S11): an id the scope admits by place goes on to the read gate.
@@ -237,11 +279,36 @@ async def _ids_outside_scope(context: "AgentContext", record_ids: list[str]) -> 
         return outside
     published = await published_within_scope(state, context.graph_provider, user_key, context.org_id, outside)
     if published:
-        # A publication lifts the place scope only: the turn's people still hold.
-        held = await ids_by_turn_people(state, context.graph_provider, context.org_id, sorted(published))
-        if held is not None:
-            published &= held
+        # A publication lifts the place scope only: the turn's people and dates still hold.
+        for gate in (ids_by_turn_people, ids_by_turn_dates):
+            kept = await gate(state, context.graph_provider, context.org_id, sorted(published))
+            if kept is not None:
+                published &= kept
     return [record_id for record_id in outside if record_id not in published]
+
+
+async def _ids_outside_filters(context: "AgentContext", outside: list[str]) -> list[str]:
+    """Of ``outside`` (``_ids_outside_scope``), those only the people or dates set on the turn leave out, of records
+    the reader (and, on a caller's behalf, the caller) can read: these are said to be outside the filters. Any other
+    refusal still reads as an id that does not exist."""
+    state = context.tool_state or {}
+    if not outside or (turn_people_clauses(state) is None and turn_dates_of(state) is None):
+        return []
+    from app.harness.knowledge.caller import caller_user_id_of
+    from app.modules.retrieval.selection_scope import resolve_user_key
+
+    reader = context.user_id
+    user_key = await resolve_user_key(context.graph_provider, reader, context.org_id)
+    caller = caller_user_id_of(getattr(context, "user_info", None))
+    caller_key = (
+        await resolve_user_key(context.graph_provider, caller, context.org_id) if caller and caller != reader else None
+    )
+    if not user_key or (caller and caller != reader and not caller_key):
+        return []
+    refused = await ids_refused_by_turn_filters(
+        state, context.graph_provider, user_key, context.org_id, outside, caller_key=caller_key,
+    )
+    return [record_id for record_id in outside if record_id in refused]
 
 
 # The longest query a focused-read note repeats back; a model's query is a
@@ -604,8 +671,8 @@ async def _execute_fetch_record(
         user_id=context.user_id,
         caller_user_id=caller_user_id_of(getattr(context, "user_info", None)),
         connection_sources=connection_sources_of((context.tool_state or {}).get("filters")),
-        # The turn's people: the links named beside a record keep to them.
-        admit_ids=lambda ids: ids_by_turn_people(
+        # The turn's people and dates: the links named beside a record keep to them.
+        admit_ids=lambda ids: ids_by_turn_filters(
             context.tool_state, context.graph_provider, context.org_id, ids,
         ),
         # A continuation reads what the first page left stored; it never starts a parse.
@@ -618,6 +685,12 @@ async def _execute_fetch_record(
         # A record outside what the turn is limited to (its sources or its
         # people) is answered like one that does not exist.
         outside = await _ids_outside_scope(context, record_ids)
+        try:
+            filtered = await _ids_outside_filters(context, outside)
+        except Exception as exc:
+            # Only the explanation needs this check: the refused ids read as not available, the rest are still read.
+            log_failure(logger, "fetch_record.filter_explanation_failed", exc, include_error_text=False)
+            filtered = []
         readable = [record_id for record_id in record_ids if record_id not in outside]
         result = (
             await structured_tool.coroutine(record_ids=readable, reason=reason)
@@ -627,6 +700,10 @@ async def _execute_fetch_record(
         outside = [*outside, *refused_refs]
         if outside and isinstance(result, dict):
             result["not_available_ids"] = [*(result.get("not_available_ids") or []), *outside]
+            if filtered:
+                result["unavailable_reasons"] = {
+                    **(result.get("unavailable_reasons") or {}), **dict.fromkeys(filtered, OUTSIDE_FILTERS),
+                }
     except Exception as exc:
         # The graph's own error text is never shown: a store failure says only "try again".
         error = unavailable_message() if isinstance(exc, PermissionVerificationUnavailableError) else str(exc)
@@ -943,11 +1020,20 @@ async def _execute_fetch_record(
         )
         message += _recovery_hint()
         reasons = result.get("unavailable_reasons") or {}
+        if all(reasons.get(rid) == OUTSIDE_FILTERS for rid in result["not_available_ids"]):
+            # The tool worked: the user's own filters leave these out. Not a failure, and not a missing record.
+            shown = [
+                record_id_shortener.shorten_if_known(rid) if record_id_shortener is not None else rid
+                for rid in result["not_available_ids"]
+            ]
+            return ToolOutput(success=True, data=json.dumps({
+                "status": OUTSIDE_FILTERS, "recordIds": shown, "message": OUTSIDE_FILTERS_NOTE,
+            })), citation_ref_mapper
         pending = _index_not_ready(
             result["not_available_ids"], reasons, result.get("not_indexed_records") or {}, record_id_shortener,
         )
         if pending is not None:
-            # KN-09: the records exist and may be read; they are not indexed yet. A distinct answer, not a failure.
+            # KN-09: the records exist and may be read; they are not indexed yet, or are being prepared. Not a failure.
             return ToolOutput(success=True, data=json.dumps({**pending, "message": message})), citation_ref_mapper
         # Missing, unreadable and outside the turn's scope read alike (QA27); the person sees the code's words.
         hidden = all(reasons.get(rid, UNAVAILABLE) == UNAVAILABLE for rid in result["not_available_ids"])

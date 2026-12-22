@@ -75,19 +75,21 @@ import {
 } from '../services/entity_events.service';
 import { mailJwtGenerator } from '../../../libs/utils/createJwt';
 import { AppConfig } from '../../tokens_manager/config/config';
-import {
-  domainFromEmail,
-  isCollecting,
-  recordEvent,
-  signupSource,
-} from '../../../libs/services/telemetry/telemetry-impl';
-import { ORG_CREATED_EVENT } from '../constants/constants';
+import { emitPlatformEvent } from '../../../libs/platform-events';
+import { getCapability } from '../../../libs/plugins';
+import { signupSource } from '../../../libs/utils/request-client.utils';
 import { audit } from '../../../libs/services/audit';
 import { checkSvgLogo } from '../utils/svg-logo-check';
 import { withCause } from '../../../libs/errors/base.error';
 import { hardenedProfile } from '../../../libs/utils/security-profile';
 import { erasureOnDelete } from '../../agent-harness/config';
 import { orgLifecycleService } from '../services/org-lifecycle.service';
+import { notifyConfigChanged } from '../../notification/registry/config-events';
+import {
+  ORG_DETAILS_CHANGED,
+  mailAdminsWhenDeleted,
+  orgDetailsDiffer,
+} from '../../notification/registry/org-events';
 
 /**
  * How many pages of the query service's org erase one delete asks for. Each
@@ -205,8 +207,11 @@ export class OrgController {
   async checkOrgExistence(res: Response): Promise<void> {
     const count = await getOrgRepository().countLive();
 
-    // `telemetry` tells the sign-up page whether to show what creating the workspace shares with PipesHub.
-    res.status(200).json({ exists: count != 0, telemetry: isCollecting() });
+    // Tells the sign-up page whether to show what creating the workspace shares with PipesHub.
+    res.status(200).json({
+      exists: count != 0,
+      telemetry: getCapability('data-collection')?.isCollecting() === true,
+    });
   }
 
   async createOrg(req: ContainerRequest, res: Response): Promise<void> {
@@ -309,18 +314,17 @@ export class OrgController {
         org: org._id,
         outcome: 'success',
       });
-      recordEvent(ORG_CREATED_EVENT, {
+      emitPlatformEvent('org.created', {
         orgId: org._id,
-        userId: adminUserId,
-        email: contactEmail,
-        domain: domainFromEmail(contactEmail),
-        fullName: adminFullName,
+        adminUserId,
+        contactEmail,
+        adminFullName,
         // The admin asked not to be emailed (sign-up notice); outreach must skip this contact.
-        contact_opt_out:
+        contactOptOut:
           (req.body as { contactOptOut?: unknown }).contactOptOut === true,
-        channel: source.channel,
+        signupChannel: source.channel,
         ...(source.referrerDomain !== undefined
-          ? { referrer_domain: source.referrerDomain }
+          ? { signupReferrerDomain: source.referrerDomain }
           : {}),
       });
 
@@ -468,6 +472,13 @@ export class OrgController {
         updateData,
       );
       audit('org.update', { outcome: 'success' });
+      if (orgDetailsDiffer(org, updateData)) {
+        void notifyConfigChanged(
+          ORG_DETAILS_CHANGED,
+          String(orgId),
+          req.user?.userId as string | undefined,
+        );
+      }
 
       await this.eventService.start();
       let event: Event = {
@@ -521,6 +532,7 @@ export class OrgController {
           { reasonCode: ORG_DELETE_NAME_MISMATCH },
         );
       }
+      await mailAdminsWhenDeleted(res, orgId);
 
       const hook = orgLifecycle().orgLifecycleHook;
       if (hook !== null) {

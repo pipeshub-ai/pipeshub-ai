@@ -10,6 +10,7 @@ from app.config.configuration_service import ConfigurationService
 from app.sources.client.http.http_client import HTTPClient
 from app.sources.client.iclient import IClient
 from app.sources.client.resilience import ResiliencePolicy
+from app.utils.encryption.encryption_service import SecretUnavailable
 
 
 class ZammadResponse(BaseModel):
@@ -354,6 +355,8 @@ class ZammadClient(IClient):
                 config_path = "/services/connectors/zammad/config"
             config = await config_service.get_config(config_path)
             return config or {}
+        except SecretUnavailable:
+            raise
         except Exception as e:
             logger.error(f"Failed to get Zammad connector config: {e}")
             return {}

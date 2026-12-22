@@ -17,10 +17,8 @@ const mocks = vi.hoisted(() => ({
     createSkillWithFiles: vi.fn(),
     getSkill: vi.fn(),
     listSkills: vi.fn(),
-    getCommandShareTargets: vi.fn(),
     listVersions: vi.fn(),
     approveCandidate: vi.fn(),
-    publishCommand: vi.fn(),
   },
   toast: { success: vi.fn(), error: vi.fn(), warning: vi.fn() },
   upload: { files: [] as File[], props: null as SkillFileUploadProps | null },
@@ -91,7 +89,6 @@ beforeEach(() => {
   for (const fn of Object.values(mocks.api)) fn.mockReset();
   for (const fn of Object.values(mocks.toast)) fn.mockReset();
   mocks.api.listSkills.mockResolvedValue([]);
-  mocks.api.getCommandShareTargets.mockResolvedValue(null);
   mocks.api.listVersions.mockResolvedValue([]);
   mocks.api.getSkill.mockResolvedValue(SKILL);
   mocks.api.createSkill.mockResolvedValue({ name: 'deck' });
@@ -215,9 +212,9 @@ describe('the New skill form', () => {
     expect(mocks.api.getSkill).not.toHaveBeenCalled();
   });
 
-  it('marks a refused file where it is listed and keeps the form as it is', async () => {
+  it('marks a refused file where it is listed, with the server\'s reason, and keeps the form as it is', async () => {
     mocks.api.createSkillWithFiles.mockRejectedValue(
-      apiFailure(415, { detail: { message: "This kind of file can't be added to a skill.", path: 'assets/form.pdf' } }),
+      apiFailure(415, { detail: { message: 'assets/form.pdf: Only text files can be added to a skill.', path: 'assets/form.pdf' } }),
     );
     openCreate();
     addText('notes.md', 'notes');
@@ -225,7 +222,7 @@ describe('the New skill form', () => {
     fireEvent.click(createButton());
 
     const rows = await screen.findAllByRole('listitem');
-    await waitFor(() => expect(within(rows[1]).getByRole('alert').textContent).toBe("This kind of file can't be added to a skill."));
+    await waitFor(() => expect(within(rows[1]).getByRole('alert').textContent).toBe('assets/form.pdf: Only text files can be added to a skill.'));
     expect(within(rows[0]).queryByRole('alert')).toBeNull();
     const state = useSkillsStore.getState();
     expect([state.editorOpen, state.editingSkillName]).toEqual([true, null]);

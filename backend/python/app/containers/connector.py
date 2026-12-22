@@ -6,6 +6,7 @@ from collections.abc import Awaitable, Callable
 
 from dependency_injector import containers, providers
 
+from app import platform_events
 from app.config.configuration_service import ConfigurationService
 from app.config.constants.service import config_node_constants
 from app.config.providers.encrypted_store import EncryptedKeyValueStore
@@ -27,9 +28,6 @@ from app.migrations.dangling_team_edges_migration import (
     run_dangling_team_edges_migration,
 )
 from app.migrations.departments_migration import run_departments_migration
-from app.migrations.service_account_kind_migration import (
-    run_service_account_kind_migration,
-)
 from app.migrations.folder_mime_type_migration import run_folder_mime_type_migration
 from app.migrations.hierarchy_backfill_migration import run_hierarchy_backfill_migration
 from app.migrations.kb_apps_migration import run_kb_apps_migration
@@ -40,7 +38,12 @@ from app.migrations.kh_listing_state_migration import (
 from app.migrations.local_repo_browse_migration import run_local_repo_browse_migration
 from app.migrations.node_relation_migration import run_node_relation_migration
 from app.migrations.record_link_migration import run_record_link_migration
-from app.migrations.redundant_group_edges_migration import run_redundant_group_edges_migration
+from app.migrations.redundant_group_edges_migration import (
+    run_redundant_group_edges_migration,
+)
+from app.migrations.service_account_kind_migration import (
+    run_service_account_kind_migration,
+)
 from app.modules.agents.chat_extension import get_chat_extension
 from app.services.graph_db.graph_db_provider_factory import GraphDBProviderFactory
 from app.services.graph_db.interface.graph_db_provider import IGraphDBProvider
@@ -48,7 +51,7 @@ from app.services.messaging.config import Topic
 from app.services.notification.notification_service import (
     NotificationService,
 )
-from app.telemetry.modules.activity_metrics import record_service_activity
+from app.utils.encryption.encryption_service import SecretUnavailable
 from app.utils import error_class
 from app.utils.logger import create_logger
 
@@ -398,6 +401,8 @@ async def initialize_container(container, *, bootstrap: bool = True) -> bool:
                     config_node_constants.DEPLOYMENT.value, existing_deployment
                 )
                 logger.info(f"✅ Deployment config written to KV store (dataStoreType={data_store_type})")
+            except SecretUnavailable:
+                raise
             except Exception as e:
                 logger.warning(f"⚠️ Failed to write deployment config to KV store: {e}")
 
@@ -454,7 +459,7 @@ async def initialize_container(container, *, bootstrap: bool = True) -> bool:
                     "the apps collection's schema: until it is applied, every sync stops at its start. Check that the database "
                     "user may update collection properties, then restart the connector service.", _SCHEMA_TRIES,
                 )
-                record_service_activity("connector_service", "graph_schema_not_ensured", status="failed")
+                platform_events.emit("graph.schema.not_ensured")
 
             # Apps from before connector instances carried an orgId get one, or the
             # org filters on Apps drop them. Not fatal: the next startup retries.

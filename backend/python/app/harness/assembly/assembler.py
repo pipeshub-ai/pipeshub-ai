@@ -146,6 +146,7 @@ from app.harness.labels import (
 )
 from app.harness.mcp_hub.settings import hub_enabled as mcp_hub_enabled
 from app.harness.memory_asks import memory_asks
+from app.harness.plugin_metrics import read_cache_metrics
 from app.harness.presentation import PipesHubPresenter
 from app.harness.quarantine import bind_summarizer
 from app.harness.reconcile import build_reconcile_hooks
@@ -173,7 +174,6 @@ from app.services.featureflag.platform_settings import (
     is_scheduled_runs_on,
 )
 from app.services.rate_budget import priority_for_run_kind, rate_priority_for_class
-from app.telemetry.modules.harness_gateway_metrics import READ_CACHE_METRICS
 from app.utils.run_model_scope import hold_run_model_scope
 from harness_core import bindings
 from harness_core.activity import BoundedCommandActivity
@@ -1232,8 +1232,8 @@ async def without_room_withheld_skills(env: ToolEnvironment, run: RunContext, lo
     viewers = skill_viewers(env.context)
 
     async def own(name: str) -> bool:
-        """The person's own: in force for them, and not for nobody; without an agent every live skill is in force,
-        so it is theirs when they wrote it."""
+        """The person's own: in force for them, and not for nobody; without an agent a skill shared with them is in
+        force too, so it is theirs when they wrote it."""
         if not await store.in_force(name, agent_key, viewers):
             return False
         if agent_key is None:
@@ -1624,7 +1624,7 @@ def _shape(
             ReadScope(run.org_id, run.actor_id or "", run.run_id),
             cacheable_reads(effects, catalog.provenance()),
             log=log,
-            metrics=READ_CACHE_METRICS,
+            metrics=read_cache_metrics(),
             executor="loop",
         ),
     )

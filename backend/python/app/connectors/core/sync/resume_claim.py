@@ -35,6 +35,7 @@ from dataclasses import dataclass
 from enum import Enum
 from typing import TYPE_CHECKING, Any
 
+from app import platform_events
 from app.utils import error_class
 
 if TYPE_CHECKING:
@@ -438,45 +439,19 @@ def boot_resume_health() -> dict | None:
     return STATUS.health()
 
 
-def _metrics() -> tuple[Any, Any, Any, Any]:
-    if "m" not in _METRICS:
-        from app.telemetry.backend import METRICS_BACKEND
-
-        _METRICS["m"] = (
-            METRICS_BACKEND.gauge("pipeshub_connector_boot_resume_pending", "Connectors the boot resume has not finished, by state", ["state"]),
-            METRICS_BACKEND.gauge("pipeshub_connector_boot_resume_oldest_pending_seconds", "Age of the oldest connector the boot resume has not finished", []),
-            METRICS_BACKEND.gauge("pipeshub_connector_boot_resume_unclaimed", "1 when CONNECTOR_RESUME_WITHOUT_CLAIM is in force", []),
-            METRICS_BACKEND.counter("pipeshub_connector_boot_resume_taken_over_total", "Resumes taken over from a holder that stalled or died", []),
-        )
-    return _METRICS["m"]
-
-
-_METRICS: dict[str, Any] = {}
-
-
 def publish_status_metrics() -> None:
-    pending, oldest, unclaimed, _ = _metrics()
     st = STATUS
-    pending.clear()
     state = st.state()
-    pending.set("resuming", value=float(st.remaining + st.waiters) if state == "resuming" else 0.0)
-    pending.set("waiting_for_store", value=float(st.remaining + st.waiters) if state == "waiting_for_store" else 0.0)
-    oldest.set(value=(_loop_time() - st.oldest_pending_since) if st.oldest_pending_since is not None and state else 0.0)
-    unclaimed.set(value=1.0 if st.unclaimed else 0.0)
-    skew, skewed = _skew_gauges()
-    skew.set(value=float(st.clock_skew_s or 0.0))
-    skewed.set(value=1.0 if st.skewed() else 0.0)
-
-
-def _skew_gauges() -> tuple[Any, Any]:
-    if "skew" not in _METRICS:
-        from app.telemetry.backend import METRICS_BACKEND
-
-        _METRICS["skew"] = (
-            METRICS_BACKEND.gauge("pipeshub_connector_boot_resume_clock_skew_seconds", "This pod's clock minus the claim store's, absolute, as last measured", []),
-            METRICS_BACKEND.gauge("pipeshub_connector_boot_resume_clock_skewed", "1 when the pod's clock is further from the claim store's than the resume tolerates", []),
-        )
-    return _METRICS["skew"]
+    unfinished = float(st.remaining + st.waiters)
+    platform_events.emit(
+        "connector.boot_resume.measured",
+        resuming=unfinished if state == "resuming" else 0.0,
+        waiting_for_store=unfinished if state == "waiting_for_store" else 0.0,
+        oldest_seconds=(_loop_time() - st.oldest_pending_since) if st.oldest_pending_since is not None and state else 0.0,
+        unclaimed=st.unclaimed,
+        clock_skew_seconds=float(st.clock_skew_s or 0.0),
+        clock_skewed=st.skewed(),
+    )
 
 
 # --- lanes ----------------------------------------------------------------------------------------------------------------
@@ -1446,7 +1421,7 @@ class ResumeClaim:
                 return False
             if kind == "none":
                 return True
-            _metrics()[3].inc()
+            platform_events.emit("connector.boot_resume.taken_over")
             self.logger.warning("Boot resume of %s taken over from a holder that did not start it", cid)
             return await self._hold(job, token, stamp)
         return await self._hold(job, token, res.stamp)

@@ -16,7 +16,7 @@ from app.services.graph_db.postgres.base import _pgbool
 from app.services.graph_db.postgres.kg.reader import seeks
 
 if TYPE_CHECKING:
-    from collections.abc import AsyncIterator, Awaitable, Callable, Iterable
+    from collections.abc import AsyncIterator, Awaitable, Callable, Iterable, Sequence
 
     from app.core.db import Tx
 
@@ -87,6 +87,23 @@ async def _declared_groups(tx: Tx, org: str, app_id: str) -> list[str]:
 _VRID_SQL = "/* pipeshub:graph.records_by_virtual_id */ SELECT node_id, doc, doc->>'connectorId' AS app_id FROM graph.records_by_virtual_id($1::text[])"       # the vetted read of graph_0004
 _VRID_PAGE = 5000
 _VRID_IDS = 1000        # the most ids the vetted read takes in one call
+
+
+async def record_ids_by_virtual_id(tx: Tx, vrids: Sequence[str]) -> list[str] | None:
+    """The ids of the records that carry these virtual record ids, through the vetted read (an index probe per id, a page of
+    ``_VRID_IDS`` ids per call), or None where it cannot answer whole (an id over 200 characters, or a page reaching its row cap)."""
+    uniq = list(dict.fromkeys(vrids))
+    if not all(0 < len(v) <= 200 for v in uniq):
+        return None
+    ids: set[str] = set()
+    for k in range(0, len(uniq), _VRID_IDS):
+        raw = await tx.fetch(_VRID_SQL, uniq[k:k + _VRID_IDS])
+        if len(raw) >= _VRID_PAGE:
+            return None
+        ids.update(r["node_id"] for r in raw)
+    return sorted(ids)
+
+
 _TARGETS_SQL = """/* pipeshub:graph.access_targets */ SELECT t.coll, t.id, t.doc, CASE WHEN t.coll = 'apps' THEN t.id ELSE t.doc->>'connectorId' END AS app_id
     FROM graph.nodes t
     WHERE t.org_id = $1 AND t.doc->>'orgId' = $1 AND NOT coalesce((t.doc->>'isDeleted')::boolean, false)
@@ -451,14 +468,14 @@ async def below_seed(tx: Tx, org: str, ids: list[str], colls: list[str], appids:
 # scanned the parent's edges once per node, then the org's inherit edges once per child (seconds for a few thousand children, past the statement timeout
 # for more). The children by parent in byte order (edges_by_neighbour_out, as kg.dependents reads them), each child by its primary key, its inherit edge
 # to that parent by the primary key with the child as a range of one value (as hierarchy.py spells a key).
-# ``open``: nothing to test on the child but that it is live.
+# ``open``: nothing to test on the child but that it is live. A node deleted at the source is not live to the walks up either (``NODE_INFO``).
 CHILDREN_OPEN = """/* pipeshub:graph.access_children_open */ SELECT e.from_coll, e.from_id, e.to_coll, e.to_id, n.doc->>'permissionModel' AS model, n.doc->>'connectorId' AS cid
     FROM unnest($2::text[], $3::text[]) AS k(c, i) CROSS JOIN LATERAL (
       SELECT e.from_coll, e.from_id, e.to_coll, e.to_id FROM graph.edges e WHERE e.org_id = $1 AND e.coll = 'nodeRelations' AND e.from_coll = k.c
         AND e.from_id COLLATE "C" = k.i COLLATE "C" AND e.doc->>'relationshipType' = ANY($4::text[])
       ORDER BY e.from_coll, e.from_id COLLATE "C", e.to_coll COLLATE "C", e.to_id COLLATE "C" OFFSET 0) e
     CROSS JOIN LATERAL (SELECT n.id, n.doc FROM graph.nodes n WHERE n.org_id = $1 AND n.coll = e.to_coll AND n.id = e.to_id OFFSET 0) n
-    WHERE NOT coalesce((n.doc->>'isDeleted')::boolean, false)
+    WHERE NOT coalesce((n.doc->>'isDeleted')::boolean, false) AND NOT coalesce((n.doc->>'isDeletedAtSource')::boolean, false)
     LIMIT $5"""
 # The hop rule of ``$5`` on the child's rule, whether it inherits from this parent and whether it is granted (``$6``), so a child the walk cannot take is
 # never read back.
@@ -470,7 +487,7 @@ CHILDREN = """/* pipeshub:graph.access_children */ SELECT e.from_coll, e.from_id
     CROSS JOIN LATERAL (SELECT n.id, n.doc FROM graph.nodes n WHERE n.org_id = $1 AND n.coll = e.to_coll AND n.id = e.to_id OFFSET 0) n
     LEFT JOIN LATERAL (SELECT 1 AS hit FROM graph.edges i WHERE i.org_id = $1 AND i.coll = 'inheritPermissions' AND i.from_id >= e.to_id AND i.from_id <= e.to_id
       AND i.from_coll = e.to_coll AND i.to_coll = e.from_coll AND i.to_id = e.from_id ORDER BY i.from_id LIMIT 1) i ON true
-    WHERE NOT coalesce((n.doc->>'isDeleted')::boolean, false)
+    WHERE NOT coalesce((n.doc->>'isDeleted')::boolean, false) AND NOT coalesce((n.doc->>'isDeletedAtSource')::boolean, false)
       AND CASE $5 WHEN 'app' THEN (i.hit IS NOT NULL AND coalesce(n.doc->>'accessRule', 'OPEN') IN ('STRICT', 'OPEN'))
                     OR (n.id = ANY($6::text[]) AND ((i.hit IS NOT NULL AND coalesce(n.doc->>'accessRule', 'OPEN') IN ('RESTRICTED', 'PARENT_AND_GRANT'))
                                                      OR coalesce(n.doc->>'accessRule', 'OPEN') IN ('STRICT', 'OPEN')))

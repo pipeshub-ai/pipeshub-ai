@@ -67,6 +67,11 @@ export const getRecordByIdSchema = z.object({
   }),
 });
 
+export const downloadRecordWithTokenSchema = z.object({
+  params: z.object({ recordId: z.string().min(1) }),
+  query: z.object({ token: z.string().min(1).max(4096) }),
+});
+
 export const updateRecordSchema = z.object({
   body: z.object({
     fileBuffer: z.any().optional(),

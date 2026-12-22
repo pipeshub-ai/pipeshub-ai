@@ -385,6 +385,23 @@ def _vcs_names(repo: Path) -> dict[str, str]:
     return out
 
 
+def _own_extras(project: dict, reqs: list[str], seen: frozenset[str] = frozenset()) -> list[str]:
+    """``reqs`` with a requirement on the project itself ("name[extra]") replaced by what those extras require.
+
+    The project is not locked (it is installed from its source), but what its extras bring in is.
+    """
+    me = canonicalize_name(project.get("name", ""))
+    out: list[str] = []
+    for spec in reqs:
+        req = Requirement(spec)
+        if canonicalize_name(req.name) != me:
+            out.append(spec)
+            continue
+        for extra in sorted(set(req.extras) - seen):
+            out += _own_extras(project, project.get("optional-dependencies", {}).get(extra, []), seen | req.extras)
+    return out
+
+
 def _check_agreement(repo: Path, locks: dict[str, Lock]) -> list[Finding]:
     """Every direct requirement is locked at a version its specifier admits, and nothing excluded is locked."""
     pp = _pyproject(repo)
@@ -393,8 +410,9 @@ def _check_agreement(repo: Path, locks: dict[str, Lock]) -> list[Finding]:
     vcs = _vcs_names(repo)
     findings = []
     wanted = {
-        "runtime": list(project.get("dependencies", [])),
-        "dev": list(project.get("dependencies", [])) + list(project.get("optional-dependencies", {}).get("dev", [])),
+        "runtime": _own_extras(project, list(project.get("dependencies", []))),
+        "dev": _own_extras(project, list(project.get("dependencies", []))
+                           + list(project.get("optional-dependencies", {}).get("dev", []))),
         "build": _in_lines(repo / REQ_DIR / "build.in"),
         "tools": _in_lines(repo / REQ_DIR / "tools.in"),
         **{name: _in_lines(repo / spec.source) for name, spec in STANDALONE_LOCKS.items()},
@@ -586,6 +604,12 @@ def check_node_locks(repo: Path) -> list[Finding]:
 
 # --- install commands -----------------------------------------------------------------------------------------
 
+def _npm_flag_on(cmd: str, flag: str) -> bool:
+    """The flag as npm reads it: bare or `=true` is on, any other value or `--no-<flag>` off; the last one wins."""
+    found = re.findall(rf"(?:^|\s)--(no-)?{re.escape(flag)}(=\S*)?(?=\s|$)", cmd)
+    return bool(found) and not found[-1][0] and found[-1][1] in ("", "=true")
+
+
 _NPM_INSTALL = re.compile(r"\b(?:npm\s+(?:install|i|add)|yarn\s+(?:install|add)|pnpm\s+(?:install|i|add))(?=\s|$)|^\s*yarn\s*$")
 # A path-prefixed pip may be quoted (`"$VENV/bin/pip" install`): the closing quote sits before the space.
 _PIP_INSTALL = re.compile(r"\b(?:pip3?|python3?(?:\.\d+)?\s+-m\s+pip|uv\s+pip)[\"']?\s+install\b")
@@ -715,7 +739,10 @@ def check_install_commands(repo: Path) -> list[Finding]:
     def scan(rel: str, n: int, code: str) -> None:
         for cmd in re.split(r"&&|\|\||;|\|", code):
             text = cmd.strip()[:100]
-            if _NPM_INSTALL.search(cmd):
+            # npm's `--package-lock-only` installs nothing: it writes the lock that `npm ci` then installs from. Only
+            # with `--ignore-scripts`, so no lifecycle script runs either. yarn and pnpm have no such flag.
+            lock_only = re.search(r"\bnpm\s", cmd) and _npm_flag_on(cmd, "package-lock-only") and _npm_flag_on(cmd, "ignore-scripts")
+            if _NPM_INSTALL.search(cmd) and not lock_only:
                 found.append((Finding("NODE-CI", f"{rel}:{n}", f"use `npm ci` against a committed package-lock.json: {text}"), rel, cmd))
             if _PIP_INSTALL.search(cmd) and not _HASH_OPT.search(cmd):
                 found.append((Finding("PY-INSTALL", f"{rel}:{n}",

@@ -4,7 +4,7 @@ This folder is the knowledge graph behind `IGraphDBProvider`, with one provider 
 
 ## How it fits
 
-`GraphDBProviderFactory.create_provider` reads `DATA_STORE` and builds one provider for the process. It wraps that provider in `instrument_store` for metrics. Callers only see `IGraphDBProvider`.
+`GraphDBProviderFactory.create_provider` reads `DATA_STORE` and builds one provider for the process. It wraps that provider in `announce_store_calls`, which announces how long each call took. Callers only see `IGraphDBProvider`.
 
 ```mermaid
 flowchart LR

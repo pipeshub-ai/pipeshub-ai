@@ -2,6 +2,9 @@ import { expect } from 'chai';
 import sinon from 'sinon';
 import { Types } from 'mongoose';
 import { ChatSession } from '../../../../src/modules/enterprise_search/schema/chat.session.schema';
+import { setConversationRepository } from '../../../../src/libs/repositories/conversation';
+import { sessionOf } from '../../../../src/libs/repositories/mongo';
+import type { Tx } from '../../../../src/libs/repositories/uow';
 import { HarnessConversationRetention } from '../../../../src/libs/repositories/agent-harness/conversation-retention/mongo';
 
 const ORG = '507f1f77bcf86cd799439011';
@@ -52,33 +55,27 @@ describe('HarnessConversationRetention', () => {
     expect(find.called).to.equal(false);
   });
 
-  it('expires only a still-idle live session of the org, in the transaction', async () => {
-    const update = sinon
-      .stub(ChatSession, 'updateOne')
-      .resolves({ modifiedCount: 1 } as never);
-    const tx = { id: 'tx' };
-    expect(
-      await new HarnessConversationRetention().expire(ORG, SESSION, 9, tx as never),
-    ).to.equal(true);
-    const [filter, mutation, options] = update.firstCall.args as unknown as [
-      Record<string, unknown>,
-      unknown,
-      unknown,
-    ];
-    expect(String(filter._id)).to.equal(SESSION);
-    expect(String(filter.orgId)).to.equal(ORG);
-    expect(filter).to.deep.include({
-      isDeleted: false,
-      lastActivityAt: { $lt: 9 },
-    });
-    expect(mutation).to.have.nested.property('$set.isDeleted', true);
-    expect((mutation as { $set: { erasureRequestedAt: unknown } }).$set.erasureRequestedAt).to.be.a('number');
-    expect(options).to.deep.equal({ session: tx });
-
-    update.resolves({ modifiedCount: 0 } as never);
-    expect(
-      await new HarnessConversationRetention().expire(ORG, SESSION, 9, tx as never),
-    ).to.equal(false);
+  it('expires a session through the repository, in the transaction, so its change row is written with it', async () => {
+    const calls: unknown[][] = [];
+    let answer = true;
+    setConversationRepository({
+      expireIdleSession: (...args: unknown[]) => {
+        calls.push(args);
+        return Promise.resolve(answer);
+      },
+    } as never);
+    try {
+      const tx = { id: 'tx' };
+      expect(await new HarnessConversationRetention().expire(ORG, SESSION, 9, tx as never)).to.equal(true);
+      const [org, session, before, at, unit] = calls[0] as [string, string, number, unknown, Tx];
+      expect([org, session, before]).to.deep.equal([ORG, SESSION, 9]);
+      expect(at).to.be.a('number');
+      expect(sessionOf(unit)).to.equal(tx);
+      answer = false;
+      expect(await new HarnessConversationRetention().expire(ORG, SESSION, 9, tx as never)).to.equal(false);
+    } finally {
+      setConversationRepository();
+    }
   });
 
   it('BF-2: lists only deletions that asked for erasure, on the partial index, after the cursor, bounded', async () => {

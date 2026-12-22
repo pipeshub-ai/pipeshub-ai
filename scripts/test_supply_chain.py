@@ -289,6 +289,18 @@ class TestSecSc08LockAgreesWithPyproject(SupplyChainCase):
         findings = self.assertOnly("PY-LOCK-AGREE")
         self.assertIn("pytest is required but not locked", findings[0].message)
 
+    def test_sec_sc_08_the_project_naming_its_own_extra_needs_what_the_extra_requires(self) -> None:
+        own = PYPROJECT.replace('    "requests==2.34.2",\n', '    "fixture[http]",\n').replace(
+            'dev = ["pytest"]', 'dev = ["pytest"]\nhttp = ["requests==2.34.2"]')
+        self.fx.write("backend/python/pyproject.toml", own)
+        self.fx.write_locks()
+        self.assertEqual(self.fx.rules(), [])
+        self.fx.locks["runtime"] = _pin("litellm", "1.106.2", H2)
+        self.fx.locks["dev"] = self.fx.locks["runtime"] + _pin("pytest", "9.1.1", H3)
+        self.fx.write_locks()
+        findings = self.assertOnly("PY-LOCK-AGREE")
+        self.assertIn("requests is required but not locked", findings[0].message)
+
     def test_sec_sc_08_an_excluded_dependency_in_a_lock_fails(self) -> None:
         self.fx.locks["runtime"] += _pin("cchardet", "2.4.0", H1)
         self.fx.locks["dev"] += _pin("cchardet", "2.4.0", H1)
@@ -377,6 +389,29 @@ class TestSecSc10NodeInstalls(SupplyChainCase):
     def test_sec_sc_10_npm_ci_and_npm_uninstall_pass(self) -> None:
         self.fx.write("web/Dockerfile", "FROM scratch\nRUN npm ci --omit=dev --ignore-scripts && npm uninstall x && npm run build\n")
         self.assertEqual(self.fx.rules(), [])
+
+    def test_sec_sc_10_an_install_that_only_writes_the_lock_passes(self) -> None:
+        self.fx.write("scripts/vendor.sh", (
+            'cd web && npm install --package-lock-only --ignore-scripts "file:x.tgz"\n'
+            "npm install --package-lock-only --ignore-scripts=false --ignore-scripts\n"
+            "npm install --no-ignore-scripts --package-lock-only --ignore-scripts\n"
+        ))
+        self.assertEqual(self.fx.rules(), [])
+
+    def test_sec_sc_10_a_lock_only_install_that_may_run_scripts_or_installs_fails(self) -> None:
+        self.fx.write("scripts/vendor.sh", (
+            "npm install --package-lock-only\n"
+            "npm install --package-lock-only=false --ignore-scripts\n"
+            "npm install --package-lock-only-ish --ignore-scripts\n"
+            "npm install --package-lock-only --ignore-scripts=false\n"
+            "npm install --package-lock-only --ignore-scripts --ignore-scripts=false\n"
+            "npm install --package-lock-only --ignore-scripts --package-lock-only=false\n"
+            "npm install --package-lock-only --ignore-scripts --no-ignore-scripts\n"
+            "npm install --package-lock-only --ignore-scripts --no-package-lock-only\n"
+            "yarn install --package-lock-only --ignore-scripts\n"
+        ))
+        findings = self.assertOnly("NODE-CI")
+        self.assertEqual(sorted(f.path for f in findings), [f"scripts/vendor.sh:{n}" for n in range(1, 10)])
 
     def test_sec_sc_10_a_lock_entry_without_integrity_fails(self) -> None:
         del self.fx.lock_json["packages"]["node_modules/left-pad"]["integrity"]

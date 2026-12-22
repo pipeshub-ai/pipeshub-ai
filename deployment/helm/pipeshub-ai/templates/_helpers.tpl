@@ -2176,6 +2176,10 @@ adds what is specific to its role after it (the main pod: Node and the agent har
             - name: TELEMETRY_COLLECTION_FLAG
               value: {{ .Values.telemetry.collection.enabled | quote }}
 {{- end }}
+{{- if ne (toString (.Values.updateCheck).enabled) "" }}
+            - name: UPDATE_CHECK
+              value: {{ .Values.updateCheck.enabled | quote }}
+{{- end }}
             {{- if ne (toString .Values.config.maxConcurrentParsing) "" }}
             - name: MAX_CONCURRENT_PARSING
               value: {{ .Values.config.maxConcurrentParsing | quote }}
@@ -2399,6 +2403,10 @@ adds what is specific to its role after it (the main pod: Node and the agent har
             {{- if ne (toString .Values.config.embeddingBatchConcurrency) "" }}
             - name: EMBEDDING_BATCH_CONCURRENCY
               value: {{ .Values.config.embeddingBatchConcurrency | quote }}
+            {{- end }}
+            {{- if ne (toString .Values.config.indexingLlmMaxConcurrency) "" }}
+            - name: INDEXING_LLM_MAX_CONCURRENCY
+              value: {{ .Values.config.indexingLlmMaxConcurrency | quote }}
             {{- end }}
             {{- if ne (toString .Values.config.maxConcurrentIndexingLlmCalls) "" }}
             - name: MAX_CONCURRENT_INDEXING_LLM_CALLS
@@ -2743,6 +2751,8 @@ adds what is specific to its role after it (the main pod: Node and the agent har
               value: {{ (.Values.dataExplorer).enabled | default false | quote }}
             - name: DATA_EXPLORER_SESSION_MAX_MINUTES
               value: {{ (.Values.dataExplorer).sessionMaxMinutes | default 120 | quote }}
+            - name: KB_DIRECT_DOWNLOAD_ENABLED
+              value: {{ (.Values.kbDirectDownload).enabled | default false | quote }}
 {{- end }}
 
 {{/*
@@ -2992,4 +3002,32 @@ does not fit. Takes: opts, limit (a Kubernetes memory quantity), what (for the e
 - name: KAFKA_HEAP_OPTS
   value: "-Xmx{{ div $mib 2 }}m -Xms{{ div $mib 2 }}m"
 {{- end }}
+{{- end -}}
+
+{{/*
+The app's own drain on stop, in seconds: max(40, shutdownTaskTimeout + 20) + 20, the stop sequence of process_monitor.sh.
+shutdownTaskTimeout is read as the monitor reads SHUTDOWN_TASK_TIMEOUT (a float: sign, decimal point, exponent, "_" between
+digits, surrounding ASCII blanks, cut to whole seconds); anything else, or a negative value, is its 20 s default.
+*/}}
+{{- define "pipeshub-ai.appDrainSeconds" -}}
+{{- $t := trimAll " \t\n\r\f\v" (toString .Values.config.shutdownTaskTimeout) -}}
+{{- $d := "[0-9](_?[0-9])*" -}}
+{{- $s := 20 -}}
+{{- if regexMatch (printf "^[+-]?(%s([.](%s)?)?|[.]%s)([eE][+-]?%s)?$" $d $d $d $d) $t -}}
+{{- $f := float64 (replace "_" "" $t) -}}
+{{- if and (ge $f 0.0) (le $f 1e9) -}}{{- $s = int $f -}}{{- else if gt $f 1e9 -}}{{- $s = 1000000000 -}}{{- end -}}
+{{- end -}}
+{{- add (max 40 (add $s 20)) 20 -}}
+{{- end -}}
+
+{{/*
+The app's preStop sleep: preStopSleepSeconds, cut to what the grace period leaves after the app's own drain
+(pipeshub-ai.appDrainSeconds). A values file that keeps an explicit terminationGracePeriodSeconds from an earlier release
+therefore still renders, with the sleep shortened (0 when nothing is left), so the drain is never cut short by the sleep.
+NOTES says when it was shortened.
+*/}}
+{{- define "pipeshub-ai.preStopSleep" -}}
+{{- $drain := include "pipeshub-ai.appDrainSeconds" . | int -}}
+{{- $room := sub (int .Values.terminationGracePeriodSeconds) $drain -}}
+{{- max 0 (min (int .Values.preStopSleepSeconds) $room) -}}
 {{- end -}}

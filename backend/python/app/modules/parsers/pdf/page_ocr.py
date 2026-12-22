@@ -16,6 +16,7 @@ import re
 from dataclasses import dataclass, field
 from typing import TYPE_CHECKING, Any
 
+from app import platform_events
 from app.config.constants.ai_models import OCRProvider
 from app.config.constants.service import config_node_constants
 from app.exceptions.indexing_exceptions import (
@@ -36,7 +37,6 @@ from app.modules.parsers.pdf.pdf_inspection import (
 from app.modules.pipeline.ai_mode import indexing_mode
 from app.services.paid_cache.orphan import RecordGone
 from app.services.resource_governor.kinds import ParseKind
-from app.telemetry.modules.page_ocr_metrics import PAGES_UNREAD
 from app.utils import error_class
 from app.utils.aimodels import is_multimodal_llm
 from app.utils.env_config import env_int
@@ -257,7 +257,7 @@ class PageOcrPlan:
                 # Logged once, below, as the failure of every selected page.
                 unread(extracted, "error")
         for number in causes:
-            PAGES_UNREAD.inc(causes[number])
+            platform_events.emit("document.page.left_unread", reason=causes[number])
         asked = bool(extracted) and (self.handler is not None or self.handler_error is not None)
         asked = asked and not isinstance(raised, MultimodalModelNotConfiguredError)
         if asked and not (set(replaced) - set(causes)):
@@ -267,14 +267,18 @@ class PageOcrPlan:
                 # stay as parsed). Never the error's text: a model's answer can quote the page.
                 if raised is not None:
                     error_class.log_failure(
-                        logger, "page_ocr.all_pages_failed", raised, level=logging.ERROR, include_error_text=False,
+                        logger, "page_ocr.all_pages_failed", raised, include_error_text=False,
+                        level=error_class.key_refusal_level(raised) or logging.ERROR,
                         pages=len(extracted), error_classes=type(raised).__name__, record_id=record_id,
                     )
                 else:
                     # Each page failed on its own and the strategy contained it: no one exception, so the line names
                     # the classes that failed (comma-separated: a log field is a scalar).
+                    # Every page refused as misconfigured is the model key (each page's line already passed the gate).
+                    refused = set(failure_classes) == {"misconfigured"}
                     log_event(
-                        logger, "page_ocr.all_pages_failed", level=logging.ERROR, outcome="failure",
+                        logger, "page_ocr.all_pages_failed", outcome="failure",
+                        level=(error_class.model_key_level("misconfigured") if refused else None) or logging.ERROR,
                         error_classes=",".join(sorted(set(failure_classes))), pages=len(extracted), record_id=record_id,
                     )
             else:
