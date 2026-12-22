@@ -156,7 +156,7 @@ class TestAfterTheCreatorIsRemoved:
         await _first(graph)
         graph._col("agentSkills")[_KEY]["scope"] = "org"
         await erase_skill_author(graph, "org-1", ["user-b"])
-        assert graph._col("agentSkills")[_KEY]["createdBy"] is None
+        assert graph._col("agentSkills")[_KEY]["authorFormer"] is True
         before = _state(graph)
 
         with pytest.raises(SkillAlreadyExistsError):

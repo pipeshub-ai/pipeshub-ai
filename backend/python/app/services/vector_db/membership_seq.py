@@ -321,16 +321,22 @@ _sent: ContextVar[set[str] | None] = ContextVar("membership_bumps_sent", default
 async def _publish(vrids: list[str], orgs: Sequence[str] | None) -> None:
     """Two tries of 0.5 s; if the store does not take it, count it and write the refused mark. Raises only ``MembershipFenceUnavailable``
     (when the mark could not be written either) and cancellation."""
+    # Why the last try failed, as its class and type only (a driver's text can quote what was sent): a try cut at the timeout reads
+    # ``timeout``, a store that is down ``unavailable``, one that refuses the write by its own error type. The exception is not kept.
+    why: dict[str, object] = {}
     for attempt in range(BUMP_TRIES):
         try:
             async with asyncio.timeout(STORE_CALL_TIMEOUT_S):
                 await membership_seq().bump(vrids)
             return
-        except Exception:
+        except Exception as exc:
+            why = {"error_class": error_class.classify_error(exc), "error_type": type(exc).__name__}
             if attempt + 1 < BUMP_TRIES:
                 await asyncio.sleep(random.uniform(0, BUMP_RETRY_JITTER_S))
     bump_failed.inc()
-    logger.warning("A membership token bump for %d virtual record(s) was not published; the refused mark is written", len(vrids))
+    logger.warning(
+        "A membership token bump for %d virtual record(s) was not published; the refused mark is written", len(vrids), extra=why
+    )
     if orgs:
         # a graph that keeps its nodes per organisation holds one mark per org: the one of each org whose points are written
         from app.core.org_context import for_org

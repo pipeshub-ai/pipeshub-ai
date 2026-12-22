@@ -94,7 +94,8 @@ registerHarnessModels([
 
 const INLINE_MAX = 2_000;
 const oid = (id: string): Types.ObjectId => new Types.ObjectId(id);
-const NOT_COPIED = new Set(['_id', 'sessionId', 'orgId', 'seq', 'createdAt', 'updatedAt']);
+// The store's own fields of a row: its address, its times and the change stamp every row write takes.
+const NOT_COPIED = new Set(['_id', 'sessionId', 'orgId', 'seq', 'createdAt', 'updatedAt', 'changeRev']);
 
 interface MongoForkBackend extends ForkBackend<ClientSession> {
   journals: JournalService;
@@ -154,6 +155,7 @@ function mongoForkBackend(): MongoForkBackend {
         projectId: new Types.ObjectId(),
         ...(isAgent ? { sessionType: 'agent', agentKey: conversation.agentKey } : { sessionType: 'chat' }),
         ...(conversation.durable === true ? { harnessVersion: 'durable-v1' } : {}),
+        ...(conversation.memoryOff === true ? { memoryOn: false } : {}),
       });
       let seq = 0;
       for (const message of conversation.messages) {
@@ -174,6 +176,8 @@ function mongoForkBackend(): MongoForkBackend {
       await ChatSession.updateOne({ _id: sessionId }, { $set: { nextSeq: seq } });
       return sessionId.toString();
     },
+    memoryOff: async (sessionId) =>
+      (await ChatSession.findById(sessionId).select('+memoryOn').lean<{ memoryOn?: boolean }>())?.memoryOn === false,
     unshare: async (sessionId, userId) => {
       await ChatSession.updateOne({ _id: sessionId }, { $pull: { sharedWith: { userId: oid(userId) } } });
     },

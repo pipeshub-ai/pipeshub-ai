@@ -5623,6 +5623,7 @@
         "other": "{{name}} is added, but it isn't working yet. See below for why.",
         "dismiss": "Done"
       },
+      "unavailable": "MCP servers are temporarily unavailable because the settings store can't be reached. Nothing was changed. Try again in a moment.",
       "searchYourServers": "Search your servers",
       "categories": {
         "communication": "Communication",
@@ -5938,7 +5939,9 @@
         "previewCut": "Showing the first 200 KB. Download the file to see all of it.",
         "previewError": "Couldn't open the file",
         "removeTitle": "Delete {{path}}?",
-        "removeBody": "This removes {{path}} from the skill. Earlier versions in the skill's history keep it."
+        "removeBody": "This removes {{path}} from the skill. Earlier versions in the skill's history keep it.",
+        "downloadWarnTitle": "Download {{path}}?",
+        "downloadAnyway": "Download"
       },
       "versions": {
         "empty": "No version history yet.",
@@ -5966,15 +5969,16 @@
         "preview": "Preview",
         "previewError": "Failed to preview this skill",
         "confirmImport": "Import skill",
+        "confirmWithoutRefused": "Import without these files",
         "source": "Source: {{source}}",
         "nameHint": "Lowercase kebab-case. Change this if the original name is already a built-in skill (for example pptx).",
         "nameInvalid": "Name must be lowercase letters, numbers, and single hyphens.",
         "originalName": "Original name: {{name}}",
         "resourceCount_one": "{{count}} resource",
         "resourceCount_other": "{{count}} resources",
-        "skippedBinary_one": "{{count}} file wasn't imported. See the warnings.",
-        "skippedBinary_other": "{{count}} files weren't imported. See the warnings.",
-        "filesLabel": "Files in the package"
+        "filesLabel": "Files in the package",
+        "refusedTitle": "Files that can't be imported",
+        "refusedNote": "Nothing is imported unless you import the skill without these files."
       },
       "candidates": {
         "title": "Pending skill candidates",
@@ -6007,16 +6011,29 @@
         "sampleArguments": "Sample arguments",
         "tryIt": "Try it",
         "saveFirst": "Save your changes to try them.",
-        "share": "Who can use it",
-        "shareDescription": "A shared command shows in the / menu of everyone it is shared with, with its author's name.",
-        "sharePersonal": "Only you",
-        "shareTeam": "Team: {{team}}",
-        "shareOrg": "Everyone in your organization",
-        "shareError": "Saved, but the command could not be shared. Try again.",
         "problemShadowed": "Hidden by the built-in /{{name}}. Rename it to use it.",
         "shadowedTitle": "Some commands are hidden by built-in commands",
         "shadowedBody": "PipesHub now has built-in commands with these names, so the built-in runs instead. Rename these to use them:",
         "shadowedDismiss": "Got it"
+      },
+      "sharing": {
+        "title": "Share {{name}}",
+        "share": "Share",
+        "owner": "Owner",
+        "editor": "Editor",
+        "editorDescription": "Can change its content and files",
+        "viewer": "Viewer",
+        "viewerDescription": "Can read and use it",
+        "org": "Everyone in your organization",
+        "orgDescription": "Lets everyone in the organization find and use this skill.",
+        "orgOff": "No access",
+        "orgError": "Could not change the organization's access. Try again.",
+        "sharedBy": "Shared by {{author}} · {{role}}",
+        "formerMember": "a former member",
+        "viewerReadOnly": "Shared with you by {{author}} to read and use. Only its owner or an editor can change it.",
+        "editorNotice": "Shared with you by {{author}} as an editor. Only its owner can share or delete it.",
+        "filterAll": "All",
+        "filterShared": "Shared with me"
       },
       "scan": {
         "findingsTitle": "What the scanner found",
@@ -8111,6 +8128,7 @@
     "somethingWentWrong": "Something went wrong",
     "serverBusy": "The server is busy",
     "connectedServiceProblem": "Problem with a connected service",
+    "settingsUnreadable": "Stored settings can't be read",
     "accessDeniedDescription": "You don't have permission to do this. Ask your workspace admin for access.",
     "invalidRequestDescription": "Some of the details aren't valid. Check them and try again.",
     "notFoundDescription": "It may have been moved or deleted. Refresh the page and try again.",
@@ -9067,6 +9085,28 @@
     "fileTooLarge": "Each file must be 5 MB or smaller.",
     "tooManyFiles": "You can attach up to 5 files.",
     "filesTotalTooLarge": "Files can total up to 8 MB."
+  },
+  "storedSettings": {
+    "unreadable": "These settings are saved but can't be read, so nothing was changed. The server's SECRET_KEY is probably not the one they were saved with: restore that key to get them back.",
+    "unreadableMember": "These settings are saved but can't be read, so nothing was changed. Ask your admin to check the server's SECRET_KEY.",
+    "conflict": "Someone else changed this. Reload and try again.",
+    "badge": "Can't be read",
+    "replace": "Replace stored settings",
+    "replaceHint": "Can't restore the key? Replace the settings instead: you enter every secret again, the old values are overwritten for good, and the audit log records it.",
+    "replacing": "You're replacing the stored settings. Enter every required secret again, because the old values can't be read.",
+    "replaceHintNoSecrets": "Can't restore the key? Replace the settings instead: you choose every setting again, the old values are overwritten for good, and the audit log records it.",
+    "replacingNoSecrets": "You're replacing the stored settings. Check every setting before you save, because the old values can't be read.",
+    "replaceRequired": "Required to replace the stored settings",
+    "replacePickType": "Choose the action to set up again.",
+    "replacePickTypePlaceholder": "Choose an action",
+    "deleteUnreadable": "Delete unreadable servers",
+    "deleteUnreadableHint": "Can't restore the key? Delete the servers that can't be read, then add them again. Their credentials are deleted too, and the audit log records each deletion.",
+    "deleteUnreadableConfirm": "Delete every MCP server whose stored settings can't be read? Servers that can be read are not touched. Agents that use a deleted server lose it.",
+    "deletedUnreadable_one": "Deleted {{count}} server that couldn't be read. Add it again to use it.",
+    "deletedUnreadable_other": "Deleted {{count}} servers that couldn't be read. Add them again to use them.",
+    "deletedUnreadableAgents_one": "{{count}} agent lost a deleted server. Add the server again, then attach it to this agent:",
+    "deletedUnreadableAgents_other": "{{count}} agents lost a deleted server. Add the server again, then attach it to these agents:",
+    "dismiss": "Dismiss"
   },
   "aiAccounts": {
     "common": {

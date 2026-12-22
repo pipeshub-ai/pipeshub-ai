@@ -85,6 +85,9 @@ class StreamMessage(BaseModel):
     orgId: str | None = None
     # Verified (or fallback) org of the message; set by the consumer's envelope wrapper, never serialised.
     org_ctx: Any = Field(default=None, exclude=True)
+    # Its age, when the message is past the envelope's signature age and runs anyway because the broker took it in
+    # time (envelope.fresh_when_accepted); set by the consumer's envelope wrapper, never serialised.
+    late_seconds: float | None = Field(default=None, exclude=True)
     is_final_failure: bool | None = None  # Set by consumer: True = will commit/dead-letter, False = will retry
 
 
