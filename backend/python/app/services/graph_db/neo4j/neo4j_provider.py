@@ -85,7 +85,7 @@ from app.services.graph_db.common.utils import (
     record_status_field,
 )
 from app.services.graph_db.record_choice import merge_smallest, smallest_per_virtual_id
-from app.utils.db_query_log import expecting
+from app.utils.db_query_log import CALLER_FRAME, caller_origin, expecting
 
 if TYPE_CHECKING:
     from collections.abc import (
@@ -278,6 +278,7 @@ from app.services.graph_db.common.utils import (
     TRASHED_EXTERNAL_ID_PREFIX,
     EntityCandidateRows,
     PermittedEntityRows,
+    agent_refs_by_id,
     build_connector_stats_response,
     check_records_matching_ids,
     check_window_mode,
@@ -459,6 +460,7 @@ from app.services.graph_db.vector_membership_queries import (
     can_use_membership_cleanup,
 )
 from app.utils import error_class
+from app.utils.encryption.encryption_service import SecretUnavailable
 from app.utils.env_config import env_int, env_seconds
 from app.utils.env_utils import env_bool
 from app.utils.logging_fields import log_event, shown_id
@@ -1242,6 +1244,22 @@ _UNSUPPORTED_PAGE_HINT = "USING INDEX r:Record(connectorId, indexingStatus, id)"
 _CONNECTOR_KEY_INDEX = "record_connector_id_key"
 _CONNECTOR_KEY_HINT = "USING INDEX SEEK r:Record(connectorId, id)"
 _CONNECTOR_STATUS_HINT = "USING INDEX SEEK r:Record(connectorId, indexingStatus, id)"  # SEEK: never a scan of the whole index
+# Keyset pages of ``get_documents_paginated`` whose index holds only some of the equality filters:
+# (label, filter fields in order) -> (index, hint, the index's properties before id). The ORDER BY names those properties and id, the order the
+# seek reads in, so a page stops at its limit and nothing is sorted; the filters left out of it are equalities, so the rows come in the same
+# order, and they are checked on the rows the seek reads. A page then costs the rows it reads up to its limit, at most the connector's records,
+# where the planner, left alone, took Record(orgId, id), read every record of the org and sorted the matches. With the index missing the page
+# is read without the hint: these reads always answer. Readiness is asked by definition (``_HINTED_INDEX_DEFINITIONS``).
+_KEYSET_CONNECTOR_PAGE_HINT = "USING INDEX SEEK n:Record(connectorId, id)"
+_KEYSET_PARTIAL_SEEKS: dict[tuple[str, tuple[str, ...]], tuple[str, str, tuple[str, ...]]] = {
+    # The status index serves the seek; orgId, a filter on the rows of one connector, is kept out of the ORDER BY, which otherwise sorts
+    # every match of the status on each page.
+    ("Record", ("connectorId", "indexingStatus", "orgId")): (
+        _UNSUPPORTED_PAGE_INDEX, _PARKED_BACKFILL_HINT, ("connectorId", "indexingStatus")),
+    # No index holds these two statuses with the connector: the connector's records are read in id order and the status is checked on them.
+    ("Record", ("connectorId", "parsingStatus", "orgId")): (_CONNECTOR_KEY_INDEX, _KEYSET_CONNECTOR_PAGE_HINT, ("connectorId",)),
+    ("Record", ("connectorId", "extractionStatus", "orgId")): (_CONNECTOR_KEY_INDEX, _KEYSET_CONNECTOR_PAGE_HINT, ("connectorId",)),
+}
 # SEEK, not a scan of the index: right after a bulk load the planner has no statistics and takes an ordered scan with a filter (1,400 hits for 100 rows).
 _WAITING_PAGE_HINT = "USING INDEX SEEK r:Record(connectorId, indexingStatus, id)"
 
@@ -1415,6 +1433,7 @@ _HINTED_INDEX_DEFINITIONS: dict[str, tuple[str, tuple[str, ...]]] = {
     _MAPPING_PAGE_INDEX: ("Virtualrecordtodocidmapping", ("orgId", "id")),
     "record_parked_while_off": ("Record", ("connectorId", "indexingStatus", "reason", "id")),
     "record_parked_flag": ("Record", ("connectorId", "indexingStatus", "parkedWhileOff", "id")),
+    _CONNECTOR_KEY_INDEX: ("Record", ("connectorId", "id")),
 }
 # The three seeks of ``get_waiting_split_page`` are asked by definition too: the same index under another name serves the hint.
 _HINTED_INDEX_DEFINITIONS.update({
@@ -2125,6 +2144,13 @@ class Neo4jProvider(Neo4jExplorerMixin, NamedEntityGraphMixin, IGraphDBProvider)
             "FOR (n:Record) ON (n.externalRecordId)"
         )
 
+        # SINGLE: externalRevisionId. The GitLab git cache looks stored records up by blob id, 500 at a time and by this
+        # property alone (repos._blob_state, repos._holders); unindexed, each batch scans the records of every connector.
+        indexes.append(
+            "CREATE INDEX record_external_revision_id IF NOT EXISTS "
+            "FOR (n:Record) ON (n.externalRevisionId)"
+        )
+
         # SINGLE: File.path (get_records_by_file_path: a delete reported by path only)
         indexes.append(
             "CREATE INDEX file_path IF NOT EXISTS "
@@ -2538,6 +2564,12 @@ class Neo4jProvider(Neo4jExplorerMixin, NamedEntityGraphMixin, IGraphDBProvider)
             "FOR (n:Codefiles) ON (n.orgId, n.filePath, n.connectorId, n.recordGroupId)"
         )
 
+        # SINGLE: fileHash. The over-limit half of the GitLab blob lookup (repos._holders) filters on it alone.
+        indexes.append(
+            "CREATE INDEX code_file_file_hash IF NOT EXISTS "
+            "FOR (n:Codefiles) ON (n.fileHash)"
+        )
+
         # COMPOSITE: orgId + qualifiedName — symbol lookup by identity.
         indexes.append(
             "CREATE INDEX block_org_qualified_name IF NOT EXISTS "
@@ -2603,7 +2635,7 @@ class Neo4jProvider(Neo4jExplorerMixin, NamedEntityGraphMixin, IGraphDBProvider)
 
     async def _await_indexes_online(self, seconds: int = 20) -> None:
         """Give the replacements a moment to come online, so a retirement can follow in the same start on a small store. A large label takes
-        longer: the retirement then waits for the next start."""
+        longer: the retirement then waits for the next start. A start with nothing to retire does not call this."""
         try:
             # An index still populating when the wait ends is an answer this step expects (the server fails the procedure call):
             # the client's record is debug, and the INFO line below is the one that says it. Any other failure keeps its level.
@@ -2909,7 +2941,8 @@ class Neo4jProvider(Neo4jExplorerMixin, NamedEntityGraphMixin, IGraphDBProvider)
             retiring = await allowed_by_fleet(self.fleet_verdict, self.logger)
             await self._apply_schema(without_retired(self._generate_performance_indexes(), retiring), "performance indexes")
             await self._apply_schema(self._generate_replacement_indexes(), "replacement indexes")
-            await self._await_indexes_online()
+            if retiring:        # only a drop needs the replacements online; with nothing to retire the wait would only delay the start
+                await self._await_indexes_online()
             await drop_retired(self.client, retiring, self.logger, self.fleet_verdict)
             await self._apply_schema(
                 self._generate_fulltext_indexes(), "full-text indexes", failure_level=logging.DEBUG,
@@ -3220,6 +3253,9 @@ class Neo4jProvider(Neo4jExplorerMixin, NamedEntityGraphMixin, IGraphDBProvider)
                 # is a filter on the few rows of one connector's seek and is left out of the ORDER BY, which must name the index's properties only.
                 filters = {("parkedWhileOff" if k == "reason" else k): (True if k == "reason" else v) for k, v in filters.items()}
                 order_filters = {k: v for k, v in filters.items() if k != "orgId"}
+            partial_seek = _KEYSET_PARTIAL_SEEKS.get((label, tuple(filters))) if after_key is not None and filters else None
+            if partial_seek is not None:
+                order_filters = dict.fromkeys(partial_seek[2])
 
             where_clauses, parameters = self._condition_clauses(conditions, collection=collection)
             parameters.update({"skip": skip, "limit": limit})
@@ -3247,7 +3283,7 @@ class Neo4jProvider(Neo4jExplorerMixin, NamedEntityGraphMixin, IGraphDBProvider)
                 # from a composite (filters..., id) index only when ORDER BY
                 # names its properties in sequence. Otherwise each page sorts
                 # every match.
-                # vocabulary: closed (the filter keys are the keys of the caller's equality-filter dict, written as literal property names; the cursor path only runs for (label, filters) pairs in _KEYSET_SEEKS)
+                # vocabulary: closed (the filter keys are the keys of the caller's equality-filter dict, written as literal property names; the cursor path only runs for (label, filters) pairs in _KEYSET_SEEKS; for a pair in _KEYSET_PARTIAL_SEEKS the names are that entry's constant property names)
                 order_cypher = "ORDER BY " + ", ".join(
                     [f"n.{field}" for field in order_filters] + ["n.id ASC"]
                 )
@@ -3264,11 +3300,11 @@ class Neo4jProvider(Neo4jExplorerMixin, NamedEntityGraphMixin, IGraphDBProvider)
                 return f"""
             MATCH (n:{label  # vocabulary: closed (label and every property name in this statement matched _PAGED_NAME above: letters, digits and underscores)
             })
-            {hint  # vocabulary: closed (hint is empty or a constant from _KEYSET_SEEKS)
+            {hint  # vocabulary: closed (hint is empty or a constant from _KEYSET_SEEKS or _KEYSET_PARTIAL_SEEKS)
             }
             {where_cypher  # vocabulary: closed (where_cypher is 'WHERE ' followed by n.<key> = $fv_<key> for each filter key, and n.id > $after_key when after_key is set. The filter keys are property names the callers write as literals; every value is passed as a parameter, none reaches the text.)
             }
-            {order_cypher  # vocabulary: closed (order_cypher is 'ORDER BY n.<sort_field> ASC' when sort_field is set; when after_key and filters are both set it is 'ORDER BY ' followed by n.<key> for each filter key and then n.id ASC. The filter keys and the sort field are property names the callers write as literals (sort_field '_key' maps to id); no value reaches the text.)
+            {order_cypher  # vocabulary: closed (order_cypher is 'ORDER BY n.<sort_field> ASC' when sort_field is set; when after_key and filters are both set it is 'ORDER BY ' followed by n.<key> for each filter key, or for each constant property name of the pair's entry in _KEYSET_PARTIAL_SEEKS, and then n.id ASC. The filter keys and the sort field are property names the callers write as literals (sort_field '_key' maps to id); no value reaches the text.)
             }
             SKIP $skip LIMIT $limit
             RETURN {return_expr  # vocabulary: closed (return_expr is 'n', or 'n.<field> AS <field>' for each return field; every name matched _PAGED_NAME above, every call site passes a literal list or a module constant, and an override of this method only forwards its own argument)
@@ -3283,6 +3319,13 @@ class Neo4jProvider(Neo4jExplorerMixin, NamedEntityGraphMixin, IGraphDBProvider)
                 # every match of the connector (the caller skips the pass).
                 results = await self._execute_hinted(
                     statement(seek[1]), statement(""), parameters, transaction, index=seek[0], background=True)
+            elif partial_seek is not None and await self._index_ready(partial_seek[0], unknown_ready=False):
+                # A read that must answer. The hint is sent only while its index is known to be ONLINE (a store that will not say counts
+                # as not ready), so with the index missing or populating the page is one unhinted read, as before (the branch below),
+                # not a hinted one answered twice or refused inside the caller's transaction. Should the server lose the index after
+                # that answer, ``_execute_hinted`` falls back and forgets the answer, so the next page asks again.
+                results = await self._execute_hinted(
+                    statement(partial_seek[1]), statement(""), parameters, transaction, index=partial_seek[0])
             else:
                 results = await self.client.execute_query(
                     statement(""),
@@ -16452,7 +16495,9 @@ class Neo4jProvider(Neo4jExplorerMixin, NamedEntityGraphMixin, IGraphDBProvider)
         self,
         org_id: str,
         connector_id: str,
-        transaction: str | None = None
+        transaction: str | None = None,
+        *,
+        include_entities: bool = True,
     ) -> dict:
         """
         Get connector statistics for a specific connector or KB collection.
@@ -16461,6 +16506,7 @@ class Neo4jProvider(Neo4jExplorerMixin, NamedEntityGraphMixin, IGraphDBProvider)
             org_id (str): Organization ID
             connector_id (str): Connector ID (or KB app ID)
             transaction (Optional[str]): Optional transaction ID
+            include_entities (bool): False skips the stage state read per record; ``entitiesStatus`` is then all zero
 
         Returns:
             Dict: Statistics data with success status
@@ -16491,6 +16537,14 @@ class Neo4jProvider(Neo4jExplorerMixin, NamedEntityGraphMixin, IGraphDBProvider)
                 else "MATCH (:App {id: $connector_id})<-[:BELONGS_TO*1..10]-(:RecordGroup)"
                      "<-[:BELONGS_TO]-(r:Record)"
             )
+            # Named entities have no record field: their stage state on the record's revision, by id.
+            entities_match = (
+                f"OPTIONAL MATCH (s:{collection_to_label(CollectionNames.STAGE_STATES.value)} "
+                "{id: r.virtualRecordId + ':' + r.contentRev + ':entities'})"
+                if include_entities
+                else ""
+            )
+            entities_status = "s.status" if include_entities else "null"
 
             query = f"""
             {linkage}
@@ -16499,11 +16553,9 @@ class Neo4jProvider(Neo4jExplorerMixin, NamedEntityGraphMixin, IGraphDBProvider)
               AND coalesce(r.isDeleted, false) = false
               AND NOT coalesce(r.mimeType, '') IN $folder_mime_types
             WITH DISTINCT r
-            // Named entities have no record field: their stage state on the record's revision, by id.
-            OPTIONAL MATCH (s:{collection_to_label(CollectionNames.STAGE_STATES.value)}
-                {{id: r.virtualRecordId + ':' + r.contentRev + ':entities'}})
+            {entities_match}
             RETURN r.recordType AS recordType, r.indexingStatus AS indexingStatus,
-                   r.extractionStatus AS extractionStatus, s.status AS entitiesStatus, count(r) AS cnt
+                   r.extractionStatus AS extractionStatus, {entities_status} AS entitiesStatus, count(r) AS cnt
             """
 
             results = await self.client.execute_query(
@@ -18426,9 +18478,10 @@ class Neo4jProvider(Neo4jExplorerMixin, NamedEntityGraphMixin, IGraphDBProvider)
             # A deadlock with a sync that links a record here: Neo4j aborted this side.
             raise GraphLockUnavailableError("The purge lost a lock race and will try again") from exc
 
-    async def _index_ready(self, index: str) -> bool:
+    async def _index_ready(self, index: str, *, unknown_ready: bool = True) -> bool:
         """Whether the named index is ONLINE. An ONLINE answer is remembered until a notification says otherwise; any other answer is asked again
-        (a populating index is a few ms to ask about). A store that will not say (privileges) is taken as ready: the notification still guards."""
+        (a populating index is a few ms to ask about). A store that will not say (privileges) is taken as ready: the notification still guards.
+        ``unknown_ready`` false: such a store is taken as not ready, for a read that would rather go unhinted than risk the hint."""
         if index in self._index_online:
             return True
         definition = _HINTED_INDEX_DEFINITIONS.get(index)
@@ -18441,7 +18494,7 @@ class Neo4jProvider(Neo4jExplorerMixin, NamedEntityGraphMixin, IGraphDBProvider)
                     "WHERE type = 'RANGE' AND entityType = 'NODE' AND labelsOrTypes = [$label] AND properties = $properties RETURN state",
                     parameters={"label": definition[0], "properties": list(definition[1])})
         except Exception:
-            return True
+            return unknown_ready
         ready = any(row.get("state") == "ONLINE" for row in rows or [])
         if ready:
             self._index_online.add(index)
@@ -18481,6 +18534,7 @@ class Neo4jProvider(Neo4jExplorerMixin, NamedEntityGraphMixin, IGraphDBProvider)
             # missing or building index is a notification and the plan goes without it.
             if exc.code != _INDEX_NOT_FOUND:
                 raise
+            self._index_online.discard(index)          # no longer known to be online: the next read asks again before it hints
             self._note_hint_missing(index, exc, step="index_not_ready" if background else "unhinted_fallback")
             if background:
                 raise GraphIndexNotReady(f"the index {index} is not online: the scan is skipped for this pass") from exc
@@ -24051,8 +24105,10 @@ class Neo4jProvider(Neo4jExplorerMixin, NamedEntityGraphMixin, IGraphDBProvider)
         grant order, and the stamp those scopes belong to: ``(stampedAt, generation)``
         of a fresh connector, read BEFORE the grants so a restamp that starts later
         shows as a different stamp to whoever compares; None when not fresh.
-        A collection opens everything it holds, so no grant of one is read."""
-        rows = await self.client.execute_query(
+        A collection opens everything it holds, so no grant of one is read.
+        Costly to plan, and a flat listing asks it for several connectors at once:
+        through ``_kh_query``, so one request plans it and the plan is kept."""
+        rows = await self._kh_query(
             f"""
             CALL () {{
                 OPTIONAL MATCH (kh_m:KhScopeMeta {{connectorId: $connector_id}})
@@ -24072,7 +24128,7 @@ class Neo4jProvider(Neo4jExplorerMixin, NamedEntityGraphMixin, IGraphDBProvider)
                    stampedAt, generation, fresh
             """,
             parameters={"user_key": user_key, "connector_id": connector_id},
-            txn_id=transaction, plain=True,
+            txn_id=transaction,
         )
         row = (rows or [{}])[0]
         out: dict[str, str | None] = {}
@@ -24109,7 +24165,7 @@ class Neo4jProvider(Neo4jExplorerMixin, NamedEntityGraphMixin, IGraphDBProvider)
             )
         else:
             granted = "[c IN kh_all | c.id]" if with_ids else "[]"
-        rows = await self.client.execute_query(
+        rows = await self._kh_query(
             f"""{self._kh_v3_connector_grants_cypher()}
             OPTIONAL MATCH (app:App {{id: $connector_id}})
             WITH kh_all, app, (app IS NOT NULL
@@ -24129,7 +24185,7 @@ class Neo4jProvider(Neo4jExplorerMixin, NamedEntityGraphMixin, IGraphDBProvider)
             parameters={
                 "user_key": user_key, "connector_id": connector_id, "org_id": org_id, "only_group": only_group,
             },
-            txn_id=transaction, plain=True,
+            txn_id=transaction,
         )
         row = (rows or [{}])[0]
         granted = list(dict.fromkeys(g for g in (row.get("granted") or []) if g))
@@ -24198,9 +24254,10 @@ class Neo4jProvider(Neo4jExplorerMixin, NamedEntityGraphMixin, IGraphDBProvider)
             raise
 
     # A listing statement whose plan is not cached takes Neo4j minutes of CPU to plan on a small server, and
-    # milliseconds to run once it is. So one request per statement text plans it, and the others with the same text
-    # wait for that plan instead of each planning a copy. A waiter past the browser's patience is answered as busy;
-    # the planner runs on, under its own limit, so that the plan is cached for the next request. Every wait also ends at
+    # milliseconds to run once it is. So one request per statement text plans it (``EXPLAIN``), and the others with the same
+    # text wait for that plan instead of each planning a copy. Then each runs its own read: a slow one holds up no other.
+    # A waiter past the browser's patience is answered as busy; the planner runs on, under its own limit, so that the plan
+    # is cached for the next request. Every wait also ends at
     # the request's deadline (`knowledge_hub_deadline_seconds`, inside the web app's timeout): past it the browser has
     # already shown a failure, so the request is answered busy while the planning goes on.
     _KH_PLAN_WAIT_S = env_seconds("NEO4J_KH_PLAN_WAIT", 60.0)
@@ -24320,19 +24377,26 @@ class Neo4jProvider(Neo4jExplorerMixin, NamedEntityGraphMixin, IGraphDBProvider)
         deadline = time.monotonic() + (self._KH_PLAN_WAIT_S if timeout is None else timeout)
         # shortcut: a text is trusted as planned until the server restarts (`_kh_server_restarted`); a plan Neo4j evicts
         # from a running server is planned again by every request at once (bounded by the query timeout).
-        text = self._kh_text(query)
+        text, waited = self._kh_text(query), False
         while key not in planned:
-            task = planning.get(key)
+            task, waited = planning.get(key), True
             if task is None or task.done():
-                task = spawn_in_request(
-                    self.client.execute_query(text, parameters=parameters, plain=True, timeout=limit),
-                    name="kh-plan",
-                )
+                # The task has no provider frame of its own: it inherits this one, so its db.query record names the listing method.
+                caller = CALLER_FRAME.set(caller_origin(()))
+                try:
+                    task = spawn_in_request(
+                        self.client.execute_query(self._kh_explain(query), parameters=parameters, plain=True, timeout=limit),
+                        name="kh-plan",
+                    )
+                finally:
+                    CALLER_FRAME.reset(caller)
                 planning[key] = task
                 task.add_done_callback(lambda t, key=key: self._kh_planned(key, t))
                 # The planner's own request waits for it until its deadline: giving up sooner would free nothing, since the
-                # planning runs on, and past the deadline nobody reads the answer.
-                return await self._kh_timed(self._kh_until_deadline(asyncio.shield(task)))
+                # planning runs on, and past the deadline nobody reads the answer. A caller's own limit ends its wait too.
+                await self._kh_timed(self._kh_until_deadline(
+                    asyncio.shield(task), None if timeout is None else deadline - time.monotonic()))
+                break
             try:
                 await asyncio.wait_for(asyncio.shield(task), self._kh_time_left(max(deadline - time.monotonic(), 0)))
             except TimeoutError:
@@ -24340,10 +24404,17 @@ class Neo4jProvider(Neo4jExplorerMixin, NamedEntityGraphMixin, IGraphDBProvider)
             except Exception:
                 # The planner's own request reports its failure; this one plans the statement itself.
                 continue
+        if waited and timeout is not None:
+            # What the wait for the plan left of the caller's limit.
+            limit = deadline - time.monotonic()
+            if limit <= 0:
+                raise KnowledgeHubListingBusy(timed_out=True)
         # The client may wait for a pooled connection and retry a lost one with the limit it was given: the request is
-        # answered at its deadline whichever it is doing, and a statement already sent ends at that limit on the server.
+        # answered at its deadline, or at its caller's own limit, whichever it is doing, and a statement already sent
+        # ends at that limit on the server.
         return await self._kh_timed(self._kh_until_deadline(
-            self.client.execute_query(text, parameters=parameters, plain=True, timeout=self._kh_time_left(limit))
+            self.client.execute_query(text, parameters=parameters, plain=True, timeout=self._kh_time_left(limit)),
+            None if timeout is None else limit,
         ))
 
     # A listing statement keeps its cached plan whatever the counts have done since (`replan=skip`): the plan is the
@@ -24355,6 +24426,11 @@ class Neo4jProvider(Neo4jExplorerMixin, NamedEntityGraphMixin, IGraphDBProvider)
     @classmethod
     def _kh_text(cls, query: str) -> str:
         return "CYPHER replan=skip " + query.lstrip() if cls._KH_KEEP_PLANS else query
+
+    @classmethod
+    def _kh_explain(cls, query: str) -> str:
+        """Makes the cached plan that `_kh_text` then runs with, and reads nothing: the plan cache keys both the same."""
+        return "CYPHER replan=skip EXPLAIN " + query.lstrip() if cls._KH_KEEP_PLANS else "EXPLAIN " + query
 
     # A restarted Neo4j has no plan cached, while this process still trusts every text it planned: each request would plan
     # its statements at once, every copy competing for the same CPUs. So a request on its way in reads the server's start
@@ -24405,9 +24481,10 @@ class Neo4jProvider(Neo4jExplorerMixin, NamedEntityGraphMixin, IGraphDBProvider)
         left = max(left, 0.0)
         return left if limit is None else min(limit, left)
 
-    async def _kh_until_deadline(self, run: Awaitable[list[dict]]) -> list[dict]:
-        """``run``, answered busy at the request's deadline. A shielded planner goes on; anything else is cancelled."""
-        left = self._kh_time_left(None)
+    async def _kh_until_deadline(self, run: Awaitable[list[dict]], limit: float | None = None) -> list[dict]:
+        """``run``, answered busy at the request's deadline, or after ``limit`` seconds when that is sooner. A shielded
+        planner goes on; anything else is cancelled."""
+        left = self._kh_time_left(limit)
         if left is None:
             return await run
         try:
@@ -24655,7 +24732,7 @@ class Neo4jProvider(Neo4jExplorerMixin, NamedEntityGraphMixin, IGraphDBProvider)
         ``_kh_v3_connector_grants_cypher``, without their grants. The user, its
         organizations, its groups, roles and teams of any connector, and the source
         account authenticated for this connector with its own."""
-        rows = await self.client.execute_query(
+        rows = await self._kh_query(
             f"""
             MATCH (u:User {{id: $user_key}})
             OPTIONAL MATCH (u)-[:PERMISSION {{type: 'USER'}}]->(kh_b:Group|Role|Teams)
@@ -24675,7 +24752,7 @@ class Neo4jProvider(Neo4jExplorerMixin, NamedEntityGraphMixin, IGraphDBProvider)
             RETURN [u.id] + kh_badges + kh_orgs + kh_linked AS grantees
             """,
             parameters={"user_key": user_key, "connector_id": connector_id},
-            txn_id=transaction, plain=True,
+            txn_id=transaction,
         )
         return list(dict.fromkeys(g for g in ((rows or [{}])[0].get("grantees") or []) if g))
 
@@ -25072,6 +25149,8 @@ class Neo4jProvider(Neo4jExplorerMixin, NamedEntityGraphMixin, IGraphDBProvider)
         self._kh_state_next_check = now + 60
         try:
             flag = await self.config_service.get_config(KH_LISTING_STATE_FLAG, raise_on_error=True)
+        except SecretUnavailable:
+            raise
         except Exception as e:
             error_class.log_failure(self.logger, "graph.provider.failed", e, include_error_text=False,
                                     op="_kh_listing_state_ready")
@@ -27757,6 +27836,11 @@ class Neo4jProvider(Neo4jExplorerMixin, NamedEntityGraphMixin, IGraphDBProvider)
                     samples.append({"userId": user["userId"], "orgId": app_org, "appId": row["appId"], **place})
                     break
         return samples
+
+    async def kh_warm_flat_reads(self, user_key: str, app_id: str) -> None:
+        """See the interface: the grants of a flat listing, one text for every user and connector. The keeper has no request
+        deadline, so the wait is bounded here as a request's is; past it the planning goes on and the browses are not held up."""
+        await asyncio.wait_for(self._kh_v3_connector_grant_scopes(user_key, app_id, None), self._KH_PLAN_WAIT_S)
 
     async def kh_scope_restamp_stale(self, org_id: str) -> list[dict[str, Any]]:
         """Stamp every connector of the org without a fresh stamp of this version, one by one, when the listing is enabled.
@@ -32495,6 +32579,29 @@ class Neo4jProvider(Neo4jExplorerMixin, NamedEntityGraphMixin, IGraphDBProvider)
 
         except Exception:
             raise
+
+    async def get_agents_using_mcp_instance(
+        self, instance_id: str, org_id: str, transaction: str | None = None,
+    ) -> list[dict[str, str]]:
+        """The live agents of ``org_id`` with this MCP server instance attached; an agent's org is its creator's."""
+        if not org_id:
+            raise ValueError("org_id is required")
+        mcp_server_label = collection_to_label(CollectionNames.AGENT_MCP_SERVERS.value)
+        agent_label = collection_to_label(CollectionNames.AGENT_INSTANCES.value)
+        user_label = collection_to_label(CollectionNames.USERS.value)
+        agent_has_mcp_server_rel = edge_collection_to_relationship(CollectionNames.AGENT_HAS_MCP_SERVER.value)
+        query = f"""
+        MATCH (server:{mcp_server_label} {{instanceId: $instance_id}})
+        MATCH (agent:{agent_label})-[:{agent_has_mcp_server_rel}]->(server)
+        WHERE (agent.isDeleted IS NULL OR agent.isDeleted = false)
+        MATCH (creator:{user_label} {{id: agent.createdBy}})
+        WHERE creator.orgId = $org_id
+        RETURN DISTINCT agent.id AS agentId, agent.name AS agentName
+        """
+        rows = await self.client.execute_query(
+            query, parameters={"instance_id": instance_id, "org_id": org_id}, txn_id=transaction,
+        )
+        return agent_refs_by_id(rows)
 
     async def check_connector_in_use(self, connector_id: str, transaction: str | None = None) -> list[str]:
         """

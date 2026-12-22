@@ -353,8 +353,10 @@ PYTHON_ADMIN_ROUTES: tuple[AdminRoute, ...] = (
         "connectors/api/user_access_router.py::list_connected_users", refusal_status=404, refusal_words="not found"),
     _py("DELETE", "/api/v1/connectors/:connectorId/user-access/users/:userId",
         "connectors/api/user_access_router.py::remove_connected_user", refusal_status=404, refusal_words="not found"),
-    # Lists every skill of the org (metadata only); an admin's request only reads.
-    _py("GET", "/api/v1/skills/admin/skills", "api/routes/skills.py::list_org_skills"),
+    # Moves every skill of one user to another. The admin's request names users that do not exist, so it is
+    # answered 404 and nothing moves.
+    _py("POST", "/api/v1/skills/_transfer", "api/routes/skills.py::transfer_skills",
+        member_body={"fromUserId": ABSENT_ID, "toUserId": ABSENT_ID}, admin="admin_body"),
 )
 
 # The admin body for rows marked ``admin="admin_body"``: past the admin check,
@@ -364,6 +366,7 @@ ADMIN_BODIES: dict[tuple[str, str], Any] = {
         "oauthInstanceName": "it-admin-probe", "config": {}, "baseUrl": "http://localhost",
     },
     ("POST", f"{_API_TOOLSETS}/validate"): {"spec": "not a spec"},
+    ("POST", "/api/v1/skills/_transfer"): {"fromUserId": ABSENT_ID, "toUserId": ABSENT_ID},
     ("POST", "/api/v1/license"): {"license": "not a licence file"},
     ("POST", f"{_API_TOOLSETS}/instances"): _API_TOOLSET_BODY,
 }
@@ -443,22 +446,9 @@ PYTHON_CONDITIONAL_ADMIN = {
     # skill is theirs alone.
     "api/routes/skills.py::disable_skill": "built-in skills need admin",
     "api/routes/skills.py::enable_skill": "built-in skills need admin",
-    # A team or org /command is changed by those who govern it: an org command by an admin,
-    # a team command by its team's owners or an admin. A personal skill is its author's.
-    "api/routes/skills.py::update_skill": "a shared command is an admin's to change",
-    "api/routes/skills.py::patch_skill_body": "a shared command is an admin's to change",
-    "api/routes/skills.py::rename_skill": "a shared command is an admin's to change",
-    "api/routes/skills.py::deprecate_skill": "a shared command is an admin's to change",
-    "api/routes/skills.py::delete_skill": "a shared command is an admin's to change",
-    "api/routes/skills.py::rollback_skill": "a shared command is an admin's to change",
-    "api/routes/skills.py::list_versions": "only its editors see past versions",
-    "api/routes/skills.py::get_version": "only its editors see past versions",
-    "api/routes/skills.py::write_resource": "a shared command is an admin's to change",
-    "api/routes/skills.py::upload_resource": "a shared command is an admin's to change",
-    "api/routes/skills.py::remove_resource": "a shared command is an admin's to change",
-    "api/routes/skills.py::publish_command": "only an admin shares with the org",
-    "api/routes/skills.py::command_share_targets": "the org is offered to admins only",
-    "api/routes/skills.py::list_skills": "the editor lists what the caller may change",
+    # A custom skill is deleted by its owner alone, whoever it is shared with; a built-in skill by nobody,
+    # though only an admin gets past the availability check to be told so.
+    "api/routes/skills.py::delete_skill": "its owner deletes a skill; built-in skills need admin",
     # A learned proposal is decided by the person it was learned for, or an admin.
     "api/routes/skills.py::approve_candidate": "the learner or an admin decides",
     "api/routes/skills.py::reject_candidate": "the learner or an admin decides",

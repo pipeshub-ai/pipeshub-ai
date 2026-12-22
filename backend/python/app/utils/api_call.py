@@ -224,6 +224,12 @@ def _should_retry(exc: BaseException) -> bool:
     if isinstance(exc, ApiCallError):
         status = exc.status_code
         if status is None:
+            # A call that timed out waiting for the answer (the session's 300 s) is not tried again here: the next
+            # attempt waits it out too, and three of them held an indexing slot for 15 minutes per delivery. The
+            # caller's own retry, with its backoff, is the retry. A connect that timed out is still retried.
+            cause = exc.__cause__
+            if isinstance(cause, TimeoutError) and not isinstance(cause, aiohttp.ConnectionTimeoutError):
+                return False
             # Transport-level failure with no HTTP status — treat as transient.
             return True
         if 400 <= status < 500 and status not in _RETRYABLE_4XX_STATUSES:

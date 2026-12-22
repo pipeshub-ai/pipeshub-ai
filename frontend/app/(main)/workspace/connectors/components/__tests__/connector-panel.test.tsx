@@ -687,3 +687,151 @@ describe('ConnectorPanel: OAuth instance not yet signed in', () => {
     ).toBe(true);
   });
 });
+
+describe('ConnectorPanel: stored settings that cannot be read', () => {
+  /** What the apiClient rejects with: a processed error that keeps the axios response on originalError. */
+  const apiFailure = (status: number, code: string) => ({
+    type: 'SERVER_ERROR',
+    message: 'x',
+    statusCode: status,
+    originalError: { response: { status, data: { error: { code } } } },
+  });
+
+  it('says the stored settings cannot be read, and offers no save over them', async () => {
+    api.getConnectorConfig.mockRejectedValue(apiFailure(503, 'CONFIG_UNREADABLE'));
+    await startEdit({ isAuthenticated: false, isConfigured: false });
+
+    const banner = await screen.findByTestId('stored-settings-banner');
+    expect(banner.textContent).toContain("settings are saved but can't be read");
+    expect(screen.queryByText(/not configured/i)).toBeNull();
+    for (const button of screen.queryAllByRole('button', { name: /^(Next|Save configuration)$/ })) {
+      expect(button.hasAttribute('disabled')).toBe(true);
+    }
+    expect(api.saveAuthConfig).not.toHaveBeenCalled();
+  });
+
+  it('a save that lost a race to someone else says so, instead of the server text', async () => {
+    api.getConnectorConfig.mockResolvedValue(
+      makeConfig({
+        config: {
+          auth: { values: { baseUrl: 'https://acme.atlassian.net', email: 'a@b.co', apiToken: 'old' } },
+          sync: {},
+          filters: {},
+        },
+      })
+    );
+    api.saveAuthConfig.mockRejectedValue(apiFailure(409, 'CONFIG_CONFLICT'));
+    await startEdit({ isAuthenticated: false, isConfigured: false });
+
+    fireEvent.click(nextButton());
+
+    await waitFor(() => expect(api.saveAuthConfig).toHaveBeenCalled());
+    expect((await screen.findAllByText('Someone else changed this. Reload and try again.')).length).toBeGreaterThan(0);
+    expect(useConnectorsStore.getState().panelActiveTab).toBe('authenticate');
+  });
+});
+
+describe('ConnectorPanel: replacing stored settings that cannot be read', () => {
+  const unreadable = {
+    type: 'SERVER_ERROR',
+    message: 'x',
+    statusCode: 503,
+    originalError: { response: { status: 503, data: { error: { code: 'CONFIG_UNREADABLE' } } } },
+  };
+
+  async function openUnreadable(role: 'admin' | 'member' = 'admin') {
+    signInAs(role);
+    api.getConnectorConfig.mockRejectedValue(unreadable);
+    await startEdit({ isAuthenticated: false, isConfigured: false });
+    await screen.findByTestId('stored-settings-banner');
+  }
+
+  it('offers the replacement to an admin only', async () => {
+    await openUnreadable('member');
+    expect(screen.queryByTestId('stored-settings-replace')).toBeNull();
+    cleanup();
+    useConnectorsStore.getState().reset();
+    await openUnreadable('admin');
+    expect(screen.getByTestId('stored-settings-replace')).toBeTruthy();
+  });
+
+  it('opens the full form empty, requires every secret again, and refuses an empty secret', async () => {
+    await openUnreadable();
+
+    fireEvent.click(screen.getByTestId('stored-settings-replace'));
+
+    expect(await screen.findByTestId('stored-settings-replacing')).toBeTruthy();
+    expect((inputByLabel('API token') as HTMLInputElement).value).toBe('');
+    fillCredentials({ url: 'https://acme.atlassian.net', email: 'a@b.co' });
+    fireEvent.click(nextButton());
+
+    expect((await screen.findAllByText(/is required|Required to replace/)).length).toBeGreaterThan(0);
+    expect(api.saveAuthConfig).not.toHaveBeenCalled();
+  });
+
+  it('sends the full form as an explicit replacement and goes back to normal after it is saved', async () => {
+    await openUnreadable();
+    fireEvent.click(screen.getByTestId('stored-settings-replace'));
+    await screen.findByTestId('stored-settings-replacing');
+    api.getConnectorConfig.mockResolvedValue(makeConfig());
+
+    fillCredentials({ url: 'https://acme.atlassian.net', email: 'a@b.co', token: SECRET });
+    fireEvent.click(nextButton());
+
+    await waitFor(() => expect(api.saveAuthConfig).toHaveBeenCalled());
+    const [, payload] = api.saveAuthConfig.mock.calls[0];
+    expect(payload.replaceUnreadable).toBe(true);
+    expect(payload.auth.apiToken).toBe(SECRET);
+    await waitFor(() => expect(screen.queryByTestId('stored-settings-banner')).toBeNull());
+    expect(screen.queryByTestId('stored-settings-replacing')).toBeNull();
+  });
+
+  it('never sends the flag on an ordinary save', async () => {
+    api.getConnectorConfig.mockResolvedValue(
+      makeConfig({
+        config: { auth: { values: { baseUrl: 'https://acme.atlassian.net', email: 'a@b.co', apiToken: 'old' } }, sync: {}, filters: {} },
+      })
+    );
+    await startEdit({ isAuthenticated: false, isConfigured: false });
+    fireEvent.click(nextButton());
+
+    await waitFor(() => expect(api.saveAuthConfig).toHaveBeenCalled());
+    expect(api.saveAuthConfig.mock.calls[0][1]).not.toHaveProperty('replaceUnreadable');
+  });
+
+  describe('when creating a connector', () => {
+    async function createRefusedAsUnreadable(role: 'admin' | 'member' = 'admin') {
+      signInAs(role);
+      api.createConnectorInstance.mockRejectedValueOnce(unreadable);
+      startCreate();
+      await screen.findByText('API Token credentials');
+      fillCredentials({ name: 'Jira Eng', url: 'acme.atlassian.net', email: 'a@b.co', token: SECRET });
+      fireEvent.click(nextButton());
+      await screen.findByTestId('stored-settings-banner');
+    }
+
+    it('offers the replacement to an admin only', async () => {
+      await createRefusedAsUnreadable('member');
+      expect(screen.queryByTestId('stored-settings-replace')).toBeNull();
+      cleanup();
+      useConnectorsStore.getState().reset();
+      await createRefusedAsUnreadable('admin');
+      expect(screen.getByTestId('stored-settings-replace')).toBeTruthy();
+    });
+
+    it('sends the next create as an explicit replacement, once', async () => {
+      await createRefusedAsUnreadable();
+      expect(api.createConnectorInstance.mock.calls[0][0]).not.toHaveProperty('replaceUnreadable');
+
+      fireEvent.click(screen.getByTestId('stored-settings-replace'));
+      await screen.findByTestId('stored-settings-replacing');
+      fireEvent.click(nextButton());
+
+      await waitFor(() => expect(api.createConnectorInstance).toHaveBeenCalledTimes(2));
+      const payload = api.createConnectorInstance.mock.calls[1][0];
+      expect(payload.replaceUnreadable).toBe(true);
+      expect(payload.config.auth.apiToken).toBe(SECRET);
+      await waitFor(() => expect(screen.queryByTestId('stored-settings-replacing')).toBeNull());
+    });
+  });
+});

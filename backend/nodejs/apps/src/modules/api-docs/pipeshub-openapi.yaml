@@ -641,6 +641,7 @@ components:
       description: The `token` of a data explorer session (`POST /data-explorer/session`).
       schema: { type: string, maxLength: 1024 }
     SessionDeliveryHeader:
+      x-speakeasy-ignore: true
       name: x-pipeshub-session
       in: header
       required: false
@@ -651,6 +652,7 @@ components:
         type: string
         enum: [cookie]
     RefreshRotationHeader:
+      x-speakeasy-ignore: true
       name: x-pipeshub-refresh-rotation
       in: header
       required: false
@@ -662,6 +664,7 @@ components:
         type: string
         enum: ['1', 'true', 'on']
     SessionOrgHeader:
+      x-speakeasy-ignore: true
       name: x-pipeshub-session-org
       in: header
       required: false
@@ -781,6 +784,7 @@ components:
       schema:
         type: string
     StreamFrame:
+      x-speakeasy-ignore: true
       name: frame
       in: query
       required: false
@@ -2829,7 +2833,7 @@ components:
           uniqueItems: true
           items: { type: string, pattern: '^[a-z0-9][a-z0-9_.-]{0,63}(?:@[A-Za-z0-9_.+-]{1,64})?$' }
           description: Engines admitted, by kind or kind@version.
-        mode: { type: string, enum: [plan, build, review] }
+        mode: { title: AgentEngineProfileMode, type: string, enum: [plan, build, review] }
         isolationMin: { type: string, enum: [docker, gvisor, k8s, managed, microvm] }
         egress: { type: string, pattern: '^(?:none|allowlist:[A-Za-z0-9_-]{1,64})$' }
         tools:
@@ -5975,6 +5979,7 @@ components:
         designation:
           type: string
         kind:
+          title: Kind
           type: string
           enum: [human, service]
           description: |
@@ -6000,6 +6005,7 @@ components:
             either way. It lets the steps that complete or undo a restore tell
             their own attempt from a later one. Not something to depend on.
         role:
+          title: Role
           type: string
           enum: [admin, member]
           description: Organization role stored on the user document (`admin` or `member`)
@@ -11439,8 +11445,10 @@ components:
         and waits for it (55 seconds unless an admin changed the wait). When the
         parse finishes in time the record's content is returned as for an indexed
         record. When it does not, the description is returned with `preparing: true`
-        and the paragraph starts `Content being prepared:`; reading again shortly
-        returns the content. A record that cannot be parsed (for example a
+        and the paragraph starts `Content being prepared:`; the content is pending. A
+        later read joins the parse already asked for (for up to 15 minutes, after which
+        it may ask again) and returns the content once it is stored (a large file or a
+        busy queue can take several minutes). A record that cannot be parsed (for example a
         password-protected file) gets the `Not indexed:` paragraph.
 
         `content` is the literal `No record found` when the caller may read
@@ -11472,6 +11480,7 @@ components:
           type: integer
           description: Present only with `truncated`. The length of the record's whole content, in characters.
         mode:
+          title: Mode
           type: string
           enum: [record, thread]
           description: Budgeted reads only. Which kind of read this was.
@@ -11569,7 +11578,9 @@ components:
             Present, and true, only when the record is not indexed and its content was still
             being prepared when the wait ended (55 seconds unless an admin changed it).
             `content` then holds the record's details and a note, `complete` is true for that
-            note, and reading the record again shortly returns its content.
+            note. The content is pending: a later read joins the parse already asked for (for up
+            to 15 minutes, after which it may ask again) and returns the content once it is
+            stored, which for a large file or a busy queue can take several minutes.
         truncatedBy:
           type: string
           nullable: true
@@ -13882,6 +13893,7 @@ components:
             The roles the people may hold on a record, with no repeats. The server trims and
             lower-cases each role before checking it.
           items:
+            title: PeopleFilterClauseRole
             type: string
             enum: [assignee, reporter, creator, author, owner, editor, shared_with, reviewer, recipient, lead, mentioned, involved]
         ids:
@@ -14006,6 +14018,7 @@ components:
                 type: array
                 maxItems: 12
                 items:
+                  title: AppliedFiltersRole
                   type: string
                   enum: [assignee, reporter, creator, author, owner, editor, shared_with, reviewer, recipient, lead, mentioned, involved]
               ids:
@@ -14206,7 +14219,6 @@ components:
             Record ids (UUIDs) to limit this turn to, with everything under
             them. The same as listing them in `filters.records`; both lists
             are merged.
-          example: ["9c65ca7d-feef-4612-910c-d8acf2e9fcc6"]
         filters:
           $ref: '#/components/schemas/Filters'
         appliedFilters:
@@ -14588,7 +14600,7 @@ components:
               `{kind: json_schema, path, schema}`, `{kind: citations}`, or `{kind: command, argv, timeoutS?}`.
               Paths are relative to the run's workspace and may not contain `.` or `..` segments.
             properties:
-              kind: { type: string, enum: [file, json_schema, citations, command] }
+              kind: { title: RunVerifyGateKind, type: string, enum: [file, json_schema, citations, command] }
         onFail: { type: string, enum: [flag, continue] }
         maxRounds: { type: integer, minimum: 1, maximum: 3 }
     TurnRunGates:
@@ -14915,7 +14927,7 @@ components:
               name: Siddhant Ota's Private
               nodeType: recordGroup
               connector: KB
-    RegenerateRequest:
+    RegenerateRequestFields:
       type: object
       additionalProperties: false
       description: |
@@ -15034,7 +15046,7 @@ components:
           minLength: 1
           description: |
             Chat mode used for regeneration. Each route names the values it
-            takes (`AssistantRegenerateRequest`, `AgentRegenerateRequest`).
+            takes (`RegenerateRequest`, `AgentRegenerateRequest`).
           example: "internal_search"
         reasoningEffort:
           type: string
@@ -15102,9 +15114,9 @@ components:
             caller: another user or org sending the same value gets a turn of
             its own and can stop nothing of yours.
 
-    AssistantRegenerateRequest:
+    RegenerateRequest:
       allOf:
-        - $ref: '#/components/schemas/RegenerateRequest'
+        - $ref: '#/components/schemas/RegenerateRequestFields'
         - type: object
           description: |
             Regeneration payload for an assistant conversation. `chatMode` is
@@ -15137,7 +15149,7 @@ components:
 
     AgentRegenerateRequest:
       allOf:
-        - $ref: '#/components/schemas/RegenerateRequest'
+        - $ref: '#/components/schemas/RegenerateRequestFields'
         - type: object
           description: |
             Regeneration payload for a scoped agent conversation. `chatMode`
@@ -15735,6 +15747,7 @@ components:
         roleName:
           type: string
         model:
+          title: MessagePartModel
           type: object
           additionalProperties: false
           description: |
@@ -15841,6 +15854,7 @@ components:
         - userCanConnect
       properties:
         kind:
+          title: UnavailableToolKind
           type: string
           enum: [toolset, mcp]
         instanceId:
@@ -16117,6 +16131,7 @@ components:
           type: boolean
           enum: [true]
         reason:
+          title: HiddenAnswerReason
           type: string
           enum:
             - no_longer_accessible
@@ -16156,6 +16171,7 @@ components:
           type: boolean
           enum: [true]
         reason:
+          title: Reason
           type: string
           enum: [no_access, no_longer_accessible, access_check_unavailable]
           description: |
@@ -16763,6 +16779,7 @@ components:
             their entry in `sharedWith`, or `read` by default.
           readOnly: true
         role:
+          title: ConversationRole
           type: string
           enum: [owner, collaborator, viewer]
           description: |
@@ -16949,6 +16966,7 @@ components:
           enum: [read, write]
           readOnly: true
         role:
+          title: ConversationListItemRole
           type: string
           enum: [owner, collaborator, viewer]
           readOnly: true
@@ -17436,7 +17454,7 @@ components:
         owner). Absent on every other conversation.
       required: [kind, scheduleId, firingId, scheduleName]
       properties:
-        kind: { type: string, enum: [schedule] }
+        kind: { title: ConversationScheduleOriginKind, type: string, enum: [schedule] }
         scheduleId: { type: string }
         firingId: { type: string }
         scheduleName: { type: string, description: "The schedule's name when it fired (the conversation is named after it)" }
@@ -17911,7 +17929,6 @@ components:
             in the project: a project the caller cannot see answers `404`, an
             archived one `409`, and with Projects turned off, `403`. An OAuth token
             or PAT also needs `project:read`.
-          example: 66f0c1a2b3c4d5e6f7a8b9c0
     SemanticSearchBoundingBox:
       type: object
       additionalProperties: false
@@ -18595,6 +18612,7 @@ components:
         required: [code]
         properties:
           code:
+            title: AccessNoticesCode
             type: string
             enum: [permissions_updating, connector_syncing, check_unavailable]
           connectorId:
@@ -19995,9 +20013,11 @@ components:
               isDefault: true
               modelFriendlyName: "GPT 5.4 mini"
           items:
+            title: ModelUnion
             oneOf:
               - type: string
               - type: object
+                title: Model
                 additionalProperties: false
                 properties:
                   modelKey:
@@ -20021,6 +20041,7 @@ components:
                   modelFriendlyName:
                     type: string
                   defaultReasoningEffort:
+                    title: ModelDefaultReasoningEffort
                     type: string
                     enum: [none, low, medium, high, max]
                     description: >-
@@ -21631,6 +21652,7 @@ components:
             Computed per request from `sharedWith`; defaults to `read` when no
             explicit share grant is attached to the serialized row.
         role:
+          title: AgentConversationListItemRole
           type: string
           enum: [owner, collaborator, viewer]
           readOnly: true
@@ -22201,6 +22223,7 @@ components:
           type: string
           enum: [read, write]
         role:
+          title: AgentConversationDetailAccessRole
           type: string
           enum: [owner, collaborator, viewer]
 
@@ -23675,6 +23698,7 @@ components:
           type: boolean
           example: false
         code:
+          title: Code
           type: string
           enum: [DESKTOP_OFFLINE, DESKTOP_UNCLAIMED, DESKTOP_OWNED_BY_OTHER_DEVICE]
         message:
@@ -23688,6 +23712,7 @@ components:
             - retryable
           properties:
             code:
+              title: Code
               type: string
               enum: [DESKTOP_OFFLINE, DESKTOP_UNCLAIMED, DESKTOP_OWNED_BY_OTHER_DEVICE]
             connectorId:
@@ -25109,7 +25134,12 @@ components:
         scope:
           type: string
           enum: [personal, team, org]
-          description: Who the skill is shared with (SLASH1 S4); set by `POST /skills/{name}/publish`.
+          description: The widest audience the skill is shared with (`org`, `team`, or `personal` for none or only people); its shares are set by `POST /skills/{name}/publish`.
+        role:
+          type: string
+          nullable: true
+          enum: [owner, editor, viewer, null]
+          description: The caller's role on the skill. `owner` (its author) does everything; `editor` changes its content and files; `viewer` reads and uses it. Null for a builtin.
         teamId:
           type: string
           nullable: true
@@ -25120,7 +25150,7 @@ components:
         author:
           type: string
           nullable: true
-          description: A team or org command's author; null for personal skills, builtins, or a former member.
+          description: A shared skill's author; null for a skill shared with no one, a builtin, or a former member.
         authorId:
           type: string
           nullable: true
@@ -25161,6 +25191,35 @@ components:
                 items:
                   type: string
               description: Bundled resource paths grouped by first path segment (e.g. `scripts`, `references`, `assets`, or `files` for root-level files).
+            fileWarnings:
+              type: object
+              additionalProperties:
+                type: string
+              description: "`GET /skills/{name}` only: the warning stored with each file that has one (it contains macros, external links, is encrypted, ...), by path."
+            shares:
+              type: array
+              description: Who the skill is shared with, for its owner (empty for anyone else). A person who left and a deleted team are not listed.
+              items:
+                $ref: '#/components/schemas/SkillShare'
+
+    SkillShare:
+      type: object
+      required: [target, id, role, name]
+      properties:
+        target:
+          type: string
+          enum: [user, team, org]
+        id:
+          type: string
+          nullable: true
+          description: The person's user id or the team's id; null for the organization.
+        role:
+          type: string
+          enum: [editor, viewer]
+        name:
+          type: string
+          nullable: true
+          description: The person's or team's name, read now; null for the organization.
 
     SkillCommandArgument:
       type: object
@@ -25481,6 +25540,16 @@ components:
                 description: Bytes.
               binary:
                 type: boolean
+              warning:
+                type: string
+                nullable: true
+                description: What people should know of the file (it contains macros, external links, is encrypted, ...); it is stored with the file.
+                example: "contains macros; macros are removed from generated files"
+        refused:
+          type: array
+          description: Files the import leaves out, each with why. A save stores nothing while any is listed, unless it passes `acceptRefusals=true`.
+          items:
+            $ref: '#/components/schemas/SkillFileRefusalItem'
         digest:
           type: string
           description: The content digest of what was previewed (`sha256:<hex>`). Pass it to the save route so it stores this content and no other.
@@ -25493,7 +25562,7 @@ components:
           type: array
           items:
             type: string
-          description: Resource paths that were skipped because they are binary files the deployment does not admit.
+          description: The paths of `refused`.
         sourceLabel:
           type: string
           example: "npm:@anthropic/skill-pdf"
@@ -25502,6 +25571,32 @@ components:
           description: What the content scanner found in the source, shown before the import (SEC-SC-04).
           items:
             $ref: '#/components/schemas/SkillFinding'
+    SkillFileRefusalItem:
+      type: object
+      required: [path, reason]
+      properties:
+        path:
+          type: string
+          example: assets/setup.pptx
+        reason:
+          type: string
+          description: Why the file is refused; it names the file.
+          example: "assets/setup.pptx: an executable program, not an Office file"
+    SkillImportRefusals:
+      type: object
+      description: A save refused because the source holds files that can't be imported. Nothing was imported.
+      required: [detail]
+      properties:
+        detail:
+          type: object
+          required: [message, refused]
+          properties:
+            message:
+              type: string
+            refused:
+              type: array
+              items:
+                $ref: '#/components/schemas/SkillFileRefusalItem'
     SkillImportResult:
       description: The skill an import created, and its standing with the skill admission policy.
       allOf:
@@ -25849,6 +25944,9 @@ components:
                     model:
                       not:
                         pattern: ','
+        replaceUnreadable:
+          type: boolean
+          description: Explicit recovery when the stored AI models cannot be read (503 `CONFIG_UNREADABLE`). Honoured only from an interactive admin session (not a token) and only when the model supplies every secret field of its provider fresh; the unreadable settings are then replaced by this model alone and an audit event is written. Never stored.
         isMultimodal:
           type: boolean
           description: Whether the model supports multimodal inputs
@@ -28780,6 +28878,18 @@ components:
         status:
           type: string
           enum: [success]
+    SkillFileWriteStatus:
+      type: object
+      additionalProperties: false
+      description: Acknowledgement of a file upload, with the warning the file is stored with.
+      required: [status, warning]
+      properties:
+        status:
+          type: string
+          enum: [success]
+        warning:
+          type: string
+          nullable: true
     SkillsServiceError:
       type: object
       additionalProperties: false
@@ -28868,9 +28978,10 @@ components:
       type: object
       additionalProperties: false
       description: |
-        A refusal of `POST /skills/with-files` about one of the files sent: `detail.path` names it, so a form
-        can mark that file. Every file is checked before any is stored: no skill was created and no file was
-        stored.
+        A refusal about one file (`POST /skills/with-files`, `PUT /skills/{name}/resource/file`,
+        `PUT /skills/{name}/resource`): `detail.path` names it, so a form can mark that file, and `detail.message`
+        names it too and says why. With `with-files` every file is checked before any is stored: no skill was
+        created and no file was stored.
       required: [detail]
       properties:
         detail:
@@ -28880,7 +28991,7 @@ components:
           properties:
             message:
               type: string
-              example: "This kind of file can't be added to a skill."
+              example: "assets/template.pdf: Only text files can be added to a skill."
             path:
               type: string
               description: The path of the refused file, as sent in `paths`.
@@ -32742,6 +32853,35 @@ components:
         application/json:
           schema:
             $ref: '#/components/schemas/ErrorResponse'
+    ConfigUnavailable:
+      description: >-
+        A stored setting this route needs cannot be used just now, so nothing was read as missing and nothing was
+        changed. The `error.code` says which:
+        `CONFIG_STORE_UNAVAILABLE`, the configuration store (or another store the route depends on) could not be
+        reached or did not answer in time; retry after `Retry-After` seconds. For a write, the change may still land
+        once the store answers, so read it back before you send it again.
+        `CONFIG_UNREADABLE`, a stored value is there but cannot be decrypted, almost always because the server's
+        `SECRET_KEY` is not the one it was written with; retrying does not help. Start the server with the original
+        key, or follow the lost secret key recovery guide (`docs/deployment/lost-secret-key-recovery.md`).
+        A process started with another `SECRET_KEY` than the install's refuses writes of stored secrets the same way
+        (`SECRET_KEY_MISMATCH`).
+      headers:
+        Retry-After:
+          description: Seconds to wait before retrying, when the store could not be reached.
+          schema:
+            type: string
+      content:
+        application/json:
+          schema:
+            $ref: '#/components/schemas/ErrorResponse'
+    ConfigConflict:
+      description: >-
+        The stored setting changed while this request was changing it (`CONFIG_CONFLICT`), so nothing was written.
+        Read it again and resend the change.
+      content:
+        application/json:
+          schema:
+            $ref: '#/components/schemas/ErrorResponse'
     PerUserNoEmail:
       description: >-
         The caller's account has no email address, and per-user connectors need one (a per-user sync gives
@@ -32811,7 +32951,8 @@ components:
       description: >-
         The upload is past one of this route's limits (`HTTP_PAYLOAD_TOO_LARGE`): a file over the size
         limit, more files than allowed, too many form fields or parts, or the whole request over its byte
-        cap. Refused while the body is read, before the handler runs (see Uploads in the introduction).
+        cap. Refused while the body is read, before the handler runs (see Uploads in the introduction). On the
+        skills upload routes a file over the size limit is named: "<file name>: too large (limit N MB)".
       content:
         application/json:
           schema:
@@ -52807,6 +52948,7 @@ paths:
             maximum: 100
             default: 25
         - name: cursor
+          x-speakeasy-ignore: true
           in: query
           required: false
           description: Checked as shown, then unused (the list always answers `403`)
@@ -52968,6 +53110,7 @@ paths:
             type: integer
             minimum: 0
         - name: textLayer
+          x-speakeasy-ignore: true
           in: query
           description: |
             For viewing. `true` asks for a scanned PDF with the text layer that OCR added during
@@ -53094,6 +53237,209 @@ paths:
             application/json:
               schema:
                 $ref: '#/components/schemas/StreamRecordErrorResponse'
+  /knowledgeBase/record/{recordId}/download-link:
+    get:
+      tags:
+        - Knowledge Base
+      summary: Get a link to download a record's file
+      description: |
+        A short-lived link a browser can save a record's file from, so the file is not held in
+        the page.
+
+        - On S3 or Azure Blob storage with the server switch `KB_DIRECT_DOWNLOAD_ENABLED` off:
+          `{"url": null}` at once, before the record is looked up or any record access check runs. An
+          unknown record, or one the caller cannot read, gets the same answer here; the stream
+          route the caller then reads makes every access check and refuses it there.
+        - Otherwise every access check of `GET /knowledgeBase/stream/record/{recordId}` runs
+          first, with the same refusals. Then:
+          - a file uploaded to a collection, on S3 or Azure Blob with the switch on: a signed
+            storage URL, valid for 5 minutes, that downloads the file under its record name. The
+            object is checked to exist first.
+          - the same file on local storage: a relative link to
+            `GET /knowledgeBase/record/{recordId}/download`, valid for 5 minutes. It is a bearer
+            link: its token names the record and the user it was issued to, but anyone who holds
+            the URL can download the file with it until it expires.
+          - anything else (a file from a connected source, a generated file): `{"url": null}`.
+
+        On `{"url": null}`, read the file from the stream route. The answer carries
+        `Cache-Control: no-store`. A link cannot be withdrawn before it expires.
+      operationId: getRecordDownloadLink
+      x-pipeshub-sdk: false
+      security:
+        - bearerAuth: []
+        - oauth2: [kb:read]
+      parameters:
+        - name: recordId
+          in: path
+          required: true
+          description: Record ID
+          schema:
+            type: string
+        - name: version
+          in: query
+          description: As on the stream route. Digits only; anything else is refused with `400`.
+          schema:
+            type: integer
+            minimum: 0
+      responses:
+        '200':
+          description: The link, or `null` when the file must be read from the stream route.
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [url]
+                properties:
+                  url:
+                    type: string
+                    nullable: true
+                    description: An absolute signed storage URL, or a link relative to the API origin.
+        '400':
+          description: A malformed record id or `version`.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorResponse'
+        '401':
+          description: Missing or invalid credentials.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorResponse'
+        '403':
+          description: |
+            The OAuth token lacks the `kb:read` scope, the caller is limited to other connections, or the
+            record is an artifact whose source the viewer cannot read.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorResponse'
+        '404':
+          description: |
+            As on the stream route: the record does not exist, the caller has no access to it,
+            or it is not a record; the answer is the same in every case. Also answered when the
+            record's file is no longer in storage.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorResponse'
+        '409':
+          description: The record's source is disabled.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorResponse'
+        '422':
+          description: The record is a placeholder with no content of its own.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorResponse'
+        '500':
+          description: An unexpected error, for example reading the storage type failed.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorResponse'
+        '502':
+          description: |
+            The connector service failed, or local storage could not confirm the record's file is
+            there. No link is issued; read the file from the stream route or try again.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorResponse'
+        '503':
+          description: Storage or a backing service could not be reached; try again.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorResponse'
+        '504':
+          description: The connector service did not answer in time; try again.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorResponse'
+  /knowledgeBase/record/{recordId}/download:
+    get:
+      tags:
+        - Knowledge Base
+      summary: Download a record's file through a link
+      description: |
+        The link `GET /knowledgeBase/record/{recordId}/download-link` issues on local storage. It
+        is a bearer link and needs no session: the `token` in it is the whole authority. The token
+        names the record, its file and the user it was issued to, and is valid for 5 minutes;
+        anyone who holds the URL can download the file until then. The file is sent as an
+        attachment under its record name. One `Range: bytes=a-b` is answered `206`; with
+        `If-Range`, only while it names the file by its current strong `ETag`, else the whole
+        file is sent with `200`. The answer carries
+        `Cache-Control: no-store` and `Referrer-Policy: no-referrer`; the token is never written
+        to the access log.
+      operationId: downloadRecordWithLink
+      x-pipeshub-sdk: false
+      security: []
+      parameters:
+        - name: recordId
+          in: path
+          required: true
+          description: Record ID
+          schema:
+            type: string
+        - name: token
+          in: query
+          required: true
+          description: The token from the issued link.
+          schema:
+            type: string
+            maxLength: 4096
+      responses:
+        '200':
+          description: The file.
+          content:
+            application/octet-stream:
+              schema:
+                type: string
+                format: binary
+        '206':
+          description: The requested range of the file.
+          content:
+            application/octet-stream:
+              schema:
+                type: string
+                format: binary
+        '400':
+          description: No token, or a malformed record id.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorResponse'
+        '401':
+          description: The link is not valid for this record, or it expired. Ask for a new link.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorResponse'
+        '404':
+          description: The file is no longer in storage.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorResponse'
+        '416':
+          description: The range starts at or after the end of the file.
+        '502':
+          description: Storage refused the gateway's own credential.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorResponse'
+        '503':
+          description: Storage could not be reached; try again.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorResponse'
   # -------------------- Folder Endpoints --------------------
   /knowledgeBase/{kbId}/folder:
     post:
@@ -58411,6 +58757,7 @@ paths:
             Checked against the listed values (`400` otherwise) but not
             applied: every message type is returned.
           schema:
+            title: GetConversationByIdQueryParamMessageType
             type: string
             enum: [user_query, bot_response, error, feedback, system, tool_call]
       responses:
@@ -58499,6 +58846,7 @@ paths:
                               type: string
                               format: objectId
                             messageType:
+                              title: MessageMessageType
                               type: string
                               enum: [user_query, bot_response, error, feedback, system, tool_call]
                             content:
@@ -58721,6 +59069,7 @@ paths:
                             type: string
                             enum: [read, write]
                           role:
+                            title: GetConversationByIdRole
                             type: string
                             enum: [owner, collaborator, viewer]
                       sharedBy:
@@ -58924,6 +59273,7 @@ paths:
                             additionalProperties: false
                             properties:
                               messageType:
+                                title: GetConversationByIdMessageFiltersMessageType
                                 type: object
                                 additionalProperties: false
                                 properties:
@@ -60808,7 +61158,7 @@ paths:
         content:
           application/json:
             schema:
-              $ref: '#/components/schemas/AssistantRegenerateRequest'
+              $ref: '#/components/schemas/RegenerateRequest'
       responses:
         '200':
           description: |
@@ -69973,12 +70323,6 @@ paths:
                 required:
                   - success
                   - connectors
-        '401':
-          description: Missing or invalid access token
-          content:
-            application/json:
-              schema:
-                $ref: '#/components/schemas/ErrorResponse'
         '400':
           description: |
             A query parameter failed validation (`VALIDATION_ERROR`): `scope` outside
@@ -69987,6 +70331,12 @@ paths:
             empty, or `page` / `limit` / `search` sent more than once.
 
             Also returned, before authentication, when a query value, or any string in a JSON or form-encoded body, looks like markup to the app-wide XSS filter: an HTML tag, a script tag, `<iframe`, `<object`, `<embed` or `<svg` tag, a word starting with `on` followed by `=` (meant for inline event handlers such as `onerror=`, it also catches plain text such as `one=1`), a `javascript:` or `data:text/html` URL, an encoded script tag (`&lt;script`, `%3cscript`), or any string longer than 100,000 characters (`HTTP_BAD_REQUEST`, "HTML tags, scripts, and XSS content are not allowed in ...", naming the field or query parameter; a string over 100,000 characters is refused as too long instead). A JSON body that does not parse is refused the same way, also before authentication (`HTTP_BAD_REQUEST`, "The request body is not valid JSON.").
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorResponse'
+        '401':
+          description: Missing or invalid access token
           content:
             application/json:
               schema:
@@ -70007,7 +70357,7 @@ paths:
               schema:
                 $ref: '#/components/schemas/ErrorResponse'
         '503':
-          $ref: '#/components/responses/StoreUnavailable'
+          $ref: '#/components/responses/ConfigUnavailable'
   /connectors/agents/active:
     get:
       tags:
@@ -71017,7 +71367,7 @@ paths:
               schema:
                 $ref: '#/components/schemas/ErrorResponse'
         '503':
-          $ref: '#/components/responses/StoreUnavailable'
+          $ref: '#/components/responses/ConfigUnavailable'
   /connectors/{connectorId}/user-access/users:
     get:
       tags:
@@ -72891,7 +73241,7 @@ paths:
               schema:
                 $ref: '#/components/schemas/ErrorResponse'
         '503':
-          $ref: '#/components/responses/StoreUnavailable'
+          $ref: '#/components/responses/ConfigUnavailable'
     put:
       tags:
         - Connector Configuration
@@ -73043,7 +73393,7 @@ paths:
               schema:
                 $ref: '#/components/schemas/ErrorResponse'
         '503':
-          $ref: '#/components/responses/StoreUnavailable'
+          $ref: '#/components/responses/ConfigUnavailable'
   /connectors/{connectorId}/config/auth:
     put:
       tags:
@@ -73152,7 +73502,7 @@ paths:
         '500':
           $ref: '#/components/responses/BodyParserFailure'
         '503':
-          $ref: '#/components/responses/StoreUnavailable'
+          $ref: '#/components/responses/ConfigUnavailable'
   /connectors/{connectorId}/config/filters-sync:
     put:
       tags:
@@ -73271,7 +73621,7 @@ paths:
               schema:
                 $ref: '#/components/schemas/ErrorResponse'
         '503':
-          $ref: '#/components/responses/StoreUnavailable'
+          $ref: '#/components/responses/ConfigUnavailable'
   /connectors/{connectorId}/toggle:
     post:
       tags:
@@ -73509,7 +73859,7 @@ paths:
               schema:
                 $ref: '#/components/schemas/ErrorResponse'
         '503':
-          $ref: '#/components/responses/StoreUnavailable'
+          $ref: '#/components/responses/ConfigUnavailable'
   /connectors/oauth/callback:
     get:
       tags:
@@ -74367,6 +74717,8 @@ paths:
             application/json:
               schema:
                 $ref: '#/components/schemas/ErrorResponse'
+        '503':
+          $ref: '#/components/responses/ConfigUnavailable'
   /toolsets/registry/{toolsetType}/schema:
     get:
       tags:
@@ -74482,6 +74834,8 @@ paths:
             application/json:
               schema:
                 $ref: '#/components/schemas/ErrorResponse'
+        '503':
+          $ref: '#/components/responses/ConfigUnavailable'
 
   # -------------------- Toolset Instances --------------------
   /toolsets:
@@ -74575,6 +74929,8 @@ paths:
             application/json:
               schema:
                 $ref: '#/components/schemas/ErrorResponse'
+        '409':
+          $ref: '#/components/responses/ConfigConflict'
         '500':
           description: |
             Internal server error.
@@ -74584,6 +74940,8 @@ paths:
             application/json:
               schema:
                 $ref: '#/components/schemas/ErrorResponse'
+        '503':
+          $ref: '#/components/responses/ConfigUnavailable'
   /toolsets/configured:
     get:
       tags:
@@ -74629,7 +74987,7 @@ paths:
               schema:
                 $ref: '#/components/schemas/ErrorResponse'
         '503':
-          $ref: '#/components/responses/StoreUnavailable'
+          $ref: '#/components/responses/ConfigUnavailable'
   /toolsets/{toolsetId}/status:
     get:
       tags:
@@ -74720,6 +75078,8 @@ paths:
             application/json:
               schema:
                 $ref: '#/components/schemas/ErrorResponse'
+        '503':
+          $ref: '#/components/responses/ConfigUnavailable'
 
   # -------------------- Toolset Configuration --------------------
   /toolsets/{toolsetId}/config:
@@ -74811,6 +75171,8 @@ paths:
             application/json:
               schema:
                 $ref: '#/components/schemas/ErrorResponse'
+        '503':
+          $ref: '#/components/responses/ConfigUnavailable'
     # TODO: to remove from backend as well
     post:
       tags:
@@ -74905,6 +75267,8 @@ paths:
             application/json:
               schema:
                 $ref: '#/components/schemas/ErrorResponse'
+        '409':
+          $ref: '#/components/responses/ConfigConflict'
         '500':
           description: |
             The id is `instances`, `oauth-configs` or `agents` (`HTTP_INTERNAL_SERVER_ERROR`, "Something
@@ -74915,6 +75279,8 @@ paths:
             application/json:
               schema:
                 $ref: '#/components/schemas/ErrorResponse'
+        '503':
+          $ref: '#/components/responses/ConfigUnavailable'
     put:
       tags:
         - Toolset Configuration
@@ -75016,6 +75382,8 @@ paths:
             application/json:
               schema:
                 $ref: '#/components/schemas/ErrorResponse'
+        '409':
+          $ref: '#/components/responses/ConfigConflict'
         '500':
           description: |
             The id is `oauth-configs` or `agents` (`HTTP_INTERNAL_SERVER_ERROR`, "Something went wrong while
@@ -75026,6 +75394,8 @@ paths:
             application/json:
               schema:
                 $ref: '#/components/schemas/ErrorResponse'
+        '503':
+          $ref: '#/components/responses/ConfigUnavailable'
     delete:
       tags:
         - Toolset Configuration
@@ -75085,6 +75455,8 @@ paths:
             application/json:
               schema:
                 $ref: '#/components/schemas/ErrorResponse'
+        '409':
+          $ref: '#/components/responses/ConfigConflict'
         '500':
           description: |
             The id is `oauth-configs` or `agents` (`HTTP_INTERNAL_SERVER_ERROR`, "Something went wrong while
@@ -75095,6 +75467,8 @@ paths:
             application/json:
               schema:
                 $ref: '#/components/schemas/ErrorResponse'
+        '503':
+          $ref: '#/components/responses/ConfigUnavailable'
   /toolsets/{toolsetId}/reauthenticate:
     post:
       tags:
@@ -75147,6 +75521,8 @@ paths:
             application/json:
               schema:
                 $ref: '#/components/schemas/ErrorResponse'
+        '409':
+          $ref: '#/components/responses/ConfigConflict'
         '500':
           description: |
             The id is `instances`, `oauth-configs` or `agents` (`HTTP_INTERNAL_SERVER_ERROR`, "Something
@@ -75157,6 +75533,8 @@ paths:
             application/json:
               schema:
                 $ref: '#/components/schemas/ErrorResponse'
+        '503':
+          $ref: '#/components/responses/ConfigUnavailable'
 
   # -------------------- Toolset OAuth --------------------
   /toolsets/{toolsetId}/oauth/authorize:
@@ -75226,6 +75604,8 @@ paths:
             application/json:
               schema:
                 $ref: '#/components/schemas/ErrorResponse'
+        '503':
+          $ref: '#/components/responses/ConfigUnavailable'
   /toolsets/oauth/callback:
     get:
       tags:
@@ -75320,6 +75700,8 @@ paths:
             application/json:
               schema:
                 $ref: '#/components/schemas/ErrorResponse'
+        '503':
+          $ref: '#/components/responses/ConfigUnavailable'
   /toolsets/my-toolsets:
     get:
       tags:
@@ -75575,7 +75957,7 @@ paths:
               schema:
                 $ref: '#/components/schemas/ErrorResponse'
         '503':
-          $ref: '#/components/responses/StoreUnavailable'
+          $ref: '#/components/responses/ConfigUnavailable'
   /toolsets/agents/{agentKey}/instances/{instanceId}/authenticate:
     post:
       tags:
@@ -75683,6 +76065,8 @@ paths:
             application/json:
               schema:
                 $ref: '#/components/schemas/ErrorResponse'
+        '409':
+          $ref: '#/components/responses/ConfigConflict'
         '500':
           description: |
             The body is JSON but not an object (the handler fails and Node answers
@@ -75695,7 +76079,7 @@ paths:
               schema:
                 $ref: '#/components/schemas/ErrorResponse'
         '503':
-          $ref: '#/components/responses/StoreUnavailable'
+          $ref: '#/components/responses/ConfigUnavailable'
   /toolsets/agents/{agentKey}/instances/{instanceId}/credentials:
     put:
       tags:
@@ -75795,6 +76179,8 @@ paths:
             application/json:
               schema:
                 $ref: '#/components/schemas/ErrorResponse'
+        '409':
+          $ref: '#/components/responses/ConfigConflict'
         '500':
           description: |
             The agent's permissions could not be checked, or the credentials could not be stored.
@@ -75805,7 +76191,7 @@ paths:
               schema:
                 $ref: '#/components/schemas/ErrorResponse'
         '503':
-          $ref: '#/components/responses/StoreUnavailable'
+          $ref: '#/components/responses/ConfigUnavailable'
     delete:
       tags:
         - Toolset Instances
@@ -75872,6 +76258,8 @@ paths:
             application/json:
               schema:
                 $ref: '#/components/schemas/ErrorResponse'
+        '409':
+          $ref: '#/components/responses/ConfigConflict'
         '500':
           description: |
             The agent's permissions could not be checked.
@@ -75964,6 +76352,8 @@ paths:
             application/json:
               schema:
                 $ref: '#/components/schemas/ErrorResponse'
+        '409':
+          $ref: '#/components/responses/ConfigConflict'
         '500':
           description: |
             The agent's permissions could not be checked, or the saved record could not be deleted.
@@ -76089,7 +76479,7 @@ paths:
               schema:
                 $ref: '#/components/schemas/ErrorResponse'
         '503':
-          $ref: '#/components/responses/StoreUnavailable'
+          $ref: '#/components/responses/ConfigUnavailable'
   /toolsets/instances:
     get:
       tags:
@@ -76185,7 +76575,7 @@ paths:
               schema:
                 $ref: '#/components/schemas/ErrorResponse'
         '503':
-          $ref: '#/components/responses/StoreUnavailable'
+          $ref: '#/components/responses/ConfigUnavailable'
     post:
       tags:
         - Toolset Instances
@@ -76458,7 +76848,7 @@ paths:
               schema:
                 $ref: '#/components/schemas/ErrorResponse'
         '503':
-          $ref: '#/components/responses/StoreUnavailable'
+          $ref: '#/components/responses/ConfigUnavailable'
     put:
       tags:
         - Toolset Instances
@@ -76858,6 +77248,8 @@ paths:
             application/json:
               schema:
                 $ref: '#/components/schemas/ErrorResponse'
+        '409':
+          $ref: '#/components/responses/ConfigConflict'
         '500':
           description: |
             The body is JSON but not an object (the handler fails and Node answers
@@ -76869,7 +77261,7 @@ paths:
               schema:
                 $ref: '#/components/schemas/ErrorResponse'
         '503':
-          $ref: '#/components/responses/StoreUnavailable'
+          $ref: '#/components/responses/ConfigUnavailable'
   /toolsets/instances/{instanceId}/credentials:
     put:
       tags:
@@ -76969,6 +77361,8 @@ paths:
             application/json:
               schema:
                 $ref: '#/components/schemas/ErrorResponse'
+        '409':
+          $ref: '#/components/responses/ConfigConflict'
         '500':
           description: |
             The credentials could not be stored.
@@ -76979,7 +77373,7 @@ paths:
               schema:
                 $ref: '#/components/schemas/ErrorResponse'
         '503':
-          $ref: '#/components/responses/StoreUnavailable'
+          $ref: '#/components/responses/ConfigUnavailable'
     delete:
       tags:
         - Toolset Instances
@@ -77038,6 +77432,8 @@ paths:
             application/json:
               schema:
                 $ref: '#/components/schemas/ErrorResponse'
+        '409':
+          $ref: '#/components/responses/ConfigConflict'
         '500':
           description: |
             Internal server error.
@@ -77120,6 +77516,8 @@ paths:
             application/json:
               schema:
                 $ref: '#/components/schemas/ErrorResponse'
+        '409':
+          $ref: '#/components/responses/ConfigConflict'
         '500':
           description: |
             The saved record could not be deleted.
@@ -77240,7 +77638,7 @@ paths:
               schema:
                 $ref: '#/components/schemas/ErrorResponse'
         '503':
-          $ref: '#/components/responses/StoreUnavailable'
+          $ref: '#/components/responses/ConfigUnavailable'
   /toolsets/instances/{instanceId}/status:
     get:
       tags:
@@ -77328,7 +77726,7 @@ paths:
               schema:
                 $ref: '#/components/schemas/ErrorResponse'
         '503':
-          $ref: '#/components/responses/StoreUnavailable'
+          $ref: '#/components/responses/ConfigUnavailable'
   /toolsets/instances/{instanceId}/github/repositories:
     get:
       tags:
@@ -77379,7 +77777,7 @@ paths:
         '502':
           description: GitHub could not be reached or refused the sign-in
         '503':
-          $ref: '#/components/responses/StoreUnavailable'
+          $ref: '#/components/responses/ConfigUnavailable'
 
   /toolsets/instances/{instanceId}/github/branches:
     get:
@@ -77423,7 +77821,7 @@ paths:
         '502':
           description: GitHub could not be reached or refused the sign-in
         '503':
-          $ref: '#/components/responses/StoreUnavailable'
+          $ref: '#/components/responses/ConfigUnavailable'
 
   /toolsets/instances/{instanceId}/tool-rules:
     get:
@@ -77498,7 +77896,7 @@ paths:
               schema:
                 $ref: '#/components/schemas/ErrorResponse'
         '503':
-          $ref: '#/components/responses/StoreUnavailable'
+          $ref: '#/components/responses/ConfigUnavailable'
     put:
       tags:
         - Toolset Instances
@@ -77572,6 +77970,8 @@ paths:
             application/json:
               schema:
                 $ref: '#/components/schemas/ErrorResponse'
+        '409':
+          $ref: '#/components/responses/ConfigConflict'
         '500':
           description: |
             The rules could not be saved.
@@ -77582,7 +77982,7 @@ paths:
               schema:
                 $ref: '#/components/schemas/ErrorResponse'
         '503':
-          $ref: '#/components/responses/StoreUnavailable'
+          $ref: '#/components/responses/ConfigUnavailable'
   /toolsets/oauth-configs/{toolsetType}:
     get:
       tags:
@@ -77657,7 +78057,7 @@ paths:
               schema:
                 $ref: '#/components/schemas/ErrorResponse'
         '503':
-          $ref: '#/components/responses/StoreUnavailable'
+          $ref: '#/components/responses/ConfigUnavailable'
   /toolsets/oauth-configs/{toolsetType}/{oauthConfigId}:
     put:
       tags:
@@ -77765,6 +78165,8 @@ paths:
             application/json:
               schema:
                 $ref: '#/components/schemas/ErrorResponse'
+        '409':
+          $ref: '#/components/responses/ConfigConflict'
         '422':
           description: "`baseUrl` is not text (`baseUrl must be text.`)."
           content:
@@ -77781,7 +78183,7 @@ paths:
               schema:
                 $ref: '#/components/schemas/ErrorResponse'
         '503':
-          $ref: '#/components/responses/StoreUnavailable'
+          $ref: '#/components/responses/ConfigUnavailable'
     delete:
       tags:
         - OAuth Configuration
@@ -77865,7 +78267,7 @@ paths:
               schema:
                 $ref: '#/components/schemas/ErrorResponse'
         '503':
-          $ref: '#/components/responses/StoreUnavailable'
+          $ref: '#/components/responses/ConfigUnavailable'
 
   # -------------------- MCP Servers --------------------
   # Proxied to the connectors service (`backend/python/app/api/routes/mcp_servers.py`).
@@ -77970,7 +78372,7 @@ paths:
               schema:
                 $ref: '#/components/schemas/ErrorResponse'
         '503':
-          $ref: '#/components/responses/StoreUnavailable'
+          $ref: '#/components/responses/ConfigUnavailable'
   /mcp-servers/catalog/{typeId}:
     get:
       tags:
@@ -78032,7 +78434,7 @@ paths:
               schema:
                 $ref: '#/components/schemas/ErrorResponse'
         '503':
-          $ref: '#/components/responses/StoreUnavailable'
+          $ref: '#/components/responses/ConfigUnavailable'
   /mcp-servers/popular:
     get:
       tags:
@@ -78115,7 +78517,7 @@ paths:
               schema:
                 $ref: '#/components/schemas/ErrorResponse'
         '503':
-          $ref: '#/components/responses/StoreUnavailable'
+          $ref: '#/components/responses/ConfigUnavailable'
   /mcp-servers/my-mcp-servers:
     get:
       tags:
@@ -78200,7 +78602,7 @@ paths:
               schema:
                 $ref: '#/components/schemas/ErrorResponse'
         '503':
-          $ref: '#/components/responses/StoreUnavailable'
+          $ref: '#/components/responses/ConfigUnavailable'
   /mcp-servers/logos:
     get:
       tags:
@@ -78256,7 +78658,7 @@ paths:
               schema:
                 $ref: '#/components/schemas/ErrorResponse'
         '503':
-          $ref: '#/components/responses/StoreUnavailable'
+          $ref: '#/components/responses/ConfigUnavailable'
   /mcp-servers/instances:
     get:
       tags:
@@ -78311,7 +78713,7 @@ paths:
               schema:
                 $ref: '#/components/schemas/ErrorResponse'
         '503':
-          $ref: '#/components/responses/StoreUnavailable'
+          $ref: '#/components/responses/ConfigUnavailable'
     post:
       tags:
         - MCP Server Instances
@@ -78406,7 +78808,119 @@ paths:
               schema:
                 $ref: '#/components/schemas/ErrorResponse'
         '503':
-          $ref: '#/components/responses/StoreUnavailable'
+          $ref: '#/components/responses/ConfigUnavailable'
+  /mcp-servers/instances/delete-unreadable:
+    post:
+      tags:
+        - MCP Server Instances
+      summary: Delete the MCP server instances whose stored settings cannot be read
+      description: |
+        Recovery after the server's `SECRET_KEY` changed or was lost: while an instance's stored record
+        cannot be read, listing instances answers 503 `CONFIG_UNREADABLE`, and the record cannot be
+        replaced because its id is generated by the server. This deletes every such record of the
+        organization (organization instances and every user's personal ones), with the credentials and
+        OAuth app configuration stored for it; the administrator then creates the servers again.
+        Readable instances are not touched. Agents that had a deleted instance attached lose it; the answer lists them.
+
+        Honoured only for an administrator's signed-in session (not an OAuth token, a personal access
+        token or a service token) whose body is `replaceUnreadable: true`. Each record is deleted only if
+        it still holds the unreadable bytes that were read, and each deletion writes an audit event.
+      operationId: deleteUnreadableMcpInstances
+      security:
+        - bearerAuth: []
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required:
+                - replaceUnreadable
+              properties:
+                replaceUnreadable:
+                  type: boolean
+                  enum:
+                    - true
+                  description: Confirms the explicit deletion. Never stored.
+      responses:
+        '200':
+          description: Deleted (the list is empty when no record was unreadable)
+          content:
+            application/json:
+              schema:
+                type: object
+                required:
+                  - success
+                  - deleted
+                properties:
+                  success:
+                    type: boolean
+                  deleted:
+                    type: array
+                    description: |
+                      The instances deleted, each with the agents of the organization that had it attached. Those
+                      agents no longer have the server; attach the recreated server to them again. The same list is
+                      in each deletion's audit event.
+                    items:
+                      type: object
+                      required:
+                        - instanceId
+                        - referencingAgents
+                      properties:
+                        instanceId:
+                          type: string
+                        referencingAgents:
+                          type: array
+                          items:
+                            type: object
+                            required:
+                              - id
+                              - name
+                            properties:
+                              id:
+                                type: string
+                                description: The agent's key.
+                              name:
+                                type: string
+        '400':
+          description: |
+            Bad request.
+
+            Also returned, before authentication, when a query value, or any string in a JSON or form-encoded body, looks like markup to the app-wide XSS filter: an HTML tag, a script tag, `<iframe`, `<object`, `<embed` or `<svg` tag, a word starting with `on` followed by `=` (meant for inline event handlers such as `onerror=`, it also catches plain text such as `one=1`), a `javascript:` or `data:text/html` URL, an encoded script tag (`&lt;script`, `%3cscript`), or any string longer than 100,000 characters (`HTTP_BAD_REQUEST`, "HTML tags, scripts, and XSS content are not allowed in ...", naming the field or query parameter; a string over 100,000 characters is refused as too long instead). A JSON body that does not parse is refused the same way, also before authentication (`HTTP_BAD_REQUEST`, "The request body is not valid JSON.").
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorResponse'
+        '401':
+          description: Unauthorized
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorResponse'
+        '403':
+          description: |
+            Forbidden — one of:
+            - the caller is not an administrator, is not a signed-in session (an OAuth, personal access or service token), or the body lacks `replaceUnreadable: true`; nothing is deleted
+            - the OAuth token lacks the `mcp:delete` scope
+            - MCP servers are disabled for this organization (`ENABLE_MCP` feature flag is off)
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorResponse'
+        '409':
+          description: A record changed while it was being deleted (`CONFIG_CONFLICT`); it was left as it is. Try again.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorResponse'
+        '500':
+          description: Unexpected failure in the gateway or in the connectors service.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorResponse'
+        '503':
+          $ref: '#/components/responses/ConfigUnavailable'
   /mcp-servers/instances/{instanceId}:
     get:
       tags:
@@ -78468,7 +78982,7 @@ paths:
               schema:
                 $ref: '#/components/schemas/ErrorResponse'
         '503':
-          $ref: '#/components/responses/StoreUnavailable'
+          $ref: '#/components/responses/ConfigUnavailable'
     put:
       tags:
         - MCP Server Instances
@@ -78661,7 +79175,7 @@ paths:
               schema:
                 $ref: '#/components/schemas/ErrorResponse'
         '503':
-          $ref: '#/components/responses/StoreUnavailable'
+          $ref: '#/components/responses/ConfigUnavailable'
   /mcp-servers/instances/{instanceId}/logo:
     put:
       tags:
@@ -78750,6 +79264,8 @@ paths:
             application/json:
               schema:
                 $ref: '#/components/schemas/ErrorResponse'
+        '409':
+          $ref: '#/components/responses/ConfigConflict'
         '422':
           description: '`logo` is missing, not a string, or longer than allowed'
           content:
@@ -78766,7 +79282,7 @@ paths:
               schema:
                 $ref: '#/components/schemas/ErrorResponse'
         '503':
-          $ref: '#/components/responses/StoreUnavailable'
+          $ref: '#/components/responses/ConfigUnavailable'
     delete:
       tags:
         - MCP Server Instances
@@ -78820,6 +79336,8 @@ paths:
             application/json:
               schema:
                 $ref: '#/components/schemas/ErrorResponse'
+        '409':
+          $ref: '#/components/responses/ConfigConflict'
         '500':
           description: Unexpected failure in the gateway or in the connectors service, including a failed removal.
           content:
@@ -78827,7 +79345,7 @@ paths:
               schema:
                 $ref: '#/components/schemas/ErrorResponse'
         '503':
-          $ref: '#/components/responses/StoreUnavailable'
+          $ref: '#/components/responses/ConfigUnavailable'
   /mcp-servers/instances/{instanceId}/tools:
     get:
       tags:
@@ -78941,7 +79459,7 @@ paths:
               schema:
                 $ref: '#/components/schemas/ErrorResponse'
         '503':
-          $ref: '#/components/responses/StoreUnavailable'
+          $ref: '#/components/responses/ConfigUnavailable'
   /mcp-servers/instances/{instanceId}/my-tool-rules:
     get:
       tags:
@@ -79001,7 +79519,7 @@ paths:
               schema:
                 $ref: '#/components/schemas/ErrorResponse'
         '503':
-          $ref: '#/components/responses/StoreUnavailable'
+          $ref: '#/components/responses/ConfigUnavailable'
     put:
       tags:
         - MCP Server Instances
@@ -79056,6 +79574,8 @@ paths:
             application/json:
               schema:
                 $ref: '#/components/schemas/ErrorResponse'
+        '409':
+          $ref: '#/components/responses/ConfigConflict'
         '422':
           description: A rule or a tool name isn't valid, or more than 500 tools have one
           content:
@@ -79072,7 +79592,7 @@ paths:
               schema:
                 $ref: '#/components/schemas/ErrorResponse'
         '503':
-          $ref: '#/components/responses/StoreUnavailable'
+          $ref: '#/components/responses/ConfigUnavailable'
   /mcp-servers/instances/{instanceId}/authenticate:
     post:
       tags:
@@ -79136,6 +79656,8 @@ paths:
             application/json:
               schema:
                 $ref: '#/components/schemas/ErrorResponse'
+        '409':
+          $ref: '#/components/responses/ConfigConflict'
         '422':
           description: The request body failed validation (a required field is missing or a field has the
             wrong type)
@@ -79153,7 +79675,7 @@ paths:
               schema:
                 $ref: '#/components/schemas/ErrorResponse'
         '503':
-          $ref: '#/components/responses/StoreUnavailable'
+          $ref: '#/components/responses/ConfigUnavailable'
   /mcp-servers/instances/{instanceId}/credentials:
     put:
       tags:
@@ -79215,6 +79737,8 @@ paths:
             application/json:
               schema:
                 $ref: '#/components/schemas/ErrorResponse'
+        '409':
+          $ref: '#/components/responses/ConfigConflict'
         '422':
           description: The request body failed validation (a required field is missing or a field has the
             wrong type)
@@ -79232,7 +79756,7 @@ paths:
               schema:
                 $ref: '#/components/schemas/ErrorResponse'
         '503':
-          $ref: '#/components/responses/StoreUnavailable'
+          $ref: '#/components/responses/ConfigUnavailable'
     delete:
       tags:
         - MCP Server Credentials
@@ -79287,6 +79811,8 @@ paths:
             application/json:
               schema:
                 $ref: '#/components/schemas/ErrorResponse'
+        '409':
+          $ref: '#/components/responses/ConfigConflict'
         '500':
           description: |
             Unexpected failure in the gateway (a connectors service failure is relayed as Relayed failures in the introduction describes).
@@ -79379,7 +79905,7 @@ paths:
               schema:
                 $ref: '#/components/schemas/ErrorResponse'
         '503':
-          $ref: '#/components/responses/StoreUnavailable'
+          $ref: '#/components/responses/ConfigUnavailable'
   /mcp-servers/instances/{instanceId}/reauthenticate:
     post:
       tags:
@@ -79434,6 +79960,8 @@ paths:
             application/json:
               schema:
                 $ref: '#/components/schemas/ErrorResponse'
+        '409':
+          $ref: '#/components/responses/ConfigConflict'
         '500':
           description: |
             Unexpected failure in the gateway (a connectors service failure is relayed as Relayed failures in the introduction describes).
@@ -79548,7 +80076,7 @@ paths:
               schema:
                 $ref: '#/components/schemas/ErrorResponse'
         '503':
-          $ref: '#/components/responses/StoreUnavailable'
+          $ref: '#/components/responses/ConfigUnavailable'
   /mcp-servers/instances/{instanceId}/oauth/refresh:
     post:
       tags:
@@ -79633,7 +80161,7 @@ paths:
               schema:
                 $ref: '#/components/schemas/ErrorResponse'
         '503':
-          $ref: '#/components/responses/StoreUnavailable'
+          $ref: '#/components/responses/ConfigUnavailable'
   /mcp-servers/instances/{instanceId}/oauth-config:
     get:
       tags:
@@ -79710,7 +80238,7 @@ paths:
               schema:
                 $ref: '#/components/schemas/ErrorResponse'
         '503':
-          $ref: '#/components/responses/StoreUnavailable'
+          $ref: '#/components/responses/ConfigUnavailable'
     put:
       tags:
         - MCP Server OAuth
@@ -79797,6 +80325,8 @@ paths:
             application/json:
               schema:
                 $ref: '#/components/schemas/ErrorResponse'
+        '409':
+          $ref: '#/components/responses/ConfigConflict'
         '422':
           description: The request body failed validation (a required field is missing or a field has the
             wrong type)
@@ -79814,7 +80344,7 @@ paths:
               schema:
                 $ref: '#/components/schemas/ErrorResponse'
         '503':
-          $ref: '#/components/responses/StoreUnavailable'
+          $ref: '#/components/responses/ConfigUnavailable'
   /mcp-servers/oauth/discover:
     post:
       tags:
@@ -79886,6 +80416,8 @@ paths:
             application/json:
               schema:
                 $ref: '#/components/schemas/ErrorResponse'
+        '409':
+          $ref: '#/components/responses/ConfigConflict'
         '422':
           description: The request body failed validation (a required field is missing or a field has the
             wrong type)
@@ -79903,7 +80435,7 @@ paths:
               schema:
                 $ref: '#/components/schemas/ErrorResponse'
         '503':
-          $ref: '#/components/responses/StoreUnavailable'
+          $ref: '#/components/responses/ConfigUnavailable'
   /mcp-servers/oauth/callback:
     get:
       tags:
@@ -79972,7 +80504,7 @@ paths:
               schema:
                 $ref: '#/components/schemas/ErrorResponse'
         '503':
-          $ref: '#/components/responses/StoreUnavailable'
+          $ref: '#/components/responses/ConfigUnavailable'
   /mcp-servers/agents/{agentKey}:
     get:
       tags:
@@ -80055,7 +80587,7 @@ paths:
               schema:
                 $ref: '#/components/schemas/ErrorResponse'
         '503':
-          $ref: '#/components/responses/StoreUnavailable'
+          $ref: '#/components/responses/ConfigUnavailable'
   /mcp-servers/agents/{agentKey}/instances/{instanceId}/authenticate:
     post:
       tags:
@@ -80121,6 +80653,8 @@ paths:
             application/json:
               schema:
                 $ref: '#/components/schemas/ErrorResponse'
+        '409':
+          $ref: '#/components/responses/ConfigConflict'
         '422':
           description: The request body failed validation (a required field is missing or a field has the
             wrong type)
@@ -80138,7 +80672,7 @@ paths:
               schema:
                 $ref: '#/components/schemas/ErrorResponse'
         '503':
-          $ref: '#/components/responses/StoreUnavailable'
+          $ref: '#/components/responses/ConfigUnavailable'
   /mcp-servers/agents/{agentKey}/instances/{instanceId}/credentials:
     put:
       tags:
@@ -80207,6 +80741,8 @@ paths:
             application/json:
               schema:
                 $ref: '#/components/schemas/ErrorResponse'
+        '409':
+          $ref: '#/components/responses/ConfigConflict'
         '422':
           description: The request body failed validation (a required field is missing or a field has the
             wrong type)
@@ -80224,7 +80760,7 @@ paths:
               schema:
                 $ref: '#/components/schemas/ErrorResponse'
         '503':
-          $ref: '#/components/responses/StoreUnavailable'
+          $ref: '#/components/responses/ConfigUnavailable'
     delete:
       tags:
         - MCP Servers for Agents
@@ -80281,6 +80817,8 @@ paths:
             application/json:
               schema:
                 $ref: '#/components/schemas/ErrorResponse'
+        '409':
+          $ref: '#/components/responses/ConfigConflict'
         '500':
           description: |
             Unexpected failure in the gateway (a connectors service failure is relayed as Relayed failures in the introduction describes).
@@ -80365,6 +80903,8 @@ paths:
             application/json:
               schema:
                 $ref: '#/components/schemas/ErrorResponse'
+        '409':
+          $ref: '#/components/responses/ConfigConflict'
         '500':
           description: |
             Unexpected failure in the gateway (a connectors service failure is relayed as Relayed failures in the introduction describes).
@@ -80480,7 +81020,7 @@ paths:
               schema:
                 $ref: '#/components/schemas/ErrorResponse'
         '503':
-          $ref: '#/components/responses/StoreUnavailable'
+          $ref: '#/components/responses/ConfigUnavailable'
 
   # -------------------- Local repositories --------------------
   /local-repos:
@@ -80980,6 +81520,8 @@ paths:
             application/json:
               schema:
                 $ref: '#/components/schemas/ErrorResponse'
+        '409':
+          $ref: '#/components/responses/ConfigConflict'
         '422':
           description: |
             A body field is missing, has the wrong type or is too long. The connectors service checks the
@@ -80992,7 +81534,7 @@ paths:
         '500':
           $ref: '#/components/responses/BodyParserFailure'
         '503':
-          $ref: '#/components/responses/StoreUnavailable'
+          $ref: '#/components/responses/ConfigUnavailable'
   /api-toolsets/instances:
     get:
       tags:
@@ -81037,7 +81579,7 @@ paths:
         '500':
           $ref: '#/components/responses/BodyParserFailure'
         '503':
-          $ref: '#/components/responses/StoreUnavailable'
+          $ref: '#/components/responses/ConfigUnavailable'
     post:
       tags:
         - API Toolsets
@@ -81087,6 +81629,8 @@ paths:
             application/json:
               schema:
                 $ref: '#/components/schemas/ErrorResponse'
+        '409':
+          $ref: '#/components/responses/ConfigConflict'
         '422':
           description: |
             A body field is missing, has the wrong type or is too long. The connectors service checks the
@@ -81099,7 +81643,7 @@ paths:
         '500':
           $ref: '#/components/responses/BodyParserFailure'
         '503':
-          $ref: '#/components/responses/StoreUnavailable'
+          $ref: '#/components/responses/ConfigUnavailable'
   /api-toolsets/instances/{instanceId}:
     parameters:
       - $ref: '#/components/parameters/ApiToolsetInstanceId'
@@ -81145,7 +81689,7 @@ paths:
         '500':
           $ref: '#/components/responses/BodyParserFailure'
         '503':
-          $ref: '#/components/responses/StoreUnavailable'
+          $ref: '#/components/responses/ConfigUnavailable'
     put:
       tags:
         - API Toolsets
@@ -81201,6 +81745,8 @@ paths:
             application/json:
               schema:
                 $ref: '#/components/schemas/ErrorResponse'
+        '409':
+          $ref: '#/components/responses/ConfigConflict'
         '422':
           description: |
             A body field is missing, has the wrong type or is too long. The connectors service checks the
@@ -81353,7 +81899,7 @@ paths:
         '500':
           $ref: '#/components/responses/BodyParserFailure'
         '503':
-          $ref: '#/components/responses/StoreUnavailable'
+          $ref: '#/components/responses/ConfigUnavailable'
   /api-toolsets/instances/{instanceId}/credentials:
     parameters:
       - $ref: '#/components/parameters/ApiToolsetInstanceId'
@@ -81402,6 +81948,8 @@ paths:
             application/json:
               schema:
                 $ref: '#/components/schemas/ErrorResponse'
+        '409':
+          $ref: '#/components/responses/ConfigConflict'
         '422':
           description: |
             A body field is missing, has the wrong type or is too long. The connectors service checks the
@@ -81414,7 +81962,7 @@ paths:
         '500':
           $ref: '#/components/responses/BodyParserFailure'
         '503':
-          $ref: '#/components/responses/StoreUnavailable'
+          $ref: '#/components/responses/ConfigUnavailable'
     delete:
       tags:
         - API Toolsets
@@ -81452,6 +82000,8 @@ paths:
             application/json:
               schema:
                 $ref: '#/components/schemas/ErrorResponse'
+        '409':
+          $ref: '#/components/responses/ConfigConflict'
         '500':
           $ref: '#/components/responses/BodyParserFailure'
         '503':
@@ -81523,6 +82073,8 @@ paths:
             application/json:
               schema:
                 $ref: '#/components/schemas/ErrorResponse'
+        '409':
+          $ref: '#/components/responses/ConfigConflict'
         '422':
           description: |
             A body field is missing, has the wrong type or is too long. The connectors service checks the
@@ -81535,7 +82087,7 @@ paths:
         '500':
           $ref: '#/components/responses/BodyParserFailure'
         '503':
-          $ref: '#/components/responses/StoreUnavailable'
+          $ref: '#/components/responses/ConfigUnavailable'
     delete:
       tags:
         - API Toolsets
@@ -81580,6 +82132,8 @@ paths:
             application/json:
               schema:
                 $ref: '#/components/schemas/ErrorResponse'
+        '409':
+          $ref: '#/components/responses/ConfigConflict'
         '500':
           $ref: '#/components/responses/BodyParserFailure'
         '503':
@@ -81657,7 +82211,7 @@ paths:
         '500':
           $ref: '#/components/responses/BodyParserFailure'
         '503':
-          $ref: '#/components/responses/StoreUnavailable'
+          $ref: '#/components/responses/ConfigUnavailable'
   /api-toolsets/instances/{instanceId}/test:
     parameters:
       - $ref: '#/components/parameters/ApiToolsetInstanceId'
@@ -81723,6 +82277,8 @@ paths:
             application/json:
               schema:
                 $ref: '#/components/schemas/ErrorResponse'
+        '409':
+          $ref: '#/components/responses/ConfigConflict'
         '422':
           description: |
             A body field is missing, has the wrong type or is too long. The connectors service checks the
@@ -81753,7 +82309,7 @@ paths:
               schema:
                 $ref: '#/components/schemas/ErrorResponse'
         '503':
-          $ref: '#/components/responses/StoreUnavailable'
+          $ref: '#/components/responses/ConfigUnavailable'
         '504':
           description: |
             The connectors service did not answer within 150 seconds (`HTTP_GATEWAY_TIMEOUT`).
@@ -81812,7 +82368,7 @@ paths:
         '500':
           $ref: '#/components/responses/BodyParserFailure'
         '503':
-          $ref: '#/components/responses/StoreUnavailable'
+          $ref: '#/components/responses/ConfigUnavailable'
   /api-toolsets/oauth/callback:
     get:
       tags:
@@ -82516,9 +83072,9 @@ paths:
                 $ref: '#/components/schemas/SkillsServiceError'
         '413':
           description: |
-            A file is over 25 MiB, more than 500 files or an unexpected field were sent, or the request is over
-            66 MiB (the standard envelope, from the gateway), or the skills service refused a file over 25 MiB
-            (named in `detail.path`).
+            A file is over 25 MiB ("<file name>: too large (limit 25 MB)"), more than 500 files or an unexpected
+            field were sent, or the request is over 66 MiB (the standard envelope, from the gateway), or the skills
+            service refused a file over 25 MiB (named in `detail.path`).
           content:
             application/json:
               schema:
@@ -82549,7 +83105,7 @@ paths:
             application/json:
               schema:
                 $ref: '#/components/schemas/ErrorResponse'
-  /skills/categories:
+  /skills/_categories:
     get:
       tags:
         - Skills
@@ -82616,69 +83172,7 @@ paths:
             application/json:
               schema:
                 $ref: '#/components/schemas/ErrorResponse'
-  /skills/admin/skills:
-    get:
-      tags:
-        - Skills
-      summary: List every skill in the organization (admin)
-      description: |
-        For an organization admin to find the skills they may disable (`POST /skills/{name}/disable`)
-        or delete (`DELETE /skills/{name}`), including custom skills of other members. Metadata
-        only: no body and no resources. The role is checked on every request; any other caller
-        gets `403`.
-      operationId: listOrgSkills
-      security:
-        - bearerAuth: []
-        - oauth2: [skill:read]
-      parameters:
-        - name: status
-          in: query
-          schema:
-            type: string
-            enum: [active, deprecated, disabled]
-        - name: source
-          in: query
-          schema:
-            type: string
-        - name: q
-          in: query
-          description: Free-text filter on name and description.
-          schema:
-            type: string
-      responses:
-        '200':
-          description: Every skill in the organization
-          content:
-            application/json:
-              schema:
-                type: object
-                required: [skills]
-                properties:
-                  skills:
-                    type: array
-                    items:
-                      $ref: '#/components/schemas/SkillMetadata'
-        '401':
-          description: Missing, malformed or expired bearer token
-          content:
-            application/json:
-              schema:
-                $ref: '#/components/schemas/ErrorResponse'
-        '403':
-          description: "The caller is not an organization admin, skills are disabled for this organization, or the OAuth token lacks the `skill:read` scope."
-          content:
-            application/json:
-              schema:
-                oneOf:
-                  - $ref: '#/components/schemas/ErrorResponse'
-                  - $ref: '#/components/schemas/SkillsServiceError'
-        '503':
-          description: The skills service could not be reached
-          content:
-            application/json:
-              schema:
-                $ref: '#/components/schemas/ErrorResponse'
-  /skills/search:
+  /skills/_search:
     get:
       tags:
         - Skills
@@ -83239,6 +83733,13 @@ paths:
           required: false
           schema:
             type: string
+        - name: acceptRefusals
+          in: query
+          required: false
+          description: Import without the files the preview listed in `refused`. Without it, a source with any refused file is not imported at all (`422`).
+          schema:
+            type: boolean
+            default: false
       requestBody:
         description: The same body as the preview.
         required: true
@@ -83279,6 +83780,12 @@ paths:
             application/json:
               schema:
                 $ref: '#/components/schemas/SkillsServiceError'
+        '422':
+          description: The source holds files that can't be imported and `acceptRefusals` was not set. Nothing was imported.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/SkillImportRefusals'
         '429':
           description: More than 10 skill import requests in one minute by this user (shared by the import routes)
           content:
@@ -83332,6 +83839,13 @@ paths:
           required: false
           schema:
             type: string
+        - name: acceptRefusals
+          in: query
+          required: false
+          description: Import without the files the preview listed in `refused`. Without it, a source with any refused file is not imported at all (`422`).
+          schema:
+            type: boolean
+            default: false
       requestBody:
         description: The same body as the preview.
         required: true
@@ -83372,6 +83886,12 @@ paths:
             application/json:
               schema:
                 $ref: '#/components/schemas/SkillsServiceError'
+        '422':
+          description: The source holds files that can't be imported and `acceptRefusals` was not set. Nothing was imported.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/SkillImportRefusals'
         '429':
           description: More than 10 skill import requests in one minute by this user (shared by the import routes)
           content:
@@ -83426,6 +83946,13 @@ paths:
           required: false
           schema:
             type: string
+        - name: acceptRefusals
+          in: query
+          required: false
+          description: Import without the files the preview listed in `refused`. Without it, a source with any refused file is not imported at all (`422`).
+          schema:
+            type: boolean
+            default: false
       requestBody:
         description: A zip or tar/tgz archive containing a `SKILL.md`, in the `file` field.
         required: true
@@ -83473,6 +84000,12 @@ paths:
             application/json:
               schema:
                 $ref: '#/components/schemas/SkillsServiceError'
+        '422':
+          description: The source holds files that can't be imported and `acceptRefusals` was not set. Nothing was imported.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/SkillImportRefusals'
         '429':
           description: More than 10 skill import requests in one minute by this user (shared by the import routes)
           content:
@@ -84125,6 +84658,7 @@ paths:
       summary: Deprecate a skill
       description: |
         Marks a skill deprecated (optionally pointing to a replacement) without deleting it — dependents that `requires` it keep resolving.
+        Only the skill's owner deprecates it (an editor gets 403), as only the owner disables or deletes it.
         An active or a disabled skill can be deprecated. `replaced_by` is stored as given; it is not checked against existing skills.
       operationId: deprecateSkill
       security:
@@ -84168,7 +84702,7 @@ paths:
               schema:
                 $ref: '#/components/schemas/ErrorResponse'
         '403':
-          description: "Skills are disabled for this organization (`ENABLE_SKILLS` is off), the skill is a built-in one (read-only), or the OAuth token lacks the `skill:write` scope. The scope refusal comes from the gateway in the standard envelope; the others are relayed from the skills service."
+          description: "Skills are disabled for this organization (`ENABLE_SKILLS` is off), the skill is a built-in one (read-only), the caller is not the skill's owner, or the OAuth token lacks the `skill:write` scope. The scope refusal comes from the gateway in the standard envelope; the others are relayed from the skills service."
           content:
             application/json:
               schema:
@@ -84457,7 +84991,7 @@ paths:
             type: string
       responses:
         '200':
-          description: Versions retrieved, the live version first, then the archived ones newest first. The list is empty for a name that matches no skill visible to the caller (there is no 404).
+          description: Versions retrieved, the live version first, then the archived ones newest first.
           content:
             application/json:
               schema:
@@ -84491,6 +85025,12 @@ paths:
                 oneOf:
                   - $ref: '#/components/schemas/ErrorResponse'
                   - $ref: '#/components/schemas/SkillsServiceError'
+        '404':
+          description: No skill of that name is visible to the caller (another user's skill not shared with them, or a deleted one)
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/SkillsServiceError'
         '500':
           description: |
             Internal server error.
@@ -84672,44 +85212,6 @@ paths:
             application/json:
               schema:
                 $ref: '#/components/schemas/ErrorResponse'
-  /skills/commands/share-targets:
-    get:
-      tags:
-        - Skills
-      summary: Where the caller may share a /command
-      description: |
-        SLASH1 S4. The teams the caller owns, and `org: true` when they are an
-        organization admin. A team command is published by its team's owners
-        (or an org admin); an org command by an org admin.
-      operationId: getCommandShareTargets
-      security:
-        - bearerAuth: []
-      responses:
-        '200':
-          description: Share targets
-          content:
-            application/json:
-              schema:
-                type: object
-                required: [org, teams]
-                properties:
-                  org:
-                    type: boolean
-                  teams:
-                    type: array
-                    items:
-                      type: object
-                      required: [id, name]
-                      properties:
-                        id:
-                          type: string
-                        name:
-                          type: string
-        '401':
-          description: Unauthorized
-        '503':
-          description: Team membership could not be read
-
   /skills/commands/provenance:
     get:
       tags:
@@ -84754,27 +85256,91 @@ paths:
         '401':
           description: Unauthorized
 
+  /skills/_transfer:
+    post:
+      tags:
+        - Skills
+      summary: Transfer every skill of one user to another (admin)
+      description: |
+        For an organization admin: moves every skill `fromUserId` owns (a removed or deactivated member's, or
+        anyone's) to `toUserId`, who then owns them with their shares as they were (a share with the new owner goes: they own
+        it now). A removed member's shared skills, kept for the organization, move too. The admin making the request
+        cannot be the new owner. Builtins are not moved. Each
+        moved skill's audit trail records a `transferred` entry (the admin, the previous and the new owner). The
+        role is checked on every request; any other caller gets `403`.
+      operationId: transferSkills
+      security:
+        - bearerAuth: []
+        - oauth2: [skill:write]
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [fromUserId, toUserId]
+              additionalProperties: false
+              properties:
+                fromUserId:
+                  type: string
+                  minLength: 1
+                  maxLength: 128
+                  description: The user id of the current owner.
+                toUserId:
+                  type: string
+                  minLength: 1
+                  maxLength: 128
+                  description: The user id of the new owner, a live member of the organization.
+      responses:
+        '200':
+          description: How many skills moved
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [transferred]
+                properties:
+                  transferred:
+                    type: integer
+        '400':
+          description: The body is not two user ids, the new owner is the same user, or the new owner is the admin making the request
+        '401':
+          description: Unauthorized
+        '403':
+          description: The caller is not an organization admin
+        '404':
+          description: One of the users was not found in the organization
+
   /skills/{name}/publish:
     post:
       tags:
         - Skills
-      summary: Share a /command with a team or the organization, or take it back
+      summary: Share a skill with people, teams or the organization
       description: |
-        SLASH1 S4. Only a skill marked usable as a /command can be shared. The
-        caller must govern the command as it is now and the scope it goes to:
-        an org command is an org admin's, a team command its team's owners' (or
-        an org admin's). Only the author may take a shared command back to
-        `personal`. Members of the team (or everyone in the org) then see it in
-        their / menu with its owner and author.
+        Sets who the skill is shared with, replacing its shares; an empty list takes it back to its owner alone.
+        Any custom skill can be shared, not only a /command. Each share names a person (their user id), a team
+        (its id) or the whole organization (no id), with the role it gives: `editor` (changes the content and
+        files) or `viewer` (reads and uses it, in chat and on the caller's own agents). Only the skill's owner
+        shares it; an organization admin has no access of their own to members' skills. The older body
+        (`scope` and `teamId`) is still read, as one viewer share. Every change is recorded in the skill's audit
+        trail. Send `If-Match` (the skill's `updatedAt` the shares were read at) so a list read before another
+        change is refused 409 instead of replacing it.
       operationId: publishCommand
       security:
         - bearerAuth: []
+        - oauth2: [skill:write]
       parameters:
         - name: name
           in: path
           required: true
           schema:
             type: string
+        - name: If-Match
+          in: header
+          required: false
+          schema:
+            type: string
+          description: The skill's `updatedAt` as last read; a skill changed since is refused 409.
       requestBody:
         required: true
         content:
@@ -84782,17 +85348,43 @@ paths:
             schema:
               type: object
               additionalProperties: false
-              required: [scope]
               properties:
+                shares:
+                  type: array
+                  maxItems: 200
+                  items:
+                    type: object
+                    additionalProperties: false
+                    required: [target]
+                    properties:
+                      target:
+                        type: string
+                        enum: [user, team, org]
+                      id:
+                        type: string
+                        nullable: true
+                        maxLength: 128
+                        description: The person's user id or the team's id; omitted or null for `org`.
+                      role:
+                        type: string
+                        enum: [editor, viewer]
+                        default: viewer
                 scope:
                   type: string
                   enum: [personal, team, org]
+                  deprecated: true
+                  description: Older form, read when `shares` is absent.
                 teamId:
                   type: string
-                  description: Required when `scope` is `team`.
+                  deprecated: true
+                  description: With `scope` `team`.
+            example:
+              shares:
+                - { target: team, id: "team-key", role: viewer }
+                - { target: user, id: "6650e7c4b8f1a2d3e4f5a6b7", role: editor }
       responses:
         '200':
-          description: The command's sharing
+          description: The skill's sharing
           content:
             application/json:
               schema:
@@ -84814,16 +85406,23 @@ paths:
                     nullable: true
                   authorFormer:
                     type: boolean
+                  role:
+                    type: string
+                    enum: [owner]
+                  shares:
+                    type: array
+                    items:
+                      $ref: '#/components/schemas/SkillShare'
         '400':
-          description: Not a /command, or a team scope without teamId
+          description: Neither `shares` nor `scope` given, or a person or team share without an id
         '401':
           description: Unauthorized
         '403':
-          description: The caller does not govern the command or the scope
+          description: The caller is not the skill's owner, or it is a builtin
         '404':
-          description: Skill or team not found
+          description: Skill, person or team not found
         '409':
-          description: "The skill changed, or was deleted and created again, while the request was handled; nothing was written."
+          description: "The skill changed since `If-Match`, or while the request was handled, or was deleted and created again; nothing was written."
           content:
             application/json:
               schema:
@@ -84869,11 +85468,11 @@ paths:
                   format: binary
       responses:
         '200':
-          description: File written
+          description: File written. `warning` is what the file is stored with (it contains macros, external links, is encrypted, ...), or null.
           content:
             application/json:
               schema:
-                $ref: '#/components/schemas/SkillOperationStatus'
+                $ref: '#/components/schemas/SkillFileWriteStatus'
         '400':
           description: Invalid path, or the file exceeds the per-skill budget
           content:
@@ -84913,11 +85512,11 @@ paths:
         '413':
           $ref: '#/components/responses/UploadTooLarge'
         '415':
-          description: A binary file of a kind this deployment does not admit in skills
+          description: A file this deployment does not admit in skills; the message names it and says why
           content:
             application/json:
               schema:
-                $ref: '#/components/schemas/SkillsServiceError'
+                $ref: '#/components/schemas/SkillFileRefusal'
         '429':
           description: More than 10 skill import or file upload requests in one minute by this user (shared with the import routes)
           content:
@@ -84944,8 +85543,9 @@ paths:
       description: |
         Returns a bundled resource file (e.g. `scripts/run.py`) as it is stored: a text file
         as `text/plain; charset=utf-8`, a binary file (one the deployment admitted, e.g. a
-        document template) as `application/octet-stream` with `Content-Disposition: attachment`.
-        Every answer carries `X-Content-Type-Options: nosniff`.
+        document template) as `application/octet-stream`. Every file is a download
+        (`Content-Disposition: attachment`), and every answer carries
+        `X-Content-Type-Options: nosniff` and `Cache-Control: private, no-store`.
       operationId: getSkillResource
       security:
         - bearerAuth: []
@@ -84973,9 +85573,13 @@ paths:
                 enum: [nosniff]
             Content-Disposition:
               description: |
-                For a binary file, `attachment; filename="<file name>"` (RFC 6266). A name that is not plain ASCII, or holds a quote or backslash, is sent as `filename*=UTF-8''<percent-encoded name>` after an ASCII `filename` in which those characters are `_`. Absent for a text file.
+                `attachment; filename="<file name>"` (RFC 6266), for a text file and a binary file alike. A name that is not plain ASCII, or holds a quote or backslash, is sent as `filename*=UTF-8''<percent-encoded name>` after an ASCII `filename` in which those characters are `_`.
               schema:
                 type: string
+            Cache-Control:
+              schema:
+                type: string
+                enum: ['private, no-store']
           content:
             text/plain:
               schema:
@@ -85313,6 +85917,8 @@ paths:
             application/json:
               schema:
                 $ref: '#/components/schemas/ErrorResponse'
+        '503':
+          $ref: '#/components/responses/ConfigUnavailable'
   /oauth/registry/{connectorType}:
     get:
       tags:
@@ -85411,6 +86017,8 @@ paths:
             application/json:
               schema:
                 $ref: '#/components/schemas/ErrorResponse'
+        '503':
+          $ref: '#/components/responses/ConfigUnavailable'
   /oauth:
     get:
       tags:
@@ -85609,7 +86217,7 @@ paths:
               schema:
                 $ref: '#/components/schemas/ErrorResponse'
         '503':
-          $ref: '#/components/responses/StoreUnavailable'
+          $ref: '#/components/responses/ConfigUnavailable'
     post:
       tags:
         - OAuth Configuration
@@ -85713,7 +86321,7 @@ paths:
         '500':
           $ref: '#/components/responses/BodyParserFailure'
         '503':
-          $ref: '#/components/responses/StoreUnavailable'
+          $ref: '#/components/responses/ConfigUnavailable'
   /oauth/{connectorType}/{configId}:
     get:
       tags:
@@ -85797,7 +86405,7 @@ paths:
               schema:
                 $ref: '#/components/schemas/ErrorResponse'
         '503':
-          $ref: '#/components/responses/StoreUnavailable'
+          $ref: '#/components/responses/ConfigUnavailable'
     put:
       tags:
         - OAuth Configuration
@@ -85929,7 +86537,7 @@ paths:
               schema:
                 $ref: '#/components/schemas/ErrorResponse'
         '503':
-          $ref: '#/components/responses/StoreUnavailable'
+          $ref: '#/components/responses/ConfigUnavailable'
     delete:
       tags:
         - OAuth Configuration
@@ -86006,8 +86614,10 @@ paths:
             application/json:
               schema:
                 $ref: '#/components/schemas/ErrorResponse'
+        '409':
+          $ref: '#/components/responses/ConfigConflict'
         '503':
-          $ref: '#/components/responses/StoreUnavailable'
+          $ref: '#/components/responses/ConfigUnavailable'
 
   # ==================== CONFIGURATION MANAGER ENDPOINTS ====================
 
@@ -86133,6 +86743,8 @@ paths:
             application/json:
               schema:
                 $ref: '#/components/schemas/ErrorResponse'
+        '503':
+          $ref: '#/components/responses/ConfigUnavailable'
     post:
       tags:
         - Storage Configuration
@@ -86468,6 +87080,8 @@ paths:
             application/json:
               schema:
                 $ref: '#/components/schemas/ErrorResponse'
+        '409':
+          $ref: '#/components/responses/ConfigConflict'
         '500':
           description: |
             Internal server error.
@@ -86477,6 +87091,8 @@ paths:
             application/json:
               schema:
                 $ref: '#/components/schemas/ErrorResponse'
+        '503':
+          $ref: '#/components/responses/ConfigUnavailable'
 
   # -------------------- SMTP Configuration --------------------
   /configurationManager/smtpConfig:
@@ -86593,6 +87209,8 @@ paths:
             application/json:
               schema:
                 $ref: '#/components/schemas/ErrorResponse'
+        '409':
+          $ref: '#/components/responses/ConfigConflict'
         '500':
           description: |
             Internal server error.
@@ -86602,6 +87220,8 @@ paths:
             application/json:
               schema:
                 $ref: '#/components/schemas/ErrorResponse'
+        '503':
+          $ref: '#/components/responses/ConfigUnavailable'
 
     get:
       tags:
@@ -86654,6 +87274,8 @@ paths:
             application/json:
               schema:
                 $ref: '#/components/schemas/ErrorResponse'
+        '503':
+          $ref: '#/components/responses/ConfigUnavailable'
     delete:
       tags:
         - SMTP Configuration
@@ -86693,12 +87315,16 @@ paths:
             application/json:
               schema:
                 $ref: '#/components/schemas/ErrorResponse'
+        '409':
+          $ref: '#/components/responses/ConfigConflict'
         '500':
           description: The mail service could not be told to reload its settings
           content:
             application/json:
               schema:
                 $ref: '#/components/schemas/ErrorResponse'
+        '503':
+          $ref: '#/components/responses/ConfigUnavailable'
   /configurationManager/smtpConfig/enabled:
     put:
       tags:
@@ -86764,12 +87390,16 @@ paths:
             application/json:
               schema:
                 $ref: '#/components/schemas/ErrorResponse'
+        '409':
+          $ref: '#/components/responses/ConfigConflict'
         '500':
           description: The mail service could not be told to reload its settings
           content:
             application/json:
               schema:
                 $ref: '#/components/schemas/ErrorResponse'
+        '503':
+          $ref: '#/components/responses/ConfigUnavailable'
   /configurationManager/smtpConfig/status:
     get:
       tags:
@@ -86820,6 +87450,8 @@ paths:
             application/json:
               schema:
                 $ref: '#/components/schemas/ErrorResponse'
+        '503':
+          $ref: '#/components/responses/ConfigUnavailable'
 
   # -------------------- Authentication Configuration --------------------
   /configurationManager/authConfig/microsoft:
@@ -86882,6 +87514,8 @@ paths:
             application/json:
               schema:
                 $ref: '#/components/schemas/ErrorResponse'
+        '409':
+          $ref: '#/components/responses/ConfigConflict'
         '500':
           description: |
             Internal server error.
@@ -86891,6 +87525,8 @@ paths:
             application/json:
               schema:
                 $ref: '#/components/schemas/ErrorResponse'
+        '503':
+          $ref: '#/components/responses/ConfigUnavailable'
     get:
       tags:
         - Authentication Configuration
@@ -86941,6 +87577,8 @@ paths:
             application/json:
               schema:
                 $ref: '#/components/schemas/ErrorResponse'
+        '503':
+          $ref: '#/components/responses/ConfigUnavailable'
   /configurationManager/authConfig/google:
     post:
       tags:
@@ -87000,6 +87638,8 @@ paths:
             application/json:
               schema:
                 $ref: '#/components/schemas/ErrorResponse'
+        '409':
+          $ref: '#/components/responses/ConfigConflict'
         '500':
           description: |
             Internal server error.
@@ -87009,6 +87649,8 @@ paths:
             application/json:
               schema:
                 $ref: '#/components/schemas/ErrorResponse'
+        '503':
+          $ref: '#/components/responses/ConfigUnavailable'
 
     get:
       tags:
@@ -87058,6 +87700,8 @@ paths:
             application/json:
               schema:
                 $ref: '#/components/schemas/ErrorResponse'
+        '503':
+          $ref: '#/components/responses/ConfigUnavailable'
   /configurationManager/authConfig/sso:
     post:
       tags:
@@ -87300,6 +87944,8 @@ paths:
             application/json:
               schema:
                 $ref: '#/components/schemas/ErrorResponse'
+        '503':
+          $ref: '#/components/responses/ConfigUnavailable'
   /configurationManager/ai-models/available/{modelType}:
     get:
       tags:
@@ -87560,6 +88206,8 @@ paths:
             application/json:
               schema:
                 $ref: '#/components/schemas/ErrorResponse'
+        '503':
+          $ref: '#/components/responses/ConfigUnavailable'
   /configurationManager/ai-models/discover:
     post:
       tags:
@@ -87625,6 +88273,8 @@ paths:
             application/json:
               schema:
                 $ref: '#/components/schemas/ErrorResponse'
+        '409':
+          $ref: '#/components/responses/ConfigConflict'
         '500':
           description: |
             Internal server error.
@@ -87634,6 +88284,8 @@ paths:
             application/json:
               schema:
                 $ref: '#/components/schemas/ErrorResponse'
+        '503':
+          $ref: '#/components/responses/ConfigUnavailable'
   /configurationManager/ai-mode:
     get:
       tags:
@@ -87883,6 +88535,9 @@ paths:
                   type: object
                   additionalProperties: true
                   description: Shared connection settings. A modelFriendlyName here is ignored; set it per model.
+                replaceUnreadable:
+                  type: boolean
+                  description: Explicit recovery when the stored AI models cannot be read (503 `CONFIG_UNREADABLE`). Honoured only from an interactive admin session (not a token) and only when the model supplies every secret field of its provider fresh; the unreadable settings are then replaced by this model alone and an audit event is written. Never stored.
                 connectionId:
                   type: string
                   format: uuid
@@ -87979,6 +88634,8 @@ paths:
             application/json:
               schema:
                 $ref: '#/components/schemas/ErrorResponse'
+        '409':
+          $ref: '#/components/responses/ConfigConflict'
         '500':
           description: |
             Internal server error.
@@ -87988,6 +88645,8 @@ paths:
             application/json:
               schema:
                 $ref: '#/components/schemas/ErrorResponse'
+        '503':
+          $ref: '#/components/responses/ConfigUnavailable'
   /configurationManager/ai-models/connections/{connectionId}/credentials:
     put:
       tags:
@@ -88078,6 +88737,8 @@ paths:
             application/json:
               schema:
                 $ref: '#/components/schemas/ErrorResponse'
+        '409':
+          $ref: '#/components/responses/ConfigConflict'
         '500':
           description: |
             Internal server error.
@@ -88087,6 +88748,8 @@ paths:
             application/json:
               schema:
                 $ref: '#/components/schemas/ErrorResponse'
+        '503':
+          $ref: '#/components/responses/ConfigUnavailable'
   /configurationManager/ai-models/connections/{connectionId}/identity-forwarding:
     put:
       tags:
@@ -88173,6 +88836,10 @@ paths:
             Admin access required
         '404':
           description: Connection not found
+        '409':
+          $ref: '#/components/responses/ConfigConflict'
+        '503':
+          $ref: '#/components/responses/ConfigUnavailable'
   /configurationManager/ai-models/identity-policy:
     get:
       tags:
@@ -88202,6 +88869,8 @@ paths:
           description: Authentication required
         '403':
           description: Admin access required
+        '503':
+          $ref: '#/components/responses/ConfigUnavailable'
     put:
       tags:
         - AI Models Providers
@@ -88239,6 +88908,8 @@ paths:
             Admin access required
         '409':
           description: The policy changed while saving
+        '503':
+          $ref: '#/components/responses/ConfigUnavailable'
   /configurationManager/ai-models/identity/preview:
     post:
       tags:
@@ -88310,8 +88981,12 @@ paths:
           description: Admin access required
         '404':
           description: Connection or user not found
+        '409':
+          $ref: '#/components/responses/ConfigConflict'
         '422':
           description: Unknown workload
+        '503':
+          $ref: '#/components/responses/ConfigUnavailable'
   /configurationManager/ai-models/providers:
     post:
       tags:
@@ -88374,6 +89049,8 @@ paths:
             application/json:
               schema:
                 $ref: '#/components/schemas/ErrorResponse'
+        '409':
+          $ref: '#/components/responses/ConfigConflict'
         '500':
           description: |
             The health check failed for a reason other than the settings, for
@@ -88385,6 +89062,8 @@ paths:
             application/json:
               schema:
                 $ref: '#/components/schemas/AddAIModelProviderErrorResponse'
+        '503':
+          $ref: '#/components/responses/ConfigUnavailable'
         '504':
           description: The health check timed out waiting for the provider.
           content:
@@ -88502,6 +89181,8 @@ paths:
             application/json:
               schema:
                 $ref: '#/components/schemas/UpdateAIModelProviderErrorResponse'
+        '503':
+          $ref: '#/components/responses/ConfigUnavailable'
 
     delete:
       tags:
@@ -88643,20 +89324,20 @@ paths:
                 error:
                   code: HTTP_CONFLICT
                   message: "Cannot delete model 'gpt-4o-mini': currently in use by agent 'Research Assistant'. Remove it from the agent first."
-        '503':
-          description: |
-            The agent usage check could not be made or did not succeed (unreachable, timed out, a non-200
-            answer, or an answer that is not a list of agents), so the model is kept: `HTTP_SERVICE_UNAVAILABLE`,
-            "We couldn't check which agents use this model, so it wasn't deleted. Please try again in a few seconds."
-          content:
-            application/json:
-              schema:
-                $ref: '#/components/schemas/ErrorResponse'
         '500':
           description: |
             Internal server error.
 
             A JSON body larger than 10 MB, or a form-encoded body larger than 100 KB or with more than 1000 fields, is answered `413` by the app-wide body parsers instead, also before authentication.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorResponse'
+        '503':
+          description: |
+            The agent usage check could not be made or did not succeed (unreachable, timed out, a non-200
+            answer, or an answer that is not a list of agents), so the model is kept: `HTTP_SERVICE_UNAVAILABLE`,
+            "We couldn't check which agents use this model, so it wasn't deleted. Please try again in a few seconds."
           content:
             application/json:
               schema:
@@ -88763,6 +89444,8 @@ paths:
             application/json:
               schema:
                 $ref: '#/components/schemas/AIModelProviderSimpleError'
+        '409':
+          $ref: '#/components/responses/ConfigConflict'
         '500':
           description: |
             The health check's own 500 (`{error: {status, message, details}}`) when it failed for a reason other than the model's settings.
@@ -88878,6 +89561,8 @@ paths:
                       detail:
                         type: string
                         example: "trust_remote_code is disabled on this server. Set environment variable EMBEDDING_SERVER_ALLOW_REMOTE_CODE=true to enable it."
+        '409':
+          $ref: '#/components/responses/ConfigConflict'
         '500':
           description: |
             The embedding server could not be reached, or returned an error
@@ -88888,6 +89573,8 @@ paths:
             application/json:
               schema:
                 $ref: '#/components/schemas/ErrorResponse'
+        '503':
+          $ref: '#/components/responses/ConfigUnavailable'
   /configurationManager/ai-models/download-progress:
     get:
       tags:
@@ -88977,6 +89664,8 @@ paths:
             application/json:
               schema:
                 $ref: '#/components/schemas/ErrorResponse'
+        '503':
+          $ref: '#/components/responses/ConfigUnavailable'
 
   # -------------------- Web Search --------------------
   /configurationManager/web-search:
@@ -89039,6 +89728,8 @@ paths:
             application/json:
               schema:
                 $ref: '#/components/schemas/ErrorResponse'
+        '503':
+          $ref: '#/components/responses/ConfigUnavailable'
   /configurationManager/web-search/settings:
     put:
       tags:
@@ -89106,6 +89797,8 @@ paths:
             application/json:
               schema:
                 $ref: '#/components/schemas/ErrorResponse'
+        '409':
+          $ref: '#/components/responses/ConfigConflict'
         '500':
           description: |
             Internal server error.
@@ -89115,6 +89808,8 @@ paths:
             application/json:
               schema:
                 $ref: '#/components/schemas/ErrorResponse'
+        '503':
+          $ref: '#/components/responses/ConfigUnavailable'
   /configurationManager/web-search/providers:
     post:
       tags:
@@ -89188,15 +89883,6 @@ paths:
                 oneOf:
                   - $ref: '#/components/schemas/ErrorResponse'
                   - $ref: '#/components/schemas/WebSearchHealthCheckError'
-        '408':
-          description: |
-            The provider health check did not get an answer in time (DuckDuckGo within 20
-            seconds, the others within 33). Nothing is changed. The health check's answer is
-            relayed with its own status.
-          content:
-            application/json:
-              schema:
-                $ref: '#/components/schemas/WebSearchHealthCheckError'
         '401':
           description: Unauthorized
           content:
@@ -89212,6 +89898,17 @@ paths:
             application/json:
               schema:
                 $ref: '#/components/schemas/ErrorResponse'
+        '408':
+          description: |
+            The provider health check did not get an answer in time (DuckDuckGo within 20
+            seconds, the others within 33). Nothing is changed. The health check's answer is
+            relayed with its own status.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/WebSearchHealthCheckError'
+        '409':
+          $ref: '#/components/responses/ConfigConflict'
         '500':
           description: |
             Also the health check's own
@@ -89224,6 +89921,8 @@ paths:
                 oneOf:
                   - $ref: '#/components/schemas/ErrorResponse'
                   - $ref: '#/components/schemas/WebSearchHealthCheckError'
+        '503':
+          $ref: '#/components/responses/ConfigUnavailable'
   /configurationManager/web-search/providers/{providerKey}:
     put:
       tags:
@@ -89305,15 +90004,6 @@ paths:
                   - $ref: '#/components/schemas/ErrorResponse'
                   - $ref: '#/components/schemas/WebSearchHealthCheckError'
                   - $ref: '#/components/schemas/CredentialReentryRequiredError'
-        '408':
-          description: |
-            The provider health check did not get an answer in time (DuckDuckGo within 20
-            seconds, the others within 33). Nothing is changed. The health check's answer is
-            relayed with its own status.
-          content:
-            application/json:
-              schema:
-                $ref: '#/components/schemas/WebSearchHealthCheckError'
         '401':
           description: Unauthorized
           content:
@@ -89335,6 +90025,15 @@ paths:
             application/json:
               schema:
                 $ref: '#/components/schemas/WebSearchConfigError'
+        '408':
+          description: |
+            The provider health check did not get an answer in time (DuckDuckGo within 20
+            seconds, the others within 33). Nothing is changed. The health check's answer is
+            relayed with its own status.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/WebSearchHealthCheckError'
         '409':
           description: The stored configuration changed while this update was being saved; retry
           content:
@@ -89353,6 +90052,8 @@ paths:
                 oneOf:
                   - $ref: '#/components/schemas/ErrorResponse'
                   - $ref: '#/components/schemas/WebSearchHealthCheckError'
+        '503':
+          $ref: '#/components/responses/ConfigUnavailable'
 
     delete:
       tags:
@@ -89457,20 +90158,20 @@ paths:
                         creatorName:
                           type: string
                           nullable: true
-        '503':
-          description: |
-            The agent usage check could not be made or did not succeed (unreachable, timed out, a non-200
-            answer, or an answer that is not a list of agents), so the provider is kept: `HTTP_SERVICE_UNAVAILABLE`,
-            "We couldn't check which agents use this web search provider, so it wasn't deleted. Please try again in a few seconds."
-          content:
-            application/json:
-              schema:
-                $ref: '#/components/schemas/ErrorResponse'
         '500':
           description: |
             Internal server error.
 
             A JSON body larger than 10 MB, or a form-encoded body larger than 100 KB or with more than 1000 fields, is answered `413` by the app-wide body parsers instead, also before authentication.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorResponse'
+        '503':
+          description: |
+            The agent usage check could not be made or did not succeed (unreachable, timed out, a non-200
+            answer, or an answer that is not a list of agents), so the provider is kept: `HTTP_SERVICE_UNAVAILABLE`,
+            "We couldn't check which agents use this web search provider, so it wasn't deleted. Please try again in a few seconds."
           content:
             application/json:
               schema:
@@ -89544,15 +90245,6 @@ paths:
                   - $ref: '#/components/schemas/WebSearchHealthCheckError'
                   - $ref: '#/components/schemas/WebSearchConfigError'
                   - $ref: '#/components/schemas/ErrorResponse'
-        '408':
-          description: |
-            The provider health check did not get an answer in time (DuckDuckGo within 20
-            seconds, the others within 33). Nothing is changed. The health check's answer is
-            relayed with its own status.
-          content:
-            application/json:
-              schema:
-                $ref: '#/components/schemas/WebSearchHealthCheckError'
         '401':
           description: Unauthorized
           content:
@@ -89574,6 +90266,17 @@ paths:
             application/json:
               schema:
                 $ref: '#/components/schemas/WebSearchConfigError'
+        '408':
+          description: |
+            The provider health check did not get an answer in time (DuckDuckGo within 20
+            seconds, the others within 33). Nothing is changed. The health check's answer is
+            relayed with its own status.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/WebSearchHealthCheckError'
+        '409':
+          $ref: '#/components/responses/ConfigConflict'
         '500':
           description: |
             Also the health check's own
@@ -89586,6 +90289,8 @@ paths:
                 oneOf:
                   - $ref: '#/components/schemas/ErrorResponse'
                   - $ref: '#/components/schemas/WebSearchHealthCheckError'
+        '503':
+          $ref: '#/components/responses/ConfigUnavailable'
 
   # -------------------- Connector Credentials (legacy, org-wide) --------------------
   # TODO: Cleanup: remove these deprecated APIs from the backend code as well
@@ -89652,6 +90357,8 @@ paths:
             application/json:
               schema:
                 $ref: '#/components/schemas/ErrorResponse'
+        '409':
+          $ref: '#/components/responses/ConfigConflict'
         '500':
           description: |
             Internal server error.
@@ -89661,6 +90368,8 @@ paths:
             application/json:
               schema:
                 $ref: '#/components/schemas/ErrorResponse'
+        '503':
+          $ref: '#/components/responses/ConfigUnavailable'
 
     get:
       tags:
@@ -89713,6 +90422,8 @@ paths:
             application/json:
               schema:
                 $ref: '#/components/schemas/ErrorResponse'
+        '503':
+          $ref: '#/components/responses/ConfigUnavailable'
   /configurationManager/public/desktopFrontendUrl:
     get:
       tags:
@@ -89786,6 +90497,8 @@ paths:
             application/json:
               schema:
                 $ref: '#/components/schemas/ErrorResponse'
+        '503':
+          $ref: '#/components/responses/ConfigUnavailable'
   /configurationManager/connectorPublicUrl:
     post:
       tags:
@@ -89849,6 +90562,8 @@ paths:
             application/json:
               schema:
                 $ref: '#/components/schemas/ErrorResponse'
+        '409':
+          $ref: '#/components/responses/ConfigConflict'
         '500':
           description: |
             Internal server error.
@@ -89858,6 +90573,8 @@ paths:
             application/json:
               schema:
                 $ref: '#/components/schemas/ErrorResponse'
+        '503':
+          $ref: '#/components/responses/ConfigUnavailable'
 
     get:
       tags:
@@ -89910,6 +90627,8 @@ paths:
             application/json:
               schema:
                 $ref: '#/components/schemas/ErrorResponse'
+        '503':
+          $ref: '#/components/responses/ConfigUnavailable'
 
   # -------------------- Platform Settings --------------------
   /configurationManager/mcp/access:
@@ -89989,6 +90708,8 @@ paths:
             application/json:
               schema:
                 $ref: '#/components/schemas/ErrorResponse'
+        '409':
+          $ref: '#/components/responses/ConfigConflict'
         '503':
           description: The settings could not be saved yet
           content:
@@ -90031,6 +90752,8 @@ paths:
             application/json:
               schema:
                 $ref: '#/components/schemas/ErrorResponse'
+        '503':
+          $ref: '#/components/responses/ConfigUnavailable'
   /configurationManager/platform/settings:
     post:
       tags:
@@ -90206,6 +90929,12 @@ paths:
             application/json:
               schema:
                 $ref: '#/components/schemas/ErrorResponse'
+        '409':
+          description: "Someone else changed a setting this save decides since the admin read it (`reasonCode: labs_changed`); nothing was written"
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorResponse'
         '500':
           description: |
             Internal server error.
@@ -90217,12 +90946,6 @@ paths:
                 $ref: '#/components/schemas/ErrorResponse'
         '503':
           description: "`CP_UNAVAILABLE`: the save could not be recorded in the audit chain, so it was not applied"
-        '409':
-          description: "Someone else changed a setting this save decides since the admin read it (`reasonCode: labs_changed`); nothing was written"
-          content:
-            application/json:
-              schema:
-                $ref: '#/components/schemas/ErrorResponse'
 
     get:
       tags:
@@ -90274,6 +90997,8 @@ paths:
             application/json:
               schema:
                 $ref: '#/components/schemas/ErrorResponse'
+        '503':
+          $ref: '#/components/responses/ConfigUnavailable'
   /configurationManager/platform/janitor:
     get:
       tags:
@@ -90384,6 +91109,8 @@ paths:
             application/json:
               schema:
                 $ref: '#/components/schemas/ErrorResponse'
+        '503':
+          $ref: '#/components/responses/ConfigUnavailable'
   /configurationManager/platform/feature-flags/effective:
     get:
       tags:
@@ -90476,6 +91203,8 @@ paths:
             application/json:
               schema:
                 $ref: '#/components/schemas/ErrorResponse'
+        '503':
+          $ref: '#/components/responses/ConfigUnavailable'
   /configurationManager/secretReveal:
     get:
       tags:
@@ -90537,6 +91266,8 @@ paths:
             application/json:
               schema:
                 $ref: '#/components/schemas/ErrorResponse'
+        '503':
+          $ref: '#/components/responses/ConfigUnavailable'
   /configurationManager/prompts/system:
     put:
       tags:
@@ -90629,6 +91360,8 @@ paths:
             application/json:
               schema:
                 $ref: '#/components/schemas/ErrorResponse'
+        '409':
+          $ref: '#/components/responses/ConfigConflict'
         '500':
           description: |
             Internal server error.
@@ -90638,6 +91371,8 @@ paths:
             application/json:
               schema:
                 $ref: '#/components/schemas/ErrorResponse'
+        '503':
+          $ref: '#/components/responses/ConfigUnavailable'
 
     get:
       tags:
@@ -90684,6 +91419,8 @@ paths:
             application/json:
               schema:
                 $ref: '#/components/schemas/ErrorResponse'
+        '503':
+          $ref: '#/components/responses/ConfigUnavailable'
 
   # -------------------- Metrics Collection --------------------
   /configurationManager/metricsCollection:
@@ -90793,6 +91530,8 @@ paths:
             application/json:
               schema:
                 $ref: '#/components/schemas/ErrorResponse'
+        '503':
+          $ref: '#/components/responses/ConfigUnavailable'
     post:
       tags:
         - Configuration Manager
@@ -90876,6 +91615,8 @@ paths:
             application/json:
               schema:
                 $ref: '#/components/schemas/ErrorResponse'
+        '503':
+          $ref: '#/components/responses/ConfigUnavailable'
   /configurationManager/internal/slack-bot:
     get:
       tags:
@@ -90922,6 +91663,8 @@ paths:
                 $ref: '#/components/schemas/ErrorResponse'
         '500':
           $ref: '#/components/responses/BodyParserFailure'
+        '503':
+          $ref: '#/components/responses/ConfigUnavailable'
   /configurationManager/internal/slack-bot/identity:
     post:
       tags:
@@ -90992,14 +91735,14 @@ paths:
             application/json:
               schema:
                 $ref: '#/components/schemas/ErrorResponse'
-        '403':
-          description: The bot named an organisation this server does not serve for it; or this edition serves one organization and the deployment has several ("Slack access is limited to single-organization deployments on this edition")
+        '401':
+          description: The scoped token was missing, invalid, or did not include slack-bot:verify
           content:
             application/json:
               schema:
                 $ref: '#/components/schemas/ErrorResponse'
-        '401':
-          description: The scoped token was missing, invalid, or did not include slack-bot:verify
+        '403':
+          description: The bot named an organisation this server does not serve for it; or this edition serves one organization and the deployment has several ("Slack access is limited to single-organization deployments on this edition")
           content:
             application/json:
               schema:
@@ -91010,6 +91753,10 @@ paths:
             application/json:
               schema:
                 $ref: '#/components/schemas/ErrorResponse'
+        '409':
+          $ref: '#/components/responses/ConfigConflict'
+        '503':
+          $ref: '#/components/responses/ConfigUnavailable'
   /configurationManager/slack-bot/identity-links/requests/inspect:
     post:
       tags:
@@ -91086,12 +91833,16 @@ paths:
             application/json:
               schema:
                 $ref: '#/components/schemas/ErrorResponse'
+        '409':
+          $ref: '#/components/responses/ConfigConflict'
         '410':
           description: The link expired or was already used; the message says to ask the bot for a new one
           content:
             application/json:
               schema:
                 $ref: '#/components/schemas/ErrorResponse'
+        '503':
+          $ref: '#/components/responses/ConfigUnavailable'
   /configurationManager/slack-bot/identity-links/requests/decide:
     post:
       tags:
@@ -91151,12 +91902,16 @@ paths:
             application/json:
               schema:
                 $ref: '#/components/schemas/ErrorResponse'
+        '409':
+          $ref: '#/components/responses/ConfigConflict'
         '410':
           description: The link expired or was already used
           content:
             application/json:
               schema:
                 $ref: '#/components/schemas/ErrorResponse'
+        '503':
+          $ref: '#/components/responses/ConfigUnavailable'
   /configurationManager/slack-bot/identity-links:
     get:
       tags:
@@ -91211,6 +91966,8 @@ paths:
             application/json:
               schema:
                 $ref: '#/components/schemas/ErrorResponse'
+        '503':
+          $ref: '#/components/responses/ConfigUnavailable'
   /configurationManager/slack-bot/identity-links/{teamId}/{slackUserId}:
     delete:
       tags:
@@ -91267,6 +92024,10 @@ paths:
             application/json:
               schema:
                 $ref: '#/components/schemas/ErrorResponse'
+        '409':
+          $ref: '#/components/responses/ConfigConflict'
+        '503':
+          $ref: '#/components/responses/ConfigUnavailable'
   /configurationManager/slack-bot/{configId}:
     put:
       tags:
@@ -91364,6 +92125,8 @@ paths:
             application/json:
               schema:
                 $ref: '#/components/schemas/ErrorResponse'
+        '503':
+          $ref: '#/components/responses/ConfigUnavailable'
     delete:
       tags:
         - Configuration Manager
@@ -91418,6 +92181,8 @@ paths:
             application/json:
               schema:
                 $ref: '#/components/schemas/ErrorResponse'
+        '409':
+          $ref: '#/components/responses/ConfigConflict'
         '500':
           description: |
             Internal server error.
@@ -91427,6 +92192,8 @@ paths:
             application/json:
               schema:
                 $ref: '#/components/schemas/ErrorResponse'
+        '503':
+          $ref: '#/components/responses/ConfigUnavailable'
   /configurationManager/aiModelsConfig:
     get:
       tags:
@@ -91478,6 +92245,8 @@ paths:
             application/json:
               schema:
                 $ref: '#/components/schemas/ErrorResponse'
+        '503':
+          $ref: '#/components/responses/ConfigUnavailable'
 
     post:
       tags:
@@ -91547,6 +92316,23 @@ paths:
             application/json:
               schema:
                 $ref: '#/components/schemas/ErrorResponse'
+        '409':
+          $ref: '#/components/responses/ConfigConflict'
+        '500':
+          description: |
+            A health check failed in a way that is not the provider's answer, for example a reply
+            that is not the model service's own JSON: `HTTP_INTERNAL_SERVER_ERROR` with `Failed to
+            do health check of llm configuration, check credentials again` (or `... of embedding
+            configuration ...`). Nothing is stored.
+
+            Also `INTERNAL_ERROR` when the body leaves out `llm` or `embedding` (a defect: the
+            validator accepts any one model type).
+
+            A JSON body larger than 10 MB, or a form-encoded body larger than 100 KB or with more than 1000 fields, is answered `413` by the app-wide body parsers instead, also before authentication.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorResponse'
         '502':
           description: |
             A model check failed because the provider answered with a fault (`HTTP_BAD_GATEWAY`).
@@ -91569,21 +92355,6 @@ paths:
           description: |
             A model check timed out (`HTTP_GATEWAY_TIMEOUT`), with `error.reason` and
             `error.reasonCode` when it said why. Nothing is stored.
-          content:
-            application/json:
-              schema:
-                $ref: '#/components/schemas/ErrorResponse'
-        '500':
-          description: |
-            A health check failed in a way that is not the provider's answer, for example a reply
-            that is not the model service's own JSON: `HTTP_INTERNAL_SERVER_ERROR` with `Failed to
-            do health check of llm configuration, check credentials again` (or `... of embedding
-            configuration ...`). Nothing is stored.
-
-            Also `INTERNAL_ERROR` when the body leaves out `llm` or `embedding` (a defect: the
-            validator accepts any one model type).
-
-            A JSON body larger than 10 MB, or a form-encoded body larger than 100 KB or with more than 1000 fields, is answered `413` by the app-wide body parsers instead, also before authentication.
           content:
             application/json:
               schema:
@@ -91638,6 +92409,8 @@ paths:
             application/json:
               schema:
                 $ref: '#/components/schemas/ErrorResponse'
+        '503':
+          $ref: '#/components/responses/ConfigUnavailable'
 
   # -------------------- AI Model Role Assignments --------------------
   /configurationManager/ai-models/roles:
@@ -91691,6 +92464,8 @@ paths:
             application/json:
               schema:
                 $ref: '#/components/schemas/ErrorResponse'
+        '503':
+          $ref: '#/components/responses/ConfigUnavailable'
 
     put:
       tags:
@@ -91780,6 +92555,8 @@ paths:
             application/json:
               schema:
                 $ref: '#/components/schemas/ErrorResponse'
+        '409':
+          $ref: '#/components/responses/ConfigConflict'
         '500':
           description: |
             Internal server error.
@@ -91789,6 +92566,8 @@ paths:
             application/json:
               schema:
                 $ref: '#/components/schemas/ErrorResponse'
+        '503':
+          $ref: '#/components/responses/ConfigUnavailable'
 
   # -------------------- AI Model Registry (Python backend proxy) --------------------
   /configurationManager/ai-models/registry:
@@ -104099,6 +104878,8 @@ paths:
             application/json:
               schema:
                 $ref: '#/components/schemas/ErrorResponse'
+        '503':
+          $ref: '#/components/responses/ConfigUnavailable'
     post:
       tags:
         - Configuration Manager
@@ -104165,6 +104946,8 @@ paths:
             application/json:
               schema:
                 $ref: '#/components/schemas/ErrorResponse'
+        '409':
+          $ref: '#/components/responses/ConfigConflict'
         '500':
           description: |
             Internal server error.
@@ -104174,6 +104957,8 @@ paths:
             application/json:
               schema:
                 $ref: '#/components/schemas/ErrorResponse'
+        '503':
+          $ref: '#/components/responses/ConfigUnavailable'
   /configurationManager/connectors/onedrive/config:
     get:
       tags:
@@ -104228,6 +105013,8 @@ paths:
             application/json:
               schema:
                 $ref: '#/components/schemas/ErrorResponse'
+        '503':
+          $ref: '#/components/responses/ConfigUnavailable'
     post:
       tags:
         - Configuration Manager
@@ -104291,6 +105078,8 @@ paths:
             application/json:
               schema:
                 $ref: '#/components/schemas/ErrorResponse'
+        '409':
+          $ref: '#/components/responses/ConfigConflict'
         '500':
           description: |
             Internal server error.
@@ -104300,6 +105089,8 @@ paths:
             application/json:
               schema:
                 $ref: '#/components/schemas/ErrorResponse'
+        '503':
+          $ref: '#/components/responses/ConfigUnavailable'
   /configurationManager/connectors/sharepoint/config:
     get:
       tags:
@@ -104354,6 +105145,8 @@ paths:
             application/json:
               schema:
                 $ref: '#/components/schemas/ErrorResponse'
+        '503':
+          $ref: '#/components/responses/ConfigUnavailable'
     post:
       tags:
         - Configuration Manager
@@ -104417,6 +105210,8 @@ paths:
             application/json:
               schema:
                 $ref: '#/components/schemas/ErrorResponse'
+        '409':
+          $ref: '#/components/responses/ConfigConflict'
         '500':
           description: |
             Internal server error.
@@ -104426,6 +105221,8 @@ paths:
             application/json:
               schema:
                 $ref: '#/components/schemas/ErrorResponse'
+        '503':
+          $ref: '#/components/responses/ConfigUnavailable'
   /configurationManager/connectors/googleWorkspaceOauthConfig:
     get:
       tags:
@@ -104480,6 +105277,8 @@ paths:
             application/json:
               schema:
                 $ref: '#/components/schemas/ErrorResponse'
+        '503':
+          $ref: '#/components/responses/ConfigUnavailable'
     post:
       tags:
         - Configuration Manager
@@ -104578,6 +105377,8 @@ paths:
             application/json:
               schema:
                 $ref: '#/components/schemas/ErrorResponse'
+        '409':
+          $ref: '#/components/responses/ConfigConflict'
         '500':
           description: |
             Internal server error.
@@ -104587,6 +105388,8 @@ paths:
             application/json:
               schema:
                 $ref: '#/components/schemas/ErrorResponse'
+        '503':
+          $ref: '#/components/responses/ConfigUnavailable'
   /configurationManager/connectors/googleWorkspaceCredentials:
     get:
       tags:
@@ -104656,6 +105459,8 @@ paths:
             application/json:
               schema:
                 $ref: '#/components/schemas/ErrorResponse'
+        '503':
+          $ref: '#/components/responses/ConfigUnavailable'
     post:
       tags:
         - Configuration Manager
@@ -104831,8 +105636,6 @@ paths:
             application/json:
               schema:
                 $ref: '#/components/schemas/ErrorResponse'
-        '413':
-          $ref: '#/components/responses/UploadTooLarge'
         '401':
           description: Unauthorized
           content:
@@ -104848,6 +105651,10 @@ paths:
             application/json:
               schema:
                 $ref: '#/components/schemas/ErrorResponse'
+        '409':
+          $ref: '#/components/responses/ConfigConflict'
+        '413':
+          $ref: '#/components/responses/UploadTooLarge'
         '500':
           description: |
             Internal server error.
@@ -104857,6 +105664,8 @@ paths:
             application/json:
               schema:
                 $ref: '#/components/schemas/ErrorResponse'
+        '503':
+          $ref: '#/components/responses/ConfigUnavailable'
 
   # -------------------- Public URLs --------------------
   /docs:

@@ -9,7 +9,7 @@ vi.mock('@/knowledge-base/api', () => ({
 }));
 
 import { loadRecordPreview } from '../record-preview';
-import type { ChatPreviewFile } from '../store';
+import { useChatStore } from '../store';
 
 /** What apiClient rejects with: a ProcessedError (a plain object, not an Error). */
 function apiFailure(status: number, message: string) {
@@ -26,12 +26,14 @@ function apiFailure(status: number, message: string) {
 
 async function previewError(rejection: unknown): Promise<string | undefined> {
   getRecordDetailsForOpen.mockRejectedValueOnce(rejection);
-  const files: (ChatPreviewFile | null)[] = [];
+  // The chat store's own setters, as every caller passes: a load whose record the chat store no longer shows drops
+  // its answer.
+  const { setPreviewFile, setPreviewMode } = useChatStore.getState();
   await loadRecordPreview(
     { recordId: `r-${Math.random()}`, recordName: 'notes.pdf', mimeType: 'application/pdf' },
-    { setPreviewFile: (f) => files.push(f), setPreviewMode: () => {} },
+    { setPreviewFile, setPreviewMode },
   );
-  return files.at(-1)?.error;
+  return useChatStore.getState().previewFile?.error;
 }
 
 describe('the chat file preview names why a record could not open', () => {

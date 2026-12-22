@@ -333,6 +333,7 @@ export function FilePreviewFullscreen({
                 fileName={file.name}
                 fileType={file.type}
                 fileBlob={file.blob}
+                rangeSource={file.rangeSource}
                 webUrl={linkedWebUrl}
                 previewRenderable={file.previewRenderable}
                 pagination={paginationControls}

@@ -1,9 +1,31 @@
 """The mail added to two long-live inbox notices has its own switch: on, until NOTIFICATION_EVENTS_DISABLED names it."""
 
+from unittest.mock import AsyncMock
 
+import pytest
+
+from app.services.artifact_registry.models import Actor
+from app.services.artifact_registry.sharing import ArtifactSharingService
 from app.services.llm_gateway.fleet_hold import HoldEntry, notice_document
 
 ENTRY = HoldEntry("pk", "l", "ep1", "ChatX:m@host", 0, "org-1", 3)
+
+
+@pytest.mark.parametrize(("disabled", "template"), [("", "artifact.sharedEmail"), ("artifact.sharedEmail", None)])
+@pytest.mark.asyncio
+async def test_artifact_share_mail_follows_its_switch(monkeypatch, disabled, template) -> None:
+    monkeypatch.delenv("NOTIFICATION_EVENTS_LIVE", raising=False)
+    monkeypatch.setenv("NOTIFICATION_EVENTS_DISABLED", disabled)
+    graph, notifications = AsyncMock(), AsyncMock()
+    graph.get_user_by_user_id.return_value = {"fullName": "Ada"}
+
+    await ArtifactSharingService(graph, notifications)._notify(
+        Actor(org_id="org-1", user_id="owner"), "art-1", "report.pdf", ["bob"]
+    )
+
+    kwargs = notifications.publish_notification.await_args.kwargs
+    assert kwargs["email_template"] == template
+    assert kwargs["recipient_user_ids"] == ["bob"]
 
 
 def test_provider_hold_notice_has_mail_unless_switched_off(monkeypatch) -> None:

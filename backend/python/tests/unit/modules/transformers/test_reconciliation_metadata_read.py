@@ -1,6 +1,7 @@
 """``BlobStorage.get_reconciliation_metadata``: absent versus unreadable, and what a failed read writes to the log."""
 from __future__ import annotations
 
+import logging
 from unittest.mock import AsyncMock, MagicMock, patch
 
 import pytest
@@ -10,6 +11,7 @@ from app.modules.transformers.blob_storage import (
     BlobStorage,
     ReconciliationMetadataUnavailable,
 )
+from tests.support.log_capture import assert_text_free, failure_line
 
 SECRET = "https://storage.example/obj?X-Signature=TOPSECRET"
 
@@ -77,12 +79,14 @@ async def test_a_failed_mapping_lookup_raises_when_errors_are_asked_for() -> Non
 
 
 @pytest.mark.asyncio
-async def test_the_log_of_a_failed_read_never_carries_the_signed_url() -> None:
+async def test_the_log_of_a_failed_read_never_carries_the_signed_url(caplog: pytest.LogCaptureFixture) -> None:
     store = _store()
+    store.logger = logging.getLogger("metadata-read-test")
     session = _Session(error=RuntimeError(f"Exceeded maximum redirects for {SECRET}"))
-    with patch.object(blob_mod, "get_shared_session", return_value=session):
+    with caplog.at_level(logging.WARNING, logger=store.logger.name), patch.object(blob_mod, "get_shared_session", return_value=session):
         assert await store.get_reconciliation_metadata("vr", "org") is None
-    assert "TOPSECRET" not in _logged(store) and "RuntimeError" in _logged(store)
+    failure_line(caplog.records, "blob.metadata_read_failed", "internal", logging.ERROR, "TOPSECRET")
+    assert_text_free(caplog.records, "TOPSECRET")
     store = _store()
     store.graph_provider.get_document = AsyncMock(side_effect=RuntimeError(f"lookup {SECRET}"))
     await store.get_reconciliation_metadata("vr", "org")

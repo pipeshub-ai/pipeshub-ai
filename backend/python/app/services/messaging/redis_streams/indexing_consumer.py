@@ -79,7 +79,7 @@ from app.services.messaging.lanes.backlog import (
 from app.services.messaging.lanes.hash_router import RedisLaneRouter
 from app.services.messaging.lease import LeaseRenewer
 from app.services.messaging.membership import register_group
-from app.services.messaging.message_log import bound_message
+from app.services.messaging.message_log import LoopFailures, bound_message
 from app.services.messaging.precision_check import PrecisionHandBack, counted
 from app.services.messaging.redis_streams.backlog import (
     PendingBounds,
@@ -3649,10 +3649,11 @@ class IndexingRedisStreamsConsumer(IMessagingConsumer):
                     stream_name, message_id, fields, parsed[position]
                 )
             except Exception as e:
-                self.logger.error(
-                    "Error enqueuing message %s for fair scheduling: %s",
-                    message_id,
-                    e,
+                # The type only: a ValidationError's text quotes the payload's values. The entry stays pending and
+                # is read again: a WARNING.
+                self.logger.warning(
+                    "Error enqueuing message %s for fair scheduling", message_id,
+                    extra={"error_type": type(e).__name__},
                 )
 
     def _heavy_free_key(self, consumer_name: str) -> str:
@@ -4171,6 +4172,7 @@ class IndexingRedisStreamsConsumer(IMessagingConsumer):
             # Initial drain on startup
             await self._wait_out_backpressure()
             await self._drain_pending()
+            failures = LoopFailures(self.logger)
             while self.running:
                 try:
                     await self._wait_out_backpressure()
@@ -4273,22 +4275,21 @@ class IndexingRedisStreamsConsumer(IMessagingConsumer):
                                     stream_name, message_id, fields
                                 )
                             except Exception as e:
-                                self.logger.error(
-                                    "Error processing individual message: %s", e
-                                )
+                                # The entry stays pending and is recovered later.
+                                log_failure(self.logger, "consumer.message_failed", e, level=logging.WARNING,
+                                            stream=stream_name, message_id=message_id)
                                 continue
 
                 except asyncio.CancelledError:
                     self.logger.info("Redis Streams consumer task cancelled")
                     break
                 except Exception as e:
-                    # The type and stack, not only the text: a TimeoutError or a CancelledError has none.
-                    self.logger.error("Error in consume_messages loop: %s: %s", type(e).__name__, e, exc_info=True)
+                    failures.failed(e, retry_in_s=1)
                     if self.running:
                         await asyncio.sleep(1)
 
         except Exception as e:
-            self.logger.error("Fatal error in consume_messages: %s: %s", type(e).__name__, e, exc_info=True)
+            log_failure(self.logger, "consumer.loop_stopped", e, level=logging.ERROR)
         finally:
             active_count = self._get_active_task_count()
             self.logger.info(
@@ -4320,7 +4321,18 @@ class IndexingRedisStreamsConsumer(IMessagingConsumer):
                 # whose whole body rides in the envelope, and parsing it inline
                 # blocks every other in-flight record on this one worker loop.
                 raw = await offload_if_large(decode_message, value_str)
-                return await open_stream_message(stream_name, raw, StreamMessage)
+                # The entry id's time is the server's own at XADD: an event that indexes a record (new, update, reindex),
+                # signed inside the signature age of it, is not stale for having waited behind a backlog since
+                # (envelope.fresh_when_accepted).
+                entry_ms = broker_events.stream_entry_ms(message_id)
+                message = await open_stream_message(
+                    stream_name, raw, StreamMessage, accepted_at=entry_ms / 1000.0 if entry_ms else None,
+                )
+                if message.late_seconds is not None:
+                    # The download URL it was published with can serve the file as it was then: without it the record
+                    # handler asks the connector, which reads what the source holds now.
+                    message.payload.pop("signedUrl", None)
+                return message
             except EnvelopeRejected as e:
                 self.logger.error("Envelope rejected for %s on %s: %s", message_id, stream_name, e.describe())
             except (json.JSONDecodeError, ValidationError, TypeError) as e:
@@ -4859,13 +4871,20 @@ class IndexingRedisStreamsConsumer(IMessagingConsumer):
             topic=stream_name,
             published_at_ms=broker_events.stream_entry_ms(message_id),
         )
+        late_seconds = getattr(parsed_message, "late_seconds", None)
+        if isinstance(late_seconds, (int, float)):
+            # Ran past the envelope's signature age (it waited in the stream): said on index.end, whatever the outcome.
+            timeline.note(late_seconds=int(late_seconds))
+
+        async def release_own_record_lease() -> None:
+            # Before telling the sink: our own record lease reads as a live holder, which keeps it from failing a record
+            # left IN_PROGRESS, and the stale scan then hands that record out again with a fresh budget, for ever.
+            if distributed_leases.discard(record_pool) is not None:
+                await self._release_distributed_slot(record_pool, lease_owner)
 
         async def give_up(reason: str, attempts: int, user_reason: str | None = None) -> None:
             nonlocal acked, abandoned
-            # Our own record lease reads as a live holder, which keeps the
-            # sink from failing a record left IN_PROGRESS.
-            if distributed_leases.discard(record_pool) is not None:
-                await self._release_distributed_slot(record_pool, lease_owner)
+            await release_own_record_lease()
             try:
                 await self._abandon_message(
                     message_id,
@@ -5319,6 +5338,7 @@ class IndexingRedisStreamsConsumer(IMessagingConsumer):
                 if parsed_message:
                     parsed_message.is_final_failure = True
                 timing.note(reason="terminal")
+                await release_own_record_lease()
                 # Terminal error: ACK immediately to skip this message. Route
                 # it through the sink too — the handler usually wrote FAILED on
                 # its way out, in which case this is a no-op, but an error
@@ -5346,6 +5366,7 @@ class IndexingRedisStreamsConsumer(IMessagingConsumer):
                     return False
                 if should_dead_letter:
                     timing.note(reason="attempts_exhausted", attempt=failure_count)
+                    await release_own_record_lease()
                     await self._abandon_message(
                         message_id,
                         stable_message_id,
