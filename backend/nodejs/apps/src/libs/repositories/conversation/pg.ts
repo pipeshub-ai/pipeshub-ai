@@ -826,7 +826,8 @@ const ROWS_NAMING_REASON = 'run history redaction';
 /** ``list`` in pages of `REDACT_PAGE`, for the `ANY($2)` reads a redaction runs. */
 const redactPages = <T>(list: readonly T[]): T[][] => {
   const out: T[][] = [];
-  for (let i = 0; i < list.length; i += REDACT_PAGE) out.push(list.slice(i, i + REDACT_PAGE));
+  for (let i = 0; i < list.length; i += REDACT_PAGE)
+    out.push(list.slice(i, i + REDACT_PAGE));
   return out;
 };
 

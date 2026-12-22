@@ -292,7 +292,8 @@ const oids = (ids: string[]): mongoose.Types.ObjectId[] => ids.map(oid);
 /** ``list`` in pages of `REDACT_PAGE`, for `$in` filters a redaction runs. */
 const redactPages = <T>(list: readonly T[]): T[][] => {
   const out: T[][] = [];
-  for (let i = 0; i < list.length; i += REDACT_PAGE) out.push(list.slice(i, i + REDACT_PAGE));
+  for (let i = 0; i < list.length; i += REDACT_PAGE)
+    out.push(list.slice(i, i + REDACT_PAGE));
   return out;
 };
 /** The ambient org, as PostgreSQL's unit of work takes it: throws when none or a system context is bound. */
@@ -3840,10 +3841,13 @@ export class MongoConversationRepository implements ConversationRepository {
             { $set: { tools, updatedAt: new Date() } },
             session ? { session } : {},
           );
-          if (one.modifiedCount === 1 && card.sessionId != null) {
+          if (one.modifiedCount === 1) {
             await appendChanges(
               changesOfRows(String(org), 'messages.rewritten', [
-                { sessionId: String(card.sessionId), messageId: String(card._id) },
+                {
+                  sessionId: String(card.sessionId),
+                  messageId: String(card._id),
+                },
               ]),
               session,
             );

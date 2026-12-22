@@ -47,7 +47,10 @@ export class MongoRunHistoryRedactionStore implements RunHistoryRedactionStore<
 > {
   /** The conversation repository of the same store: the reads that find a record's rows go through it. */
   constructor(
-    private readonly conversations: Pick<ConversationRepository, 'rowsNamingRecords'> = new MongoConversationRepository(),
+    private readonly conversations: Pick<
+      ConversationRepository,
+      'rowsNamingRecords'
+    > = new MongoConversationRepository(),
   ) {}
 
   namingRows(

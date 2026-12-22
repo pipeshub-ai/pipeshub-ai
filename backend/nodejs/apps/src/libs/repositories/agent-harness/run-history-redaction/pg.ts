@@ -30,7 +30,10 @@ const param = (value: unknown): string | null =>
 export class PgRunHistoryRedactionStore implements RunHistoryRedactionStore<Tx> {
   /** The conversation repository of the same store: the reads that find a record's rows go through it. */
   constructor(
-    private readonly conversations: Pick<ConversationRepository, 'rowsNamingRecords'> = new PgConversationRepository(),
+    private readonly conversations: Pick<
+      ConversationRepository,
+      'rowsNamingRecords'
+    > = new PgConversationRepository(),
   ) {}
 
   namingRows(
