@@ -462,7 +462,7 @@ class TestGetRecordDownloadUrl:
             filters={"kb": [], "people": [{"roles": ["author"], "ids": people_ids}]},
         )
 
-        success, payload = await manager.get_record_download_url(record_id="rec-1")
+        success, payload = _unpack(await manager.get_record_download_url(record_id="rec-1"))
 
         assert success is minted
         if not minted:
@@ -490,7 +490,7 @@ class TestGetRecordDownloadUrl:
             }},
         )
 
-        success, payload = await manager.get_record_download_url(record_id="rec-1")
+        success, payload = _unpack(await manager.get_record_download_url(record_id="rec-1"))
 
         assert success is minted
         if not minted:
