@@ -200,7 +200,8 @@ describe('accessLog: one http.request.end line per request', () => {
   })
 
   it('a router that refuses before any route matched gives its mount', async () => {
-    expect(await request('/api/v1/pat/tokens')).to.equal(401)
+    // A token was sent and refused: a 401 for a request with no credential is logged at info.
+    expect(await request('/api/v1/pat/tokens', { headers: { authorization: 'Bearer refused-token' } })).to.equal(401)
     const [line] = await accessLines(1)
     expect(line).to.include({ level: 'info', route: '/api/v1/pat', status: 401, error_class: 'auth_expired' })
     expect(errorLines()[0]).to.include({ level: 'warning', route: '/api/v1/pat' })

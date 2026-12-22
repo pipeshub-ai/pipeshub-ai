@@ -17,6 +17,7 @@ from fastapi import APIRouter, Depends, HTTPException, Query, Request
 from fastapi.responses import JSONResponse, StreamingResponse
 from pydantic import BaseModel, Field, ValidationError, field_validator, model_validator
 
+from app import platform_events
 from app.agents.agent_credentials import revoke_agent_credentials
 from app.agents.agent_environment import AgentEnvironmentRefused, agent_environment
 from app.agents.agent_gates import (
@@ -196,6 +197,7 @@ from app.services.graph_db.interface.graph_db_provider import (
     CONNECTION_BOUND_FILTER_KEYS,
     PROJECT_BOUND_FILTER_KEYS,
     SELECTION_APPS_FILTER_KEY,
+    STRICT_SCOPE_FILTER_KEY,
     IGraphDBProvider,
 )
 from app.services.model_identity.boundary import principal_from_request_user
@@ -205,15 +207,13 @@ from app.services.vector_db.symbol_unit_kind import (
     NOT_READY_MESSAGE as SCOPE_NOT_READY_MESSAGE,
 )
 from app.services.vector_db.symbol_unit_kind import is_backfilled as symbol_units_marked
-from app.telemetry.event_buffer import record_event
-from app.telemetry.identity import domain_from_email
-from app.telemetry.modules.schema_metrics import record_schema_rejection
 from app.utils import error_class
 from app.utils.aimodels import model_default_reasoning_effort
 from app.utils.attachment_utils import (
     keep_accessible_attachments,
     resolve_attachments,  # noqa: F401 - re-exported, see above
 )
+from app.utils.email_domain import domain_from_email
 from app.utils.llm import LLM_MISSING_FOR_CHAT, LLMNotConfiguredError
 from app.utils.logging_fields import log_event
 from app.utils.stage_timer import StageTimer
@@ -472,7 +472,7 @@ def _route_failure(request: Request, e: BaseException, action: str, *, writes_bo
     ``_parse_request_body``). Every schema rejection is counted: one of a field we compute is our drift."""
     rejection = error_class.chain_link(e, SchemaValidationError)
     if rejection is not None:
-        record_schema_rejection(rejection.collection)
+        platform_events.emit("graph.write.rejected", collection=rejection.collection)
         refused = writes_body and rejection.collection in _CALLER_DOCUMENTS
     else:
         refused = error_class.classify_error(e) == "bad_request"
@@ -911,6 +911,7 @@ async def _resolve_turn_filters(
     retrieval_user_id: str | None = None,
     searches_knowledge: bool = True,
     admit_project_collections: bool = True,
+    strict: bool = False,
 ) -> dict[str, Any]:
     """This turn's source filters, never wider than the agent's knowledge.
 
@@ -927,9 +928,16 @@ async def _resolve_turn_filters(
     is_universal_agent = agent_id == "agentIdPlaceholder"
     # The chat extension reads the request's own filters first (a value there may not be a record selection), so the agent's sources
     # are resolved from the filters the user really chose.
+    # Under strict scope an empty list means no source. A hook that dropped one would leave a missing bucket, which the
+    # agent's sources fill, so the project's chat would search everything. Read before the hook, which may edit in place.
+    sent_empty = [key for key in ("apps", "kb") if strict and (requested_filters or {}).get(key) == []]
     resolved_request = await get_chat_extension().prepare_requested_filters(
         requested_filters, agent_id=agent_id, org_id=org_id, caller_user_id=caller_user_id, graph_provider=graph_provider, logger=logger,
     )
+    if sent_empty:
+        # A hook that returns None leaves the request as it edited it.
+        base = resolved_request if resolved_request is not None else (requested_filters or {})
+        resolved_request = {**base, **{key: [] for key in sent_empty if base.get(key) is None}}
     scope = resolve_agent_filters(
         agent_knowledge,
         dict(resolved_request) if resolved_request is not None else requested_filters,
@@ -961,6 +969,10 @@ async def _resolve_turn_filters(
             "apps=%s kb=%s",
             agent_id, org_id, caller_user_id, list(scope.dropped_app_ids), dropped_kbs,
         )
+    if strict:
+        # Before the connected app's limit is applied: a project left with no source then reaches nothing, and the
+        # limit only bounds the pick, never stands in for it (``within_connection``).
+        filters[STRICT_SCOPE_FILTER_KEY] = True
     # A turn with internal search switched off never uses the selection, so
     # one that cannot be searched must not fail it. A saved agent is bound to
     # its sources even without a selection, and a connected app to its limit.
@@ -1357,7 +1369,7 @@ async def create_agent_template(request: Request) -> JSONResponse:
         except SchemaValidationError as e:
             # The body carried a value the template schema refuses: the caller's mistake, and retrying cannot help.
             # Only the field path goes back; the collection and schema detail stay out of the answer.
-            record_schema_rejection(e.collection)
+            platform_events.emit("graph.write.rejected", collection=e.collection)
             err = e.original_error
             path = ".".join(str(p) for p in err.path) if err is not None and getattr(err, "path", None) else ""
             rejected = HTTPException(status_code=400, detail=f"Invalid agent template: {path}" if path else "Invalid agent template")
@@ -3362,14 +3374,15 @@ async def chat_stream(request: Request, agent_id: str) -> StreamingResponse:
                 config_service=config_service, cancellation_registry=cancellation_registry,
             )
 
-        record_event("agent_run", {
-            "orgId": user_context.get("orgId"),
-            "userId": user_context.get("userId"),
-            "email": user_context.get("email"),
-            "domain": user_context.get("domain"),
-            "has_tools": bool(chat_query.tools),
-            "streaming": getattr(request.state, "chat_streaming", True),
-        })
+        platform_events.emit(
+            "agent.run.started",
+            org_id=user_context.get("orgId"),
+            user_id=user_context.get("userId"),
+            user_email=user_context.get("email"),
+            email_domain=user_context.get("domain"),
+            has_tools=bool(chat_query.tools),
+            streaming=getattr(request.state, "chat_streaming", True),
+        )
 
         # `chat_query.tools` is a FILTER over the agent's configured toolsets
         # (see the `None` "use every configured toolset" branch further
@@ -3668,7 +3681,7 @@ async def chat_stream(request: Request, agent_id: str) -> StreamingResponse:
                 if not readiness.can_send:
                     log_turn_end(
                         logger, "error", error_class="bad_request", code=readiness.blocked_code,
-                        run_id=chat_query.runId, duration_ms=round(timer.total_ms),
+                        run_id=chat_query.runId, duration_ms=round(timer.total_ms), kind="agent", user=user_context,
                         missing=sum(1 for i in readiness.unavailable_tools if i.problem != "not_authenticated"),
                         unauthenticated=sum(1 for i in readiness.unavailable_tools if i.problem == "not_authenticated"),
                     )
@@ -3737,6 +3750,7 @@ async def chat_stream(request: Request, agent_id: str) -> StreamingResponse:
                         retrieval_user_id=knowledge_user_id,
                         searches_knowledge=caps.internal_search,
                         admit_project_collections=collections_allowed,
+                        strict=chat_query.strictScope,
                     )
                 except (SelectionTooLargeError, SelectionNotReadyError) as exc:
                     code, message = selection_error(
@@ -3745,7 +3759,7 @@ async def chat_stream(request: Request, agent_id: str) -> StreamingResponse:
                     )
                     log_turn_end(
                         logger, "error", error_class="bad_request", code=code,
-                        run_id=chat_query.runId, duration_ms=round(timer.total_ms),
+                        run_id=chat_query.runId, duration_ms=round(timer.total_ms), kind="agent", user=user_context,
                     )
                     yield _stream_error_frame(protocol, message, code=code)
                     return
@@ -3784,7 +3798,7 @@ async def chat_stream(request: Request, agent_id: str) -> StreamingResponse:
                 except SelectionTooLargeError:
                     log_turn_end(
                         logger, "error", error_class="bad_request", code="selection_too_large",
-                        run_id=chat_query.runId, duration_ms=round(timer.total_ms),
+                        run_id=chat_query.runId, duration_ms=round(timer.total_ms), kind="agent", user=user_context,
                     )
                     yield _stream_error_frame(
                         protocol, CONNECTION_LIMIT_TOO_LARGE_MESSAGE, code="selection_too_large",
@@ -4009,7 +4023,7 @@ async def chat_stream(request: Request, agent_id: str) -> StreamingResponse:
                 error_code, user_message = classify_exception(exc)
                 log_turn_end(
                     logger, "error", exc=exc, code=error_code,
-                    run_id=chat_query.runId, duration_ms=round(timer.total_ms),
+                    run_id=chat_query.runId, duration_ms=round(timer.total_ms), kind="agent", user=user_context,
                 )
                 yield _stream_error_frame(protocol, user_message, error_code)
 
@@ -4230,27 +4244,30 @@ async def get_assistant_agent(
                 f"Error listing org knowledge bases for assistant: {e}", exc_info=True
             )
 
-        connectors = await graph_provider.get_user_apps(
-            user_id=user_key,
-        )
-        for connector in connectors:
-            connector_id = connector.get("id", "") or connector.get("_key", "")
-            connector_name = connector.get("name", "")
-            connector_type = connector.get("type", "")
+        # The connectors of this org the user passes the gate for, the same list the search's access check uses.
+        # Its own try: a failed read lists no connectors and keeps the knowledge bases listed above.
+        try:
+            connectors = await graph_provider.get_gated_apps(user_key, org_id)
+            for connector in connectors:
+                connector_id = connector.get("id", "") or connector.get("_key", "")
+                connector_name = connector.get("name", "")
+                connector_type = connector.get("type", "")
 
-            if connector_type == Connectors.KNOWLEDGE_BASE.value:
-                continue
-            # Build knowledge source entry
-            knowledge_entry = {
-                "connectorId": connector_id,
-                "name": connector_name,
-                "displayName": connector_name,
-                "type": connector_type,
-                "filtersParsed": {
-                    "records": []
+                if connector_type == Connectors.KNOWLEDGE_BASE.value:
+                    continue
+                # Build knowledge source entry
+                knowledge_entry = {
+                    "connectorId": connector_id,
+                    "name": connector_name,
+                    "displayName": connector_name,
+                    "type": connector_type,
+                    "filtersParsed": {
+                        "records": []
+                    }
                 }
-            }
-            knowledge_sources.append(knowledge_entry)
+                knowledge_sources.append(knowledge_entry)
+        except Exception as e:
+            logger.error(f"Error listing connectors for assistant: {e}", exc_info=True)
     except Exception as e:
         logger.error(f"Error fetching knowledge sources: {e}", exc_info=True)
         knowledge_sources = []

@@ -112,10 +112,7 @@ import {
   type SessionReplayAudit,
 } from '../session-replay-audit';
 import { orgLifecycle } from '../../../libs/org-lifecycle';
-import {
-  domainFromEmail,
-  recordEvent,
-} from '../../../libs/services/telemetry/telemetry-impl';
+import { emitPlatformEvent } from '../../../libs/platform-events';
 import {
   ConfigurationManagerService,
   GOOGLE_AUTH_CONFIG_PATH,
@@ -140,14 +137,18 @@ import {
 } from '../utils/authMethodGuard';
 import { HttpMethod } from '../../../libs/enums/http-methods.enum';
 import {
-  recordAuthAttempt,
   refusalOutcome,
   signInMethod,
-} from '../../../libs/services/telemetry/telemetry-impl';
+} from '../../../libs/utils/auth-attempt.utils';
 import {
   executeConnectorCommand,
   handleBackendError,
 } from '../../tokens_manager/utils/connector.utils';
+import {
+  AUTH_PASSWORD_CHANGED,
+  AUTH_PASSWORD_RESET,
+  notifyEachMembership,
+} from '../../notification/registry/security-events';
 
 const {
   LOGIN,
@@ -1159,6 +1160,16 @@ export class UserAccountController {
         }
         await this.updatePassword(userId, orgId, password, req.ip!, () => {
           passwordSaved = true;
+          // Once saved, the reset happened, even if recording it fails next.
+          emitPlatformEvent('user.password_reset.completed', {
+            orgId: String(orgId),
+            userId: String(userId),
+          });
+          notifyEachMembership(
+            (userFindResult.data as { email: string }).email,
+            AUTH_PASSWORD_RESET,
+            { orgId: orgId as string, userId: userId as string },
+          );
         });
         audit('auth.password_reset.complete', { outcome: 'success' });
       } catch (error) {
@@ -1312,7 +1323,16 @@ export class UserAccountController {
         req.user?.orgId,
         newPassword,
         req.ip || ' ',
-        undefined,
+        // Told as soon as the password is saved: what runs after the save can still fail the request.
+        () =>
+          notifyEachMembership(
+            String(req.user?.email ?? ''),
+            AUTH_PASSWORD_CHANGED,
+            {
+              orgId: String(sessionBefore?.orgId),
+              userId: String(sessionBefore?.userId),
+            },
+          ),
         // Looked at again once the new password is hashed (the slow part), so a sign-out that lands meanwhile still stops the save.
         () =>
           this.refuseIfSessionEnded(
@@ -1323,7 +1343,6 @@ export class UserAccountController {
       );
       // The password is changed now, whatever happens to the new token below.
       audit('auth.password.change', { outcome: 'success' });
-
       const userFindResult = await this.iamService.getUserById(
         req.user?.userId,
         iamUserLookupJwtGenerator(
@@ -2194,13 +2213,12 @@ export class UserAccountController {
       });
 
       const isFirstLogin = !user.hasLoggedIn;
-      recordEvent('login', {
+      emitPlatformEvent('user.signed_in', {
         orgId: user.orgId?.toString(),
         userId: user._id?.toString(),
         email: user.email,
-        domain: domainFromEmail(user.email),
-        first_login: isFirstLogin,
-        auth_method: method,
+        firstSignIn: isFirstLogin,
+        authMethod: method,
       });
 
       if (isFirstLogin) {
@@ -2209,6 +2227,10 @@ export class UserAccountController {
           { hasLoggedIn: true, email: user.email },
           accessToken,
         );
+        emitPlatformEvent('user.account_setup.completed', {
+          orgId: user.orgId?.toString(),
+          userId: user._id?.toString(),
+        });
       }
 
       const { refreshToken } = await this.sessions.start(
@@ -2474,9 +2496,15 @@ export class UserAccountController {
             sessionInfo,
           ),
       );
-      recordAuthAttempt(attempted, 'success');
+      emitPlatformEvent('auth.attempted', {
+        method: attempted,
+        outcome: 'success',
+      });
     } catch (error) {
-      recordAuthAttempt(attempted, refusalOutcome(error));
+      emitPlatformEvent('auth.attempted', {
+        method: attempted,
+        outcome: refusalOutcome(error),
+      });
       const method: unknown = (req.body as { method?: unknown } | undefined)
         ?.method;
       auditAuthRefusal('auth.sign_in', error, {
@@ -2537,13 +2565,6 @@ export class UserAccountController {
       audit('auth.account.setup', {
         outcome: 'success',
         authMethod: AuthMethodType.PASSWORD,
-      });
-
-      recordEvent('signup', {
-        orgId: orgId?.toString(),
-        userId: userId?.toString(),
-        email,
-        domain: domainFromEmail(email),
       });
 
       res.status(200).json(updatedUser);

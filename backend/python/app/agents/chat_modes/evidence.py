@@ -26,6 +26,11 @@ from app.ai_mode.tokens import estimate_tokens
 from app.modules.retrieval.context.evidence import TEXT_CUT_KEY
 from app.modules.retrieval.context.ranking import overlap_scores
 from app.modules.retrieval.context.units import unit_children
+from app.utils.citations import (
+    canonicalize_loose_ref_links,
+    extract_tiny_ref,
+    is_citation_label,
+)
 
 if TYPE_CHECKING:
     from collections.abc import Iterable, Mapping
@@ -217,8 +222,6 @@ _LINK_RE: Final = re.compile(
 )
 _BRACKET_REF_RE: Final = re.compile(r"\[\s*(ref\d+)\s*\]")
 _BARE_REF_RE: Final = re.compile(r"(?<![\w/.=(\[-])(ref\d+)(?![\w/-])")
-# A citation id as a link or bare URL names it: ``ref8`` or the ``https://ref8.xyz`` the model is shown.
-_REF_TARGET_RE: Final = re.compile(r"ref\d+|https?://ref\d+\.xyz/?")
 
 
 def _ids_in(written: str) -> int:
@@ -234,7 +237,6 @@ _BARE_URL_RE: Final = re.compile(
     r"(?:(\()|(<))?(?P<url>\b(?:[a-z][a-z0-9+.\-]*://|www\.|mailto:)[^\s<>\"'`\])]*)(?(1)\))(?(2)>)",
     re.IGNORECASE,
 )
-_LABELS: Final = frozenset({"source", "sources", "src", "ref", "cite", "citation", ""})
 # Link words that are only a citation number say nothing once the link is gone.
 _NUMBER_ONLY_RE: Final = re.compile(r"[\d\s,;.]*")
 _SLOT: Final = "\x00"
@@ -275,7 +277,7 @@ def accepted_turn_citations(
             return space + keep(f"{bang}[{words}]({target})")
         removed += 1
         removed_refs += _ids_in(match.group(0))
-        dropped = words.strip().lower() in _LABELS or _NUMBER_ONLY_RE.fullmatch(words)
+        dropped = is_citation_label(words) or _NUMBER_ONLY_RE.fullmatch(words)
         return "" if dropped else space + words
 
     def bracket(match: re.Match[str]) -> str:
@@ -300,11 +302,12 @@ def accepted_turn_citations(
         if match.group("url") in urls:
             return match.group(0)
         removed += 1
-        removed_refs += bool(_REF_TARGET_RE.fullmatch(match.group("url").rstrip(".,;:!?)")))  # not ref8.xyz.example
+        removed_refs += bool(extract_tiny_ref(match.group("url").rstrip(".,;:!?)")))  # not ref8.xyz.example
         return ""
 
-    # Kept links are set aside while the rest is searched, so nothing outside them can pass as one.
-    text = _LINK_RE.sub(link, text.replace(_SLOT, ""))
+    # Kept links are set aside while the rest is searched, so nothing outside them can pass as one. A loosely
+    # written id (`REF1`, `ref 1`) is read as the id the answer will show, as the presenter reads it.
+    text = _LINK_RE.sub(link, canonicalize_loose_ref_links(text.replace(_SLOT, "")))
     text = _BRACKET_REF_RE.sub(bracket, text)
     text = _BARE_URL_RE.sub(bare_url, _BARE_REF_RE.sub(bare, text))
     text = re.sub(f"{_SLOT}(\\d+){_SLOT}", lambda m: kept_links[int(m.group(1))], text)
@@ -371,7 +374,7 @@ def _citation_edits(prose: str, offset: int) -> list[tuple[int, int, str]]:
     for m in _LINK_RE.finditer(prose):
         _space, bang, words, target = m.groups()
         target = target[1:-1].strip() if target.startswith("<") else target
-        label = words.strip().lower() in _LABELS or _NUMBER_ONLY_RE.fullmatch(words)
+        label = is_citation_label(words) or _NUMBER_ONLY_RE.fullmatch(words)
         if bang or not (label or _RECORD_LINK_RE.search(target)):
             continue
         found.append((m.start(2), m.end(), "" if label else words))
@@ -413,6 +416,12 @@ def replayable_answer(text: str) -> str:
     separators that stood only between citations. Citation ids go too. The model then sees only this turn's ids, and
     neither copies an old link nor reuses an old id. Code and every other part of the answer stay byte for byte. A pure
     function of the stored text: the replayed history is the same bytes on every turn, so it stays cached."""
+    # A loosely written id (`REF1`, `#ref1`) is read as this turn's answer filter reads it, or it would cite this turn's.
+    parts, pos = [], 0
+    for start, end in sorted(_code_spans(text)):
+        parts += [canonicalize_loose_ref_links(text[pos:start]), text[start:end]]
+        pos = end
+    text = "".join([*parts, canonicalize_loose_ref_links(text[pos:])])
     edits: list[tuple[int, int, str]] = []
     pos = 0
     for start, end in sorted(_code_spans(text)):

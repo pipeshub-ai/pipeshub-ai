@@ -99,7 +99,7 @@ on:
       - 'backend/python/app/modules/indexing/parse_now_marker.py'
       # The parser identity the promotion of queued duplicates is judged by (graph_db/test_parser_identity_fields.py).
       - 'backend/python/app/modules/pipeline/parser_identity.py'
-      - 'backend/python/app/telemetry/backend.py'
+      - 'backend/python/app/plugins/telemetry/backend.py'
       - 'backend/python/app/utils/time_conversion.py'
       # Entity search and named-entity linking: graph_db/test_permitted_entity_records_* reads through them.
       - 'backend/python/app/modules/retrieval/**'
@@ -235,6 +235,12 @@ on:
       - 'backend/python/app/modules/parsers/code_parser/**'
       - 'backend/python/app/connectors/core/base/sync_point/**'
       - 'backend/python/app/connectors/core/registry/filters.py'
+      # The pin and include entries and the guards the GitLab sync shares with GitHub's.
+      - 'backend/python/app/connectors/core/registry/code_repo_entries.py'
+      - 'backend/python/app/connectors/core/registry/code_repo_canonical.py'
+      - 'backend/python/app/connectors/core/registry/code_indexing_flags.py'
+      - 'backend/python/app/connectors/sources/github_teams/pins.py'
+      - 'backend/python/app/connectors/sources/github_teams/prune_guard.py'
       # The base connector decides the creator's token view and link the GitLab suite checks
       # (test_gitlab_sim_authenticator.py).
       - 'backend/python/app/connectors/core/base/connector/connector_service.py'
@@ -283,8 +289,11 @@ on:
       - 'backend/python/tests/permissions/linked_readers.py'
       - 'backend/python/tests/permissions/kh_stub_worlds.py'
       - 'backend/python/tests/permissions/limit_reach.py'
+      - 'backend/python/tests/permissions/pinned_scope.py'
       - 'backend/python/tests/permissions/test_access_limit_flip.py'
       - 'backend/python/tests/permissions/test_access_limit_reach.py'
+      - 'backend/python/tests/permissions/test_app_level_search_every_path.py'
+      - 'backend/python/tests/permissions/test_app_level_read_scale.py'
       - 'backend/python/tests/permissions/conftest.py'
       - 'backend/python/tests/permissions/layers.py'
       - 'backend/python/tests/permissions/test_connector_gate_by_org.py'
@@ -490,7 +499,8 @@ jobs:
             compose: integration/docker-compose.integration.graph-db.yml
             services: neo4j-graph-it
             tests: tests/integration/gitlab_simulated
-            select: neo4j
+            # graph_free: tests that use no graph store (the conftest marks them), so they run once, here
+            select: neo4j or graph_free
           - suite: gitlab
             backend: arangodb
             compose: integration/docker-compose.integration.graph-db.yml

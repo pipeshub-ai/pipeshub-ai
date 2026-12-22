@@ -30,6 +30,23 @@ import {
   type StorageWarningAudience,
 } from '../../storage/utils/replicas';
 import { isUserOrgAdmin } from '../../user_management/services/user-admin.service';
+import { updateChecker } from '../../../libs/utils/update-check.utils';
+import {
+  oneClickUpgrade,
+  requestUpgrade,
+} from '../../../libs/utils/update-helper.utils';
+import {
+  BadRequestError,
+  ConflictError,
+} from '../../../libs/errors/http.errors';
+import { ValidationMiddleware } from '../../../libs/middlewares/validation.middleware';
+import { requireSessionAuth } from '../../../libs/middlewares/require-session-auth.middleware';
+import { z } from 'zod';
+
+// "Upgrade now" names a release, nothing else; the handler then checks it is the one on offer.
+const upgradeRequestSchema = z.object({
+  body: z.object({ version: z.string().regex(/^\d+\.\d+\.\d+$/) }).strict(),
+});
 import {
   hardenedProfile,
   SecurityProfile,
@@ -70,7 +87,7 @@ const MIN_CONNECTOR_PROBE_MS = 250;
 const SERVICE_HEALTH_TIMEOUT_MS = 8000;
 
 // The memory report reads every vector collection's configuration and Qdrant's
-// telemetry, which took about 12s on a loaded instance. Not a probe target.
+// own usage report, which took about 12s on a loaded instance. Not a probe target.
 const VECTOR_MEMORY_TIMEOUT_MS = 20000;
 
 // The graph and vector stores are probed through the connector service. When
@@ -368,6 +385,77 @@ export function createHealthRouter(
   }
 
   const audience = healthAudience(authMiddleware);
+
+  // Whether a newer release is out, for the admin's update notice. Asks GitHub at most once a day; UPDATE_CHECK=off stops it.
+  router.get(
+    '/updates',
+    authMiddleware.authenticate.bind(authMiddleware),
+    requireScopes(OAuthScopeNames.CONFIG_READ),
+    platformAdminCheck,
+    async (_req, res, next) => {
+      try {
+        res.set('Cache-Control', 'no-store');
+        const status = await updateChecker.status(build.version);
+        const oneClick = status.enabled
+          ? await oneClickUpgrade()
+          : { available: false, requested: false, report: null };
+        res.status(200).json({ ...status, oneClick });
+      } catch (error) {
+        next(error);
+      }
+    },
+  );
+
+  // "Upgrade now": leaves the release for the host helper (scripts/pipeshub-updater.sh), which checks it again and
+  // runs ./install.sh --upgrade. Only the release the notice offers is accepted.
+  router.post(
+    '/updates/upgrade',
+    authMiddleware.authenticate.bind(authMiddleware),
+    // It runs install.sh on the host: a signed-in admin only, never a token.
+    requireSessionAuth,
+    requireScopes(OAuthScopeNames.CONFIG_WRITE),
+    platformAdminCheck,
+    ValidationMiddleware.validate(upgradeRequestSchema),
+    async (req, res, next) => {
+      try {
+        const body: unknown = req.body;
+        const version =
+          body !== null &&
+          typeof body === 'object' &&
+          'version' in body &&
+          typeof body.version === 'string'
+            ? body.version
+            : '';
+        const status = await updateChecker.status(build.version);
+        if (!status.updateAvailable || status.latest?.version !== version) {
+          throw new BadRequestError(
+            'Only the release the update notice offers can be installed.',
+          );
+        }
+        const oneClick = await oneClickUpgrade();
+        if (!oneClick.available) {
+          throw new ConflictError(
+            'One-click upgrades are not set up on this install. Run the upgrade command instead.',
+          );
+        }
+        if (oneClick.requested || oneClick.report?.state === 'running') {
+          throw new ConflictError('An upgrade is already under way.');
+        }
+        // Another admin's request landed between the check above and this exclusive create.
+        try {
+          await requestUpgrade(version);
+        } catch (error) {
+          if ((error as NodeJS.ErrnoException).code === 'EEXIST') {
+            throw new ConflictError('An upgrade is already under way.');
+          }
+          throw error;
+        }
+        res.status(202).json({ requested: version });
+      } catch (error) {
+        next(error);
+      }
+    },
+  );
 
   router.get('/', audience, async (_req, res, next) => {
     try {
@@ -790,16 +878,19 @@ export function createHealthRouter(
     (_req, res) => {
       const services: Record<string, string> = {};
       const details: Record<string, string> = {};
+      const reasons: Record<string, string> = {};
       for (const check of serviceHealthChecks()) {
         if (check.critical) continue;
         const view = check.view();
         services[check.name] = view.status === 'ok' ? 'healthy' : 'unhealthy';
         if (view.detail !== undefined) details[check.name] = view.detail;
+        if (view.reason !== undefined) reasons[check.name] = view.reason;
       }
       res.setHeader('Cache-Control', 'no-store');
       res.status(200).json({
         services,
         ...(Object.keys(details).length > 0 ? { details } : {}),
+        ...(Object.keys(reasons).length > 0 ? { reasons } : {}),
       });
     },
   );

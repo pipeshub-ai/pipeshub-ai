@@ -768,7 +768,8 @@
     "redo": "Wiederholen",
     "discard": "Verwerfen",
     "showDetails": "Details anzeigen",
-    "clearAll": "Alle entfernen"
+    "clearAll": "Alle entfernen",
+    "discardChanges": "Änderungen verwerfen"
   },
   "units": {
     "bytes": "Bytes",
@@ -2481,7 +2482,8 @@
         "pending": "Ausstehend",
         "expired": "Abgelaufen",
         "deactivated": "Deaktiviert",
-        "blocked": "Gesperrt"
+        "blocked": "Gesperrt",
+        "inactive": "Inaktiv"
       },
       "invite": {
         "title": "Benutzer einladen",
@@ -5318,6 +5320,8 @@
         "apiToken": "API-Token",
         "credentialsHeading": "Anmeldedaten (optional)",
         "credentialsHint": "Fügen Sie sie jetzt hinzu oder melden Sie sich später auf der Seite des Servers an.",
+        "credentialsHeadingRequired": "Anmeldedaten",
+        "credentialsHintRequired": "Ohne sie lässt sich der Server nicht speichern.",
         "multiEnvIncomplete": "Füllen Sie jede erforderliche Umgebungsvariable aus, oder lassen Sie alle leer, um später zu verbinden.",
         "oauthPairRequired": "Geben Sie sowohl die Client-ID als auch das Client-Secret ein, oder lassen Sie beide leer.",
         "timeoutsHeading": "Zeitlimits",
@@ -5544,6 +5548,12 @@
         "addedSignIn": "{{name}} wurde hinzugefügt. Melden Sie sich in der Liste an, um seine Tools zu nutzen.",
         "emptyBuilder": "Noch keine MCP-Server. Fügen Sie einen hinzu, um diesem Agenten Tools aus Apps wie Linear, Slack oder GitHub zu geben.",
         "noAddedMatch": "Keiner Ihrer Server passt."
+      },
+      "authModes": {
+        "none": "Keine Authentifizierung",
+        "apiToken": "API-Token",
+        "oauth": "OAuth 2.0",
+        "headers": "Benutzerdefinierter Header"
       }
     },
     "bots": {
@@ -5837,7 +5847,20 @@
         "title": "Die Websuche ist noch nicht eingerichtet.",
         "description": "Wählen Sie unten einen Anbieter, um sie zu aktivieren. Bis dahin kann in Ihrer Organisation niemand im Chat im Web suchen."
       },
-      "loadError": "Die Einstellungen für die Websuche konnten nicht geladen werden."
+      "loadError": "Die Einstellungen für die Websuche konnten nicht geladen werden.",
+      "providersHeading": "Websuche-Anbieter",
+      "providersSubtitle": "Richten Sie beliebige Anbieter ein und wählen Sie dann einen als Standard aus",
+      "providerDescriptions": {
+        "duckduckgo": "Kostenlos, kein API-Schlüssel",
+        "serper": "Schnelle Google-Such-API mit großzügigem kostenlosem Kontingent",
+        "tavily": "Für KI optimierte Such-API",
+        "exa": "Neuronale Websuche-API",
+        "brave": "Unabhängiger Webindex mit eigener API",
+        "searxng": "Selbst gehostete Metasuche, kein API-Schlüssel nötig",
+        "firecrawl": "Sucht und liest Seiten, auch auf JavaScript-lastigen Websites",
+        "keenable": "Websuche-API; funktioniert ohne Schlüssel, ein Schlüssel hebt die Ratenlimits an",
+        "crawl4ai": "Selbst gehosteter Seitenleser für JavaScript-lastige Websites"
+      }
     },
     "profile": {
       "subtitle": "Verwalten Sie hier alle Ihre persönlichen Profildaten",
@@ -7140,7 +7163,7 @@
     "systemPromptLabel": "Systemprompt",
     "startMessageLabel": "Startnachricht",
     "modelSection": "Modell",
-    "toolsetsSection": "Toolsets",
+    "toolsetsSection": "Aktionen",
     "mcpServersSection": "MCP-Server",
     "skillsSection": "Skills",
     "noSkillsAvailable": "Keine Skills verfügbar",
@@ -11832,5 +11855,26 @@
       "hideDetails": "Details ausblenden",
       "showDetails": "Details einblenden"
     }
+  },
+  "updateNotice": {
+    "available": "PipesHub {{latest}} ist verfügbar. Sie verwenden {{current}}.",
+    "whatsNew": "Neuerungen",
+    "howToUpgrade": "So aktualisieren Sie",
+    "hideSteps": "Schritte ausblenden",
+    "comparePlans": "Pläne vergleichen",
+    "composeSteps": "Sichern Sie zuerst Ihre Daten. Führen Sie dann im Ordner mit install.sh aus:",
+    "copy": "Kopieren",
+    "copied": "Kopiert",
+    "otherInstalls": "Anders installiert, etwa mit Helm? Folgen Sie den Upgrade-Schritten in den Versionshinweisen.",
+    "dismiss": "Schließen",
+    "upgradeNow": "Jetzt aktualisieren",
+    "confirmUpgrade": "PipesHub startet während des Upgrades neu und ist einige Minuten nicht erreichbar.",
+    "confirm": "Auf {{latest}} aktualisieren",
+    "cancel": "Abbrechen",
+    "requested": "Upgrade auf {{latest}} angefordert. Warten auf den Upgrade-Helfer auf dem Server…",
+    "upgrading": "Upgrade auf {{latest}} läuft. PipesHub startet in wenigen Minuten neu, und diese Seite verbindet sich von selbst wieder.",
+    "upgradeFailed": "Das Upgrade auf {{latest}} ist fehlgeschlagen, und nichts wurde zurückgesetzt. Lesen Sie .pipeshub-upgrade.log im Installationsordner, bevor Sie zurückkehren: Dort stehen die zuvor laufende Version und der Fehler.",
+    "upgradeRefused": "Der Upgrade-Helfer auf dem Server hat das Upgrade auf {{latest}} abgelehnt.",
+    "requestFailed": "Das Upgrade konnte nicht angefordert werden. Versuchen Sie es erneut, oder führen Sie stattdessen den Upgrade-Befehl aus."
   }
 }

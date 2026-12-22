@@ -782,7 +782,8 @@
     "redo": "다시 실행",
     "discard": "버리기",
     "showDetails": "세부 정보 보기",
-    "clearAll": "모두 지우기"
+    "clearAll": "모두 지우기",
+    "discardChanges": "변경 사항 버리기"
   },
   "units": {
     "bytes": "바이트",
@@ -2483,7 +2484,8 @@
         "pending": "대기 중",
         "expired": "만료됨",
         "deactivated": "비활성화됨",
-        "blocked": "차단됨"
+        "blocked": "차단됨",
+        "inactive": "비활성"
       },
       "invite": {
         "title": "사용자 초대",
@@ -5390,6 +5392,8 @@
         "apiToken": "API 토큰",
         "credentialsHeading": "자격 증명(선택 사항)",
         "credentialsHint": "지금 추가하거나, 나중에 서버 페이지에서 로그인하세요.",
+        "credentialsHeadingRequired": "자격 증명",
+        "credentialsHintRequired": "이 서버를 저장하려면 필요합니다.",
         "multiEnvIncomplete": "모든 필수 환경 변수를 입력하거나, 나중에 연결하려면 모두 비워 두세요.",
         "oauthPairRequired": "클라이언트 ID와 클라이언트 시크릿을 모두 입력하거나, 둘 다 비워 두세요.",
         "timeoutsHeading": "시간 제한",
@@ -5616,6 +5620,12 @@
         "addedSignIn": "{{name}}이(가) 추가되었습니다. 도구를 사용하려면 목록에서 로그인하세요.",
         "emptyBuilder": "아직 MCP 서버가 없습니다. Linear, Slack, GitHub 같은 앱의 도구를 이 에이전트에 주려면 하나를 추가하세요.",
         "noAddedMatch": "일치하는 서버가 없습니다."
+      },
+      "authModes": {
+        "none": "인증 없음",
+        "apiToken": "API 토큰",
+        "oauth": "OAuth 2.0",
+        "headers": "사용자 지정 헤더"
       }
     },
     "bots": {
@@ -6161,7 +6171,20 @@
         "title": "웹 검색이 아직 설정되지 않았습니다.",
         "description": "아래에서 제공업체를 선택해 켜세요. 그때까지는 조직의 누구도 채팅에서 웹을 검색할 수 없습니다."
       },
-      "loadError": "웹 검색 설정을 불러오지 못했습니다."
+      "loadError": "웹 검색 설정을 불러오지 못했습니다.",
+      "providersHeading": "웹 검색 제공업체",
+      "providersSubtitle": "원하는 제공업체를 구성한 다음 하나를 기본값으로 선택하세요",
+      "providerDescriptions": {
+        "duckduckgo": "무료, API 키 불필요",
+        "serper": "넉넉한 무료 등급을 제공하는 빠른 Google 검색 API",
+        "tavily": "AI에 최적화된 검색 API",
+        "exa": "신경망 기반 웹 검색 API",
+        "brave": "자체 API를 갖춘 독립 웹 인덱스",
+        "searxng": "자체 호스팅 메타검색, API 키 불필요",
+        "firecrawl": "JavaScript가 많은 사이트를 포함해 페이지를 검색하고 읽습니다",
+        "keenable": "웹 검색 API로, 키 없이도 작동하며 키를 쓰면 요청 한도가 늘어납니다",
+        "crawl4ai": "JavaScript가 많은 사이트를 위한 자체 호스팅 페이지 리더"
+      }
     },
     "profile": {
       "subtitle": "개인 프로필 정보를 여기에서 관리합니다",
@@ -7164,7 +7187,7 @@
     "systemPromptLabel": "시스템 프롬프트",
     "startMessageLabel": "시작 메시지",
     "modelSection": "모델",
-    "toolsetsSection": "툴셋",
+    "toolsetsSection": "액션",
     "mcpServersSection": "MCP 서버",
     "skillsSection": "스킬",
     "noSkillsAvailable": "사용 가능한 스킬이 없습니다",
@@ -11717,5 +11740,26 @@
       "hideDetails": "세부 정보 숨기기",
       "showDetails": "세부 정보 표시"
     }
+  },
+  "updateNotice": {
+    "available": "PipesHub {{latest}}을(를) 사용할 수 있습니다. 현재 버전은 {{current}}입니다.",
+    "whatsNew": "새로운 기능",
+    "howToUpgrade": "업그레이드 방법",
+    "hideSteps": "단계 숨기기",
+    "comparePlans": "요금제 비교",
+    "composeSteps": "먼저 데이터를 백업하세요. 그런 다음 install.sh가 있는 폴더에서 다음을 실행하세요:",
+    "copy": "복사",
+    "copied": "복사됨",
+    "otherInstalls": "Helm 등 다른 방법으로 설치했나요? 릴리스 노트의 업그레이드 단계를 따르세요.",
+    "dismiss": "닫기",
+    "upgradeNow": "지금 업그레이드",
+    "confirmUpgrade": "업그레이드하는 동안 PipesHub가 다시 시작되며 몇 분간 사용할 수 없습니다.",
+    "confirm": "{{latest}}(으)로 업그레이드",
+    "cancel": "취소",
+    "requested": "{{latest}}(으)로 업그레이드를 요청했습니다. 서버의 업그레이드 도우미를 기다리는 중…",
+    "upgrading": "{{latest}}(으)로 업그레이드하는 중입니다. 몇 분 후 PipesHub가 다시 시작되며, 이 페이지는 자동으로 다시 연결됩니다.",
+    "upgradeFailed": "{{latest}}(으)로 업그레이드하지 못했으며, 되돌린 것은 없습니다. 이전 버전으로 되돌리기 전에 설치 폴더의 .pipeshub-upgrade.log를 읽어 보세요. 실행 중이던 버전과 문제의 원인이 적혀 있습니다.",
+    "upgradeRefused": "서버의 업그레이드 도우미가 {{latest}}(으)로의 업그레이드를 거부했습니다.",
+    "requestFailed": "업그레이드를 요청하지 못했습니다. 다시 시도하거나 업그레이드 명령을 직접 실행하세요."
   }
 }

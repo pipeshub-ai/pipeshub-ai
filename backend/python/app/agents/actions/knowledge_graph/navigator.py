@@ -47,6 +47,53 @@ def cursor_keeps_to(response: KnowledgeHubNodesResponse, source_ids: list[str]) 
     return bool(issued) and set(issued) <= set(source_ids)
 
 
+def _bound(value: object, key: str) -> int | None:
+    found = value.get(key) if isinstance(value, dict) else getattr(value, key, None)
+    return found if isinstance(found, int) and not isinstance(found, bool) else None
+
+
+def cursor_keeps_dates(
+    response: KnowledgeHubNodesResponse,
+    created_at: dict[str, int | None] | None,
+    updated_at: dict[str, int | None] | None,
+) -> bool:
+    """Whether a page read by cursor stayed inside these date bounds (``get_nodes``' ``created_at``/``updated_at``).
+    The cursor's own filters decide the page, so one issued without the bounds, or with wider ones, must not resume
+    where they hold."""
+    applied = getattr(getattr(response, "filters", None), "applied", None)
+    for wanted, issued in ((created_at, getattr(applied, "createdAt", None)), (updated_at, getattr(applied, "updatedAt", None))):
+        if not wanted:
+            continue
+        after, before = wanted.get("gte"), wanted.get("lte")
+        issued_after, issued_before = _bound(issued, "gte"), _bound(issued, "lte")
+        if after is not None and (issued_after is None or issued_after < after):
+            return False
+        if before is not None and (issued_before is None or issued_before > before):
+            return False
+    return True
+
+
+def cursor_page_held_to_dates(
+    response: KnowledgeHubNodesResponse,
+    created_at: dict[str, int | None] | None,
+    updated_at: dict[str, int | None] | None,
+    *,
+    root: bool = False,
+) -> bool:
+    """Whether a page read by cursor may be shown in a turn held to these dates: its cursor kept them, or the page is
+    a root listing of apps alone, which the dates never bound. A cursor resumes its own listing whatever the call asks
+    for, so the page, not the call, decides: one issued in an undated turn must not list records past the dates."""
+    if cursor_keeps_dates(response, created_at, updated_at):
+        return True
+    items = response.items or []
+    if not items:
+        # A root listing's (``root``) last page may be empty (its last apps went between reads): it lists nothing and
+        # offers no further page. Any other empty page of a cursor issued outside the dates is still refused.
+        pagination = getattr(response, "pagination", None)
+        return root and not getattr(pagination, "hasNext", False) and not getattr(pagination, "nextCursor", None)
+    return all(getattr(item.nodeType, "value", item.nodeType) == "app" for item in items)
+
+
 # All RecordRelations that represent containment (excluded from "Related" section)
 _CONTAINMENT_RELATIONS = frozenset({
     RecordRelations.PARENT_CHILD.value,
@@ -270,6 +317,8 @@ class GraphNavigator:
         author_ids: list[str] | None = None,
         *,
         everywhere: bool = False,
+        cursor_dates: tuple[dict[str, int | None] | None, dict[str, int | None] | None] | None = None,
+        related_dates: tuple[dict[str, int | None] | None, dict[str, int | None] | None] | None = None,
     ) -> NavigationView:
         """Build a NavigationView for the given node.
 
@@ -288,6 +337,14 @@ class GraphNavigator:
         author of which is one of these graph nodes (the listing's `authorIds`
         filter); `depth` then bounds nothing. It may not be empty or hold a
         blank id: the listing reads those as no author filter.
+
+        `cursor_dates` (`created_at`, `updated_at`): bounds a page read by
+        cursor must have been issued inside (the turn's dates); a cursor
+        issued without them is refused.
+
+        `related_dates` (`created_at`, `updated_at`): bounds the opened
+        record's linked records are read inside (the turn's dates), in the
+        store's read before its cut. None: read as without dates.
         """
         if author_ids is not None and (not author_ids or not all(isinstance(i, str) and i.strip() for i in author_ids)):
             raise ValueError("author_ids must name at least one author")
@@ -400,6 +457,10 @@ class GraphNavigator:
         if cursor and connector_ids and not cursor_keeps_to(response, connector_ids):
             # The cursor's own filters decide the page, so one issued for wider sources must not resume here.
             raise ListingFailedError("Invalid cursor: issued for a different listing", 400)
+        root = node_id is None and depth == 1 and not author_ids and not everywhere
+        if cursor and cursor_dates and not cursor_page_held_to_dates(response, *cursor_dates, root=root):
+            # A cursor issued outside the turn's dates would list what they leave out.
+            raise ListingFailedError("Invalid cursor: issued for a different listing", 400)
         if crumbs_wanted:
             breadcrumbs = [
                 _node_ref(crumb.id, crumb.name, crumb.nodeType, crumb.subType)
@@ -451,6 +512,7 @@ class GraphNavigator:
                     user_key=self._user_key,
                     relation_types=_CROSS_REF_RELATIONS,
                     limit=_MAX_RELATED,
+                    **({"created_at": related_dates[0], "updated_at": related_dates[1]} if related_dates else {}),
                 )
                 related = [_linked_dict_to_row(d) for d in linked if d.get("id")]
             except PermissionVerificationUnavailableError:

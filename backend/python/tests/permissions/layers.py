@@ -160,7 +160,7 @@ def neo4j_layer(provider: object, settings: dict, *, variant: str = "") -> Graph
     return GraphCheckLayer("neo4j", provider, load, unload, narrow=False, variant=variant)
 
 
-_ARANGO_UNLOAD_BATCH = 5000
+_UNLOAD_BATCH = 10000
 
 
 def arango_layer(provider: object, settings: dict, *, variant: str = "") -> GraphCheckLayer:
@@ -174,18 +174,16 @@ def arango_layer(provider: object, settings: dict, *, variant: str = "") -> Grap
         async with aiohttp.ClientSession(auth=auth) as session:
             for collection, key in [*((c, "d._key") for c in NODE_TARGETS.values()),
                                     *((c, "PARSE_IDENTIFIER(d._from).key") for c in [*EDGE_TARGETS.values(), "recordLinks"])]:
-                # One REMOVE over a large world exceeds ArangoDB's per-query memory limit, so remove in batches.
-                query = (f"FOR d IN {collection} FILTER {match.format(key=key)} "
-                         f"LIMIT {_ARANGO_UNLOAD_BATCH} REMOVE d IN {collection} RETURN 1")
-                while True:
+                # in batches: one REMOVE of a large world runs past the query memory limit of a small server
+                query = f"FOR d IN {collection} FILTER {match.format(key=key)} LIMIT {_UNLOAD_BATCH} REMOVE d IN {collection} RETURN 1"
+                removed = _UNLOAD_BATCH
+                while removed == _UNLOAD_BATCH:
                     async with session.post(f"{base}/_db/{db}/_api/cursor",
-                                            json={"query": query, "bindVars": {"prefixes": prefixes},
-                                                  "count": True, "batchSize": _ARANGO_UNLOAD_BATCH}) as resp:
+                                            json={"query": query, "bindVars": {"prefixes": prefixes}, "count": True}) as resp:
                         if resp.status == 404:  # the edge collection was never created
                             break
                         if resp.status not in (200, 201):
                             raise RuntimeError(f"unload from {collection} failed: {resp.status} {await resp.text()}")
-                        if (await resp.json())["count"] < _ARANGO_UNLOAD_BATCH:
-                            break
+                        removed = (await resp.json())["count"]
 
     return GraphCheckLayer("arango", provider, load, unload, narrow=True, variant=variant)
