@@ -24,6 +24,7 @@ flowchart LR
 | `helpers/mock-ioredis-global.ts`, `mock-kafkajs-global.ts`, `mock-mcp-global.ts` | Loaded by `.mocharc.yaml`: fake ioredis and kafkajs so nothing opens a socket; stand-ins for the ESM-only MCP packages |
 | `helpers/logger-isolation-global.ts` | Root hook: fails the run when a test left a level method assigned on the shared `Logger` instance |
 | `helpers/telemetry-env-global.ts`, `keep-worker-coverage.ts` | Telemetry on for the suite; lets a c8 worker finish writing coverage before it exits |
+| `helpers/conversation-write-guard-global.ts` | Loaded by `.mocharc.yaml`, `test:itest` and the MongoDB store job: fails a test run in which a module other than `ConversationRepository` or a listed writer (`libs/repositories/support/conversation-stores.ts`) writes a conversation collection |
 | `helpers/log-capture.ts` | `captureLogRecords`, `newRequestId`, `inRequestContext`, `recordsOf` |
 | `helpers/mock-logger.ts` | `createMockLogger`, `assertNotLogged`, `assertSnakeCaseLogKeys`, `createSnakeCaseLogKeyGuard` |
 | `helpers/env-guard.ts` | `envGuard()`: snapshot and restore `process.env` |
@@ -46,6 +47,8 @@ flowchart LR
 **Stub `Logger.prototype`, never assign to a logger instance.** The logger is one root per process, and modules keep the instance they got at load. `instance.warn = ...` shadows the class method for every later file in that worker, so a later `sinon.stub(Logger.prototype, 'warn')` sees nothing. `logger-isolation-global.ts` names the test, puts the logger back, and fails the run once at the end.
 
 **Keep `afterEach(() => sinon.restore())` inside a `describe`.** At file top level Mocha makes it a root hook, which in a serial run also undoes stubs other files made once in `before()`. The parallel run hides this; the redis-cluster job in `unit-test.yml` runs the whole suite with `--no-parallel` and `root-hooks.guard.test.ts` fails there.
+
+**Conversations are written only through `ConversationRepository`.** `libs/repositories/conversation-write-seam.test.ts` finds, with the TypeScript type checker, every module that reaches a conversation model, collection or table, and fails on one that is not the repository's or listed in `libs/repositories/support/conversation-stores.ts` (writers and readers, each with why; the lists only shrink). `helpers/conversation-write-guard-global.ts` checks the same at run time for every MongoDB write in a test run. Test code may write conversations directly to set up a case.
 
 **No real connections in a unit test.** ioredis and kafkajs are replaced globally, and `helpers/no-network-global.ts` refuses any dial past loopback and fails the test (unless its title says `@network`). Use the fakes in `helpers/` (and `envGuard()` for `process.env`) before writing a new one, and put a new shared fake there.
 
@@ -109,7 +112,7 @@ npx cross-env TS_NODE_PROJECT=tsconfig.test.json mocha --no-config --extension t
   --require ./tests/helpers/policy-write-observers-hooks.ts --require ./tests/helpers/org-lifecycle-hooks.ts \
   --require ./tests/helpers/session-family-hooks.ts --require ./tests/helpers/telemetry-env-global.ts \
   --require ./tests/helpers/harness-switch-env-global.ts --require ./tests/helpers/logger-isolation-global.ts \
-  --require ./tests/helpers/stray-async-errors-global.ts \
+  --require ./tests/helpers/stray-async-errors-global.ts --require ./tests/helpers/conversation-write-guard-global.ts \
   tests/helpers/mock-logger.test.ts
 ```
 

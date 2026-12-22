@@ -13,6 +13,7 @@ Commands run inside:
   Linux:  ~/.local/{mountName}/{orgId}/PipesHub/records/{connectorId}/
   macOS:  ~/Library/{mountName}/{orgId}/PipesHub/records/{connectorId}/
   Windows: ~/AppData/{mountName}/{orgId}/PipesHub/records/{connectorId}/
+or, with PIPESHUB_LOCAL_STORAGE_DIR set, $PIPESHUB_LOCAL_STORAGE_DIR/{mountName}/{orgId}/PipesHub/records/{connectorId}/
 """
 
 from __future__ import annotations
@@ -515,19 +516,50 @@ def _truncate(text: str, max_len: int) -> str:
     return text[:max_len] + f"\n{_TRUNCATION_MARKER_PREFIX} ({len(text)} chars total)]"
 
 
+LOCAL_STORAGE_DIR_ENV = "PIPESHUB_LOCAL_STORAGE_DIR"
+# The whitespace stripped from the folder: ASCII only, as Node's localMountPath strips it. Python's own strip() also
+# takes U+0085 and U+001C-U+001F and JavaScript's trim() takes U+FEFF, so each would read another folder.
+_FOLDER_BLANKS = " \t\n\r\v\f"
+
+
+def _join_mount(base: str, mount_name: str) -> str:
+    """``path.join(base, mount_name)`` as Node does it for a valid mount name: one normalised path, and a leading
+    ``//`` is one ``/`` (``os.path.normpath`` keeps two)."""
+    joined = os.path.normpath(os.path.join(base, mount_name))
+    if joined.startswith("//"):
+        joined = "/" + joined.lstrip("/")
+    return joined
+
+
 def _resolve_mount_root(mount_name: str) -> str:
-    """Return OS-specific storage mount root, mirroring local-storage.provider.ts. A mount name that is not one
-    folder name raises ValueError, as Node refuses it."""
+    """Return the storage mount root, as ``localMountPath`` in local-storage.provider.ts resolves it.
+
+    With PIPESHUB_LOCAL_STORAGE_DIR set (the Helm chart points it at the data volume) the root is
+    ``<dir>/<mount_name>``; unset or blank (ASCII whitespace only), it is under the home directory, by OS. A mount
+    name that is not one folder name, or a relative folder, raises ValueError, as Node refuses them. The Node test
+    cases in nodejs/apps/tests/modules/storage/providers/local-mount-path.cases.json pin that both agree.
+    """
     if not _is_valid_mount_name(mount_name, platform.system()):
         raise ValueError(_INVALID_MOUNT_NAME)
-    home = os.path.expanduser("~")
-    system = platform.system()
-    if system == "Darwin":
-        return os.path.join(home, "Library", mount_name)
-    if system == "Windows":
-        return os.path.join(home, "AppData", mount_name)
-    # Linux and everything else
-    return os.path.join(home, ".local", mount_name)
+    configured = os.environ.get(LOCAL_STORAGE_DIR_ENV, "").strip(_FOLDER_BLANKS)
+    if configured:
+        if not os.path.isabs(configured):
+            raise ValueError(f"{LOCAL_STORAGE_DIR_ENV} must be an absolute path")
+        base = configured
+    else:
+        home = os.path.expanduser("~")
+        system = platform.system()
+        if system == "Darwin":
+            base = os.path.join(home, "Library")
+        elif system == "Windows":
+            base = os.path.join(home, "AppData")
+        else:  # Linux and everything else
+            base = os.path.join(home, ".local")
+    root = _join_mount(base, mount_name)
+    # Defense in depth: the root is exactly the named folder inside the base folder, never anywhere else.
+    if os.path.relpath(root, base) != mount_name:
+        raise ValueError(_INVALID_MOUNT_NAME)
+    return root
 
 
 def is_local_storage(storage_cfg: dict | None) -> bool:

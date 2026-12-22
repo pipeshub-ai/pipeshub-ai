@@ -143,6 +143,34 @@ services:
           memory: 256M
           pids: 4096
 
+  redis62-messaging-it:
+    <<: [*hardened, *read-only-root]
+    # The image entrypoint drops to the redis user (SETUID, SETGID); with no volume
+    # an earlier redis wrote, there is nothing to hand over.
+    cap_add: [SETUID, SETGID]
+    image: redis:6.2-alpine@sha256:3f9c6e23ed6bea3b41d0ef709fc164c1a0b7c00d5a21a60e0e9c33ada5496881
+    ulimits:
+      nofile:
+        soft: 65536
+        hard: 65536
+    container_name: redis62-messaging-it
+    # No swap beyond the memory limit: a Redis that outgrows it is killed, never swapped into a stall that reads as a latency result.
+    memswap_limit: 2G
+    ports:
+      - "6392:6379"
+    # The oldest engine the chart supports, with room to hold a few hundred MB of large entries (the retention latency test).
+    command: ["redis-server", "--appendonly", "no", "--save", ""]
+    healthcheck:
+      test: ["CMD", "redis-cli", "ping"]
+      interval: 5s
+      timeout: 5s
+      retries: 20
+    deploy:
+      resources:
+        limits:
+          memory: 2G
+          pids: 4096
+
   redis62-memcap-messaging-it:
     <<: [*hardened, *read-only-root]
     # The image entrypoint drops to the redis user (SETUID, SETGID); with no volume

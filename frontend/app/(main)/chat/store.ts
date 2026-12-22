@@ -38,6 +38,7 @@ import type { ProjectSummary } from './project-types';
 import type { AgentGates } from '@/app/(main)/agents/agent-gates';
 import { chatExtension } from '@/config';
 import { useCompareStore } from './compare/compare-store';
+import { useSetupRequiredStore } from '@/lib/store/setup-required-store';
 
 // ── localStorage helpers for agent capabilities ──────────────────────
 
@@ -1230,6 +1231,8 @@ export const useChatStore = create<ChatState>((set, get) => ({
             id !== slotId &&
             id !== state.activeSlotId &&
             !compared.has(id) &&
+            // Its question waits on the setup card.
+            id !== useSetupRequiredStore.getState().held?.slotId &&
             !chatExtension.slot.isOnScreen(newSlots[id], state.activeSlotId),
         );
         if (pool.length === 0) return false;

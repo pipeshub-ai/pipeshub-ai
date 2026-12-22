@@ -44,7 +44,18 @@ from urllib.parse import urlsplit
 from app.config.constants.arangodb import CollectionNames
 from app.connectors.core.base.content_cache import layout, learned, lifecycle
 from app.connectors.core.base.content_cache import owner as owner_mod
+from app.connectors.core.base.content_cache.access import (
+    CacheAccess,
+    Lease,
+    access_stamp,
+)
 from app.connectors.core.base.content_cache.content_fetch import ContentCache, GitRemote
+from app.connectors.core.base.content_cache.git_host import (
+    GitHost,
+    GitHubHost,
+    is_forbidden_or_missing,
+    is_unauthorized,
+)
 from app.connectors.core.base.content_cache.git_spawn import is_sha
 from app.connectors.core.base.content_cache.owner import HeartbeatWatcher
 from app.connectors.core.base.content_cache.probe import probe_git_mode
@@ -155,6 +166,7 @@ MAX_BYTES_ENV: Final = "PIPESHUB_CONNECTOR_CACHE_MAX_BYTES"
 WATCH_TICK_S: Final = 1.0
 PENDING: Final = frozenset({"NOT_STARTED", "QUEUED", "IN_PROGRESS", "PAUSED"})
 PRUNE_BATCH: Final = 2000
+_STATUS_PAGE: Final = 500  # stored records one status read returns (pack eviction on a delta)
 DELTA_BATCH: Final = 2000  # diff entries mapped at a time (a granularity of the work, not a limit on it)
 # One heartbeat watcher for the whole process: a dir of another host is dead only after its counter stood still for
 # several recorded ticks, so the first sighting must outlive one sweep (a watcher per sweep never reached the second).
@@ -170,6 +182,7 @@ _MAX_STALL_FACTOR: Final = float(2**20)  # overflow guard only: fetch_limits bou
 # The most a read waits for its blobs to be fetched from git, and the limit of that fetch, before it goes to REST: fixed, not
 # learned (the sync's stall factor can grow a chunk's limits without bound), and well under the 300 s the indexing side's
 # call to the stream allows.
+_LOGIN_RETRY_S = 30.0  # while the account is unknown, the login is asked for again at most this often
 READ_FETCH_S: Final = 60.0
 # After a read fetch fails or stalls, reads of that repository go straight to REST for READ_FETCH_S x 2^(failures - 1), at
 # most this long: a dead or slow host costs one bounded wait per window, not one per read. A fetch that succeeds ends it.
@@ -353,9 +366,11 @@ class GitSync:
         ca_file: str | None = None,
         remote_for: Callable[[GhObject], GitRemote] | None = None,
         environ: Mapping[str, str] | None = None,
+        host: GitHost | None = None,
     ) -> None:
         env = os.environ if environ is None else environ
         self.r = repos
+        self.host: GitHost = host or GitHubHost(self._web_base)
         self.c: Any = repos.c  # the connector (a cycle with repos.py keeps it out of the type graph)
         self.mode = (env.get(MODE_ENV) or "auto").strip().lower()
         if self.mode not in {"auto", "git", "api"}:
@@ -386,6 +401,8 @@ class GitSync:
         self._own = (0, 0)  # bytes and files of the cache tree: this process's own footprint, for the budget
         self._need = Need()
         self._learned_for: str | None = None
+        self._warned_unresolved = False
+        self._login_retry_at = 0.0
         self._outstanding_cache = AmortisedOutstanding(self._read_outstanding)
         self._owed_mine: dict[RepoKey, int] = {}
         self._top_folders: dict[RepoKey, int] = {}
@@ -443,7 +460,7 @@ class GitSync:
             name = self._names.get(repo.id)
             return self._remote_for(_Named(repo, name) if name and name != repo.full_name else repo)
         name = self._names.get(repo.id, repo.full_name)
-        return GitRemote(f"{self._web_base()}/{name}.git", self.c.external_client.get_token())
+        return GitRemote(self.host.url_for(name), self.c.external_client.get_token(), self.host.basic_user)
 
     def _web_base(self) -> str:
         base = None
@@ -491,6 +508,7 @@ class GitSync:
             self._content = ContentCache(
                 self.cache_root, remote_for, git_bin=self.git_bin, ca_file=self.ca_file, ledger=self.ledger, rss=_LiveRss(self),
                 on_spawn=self._spawn_hook, on_end=self._end_hook, observer=self._observe, liveness=self._chunk_limits, on_stall=self._learn_chunk_stall, on_retry_end=lambda _plan: self._end_retry("chunk"), server_timeout_s=self._read_timeout,
+                classify=self.host.classify, refresh_token=self.host.refresh_token,
             )
         return self._content
 
@@ -524,7 +542,9 @@ class GitSync:
         if kv is None:
             self._learned_for = account
             return
-        rates, rss = await learned.load(kv, str(self.c.data_entities_processor.org_id), account, self._rss_bootstrap)
+        rates, rss = await learned.load(
+            kv, str(self.c.data_entities_processor.org_id), account, self._rss_bootstrap, self.host.connector_type
+        )
         # What this process saw before the load was observed first-hand: it goes on top of the saved history.
         for kind, values in self.rates.to_dict().items():
             for value in values:
@@ -532,10 +552,87 @@ class GitSync:
         self.rates, self.rss = rates, rss
         self._learned_for = account  # only after the load: a load that was cancelled leaves the next sync to do it
 
+    async def _lease(self, key: RepoKey) -> Lease | None:
+        """The one gate in front of every way into git (listing, history, blob reads, content fetches, tree diffs): a lease on
+        this repository's copy, or ``None`` (the REST path serves it). The lease marks the repository in use until the caller
+        releases it, so another account's check that runs meanwhile finds it busy and neither drops nor settles with it;
+        the caller holds it until the git operation, a queued read fetch included, has ended. The answer is asked of the
+        disk every time, never remembered, so an instance of another account (a replaced one still finishing its sync) is
+        turned away at once.
+        - The account is unknown (the login did not resolve): the login is asked for again (at most every ``_LOGIN_RETRY_S``);
+          while it stays unknown no git and one warning. The cache is kept.
+        - Claim first, then ask: settled for this account means go.
+        - Otherwise the claim is given back and ``check`` runs (it drops every copy nobody uses). A repository still in use is
+          not used; otherwise it is claimed again and must still be this account's state, or another account has taken over
+          in between and the REST path serves it.
+        - The check cannot run (any exception): no git, one warning."""
+        if not self._account_resolved():
+            await self._retry_login()
+        if not self._account_resolved():
+            if not self._warned_unresolved:
+                self._warned_unresolved = True
+                logger.warning("github.git_sync.account_unresolved")
+            return None
+        self._warned_unresolved = False
+        auth = await self._stamp_auth()
+        if auth is None:
+            return None  # what signs in is not known: the cache is neither judged nor used
+        stamp = access_stamp(self._account_key(), auth)
+        org, connector = str(self.c.data_entities_processor.org_id), str(self.c.connector_id)
+        access = CacheAccess(self.cache_root, _HEARTBEATS)
+        lease: Lease | None = None
+        try:
+            with contextlib.suppress(OSError):  # a directory nobody can write into cannot be claimed: the check handles it
+                lease = access.claim(key)  # the claim is one step with the question: claim, then ask
+            if lease is not None and access.owns(org, connector, stamp):  # one small file: read in place, on every blob read
+                held, lease = lease, None
+                return held
+            if lease is not None:
+                lease.release()
+                lease = None
+            result = await asyncio.to_thread(access.check, org, connector, stamp)
+            if result.contended or layout.repo_dir(self.cache_root, key).name in result.busy:
+                return None
+            lease = access.claim(key)
+            if access.current(org, connector, stamp):  # what is not this account's was just dropped, and the claim holds it off
+                held, lease = lease, None
+                return held
+            return None
+        except Exception as err:  # whatever stops the check, the cache is unknown: no git
+            logger.warning("github.git_sync.access_check_failed error_class=%s", type(err).__name__)
+            return None
+        finally:
+            if lease is not None:
+                lease.release()
+
+    async def _retry_login(self) -> None:
+        """The ``/user`` call that failed at init is made again, at most every ``_LOGIN_RETRY_S`` (git is off only while the
+        account stays unknown)."""
+        resolve = getattr(self.c, "resolve_login", None)
+        now = time.monotonic()
+        if not callable(resolve) or now < self._login_retry_at:
+            return
+        self._login_retry_at = now + _LOGIN_RETRY_S
+        with contextlib.suppress(Exception):
+            await resolve()
+
+    async def _drop_if_refused(self, key: RepoKey, failure: git_cli.GitFailure | None) -> None:
+        """The host refused this account for this repository (403, 404, or a 401 that a renewal did not cure): its local copy goes,
+        for a host that says so (``drops_cache_on_refusal``; GitHub keeps what it has). Nothing is removed from the graph here:
+        only the API says a repository is gone."""
+        if not self.host.drops_cache_on_refusal:
+            return
+        if failure is None or not (is_forbidden_or_missing(failure) or is_unauthorized(failure)):
+            return
+        logger.warning("github.git_sync.cache_dropped kind=%s detail=%s", failure.kind, failure.detail)
+        await asyncio.to_thread(CacheAccess(self.cache_root, _HEARTBEATS).drop_repo, key)
+
     async def _save_learned(self) -> None:
         kv = getattr(self.c, "config_service", None)
         if kv is not None and self._learned_for is not None:
-            await learned.save(kv, str(self.c.data_entities_processor.org_id), self._learned_for, self.rates, self.rss)
+            await learned.save(
+                kv, str(self.c.data_entities_processor.org_id), self._learned_for, self.rates, self.rss, self.host.connector_type
+            )
 
     def _hold_listing(self, key: RepoKey, fetch: FetchObservation) -> None:
         """A listing's per-entry quantities are divided by the entries it really had, which are known only once it has been
@@ -737,6 +834,7 @@ class GitSync:
         runner = GitFetchRunner(
             self.git_bin, self._remote(repo).url, lambda: self._remote(repo).token, self.cache_root / ".git-home",
             on_spawn=self._spawn_hook, ca_file=self.ca_file,
+            user=self.host.basic_user, classify=self.host.classify, refresh_token=self.host.refresh_token,
             # the listing fetch is held to the same measured disk budget and liveness rule as a content chunk
             fsize_bytes=lambda: self._measure().disk_bytes, limits=lambda: self._listing_limits(key), observer=lambda fetch: self._hold_listing(key, fetch),
         )
@@ -797,6 +895,7 @@ class GitSync:
         budget: four times the longest gap this account's repositories have shown between two syncs). Never fails a sync."""
         if not await self.enabled():
             return
+        CacheAccess.start_run()
         started = time.monotonic()
         try:
             await self._sweep()
@@ -822,6 +921,8 @@ class GitSync:
                 self.cache_root, scratch=self.scratch, ledger=self.ledger, watcher=_HEARTBEATS,
                 owed=getattr(self.c, "config_service", None),
                 idle_repo_s=self._idle_repo_s(),
+                own=(str(self.c.data_entities_processor.org_id), str(self.c.connector_id)),
+                connector_type=self.host.connector_type,
             ).run_once(time.time(), live)
         except Exception as exc:
             logger.warning("github.git_mode.sweep_failed error_class=%s", type(exc).__name__)
@@ -904,7 +1005,25 @@ class GitSync:
     async def full_sync(self, repo: GhObject, head_sha: str) -> bool | None:
         """True / False: git mode ran to its end (False: the checkpoint must not advance). None: use the REST path.
         A redirect of the repository's name is retried once under the name GitHub now gives it."""
-        return await self._with_retries(lambda current: self._full_sync_once(current, head_sha), repo)
+        done = await self._with_retries(lambda current: self._full_sync_once(current, head_sha), repo)
+        if done is False:
+            # Some stored records of this repository may be neither written nor noted kept: the unlink after a full sync
+            # must not take their links.
+            self._note_gap()
+        return done  # type: ignore[return-value]
+
+    def _note_gap(self) -> None:
+        note = getattr(self.c.data_entities_processor, "note_full_sync_gap", None)
+        if callable(note):
+            note(self.c.connector_id)
+
+    def _note_kept(self, index: RepoIndex, *, kept_only: bool) -> None:
+        """Coverage of a platform full sync: the stored records this sync does not write (unchanged, deferred, oversize,
+        or kept because a prune was refused) are noted kept, one call per page of the index, so the unlink after the sync
+        leaves their links alone. A record written as well is noted twice, which does no harm."""
+        processor = self.c.data_entities_processor
+        for ids in index.stored_record_ids(kept_only=kept_only):
+            processor.note_kept_records(self.c.connector_id, ids)
 
     async def _full_sync_once(self, repo: GhObject, head_sha: str) -> bool | None | object:
         if not await self.enabled():
@@ -914,13 +1033,22 @@ class GitSync:
             return None  # its git host was dead on the first listing: the REST path, git again on the exponential spacing
         self._note_sync(key)
         await self._ensure_learned()
-        run, watchdog = self._start(key)
+        lease = await self._lease(key)
+        if lease is None:
+            return None
+        try:
+            run, watchdog = self._start(key)
+        except BaseException:
+            lease.release()
+            raise
+        refused: git_cli.GitFailure | None = None
         try:
             return await self._full_sync(repo, head_sha, key, run, watchdog)
         except FetchStopped as stopped:
             logger.info("github.git_sync.stopped reason=%s", stopped.reason.value)
             return False
         except ListingError as err:
+            refused = err.failure
             logger.warning("github.git_sync.listing_failed kind=%s", err.failure.kind)
             if err.failure.kind == "stalled":
                 self._learn_listing_stall()
@@ -936,7 +1064,9 @@ class GitSync:
             return None
         finally:
             self._finish(run)
+            lease.release()  # before the drop: a repository in use is not dropped
             await self._save_learned()
+            await self._drop_if_refused(key, refused)
 
     async def _full_sync(
         self, repo: GhObject, head_sha: str, key: RepoKey, run: _Run, watchdog: lifecycle.Watchdog
@@ -990,8 +1120,10 @@ class GitSync:
 
             why = tally.refusal(repo.full_name, head_sha)
             if why is not None:
+                self._note_kept(index, kept_only=False)
                 await r._refuse(repo, head_sha, why)
                 return False  # nothing is written for files nor pruned, and the checkpoint stays
+            self._note_kept(index, kept_only=True)  # every stored record the listing still has is covered, whatever happens next
             await self._evict_terminal(key, index)
             classified_at = time.monotonic()
             ok = await self._classify_and_persist(repo, head_sha, key, index, run, watchdog, code_on=code_on, tests_on=tests_on)
@@ -1000,7 +1132,11 @@ class GitSync:
             if counts.kept:
                 self.rates.observe("full_per_path_s", (time.monotonic() - classified_at) / counts.kept)
             await self._gate(run, watchdog)
-            return await self._prune(repo, index, counts.kept, folders, stored_folders, gate=lambda: self._gate(run, watchdog))
+            proved_empty = counts.kept == 0 and await asyncio.to_thread(listing_repo.head_is_empty, listing.version_dir, head_sha)
+            return await self._prune(
+                repo, index, counts.kept, folders, stored_folders, gate=lambda: self._gate(run, watchdog), proved_empty=proved_empty,
+                also_listed=counts.excluded + counts.gitlinks + counts.folders,
+            )
         finally:
             index.remove()
 
@@ -1057,6 +1193,24 @@ class GitSync:
             paths = [p.encode("utf-8") for p in pack.record_ids]
             status = index.stored_statuses(paths)
             if all(path not in status or status[path] not in PENDING for path in paths):
+                await cache.evict_packs(key, [pack.pack])
+
+    async def _evict_settled_packs(self, repo: GhObject, key: RepoKey) -> None:
+        """An incremental run adds one pack to ``content.git`` per changed set; without this only a full sync removed any, so the
+        directory grew by a pack per run. A pack goes once every record it served is past indexing (or gone): the stored
+        statuses are read in pages of ``_STATUS_PAGE`` (one read each, not one per member) and the check stops at the first
+        page that holds a pending one."""
+        cache = self.content
+        processor = self.c.data_entities_processor
+        for pack in cache.pack_members(key):
+            settled = True
+            for start in range(0, len(pack.record_ids), _STATUS_PAGE):
+                ids = [blob_external_id(repo.id, path) for path in pack.record_ids[start : start + _STATUS_PAGE]]
+                found = await processor.get_records_by_external_ids(self.c.connector_id, ids)
+                if any(_status_of(rec) in PENDING for rec in found.values()):
+                    settled = False
+                    break
+            if settled:
                 await cache.evict_packs(key, [pack.pack])
 
     def _incoming(self, repo: GhObject, head_sha: str, *, code_on: bool, tests_on: bool) -> Callable[[KeptEntry], Record]:
@@ -1258,6 +1412,14 @@ class GitSync:
         limit, remaining, reset = seen
         return AccountWindow(limit, remaining, max(0.0, reset - time.time()), 3600.0, reserve)
 
+    def _account_resolved(self) -> bool:
+        login = getattr(self.c, "_github_login", None)
+        return isinstance(login, str) and bool(login)
+
+    async def _stamp_auth(self) -> str | None:
+        """The auth part of the cache's access stamp; ``None``: it cannot be read now (no git)."""
+        return str(getattr(self.c, "auth_type", "") or "")
+
     def _account_key(self) -> str:
         """The account the REST pool and the owed calls belong to: the GitHub login the connector resolved at init
         (with the host it is on). It does not change when the access token is refreshed, which a token hash did; a
@@ -1268,7 +1430,10 @@ class GitSync:
         return f"connector-{self.c.connector_id}"
 
     def _owed_ledger(self) -> OwedLedger:
-        return OwedLedger(self.c.config_service, org_id=str(self.c.data_entities_processor.org_id), connector_id=str(self.c.connector_id))
+        return OwedLedger(
+            self.c.config_service, org_id=str(self.c.data_entities_processor.org_id), connector_id=str(self.c.connector_id),
+            connector_type=self.host.connector_type,
+        )
 
     async def _outstanding(self, window: AccountWindow) -> int:
         """Calls already owed on this account by every connector. An unreadable ledger is a full window, never 0.
@@ -1313,18 +1478,23 @@ class GitSync:
     # -- prune ----------------------------------------------------------------------------------------------------------
     async def _prune(
         self, repo: GhObject, index: RepoIndex, kept: int, folders: set[str], stored_folders: dict[str, str],
-        gate: Callable[[], Awaitable[None]] | None = None,
+        gate: Callable[[], Awaitable[None]] | None = None, *, proved_empty: bool = False, also_listed: int = 0,
     ) -> bool:
         """Prunes what the listing no longer has, in batches; ``gate`` (the stop check) runs before each batch, so a stop that
-        arrives between two batches submits no further delete."""
+        arrives between two batches submits no further delete. A listing with nothing in it at all (no kept file, and no excluded
+        entry, gitlink or folder: ``also_listed``) prunes only when git proved the branch empty (``proved_empty``: the head's tree
+        is the empty tree); any other empty answer keeps everything and withholds the checkpoint (False), so the next sync lists
+        again. A listing that has entries but keeps none (everything excluded) is complete: ``FilterTally.refusal`` has already
+        judged it, and the prune runs."""
         r = self.r
         rows = list(index.prune_set())
         blob_ids = [row.record_id for row in rows]
         already_trashed = {row.record_id for row in rows if row.trashed}  # a trashed record the cascade cannot find is not a failure
         stale_folders = [(p, i) for p, i in stored_folders.items() if p not in folders]
-        if kept == 0 and (blob_ids or stale_folders):
+        if kept == 0 and also_listed == 0 and (blob_ids or stale_folders) and not proved_empty:
             logger.error("github.git_sync.prune_refused reason=empty_listing records=%d", len(blob_ids) + len(stale_folders))
-            return True
+            self._note_kept(index, kept_only=False)
+            return False
         deepest_first = [i for _, i in sorted(stale_folders, key=lambda x: x[0].count("/"), reverse=True)]
         ordered = [*blob_ids, *deepest_first]
         if not ordered:
@@ -1365,9 +1535,14 @@ class GitSync:
         self._note_sync(key)
         await self.maybe_sweep()  # the cache cleans itself on incremental syncs too, not only when a full one happens
         run, _watchdog = self._start(key)
+        refused: git_cli.GitFailure | None = None
+        lease: Lease | None = None
         try:
             listing_repo = self._listing(repo)
             await self._ensure_learned()
+            lease = await self._lease(key)
+            if lease is None:
+                return None
             await self._refresh_own(key)
             if self._measure(sample=True).disk_bytes <= 0:
                 return None
@@ -1390,6 +1565,7 @@ class GitSync:
         except FetchStopped:
             return STOPPED  # not None: None is the license to use Compare
         except ListingError as err:
+            refused = err.failure
             logger.warning("github.git_sync.delta_failed kind=%s", err.failure.kind)
             if err.failure.kind == "stalled":
                 self._learn_listing_stall()
@@ -1402,6 +1578,9 @@ class GitSync:
             return None
         finally:
             self._finish(run)
+            if lease is not None:
+                lease.release()  # before the drop: a repository in use is not dropped
+            await self._drop_if_refused(key, refused)
 
     async def _stream_delta(
         self, diff: AsyncIterator[DiffEntry], total: int
@@ -1441,17 +1620,26 @@ class GitSync:
         if not path_to_sha or not await self.enabled():
             return None
         key = self.key_of(repo.id)
+        lease = await self._lease(key)
+        if lease is None:
+            return None
         try:
             decision = await self._price(len(set(path_to_sha.values())), 0, 0)  # the same cost rule, from the same observations
+            if decision.source.value == "api":
+                lease.release()
+                return None
+            run, watchdog = self._start(key)
         except Exception as exc:  # fail closed: REST reads the changed files at index time
+            lease.release()
             logger.warning("github.git_sync.delta_price_failed error_class=%s", type(exc).__name__)
             return None
-        if decision.source.value == "api":
-            return None
-        run, watchdog = self._start(key)
+        except BaseException:
+            lease.release()
+            raise
         sizes: dict[str, int] = {}
         try:
             self._repos[key] = repo
+            await self._evict_settled_packs(repo, key)
             by_sha: dict[str, list[str]] = {}
             for path, sha in path_to_sha.items():
                 by_sha.setdefault(sha, []).append(path)
@@ -1476,6 +1664,7 @@ class GitSync:
             return None
         finally:
             self._finish(run)
+            lease.release()
 
     # -- serving --------------------------------------------------------------------------------------------------------
     async def read_blob(self, repo_id: int, sha: str, *, max_bytes: int | None = None) -> bytes | None:
@@ -1486,7 +1675,13 @@ class GitSync:
         key = self.key_of(repo_id)
         if not (layout.content_dir(self.cache_root, key) / "HEAD").exists():
             return None
-        return await self.content.read_blob(key, sha, max_bytes=max_bytes)
+        lease = await self._lease(key)
+        if lease is None:
+            return None
+        try:
+            return await self.content.read_blob(key, sha, max_bytes=max_bytes)
+        finally:
+            lease.release()
 
     async def fetch_blobs(self, repo: GhObject, members: Mapping[str, Sequence[str]]) -> bool:
         """Fetches blobs a read missed (``members``: sha -> paths) into ``content.git`` by sha, for the read to try again.
@@ -1498,32 +1693,47 @@ class GitSync:
         if not wanted or self._closed or not await self.enabled() or self._closed:  # closed while the probe ran
             return False
         key = self.key_of(repo.id)
-        dead = self._dead.get(key)
-        if (dead and dead[0] > 0) or self._backing_off(key) or self.tombstones.exists(key.org_id, key.connector_id):
+        lease = await self._lease(key)
+        if lease is None:
             return False
-        self._repos[key] = repo
-        loop = asyncio.get_running_loop()
-        batch = self._next_read.get(key)
-        if batch is None:
-            batch = self._next_read[key] = _ReadBatch({}, loop.create_future(), loop.time())
-        for sha, paths in wanted.items():
-            batch.members.setdefault(sha, []).extend(paths)
-        batch.joined_at = loop.time()
-        if key not in self._reading:
-            self._reading[key] = spawn_detached(self._drain_reads(key), name="github-git-read-fetch")
+        if self._closed:  # close() ran while the gate checked: no fetch starts after it
+            lease.release()
+            return False
         try:
-            # shielded: a read that is cancelled or gives up leaves the fetch to the other reads waiting on it
-            return await asyncio.wait_for(asyncio.shield(batch.done), READ_FETCH_S)
-        except TimeoutError:
-            return False
+            dead = self._dead.get(key)
+            if (dead and dead[0] > 0) or self._backing_off(key) or self.tombstones.exists(key.org_id, key.connector_id):
+                return False
+            self._repos[key] = repo
+            loop = asyncio.get_running_loop()
+            batch = self._next_read.get(key)
+            if batch is None:
+                batch = self._next_read[key] = _ReadBatch({}, loop.create_future(), loop.time())
+            for sha, paths in wanted.items():
+                batch.members.setdefault(sha, []).extend(paths)
+            batch.joined_at = loop.time()
+            if key not in self._reading:
+                # the drain holds the lease until its last batch has been fetched, also when this read gives up or is cancelled
+                drain = spawn_detached(self._drain_reads(key, lease), name="github-git-read-fetch")
+                drain.add_done_callback(lambda _task, held=lease: held.release())  # also when it is cancelled before its first step
+                self._reading[key] = drain
+                lease = None
+            try:
+                # shielded: a read that is cancelled or gives up leaves the fetch to the other reads waiting on it
+                return await asyncio.wait_for(asyncio.shield(batch.done), READ_FETCH_S)
+            except TimeoutError:
+                return False
+        finally:
+            if lease is not None:
+                lease.release()
 
     def _backing_off(self, key: RepoKey) -> bool:
         backoff = self._read_backoff.get(key)
         return backoff is not None and time.monotonic() < backoff[0]
 
-    async def _drain_reads(self, key: RepoKey) -> None:
+    async def _drain_reads(self, key: RepoKey, lease: Lease) -> None:
         """Fetches the batches of ``key`` one at a time: misses that come during a fetch make the next one. Every batch's
-        reads are answered, also when this is cancelled; a batch queued behind a fetch that failed goes to REST."""
+        reads are answered, also when this is cancelled; a batch queued behind a fetch that failed goes to REST. ``lease``
+        is held until the last batch is done."""
         batch: _ReadBatch | None = None
         try:
             if time.monotonic() - self._own_at >= _FOOTPRINT_FRESH_S:
@@ -1532,6 +1742,7 @@ class GitSync:
                 ok = not self._backing_off(key) and await self._read_fetch(key, batch.members)
                 batch.done.set_result(ok)
         finally:
+            lease.release()
             self._reading.pop(key, None)
             for left in (batch, self._next_read.pop(key, None)):
                 if left is not None and not left.done.done():
@@ -1609,3 +1820,8 @@ def _tree_stats(path: Path) -> tuple[int, int]:
                 total += os.lstat(os.path.join(base, name)).st_size
                 files += 1
     return total, files
+
+
+def _status_of(rec: object) -> object:
+    status = getattr(rec, "indexing_status", None)
+    return getattr(status, "value", status)

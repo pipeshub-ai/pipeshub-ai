@@ -3,6 +3,8 @@ import { expect } from 'chai'
 import sinon from 'sinon'
 import crypto from 'crypto'
 import { OIDCProviderController } from '../../../../src/modules/oauth_provider/controller/oid.provider.controller'
+import { asRequestUser } from '../../../helpers/request-org-context'
+import { Logger } from '../../../../src/libs/services/logger.service'
 
 describe('OIDCProviderController', () => {
   let controller: OIDCProviderController
@@ -62,6 +64,7 @@ describe('OIDCProviderController', () => {
       expect(config.authorization_endpoint).to.include('/authorize')
       expect(config.token_endpoint).to.include('/token')
       expect(config.userinfo_endpoint).to.include('/userinfo')
+      expect(config.claims_supported).to.include.members(['sub', 'user_id'])
       expect(config.response_types_supported).to.deep.equal(['code'])
       expect(config.grant_types_supported).to.include('authorization_code')
       // Advertised where delegation exists.
@@ -337,54 +340,124 @@ describe('OIDCProviderController', () => {
   })
 
   describe('userInfo', () => {
-    it('should return 401 when user not found', async () => {
+    // the OAuth middleware runs the handler in the org the token names
+    const ORG = '507f1f77bcf86cd799439012'
+    // getLiveById reads Users.findOne({ _id, isDeleted: false }).lean().exec()
+    const stubLiveUser = (value: unknown) => {
       const Users = require('../../../../src/modules/user_management/schema/users.schema').Users
-      sinon.stub(Users, 'findById').resolves(null)
+      return sinon.stub(Users, 'findOne').returns({ lean: () => ({ exec: async () => value }) } as any)
+    }
+
+    it('answers 401 for a token that names no org, without reading any account', async () => {
+      const find = stubLiveUser({ _id: 'user-1', email: 'x@example.com' })
+      const req = { oauth: { scopes: ['profile', 'email'], payload: { userId: 'user-1' } } } as any
+      await controller.userInfo(req, mockRes, mockNext)
+      expect(mockRes.status.calledWith(401)).to.be.true
+      expect(find.called).to.be.false
+    })
+
+    it('should return 401 when user not found', async () => {
+      const find = stubLiveUser(null)
 
       const req = {
         oauth: {
           scopes: ['profile', 'email'],
-          payload: { userId: 'user-1' },
+          payload: { userId: 'user-1', orgId: ORG },
         },
       } as any
 
-      await controller.userInfo(req, mockRes, mockNext)
+      await asRequestUser(req.oauth.payload, () => controller.userInfo(req, mockRes, mockNext))
       expect(mockRes.status.calledWith(401)).to.be.true
+      // A removed account is not read: a token minted by an exchange that finished after the removal answers no one.
+      expect(find.firstCall.args[0]).to.include({ _id: 'user-1', isDeleted: false })
+    })
+
+    it('answers a failed account read 503 temporarily_unavailable and logs it once, as the bearer check does', async () => {
+      const Users = require('../../../../src/modules/user_management/schema/users.schema').Users
+      const failure = new Error('database unavailable')
+      sinon.stub(Users, 'findOne').returns({ lean: () => ({ exec: async () => { throw failure } }) } as any)
+      const logError = sinon.spy(Logger.prototype, 'error')
+      const req = {
+        oauth: { scopes: ['openid', 'email'], payload: { userId: 'user-1', orgId: ORG } },
+      } as any
+
+      await asRequestUser(req.oauth.payload, () => controller.userInfo(req, mockRes, mockNext))
+      expect(mockRes.status.calledWith(503)).to.be.true
+      expect(mockRes.json.firstCall.args[0]).to.deep.equal({
+        error: 'temporarily_unavailable',
+        error_description: 'The authorization server could not complete the request',
+      })
+      expect(logError.calledOnceWith('oauth.request.failed', { error: failure })).to.be.true
+      expect(mockNext.called).to.be.false
+    })
+
+    it('answers 401 for an account of another org than the token names', async () => {
+      stubLiveUser({ _id: 'user-1', orgId: '507f1f77bcf86cd799439099', email: 'x@example.com' })
+      const req = {
+        oauth: { scopes: ['openid', 'email'], payload: { userId: 'user-1', orgId: ORG } },
+      } as any
+
+      await asRequestUser(req.oauth.payload, () => controller.userInfo(req, mockRes, mockNext))
+      expect(mockRes.status.calledWith(401)).to.be.true
+      expect(mockRes.json.firstCall.args[0].error_description).to.equal('User not found')
+    })
+
+    it('answers 401 invalid_token for a disabled account, without its claims', async () => {
+      stubLiveUser({ _id: 'user-1', orgId: ORG, email: 'x@example.com', isDisabled: true })
+      const debug = sinon.spy(Logger.prototype, 'debug')
+      const req = {
+        oauth: { scopes: ['openid', 'email'], payload: { userId: 'user-1', orgId: ORG } },
+      } as any
+
+      await asRequestUser(req.oauth.payload, () => controller.userInfo(req, mockRes, mockNext))
+      expect(mockRes.status.calledWith(401)).to.be.true
+      expect(mockRes.json.firstCall.args[0]).to.deep.equal({
+        error: 'invalid_token',
+        error_description: 'This account is disabled',
+      })
+      // A refusal writes its one line, as every OAuth refusal does.
+      expect(debug.calledWith('oauth.request.refused', { code: 'invalid_token' })).to.be.true
     })
 
     it('should return user info with profile and email scopes', async () => {
-      const Users = require('../../../../src/modules/user_management/schema/users.schema').Users
       const mockUser = {
         _id: 'user-1',
+        orgId: ORG,
         firstName: 'John',
         lastName: 'Doe',
         email: 'john@example.com',
         hasLoggedIn: true,
         updatedAt: new Date(),
       }
-      sinon.stub(Users, 'findById').resolves(mockUser)
+      stubLiveUser(mockUser)
 
       const req = {
         oauth: {
           scopes: ['profile', 'email'],
-          payload: { userId: 'user-1' },
+          payload: { userId: 'user-1', orgId: ORG },
         },
       } as any
 
-      await controller.userInfo(req, mockRes, mockNext)
+      await asRequestUser(req.oauth.payload, () => controller.userInfo(req, mockRes, mockNext))
       const userInfo = mockRes.json.firstCall.args[0]
       expect(userInfo.name).to.equal('John Doe')
       expect(userInfo.email).to.equal('john@example.com')
       expect(userInfo.email_verified).to.be.true
     })
 
+    // ChatGPT keys the connected account on `sub` and refuses the connection without it.
+    it('names the user in `sub` (OIDC Core 5.3.2) as well as `user_id`', async () => {
+      const userInfo = await profileFor({ fullName: 'Test Person' })
+      expect(userInfo.sub).to.equal('user-1')
+      expect(userInfo.user_id).to.equal('user-1')
+    })
+
     const profileFor = async (user: Record<string, unknown>) => {
-      const Users = require('../../../../src/modules/user_management/schema/users.schema').Users
-      sinon.stub(Users, 'findById').resolves({ _id: 'user-1', ...user })
+      stubLiveUser({ _id: 'user-1', orgId: ORG, ...user })
       const req = {
-        oauth: { scopes: ['openid', 'profile'], payload: { userId: 'user-1' } },
+        oauth: { scopes: ['openid', 'profile'], payload: { userId: 'user-1', orgId: ORG } },
       } as any
-      await controller.userInfo(req, mockRes, mockNext)
+      await asRequestUser(req.oauth.payload, () => controller.userInfo(req, mockRes, mockNext))
       return mockRes.json.firstCall.args[0]
     }
 

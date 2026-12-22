@@ -48,6 +48,11 @@ import {
   ALLOWED_CUSTOM_REDIRECT_URIS,
   FIRST_PARTY_DEVICE_CLIENT_ID,
 } from '../constants/constants';
+import {
+  OAUTH_APP_SECRET_REGENERATED,
+  OAUTH_APP_SUSPENDED,
+  notifyOwner,
+} from '../../notification/registry/account-events';
 
 const CLIENT_SECRET_LENGTH = 32;
 
@@ -1019,20 +1024,29 @@ export class OAuthAppService {
       orgId,
       userId,
       appId,
-      {
-        clientSecretEncrypted: this.encryptionService.encrypt(clientSecret),
-      },
+      { clientSecretEncrypted: this.encryptionService.encrypt(clientSecret) },
     );
 
     if (!app) {
       throw new NotFoundError('OAuth app not found');
     }
 
+    // Tokens issued under the old secret must not outlive it. A failed revocation keeps
+    // the new secret: putting the old one back would revive it, and a concurrent rotation
+    // could restore a secret that was already replaced. The caller gets an error and
+    // rotates again, which revokes again; a token minted while this ran is caught by the
+    // secret recheck in generateTokens.
+    await this.oauthTokenService.revokeAllTokensForApp(app.clientId);
+
     this.logger.info('OAuth app secret regenerated', {
       app_id: app._id,
       org_id: orgId,
     });
 
+    notifyOwner(OAUTH_APP_SECRET_REGENERATED, orgId, userId, {
+      subjectId: appId,
+      name: app.name,
+    });
     return {
       ...this.toAppResponse(app),
       clientSecret,
@@ -1069,6 +1083,10 @@ export class OAuthAppService {
       org_id: orgId,
     });
 
+    notifyOwner(OAUTH_APP_SUSPENDED, orgId, app.createdBy, {
+      subjectId: appId,
+      name: app.name,
+    });
     return this.toAppResponse(updated);
   }
 

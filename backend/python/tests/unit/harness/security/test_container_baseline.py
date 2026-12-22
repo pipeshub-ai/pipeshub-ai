@@ -821,6 +821,20 @@ _DROPPED_CHILD = ["setpriv", "--reuid=999", "--regid=999", "--clear-groups", "--
                   "sh", "-c", "trap 'exit 0' TERM; sleep 600 & wait"]
 
 
+def _trap_is_set(top: str) -> bool:
+    """The ``sleep 600`` process itself is up, so the shell ran ``trap`` first. The init's and the shell's own command
+    lines hold the text too, so a substring match is true from the first ``docker top`` and the stop races the trap."""
+    return any(line.split(None, 1)[1:] == ["sleep 600"] for line in top.splitlines())
+
+
+def test_the_stop_probe_waits_for_the_trap() -> None:
+    init = "PID COMMAND\n1 /sbin/docker-init -- setpriv --reuid=999 -- sh -c trap 'exit 0' TERM; sleep 600 & wait\n"
+    shell = init + "7 sh -c trap 'exit 0' TERM; sleep 600 & wait\n"
+    assert not _trap_is_set(init)
+    assert not _trap_is_set(shell)
+    assert _trap_is_set(shell + "8 sleep 600\n")
+
+
 def _stop_exit(caps: set[str]) -> tuple[int, str]:
     name = f"pxh-stop-probe-{secrets.token_hex(4)}"
     run = ["docker", "run", "-d", "--name", name, "--label", "pipeshub.harness.owner=stop-probe", "--init",
@@ -833,7 +847,7 @@ def _stop_exit(caps: set[str]) -> tuple[int, str]:
         while time.monotonic() < deadline:
             top = subprocess.run(["docker", "top", name, "-eo", "pid,args"], capture_output=True, text=True,
                                  check=False).stdout
-            if "sleep 600" in top:
+            if _trap_is_set(top):
                 break
             time.sleep(0.2)
         subprocess.run(["docker", "stop", "-t", "20", name], check=True, capture_output=True, timeout=60)

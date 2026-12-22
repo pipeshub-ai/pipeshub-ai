@@ -195,7 +195,7 @@ async def test_a_tie_past_the_margin_is_read_until_it_ends_so_any_subset_gives_o
 
 @pytest.mark.asyncio
 async def test_a_tie_larger_than_the_cap_stops_at_the_cap() -> None:
-    from app.services.vector_db.qdrant.utils import MAX_TIE_READ
+    from app.services.vector_db.fusion import MAX_TIE_READ
 
     svc = _service()
     leg = _TiedLeg([f"p{i:05d}" for i in range(MAX_TIE_READ * 2)])

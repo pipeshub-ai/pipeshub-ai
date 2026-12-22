@@ -27,6 +27,7 @@ from harness_core.contracts.generated.events.context_cleared import ContextClear
 from harness_core.contracts.generated.events.context_compacted import (
     ContextCompactedData,
 )
+from harness_core.contracts.generated.events.context_noted import ContextNotedData
 from harness_core.contracts.generated.events.input_consumed import InputConsumedData
 from harness_core.contracts.generated.events.input_queued import (
     InputAttachment,
@@ -85,8 +86,10 @@ if TYPE_CHECKING:
 #    it; one that replaces the history drops everything before it (P1b T3).
 # 8: an invocation that spawned a child run (`child.spawned.invocationId`) waits on it; the batch
 #    suspends on `join` until `child.completed` brings the result (P6.1).
+# 9: a resolved note (`context.noted`) is a session entry rendered from its references on every compile; a run
+#    pinned below 9 is never given one (its host's resolved notes ride in the tail), so an older worker folds it.
 # A worker older than a run's pinned foldVersion releases the claim instead of misreading it.
-FOLD_VERSION = 8
+FOLD_VERSION = 9
 SUPPORTED_SCHEMA_VERSION = 1
 
 NextAction = Literal[
@@ -356,11 +359,19 @@ class QueuedInput(BaseModel):
         return bool(self.attachments or self.record_ids)
 
 
+class NoteRecord(BaseModel):
+    """A journaled ``context.noted``: what the renderer asks the host's resolver for."""
+
+    key: str
+    refs: list[str]
+    hash: str
+
+
 class SessionEntry(BaseModel):
     seq: int
     run_id: str | None
-    # "imported": a legacy history, ``text_ref`` its transcript (``session.imported``).
-    role: Literal["user", "assistant", "imported"]
+    # "imported": a legacy history, ``text_ref`` its transcript (``session.imported``). "note": a resolved note.
+    role: Literal["user", "assistant", "imported", "note"]
     text_ref: ContentRef | None = None
     injected: bool = False
     # A steering input: its `messageSeq`, placed where a boundary consumed it.
@@ -369,6 +380,7 @@ class SessionEntry(BaseModel):
     content_ref: ContentRef | None = None
     response: ResponseRecord | None = None
     results: dict[str, ResultRecord] = Field(default_factory=dict[str, ResultRecord])
+    note: NoteRecord | None = None
 
 
 class TaskRecord(BaseModel):
@@ -809,6 +821,15 @@ def _apply_session(
                 )
             )
             state.reduced_at_seq = event.seq
+        case ContextNotedData(key=key, refs=refs, hash=digest):
+            state.entries.append(
+                SessionEntry(
+                    seq=event.seq,
+                    run_id=event.run_id,
+                    role="note",
+                    note=NoteRecord(key=key, refs=[r.root for r in refs], hash=digest),
+                )
+            )
         case ContextClearedData(range=seq_range):
             state.cleared.append(seq_range)
             state.reduced_at_seq = event.seq
@@ -1020,6 +1041,7 @@ __all__ = [
     "ResponseRecord",
     "ResultRecord",
     "RunState",
+    "NoteRecord",
     "SessionEntry",
     "SessionState",
     "Suspension",

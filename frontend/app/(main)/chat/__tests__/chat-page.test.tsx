@@ -2,7 +2,7 @@ import React, { useEffect } from 'react';
 import { readFileSync } from 'node:fs';
 import { resolve } from 'node:path';
 import { describe, it, expect, vi, afterEach, beforeEach } from 'vitest';
-import { render, screen, fireEvent, cleanup, waitFor, act } from '@testing-library/react';
+import { render, screen, fireEvent, cleanup, waitFor, act, within } from '@testing-library/react';
 import { Theme } from '@radix-ui/themes';
 
 import '@/lib/__tests__/test-i18n';
@@ -182,6 +182,22 @@ vi.mock('@/chat/project-api', () => ({
 vi.mock('@/chat/hooks/use-project-scope-hydration', () => ({ useProjectScopeHydration: () => {} }));
 vi.mock('@/chat/hooks/use-hydrate-unread-conversations', () => ({ useHydrateUnreadConversations: () => {} }));
 
+// The setup chat has its own tests; here only where the page puts it.
+let setupChatVisible = false;
+vi.mock('../setup-chat/use-setup-chat', () => ({
+  useSetupChat: () => ({
+    visible: setupChatVisible,
+    current: 'model',
+    lines: [],
+    mailDone: false,
+    close: vi.fn(),
+    skip: vi.fn(),
+    refresh: vi.fn(),
+  }),
+}));
+vi.mock('../setup-chat/setup-conversation', () => ({ SetupConversation: () => <div>Setup conversation</div> }));
+vi.mock('../setup-chat/setup-step-card', () => ({ SetupStepCard: () => <div>Setup step card</div> }));
+
 const toastError = vi.fn();
 vi.mock('@/lib/store/toast-store', () => ({
   toast: {
@@ -320,6 +336,7 @@ beforeEach(() => {
   useServicesHealthStore.setState({ apiServerReachable: true });
   demoDataActive = false;
   demoDataStatus = null;
+  setupChatVisible = false;
   window.history.replaceState(null, '', '/chat/');
   fetchConversations.mockResolvedValue({ conversations: [], pagination: PAGINATION });
   fetchModelsForContext.mockResolvedValue(undefined);
@@ -360,6 +377,43 @@ describe('Chat page — new chat', () => {
     expect(screen.getByText('Hey, Asha Rao 👋')).toBeTruthy();
     expect(screen.getByText('What do you want to explore today?')).toBeTruthy();
     expect(screen.getByRole('textbox', { name: 'Message composer' })).toBeTruthy();
+  });
+
+  it('a workspace still being set up shows the setup chat in place of the greeting, its question above the composer', () => {
+    setupChatVisible = true;
+    renderPage();
+    expect(screen.getByText('Setup conversation')).toBeTruthy();
+    expect(screen.getByText('Setup step card')).toBeTruthy();
+    expect(screen.queryByText('What do you want to explore today?')).toBeNull();
+    expect(screen.getByRole('textbox', { name: 'Message composer' })).toBeTruthy();
+  });
+
+  it('a project chat keeps its own new-chat view, without the setup chat', () => {
+    setupChatVisible = true;
+    useFeatureFlagsStore.setState({ flags: { ENABLE_PROJECTS: true } } as never);
+    renderPage('projectId=p1');
+    expect(screen.queryByText('Setup conversation')).toBeNull();
+    expect(screen.queryByText('Setup step card')).toBeNull();
+  });
+
+  it('tells a member what they can ask on their first new chat only; an admin never gets that line', () => {
+    const member = (text: string) => text.startsWith('Ask about your team\'s docs, tickets and conversations.');
+    const base = { firstName: 'Sam', lastName: null, fullName: 'Sam', email: 'sam@acme.test', avatarUrl: null, hasLoggedIn: true };
+    window.localStorage.removeItem('pipeshub:member-welcome:seen:member-1');
+    useUserStore.setState({ profile: { ...base, userId: 'member-1', isAdmin: false } });
+    renderPage();
+    expect(screen.getByText(member)).toBeTruthy();
+    cleanup();
+
+    renderPage();
+    expect(screen.queryByText(member)).toBeNull();
+    cleanup();
+
+    window.localStorage.removeItem('pipeshub:member-welcome:seen:admin-1');
+    useUserStore.setState({ profile: { ...base, userId: 'admin-1', isAdmin: true } });
+    renderPage();
+    expect(screen.queryByText(member)).toBeNull();
+    expect(window.localStorage.getItem('pipeshub:member-welcome:seen:admin-1')).toBeNull();
   });
 
   it('falls back to the email name, then to a neutral greeting', () => {
@@ -1660,6 +1714,65 @@ describe('Chat page — agent chats', () => {
     // Ownership is known only once the conversation has loaded; the header is up before that.
     await waitFor(() => {
       expect(screen.getByLabelText('Agent header').getAttribute('data-read-only')).toBe('true');
+    });
+  });
+
+  describe('New chat from a read-only shared agent chat', () => {
+    const CHAT = 'agentId=agent-7&conversationId=conv-1';
+
+    async function openSharedChat() {
+      fetchAgentConversation.mockResolvedValue(conversationDetail({ isOwner: false, access: accessView('read') }));
+      window.history.replaceState(null, '', `/chat/?${CHAT}`);
+      renderPage(CHAT);
+      expect(await screen.findByText('You get 25 days a year.')).toBeTruthy();
+      await waitFor(() => expect(getAgent).toHaveBeenCalledWith('agent-7', { quiet: true }));
+      return screen.findByTestId('shared-read-only-note');
+    }
+
+    it('opens a plain new chat when the reader cannot open the agent, from the note and from ⌘N', async () => {
+      vi.spyOn(console, 'error').mockImplementation(() => {});
+      // The server answers 404 for an agent that is not the reader's to open.
+      getAgent.mockRejectedValue(httpFailure(404));
+      const note = await openSharedChat();
+      await waitFor(() => expect(useChatStore.getState().agentContextDisplayName).toBeNull());
+
+      fireEvent.click(within(note).getByRole('button', { name: 'New chat' }));
+      expect(routerReplace).toHaveBeenLastCalledWith('/chat/');
+      expect(window.location.search).toBe('');
+
+      // The same page reached by the shortcut: the address still names the refused agent.
+      window.history.replaceState(null, '', `/chat/?${CHAT}`);
+      ctrl('n');
+      expect(routerReplace).toHaveBeenLastCalledWith('/chat/');
+    });
+
+    it('treats a 403 for the agent the same way', async () => {
+      vi.spyOn(console, 'error').mockImplementation(() => {});
+      getAgent.mockRejectedValue(httpFailure(403));
+      const note = await openSharedChat();
+      await waitFor(() => expect(useChatStore.getState().agentContextDisplayName).toBeNull());
+
+      fireEvent.click(within(note).getByRole('button', { name: 'New chat' }));
+      expect(routerReplace).toHaveBeenLastCalledWith('/chat/');
+    });
+
+    it("keeps the agent's new chat when the reader can open the agent", async () => {
+      getAgent.mockResolvedValue({ agent: { name: 'Support Bot', toolsets: [] }, toolFullNames: [] });
+      const note = await openSharedChat();
+      expect(await screen.findByText('Support Bot')).toBeTruthy();
+
+      fireEvent.click(within(note).getByRole('button', { name: 'New chat' }));
+      expect(routerReplace).toHaveBeenLastCalledWith('/chat/?agentId=agent-7');
+    });
+
+    it("keeps the agent's new chat when reading the agent failed for a server error", async () => {
+      vi.spyOn(console, 'error').mockImplementation(() => {});
+      getAgent.mockRejectedValue(httpFailure(500));
+      const note = await openSharedChat();
+      await waitFor(() => expect(useChatStore.getState().agentContextDisplayName).toBeNull());
+
+      fireEvent.click(within(note).getByRole('button', { name: 'New chat' }));
+      expect(routerReplace).toHaveBeenLastCalledWith('/chat/?agentId=agent-7');
     });
   });
 

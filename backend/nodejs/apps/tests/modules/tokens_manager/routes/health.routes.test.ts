@@ -17,6 +17,12 @@ import {
   clearServiceHealthChecks,
 } from '../../../../src/modules/agent-harness/ops/service-health-checks'
 import * as buildInfoUtils from '../../../../src/libs/utils/build-info.utils'
+import { setStorageReplicaProblemReader } from '../../../../src/modules/storage/utils/replicas'
+import { currentOrgContext, makeOrgContext, runWithOrgContext } from '../../../../src/libs/context/orgContext'
+import { updateChecker } from '../../../../src/libs/utils/update-check.utils'
+import * as updateHelper from '../../../../src/libs/utils/update-helper.utils'
+import { requireSessionAuth } from '../../../../src/libs/middlewares/require-session-auth.middleware'
+import { BadRequestError, ConflictError } from '../../../../src/libs/errors/http.errors'
 
 const NODE_BUILD = { version: '0.9.1', commitId: 'a'.repeat(40) }
 
@@ -253,6 +259,17 @@ describe('tokens_manager/routes/health.routes', () => {
           expect(body.warnings).to.equal(undefined)
         } finally {
           clock.restore()
+        }
+      })
+
+      it('reads the storage settings through the replica reader a boot hook sets', async () => {
+        process.env.PIPESHUB_APP_MAX_REPLICAS = '6'
+        setStorageReplicaProblemReader(async () => null)
+        try {
+          // the default reader would warn: no setting saved under /services/storage
+          expect((await run(null)).warnings).to.equal(undefined)
+        } finally {
+          setStorageReplicaProblemReader()
         }
       })
 
@@ -2193,10 +2210,149 @@ describe('tokens_manager/routes/health.routes', () => {
       expect(res.setHeader.calledWith('Cache-Control', 'no-store')).to.be.true
     })
 
+    it('reports a check\'s reason code beside its detail', () => {
+      addServiceHealthCheck({ name: 'optional', critical: false, view: () => ({ status: 'degraded', detail: 'waiting', reason: 'not_configured' }) })
+      addServiceHealthCheck({ name: 'quiet', critical: false, view: () => ({ status: 'ok' }) })
+      const res = { ...mockRes(), setHeader: sinon.stub() }
+      extraRoute().stack.at(-1).handle({}, res, sinon.stub())
+      expect(res.json.firstCall.args[0]).to.deep.equal({
+        services: { optional: 'unhealthy', quiet: 'healthy' },
+        details: { optional: 'waiting' },
+        reasons: { optional: 'not_configured' },
+      })
+    })
+
     it('answers an empty list when nothing was added', () => {
       const res = { ...mockRes(), setHeader: sinon.stub() }
       extraRoute().stack.at(-1).handle({}, res, sinon.stub())
       expect(res.json.firstCall.args[0]).to.deep.equal({ services: {} })
+    })
+  })
+
+  describe('GET /updates - the update notice for an admin', () => {
+    function updatesRoute() {
+      return router.stack.find(
+        (l: any) => l.route && l.route.path === '/updates' && l.route.methods.get,
+      ).route
+    }
+
+    it('authenticates, checks scope and the instance-admin guard before the handler', () => {
+      const stack = updatesRoute().stack
+      expect(stack).to.have.length(4)
+      expect(stack[2].handle).to.equal(platformAdminCheck)
+    })
+
+    it('answers the checker for the running version and the one-click state, never cached', async () => {
+      const answer = { enabled: true, current: NODE_BUILD.version, latest: null, updateAvailable: false, checkedAt: null, upgradeTag: null }
+      const oneClick = { available: true, requested: false, report: null }
+      const status = sinon.stub(updateChecker, 'status').resolves(answer)
+      sinon.stub(updateHelper, 'oneClickUpgrade').resolves(oneClick)
+      const res = { ...mockRes(), set: sinon.stub() }
+      await updatesRoute().stack.at(-1).handle({}, res, sinon.stub())
+      expect(status.calledOnceWithExactly(NODE_BUILD.version)).to.be.true
+      expect(res.set.calledWith('Cache-Control', 'no-store')).to.be.true
+      expect(res.json.firstCall.args[0]).to.deep.equal({ ...answer, oneClick })
+    })
+
+    it('offers no one-click upgrade when the check is off', async () => {
+      sinon.stub(updateChecker, 'status').resolves({ enabled: false, current: null, latest: null, updateAvailable: false, checkedAt: null, upgradeTag: null })
+      const helper = sinon.stub(updateHelper, 'oneClickUpgrade')
+      const res = { ...mockRes(), set: sinon.stub() }
+      await updatesRoute().stack.at(-1).handle({}, res, sinon.stub())
+      expect(helper.called).to.be.false
+      expect(res.json.firstCall.args[0].oneClick).to.deep.equal({ available: false, requested: false, report: null })
+    })
+
+    it('hands a failure to the error handler', async () => {
+      sinon.stub(updateChecker, 'status').rejects(new Error('boom'))
+      const next = sinon.stub()
+      await updatesRoute().stack.at(-1).handle({}, { ...mockRes(), set: sinon.stub() }, next)
+      expect(next.firstCall.args[0]).to.be.instanceOf(Error)
+    })
+  })
+
+  describe('POST /updates/upgrade - "Upgrade now" from the update notice', () => {
+    const offered = {
+      enabled: true,
+      current: '1.3.0',
+      latest: { version: '1.4.0', name: '1.4.0', url: 'https://github.com/pipeshub-ai/pipeshub-ai/releases/tag/v1.4.0', publishedAt: null },
+      updateAvailable: true,
+      checkedAt: null,
+      upgradeTag: '1.4.0',
+    }
+    const ready = { available: true, requested: false, report: null }
+
+    function upgradeRoute() {
+      return router.stack.find(
+        (l: any) => l.route && l.route.path === '/updates/upgrade' && l.route.methods.post,
+      ).route
+    }
+    async function call(body: unknown) {
+      const res = mockRes()
+      const next = sinon.stub()
+      await upgradeRoute().stack.at(-1).handle({ body }, res, next)
+      return { res, error: next.firstCall?.args[0] }
+    }
+
+    it('authenticates, refuses tokens, checks scope, the instance-admin guard and the body before the handler', () => {
+      const stack = upgradeRoute().stack
+      expect(stack).to.have.length(6)
+      expect(stack[1].handle).to.equal(requireSessionAuth)
+      expect(stack[3].handle).to.equal(platformAdminCheck)
+    })
+
+    it('leaves the offered release for the host helper', async () => {
+      sinon.stub(updateChecker, 'status').resolves(offered)
+      sinon.stub(updateHelper, 'oneClickUpgrade').resolves(ready)
+      const request = sinon.stub(updateHelper, 'requestUpgrade').resolves()
+      const { res, error } = await call({ version: '1.4.0' })
+      expect(error).to.equal(undefined)
+      expect(request.calledOnceWithExactly('1.4.0')).to.be.true
+      expect(res.status.calledWith(202)).to.be.true
+    })
+
+    it('refuses any other version, or none, and leaves nothing', async () => {
+      sinon.stub(updateChecker, 'status').resolves(offered)
+      sinon.stub(updateHelper, 'oneClickUpgrade').resolves(ready)
+      const request = sinon.stub(updateHelper, 'requestUpgrade').resolves()
+      for (const body of [{ version: '1.2.0' }, { version: '1.4.0-slim' }, {}, null, 'x']) {
+        expect((await call(body)).error).to.be.instanceOf(BadRequestError)
+      }
+      expect(request.called).to.be.false
+    })
+
+    it('refuses when no newer release is offered', async () => {
+      sinon.stub(updateChecker, 'status').resolves({ ...offered, updateAvailable: false })
+      const request = sinon.stub(updateHelper, 'requestUpgrade').resolves()
+      expect((await call({ version: '1.4.0' })).error).to.be.instanceOf(BadRequestError)
+      expect(request.called).to.be.false
+    })
+
+    it('refuses when the helper is not set up, or an upgrade is already under way', async () => {
+      sinon.stub(updateChecker, 'status').resolves(offered)
+      const helper = sinon.stub(updateHelper, 'oneClickUpgrade')
+      const request = sinon.stub(updateHelper, 'requestUpgrade').resolves()
+      for (const state of [
+        { ...ready, available: false },
+        { ...ready, requested: true },
+        { ...ready, report: { state: 'running' as const, version: '1.4.0', reason: '', updatedAt: '2026-12-20T00:00:00.000Z' } },
+      ]) {
+        helper.resolves(state)
+        expect((await call({ version: '1.4.0' })).error).to.be.instanceOf(ConflictError)
+      }
+      expect(request.called).to.be.false
+    })
+
+    it('answers 409 when another request lands first, and passes other write failures on', async () => {
+      sinon.stub(updateChecker, 'status').resolves(offered)
+      sinon.stub(updateHelper, 'oneClickUpgrade').resolves(ready)
+      const request = sinon.stub(updateHelper, 'requestUpgrade')
+      request.rejects(Object.assign(new Error('exists'), { code: 'EEXIST' }))
+      expect((await call({ version: '1.4.0' })).error).to.be.instanceOf(ConflictError)
+      request.rejects(Object.assign(new Error('read-only'), { code: 'EROFS' }))
+      const { error } = await call({ version: '1.4.0' })
+      expect(error).to.not.be.instanceOf(ConflictError)
+      expect((error as NodeJS.ErrnoException).code).to.equal('EROFS')
     })
   })
 
@@ -2367,6 +2523,148 @@ describe('tokens_manager/routes/health.routes', () => {
         expect(res.locals.healthDetail).to.equal(false)
       })
     }
+
+    describe('who the storage warning may speak to', () => {
+      const admin = (userId = 'u1', orgId = 'o1') =>
+        sinon.stub().callsFake((req: any, _res: any, next: any) => {
+          req.user = { userId, orgId }
+          next()
+        })
+      const resolve = async (
+        headers: Record<string, string>,
+        { isAdmin = true, platform = false, env = { PIPESHUB_HARDENED: 'true' } as NodeJS.ProcessEnv, orgId = 'o1' } = {},
+      ) => {
+        const platformAdmin = (_req: any, _res: any, next: any) =>
+          next(platform ? undefined : new Error('Admin org access required'))
+        const audience = healthAudience({ authenticate: admin('u1', orgId) } as any, async () => isAdmin, env, platformAdmin as any)
+        const req: any = { headers }
+        const res: any = { locals: {} }
+        await new Promise<void>((done) => { void audience(req, res, () => done()) })
+        return res.locals
+      }
+
+      it('an instance admin hears about the whole install', async () => {
+        const locals = await resolve({ authorization: 'Bearer a' }, { platform: true })
+        expect(locals.healthDetail).to.equal(true)
+        expect(locals.healthStorageAudience).to.deep.equal({ scope: 'install' })
+      })
+
+      it('any other org admin hears about their own org only', async () => {
+        const locals = await resolve({ authorization: 'Bearer a' }, { orgId: 'org-7' })
+        expect(locals.healthDetail).to.equal(true)
+        expect(locals.healthStorageAudience).to.deep.equal({ scope: 'org', orgId: 'org-7' })
+      })
+
+      it('a caller with no token, or a member, hears about no org (hardened)', async () => {
+        for (const [headers, isAdmin] of [[{}, true], [{ authorization: 'Bearer m' }, false]] as const) {
+          const locals = await resolve({ ...headers }, { isAdmin, platform: true })
+          expect(locals.healthDetail).to.equal(false)
+          expect(locals.healthStorageAudience).to.deep.equal({ scope: 'anonymous' })
+        }
+      })
+
+      it('on the compatibility profile an anonymous caller gets the full report but hears about no org', async () => {
+        const locals = await resolve({}, { env: {}, platform: true })
+        expect(locals.healthDetail).to.equal(true)
+        expect(locals.healthStorageAudience).to.deep.equal({ scope: 'anonymous' })
+      })
+
+      it('on the compatibility profile an anonymous request costs no authentication and no database read', async () => {
+        for (const env of [{}, { PIPESHUB_HARDENED: 'true' }] as NodeJS.ProcessEnv[]) {
+          const authenticate = sinon.stub().callsFake((_req: any, _res: any, next: any) => next())
+          const isAdmin = sinon.stub().resolves(true)
+          const platformAdmin = sinon.stub().callsFake((_req: any, _res: any, next: any) => next())
+          const audience = healthAudience({ authenticate } as any, isAdmin, env, platformAdmin as any)
+          await new Promise<void>((done) => { void audience({ headers: {} } as any, { locals: {} } as any, () => done()) })
+          expect(authenticate.called, JSON.stringify(env)).to.equal(false)
+          expect(isAdmin.called).to.equal(false)
+          expect(platformAdmin.called).to.equal(false)
+        }
+      })
+
+      it('on the compatibility profile an admin token still says who is asking', async () => {
+        expect((await resolve({ authorization: 'Bearer a' }, { env: {}, platform: true })).healthStorageAudience).to.deep.equal({ scope: 'install' })
+        expect((await resolve({ authorization: 'Bearer a' }, { env: {}, orgId: 'o9' })).healthStorageAudience).to.deep.equal({ scope: 'org', orgId: 'o9' })
+        // a member's token on that profile: the report as before, no org
+        const member = await resolve({ authorization: 'Bearer m' }, { env: {}, isAdmin: false })
+        expect(member.healthDetail).to.equal(true)
+        expect(member.healthStorageAudience).to.deep.equal({ scope: 'anonymous' })
+      })
+
+      it('looks up the admin inside the token\'s org, as the database requires, though the middleware\'s binding has ended', async () => {
+        // The real middleware binds the org only around its own `next`; an await after it resumes outside.
+        const authenticate = (req: any, _res: any, next: any) => {
+          req.user = { userId: 'u1', orgId: 'org-7' }
+          runWithOrgContext(makeOrgContext({ orgId: 'org-7', userId: 'u1', kind: 'user', source: 'jwt' }), next)
+        }
+        const orgsSeen: unknown[] = []
+        const isAdmin = async () => {
+          orgsSeen.push(currentOrgContext().orgId)
+          return true
+        }
+        const platformAdmin = (_req: any, _res: any, next: any) => {
+          orgsSeen.push(currentOrgContext().orgId)
+          next(new Error('Admin org access required'))
+        }
+        const audience = healthAudience({ authenticate } as any, isAdmin, { PIPESHUB_HARDENED: 'true' }, platformAdmin as any)
+        const res: any = { locals: {} }
+        await new Promise<void>((done) => { void audience({ headers: { authorization: 'Bearer a' } } as any, res, () => done()) })
+        expect(orgsSeen).to.deep.equal(['org-7', 'org-7'])
+        expect(res.locals.healthDetail).to.equal(true)
+        expect(res.locals.healthStorageAudience).to.deep.equal({ scope: 'org', orgId: 'org-7' })
+      })
+
+      describe('the report', () => {
+        const seen: unknown[] = []
+        beforeEach(() => {
+          seen.length = 0
+          setStorageReplicaProblemReader(async (_kv, _env, audience) => {
+            seen.push(audience)
+            return 'a warning'
+          })
+        })
+        afterEach(() => {
+          setStorageReplicaProblemReader()
+        })
+
+        const report = async (locals: Record<string, unknown>) => {
+          const res = mockRes()
+          res.locals = locals
+          await findHandler('/', 'get')({}, res, sinon.stub())
+          return res.json.firstCall.args[0]
+        }
+
+        it('asks the reader for the caller\'s audience, and only when the full report is returned', async () => {
+          const org = { scope: 'org', orgId: 'o1' }
+          expect((await report({ healthDetail: true, healthStorageAudience: org })).warnings).to.deep.equal(['a warning'])
+          expect(seen).to.deep.equal([org])
+        })
+
+        it('does not read the storage settings for a probe or any caller who gets the public report', async () => {
+          const body = await report({ healthDetail: false, healthStorageAudience: { scope: 'install' } })
+          expect(body.warnings).to.equal(undefined)
+          expect(seen).to.deep.equal([])
+        })
+
+        it('treats a response with no audience as anonymous', async () => {
+          await report({ healthDetail: true })
+          expect(seen).to.deep.equal([{ scope: 'anonymous' }])
+        })
+
+        it('still answers when a replacement reader throws before it returns a promise', async () => {
+          setStorageReplicaProblemReader(() => {
+            throw new Error('the reader failed')
+          })
+          const res = mockRes()
+          res.locals = { healthDetail: true, healthStorageAudience: { scope: 'install' } }
+          const next = sinon.stub()
+          await findHandler('/', 'get')({}, res, next)
+          expect(next.called).to.equal(false)
+          expect(res.status.calledWith(200)).to.equal(true)
+          expect(res.json.calledOnce).to.equal(true)
+        })
+      })
+    })
 
     it('R51-COMPAT: on the compatibility profile every caller gets the full report, as before ADR-WEB-01 D8', async () => {
       const authenticate = (_req: any, _res: any, next: any) => next(new Error('must not be asked'))

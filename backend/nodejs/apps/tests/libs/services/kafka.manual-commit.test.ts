@@ -165,6 +165,17 @@ describe('Kafka consumer: opt-in manual commit', () => {
       expect(logger.error.calledOnce).to.be.true;
       expect(kafkaConsumer.commitOffsets.called).to.be.false;
     });
+
+    it('handles one partition at a time unless partitionsConsumedConcurrently is set', async () => {
+      await consumeWith(sinon.stub().resolves());
+      expect(kafkaConsumer.run.firstCall.args[0]).to.not.have.property('partitionsConsumedConcurrently');
+
+      kafkaConsumer.run.resetHistory();
+      const consumer = new TestKafkaConsumer({ ...config, partitionsConsumedConcurrently: 6 }, logger as never);
+      (consumer as unknown as { consumer: typeof kafkaConsumer }).consumer = kafkaConsumer;
+      await consumer.consume(sinon.stub().resolves());
+      expect(kafkaConsumer.run.firstCall.args[0].partitionsConsumedConcurrently).to.equal(6);
+    });
   });
 
   describe('who opts in', () => {
