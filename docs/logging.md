@@ -351,6 +351,11 @@ the auth middleware bound.
 - Node: a 401 for a credential the request submitted (a sign-in code, a password, a CAPTCHA, an identity-provider token) that
   is wrong, expired or already used is a `WrongCredentialError`, logged `error_class=bad_request`; the request's own session or
   token refused stays `auth_expired`. `status=401 error_class=bad_request` on `http.request.end` selects credential guessing.
+- Node: a 401 `auth_expired` for a request that sent neither `Authorization`, `x-session-token` nor the SAML sign-in
+  handoff cookie (an anonymous caller, such as the probe an MCP client sends before it starts OAuth) writes its
+  `http.request.error` at INFO, with the same class. A token, session or handoff cookie that was sent and refused stays
+  WARNING, and so does a refusal an audit event names (a sign-in step sent without its session, a scoped link with no
+  token).
 - `connector.route.failed` (`log_failure`, no text), `op=rollback`: a connector create (`connectors/api/router.py`) that fails
   after its instance write takes back its config and then the instance (an OAuth app it created or updated is left as it is).
   `step` is the one it could not undo, `config` or `instance` (also when the instance's own org edge was not written), with
@@ -787,7 +792,7 @@ are not written: the handler above logs it once. An answer that does not fit the
 | `search.failed` | `log_failure` policy | the search's catch-all (a refused query embedding lands here) |
 | `parse.drain_answered` | WARNING for a parse cut at the deadline, INFO for one refused because the service was already stopping | the parsing service answered `/api/v1/parse` with the marked 503 (`X-Parsing-Draining: 1`, code `PARSE_DRAINING`) because it is stopping; `outcome` (`drained`, `refused_while_stopping`), `answer_seconds` (`PARSING_DRAIN_ANSWER_SECONDS`, on a cut parse). The indexing service sends the file again once and spends no attempt for it |
 | `parse.failed` | `log_failure` policy | `provider`, `parse_ms`; the parsing service's catch-all. An error VLM OCR already logged (no page read) keeps this line at its level, without a second stack |
-| `parse.refused_memory` | WARNING for `full` (at most one per 30 s), ERROR for `never_fits` (at most one per 10 min; throttled apart from the warning, so a warning never hides the terminal error) | `reason` (`full`, `never_fits`, or `make_way` for a request that gives way to one that has waited longer), `footprint_bytes` or `limit_bytes`, `min_limit_bytes`; the parsing service's memory guard refused a parse (429 or terminal 422). No file name, content or org id |
+| `parse.refused_memory` | WARNING for `full` (at most one per 30 s), ERROR for `never_fits` (at most one per 10 min; throttled apart from the warning, so a warning never hides the terminal error) | `reason` (`full`, `never_fits`, `host_short` when only the host's memory shortfall keeps a quiet pod from holding it, or `make_way` for a request that gives way to one that has waited longer), `footprint_bytes` or `limit_bytes`, `min_limit_bytes`; the parsing service's memory guard refused a parse (429 or terminal 422). No file name, content or org id |
 | `parse.would_refuse_memory` | WARNING, at most one per 30 s | `reason`, `footprint_bytes`; the guard in `observe` mode would have refused |
 | `parse.memory_persistently_full` | ERROR, once per 10 min | `limit_bytes`, `used_bytes`, `price_bytes`; nothing runs and a measured price has been refused for 5 minutes on a pod that a fresh one of this size would hold: the file is admitted and `/health` carries `persistently_full` |
 | `parse.memory_reclaim_slow` | WARNING, at most one per 30 s | `seconds`; the guard's reclaim of idle workers did not finish in time under the admission lock: the decision went on as if nothing was given back, so a pod that runs nothing answers 429 (no admission alone, no declined fallback) until a reclaim finishes (the slow reclaim is not cancelled; the next decision waits for that same one, since a new one would find the stopped worker's handle gone and return at once) |
@@ -866,7 +871,7 @@ which every Postgres graph provider runs through) write one record per call that
 
 | Event | Level | Fields |
 | --- | --- | --- |
-| `db.query.failed` | `level_for(error_class)`: WARNING, except `internal` and `misconfigured` (ERROR), and DEBUG for a code the caller declared expected with `db_query_log.expecting` (claiming an existing stage state: unique-constraint violation) | `backend` (`arango`, `neo4j`, `postgres`), `op` (the client method, or `fetch`/`execute`/... and `begin`, `prologue`, `check_alive`, `commit`, `copy`, `rollback_to` on Postgres), `site` (Postgres `/* pipeshub:<site> */` tag), `caller`, `code` (ArangoDB errorNum, Neo4j code, SQLSTATE), `status` (ArangoDB HTTP status), `error_class`, `error_type`, `duration_ms`, `outcome`; Neo4j memory limit adds `bulk`, `size`; Postgres adds `db_request_id` |
+| `db.query.failed` | `level_for(error_class)`: WARNING, except `internal` and `misconfigured` (ERROR), and DEBUG for a code the caller declared expected with `db_query_log.expecting` (claiming an existing stage state: unique-constraint violation; Neo4j's wait for the replacement indexes at start, `_await_indexes_online`: a failed procedure call, an index still populating) | `backend` (`arango`, `neo4j`, `postgres`), `op` (the client method, or `fetch`/`execute`/... and `begin`, `prologue`, `check_alive`, `commit`, `copy`, `rollback_to` on Postgres), `site` (Postgres `/* pipeshub:<site> */` tag), `caller`, `code` (ArangoDB errorNum, Neo4j code, SQLSTATE), `status` (ArangoDB HTTP status), `error_class`, `error_type`, `duration_ms`, `outcome`; Neo4j memory limit adds `bulk`, `size`; Postgres adds `db_request_id` |
 | `db.query.slow` | WARNING | `backend`, `op`, `site`, `caller`, `duration_ms`, `threshold_ms`; Postgres `db_request_id` |
 | `db.query.retry` | WARNING | `backend=neo4j`, `op`, `reason=connection_lost`, `error_type` |
 | `db.connect.failed`, `db.disconnect.failed`, `db.schema.failed`, `db.edge.failed` | `log_failure` | `backend`, `op` (schema or edge) |
@@ -896,7 +901,9 @@ which every Postgres graph provider runs through) write one record per call that
   split cannot decide writes `kh.browse.shadow_skipped` (INFO, `reason=split_undecided`).
 
 - **One record per call, outside the client's own retries.** A write conflict the ArangoDB or Neo4j client retries and wins
-  writes nothing; one it gives up on writes one record. Retries above the client (`KernelDB.run`, the KB push, a provider
+  writes nothing; one it gives up on writes one record. A Neo4j leader election (`NotALeader`,
+  `ForbiddenOnReadOnlyDatabase`: the member refused the statement before running it) is `unavailable`, like a lost
+  connection. Retries above the client (`KernelDB.run`, the KB push, a provider
   transaction its owner re-runs) write one record per lost attempt. `duration_ms` is the whole client call, including the
   client's own back-off and every cursor page; a Postgres record is one statement.
 - **An operation record that uses its class's level.** Unlike `mcp.connect.end` and `llm_call.end`, which stay below ERROR and
@@ -1267,7 +1274,7 @@ run. Each says why it failed on the request's lines:
   A saved change whose reload event the broker refused is the ERROR `broker.event.publish_failed`, marks the access line
   `unavailable`, and ends the stream with `AI_MODE_PUBLISH_FAILED`.
 - **The OAuth provider** (`/oauth2/token`, `/device_authorization`, `/revoke`, `/introspect`, `/register`, the `/authorize`
-  redirect, and the OIDC bearer check) answers in RFC 6749 shape (`modules/oauth_provider/utils/oauth-failure.ts`). A refusal (an OAuth
+  redirect, the OIDC bearer check, and `/userinfo`) answers in RFC 6749 shape (`modules/oauth_provider/utils/oauth-failure.ts`). A refusal (an OAuth
   error, or a deliberate `BadRequestError`, `NotFoundError`, `UnauthorizedError` or `ForbiddenError`) keeps its 4xx and its
   RFC code: a dead, rotated or unknown refresh token is `invalid_grant`. It writes one DEBUG `oauth.request.refused` with
   `code` (a request its schema refuses adds `errors`, each issue's `field` and `code`, never a value), and a wrong
@@ -1275,7 +1282,7 @@ run. Each says why it failed on the request's lines:
   temporarily_unavailable` with Retry-After and the limiter's `Rate limit exceeded` line. Anything else is ours, whatever its status (a
   stored secret that no longer decrypts, a lock timeout's 409, a driver error): one `oauth.request.failed` at
   `levelFor(classifyRequestError(error, 500))` with the error, the access line marked with that class, and the answer
-  `500 server_error` (`/revoke`, `/introspect` and the bearer check: `503 temporarily_unavailable`, so the client keeps
+  `500 server_error` (`/revoke`, `/introspect`, the bearer check and `/userinfo`'s account read: `503 temporarily_unavailable`, so the client keeps
   the token and retries; a `ServiceUnavailableError`, such as an identity being restored, also `503`, with its own sentence; `/authorize`: a
   `server_error` redirect) with a fixed description.
   `server_error` is never a refusal's code. A change that succeeds (an OAuth app, a personal access token, a code or token
@@ -1624,11 +1631,15 @@ with `TS_MODULE=backend/nodejs/apps/node_modules/typescript python3 -m unittest 
   `mcp_server_id`, `toolset_id`, `job`, `template_id`, `workload`, `target_user_id`, `source_user_id`, `duration_ms`, `status`, `error_class`,
   `error_type`, `outcome`, `method`, `route`, `client_ip`, `reason`, `topic`, `message_id`, `event_type`, `disposition`. Node
   audit lines also have `actor`, `target`, `group_id` and `auth_method`. Python also has `ctx_kind`, `ctx_source`, `target_org_id` (the org a cross-org job acted on, outside its bound context), `error_message`
-  and `cause_type`, plus `upstream` (on `service.health_check_failed` and `service.call_failed`) and `operation` (on `service.call_failed`); Node's `error` is an object (`error.message`). Node also has `smtp_code` and `email_template_type` (on `mail.send.end`), `upstream` and `network_code` (on
+  and `cause_type`, plus `upstream` (on `service.health_check_failed` and `service.call_failed`) and `operation` (on `service.call_failed`); Node's `error` is an object (`error.message`). Node also has `caused_by_request_id` (see below), `smtp_code` and `email_template_type` (on `mail.send.end`), `upstream` and `network_code` (on
   `upstream.call.end`), and `code`, `events`, `bytes`, `ttfb_ms` and `frame` (on `chat_stream.*`). A Node name that is not a
   typed field (`target_user_id` and `admitted` on the connector explain line; `files`, `succeeded` and `failed` on
   `kb.upload.batch.end`) is kept in the JSON `metadata`, not the ` | k=v`
   suffix; `outcome` is a field only as `success`, `failure`, `partial` or `skipped`.
+- **`caused_by_request_id`** (Node only) is the id of the request that scheduled the work, such as a crawl a person set up. The
+  scheduled run keeps its own root in `request_id`, so its lines stay one chain. Searching for this field finds the runs one request
+  caused, with limits: agent schedule firings do not keep the request that created the schedule, and crawl jobs stored before this
+  field existed have no `requestId`, so their runs carry no `caused_by_request_id`.
 - **Fields are scalars**: ids, sizes, counts, enums. Never pass a config, a request, a response or a document as a field.
 - **Log an error once**, at the layer that handles it, with `error_class.log_failure` (see "Failures"). Lower layers raise
   (`raise … from e`), they do not log and re-raise.

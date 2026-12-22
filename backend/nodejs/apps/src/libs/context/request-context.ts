@@ -1,6 +1,6 @@
 import { AsyncLocalStorage } from 'async_hooks';
 import { randomUUID } from 'crypto';
-import type { CallerClient } from '../platform-events/events';
+import type { CallerClient, ClientChannel } from '../platform-events/events';
 import {
   applyOutboundContextCarriers,
   hasOutboundContextCarriers,
@@ -24,6 +24,8 @@ export interface RequestContextStore {
    * services, so the role lookup they make with the same bearer can show it came from /mcp.
    */
   mcpRelay?: string;
+  /** The channel of the edge request that started the chain, passed on by another service; for logs only. */
+  originChannel?: ClientChannel;
   /** Set with `orgId`, from the same verified token, and shown the same way. */
   userId?: string;
   /**
@@ -68,6 +70,11 @@ export const LOG_CONTEXT_KEYS = [
   'tool_call_id',
   'mcp_server_id',
   'toolset_id',
+  // A /mcp request: the client's Mcp-Session-Id (a stateless server keeps none of its own) and JSON-RPC id.
+  'mcp_session',
+  'jsonrpc_id',
+  // the request that set up this scheduled or deferred work, which runs under its own sys- root
+  'caused_by_request_id',
 ] as const;
 
 export type LogContextFields = Partial<
@@ -79,6 +86,26 @@ const LOG_CONTEXT_KEY_SET: ReadonlySet<string> = new Set(LOG_CONTEXT_KEYS);
 export const HEADER_REQUEST_ID = 'x-request-id';
 export const ENVELOPE_REQUEST_ID = 'requestId';
 export const ENVELOPE_ORG_ID = 'orgId';
+/** The kind of client that started the chain, passed on to every service (see `currentChannel`). */
+// Not `x-pipeshub-channel`, which usage classification reads: a passed-on channel is for logs only.
+export const HEADER_CHANNEL = 'x-pipeshub-origin-channel';
+export const ENVELOPE_CHANNEL = 'channel';
+/** The channels a service may pass on (the client channels). */
+const CHANNELS: ReadonlySet<string> = new Set<ClientChannel>([
+  'web',
+  'sdk',
+  'mcp',
+  'api',
+  'slack',
+  'cli',
+]);
+
+/** A passed-on channel, or undefined for anything else (`system` included). */
+export function knownChannel(value: unknown): ClientChannel | undefined {
+  return typeof value === 'string' && CHANNELS.has(value)
+    ? (value as ClientChannel)
+    : undefined;
+}
 export const NO_CONTEXT = '-';
 
 // `web-<nanoid:21>`; a legacy `<objectId:24>-<nanoid:21>` fits too
@@ -212,13 +239,50 @@ export function getOrgId(): string | undefined {
 /**
  * The `sys-` prefix marks it as machine-originated work.
  */
-export function newSystemRoot(): string {
-  return `sys-${randomUUID().replace(/-/g, '')}`;
+export function newSystemRoot(name?: string): string {
+  return `sys-${name ? `${name}-` : ''}${randomUUID().replace(/-/g, '')}`;
+}
+
+/**
+ * A socket.io `socket.use` middleware: each packet the browser sends runs under its own `web-` root, so the
+ * work it starts is one chain and never shares the id of the packet before it.
+ */
+export function webPacketContext(
+  _packet: unknown,
+  next: (err?: Error) => void,
+): void {
+  runWithRequestContext(
+    {
+      rootId: `web-${randomUUID().replace(/-/g, '')}`,
+      client: { channel: 'web' },
+    },
+    () => next(),
+  );
+}
+
+/**
+ * `headers` with the current root id as `x-request-id` (unless one is there): for work stored now and
+ * delivered later (an outbox row), so the delivery is still part of the chain that caused it.
+ */
+export function withRequestIdHeader(
+  headers?: Record<string, string>,
+): Record<string, string> | undefined {
+  const rootId = storage.getStore()?.rootId;
+  return rootId && headers?.[HEADER_REQUEST_ID] === undefined
+    ? { ...headers, [HEADER_REQUEST_ID]: rootId }
+    : headers;
 }
 
 /** Fallback root id when an inbound request carries none (mirrors Python `new_anon_root`). */
 export function newAnonRoot(): string {
   return `anon-${randomUUID().replace(/-/g, '')}`;
+}
+
+/** The client channel that started the work in flight, for logs: passed on, else this request's own. Machine work has
+ * none: its `sys-` id says so. */
+export function currentChannel(): ClientChannel | undefined {
+  const ctx = storage.getStore();
+  return ctx?.originChannel ?? ctx?.client?.channel;
 }
 
 /** The id stamped into log lines: the root id, the same in every service. */
@@ -236,15 +300,22 @@ export function injectRequestHeaders(
   headers: Record<string, string> = {},
 ): Record<string, string> {
   const ctx = storage.getStore();
+  // With a context, its id and channel replace whatever the caller sent (a proxied request carries the caller's own).
   const out = ctx
     ? Object.fromEntries(
         Object.entries(headers).filter(
-          ([name]) => name.toLowerCase() !== HEADER_REQUEST_ID,
+          ([name]) =>
+            name.toLowerCase() !== HEADER_REQUEST_ID &&
+            name.toLowerCase() !== HEADER_CHANNEL,
         ),
       )
     : { ...headers };
   if (ctx) {
     out[HEADER_REQUEST_ID] = ctx.rootId;
+  }
+  const channel = currentChannel();
+  if (channel) {
+    out[HEADER_CHANNEL] = channel;
   }
   if (ctx?.mcpRelay && !hasHeader(out, HEADER_MCP_RELAY)) {
     out[HEADER_MCP_RELAY] = ctx.mcpRelay;
@@ -269,8 +340,30 @@ export function injectEnvelope<T extends Record<string, unknown>>(
   if (ctx?.orgId && out[ENVELOPE_ORG_ID] === undefined) {
     out[ENVELOPE_ORG_ID] = ctx.orgId;
   }
+  const channel = currentChannel();
+  if (channel && out[ENVELOPE_CHANNEL] === undefined) {
+    out[ENVELOPE_CHANNEL] = channel;
+  }
   applyOutboundContextCarriers(out, 'message');
   return out as T;
+}
+
+/**
+ * A message sent as JSON text and unsigned, with `injectEnvelope`'s fields added inside the text (still text, so the wire
+ * format is unchanged): consumers read the request id from the body, not from broker headers. Anything else as it is.
+ */
+export function injectEnvelopeText(value: unknown): unknown {
+  if (typeof value !== 'string') return value;
+  let parsed: unknown;
+  try {
+    parsed = JSON.parse(value);
+  } catch {
+    return value;
+  }
+  if (parsed === null || typeof parsed !== 'object' || Array.isArray(parsed))
+    return value;
+  const stamped = injectEnvelope(parsed as Record<string, unknown>);
+  return stamped === parsed ? value : JSON.stringify(stamped);
 }
 
 /**
@@ -282,13 +375,34 @@ export function contextFromEnvelope(
   value: unknown,
   newRoot: () => string = newAnonRoot,
 ): RequestContextStore {
-  const env = (value ?? {}) as Record<string, unknown>;
+  const env = envelopeOf(value);
   const orgId = sanitizeRootId(envelopeString(env, ENVELOPE_ORG_ID));
+  const channel = knownChannel(envelopeString(env, ENVELOPE_CHANNEL));
   return {
     rootId:
       sanitizeRootId(envelopeString(env, ENVELOPE_REQUEST_ID)) ?? newRoot(),
     ...(orgId ? { orgId } : {}),
+    ...(channel ? { originChannel: channel } : {}),
   };
+}
+
+/** The envelope: the value itself, or the JSON object a text message holds (see `injectEnvelopeText`). Read only. */
+function envelopeOf(value: unknown): Record<string, unknown> {
+  if (typeof value === 'string') {
+    try {
+      const parsed: unknown = JSON.parse(value);
+      if (
+        parsed !== null &&
+        typeof parsed === 'object' &&
+        !Array.isArray(parsed)
+      )
+        return parsed as Record<string, unknown>;
+    } catch {
+      // not JSON: no envelope
+    }
+    return {};
+  }
+  return (value ?? {}) as Record<string, unknown>;
 }
 
 /** An envelope field is producer-supplied: anything but a string is ignored. */

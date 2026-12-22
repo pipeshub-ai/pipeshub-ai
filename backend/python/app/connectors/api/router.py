@@ -155,6 +155,7 @@ from app.connectors.core.registry.code_indexing_flags import (
 )
 from app.connectors.core.registry.code_repo_entries import (
     entries_awaiting_lookup,
+    entries_nested,
     entry_problems,
 )
 from app.connectors.core.registry.connector_builder import ConnectorScope
@@ -193,7 +194,9 @@ from app.connectors.services.connector_delete_request import request_connector_d
 from app.connectors.services.event_service import evict_cached_connector
 from app.connectors.services.kafka_service import KafkaService
 from app.connectors.services.reindex_events import build_reindex_event
+from app.connectors.services.removal_notice import removal_audience, tell_of_removal
 from app.connectors.services.storage_release import read_pending_storage_release
+from app.connectors.services.toggle_notice import tell_owner_of_toggle
 from app.connectors.services.vector_cleanup_events import (
     build_stored_document_cleanup_events,
 )
@@ -1921,7 +1924,8 @@ async def _validate_sync_filter_selections(
     # Exclude entries are checked whatever the metadata says: a connector the registry does not know cannot be the reason a
     # pattern git reads differently is stored (and stored values are never judged again).
     path_problems = (
-        exclude_path_problems(sync_values, stored_sync_values) + entry_problems(sync_values, stored_sync_values)
+        exclude_path_problems(sync_values, stored_sync_values)
+        + entry_problems(sync_values, stored_sync_values, nested=entries_nested(connector_type))
         if new_folder_rules and isinstance(sync_values, dict) else []
     )
     metadata = await connector_registry.get_connector_metadata(connector_type)
@@ -6025,7 +6029,9 @@ async def create_connector_instance(
         # Filters can arrive with the new connector too: the same Exclude Paths admission as on every save (a new connector
         # has no stored value, so every entry is judged).
         if isinstance(config, dict):
-            create_problems = exclude_path_problems(_saved_sync_values(config), {}) + entry_problems(_saved_sync_values(config), {})
+            create_problems = exclude_path_problems(_saved_sync_values(config), {}) + entry_problems(
+                _saved_sync_values(config), {}, nested=entries_nested(connector_type),
+            )
             if create_problems:
                 raise HTTPException(status_code=HttpStatusCode.BAD_REQUEST.value, detail=create_problems[0])
             if entries_awaiting_lookup(_saved_sync_values(config)):
@@ -10145,6 +10151,11 @@ async def toggle_connector_instance(
             if not target_status:
                 await evict_cached_connector(container, connector_id, logger)
 
+        await tell_owner_of_toggle(
+            container, instance, actor_id=user_id, org_id=bound_org_id(),
+            toggle_type=toggle_type, enabled=target_status,
+        )
+
         return {
             "success": True,
             "enabled": target_status,
@@ -10267,6 +10278,7 @@ async def delete_connector_instance(
 
         # 5-7. Mark it DELETING, stop its sync and publish the deletion event (consumed by the sync consumer). The
         # check in step 4 read an earlier status; the mark is conditional, so of concurrent requests one starts it.
+        audience = await removal_audience(graph_provider, instance, connector_id, actor_id=user_id)
         if not await request_connector_delete(
             graph_provider, container.messaging_producer, org_id, connector_id, instance, actor=user_id, logger=logger,
         ):
@@ -10283,6 +10295,8 @@ async def delete_connector_instance(
             connector_id=connector_id,
             request_id=current_request_id(),
         )
+
+        await tell_of_removal(container, instance, audience, org_id=org_id, connector_id=connector_id)
 
         return JSONResponse(
             status_code=202,

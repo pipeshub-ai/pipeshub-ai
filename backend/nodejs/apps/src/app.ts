@@ -5,15 +5,17 @@ import {
   personTextJsonBody,
 } from './libs/middlewares/person-text-body.middleware';
 import './config';
-import express, { Express, Request, Response } from 'express';
+import express, { Express, NextFunction, Request, Response } from 'express';
 import { dependencyHealth } from './modules/agent-harness/ops/dependency-health';
 import path from 'path';
+import { randomUUID } from 'crypto';
 import cors from 'cors';
 import { corsOptions } from './libs/middlewares/cors.options';
 import http from 'http';
 import { Container } from 'inversify';
 import { Logger } from './libs/services/logger.service';
 import { useRateLimitCache } from './libs/middlewares/shared-rate-limit-store';
+import { useNotificationExtensions } from './modules/notification/registry/extensions';
 import { useClientAssertionReplayStore } from './modules/oauth_provider/services/client_assertion';
 import { ICacheService } from './libs/services/cache/cacheService.interface';
 import { ensureSessionClock } from './libs/utils/session-clock';
@@ -51,9 +53,12 @@ import { registerOAuthTokenService } from './libs/services/oauth-token-service.p
 import { requestContextMiddleware } from './libs/middlewares/request.context';
 import { accessLog } from './libs/middlewares/access-log.middleware';
 import {
+  HEADER_CHANNEL,
+  HEADER_REQUEST_ID,
   injectRequestHeaders,
   runWithRequestContext,
   newSystemRoot,
+  sanitizeRootId,
 } from './libs/context/request-context';
 import {
   loadPlugins,
@@ -510,6 +515,7 @@ export class Application {
           this.tokenManagerContainer.get<ICacheService>('RedisService');
         useRateLimitCache(cache);
         useClientAssertionReplayStore(cache);
+        useNotificationExtensions({ cache: () => cache });
       }
 
       this.configurationManagerContainer =
@@ -1696,6 +1702,16 @@ export class Application {
 
     this.app.use(
       '/slack/events',
+      // Logs name this route's caller slack; usage classification still reads only the client headers.
+      // Slack sends no request id: a person's message starts the work, so it gets a user-initiated `web-` id.
+      (req: Request, _res: Response, next: NextFunction) => {
+        req.headers[HEADER_CHANNEL] = 'slack';
+        if (!sanitizeRootId(req.get(HEADER_REQUEST_ID))) {
+          req.headers[HEADER_REQUEST_ID] =
+            `web-${randomUUID().replace(/-/g, '')}`;
+        }
+        next();
+      },
       // Mounted before the global middleware: binds the request's id here (it reads headers only, not the raw body).
       requestContextMiddleware,
       createSlackEventsRateLimiter(

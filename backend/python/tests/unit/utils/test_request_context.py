@@ -265,3 +265,49 @@ class TestOrgOnEnvelope:
         finally:
             rc.reset_context(token)
         assert rc.get_context() is None
+
+
+class TestChannel:
+    def test_binding_an_org_keeps_the_channel(self) -> None:
+        from app.core import org_context
+
+        rc.set_context("web-1", "sdk")
+        with org_context._request_org("org-1"):
+            assert rc.get_org_id() == "org-1"
+            assert rc.current_channel() == "sdk"
+
+    def test_the_callers_channel_travels_on_headers_and_envelopes(self) -> None:
+        rc.set_context("web-1", "mcp")
+        assert rc.current_channel() == "mcp"
+        assert rc.inject_request_headers()[rc.HEADER_CHANNEL] == "mcp"
+        assert rc.inject_envelope({})[rc.ENVELOPE_CHANNEL] == "mcp"
+
+    def test_machine_work_has_no_channel_and_an_unknown_or_system_one_is_dropped(self) -> None:
+        rc.set_context("sys-sweep-1", "bogus")
+        assert rc.current_channel() is None
+        assert rc.HEADER_CHANNEL not in rc.inject_request_headers()
+        assert rc.ENVELOPE_CHANNEL not in rc.inject_envelope({})
+        rc.set_context("web-1", "system")
+        assert rc.current_channel() is None
+        rc.set_context("anon-1")
+        assert rc.current_channel() is None
+        assert rc.HEADER_CHANNEL not in rc.inject_request_headers()
+
+    def test_the_passed_on_channel_is_not_the_header_usage_classification_reads(self) -> None:
+        assert rc.HEADER_CHANNEL != "x-pipeshub-channel"
+
+    def test_an_envelope_brings_its_channel(self) -> None:
+        assert rc.context_from_envelope({"requestId": "r", "channel": "sdk"}).channel == "sdk"
+        assert rc.context_from_envelope({"requestId": "r", "channel": "x"}).channel is None
+
+
+class TestDetachedRoot:
+    @pytest.mark.asyncio
+    async def test_detached_work_keeps_a_given_root_else_gets_a_system_one(self) -> None:
+        from app.core.org_context import spawn_detached
+
+        async def root() -> str | None:
+            return rc.current_request_id()
+
+        assert await spawn_detached(root(), root_id="web-chat-1") == "web-chat-1"
+        assert (await spawn_detached(root(), name="run")).startswith("sys-run-")

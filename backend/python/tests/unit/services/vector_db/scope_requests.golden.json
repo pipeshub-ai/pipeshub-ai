@@ -756,7 +756,9 @@
    "k",
    "22",
    "vec",
-   "<bytes:8:51b1b8aea6268264>"
+   "<bytes:8:51b1b8aea6268264>",
+   "TIMEOUT",
+   "20000"
   ]
  ],
  "redis/dense_text_arms": [
@@ -780,7 +782,9 @@
    "k",
    "22",
    "vec",
-   "<bytes:8:51b1b8aea6268264>"
+   "<bytes:8:51b1b8aea6268264>",
+   "TIMEOUT",
+   "20000"
   ],
   [
    "FT.SEARCH",
@@ -792,7 +796,9 @@
    "NOCONTENT",
    "LIMIT",
    "0",
-   "22"
+   "22",
+   "TIMEOUT",
+   "20000"
   ]
  ],
  "redis/dense_text_org": [
@@ -816,7 +822,9 @@
    "k",
    "22",
    "vec",
-   "<bytes:8:51b1b8aea6268264>"
+   "<bytes:8:51b1b8aea6268264>",
+   "TIMEOUT",
+   "20000"
   ],
   [
    "FT.SEARCH",
@@ -828,7 +836,9 @@
    "NOCONTENT",
    "LIMIT",
    "0",
-   "22"
+   "22",
+   "TIMEOUT",
+   "20000"
   ]
  ],
  "redis/empty_filter": [
@@ -852,7 +862,9 @@
    "k",
    "22",
    "vec",
-   "<bytes:8:51b1b8aea6268264>"
+   "<bytes:8:51b1b8aea6268264>",
+   "TIMEOUT",
+   "20000"
   ],
   [
    "FT.SEARCH",
@@ -864,7 +876,9 @@
    "NOCONTENT",
    "LIMIT",
    "0",
-   "22"
+   "22",
+   "TIMEOUT",
+   "20000"
   ]
  ],
  "redis/no_filter": [
@@ -888,7 +902,9 @@
    "k",
    "22",
    "vec",
-   "<bytes:8:51b1b8aea6268264>"
+   "<bytes:8:51b1b8aea6268264>",
+   "TIMEOUT",
+   "20000"
   ],
   [
    "FT.SEARCH",
@@ -900,7 +916,9 @@
    "NOCONTENT",
    "LIMIT",
    "0",
-   "22"
+   "22",
+   "TIMEOUT",
+   "20000"
   ]
  ],
  "redis/sparse_dense": [
@@ -924,7 +942,9 @@
    "k",
    "22",
    "vec",
-   "<bytes:8:51b1b8aea6268264>"
+   "<bytes:8:51b1b8aea6268264>",
+   "TIMEOUT",
+   "20000"
   ]
  ],
  "redis/text_only": [
@@ -937,7 +957,9 @@
    "WITHSCORES",
    "LIMIT",
    "0",
-   "6"
+   "6",
+   "TIMEOUT",
+   "20000"
   ]
  ]
 }
