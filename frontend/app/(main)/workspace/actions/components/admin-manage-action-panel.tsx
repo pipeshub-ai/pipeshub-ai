@@ -2,6 +2,8 @@
 
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { useTranslation } from 'react-i18next';
+import { StoredSettingsBanner } from '@/app/components/stored-settings-banner';
+import { claimStoredSettingsError, type StoredSettingsErrorKind } from '@/lib/api/stored-settings-error';
 import { useRouter } from 'next/navigation';
 import {
   AlertDialog,
@@ -27,7 +29,7 @@ import {
   type ToolsetOauthConfigListRow,
 } from '@/app/(main)/toolsets/api';
 import { SchemaFormField } from '@/app/(main)/workspace/connectors/components/schema-form-field';
-import { FormField } from '@/app/(main)/workspace/components/form-field';
+import { FormField, FormFieldSelectTrigger, FormFieldTextField } from '@/app/(main)/workspace/components/form-field';
 import type { AuthSchemaField, SchemaField } from '@/app/(main)/workspace/connectors/types';
 import {
   apiErrorDetail,
@@ -109,6 +111,7 @@ export function AdminManageActionPanel({
 
   const [schemaRaw, setSchemaRaw] = useState<unknown>(null);
   const [schemaLoading, setSchemaLoading] = useState(false);
+  const [schemaFailed, setSchemaFailed] = useState(false);
   const [toolRulesOpen, setToolRulesOpen] = useState(false);
   const [oauthConfigs, setOauthConfigs] = useState<ToolsetOauthConfigListRow[]>([]);
   const [oauthConfigsLoading, setOauthConfigsLoading] = useState(false);
@@ -123,6 +126,7 @@ export function AdminManageActionPanel({
   /** Instance document `auth` from GET /instances/:id (admin); my-toolsets rows often omit this. */
   const [instanceAuthFromGet, setInstanceAuthFromGet] = useState<Record<string, unknown> | null>(null);
   const [instanceAuthLoading, setInstanceAuthLoading] = useState(false);
+  const [instanceAuthFailed, setInstanceAuthFailed] = useState(false);
 
   const [initialNonOauthSnapshot, setInitialNonOauthSnapshot] = useState(stableStringifyRecord({}));
   const [initialOauthConfigId, setInitialOauthConfigId] = useState(instance.oauthConfigId ?? '');
@@ -206,7 +210,11 @@ export function AdminManageActionPanel({
     setInstanceName(instance.instanceName || instance.displayName || '');
   }, [instance.instanceName, instance.displayName]);
 
+  // Stored settings that cannot be read (SECRET_KEY) or were changed by someone else; saving over them is disabled.
+  const [storedSettingsError, setStoredSettingsError] = useState<StoredSettingsErrorKind | null>(null);
+
   useEffect(() => {
+    setInstanceAuthFailed(false);
     if (!instanceId) {
       setInstanceAuthLoading(false);
       setInstanceAuthFromGet(null);
@@ -219,8 +227,13 @@ export function AdminManageActionPanel({
         const doc = await ToolsetsApi.getToolsetInstance(instanceId);
         if (cancelled) return;
         setInstanceAuthFromGet(asAuthRecord(doc.auth));
-      } catch {
-        if (!cancelled) setInstanceAuthFromGet(null);
+        setStoredSettingsError(null);
+      } catch (e) {
+        if (!cancelled) {
+          setInstanceAuthFromGet(null);
+          setInstanceAuthFailed(true);
+          setStoredSettingsError(claimStoredSettingsError(e));
+        }
       } finally {
         if (!cancelled) setInstanceAuthLoading(false);
       }
@@ -231,6 +244,7 @@ export function AdminManageActionPanel({
   }, [instanceId]);
 
   useEffect(() => {
+    setSchemaFailed(false);
     if (!toolsetType) {
       setSchemaRaw(null);
       setSchemaLoading(false);
@@ -244,7 +258,10 @@ export function AdminManageActionPanel({
         const s = await ToolsetsApi.getToolsetRegistrySchema(toolsetType);
         if (!cancelled) setSchemaRaw(s);
       } catch {
-        if (!cancelled) setSchemaRaw(null);
+        if (!cancelled) {
+          setSchemaRaw(null);
+          setSchemaFailed(true);
+        }
       } finally {
         if (!cancelled) setSchemaLoading(false);
       }
@@ -449,6 +466,8 @@ export function AdminManageActionPanel({
     (oauth && oauthConfigsLoading) ||
     (!oauth && instanceAuthLoading);
   const showPersonalActionsCta = !isNoneAuthType(authType) && !oauth && Boolean(toolsetType);
+  const setupFieldsMissing = schemaFailed && !isNoneAuthType(authType);
+  const savedSettingsMissing = instanceAuthFailed && !oauth && !isNoneAuthType(authType);
 
   const hasChanges = useMemo(() => {
     const originalName = instance.instanceName || instance.displayName || '';
@@ -638,6 +657,7 @@ export function AdminManageActionPanel({
       onSaved();
       onClose();
     } catch (e) {
+      setStoredSettingsError(claimStoredSettingsError(e));
       setError(apiErrorDetail(e));
     } finally {
       setSaving(false);
@@ -727,7 +747,7 @@ export function AdminManageActionPanel({
                 style={{ flex: 1 }}
                 onClick={() => void copyRedirect()}
               />
-              <IconButton type="button" variant="soft" color="gray" onClick={() => void copyRedirect()}>
+              <IconButton aria-label={t('workspace.actions.copyRedirectUri')} type="button" variant="soft" color="gray" onClick={() => void copyRedirect()}>
                 <MaterialIcon name="content_copy" size={16} color="var(--gray-11)" />
               </IconButton>
             </Flex>
@@ -756,7 +776,7 @@ export function AdminManageActionPanel({
                   setSelectedOauthConfigId(val);
                 }}
               >
-                <Select.Trigger style={{ width: '100%' }} />
+                <FormFieldSelectTrigger style={{ width: '100%' }} />
                 <Select.Content
                   position="popper"
                   container={nestedModalHost ?? undefined}
@@ -780,7 +800,7 @@ export function AdminManageActionPanel({
           required
           error={instanceNameError ?? undefined}
         >
-          <TextField.Root
+          <FormFieldTextField
             value={instanceName}
             onChange={(e) => {
               setInstanceName(e.target.value);
@@ -831,7 +851,7 @@ export function AdminManageActionPanel({
                 />
               ))}
             </Flex>
-          ) : (
+          ) : schemaFailed ? null : (
             <FootNote icon="warning">{t('agentBuilder.noCredentialFields')}</FootNote>
           )}
         </>
@@ -869,7 +889,7 @@ export function AdminManageActionPanel({
             />
           ))}
         </Flex>
-      ) : !isNoneAuthType(authType) ? (
+      ) : !isNoneAuthType(authType) && !schemaFailed ? (
         <Callout.Root color="blue">
           <Callout.Icon>
             <MaterialIcon name="info" size={16} />
@@ -885,6 +905,19 @@ export function AdminManageActionPanel({
           </Callout.Icon>
           <Callout.Text>{t('workspace.actions.manage.oauthImpact')}</Callout.Text>
         </Callout.Root>
+      ) : null}
+
+      {setupFieldsMissing ? (
+        <Text size="2" color="red" role="alert">
+          {t('workspace.actions.errors.schemaLoadFailed', {
+            name: instance.displayName || toolsetType,
+          })}
+        </Text>
+      ) : null}
+      {savedSettingsMissing ? (
+        <Text size="2" color="red" role="alert">
+          {t('workspace.actions.errors.savedSettingsLoadFailed')}
+        </Text>
       ) : null}
 
       {toolNames.length > 0 ? (
@@ -959,7 +992,9 @@ export function AdminManageActionPanel({
         </Flex>
       </Flex>
 
-      {error ? (
+      <StoredSettingsBanner kind={storedSettingsError} />
+
+      {error && !storedSettingsError ? (
         <Callout.Root color="red">
           <Callout.Text>{error}</Callout.Text>
         </Callout.Root>
@@ -984,7 +1019,13 @@ export function AdminManageActionPanel({
           type="button"
           color="jade"
           loading={saving}
-          disabled={!hasChanges}
+          disabled={
+            !hasChanges ||
+            storedSettingsError === 'unreadable' ||
+            (oauth && (setupFieldsMissing || schemaLoading)) ||
+            savedSettingsMissing ||
+            (!oauth && instanceAuthLoading)
+          }
           onClick={() => void handleSave()}
         >
           {t('action.save')}

@@ -1,11 +1,11 @@
 import 'reflect-metadata'
 import { expect } from 'chai'
 import sinon from 'sinon'
-import express from 'express'
+import express, { Request } from 'express'
 import http from 'node:http'
 import { EventEmitter } from 'node:events'
 import { AddressInfo } from 'node:net'
-import { accessLog } from '../../../src/libs/middlewares/access-log.middleware'
+import { accessLog, matchedBaseUrl, pathForLog, routeParams } from '../../../src/libs/middlewares/access-log.middleware'
 import { ErrorMiddleware } from '../../../src/libs/middlewares/error.middleware'
 import { requestContextMiddleware } from '../../../src/libs/middlewares/request.context'
 import { Logger } from '../../../src/libs/services/logger.service'
@@ -68,6 +68,9 @@ describe('accessLog: one http.request.end line per request', () => {
     records.get('/:kbId/throw/:rid', () => {
       throw new TypeError('sync bug')
     })
+    records.get('/:kbId/long', () => {
+      throw new Error(`first line\nsecond ${'x'.repeat(300)}`);
+    });
     records.get('/:kbId/down', () => {
       throw Object.assign(new TypeError('fetch failed'), {
         cause: Object.assign(new Error('connect ECONNREFUSED 127.0.0.1:8000'), { code: 'ECONNREFUSED' }),
@@ -123,7 +126,7 @@ describe('accessLog: one http.request.end line per request', () => {
     waiters = []
     const root = Logger.getInstance()
     ;(root as any).logger.level = 'debug'
-    sinon.stub((root as any).logger, 'log').callsFake((r: Record<string, any>) => {
+    sinon.stub((root as any).logger, 'log').callsFake((r: any) => {
       records.push(r)
       for (const wake of waiters.splice(0)) wake()
     })
@@ -158,7 +161,7 @@ describe('accessLog: one http.request.end line per request', () => {
       },
     })
     expect(status).to.equal(200)
-    const [line] = await accessLines(1)
+    const line = (await accessLines(1))[0]!
     expect(line).to.include({
       level: 'info', service: 'HttpAccess', method: 'GET', route: '/api/v1/kb/:kbId/records/:rid', status: 200,
       outcome: 'success', request_id: 'req-abc', org_id: ORG, user_id: USER,
@@ -190,6 +193,21 @@ describe('accessLog: one http.request.end line per request', () => {
     expect(errors[0]!.metadata.error.stack).to.be.a('string')
   })
 
+  it('says why on the first line: the error message, on one line and cut short', async () => {
+    expect(await request('/api/v1/kb/kb1/fail/r2')).to.equal(500);
+    expect(await request('/api/v1/kb/kb1/long')).to.equal(500);
+    await accessLines(2);
+    const [fail, long] = errorLines();
+    expect(fail!.error_message).to.equal(
+      "Cannot read properties of undefined (reading 'x')",
+    );
+    expect(text(fail!).split('\n')[0]).to.include(
+      `error_message="Cannot read properties of undefined (reading 'x')"`,
+    );
+    expect(long!.error_message).to.have.length(160);
+    expect(long!.error_message).to.match(/^first line second x+…$/);
+  });
+
   it('an unreachable service is a 503 with no ERROR line at all', async () => {
     expect(await request('/api/v1/kb/kb1/down')).to.equal(503)
     const [line] = await accessLines(1)
@@ -200,7 +218,8 @@ describe('accessLog: one http.request.end line per request', () => {
   })
 
   it('a router that refuses before any route matched gives its mount', async () => {
-    expect(await request('/api/v1/pat/tokens')).to.equal(401)
+    // A token was sent and refused: a 401 for a request with no credential is logged at info.
+    expect(await request('/api/v1/pat/tokens', { headers: { authorization: 'Bearer refused-token' } })).to.equal(401)
     const [line] = await accessLines(1)
     expect(line).to.include({ level: 'info', route: '/api/v1/pat', status: 401, error_class: 'auth_expired' })
     expect(errorLines()[0]).to.include({ level: 'warning', route: '/api/v1/pat' })
@@ -294,5 +313,147 @@ describe('accessLog: one http.request.end line per request', () => {
     })
     res.emit('close')
     expect(records[0]).to.include({ request_id: 'req-outside', org_id: ORG, status: 204, client_ip: '10.0.0.1', route: 'unmatched' })
+  })
+})
+
+describe('matchedBaseUrl: the mount of the matched route', () => {
+  type Mounts = { express: string | undefined; matched: string | undefined }
+
+  /** What the request says once it is over: Express's own `baseUrl`, and the recorded mount. */
+  const mountsAfter = async (tracked: boolean, path: string): Promise<Mounts> => {
+    const app = express()
+    const over = new Promise<Mounts>((resolve) => {
+      app.use((req, res, next) => {
+        res.once('close', () => resolve({ express: req.baseUrl, matched: matchedBaseUrl(req) }))
+        next()
+      })
+    })
+    if (tracked) app.use(accessLog())
+    const router = express.Router()
+    router.get('/ok', (_req, res) => {
+      res.json({ ok: true })
+    })
+    router.get('/fail', (_req, _res, next) => next(new Error('down')))
+    router.use('/refused', (_req, res) => {
+      res.status(401).end()
+    })
+    app.use('/api/v1/things', router)
+    app.use((err: unknown, _req: Request, res: express.Response, next: express.NextFunction) => {
+      if (res.headersSent) next(err)
+      else res.status(503).end()
+    })
+    const server = app.listen(0, '127.0.0.1')
+    await new Promise<void>((resolve) => server.once('listening', () => resolve()))
+    try {
+      const { port } = server.address() as AddressInfo
+      http.get({ host: '127.0.0.1', port, path, agent: false }, (res) => res.resume())
+      return await over
+    } finally {
+      server.close()
+    }
+  }
+
+  it('is still the mount after next(err) has unwound req.baseUrl', async () => {
+    expect(await mountsAfter(true, '/api/v1/things/fail')).to.deep.equal({ express: '', matched: '/api/v1/things' })
+  })
+
+  it('is the mount of a request that was answered', async () => {
+    expect((await mountsAfter(true, '/api/v1/things/ok')).matched).to.equal('/api/v1/things')
+  })
+
+  it('falls back to req.baseUrl inside a mount when no route matched or nothing recorded one', async () => {
+    expect(await mountsAfter(true, '/api/v1/things/refused')).to.deep.equal({
+      express: '/api/v1/things/refused',
+      matched: '/api/v1/things/refused',
+    })
+    expect(await mountsAfter(false, '/api/v1/things/ok')).to.deep.equal({
+      express: '/api/v1/things',
+      matched: '/api/v1/things',
+    })
+  })
+
+  it('falls back to req.baseUrl at the root too', async () => {
+    for (const [tracked, path] of [[true, '/nowhere'], [false, '/api/v1/things/fail']] as const) {
+      const mounts = await mountsAfter(tracked, path)
+      expect(mounts.matched).to.equal(mounts.express)
+      expect(mounts.matched).to.be.oneOf(['', undefined])
+    }
+  })
+})
+
+describe('routeParams: an id as sent, any other value by its name only', () => {
+  const shown = (value: string) => routeParams({ params: { p: value } } as unknown as Request).p
+  const label = (value: string) => JSON.stringify(value.length > 40 ? `${value.slice(0, 8)}… (${value.length} chars)` : value)
+
+  for (const value of ['Ada Lovelace', 'a'.repeat(129), '100%', 'a/b', 'n5n-fake-ada@example.com']) {
+    it(`masks ${label(value)}`, () => {
+      expect(shown(value)).to.equal('[not an id]')
+    })
+  }
+
+  for (const value of [ORG, '3f2c9e7a-1b4d-4c8e-9a6f-2d5e8b7c1a90', '0123456789abcdef0123456789abcdef', 'org:key.v1', 'a'.repeat(128)]) {
+    it(`keeps ${label(value)}`, () => {
+      expect(shown(value)).to.equal(value)
+    })
+  }
+})
+
+describe('pathForLog: the request path a log line may carry', () => {
+  const OBJECT_ID = '64f0c0ffee0000000000000a'
+  const UUID = '0b1c2d3e-4f50-6172-8394-a5b6c7d8e9f0'
+  const at = (path: string, baseUrl = '') => pathForLog({ baseUrl, path } as express.Request)
+  const id128 = 'a'.repeat(128)
+
+  const cases: [string, string, string, string][] = [
+    ['the root', '', '/', '/'],
+    ['ids and words', '', `/api/v1/kb/${OBJECT_ID}/records`, `/api/v1/kb/${OBJECT_ID}/records`],
+    ['a uuid and an all_ id', '', `/api/v1/x/${UUID}/all_${OBJECT_ID}`, `/api/v1/x/${UUID}/all_${OBJECT_ID}`],
+    ['a trailing slash', '', '/api/v1/users/', '/api/v1/users/'],
+    ['an email', '', '/api/v1/users/a@b.c/role', '/api/v1/users/[not an id]/role'],
+    ['a percent-encoded name', '', '/api/v1/skills/Ada%20L', '/api/v1/skills/[not an id]'],
+    ['a 128-char id', '', `/x/${id128}`, `/x/${id128}`],
+    ['a 129-char segment', '', `/x/${id128}a`, '/x/[not an id]'],
+    ['the mount, inside a router', '/api/v1/skills', '/x@y', '/api/v1/skills/[not an id]'],
+    ['the mount itself (Express gives path "/")', '/api/v1/skills', '/', '/api/v1/skills/'],
+  ]
+  for (const [name, baseUrl, path, expected] of cases) {
+    it(`${name}: ${baseUrl}${path} -> ${expected}`, () => {
+      expect(at(path, baseUrl)).to.equal(expected)
+    })
+  }
+
+  it('keeps a 256-char path whole and cuts a 257-char one after its last whole segment', () => {
+    const path256 = `/${id128}/${'b'.repeat(126)}`
+    expect(path256).to.have.length(256)
+    expect(at(path256)).to.equal(path256)
+    expect(at(`${path256}c`)).to.equal(`/${id128}/…`)
+  })
+
+  it('stays within 256 chars, "…" included, when a "/" sits at index 255', () => {
+    const slashAt255 = `/${id128}/${'b'.repeat(125)}/c`
+    expect(slashAt255.indexOf('/', 130)).to.equal(255)
+    expect(at(slashAt255)).to.equal(`/${id128}/…`)
+    expect(at('/'.repeat(257))).to.equal(`${'/'.repeat(255)}…`)
+  })
+
+  it('cuts a path the mask made longer (every "@" becomes the marker) at a "/"', () => {
+    const shown = at('/@'.repeat(8000))
+    expect(shown).to.equal(`${'/[not an id]'.repeat(21)}/…`)
+    expect(shown).to.have.length(254)
+  })
+
+  it('cuts by the masked length, not the raw one', () => {
+    expect('/@'.repeat(30)).to.have.length(60)
+    expect(at('/@'.repeat(30))).to.equal(`${'/[not an id]'.repeat(21)}/…`)
+  })
+
+  it('never splits a segment, so a JWT across the cut is dropped, not left half-redactable', () => {
+    const jwt = 'eyJhbGciOiJIUzI1NiJ9.eyJzdWIiOiJuNW5iLWZha2UifQ.bjVuYi1mYWtlLXNpZw'
+    const prefix = `/${id128}/${'b'.repeat(100)}`
+    expect(prefix.length).to.be.below(256)
+    expect(prefix.length + 1 + jwt.length).to.be.above(256)
+    const shown = at(`${prefix}/${jwt}`)
+    expect(shown).to.equal(`${prefix}/…`)
+    expect(shown).not.to.include('eyJ')
   })
 })

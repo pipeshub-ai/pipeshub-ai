@@ -2,6 +2,7 @@
 from __future__ import annotations
 
 import json
+import logging
 from unittest.mock import AsyncMock, MagicMock, patch
 
 import pytest
@@ -14,6 +15,7 @@ from app.exceptions.non_retryable import NonRetryableError
 from app.models.blocks import Block, BlocksContainer, BlockType
 from app.modules.parsers.parse_pool import ParseWorkerError
 from app.modules.parsers.pdf.ocr_handler import OCRStrategy
+from app.modules.parsers.pdf.page_ocr import PdfPagesParsed
 from app.services.base_client import ServiceCallError
 from app.services.docling.client import DoclingUnavailableError
 from app.services.parsing.interface import (
@@ -302,7 +304,7 @@ class TestPdfPlumberParser:
     @pytest.mark.asyncio
     async def test_parse_success(self):
         mock_processor = MagicMock()
-        mock_processor.parse_document = AsyncMock(return_value={"parsed": "data"})
+        mock_processor.parse_document_with_page_ocr = AsyncMock(return_value=PdfPagesParsed(pages={"parsed": "data"}))
         mock_processor.create_blocks = AsyncMock(return_value=_make_block_container())
 
         parser = PdfPlumberParser(mock_processor)
@@ -311,24 +313,24 @@ class TestPdfPlumberParser:
         assert isinstance(result, ParseResult)
         assert result.provider_used == ParserProvider.DEFAULT
         assert result.metadata["record_name"] == "test.pdf"
-        mock_processor.parse_document.assert_called_once_with("test.pdf", b"pdf content")
+        mock_processor.parse_document_with_page_ocr.assert_called_once_with("test.pdf", b"pdf content")
         mock_processor.create_blocks.assert_called_once()
 
     @pytest.mark.asyncio
     async def test_parse_adds_pdf_extension(self):
         mock_processor = MagicMock()
-        mock_processor.parse_document = AsyncMock(return_value={"data": "value"})
+        mock_processor.parse_document_with_page_ocr = AsyncMock(return_value=PdfPagesParsed(pages={"data": "value"}))
         mock_processor.create_blocks = AsyncMock(return_value=_make_block_container())
 
         parser = PdfPlumberParser(mock_processor)
         await parser.parse(b"content", "document")
 
-        mock_processor.parse_document.assert_called_once_with("document.pdf", b"content")
+        mock_processor.parse_document_with_page_ocr.assert_called_once_with("document.pdf", b"content")
 
     @pytest.mark.asyncio
     async def test_parse_fails_when_create_blocks_returns_none(self):
         mock_processor = MagicMock()
-        mock_processor.parse_document = AsyncMock(return_value={"data": "value"})
+        mock_processor.parse_document_with_page_ocr = AsyncMock(return_value=PdfPagesParsed(pages={"data": "value"}))
         mock_processor.create_blocks = AsyncMock(return_value=None)
 
         parser = PdfPlumberParser(mock_processor)
@@ -341,7 +343,7 @@ class TestPdfPlumberParser:
     @pytest.mark.asyncio
     async def test_processor_crash_becomes_parse_error_so_smart_parser_falls_back(self) -> None:
         mock_processor = MagicMock()
-        mock_processor.parse_document = AsyncMock(side_effect=ValueError("bad xref"))
+        mock_processor.parse_document_with_page_ocr = AsyncMock(side_effect=ValueError("bad xref"))
 
         parser = PdfPlumberParser(mock_processor)
         with pytest.raises(ParseError) as exc_info:
@@ -353,7 +355,7 @@ class TestPdfPlumberParser:
     @pytest.mark.asyncio
     async def test_skip_table_enrichment_skips_llm(self) -> None:
         mock_processor = MagicMock()
-        mock_processor.parse_document = AsyncMock(return_value=[])
+        mock_processor.parse_document_with_page_ocr = AsyncMock(return_value=PdfPagesParsed(pages=[]))
         mock_processor.create_blocks = AsyncMock(return_value=_make_block_container())
 
         parser = PdfPlumberParser(mock_processor)
@@ -708,6 +710,31 @@ class TestSmartPDFParserPageRouting:
         assert raised.value.__cause__ is cause
         layout.parse.assert_awaited_once()
         ocr.parse.assert_not_called()
+
+    @pytest.mark.parametrize(
+        ("waits", "level"), [(True, logging.INFO), (False, logging.WARNING)], ids=["never-received", "counted"]
+    )
+    @pytest.mark.asyncio
+    async def test_the_fallback_line_of_a_pdf_waiting_for_docling_is_info(
+        self, waits: bool, level: int, caplog: pytest.LogCaptureFixture
+    ) -> None:
+        """A hand-back repeats every minute while Docling is down; the outage is already reported at WARNING."""
+        from app.services.docling.client import (
+            DoclingNotServing,
+            DoclingUnavailableError,
+        )
+
+        down = DoclingNotServing("down") if waits else DoclingUnavailableError("down")
+        docling, layout, ocr = _routed_parsers(docling_error=down)
+        parser = SmartPDFParser(docling, ocr, large_pdf_parser=layout)
+
+        with caplog.at_level(logging.DEBUG), patch(
+            "app.services.parsing.providers.smart_pdf_parser._detect_needs_ocr", return_value=(False, 10)
+        ):
+            await parser.parse(b"%PDF", "a.pdf")
+
+        [line] = [r for r in caplog.records if "Docling is unavailable" in r.getMessage()]
+        assert line.levelno == level
 
     @pytest.mark.parametrize(
         "code", [ParseErrorCode.UNSUPPORTED_FORMAT, ParseErrorCode.EMPTY_CONTENT, ParseErrorCode.INVALID_INPUT]

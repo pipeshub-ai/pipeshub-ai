@@ -2,10 +2,11 @@
 
 import asyncio
 import logging
-import os
 from collections.abc import AsyncGenerator
 from contextlib import asynccontextmanager
 from typing import TYPE_CHECKING, Awaitable, List, TypeVar, cast
+
+from app.utils.env_utils import env_int
 
 if TYPE_CHECKING:
     from app.services.llm_gateway.gateway import SlotHealth
@@ -15,9 +16,12 @@ T = TypeVar("T")
 
 # Process-wide ceiling on in-flight indexing LLM calls. Fan-out is three levels deep
 # (records x tables x row batches), so without this the provider sees hundreds of
-# concurrent requests. This is the knob to turn down when a provider starts 429ing.
-MAX_CONCURRENT_INDEXING_LLM_CALLS = max(
-    1, int(os.getenv("MAX_CONCURRENT_INDEXING_LLM_CALLS", "24"))
+# concurrent requests. Indexing usually shares the model key with chat, so the default is
+# low enough that a busy index leaves the provider's rate limit room for chat answers.
+# INDEXING_LLM_MAX_CONCURRENCY sets it; MAX_CONCURRENT_INDEXING_LLM_CALLS is its older name.
+DEFAULT_INDEXING_LLM_MAX_CONCURRENCY = 4
+MAX_CONCURRENT_INDEXING_LLM_CALLS = env_int("INDEXING_LLM_MAX_CONCURRENCY", None, lo=1) or env_int(
+    "MAX_CONCURRENT_INDEXING_LLM_CALLS", DEFAULT_INDEXING_LLM_MAX_CONCURRENCY, lo=1
 )
 
 # Per-level caps. These bound task *creation* and keep tail latency sane: a document
@@ -48,8 +52,6 @@ def table_row_batch_size() -> int:
     warning, once. Smaller batches fail less often and cost more calls, each repeating the
     table summary.
     """
-    from app.utils.env_utils import env_int
-
     global _warned_bad_batch_size  # noqa: PLW0603
     value = env_int("INDEXING_TABLE_ROW_BATCH_SIZE", None)
     if value is None:
@@ -71,7 +73,7 @@ def max_table_rows_for_llm() -> int:
     Running total across the record's tables; rows past it get deterministic
     "column: value" text. Every table parser reads the cap from here.
     """
-    return max(0, int(os.getenv("MAX_TABLE_ROWS_FOR_LLM", "1000")))
+    return env_int("MAX_TABLE_ROWS_FOR_LLM", 1000, lo=0)
 
 def _indexing_llm_semaphore() -> "CrossLoopSemaphore":
     """The LLM gateway's cap: one per process, shared by every event loop in it.

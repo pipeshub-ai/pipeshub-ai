@@ -1,6 +1,8 @@
 'use client';
 
-import React, { useState, useEffect, useCallback } from 'react';
+import { MailSkeleton } from '@/app/(main)/workspace/components/settings-skeletons';
+import React, { useState, useEffect, useCallback, useRef } from 'react';
+import { useSetupRequiredStore } from '@/lib/store/setup-required-store';
 import { useTranslation } from 'react-i18next';
 import { useRouter } from 'next/navigation';
 import {
@@ -16,10 +18,12 @@ import {
   Tooltip,
 } from '@radix-ui/themes';
 import { MaterialIcon } from '@/app/components/ui/MaterialIcon';
-import { LottieLoader } from '@/app/components/ui/lottie-loader';
 import { useToastStore } from '@/lib/store/toast-store';
+import { toastApiFailure } from '@/lib/api';
 import { useUserStore, selectIsAdmin, selectIsProfileInitialized } from '@/lib/store/user-store';
 import { SmtpApi } from './api';
+import { StoredSettingsBanner } from '@/app/components/stored-settings-banner';
+import { claimStoredSettingsError, type StoredSettingsErrorKind } from '@/lib/api/stored-settings-error';
 import { SmtpConfigurePanel } from './components/smtp-configure-panel';
 import type { SmtpConfig } from './types';
 import { SettingsPageContainer } from '@/app/(main)/workspace/components/settings-page-container';
@@ -39,10 +43,13 @@ export default function MailPage() {
   const [isConfigured, setIsConfigured] = useState(false);
   const [smtpConfig, setSmtpConfig] = useState<SmtpConfig | null>(null);
   const [isLoading, setIsLoading] = useState(true);
+  const [settingsError, setSettingsError] = useState<StoredSettingsErrorKind | null>(null);
   const [panelOpen, setPanelOpen] = useState(false);
   const [turnOffOpen, setTurnOffOpen] = useState(false);
   const [deleteOpen, setDeleteOpen] = useState(false);
   const [isMutating, setIsMutating] = useState(false);
+  // Set by the banner's "Replace stored settings": the panel opens empty and its save is sent as an explicit replacement.
+  const [replacing, setReplacing] = useState(false);
 
   const isEnabled = smtpConfig?.enabled !== false;
   // An inherited config belongs to the parent organization; it is not ours to turn off or delete.
@@ -59,9 +66,13 @@ export default function MailPage() {
     setIsLoading(true);
     try {
       const config = await SmtpApi.getSmtpConfig();
+      setSettingsError(null);
       setSmtpConfig(config);
       setIsConfigured(!!config?.inherited || (!!config?.host && !!config?.fromEmail));
-    } catch {
+    } catch (error) {
+      // An unreadable stored value is shown as such, never as "Not configured".
+      setSettingsError(claimStoredSettingsError(error));
+      setSmtpConfig(null);
       setIsConfigured(false);
     } finally {
       setIsLoading(false);
@@ -80,20 +91,26 @@ export default function MailPage() {
     setIsConfigured(!!config?.inherited || (!!config?.host && !!config?.fromEmail));
   }, []);
 
+  const asked = useRef(false);
   // ── Save SMTP config ──────────────────────────────────────
   const handleSave = useCallback(
     async (config: SmtpConfig) => {
-      await SmtpApi.saveSmtpConfig(config);
+      asked.current = useSetupRequiredStore.getState().missing.includes('smtp');
+      await SmtpApi.saveSmtpConfig(config, { replaceUnreadable: replacing });
     },
-    [],
+    [replacing],
   );
 
   // ── After successful save ─────────────────────────────────
   const handleSaveSuccess = useCallback(async () => {
     // Refresh config status
     const config = await SmtpApi.getSmtpConfig();
+    setReplacing(false);
+    setSettingsError(null);
     setSmtpConfig(config);
     setIsConfigured(!!config?.inherited || (!!config?.host && !!config?.fromEmail));
+    // A save never turns email back on, so a card that was asking for it stays.
+    if (asked.current && config?.enabled === false) useSetupRequiredStore.getState().show(['smtp']);
     addToast({
       variant: 'success',
       title: t('workspace.mail.toasts.saved'),
@@ -112,8 +129,8 @@ export default function MailPage() {
           variant: 'success',
           title: enabled ? t('workspace.mail.toasts.turnedOn') : t('workspace.mail.toasts.turnedOff'),
         });
-      } catch {
-        addToast({ variant: 'error', title: t('workspace.mail.toasts.actionFailed') });
+      } catch (err: unknown) {
+        toastApiFailure(err, t('workspace.mail.toasts.actionFailed'));
         setTurnOffOpen(false);
         await refreshSmtpConfig();
       } finally {
@@ -131,8 +148,8 @@ export default function MailPage() {
       setIsConfigured(false);
       setDeleteOpen(false);
       addToast({ variant: 'success', title: t('workspace.mail.toasts.deleted') });
-    } catch {
-      addToast({ variant: 'error', title: t('workspace.mail.toasts.actionFailed') });
+    } catch (err: unknown) {
+      toastApiFailure(err, t('workspace.mail.toasts.actionFailed'));
       setDeleteOpen(false);
       await refreshSmtpConfig();
     } finally {
@@ -148,9 +165,7 @@ export default function MailPage() {
   // ── Loading state ─────────────────────────────────────────
   if (isLoading) {
     return (
-      <Flex align="center" justify="center" style={{ height: '100%', width: '100%' }}>
-        <LottieLoader variant="loader" size={48} showLabel />
-      </Flex>
+      <MailSkeleton />
     );
   }
 
@@ -164,7 +179,7 @@ export default function MailPage() {
             <Heading size="5" weight="medium" style={{ color: 'var(--slate-12)' }}>
               {t('workspace.mail.title')}
             </Heading>
-            <Text size="2" style={{ color: 'var(--slate-10)', marginTop: 'var(--space-1)', display: 'block' }}>
+            <Text size="2" style={{ color: 'var(--slate-11)', marginTop: 'var(--space-1)', display: 'block' }}>
               {t('workspace.mail.subtitle')}
             </Text>
           </Box>
@@ -183,6 +198,23 @@ export default function MailPage() {
           </Button>
         </Flex>
 
+        {/* In the content column, above the section it is about. */}
+        {settingsError && (
+          <Box mb="5">
+            <StoredSettingsBanner
+              kind={settingsError}
+              onReplace={
+                isAdmin
+                  ? () => {
+                      setReplacing(true);
+                      setPanelOpen(true);
+                    }
+                  : undefined
+              }
+            />
+          </Box>
+        )}
+
         {/* ── Server Configuration Section ── */}
         <Flex
           direction="column"
@@ -200,7 +232,7 @@ export default function MailPage() {
             </Text>
             <Text
               size="1"
-              style={{ color: 'var(--slate-10)', display: 'block', marginTop: 2, fontWeight: 300 }}
+              style={{ color: 'var(--slate-11)', display: 'block', marginTop: 2, fontWeight: 300 }}
             >
               {t('workspace.mail.serverConfigDescription')}
             </Text>
@@ -248,7 +280,7 @@ export default function MailPage() {
                   <Text
                     size="1"
                     style={{
-                      color: 'var(--slate-10)',
+                      color: 'var(--slate-11)',
                       display: 'block',
                       marginTop: 2,
                       fontWeight: 300,
@@ -261,18 +293,20 @@ export default function MailPage() {
                   </Text>
                 </Box>
 
-                {/* Configured / Turned off / Not Configured badge */}
+                {/* Can't be read / Configured / Turned off / Not Configured badge */}
                 <Badge
-                  color={!isConfigured ? 'orange' : isEnabled ? 'green' : 'gray'}
+                  color={settingsError === 'unreadable' ? 'red' : !isConfigured ? 'orange' : isEnabled ? 'green' : 'gray'}
                   variant="soft"
                   size="1"
                   style={{ flexShrink: 0 }}
                 >
-                  {!isConfigured
-                    ? t('workspace.mail.notConfigured')
-                    : isEnabled
-                      ? t('workspace.mail.configured')
-                      : t('workspace.mail.turnedOff')}
+                  {settingsError === 'unreadable'
+                    ? t('storedSettings.badge')
+                    : !isConfigured
+                      ? t('workspace.mail.notConfigured')
+                      : isEnabled
+                        ? t('workspace.mail.configured')
+                        : t('workspace.mail.turnedOff')}
                 </Badge>
 
                 {canManage && (
@@ -299,9 +333,10 @@ export default function MailPage() {
                   className="touch-hit"
                   aria-label={t('workspace.mail.serverConfig')}
                   onClick={() => setPanelOpen(true)}
+                  disabled={settingsError === 'unreadable'}
                   style={{ cursor: 'pointer', flexShrink: 0 }}
                 >
-                  <MaterialIcon name="settings" size={18} color="var(--slate-10)" />
+                  <MaterialIcon name="settings" size={18} color="var(--slate-11)" />
                 </IconButton>
 
                 {canManage && (
@@ -328,7 +363,10 @@ export default function MailPage() {
         open={panelOpen}
         isConfigured={isConfigured}
         initialConfig={smtpConfig}
-        onClose={() => setPanelOpen(false)}
+        onClose={() => {
+          setPanelOpen(false);
+          setReplacing(false);
+        }}
         onSaveSuccess={handleSaveSuccess}
         onSave={handleSave}
       />

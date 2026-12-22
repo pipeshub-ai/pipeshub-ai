@@ -2,22 +2,33 @@
 
 import asyncio
 import sys
-import time
 from typing import Never
 
 import pytest
 
-from app.telemetry.backend import PrometheusBackend
-from app.telemetry.modules import db_metrics
+from app import platform_events
+from app.plugins.telemetry import listeners
+from app.plugins.telemetry.backend import PrometheusBackend
+from app.utils import store_timing
+from tests.support.cpu_budget import thread_cpu
 
 
 @pytest.fixture
 def hist(monkeypatch) -> PrometheusBackend:
+    """The plug-in's own handler for ``db.query.completed``, observing a histogram of this test's."""
     backend = PrometheusBackend()
     h = backend.histogram("t_db_seconds", "t", ["store", "op"], buckets=(0.001, 1.0))
-    monkeypatch.setattr(db_metrics, "DB_QUERY_SECONDS", h)
-    monkeypatch.setattr(db_metrics, "METRICS_BACKEND", backend)
+    handler = listeners._histogram(h, "store", "operation", value="duration_seconds")
+    monkeypatch.setattr(platform_events, "_listeners", {"db.query.completed": (handler,)})
     return backend
+
+
+def test_the_plugin_observes_the_real_histogram_with_the_same_labels() -> None:
+    from app.plugins.telemetry.backend import METRICS_BACKEND
+
+    assert platform_events.is_listening("db.query.completed", listeners.handlers()["db.query.completed"])
+    platform_events.emit("db.query.completed", store="graph", operation="t_probe_op", duration_seconds=0.002)
+    assert 'pipeshub_db_query_seconds_count{op="t_probe_op",store="graph"} 1.0' in METRICS_BACKEND.serialize()
 
 
 class Store:
@@ -45,7 +56,7 @@ def _count(backend, op) -> float:
 
 
 def test_histogram_increments_per_call_and_keeps_type(hist) -> None:
-    s = db_metrics.instrument_store(Store(), "graph")
+    s = store_timing.announce_store_calls(Store(), "graph")
     assert type(s) is Store
     assert asyncio.run(s.get_document("k")) == "k"
     asyncio.run(s.get_document("k"))
@@ -54,14 +65,14 @@ def test_histogram_increments_per_call_and_keeps_type(hist) -> None:
 
 
 def test_error_is_observed_and_propagates(hist) -> None:
-    s = db_metrics.instrument_store(Store(), "kv")
+    s = store_timing.announce_store_calls(Store(), "kv")
     with pytest.raises(RuntimeError):
         asyncio.run(s.boom())
     assert _count(hist, "boom") == 1
 
 
 def test_labels_bounded_by_method_names(hist) -> None:
-    s = db_metrics.instrument_store(Store(), "graph")
+    s = store_timing.announce_store_calls(Store(), "graph")
     for i in range(500):  # arguments never become labels
         asyncio.run(s.get_document(f"key-{i}"))
     samples = {ln.split("{")[1].split("}")[0] for ln in hist.serialize().splitlines()
@@ -73,18 +84,16 @@ def test_labels_bounded_by_method_names(hist) -> None:
 
 
 def test_nested_port_call_counted_once_as_outer(hist) -> None:
-    s = db_metrics.instrument_store(Store(), "graph")
+    s = store_timing.announce_store_calls(Store(), "graph")
     asyncio.run(s.outer("k"))
     assert _count(hist, "outer") == 1
     assert _count(hist, "get_document") == 0
 
 
-def test_noop_backend_returns_store_untouched(monkeypatch) -> None:
-    from app.telemetry.backend import NoopBackend
-
-    monkeypatch.setattr(db_metrics, "METRICS_BACKEND", NoopBackend())
+def test_with_nothing_listening_the_store_is_returned_untouched(monkeypatch) -> None:
+    monkeypatch.setattr(platform_events, "_listeners", {})
     s = Store()
-    assert db_metrics.instrument_store(s, "kv") is s
+    assert store_timing.announce_store_calls(s, "kv") is s
     assert "get_document" not in vars(s)
 
 
@@ -92,7 +101,7 @@ def test_overhead_relative_to_realistic_await(hist) -> None:
     """The wrapper adds a few function calls to a store call, not real work.
 
     Checked by counting the Python and C calls it makes (24 more per call today, a bound of 60) and by a time bound that
-    only a wrapper doing real work reaches (0.5 ms per call, against 20 microseconds before), not by a microsecond bound
+    only a wrapper doing real work reaches (0.5 ms of CPU per call, against 20 microseconds before), not by a microsecond bound
     that a shared runner's noise exceeds."""
 
     class Fast:
@@ -119,12 +128,12 @@ def test_overhead_relative_to_realistic_await(hist) -> None:
         return seen / n
 
     async def seconds_per_op(obj: Fast, n: int = 2000) -> float:
-        t = time.perf_counter()
-        for _ in range(n):
-            await obj.op()
-        return (time.perf_counter() - t) / n
+        with thread_cpu() as cpu:
+            for _ in range(n):
+                await obj.op()
+        return cpu.seconds / n
 
-    instrumented = db_metrics.instrument_store(Fast(), "kv")
+    instrumented = store_timing.announce_store_calls(Fast(), "kv")
     assert calls_per_op(instrumented) - calls_per_op(Fast()) < 60
     # Interleaved and the fastest of each kept: load on a shared runner then slows both sides of a trial alike.
     base = inst = float("inf")
@@ -140,7 +149,7 @@ def test_lifecycle_ops_not_timed(hist) -> None:
         async def subscribe_changes(self) -> None: ...
         async def get_key(self) -> None: ...
 
-    s = db_metrics.instrument_store(S(), "kv")
+    s = store_timing.announce_store_calls(S(), "kv")
     for f in (s.connect, s.subscribe_changes, s.get_key):
         asyncio.run(f())
     assert _count(hist, "get_key") == 1
@@ -163,14 +172,13 @@ def test_factories_instrument_when_telemetry_on(monkeypatch, hist, on) -> None:
     )
 
     if not on:
-        from app.telemetry.backend import NoopBackend
-
-        monkeypatch.setattr(db_metrics, "METRICS_BACKEND", NoopBackend())
+        monkeypatch.setattr(platform_events, "_listeners", {})
     log = logging.getLogger("t")
-    fake = _Fake()
 
     async def make(*_a, **_k) -> _Fake:
-        return fake
+        # Each factory its own provider: one shared instance would be wrapped twice (graph, then vector) and time a call
+        # twice under two different reentrancy keys.
+        return _Fake()
 
     monkeypatch.setenv("DATA_STORE", "neo4j")
     monkeypatch.setenv("VECTOR_DB_TYPE", "qdrant")
@@ -186,4 +194,7 @@ def test_factories_instrument_when_telemetry_on(monkeypatch, hist, on) -> None:
     graph = asyncio.run(GraphDBProviderFactory.create_provider(log, None))
     assert ("search" in vars(graph)) is on
     vec = asyncio.run(VectorDBProviderFactory.create_provider(log, None))
-    assert ("search" in vars(vec)) is on
+    # Vector providers are also wrapped by the traffic governor (health reporting, telemetry or not), so a wrapper on
+    # the instance proves nothing: what is asserted is that a call is timed only with telemetry on.
+    asyncio.run(vec.search())
+    assert (_count(hist, "search") == 1) is on

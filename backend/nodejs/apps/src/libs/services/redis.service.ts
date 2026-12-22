@@ -1,6 +1,7 @@
 import { injectable } from 'inversify';
 import type { RedisClient } from './redis/connectionProvider.interface';
 import { Logger } from './logger.service';
+import { OutageLevel } from '../utils/outage-level';
 
 import { RedisCacheError } from '../errors/redis.errors';
 import { CacheOptions, RedisConfig } from '../types/redis.types';
@@ -17,6 +18,7 @@ import { PostgresCacheService } from './cache/postgresCache.service';
 export class RedisService implements ICacheService {
   private client!: RedisClient;
   private connected = false;
+  private readonly outage = new OutageLevel();
   private readonly logger: Logger;
   private readonly defaultTTL = 3600; // 1 hour
   private readonly keyPrefix: string;
@@ -59,12 +61,17 @@ export class RedisService implements ICacheService {
       this.logger.info('Redis client connected');
     });
 
+    // The client reconnects by itself, reporting each failed attempt: a WARNING each, one ERROR if it stays down.
     this.client.on('error', (error) => {
       this.connected = false;
-      this.logger.error('Redis client error', { error });
+      this.logger[this.outage.failed()]('Redis client error', {
+        error,
+        down_ms: this.outage.downMs(),
+      });
     });
 
     this.client.on('ready', () => {
+      this.outage.recovered();
       this.logger.info('Redis client ready');
     });
   }
@@ -149,6 +156,43 @@ export class RedisService implements ICacheService {
       await this.client.del(fullKey);
     } catch (error) {
       throw new RedisCacheError('Failed to delete cached value', {
+        key,
+        error: error instanceof Error ? error.message : 'Unknown error',
+      });
+    }
+  }
+
+  async take<T>(key: string, options: CacheOptions = {}): Promise<T | null> {
+    try {
+      // GETDEL: the read and the delete are one command, so a value is given to one caller only.
+      const value = await this.client.getdel(
+        this.buildKey(key, options.namespace),
+      );
+      return value === null ? null : (JSON.parse(value) as T);
+    } catch (error) {
+      throw new RedisCacheError('Failed to take cached value', {
+        key,
+        error: error instanceof Error ? error.message : 'Unknown error',
+      });
+    }
+  }
+
+  async setIfAbsent(
+    key: string,
+    value: unknown,
+    options: CacheOptions = {},
+  ): Promise<boolean> {
+    try {
+      const result = await this.client.set(
+        this.buildKey(key, options.namespace),
+        JSON.stringify(value),
+        'EX',
+        options.ttl ?? this.defaultTTL,
+        'NX',
+      );
+      return result === 'OK';
+    } catch (error) {
+      throw new RedisCacheError('Failed to set cached value', {
         key,
         error: error instanceof Error ? error.message : 'Unknown error',
       });
@@ -243,6 +287,30 @@ export class InProcessCacheService implements ICacheService {
     return Promise.resolve();
   }
 
+  take<T>(key: string, options: CacheOptions = {}): Promise<T | null> {
+    const k = this.key(key, options.namespace);
+    const e = this.live(k);
+    this.entries.delete(k);
+    return Promise.resolve(e === undefined ? null : (JSON.parse(e.value) as T));
+  }
+
+  setIfAbsent(
+    key: string,
+    value: unknown,
+    options: CacheOptions = {},
+  ): Promise<boolean> {
+    // Serialized before the check, so nothing runs between the check and the write.
+    const serialized = JSON.stringify(value);
+    const k = this.key(key, options.namespace);
+    if (this.live(k) !== undefined) return Promise.resolve(false);
+    this.sweep();
+    this.entries.set(k, {
+      value: serialized,
+      expiresAt: Date.now() + (options.ttl ?? this.defaultTTL) * 1000,
+    });
+    return Promise.resolve(true);
+  }
+
   /** INCR whose expiry is set when the counter is created; later increments do not extend it (RedisService.increment refreshes the TTL on every call). */
   increment(key: string, options: CacheOptions = {}): Promise<number> {
     this.sweep();
@@ -278,9 +346,11 @@ let inProcessCache: InProcessCacheService | undefined;
 let postgresCache: PostgresCacheService | undefined;
 
 /** True when no Redis server is configured: `REDIS_MODE` is `postgres` or `inprocess`, or both the key-value store and the broker are PostgreSQL. */
-export function usesInProcessCache(): boolean {
+export function usesInProcessCache(
+  env: NodeJS.ProcessEnv = process.env,
+): boolean {
   // `postgres` and `inprocess` both mean no Redis server; any other value names one (standalone, cluster, an edition's)
-  const mode = defaultRedisMode().toLowerCase();
+  const mode = defaultRedisMode(env).toLowerCase();
   return mode === 'inprocess' || mode === 'postgres';
 }
 

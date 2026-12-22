@@ -1,6 +1,10 @@
-/** The cutover's wait for fenced writes, against a real mongod: a tagged long-running operation blocks the move to readonly. */
+/**
+ * The cutover's wait for fenced writes, against a real mongod: a tagged long-running operation blocks the move to readonly, and a
+ * write the client still holds (a retry after a sent attempt failed) lands before the move.
+ */
 import 'reflect-metadata';
 import { expect } from 'chai';
+import { MongoClient } from 'mongodb';
 import { FENCED_WRITE_COMMENT } from '../../../src/libs/repositories/fence';
 import {
   FenceOpsTimeoutError,
@@ -19,7 +23,8 @@ suite('fence cutover waits for fenced writes (real MongoDB)', function () {
   const original = { ...fenceTuning };
 
   before(async () => {
-    mongo = await startMongo(process.env.PG_TEST_WORK ?? '/tmp', false);
+    // a replica set: the driver retries writes only there
+    mongo = await startMongo(process.env.PG_TEST_WORK ?? '/tmp');
     await mongo.client.db('cutover').collection('t').insertOne({ a: 1 });
   });
   after(async () => {
@@ -43,9 +48,10 @@ suite('fence cutover waits for fenced writes (real MongoDB)', function () {
     fenceTuning.pollMs = 200;
     fenceTuning.clientOptions = () => ({
       waitQueueTimeoutMS: 100,
-      connectTimeoutMS: 100,
       serverSelectionTimeoutMS: 100,
+      socketTimeoutMS: 100,
       retryWrites: true,
+      maxAdaptiveRetries: 0,
     });
     fenceTuning.log = () => undefined;
   });
@@ -108,5 +114,50 @@ suite('fence cutover waits for fenced writes (real MongoDB)', function () {
     await op;
     fenceTuning.opsTimeoutMs = original.opsTimeoutMs;
     expect(await casMongoFence(rt(), ['draining'], 'readonly')).to.equal(true);
+  });
+
+  it('a write whose sent first attempt fails late is retried, and the retry lands before the store leaves draining', async () => {
+    // the application client, scaled down; the cutover reads the dwell from its resolved options
+    const app = new MongoClient(mongo.uri, {
+      serverSelectionTimeoutMS: 300,
+      waitQueueTimeoutMS: 300,
+      connectTimeoutMS: 300,
+      socketTimeoutMS: 7000,
+      retryWrites: true,
+      maxAdaptiveRetries: 0,
+    });
+    const admin = mongo.client.db('admin');
+    try {
+      const late = app.db('cutover').collection('late');
+      await late.insertOne({ warm: 1 }); // a pooled connection: the next attempt is sent at once
+      // its first attempt gets no answer for 5 s, then a retryable error; not tagged, so only the dwell can cover it
+      await admin.command({
+        configureFailPoint: 'failCommand',
+        mode: { times: 1 },
+        data: {
+          failCommands: ['insert'],
+          blockConnection: true,
+          blockTimeMS: 5000,
+          errorCode: 89, // NetworkTimeout: retryable, and leaves the server selectable
+          errorLabels: ['RetryableWriteError'],
+        },
+      });
+      fenceTuning.clientOptions = () => app.options as never;
+      const t0 = Date.now();
+      const landed = late.insertOne({ k: 'late' }).then(() => Date.now());
+      // the write passed the fence just before `draining` was set
+      await mongo.client
+        .db('cutover')
+        .collection<{ _id: string }>('docstore_fence')
+        .replaceOne({ _id: 'fence' }, { _id: 'fence', mode: 'draining', epoch: 1, at: new Date() } as never);
+      const moved = casMongoFence(rt(), ['draining'], 'readonly').then(() => Date.now());
+      const [landedAt, movedAt] = await Promise.all([landed, moved]);
+      expect(landedAt - t0, 'the retry came after the first attempt failed').to.be.at.least(5000);
+      expect(landedAt, 'the retry landed before readonly').to.be.below(movedAt);
+      expect(await late.countDocuments({ k: 'late' })).to.equal(1);
+    } finally {
+      await admin.command({ configureFailPoint: 'failCommand', mode: 'off' });
+      await app.close();
+    }
   });
 });

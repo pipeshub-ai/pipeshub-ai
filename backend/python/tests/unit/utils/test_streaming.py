@@ -4,7 +4,7 @@ import json
 import logging
 import random
 import re
-import time
+from collections.abc import AsyncIterator
 from typing import Any
 from unittest.mock import AsyncMock, MagicMock, patch
 
@@ -28,6 +28,7 @@ from app.utils.streaming import (
     extract_json_from_string,
     find_unescaped_quote,
     invoke_with_structured_output_and_reflection,
+    link_workspace_files,
     stream_content,
     strip_llm_authored_markers_in_parts,
 )
@@ -334,7 +335,43 @@ class TestAppendTaskMarkers:
         assert "::download_conversation_task[report.csv](https://example.com/report.csv)" in result
         assert "::download_conversation_task[data.xlsx](https://example.com/data.xlsx)" in result
 
-    def test_none_tasks(self):
+    def test_artifact_without_record_id_emits_no_marker(self) -> None:
+        tasks = [{"type": "artifacts", "artifacts": [
+            {"fileName": "a.csv", "signedUrl": "https://x.blob.core.windows.net/c/a.csv?sv=2024&sig=abc"},
+            {"fileName": "b.csv", "downloadUrl": "https://example.com/b.csv"},
+        ]}]
+        assert _append_task_markers("Answer text", tasks) == "Answer text"
+
+    def test_artifact_with_record_id_emits_record_marker_even_with_signed_url(self) -> None:
+        tasks = [{"type": "artifacts", "artifacts": [
+            {"fileName": "a.csv", "recordId": "r1", "mimeType": "text/csv",
+             "signedUrl": "https://x?sig=abc"},
+        ]}]
+        result = _append_task_markers("Answer text", tasks)
+        assert "::artifact[a.csv](record:r1)" in result
+        assert "sig=" not in result
+
+    @pytest.mark.parametrize("url", [
+        "https://s.blob.core.windows.net/c/f.csv?sv=2024-11-04&sig=abc%3D&se=2026",
+        "https://b.s3.amazonaws.com/f.csv?X-Amz-Signature=deadbeef&X-Amz-Expires=600",
+        "https://storage.googleapis.com/b/f.csv?X-Goog-Signature=abcd",
+        "https://b.s3.amazonaws.com/f.csv?Signature=abc&Expires=1",
+        "https://h/f.csv?a=1&SIG=abc",
+    ])
+    def test_legacy_task_with_signature_url_dropped(self, url) -> None:
+        tasks = [{"type": "csv_download", "fileName": "f.csv", "signedUrl": url}]
+        assert _append_task_markers("Answer text", tasks) == "Answer text"
+
+    @pytest.mark.parametrize("url", [
+        "https://example.com/report.csv",
+        "http://localhost:3000/api/v1/document/abc/download?token_type=x&design=1",
+        "https://example.com/f?signed=true&sigma=2",
+    ])
+    def test_legacy_task_without_signature_kept(self, url) -> None:
+        tasks = [{"type": "csv_download", "fileName": "f.csv", "downloadUrl": url}]
+        assert f"::download_conversation_task[f.csv]({url})" in _append_task_markers("A", tasks)
+
+    def test_none_tasks(self) -> None:
         result = _append_task_markers("Answer text", None)
         assert result == "Answer text"
 
@@ -471,6 +508,95 @@ class TestAppendTaskMarkers:
         result = _append_task_markers(text, None)
         assert "[see details](/knowledge-base/123)" in result
 
+    def test_flattens_relative_link_that_is_no_app_route(self) -> None:
+        """CHAT-TL R2: `[out/12_jokes.pdf](out/12_jokes.pdf)` resolved to /chat/out/12_jokes.pdf, a dead page."""
+        assert _flatten_unusable_markdown_links("[out/x.pdf](out/x.pdf)") == "out/x.pdf"
+        assert _flatten_unusable_markdown_links("[x](./x.pdf)") == "x"
+        assert _flatten_unusable_markdown_links("[top](#answer)") == "[top](#answer)"
+
+    def test_keeps_citation_refs_the_finalizer_resolves_later(self) -> None:
+        """CTL-2 regression (golden journals): the sanitizer runs before citations are normalized, so `[source](ref1)`
+        must survive it to become a cited link."""
+        for text in ("[source](ref1)", "[source](ref1, ref2)", "[1](ref12)"):
+            assert _flatten_unusable_markdown_links(text) == text
+
+    def test_code_that_looks_like_a_link_is_left_alone(self) -> None:
+        """SWE-bench Lite django-15202: `r'^\\[(.+)\\](?::\\d{1,5})?$'` in a diff became `r'^\\(.+)\\?$'`, and
+        `d[key](arg)` became `dkey`, in the saved answer."""
+        code = "re.search(r'^\\[(.+)\\](?::\\d{1,5})?$', v)\nx = d[key](arg)\nm = a[i](b)\n"
+        for text in (
+            f"```python\n{code}```",
+            f"```diff\n{code}```\nafter",
+            f"~~~\n{code}~~~",
+            f"```python\n{code}",  # still streaming
+            "Call `handlers[name](event)` here.",
+        ):
+            assert _flatten_unusable_markdown_links(text) == text
+
+    def test_prose_around_code_is_still_flattened(self) -> None:
+        text = "[a](out/a.pdf) then\n```py\nd[k](v)\n```\nand [b](out/b.pdf) `x[0](y)`"
+        assert _flatten_unusable_markdown_links(text) == "a then\n```py\nd[k](v)\n```\nand b `x[0](y)`"
+
+    def test_link_with_a_code_label_is_still_flattened(self) -> None:
+        text = "See [`report.pdf`](sandbox:/mnt/data/report.pdf) and [`ok`](https://example.com/x)."
+        assert _flatten_unusable_markdown_links(text) == "See `report.pdf` and [`ok`](https://example.com/x)."
+
+    def test_fence_closes_only_at_a_matching_closing_line(self) -> None:
+        # "```not-a-close" and a shorter run inside a longer fence are content, not the block's end.
+        for text, expected in (
+            ("```text\n```not-a-close\nd[k](v)\n```\n[a](out/a.pdf)", "```text\n```not-a-close\nd[k](v)\n```\na"),
+            ("````text\n```\nd[k](v)\n````\n[a](out/a.pdf)", "````text\n```\nd[k](v)\n````\na"),
+            ("~~~\n```\nd[k](v)\n~~~\n[a](out/a.pdf)", "~~~\n```\nd[k](v)\n~~~\na"),
+        ):
+            assert _flatten_unusable_markdown_links(text) == expected
+
+    def test_a_crlf_closing_fence_ends_the_block(self) -> None:
+        text = "```py\r\nd[k](v)\r\n```\r\n[a](out/a.pdf)"
+        assert _flatten_unusable_markdown_links(text) == "```py\r\nd[k](v)\r\n```\r\na"
+
+    def test_an_escaped_backtick_opens_no_code_span(self) -> None:
+        text = "Use \\` to escape. [a](out/a.pdf) Then `x`."
+        assert _flatten_unusable_markdown_links(text) == "Use \\` to escape. a Then `x`."
+        # An escaped backslash leaves the backtick after it a real code span.
+        assert _flatten_unusable_markdown_links("\\\\`d[k](v)`") == "\\\\`d[k](v)`"
+
+    def test_a_backtick_in_a_backtick_fences_info_string_opens_no_fence(self) -> None:
+        # "```py `example`" is inline code, not a fence, so the link on the next line is prose.
+        text = "```py `example`\n[report](out/r.pdf)"
+        assert _flatten_unusable_markdown_links(text) == "```py `example`\nreport"
+        # A tilde fence's info string may hold backticks.
+        text = "~~~py `example`\nd[k](v)\n~~~\n[a](out/a.pdf)"
+        assert _flatten_unusable_markdown_links(text) == "~~~py `example`\nd[k](v)\n~~~\na"
+
+    def test_an_escaped_backtick_in_a_link_label_keeps_the_link_whole(self) -> None:
+        assert _flatten_unusable_markdown_links("[a\\`b](out/x.pdf)") == "a\\`b"
+
+    def test_an_indented_line_is_neither_a_fence_opener_nor_a_closer(self) -> None:
+        # Four spaces in, a backtick line is an indented code line, not a fence (CommonMark 4.5).
+        assert _flatten_unusable_markdown_links("    ```py\n\n[report](out/r.pdf)") == "    ```py\n\nreport"
+        text = "```py\n    ```\nd[k](v)\n```\n[a](out/a.pdf)"
+        assert _flatten_unusable_markdown_links(text) == "```py\n    ```\nd[k](v)\n```\na"
+
+    def test_a_quoted_line_does_not_close_a_top_level_fence(self) -> None:
+        text = "```py\n> ```\nd[k](v)\n```\n[a](out/a.pdf)"
+        assert _flatten_unusable_markdown_links(text) == "```py\n> ```\nd[k](v)\n```\na"
+
+    def test_a_destination_holding_brackets_keeps_the_link(self) -> None:
+        assert _flatten_unusable_markdown_links("[x](https://example.com/a](b))") == "[x](https://example.com/a](b))"
+        # A label written as code may hold "](" too: the label and destination come from the tokenizer.
+        assert _flatten_unusable_markdown_links("[`a](b`](out/x.pdf)") == "`a](b`"
+
+    def test_code_in_an_outer_links_label_is_kept_as_written(self) -> None:
+        text = "[a\\] `d[k](v)`](https://example.com)"
+        assert _flatten_unusable_markdown_links(text) == text
+        assert _flatten_unusable_markdown_links("[a\\] `d[k](v)`](out/x.pdf)") == "a\\] `d[k](v)`"
+
+    def test_a_fence_inside_a_list_item_or_quote_is_code(self) -> None:
+        text = "- ```python\n  d[k](v)\n  ```\n\n[report](out/r.pdf)"
+        assert _flatten_unusable_markdown_links(text) == "- ```python\n  d[k](v)\n  ```\n\nreport"
+        code = "1. Run:\n   ```py\n   d[k](v)\n   ```\n> ```\n> e[k](v)\n> ```\n"
+        assert _flatten_unusable_markdown_links(code + "[a](out/a.pdf)") == code + "a"
+
     def test_flatten_unusable_markdown_links_direct(self):
         assert (
             _flatten_unusable_markdown_links("[Download](attachment://x.pdf)")
@@ -534,30 +660,25 @@ class TestAppendTaskMarkers:
         assert "https://trusted.example/chart" not in result
         assert "::artifact[chart.png](record:r1){image/png|d1|r1||1}" in result
 
-    def test_artifact_without_record_id_still_embeds_signed_url(self):
-        """No recordId means no stream-through path exists at all — the real
-        URL is the only way this artifact is ever downloadable, so the
-        ~10 min TTL trade-off is accepted rather than making it permanently
-        unreachable."""
+    def test_artifact_without_record_id_is_skipped(self) -> None:
         tasks = [
             {"type": "artifacts", "artifacts": [{
                 "fileName": "chart.png",
                 "signedUrl": "https://trusted.example/chart?sig=abc",
                 "mimeType": "image/png",
-                "documentId": "",
+                "documentId": "d1",
                 "recordId": "",
             }]},
         ]
-        result = _append_task_markers("Answer", tasks)
-        assert "::artifact[chart.png](https://trusted.example/chart?sig=abc)" in result
+        assert _append_task_markers("Answer", tasks) == "Answer"
 
     def test_multiple_markers_joined_with_double_newline(self):
         tasks = [
             {"type": "artifacts", "artifacts": [
-                {"fileName": "a.png", "signedUrl": "https://u/a", "mimeType": "image/png",
-                 "documentId": "", "recordId": ""},
-                {"fileName": "b.csv", "signedUrl": "https://u/b", "mimeType": "text/csv",
-                 "documentId": "", "recordId": ""},
+                {"fileName": "a.png", "mimeType": "image/png",
+                 "documentId": "", "recordId": "ra"},
+                {"fileName": "b.csv", "mimeType": "text/csv",
+                 "documentId": "", "recordId": "rb"},
             ]},
         ]
         result = _append_task_markers("Answer", tasks)
@@ -571,6 +692,36 @@ class TestAppendTaskMarkers:
 # ---------------------------------------------------------------------------
 # strip_llm_authored_markers_in_parts
 # ---------------------------------------------------------------------------
+class TestLinkWorkspaceFiles:
+    """CHAT-TL R2: an engine names the files it wrote by sandbox path; the reader gets the artifact."""
+
+    FILES = {"12_jokes.pdf": "rec-1", "travel_policy.md": "rec-2"}
+
+    def test_a_link_to_a_published_file_links_its_artifact(self) -> None:
+        text = "Created **[out/12_jokes.pdf](out/12_jokes.pdf)**, a PDF."
+        assert link_workspace_files(text, self.FILES) == "Created **[12_jokes.pdf](/record/rec-1)**, a PDF."
+
+    def test_a_code_span_path_links_its_artifact(self) -> None:
+        text = "I wrote **`out/travel_policy.md`**, which summarizes the rules."
+        assert link_workspace_files(text, self.FILES) == (
+            "I wrote **[travel_policy.md](/record/rec-2)**, which summarizes the rules."
+        )
+
+    def test_a_bare_path_links_its_artifact(self) -> None:
+        assert link_workspace_files("Saved to out/travel_policy.md.", self.FILES) == (
+            "Saved to [travel_policy.md](/record/rec-2)."
+        )
+
+    def test_a_file_that_was_not_published_is_its_name_without_a_link(self) -> None:
+        assert link_workspace_files("See `out/scratch.csv` and [notes](out/notes.txt).", {}) == (
+            "See scratch.csv and notes."
+        )
+
+    def test_prose_and_real_links_are_untouched(self) -> None:
+        text = "Log in/out first, then read [the guide](https://example.com/in/guide.pdf)."
+        assert link_workspace_files(text, self.FILES) == text
+
+
 class TestStripLlmAuthoredMarkersInParts:
     """The activity timeline renders narration `text` parts as raw markdown
     with no marker parsing, so a marker the model copied out of an earlier
@@ -1188,6 +1339,46 @@ class TestInvokeWithStructuredOutputAndReflection:
         )
         assert result is not None
         assert result.answer == "pydantic"
+
+    async def test_reply_without_structured_answer_is_asked_again(self) -> None:
+        """A tool-calling parser yields None when the model answers without the tool; that reply is asked for again."""
+        from langchain_aws import ChatBedrockConverse
+
+        mock_llm = MagicMock(spec=ChatBedrockConverse)
+        mock_structured_llm = MagicMock()
+        mock_structured_llm.ainvoke = AsyncMock(
+            side_effect=[None, self.SimpleSchema(answer="second", confidence="High")],
+        )
+        mock_llm.with_structured_output = MagicMock(return_value=mock_structured_llm)
+
+        result = await invoke_with_structured_output_and_reflection(
+            mock_llm, [HumanMessage(content="test")], self.SimpleSchema, raise_call_errors=True,
+        )
+
+        assert result is not None
+        assert result.answer == "second"
+        reflection_request = mock_structured_llm.ainvoke.await_args_list[1].args[0]
+        # No empty assistant turn stands in for the missing reply.
+        assert [type(m) for m in reflection_request] == [HumanMessage, HumanMessage]
+        assert "did not contain the requested JSON answer" in reflection_request[-1].content
+
+    async def test_replies_never_holding_the_answer_return_none(self) -> None:
+        """Every reply without the structured answer ends in None, which callers read as a reply that did not fit."""
+        from langchain_aws import ChatBedrockConverse
+
+        mock_llm = MagicMock(spec=ChatBedrockConverse)
+        mock_structured_llm = MagicMock()
+        mock_structured_llm.ainvoke = AsyncMock(return_value=None)
+        mock_llm.with_structured_output = MagicMock(return_value=mock_structured_llm)
+
+        result = await invoke_with_structured_output_and_reflection(
+            mock_llm, [HumanMessage(content="test")], self.SimpleSchema, raise_call_errors=True,
+        )
+
+        assert result is None
+        assert mock_structured_llm.ainvoke.await_count == 3
+        last_request = mock_structured_llm.ainvoke.await_args_list[-1].args[0]
+        assert not any(isinstance(m, AIMessage) for m in last_request)
 
     async def test_llm_invocation_failure_returns_none(self):
         """If the LLM invocation itself fails, return None."""
@@ -2405,16 +2596,29 @@ class TestStreamContentUrlParseException:
 
     @pytest.mark.asyncio
     async def test_url_parse_fallback(self):
-        """The URL parse succeeds for normal URLs, test with very long URL."""
-        long_url = "https://example.com/" + "a" * 300
-        # This just tests that the function initializes correctly with a long URL
-        # It will fail at the HTTP request, but the URL parsing should succeed
-        import aiohttp
-        from fastapi import HTTPException
+        """A presigned URL longer than the log's limit is still requested unchanged (only the log is shortened)."""
+        long_url = "https://example.com/" + "a" * 300 + "?X-Amz-Signature=sig"
 
-        with pytest.raises((HTTPException, TypeError, aiohttp.ClientError, Exception)):
-            async for _ in stream_content(long_url, record_id="r1", file_name="test.pdf"):
-                pass
+        response = AsyncMock()
+        response.status = 200
+
+        async def iter_chunked(size: int) -> AsyncIterator[bytes]:
+            yield b"body"
+
+        response.content = MagicMock()
+        response.content.iter_chunked = iter_chunked
+        response.__aenter__ = AsyncMock(return_value=response)
+        response.__aexit__ = AsyncMock(return_value=False)
+        session = AsyncMock()
+        session.get = MagicMock(return_value=response)
+        session.__aenter__ = AsyncMock(return_value=session)
+        session.__aexit__ = AsyncMock(return_value=False)
+
+        with patch("app.utils.streaming.aiohttp.ClientSession", return_value=session):
+            chunks = [chunk async for chunk in stream_content(long_url, record_id="r1", file_name="test.pdf")]
+
+        assert chunks == [b"body"]
+        assert session.get.call_args.args == (long_url,)
 
 
 class TestIncompleteCitationScanIsBounded:
@@ -2425,9 +2629,11 @@ class TestIncompleteCitationScanIsBounded:
         pytest.param("[a](" * 12_500 + ")x]", id="unclosed-targets"),
     ])
     def test_stays_fast(self, text: str) -> None:
-        started = time.perf_counter()
-        INCOMPLETE_CITE_RE.search(text)
-        assert time.perf_counter() - started < 1.0
+        from tests.support.cpu_budget import thread_cpu
+
+        with thread_cpu() as cpu:
+            INCOMPLETE_CITE_RE.search(text)
+        assert cpu.seconds < 1.0
 
     @pytest.mark.parametrize("seed", range(4))
     def test_finds_what_it_always_did(self, seed: int) -> None:

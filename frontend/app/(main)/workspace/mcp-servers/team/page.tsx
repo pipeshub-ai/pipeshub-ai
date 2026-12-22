@@ -3,30 +3,33 @@
 import { Suspense, useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { useRouter, useSearchParams } from 'next/navigation';
 import { useTranslation } from 'react-i18next';
+import { Box, Button, Flex } from '@radix-ui/themes';
+import { FootNote } from '@/app/components/ui/foot-note';
+import { MaterialIcon } from '@/app/components/ui/MaterialIcon';
 import { toast } from '@/lib/store/toast-store';
-import { isProcessedError } from '@/lib/api';
+import { toastApiFailure } from '@/lib/api';
 import { ServiceGate } from '@/app/components/ui/service-gate';
+import { StoredSettingsBanner } from '@/app/components/stored-settings-banner';
+import { claimStoredSettingsError, isStoreUnavailableError, type StoredSettingsErrorKind } from '@/lib/api/stored-settings-error';
 import { useUserStore, selectIsAdmin, selectIsProfileInitialized } from '@/lib/store/user-store';
 import {
   useFeatureFlagsStore,
   selectMcpEnabled,
+  selectFeatureFlagsKnown,
   selectFeatureFlagsLoaded,
 } from '@/lib/store/feature-flags-store';
-import { ConfirmationDialog } from '../../components';
+import { EnterpriseFeatureNotice, isMcpInstanceReadOnly } from '@/config';
+import { ConfirmationDialog, WorkspaceHeaderIconButton } from '../../components';
 import { orgInstancesWithStatus, useMcpTeamStore } from './store';
 import { McpServersApi } from '../api';
 import { mcpOAuthFailureMessage, useMcpOAuthPopup } from '../hooks/use-mcp-oauth-popup';
-import { McpAuthDialog, McpDisconnectDialog } from '../components';
-import type { McpMyServerEntry, McpToolInfo } from '../types';
-import { isOfferedForNewServers, replacementFor } from '../catalog-replacement';
+import { McpAddServerButton, McpAuthDialog, McpServerPage, McpServersLayout } from '../components';
+import type { McpMyServerEntry } from '../types';
+import { isOfferedForNewServers } from '../catalog-replacement';
 import { reloadMcpLogos } from '../logo-store';
-import {
-  McpCatalogLayout,
-  McpServerDetailsLayout,
-  McpInstanceConfigPanel,
-} from './components';
+import { McpInstanceConfigPanel } from './components';
 
-type ToolsResult = { tools: McpToolInfo[]; error?: string; loading: boolean };
+const LIST_PATH = '/workspace/mcp-servers/team/';
 
 function TeamMcpServersPageContent() {
   const { t } = useTranslation();
@@ -36,14 +39,53 @@ function TeamMcpServersPageContent() {
   const isProfileInitialized = useUserStore(selectIsProfileInitialized);
   const mcpEnabled = useFeatureFlagsStore(selectMcpEnabled);
   const flagsLoaded = useFeatureFlagsStore(selectFeatureFlagsLoaded);
+  // A failed read's stand-in never redirects: only an answer that says it is off (UIADOPT1-FU-1).
+  const flagsKnown = useFeatureFlagsStore(selectFeatureFlagsKnown);
   const store = useMcpTeamStore();
   const [isDeleting, setIsDeleting] = useState(false);
   const [busyInstanceId, setBusyInstanceId] = useState<string | null>(null);
   const [authDialogInstance, setAuthDialogInstance] = useState<McpMyServerEntry | null>(null);
-  const [disconnecting, setDisconnecting] = useState<McpMyServerEntry | null>(null);
-  const [toolsState, setToolsState] = useState<Record<string, ToolsResult | undefined>>({});
+  // A server record that cannot be read (SECRET_KEY) makes the list answer 503: the page says so instead of showing
+  // an empty catalog, and offers the one recovery, deleting the unreadable records (their ids cannot be reused).
+  const [storedSettingsError, setStoredSettingsError] = useState<StoredSettingsErrorKind | null>(null);
+  const [storeUnavailable, setStoreUnavailable] = useState(false);
+  const [confirmDeleteUnreadable, setConfirmDeleteUnreadable] = useState(false);
+  const [isDeletingUnreadable, setIsDeletingUnreadable] = useState(false);
+  // The agents that had a deleted unreadable server attached: shown until dismissed, so the admin can reattach the
+  // server once it is added again.
+  const [agentsThatLostAServer, setAgentsThatLostAServer] = useState<{ id: string; name: string }[]>([]);
 
-  const typeId = searchParams.get('typeId');
+  const serverId = searchParams.get('serverId');
+  const justAdded = searchParams.get('added') === '1';
+  // A link to one server's admin section (the chat's "approve its tools"): `?serverId=<id>&tab=hub`.
+  const focusAdminSection = searchParams.get('tab') === 'hub';
+  // Links written before a server had its own page: `?instance=<id>` opens that page.
+  const legacyInstance = searchParams.get('instance');
+  const selectedServer = useMemo(
+    () => (serverId ? store.instances.find((i) => i._id === serverId) ?? null : null),
+    [serverId, store.instances]
+  );
+
+  // A link to one server's settings: `?serverId=<id>&tab=settings` opens them once, for someone who can edit it.
+  const openSettings = searchParams.get('tab') === 'settings';
+  const openedSettingsFor = useRef<string | null>(null);
+  useEffect(() => {
+    // Cleared once the link is left, so following it again reopens them; kept while it stays, so a save does not.
+    if (!openSettings) {
+      openedSettingsFor.current = null;
+      return;
+    }
+    if (!selectedServer || openedSettingsFor.current === selectedServer._id) return;
+    if (isMcpInstanceReadOnly(selectedServer)) return;
+    openedSettingsFor.current = selectedServer._id;
+    store.openEditInstance(selectedServer);
+  }, [openSettings, selectedServer, store]);
+
+  useEffect(() => {
+    if (!legacyInstance || serverId) return;
+    const tab = focusAdminSection ? '&tab=hub' : '';
+    router.replace(`${LIST_PATH}?serverId=${encodeURIComponent(legacyInstance)}${tab}`);
+  }, [legacyInstance, serverId, focusAdminSection, router]);
 
   useEffect(() => {
     if (isProfileInitialized && isAdmin === false) {
@@ -52,10 +94,10 @@ function TeamMcpServersPageContent() {
   }, [isProfileInitialized, isAdmin, router]);
 
   useEffect(() => {
-    if (flagsLoaded && !mcpEnabled) {
+    if (flagsKnown && !mcpEnabled) {
       router.replace('/workspace/general');
     }
-  }, [flagsLoaded, mcpEnabled, router]);
+  }, [flagsKnown, mcpEnabled, router]);
 
   // Loads overlap (a refresh during a delete) and can answer out of order: only the latest applies.
   const loadRequestIdRef = useRef(0);
@@ -64,19 +106,28 @@ function TeamMcpServersPageContent() {
     const s = useMcpTeamStore.getState();
     s.setLoading(true);
     try {
-      const [catalogRes, myServersRes, allInstancesRes] = await Promise.all([
+      const reads = [
         McpServersApi.getCatalog({ limit: 200 }),
         McpServersApi.getMyMcpServers(false),
         McpServersApi.listInstances(),
-      ]);
+      ] as const;
+      // The note shows one stored-settings failure for all three reads, so none of them may also toast.
+      for (const read of reads) read.catch(claimStoredSettingsError);
+      const [catalogRes, myServersRes, allInstancesRes] = await Promise.all(reads);
       if (requestId !== loadRequestIdRef.current) return;
       s.setTemplates(catalogRes.templates);
       s.setCustomStdioAllowed(catalogRes.customStdioAllowed === true);
       // The admin's own personal servers live on their personal page, not in the org catalog.
       s.setInstances(orgInstancesWithStatus(allInstancesRes.instances, myServersRes.instances));
-    } catch {
+      setStoredSettingsError(null);
+      setStoreUnavailable(false);
+    } catch (error: unknown) {
       if (requestId !== loadRequestIdRef.current) return;
-      toast.error(t('workspace.mcpServers.toasts.loadError'));
+      const kind = claimStoredSettingsError(error);
+      setStoredSettingsError(kind);
+      const outage = !kind && isStoreUnavailableError(error);
+      setStoreUnavailable(outage);
+      if (!kind && !outage) toastApiFailure(error, t('workspace.mcpServers.toasts.loadError'));
     } finally {
       if (requestId === loadRequestIdRef.current) s.setLoading(false);
     }
@@ -88,6 +139,16 @@ function TeamMcpServersPageContent() {
     return () => useMcpTeamStore.getState().reset();
   }, [isProfileInitialized, isAdmin, flagsLoaded, mcpEnabled, loadData]);
 
+  const refresh = useCallback(() => {
+    void loadData();
+    void reloadMcpLogos();
+  }, [loadData]);
+
+  const openServer = useCallback(
+    (instance: McpMyServerEntry) => router.push(`${LIST_PATH}?serverId=${encodeURIComponent(instance._id)}`),
+    [router]
+  );
+
   const handleConfirmDelete = useCallback(async () => {
     const target = store.deleteTarget;
     if (!target) return;
@@ -97,54 +158,33 @@ function TeamMcpServersPageContent() {
       toast.success(t('workspace.mcpServers.toasts.deleted'));
       store.closeDeleteDialog();
       store.closeConfigPanel();
+      if (serverId === target._id) router.push(LIST_PATH);
       void loadData();
     } catch (error) {
-      const detail = isProcessedError(error) ? error.message : undefined;
-      toast.error(t('workspace.mcpServers.toasts.deleteError'), detail ? { description: detail } : undefined);
+      toastApiFailure(error, t('workspace.mcpServers.toasts.deleteError'));
     } finally {
       setIsDeleting(false);
     }
-  }, [store, loadData, t]);
+  }, [store, loadData, t, serverId, router]);
 
-  // ── Type-detail page (?typeId=) ──
-
-  const detailsTemplate = useMemo(
-    () => store.templates.find((tpl) => tpl.typeId === typeId) ?? null,
-    [store.templates, typeId]
-  );
-  const detailsHeader = useMemo(
-    () =>
-      detailsTemplate
-        ? {
-            typeId: detailsTemplate.typeId,
-            displayName: detailsTemplate.displayName,
-            description: detailsTemplate.description,
-            icon: detailsTemplate.icon,
-            notice: isOfferedForNewServers(detailsTemplate)
-              ? null
-              : t('workspace.mcpServers.replacedNotice', {
-                  name: replacementFor(detailsTemplate, store.templates)?.displayName ?? detailsTemplate.replacedBy,
-                }),
-          }
-        : null,
-    [detailsTemplate, store.templates, t]
-  );
-  const detailsInstances = useMemo(
-    () => store.instances.filter((i) => i.typeId === typeId),
-    [store.instances, typeId]
-  );
-  const showDetailsPage = Boolean(typeId);
-
-  const handleManageTemplate = useCallback(
-    (typeIdToOpen: string) => {
-      router.push(`/workspace/mcp-servers/team/?typeId=${encodeURIComponent(typeIdToOpen)}`);
-    },
-    [router]
-  );
-
-  const handleBackToList = useCallback(() => {
-    router.push('/workspace/mcp-servers/team/');
-  }, [router]);
+  const handleDeleteUnreadable = useCallback(async () => {
+    setIsDeletingUnreadable(true);
+    try {
+      const { deleted } = await McpServersApi.deleteUnreadableInstances();
+      toast.success(t('storedSettings.deletedUnreadable', { count: deleted.length }));
+      const agents = new Map<string, { id: string; name: string }>();
+      for (const entry of deleted) for (const agent of entry.referencingAgents) agents.set(agent.id, agent);
+      setAgentsThatLostAServer([...agents.values()]);
+      setConfirmDeleteUnreadable(false);
+      void loadData();
+    } catch (error) {
+      const kind = claimStoredSettingsError(error);
+      if (kind) setStoredSettingsError(kind);
+      toastApiFailure(error, t('workspace.mcpServers.toasts.deleteError'));
+    } finally {
+      setIsDeletingUnreadable(false);
+    }
+  }, [loadData, t]);
 
   // ── Auth: OAuth popup + api_token/headers dialog (mirrors the personal page) ──
 
@@ -167,6 +207,8 @@ function TeamMcpServersPageContent() {
     },
   });
 
+  // A first sign-in and a new one take the same path: a new sign-in replaces the stored tokens
+  // only when it succeeds, so a blocked or cancelled popup leaves the working connection as it was.
   const handleAuthenticate = useCallback(
     (instance: McpMyServerEntry) => {
       if (instance.authMode === 'oauth') {
@@ -179,20 +221,6 @@ function TeamMcpServersPageContent() {
     [startOAuthPopup]
   );
 
-  const handleReauthenticate = useCallback(
-    async (instance: McpMyServerEntry) => {
-      if (instance.authMode === 'oauth') {
-        // A new sign-in replaces the stored tokens only when it succeeds, so a blocked or
-        // cancelled popup leaves the working connection as it was.
-        setBusyInstanceId(instance._id);
-        void startOAuthPopup(instance._id);
-        return;
-      }
-      setAuthDialogInstance(instance);
-    },
-    [startOAuthPopup, t]
-  );
-
   const handleDisconnect = useCallback(
     async (instance: McpMyServerEntry) => {
       setBusyInstanceId(instance._id);
@@ -201,8 +229,7 @@ function TeamMcpServersPageContent() {
         toast.success(t('workspace.mcpServers.toasts.disconnected'));
         await loadData();
       } catch (error) {
-        const detail = isProcessedError(error) ? error.message : undefined;
-        toast.error(t('workspace.mcpServers.toasts.disconnectError'), detail ? { description: detail } : undefined);
+        toastApiFailure(error, t('workspace.mcpServers.toasts.disconnectError'));
       } finally {
         setBusyInstanceId(null);
       }
@@ -210,68 +237,113 @@ function TeamMcpServersPageContent() {
     [loadData, t]
   );
 
-  // ── Tool discovery (on-demand, per instance) ──
-
-  const handleDiscoverTools = useCallback(
-    async (instance: McpMyServerEntry) => {
-      setToolsState((prev) => ({ ...prev, [instance._id]: { tools: [], loading: true } }));
-      try {
-        const res = await McpServersApi.getInstanceTools(instance._id);
-        setToolsState((prev) => ({ ...prev, [instance._id]: { tools: res.tools, loading: false } }));
-      } catch (error) {
-        const detail = isProcessedError(error) ? error.message : t('workspace.mcpServers.toasts.discoveryError');
-        setToolsState((prev) => ({ ...prev, [instance._id]: { tools: [], error: detail, loading: false } }));
-      }
-    },
-    [t]
-  );
-
   if (!isProfileInitialized || isAdmin === false || !flagsLoaded || !mcpEnabled) return null;
+
+  const canEdit = (instance: McpMyServerEntry) => !isMcpInstanceReadOnly(instance);
 
   return (
     <>
-      {showDetailsPage ? (
-        <McpServerDetailsLayout
-          header={detailsHeader}
-          instances={detailsInstances}
-          isLoading={store.isLoading}
-          onBack={handleBackToList}
-          onAddInstance={
-            detailsTemplate && isOfferedForNewServers(detailsTemplate)
-              ? () => store.openCreateFromTemplate(detailsTemplate)
-              : undefined
-          }
-          onManageInstance={(instance) => store.openEditInstance(instance)}
-          onDeleteInstance={(instance) => store.openDeleteDialog(instance)}
-          onAuthenticate={handleAuthenticate}
-          onReauthenticate={(instance) => void handleReauthenticate(instance)}
-          onDisconnect={setDisconnecting}
-          busyInstanceId={busyInstanceId}
-          onRefreshAll={() => {
-            void loadData();
-            void reloadMcpLogos();
-          }}
-          toolsState={toolsState}
-          onDiscoverTools={(instance) => void handleDiscoverTools(instance)}
+      {selectedServer ? (
+        <McpServerPage
+          key={selectedServer._id}
+          instance={selectedServer}
+          templates={store.templates}
+          isAdmin
+          rulesEditable={false}
+          isBusy={busyInstanceId === selectedServer._id}
+          onBack={() => router.push(LIST_PATH)}
+          onAuthenticate={() => handleAuthenticate(selectedServer)}
+          onReauthenticate={() => handleAuthenticate(selectedServer)}
+          onDisconnect={() => handleDisconnect(selectedServer)}
+          onEdit={canEdit(selectedServer) ? () => store.openEditInstance(selectedServer) : undefined}
+          justAdded={justAdded}
+          onDismissAdded={() => router.replace(`${LIST_PATH}?serverId=${encodeURIComponent(selectedServer._id)}`)}
+          onDelete={canEdit(selectedServer) ? () => store.openDeleteDialog(selectedServer) : undefined}
+          focusAdminSection={focusAdminSection}
         />
       ) : (
-        <McpCatalogLayout
-          templates={store.templates}
-          instances={store.instances}
+        <McpServersLayout
+          title={t('workspace.mcpServers.team.title')}
+          subtitle={t('workspace.mcpServers.team.subtitle')}
+          actions={
+            <>
+              <Button
+                size="2"
+                variant="soft"
+                color="gray"
+                className="touch-hit"
+                onClick={() => router.push('/workspace/mcp-servers/personal/')}
+                style={{ cursor: 'pointer' }}
+              >
+                {t('workspace.sidebar.nav.yourMcpServers')}
+                <MaterialIcon name="arrow_forward" size={16} color="var(--gray-11)" />
+              </Button>
+              <McpAddServerButton onClick={store.openCreateCustom} />
+              <WorkspaceHeaderIconButton icon="refresh" onClick={refresh} aria-label={t('action.refresh')} />
+            </>
+          }
           isLoading={store.isLoading}
           searchQuery={store.searchQuery}
           onSearchChange={store.setSearchQuery}
-          onAddCustom={store.openCreateCustom}
-          onSetupTemplate={store.openCreateFromTemplate}
-          onAddInstanceForTemplate={store.openCreateFromTemplate}
-          onManageTemplate={(template) => handleManageTemplate(template.typeId)}
-          onEditInstance={(instance) => store.openEditInstance(instance)}
-          onDeleteInstance={(instance) => store.openDeleteDialog(instance)}
-          onRefresh={() => {
-            void loadData();
-            void reloadMcpLogos();
-          }}
-          onOpenPersonal={() => router.push('/workspace/mcp-servers/personal/')}
+          instances={store.instances}
+          templates={store.templates}
+          catalog={store.templates.filter(isOfferedForNewServers)}
+          catalogDescription={t('workspace.mcpServers.catalog.description')}
+          emptyTitle={t('workspace.mcpServers.team.emptyTitle')}
+          emptyDescription={t('workspace.mcpServers.team.emptyDescription')}
+          isAdmin
+          busyInstanceId={busyInstanceId}
+          onOpen={openServer}
+          onConnect={handleAuthenticate}
+          onReconnect={handleAuthenticate}
+          onEdit={(instance) => (canEdit(instance) ? store.openEditInstance(instance) : openServer(instance))}
+          onAdd={store.openCreateFromTemplate}
+          listUnavailable={storedSettingsError === 'unreadable' || storeUnavailable}
+          notice={
+            storedSettingsError || storeUnavailable || agentsThatLostAServer.length > 0 ? (
+              <Flex direction="column" gap="3">
+                <StoredSettingsBanner
+                  kind={storedSettingsError}
+                  onReplace={isAdmin ? () => setConfirmDeleteUnreadable(true) : undefined}
+                  actionLabelKey="storedSettings.deleteUnreadable"
+                  actionHintKey="storedSettings.deleteUnreadableHint"
+                />
+                {storeUnavailable && (
+                  <Box role="alert" data-testid="mcp-store-unavailable">
+                    <FootNote tone="caution">{t('workspace.mcpServers.unavailable')}</FootNote>
+                  </Box>
+                )}
+                {agentsThatLostAServer.length > 0 && (
+                  <Box role="status" data-testid="mcp-deleted-unreadable-agents">
+                    <FootNote
+                      tone="caution"
+                      icon="warning"
+                      action={
+                        <Button size="1" variant="soft" color="gray" onClick={() => setAgentsThatLostAServer([])}>
+                          {t('storedSettings.dismiss')}
+                        </Button>
+                      }
+                    >
+                      <Flex as="span" direction="column" gap="1">
+                        <span>
+                          {t('storedSettings.deletedUnreadableAgents', { count: agentsThatLostAServer.length })}
+                        </span>
+                        {agentsThatLostAServer.map((agent) => (
+                          <span key={agent.id}>{agent.name || agent.id}</span>
+                        ))}
+                      </Flex>
+                    </FootNote>
+                  </Box>
+                )}
+              </Flex>
+            ) : null
+          }
+          footer={
+            <EnterpriseFeatureNotice availableIn="enterprise"
+              title={t('workspace.mcpServers.enterprise.userServersTitle')}
+              description={t('workspace.mcpServers.enterprise.userServersDescription')}
+            />
+          }
         />
       )}
 
@@ -283,22 +355,10 @@ function TeamMcpServersPageContent() {
         onOpenChange={(open) => {
           if (!open) store.closeConfigPanel();
         }}
-        onSaved={() => void loadData()}
-        onRequestDelete={(instance) => store.openDeleteDialog(instance)}
-        busyInstanceId={busyInstanceId}
-        onAuthenticate={handleAuthenticate}
-        onReauthenticate={(instance) => void handleReauthenticate(instance)}
-        onDisconnect={(instance) => void handleDisconnect(instance)}
-      />
-
-      <McpDisconnectDialog
-        instance={disconnecting}
-        onOpenChange={(open) => {
-          if (!open) setDisconnecting(null);
-        }}
-        onConfirm={() => {
-          if (disconnecting) void handleDisconnect(disconnecting);
-          setDisconnecting(null);
+        onSaved={({ id, created }) => {
+          void loadData();
+          // A new server opens on its own page, where its sign-in is the next step.
+          if (created) router.push(`${LIST_PATH}?serverId=${encodeURIComponent(id)}&added=1`);
         }}
       />
 
@@ -324,6 +384,18 @@ function TeamMcpServersPageContent() {
         isLoading={isDeleting}
         confirmLoadingLabel={t('action.deleting')}
         onConfirm={() => void handleConfirmDelete()}
+      />
+
+      <ConfirmationDialog
+        open={confirmDeleteUnreadable}
+        onOpenChange={setConfirmDeleteUnreadable}
+        title={t('storedSettings.deleteUnreadable')}
+        message={t('storedSettings.deleteUnreadableConfirm')}
+        confirmLabel={t('workspace.mcpServers.cta.delete')}
+        confirmVariant="danger"
+        isLoading={isDeletingUnreadable}
+        confirmLoadingLabel={t('action.deleting')}
+        onConfirm={() => void handleDeleteUnreadable()}
       />
     </>
   );

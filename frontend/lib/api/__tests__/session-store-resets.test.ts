@@ -10,7 +10,15 @@ import { act, renderHook } from '@testing-library/react';
 
 const http = vi.hoisted(() => {
   const never = () => new Promise<never>(() => {});
-  const client = { get: vi.fn(never), post: vi.fn(never), put: vi.fn(never), patch: vi.fn(never), delete: vi.fn(never) };
+  const client = {
+    get: vi.fn(never),
+    post: vi.fn(never),
+    put: vi.fn(never),
+    patch: vi.fn(never),
+    delete: vi.fn(never),
+    // fetchRecordContent reads the stall time from the client's timeout.
+    defaults: { timeout: 90_000 },
+  };
   return { client };
 });
 vi.mock('@/lib/api/axios-instance', () => ({
@@ -38,7 +46,7 @@ import { useOnboardingTourStore } from '@/app/(main)/components/tours/onboarding
 import { useInlineCitationPopoverStore } from '@/app/(main)/chat/components/message-area/response-tabs/citations/citation-popover-store';
 import { useUploadStore } from '@/lib/store/upload-store';
 import { usePendingChatStore } from '@/lib/store/pending-chat-store';
-import { useOrgStore } from '@/lib/store/org-store';
+import { useOrgStore } from '@/config';
 import { useFeatureFlagsStore } from '@/lib/store/feature-flags-store';
 import { useLanguageStore } from '@/lib/store/language-store';
 import { useSidebarWidthStore } from '@/lib/store/sidebar-width-store';

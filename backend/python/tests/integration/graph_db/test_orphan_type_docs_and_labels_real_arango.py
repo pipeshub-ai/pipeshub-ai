@@ -7,7 +7,7 @@ Reproduces two leftovers seen on Arango after deletes:
 
 Runs on ArangoDB (backend-matrix). Environment: ARANGO_IT_URL, ARANGO_IT_PASSWORD.
 
-  docker compose -f deployment/docker-compose/docker-compose.integration.graph-db.yml \\
+  docker compose -f deployment/docker-compose/integration/docker-compose.integration.graph-db.yml \\
     up -d --wait arango-graph-it
   cd backend/python && pytest tests/integration/graph_db/test_orphan_type_docs_and_labels_real_arango.py -m integration -v
 """

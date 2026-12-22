@@ -1,0 +1,314 @@
+import { asMongoSession, asMongoTx } from '../durable-transaction/mongo';
+import {
+  getConversationRepository,
+  type NewCitation,
+  type NewMessage,
+} from '../../conversation';
+import type { Tx } from '../../uow';
+import { parseTurnLabel } from '../../../../modules/agent-harness/domain/turn-labels';
+import { ClientSession, Types } from 'mongoose';
+import {
+  EXCLUDE_AGENT,
+  ONLY_AGENT,
+} from '../../../../modules/enterprise_search/constants/constants';
+import { ChatSession } from '../../../../modules/enterprise_search/schema/chat.session.schema';
+import { ChatSessionMessage } from '../../../../modules/enterprise_search/schema/chat.session.message.schema';
+import {
+  sessionParticipantsOf,
+  ParticipantFields,
+} from '../session-roles/mongo';
+import { MAJORITY_WRITE } from '../durable-transaction/mongo';
+import { AgentSessionForkModel } from './schema/session-forks.schema';
+import {
+  ForkCitationData,
+  ForkCitationLink,
+  ForkKey,
+  forkRecordId,
+  ForkResult,
+  ForkSourceMessage,
+} from '../../../../modules/agent-harness/domain/session-forks';
+import { EMPTY_LEDGER } from '../../../../modules/agent-harness/domain/session-import';
+import { SessionExecutionScope } from '../../../../modules/agent-harness/ports/chat-session-repository';
+import {
+  ForkAlreadyCommittedError,
+  ForkCommit,
+  ForkRecord,
+  ForkSource,
+  SessionForkStore,
+} from '../../../../modules/agent-harness/ports/session-forks';
+
+type Json = Record<string, unknown>;
+
+const isObject = (value: unknown): value is Json =>
+  value !== null && typeof value === 'object' && !Array.isArray(value);
+
+const COPIED_FIELDS = [
+  'contentFormat',
+  'status',
+  'confidence',
+  'followUpQuestions',
+  'modelInfo',
+  'appliedFilters',
+  'metadata',
+] as const;
+
+/** A stored citation's own content, without the document's bookkeeping. */
+function citationData(stored: unknown): ForkCitationData | null {
+  if (!isObject(stored)) return null;
+  const metadata = isObject(stored['metadata'])
+    ? { ...stored['metadata'] }
+    : {};
+  delete metadata['_id'];
+  return {
+    content: typeof stored['content'] === 'string' ? stored['content'] : '',
+    chunkIndex:
+      typeof stored['chunkIndex'] === 'number' ? stored['chunkIndex'] : 0,
+    citationType:
+      typeof stored['citationType'] === 'string' ? stored['citationType'] : '',
+    metadata,
+  };
+}
+
+type StoredId = { toString(): string } | null | undefined;
+
+/**
+ * Who sent a stored message. A harness row names its sender (`senderId`). A row the chat loop wrote names its asker
+ * instead: a question or note its author (`authorUserId`), an answer whoever asked for it (`requestedBy`). Only a row
+ * with none of these is the owner's (null), as every other reader of the chat counts it; reading `senderId` alone
+ * would copy another member's turn into the owner's fork as the owner's own.
+ */
+function senderOf(message: Json): StoredId {
+  // An ObjectId or a string: either prints as the id.
+  const senderId = message['senderId'] as StoredId;
+  if (senderId != null) return senderId;
+  const type = message['messageType'];
+  return (
+    type === 'user_query' || type === 'note'
+      ? message['authorUserId']
+      : message['requestedBy']
+  ) as StoredId;
+}
+
+export function sourceMessage(message: Json): ForkSourceMessage {
+  const fields: Json = {};
+  for (const field of COPIED_FIELDS) {
+    if (message[field] !== undefined && message[field] !== null) {
+      fields[field] = message[field];
+    }
+  }
+  const citations: ForkCitationLink[] = [];
+  for (const entry of Array.isArray(message['citations'])
+    ? (message['citations'] as unknown[])
+    : []) {
+    if (!isObject(entry)) continue;
+    const data = citationData(entry['citationId']);
+    // A citation whose stored document is gone has nothing to copy.
+    if (data === null) continue;
+    citations.push({
+      data,
+      ...(typeof entry['relevanceScore'] === 'number'
+        ? { relevanceScore: entry['relevanceScore'] }
+        : {}),
+      ...(typeof entry['excerpt'] === 'string'
+        ? { excerpt: entry['excerpt'] }
+        : {}),
+      ...(typeof entry['context'] === 'string'
+        ? { context: entry['context'] }
+        : {}),
+    });
+  }
+  const sender = senderOf(message);
+  return {
+    messageType: String(message['messageType']),
+    senderId: sender == null ? null : String(sender),
+    content: typeof message['content'] === 'string' ? message['content'] : '',
+    citations,
+    fields: fields,
+    label: parseTurnLabel(message['label']),
+  };
+}
+
+const citationIdAt = (
+  created: ReadonlyArray<{ _id: unknown }>,
+  index: number,
+): unknown => {
+  const citation = created[index];
+  if (citation === undefined)
+    throw new Error('A copied citation was not written');
+  return citation._id;
+};
+
+const recordOf = (document: {
+  forkSessionId: string;
+  result: ForkResult | null;
+}): ForkRecord => ({
+  forkSessionId: document.forkSessionId,
+  result: document.result ?? null,
+});
+
+/**
+ * The conversation side of "continue privately" (SS3) on MongoDB: reads the
+ * source conversation with its citations, and in the fork's transaction
+ * writes the new conversation (owned by the forker, not shared, no project),
+ * its messages and new citation documents, and marks the request done.
+ */
+export class HarnessSessionForkStore implements SessionForkStore<Tx> {
+  async find(key: ForkKey): Promise<ForkRecord | null> {
+    const record = await AgentSessionForkModel.findById(forkRecordId(key))
+      .read('primary')
+      .lean();
+    return record === null ? null : recordOf(record);
+  }
+
+  async begin(
+    key: ForkKey,
+    newSessionId: string,
+    now: number,
+  ): Promise<ForkRecord> {
+    const record = await AgentSessionForkModel.findOneAndUpdate(
+      { _id: forkRecordId(key) },
+      {
+        $setOnInsert: {
+          orgId: key.orgId,
+          sourceSessionId: key.sourceSessionId,
+          actorId: key.actorId,
+          forkSessionId: newSessionId,
+          result: null,
+          createdAt: now,
+          completedAt: null,
+        },
+      },
+      { upsert: true, returnDocument: 'after', ...MAJORITY_WRITE },
+    ).lean();
+    return recordOf(record);
+  }
+
+  async source(scope: SessionExecutionScope): Promise<ForkSource | null> {
+    if (
+      ![scope.sessionId, scope.orgId, scope.actorId].every((id) =>
+        Types.ObjectId.isValid(id),
+      )
+    ) {
+      return null;
+    }
+    const isAgent = scope.agentKey !== undefined && scope.agentKey.length > 0;
+    const session = await ChatSession.findOne({
+      _id: scope.sessionId,
+      orgId: scope.orgId,
+      isDeleted: false,
+      ...(isAgent
+        ? { agentKey: scope.agentKey, ...ONLY_AGENT }
+        : EXCLUDE_AGENT),
+    })
+      .select(
+        'userId isShared sharedWith title modelInfo agentKey +harnessVersion',
+      )
+      .read('primary')
+      .lean<
+        ParticipantFields & {
+          title?: string;
+          modelInfo?: Json;
+          agentKey?: string;
+          harnessVersion?: string;
+        }
+      >();
+    if (session === null) return null;
+    const messages = await ChatSessionMessage.find({
+      sessionId: new Types.ObjectId(scope.sessionId),
+      orgId: new Types.ObjectId(scope.orgId),
+    })
+      .select('+label')
+      .sort({ seq: 1 })
+      .populate({
+        path: 'citations.citationId',
+        model: 'citation',
+        select: '-__v',
+      })
+      .read('primary')
+      .lean<Json[]>();
+    return {
+      participants: sessionParticipantsOf(session),
+      sessionType: isAgent ? 'agent' : 'chat',
+      agentKey: isAgent ? (session.agentKey ?? null) : null,
+      title: session.title ?? '',
+      modelInfo: isObject(session.modelInfo) ? session.modelInfo : null,
+      durable: session.harnessVersion === 'durable-v1',
+      messages: messages.map(sourceMessage),
+    };
+  }
+
+  async commit(fork: ForkCommit, txHandle: Tx | ClientSession): Promise<void> {
+    const marked = await AgentSessionForkModel.updateOne(
+      { _id: forkRecordId(fork.key), result: null },
+      { $set: { result: fork.result, completedAt: fork.now } },
+      { session: asMongoSession(txHandle) },
+    );
+    if (marked.matchedCount === 0) throw new ForkAlreadyCommittedError();
+    // The conversation through the repository, as on PostgreSQL, so its rows' change row is written in `tx` too.
+    const tx = asMongoTx(txHandle);
+    const repo = getConversationRepository();
+    const orgId = fork.key.orgId;
+    const owner = fork.key.actorId;
+    const isAgent = fork.source.sessionType === 'agent';
+    await repo.createSession(
+      {
+        id: fork.forkSessionId,
+        orgId,
+        userId: owner,
+        initiator: owner,
+        title: fork.source.title,
+        lastActivityAt: fork.now,
+        status: 'Complete',
+        ...(isAgent
+          ? {
+              sessionType: 'agent' as const,
+              ...(fork.source.agentKey !== null
+                ? { agentKey: fork.source.agentKey }
+                : {}),
+              conversationSource: 'agent_chat' as const,
+            }
+          : { sessionType: 'chat' as const }),
+        ...(fork.source.modelInfo !== null
+          ? { modelInfo: fork.source.modelInfo }
+          : {}),
+        // An empty ledger: the next durable admission imports the copied messages (session-import.ts).
+        ...(fork.source.durable
+          ? {
+              harnessVersion: 'durable-v1' as const,
+              harnessLedger: EMPTY_LEDGER,
+            }
+          : {}),
+        copyOf: fork.key.sourceSessionId,
+      },
+      tx,
+    );
+    const created = await repo.createCitations(
+      fork.messages.flatMap((message) =>
+        message.citations.map((citation) => citation.data as NewCitation),
+      ),
+      tx,
+    );
+    let next = 0;
+    await repo.appendMessages(
+      fork.forkSessionId,
+      orgId,
+      fork.messages.map(
+        (message) =>
+          ({
+            messageType: message.messageType,
+            content: message.content,
+            ...message.fields,
+            citations: message.citations.map(({ data: _data, ...use }) => ({
+              ...use,
+              citationId: citationIdAt(created, next++),
+            })),
+            // Copied turns name no run: the original's runs are read only through the original (FORKFIX).
+            ...(message.foreignTurn ? { foreignTurn: true } : { copied: true }),
+          }) as unknown as NewMessage,
+      ),
+      tx,
+      // Stored as copied, label and all; the fork's activity is when it was made, not when its turns were written.
+      { sealed: true, keepActivity: true },
+    );
+  }
+}

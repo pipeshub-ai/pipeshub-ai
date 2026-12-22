@@ -42,25 +42,18 @@ from app.agent_loop_lib.core.messages import (
     as_sent,
 )
 from app.agent_loop_lib.core.responses import TokenUsage
-from app.agent_loop_lib.transport.tool_images import relocated_tool_images
+from app.utils.is_truncated import is_truncated
+from harness_core.models.transports.tool_results import (
+    RELOCATED_IMAGES_PREFIX,
+    relocated_images,
+    relocated_message,
+)
 
 if TYPE_CHECKING:
     from collections.abc import Mapping
 
     from app.agent_loop_lib.core.messages import Message, Part
     from app.agent_loop_lib.core.tool_schema import ToolSchema
-
-# response_metadata keys different LangChain chat model integrations use to
-# signal the completion was cut off at the output-token cap.
-_TRUNCATION_FINISH_REASONS = {"length", "max_tokens"}
-
-# OpenAI's Responses API (used for gpt-5.x reasoning models, see
-# `aimodels._reasoning_effort_kwargs`) never populates `finish_reason` — it
-# reports a cut-off answer as `status="incomplete"` with the cause under
-# `incomplete_details.reason`. Only the output-token cause counts as
-# truncation; `content_filter` is a different stop the recovery path in
-# `agent/__init__.py` must not treat as "continue where you left off".
-_TRUNCATION_INCOMPLETE_REASONS = {"max_output_tokens", "max_tokens"}
 
 # OpenAI/Azure enforce max 64 characters on `tool_calls[].id` and on the
 # matching `tool_call_id` in a ToolMessage. IDs originate from three
@@ -238,6 +231,10 @@ def convert_message_to_langchain(
     raise ValueError(f"Unsupported agent-loop message role: {message.role!r}")
 
 
+# The direct transports relocate the same way (`tool_results.relocated_images`): one wording for both paths.
+_RELOCATED_IMAGES_PREFIX = RELOCATED_IMAGES_PREFIX
+
+
 def convert_messages_to_langchain(
     messages: list[Message],
     system: str | None = None,
@@ -251,21 +248,21 @@ def convert_messages_to_langchain(
 
     `relocate_tool_images`: strip images out of tool results (as
     `strip_tool_images` does) but send them once in a loop-added user message
-    after the results (`agent_loop_lib/transport/tool_images.py`), the one
+    after the run of results they came from (`harness_core/models/transports/tool_results.py`), the one
     delivery path for providers that reject images in a tool result: always
     on for those, and `LangChainTransport`'s recovery when a provider rejects
     one at runtime.
     """
-    converted = [
-        convert_message_to_langchain(
+    relocated = relocated_images(messages) if relocate_tool_images else {}
+    converted: list[BaseMessage] = []
+    for index, m in enumerate(messages):
+        converted.append(convert_message_to_langchain(
             m, strip_tool_images=strip_tool_images or relocate_tool_images,
-        )
-        for m in messages
-    ]
-    if relocate_tool_images:
-        relocated = relocated_tool_images(messages)
-        if relocated is not None:
-            converted.append(convert_message_to_langchain(relocated))
+        ))
+        # After the run of results they came from, as the direct transports send them, so the history stays
+        # append-only and both arms carry the same request.
+        if moved := relocated.get(index):
+            converted.append(convert_message_to_langchain(relocated_message(moved)))
     if system:
         return [LCSystemMessage(content=system), *converted]
     return converted
@@ -326,8 +323,27 @@ def convert_tool_call_from_langchain(call: dict[str, Any]) -> ToolCall:
 # stray ```json fence around the arguments, or a trailing comma before a
 # closing brace/bracket. Both are cheap, unambiguous to strip, and cover
 # the overwhelming majority of "almost valid" JSON weak models produce.
-_JSON_FENCE_RE = re.compile(r"^```(?:json)?\s*|\s*```$", re.MULTILINE)
 _TRAILING_COMMA_RE = re.compile(r",(\s*[}\]])")
+
+
+def _strip_line_fences(raw: str) -> str:
+    """Drops a ```/```json fence opening a line and a ``` closing one.
+
+    Line by line rather than the ``^```(?:json)?\\s*|\\s*```$`` regex it replaces:
+    that regex retried its ``\\s*`` from every position of a whitespace run, so a
+    runaway of whitespace in a truncated tool call cost quadratic CPU on the event
+    loop (80,000 characters: 5 s; DUR1-F7)."""
+    if "```" not in raw:
+        # No fence to drop, and no per-line Python work over a long run of newlines.
+        return raw
+    return "\n".join(_strip_fence(line) for line in raw.split("\n"))
+
+
+def _strip_fence(line: str) -> str:
+    if line.startswith("```"):
+        line = (line[7:] if line.startswith("```json") else line[3:]).lstrip()
+    stripped = line.rstrip()
+    return stripped[:-3].rstrip() if stripped.endswith("```") else line
 
 
 def _try_repair_json(raw: str) -> tuple[dict[str, Any] | None, str | None]:
@@ -339,7 +355,7 @@ def _try_repair_json(raw: str) -> tuple[dict[str, Any] | None, str | None]:
         return {}, None
 
     candidates = [raw]
-    defenced = _JSON_FENCE_RE.sub("", raw).strip()
+    defenced = _strip_line_fences(raw).strip()
     if defenced != raw:
         candidates.append(defenced)
     candidates.append(_TRAILING_COMMA_RE.sub(r"\1", candidates[-1]))
@@ -388,17 +404,6 @@ def _recover_invalid_tool_call(call: dict[str, Any]) -> ToolCall:
     )
 
 
-def _is_truncated(ai_message: AIMessage) -> bool:
-    metadata = ai_message.response_metadata or {}
-    finish_reason = metadata.get("finish_reason") or metadata.get("stop_reason")
-    if finish_reason in _TRUNCATION_FINISH_REASONS:
-        return True
-    incomplete_details = metadata.get("incomplete_details")
-    if not isinstance(incomplete_details, dict):
-        return False
-    return incomplete_details.get("reason") in _TRUNCATION_INCOMPLETE_REASONS
-
-
 def convert_assistant_message_from_langchain(ai_message: AIMessage) -> AssistantMessage:
     """Convert a LangChain `AIMessage` response into an agent-loop
     `AssistantMessage`, using LangChain's standardized `content_blocks`
@@ -430,7 +435,7 @@ def convert_assistant_message_from_langchain(ai_message: AIMessage) -> Assistant
     return AssistantMessage(
         content=parts,
         tool_calls=tool_calls or None,
-        truncated=_is_truncated(ai_message),
+        truncated=is_truncated(ai_message),
     )
 
 
@@ -467,6 +472,7 @@ def token_usage_from_ai_message(ai_message: AIMessage, *, input_excludes_cached:
         output_tokens=_int(usage.get("output_tokens")),
         cache_read_tokens=cache_read,
         cache_write_tokens=cache_write,
+        reasoning_tokens=_int((usage.get("output_token_details") or {}).get("reasoning")),
     )
 
 

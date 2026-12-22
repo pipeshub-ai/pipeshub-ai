@@ -4,10 +4,14 @@ from __future__ import annotations
 
 import logging
 from typing import TYPE_CHECKING
+from unittest.mock import AsyncMock, MagicMock
 
 import pytest
 
+from app.config.constants.service import config_node_constants
 from app.modules.artifacts.store import ArtifactRoutesUnavailable
+from app.modules.transformers import blob_storage as blob_storage_module
+from app.modules.transformers.blob_storage import BlobStorage
 from app.services.paid_cache import store as store_module
 from app.services.paid_cache.cache import PaidResultCache
 from app.services.paid_cache.keys import CacheKey
@@ -17,6 +21,7 @@ from app.services.paid_cache.store import (
     PaidResultStoreError,
 )
 from tests.support.fake_paid_result_storage import SIGNATURE, FakePaidResultStorage
+from tests.support.platform_event_capture import event_calls
 
 if TYPE_CHECKING:
     from collections.abc import AsyncIterator
@@ -94,6 +99,7 @@ async def test_a_storage_without_the_cutoff_route_is_not_a_cache_that_is_off(
 ) -> None:
     """A 404 from purge-cutoff (a storage of an earlier release) leaves the routes on and reports no cutoff, with one warning."""
     store = _store(storage)
+    storage.cutoff_route = False
 
     with caplog.at_level(logging.WARNING, logger="paid-store-test"):
         assert await store.purge_cutoff("org-1", "rec-1") is None
@@ -197,6 +203,24 @@ async def test_purging_against_storage_without_the_routes_is_done(storage: FakeP
     missing = Missing(storage.blob_storage())
     await missing.purge_record("org-1", "rec-1")
     await missing.purge_org("org-1")
+
+
+async def test_an_org_with_no_storage_settings_is_still_purged(
+    storage: FakePaidResultStorage, monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    # A deleted org that never set up storage, and inherits none, reads its storage settings as None.
+    await _store(storage).put("org-1", "rec-1", PATH, b"x")
+    monkeypatch.setattr(blob_storage_module, "mint_service_token", lambda _secret, payload: f"org:{payload['orgId']}")
+    settings = {
+        config_node_constants.SECRET_KEYS.value: {"scopedJwtSecret": "secret"},
+        config_node_constants.ENDPOINTS.value: {"cm": {"endpoint": storage.base}},
+    }
+    config_service = MagicMock()
+    config_service.get_config = AsyncMock(side_effect=lambda key, **_: settings.get(key))
+
+    await NodePaidResultStore(BlobStorage(logging.getLogger("paid-store-test"), config_service)).purge_org("org-1")
+
+    assert storage.stored("org-1", "rec-1") == []
 
 
 async def test_a_storage_failure_on_a_purge_raises_so_the_broker_retries(storage: FakePaidResultStorage) -> None:
@@ -335,3 +359,35 @@ async def test_a_412_is_a_lost_race_answered_after_one_request(storage: FakePaid
     monkeypatch.setattr(store_module, "get_shared_session", lambda: session)
     assert await _store(storage).put_to(_entry(), b"x") is False      # type: ignore[arg-type]
     assert session.calls == 1                                         # a 412 is never retried
+
+
+async def test_an_unreachable_storage_does_not_feed_the_downstream_brake(monkeypatch: pytest.MonkeyPatch) -> None:
+    """The cache is optional: a refused connection fails the call (the caller goes on without the cache) but must not
+    be reported as ``unavailable=storage``, which cuts the indexing concurrency of every app pod."""
+    from unittest.mock import AsyncMock, MagicMock
+
+    from app.modules.transformers import blob_storage as blob_storage_module
+    from app.modules.transformers.blob_storage import BlobStorage
+    from app.services.paid_cache import call_failures
+    from app.services.resource_governor.feedback import (
+        DownstreamFeedback,
+        set_default_downstream_feedback,
+    )
+
+    call_failures.reset()
+    feedback = DownstreamFeedback()
+    set_default_downstream_feedback(feedback)
+    monkeypatch.setattr(blob_storage_module.asyncio, "sleep", AsyncMock())
+    blob = BlobStorage(logger=MagicMock(), config_service=MagicMock(), graph_provider=MagicMock())
+    monkeypatch.setattr(blob, "_get_auth_and_config", AsyncMock(return_value=({}, "http://127.0.0.1:1", "s3")))
+    try:
+        with event_calls("paid_result.storage_call.failed", "reason") as failed, pytest.raises(Exception, match="Cannot connect"):
+            await NodePaidResultStore(blob, logging.getLogger("paid-store-test")).presign("org-1", "rec-1", [(PATH, "get")])
+        assert feedback.drain().is_empty
+        # What the brake no longer sees is counted, so a misrouted path still shows.
+        failed.assert_called_once_with("connect")
+        assert call_failures.snapshot()["connect"] == 1
+    finally:
+        set_default_downstream_feedback(None)
+        call_failures.reset()  # the in-process count is process-wide; leave it as found
+        await blob_storage_module.close_shared_session()  # presign opened the loop's pooled session; no fixture closes it

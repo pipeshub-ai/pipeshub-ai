@@ -9,7 +9,6 @@ Needs a migrated database: PG_CORE_URL (a `pipeshub_connectors_login` DSN), PG_P
 from __future__ import annotations
 
 import json
-from typing import TYPE_CHECKING
 
 import pytest
 
@@ -27,26 +26,8 @@ from .kg_fresh import differences
 from .test_access import World, _org
 from .test_kg_derivation import held
 
-if TYPE_CHECKING:
-    from collections.abc import AsyncIterator, Callable
-
 pytestmark = pytest.mark.integration
 LEGACY = LEGACY_ARANGO_COLLECTION
-
-
-@pytest.fixture
-async def orgs(pg_provider, pg_db, org_ctx) -> AsyncIterator[Callable[[], World]]:
-    """``orgs()`` makes a fresh org's world; every one is removed afterwards."""
-    made: list[str] = []
-
-    def make() -> World:
-        made.append(_org())
-        return World(pg_provider, made[-1])
-    yield make
-    for org in made:
-        with org_ctx(org):
-            await pg_db.run(lambda tx, o=org: tx.execute("DELETE FROM graph.edges WHERE org_id = $1", o), write=True)
-            await pg_db.run(lambda tx, o=org: tx.execute("DELETE FROM graph.nodes WHERE org_id = $1", o), write=True)
 
 
 async def rows(w: World, sql: str, *args: object) -> list[dict]:
@@ -444,6 +425,13 @@ class _Flags:
 
     async def set_config(self, key: str, value: object) -> bool:
         self.values[key] = value
+        return True
+
+    async def compare_and_set_config(self, key, expected, new) -> bool:
+        # The connector processor keeps per-connector state by compare-and-set (SourceAccounts).
+        if await self.get_config(key) != expected:
+            return False
+        await self.set_config(key, new)
         return True
 
 

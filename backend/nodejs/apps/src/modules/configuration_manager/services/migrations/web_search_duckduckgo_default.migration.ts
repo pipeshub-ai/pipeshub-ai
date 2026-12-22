@@ -6,10 +6,11 @@ import { getOrgRepository } from '../../../../libs/repositories/org';
 import { configPaths } from '../../paths/paths';
 import { loadConfigurationManagerConfig } from '../../config/config';
 import { canSearch, WebSearchConfig } from '../../types/web-search.types';
+import { setMigrationFlag } from '../../../../libs/secrets/migrationFlag';
+import { NO_CHANGE, updateConfig } from '../../../../libs/secrets/updateConfig';
 
 const MIGRATION_FLAG_DONE = 'true';
 const DUCKDUCKGO_PROVIDER = 'duckduckgo';
-const CAS_MAX_ATTEMPTS = 5;
 
 export interface WebSearchDuckDuckGoDefaultResult {
   seeded: boolean;
@@ -60,7 +61,8 @@ export class WebSearchDuckDuckGoDefaultMigration {
       if ((await getOrgRepository().count()) > 0) {
         result.seeded = await this.seedDefault();
       }
-      await this.kvStore.set<string>(
+      await setMigrationFlag(
+        this.kvStore,
         configPaths.webSearchDuckDuckGoDefaultMigration,
         MIGRATION_FLAG_DONE,
       );
@@ -74,28 +76,41 @@ export class WebSearchDuckDuckGoDefaultMigration {
     return result;
   }
 
-  /** True when DuckDuckGo was stored as the default, false when a provider was already chosen. */
   private async seedDefault(): Promise<boolean> {
-    const config = loadConfigurationManagerConfig();
-    const encryption = EncryptionService.getInstance(
-      config.algorithm,
-      config.secretKey,
-    );
+    return seedDuckDuckGoDefault(this.kvStore);
+  }
+}
 
-    for (let attempt = 1; attempt <= CAS_MAX_ATTEMPTS; attempt++) {
-      const encrypted = await this.kvStore.get<string>(configPaths.webSearch);
-      // A value that cannot be read throws here and is left as it is: seeding
-      // over it would replace every stored provider.
-      const stored: WebSearchConfig =
-        encrypted !== null && encrypted !== ''
-          ? (JSON.parse(encryption.decrypt(encrypted)) as WebSearchConfig)
-          : { providers: [] };
-      const providers = Array.isArray(stored.providers) ? stored.providers : [];
-
+/**
+ * Stores DuckDuckGo as the default web search provider in `store`, unless a
+ * provider that can search is already the default. True when it stored it. An
+ * edition whose web search settings live per organisation seeds each
+ * organisation's store.
+ */
+export async function seedDuckDuckGoDefault(
+  store: Pick<KeyValueStoreService, 'get' | 'compareAndSet'>,
+): Promise<boolean> {
+  const config = loadConfigurationManagerConfig();
+  const encryption = EncryptionService.getInstance(
+    config.algorithm,
+    config.secretKey,
+  );
+  let seeded = false;
+  // A value that cannot be read throws (503) and is left as it is: seeding
+  // over it would replace every stored provider. A lost race is read again.
+  await updateConfig<WebSearchConfig>(
+    store,
+    encryption,
+    configPaths.webSearch,
+    (stored) => {
+      seeded = false;
+      const current = stored ?? { providers: [] };
+      const providers = Array.isArray(current.providers)
+        ? current.providers
+        : [];
       if (providers.some((p) => p.isDefault && canSearch(p.provider))) {
-        return false;
+        return NO_CHANGE;
       }
-
       for (const provider of providers) {
         provider.isDefault = false;
       }
@@ -112,19 +127,9 @@ export class WebSearchDuckDuckGoDefaultMigration {
           isDefault: true,
         });
       }
-
-      const saved = await this.kvStore.compareAndSet<string>(
-        configPaths.webSearch,
-        encrypted ?? null,
-        encryption.encrypt(JSON.stringify({ ...stored, providers })),
-      );
-      if (saved) {
-        return true;
-      }
-      await new Promise((resolve) => setTimeout(resolve, 50 * attempt));
-    }
-    throw new Error(
-      'Web search settings kept changing; will retry on next boot',
-    );
-  }
+      seeded = true;
+      return { ...current, providers };
+    },
+  );
+  return seeded;
 }

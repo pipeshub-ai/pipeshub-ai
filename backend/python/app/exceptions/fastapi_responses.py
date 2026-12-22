@@ -20,6 +20,12 @@ class Status(Enum):
     # The embedding model's provider account has no credit left, so the query could not be embedded. Not ERROR: the
     # reader is told what to fix, and trying again does not fix it.
     EMBEDDING_OUT_OF_CREDIT = "embedding_out_of_credit"
+    # The embedding model's provider was rate limiting the query, after any retries. Unlike an empty balance,
+    # trying again later fixes it.
+    EMBEDDING_RATE_LIMITED = "embedding_rate_limited"
+    # The embedding model's provider refused the query (a rejected key, an unknown model, input it does not take).
+    # Trying the same search again does not fix it.
+    EMBEDDING_REFUSED = "embedding_refused"
     # The search ran past its deadline (SEARCH_DEADLINE_SECONDS) outside the
     # vector store, and was stopped so its caller hears why instead of timing out.
     SEARCH_TIMED_OUT = "search_timed_out"
@@ -29,3 +35,5 @@ class Status(Enum):
     SELECTION_TOO_LARGE = "selection_too_large"
     SELECTION_NOT_READY = "selection_not_ready"
     SELECTION_EMPTY = "selection_empty"
+    # ``codeVectorScope: summary`` before the code files already indexed are marked for it (symbol_unit_kind): nothing was searched.
+    CODE_VECTOR_SCOPE_NOT_READY = "code_vector_scope_not_ready"

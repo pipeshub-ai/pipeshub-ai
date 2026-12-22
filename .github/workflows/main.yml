@@ -24,6 +24,7 @@ jobs:
       pull-requests: read
     outputs:
       node_build: ${{ steps.changes.outputs.node_build }}
+      loadtest: ${{ steps.changes.outputs.loadtest }}
       frontend: ${{ steps.changes.outputs.frontend }}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
@@ -56,10 +57,13 @@ jobs:
       - name: Install backend dependencies
         run: |
           cd backend/nodejs/apps
-          npm install
+          npm ci --ignore-scripts
 
       # Fails only on ESLint errors this pull request adds; the ruff-lint-pr job explains why.
       - name: Lint backend (changed files)
+        # Type-aware ESLint on a few hundred files peaks near 3.6 GB, past Node's default heap.
+        env:
+          NODE_OPTIONS: --max-old-space-size=6144
         run: |
           MERGE_BASE=$(git merge-base origin/main HEAD)
           mapfile -d '' -t CHANGED_FILES < <(git diff --diff-filter=d --name-only -z "$MERGE_BASE" -- ':(glob)backend/nodejs/apps/src/**/*.ts' ':(glob)backend/nodejs/apps/tests/**/*.ts' || true)
@@ -112,7 +116,7 @@ jobs:
       - name: Install frontend dependencies
         run: |
           cd frontend
-          npm install
+          npm ci --ignore-scripts
 
       - name: Typecheck frontend
         working-directory: frontend
@@ -137,7 +141,10 @@ jobs:
       # The Electron local-sync tests drive a real file watcher against a real
       # temporary directory, so they are slower than the vitest suite (~45s) and
       # must run one file at a time — see the note on test:electron.
+      # About 1.5 minutes. A test file whose process never exits (a watcher left running) made `node --test` wait
+      # until the 6-hour job limit: fail it in minutes instead.
       - name: Run Electron main-process tests
+        timeout-minutes: 15
         run: |
           cd frontend
           npm run test:electron
@@ -146,6 +153,33 @@ jobs:
         run: |
           cd frontend
           npm run build
+
+      # The served-UI journeys (frontend/tests/e2e/author-filters) answer every API call themselves with page.route,
+      # so they need only the app built above: no backend, no login. They run light, then dark, against `next start`.
+      - name: Install the Playwright browser
+        working-directory: frontend
+        run: npx playwright install --with-deps chromium
+
+      - name: Run the served-UI journeys
+        working-directory: frontend
+        timeout-minutes: 15
+        env:
+          PLAYWRIGHT_NO_SERVER: '1'
+          BASE_URL: http://localhost:3001
+          # The composer journeys. knowledge-author, sources-narrowing and search-narrowing still fail on main (the Knowledge
+          # table's row names, the Sources tab and an unnamed dialog on the search page), so they are not run here
+          # until they are brought up to date.
+          SERVED_UI_SPECS: 'tests/e2e/author-filters/composer tests/e2e/author-filters/.*filter-c'
+        run: |
+          npm run start > "$RUNNER_TEMP/next-start.log" 2>&1 &
+          server=$!
+          trap 'kill "$server" 2>/dev/null || true' EXIT
+          for _ in $(seq 1 60); do curl -fsS -o /dev/null "$BASE_URL" && break; sleep 2; done
+          curl -fsS -o /dev/null "$BASE_URL" || { cat "$RUNNER_TEMP/next-start.log"; exit 1; }
+          # The patterns are regular expressions: split them into an array without letting the shell expand them as globs.
+          read -r -a specs <<< "$SERVED_UI_SPECS"
+          npx playwright test --project=served-ui "${specs[@]}"
+          AF_THEME=dark npx playwright test --project=served-ui "${specs[@]}"
 
   ruff-lint-pr:
     runs-on: ubuntu-latest
@@ -163,7 +197,7 @@ jobs:
           python-version: '3.12'
 
       - name: Install ruff
-        run: pip install ruff
+        run: backend/python/requirements/install.sh tools
 
       # Runs every rule on the changed files, but fails only on findings this pull
       # request adds. Findings already on main are reported, not blocking, so a
@@ -180,6 +214,13 @@ jobs:
           else
             echo "No Python files changed, skipping ruff."
           fi
+
+      # Shipped schema pins are append-only. A conflict resolved by taking the other side rewrites a ledger line and
+      # still passes the unit tests, so compare the ledger with the base branch's copy: it may only gain lines.
+      - name: Fail if a shipped schema pin was changed or removed
+        env:
+          BASE_REF: ${{ github.base_ref }}
+        run: python3 .github/scripts/check_schema_ledger_append_only.py "origin/$BASE_REF"
 
       # The log level already says what an emoji in a log line would (docs/logging.md).
       # Fails only on emoji log calls this pull request adds to backend/python/app.
@@ -233,14 +274,10 @@ jobs:
         with:
           python-version: '3.12'
 
-      - name: Install uv
-        run: pip install uv
-
       - name: Install dependencies
         run: |
           cd backend/python
-          uv pip install --system pyright
-          uv pip install --system -e . 2>&1 || true
+          requirements/install.sh dev --project . --editable
 
       - name: Run pyright on changed Python files
         run: |
@@ -270,8 +307,13 @@ jobs:
         id: changes
         run: |
           MERGE_BASE=$(git merge-base origin/main HEAD)
-          CHANGED_FILES=$(git diff --diff-filter=d --name-only "$MERGE_BASE" -- \
+          # Deletions count: a PR that deletes an installer script must fail the parse check, not skip it.
+          CHANGED_FILES=$(git diff --name-only "$MERGE_BASE" -- \
             'deployment/docker-compose/**' \
+            'deployment/neo4j/**' \
+            'deployment/model-server/**' \
+            'install.sh' \
+            'deployment/native/lib.sh' \
             'deployment/docker-entrypoint.sh' \
             'deployment/process_monitor.sh' \
             '.github/workflows/main.yml' || true)
@@ -293,12 +335,42 @@ jobs:
         if: steps.changes.outputs.changed == 'true'
         run: bash deployment/docker-compose/tests/compose_sizing_test.sh
 
+      - name: Validate code-sandbox variables
+        if: steps.changes.outputs.changed == 'true'
+        run: bash deployment/docker-compose/tests/compose_sandbox_env_test.sh
+
       # installer_test.sh has existed with ~184 assertions and was not run by
       # any workflow. It needs neither Docker nor network, so there is no
       # reason for it not to gate a deployment change.
       - name: Installer unit tests
         if: steps.changes.outputs.changed == 'true'
         run: bash deployment/docker-compose/tests/installer_test.sh
+
+      - name: One-click upgrade helper tests
+        if: steps.changes.outputs.changed == 'true'
+        run: bash deployment/docker-compose/tests/updater_test.sh
+
+      # install.sh promises bash 3.2 (macOS /bin/bash), which the runner does not have. bash 3.2 cannot parse a
+      # `case` inside `$( )` whose patterns have no leading "(", and one such line stopped every macOS install
+      # before it printed anything: parse the scripts that promise 3.2 with 3.2 itself.
+      - name: Installer parses under bash 3.2
+        if: steps.changes.outputs.changed == 'true'
+        run: |
+          docker run --rm --network none -v "$PWD:/w:ro" -w /w \
+            bash:3.2@sha256:2556c2da19c32c1614d318645c73a7bf64d38be21cf69e98e3ca51f053983719 \
+            bash -c 'for f in install.sh deployment/docker-compose/install.sh deployment/native/lib.sh deployment/docker-compose/tests/*.sh deployment/model-server/*.sh deployment/docker-compose/scripts/local-ai-model.sh deployment/docker-compose/scripts/pipeshub-updater.sh; do bash -n "$f" || { echo "bash 3.2 cannot parse $f" >&2; exit 1; }; done'
+
+      - name: Model server package tests
+        if: steps.changes.outputs.changed == 'true'
+        run: bash deployment/docker-compose/tests/model_server_test.sh
+
+      - name: Installer sandbox-plane tests
+        if: steps.changes.outputs.changed == 'true'
+        run: bash deployment/docker-compose/tests/sandbox_plane_test.sh
+
+      - name: Installer coding-engine tests
+        if: steps.changes.outputs.changed == 'true'
+        run: bash deployment/docker-compose/tests/engines_installer_test.sh
 
       - name: Release tooling unit tests
         if: steps.changes.outputs.changed == 'true'
@@ -333,6 +405,80 @@ jobs:
           SHELLCHECK_OPTS: -S warning
         run: actionlint -color
 
+  # SEC-SC-07..11 (docs/agent-harness-v2/guides/SUPPLY-CHAIN.md): hashed Python locks that agree with
+  # pyproject.toml, npm ci against integrity-checked locks, the denylist and image pins. Offline, standard
+  # library only; the network checks (a fresh resolve, hashes against PyPI) run in supply-chain-weekly.yml.
+  supply-chain:
+    name: Supply chain (locks, installs, image pins)
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout code
+        uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+        with:
+          persist-credentials: false
+
+      - name: Set up Python
+        uses: actions/setup-python@a26af69be951a213d495a4c3e4e4022e16d87065 # v5
+        with:
+          python-version: '3.12'
+
+      - name: Check locks, install commands, image pins and fetched code
+        run: python3 scripts/supply_chain.py check
+
+      # SEC-D-12: what each job may do with its token, its secrets and the text it reads.
+      - name: Install PyYAML
+        run: backend/python/requirements/install.sh tools
+
+      - name: Lint workflow privileges
+        run: python3 scripts/workflow_lint.py
+
+  # The load-test harness's own tests (loadtest/tests): the analysis, the log and process classifiers, and
+  # the soak kit. T0 imports nothing outside the standard library, pytest and requests.
+  loadtest-tests:
+    name: Load-test harness tests
+    needs: changes
+    if: needs.changes.outputs.loadtest == 'true'
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    steps:
+      - name: Checkout code
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - name: Set up Python
+        uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
+        with:
+          python-version: '3.12'
+
+      - name: Install the test dependencies
+        run: PYTHON=python3 backend/python/requirements/install.sh tools
+
+      # The list of cases is written before the run and compared after it: a file that collects nothing, or a case
+      # that does not run, fails the job (no count is pinned).
+      - name: Collect the cases
+        working-directory: loadtest
+        run: python3 ../scripts/assert_no_skips.py --collect "$RUNNER_TEMP/loadtest.collected" tests -m 'not docker'
+
+      - name: Test the harness
+        working-directory: loadtest
+        run: timeout 600 python3 -m pytest tests -m 'not docker' -q --junitxml="$RUNNER_TEMP/loadtest-junit.xml"
+
+      - name: No unexpected skips
+        if: ${{ always() }}
+        run: python3 scripts/assert_no_skips.py "$RUNNER_TEMP/loadtest-junit.xml" --collected "$RUNNER_TEMP/loadtest.collected"
+
+      # Real containers with planted faults (cgroup v2, as on ubuntu-latest). The default step above deselects them.
+      - name: Soak a real stack with planted faults
+        working-directory: loadtest
+        env:
+          LT_SOAK_LIVE: '1'
+        run: timeout 600 python3 -m pytest tests/test_soak_live.py -m docker -q --junitxml="$RUNNER_TEMP/loadtest-live-junit.xml"
+
+      - name: No unexpected skips in the live step
+        if: ${{ always() }}
+        run: python3 scripts/assert_no_skips.py "$RUNNER_TEMP/loadtest-live-junit.xml" --min-tests 1
+
   connector-coverage:
     name: Connector integration coverage
     runs-on: ubuntu-latest
@@ -347,10 +493,10 @@ jobs:
         with:
           python-version: '3.12'
 
-      # The workflow trust check parses YAML; scripts/test_assert_no_skips.py runs pytest on a throwaway project. These are the versions
-      # integration-tests/uv.lock pins.
+      # The workflow trust check parses YAML; scripts/test_assert_no_skips.py runs pytest on a throwaway project. Both are in
+      # the hashed tools lock, held to dev.lock's versions.
       - name: Install the scripts' test dependencies
-        run: python3 -m pip install pyyaml==6.0.3 pytest==9.1.1
+        run: PYTHON=python3 backend/python/requirements/install.sh tools
 
       # scripts/test_log_pii.py parses TypeScript; it fails, not skips, without the typescript package.
       - name: Set up Node.js
@@ -358,14 +504,18 @@ jobs:
         with:
           node-version: '20'
 
-      # The version backend/nodejs/apps/package-lock.json locks.
+      # From the committed lock (SEC-SC-08, NODE-CI): log_pii.py reads typescript from backend/nodejs/apps by default.
       - name: Install typescript for the log-pii tests
-        run: npm install --no-save --no-package-lock --prefix "$RUNNER_TEMP/ts" typescript@5.7.2
+        working-directory: backend/nodejs/apps
+        run: npm ci --ignore-scripts --no-audit --no-fund
 
       - name: Test the coverage script
-        env:
-          TS_MODULE: ${{ runner.temp }}/ts/node_modules/typescript
         run: python3 -m unittest discover -s scripts -p 'test_*.py'
+
+      # The committed test inventory, the gap totals and every harness file's claim stay current: its unit tests ran
+      # above, but nothing ran the check itself, and it sat red on main from 2026-12-12 unnoticed.
+      - name: Check the harness test inventory is current
+        run: python3 scripts/harness_test_inventory.py --check
 
       # Fails only when a connector is registered without an integration test
       # that was not already recorded as a known gap. Existing gaps do not fail

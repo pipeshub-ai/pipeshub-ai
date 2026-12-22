@@ -6,6 +6,8 @@ import asyncio
 from typing import TYPE_CHECKING
 
 if TYPE_CHECKING:
+    from collections.abc import Callable
+
     import pytest
 
 
@@ -37,3 +39,19 @@ def virtual_loop_time(monkeypatch: pytest.MonkeyPatch) -> None:
     select.virtual = True  # type: ignore[attr-defined]
     monkeypatch.setattr(loop, "time", lambda: now)
     monkeypatch.setattr(selector, "select", select)
+
+
+def holdable_loop_time(monkeypatch: pytest.MonkeyPatch) -> Callable[[float], None]:
+    """``virtual_loop_time``, plus a ``hold(seconds)`` that moves the loop's clock at once, as a step that blocks the
+    loop for that long would: every timer that falls due meanwhile is overdue when the loop next looks. Give code under
+    test ``loop.time`` as its clock so it reads the same time."""
+    virtual_loop_time(monkeypatch)
+    loop = asyncio.get_running_loop()
+    virtual = loop.time
+    held = [0.0]
+
+    def hold(seconds: float) -> None:
+        held[0] += seconds
+
+    monkeypatch.setattr(loop, "time", lambda: virtual() + held[0])
+    return hold

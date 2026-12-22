@@ -133,6 +133,7 @@ async def test_user_deleted_logs_ids_only(caplog: pytest.LogCaptureFixture) -> N
     svc._remove_mcp_data = AsyncMock()
     svc._remove_personal_toolsets = AsyncMock()
     svc._remove_api_toolset_data = AsyncMock()
+    svc._remove_personal_oauth_apps = AsyncMock()
 
     assert await svc.process_event("userDeleted", dict(PAYLOAD)) is True
 
@@ -165,3 +166,61 @@ async def test_user_deleted_with_no_graph_user_logs_ids_only(caplog: pytest.LogC
     errors = [r.getMessage() for r in caplog.records if r.name == LOGGER_NAME and r.levelno == logging.ERROR]
     _assert_no_personal_data(caplog)
     assert errors == ["No graph user is the deleted user (user u-1)"]
+
+
+async def test_a_kept_api_toolset_credential_of_a_deleted_user_is_logged_not_raised(caplog: pytest.LogCaptureFixture) -> None:
+    from app.agents.openapi.models import (
+        ApiToolsetCredentials,
+        ApiToolsetInstance,
+        AuthScheme,
+        AuthType,
+        CompiledOperation,
+    )
+    from app.agents.openapi.store import ApiToolsetStore
+    from tests.support.in_memory_config import InMemoryConfigService
+
+    class KeepsKeys(InMemoryConfigService):
+        async def delete_config(self, key: str) -> bool:
+            return False
+
+    config = KeepsKeys()
+    store = ApiToolsetStore(config)
+    await store.save_instance(ApiToolsetInstance(
+        id="i1", org_id="org-1", created_by="a", name="i1", spec_title="T", openapi_version="3.1.0", spec_hash="h",
+        base_url="https://api.acme.test", timeout_seconds=10, created_at=1, updated_at=1,
+        auth_scheme=AuthScheme(name="k", type=AuthType.API_KEY, location="header", param_name="K"),
+        operations=[CompiledOperation(tool_name="t", method="GET", path="/t", input_schema={})],
+    ))
+    await store.save_credentials("i1", "u-1", ApiToolsetCredentials(api_key="k"))
+    svc = _service(AsyncMock())
+    svc.app_container.config_service.return_value = config
+    await svc._remove_api_toolset_data("org-1", "u-1")
+    failed = [r for r in caplog.records if r.name == LOGGER_NAME and r.getMessage() == "entity_event.step_failed"]
+    assert len(failed) == 1 and failed[0].error_class == "unavailable" and failed[0].step == "remove_api_toolset_data"
+
+
+async def test_a_step_whose_failure_redelivers_the_event_is_a_warning(caplog: pytest.LogCaptureFixture, monkeypatch) -> None:
+    # The consumer's dead-letter line is the ERROR; each attempt before it is not a page.
+    import app.edition_config
+    import app.utils.oauth_config
+
+    monkeypatch.setattr(app.edition_config, "resolve_config_service", lambda *_a: MagicMock())
+    monkeypatch.setattr(app.utils.oauth_config, "remove_personal_oauth_apps", AsyncMock(side_effect=RuntimeError("bug")))
+    svc = _service(AsyncMock())
+    with pytest.raises(RuntimeError):
+        await svc._remove_personal_oauth_apps("org-1", "u-1")
+
+    failed = [r for r in caplog.records if r.name == LOGGER_NAME and r.getMessage() == "entity_event.step_failed"]
+    assert [(r.step, r.error_class, r.levelno) for r in failed] == [
+        ("remove_personal_oauth_apps", "internal", logging.WARNING),
+    ]
+
+
+async def test_a_sync_start_the_app_enabled_event_gets_past_keeps_its_class_level(caplog: pytest.LogCaptureFixture) -> None:
+    # appEnabled acknowledges the event whether the start went out or not: nothing later records the failure.
+    svc = _service(AsyncMock())
+    svc.app_container.messaging_producer.send_message = AsyncMock(side_effect=RuntimeError("bug"))
+    assert await svc._handle_sync_event("drive.start", {"connectorId": "c-1"}) is False
+
+    (failed,) = [r for r in caplog.records if r.name == LOGGER_NAME and r.getMessage() == "entity_event.step_failed"]
+    assert (failed.step, failed.error_class, failed.levelno) == ("send_sync_event", "internal", logging.ERROR)

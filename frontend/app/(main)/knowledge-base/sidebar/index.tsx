@@ -1,5 +1,6 @@
 'use client';
 
+import { GettingStartedCard } from '@/app/(main)/components/getting-started/getting-started-card';
 import React, { useState, useMemo, useCallback } from 'react';
 import { useRouter } from 'next/navigation';
 import { Flex, Box, Text, TextField } from '@radix-ui/themes';
@@ -7,7 +8,7 @@ import { SidebarBase, SidebarBackHeader, SecondaryPanel } from '@/app/components
 import { SidebarHeaderActions } from '@/app/(main)/chat/sidebar/header';
 import { MaterialIcon } from '@/app/components/ui/MaterialIcon';
 import { useUserStore, selectIsAdmin } from '@/lib/store/user-store';
-import { useIsMobile } from '@/lib/hooks/use-is-mobile';
+import { useIsBelowDesktop } from '@/lib/hooks/use-is-mobile';
 import { useMobileSidebarStore } from '@/lib/store/mobile-sidebar-store';
 import { buildConnectorsUrl } from '@/app/(main)/workspace/connectors/utils/build-connectors-url';
 import { useKnowledgeBaseStore } from '../store';
@@ -100,7 +101,7 @@ function KBSidebarFromStore() {
   const router = useRouter();
   const store = useKnowledgeBaseStore();
   const pageViewMode = store.currentViewMode || 'collections';
-  const isMobile = useIsMobile();
+  const isMobile = useIsBelowDesktop();
   const isMobileOpen = useMobileSidebarStore((s) => s.isOpen);
   const closeMobileSidebar = useMobileSidebarStore((s) => s.close);
 
@@ -117,7 +118,7 @@ function KBSidebarFromStore() {
       mobileOpen={isMobileOpen}
       onMobileClose={closeMobileSidebar}
     >
-      <Text size="1" style={{ color: 'var(--slate-9)', padding: 'var(--space-2)' }}>
+      <Text size="1" style={{ color: 'var(--slate-11)', padding: 'var(--space-2)' }}>
         {t('action.loading')}
       </Text>
     </SidebarBase>
@@ -164,7 +165,7 @@ function KBSidebarContent({
   const router = useRouter();
   const { t } = useTranslation();
   const isAdmin = useUserStore(selectIsAdmin);
-  const isMobile = useIsMobile();
+  const isMobile = useIsBelowDesktop();
   const isMobileOpen = useMobileSidebarStore((s) => s.isOpen);
   const closeMobileSidebar = useMobileSidebarStore((s) => s.close);
   const {
@@ -352,7 +353,7 @@ function KBSidebarContent({
                   />
                 ))
               ) : (
-                <Text size="1" style={{ color: 'var(--slate-9)', padding: 'var(--space-2) var(--space-6)' }}>
+                <Text size="1" style={{ color: 'var(--slate-11)', padding: 'var(--space-2) var(--space-6)' }}>
                   No items
                 </Text>
               )
@@ -381,7 +382,7 @@ function KBSidebarContent({
                 />
               ))
             ) : (
-              <Text size="1" style={{ color: 'var(--slate-9)', padding: 'var(--space-2) var(--space-6)' }}>
+              <Text size="1" style={{ color: 'var(--slate-11)', padding: 'var(--space-2) var(--space-6)' }}>
                 No items
               </Text>
             )}
@@ -442,7 +443,7 @@ function KBSidebarContent({
             onChange={(e) => setSecondaryPanelSearchQuery(e.target.value)}
           >
             <TextField.Slot>
-              <MaterialIcon name="search" size={16} color="var(--slate-9)" />
+              <MaterialIcon name="search" size={16} color="var(--slate-11)" />
             </TextField.Slot>
           </TextField.Root>
         </Box>
@@ -495,7 +496,9 @@ function KBSidebarContent({
     <SidebarBase
       header={<SidebarBackHeader title={headerTitle} onBack={onBack} actions={<SidebarHeaderActions />} />}
       footer={
-        !isCollectionsMode && !isMobile && moreConnectors.length > 0 ? (
+        <>
+        <GettingStartedCard />
+        {!isCollectionsMode && !isMobile && moreConnectors.length > 0 ? (
           <ConnectMoreApps
             connectors={moreConnectors}
             connectorsHref={buildConnectorsUrl(isAdmin)}
@@ -505,7 +508,8 @@ function KBSidebarContent({
               router.push(buildConnectorsUrl(isAdmin, connectorTypeParam))
             }
           />
-        ) : undefined
+        ) : null}
+        </>
       }
       footerHeight="auto"
       secondaryPanel={buildSecondaryPanel()}

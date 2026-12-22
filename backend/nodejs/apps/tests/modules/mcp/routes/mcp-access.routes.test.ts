@@ -72,6 +72,11 @@ describe('MCP access settings routes', () => {
       set: async (key: string, value: string) => {
         data.set(key, value)
       },
+      compareAndSet: async (key: string, expected: string | null, next: string) => {
+        if ((data.get(key) ?? null) !== expected) return false
+        data.set(key, next)
+        return true
+      },
     } as any)
     sinon.stub(userAdminService, 'isUserOrgAdmin').callsFake(async (userId: string, orgId: string) => admins.has(`${userId}:${orgId}`))
   })
@@ -122,11 +127,15 @@ describe('MCP access settings routes', () => {
   })
 
   it('lists the tools from the catalog', async () => {
-    sinon.stub(McpToolCatalog, 'list').resolves([{ name: 'pipeshub_upload', title: 'Upload', writes: true }])
+    const upload = {
+      name: 'pipeshub_upload', title: 'Upload', writes: true, description: 'Upload documents.',
+      arguments: [{ name: 'collectionId', type: 'string', required: true }],
+      hints: { readOnly: false, destructive: false, idempotent: false, openWorld: false },
+      scopes: ['kb:upload'],
+    }
+    sinon.stub(McpToolCatalog, 'list').resolves([upload])
     await serve(async (url) => {
-      expect(await (await fetch(`${url}/access/tools`)).json()).to.deep.equal({
-        tools: [{ name: 'pipeshub_upload', title: 'Upload', writes: true }],
-      })
+      expect(await (await fetch(`${url}/access/tools`)).json()).to.deep.equal({ tools: [upload] })
     })
   })
 
@@ -137,7 +146,8 @@ describe('MCP access settings routes', () => {
     const scopes = (p: string, method: string) =>
       spec.paths[p]?.[method]?.security?.find((s) => s.oauth2)?.oauth2
     expect(scopes('/configurationManager/mcp/access', 'get')).to.deep.equal(['config:read'])
-    expect(scopes('/configurationManager/mcp/access', 'put')).to.deep.equal(['config:write'])
+    // Changing the policy takes an interactive session, so tokens are not offered a scope for it.
+    expect(scopes('/configurationManager/mcp/access', 'put')).to.equal(undefined)
     expect(scopes('/configurationManager/mcp/access/tools', 'get')).to.deep.equal(['config:read'])
   })
 })

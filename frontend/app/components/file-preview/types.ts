@@ -1,17 +1,17 @@
 'use client';
 
 import type { RecordDetailsResponse } from '@/app/(main)/knowledge-base/types';
-import type { RecordRangeTransport } from '@/lib/record-content/pdf-range-transport';
+import type { RecordRangeSource } from '@/lib/record-content/pdf-range-transport';
 
 /**
  * Source types that determine which tabs are available
  */
-export type FilePreviewSource = 'collections' | 'all-records' | 'agents' | 'chat' | 'artifacts';
+export type FilePreviewSource = 'collections' | 'all-records' | 'agents' | 'chat' | 'artifacts' | 'graph';
 
 /**
  * Tab identifiers
  */
-export type FilePreviewTab = 'preview' | 'file-details';
+export type FilePreviewTab = 'preview' | 'file-details' | 'record-details';
 
 /**
  * File type categories for determining preview renderer
@@ -63,6 +63,11 @@ export interface PreviewCitation {
   paragraphNumbers?: number[];
   /** Bounding box for highlighting the cited region (normalized 0-1 coordinates) */
   boundingBox?: Array<{ x: number; y: number }>;
+  /** Spreadsheet: the sheet the cited row is on, by name and by 1-based position. */
+  sheetName?: string;
+  sheetNum?: number;
+  /** Presentation: the cited slide (1-based); the preview is the deck as a PDF, one page per slide. */
+  slideNumber?: number;
 }
 
 /**
@@ -81,6 +86,8 @@ export interface FilePreviewProps {
     name: string;
     url: string;
     type: string;
+    /** The original file's type when `type` is a conversion of it (a PPTX previewed as PDF): the header badge shows this. */
+    sourceType?: string;
     size?: number;
     /**
      * In-memory file data. Used by renderers that work better with a raw
@@ -88,6 +95,8 @@ export interface FilePreviewProps {
      * avoids an unnecessary re-`fetch` on a `URL.createObjectURL` blob URL.
      */
     blob?: Blob;
+    /** A large PDF read by byte ranges; `url` is empty. */
+    rangeSource?: RecordRangeSource;
     /**
      * External URL for connector records (e.g. Jira ticket, Confluence page).
      * Used by UnknownPreview to open the source in a new browser tab.
@@ -212,7 +221,7 @@ export interface PaginationControls {
   onTotalPagesDetected?: (totalPages: number) => void;
   /**
    * PDF-only: zoom level (0.5–2), matching the legacy viewer step behavior.
-   * When omitted, the PDF uses scale 1.
+   * When omitted, the PDF fits the page width, never above scale 1, and reports that scale through `onScaleChange`.
    */
   scale?: number;
   onScaleChange?: (scale: number) => void;
@@ -249,7 +258,7 @@ export interface FilePreviewRendererProps {
    * A large PDF opened by byte ranges: the PDF renderer reads only the pages shown through it, and `fileUrl`
    * may be empty.
    */
-  rangeTransport?: RecordRangeTransport;
+  rangeSource?: RecordRangeSource;
   pagination?: PaginationControls;
   /** Bounding box for highlighting in PDF (normalized 0-1 coordinates) */
   highlightBox?: Array<{ x: number; y: number }>;
@@ -284,7 +293,7 @@ export interface PDFRendererProps {
   fileUrl: string;
   fileName: string;
   /** Load the document by byte ranges through this transport instead of from `fileUrl`. */
-  rangeTransport?: RecordRangeTransport;
+  rangeSource?: RecordRangeSource;
   pagination?: PaginationControls;
   /** Bounding box for highlighting in PDF (normalized 0-1 coordinates) */
   highlightBox?: Array<{ x: number; y: number }>;

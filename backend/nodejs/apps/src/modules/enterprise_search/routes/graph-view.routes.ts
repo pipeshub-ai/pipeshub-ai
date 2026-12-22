@@ -17,8 +17,11 @@ const TIMEOUT_MS = 30_000;
 const GZIP_MIN_BYTES = 1024;
 
 /** The scope a source needs, checked per request because the source is in the body. */
-const SOURCE_SCOPES = { code: OAuthScopeNames.CODE_READ } as const;
-const source = z.enum(['code']);
+const SOURCE_SCOPES = {
+  code: OAuthScopeNames.CODE_READ,
+  knowledge: OAuthScopeNames.KB_READ,
+} as const;
+const source = z.enum(['code', 'knowledge']);
 const nodeId = z.string().min(1).max(200);
 
 const expandSchema = z.object({
@@ -30,6 +33,17 @@ const expandSchema = z.object({
     includeTests: z.boolean().optional(),
     limit: z.number().int().min(1).max(100).optional(),
     cursor: z.string().max(256).optional(),
+    count: z.boolean().optional(),
+  }),
+});
+
+const pathSchema = z.object({
+  body: z.object({
+    source,
+    fromId: nodeId,
+    toId: nodeId,
+    includeTests: z.boolean().optional(),
+    maxDepth: z.number().int().min(1).max(8).optional(),
   }),
 });
 
@@ -41,10 +55,11 @@ const resolveSchema = z.object({
       recordId: nodeId.optional(),
       filePath: z.string().min(1).max(2000).optional(),
       qualifiedName: z.string().min(1).max(2000).optional(),
+      virtualRecordId: nodeId.optional(),
       includeTests: z.boolean().optional(),
     })
-    .refine((b) => b.recordId || (b.repo && b.filePath), {
-      message: 'Give recordId, or repo and filePath.',
+    .refine((b) => b.recordId || b.virtualRecordId || (b.repo && b.filePath), {
+      message: 'Give recordId or virtualRecordId, or repo and filePath.',
     }),
 });
 
@@ -140,7 +155,24 @@ export function createGraphViewRouter(container: Container): Router {
 
   relay('/expand', expandSchema, 'Expanding the graph');
   relay('/resolve', resolveSchema, 'Finding the graph node');
+  relay('/path', pathSchema, 'Finding how two symbols connect');
   relay('/revalidate', revalidateSchema, 'Checking graph nodes');
+  relay(
+    '/access-path',
+    z.object({ body: z.object({ source, nodeId }) }),
+    'Explaining why a node is visible',
+  );
+  relay(
+    '/search',
+    z.object({
+      body: z.object({
+        source,
+        query: z.string().min(1).max(200),
+        limit: z.number().int().min(1).max(50).optional(),
+      }),
+    }),
+    'Searching the graph',
+  );
 
   return router;
 }

@@ -42,7 +42,7 @@ def _graph(rows: list[dict], **kwargs: object) -> MagicMock:
 
 
 class TestPersonListing:
-    async def test_the_ref_is_built_server_side_by_direction(self) -> None:
+    async def test_the_ref_is_built_server_side_from_the_allow_list(self) -> None:
         graph = _graph(_rows("r1"), permitted=("r1",))
         await list_accessible_person_records(
             graph, _context(), nodes=[("users", "u1"), ("users", "u2"), ("users", "u1")],

@@ -6,7 +6,17 @@ import type {
   GraphStatus,
   NodeId,
 } from '../types';
-import { cellKey, placeNodes, type Cell, type Side } from './placement';
+import type { Family, Side } from './families';
+import { groupKey, layoutAnchorGroups, type Group } from './group-placement';
+import { cellKey, placeNodes, type Cell } from './placement';
+
+export type { Group } from './group-placement';
+
+/** Which group an answer fills: the links on one side of its anchors, of one family. */
+export interface GroupSpec {
+  side: Side;
+  family: Family;
+}
 
 /**
  * What is on screen, as plain data the renderer draws from. It lives apart from
@@ -19,12 +29,12 @@ export interface GraphModel {
   nodes: Record<NodeId, GraphNode>;
   edges: Record<string, GraphEdge>;
   positions: Record<NodeId, Cell>;
-  /** Exact totals only. A truncated read has none: a number equal to the page size is noise. */
-  totals: Record<NodeId, number>;
-  /** Nodes that have been expanded: what the table may say about their links. A node never expanded has an unknown number, not zero. */
+  /** Nodes whose links have been read: what the table may say about them. A node never read has unknown links, not none. */
   expanded: Record<NodeId, true>;
-  /** Anchors with more to show, and the request that continues them. */
-  more: Record<NodeId, { group: NodeId[]; cursor: string }>;
+  /** Link groups by `groupKey`: each anchor's neighbours by side and family, their count, and how to read more. */
+  groups: Record<string, Group>;
+  /** The node the view was opened on: its groups split left and right. */
+  centre: NodeId | null;
   /** Some links may be missing (the scan budget ran out). Sticky until the model is reset. */
   incomplete: boolean;
   status: GraphStatus;
@@ -35,87 +45,120 @@ export const emptyModel = (): GraphModel => ({
   nodes: {},
   edges: {},
   positions: {},
-  totals: {},
   expanded: {},
-  more: {},
+  groups: {},
+  centre: null,
   incomplete: false,
   status: 'ready',
 });
+
+// Placeholders the parser makes for a file's header and comments carry no behaviour and no name: never shown.
+const DROPPED_KINDS = new Set(['header', 'comment']);
 
 const occupiedCells = (positions: Record<NodeId, Cell>): Set<string> =>
   new Set(Object.values(positions).map(cellKey));
 
 /**
- * Fold an expand answer into the model.
+ * Fold one group's answer into the model: each anchor's far ends on the spec's side become (or extend) its group,
+ * with the server's count and the cursor that continues it, and the anchor's groups are laid out again.
  *
- * Nodes are placed once: anchors without a position go in a column at the
- * origin, a new neighbour goes on its parent's left when it calls the parent
- * and on the right when the parent calls it.
+ * An anchor with no cell yet goes at the origin; the first anchor of an empty model is the view's centre.
  */
-export function mergeExpand(model: GraphModel, request: ExpandRequest, response: ExpandResponse): GraphModel {
+export function mergeExpand(model: GraphModel, request: ExpandRequest, answer: ExpandResponse, spec: GroupSpec): GraphModel {
+  const response = withoutDropped(answer);
   const nodes = { ...model.nodes };
   const edges = { ...model.edges };
   for (const node of response.nodes) nodes[node.id] = { ...nodes[node.id], ...node };
   for (const edge of response.edges) edges[edge.id] = edge;
 
-  const positions = { ...model.positions };
-  const occupied = occupiedCells(positions);
-
+  let positions = { ...model.positions };
   const unplacedAnchors = request.nodeIds.filter((id) => nodes[id] && !positions[id]);
-  Object.assign(positions, placeNodes(occupied, { c: -1, r: 0 }, 1, unplacedAnchors));
+  Object.assign(positions, placeNodes(occupiedCells(positions), { c: -1, r: 0 }, 1, unplacedAnchors));
 
-  // Group the unplaced nodes by (parent, side), in edge-id order so the result does not depend on the server's order.
-  const groups = new Map<string, { parent: NodeId; side: Side; ids: Set<NodeId> }>();
-  for (const edge of [...response.edges].sort((a, b) => a.id.localeCompare(b.id))) {
-    for (const [fresh, parent, side] of [
-      [edge.from, edge.to, -1],
-      [edge.to, edge.from, 1],
-    ] as [NodeId, NodeId, Side][]) {
-      if (positions[fresh] || !positions[parent] || !nodes[fresh]) continue;
-      const key = `${parent}|${side}`;
-      const group = groups.get(key) ?? { parent, side, ids: new Set<NodeId>() };
-      group.ids.add(fresh);
-      groups.set(key, group);
+  let groups = { ...model.groups };
+  const truncated = response.page.truncated;
+  // A cursor continues one query: it keeps the types and test setting it was read with, whatever the filters say later.
+  const more = truncated && response.page.nextCursor
+    ? { cursor: response.page.nextCursor, anchors: request.nodeIds, types: request.edgeTypes, includeTests: request.includeTests }
+    : undefined;
+  const touched: NodeId[] = [];
+  for (const anchor of request.nodeIds) {
+    if (!nodes[anchor]) continue;
+    const far = response.edges
+      .filter((e) => (spec.side === 'in' ? e.to === anchor : e.from === anchor))
+      .map((e) => (spec.side === 'in' ? e.from : e.to))
+      .filter((id) => id !== anchor && nodes[id]);
+    const key = groupKey(anchor, spec.side, spec.family);
+    const before = groups[key];
+    const members = [...new Set([...(before?.members ?? []), ...far])];
+    // An empty group with nothing behind it says nothing: no heading for it.
+    if (members.length === 0 && !more) {
+      if (before) delete groups[key];
+      continue;
     }
+    const read = response.anchors.find((a) => a.id === anchor);
+    // A counted read knows the number (up to 1,000); a page after it does not change it. Without a count, while
+    // pages remain a bound is at least as large as an earlier one (keep the larger), and the last page's is exact.
+    const count = read && read.atLeast !== undefined
+      ? { total: read.total, exact: !read.atLeast, counted: true }
+      : before?.counted
+        ? { total: before.total, exact: before.exact, counted: true }
+        : truncated
+          ? { total: Math.max(read?.total ?? 0, members.length, before && !before.exact ? before.total : 0), exact: false }
+          : { total: Math.max(read?.total ?? 0, members.length), exact: true };
+    groups[key] = {
+      anchor,
+      side: spec.side,
+      family: spec.family,
+      members,
+      ...count,
+      more,
+      head: before?.head,
+      tail: before?.tail,
+      owns: before?.owns ?? [],
+    };
+    touched.push(anchor);
   }
-  const taken = new Set<NodeId>();
-  for (const { parent, side, ids } of groups.values()) {
-    const mine = [...ids].filter((id) => !taken.has(id));
-    mine.forEach((id) => taken.add(id));
-    // The column height follows how many already sit on this side of the parent plus the new ones.
-    const already = Object.values(edges).filter((e) => (side === -1 ? e.to === parent : e.from === parent) && positions[side === -1 ? e.from : e.to]).length;
-    const placed = placeNodes(occupied, positions[parent], side, mine, already + mine.length);
-    Object.assign(positions, placed);
-  }
-  // Anything still unplaced (no edge to a placed node) goes right of the origin.
+  const centre = model.centre ?? request.nodeIds.find((id) => nodes[id]) ?? null;
+  for (const anchor of touched) ({ positions, groups } = layoutAnchorGroups(positions, groups, anchor, centre));
+  // Anything no group placed (a link between two nodes already drawn brings none) goes right of the origin.
   const stray = Object.keys(nodes).filter((id) => !positions[id]);
-  Object.assign(positions, placeNodes(occupied, { c: 0, r: 0 }, 1, stray));
+  Object.assign(positions, placeNodes(occupiedCells(positions), { c: 0, r: 0 }, 1, stray));
 
-  const totals = { ...model.totals };
   const expanded = { ...model.expanded };
   for (const id of request.nodeIds) if (nodes[id]) expanded[id] = true;
-  const more = { ...model.more };
-  const truncated = response.page.truncated;
-  for (const anchor of response.anchors) {
-    if (truncated) delete totals[anchor.id];
-    else totals[anchor.id] = anchor.total;
-  }
-  for (const id of request.nodeIds) {
-    if (truncated && response.page.nextCursor) more[id] = { group: request.nodeIds, cursor: response.page.nextCursor };
-    else delete more[id];
-  }
-
   return {
     view: model.view,
     nodes,
     edges,
     positions,
-    totals,
     expanded,
-    more,
+    groups,
+    centre,
     incomplete: model.incomplete || response.page.incomplete,
     status: response.graphStatus,
   };
+}
+
+/** The answer without the placeholders that are never shown, and the links that touch them. */
+function withoutDropped(response: ExpandResponse): ExpandResponse {
+  const dropped = new Set(response.nodes.filter((n) => n.kind && DROPPED_KINDS.has(n.kind)).map((n) => n.id));
+  if (dropped.size === 0) return response;
+  return {
+    ...response,
+    nodes: response.nodes.filter((n) => !dropped.has(n.id)),
+    edges: response.edges.filter((e) => !dropped.has(e.from) && !dropped.has(e.to)),
+  };
+}
+
+/** The groups of one anchor. */
+export function groupsOf(model: GraphModel, anchor: NodeId): Group[] {
+  return Object.values(model.groups).filter((g) => g.anchor === anchor);
+}
+
+/** The group `member` is shown in for `anchor`, if any: how the table says what a row is to the centre. */
+export function groupOfMember(model: GraphModel, anchor: NodeId, member: NodeId): Group | undefined {
+  return groupsOf(model, anchor).find((g) => g.members.includes(member));
 }
 
 /**
@@ -132,24 +175,37 @@ export function pruneOrphans(model: GraphModel, keep: readonly NodeId[] = []): G
   return removeNodes(model, orphans);
 }
 
-/** The model without `ids`, their edges, and anything that pointed at them. */
+/** The model without `ids`, their edges, and anything that pointed at them: groups they anchored, and their places in others. */
 export function removeNodes(model: GraphModel, ids: readonly NodeId[]): GraphModel {
   if (ids.length === 0) return model;
   const gone = new Set(ids);
   const keep = <T>(record: Record<string, T>, drop: (key: string, value: T) => boolean): Record<string, T> =>
     Object.fromEntries(Object.entries(record).filter(([key, value]) => !drop(key, value)));
+  const groups: Record<string, Group> = {};
+  for (const [key, g] of Object.entries(model.groups)) {
+    if (gone.has(g.anchor)) continue;
+    const anchors = g.more?.anchors.filter((id) => !gone.has(id)) ?? [];
+    const members = g.members.filter((id) => !gone.has(id));
+    const more = g.more && anchors.length ? { ...g.more, anchors } : undefined;
+    // Ids leave on an access re-check: a link the caller can no longer read leaves the count, and a group left
+    // with nothing and nothing more to read leaves with its heading.
+    if (members.length === 0 && !more) continue;
+    groups[key] = {
+      ...g,
+      members,
+      total: Math.max(members.length, g.total - (g.members.length - members.length)),
+      owns: g.owns.filter((id) => !gone.has(id)),
+      more,
+    };
+  }
   return {
     ...model,
     nodes: keep(model.nodes, (id) => gone.has(id)),
     edges: keep(model.edges, (_, e) => gone.has(e.from) || gone.has(e.to)),
     positions: keep(model.positions, (id) => gone.has(id)),
-    totals: keep(model.totals, (id) => gone.has(id)),
     expanded: keep(model.expanded, (id) => gone.has(id)),
-    more: Object.fromEntries(
-      Object.entries(model.more)
-        .filter(([id]) => !gone.has(id))
-        .map(([id, m]) => [id, { ...m, group: m.group.filter((g) => !gone.has(g)) }]),
-    ),
+    groups,
+    centre: model.centre !== null && gone.has(model.centre) ? null : model.centre,
   };
 }
 

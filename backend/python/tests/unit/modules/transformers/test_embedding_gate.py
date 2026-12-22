@@ -45,7 +45,9 @@ from app.utils.embedding_gate import (
 )
 from app.utils.embedding_server_client import EmbeddingServerEmbeddings
 from app.utils.indexing_workers import indexing_worker_count
+from harness_core.testing.virtual_time import on_virtual_time
 from tests.support.loop_clock import virtual_loop_time
+from tests.support.settle import settle
 from tests.unit.modules.transformers.test_vectorstore_deep import _make_vectorstore
 from tests.unit.modules.transformers.test_vectorstore_point_ids import (
     _reconciling_store,
@@ -246,20 +248,38 @@ class TestQueueingIsNotTimingOut:
         server = FakeServer(make_gate(Health(encode_gate(3))), slots=3, work=0.02)
         with fast(0.1):
             results = await embed(store_for(server), 24)
-        assert all(not isinstance(r, Exception) for r in results)
-        assert server.max_arrived == 3
-        assert server.requests == 24
-        assert dict(_clean_env.drain().timeouts) == {}
+        self.assert_none_timed_out_on_queue_wait(server, results, _clean_env, batches=24, width=3, timeout=0.1)
+
+    async def test_a_stall_at_width_three_times_out_only_attempts_at_the_server(
+        self, _clean_env: DownstreamFeedback, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        # A busy runner descheduling the process mid-attempt, as test_24 can meet: a retry, never a queue timeout.
+        loop = asyncio.get_running_loop()
+        real_time = loop.time
+
+        def work(number: int) -> float:
+            if number == 12:
+                monkeypatch.setattr(loop, "time", lambda: real_time() + 0.12)
+            return 0.02
+
+        server = FakeServer(make_gate(Health(encode_gate(3))), slots=3, work=work)
+        with fast(0.1):
+            results = await embed(store_for(server), 24)
+        assert server.timed_out
+        self.assert_none_timed_out_on_queue_wait(server, results, _clean_env, batches=24, width=3, timeout=0.1)
 
     @staticmethod
-    def assert_none_timed_out_on_queue_wait(server: FakeServer, results: list[Any], feedback: DownstreamFeedback) -> None:
+    def assert_none_timed_out_on_queue_wait(
+        server: FakeServer, results: list[Any], feedback: DownstreamFeedback, *, batches: int = 150, width: int = 1,
+        timeout: float = 0.5,
+    ) -> None:
         # The wall clock can stall past a timeout inside a 0.01 s attempt (a full GC in a long-running
         # worker, a busy runner descheduling the process), so the guarantee is not "no timeout": it is that
         # a timeout falls only on an attempt that spent the whole timeout at the server, never in the queue.
         assert [r for r in results if isinstance(r, Exception)] == []
-        assert server.max_arrived == 1
-        assert all(at_server >= 0.9 * 0.5 for at_server in server.timed_out.values()), server.timed_out
-        assert server.requests == 150 + len(server.timed_out)
+        assert server.max_arrived == width
+        assert all(at_server >= 0.9 * timeout for at_server in server.timed_out.values()), server.timed_out
+        assert server.requests == batches + len(server.timed_out)
         assert dict(feedback.drain().timeouts) == ({SERVICE: len(server.timed_out)} if server.timed_out else {})
 
     async def test_150_queued_attempts_at_width_one_none_times_out_on_queue_wait(self, _clean_env: DownstreamFeedback) -> None:
@@ -335,7 +355,7 @@ class TestCancellation:
         waiter.cancel()
         with pytest.raises(asyncio.CancelledError):
             await waiter
-        await asyncio.wait_for(third_entered.wait(), 1.0)
+        await settle(third_entered.wait())
         third_release.set()
         await third
         assert gate._s.holders == 0 and not gate._s.waiters
@@ -363,7 +383,7 @@ class TestCancellation:
         await asyncio.sleep(0.01)
         release.set()
         await holder
-        await asyncio.wait_for(live_entered.wait(), 1.0)
+        await settle(live_entered.wait())
         live_release.set()
         await live
         assert gate._s.holders == 0
@@ -621,7 +641,7 @@ class TestWidth:
         now[0] += 61
         health.body = encode_gate(2)
         await gate._current_width()
-        await asyncio.wait_for(second_entered.wait(), 1.0)
+        await settle(second_entered.wait())
         release.set()
         await asyncio.gather(holder, second)
 
@@ -689,6 +709,8 @@ class TestHealthRead:
         assert BulkGate("http://h:8002").health_url == "http://h:8002/health"
 
 
+# The budget, the stall timer and the waits are all on the loop's clock: on virtual time they are read exactly.
+@on_virtual_time
 class TestTheRecordBudget:
     """A real ``RecordProgress`` and a real ``asyncio.timeout``: the pause must survive the next batch's re-arm."""
 
@@ -923,7 +945,7 @@ class TestGrantsAndFairness:
         assert not late_entered.is_set()
         release.set()
         first_release.set()
-        await asyncio.wait_for(late_entered.wait(), 1.0)
+        await settle(late_entered.wait())
         late_release.set()
         await asyncio.gather(holder, first, late)
 
@@ -992,6 +1014,7 @@ class TestOverlappingWaits:
         assert not budget.expired()
 
 
+@on_virtual_time
 class TestBudgetPause:
     async def test_one_wait_longer_than_the_whole_budget_does_not_cut_a_record_that_is_only_queued(self) -> None:
         progress, budget = await TestTheRecordBudget().run_record(cap=0.3, floor=5.0, waits=[0.5])
@@ -1054,14 +1077,16 @@ class TestReconciliationEmbedIsPlanned:
     ) -> None:
         # The loop clock moves only inside the gate wait. On the wall clock, a pause outside it (a full GC in a
         # long worker, a busy runner) is budget time too, and at 1 s it cut this test in CI before the wait began.
+        # It starts at a fixed value, not the runner's uptime: from a start just under a power of two (511.x s after
+        # boot) start + 1.5 rounds, and the wait read back as 1.4999999999999432.
         loop = asyncio.get_running_loop()
-        now = [loop.time()]
+        now = [1000.0]
         monkeypatch.setattr(loop, "time", lambda: now[0])
         store, _ = _reconciling_store()
         member = object()
         store._build_record_summary_document = lambda *_a: Document(page_content="record summary", metadata={})
 
-        async def queued(docs: Any, *_args: Any) -> None:
+        async def queued(docs: Any, *_args: Any, **_kwargs: Any) -> None:
             if docs[0].page_content == slow or (slow == "changed blocks" and docs[0].metadata.get("blockId")):
                 async with current_progress().gate_wait():
                     now[0] += 1.5
@@ -1069,7 +1094,7 @@ class TestReconciliationEmbedIsPlanned:
                     await asyncio.sleep(0)
                     await asyncio.sleep(0)
 
-        store._process_document_chunks = queued
+        store._write_and_verify = queued
         progress = RecordProgress(
             floor_seconds=5.0, ceiling_seconds=5.0, record_ceiling_seconds=1e9,
             history=StallHistory(), gate_pause_limit_seconds=1800.0,
@@ -1104,7 +1129,7 @@ class TestReconciliationStallTimerRunsOnlyWhileEmbedding:
         store._build_record_summary_document = lambda *_a: Document(page_content="record summary", metadata={})
         real_delete = store.delete_blocks_by_ids
 
-        async def embed(docs: Any, *_args: Any) -> None:
+        async def embed(docs: Any, *_args: Any, **_kwargs: Any) -> None:
             if docs[0].page_content != "record summary":
                 await asyncio.sleep(stalled)
 
@@ -1112,7 +1137,7 @@ class TestReconciliationStallTimerRunsOnlyWhileEmbedding:
             await asyncio.sleep(between)
             return await real_delete(*args, **kwargs)
 
-        store._process_document_chunks = embed
+        store._write_and_verify = embed
         store.delete_blocks_by_ids = slow_delete
         progress = RecordProgress(
             floor_seconds=floor, ceiling_seconds=floor, record_ceiling_seconds=1e9, history=StallHistory(),

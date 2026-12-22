@@ -37,7 +37,7 @@
           ]
          }
         },
-        "k": 20,
+        "k": 22,
         "vector": [
          0.1,
          0.2,
@@ -47,7 +47,7 @@
        }
       }
      },
-     "size": 3
+     "size": 22
     },
     "index": "col"
    }
@@ -63,106 +63,110 @@
       ]
      },
      "query": {
-      "hybrid": {
-       "queries": [
+      "bool": {
+       "filter": [
         {
          "bool": {
-          "filter": [
+          "minimum_should_match": 1,
+          "must": [
            {
-            "bool": {
-             "minimum_should_match": 1,
-             "must": [
-              {
-               "term": {
-                "metadata.orgId": "aaaaaaaaaaaaaaaaaaaaaaaa"
-               }
-              }
-             ],
-             "should": [
-              {
-               "terms": {
-                "recordGroupIds": [
-                 "g1",
-                 "g2"
-                ]
-               }
-              },
-              {
-               "terms": {
-                "connectorIds": [
-                 "c1"
-                ]
-               }
-              }
-             ]
+            "term": {
+             "metadata.orgId": "aaaaaaaaaaaaaaaaaaaaaaaa"
             }
            }
           ],
-          "must": [
+          "should": [
            {
-            "multi_match": {
-             "fields": [
-              "page_content",
-              "page_content.stemmed"
-             ],
-             "query": "hello",
-             "type": "most_fields"
+            "terms": {
+             "recordGroupIds": [
+              "g1",
+              "g2"
+             ]
+            }
+           },
+           {
+            "terms": {
+             "connectorIds": [
+              "c1"
+             ]
             }
            }
           ]
          }
-        },
+        }
+       ],
+       "must": [
         {
-         "knn": {
-          "dense_embedding": {
-           "filter": {
-            "bool": {
-             "minimum_should_match": 1,
-             "must": [
-              {
-               "term": {
-                "metadata.orgId": "aaaaaaaaaaaaaaaaaaaaaaaa"
-               }
-              }
-             ],
-             "should": [
-              {
-               "terms": {
-                "recordGroupIds": [
-                 "g1",
-                 "g2"
-                ]
-               }
-              },
-              {
-               "terms": {
-                "connectorIds": [
-                 "c1"
-                ]
-               }
-              }
-             ]
-            }
-           },
-           "k": 20,
-           "vector": [
-            0.1,
-            0.2,
-            0.3,
-            0.4
-           ]
-          }
+         "multi_match": {
+          "fields": [
+           "page_content",
+           "page_content.stemmed"
+          ],
+          "query": "hello",
+          "type": "most_fields"
          }
         }
        ]
       }
      },
-     "size": 5
+     "size": 22
     },
-    "index": "col",
-    "params": {
-     "search_pipeline": "col-rrf-pipeline"
-    }
+    "index": "col"
+   }
+  },
+  {
+   "kwargs": {
+    "body": {
+     "_source": {
+      "exclude": [
+       "dense_embedding"
+      ]
+     },
+     "query": {
+      "knn": {
+       "dense_embedding": {
+        "filter": {
+         "bool": {
+          "minimum_should_match": 1,
+          "must": [
+           {
+            "term": {
+             "metadata.orgId": "aaaaaaaaaaaaaaaaaaaaaaaa"
+            }
+           }
+          ],
+          "should": [
+           {
+            "terms": {
+             "recordGroupIds": [
+              "g1",
+              "g2"
+             ]
+            }
+           },
+           {
+            "terms": {
+             "connectorIds": [
+              "c1"
+             ]
+            }
+           }
+          ]
+         }
+        },
+        "k": 22,
+        "vector": [
+         0.1,
+         0.2,
+         0.3,
+         0.4
+        ]
+       }
+      }
+     },
+     "size": 22
+    },
+    "index": "col"
    }
   }
  ],
@@ -176,70 +180,74 @@
       ]
      },
      "query": {
-      "hybrid": {
-       "queries": [
+      "bool": {
+       "filter": [
         {
          "bool": {
-          "filter": [
-           {
-            "bool": {
-             "must": [
-              {
-               "term": {
-                "metadata.orgId": "aaaaaaaaaaaaaaaaaaaaaaaa"
-               }
-              }
-             ]
-            }
-           }
-          ],
           "must": [
            {
-            "multi_match": {
-             "fields": [
-              "page_content",
-              "page_content.stemmed"
-             ],
-             "query": "hello world",
-             "type": "most_fields"
+            "term": {
+             "metadata.orgId": "aaaaaaaaaaaaaaaaaaaaaaaa"
             }
            }
           ]
          }
-        },
+        }
+       ],
+       "must": [
         {
-         "knn": {
-          "dense_embedding": {
-           "filter": {
-            "bool": {
-             "must": [
-              {
-               "term": {
-                "metadata.orgId": "aaaaaaaaaaaaaaaaaaaaaaaa"
-               }
-              }
-             ]
-            }
-           },
-           "k": 20,
-           "vector": [
-            0.1,
-            0.2,
-            0.3,
-            0.4
-           ]
-          }
+         "multi_match": {
+          "fields": [
+           "page_content",
+           "page_content.stemmed"
+          ],
+          "query": "hello world",
+          "type": "most_fields"
          }
         }
        ]
       }
      },
-     "size": 7
+     "size": 22
     },
-    "index": "col",
-    "params": {
-     "search_pipeline": "col-rrf-pipeline"
-    }
+    "index": "col"
+   }
+  },
+  {
+   "kwargs": {
+    "body": {
+     "_source": {
+      "exclude": [
+       "dense_embedding"
+      ]
+     },
+     "query": {
+      "knn": {
+       "dense_embedding": {
+        "filter": {
+         "bool": {
+          "must": [
+           {
+            "term": {
+             "metadata.orgId": "aaaaaaaaaaaaaaaaaaaaaaaa"
+            }
+           }
+          ]
+         }
+        },
+        "k": 22,
+        "vector": [
+         0.1,
+         0.2,
+         0.3,
+         0.4
+        ]
+       }
+      }
+     },
+     "size": 22
+    },
+    "index": "col"
    }
   }
  ],
@@ -253,40 +261,44 @@
       ]
      },
      "query": {
-      "hybrid": {
-       "queries": [
-        {
-         "multi_match": {
-          "fields": [
-           "page_content",
-           "page_content.stemmed"
-          ],
-          "query": "free",
-          "type": "most_fields"
-         }
-        },
-        {
-         "knn": {
-          "dense_embedding": {
-           "k": 20,
-           "vector": [
-            0.1,
-            0.2,
-            0.3,
-            0.4
-           ]
-          }
-         }
-        }
-       ]
+      "knn": {
+       "dense_embedding": {
+        "k": 22,
+        "vector": [
+         0.1,
+         0.2,
+         0.3,
+         0.4
+        ]
+       }
       }
      },
-     "size": 2
+     "size": 22
     },
-    "index": "col",
-    "params": {
-     "search_pipeline": "col-rrf-pipeline"
-    }
+    "index": "col"
+   }
+  },
+  {
+   "kwargs": {
+    "body": {
+     "_source": {
+      "exclude": [
+       "dense_embedding"
+      ]
+     },
+     "query": {
+      "multi_match": {
+       "fields": [
+        "page_content",
+        "page_content.stemmed"
+       ],
+       "query": "free",
+       "type": "most_fields"
+      }
+     },
+     "size": 22
+    },
+    "index": "col"
    }
   }
  ],
@@ -300,40 +312,44 @@
       ]
      },
      "query": {
-      "hybrid": {
-       "queries": [
-        {
-         "multi_match": {
-          "fields": [
-           "page_content",
-           "page_content.stemmed"
-          ],
-          "query": "free",
-          "type": "most_fields"
-         }
-        },
-        {
-         "knn": {
-          "dense_embedding": {
-           "k": 20,
-           "vector": [
-            0.1,
-            0.2,
-            0.3,
-            0.4
-           ]
-          }
-         }
-        }
-       ]
+      "knn": {
+       "dense_embedding": {
+        "k": 22,
+        "vector": [
+         0.1,
+         0.2,
+         0.3,
+         0.4
+        ]
+       }
       }
      },
-     "size": 2
+     "size": 22
     },
-    "index": "col",
-    "params": {
-     "search_pipeline": "col-rrf-pipeline"
-    }
+    "index": "col"
+   }
+  },
+  {
+   "kwargs": {
+    "body": {
+     "_source": {
+      "exclude": [
+       "dense_embedding"
+      ]
+     },
+     "query": {
+      "multi_match": {
+       "fields": [
+        "page_content",
+        "page_content.stemmed"
+       ],
+       "query": "free",
+       "type": "most_fields"
+      }
+     },
+     "size": 22
+    },
+    "index": "col"
    }
   }
  ],
@@ -378,7 +394,7 @@
           ]
          }
         },
-        "k": 20,
+        "k": 22,
         "vector": [
          0.1,
          0.2,
@@ -388,7 +404,7 @@
        }
       }
      },
-     "size": 6
+     "size": 22
     },
     "index": "col"
    }
@@ -432,7 +448,7 @@
        ]
       }
      },
-     "size": 4
+     "size": 6
     },
     "index": "col"
    }
@@ -467,33 +483,25 @@
      }
     ]
    },
-   "limit": 5,
-   "prefetch": [
-    {
-     "limit": 6,
-     "params": {
-      "exact": false,
-      "hnsw_ef": 256,
-      "indexed_only": false,
-      "quantization": {
-       "ignore": false,
-       "oversampling": 1.5,
-       "rescore": true
-      }
-     },
-     "query": [
-      0.1,
-      0.2,
-      0.3,
-      0.4
-     ],
-     "using": "dense"
+   "limit": 8,
+   "params": {
+    "exact": false,
+    "hnsw_ef": 256,
+    "indexed_only": false,
+    "quantization": {
+     "ignore": false,
+     "oversampling": 1.5,
+     "rescore": true
     }
-   ],
-   "query": {
-    "fusion": "rrf"
    },
-   "with_payload": true
+   "query": [
+    0.1,
+    0.2,
+    0.3,
+    0.4
+   ],
+   "using": "dense",
+   "with_payload": false
   }
  ],
  "qdrant/dense_text_arms": [
@@ -527,33 +535,25 @@
      }
     ]
    },
-   "limit": 7,
-   "prefetch": [
-    {
-     "limit": 10,
-     "params": {
-      "exact": false,
-      "hnsw_ef": 256,
-      "indexed_only": false,
-      "quantization": {
-       "ignore": false,
-       "oversampling": 1.5,
-       "rescore": true
-      }
-     },
-     "query": [
-      0.1,
-      0.2,
-      0.3,
-      0.4
-     ],
-     "using": "dense"
+   "limit": 12,
+   "params": {
+    "exact": false,
+    "hnsw_ef": 256,
+    "indexed_only": false,
+    "quantization": {
+     "ignore": false,
+     "oversampling": 1.5,
+     "rescore": true
     }
-   ],
-   "query": {
-    "fusion": "rrf"
    },
-   "with_payload": true
+   "query": [
+    0.1,
+    0.2,
+    0.3,
+    0.4
+   ],
+   "using": "dense",
+   "with_payload": false
   }
  ],
  "qdrant/dense_text_org": [
@@ -568,33 +568,25 @@
      }
     ]
    },
-   "limit": 9,
-   "prefetch": [
-    {
-     "limit": 14,
-     "params": {
-      "exact": false,
-      "hnsw_ef": 256,
-      "indexed_only": false,
-      "quantization": {
-       "ignore": false,
-       "oversampling": 1.5,
-       "rescore": true
-      }
-     },
-     "query": [
-      0.1,
-      0.2,
-      0.3,
-      0.4
-     ],
-     "using": "dense"
+   "limit": 16,
+   "params": {
+    "exact": false,
+    "hnsw_ef": 256,
+    "indexed_only": false,
+    "quantization": {
+     "ignore": false,
+     "oversampling": 1.5,
+     "rescore": true
     }
-   ],
-   "query": {
-    "fusion": "rrf"
    },
-   "with_payload": true
+   "query": [
+    0.1,
+    0.2,
+    0.3,
+    0.4
+   ],
+   "using": "dense",
+   "with_payload": false
   }
  ],
  "qdrant/empty_filter": [
@@ -602,64 +594,48 @@
    "filter": {
     "should": []
    },
-   "limit": 4,
-   "prefetch": [
-    {
-     "limit": 4,
-     "params": {
-      "exact": false,
-      "hnsw_ef": 256,
-      "indexed_only": false,
-      "quantization": {
-       "ignore": false,
-       "oversampling": 1.5,
-       "rescore": true
-      }
-     },
-     "query": [
-      0.1,
-      0.2,
-      0.3,
-      0.4
-     ],
-     "using": "dense"
+   "limit": 6,
+   "params": {
+    "exact": false,
+    "hnsw_ef": 256,
+    "indexed_only": false,
+    "quantization": {
+     "ignore": false,
+     "oversampling": 1.5,
+     "rescore": true
     }
-   ],
-   "query": {
-    "fusion": "rrf"
    },
-   "with_payload": true
+   "query": [
+    0.1,
+    0.2,
+    0.3,
+    0.4
+   ],
+   "using": "dense",
+   "with_payload": false
   }
  ],
  "qdrant/no_filter": [
   {
-   "limit": 4,
-   "prefetch": [
-    {
-     "limit": 4,
-     "params": {
-      "exact": false,
-      "hnsw_ef": 256,
-      "indexed_only": false,
-      "quantization": {
-       "ignore": false,
-       "oversampling": 1.5,
-       "rescore": true
-      }
-     },
-     "query": [
-      0.1,
-      0.2,
-      0.3,
-      0.4
-     ],
-     "using": "dense"
+   "limit": 6,
+   "params": {
+    "exact": false,
+    "hnsw_ef": 256,
+    "indexed_only": false,
+    "quantization": {
+     "ignore": false,
+     "oversampling": 1.5,
+     "rescore": true
     }
-   ],
-   "query": {
-    "fusion": "rrf"
    },
-   "with_payload": true
+   "query": [
+    0.1,
+    0.2,
+    0.3,
+    0.4
+   ],
+   "using": "dense",
+   "with_payload": false
   }
  ],
  "qdrant/sparse_dense": [
@@ -693,50 +669,26 @@
      }
     ]
    },
-   "limit": 8,
-   "prefetch": [
-    {
-     "limit": 12,
-     "params": {
-      "exact": false,
-      "hnsw_ef": 256,
-      "indexed_only": false,
-      "quantization": {
-       "ignore": false,
-       "oversampling": 1.5,
-       "rescore": true
-      }
-     },
-     "query": [
-      0.1,
-      0.2,
-      0.3,
-      0.4
-     ],
-     "using": "dense"
-    },
-    {
-     "limit": 12,
-     "query": {
-      "indices": [
-       3,
-       9
-      ],
-      "values": [
-       0.5,
-       0.25
-      ]
-     },
-     "using": "sparse"
+   "limit": 14,
+   "params": {
+    "exact": false,
+    "hnsw_ef": 256,
+    "indexed_only": false,
+    "quantization": {
+     "ignore": false,
+     "oversampling": 1.5,
+     "rescore": true
     }
-   ],
-   "query": {
-    "fusion": "rrf"
    },
-   "with_payload": true
-  }
- ],
- "qdrant/text_only": [
+   "query": [
+    0.1,
+    0.2,
+    0.3,
+    0.4
+   ],
+   "using": "dense",
+   "with_payload": false
+  },
   {
    "filter": {
     "must": [
@@ -746,220 +698,253 @@
        "value": "aaaaaaaaaaaaaaaaaaaaaaaa"
       }
      }
+    ],
+    "should": [
+     {
+      "key": "recordGroupIds",
+      "match": {
+       "any": [
+        "g1",
+        "g2"
+       ]
+      }
+     },
+     {
+      "key": "connectorIds",
+      "match": {
+       "any": [
+        "c1"
+       ]
+      }
+     }
     ]
    },
-   "limit": 6,
-   "prefetch": [],
+   "limit": 14,
    "query": {
-    "fusion": "rrf"
+    "indices": [
+     3,
+     9
+    ],
+    "values": [
+     0.5,
+     0.25
+    ]
    },
-   "with_payload": true
+   "using": "sparse",
+   "with_payload": false
   }
  ],
+ "qdrant/text_only": [],
  "redis/dense_only": [
   [
-   "FT.HYBRID",
+   "FT.SEARCH",
    "col_idx",
-   "SEARCH",
-   "@metadata_orgId:{aaaaaaaaaaaaaaaaaaaaaaaa} @metadata_virtualRecordId:{r1|r2} -(@metadata_blockId:{b1})",
-   "VSIM",
-   "@dense_embedding",
-   "$vec",
-   "KNN",
+   "(@metadata_orgId:{aaaaaaaaaaaaaaaaaaaaaaaa} @metadata_virtualRecordId:{r1|r2} -(@metadata_blockId:{b1}))=>[KNN $k @dense_embedding $vec AS __knn_distance]",
+   "DIALECT",
    "2",
-   "K",
-   "20",
-   "FILTER",
-   "@metadata_orgId:{aaaaaaaaaaaaaaaaaaaaaaaa} @metadata_virtualRecordId:{r1|r2} -(@metadata_blockId:{b1})",
-   "COMBINE",
-   "RRF",
-   "4",
-   "WINDOW",
-   "20",
-   "CONSTANT",
-   "60",
+   "RETURN",
+   "1",
+   "__knn_distance",
+   "SORTBY",
+   "__knn_distance",
+   "ASC",
    "LIMIT",
    "0",
-   "3",
-   "LOAD",
-   "2",
-   "@__key",
-   "@__score",
+   "22",
    "PARAMS",
-   "2",
+   "4",
+   "k",
+   "22",
    "vec",
-   "<bytes:8:51b1b8aea6268264>"
+   "<bytes:8:51b1b8aea6268264>",
+   "TIMEOUT",
+   "20000"
   ]
  ],
  "redis/dense_text_arms": [
   [
-   "FT.HYBRID",
+   "FT.SEARCH",
    "col_idx",
-   "SEARCH",
-   "hello @metadata_orgId:{aaaaaaaaaaaaaaaaaaaaaaaa} ((@recordGroupIds:{g1|g2})|(@connectorIds:{c1}))",
-   "VSIM",
-   "@dense_embedding",
-   "$vec",
-   "KNN",
+   "(@metadata_orgId:{aaaaaaaaaaaaaaaaaaaaaaaa} ((@recordGroupIds:{g1|g2})|(@connectorIds:{c1})))=>[KNN $k @dense_embedding $vec AS __knn_distance]",
+   "DIALECT",
    "2",
-   "K",
-   "20",
-   "FILTER",
-   "@metadata_orgId:{aaaaaaaaaaaaaaaaaaaaaaaa} ((@recordGroupIds:{g1|g2})|(@connectorIds:{c1}))",
-   "COMBINE",
-   "RRF",
-   "4",
-   "WINDOW",
-   "20",
-   "CONSTANT",
-   "60",
+   "RETURN",
+   "1",
+   "__knn_distance",
+   "SORTBY",
+   "__knn_distance",
+   "ASC",
    "LIMIT",
    "0",
-   "5",
-   "LOAD",
-   "2",
-   "@__key",
-   "@__score",
+   "22",
    "PARAMS",
-   "2",
+   "4",
+   "k",
+   "22",
    "vec",
-   "<bytes:8:51b1b8aea6268264>"
+   "<bytes:8:51b1b8aea6268264>",
+   "TIMEOUT",
+   "20000"
+  ],
+  [
+   "FT.SEARCH",
+   "col_idx",
+   "hello @metadata_orgId:{aaaaaaaaaaaaaaaaaaaaaaaa} ((@recordGroupIds:{g1|g2})|(@connectorIds:{c1}))",
+   "DIALECT",
+   "2",
+   "WITHSCORES",
+   "NOCONTENT",
+   "LIMIT",
+   "0",
+   "22",
+   "TIMEOUT",
+   "20000"
   ]
  ],
  "redis/dense_text_org": [
   [
-   "FT.HYBRID",
+   "FT.SEARCH",
    "col_idx",
-   "SEARCH",
-   "(hello | world) @metadata_orgId:{aaaaaaaaaaaaaaaaaaaaaaaa}",
-   "VSIM",
-   "@dense_embedding",
-   "$vec",
-   "KNN",
+   "(@metadata_orgId:{aaaaaaaaaaaaaaaaaaaaaaaa})=>[KNN $k @dense_embedding $vec AS __knn_distance]",
+   "DIALECT",
    "2",
-   "K",
-   "20",
-   "FILTER",
-   "@metadata_orgId:{aaaaaaaaaaaaaaaaaaaaaaaa}",
-   "COMBINE",
-   "RRF",
-   "4",
-   "WINDOW",
-   "20",
-   "CONSTANT",
-   "60",
+   "RETURN",
+   "1",
+   "__knn_distance",
+   "SORTBY",
+   "__knn_distance",
+   "ASC",
    "LIMIT",
    "0",
-   "7",
-   "LOAD",
-   "2",
-   "@__key",
-   "@__score",
+   "22",
    "PARAMS",
-   "2",
+   "4",
+   "k",
+   "22",
    "vec",
-   "<bytes:8:51b1b8aea6268264>"
+   "<bytes:8:51b1b8aea6268264>",
+   "TIMEOUT",
+   "20000"
+  ],
+  [
+   "FT.SEARCH",
+   "col_idx",
+   "(hello | world) @metadata_orgId:{aaaaaaaaaaaaaaaaaaaaaaaa}",
+   "DIALECT",
+   "2",
+   "WITHSCORES",
+   "NOCONTENT",
+   "LIMIT",
+   "0",
+   "22",
+   "TIMEOUT",
+   "20000"
   ]
  ],
  "redis/empty_filter": [
   [
-   "FT.HYBRID",
+   "FT.SEARCH",
    "col_idx",
-   "SEARCH",
-   "free",
-   "VSIM",
-   "@dense_embedding",
-   "$vec",
-   "KNN",
+   "*=>[KNN $k @dense_embedding $vec AS __knn_distance]",
+   "DIALECT",
    "2",
-   "K",
-   "20",
-   "COMBINE",
-   "RRF",
-   "4",
-   "WINDOW",
-   "20",
-   "CONSTANT",
-   "60",
+   "RETURN",
+   "1",
+   "__knn_distance",
+   "SORTBY",
+   "__knn_distance",
+   "ASC",
    "LIMIT",
    "0",
-   "2",
-   "LOAD",
-   "2",
-   "@__key",
-   "@__score",
+   "22",
    "PARAMS",
-   "2",
+   "4",
+   "k",
+   "22",
    "vec",
-   "<bytes:8:51b1b8aea6268264>"
+   "<bytes:8:51b1b8aea6268264>",
+   "TIMEOUT",
+   "20000"
+  ],
+  [
+   "FT.SEARCH",
+   "col_idx",
+   "free",
+   "DIALECT",
+   "2",
+   "WITHSCORES",
+   "NOCONTENT",
+   "LIMIT",
+   "0",
+   "22",
+   "TIMEOUT",
+   "20000"
   ]
  ],
  "redis/no_filter": [
   [
-   "FT.HYBRID",
+   "FT.SEARCH",
    "col_idx",
-   "SEARCH",
-   "free",
-   "VSIM",
-   "@dense_embedding",
-   "$vec",
-   "KNN",
+   "*=>[KNN $k @dense_embedding $vec AS __knn_distance]",
+   "DIALECT",
    "2",
-   "K",
-   "20",
-   "COMBINE",
-   "RRF",
-   "4",
-   "WINDOW",
-   "20",
-   "CONSTANT",
-   "60",
+   "RETURN",
+   "1",
+   "__knn_distance",
+   "SORTBY",
+   "__knn_distance",
+   "ASC",
    "LIMIT",
    "0",
-   "2",
-   "LOAD",
-   "2",
-   "@__key",
-   "@__score",
+   "22",
    "PARAMS",
-   "2",
+   "4",
+   "k",
+   "22",
    "vec",
-   "<bytes:8:51b1b8aea6268264>"
+   "<bytes:8:51b1b8aea6268264>",
+   "TIMEOUT",
+   "20000"
+  ],
+  [
+   "FT.SEARCH",
+   "col_idx",
+   "free",
+   "DIALECT",
+   "2",
+   "WITHSCORES",
+   "NOCONTENT",
+   "LIMIT",
+   "0",
+   "22",
+   "TIMEOUT",
+   "20000"
   ]
  ],
  "redis/sparse_dense": [
   [
-   "FT.HYBRID",
+   "FT.SEARCH",
    "col_idx",
-   "SEARCH",
-   "@metadata_orgId:{aaaaaaaaaaaaaaaaaaaaaaaa} ((@recordGroupIds:{g1|g2})|(@connectorIds:{c1}))",
-   "VSIM",
-   "@dense_embedding",
-   "$vec",
-   "KNN",
+   "(@metadata_orgId:{aaaaaaaaaaaaaaaaaaaaaaaa} ((@recordGroupIds:{g1|g2})|(@connectorIds:{c1})))=>[KNN $k @dense_embedding $vec AS __knn_distance]",
+   "DIALECT",
    "2",
-   "K",
-   "20",
-   "FILTER",
-   "@metadata_orgId:{aaaaaaaaaaaaaaaaaaaaaaaa} ((@recordGroupIds:{g1|g2})|(@connectorIds:{c1}))",
-   "COMBINE",
-   "RRF",
-   "4",
-   "WINDOW",
-   "20",
-   "CONSTANT",
-   "60",
+   "RETURN",
+   "1",
+   "__knn_distance",
+   "SORTBY",
+   "__knn_distance",
+   "ASC",
    "LIMIT",
    "0",
-   "6",
-   "LOAD",
-   "2",
-   "@__key",
-   "@__score",
+   "22",
    "PARAMS",
-   "2",
+   "4",
+   "k",
+   "22",
    "vec",
-   "<bytes:8:51b1b8aea6268264>"
+   "<bytes:8:51b1b8aea6268264>",
+   "TIMEOUT",
+   "20000"
   ]
  ],
  "redis/text_only": [
@@ -969,9 +954,12 @@
    "(only | words) @metadata_orgId:{aaaaaaaaaaaaaaaaaaaaaaaa}",
    "DIALECT",
    "2",
+   "WITHSCORES",
    "LIMIT",
    "0",
-   "4"
+   "6",
+   "TIMEOUT",
+   "20000"
   ]
  ]
 }

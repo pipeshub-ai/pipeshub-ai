@@ -1,10 +1,12 @@
 import winston, { Logform } from 'winston';
 import axios from 'axios';
-import { Request } from 'express';
 import { injectable } from 'inversify';
 import path from 'path';
 import { threadId } from 'worker_threads';
+import { parseEnvFlag } from '../utils/env-flags';
+import { FileSink, SinkReport } from './log-file-sink';
 import {
+  currentChannel,
   currentDisplayId,
   getRequestContext,
   LOG_CONTEXT_KEYS,
@@ -12,12 +14,12 @@ import {
 import { BaseError } from '../errors/base.error';
 import {
   axiosErrorForLog,
-  redactHeadersForLog,
   redactLogMetadata,
-  redactQueryForLog,
+  SAFE_LOG_FIELD_NAMES,
   redactSecretsInText,
 } from '../utils/log-redaction.utils';
 import { getProvider } from './structured-logging';
+import { setOwnKey } from '../utils/dropped-keys';
 
 const redactMetadata = winston.format((info) => {
   if (info.metadata !== undefined) {
@@ -73,16 +75,9 @@ const SENSITIVE_KEY_FRAGMENTS = [
   'salt',
 ];
 
-/** Decoded claims and scope lists are not credentials and stay useful in logs. */
-const SAFE_KEY_EXCEPTIONS = new Set([
-  'tokenpayload',
-  'tokenscopes',
-  'tokenusage',
-]);
-
 function isSensitiveKey(key: string): boolean {
   const normalized = key.toLowerCase().replace(/[^a-z0-9]/g, '');
-  if (SAFE_KEY_EXCEPTIONS.has(normalized)) {
+  if (SAFE_LOG_FIELD_NAMES.has(normalized)) {
     return false;
   }
   return SENSITIVE_KEY_FRAGMENTS.some((fragment) =>
@@ -96,6 +91,21 @@ export function getLogLevel(): LogLevel {
     return level as LogLevel;
   }
   return LogLevel.Info;
+}
+
+/**
+ * Where Node's file logs go, or null for console only. Unset, a developer's
+ * run keeps `error.log` and `combined.log` in the working directory; the
+ * image sets NODE_LOG_FILES=false, since a container logs to stdout and its
+ * platform collects it.
+ */
+export function fileLogDirectory(
+  env: NodeJS.ProcessEnv = process.env,
+): string | null {
+  if (!parseEnvFlag('NODE_LOG_FILES', env.NODE_LOG_FILES, true, env))
+    return null;
+  const dir = (env.NODE_LOG_DIR ?? '').trim();
+  return dir === '' ? process.cwd() : path.resolve(dir);
 }
 
 export interface LoggerConfig {
@@ -121,6 +131,7 @@ const EVENT_FIELD_KEYS = [
   'client_ip',
   'error_class',
   'error_type',
+  'error_message',
   'network_code',
   'outcome',
   'actor',
@@ -142,12 +153,14 @@ const EVENT_FIELD_KEYS = [
 const TEXT_FIELD_KEYS = [
   'org_id',
   'user_id',
+  'channel',
   ...LOG_CONTEXT_KEYS,
   ...EVENT_FIELD_KEYS,
 ] as const;
 
 /** The top-level JSON keys after `request_id`, in order. */
 const JSON_FIELD_KEYS = [
+  'channel',
   'org_id',
   'user_id',
   'organization_id_hash',
@@ -174,6 +187,9 @@ const NETWORK_CODE = /^[A-Z][A-Z0-9_]{1,63}$/;
 /** An SSE frame type (`RUN_FINISHED`). */
 const FRAME_TYPE = /^[A-Z][A-Z_]{0,31}$/;
 const SHOWN_ID = /^[A-Za-z0-9._:-]{1,128}$/;
+/** An id as a log line may show it: never an email, a name, a path or free text. */
+export const isShownId = (value: unknown): value is string =>
+  typeof value === 'string' && SHOWN_ID.test(value);
 /** A dotted lowercase event name (`http.request.end`). */
 export const EVENT_NAME = /^[a-z][a-z0-9_]*(\.[a-z0-9_]+)+$/;
 /** The ids PipesHub issues: Mongo ObjectId, UUID, or a `sys-`/`anon-` root. */
@@ -204,7 +220,8 @@ const matches =
 /**
  * A `meta` key becomes a field (` | k=v`, a JSON key) only when its value has
  * the field's type; anything else stays in `metadata`. So `status` is always
- * the HTTP status in both runtimes, and free text never reaches the suffix.
+ * the HTTP status in both runtimes. Free text never reaches the suffix, except
+ * `error_message`, which its writer redacts and cuts short (http.request.error).
  * `null` is kept (left out of the text, `null` in JSON).
  */
 const FIELD_TYPES: Readonly<Record<string, (value: unknown) => boolean>> = {
@@ -219,11 +236,12 @@ const FIELD_TYPES: Readonly<Record<string, (value: unknown) => boolean>> = {
   client_ip: isText,
   error_class: matches(SNAKE_TOKEN),
   error_type: matches(TYPE_NAME),
+  error_message: isText,
   network_code: matches(NETWORK_CODE),
   outcome: (v) => typeof v === 'string' && OUTCOMES.has(v),
   // An id as shown (raw, or a provider's hash); never an email or a name.
-  actor: matches(SHOWN_ID),
-  target: matches(SHOWN_ID),
+  actor: isShownId,
+  target: isShownId,
   group_id: isPipesHubId,
   team_id: isTeamId,
   // A service-account key's record id, never the key.
@@ -342,8 +360,10 @@ function recordFields(
     user_id: store?.userId ?? (userId as string | undefined) ?? undefined,
   });
   if (!store) return { ...own, ...identity };
+  const channel = currentChannel();
   return {
     request_id: currentDisplayId(),
+    ...(channel ? { channel } : {}),
     thread_id: threadId,
     ...store.logFields,
     ...own,
@@ -520,23 +540,13 @@ export class Logger {
 
   private initializeLogger(config?: LoggerConfig): winston.Logger {
     const provider = getProvider();
-    const transports: winston.transport[] = [];
-    if (provider.fileLoggingEnabled()) {
-      transports.push(
-        new winston.transports.File({
-          filename: 'error.log',
-          level: LogLevel.Error,
-          format: winston.format.combine(textFormat, winston.format.json()),
-        }),
-        new winston.transports.File({
-          filename: 'combined.log',
-          format: winston.format.combine(textFormat, winston.format.json()),
-        }),
-      );
-    }
-    transports.push(
+    const transports: winston.transport[] = [
       new winston.transports.Console({ format: consoleFormat() }),
-    );
+    ];
+    // The provider may turn the local files off; the harness's sinks (NODE_LOG_FILES / NODE_LOG_DIR) decide where they go.
+    if (provider.fileLoggingEnabled()) {
+      transports.push(...this.fileSinks(textFormat));
+    }
 
     return winston.createLogger({
       levels: customLevels.levels,
@@ -548,12 +558,53 @@ export class Logger {
     });
   }
 
+  private fileSinks(logFormat: winston.Logform.Format): FileSink[] {
+    const dir = fileLogDirectory();
+    if (dir === null) return [];
+    const format = winston.format.combine(logFormat, winston.format.json());
+    const report = (r: SinkReport): void => {
+      this.reportSink(r);
+    };
+    return [
+      new FileSink({
+        sink: 'error',
+        filePath: path.join(dir, 'error.log'),
+        level: LogLevel.Error,
+        format,
+        report,
+      }),
+      new FileSink({
+        sink: 'combined',
+        filePath: path.join(dir, 'combined.log'),
+        format,
+        report,
+      }),
+    ];
+  }
+
+  // Deferred: a sink can report from inside the logger's own write, or before
+  // initializeLogger has returned the logger it reports through.
+  private reportSink(report: SinkReport): void {
+    const { event, ...detail } = report;
+    setImmediate(() => {
+      this.logger.log({
+        level: LogLevel.Warning,
+        message: event,
+        metadata: detail,
+      });
+    });
+  }
+
   /** `withStack`: stacks are kept only on ERROR lines (a WARN says why without where, as in Python). */
   private sanitizeForLogging(
     obj: any,
     seen = new WeakSet(),
     withStack = true,
   ): any {
+    // Here, not only in the JSON console format: the text format and the log files print strings as they are.
+    if (typeof obj === 'string') {
+      return redactSecretsInText(obj);
+    }
     // Handle non-object types
     if (obj === null || typeof obj !== 'object') {
       return obj;
@@ -573,6 +624,10 @@ export class Logger {
     if (obj instanceof Error) {
       return this.serializeError(obj, seen, withStack);
     }
+    // A Buffer's toJSON lists every byte, so one file in the metadata would log its whole content.
+    if (ArrayBuffer.isView(obj) || obj instanceof ArrayBuffer) {
+      return `[binary ${String(obj.byteLength)} bytes]`;
+    }
     // Dates and Mongo ids have no own keys worth walking; JSON shows them through toJSON.
     const { toJSON } = obj as { toJSON?: unknown };
     if (typeof toJSON === 'function') {
@@ -590,14 +645,19 @@ export class Logger {
       if (key === 'parent' || key === '_readableState' || key === 'pipes') {
         continue;
       }
+      // A log line keeps every key as data; setOwnKey stops a `__proto__` key from becoming the prototype.
       if (isSensitiveKey(key)) {
-        sanitized[key] = typeof value === 'number' ? value : REDACTED;
+        setOwnKey(sanitized, key, typeof value === 'number' ? value : REDACTED);
         continue;
       }
       try {
-        sanitized[key] = this.sanitizeForLogging(value, seen, withStack);
+        setOwnKey(
+          sanitized,
+          key,
+          this.sanitizeForLogging(value, seen, withStack),
+        );
       } catch (error) {
-        sanitized[key] = '[Unable to serialize]';
+        setOwnKey(sanitized, key, '[Unable to serialize]');
       }
     }
     return sanitized;
@@ -679,6 +739,21 @@ export class Logger {
     }
   }
 
+  /** Every console line to stderr, for a command whose stdout is its result (docstore-migrate prints a JSON report there). */
+  static consoleToStderr(): void {
+    const root = Logger.getInstance().logger;
+    for (const t of root.transports.filter(
+      (x) => x instanceof winston.transports.Console,
+    ))
+      root.remove(t);
+    root.add(
+      new winston.transports.Console({
+        format: consoleFormat(),
+        stderrLevels: Object.keys(customLevels.levels),
+      }),
+    );
+  }
+
   /** Adds to this logger's own metadata only; its service is fixed by the name it was created with. */
   updateDefaultMeta(metadata: Record<string, any>): void {
     this.defaultMeta = {
@@ -688,10 +763,8 @@ export class Logger {
   }
 
   private getCallerInfo(): { filename: string; line: number } {
+    // `new Error()` has captured the stack already; capturing it again doubled the cost of every line.
     const error = new Error();
-    Error.captureStackTrace(error);
-
-    // Get the full stack trace
     const stackLines = error.stack?.split('\n') || [];
 
     // Find the first line that's not from the logger itself
@@ -739,7 +812,8 @@ export class Logger {
     const { fields, rest } = splitFields(meta as unknown);
     this.logger.log({
       level,
-      message,
+      message:
+        typeof message === 'string' ? redactSecretsInText(message) : message,
       metadata:
         rest === undefined
           ? undefined
@@ -769,16 +843,5 @@ export class Logger {
 
   debug(message: string, meta?: any) {
     this.logWithLevel(LogLevel.Debug, message, meta);
-  }
-
-  logRequest(req: Request, meta?: any) {
-    const callerInfo = this.getCallerInfo();
-    this.info(`${req.method} ${req.path}`, {
-      ...meta,
-      ...callerInfo,
-      query: redactQueryForLog(req.query),
-      params: req.params,
-      headers: redactHeadersForLog(req.headers),
-    });
   }
 }

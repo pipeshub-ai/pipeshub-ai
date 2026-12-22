@@ -12,6 +12,10 @@ to "any duplicate means skip". Under ``per_connector_type`` it means the skip
 and queue decisions apply **within a connector type only** — a Slack copy of a
 file cannot stand in for the Drive collection's missing vectors.
 
+Within the same collection a duplicate is searchable as soon as its twin is *indexed*: the copy takes the
+twin's vrid at once and receives the twin's enrichment afterwards, so only a twin still indexing is waited on.
+A twin in another collection that is indexed but still enriching lends no vrid (``is_finished`` there).
+
 Kept apart from ``events.py`` because it is a pure policy over graph documents:
 no I/O, no EventProcessor, and every branch of the matrix is worth testing
 directly.
@@ -86,6 +90,23 @@ def is_finished(record: Mapping[str, Any]) -> bool:
     )
 
 
+def is_indexed(record: Mapping[str, Any]) -> bool:
+    """Searchable already: COMPLETED with a vrid, or EMPTY, whatever its enrichment status.
+
+    A same-collection copy follows its twin's *indexing*, not its enrichment: it takes the twin's
+    vrid at once and receives the classification and the entity mentions of the content revision
+    when those stages end, so a twin still classifying does not hold it back.
+    """
+    status = record.get("indexingStatus")
+    if status == ProgressStatus.EMPTY.value:
+        return True
+    return bool(record.get("virtualRecordId")) and status == ProgressStatus.COMPLETED.value
+
+
+def _is_indexing(record: Mapping[str, Any]) -> bool:
+    return record.get("indexingStatus") == ProgressStatus.IN_PROGRESS.value
+
+
 def _is_in_progress(record: Mapping[str, Any], enrichment_live_after_ms: int | None) -> bool:
     if record.get("indexingStatus") == ProgressStatus.IN_PROGRESS.value:
         return True
@@ -104,17 +125,15 @@ def _is_in_progress(record: Mapping[str, Any], enrichment_live_after_ms: int | N
     return isinstance(started_at, (int, float)) and started_at >= enrichment_live_after_ms
 
 
-def will_promote_queued_copies(record: Mapping[str, Any], enrichment_live_after_ms: int | None) -> bool:
-    """Whether a twin still has processing ahead whose completion promotes QUEUED copies.
+def will_promote_queued_copies(record: Mapping[str, Any], enrichment_live_after_ms: int | None = None) -> bool:
+    """Whether a twin still has indexing ahead whose completion promotes QUEUED copies.
 
-    In flight as ``select_duplicate`` sees it, or QUEUED itself: a retry was
-    scheduled for it, or it waits on a third copy whose completion promotes
-    every QUEUED copy of the content.
+    Indexing IN_PROGRESS, or QUEUED itself: a retry was scheduled for it, or it waits on a third copy
+    whose completion promotes every QUEUED copy of the content. Its enrichment is not ahead of anything:
+    copies are parked only behind indexing. ``enrichment_live_after_ms`` is accepted for callers that
+    still pass it and is not used.
     """
-    return (
-        record.get("indexingStatus") == ProgressStatus.QUEUED.value
-        or _is_in_progress(record, enrichment_live_after_ms)
-    )
+    return record.get("indexingStatus") in (ProgressStatus.QUEUED.value, ProgressStatus.IN_PROGRESS.value)
 
 
 def select_duplicate(
@@ -149,9 +168,10 @@ def select_duplicate(
     conservative branch (index anyway) is taken rather than a skip that can
     never be repaired.
 
-    A twin that is indexed but still enriching counts as in flight, so this
-    record waits for its final ``extractionStatus``. One whose handler started
-    before ``enrichment_live_after_ms`` (epoch ms), or has no start time, is ignored.
+    In the same collection an indexed twin is finished whatever its enrichment status. In another
+    collection a twin that is indexed but still enriching counts as in flight (that record proceeds
+    with its own vrid); one whose handler started before ``enrichment_live_after_ms`` (epoch ms), or has
+    no start time, is ignored.
     """
     candidates = [d for d in duplicates if d]
     if not candidates:
@@ -167,19 +187,17 @@ def select_duplicate(
         )
         target.append(record)
 
-    for pool, same_collection in ((same, True), (other, False)):
-        predicates = (
-            (is_finished, True),
-            (lambda r: _is_in_progress(r, enrichment_live_after_ms), False),
-        )
-        for predicate, is_processed in predicates:
-            # Within a pool, finished beats in-flight; across pools, same
-            # collection beats other. Hence pool first, status second.
+    # Same collection: a twin is finished once indexed, and in flight only while indexing. Other collection:
+    # a twin that is indexed but still enriching is in flight, so that record proceeds with its own vrid
+    # (lending the twin's would leave its extraction QUEUED with no owner to finalise it).
+    pools = (
+        (same, True, is_indexed, _is_indexing),
+        (other, False, is_finished, lambda r: _is_in_progress(r, enrichment_live_after_ms)),
+    )
+    for pool, same_collection, finished, in_flight in pools:
+        # Within a pool, finished beats in-flight; across pools, same collection beats other.
+        for predicate, is_processed in ((finished, True), (in_flight, False)):
             match = next((r for r in pool if predicate(r)), None)
             if match is not None:
-                return DuplicateMatch(
-                    record=match,
-                    same_collection=same_collection,
-                    is_processed=is_processed,
-                )
+                return DuplicateMatch(record=match, same_collection=same_collection, is_processed=is_processed)
     return None

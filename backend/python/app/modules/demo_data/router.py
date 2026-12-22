@@ -7,7 +7,7 @@ from dataclasses import replace
 from fastapi import APIRouter, Depends, HTTPException, Request, status
 from pydantic import BaseModel, ConfigDict, Field
 
-from app.api.middlewares.auth import require_scopes
+from app.api.middlewares.auth import confirmed_role, require_scopes
 from app.api.middlewares.caller_role import fetch_caller_role
 from app.config.constants.service import OAuthScopes
 from app.modules.demo_data.access import (
@@ -45,9 +45,10 @@ def _caller(request: Request) -> tuple[str, str]:
     return org_id, user_id
 
 
+# Node's PUT /knowledgeBase/demo-data/workspace (kb:write) reads the current state here first.
 @demo_data_router.get(
     "/status",
-    dependencies=[Depends(require_scopes(OAuthScopes.KB_READ))],
+    dependencies=[Depends(require_scopes(OAuthScopes.KB_READ, OAuthScopes.KB_WRITE))],
     response_model=DemoDataStatusResponse,
     response_model_by_alias=True,
 )
@@ -93,7 +94,7 @@ async def set_demo_data_workspace(request: Request, body: DemoDataWorkspace) -> 
     org_id, user_id = _caller(request)
     container = request.app.container
     config_service = container.config_service()
-    if not (await fetch_caller_role(request, config_service)).is_admin:
+    if not confirmed_role(await fetch_caller_role(request, config_service)).is_admin:
         raise HTTPException(status_code=status.HTTP_403_FORBIDDEN, detail="Only admins can change this for everyone")
     # Read first, so nothing that can fail runs after the setting is saved. Node
     # has already stopped the sample accounts when turning the demo off, and lets

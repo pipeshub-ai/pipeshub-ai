@@ -5,6 +5,7 @@ import { Theme } from '@radix-ui/themes';
 
 import en from '@/lib/i18n/locales/en-US.json';
 
+vi.mock('@/app/(main)/components/getting-started/getting-started-card', () => ({ GettingStartedCard: () => null }));
 vi.mock('next/navigation', () => ({
   usePathname: () => '/workspace/general',
 }));
@@ -30,6 +31,10 @@ vi.mock('@/lib/store/feature-flags-store', () => ({
   selectMcpEnabled: (s: typeof flagsState) => s.flags?.ENABLE_MCP !== false,
   selectActionsEnabled: (s: typeof flagsState) => s.flags?.ENABLE_ACTIONS !== false,
   selectSkillsEnabled: (s: typeof flagsState) => s.flags?.ENABLE_SKILLS !== false,
+  selectScheduledRunsEnabled: () => false,
+  selectAgentHarnessOn: () => false,
+  selectAgentHarnessResumeEnabled: () => false,
+  selectEngineRunsEnabled: () => false,
 }));
 
 vi.mock('react-i18next', () => ({

@@ -117,6 +117,7 @@ def test_a_priority_lane_parse_is_not_starved_behind_queued_large_ones(remote: N
         await asyncio.gather(*tasks)
         return next(w for kind, w in out if kind == "priority")
 
+    # wall-clock-ok: about one large hold, against the queue of eight it must not wait behind
     assert asyncio.run(run()) < 2.0  # about one large hold, not the queue of eight
 
 
@@ -142,7 +143,7 @@ def test_the_remote_place_is_the_parse_steps_only_place(remote: None) -> None:
         host = _host()
         ctx = cc.class_context(host, _large(1))
         admission = await cc.acquire_parsing_slot(host, ParseTier.HEAVY, 150 * MIB, timeout=1, **cc.class_kwargs(ctx))
-        fifo_free = rc.remote_parse_slots(4)._free
+        fifo_free = 4 - rc.remote_parse_slots(4).in_use
         gates = wiring.parse_engine_stats()["gates"]
         remote_running = sum(row["running"] for row in gates["remote_parse"].values())
         local_running = sum(row["running"] for row in gates.get("heavy_parse", {}).values())
@@ -176,4 +177,5 @@ def test_a_big_remote_parse_behind_a_full_gate_is_handed_back_after_the_big_wait
     took, err = asyncio.run(run())
     assert isinstance(err, cc.BigAdmissionTimeout)
     assert err.counts_toward_backstop is False and err.parse_enqueued_at_ms is not None
+    # wall-clock-ok: 0.3 s plus a poll, against the caller's 60 s it must not wait out
     assert took < 5.0  # 0.3 s plus a poll, not the caller's 60 s

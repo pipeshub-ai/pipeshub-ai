@@ -101,8 +101,13 @@ def fields(record: logging.LogRecord) -> dict[str, object]:
     return log_record_fields(record)
 
 
+# The loggers a run writes to. Not every record the process logs while the test runs: a thread an earlier test of the same worker left
+# behind (the configuration store's Redis watcher, retrying a Redis that is not there) writes warnings of its own into caplog.
+RUN_LOGGERS = ("harness_core", "app.agent_loop_lib")
+
+
 def warn_plus(caplog: pytest.LogCaptureFixture) -> list[logging.LogRecord]:
-    return [r for r in caplog.records if r.levelno >= logging.WARNING]
+    return [r for r in caplog.records if r.levelno >= logging.WARNING and r.name.startswith(RUN_LOGGERS)]
 
 
 class TestOneLinePerChild:
@@ -214,6 +219,8 @@ class TestHowAChildEnded:
         monkeypatch.setattr(Agent, "run", _run)
         h = Harness("boom")
         h.transports["parent"].add_tool_call(spawn("call_x", "boom")).add_text("done")
+        # A warning of some other logger while the turn runs (a thread an earlier test left behind) is not the child's failure line.
+        logging.getLogger("redis_store").warning("Redis Pub/Sub connection lost")
 
         await run_turn(h.parent())
 

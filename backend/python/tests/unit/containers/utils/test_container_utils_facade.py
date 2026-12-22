@@ -12,14 +12,14 @@ import pytest
 from app.containers.utils.utils import ContainerUtils
 
 SIGNATURES = {
-    "get_vector_db_service": ("self", "config_service"),
+    "get_vector_db_service": ("self", "config_service", "lane"),
     "create_graph_provider": ("self", "logger", "config_service", "accessible_records_cache"),
     "create_accessible_records_cache": ("self", "logger", "config_service"),
     "create_accessible_records_invalidator": ("self", "logger", "accessible_records_cache", "graph_provider"),
     "create_collection_registry": ("self", "logger", "config_service", "vector_db_service"),
     "create_indexing_pipeline": ("self", "logger", "config_service", "graph_provider", "vector_db_service", "collection_registry", "blob_storage"),
     "create_vector_store": ("self", "logger", "graph_provider", "config_service", "vector_db_service", "collection_registry"),
-    "create_entity_vector_store": ("self", "logger", "config_service", "vector_db_service", "collection_name", "recreate_on_dimension_mismatch"),
+    "create_entity_vector_store": ("self", "logger", "config_service", "vector_db_service", "collection_name", "recreate_on_dimension_mismatch", "collection_registry"),
     "create_entity_resolver": ("self", "logger", "config_service", "graph_provider", "entity_vector_store"),
     "create_connector_off_filter": ("self", "logger", "graph_provider"),
     "create_graphdb": ("self", "graph_provider", "logger"),

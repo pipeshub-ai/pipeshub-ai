@@ -4,6 +4,7 @@ import React, { useState, useRef, useContext, useMemo, useEffect, useId } from '
 import { useTranslation } from 'react-i18next';
 import { Flex, Text, Box, Checkbox, Switch, Select, IconButton, Tooltip, Button } from '@radix-ui/themes';
 import { MaterialIcon } from '@/app/components/ui/MaterialIcon';
+import { PasswordRevealButton } from '@/app/components/ui/password-reveal-button';
 import { NO_CREDENTIAL_AUTOFILL_PROPS, secretInputProps } from '@/app/components/ui/secret-text-field';
 import { FormField, labelEndsWithOptional, useFormFieldControl } from '@/app/(main)/workspace/components/form-field';
 import {
@@ -277,7 +278,7 @@ export function SchemaFormField({
 
       {/* Description below the field (when not using FormField wrapper for checkbox/boolean) */}
       {field.description && (fieldType === 'CHECKBOX' || fieldType === 'BOOLEAN') && (
-        <Text id={helpId} size="1" style={{ color: 'var(--gray-10)' }}>
+        <Text id={helpId} size="1" style={{ color: 'var(--gray-11)' }}>
           {field.description}
         </Text>
       )}
@@ -334,6 +335,7 @@ function FieldExamples({
         setCopiedValue((v) => (v === value ? null : v));
       }, 1800);
     } catch {
+      // eslint-disable-next-line api-errors/no-toast-without-error -- a clipboard write failed in the browser, not an API call
       addToast({
         variant: 'error',
         title: 'Failed to copy',
@@ -353,7 +355,7 @@ function FieldExamples({
       }}
     >
       <Flex align="center" gap="1" style={{ marginBottom: 6 }}>
-        <MaterialIcon name="info" size={14} color="var(--gray-10)" />
+        <MaterialIcon name="info" size={14} color="var(--gray-11)" />
         <Text size="1" weight="medium" style={{ color: 'var(--gray-11)' }}>
           {examples.length > 1 ? 'Examples' : 'Example'}
         </Text>
@@ -659,7 +661,6 @@ function PasswordInput({
   hasError?: boolean;
   revealed?: boolean;
 }) {
-  const { t } = useTranslation();
   const [showPassword, setShowPassword] = useState(false);
   // Follow the reveal: shown when the form fetched the stored value, hidden again when it
   // moves to another config. The eye still toggles freely in between.
@@ -697,29 +698,10 @@ function PasswordInput({
             opacity: disabled ? 0.6 : 1,
           }}
         />
-        <IconButton
-          type="button"
-          variant="ghost"
-          color="gray"
-          size="1"
-          aria-label={t(showPassword ? 'auth.common.hidePassword' : 'auth.common.showPassword')}
-          onClick={() => setShowPassword(!showPassword)}
-          // touch-hit widens the tap area without growing the icon out of the field.
-          className="touch-hit"
-          style={{
-            position: 'absolute',
-            right: 6,
-            top: '50%',
-            transform: 'translateY(-50%)',
-            cursor: 'pointer',
-          }}
-        >
-          <MaterialIcon
-            name={showPassword ? 'visibility_off' : 'visibility'}
-            size={16}
-            color="var(--gray-11)"
-          />
-        </IconButton>
+        {/* Ghost icon buttons carry negative margins, so centre the shared reveal button in a flex wrapper rather than translating it */}
+        <span style={{ position: 'absolute', right: 6, top: 0, bottom: 0, display: 'flex', alignItems: 'center' }}>
+          <PasswordRevealButton shown={showPassword} onToggle={() => setShowPassword(!showPassword)} />
+        </span>
       </StartAdornmentOverlay>
     </>
   );
@@ -1376,7 +1358,7 @@ function FileInput({
           {field.displayName}
         </Text>
         {isOptional && !labelEndsWithOptional(field.displayName, t('form.optional')) && (
-          <Text size="1" style={{ color: 'var(--gray-10)' }}>
+          <Text size="1" style={{ color: 'var(--gray-11)' }}>
             {t('form.optional')}
           </Text>
         )}
@@ -1448,30 +1430,30 @@ function FileInput({
           <MaterialIcon
             name="upload_file"
             size={20}
-            color={displayError ? 'var(--red-a10)' : 'var(--gray-10)'}
+            color={displayError ? 'var(--red-a11)' : 'var(--gray-11)'}
           />
-          <Text size="2" style={{ color: displayError ? 'var(--red-a10)' : 'var(--gray-11)' }}>
+          <Text size="2" style={{ color: displayError ? 'var(--red-a11)' : 'var(--gray-11)' }}>
             {'placeholder' in field && field.placeholder ? field.placeholder : 'Click to upload file'}
           </Text>
           {acceptedTypes && acceptedTypes.length > 0 && (
-            <Text size="1" style={{ color: 'var(--gray-9)' }}>
+            <Text size="1" style={{ color: 'var(--gray-11)' }}>
               {acceptedTypes.join(', ')}
             </Text>
           )}
-          <Text size="1" style={{ color: 'var(--gray-9)' }}>
+          <Text size="1" style={{ color: 'var(--gray-11)' }}>
             Max {MAX_CONNECTOR_FILE_BYTES / 1024} KB
           </Text>
         </Flex>
       )}
 
       {displayError && (
-        <Text id={errorId} role="alert" size="1" style={{ color: 'var(--red-a10)' }}>
+        <Text id={errorId} role="alert" size="1" style={{ color: 'var(--red-a11)' }}>
           {displayError}
         </Text>
       )}
 
       {field.description && (
-        <Text id={helpId} size="1" style={{ color: 'var(--gray-10)' }}>
+        <Text id={helpId} size="1" style={{ color: 'var(--gray-11)' }}>
           {field.description}
         </Text>
       )}

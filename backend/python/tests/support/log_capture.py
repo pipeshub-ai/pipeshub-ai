@@ -21,6 +21,11 @@ if TYPE_CHECKING:
 LOG_METHODS = frozenset({"debug", "info", "warning", "warn", "error", "exception", "critical", "fatal", "log"})
 
 
+#: A public handler whose body lives in a helper writes its log lines under the helper's function name. The helper is the same source: lines from
+#: either are the handler's own. ``test_access_read_failure_logs.py`` pins that each helper exists, so a rename cannot silently narrow the check.
+HANDLER_HELPERS: dict[str, tuple[str, ...]] = {"search_with_filters": ("_search_with_filters_once",)}
+
+
 def _rendered(record: logging.LogRecord) -> str:
     parts = [record.getMessage(), *(f"{k}={v}" for k, v in log_record_fields(record).items())]
     if record.exc_info:
@@ -70,6 +75,22 @@ def assert_text_free(records: Sequence[logging.LogRecord], *values: str) -> None
     assert not carrying, f"error text was logged: error_message on {carrying}"
 
 
+def assert_event_absent(records: Sequence[logging.LogRecord], event: str) -> None:
+    """No record of ``records`` is the ``event`` line. Unlike ``assert_not_logged`` it accepts an empty capture: for a call that logs nothing when it succeeds."""
+    hits = [r.getMessage() for r in records if r.getMessage() == event]
+    assert not hits, f"{event!r} was logged {len(hits)} time(s)"
+
+
+def logged_line(records: Sequence[logging.LogRecord], level: int, *values: str) -> logging.LogRecord:
+    """The one record at ``level`` whose message, fields or stack hold every one of ``values`` (case ignored)."""
+    assert records, "no log records were captured; check the logger name and level the test captures"
+    hits = [r for r in records if r.levelno == level and all(v.lower() in _rendered(r).lower() for v in values)]
+    assert len(hits) == 1, (
+        f"expected one {logging.getLevelName(level)} line with {values!r}, got {len(hits)}: {[r.getMessage() for r in records]}"
+    )
+    return hits[0]
+
+
 def failure_line(
     records: Sequence[logging.LogRecord], event: str, error_class: str, level: int, *values: str, handler: str | None = None,
 ) -> dict[str, object]:
@@ -95,7 +116,8 @@ def failure_line(
             or log_record_fields(r).get("error_message") is not None
         ]
         assert carrying == [event], f"records carrying an error: {carrying}, expected only {event!r}"
-        warned = [r.getMessage() for r in records if r.funcName == handler and r.levelno >= logging.WARNING]
+        sources = {handler, *HANDLER_HELPERS.get(handler, ())}
+        warned = [r.getMessage() for r in records if r.funcName in sources and r.levelno >= logging.WARNING]
         assert warned == [event], f"{handler} wrote WARNING-or-above {warned}, expected only {event!r}"
     return fields
 

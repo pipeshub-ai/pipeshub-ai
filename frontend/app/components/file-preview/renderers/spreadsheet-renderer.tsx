@@ -50,6 +50,22 @@ interface WorkbookData {
   [sheetName: string]: SheetData;
 }
 
+/**
+ * The sheet a citation names, exactly: by name, else by its 1-based position in the workbook.
+ * Null when it names none the workbook has; the caller then looks for the row on any sheet.
+ */
+export function citedSheet(
+  citation: Pick<PreviewCitation, 'sheetName' | 'sheetNum'>,
+  sheets: string[],
+): string | null {
+  if (citation.sheetName && sheets.includes(citation.sheetName)) return citation.sheetName;
+  const n = citation.sheetNum;
+  if (typeof n === 'number' && Number.isInteger(n) && n >= 1 && n <= sheets.length) return sheets[n - 1];
+  return null;
+}
+
+const rowKey = (sheet: string | null, row: number) => `${sheet ?? ''}\u0000${row}`;
+
 // ─── State Management ───────────────────────────────────────────────
 type ViewerState = {
   loading: boolean;
@@ -68,6 +84,7 @@ type ViewerAction =
   | { type: 'SET_WORKBOOK_DATA'; data: WorkbookData; sheets: string[] }
   | { type: 'SET_SELECTED_SHEET'; sheet: string }
   | { type: 'SET_HIGHLIGHT'; row: number | null; citationId: string | null; pulse: boolean }
+  | { type: 'END_PULSE'; row: number; citationId: string }
   | { type: 'RESET' };
 
 const INITIAL_STATE: ViewerState = {
@@ -104,6 +121,11 @@ function viewerReducer(state: ViewerState, action: ViewerAction): ViewerState {
         selectedCitation: action.citationId,
         highlightPulse: action.pulse,
       };
+    case 'END_PULSE':
+      // Only the highlight that pulsed: a sheet change in between cleared it, and it stays cleared.
+      return state.highlightedRow === action.row && state.selectedCitation === action.citationId
+        ? { ...state, highlightPulse: false }
+        : state;
     case 'RESET':
       return { ...INITIAL_STATE };
     default:
@@ -285,7 +307,7 @@ const TableCellMemo = memo(function TableCellMemo({
         fontFamily: "'Manrope', sans-serif",
       }}
     >
-      {text || (isHeaderRow ? <span style={{ color: isDark ? '#666' : 'var(--olive-8)', fontStyle: 'italic' }}>(Empty)</span> : '')}
+      {text || (isHeaderRow ? <span style={{ color: 'var(--olive-11)', fontStyle: 'italic' }}>(Empty)</span> : '')}
     </td>
   );
 });
@@ -315,6 +337,8 @@ export function SpreadsheetRenderer({ fileUrl, fileName, fileType, citations, ac
   // Abort any outstanding scroll-retry loop so a newer citation click doesn't
   // race with an older pending scroll.
   const scrollTokenRef = useRef(0);
+  // The citation click whose sheet was already opened; later sheet changes are the reader's own.
+  const sheetOpenedForRef = useRef<string | null>(null);
 
   // Backend block numbers for CSV files are 0-based while our __rowNum is
   // 1-based (Excel convention). Mirrors the old UI (excel-highlighter.tsx).
@@ -356,6 +380,7 @@ export function SpreadsheetRenderer({ fileUrl, fileName, fileType, citations, ac
       } catch (err) {
         if (!cancelled) {
           console.error('Error loading spreadsheet:', err);
+          // eslint-disable-next-line api-errors/no-error-message-fallback -- native fetch of the file URL and local parsing; the caught value is an Error this code or the parser threw, not an API failure
           dispatch({ type: 'SET_ERROR', error: err instanceof Error ? err.message : 'Failed to load spreadsheet' });
         }
       }
@@ -458,19 +483,25 @@ export function SpreadsheetRenderer({ fileUrl, fileName, fileType, citations, ac
   }, []);
 
   // ── Row → citation mapping ──────────────────────────────────────
+  // Keyed by sheet and row: row 5 of one sheet is not row 5 of another. A citation that names no sheet has key sheet ''.
   const rowCitationMap = useMemo(() => {
-    const map = new Map<number, string>();
+    const map = new Map<string, string>();
     if (!citations?.length) return map;
     for (const c of citations) {
       if (c.paragraphNumbers?.length) {
+        const sheet = citedSheet(c, state.availableSheets);
         for (const row of c.paragraphNumbers) {
           // For CSV files, block numbers are 0-based — shift by +1 to match __rowNum.
-          map.set(row + rowOffset, c.id);
+          map.set(rowKey(sheet, row + rowOffset), c.id);
         }
       }
     }
     return map;
-  }, [citations, rowOffset]);
+  }, [citations, rowOffset, state.availableSheets]);
+  const citationForRow = useCallback(
+    (rowNum: number) => rowCitationMap.get(rowKey(state.selectedSheet, rowNum)) ?? rowCitationMap.get(rowKey(null, rowNum)),
+    [rowCitationMap, state.selectedSheet],
+  );
 
   // ── Find which sheet contains a given (1-based) row number ───────
   // We prefer the currently-selected sheet; otherwise scan other sheets
@@ -498,7 +529,7 @@ export function SpreadsheetRenderer({ fileUrl, fileName, fileType, citations, ac
 
       // Auto-dismiss pulse after animation
       setTimeout(() => {
-        dispatch({ type: 'SET_HIGHLIGHT', row: rowNum, citationId, pulse: false });
+        dispatch({ type: 'END_PULSE', row: rowNum, citationId });
       }, 700);
     },
     [],
@@ -543,12 +574,17 @@ export function SpreadsheetRenderer({ fileUrl, fileName, fileType, citations, ac
 
     const rowNum = citation.paragraphNumbers[0] + rowOffset;
 
-    const targetSheet = findSheetForRow(rowNum);
+    const targetSheet = citedSheet(citation, state.availableSheets) ?? findSheetForRow(rowNum);
+    const click = `${activeCitationId}\u0000${citationClickVersion ?? ''}`;
     if (targetSheet && targetSheet !== state.selectedSheet) {
-      // Switch sheet first — effect will re-run once selectedSheet updates
-      dispatch({ type: 'SET_SELECTED_SHEET', sheet: targetSheet });
+      // Open the cited sheet once per click; after that the reader may browse other sheets.
+      if (sheetOpenedForRef.current !== click) {
+        sheetOpenedForRef.current = click;
+        dispatch({ type: 'SET_SELECTED_SHEET', sheet: targetSheet });
+      }
       return;
     }
+    sheetOpenedForRef.current = click;
 
     applyHighlight(rowNum, activeCitationId);
     scrollToRow(rowNum);
@@ -562,18 +598,19 @@ export function SpreadsheetRenderer({ fileUrl, fileName, fileType, citations, ac
     findSheetForRow,
     state.workbookData,
     state.selectedSheet,
+    state.availableSheets,
   ]);
 
   // ── Handle row click for citation ───────────────────────────────
   const handleRowClick = useCallback(
     (rowNum: number) => {
       if (resizingRef.current) return;
-      const citationId = rowCitationMap.get(rowNum);
+      const citationId = citationForRow(rowNum);
       if (citationId) {
         onHighlightClick?.(citationId);
       }
     },
-    [rowCitationMap, onHighlightClick],
+    [citationForRow, onHighlightClick],
   );
 
   // ── Sheet change ────────────────────────────────────────────────
@@ -606,7 +643,7 @@ export function SpreadsheetRenderer({ fileUrl, fileName, fileType, citations, ac
   if (state.error || !state.workbookData) {
     return (
       <Flex direction="column" align="center" justify="center" gap="3" style={{ height: '100%', padding: 'var(--space-6)' }}>
-        <span className="material-icons-outlined" style={{ fontSize: '48px', color: 'var(--red-9)' }}>error_outline</span>
+        <span className="material-icons-outlined" style={{ fontSize: '48px', color: 'var(--red-11)' }}>error_outline</span>
         <Text size="3" weight="medium" color="red">{state.error || 'Failed to load spreadsheet'}</Text>
       </Flex>
     );
@@ -619,7 +656,7 @@ export function SpreadsheetRenderer({ fileUrl, fileName, fileType, citations, ac
         <Flex align="center" justify="center" direction="column" gap="3"
           style={{ flex: 1, backgroundColor: isDark ? '#1e2125' : 'white', borderRadius: 'var(--radius-3)', border: `1px solid ${isDark ? '#404448' : 'var(--olive-6)'}`, margin: 'var(--space-4)' }}
         >
-          <span className="material-icons-outlined" style={{ fontSize: '48px', color: 'var(--olive-8)' }}>table_chart</span>
+          <span className="material-icons-outlined" style={{ fontSize: '48px', color: 'var(--olive-11)' }}>table_chart</span>
           <Text size="2" color="gray">This sheet is empty</Text>
         </Flex>
         {state.availableSheets.length > 1 && (
@@ -660,7 +697,7 @@ export function SpreadsheetRenderer({ fileUrl, fileName, fileType, citations, ac
           flex: 1,
           overflow: 'auto',
         }}
-        className="file-preview-scroll-area"
+        className="file-preview-scroll-area keep-scrollbar"
       >
         <table
           ref={tableElRef}
@@ -686,7 +723,7 @@ export function SpreadsheetRenderer({ fileUrl, fileName, fileType, citations, ac
                   backgroundColor: isDark ? '#2a2d32' : 'var(--olive-3)',
                   borderRight: `1px solid ${isDark ? '#404448' : 'var(--olive-5)'}`,
                   borderBottom: `1px solid ${isDark ? '#404448' : 'var(--olive-5)'}`,
-                  color: isDark ? '#999' : 'var(--olive-9)',
+                  color: isDark ? '#999' : 'var(--olive-11)',
                   position: 'sticky',
                   left: 0,
                   zIndex: 3,
@@ -707,7 +744,7 @@ export function SpreadsheetRenderer({ fileUrl, fileName, fileType, citations, ac
                     backgroundColor: isDark ? '#2a2d32' : 'var(--olive-3)',
                     borderRight: `1px solid ${isDark ? '#404448' : 'var(--olive-5)'}`,
                     borderBottom: `1px solid ${isDark ? '#404448' : 'var(--olive-5)'}`,
-                    color: isDark ? '#999' : 'var(--olive-9)',
+                    color: isDark ? '#999' : 'var(--olive-11)',
                     overflow: 'hidden',
                     textOverflow: 'ellipsis',
                     whiteSpace: 'nowrap',
@@ -724,14 +761,15 @@ export function SpreadsheetRenderer({ fileUrl, fileName, fileType, citations, ac
               const rowNum = row.__rowNum ?? displayIndex + 1;
               const isHeaderRow = !!row.__isHeaderRow;
               const isHighlighted = rowNum === state.highlightedRow;
-              const hasCitation = rowCitationMap.has(rowNum);
+              const rowCitationId = citationForRow(rowNum);
+              const hasCitation = !!rowCitationId;
               const doPulse = isHighlighted && state.highlightPulse;
 
               return (
                 <tr
                   key={`${state.selectedSheet}-${displayIndex}`}
                   data-row={rowNum}
-                  data-citation-id={hasCitation ? rowCitationMap.get(rowNum) : undefined}
+                  data-citation-id={rowCitationId}
                   onClick={hasCitation ? () => handleRowClick(rowNum) : undefined}
                   style={{
                     cursor: hasCitation ? 'pointer' : undefined,
@@ -756,7 +794,7 @@ export function SpreadsheetRenderer({ fileUrl, fileName, fileType, citations, ac
                       backgroundColor: isDark ? '#2a2d32' : 'var(--olive-2)',
                       borderRight: `1px solid ${isDark ? '#404448' : 'var(--olive-5)'}`,
                       borderBottom: `1px solid ${isDark ? '#404448' : 'var(--olive-4)'}`,
-                      color: isDark ? '#999' : 'var(--olive-9)',
+                      color: isDark ? '#999' : 'var(--olive-11)',
                       position: 'sticky',
                       left: 0,
                       zIndex: 1,
@@ -793,7 +831,7 @@ export function SpreadsheetRenderer({ fileUrl, fileName, fileType, citations, ac
             borderTop: `1px solid ${isDark ? '#404448' : 'var(--olive-4)'}`,
           }}
         >
-          <span className="material-icons-outlined" style={{ fontSize: '16px', color: 'var(--olive-9)' }}>info</span>
+          <span className="material-icons-outlined" style={{ fontSize: '16px', color: 'var(--olive-11)' }}>info</span>
           <Text size="1" color="gray">
             Showing first {displayedDataRows.toLocaleString()} of {totalDataRows.toLocaleString()} rows. Download to view all data.
           </Text>
@@ -824,7 +862,7 @@ function SheetTabs({
         backgroundColor: isDark ? '#1e2125' : 'white',
         flexShrink: 0,
       }}
-      className="file-preview-scroll-area"
+      className="file-preview-scroll-area keep-scrollbar"
     >
       {sheets.map((name) => {
         const isActive = name === selected;
@@ -844,7 +882,7 @@ function SheetTabs({
                 : '2px solid transparent',
               color: isActive
                 ? (isDark ? '#e1e3e7' : 'var(--olive-12)')
-                : (isDark ? '#999' : 'var(--olive-10)'),
+                : (isDark ? '#999' : 'var(--olive-11)'),
               backgroundColor: 'transparent',
               transition: 'color 0.15s ease, border-color 0.15s ease',
               fontFamily: "'Manrope', sans-serif",

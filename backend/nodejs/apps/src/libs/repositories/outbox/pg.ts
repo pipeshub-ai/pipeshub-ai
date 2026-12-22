@@ -5,6 +5,7 @@
  * row is held back while an older one about the same entity (`ordering_key`) is undelivered.
  */
 import { system, orgContextStorage } from '../../context/orgContext';
+import { withRequestIdHeader } from '../../context/request-context';
 import { Tx as PgKernelTx, withJobsUow } from '../../db';
 import { InternalServerError } from '../../errors/http.errors';
 import { stripNul } from '../strip-nul';
@@ -86,7 +87,11 @@ export class PgOutboxRepository implements OutboxRepository, Importable {
         throw new InternalServerError(
           'an outbox event is appended inside an organisation',
         );
-      const e = stripNul(event, 'outbox', 'event');
+      const e = stripNul(
+        { ...event, headers: withRequestIdHeader(event.headers) },
+        'outbox',
+        'event',
+      );
       await k.query(
         `/* pipeshub:platform.outbox_append */ INSERT INTO platform.outbox
            (org_id, topic, msg_key, ordering_key, value, headers, status, attempts, next_attempt_at, created_at, updated_at)
@@ -104,6 +109,64 @@ export class PgOutboxRepository implements OutboxRepository, Importable {
           new Date(),
         ],
       );
+    });
+  }
+
+  async appendMany(events: readonly NewOutboxEvent[], tx?: Tx): Promise<void> {
+    if (events.length === 0) return;
+    await inUnit(tx, { write: true }, async (k) => {
+      if (!k.orgId)
+        throw new InternalServerError(
+          'an outbox event is appended inside an organisation',
+        );
+      const rows = events.map((event) =>
+        stripNul(
+          { ...event, headers: withRequestIdHeader(event.headers) },
+          'outbox',
+          'event',
+        ),
+      );
+      // One statement for the whole write, however many conversations it changed; ids follow the order given.
+      await k.query(
+        `/* pipeshub:platform.outbox_append_many */ INSERT INTO platform.outbox
+           (org_id, topic, msg_key, ordering_key, value, headers, status, attempts, next_attempt_at, created_at, updated_at)
+         SELECT $1, e.topic, e.msg_key, e.ordering_key, e.value, e.headers::jsonb, e.status, e.attempts, e.next_attempt_at, $10, $10
+           FROM unnest($2::text[], $3::text[], $4::text[], $5::text[], $6::text[], $7::text[], $8::int[], $9::timestamptz[])
+             WITH ORDINALITY AS e(topic, msg_key, ordering_key, value, headers, status, attempts, next_attempt_at, n)
+          ORDER BY e.n`,
+        [
+          k.orgId,
+          rows.map((e) => e.topic),
+          rows.map((e) => e.key),
+          rows.map((e) => e.orderingKey),
+          rows.map((e) => e.value),
+          rows.map((e) =>
+            e.headers === undefined ? null : JSON.stringify(e.headers),
+          ),
+          rows.map((e) => e.status),
+          rows.map((e) => e.attempts),
+          rows.map((e) => e.nextAttemptAt),
+          new Date(),
+        ],
+      );
+    });
+  }
+
+  /** As the jobs role, as the dispatcher settles rows: a request's role may only append. */
+  eraseTopicForOrg(
+    orgId: string,
+    topic: string,
+    limit: number,
+  ): Promise<number> {
+    if (limit <= 0) return Promise.resolve(0);
+    return inJobs(async (k) => {
+      const r = await k.query(
+        `/* pipeshub:platform.outbox_erase_topic_for_org */ DELETE FROM platform.outbox o
+           WHERE (o.org_id, o.id) IN (SELECT org_id, id FROM platform.outbox
+             WHERE org_id = $1 AND topic = $2 LIMIT $3)`,
+        [orgId, topic, limit],
+      );
+      return r.rowCount ?? 0;
     });
   }
 
@@ -160,6 +223,40 @@ export class PgOutboxRepository implements OutboxRepository, Importable {
         ],
       ),
     );
+  }
+
+  /** As the jobs role, as the dispatcher settles rows: a request's role may only append. */
+  eraseDeliveredForOrg(orgId: string, limit: number): Promise<number> {
+    if (limit <= 0) return Promise.resolve(0);
+    return inJobs(async (k) => {
+      const r = await k.query(
+        `/* pipeshub:platform.outbox_erase_delivered_for_org */ DELETE FROM platform.outbox o
+           WHERE (o.org_id, o.id) IN (SELECT org_id, id FROM platform.outbox
+             WHERE org_id = $1 AND status IN ('published', 'failed') LIMIT $2)`,
+        [orgId, limit],
+      );
+      return r.rowCount ?? 0;
+    });
+  }
+
+  deleteAllForOrg(orgId: string): Promise<number> {
+    return inJobs(async (k) => {
+      const r = await k.query(
+        `/* pipeshub:platform.outbox_delete_all_for_org */ DELETE FROM platform.outbox WHERE org_id = $1`,
+        [orgId],
+      );
+      return r.rowCount ?? 0;
+    });
+  }
+
+  async countForOrg(orgId: string): Promise<number> {
+    const { rows } = await inJobs((k) =>
+      k.query<{ n: string }>(
+        `/* pipeshub:platform.outbox_count_for_org */ SELECT count(*) AS n FROM platform.outbox WHERE org_id = $1`,
+        [orgId],
+      ),
+    );
+    return Number(rows[0]?.n ?? 0);
   }
 
   async statusCounts(): Promise<Record<OutboxStatus, number>> {

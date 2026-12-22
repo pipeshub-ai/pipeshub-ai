@@ -220,6 +220,41 @@ class TestWriteBehaviour:
         assert len(_written(store)) == 2
 
 
+    @pytest.mark.parametrize("cap", [100, 2])
+    async def test_a_one_person_role_named_twice_links_only_the_first(self, monkeypatch, cap: int) -> None:
+        """A mail's sender and the base record's author are both AUTHORED_BY; a ticket's creator field and the base
+        creator both CREATED_BY. The record query reads someone else in such a role as ruling a person out, so the
+        writer keeps one: the typed field's. Under the edge cap the one kept is the same."""
+        monkeypatch.setattr(record_people, "MAX_LINKED_PEOPLE", cap)
+        store = _store()
+        mail = _mail(from_email="ann@acme.com", to_emails=["cat@acme.com"],
+                     authored_by=SourcePerson(email="bob@acme.com"), created_by=SourcePerson(source_id="src-dan"))
+        await link_record_people(mail, store, logging.getLogger("t"))
+        authors = [e["_to"] for e in _written(store) if e["edgeType"] == "AUTHORED_BY"]
+        assert authors == ["users/u-ann"]
+        assert len(_written(store)) == min(cap, 3)  # ann, cat, dan: bob's second AUTHORED_BY takes no slot
+
+        store = _store()
+        ticket = TicketRecord(record_type=RecordType.TICKET, creator_email="bob@acme.com",
+                              created_by=SourcePerson(email="cat@acme.com"), **BASE)
+        await link_record_people(ticket, store, logging.getLogger("t"))
+        assert [e["_to"] for e in _written(store) if e["edgeType"] == "CREATED_BY"] == ["users/u-bob"]
+
+    async def test_the_same_person_named_twice_in_a_one_person_role_is_one_edge(self) -> None:
+        store = _store()
+        mail = _mail(from_email="Ann <ann@acme.com>", authored_by=SourcePerson(source_id="src-ann"))
+        await link_record_people(mail, store, logging.getLogger("t"))
+        assert _edges(store) == {("users/u-ann", "AUTHORED_BY")}
+
+    async def test_a_role_that_holds_many_people_keeps_them_all(self) -> None:
+        store = _store()
+        pr = PullRequestRecord(record_type=RecordType.PULL_REQUEST, assignee_email=["ann@acme.com", "bob@acme.com"],
+                               review_email=["bob@acme.com", "cat@acme.com"], **BASE)
+        await link_record_people(pr, store, logging.getLogger("t"))
+        assert sorted(_edges(store)) == [("users/u-ann", "ASSIGNED_TO"), ("users/u-bob", "ASSIGNED_TO"),
+                                         ("users/u-bob", "REVIEWED_BY"), ("users/u-cat", "REVIEWED_BY")]
+
+
 class TestReviewFixes:
     async def test_a_display_name_with_a_comma_keeps_the_address(self) -> None:
         """Gmail splits the header on every comma: '"Doe, John" <j@x.com>'
@@ -252,7 +287,7 @@ class TestReviewFixes:
         abort the record's sync. Long-standing types still raise."""
         store = _store()
 
-        async def _replace(_record_id: str, _collections: list, _origin: str, edges: list) -> None:
+        async def _replace(_record_id: str, _collections: list, _origin: str, edges: list, **_: object) -> None:
             if any(e["edgeType"] == "ADDRESSED_TO" for e in edges):
                 raise RuntimeError("Document does not match the entity relations schema")
 
@@ -601,12 +636,16 @@ class _LinkStore:
             side_effect=lambda emails, **_: {e: SimpleNamespace(id=MEMBERS[e]) for e in emails if e in MEMBERS},
         )
 
-    async def replace_record_entity_relations(self, record_id, collections, origin, edges) -> None:
+    async def replace_record_entity_relations(
+        self, record_id, collections, origin, edges, *, keep_edge_types=(),
+    ) -> None:
         if self.fail:
             raise RuntimeError("write failed")
+        self.kept_types = list(keep_edge_types)
         self.edges = [
             e for e in self.edges
-            if not (e["_to"].split("/")[0] in collections and e.get("origin", "INFERRED") == origin)
+            if e["edgeType"] in keep_edge_types
+            or not (e["_to"].split("/")[0] in collections and e.get("origin", "INFERRED") == origin)
         ] + edges
 
 
@@ -628,3 +667,107 @@ class TestAtomicReplace:
         with pytest.raises(RuntimeError, match="write failed"):
             await link_record_people(ticket, store, logging.getLogger("t"))
         assert store.edges == [self.OLD, self.KEPT]
+
+
+def _kept(store: MagicMock) -> list:
+    return list(store.replace_record_entity_relations.await_args.kwargs["keep_edge_types"])
+
+
+class TestSharedWith:
+    async def test_each_direct_share_gets_a_shared_with_edge(self) -> None:
+        store = _person_store()
+        record = _file(shared_with=[
+            SourcePerson(email="bob@acme.com"), SourcePerson(source_id="p9", email="out@ext.test"),
+        ])
+        await link_record_people(record, store, logging.getLogger("t"))
+        assert _edges(store) == {("users/u-bob", "SHARED_WITH"), ("person/p-out@ext.test", "SHARED_WITH")}
+
+    async def test_unsharing_drops_the_edge(self) -> None:
+        store = _person_store()
+        await link_record_people(_file(shared_with=[]), store, logging.getLogger("t"))
+        assert not any(e["edgeType"] == "SHARED_WITH" for e in _written(store))
+        assert _kept(store) == []
+
+    async def test_unknown_shared_with_keeps_stored_edges(self) -> None:
+        store = _person_store()
+        record = _file(owners=[SourcePerson(email="ann@acme.com")])
+        assert record.shared_with is None
+        await link_record_people(record, store, logging.getLogger("t"))
+        assert _kept(store) == ["SHARED_WITH"]
+        assert _edges(store) == {("users/u-ann", "OWNED_BY")}
+
+    async def test_the_fallback_replace_keeps_them_too(self) -> None:
+        store = _person_store()
+        store.replace_record_entity_relations = AsyncMock(side_effect=[RuntimeError("schema violation"), None])
+        ticket = TicketRecord(
+            record_type=RecordType.TICKET, assignee_email="ann@acme.com",
+            owners=[SourcePerson(email="bob@acme.com")], **BASE,
+        )
+        await link_record_people(ticket, store, logging.getLogger("t"))
+        calls = store.replace_record_entity_relations.await_args_list
+        assert [c.kwargs["keep_edge_types"] for c in calls] == [["SHARED_WITH"], ["SHARED_WITH"]]
+        assert {e["edgeType"] for e in calls[1].args[-1]} == {"ASSIGNED_TO"}
+
+    def test_shared_with_is_a_new_edge_type(self) -> None:
+        assert "SHARED_WITH" in _NEW_EDGE_TYPES
+
+    async def test_an_owner_is_not_also_shared_with(self) -> None:
+        store = _person_store()
+        alice = SourcePerson(email="ann@acme.com")
+        record = _file(owners=[alice], authored_by=alice, shared_with=[alice])
+        await link_record_people(record, store, logging.getLogger("t"))
+        assert _edges(store) == {("users/u-ann", "OWNED_BY"), ("users/u-ann", "AUTHORED_BY")}
+
+    async def test_an_author_shared_directly_still_gets_shared_with(self) -> None:
+        store = _person_store()
+        bob = SourcePerson(email="bob@acme.com")
+        record = _file(authored_by=bob, shared_with=[bob])
+        await link_record_people(record, store, logging.getLogger("t"))
+        assert _edges(store) == {("users/u-bob", "AUTHORED_BY"), ("users/u-bob", "SHARED_WITH")}
+
+    async def test_shared_with_links_come_after_authorship_under_the_cap(self, monkeypatch) -> None:
+        monkeypatch.setattr(record_people, "MAX_LINKED_PEOPLE", 2)
+        store = _person_store()
+        record = _file(
+            owners=[SourcePerson(email="ann@acme.com")], last_modified_by=SourcePerson(email="bob@acme.com"),
+            shared_with=[SourcePerson(email=f"x{i}@ext.test") for i in range(3)],
+        )
+        await link_record_people(record, store, logging.getLogger("t"))
+        assert _edges(store) == {("users/u-ann", "OWNED_BY"), ("users/u-bob", "LAST_MODIFIED_BY")}
+
+
+class TestOutsiderIdentity:
+    async def test_an_outsider_known_by_email_is_matched_before_their_drive_id(self) -> None:
+        store = _person_store()
+        store.get_person_by_source_key = AsyncMock(return_value=SimpleNamespace(id="p-by-key"))
+        store.get_person_by_email = AsyncMock(return_value=SimpleNamespace(id="p-by-email"))
+        record = _file(shared_with=[SourcePerson(source_id="test", email="test@ext.test")])
+        await link_record_people(record, store, logging.getLogger("t"))
+        assert _edges(store) == {("person/p-by-email", "SHARED_WITH")}
+
+
+class TestUnknownPeople:
+    """A role the connector could not tell keeps its stored edges, and nothing is linked for it."""
+
+    async def test_an_unknown_role_keeps_its_stored_edges_and_links_no_one(self) -> None:
+        store = _person_store()
+        record = _file(
+            owners=[SourcePerson(source_id="p7")],
+            last_modified_by=SourcePerson(email="ann@acme.com"),
+            people_unknown=["OWNED_BY"],
+            shared_with=[],
+        )
+
+        await link_record_people(record, store, logging.getLogger("t"))
+
+        assert _kept(store) == ["OWNED_BY"]
+        assert _edges(store) == {("users/u-ann", "LAST_MODIFIED_BY")}
+        store.upsert_person_by_source_key.assert_not_awaited()
+
+    async def test_unknown_shares_and_an_unknown_role_are_both_kept(self) -> None:
+        store = _person_store()
+        record = _file(people_unknown=["LAST_MODIFIED_BY"])
+
+        await link_record_people(record, store, logging.getLogger("t"))
+
+        assert _kept(store) == ["LAST_MODIFIED_BY", "SHARED_WITH"]

@@ -12,7 +12,7 @@ import re
 from collections.abc import AsyncGenerator
 from datetime import datetime, timezone
 from logging import Logger
-from typing import Any, Literal, Optional
+from typing import Any, Optional
 from urllib.parse import parse_qs, urlparse
 
 from fastapi import HTTPException
@@ -21,7 +21,6 @@ from fastapi.responses import StreamingResponse
 from app.config.configuration_service import ConfigurationService
 from app.config.constants.arangodb import (
     AccessRule,
-    CollectionNames,
     Connectors,
     MimeTypes,
     OriginTypes,
@@ -29,7 +28,9 @@ from app.config.constants.arangodb import (
 )
 from app.config.constants.http_status_code import HttpStatusCode
 from app.connectors.core.constants import IconPaths
+from app.connectors.core.address_policy import public_only_for_scope
 from app.connectors.core.base.connector.connector_service import BaseConnector
+from app.connectors.core.base.connector.source_user_listing import SourceUserListing
 from app.connectors.core.base.data_processor.data_source_entities_processor import (
     DataSourceEntitiesProcessor,
 )
@@ -64,11 +65,17 @@ from app.connectors.core.registry.filters import (
 )
 from app.connectors.sources.atlassian.core.apps import ConfluenceDataCenterApp
 from app.connectors.sources.atlassian.core.confluence_access import (
+    ChildrenUnreadable,
     _is_folder,
-    apply_page_access_to_dependents,
     listing_modified_after,
-    unresolved_principal_permission,
+    read_all_pages,
+    read_page,
+    repeats,
+    user_key,
     v1_next_start,
+)
+from app.connectors.sources.atlassian.core.confluence_access import (
+    content_id as listed_item_id,
 )
 from app.connectors.sources.atlassian.core.confluence_html import prepare_streaming_html
 from app.connectors.sources.atlassian.core.people import confluence_people
@@ -84,11 +91,14 @@ from app.connectors.sources.atlassian.core.confluence_sync import (
     save_synced_records,
     synced,
 )
+from app.ee.permission_sync.confluence_datacenter import (
+    USE_DATA_CENTER_APIS,
+    ConfluenceDataCenterPermissionsMixin,
+)
 from app.sources.client.http.http_retry import call_with_retry
 from app.connectors.sources.microsoft.common.msgraph_client import RecordUpdate
 from app.models.entities import (
     AppUser,
-    AppUserGroup,
     CommentRecord,
     FileRecord,
     Record,
@@ -97,14 +107,16 @@ from app.models.entities import (
     RecordType,
     WebpageRecord,
 )
-from app.models.permission import EntityType, Permission, PermissionType
+from app.models.permission import Permission, PermissionType
 from app.sources.client.confluence.confluence import (
     ConfluenceClient as ExternalConfluenceClient,
 )
 from app.sources.external.confluence.confluence import ConfluenceDataSource
+from app.utils.api_call import ApiCallError
 from app.utils.streaming import create_stream_record_response
 from app.connectors.core.base.error.stream_errors import (
     connector_not_ready,
+    is_source_outage,
     map_source_status,
     not_found_at_source,
     to_stream_error,
@@ -131,31 +143,16 @@ CONTENT_V1_SINGLE_EXPAND = (
     "body.export_view,version,history,space,ancestors"
 )
 
-# ------------------------------------------------------------------------------
-# API Compatibility Mode
-# ------------------------------------------------------------------------------
-# Set to True to use Data Center v1 APIs (name-based group members, v1 space permissions).
-# Set to False to use Cloud v2 APIs (ID-based group members, v2 space permissions).
-# This allows testing the connector with Cloud instances before deploying to DC.
-#
-# When USE_DATA_CENTER_APIS = False:
-#   - Space permissions: GET /wiki/api/v2/spaces/{id}/permissions (cursor-paginated)
-#   - Group members: GET /wiki/rest/api/group/{id}/membersByGroupId
-#   - User ID field: accountId (Cloud)
-#
-# When USE_DATA_CENTER_APIS = True:
-#   - Space permissions: GET /wiki/rest/api/space/{key}/permissions (no pagination)
-#   - Group members: GET /wiki/rest/api/group/{name}/member (offset-paginated)
-#   - User ID field: userKey (DC), with accountId fallback for Cloud compatibility
-# ------------------------------------------------------------------------------
-USE_DATA_CENTER_APIS = True
 CONTENT_V1_COMMENT_EXPAND = (
     "body.storage,body.export_view,version,history.lastUpdated,extensions.inlineProperties"
 )
 CONTENT_V1_ATTACHMENT_EXPAND = "version,history,metadata,extensions"
 
-# Constant for pseudo-user group prefix
-PSEUDO_USER_GROUP_PREFIX = "[Pseudo-User]"
+# GET /rest/api/admin/users/list/active is in the published REST docs from 9.3.0 (absent from 9.0.0-9.2.1 and the
+# 8.x docs) to 11.1.0, the newest published; a newer release is asked too, and a refusal links nobody.
+ACTIVE_USER_LIST_SINCE = (9, 3)
+# GET /rest/api/permissions, which lists who holds "Can use", is in the published docs from 9.2.5 (absent from 9.2.4).
+CAN_USE_LIST_SINCE = (9, 2, 5)
 
 
 @ConnectorBuilder("Confluence Data Center")\
@@ -321,7 +318,9 @@ PSEUDO_USER_GROUP_PREFIX = "[Pseudo-User]"
         .with_admin_access_required(True, personal_connector_type="Confluence Data Center Personal")
     )\
     .build_decorator()
-class ConfluenceDataCenterConnector(ConfluenceDataCenterRemovalMixin, BaseConnector):
+
+
+class ConfluenceDataCenterConnector(ConfluenceDataCenterPermissionsMixin, ConfluenceDataCenterRemovalMixin, BaseConnector):
     """
     Confluence Data Center Connector
 
@@ -360,6 +359,8 @@ class ConfluenceDataCenterConnector(ConfluenceDataCenterRemovalMixin, BaseConnec
         self.external_client: Optional[ExternalConfluenceClient] = None
         self.data_source: Optional[ConfluenceDataSource] = None
         self.connector_id: str = connector_id
+        # This run's user listing, for the authenticator's link; None until _sync_users builds one.
+        self._user_listing: SourceUserListing | None = None
 
         # Initialize sync points for incremental sync
         def _create_sync_point(sync_data_point_type: SyncDataPointType) -> SyncPoint:
@@ -372,6 +373,10 @@ class ConfluenceDataCenterConnector(ConfluenceDataCenterRemovalMixin, BaseConnec
 
         self.pages_sync_point = _create_sync_point(SyncDataPointType.RECORDS)
         self._space_listing_complete = False
+        # The source id of the account the connector signs in with, once read this run.
+        self._authenticated_source_user_id: str | None = None
+        # Set when a sync carried on past a part of Confluence it could not read (full_sync_coverage).
+        self._sync_read_incomplete = False
         # Spaces this sync wrote to the graph; one whose permissions couldn't be read is listed but not saved.
         self._saved_space_ids: set[str] = set()
         # Items the by-id syncs of the current space listing failed to save; counted in failedPages.
@@ -383,6 +388,7 @@ class ConfluenceDataCenterConnector(ConfluenceDataCenterRemovalMixin, BaseConnec
 
         # Cache for server version (fetched once during first space sync)
         self._server_version: Optional[tuple[int, ...]] = None
+        self._server_version_unreadable = False   # _server_version is the assumed fallback, not the server's
 
     async def init(self) -> bool:
         """Initialize the Confluence Data Center connector with credentials and client.
@@ -410,7 +416,8 @@ class ConfluenceDataCenterConnector(ConfluenceDataCenterRemovalMixin, BaseConnec
             self.external_client = await ExternalConfluenceClient.build_from_services(
                 logger=self.logger,
                 config_service=self.config_service,
-                connector_instance_id=self.connector_id
+                connector_instance_id=self.connector_id,
+                public_only=public_only_for_scope(self.scope),
             )
 
             # Initialize data source
@@ -446,39 +453,81 @@ class ConfluenceDataCenterConnector(ConfluenceDataCenterRemovalMixin, BaseConnec
             response = await datasource.get_spaces_v1(limit=1)
 
             if not response or response.status != HttpStatusCode.SUCCESS.value:
-                self.logger.error(f"Connection test failed with status: {response.status if response else 'No response'}")
-                return False
+                status = response.status if response else None
+                raise ApiCallError(f"listing spaces returned {status or 'no response'}", status_code=status)
 
             self.logger.info("✅ Confluence connector connection test passed")
             return True
 
         except Exception as e:
+            if is_source_outage(e):
+                raise
             self.logger.error(f"Connection test failed: {e}", exc_info=True)
             return False
 
-    async def _register_authenticated_identity(self) -> None:
-        """Record which source account this connector is authenticated as, so a creator whose
-        PipesHub email differs still resolves that account's permissions for this connector."""
+    async def _read_own_account(self) -> tuple[str | None, str | None] | None:
+        """The email and source id of the account this connector signs in with; None when either can't be read. Read
+        before the users: the "Can use" check and the withdrawal need this run's account, not the last run's."""
+        self._authenticated_source_user_id = None
         if not self.data_source:
-            return
-        email, source_user_id = "", None
+            return None
         try:
             datasource = await self._get_fresh_datasource()
             response = await datasource.get_current_user_v1()
             if not response or response.status != HttpStatusCode.SUCCESS.value:
-                return
+                return None
             data = response.json() or {}
             source_user_id = data.get("userKey") or data.get("key")
             email = (data.get("email") or "").strip()
-            if not email and data.get("username"):
-                # Data Center usually omits email on /user/current; the profile call carries it
-                detail = await datasource.get_user_v1(username=data["username"])
-                if detail and detail.status == HttpStatusCode.SUCCESS.value:
-                    email = ((detail.json() or {}).get("email") or "").strip()
         except Exception as e:
             self.logger.debug("Could not read the authenticated Confluence account: %s", e)
+            return None
+        # Confluence has just let this account in ("Can use" is what lets a user log in).
+        self._authenticated_source_user_id = source_user_id
+        if not email:
+            # Data Center usually omits email on /user/current; the profile call carries it. The key above is what the
+            # user sync exempts and checks against either way. Without an answer to the profile call the email is
+            # unknown, not hidden: nothing is registered, so the link is left as it is.
+            try:
+                detail = await datasource.get_user_v1(username=data["username"]) if data.get("username") else None
+                if not detail or detail.status != HttpStatusCode.SUCCESS.value:
+                    return None
+                email = ((detail.json() or {}).get("email") or "").strip()
+            except Exception as e:
+                self.logger.debug("Could not read the authenticated Confluence account's email: %s", e)
+                return None
+        return email or None, source_user_id
+
+    async def _register_authenticated_identity(self, account: tuple[str | None, str | None] | None) -> None:
+        """Record which source account this connector is authenticated as (``_read_own_account``), so a creator
+        whose PipesHub email differs still resolves that account's permissions for this connector."""
+        # First: an account that could not be read must not keep a link this sync's listing rules out.
+        await self.drop_authenticator_link_if_listed(self._user_listing)
+        if account is None:
             return
-        await self.register_authenticated_source_user(email or None, source_user_id)
+        email, source_user_id = account
+        await self.register_authenticated_source_user(
+            email, source_user_id,
+            listing=self._user_listing,
+        )
+
+    def _audit_sync_key(self) -> str:
+        return generate_record_sync_point_key(RecordType.WEBPAGE.value, "permissions", "audit_log")
+
+    async def _open_audit_window(self) -> None:
+        """Start the audit log window when the sync starts, if none is open yet, as Confluence Cloud does.
+
+        Without it the first sync opened the window only when it ended, so a restriction changed while it ran (after
+        its page was read) was never read again.
+        """
+        try:
+            if not await self.audit_log_sync_point.read_sync_point(self._audit_sync_key()):
+                await self.audit_log_sync_point.update_sync_point(
+                    self._audit_sync_key(), {"last_sync_time_ms": int(datetime.now(timezone.utc).timestamp() * 1000)}
+                )
+        except Exception as e:
+            # The window then opens when the sync ends, as before.
+            self.logger.warning(f"Could not open the audit log window: {type(e).__name__}")
 
     async def run_sync(self) -> None:
         """
@@ -497,6 +546,7 @@ class ConfluenceDataCenterConnector(ConfluenceDataCenterRemovalMixin, BaseConnec
             - Attachments
             - Comments (inline, footer)
         """
+        self._sync_read_incomplete = False
         try:
             org_id = self.data_entities_processor.org_id
             self.logger.info(f"🚀 Starting Confluence Data Center sync for org: {org_id}")
@@ -505,15 +555,21 @@ class ConfluenceDataCenterConnector(ConfluenceDataCenterRemovalMixin, BaseConnec
             if not self.external_client or not self.data_source:
                 raise Exception("Confluence client not initialized. Call init() first.")
 
-            await self._register_authenticated_identity()
+            # Reset so a value left by an earlier run never counts as this run's listing.
+            self._user_listing = None
+            await self.drop_authenticator_link_if_listed()
 
             # Load sync and indexing filters
             self.sync_filters, self.indexing_filters = await load_connector_filters(
                 self.config_service, "confluencedatacenter", self.connector_id, self.logger
             )
+            await self._open_audit_window()
+            own_account = await self._read_own_account()
 
             # Step 1: Sync users
-            await self._sync_users()
+            async with self.removing_listed_authenticator_link_on_failure():
+                await self._sync_users()
+            await self._register_authenticated_identity(own_account)
 
             # Step 2: Sync groups and memberships
             await self._sync_user_groups()
@@ -605,8 +661,7 @@ class ConfluenceDataCenterConnector(ConfluenceDataCenterRemovalMixin, BaseConnec
     ) -> list[tuple[Record, list[Permission]] | None]:
         """Fetch one frontier level from source, aligned with ``frontier``; None when gone.
 
-        Placeholders carry no external_revision_id, so ``_check_and_fetch_updated_record``
-        always treats them as changed.
+        ``_check_and_fetch_updated_page`` reads a placeholder in full whatever its stored revision.
         """
         semaphore = asyncio.Semaphore(self._PLACEHOLDER_SWEEP_CONCURRENCY)
 
@@ -630,7 +685,7 @@ class ConfluenceDataCenterConnector(ConfluenceDataCenterRemovalMixin, BaseConnec
         """
         Sync users from Confluence using offset-based pagination.
 
-        DC (USE_DATA_CENTER_APIS = True):  GET /rest/api/user/list
+        DC (USE_DATA_CENTER_APIS = True):  GET /rest/api/admin/users/list/active
         Cloud (USE_DATA_CENTER_APIS = False): GET /rest/api/search/user?cql=type=user
 
         Filters out users without email addresses.
@@ -638,22 +693,67 @@ class ConfluenceDataCenterConnector(ConfluenceDataCenterRemovalMixin, BaseConnec
         try:
             self.logger.info("Starting user synchronization...")
 
+            active_list = False
+            can_use: set[str] | None = None  # source ids that hold "Can use", where the release lists them
+            if USE_DATA_CENTER_APIS:
+                if self._server_version_unreadable:
+                    self._server_version = None   # a version a past run could not read is asked for again
+                    self._server_version_unreadable = False
+                server_version = await self._get_server_version()
+                if self._server_version_unreadable:
+                    self.logger.error(
+                        "The Confluence Data Center version could not be read, so it is unknown whether the server "
+                        "can tell active users from disabled ones; no user is linked this run"
+                    )
+                    # A run that linked nobody for a transient reason must not unlink everyone.
+                    self._sync_read_incomplete = True
+                    return
+                # /rest/api/user/list returns "Disabled users" too, and its Person entries carry no documented status
+                # (https://developer.atlassian.com/server/confluence/rest/v1110/api-group-user/). Data Center allows
+                # duplicate emails, so a linked disabled account would read as its address changing hands and take
+                # the active account's grants. The active list "will exclude users that are: anonymous, deactivated,
+                # externally deleted, shadowed, unlicensed"
+                # (https://developer.atlassian.com/server/confluence/rest/v1110/api-group-admin-users/).
+                # shortcut: the list "relies on search index and might not be accurate when site reindex is in
+                # progress": a sync during a reindex can still link a just-disabled account, or withdraw an active
+                # one it misses, until the next sync after the reindex.
+                active_list = server_version[:2] >= ACTIVE_USER_LIST_SINCE
+                if not active_list and server_version[:3] >= CAN_USE_LIST_SINCE:
+                    # From 9.2.5, GET /rest/api/permissions "Returns list of permissions granted to users and
+                    # groups"; "Can use" is the `application use` pair ("Supported targetType and operationKey
+                    # pairs: * application use", https://developer.atlassian.com/server/confluence/9.3.0.swagger.v3.json).
+                    # A user who holds it neither directly nor through a group is not linked.
+                    can_use = await self._can_use_holders()
+                    if can_use is None:
+                        # Neither link a user it can't check nor drop one it can't prove lost "Can use".
+                        self._sync_read_incomplete = True
+                        return
             # Pagination variables
             batch_size = 200 if USE_DATA_CENTER_APIS else 100
             start = 0
+            listed_users: set = set()
             total_synced = 0
             total_skipped = 0
+            listed: set[str] = set()      # source ids of the active users listed, for the withdrawal below
+            keyless = False               # a known user listed without an id: who is listed is not fully known
+            read_complete = True
+            # Whether /user/list names deactivated users is not documented, so the listing proves the
+            # authenticator present but never absent. A user without an email is an unidentified row.
+            listing = self._user_listing = SourceUserListing(includes_inactive=False)
 
             # Paginate through all users
             while True:
                 datasource = await self._get_fresh_datasource()
 
-                if USE_DATA_CENTER_APIS:
-                    # DC: Use reliable /user/list endpoint (avoids truncation bug in /search/user)
-                    response = await datasource.get_user_list_v1(
-                        start=start,
-                        limit=batch_size
-                    )
+                if active_list:
+                    response = await datasource.get_active_users_v1(start=start, limit=batch_size)
+                elif USE_DATA_CENTER_APIS:
+                    # shortcut: before 9.3 the REST docs give no way to tell a disabled user from an enabled one:
+                    # /rest/api/user/list lists "Disabled users" and the user status has no documented values
+                    # (https://developer.atlassian.com/server/confluence/9.1.0.swagger.v3.json, to 9.2.x), so a
+                    # disabled user is linked and keeps their access; before 9.2.5 so is a user without "Can use".
+                    # The active users list of 9.3 and later tells them apart.
+                    response = await datasource.get_user_list_v1(start=start, limit=batch_size)
                 else:
                     # Cloud: Use CQL search
                     response = await datasource.search_users(
@@ -665,26 +765,60 @@ class ConfluenceDataCenterConnector(ConfluenceDataCenterRemovalMixin, BaseConnec
                 # Check response
                 if not response or response.status != HttpStatusCode.SUCCESS.value:
                     self.logger.error(f"❌ Failed to fetch users: {response.status if response else 'No response'}")
+                    self._sync_read_incomplete = True
+                    read_complete = False
+                    listing.cut("a user page could not be read")
                     break
 
                 response_data = response.json()
-                users_data = response_data.get("results", [])
+                # An unread page (no results list, a user without an id, an empty page that links onward) withdraws
+                # nobody this run.
+                page = read_page(response_data, user_key if USE_DATA_CENTER_APIS else None)
+                if page is None:
+                    self.logger.error("Failed to fetch users: the user listing is not a page of results read in full")
+                    self._sync_read_incomplete = True
+                    read_complete = False
+                    listing.cut("a user page was not read in full")
+                    break
+                users_data = page.results
+                if repeats(users_data, lambda u: user_key(u) or u.get("accountId"), listed_users):
+                    self.logger.error("Failed to fetch users: the user listing repeated a page")
+                    self._sync_read_incomplete = True
+                    read_complete = False
+                    listing.cut("the user listing repeated a page")
+                    break
 
-                if not users_data:
+                if not users_data:  # read_page refuses an empty page that links onward
+                    listing.finish()
                     break
 
                 # Transform users (skip users without email)
                 app_users = []
                 for user_result in users_data:
-                    # DC /user/list returns flat user objects; Cloud /search/user wraps in 'user' key
+                    # DC returns flat user objects; Cloud /search/user wraps in 'user' key
                     if USE_DATA_CENTER_APIS:
                         user_data = user_result
+                        # "`type`: The type of user (e.g., `known`, `anonymous`)" (same page as above); on the active
+                        # list any other or missing value is not a user we can vouch for, so it is not linked.
+                        if active_list and user_data.get("type") != "known":
+                            total_skipped += 1
+                            continue
+                        source_id = user_data.get("userKey") or user_data.get("key")
+                        if can_use is not None and source_id not in can_use:
+                            total_skipped += 1
+                            continue
+                        if active_list or can_use is not None:
+                            if source_id:
+                                listed.add(source_id)
+                            else:
+                                keyless = True
                     else:
                         # Flatten: merge nested 'user' dict with top-level fields
                         user_data = {**user_result.get("user", {}), **{k: v for k, v in user_result.items() if k != "user"}}
 
                     # Skip if no email
                     email = user_data.get("email", "").strip()
+                    listing.add_row(email or None, user_data.get("userKey") or user_data.get("accountId"))
                     if not email:
                         self.logger.warning(f"Skipping user creation with name : {user_data.get('displayName')}, Reason: No email found for the user")
                         total_skipped += 1
@@ -717,114 +851,40 @@ class ConfluenceDataCenterConnector(ConfluenceDataCenterRemovalMixin, BaseConnec
                                 )
                                 continue
 
-                # Move to next page
-                start += batch_size
-
-                # Check if we've reached the end
-                if len(users_data) < batch_size:
-                    break
-
-            self.logger.info(f"✅ User sync complete. Synced: {total_synced}, Skipped (no email): {total_skipped}")
-
-        except Exception as e:
-            self.logger.error(f"❌ User sync failed: {e}", exc_info=True)
-            raise
-
-    async def _sync_user_groups(self) -> None:
-        """
-        Sync user groups and their memberships from Confluence.
-
-        Steps:
-        1. Fetch all groups with pagination
-        2. For each group, fetch all members with pagination
-        3. Create group and membership records
-        """
-        try:
-            self.logger.info("Starting user group synchronization...")
-
-            # Pagination variables for groups
-            batch_size = 50
-            start = 0
-            total_groups_synced = 0
-            total_memberships_synced = 0
-
-            # Paginate through all groups
-            while True:
-                datasource = await self._get_fresh_datasource()
-                response = await datasource.get_groups(
-                    start=start,
-                    limit=batch_size
-                )
-
-                # Check response
-                if not response or response.status != HttpStatusCode.SUCCESS.value:
-                    self.logger.error(f"❌ Failed to fetch groups: {response.status if response else 'No response'}")
-                    break
-
-                response_data = response.json()
-                groups_data = response_data.get("results", [])
-
-                if not groups_data:
-                    break
-
-                # Process each group and its members
-                for group_data in groups_data:
-                    try:
-                        group_id = group_data.get("id")
-                        group_name = group_data.get("name")
-
-                        if not group_name:
-                            continue
-
-                        self.logger.debug(f"  Processing group: {group_name} ({group_id})")
-
-                        # Fetch members: name-based (DC) or ID-based (Cloud) based on flag
-                        member_emails = await self._fetch_group_members(
-                            group_name=group_name,
-                            group_id=group_id
-                        )
-                        if member_emails is None:
-                            # Saving the group now would replace its members with an empty list.
-                            self.logger.warning(
-                                f"Keeping the stored members of group {group_name}: its member list could not be read"
-                            )
-                            continue
-
-                        # Create user group
-                        user_group = self._transform_to_user_group(group_data)
-                        if not user_group:
-                            continue
-
-                        # Get AppUser objects for members
-                        try:
-                            app_users = await self._get_app_users_by_emails(member_emails)
-                        except Exception as lookup_error:
-                            # Saving the group now would replace its members with an empty list.
-                            self.logger.warning(
-                                f"Keeping the stored members of group {group_name}: "
-                                f"its members could not be looked up ({lookup_error})"
-                            )
-                            continue
-
-                        # Save group with members
-                        await self.data_entities_processor.on_new_user_groups([(user_group, app_users)])
-                        total_groups_synced += 1
-                        total_memberships_synced += len(app_users)
-                        self.logger.debug(f"Group {group_name}: {len(app_users)} members")
-
-                    except Exception as group_error:
-                        self.logger.error(f"❌ Failed to process group {group_data.get('name')}: {group_error}")
-                        continue
-
-                next_start = v1_next_start(response_data, start, len(groups_data), batch_size, use_link_offset=False)
+                # The active list documents no maximum page size, so a page shorter than asked for may not be the last.
+                next_start = v1_next_start(response_data, start, len(users_data), batch_size, use_link_offset=False)
                 if next_start is None:
+                    listing.finish()
                     break
                 start = next_start
 
-            self.logger.info(f"✅ Group sync complete. Groups: {total_groups_synced}, Memberships: {total_memberships_synced}")
+            # A linked account the complete active list no longer shows was disabled, unlicensed or deleted since: it
+            # loses the connector, as it is not linked either. A cut or empty list withdraws nobody. Enabled again, it
+            # is linked on the next read. The account the connector signs in with keeps its link, and so do ``creator_``
+            # ids, the stand-in the connector's creator is linked with. The 9.3-10.0 docs list no fields for an entry:
+            # one without a key could be a linked user, so then nobody is withdrawn rather than everyone the list
+            # seems to leave out.
+            withdraws = (active_list or can_use is not None) and read_complete and listed and not keyless
+            if withdraws and not self._authenticated_source_user_id:
+                # Without this run's account its exemption below can't hold, and the list may leave it out (a reindex,
+                # an entry whose type is not ``known``), so nobody is withdrawn rather than possibly the connector.
+                self.logger.error("The connector's own Confluence account could not be read; no user is withdrawn "
+                                  "this run")
+                self._sync_read_incomplete = True
+                withdraws = False
+            if withdraws:
+                gone = [
+                    u for u in await self.data_entities_processor.get_app_user_links(self.connector_id)
+                    if u.source_user_id not in listed and u.source_user_id != self._authenticated_source_user_id
+                    and not u.source_user_id.startswith("creator_")
+                ]
+                if gone:
+                    await self.data_entities_processor.withdraw_app_user_access(self.connector_id, gone)
+
+            self.logger.info(f"✅ User sync complete. Synced: {total_synced}, Skipped (no email or not a known user): {total_skipped}")
 
         except Exception as e:
-            self.logger.error(f"❌ Group sync failed: {e}", exc_info=True)
+            self.logger.error(f"❌ User sync failed: {e}", exc_info=True)
             raise
 
     async def _sync_spaces(self) -> list[RecordGroup]:
@@ -864,16 +924,20 @@ class ConfluenceDataCenterConnector(ConfluenceDataCenterRemovalMixin, BaseConnec
             record_groups = []
             self._space_listing_complete = False
             self._saved_space_ids = set()
+            self._spaces_listed = 0
             # A listed space that couldn't be processed would look like one that left.
             skipped_a_space = False
+            listed_space_ids: set[str] = set()
 
+            # Without a licence key no access is read from Confluence, the spaces' permissions included.
+            expand = "history" if await self._copies_no_source_access() else "permissions,history"
             while True:
                 datasource = await self._get_fresh_datasource()
                 response = await datasource.get_spaces_v1(
                     limit=batch_size,
                     start=start_offset,
                     keys=included_space_keys,
-                    expand="permissions,history",
+                    expand=expand,
                     status="current",
                 )
 
@@ -883,11 +947,19 @@ class ConfluenceDataCenterConnector(ConfluenceDataCenterRemovalMixin, BaseConnec
                     break
 
                 response_data = response.json()
-                spaces_data = response_data.get("results") if isinstance(response_data, dict) else None
-                if not isinstance(spaces_data, list):
-                    self.logger.error("❌ The space listing had no results list; no space is removed this sync")
+                page = read_page(response_data)
+                if page is None:
+                    self.logger.error("A page of the space listing was not read in full; no space is removed this sync")
                     break
+                spaces_data = page.results
                 listed_count = len(spaces_data)
+                page_space_ids = {str(s.get("id")) for s in spaces_data}
+                if spaces_data and page_space_ids <= listed_space_ids:
+                    # The same page again: the offset is being ignored, so the rest can't be read.
+                    self.logger.error("The space listing repeated a page; no space is removed this sync")
+                    break
+                listed_space_ids |= page_space_ids
+                self._spaces_listed += listed_count
 
                 # Extract base URL from first response
                 if not base_url and response_data.get("_links", {}).get("base"):
@@ -946,6 +1018,9 @@ class ConfluenceDataCenterConnector(ConfluenceDataCenterRemovalMixin, BaseConnec
                             self.logger.warning(
                                 f"Keeping the stored access of space {space_name}: its permissions could not be read"
                             )
+                            await self.data_entities_processor.note_kept_record_group(
+                                self.connector_id, record_group.external_group_id
+                            )
                             continue
 
                         total_permissions_synced += len(permissions)
@@ -963,26 +1038,17 @@ class ConfluenceDataCenterConnector(ConfluenceDataCenterRemovalMixin, BaseConnec
                     self._saved_space_ids.update(str(g.external_group_id) for g, _ in record_groups_with_permissions)
                     self.logger.info(f"Synced batch of {len(record_groups_with_permissions)} spaces")
 
-                # Next page: prefer _links.next (cursor or start), else bump start by batch size
-                next_url = response_data.get("_links", {}).get("next")
-                token = self._pagination_token_from_next_link(next_url)
-                if token is None:
-                    # Counted before the exclusion filter, which can shorten a full page.
-                    if listed_count < batch_size:
-                        self._space_listing_complete = not next_url and not skipped_a_space
-                        break
-                    start_offset += batch_size
-                else:
-                    try:
-                        start_offset = int(token)
-                    except ValueError:
-                        # Cursor-style token not usable as start offset; stop to avoid tight loop
-                        self.logger.warning(
-                            "Unsupported pagination token in spaces v1 next link; stopping space sync early"
-                        )
-                        break
+                # The next page starts after the spaces listed (counted before the exclusion filter): ``start`` is
+                # the index of the first item and ``limit`` "may be restricted by fixed system limits".
+                next_start = v1_next_start(response_data, start_offset, listed_count, batch_size, use_link_offset=False)
+                if next_start is None:
+                    self._space_listing_complete = not skipped_a_space
+                    break
+                start_offset = next_start
 
             self.logger.info(f"✅ Space sync complete. Spaces: {total_spaces_synced}, Permissions: {total_permissions_synced}")
+            if not self._space_listing_complete:
+                self._sync_read_incomplete = True
 
             return record_groups
 
@@ -1000,10 +1066,15 @@ class ConfluenceDataCenterConnector(ConfluenceDataCenterRemovalMixin, BaseConnec
                 keys=[space_key], limit=1, expand="homepage"
             )
             if not space_resp or space_resp.status != HttpStatusCode.SUCCESS.value:
+                self._sync_read_incomplete = True  # the homepage it can't place may be the one the search misses
                 return None, None, None
-            space_results = space_resp.json().get("results", [])
-            if not space_results:
+            space_page = read_page(space_resp.json())
+            if space_page is None:
+                self._sync_read_incomplete = True
                 return None, None, None
+            if not space_page.results:
+                return None, None, None
+            space_results = space_page.results
             homepage = space_results[0].get("homepage") or {}
             homepage_id = str(homepage.get("id")) if homepage.get("id") else None
             homepage_title = homepage.get("title")
@@ -1022,6 +1093,7 @@ class ConfluenceDataCenterConnector(ConfluenceDataCenterRemovalMixin, BaseConnec
             self.logger.warning(
                 "Failed to fetch space homepage for %s: %s", space_key, e
             )
+            self._sync_read_incomplete = True
             return None, None, None
 
     async def _backfill_space_homepage_from_api(
@@ -1045,6 +1117,7 @@ class ConfluenceDataCenterConnector(ConfluenceDataCenterRemovalMixin, BaseConnec
                     space_key,
                     response.status if response else "no response",
                 )
+                await self._note_homepage_unread(space_homepage_id)
                 return 0
 
             item_data = response.json()
@@ -1066,6 +1139,8 @@ class ConfluenceDataCenterConnector(ConfluenceDataCenterRemovalMixin, BaseConnec
             permissions = await self._fetch_page_permissions(item_id)
             if permissions is None:
                 self.logger.warning("Skipping space homepage %s: its restrictions could not be read", item_id)
+                if existing_record:
+                    self._sync_read_incomplete = True
                 return 0
             webpage_record_update = await self._process_webpage_with_update(
                 item_data, record_type, existing_record, permissions
@@ -1103,6 +1178,7 @@ class ConfluenceDataCenterConnector(ConfluenceDataCenterRemovalMixin, BaseConnec
                 e,
                 exc_info=True,
             )
+            await self._note_homepage_unread(space_homepage_id)
             return 0
 
     async def _sync_content(
@@ -1224,6 +1300,7 @@ class ConfluenceDataCenterConnector(ConfluenceDataCenterRemovalMixin, BaseConnec
             total_permissions_synced = 0
             listing_complete = True
             seen: set[str] = set()
+            listed_item_ids: set[str | None] = set()
             failed_items: list[FailedItem] = []
             # Items given up on, id -> last modified then; skipped until it changes.
             given_up = stored_map((last_sync_data or {}).get("givenUpPages"))
@@ -1297,19 +1374,24 @@ class ConfluenceDataCenterConnector(ConfluenceDataCenterRemovalMixin, BaseConnec
                     break
 
                 response_data = response.json()
-                items_data = response_data.get("results") if isinstance(response_data, dict) else None
-                if not isinstance(items_data, list):
-                    self.logger.error(f"❌ {content_type.capitalize()} listing for space {space_key} had no results list")
+                page = read_page(response_data, listed_item_id)
+                if page is None:
+                    self.logger.error(f"A page of the {content_type} listing of space {space_key} was not read in full")
                     listing_complete = False
                     break
+                items_data = page.results
+                page_item_ids = {listed_item_id(i) for i in items_data}
+                if items_data and page_item_ids <= listed_item_ids:
+                    # The same page again: the offset is being ignored, so the rest can't be read.
+                    self.logger.error(f"The {content_type} listing of space {space_key} repeated a page")
+                    listing_complete = False
+                    break
+                listed_item_ids |= page_item_ids
 
                 # Extract api_base_url from response root for URL construction
-                api_base_url = (response_data.get("_links") or {}).get("base")
+                api_base_url = page.base
 
                 if not items_data:
-                    # Only a missing next link ends the listing; an empty page that points further is a failed read.
-                    if (response_data.get("_links") or {}).get("next"):
-                        listing_complete = False
                     break
 
 
@@ -1368,6 +1450,9 @@ class ConfluenceDataCenterConnector(ConfluenceDataCenterRemovalMixin, BaseConnec
                         )
 
                         if not webpage_record_update.record:
+                            # Skipping it would leave it unlisted: a full sync would unlink it and no later sync
+                            # read it again. It is synced again by id instead.
+                            failed_items.append((str(item_id), str(item_title or ""), item_revision_marker(item_data) or ""))
                             continue
 
                         webpage_record = webpage_record_update.record
@@ -1397,17 +1482,14 @@ class ConfluenceDataCenterConnector(ConfluenceDataCenterRemovalMixin, BaseConnec
                         parent_node_id = webpage_record.id
 
                         # Process attachments first (keep list in memory for comment embedded attachment resolution)
-                        children = item_data.get("children", {})
-                        attachment_data = children.get("attachment", {})
-                        inline_attachments = attachment_data.get("results", [])
-                        attachment_size = attachment_data.get("size", 0)
+                        children = item_data.get("children")
+                        inline = read_page(children.get("attachment"), listed_item_id) if isinstance(children, dict) else None
 
-                        # Check if inline results are truncated (Confluence limits inline expansion to ~5-25 items)
-                        # If so, fetch attachments separately to avoid silent data loss
-                        if inline_attachments and len(inline_attachments) < attachment_size:
+                        # Confluence cuts the inline expansion at ~5-25 items. One that is cut (a size past its
+                        # results, even with none listed, or a next link) or unreadable is fetched on its own.
+                        if inline is None or inline.next_url:
                             self.logger.debug(
-                                f"Inline attachments truncated for {content_type} {item_title} "
-                                f"({len(inline_attachments)}/{attachment_size}), fetching separately"
+                                f"Inline attachments of {content_type} {item_title} are not complete; fetching separately"
                             )
                             # Fetch all attachments via separate pagination
                             page_attachments, fetched_api_base_url = await self._fetch_all_attachments(item_id)
@@ -1416,7 +1498,7 @@ class ConfluenceDataCenterConnector(ConfluenceDataCenterRemovalMixin, BaseConnec
                                 api_base_url = fetched_api_base_url
                         else:
                             # Use inline results if complete
-                            page_attachments = inline_attachments
+                            page_attachments = inline.results
 
                         if page_attachments:
                             self.logger.debug(f"Found {len(page_attachments)} attachments for {content_type} {item_title}")
@@ -1442,6 +1524,8 @@ class ConfluenceDataCenterConnector(ConfluenceDataCenterRemovalMixin, BaseConnec
                                         api_base_url=api_base_url
                                     )
 
+                                    if not attachment_record:
+                                        raise ChildrenUnreadable(f"attachment {attachment_id} could not be built")
                                     if attachment_record:
                                         # Set indexing status based on filter
                                         if not content_attachments_indexing_enabled:
@@ -1456,8 +1540,12 @@ class ConfluenceDataCenterConnector(ConfluenceDataCenterRemovalMixin, BaseConnec
                                         self.logger.debug(f"Attachment: {attachment_record.record_name}")
 
                                 except Exception as att_error:
+                                    # Dropping it would save the page as if it had no such attachment.
                                     self.logger.error(f"❌ Failed to process attachment: {att_error}")
-                                    continue
+                                    self._sync_read_incomplete = True
+                                    raise ChildrenUnreadable(
+                                        f"an attachment of {content_type} {item_title} could not be processed"
+                                    ) from att_error
 
                         # Process comments (always fetch; DC /content/search omits childTypes.comment even when present)
                         self.logger.debug(f"Fetching comments for {content_type} {item_title}...")
@@ -1502,22 +1590,12 @@ class ConfluenceDataCenterConnector(ConfluenceDataCenterRemovalMixin, BaseConnec
                     await save_synced_records(self.data_entities_processor, records_with_permissions)
                     self.logger.info(f"Synced batch of {len(records_with_permissions)} items ({content_type}s + attachments + comments)")
 
-                # Extract next page token from _links.next
-                # May contain either start=N (offset) or cursor=<token> depending on API version
-                next_url = response_data.get("_links", {}).get("next")
-                if not next_url:
+                # Every Data Center release documents only start/limit here, and the limit "may be restricted by
+                # fixed system limits": the next page starts after the items read, whatever offset the link names.
+                next_start = v1_next_start(response_data, start_offset or 0, len(items_data), batch_size, use_link_offset=False)
+                if next_start is None:
                     break
-
-                pagination_token = self._pagination_token_from_next_link(next_url)
-                if pagination_token is None:
-                    # No pagination token — stop if fewer results than batch_size
-                    if len(items_data) < batch_size:
-                        break
-                    # Confluence occasionally omits _links.next despite having more:
-                    # advance by the number of items actually returned to stay correct.
-                    start_offset = (start_offset or 0) + len(items_data)
-                    pagination_token = str(start_offset)
-                    continue
+                pagination_token = str(next_start)
 
             if (
                 record_type == RecordType.CONFLUENCE_PAGE
@@ -1571,6 +1649,11 @@ class ConfluenceDataCenterConnector(ConfluenceDataCenterRemovalMixin, BaseConnec
                 listing = await self._sync_content(space.short_name, record_type, defer_checkpoint=True)
                 self._id_sync_failed_items = []
                 settled = await self._reconcile_space_content(space, record_type, listing)
+                # A listing read from a checkpoint (left over when a full sync could not forget it) did not list the
+                # unchanged pages before its window, so a full sync must not unlink what it did not see. A failed
+                # delete or a never-stored item that failed does not count: the reconcile marks only stored items at risk.
+                if not listing.complete or not listing.full:
+                    self._sync_read_incomplete = True
                 if not listing.complete:
                     continue
                 content_type = "page" if record_type == RecordType.CONFLUENCE_PAGE else "blogpost"
@@ -1590,160 +1673,12 @@ class ConfluenceDataCenterConnector(ConfluenceDataCenterRemovalMixin, BaseConnec
         self._id_sync_failed_items.extend(result.failed)
         return result.complete and not result.failed
 
-    async def _sync_permission_changes_from_audit_log(self) -> None:
-        """
-        Sync permission changes for pages/blogs using Confluence DC Auditing API.
-
-        This method tracks permission changes that don't update the content's
-        lastModified timestamp, ensuring we capture:
-        - Content restriction added (user/group gets access)
-        - Content restriction removed (user/group loses access)
-
-        Flow:
-        1. Get last audit sync time
-        2. If first run (no checkpoint): Initialize with current time and skip (permissions already synced)
-        3. If subsequent run: Fetch audit events since last sync
-        4. Extract unique content IDs from audit records
-        5. For each content ID: Check if exists in DB and update permissions
-        6. Update audit log sync point with current timestamp
-
-        Note: First run initializes checkpoint but skips permission sync because
-        the initial content sync (_sync_content) already synced all permissions.
-        """
-        try:
-            self.logger.info("🔍 Starting permission sync from audit log...")
-
-            # Sync point key for audit log
-            audit_sync_key = generate_record_sync_point_key(RecordType.WEBPAGE.value, "permissions", "audit_log")
-
-            # Get last audit sync timestamp
-            last_audit_sync = await self.audit_log_sync_point.read_sync_point(audit_sync_key)
-            last_sync_time_ms = last_audit_sync.get("last_sync_time_ms") if last_audit_sync else None
-
-            # Current time as checkpoint
-            current_time_ms = int(datetime.now().timestamp() * 1000)
-
-            # First run: Initialize checkpoint and skip (permissions already synced during content sync)
-            if last_sync_time_ms is None:
-                self.logger.info(
-                    "🆕 First audit log sync - initializing checkpoint to current time and skipping. "
-                    "Permissions already synced during content sync."
-                )
-
-                # Save initial checkpoint
-                await self.audit_log_sync_point.update_sync_point(
-                    audit_sync_key,
-                    {"last_sync_time_ms": current_time_ms}
-                )
-                return
-
-            self.logger.info(f"🔄 Fetching audit events from {last_sync_time_ms} to {current_time_ms}")
-
-            # Fetch audit events and extract content IDs that had permission changes
-            content_ids = await self._fetch_permission_audit_content_ids(last_sync_time_ms, current_time_ms)
-
-            if content_ids is None:
-                self.logger.warning(
-                    "Keeping the audit log checkpoint: the audit log could not be read in full, "
-                    "so the next sync reads this window again"
-                )
-                return
-
-            if not content_ids:
-                self.logger.info("✅ No permission changes found in audit log")
-                # Update sync point even if no changes
-                await self.audit_log_sync_point.update_sync_point(
-                    audit_sync_key,
-                    {"last_sync_time_ms": current_time_ms}
-                )
-                return
-
-            self.logger.info(f"📋 Found {len(content_ids)} content IDs with permission changes")
-
-            # Sync permissions by content IDs (only if exists in DB)
-            await self._sync_content_permissions_by_ids(content_ids)
-
-            # Update audit log sync point with current time
-            await self.audit_log_sync_point.update_sync_point(
-                audit_sync_key,
-                {"last_sync_time_ms": current_time_ms}
-            )
-
-            self.logger.info("✅ Permission sync from audit log completed")
-
-        except Exception as e:
-            self.logger.error(f"❌ Permission sync from audit log failed: {e}", exc_info=True)
-            raise
-
-    async def _fetch_permission_audit_content_ids(
-        self,
-        start_date_ms: int,
-        end_date_ms: int
-    ) -> Optional[list[str]]:
-        """
-        Fetch audit events from DC Auditing API and extract content IDs with permission changes.
-
-        Uses /rest/auditing/1.0/events with pageCursor pagination.
-        Filters for:
-        - category = "Pages and Blogs" (DC End user activity)
-        - scope = content (pages/blogs, not global or space-level)
-
-        Args:
-            start_date_ms: Start timestamp in milliseconds (Unix epoch * 1000)
-            end_date_ms: End timestamp in milliseconds (Unix epoch * 1000)
-
-        Returns:
-            List of unique content IDs (pages/blogs) that had permission changes, or None
-            when a page of the audit log could not be read.
-        """
-        content_ids_set: set[str] = set()
-        batch_size = 100
-        page_cursor: Optional[str] = None
-
-        # Convert millisecond timestamps to ISO-8601 UTC format
-        from_date = datetime.fromtimestamp(start_date_ms / 1000, tz=timezone.utc).strftime('%Y-%m-%dT%H:%M:%S.000Z')
-        to_date = datetime.fromtimestamp(end_date_ms / 1000, tz=timezone.utc).strftime('%Y-%m-%dT%H:%M:%S.000Z')
-
-        while True:
-            datasource = await self._get_fresh_datasource()
-            response = await datasource.get_auditing_events_v1(
-                from_date=from_date,
-                to_date=to_date,
-                limit=batch_size,
-                page_cursor=page_cursor,
-                categories="Pages and Blogs"  # Filter server-side to reduce noise
-            )
-
-            if not response or response.status != HttpStatusCode.SUCCESS.value:
-                self.logger.warning(f"⚠️ Failed to fetch audit events: {response.status if response else 'No response'}")
-                return None
-
-            response_data = response.json()
-            audit_records = response_data.get("entities", [])
-
-            if not audit_records:
-                break
-
-            # Process each audit record
-            for record in audit_records:
-                content_id = self._extract_content_id_from_audit_record(record)
-                if content_id:
-                    content_ids_set.add(content_id)
-
-            # Check for next page using pageCursor
-            paging_info = response_data.get("pagingInfo", {})
-            if paging_info.get("lastPage", True):
-                break
-            
-            page_cursor = paging_info.get("nextPageCursor")
-            if not page_cursor:
-                break
-
-        return list(content_ids_set)
-
     # Data Center page/blog restriction events use category "Pages and Blogs"
     # (End user activity — Advanced coverage), not "Permissions" (space/global only).
-    _AUDIT_CONTENT_OBJECT_TYPES = frozenset({"page", "blog", "blogpost"})
+    # The object types are not documented; the events are named "Page ..." and "Blog post ..."
+    # (https://confluence.atlassian.com/conf100/audit-log-events-in-confluence-1627458064.html), so every spelling
+    # is accepted: an event the filter missed would leave a changed restriction unread.
+    _AUDIT_CONTENT_OBJECT_TYPES = frozenset({"page", "blog", "blogpost", "blog post"})
     _AUDIT_SPACE_OBJECT_TYPES = frozenset({"space"})
 
     def _extract_content_title_from_audit_record(self, record: dict[str, Any]) -> Optional[str]:
@@ -1785,408 +1720,6 @@ class ConfluenceDataCenterConnector(ConfluenceDataCenterRemovalMixin, BaseConnec
 
         return content_obj.get("name")
 
-    @staticmethod
-    def _normalize_audit_record(record: dict[str, Any]) -> dict[str, Any]:
-        """
-        Normalize audit record to unified internal shape for both Cloud and DC.
-
-        Handles:
-        - Cloud: category at top level, associatedObjects, objectType
-        - DC: category in type.category, affectedObjects, type (case-insensitive)
-
-        Args:
-            record: Raw audit record from either Cloud or DC API
-
-        Returns:
-            Normalized record with consistent keys:
-            {
-                "category": str,
-                "objects": [{"name": str, "type": str, "id": str|None}, ...]
-            }
-        """
-        # Extract category
-        if "type" in record and isinstance(record["type"], dict):
-            # DC Auditing API: category in type.category
-            category = (record["type"].get("category") or "").lower()
-        else:
-            # Cloud or legacy: category at top level
-            category = (record.get("category") or "").lower()
-
-        # Extract objects list
-        objects = record.get("affectedObjects") or record.get("associatedObjects") or []
-
-        # Normalize each object
-        normalized_objects = []
-        for obj in objects:
-            obj_type = (obj.get("type") or obj.get("objectType") or "").lower()
-            normalized_objects.append({
-                "name": obj.get("name"),
-                "type": obj_type,
-                "id": obj.get("id")
-            })
-
-        return {
-            "category": category,
-            "objects": normalized_objects
-        }
-
-    def _extract_content_id_from_audit_record(self, record: dict[str, Any]) -> Optional[str]:
-        """
-        Extract content ID from a DC audit record if it's a content permission change.
-
-        Filters for:
-        - category is "Pages and blogs" (case-insensitive — DC End user activity)
-        - Has a Page or Blog/BlogPost in affectedObjects (content-level permission)
-        - Has a Space in affectedObjects (confirms it's content, not global)
-        - Content object must have an ID field
-
-        Args:
-            record: Raw audit event record from DC Auditing API
-
-        Returns:
-            Content ID (page/blog) or None if not a content permission change or ID missing
-        """
-        normalized = self._normalize_audit_record(record)
-        
-        if normalized["category"] != "pages and blogs":
-            return None
-
-        objects = normalized["objects"]
-
-        has_space = any(
-            obj["type"] in self._AUDIT_SPACE_OBJECT_TYPES
-            for obj in objects
-        )
-        content_obj = next(
-            (
-                obj for obj in objects
-                if obj["type"] in self._AUDIT_CONTENT_OBJECT_TYPES
-            ),
-            None,
-        )
-
-        # Content restriction must have both page/blog AND space
-        if not has_space or not content_obj:
-            return None
-
-        # Return ID if present (DC provides IDs, Cloud does not)
-        return content_obj.get("id")
-
-
-    async def _sync_content_permissions_by_titles(self, titles: list[str]) -> None:
-        """
-        Search for content by titles and sync their current permissions.
-
-        IMPORTANT: This method ONLY updates permissions for records that already exist in the database.
-        It will NOT create new records, ensuring sync filters are respected.
-
-        For each found content item:
-        1. Check if record exists in DB (by external_record_id)
-        2. If exists: Fetch current permissions and update
-        3. If not exists: Skip (record was filtered out during initial sync)
-
-        Args:
-            titles: List of content titles to search for
-        """
-        if not titles:
-            return
-
-        # Batch titles to avoid CQL query size limits (process 50 at a time)
-        batch_size = 50
-        total_synced = 0
-        total_skipped = 0
-        total_permissions = 0
-        has_failures = False
-
-        for i in range(0, len(titles), batch_size):
-            batch_titles = titles[i:i + batch_size]
-
-            try:
-                datasource = await self._get_fresh_datasource()
-                response = await datasource.search_content_by_titles(
-                    titles=batch_titles,
-                    expand="version,space,history.lastUpdated,ancestors"
-                )
-
-                if not response or response.status != HttpStatusCode.SUCCESS.value:
-                    self.logger.warning(f"⚠️ Failed to search content by titles: {response.status if response else 'No response'}")
-                    continue
-
-                response_data = response.json()
-                content_items = response_data.get("results", [])
-
-                # Extract api_base_url from response root for URL construction
-                api_base_url = (response_data.get("_links") or {}).get("base")
-
-                if not content_items:
-                    self.logger.debug(f"No content found for titles batch {i // batch_size + 1}")
-                    continue
-
-                # Process each content item
-                records_with_permissions = []
-                for item_data in content_items:
-                    try:
-                        item_id = item_data.get("id")
-                        item_title = item_data.get("title")
-                        item_type = item_data.get("type", "").lower()
-
-                        if not item_id or not item_title:
-                            continue
-
-                        # Determine record type
-                        if item_type == "page":
-                            record_type = RecordType.CONFLUENCE_PAGE
-                        elif item_type == "blogpost":
-                            record_type = RecordType.CONFLUENCE_BLOGPOST
-                        else:
-                            self.logger.debug(f"Skipping unknown content type: {item_type}")
-                            continue
-
-                        # Check if record exists in database (respects sync filters)
-                        existing_record = await self.data_entities_processor.get_record_by_external_id(
-                            connector_id=self.connector_id,
-                            external_record_id=item_id
-                        )
-
-                        if not existing_record:
-                            # Record doesn't exist - it was filtered out during initial sync
-                            self.logger.debug(
-                                f"Skipping {item_type} '{item_title}' ({item_id}) - "
-                                f"not in database (filtered out during sync)"
-                            )
-                            total_skipped += 1
-                            continue
-
-                        self.logger.debug(f"Updating permissions for {item_type}: {item_title} ({item_id})")
-
-                        # Transform to WebpageRecord
-                        webpage_record = self._transform_to_webpage_record(item_data, record_type, api_base_url=api_base_url)
-                        if not webpage_record:
-                            continue
-
-                        # Fetch current permissions. None means unreadable — skip.
-                        permissions = await self._fetch_page_permissions(item_id)
-                        if permissions is None:
-                            self.logger.warning(f"Restrictions for {item_id} could not be read; keeping what is stored")
-                            has_failures = True
-                            continue
-                        total_permissions += len(permissions)
-
-                        # A READ restriction keeps inheriting and is recorded as
-                        # RESTRICTED instead; EDIT-only stays STRICT.
-                        webpage_record.access_rule = (
-                            AccessRule.RESTRICTED
-                            if any(p.type == PermissionType.READ for p in permissions)
-                            else AccessRule.STRICT
-                        )
-
-                        # Add to batch for update
-                        records_with_permissions.append((webpage_record, permissions))
-                        total_synced += 1
-
-                    except Exception as item_error:
-                        self.logger.error(f"❌ Failed to sync permissions for {item_data.get('title')}: {item_error}")
-                        has_failures = True
-                        continue
-
-                # Update batch in database
-                if records_with_permissions:
-                    await self.data_entities_processor.on_new_records(records_with_permissions)
-                    self.logger.info(f"Updated permissions for {len(records_with_permissions)} content items")
-
-            except Exception as batch_error:
-                self.logger.error(f"❌ Failed to process titles batch: {batch_error}")
-                has_failures = True
-                continue
-
-        if has_failures:
-            raise ValueError("Failed to sync permissions for some content items")
-
-        if total_skipped > 0:
-            self.logger.info(f"🔍 Skipped {total_skipped} items not in database (filtered during sync)")
-
-        self.logger.info(f"✅ Permission sync complete. Items updated: {total_synced}, Permissions: {total_permissions}")
-
-    async def _sync_content_permissions_by_ids(self, content_ids: list[str]) -> None:
-        """
-        Fetch content by IDs and sync their current permissions.
-
-        IMPORTANT: This method ONLY updates permissions for records that already exist in the database.
-        It will NOT create new records, ensuring sync filters are respected.
-
-        For each content ID:
-        1. Check if record exists in DB (by external_record_id)
-        2. If exists: Fetch current content metadata and permissions, then update
-        3. If not exists: Skip (record was filtered out during initial sync)
-
-        Args:
-            content_ids: List of Confluence content IDs to sync
-        """
-        if not content_ids:
-            return
-
-        # Deduplicate IDs
-        unique_ids = list(set(content_ids))
-        
-        total_synced = 0
-        total_skipped = 0
-        total_permissions = 0
-        has_failures = False
-
-        self.logger.info(f"🔄 Syncing permissions for {len(unique_ids)} content items by ID")
-
-        for content_id in unique_ids:
-            try:
-                # Check if record exists in database first (respects sync filters)
-                existing_record = await self.data_entities_processor.get_record_by_external_id(
-                    connector_id=self.connector_id,
-                    external_record_id=content_id
-                )
-
-                if not existing_record:
-                    # Record doesn't exist - it was filtered out during initial sync
-                    self.logger.debug(
-                        f"Skipping content {content_id} - not in database (filtered out during sync)"
-                    )
-                    total_skipped += 1
-                    continue
-
-                # Fetch content metadata
-                datasource = await self._get_fresh_datasource()
-                response = await datasource.get_content_v1(
-                    content_id=content_id,
-                    expand="version,space,history.lastUpdated,ancestors"
-                )
-
-                if not response or response.status != HttpStatusCode.SUCCESS.value:
-                    if response and response.status == HttpStatusCode.NOT_FOUND.value:
-                        self.logger.info(f"Content {content_id} not found (likely deleted), skipping permission sync")
-                        continue
-                    self.logger.warning(
-                        f"⚠️ Failed to fetch content {content_id}: "
-                        f"{response.status if response else 'No response'}"
-                    )
-                    has_failures = True
-                    continue
-
-                item_data = response.json()
-                item_title = item_data.get("title")
-                item_type = item_data.get("type", "").lower()
-
-                if not item_title:
-                    self.logger.warning(f"⚠️ Content {content_id} has no title, skipping")
-                    continue
-
-                # Determine record type
-                if item_type == "page":
-                    record_type = RecordType.CONFLUENCE_PAGE
-                elif item_type == "blogpost":
-                    record_type = RecordType.CONFLUENCE_BLOGPOST
-                else:
-                    self.logger.debug(f"Skipping unknown content type: {item_type}")
-                    continue
-
-                self.logger.debug(f"Updating permissions for {item_type}: {item_title} ({content_id})")
-
-                # Transform to WebpageRecord
-                webpage_record = self._transform_to_webpage_record(item_data, record_type)
-                if not webpage_record:
-                    continue
-
-                # Fetch current permissions. None means unreadable — skip.
-                permissions = await self._fetch_page_permissions(content_id)
-                if permissions is None:
-                    self.logger.warning(f"Restrictions for {content_id} could not be read; keeping what is stored")
-                    has_failures = True
-                    continue
-                total_permissions += len(permissions)
-
-                # A READ restriction keeps inheriting and is recorded as
-                # RESTRICTED instead; EDIT-only stays STRICT.
-                webpage_record.access_rule = (
-                    AccessRule.RESTRICTED
-                    if any(p.type == PermissionType.READ for p in permissions)
-                    else AccessRule.STRICT
-                )
-                webpage_record.rewrite_permissions = True
-
-                # Update in database
-                await self.data_entities_processor.on_new_records([(webpage_record, permissions)])
-                # Its stored files and comments would otherwise keep the page's old access.
-                await apply_page_access_to_dependents(
-                    self.data_entities_processor,
-                    self.connector_id,
-                    content_id,
-                    permissions,
-                    inherits_space=webpage_record.inherit_permissions,
-                )
-                total_synced += 1
-
-            except Exception as item_error:
-                self.logger.error(f"❌ Failed to sync permissions for content {content_id}: {item_error}")
-                has_failures = True
-                continue
-
-        if has_failures:
-            raise ValueError("Failed to sync permissions for some content items")
-
-        if total_skipped > 0:
-            self.logger.info(f"🔍 Skipped {total_skipped} items not in database (filtered during sync)")
-
-        self.logger.info(f"✅ Permission sync complete. Items updated: {total_synced}, Permissions: {total_permissions}")
-
-    async def _fetch_page_permissions(self, page_id: str) -> Optional[list[Permission]]:
-        """
-        Fetch read restrictions defined on this page.
-
-        ``relevantViewRestrictions`` also lists ancestor restrictions. Those stay
-        on the ancestor; this page inherits them. A result that names another
-        content id is skipped. Edit restrictions are ignored.
-        """
-        permissions = []
-
-        try:
-            self.logger.debug(f"Fetching view permissions for page: {page_id}")
-
-            datasource = await self._get_fresh_datasource()
-            response = await datasource.get_page_relevant_view_restrictions_v1(
-                page_id=page_id
-            )
-
-            if not response or response.status != HttpStatusCode.SUCCESS.value:
-                self.logger.error(
-                    f"❌ Could not read view permissions for page {page_id}: "
-                    f"{response.status if response else 'No response'}"
-                )
-                return None
-
-            response_data = response.json()
-            view_restrictions = response_data.get("viewContentRestrictions", {})
-            restrictions = view_restrictions.get("results", [])
-
-            for restriction_data in restrictions:
-                if restriction_data.get("operation") != "read":
-                    continue
-                defined_on = (restriction_data.get("content") or {}).get("id")
-                if defined_on and str(defined_on) != str(page_id):
-                    continue
-                operation_permissions = await self._transform_page_restriction_to_permissions(
-                    restriction_data
-                )
-                permissions.extend(operation_permissions)
-
-            self.logger.debug(
-                f"Found {len(permissions)} view permissions for page {page_id}"
-            )
-            return permissions
-
-        except Exception as e:
-            # Not []: an unreadable ACL is not an absent ACL. See the docstring.
-            self.logger.error(
-                f"❌ Could not read view permissions for page {page_id}: {e}"
-            )
-            return None
-
     async def _fetch_all_attachments(self, content_id: str) -> tuple[list[dict[str, Any]], Optional[str]]:
         """
         Fetch all attachments for a content item using separate pagination.
@@ -2200,52 +1733,19 @@ class ConfluenceDataCenterConnector(ConfluenceDataCenterRemovalMixin, BaseConnec
         Returns:
             Tuple of (list of attachment data dictionaries, api_base_url from response)
         """
-        all_attachments = []
-        api_base_url = None
-        batch_size = 100
-        start = 0
+        async def fetch(start: int, limit: int) -> object:
+            datasource = await self._get_fresh_datasource()
+            return await datasource.get_content_attachments_v1(
+                content_id=content_id, start=start, limit=limit, expand="version,history,container"
+            )
 
-        try:
-            while True:
-                datasource = await self._get_fresh_datasource()
-                response = await datasource.get_content_attachments_v1(
-                    content_id=content_id,
-                    start=start,
-                    limit=batch_size,
-                    expand="version,history,container"
-                )
-
-                if not response or response.status != HttpStatusCode.SUCCESS.value:
-                    self.logger.warning(
-                        f"⚠️ Failed to fetch attachments for content {content_id}: "
-                        f"{response.status if response else 'No response'}"
-                    )
-                    break
-
-                response_data = response.json()
-                
-                # Capture api_base_url from first response
-                if api_base_url is None:
-                    api_base_url = (response_data.get("_links") or {}).get("base")
-                
-                attachments = response_data.get("results", [])
-
-                if not attachments:
-                    break
-
-                all_attachments.extend(attachments)
-
-                # Check if we've reached the end
-                if len(attachments) < batch_size:
-                    break
-
-                start += batch_size
-
-            return all_attachments, api_base_url
-
-        except Exception as e:
-            self.logger.error(f"❌ Failed to fetch attachments for content {content_id}: {e}")
-            return [], None
+        listing = await read_all_pages(fetch, listed_item_id)
+        if listing is None:
+            # The attachments it did not read would read as gone to a full sync.
+            self.logger.warning(f"The attachments of content {content_id} were not read in full")
+            self._sync_read_incomplete = True
+            raise ChildrenUnreadable(f"the attachments of content {content_id} were not read in full")
+        return listing
 
     async def _fetch_attachment_file_records(
         self,
@@ -2303,9 +1803,13 @@ class ConfluenceDataCenterConnector(ConfluenceDataCenterRemovalMixin, BaseConnec
 
             return records_with_permissions
 
+        except ChildrenUnreadable:
+            raise
         except Exception as e:
+            # One it could not save would read as gone to a full sync, and no later sync would read it again.
             self.logger.error(f"❌ Failed to fetch attachment file records for comment {comment_id}: {e}")
-            return []
+            self._sync_read_incomplete = True
+            raise ChildrenUnreadable(f"the attachments of comment {comment_id} could not be processed") from e
 
     async def _fetch_comments_recursive(
         self,
@@ -2341,176 +1845,164 @@ class ConfluenceDataCenterConnector(ConfluenceDataCenterRemovalMixin, BaseConnec
         """
         try:
             all_comments = []
-            batch_size = 100
-            start_offset = 0
 
             self.logger.debug(f"Fetching {comment_type} comments for {parent_type}: {page_title}")
 
             # v1: GET .../content/{id}/child/comment (footer + inline); filter by extensions.location
-            while True:
+            async def fetch(start: int, limit: int) -> object:
                 datasource = await self._get_fresh_datasource()
-                response = await datasource.get_content_comments_v1(
-                    content_id=str(page_id),
-                    start=start_offset,
-                    limit=batch_size,
-                    depth="",
+                return await datasource.get_content_comments_v1(
+                    content_id=str(page_id), start=start, limit=limit, depth="",
                 )
 
-                if not response or response.status != HttpStatusCode.SUCCESS.value:
-                    self.logger.warning(
-                        f"⚠️ Failed to fetch {comment_type} comments for page {page_title}: "
-                        f"{response.status if response else 'No response'}"
+            listing = await read_all_pages(fetch, listed_item_id)
+            if listing is None:
+                # The ones it did not read would read as gone to a full sync: keep what is stored.
+                self.logger.warning(f"The {comment_type} comments of {page_title} were not read in full")
+                self._sync_read_incomplete = True
+                raise ChildrenUnreadable(f"The {comment_type} comments of {page_title} were not read in full")
+            comments_data, base_url = listing
+
+            for comment_data in comments_data:
+                loc = (comment_data.get("extensions") or {}).get("location") or "footer"
+                if comment_type == "inline" and loc != "inline":
+                    continue
+                if comment_type == "footer" and loc == "inline":
+                    continue
+
+                try:
+                    cid = comment_data.get("id")
+                    if not cid:
+                        continue
+                    comment_id_str = str(cid)
+
+                    existing_comment = await self.data_entities_processor.get_record_by_external_id(
+                        connector_id=self.connector_id,
+                        external_record_id=comment_id_str,
                     )
-                    break
 
-                response_data = response.json()
-                comments_data = response_data.get("results", [])
+                    normalized = self._normalize_v1_comment_for_transform(comment_data, comment_type)
+                    comment_record = self._transform_to_comment_record(
+                        normalized,
+                        page_id,
+                        parent_space_id,
+                        comment_type,
+                        None,
+                        base_url=base_url,
+                        existing_record=existing_comment,
+                        parent_node_id=parent_node_id,
+                    )
 
-                if not comments_data:
-                    break
+                    if comment_record is None and (normalized.get("version") or {}).get("authorId"):
+                        # It had what a comment record needs, so building it failed: unknown, not skipped. (One
+                        # without an author, as an anonymous comment, is never stored, so skipping it loses nothing.)
+                        self._sync_read_incomplete = True
+                        raise ChildrenUnreadable(f"comment {comment_id_str} could not be built")
+                    if comment_record:
+                        comment_record.inherit_permissions = True
+                        comment_record.rewrite_permissions = True
+                        all_comments.append(synced(comment_record, [], existing_comment))
 
-                response_links = response_data.get("_links", {})
-                base_url = response_links.get("base")
-
-                for comment_data in comments_data:
-                    loc = (comment_data.get("extensions") or {}).get("location") or "footer"
-                    if comment_type == "inline" and loc != "inline":
-                        continue
-                    if comment_type == "footer" and loc == "inline":
-                        continue
-
-                    try:
-                        cid = comment_data.get("id")
-                        if not cid:
-                            continue
-                        comment_id_str = str(cid)
-
-                        existing_comment = await self.data_entities_processor.get_record_by_external_id(
-                            connector_id=self.connector_id,
-                            external_record_id=comment_id_str,
+                        # Sync comment attachments (explicit child attachments)
+                        comment_record_type = RecordType.INLINE_COMMENT if comment_type == "inline" else RecordType.COMMENT
+                        comment_file_records = await self._fetch_attachment_file_records(
+                            comment_id=comment_id_str,
+                            comment_record_type=comment_record_type,
+                            comment_node_id=comment_record.id,
+                            parent_space_id=parent_space_id,
+                            attachments_indexing_enabled=attachments_indexing_enabled,
+                            permissions=page_permissions
                         )
+                        all_comments.extend(comment_file_records)
 
-                        normalized = self._normalize_v1_comment_for_transform(comment_data, comment_type)
-                        comment_record = self._transform_to_comment_record(
-                            normalized,
-                            page_id,
-                            parent_space_id,
-                            comment_type,
-                            None,
-                            base_url=base_url,
-                            existing_record=existing_comment,
-                            parent_node_id=parent_node_id,
-                        )
-
-                        if comment_record:
-                            comment_record.inherit_permissions = True
-                            comment_record.rewrite_permissions = True
-                            all_comments.append(synced(comment_record, [], existing_comment))
-
-                            # Sync comment attachments (explicit child attachments)
-                            comment_record_type = RecordType.INLINE_COMMENT if comment_type == "inline" else RecordType.COMMENT
-                            comment_file_records = await self._fetch_attachment_file_records(
-                                comment_id=comment_id_str,
-                                comment_record_type=comment_record_type,
-                                comment_node_id=comment_record.id,
-                                parent_space_id=parent_space_id,
-                                attachments_indexing_enabled=attachments_indexing_enabled,
-                                permissions=page_permissions
-                            )
-                            all_comments.extend(comment_file_records)
-
-                            # Extract and resolve embedded attachments from comment body.storage
-                            body = comment_data.get("body", {})
-                            storage = body.get("storage", {})
-                            body_storage_html = storage.get("value", "")
+                        # Extract and resolve embedded attachments from comment body.storage
+                        body = comment_data.get("body", {})
+                        storage = body.get("storage", {})
+                        body_storage_html = storage.get("value", "")
+                        
+                        if body_storage_html:
+                            embedded_filenames = self._extract_storage_attachment_filenames(body_storage_html)
                             
-                            if body_storage_html:
-                                embedded_filenames = self._extract_storage_attachment_filenames(body_storage_html)
+                            if embedded_filenames:
+                                # Build combined attachment list for resolution (comment attachments + page attachments)
+                                comment_attachments_data, comment_api_base_url = await self._fetch_all_attachments(comment_id_str)
+                                # Use base_url from parent comment list response if comment attachments don't have one
+                                effective_base_url = comment_api_base_url or base_url
+                                combined_attachments = comment_attachments_data + (page_attachments or [])
                                 
-                                if embedded_filenames:
-                                    # Build combined attachment list for resolution (comment attachments + page attachments)
-                                    comment_attachments_data, comment_api_base_url = await self._fetch_all_attachments(comment_id_str)
-                                    # Use base_url from parent comment list response if comment attachments don't have one
-                                    effective_base_url = comment_api_base_url or base_url
-                                    combined_attachments = comment_attachments_data + (page_attachments or [])
+                                # Track already-synced attachment IDs to avoid duplicates
+                                synced_attachment_ids = {
+                                    rec[0].external_record_id 
+                                    for rec in comment_file_records
+                                }
+                                
+                                # Resolve each embedded filename and create FileRecord if not already synced
+                                for filename in embedded_filenames:
+                                    attachment_id = self._resolve_attachment_by_filename(filename, combined_attachments)
                                     
-                                    # Track already-synced attachment IDs to avoid duplicates
-                                    synced_attachment_ids = {
-                                        rec[0].external_record_id 
-                                        for rec in comment_file_records
-                                    }
-                                    
-                                    # Resolve each embedded filename and create FileRecord if not already synced
-                                    for filename in embedded_filenames:
-                                        attachment_id = self._resolve_attachment_by_filename(filename, combined_attachments)
+                                    if attachment_id and attachment_id not in synced_attachment_ids:
+                                        # Find the attachment data
+                                        attachment_data = next(
+                                            (att for att in combined_attachments if att.get("id") == attachment_id),
+                                            None
+                                        )
                                         
-                                        if attachment_id and attachment_id not in synced_attachment_ids:
-                                            # Find the attachment data
-                                            attachment_data = next(
-                                                (att for att in combined_attachments if att.get("id") == attachment_id),
-                                                None
+                                        if attachment_data:
+                                            # Check if attachment already exists in DB (e.g., page attachment)
+                                            existing_attachment = await self.data_entities_processor.get_record_by_external_id(
+                                                connector_id=self.connector_id,
+                                                external_record_id=attachment_id
                                             )
                                             
-                                            if attachment_data:
-                                                # Check if attachment already exists in DB (e.g., page attachment)
-                                                existing_attachment = await self.data_entities_processor.get_record_by_external_id(
-                                                    connector_id=self.connector_id,
-                                                    external_record_id=attachment_id
+                                            if not existing_attachment:
+                                                # Create FileRecord for embedded attachment
+                                                file_record = self._transform_to_attachment_file_record(
+                                                    attachment_data=attachment_data,
+                                                    parent_external_record_id=comment_id_str,
+                                                    parent_external_record_group_id=parent_space_id,
+                                                    parent_node_id=comment_record.id,
+                                                    parent_record_type=comment_record_type,
+                                                    api_base_url=effective_base_url
                                                 )
                                                 
-                                                if not existing_attachment:
-                                                    # Create FileRecord for embedded attachment
-                                                    file_record = self._transform_to_attachment_file_record(
-                                                        attachment_data=attachment_data,
-                                                        parent_external_record_id=comment_id_str,
-                                                        parent_external_record_group_id=parent_space_id,
-                                                        parent_node_id=comment_record.id,
-                                                        parent_record_type=comment_record_type,
-                                                        api_base_url=effective_base_url
-                                                    )
-                                                    
-                                                    if file_record:
-                                                        if not attachments_indexing_enabled:
-                                                            file_record.indexing_status = ProgressStatus.AUTO_INDEX_OFF.value
-                                                        file_record.inherit_permissions = True
-                                                        file_record.rewrite_permissions = True
-                                                        all_comments.append((file_record, []))
-                                                        synced_attachment_ids.add(attachment_id)
+                                                if file_record:
+                                                    if not attachments_indexing_enabled:
+                                                        file_record.indexing_status = ProgressStatus.AUTO_INDEX_OFF.value
+                                                    file_record.inherit_permissions = True
+                                                    file_record.rewrite_permissions = True
+                                                    all_comments.append((file_record, []))
+                                                    synced_attachment_ids.add(attachment_id)
 
-                        children = await self._fetch_comment_children_recursive(
-                            comment_id_str,
-                            comment_type,
-                            page_id,
-                            parent_space_id,
-                            page_permissions,
-                            parent_node_id=parent_node_id,
-                            page_attachments=page_attachments,
-                            attachments_indexing_enabled=attachments_indexing_enabled
-                        )
-                        all_comments.extend(children)
+                    children = await self._fetch_comment_children_recursive(
+                        comment_id_str,
+                        comment_type,
+                        page_id,
+                        parent_space_id,
+                        page_permissions,
+                        parent_node_id=parent_node_id,
+                        page_attachments=page_attachments,
+                        attachments_indexing_enabled=attachments_indexing_enabled
+                    )
+                    all_comments.extend(children)
 
-                    except Exception as comment_error:
-                        self.logger.error(f"❌ Failed to process comment {comment_data.get('id')}: {comment_error}")
-                        continue
+                except ChildrenUnreadable:
+                    raise
+                except Exception as comment_error:
+                    # Dropping it would save the rest as the whole list: the page is synced again by id instead.
+                    self.logger.error(f"❌ Failed to process comment {comment_data.get('id')}: {comment_error}")
+                    self._sync_read_incomplete = True
+                    raise ChildrenUnreadable(f"comment {comment_data.get('id')} could not be processed") from comment_error
 
-                next_url = response_data.get("_links", {}).get("next")
-                token = self._pagination_token_from_next_link(next_url) if next_url else None
-                if token is not None:
-                    try:
-                        start_offset = int(token)
-                        continue
-                    except ValueError:
-                        break
-                if len(comments_data) < batch_size:
-                    break
-                start_offset += batch_size
 
             self.logger.debug(f"✓ Fetched {len(all_comments)} {comment_type} comments (including replies) for page {page_title}")
             return all_comments
 
+        except ChildrenUnreadable:
+            raise
         except Exception as e:
             self.logger.error(f"❌ Failed to fetch {comment_type} comments for page {page_title}: {e}")
-            return []
+            self._sync_read_incomplete = True
+            raise ChildrenUnreadable(f"the {comment_type} comments of {page_title} could not be read") from e
 
     async def _fetch_comment_children_recursive(
         self,
@@ -2541,162 +2033,154 @@ class ConfluenceDataCenterConnector(ConfluenceDataCenterRemovalMixin, BaseConnec
         """
         try:
             all_children = []
-            batch_size = 100
-            start_offset = 0
 
-            while True:
+            async def fetch(start: int, limit: int) -> object:
                 datasource = await self._get_fresh_datasource()
-                response = await datasource.get_content_comments_v1(
-                    content_id=str(comment_id),
-                    start=start_offset,
-                    limit=batch_size,
-                    depth="",
+                return await datasource.get_content_comments_v1(
+                    content_id=str(comment_id), start=start, limit=limit, depth="",
                 )
 
-                if not response or response.status != HttpStatusCode.SUCCESS.value:
-                    break
+            listing = await read_all_pages(fetch, listed_item_id)
+            if listing is None:
+                # The ones it did not read would read as gone to a full sync: keep what is stored.
+                self.logger.warning(f"The replies to comment {comment_id} were not read in full")
+                self._sync_read_incomplete = True
+                raise ChildrenUnreadable(f"The replies to comment {comment_id} were not read in full")
+            children_data, base_url = listing
 
-                response_data = response.json()
-                children_data = response_data.get("results", [])
+            for child_data in children_data:
+                try:
+                    cid = child_data.get("id")
+                    if not cid:
+                        continue
+                    child_id_str = str(cid)
 
-                if not children_data:
-                    break
+                    existing_child = await self.data_entities_processor.get_record_by_external_id(
+                        connector_id=self.connector_id,
+                        external_record_id=child_id_str,
+                    )
 
-                response_links = response_data.get("_links", {})
-                base_url = response_links.get("base")
+                    normalized = self._normalize_v1_comment_for_transform(child_data, comment_type)
+                    child_record = self._transform_to_comment_record(
+                        normalized,
+                        page_id,
+                        parent_space_id,
+                        comment_type,
+                        comment_id,
+                        base_url=base_url,
+                        existing_record=existing_child,
+                        parent_node_id=parent_node_id,
+                    )
 
-                for child_data in children_data:
-                    try:
-                        cid = child_data.get("id")
-                        if not cid:
-                            continue
-                        child_id_str = str(cid)
+                    if child_record is None and (normalized.get("version") or {}).get("authorId"):
+                        # It had what a comment record needs, so building it failed: unknown, not skipped. (One
+                        # without an author, as an anonymous comment, is never stored, so skipping it loses nothing.)
+                        self._sync_read_incomplete = True
+                        raise ChildrenUnreadable(f"comment {child_id_str} could not be built")
+                    if child_record:
+                        child_record.inherit_permissions = True
+                        child_record.rewrite_permissions = True
+                        all_children.append(synced(child_record, [], existing_child))
 
-                        existing_child = await self.data_entities_processor.get_record_by_external_id(
-                            connector_id=self.connector_id,
-                            external_record_id=child_id_str,
+                        # Sync comment attachments (explicit child attachments)
+                        child_record_type = RecordType.INLINE_COMMENT if comment_type == "inline" else RecordType.COMMENT
+                        child_file_records = await self._fetch_attachment_file_records(
+                            comment_id=child_id_str,
+                            comment_record_type=child_record_type,
+                            comment_node_id=child_record.id,
+                            parent_space_id=parent_space_id,
+                            attachments_indexing_enabled=attachments_indexing_enabled,
+                            permissions=page_permissions
                         )
+                        all_children.extend(child_file_records)
 
-                        normalized = self._normalize_v1_comment_for_transform(child_data, comment_type)
-                        child_record = self._transform_to_comment_record(
-                            normalized,
-                            page_id,
-                            parent_space_id,
-                            comment_type,
-                            comment_id,
-                            base_url=base_url,
-                            existing_record=existing_child,
-                            parent_node_id=parent_node_id,
-                        )
-
-                        if child_record:
-                            child_record.inherit_permissions = True
-                            child_record.rewrite_permissions = True
-                            all_children.append(synced(child_record, [], existing_child))
-
-                            # Sync comment attachments (explicit child attachments)
-                            child_record_type = RecordType.INLINE_COMMENT if comment_type == "inline" else RecordType.COMMENT
-                            child_file_records = await self._fetch_attachment_file_records(
-                                comment_id=child_id_str,
-                                comment_record_type=child_record_type,
-                                comment_node_id=child_record.id,
-                                parent_space_id=parent_space_id,
-                                attachments_indexing_enabled=attachments_indexing_enabled,
-                                permissions=page_permissions
-                            )
-                            all_children.extend(child_file_records)
-
-                            # Extract and resolve embedded attachments from comment body.storage
-                            body = child_data.get("body", {})
-                            storage = body.get("storage", {})
-                            body_storage_html = storage.get("value", "")
+                        # Extract and resolve embedded attachments from comment body.storage
+                        body = child_data.get("body", {})
+                        storage = body.get("storage", {})
+                        body_storage_html = storage.get("value", "")
+                        
+                        if body_storage_html:
+                            embedded_filenames = self._extract_storage_attachment_filenames(body_storage_html)
                             
-                            if body_storage_html:
-                                embedded_filenames = self._extract_storage_attachment_filenames(body_storage_html)
+                            if embedded_filenames:
+                                # Build combined attachment list for resolution
+                                child_attachments_data, child_api_base_url = await self._fetch_all_attachments(child_id_str)
+                                # Use base_url from parent comment list response if child attachments don't have one
+                                effective_base_url = child_api_base_url or base_url
+                                combined_attachments = child_attachments_data + (page_attachments or [])
                                 
-                                if embedded_filenames:
-                                    # Build combined attachment list for resolution
-                                    child_attachments_data, child_api_base_url = await self._fetch_all_attachments(child_id_str)
-                                    # Use base_url from parent comment list response if child attachments don't have one
-                                    effective_base_url = child_api_base_url or base_url
-                                    combined_attachments = child_attachments_data + (page_attachments or [])
+                                # Track already-synced attachment IDs
+                                synced_attachment_ids = {
+                                    rec[0].external_record_id 
+                                    for rec in child_file_records
+                                }
+                                
+                                # Resolve each embedded filename and create FileRecord if not already synced
+                                for filename in embedded_filenames:
+                                    attachment_id = self._resolve_attachment_by_filename(filename, combined_attachments)
                                     
-                                    # Track already-synced attachment IDs
-                                    synced_attachment_ids = {
-                                        rec[0].external_record_id 
-                                        for rec in child_file_records
-                                    }
-                                    
-                                    # Resolve each embedded filename and create FileRecord if not already synced
-                                    for filename in embedded_filenames:
-                                        attachment_id = self._resolve_attachment_by_filename(filename, combined_attachments)
+                                    if attachment_id and attachment_id not in synced_attachment_ids:
+                                        # Find the attachment data
+                                        attachment_data = next(
+                                            (att for att in combined_attachments if att.get("id") == attachment_id),
+                                            None
+                                        )
                                         
-                                        if attachment_id and attachment_id not in synced_attachment_ids:
-                                            # Find the attachment data
-                                            attachment_data = next(
-                                                (att for att in combined_attachments if att.get("id") == attachment_id),
-                                                None
+                                        if attachment_data:
+                                            # Check if attachment already exists in DB
+                                            existing_attachment = await self.data_entities_processor.get_record_by_external_id(
+                                                connector_id=self.connector_id,
+                                                external_record_id=attachment_id
                                             )
                                             
-                                            if attachment_data:
-                                                # Check if attachment already exists in DB
-                                                existing_attachment = await self.data_entities_processor.get_record_by_external_id(
-                                                    connector_id=self.connector_id,
-                                                    external_record_id=attachment_id
+                                            if not existing_attachment:
+                                                # Create FileRecord for embedded attachment
+                                                file_record = self._transform_to_attachment_file_record(
+                                                    attachment_data=attachment_data,
+                                                    parent_external_record_id=child_id_str,
+                                                    parent_external_record_group_id=parent_space_id,
+                                                    parent_node_id=child_record.id,
+                                                    parent_record_type=child_record_type,
+                                                    api_base_url=effective_base_url
                                                 )
                                                 
-                                                if not existing_attachment:
-                                                    # Create FileRecord for embedded attachment
-                                                    file_record = self._transform_to_attachment_file_record(
-                                                        attachment_data=attachment_data,
-                                                        parent_external_record_id=child_id_str,
-                                                        parent_external_record_group_id=parent_space_id,
-                                                        parent_node_id=child_record.id,
-                                                        parent_record_type=child_record_type,
-                                                        api_base_url=effective_base_url
-                                                    )
-                                                    
-                                                    if file_record:
-                                                        if not attachments_indexing_enabled:
-                                                            file_record.indexing_status = ProgressStatus.AUTO_INDEX_OFF.value
-                                                        file_record.inherit_permissions = True
-                                                        file_record.rewrite_permissions = True
-                                                        all_children.append((file_record, []))
-                                                        synced_attachment_ids.add(attachment_id)
+                                                if file_record:
+                                                    if not attachments_indexing_enabled:
+                                                        file_record.indexing_status = ProgressStatus.AUTO_INDEX_OFF.value
+                                                    file_record.inherit_permissions = True
+                                                    file_record.rewrite_permissions = True
+                                                    all_children.append((file_record, []))
+                                                    synced_attachment_ids.add(attachment_id)
 
-                        grandchildren = await self._fetch_comment_children_recursive(
-                            child_id_str,
-                            comment_type,
-                            page_id,
-                            parent_space_id,
-                            page_permissions,
-                            parent_node_id=parent_node_id,
-                            page_attachments=page_attachments,
-                            attachments_indexing_enabled=attachments_indexing_enabled
-                        )
-                        all_children.extend(grandchildren)
+                    grandchildren = await self._fetch_comment_children_recursive(
+                        child_id_str,
+                        comment_type,
+                        page_id,
+                        parent_space_id,
+                        page_permissions,
+                        parent_node_id=parent_node_id,
+                        page_attachments=page_attachments,
+                        attachments_indexing_enabled=attachments_indexing_enabled
+                    )
+                    all_children.extend(grandchildren)
 
-                    except Exception as child_error:
-                        self.logger.error(f"❌ Failed to process child comment {child_data.get('id')}: {child_error}")
-                        continue
+                except ChildrenUnreadable:
+                    raise
+                except Exception as child_error:
+                    # Dropping it would save the rest as the whole list: the page is synced again by id instead.
+                    self.logger.error(f"❌ Failed to process child comment {child_data.get('id')}: {child_error}")
+                    self._sync_read_incomplete = True
+                    raise ChildrenUnreadable(f"reply {child_data.get('id')} could not be processed") from child_error
 
-                next_url = response_data.get("_links", {}).get("next")
-                token = self._pagination_token_from_next_link(next_url) if next_url else None
-                if token is not None:
-                    try:
-                        start_offset = int(token)
-                        continue
-                    except ValueError:
-                        break
-                if len(children_data) < batch_size:
-                    break
-                start_offset += batch_size
 
             return all_children
 
+        except ChildrenUnreadable:
+            raise
         except Exception as e:
             self.logger.error(f"❌ Failed to fetch children for comment {comment_id}: {e}")
-            return []
+            self._sync_read_incomplete = True
+            raise ChildrenUnreadable(f"the replies to comment {comment_id} could not be read") from e
 
     def _transform_to_comment_record(
         self,
@@ -3136,6 +2620,7 @@ class ConfluenceDataCenterConnector(ConfluenceDataCenterRemovalMixin, BaseConnec
                 "Failed to probe Confluence server version, assuming modern (>= 9.1)"
             )
             self._server_version = (9, 1, 0)
+            self._server_version_unreadable = True
             return self._server_version
 
         except Exception as e:
@@ -3143,141 +2628,8 @@ class ConfluenceDataCenterConnector(ConfluenceDataCenterRemovalMixin, BaseConnec
                 f"Error probing Confluence server version: {e}, assuming modern (>= 9.1)"
             )
             self._server_version = (9, 1, 0)
+            self._server_version_unreadable = True
             return self._server_version
-
-    async def _fetch_space_permissions(
-        self, space_key_or_id: str, space_name: str, space_id: Optional[str] = None
-    ) -> Optional[list[Permission]]:
-        """Fetch space permissions using v1 (DC) or v2 (Cloud) API based on USE_DATA_CENTER_APIS.
-
-        When USE_DATA_CENTER_APIS = True (Data Center mode):
-          Uses ``GET /wiki/rest/api/space/{spaceKey}/permissions`` (v1).
-          Response is a flat JSON array — no pagination needed.
-          Each entry has subjects.user/group lists with "operation" field.
-
-          **DC version check:** This endpoint requires DC 9.1+ (CONFSERVER-78176).
-          On older DC instances, raises explicit error instead of silently dropping permissions.
-
-        When USE_DATA_CENTER_APIS = False (Cloud mode):
-          Uses ``GET /wiki/api/v2/spaces/{id}/permissions`` (v2).
-          Response has cursor-paginated {"results": [...]} structure.
-          Each entry has principal.id + operation.key fields.
-
-        Args:
-            space_key_or_id: Space key (for v1) or space ID (for v2)
-            space_name: Space name for logging
-            space_id: Optional numeric space ID (required for v2 Cloud mode)
-
-        Returns:
-            The space's permissions, or None when they could not be read.
-        """
-        try:
-            permissions: list[Permission] = []
-            datasource = await self._get_fresh_datasource()
-
-            if USE_DATA_CENTER_APIS:
-                # Check DC version first
-                server_version = await self._get_server_version()
-                if server_version < (9, 1):
-                    version_str = ".".join(map(str, server_version))
-                    self.logger.error(
-                        f"❌ Confluence Data Center version {version_str} does not support "
-                        f"REST space permissions (requires 9.1+, CONFSERVER-78176). "
-                        f"Space '{space_name}' will have no permissions. "
-                        f"Upgrade DC to 9.1+ or implement JSON-RPC fallback."
-                    )
-                    # A permanent limit of this server, not a failed read: there are no grants to keep.
-                    return []
-
-                # DC v1: GET /rest/api/space/{key}/permissions (no pagination)
-                response = await datasource.get_space_permissions_v1(space_key=space_key_or_id)
-
-                if not response or response.status != HttpStatusCode.SUCCESS.value:
-                    self.logger.warning(
-                        "Failed to fetch space permissions for %s (HTTP %s)",
-                        space_name,
-                        response.status if response else "no response",
-                    )
-                    return None
-
-                perm_entries = response.json()
-                if not isinstance(perm_entries, list):
-                    self.logger.warning(
-                        "Unexpected space permissions response shape for %s: expected list, got %s",
-                        space_name,
-                        type(perm_entries).__name__,
-                    )
-                    return []
-
-                for entry in perm_entries:
-                    entry_permissions = await self._transform_v1_space_permission_entry(entry)
-                    permissions.extend(entry_permissions)
-
-            else:
-                # Cloud v2: GET /api/v2/spaces/{id}/permissions (cursor-paginated)
-                if not space_id:
-                    self.logger.warning(
-                        "Cannot fetch Cloud v2 space permissions: space_id missing for %s", space_name
-                    )
-                    return []
-
-                try:
-                    space_id_int = int(space_id)
-                except (TypeError, ValueError):
-                    self.logger.warning(
-                        "Cannot fetch Cloud v2 space permissions: non-numeric space_id %r for %s",
-                        space_id,
-                        space_name,
-                    )
-                    return []
-
-                batch_size = 100
-                cursor: Optional[str] = None
-
-                while True:
-                    response = await datasource.get_space_permissions_assignments(
-                        id=space_id_int,
-                        limit=batch_size,
-                        cursor=cursor,
-                    )
-
-                    if not response or response.status != HttpStatusCode.SUCCESS.value:
-                        self.logger.warning(
-                            "Failed to fetch Cloud v2 space permissions for %s (HTTP %s)",
-                            space_name,
-                            response.status if response else "no response",
-                        )
-                        return None
-
-                    response_data = response.json()
-                    permissions_data = response_data.get("results", [])
-
-                    if not permissions_data:
-                        break
-
-                    for perm_data in permissions_data:
-                        permission = await self._transform_v2_space_permission(perm_data)
-                        if permission:
-                            permissions.append(permission)
-
-                    next_url = response_data.get("_links", {}).get("next")
-                    if not next_url:
-                        break
-
-                    cursor = self._extract_cursor_from_next_link(next_url)
-                    if not cursor:
-                        break
-
-            return permissions
-
-        except Exception as e:
-            self.logger.error(
-                "Failed to fetch permissions for space %s: %s",
-                space_name,
-                e,
-                exc_info=True,
-            )
-            return None
 
     def _extract_cursor_from_next_link(self, next_url: str) -> Optional[str]:
         """
@@ -3308,466 +2660,62 @@ class ConfluenceDataCenterConnector(ConfluenceDataCenterRemovalMixin, BaseConnec
             self.logger.error(f"❌ Failed to extract cursor from URL '{next_url}': {e}")
             return None
 
-    async def _create_permission_from_principal(
-        self,
-        principal_type: str,
-        principal_id: str,
-        permission_type: PermissionType,
-        create_pseudo_group_if_missing: bool = False
-    ) -> Optional[Permission]:
-        """
-        Create Permission object from principal data (user or group).
+    async def _can_use_holders(self) -> set[str] | None:
+        """The source ids of the users who hold "Can use", directly or through a group; None when they can't be
+        read in full. Group members come from GET /rest/api/group/{name}/member, read page by page."""
+        datasource = await self._get_fresh_datasource()
+        response = await datasource.get_global_permissions_v1()
+        entries = response.json() if response and response.status == HttpStatusCode.SUCCESS.value else None
+        if not isinstance(entries, list):
+            self.logger.error("Could not read who holds the Confluence \"Can use\" permission; no user is linked this run")
+            return None
+        # The id the user sync matches against; a user named only by username or accountId can't be matched to it.
+        def dc_key(item: dict[str, Any]) -> str | None:
+            return item.get("userKey") or item.get("key")
 
-        This is a common function used by both space and page permission processing.
-
-        Args:
-            principal_type: "user" or "group"
-            principal_id: accountId for users, groupId for groups (or group name as fallback)
-            permission_type: Mapped PermissionType enum
-            create_pseudo_group_if_missing: If True and user not found, create a
-                pseudo-group to preserve the permission. Used for record-level
-
-        Returns:
-            Permission object or None if principal not found in DB
-        """
-        try:
-            if principal_type == "user":
-                entity_type = EntityType.USER
-                # Lookup user by source_user_id (accountId)
-                user = await self.data_entities_processor.get_user_by_source_id(
-                    source_user_id=principal_id,
-                    connector_id=self.connector_id,
-                )
-                if user:
-                    return Permission(
-                        email=user.email,
-                        type=permission_type,
-                        entity_type=entity_type
-                    )
-
-                # User not found - check if pseudo-group exists or should be created
-                if create_pseudo_group_if_missing:
-                    # Check for existing pseudo-group
-                    pseudo_group = await self.data_entities_processor.get_user_group_by_external_id(
-                        connector_id=self.connector_id,
-                        external_id=principal_id,
-                    )
-
-                    if not pseudo_group:
-                        # Create pseudo-group on-the-fly
-                        pseudo_group = await self._create_pseudo_group(principal_id)
-
-                    if pseudo_group:
-                        self.logger.debug(
-                            f"Using pseudo-group for user {principal_id} (no email available)"
-                        )
-                        return Permission(
-                            external_id=pseudo_group.source_user_group_id,
-                            type=permission_type,
-                            entity_type=EntityType.GROUP
-                        )
-
-                self.logger.debug(f"  ⚠️ User {principal_id} not found in DB, skipping permission")
+        holders: set[str] = set()
+        for entry in entries:
+            operation = (entry or {}).get("operation") or {}
+            if (operation.get("targetType"), operation.get("operationKey")) != ("application", "use"):
+                continue
+            subject = (entry or {}).get("subject") or {}
+            if subject.get("type") == "user" and dc_key(subject):
+                holders.add(str(dc_key(subject)))
+            elif subject.get("type") == "group" and subject.get("name"):
+                start = 0
+                listed_members: set = set()
+                while True:
+                    response = await datasource.get_group_members_by_name(group_name=subject["name"], start=start, limit=200)
+                    data = response.json() if response and response.status == HttpStatusCode.SUCCESS.value else None
+                    member_page = read_page(data, dc_key)
+                    if member_page is None:
+                        self.logger.error(f"Could not read the members of {subject['name']}, which holds \"Can use\"")
+                        return None
+                    members = member_page.results
+                    if repeats(members, user_key, listed_members):
+                        self.logger.error(f"The members of {subject['name']}, which holds \"Can use\", repeat a page")
+                        return None
+                    holders.update(str(dc_key(m)) for m in members)
+                    try:
+                        next_start = v1_next_start(data, start, len(members), 200, use_link_offset=False)
+                    except ValueError as e:
+                        self.logger.error(f"The members of {subject['name']}, which holds \"Can use\", were cut short: {e}")
+                        return None
+                    if next_start is None:
+                        break
+                    start = next_start
+            elif subject.get("type") in ("user", "group"):
+                # The 9.2.5+ Subject documents only displayName and type: a holder it can't name may be anyone
+                # /user/list returns, so the list is unread rather than leaving them out.
+                self.logger.error("A \"Can use\" holder came back without its key or name; no user is linked this run")
                 return None
-
-            elif principal_type == "group":
-                entity_type = EntityType.GROUP
-                # Lookup group by source_user_group_id
-                group = await self.data_entities_processor.get_user_group_by_external_id(
-                    connector_id=self.connector_id,
-                    external_id=principal_id,
-                )
-                if group:
-                    return Permission(
-                        external_id=group.source_user_group_id,
-                        type=permission_type,
-                        entity_type=entity_type
-                    )
-
-                # Group not found by ID - try fallback by name
-                # (DC space permissions may return only 'name' without UUID 'id')
-                self.logger.debug(
-                    f"  ⚠️ Group {principal_id} not found by ID, trying name fallback"
-                )
-                async with self.data_store_provider.transaction() as tx_store:
-                    groups = await tx_store.get_nodes_by_filters(
-                        collection=CollectionNames.GROUPS.value,
-                        filters={"connectorId": self.connector_id, "name": principal_id},
-                        raise_on_error=True,
-                    )
-                if len(groups) > 1:
-                    # Granting to one of several same-named groups could give the space to the wrong members.
-                    self.logger.warning(
-                        f"  ⚠️ Group name {principal_id} matches {len(groups)} groups, skipping permission"
-                    )
-                    return None
-                if groups and groups[0].get("externalGroupId"):
-                    external_group_id = groups[0]["externalGroupId"]
-                    self.logger.debug(
-                        f"  ✓ Found group by name: {principal_id} -> {external_group_id}"
-                    )
-                    return Permission(
-                        external_id=external_group_id,
-                        type=permission_type,
-                        entity_type=entity_type
-                    )
-
-                self.logger.debug(f"  ⚠️ Group {principal_id} not found in DB (by ID or name), skipping permission")
-                return None
-
+        if self._authenticated_source_user_id not in holders:
+            # The account the connector signs in with holds "Can use", or it could not have logged in: a list that
+            # leaves it out is not the one the docs describe, and without this run's account it can't be checked.
+            self.logger.error("The \"Can use\" list leaves out the connector's own account, or that account could "
+                              "not be read; no user is linked this run")
             return None
-
-        except Exception as e:
-            self.logger.error(f"❌ Failed to create permission from principal: {e}")
-            return None
-
-    async def _create_pseudo_group(self, account_id: str) -> Optional[AppUserGroup]:
-        """
-        Create a pseudo-group for a user without email.
-
-        This preserves permissions for users who don't have email addresses yet.
-        The pseudo-group uses the user's accountId as source_user_group_id.
-
-        Args:
-            account_id: Confluence user accountId
-
-        Returns:
-            Created AppUserGroup or None if creation fails
-        """
-        try:
-            pseudo_group = AppUserGroup(
-                app_name=Connectors.CONFLUENCE_DATA_CENTER,
-                connector_id=self.connector_id,
-                source_user_group_id=account_id,
-                name=f"{PSEUDO_USER_GROUP_PREFIX} {account_id}",
-                org_id=self.data_entities_processor.org_id,
-            )
-
-            # Save to database (empty members list)
-            await self.data_entities_processor.on_new_user_groups([(pseudo_group, [])])
-            self.logger.info(f"Created pseudo-group for user without email: {account_id}")
-
-            return pseudo_group
-
-        except Exception as e:
-            self.logger.error(f"Failed to create pseudo-group for {account_id}: {e}")
-            return None
-
-    async def _transform_v1_space_permission_entry(
-        self, entry: dict[str, Any]
-    ) -> list[Permission]:
-        """Transform a single v1 space-permission entry into Permission objects.
-
-        The v1 ``GET /wiki/rest/api/space/{key}/permissions`` response is a flat
-        array of entries.  Each entry covers one operation and lists all users and
-        groups that hold that operation — so one entry can produce many Permissions.
-
-        v1 entry shape:
-          {
-            "subjects": {
-              "user":  { "results": [{ "accountId": "...", ... }] },   # Cloud
-              # DC:     { "results": [{ "userKey": "...", "username": "...", ... }] }
-              "group": { "results": [{ "id": "...", "name": "...", "type": "group" }] }
-            },
-            "operation": {
-              "operation":  "read",   # key is "operation" (v1), NOT "key" (v2)
-              "targetType": "space"
-            },
-            "anonymousAccess": false
-          }
-
-        Differences from the old v2 ``_transform_space_permission``:
-          v2 had { "principal": { "type": "user"|"group", "id": "..." },
-                   "operation": { "key": "read", "targetType": "space" } }
-          — one Permission per entry.
-          v1 has subjects.user / subjects.group lists — one entry → many Permissions.
-
-        **anonymousAccess handling:**
-          When ``anonymousAccess: true`` for a read operation, the space is public
-          and accessible without authentication. We skip creating explicit permissions
-          since the space-level public flag means records inherit public access.
-        """
-        permissions: list[Permission] = []
-        try:
-            operation = entry.get("operation", {})
-            # Cloud v1: operation.operation; DC: operation.operationKey
-            operation_key = operation.get("operation") or operation.get("operationKey")
-            target_type = operation.get("targetType")
-
-            if not operation_key:
-                return permissions
-
-            # Check for anonymous access (public space) — Cloud bundled format
-            is_anonymous = entry.get("anonymousAccess", False)
-            if is_anonymous and operation_key == "read":
-                self.logger.debug(
-                    "Space has anonymous read access (public), skipping explicit permissions"
-                )
-                return permissions
-
-            permission_type = self._map_confluence_permission(operation_key, target_type)
-
-            # DC flat format: one subject per array item
-            subject = entry.get("subject")
-            if isinstance(subject, dict):
-                subject_type = subject.get("type")
-                if subject_type == "anonymous":
-                    return permissions
-                if subject_type == "user":
-                    user_id = (
-                        subject.get("userKey")
-                        or subject.get("accountId")
-                        or subject.get("key")
-                    )
-                    if user_id:
-                        perm = await self._create_permission_from_principal(
-                            "user", user_id, permission_type
-                        )
-                        if perm:
-                            permissions.append(perm)
-                elif subject_type == "group":
-                    group_id = subject.get("name") or subject.get("id")
-                    if group_id:
-                        perm = await self._create_permission_from_principal(
-                            "group", group_id, permission_type
-                        )
-                        if perm:
-                            permissions.append(perm)
-                return permissions
-
-            subjects = entry.get("subjects", {})
-
-            # Process users (Cloud bundled format)
-            for user_data in subjects.get("user", {}).get("results", []):
-                # Cloud:  accountId field
-                # DC v1:  userKey field (userKey is the stable identifier)
-                # Fallback to "key" which some DC versions also expose
-                user_id = (
-                    user_data.get("accountId")      # Cloud v1
-                    or user_data.get("userKey")     # DC v1
-                    or user_data.get("key")         # older DC fallback
-                )
-                if user_id:
-                    perm = await self._create_permission_from_principal("user", user_id, permission_type)
-                    if perm:
-                        permissions.append(perm)
-
-            # Process groups
-            for group_data in subjects.get("group", {}).get("results", []):
-                # Both Cloud and DC v1 include "id" for groups; DC may only have "name"
-                group_id = group_data.get("id") or group_data.get("name")
-                if group_id:
-                    perm = await self._create_permission_from_principal("group", group_id, permission_type)
-                    if perm:
-                        permissions.append(perm)
-
-        except Exception as e:
-            self.logger.error(f"❌ Failed to transform v1 space permission entry: {e}")
-
-        return permissions
-
-    async def _transform_v2_space_permission(self, perm_data: dict[str, Any]) -> Optional[Permission]:
-        """Transform Confluence Cloud v2 space permission to Permission object.
-
-        Used only when USE_DATA_CENTER_APIS = False (Cloud testing mode).
-
-        Cloud v2 shape:
-          {
-            "principal": {
-              "type": "user" | "group",
-              "id": "<accountId or groupId>"
-            },
-            "operation": {
-              "key": "read",           # v2 uses "key", not "operation"
-              "targetType": "space"
-            }
-          }
-
-        Maps Confluence operations to PermissionType:
-        - administer → OWNER
-        - read → READ
-        - create/delete (comment) → COMMENT
-        - create/delete/archive (page/blogpost/attachment) → WRITE
-        - restrict_content/export → OTHER
-        - delete (space) → OWNER
-        """
-        try:
-            principal = perm_data.get("principal", {})
-            operation = perm_data.get("operation", {})
-
-            principal_type = principal.get("type")  # "user" or "group"
-            principal_id = principal.get("id")  # accountId or groupId
-            operation_key = operation.get("key")  # e.g., "read", "administer"
-            target_type = operation.get("targetType")  # e.g., "space", "page"
-
-            if not principal_type or not principal_id or not operation_key:
-                return None
-
-            # Map Confluence permission to PermissionType
-            permission_type = self._map_confluence_permission(operation_key, target_type)
-
-            # Use common function to create permission
-            return await self._create_permission_from_principal(
-                principal_type,
-                principal_id,
-                permission_type
-            )
-
-        except Exception as e:
-            self.logger.error(f"❌ Failed to transform Cloud v2 space permission: {e}")
-            return None
-
-    def _map_confluence_permission(self, operation_key: str, target_type: str) -> PermissionType:
-        """
-        Map Confluence operation to PermissionType enum.
-
-        Mapping logic:
-        - administer → OWNER
-        - read → READ
-        - create/delete (comment) → COMMENT
-        - create/delete/archive (page/blogpost/attachment) → WRITE
-        - restrict_content/export → OTHER
-        - delete (space) → OWNER
-
-        Args:
-            operation_key: Operation key (e.g., "read", "create", "delete")
-            target_type: Target type (e.g., "space", "page", "comment")
-
-        Returns:
-            PermissionType enum value
-        """
-        # Administer = OWNER
-        if operation_key == "administer":
-            return PermissionType.OWNER
-
-        # Read = READ
-        if operation_key == "read":
-            return PermissionType.READ
-
-        # Delete space = OWNER
-        if operation_key == "delete" and target_type == "space":
-            return PermissionType.OWNER
-
-        # Commenting grants no more than read access.
-        if target_type == "comment" and operation_key in ["create", "delete"]:
-            return PermissionType.READ
-
-        # Page/blogpost/attachment operations = WRITE
-        if target_type in ["page", "blogpost", "attachment"]:
-            if operation_key in ["create", "delete", "archive"]:
-                return PermissionType.WRITE
-
-        # Everything else = READ
-        return PermissionType.READ
-
-    def _map_page_permission(self, operation: str) -> PermissionType:
-        """
-        Map page restriction operation to PermissionType enum.
-
-        Page restrictions only have two operations:
-        - read → READ
-        - update → WRITE
-
-        Args:
-            operation: Operation string ("read" or "update")
-
-        Returns:
-            PermissionType enum value
-        """
-        if operation == "read":
-            return PermissionType.READ
-        elif operation == "update":
-            return PermissionType.WRITE
-        else:
-            return PermissionType.READ
-
-    async def _transform_page_restriction_to_permissions(
-        self,
-        restriction_data: dict[str, Any]
-    ) -> list[Permission]:
-        """
-        Transform page restriction data (from v1 API) to Permission objects.
-        Creates pseudo-groups for users without email to preserve permissions.
-
-        The v1 API returns restrictions in this format:
-        {
-            "operation": "read" | "update",
-            "restrictions": {
-                "user": {
-                    # Cloud v1: accountId is the stable user identifier
-                    "results": [{"type": "known", "accountId": "...", "displayName": "..."}]
-                    # DC v1:    userKey is the stable user identifier; accountId absent
-                    # "results": [{"type": "known", "userKey": "...", "username": "...", "displayName": "..."}]
-                },
-                "group": {
-                    # Cloud: id + name present; DC: often name only
-                    "results": [{"type": "group", "name": "...", "id": "..."}]
-                }
-            }
-        }
-
-        Args:
-            restriction_data: Single restriction object with operation and restrictions
-
-        Returns:
-            List of Permission objects
-        """
-        permissions = []
-
-        try:
-            operation = restriction_data.get("operation")
-            if operation != "read":
-                return permissions
-
-            # Map operation to PermissionType
-            permission_type = self._map_page_permission(operation)
-
-            restrictions = restriction_data.get("restrictions", {})
-
-            # Process user restrictions - create pseudo-group if user not found
-            user_restrictions = restrictions.get("user", {})
-            user_results = user_restrictions.get("results", [])
-
-            for user_data in user_results:
-                # Cloud v1: accountId is the stable user identifier
-                # DC v1:    userKey is the stable identifier (accountId is absent)
-                # Fallback to generic "id" or "key" for edge cases
-                principal_id = (
-                    user_data.get("accountId")      # Cloud v1
-                    or user_data.get("userKey")     # DC v1
-                    or user_data.get("key")         # older DC fallback
-                    or user_data.get("id")          # generic fallback
-                )
-                if principal_id:
-                    permission = await self._create_permission_from_principal(
-                        "user",
-                        principal_id,
-                        permission_type,
-                        create_pseudo_group_if_missing=True  # Enable pseudo-group creation for record-level permissions
-                    )
-                    permissions.append(permission or unresolved_principal_permission(principal_id, permission_type))
-
-            # Process group restrictions
-            group_restrictions = restrictions.get("group", {})
-            group_results = group_restrictions.get("results", [])
-
-            for group_data in group_results:
-                # Data Center often identifies a group by name only; the lookup falls back to name.
-                principal_id = group_data.get("id") or group_data.get("name")
-                if principal_id:
-                    permission = await self._create_permission_from_principal(
-                        "group",
-                        principal_id,
-                        permission_type,
-                        create_pseudo_group_if_missing=False  # Groups don't need pseudo-groups
-                    )
-                    permissions.append(permission or unresolved_principal_permission(principal_id, permission_type))
-
-        except Exception as e:
-            self.logger.error(f"❌ Failed to transform page restriction: {e}")
-            raise
-
-        return permissions
+        return holders
 
     def _transform_to_space_record_group(
         self,
@@ -4233,220 +3181,6 @@ class ConfluenceDataCenterConnector(ConfluenceDataCenterRemovalMixin, BaseConnec
             external_record_id=webpage_record.external_record_id
         )
 
-    async def _fetch_group_members(
-        self, group_name: str, group_id: Optional[str] = None
-    ) -> Optional[list[str]]:
-        """Fetch all members of a group and return their email addresses.
-
-        When USE_DATA_CENTER_APIS = True (Data Center mode):
-          Uses ``GET /rest/api/group/{groupName}/member`` (name-based).
-          Preferred for DC because DC groups may not have stable UUID-style IDs.
-
-        When USE_DATA_CENTER_APIS = False (Cloud mode):
-          Uses ``GET /rest/api/group/{id}/membersByGroupId`` (ID-based).
-          Cloud groups always have numeric/UUID IDs.
-
-        Email resolution for DC:
-          Cloud: ``email`` is always present in the member listing.
-          DC v1: ``email`` may be absent for some users (e.g. LDAP-synced accounts).
-          When email is missing we attempt a follow-up ``GET /rest/api/user?key={userKey}``
-          to resolve the full profile, which usually includes email.
-
-          Elastic's reference implementation identifies DC users by ``userKey``/
-          ``username`` and skips email entirely.  Our connector requires email, so
-          we fall back to the user-detail call and skip if still absent.
-
-        Args:
-            group_name: The group name (used for name-based endpoint in DC mode)
-            group_id: Optional group ID (required for ID-based endpoint in Cloud mode)
-
-        Returns:
-            List of resolved email addresses for group members, or None when the
-            member list could not be read in full.
-        """
-        try:
-            member_emails = []
-            batch_size = 200
-            start = 0
-
-            while True:
-                datasource = await self._get_fresh_datasource()
-
-                if USE_DATA_CENTER_APIS:
-                    # DC: name-based endpoint
-                    response = await datasource.get_group_members_by_name(
-                        group_name=group_name,
-                        start=start,
-                        limit=batch_size
-                    )
-                else:
-                    # Cloud: ID-based endpoint
-                    if not group_id:
-                        self.logger.warning(
-                            "Cannot fetch Cloud group members: group_id missing for %s", group_name
-                        )
-                        return None
-                    response = await datasource.get_group_members(
-                        group_id=group_id,
-                        start=start,
-                        limit=batch_size
-                    )
-
-                if response and response.status == HttpStatusCode.NOT_FOUND.value:
-                    # The group no longer exists, so it has no members to keep (not even earlier pages).
-                    self.logger.warning("Group %s was not found while reading its members", group_name)
-                    return []
-
-                if not response or response.status != HttpStatusCode.SUCCESS.value:
-                    self.logger.warning(
-                        "⚠️ Failed to fetch members for group %s: HTTP %s",
-                        group_name,
-                        response.status if response else "no response",
-                    )
-                    return None
-
-                response_data = response.json()
-                members_data = response_data.get("results", [])
-
-                if not members_data:
-                    break
-
-                for member_data in members_data:
-                    email = member_data.get("email", "").strip()
-
-                    if not email:
-                        # Resolve email via GET /user when the listing omits it.
-                        # Cloud: use ?accountId=... (passing accountId as ?key= returns 400).
-                        # DC:    use ?key=... with userKey (or legacy key).
-                        if USE_DATA_CENTER_APIS:
-                            user_identifier = (
-                                member_data.get("userKey")
-                                or member_data.get("key")
-                                or member_data.get("accountId")
-                            )
-                            lookup_as: Literal["key", "accountId"] = "key"
-                        else:
-                            account_id = member_data.get("accountId")
-                            if account_id:
-                                user_identifier = account_id
-                                lookup_as = "accountId"
-                            else:
-                                user_identifier = (
-                                    member_data.get("key")
-                                    or member_data.get("userKey")
-                                )
-                                lookup_as = "key"
-                        if user_identifier:
-                            email = await self._resolve_user_email(
-                                user_identifier, datasource, lookup_as=lookup_as
-                            )
-                            if email is None:
-                                # Dropping this member would take away their access through the group.
-                                self.logger.warning(
-                                    "Keeping the stored members of group %s: the email of member %s could not be looked up",
-                                    group_name,
-                                    user_identifier,
-                                )
-                                return None
-
-                    if email:
-                        member_emails.append(email)
-                    else:
-                        self.logger.debug(
-                            "Skipping group member '%s' in group '%s': no email found",
-                            member_data.get("displayName") or member_data.get("username", "unknown"),
-                            group_name,
-                        )
-
-                next_start = v1_next_start(response_data, start, len(members_data), batch_size, use_link_offset=False)
-                if next_start is None:
-                    break
-                start = next_start
-
-            return member_emails
-
-        except Exception as e:
-            self.logger.error(f"❌ Failed to fetch members for group {group_name}: {e}")
-            return None
-
-    async def _resolve_user_email(
-        self,
-        user_identifier: str,
-        datasource: Any,
-        *,
-        lookup_as: Literal["key", "accountId"] = "key",
-    ) -> Optional[str]:
-        """Resolve a user's email via ``GET /rest/api/user``.
-
-        ``lookup_as`` must match how Confluence identifies the user:
-        - ``key``: Data Center ``userKey`` / legacy username (``?key=``).
-        - ``accountId``: Confluence Cloud Atlassian account id (``?accountId=``).
-
-        When ``USE_DATA_CENTER_APIS`` is False (Cloud testing), callers should pass
-        ``lookup_as="accountId"`` whenever the identifier is a Cloud ``accountId``;
-        using ``?key=`` with an ``accountId`` value returns HTTP 400 on Cloud.
-
-        Returns an empty string when the user has no email or is not visible to us
-        (a 4xx other than 401 or 429), and None when the lookup itself failed (no response,
-        401, 429, 5xx or a network error), so the caller can keep what is stored.
-        """
-        try:
-            response = await datasource.get_user_by_key(
-                user_identifier, lookup_as=lookup_as
-            )
-        except Exception as e:
-            self.logger.warning(
-                "Email lookup failed (%s=%s): %s", lookup_as, user_identifier, e
-            )
-            return None
-        if not response:
-            return None
-        if response.status == HttpStatusCode.SUCCESS.value:
-            user_data = response.json()
-            return (user_data.get("email") or "").strip() if isinstance(user_data, dict) else ""
-        if (
-            response.status in (HttpStatusCode.UNAUTHORIZED.value, HttpStatusCode.TOO_MANY_REQUESTS.value)
-            or response.status >= HttpStatusCode.INTERNAL_SERVER_ERROR.value
-        ):
-            return None
-        return ""
-
-    async def _get_app_users_by_emails(self, emails: list[str]) -> list[AppUser]:
-        """
-        Get AppUser objects by their email addresses from database.
-
-        Args:
-            emails: List of user email addresses
-
-        Returns:
-            List of AppUser objects found in database
-
-        Raises:
-            Whatever the database read raised. A failed read is not "none of
-            these people are users": a group saved from it would lose its members.
-        """
-        if not emails:
-            return []
-
-        # Fetch all users from database
-        all_app_users = await self.data_entities_processor.get_all_app_users(
-            connector_id=self.connector_id, raise_on_error=True
-        )
-
-        self.logger.debug(f"Fetched {len(all_app_users)} total users from database for email lookup")
-
-        # Create email lookup map
-        email_set = set(emails)
-
-        # Filter users by email
-        filtered_users = [user for user in all_app_users if user.email in email_set]
-
-        if len(filtered_users) < len(emails):
-            missing_count = len(emails) - len(filtered_users)
-            self.logger.debug(f"  ⚠️ {missing_count} user(s) not found in database")
-
-        return filtered_users
-
     def _transform_to_app_user(self, user_data: dict[str, Any]) -> Optional[AppUser]:
         """
         Transform Confluence user data to AppUser entity.
@@ -4484,45 +3218,13 @@ class ConfluenceDataCenterConnector(ConfluenceDataCenterRemovalMixin, BaseConnec
                 source_user_id=source_user_id,
                 org_id=self.data_entities_processor.org_id,
                 email=email,
-                full_name=user_data.get("displayName"),
+                full_name=user_data.get("displayName") or email,
                 is_active=False,
                 source_updated_at=source_updated_at,
             )
 
         except Exception as e:
             self.logger.error(f"❌ Failed to transform user: {e}")
-            return None
-
-    def _transform_to_user_group(
-        self,
-        group_data: dict[str, Any]
-    ) -> Optional[AppUserGroup]:
-        """
-        Transform Confluence group data to AppUserGroup entity.
-
-        Args:
-            group_data: Raw group data from Confluence API
-
-        Returns:
-            AppUserGroup object or None if transformation fails
-        """
-        try:
-            group_name = group_data.get("name")
-            if not group_name:
-                return None
-            # DC often returns name only; use name as stable group identifier
-            group_id = group_data.get("id") or group_name
-
-            return AppUserGroup(
-                app_name=Connectors.CONFLUENCE_DATA_CENTER,
-                connector_id=self.connector_id,
-                source_user_group_id=group_id,
-                name=group_name,
-                org_id=self.data_entities_processor.org_id,
-            )
-
-        except Exception as e:
-            self.logger.error(f"❌ Failed to transform group: {e}")
             return None
 
     def _parse_confluence_datetime(self, datetime_str: str) -> Optional[int]:
@@ -4917,16 +3619,21 @@ class ConfluenceDataCenterConnector(ConfluenceDataCenterRemovalMixin, BaseConnec
         """
         try:
             if record.record_type == RecordType.CONFLUENCE_PAGE:
-                return await self._check_and_fetch_updated_page(org_id, record)
+                result = await self._check_and_fetch_updated_page(org_id, record)
             elif record.record_type == RecordType.CONFLUENCE_BLOGPOST:
-                return await self._check_and_fetch_updated_blogpost(org_id, record)
+                result = await self._check_and_fetch_updated_blogpost(org_id, record)
             elif record.record_type in [RecordType.COMMENT, RecordType.INLINE_COMMENT]:
-                return await self._check_and_fetch_updated_comment(org_id, record)
+                result = await self._check_and_fetch_updated_comment(org_id, record)
             elif record.record_type == RecordType.FILE:
-                return await self._check_and_fetch_updated_attachment(org_id, record)
+                result = await self._check_and_fetch_updated_attachment(org_id, record)
             else:
                 self.logger.warning(f"Unsupported record type for reindex: {record.record_type}")
                 return None
+            if result is not None and await self._copies_no_source_access():
+                # Its access was not read (no licence key): the stored revision stays, so the next licensed read of
+                # this record, a placeholder sweep's included, does not take it as unchanged and reads its access.
+                result[0].external_revision_id = record.external_revision_id
+            return result
 
         except Exception as e:
             self.logger.error(f"Error checking record {record.id} at source: {e}")
@@ -4958,8 +3665,13 @@ class ConfluenceDataCenterConnector(ConfluenceDataCenterRemovalMixin, BaseConnec
                 self.logger.warning(f"Page {page_id} has no version number")
                 return None
 
-            # Compare versions
-            if record.external_revision_id and str(current_version) == record.external_revision_id:
+            # Compare versions. A placeholder is always read again (the sweep): answered unchanged, it would be
+            # written with no permissions, replacing the grants an earlier sweep read with none on a full sync.
+            if (
+                not record.is_placeholder
+                and record.external_revision_id
+                and str(current_version) == record.external_revision_id
+            ):
                 self.logger.debug(f"Page {page_id} has not changed at source (version {current_version})")
                 return None
 
@@ -4988,6 +3700,8 @@ class ConfluenceDataCenterConnector(ConfluenceDataCenterRemovalMixin, BaseConnec
                 else AccessRule.STRICT
             )
             webpage_record.rewrite_permissions = True
+            # A filtered ancestor stays a stub until its real record syncs, whoever reads it (sweep or reindex).
+            webpage_record.is_placeholder = record.is_placeholder
 
             return (webpage_record, permissions)
 
@@ -5303,8 +4017,9 @@ class ConfluenceDataCenterConnector(ConfluenceDataCenterRemovalMixin, BaseConnec
             )
 
             if not spaces_response or spaces_response.status != HttpStatusCode.SUCCESS.value:
-                raise RuntimeError(
-                    f"Failed to search spaces: HTTP {spaces_response.status if spaces_response else 'No response'}"
+                raise ApiCallError(
+                    f"Failed to search spaces: HTTP {spaces_response.status if spaces_response else 'No response'}",
+                    status_code=spaces_response.status if spaces_response else None,
                 )
 
             response_data = spaces_response.json()
@@ -5341,8 +4056,9 @@ class ConfluenceDataCenterConnector(ConfluenceDataCenterRemovalMixin, BaseConnec
             )
 
             if not spaces_response or spaces_response.status != HttpStatusCode.SUCCESS.value:
-                raise RuntimeError(
-                    f"Failed to fetch spaces: HTTP {spaces_response.status if spaces_response else 'No response'}"
+                raise ApiCallError(
+                    f"Failed to fetch spaces: HTTP {spaces_response.status if spaces_response else 'No response'}",
+                    status_code=spaces_response.status if spaces_response else None,
                 )
 
             response_data = spaces_response.json()
@@ -5405,8 +4121,9 @@ class ConfluenceDataCenterConnector(ConfluenceDataCenterRemovalMixin, BaseConnec
             )
 
             if not pages_response or pages_response.status != HttpStatusCode.SUCCESS.value:
-                raise RuntimeError(
-                    f"Failed to search pages: HTTP {pages_response.status if pages_response else 'No response'}"
+                raise ApiCallError(
+                    f"Failed to search pages: HTTP {pages_response.status if pages_response else 'No response'}",
+                    status_code=pages_response.status if pages_response else None,
                 )
 
             response_data = pages_response.json()
@@ -5436,8 +4153,9 @@ class ConfluenceDataCenterConnector(ConfluenceDataCenterRemovalMixin, BaseConnec
             )
 
             if not pages_response or pages_response.status != HttpStatusCode.SUCCESS.value:
-                raise RuntimeError(
-                    f"Failed to fetch pages: HTTP {pages_response.status if pages_response else 'No response'}"
+                raise ApiCallError(
+                    f"Failed to fetch pages: HTTP {pages_response.status if pages_response else 'No response'}",
+                    status_code=pages_response.status if pages_response else None,
                 )
 
             response_data = pages_response.json()
@@ -5498,8 +4216,9 @@ class ConfluenceDataCenterConnector(ConfluenceDataCenterRemovalMixin, BaseConnec
             )
 
             if not blogposts_response or blogposts_response.status != HttpStatusCode.SUCCESS.value:
-                raise RuntimeError(
-                    f"Failed to search blogposts: HTTP {blogposts_response.status if blogposts_response else 'No response'}"
+                raise ApiCallError(
+                    f"Failed to search blogposts: HTTP {blogposts_response.status if blogposts_response else 'No response'}",
+                    status_code=blogposts_response.status if blogposts_response else None,
                 )
 
             response_data = blogposts_response.json()
@@ -5527,8 +4246,9 @@ class ConfluenceDataCenterConnector(ConfluenceDataCenterRemovalMixin, BaseConnec
             )
 
             if not blogposts_response or blogposts_response.status != HttpStatusCode.SUCCESS.value:
-                raise RuntimeError(
-                    f"Failed to fetch blogposts: HTTP {blogposts_response.status if blogposts_response else 'No response'}"
+                raise ApiCallError(
+                    f"Failed to fetch blogposts: HTTP {blogposts_response.status if blogposts_response else 'No response'}",
+                    status_code=blogposts_response.status if blogposts_response else None,
                 )
 
             response_data = blogposts_response.json()

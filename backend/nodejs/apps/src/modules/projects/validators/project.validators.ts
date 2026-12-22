@@ -40,6 +40,8 @@ function principalMatchesType(
 ] {
   return [
     (value: unknown, ctx: z.RefinementCtx) => {
+      // Runs even when the row failed its object check; a null row has no id.
+      if (value === null || typeof value !== 'object') return;
       const { id, type } = read(value);
       if (typeof id !== 'string' || !PRINCIPAL_ID_REGEX.test(id)) return;
       const pattern = type === 'team' ? TEAM_ID_REGEX : OBJECT_ID_REGEX;
@@ -199,6 +201,18 @@ export const updateProjectSchema = z.object({
 
 export const projectIdParamsSchema = z.object({
   params: z.object({ projectId: objectId('project ID') }),
+});
+
+/** The janitor's purge of one organisation's deleted projects (the org is the token's). Times are epoch ms. */
+export const purgeDeletedProjectsSchema = z.object({
+  body: z
+    .object({
+      deletedBefore: z.number().int().nonnegative(),
+      deletedSince: z.number().int().nonnegative().nullable().default(null),
+      limit: z.number().int().min(1).max(200).default(50),
+      dryRun: z.boolean().default(false),
+    })
+    .strict(),
 });
 
 export const listProjectsQuerySchema = z.object({

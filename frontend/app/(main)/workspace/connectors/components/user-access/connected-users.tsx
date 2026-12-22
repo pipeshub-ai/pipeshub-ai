@@ -44,7 +44,8 @@ const personKey = (p: UserAccessRosterPerson) => p.userId ?? p.sourceUserId ?? p
 /**
  * Admin view of a team connector in per-user mode: the admin's own connection, how many people
  * connected, and one search box that opens a paged list of people to invite, remind or remove,
- * with "Invite everyone" at its top. Renders nothing in workspace mode (the roster answers 404).
+ * with "Invite everyone" at its top. Mount it only for such a connector (`isPerUserAccess`): for any other the roster
+ * answers 404, and this renders nothing.
  */
 export function ConnectedUsers({
   connectorId,
@@ -315,7 +316,7 @@ export function ConnectedUsers({
               }}
             >
               <TextField.Slot>
-                <MaterialIcon name="person_search" size={16} color="var(--slate-9)" />
+                <MaterialIcon name="person_search" size={16} color="var(--slate-11)" />
               </TextField.Slot>
             </TextField.Root>
             {open ? (

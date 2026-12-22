@@ -7,8 +7,9 @@ import {
   deleteSlackBotConfig,
   getSlackBotConfigs,
   updateSlackBotConfig,
-  SLACK_BOT_SETTINGS_UNREADABLE,
+  SLACK_BOT_SETTINGS_CHANGED,
   addWebSearchProvider,
+  deleteAIModelProvider,
   deleteWebSearchProvider,
   getWebSearchProviders,
   updateDefaultWebSearchProvider,
@@ -19,12 +20,15 @@ import { loadConfigurationManagerConfig } from '../../../../src/modules/configur
 import { configPaths } from '../../../../src/modules/configuration_manager/paths/paths';
 import { EncryptionService } from '../../../../src/libs/encryptor/encryptor';
 import { CONFIG_SECRET_PLACEHOLDER } from '../../../../src/modules/configuration_manager/utils/maskConfigSecrets';
-import { InternalServerError } from '../../../../src/libs/errors/http.errors';
+import { ConflictError } from '../../../../src/libs/errors/http.errors';
+import { Logger } from '../../../../src/libs/services/logger.service';
+import { ConfigConflict, SecretUnavailable } from '../../../../src/libs/errors/encryption.errors';
 import * as userAdminService from '../../../../src/modules/user_management/services/user-admin.service';
 import type { NextFunction, Response } from 'express';
 import type { AuthenticatedUserRequest } from '../../../../src/libs/middlewares/types';
 import type { KeyValueStoreService } from '../../../../src/libs/services/keyValueStore.service';
-import type { AppConfig } from '../../../../src/modules/tokens_manager/config/config';
+import { registerAppUpstreams, type AppConfig } from '../../../../src/modules/tokens_manager/config/config';
+import { registerUpstreams } from '../../../../src/libs/http/upstream-call';
 
 // Drives the real configuration-manager handlers against an in-memory key-value
 // store, with real encryption. Only the store and the AI service's HTTP health
@@ -153,7 +157,7 @@ describe('Configuration manager stored settings', () => {
 
   before(() => {
     savedSecretKey = process.env.SECRET_KEY;
-    process.env.SECRET_KEY = process.env.SECRET_KEY || 'stored-settings-test-secret';
+    process.env.SECRET_KEY = process.env.SECRET_KEY || '338896dde981af9dae069c81dde0426cf88acb548dabf34c3c113306ad3b8f9f';
   });
 
   after(() => {
@@ -195,8 +199,10 @@ describe('Configuration manager stored settings', () => {
           body: { name: 'New bot', botToken: 'xoxb-new', signingSecret: 'sig-new' },
         });
 
-        expect(error).to.be.instanceOf(InternalServerError);
-        expect(error.message).to.equal(SLACK_BOT_SETTINGS_UNREADABLE);
+        // 503 CONFIG_UNREADABLE: the stored bots are there and cannot be read, so nothing is saved over them.
+        expect(error).to.be.instanceOf(SecretUnavailable);
+        expect(error).to.have.property('statusCode', 503);
+        expect(error).to.have.property('code', 'CONFIG_UNREADABLE');
         expect(res.body).to.be.undefined;
         expect(kv.values.get(configPaths.slackBot)).to.equal(before);
         expect(kv.writes).to.deep.equal([]);
@@ -205,7 +211,7 @@ describe('Configuration manager stored settings', () => {
       it('answers a read with an error, not an empty list of bots', async () => {
         const { res, error } = await run(getSlackBotConfigs(store()));
 
-        expect(error).to.be.instanceOf(InternalServerError);
+        expect(error).to.be.instanceOf(SecretUnavailable);
         expect(res.body).to.be.undefined;
       });
 
@@ -216,8 +222,8 @@ describe('Configuration manager stored settings', () => {
         });
         const remove = await run(deleteSlackBotConfig(store()), { params: { configId: 'bot-1' } });
 
-        expect(update.error).to.be.instanceOf(InternalServerError);
-        expect(remove.error).to.be.instanceOf(InternalServerError);
+        expect(update.error).to.be.instanceOf(SecretUnavailable);
+        expect(remove.error).to.be.instanceOf(SecretUnavailable);
         expect(kv.writes).to.deep.equal([]);
       });
     });
@@ -249,6 +255,21 @@ describe('Configuration manager stored settings', () => {
         body: { name: 'Clone', botToken: 'x', signingSecret: 'y', agentId: 'agent-1' },
       });
 
+      expect(error).to.be.instanceOf(ConflictError);
+      expect(error.message).to.match(/already linked/);
+      expect(kv.writes).to.deep.equal([]);
+    });
+
+    it('refuses to move a bot onto an agent another bot is linked to', async () => {
+      const other = { ...existingBot, id: 'bot-2', agentId: 'agent-2', botToken: 'xoxb-2', signingSecret: 'sig-2' };
+      kv.values.set(configPaths.slackBot, seal({ configs: [existingBot, other] }));
+
+      const { error } = await run(updateSlackBotConfig(store()), {
+        params: { configId: 'bot-2' },
+        body: { name: 'Sales bot', botToken: 'xoxb-2', signingSecret: 'sig-2', agentId: 'agent-1' },
+      });
+
+      expect(error).to.be.instanceOf(ConflictError);
       expect(error.message).to.match(/already linked/);
       expect(kv.writes).to.deep.equal([]);
     });
@@ -264,7 +285,10 @@ describe('Configuration manager stored settings', () => {
       await clock.runAllAsync();
       const { error } = await pending;
 
-      expect(error.message).to.match(/concurrent modification. Please try again/);
+      // 409 after the bounded retries, naming what to do; nothing was written.
+      expect(error).to.be.instanceOf(ConflictError);
+      expect(error).to.have.property('statusCode', 409);
+      expect(error.message).to.equal(SLACK_BOT_SETTINGS_CHANGED);
       expect(kv.writes).to.deep.equal([]);
     });
 
@@ -287,6 +311,8 @@ describe('Configuration manager stored settings', () => {
   describe('web search providers', () => {
     const aiBackend = 'http://ai.test';
     const appConfig = { aiBackend } as unknown as AppConfig;
+    beforeEach(() => registerAppUpstreams(appConfig));
+    afterEach(() => registerUpstreams({}));
     let fetchStub: sinon.SinonStub;
     let healthChecks: Array<{ provider: string; configuration: Record<string, unknown> }>;
     let healthAnswer: { status: number; body: unknown };
@@ -407,17 +433,139 @@ describe('Configuration manager stored settings', () => {
       expect(stored().providers[0]?.configuration.apiKey).to.equal('serper-real-key');
     });
 
-    it('does not save an update that lost a race with another write', async () => {
-      const original = seal({ providers: [serper] });
-      kv.values.set(configPaths.webSearch, original);
+    describe('a saved key and a changed server address', () => {
+      const searx = {
+        provider: 'searxng',
+        providerKey: 'key-searx',
+        configuration: {
+          apiKey: 'searx-real-key',
+          baseUrl: 'https://search.example.com',
+        },
+        isDefault: false,
+      };
+      const update = (configuration: Record<string, unknown>) =>
+        run(updateWebSearchProvider(store(), appConfig), {
+          params: { providerKey: 'key-searx' },
+          body: { provider: 'searxng', configuration },
+        });
+
+      beforeEach(() =>
+        kv.values.set(configPaths.webSearch, seal({ providers: [searx] })),
+      );
+
+      it('refuses a new address that would receive the saved key, before any health check', async () => {
+        const { res } = await update({
+          apiKey: CONFIG_SECRET_PLACEHOLDER,
+          baseUrl: 'https://other.example.net',
+        });
+
+        expect(res.statusCode).to.equal(400);
+        expect(res.body).to.deep.equal({
+          status: 'error',
+          error_code: 'credential_reentry_required',
+          message: 'Enter the credentials again to use this new endpoint.',
+        });
+        expect(healthChecks).to.have.length(0);
+        expect(stored().providers[0]?.configuration).to.deep.equal(
+          searx.configuration,
+        );
+      });
+
+      it('refuses dropping the address, which would send the key to the provider default', async () => {
+        const { res } = await update({ apiKey: CONFIG_SECRET_PLACEHOLDER });
+
+        expect(res.statusCode).to.equal(400);
+      });
+
+      it('refuses a different provider that would receive the saved key', async () => {
+        const { res } = await run(updateWebSearchProvider(store(), appConfig), {
+          params: { providerKey: 'key-searx' },
+          body: {
+            provider: 'firecrawl',
+            configuration: {
+              apiKey: CONFIG_SECRET_PLACEHOLDER,
+              baseUrl: 'https://search.example.com',
+            },
+          },
+        });
+
+        expect(res.statusCode).to.equal(400);
+        expect(res.body).to.have.property(
+          'error_code',
+          'credential_reentry_required',
+        );
+        expect(healthChecks).to.have.length(0);
+      });
+
+      it('accepts a new address when the key is typed again', async () => {
+        const { res } = await update({
+          apiKey: 'typed-again',
+          baseUrl: 'https://other.example.net',
+        });
+
+        expect(res.statusCode).to.equal(200);
+        expect(healthChecks[0]?.configuration.apiKey).to.equal('typed-again');
+      });
+
+      it('keeps the saved key for the same address, however it is written', async () => {
+        const { res } = await update({
+          apiKey: CONFIG_SECRET_PLACEHOLDER,
+          baseUrl: 'HTTPS://Search.Example.com/',
+        });
+
+        expect(res.statusCode).to.equal(200);
+        expect(healthChecks[0]?.configuration.apiKey).to.equal(
+          'searx-real-key',
+        );
+      });
+
+      it('treats a masked address as unchanged', async () => {
+        const { res } = await update({
+          apiKey: CONFIG_SECRET_PLACEHOLDER,
+          baseUrl: CONFIG_SECRET_PLACEHOLDER,
+        });
+
+        expect(res.statusCode).to.equal(200);
+        // The saved address stays; the mask text is never used as one.
+        expect(healthChecks[0]?.configuration.baseUrl).to.equal(
+          searx.configuration.baseUrl,
+        );
+        expect(stored().providers[0]?.configuration.baseUrl).to.equal(
+          searx.configuration.baseUrl,
+        );
+      });
+    });
+
+    it('applies an update that lost one race to the value the winner stored, so neither write is lost', async () => {
+      kv.values.set(configPaths.webSearch, seal({ providers: [serper] }));
       kv.casConflictsLeft = 1;
 
-      const { res } = await run(updateWebSearchProvider(store(), appConfig), {
+      const { res, error } = await run(updateWebSearchProvider(store(), appConfig), {
         params: { providerKey: 'key-serper' },
         body: { provider: 'serper', configuration: { apiKey: 'serper-new-key' } },
       });
 
-      expect(res.statusCode).to.equal(409);
+      expect(error).to.be.undefined;
+      expect(res.statusCode).to.equal(200);
+      expect(JSON.stringify(open(configPaths.webSearch))).to.contain('serper-new-key');
+    });
+
+    it('does not save an update that keeps losing races: 409 and the stored value untouched', async () => {
+      const original = seal({ providers: [serper] });
+      kv.values.set(configPaths.webSearch, original);
+      kv.casConflictsLeft = 50;
+      const clock = sinon.useFakeTimers({ toFake: ['setTimeout'] });
+
+      const pending = run(updateWebSearchProvider(store(), appConfig), {
+        params: { providerKey: 'key-serper' },
+        body: { provider: 'serper', configuration: { apiKey: 'serper-new-key' } },
+      });
+      await clock.runAllAsync();
+      const { error } = await pending;
+      clock.restore();
+
+      expect(error).to.be.instanceOf(ConfigConflict);
+      expect(error).to.have.property('statusCode', 409);
       expect(kv.values.get(configPaths.webSearch)).to.equal(original);
     });
 
@@ -483,14 +631,28 @@ describe('Configuration manager stored settings', () => {
       expect(stored().providers.map((p) => [p.provider, p.isDefault])).to.deep.equal([['crawl4ai', false]]);
     });
 
-    it('still deletes when the agent-usage check cannot be reached', async () => {
+    it('keeps the provider when the agent-usage check cannot be reached', async () => {
       kv.values.set(configPaths.webSearch, seal({ providers: [serper, tavily] }));
       agentsUsing = new Error('ai service down');
 
-      const { res } = await run(deleteWebSearchProvider(store(), appConfig), {
+      const { error } = await run(deleteWebSearchProvider(store(), appConfig), {
         params: { providerKey: 'key-tavily' },
       });
 
+      expect(error, 'deleted although the check failed').to.exist;
+      expect((error as { statusCode?: number }).statusCode).to.equal(503);
+      expect(stored().providers.map((p) => p.provider)).to.deep.equal(['serper', 'tavily']);
+    });
+
+    it('deletes a provider no agent uses', async () => {
+      kv.values.set(configPaths.webSearch, seal({ providers: [serper, tavily] }));
+      agentsUsing = [];
+
+      const { res, error } = await run(deleteWebSearchProvider(store(), appConfig), {
+        params: { providerKey: 'key-tavily' },
+      });
+
+      expect(error).to.be.undefined;
       expect(res.statusCode).to.equal(200);
       expect(stored().providers.map((p) => p.provider)).to.deep.equal(['serper']);
     });
@@ -594,11 +756,12 @@ describe('Configuration manager stored settings', () => {
       it('does not save when it lost a race with another write', async () => {
         const original = seal({ providers: [serper] });
         kv.values.set(configPaths.webSearch, original);
-        kv.casConflictsLeft = 1;
+        // updateConfig re-applies the change to the value as stored now; a race it loses on every attempt is a 409.
+        kv.casConflictsLeft = Number.MAX_SAFE_INTEGER;
 
-        const { res } = await choose();
+        const { error } = await choose();
 
-        expect(res.statusCode).to.equal(409);
+        expect((error as { code?: string } | undefined)?.code).to.equal('CONFIG_CONFLICT');
         expect(kv.values.get(configPaths.webSearch)).to.equal(original);
       });
 
@@ -623,13 +786,14 @@ describe('Configuration manager stored settings', () => {
     it('does not overwrite a write that landed while another provider was being checked', async () => {
       const original = seal({ providers: [serper, tavily] });
       kv.values.set(configPaths.webSearch, original);
-      kv.casConflictsLeft = 1;
+      // updateConfig re-applies the change to the value as stored now; a race it loses on every attempt is a 409.
+      kv.casConflictsLeft = Number.MAX_SAFE_INTEGER;
 
-      const { res } = await run(updateDefaultWebSearchProvider(store(), appConfig), {
+      const { error } = await run(updateDefaultWebSearchProvider(store(), appConfig), {
         params: { providerKey: tavily.providerKey },
       });
 
-      expect(res.statusCode).to.equal(409);
+      expect((error as { code?: string } | undefined)?.code).to.equal('CONFIG_CONFLICT');
       expect(kv.values.get(configPaths.webSearch)).to.equal(original);
     });
 
@@ -646,6 +810,27 @@ describe('Configuration manager stored settings', () => {
         providers: [serper],
         settings: { includeImages: true, maxImages: 5 },
       });
+    });
+
+    it('switches web search off and on without touching the providers', async () => {
+      const providers = [{ ...serper, isDefault: true }];
+      kv.values.set(configPaths.webSearch, seal({ providers, settings: { includeImages: true, maxImages: 7 } }));
+
+      // The switch sends only the flag, so the image settings stay as stored.
+      await run(updateWebSearchSettings(store()), { body: { enabled: false } });
+      expect(stored().providers).to.deep.equal(providers);
+      expect((stored() as { settings?: unknown }).settings).to.deep.equal({ includeImages: true, maxImages: 7 });
+      expect((stored() as { enabled?: boolean }).enabled).to.equal(false);
+      const off = (await run(getWebSearchProviders(store()))).res.body as { enabled?: boolean; configured?: boolean };
+      expect([off.enabled, off.configured]).to.deep.equal([false, false]);
+
+      // A save that leaves `enabled` out (the images row) keeps it off.
+      await run(updateWebSearchSettings(store()), { body: { includeImages: true, maxImages: 5 } });
+      expect((stored() as { enabled?: boolean }).enabled).to.equal(false);
+
+      await run(updateWebSearchSettings(store()), { body: { includeImages: true, maxImages: 5, enabled: true } });
+      const on = (await run(getWebSearchProviders(store()))).res.body as { enabled?: boolean; configured?: boolean };
+      expect([on.enabled, on.configured]).to.deep.equal([true, true]);
     });
 
     it('masks stored API keys in the list any signed-in member can read, when secrets are hidden', async () => {
@@ -701,5 +886,136 @@ describe('Configuration manager stored settings', () => {
       expect(error).to.be.instanceOf(Error);
       expect(res.body).to.be.undefined;
     });
+  });
+
+  describe('agent usage checks before a delete', () => {
+    const aiBackend = 'http://ai.test';
+    const appConfig = { aiBackend, cmBackend: 'http://cm.test' } as unknown as AppConfig;
+    // At most 10 characters: JSON.parse quotes about that much of a body it cannot read, so the raw error would carry it.
+    const BODY = '<f69-sent>';
+    const DETAIL = 'f69-detail-sentinel';
+    const MODEL_REFUSAL =
+      "We couldn't check which agents use this model, so it wasn't deleted. Please try again in a few seconds.";
+    const PROVIDER_REFUSAL =
+      "We couldn't check which agents use this web search provider, so it wasn't deleted. Please try again in a few seconds.";
+    let usage: () => globalThis.Response;
+    let usageCalls: number;
+    let logged: () => string;
+    const eventService = { start: sinon.stub(), publishEvent: sinon.stub().resolves(), stop: sinon.stub() };
+
+    beforeEach(() => registerAppUpstreams(appConfig));
+    afterEach(() => registerUpstreams({}));
+    beforeEach(() => {
+      usageCalls = 0;
+      eventService.publishEvent.resetHistory();
+      const levels = (['error', 'warn', 'info', 'debug'] as const).map((level) => sinon.stub(Logger.prototype, level));
+      logged = () => JSON.stringify(levels.flatMap((stub) => stub.args));
+      kv.values.set(configPaths.aiModels, seal({ llm: [{ modelKey: 'model-1', provider: 'openai', isDefault: true, configuration: { model: 'gpt-4o' } }] }));
+      kv.values.set(configPaths.webSearch, seal({ providers: [{ provider: 'serper', providerKey: 'key-serper', configuration: {}, isDefault: true }] }));
+      sinon.stub(globalThis, 'fetch').callsFake((async (url: string) => {
+        if (url.startsWith(`${aiBackend}/api/v1/agent/model-usage/`) || url.startsWith(`${aiBackend}/api/v1/agent/web-search-usage/`)) {
+          usageCalls++;
+          return usage();
+        }
+        throw new Error(`unexpected fetch ${url}`);
+      }) as unknown as typeof fetch);
+    });
+
+    const json = (status: number, body: unknown) => () => new Response(JSON.stringify(body), { status });
+    const fails = (error: Error) => () => {
+      throw error;
+    };
+    const models = () => open<{ llm: unknown[] }>(configPaths.aiModels).llm;
+    const providers = () => open<{ providers: unknown[] }>(configPaths.webSearch).providers;
+    const deletes = [
+      {
+        name: 'AI model',
+        run: () => run(deleteAIModelProvider(store(), eventService as never, appConfig), { params: { modelType: 'llm', modelKey: 'model-1' } }),
+        left: () => models().length,
+        refusal: MODEL_REFUSAL,
+      },
+      {
+        name: 'web search provider',
+        run: () => run(deleteWebSearchProvider(store(), appConfig), { params: { providerKey: 'key-serper' } }),
+        left: () => providers().length,
+        refusal: PROVIDER_REFUSAL,
+      },
+    ];
+    const unverifiable: Array<[string, () => globalThis.Response]> = [
+      ['the AI service cannot be reached', fails(Object.assign(new TypeError('fetch failed'), { cause: { code: 'ECONNREFUSED' } }))],
+      ['the check times out', fails(new DOMException('The operation was aborted due to timeout', 'TimeoutError'))],
+      ['the check answers a 5xx', json(500, { detail: DETAIL })],
+      ['the check answers a 4xx', json(400, { detail: DETAIL })],
+      ['the check answers a 4xx that claims success', json(400, { success: true, agents: [] })],
+      ['the check answers a page that is not JSON', () => new Response(BODY, { status: 502 })],
+      ['the check answers 200 without success', json(200, { success: false, agents: [] })],
+      ['the check answers 200 with no agent list', json(200, { success: true, agents: 'none' })],
+    ];
+
+    for (const target of deletes) {
+      for (const [when, answer] of unverifiable) {
+        it(`keeps the ${target.name} and answers 503 when ${when}`, async () => {
+          usage = answer;
+
+          const { error } = await target.run();
+
+          expect(error, 'deleted although the check failed').to.exist;
+          expect(usageCalls, 'the refusal must come from the usage answer, not from a call that never left').to.be.greaterThan(0);
+          const refused = error as Error & { statusCode?: number; cause?: unknown };
+          expect(refused.statusCode).to.equal(503);
+          expect(refused.message).to.equal(target.refusal);
+          expect(refused.cause, 'the log line needs a cause to class the refusal').to.not.be.undefined;
+          // The cause is logged with the refusal: it must carry nothing the AI service sent.
+          const cause = `${JSON.stringify(refused.cause)} ${(refused.cause as { message?: string }).message ?? ''}`;
+          expect(cause).to.not.include('f69-sent').and.to.not.include(DETAIL);
+          // The error middleware logs the refusal once; the handler writes nothing of its own, and no line quotes the body.
+          expect(logged()).to.not.include('f69-sent').and.to.not.include(DETAIL);
+          expect(target.left()).to.equal(1);
+          expect(eventService.publishEvent.called).to.be.false;
+        });
+      }
+
+      it(`keeps the ${target.name} and attaches a cause that says only that the answer was not JSON`, async () => {
+        usage = () => new Response(BODY, { status: 200 });
+
+        const { error } = await target.run();
+
+        expect(usageCalls).to.equal(1);
+        const cause = (error as { cause?: unknown } | undefined)?.cause;
+        expect(cause).to.be.instanceOf(SyntaxError);
+        expect((cause as SyntaxError).message).to.equal('response was not valid JSON');
+        expect(target.left()).to.equal(1);
+      });
+
+      it(`gives the ${target.name} check a 30 s budget, not the AI service's default`, async () => {
+        const budget = sinon.spy(AbortSignal, 'timeout');
+        usage = json(200, { success: true, agents: [] });
+
+        const { error } = await target.run();
+
+        expect(error).to.be.undefined;
+        expect(usageCalls).to.equal(1);
+        expect(budget.calledWith(30_000)).to.equal(true);
+      });
+
+      it(`deletes the ${target.name} when the check answers that no agent uses it`, async () => {
+        usage = json(200, { success: true, agents: [] });
+
+        const { res, error } = await target.run();
+
+        expect(error).to.be.undefined;
+        expect(res.statusCode).to.equal(200);
+        expect(target.left()).to.equal(0);
+      });
+
+      it(`refuses the ${target.name} with 409 while an agent uses it`, async () => {
+        usage = json(200, { success: true, agents: [{ name: 'Researcher', _key: 'a1' }] });
+
+        const { res, error } = await target.run();
+
+        expect((error as { statusCode?: number } | undefined)?.statusCode ?? res.statusCode).to.equal(409);
+        expect(target.left()).to.equal(1);
+      });
+    }
   });
 });

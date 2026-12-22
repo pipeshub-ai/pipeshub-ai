@@ -112,10 +112,13 @@ RAW_CALL_ALLOWANCES = {
         "the local embedding server's size probe: not paid, its client retries; a remote model goes through probe_dimension",
     ("modules/transformers/entity_vectorstore.py", "_embed"):
         "the local embedding server: not paid, its client retries; a remote model goes through EmbeddingGateway.call",
-    ("modules/transformers/vectorstore.py", "_embed_documents_with_retry"):
-        "the per-attempt body of the loop whose retry decision is EmbeddingGateway.decide (asserted below)",
+    ("modules/transformers/vectorstore.py", "_embed_once"):
+        "the one request of a batch or of its recovery: the retry decision is EmbeddingGateway.decide in the batch loop, "
+        "and recovery hands a throttle back through EmbeddingGateway.hand_back_throttle (both asserted below)",
     ("modules/transformers/vectorstore.py", "_process_image_embeddings"):
         "multimodal providers: each paid request inside them goes through EmbeddingGateway.call (asserted below)",
+    ("modules/transformers/embed_admission.py", "embed_images_admitted"):
+        "the same multimodal call as _process_image_embeddings, sent in chunks under an admission from the shared bucket",
     ("modules/parsers/pdf/opencv_layout_analyzer.py", "_rasterize_page"): "a PDF byte stream, not a model",
     ("modules/named_entities/strategies/agent/transport.py", "_stream"):
         "an agent turn streamed under the indexing slot; the agent's retries are off (transports)",
@@ -192,7 +195,11 @@ def test_no_raw_paid_calls() -> None:
 def test_the_allowed_embedding_paths_still_use_the_gateway() -> None:
     vectorstore = (APP / "modules" / "transformers" / "vectorstore.py").read_text()
     loop = ast.get_source_segment(vectorstore, _function(vectorstore, "_embed_documents_with_retry")) or ""
-    assert "get_embedding_gateway()" in loop and ".decide(" in loop, "the batch loop must ask the gateway before it retries"
+    capture = ast.get_source_segment(vectorstore, _function(vectorstore, "_capture_batch_embedding")) or ""
+    assert "_capture_batch_embedding()" in loop and ".decide(" in loop, "the batch loop must ask the gateway before it retries"
+    assert "get_embedding_gateway()" in capture, "a batch's gateway is the embedding gateway"
+    recovery = ast.get_source_segment(vectorstore, _function(vectorstore, "_recover_dense_count")) or ""
+    assert "batch.gateway" in recovery and ".hand_back_throttle(" in recovery, "recovery must go through the gateway"
     probe = ast.get_source_segment(vectorstore, _function(vectorstore, "_build_embedding_model")) or ""
     assert "probe_dimension" in probe, "the dimension probe must go through the gateway"
     for provider in ("cohere", "bedrock", "gemini", "voyage"):
@@ -214,11 +221,22 @@ def test_no_retrying_sdk_on_an_indexing_factory_path() -> None:
                     if not (isinstance(value, ast.Constant) and value.value in (0, None)):
                         offenders.append(f"{path.relative_to(APP).as_posix()}:{node.value.lineno}: max_retries={ast.unparse(value)}")
     assert not offenders, "\n".join(offenders)
+    # The indexing sites build through the region-pinned funnel (``app/utils/llm.py`` build_embeddings, MG-15), which
+    # hands sdk_retries to get_embedding_model; a call for the built-in server (config None) has no SDK to retry.
+    funnel = ast.parse((APP / "utils" / "llm.py").read_bytes())
+    factory = [n for n in ast.walk(funnel) if isinstance(n, ast.Call) and getattr(n.func, "id", "") == "get_embedding_model"
+               or isinstance(n, ast.Call) and any(getattr(a, "id", "") == "get_embedding_model" for a in n.args)]
+    assert factory, "utils/llm.py: build_embeddings no longer reaches get_embedding_model"
     for relative in ("modules/transformers/vectorstore.py", "modules/transformers/entity_vectorstore.py"):
         tree = ast.parse((APP / relative).read_bytes())
-        calls = [n for n in ast.walk(tree) if isinstance(n, ast.Call) and getattr(n.func, "id", "") == "get_embedding_model"]
-        assert calls, f"{relative}: no get_embedding_model call found"
+        calls = [n for n in ast.walk(tree) if isinstance(n, ast.Call)
+                 and getattr(n.func, "id", "") in ("get_embedding_model", "build_embeddings")]
+        assert calls, f"{relative}: no embedding factory call found"
         for call in calls:
+            builtin = (getattr(call.func, "id", "") == "build_embeddings" and len(call.args) > 1
+                       and isinstance(call.args[1], ast.Constant) and call.args[1].value is None)
+            if builtin:
+                continue
             assert any(k.arg == "sdk_retries" for k in call.keywords), f"{relative}:{call.lineno}: pass sdk_retries"
 
 

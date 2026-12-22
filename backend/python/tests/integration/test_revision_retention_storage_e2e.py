@@ -41,6 +41,7 @@ from unittest.mock import AsyncMock, MagicMock, patch
 import aiohttp
 import pytest
 
+from tests.support.platform_event_capture import event_calls
 from app.config.constants.arangodb import CollectionNames, Connectors
 from app.config.constants.neo4j import collection_to_label
 from app.config.constants.service import config_node_constants
@@ -59,12 +60,12 @@ from app.services.graph_db.neo4j.neo4j_provider import Neo4jProvider
 from app.utils.time_conversion import get_epoch_timestamp_in_ms
 from tests.integration.real_graph import (
     ARANGO_PASSWORD,
-    ARANGO_URL,
     backend_unavailable,
     connect_arango,
     connect_neo4j,
 )
 from tests.integration.test_revision_retention_e2e import _World
+from tests.support import it_backends
 
 if TYPE_CHECKING:
     from collections.abc import AsyncIterator
@@ -265,7 +266,7 @@ async def test_full_lifecycle_retires_exactly_the_unused_revisions(life: _Lifecy
     }
 
     metrics = _Metrics()
-    with patch.object(retention_module, "record_retention", metrics):
+    with event_calls("record.retention.swept", "kind", "outcome", "count", to=metrics):
         next_key, report = await _sweep(life).run_page(life.prefix)
 
     gone, kept = {revs[0], revs[2]}, {revs[1], revs[3], revs[4]}
@@ -501,7 +502,7 @@ async def test_a_revision_already_gone_is_not_counted_as_deleted(life: _Lifecycl
 
     metrics = _Metrics()
     with patch.object(life.target.store, "delete_revision", side_effect=purged_meanwhile), \
-            patch.object(retention_module, "record_retention", metrics):
+            event_calls("record.retention.swept", "kind", "outcome", "count", to=metrics):
         _, report = await _sweep(life).run_page(life.prefix)
 
     assert report.revisions_deleted == 0
@@ -662,7 +663,7 @@ async def test_stage_state_queries_use_indexes(life: _Lifecycle) -> None:
             await g.get_revision_pointers(life.prefix, 10)
         async with aiohttp.ClientSession(auth=aiohttp.BasicAuth("root", ARANGO_PASSWORD)) as session:
             for query, bind_vars in queries:
-                async with session.post(f"{ARANGO_URL}/_db/{ARANGO_DB}/_api/explain",
+                async with session.post(f"{it_backends.endpoint('ARANGO_IT_URL')}/_db/{ARANGO_DB}/_api/explain",
                                         json={"query": query, "bindVars": bind_vars}) as r:
                     plan = await r.json()
                 assert r.status == 200, plan

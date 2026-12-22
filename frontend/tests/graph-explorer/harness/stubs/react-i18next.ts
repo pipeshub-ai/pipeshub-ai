@@ -11,5 +11,8 @@ function lookup(key: string): string {
 }
 
 export function useTranslation() {
-  return { t: (key: string, vars?: Record<string, unknown>) => lookup(key).replace(/{{(\w+)}}/g, (_, k) => String(vars?.[k] ?? '')) };
+  return {
+    t: (key: string, vars?: Record<string, unknown>) => lookup(key).replace(/{{(\w+)}}/g, (_, k) => String(vars?.[k] ?? '')),
+    i18n: { language: 'en-US' },
+  };
 }

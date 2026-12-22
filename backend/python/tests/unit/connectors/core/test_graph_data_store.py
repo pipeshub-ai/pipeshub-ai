@@ -23,7 +23,9 @@ from app.connectors.core.base.data_store.graph_data_store import (
 )
 from app.models.entities import Person
 from app.services.graph_db.common.record_visibility import RecordVisibility
+from app.services.graph_db.errors import UniqueConstraintViolation
 from app.services.graph_db.interface.graph_db_provider import IGraphDBProvider
+from tests.support.log_capture import assert_not_logged_mock
 
 
 def create_deadlock_error() -> Exception:
@@ -46,6 +48,7 @@ def mock_graph_provider():
     # Make all methods async
     provider.begin_transaction = AsyncMock(return_value="txn-123")
     provider.commit_transaction = AsyncMock()
+    provider.lock_external_app_memberships = AsyncMock()
     provider.rollback_transaction = AsyncMock()
     provider.get_document = AsyncMock(return_value=None)
     provider.get_record_by_external_id = AsyncMock(return_value=None)
@@ -387,7 +390,7 @@ class TestGraphTransactionStore:
 
     @pytest.mark.asyncio
     async def test_get_records_by_status(self, tx_store, mock_graph_provider) -> None:
-        result = await tx_store.get_records_by_status("org1", "conn1", ["active"], limit=10, offset=0)
+        result = await tx_store.get_records_by_status("org1", "conn1", ["active"], limit=10)
         assert result == []
         mock_graph_provider.get_records_by_status.assert_awaited_once()
 
@@ -826,6 +829,26 @@ class TestGraphTransactionStore:
     async def test_batch_upsert_app_users(self, tx_store, mock_graph_provider) -> None:
         await tx_store.batch_upsert_app_users([], "org-1")
         mock_graph_provider.batch_upsert_app_users.assert_awaited_once_with([], transaction="txn-123", org_id="org-1")
+
+    @pytest.mark.asyncio
+    @pytest.mark.parametrize("app", [None, {"_key": "c1", "status": "DELETING"}])
+    async def test_app_users_of_a_gone_or_deleting_connector_are_not_written(
+        self, tx_store, mock_graph_provider, app,
+    ) -> None:
+        """A sync that outlives the delete must not write the app back (the providers stub a missing one)."""
+        mock_graph_provider.get_document = AsyncMock(return_value=app)
+        await tx_store.batch_upsert_app_users([MagicMock(connector_id="c1")], "org-1")
+        mock_graph_provider.get_document.assert_awaited_once_with(
+            "c1", CollectionNames.APPS.value, transaction="txn-123", raise_on_error=True,
+        )
+        mock_graph_provider.batch_upsert_app_users.assert_not_awaited()
+
+    @pytest.mark.asyncio
+    async def test_app_users_of_a_live_connector_are_written(self, tx_store, mock_graph_provider) -> None:
+        mock_graph_provider.get_document = AsyncMock(return_value={"_key": "c1", "status": None})
+        users = [MagicMock(connector_id="c1")]
+        await tx_store.batch_upsert_app_users(users, "org-1")
+        mock_graph_provider.batch_upsert_app_users.assert_awaited_once_with(users, transaction="txn-123", org_id="org-1")
 
     @pytest.mark.asyncio
     async def test_get_first_user_with_permission_to_node(self, tx_store, mock_graph_provider) -> None:
@@ -1304,6 +1327,50 @@ class TestGraphDataStore:
         logger.error.assert_not_called()
         logger.warning.assert_called()
         mock_graph_provider.rollback_transaction.assert_awaited_once_with("txn-123")
+
+    @pytest.mark.asyncio
+    async def test_a_deadlock_the_retried_call_reports_is_info_until_its_last_attempt(
+        self, mock_graph_provider, monkeypatch,
+    ) -> None:
+        """retry_on_deadlock warns for each retry, so the transaction's own line is INFO while a retry is
+        pending; on the last attempt, where nothing runs it again, it is still a warning."""
+        monkeypatch.setattr("app.connectors.core.base.data_store.graph_data_store.asyncio.sleep", AsyncMock())
+        mock_graph_provider.is_write_conflict = MagicMock(return_value=True)
+        logger = MagicMock()
+        store = GraphDataStore(logger, mock_graph_provider)
+
+        @retry_on_deadlock(max_retries=3)
+        async def write() -> None:
+            async with store.transaction():
+                raise create_deadlock_error()
+
+        with pytest.raises(Exception, match="DeadlockDetected"):
+            await write()
+
+        line = "Transaction hit a write conflict, rolling back: %s"
+        levels = [name for name, args, _ in logger.mock_calls if args[:1] == (line,)]
+        assert levels == ["info", "info", "warning"]
+        logger.error.assert_not_called()
+
+    @pytest.mark.asyncio
+    async def test_a_conflict_the_retried_call_does_not_retry_stays_a_warning(self, mock_graph_provider) -> None:
+        """Not a Neo4j deadlock: the decorator retries it only when its instance's store calls it transient,
+        which the transaction cannot tell, so its line keeps the warning."""
+        mock_graph_provider.is_write_conflict = MagicMock(return_value=True)
+        logger = MagicMock()
+        store = GraphDataStore(logger, mock_graph_provider)
+
+        @retry_on_deadlock(max_retries=3)
+        async def write() -> None:
+            async with store.transaction():
+                raise RuntimeError("[1200] write-write conflict")
+
+        with pytest.raises(RuntimeError, match="1200"):
+            await write()
+
+        line = "Transaction hit a write conflict, rolling back: %s"
+        assert [c.args[0] for c in logger.warning.call_args_list].count(line) == 1
+        assert line not in [c.args[0] for c in logger.info.call_args_list]
 
     @pytest.mark.asyncio
     async def test_execute_in_transaction(self, mock_graph_provider) -> None:
@@ -1791,6 +1858,52 @@ class TestTransactionRollsBackOnCancellation:
             await task
 
         mock_graph_provider.rollback_transaction.assert_awaited_once()
+
+
+class TestAUniqueConstraintHitIsNoError:
+    """The transaction rolls back as ever, and whoever opened it decides what the hit means."""
+
+    @staticmethod
+    def _store() -> tuple[GraphDataStore, MagicMock, MagicMock]:
+        provider = MagicMock()
+        provider.begin_transaction = AsyncMock(return_value="txn-1")
+        provider.commit_transaction = AsyncMock()
+        provider.rollback_transaction = AsyncMock()
+        provider.is_write_conflict = MagicMock(return_value=False)
+        provider.is_transient_error = MagicMock(return_value=False)
+        logger = MagicMock()
+        return GraphDataStore(logger, provider), provider, logger
+
+    @pytest.mark.asyncio
+    async def test_it_rolls_back_and_logs_no_error(self) -> None:
+        store, provider, logger = self._store()
+
+        async def taken(tx_store) -> None:
+            raise UniqueConstraintViolation("already exists with label `AgentInstances`: 'taken-handle'")
+
+        with pytest.raises(UniqueConstraintViolation):
+            await store.execute_in_transaction(taken)
+
+        provider.rollback_transaction.assert_awaited_once()
+        provider.commit_transaction.assert_not_awaited()
+        logger.error.assert_not_called()
+        assert not [c for c in logger.log.call_args_list if c.args[0] >= logging.ERROR]
+        assert "taken-handle" not in str(logger.mock_calls)
+
+    @pytest.mark.asyncio
+    async def test_any_other_failure_is_still_an_error(self) -> None:
+        store, provider, logger = self._store()
+
+        async def broken(tx_store) -> None:
+            raise RuntimeError("connection reset")
+
+        with pytest.raises(RuntimeError):
+            await store.execute_in_transaction(broken)
+
+        provider.rollback_transaction.assert_awaited_once()
+        (call,) = logger.log.call_args_list
+        assert call.args[0] == logging.ERROR
+        assert_not_logged_mock(logger, "connection reset")  # the kind, never the text
 
 
 class TestExecuteInTransactionRetriesTransientFailures:

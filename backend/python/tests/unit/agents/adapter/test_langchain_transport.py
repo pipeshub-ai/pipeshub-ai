@@ -12,7 +12,7 @@ import pytest
 from langchain_core.messages import AIMessage, AIMessageChunk
 
 from app.agent_loop_lib.core.context import CancellationToken
-from app.agent_loop_lib.core.exceptions import TransportError
+from app.agent_loop_lib.core.exceptions import TOOLS_UNSUPPORTED_CODE, TransportError
 from app.agent_loop_lib.core.messages import (
     ImagePart,
     ImageSource,
@@ -30,6 +30,7 @@ from app.agents.agent_loop.langchain_transport import (
     _supports_multipart_tool_result,
 )
 from app.utils.llm_api_mode_store import REASONING_MANDATORY_FALLBACK_EFFORT, LLMApiMode
+from tests.support.provider_errors import openai_error
 from tests.unit.agents.adapter.support.provider_stall import (
     ProviderStall,
     pending_since,
@@ -224,6 +225,14 @@ class TestComplete:
         assert exc_info.value.retryable is True
         assert exc_info.value.status_code == 529
 
+    async def test_a_used_up_balance_is_not_retryable_though_it_answers_429(self) -> None:
+        exc = openai_error(429, {"message": "out of credit", "type": "insufficient_quota", "code": "insufficient_quota"})
+        transport = LangChainTransport(_FakeModel(raise_on_invoke=exc))
+        with pytest.raises(TransportError) as exc_info:
+            await transport.complete([UserMessage(content="hi")])
+        assert exc_info.value.status_code == 429
+        assert exc_info.value.retryable is False
+
     async def test_400_status_code_is_not_retryable(self) -> None:
         exc = RuntimeError("bad request")
         exc.status_code = 400
@@ -338,6 +347,44 @@ class TestBindToolsRaisesOnFailure:
             await transport.complete([UserMessage(content="hi")], tools=[schema])
         assert exc_info.value.retryable is False
         assert "this provider can't bind tools" in str(exc_info.value)
+        # Callers that fall back to a tool-free path read the code: the run's error carries no provider text.
+        assert exc_info.value.code == TOOLS_UNSUPPORTED_CODE
+
+    async def test_a_run_whose_model_cannot_bind_tools_ends_with_the_code(self) -> None:
+        from app.agent_loop_lib.agent import Agent
+        from app.agent_loop_lib.agent.loops import ReActLoop
+        from app.agent_loop_lib.agent.spec import AgentSpec, ModelSpec
+        from app.agent_loop_lib.core.types import Goal
+        from app.agent_loop_lib.runtime.runtime import AgentRuntime
+        from app.agent_loop_lib.tools.base import Tool, ToolOutput
+        from app.agent_loop_lib.tools.registry import ToolRegistry
+        from app.agent_loop_lib.transport.registry import TransportRegistry
+
+        class _NoBindModel(_FakeModel):
+            def bind_tools(self, tools: list[Any]) -> "_NoBindModel":
+                raise RuntimeError("this provider can't bind tools")
+
+        class _Probe(Tool):
+            name = property(lambda self: "probe")
+            short_description = property(lambda self: "probe")
+            description = property(lambda self: "probe")
+            path = property(lambda self: "/toolsets/test/probe")
+            parameters = property(lambda self: [])
+
+            async def execute(self, **kwargs: object) -> ToolOutput:
+                return ToolOutput(success=True, data="ran")
+
+        transports = TransportRegistry()
+        transports.register("lc", lambda: LangChainTransport(_NoBindModel(AIMessage(content="x"))))
+        registry = ToolRegistry()
+        registry.register_tool(_Probe())
+        spec = AgentSpec(name="a", system_prompt="s", tool_names=["probe"], model=ModelSpec(provider="lc", model="m"),
+                         loop=ReActLoop(), max_turns=2)
+
+        result = await Agent(spec, AgentRuntime(transport_registry=transports, tool_registry=registry)).run(Goal(description="q"))
+
+        assert (result.success, result.end_event, result.error_code) == (False, "llm_call_failed", TOOLS_UNSUPPORTED_CODE)
+        assert "can't bind tools" not in (result.error or "")
 
 
 class TestCompleteStructured:
@@ -436,6 +483,43 @@ class TestCompleteStructured:
         )
         assert result.usage.input_tokens == 12
         assert result.usage.output_tokens == 4
+
+
+@pytest.mark.parametrize(
+    ("metadata", "expected"),
+    [
+        ({"finish_reason": "MAX_TOKENS"}, StopReason.MAX_TOKENS),
+        ({"finish_reason": "Length"}, StopReason.MAX_TOKENS),
+        ({"done_reason": "length"}, StopReason.MAX_TOKENS),
+        ({"stopReason": "max_tokens"}, StopReason.MAX_TOKENS),
+        ({"stopReason": "end_turn"}, StopReason.END_TURN),
+    ],
+    ids=["gemini", "mixed-case-length", "ollama", "bedrock-max-tokens", "bedrock-end-turn"],
+)
+class TestProviderStopReasons:
+    async def test_complete(self, metadata: dict[str, str], expected: StopReason) -> None:
+        message = AIMessage(content="answer", response_metadata=metadata)
+        transport = LangChainTransport(_FakeModel(message))
+
+        response = await transport.complete([UserMessage(content="hi")])
+
+        assert response.stop_reason == expected
+        assert response.message.truncated is (expected == StopReason.MAX_TOKENS)
+
+    async def test_stream(self, metadata: dict[str, str], expected: StopReason) -> None:
+        chunks = [
+            AIMessageChunk(content="answer"),
+            AIMessageChunk(content="", response_metadata=metadata),
+        ]
+        transport = LangChainTransport(_FakeModel(stream_chunks=chunks))
+
+        events = [event async for event in transport.stream([UserMessage(content="hi")])]
+
+        final = events[-1]
+        assert isinstance(final, StreamCompleteEvent)
+        assert final.response.message.text == "answer"
+        assert final.response.stop_reason == expected
+        assert final.response.message.truncated is (expected == StopReason.MAX_TOKENS)
 
 
 class TestStream:
@@ -1528,7 +1612,8 @@ class TestToolImageRelocationRespectsTheCap:
 
         assert isinstance(retry[-1], HumanMessage)
         assert retry[-1].content[0]["type"] == "text"
-        assert RELOCATED_IMAGES_NOTE in retry[-1].content[0]["text"]
+        # The note names the calls the images came from: "Images returned by the tool results above (ids):".
+        assert RELOCATED_IMAGES_NOTE[:-1] in retry[-1].content[0]["text"]
         assert all(isinstance(m.content, str) for m in retry if isinstance(m, LCToolMessage))
 
     def test_no_retry_when_the_cap_already_removed_every_tool_image(self) -> None:
@@ -2121,3 +2206,114 @@ class TestProviderErrorLogsAreRedacted:
         assert "provider conflict" in caplog.text
         assert _KEY_SENTINEL not in caplog.text
         assert _BEARER_SENTINEL not in caplog.text
+
+
+class _FailsThenStreamsModel(_FakeModel):
+    """Fails its first ``failures`` streams before yielding anything, then streams ``text``."""
+
+    def __init__(self, exc: Exception, *, failures: int, text: str = "answer") -> None:
+        super().__init__()
+        self._exc = exc
+        self._failures = failures
+        self._text = text
+        self.stream_attempts = 0
+
+    async def astream(self, messages: list, config: object = None) -> "AsyncIterator[AIMessageChunk]":
+        self.stream_attempts += 1
+        if self.stream_attempts <= self._failures:
+            yield AIMessageChunk(content="")  # a role-only opening chunk: the caller sees nothing
+            raise self._exc
+        yield AIMessageChunk(content=self._text)
+
+
+def _provider_stream_error(text: str) -> Exception:
+    """What the provider's SDK raises when its stream breaks with an error it gives no status or type for."""
+    import httpx
+    import openai
+
+    return openai.APIError(text, httpx.Request("POST", "https://model.invalid/v1/chat/completions"), body=None)
+
+
+class TestAStreamThatBreaksBeforeAnyTextIsSentOnceMore:
+    """A chat model's stream that fails before any text, for no reason the answer could name, is sent once more; a
+    second failure, or one after text, is answered "the model is busy" (``model_busy``) instead of a generic failure."""
+
+    async def test_one_failure_before_any_text_is_resent_and_the_answer_streams(self) -> None:
+        model = _FailsThenStreamsModel(_provider_stream_error("stream ended without a response"), failures=1)
+        events = [e async for e in LangChainTransport(model).stream([UserMessage(content="hi")])]
+        assert model.stream_attempts == 2
+        assert [e.delta for e in events if isinstance(e, TextDeltaEvent)] == ["answer"]
+        assert events[-1].response.message.text == "answer"
+
+    async def test_a_second_failure_is_answered_model_busy_and_not_resent_again(self) -> None:
+        model = _FailsThenStreamsModel(_provider_stream_error("stream ended without a response"), failures=5)
+        with pytest.raises(TransportError) as raised:
+            async for _ in LangChainTransport(model).stream([UserMessage(content="hi")]):
+                pass
+        assert model.stream_attempts == 2
+        assert raised.value.code == "model_busy" and raised.value.retryable is False
+
+    async def test_a_failure_after_text_is_not_resent_and_is_answered_model_busy(self) -> None:
+        model = _FailsMidStreamModel(_provider_stream_error("stream ended early"), emit_before_failing=1)
+        with pytest.raises(TransportError) as raised:
+            async for _ in LangChainTransport(model).stream([UserMessage(content="hi")]):
+                pass
+        assert model.stream_attempts == 1
+        assert raised.value.code == "model_busy" and raised.value.partial_output is True
+
+    async def test_a_known_transient_drop_is_left_to_the_retry_wrapper(self) -> None:
+        import httpx
+
+        model = _FailsThenStreamsModel(httpx.RemoteProtocolError("incomplete chunked read"), failures=1)
+        with pytest.raises(TransportError) as raised:
+            async for _ in LangChainTransport(model).stream([UserMessage(content="hi")]):
+                pass
+        assert model.stream_attempts == 1 and raised.value.retryable is True
+
+    async def test_a_request_error_is_neither_resent_nor_called_busy(self) -> None:
+        exc = RuntimeError("Error code: 400 - invalid_request_error")
+        exc.status_code = 400
+        model = _FailsThenStreamsModel(exc, failures=1)
+        with pytest.raises(TransportError) as raised:
+            async for _ in LangChainTransport(model).stream([UserMessage(content="hi")]):
+                pass
+        assert model.stream_attempts == 1 and raised.value.code != "model_busy"
+
+    async def test_a_gateway_timeout_is_sent_once_more_then_answered_model_busy(self) -> None:
+        """A 524 is not left to the retry wrapper's schedule: one resend here, then "the model is busy"."""
+        exc = RuntimeError("Error code: 524")
+        exc.status_code = 524
+        model = _FailsThenStreamsModel(exc, failures=5)
+        with pytest.raises(TransportError) as raised:
+            async for _ in LangChainTransport(model).stream([UserMessage(content="hi")]):
+                pass
+        assert model.stream_attempts == 2
+        assert raised.value.retryable is False and raised.value.status_code == 524
+        assert raised.value.code == "model_busy"
+
+    async def test_busy_local_slots_are_not_sent_again(self) -> None:
+        """The local wire already waited for a slot: a resend would only queue again."""
+        from app.ai_mode.local_wire import ModelSlotsBusy
+
+        model = _FailsThenStreamsModel(ModelSlotsBusy("no model slot freed in time"), failures=1)
+        with pytest.raises(TransportError) as raised:
+            async for _ in LangChainTransport(model).stream([UserMessage(content="hi")]):
+                pass
+        assert model.stream_attempts == 1 and raised.value.code == "model_busy"
+
+    @pytest.mark.parametrize(
+        "exc",
+        [TypeError("unsupported operand"), ValueError("could not parse the tool call"), RuntimeError("stream ended")],
+    )
+    async def test_our_own_errors_are_neither_resent_nor_called_busy(self, exc: Exception) -> None:
+        model = _FailsThenStreamsModel(exc, failures=1)
+        with pytest.raises(TransportError) as raised:
+            async for _ in LangChainTransport(model).stream([UserMessage(content="hi")]):
+                pass
+        assert model.stream_attempts == 1 and raised.value.code is None
+
+    def test_the_busy_answer_tells_the_user_to_try_again(self) -> None:
+        from app.agents.agent_loop.error_classification import model_failure_answer
+
+        code, text = model_failure_answer(error_code="model_busy", cut_off_text="", cpu=False)
+        assert code == "model_busy" and "busy" in text and "Try again" in text

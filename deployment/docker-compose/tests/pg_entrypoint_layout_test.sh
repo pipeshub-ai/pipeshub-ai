@@ -43,4 +43,57 @@ for bad in 'a@b' 'a:b' 'a/b' 'a?b' 'a#b' 'a%b' 'a!b' 'a=b'; do
   EXTRA_ENV="PG_JOBS_PASSWORD=$bad" run "password '$bad' refused" 78 ROOT/data
 done
 EXTRA_ENV='PG_NODE_PASSWORD=Ab1._~-' run "the allowed punctuation starts" 0 ROOT/data
+# WAL archiving follows docker-compose.postgres-backup.yml (PGBACKREST_STANZA), and is off without it
+archive="-c archive_mode=on -c archive_command=pgbackrest-archive-push.sh %p -c archive_timeout=60"
+run "starts without a stanza" 0 ROOT/data
+if [[ "$out" == *archive_* ]]; then echo "FAIL archiving is off without a stanza: $out"; fail=1; else echo "ok   archiving is off without a stanza"; fi
+EXTRA_ENV='PGBACKREST_STANZA=pipeshub' run "starts with a stanza" 0 ROOT/data
+if [[ "$out" == *"$archive"* ]]; then echo "ok   a stanza turns archiving on"; else echo "FAIL a stanza turns archiving on: $out"; fail=1; fi
+# effective_cache_size: 3/4 of the container's memory limit (cgroup v2, then v1), PG_EFFECTIVE_CACHE_SIZE overrides, no limit keeps
+# PostgreSQL's default
+mkdir -p "$work/cg2" "$work/cg1/memory" "$work/cgmax" "$work/cg1none/memory" "$work/cgnone"
+echo 4294967296 > "$work/cg2/memory.max"; echo 17179869184 > "$work/cg1/memory/memory.limit_in_bytes"; echo max > "$work/cgmax/memory.max"
+echo 9223372036854771712 > "$work/cg1none/memory/memory.limit_in_bytes"
+for c in "cg2|effective_cache_size=3145728kB" "cg1|effective_cache_size=12582912kB" "cgmax|" "cg1none|" "cgnone|"; do
+  EXTRA_ENV="PG_CGROUP_DIR=$work/${c%%|*} PG_PROC_CGROUP=/nonexistent" run "starts with cgroup ${c%%|*}" 0 ROOT/data
+  got="$(grep -o 'effective_cache_size=[^ ]*' <<<"$out" || true)"
+  if [ "$got" = "${c#*|}" ]; then echo "ok   cgroup ${c%%|*} gives '${c#*|}'"; else echo "FAIL cgroup ${c%%|*}: got '$got', wanted '${c#*|}'"; fail=1; fi
+done
+# The host's cgroup namespace: the mount root is the host's (no limit), and /proc/self/cgroup names the container's group
+mkdir -p "$work/hv2/docker/c1" "$work/hv1/memory/docker/c1"
+echo max > "$work/hv2/memory.max"; echo 2147483648 > "$work/hv2/docker/c1/memory.max"
+echo 9223372036854771712 > "$work/hv1/memory/memory.limit_in_bytes"; echo 8589934592 > "$work/hv1/memory/docker/c1/memory.limit_in_bytes"
+echo '0::/docker/c1' > "$work/proc-v2"; printf '12:cpu,cpuacct:/docker/c1\n4:memory:/docker/c1\n' > "$work/proc-v1"
+echo '0::/' > "$work/proc-root"; echo '0::/gone' > "$work/proc-gone"
+for c in "hv2|proc-v2|effective_cache_size=1572864kB" "hv1|proc-v1|effective_cache_size=6291456kB" "cg2|proc-root|effective_cache_size=3145728kB" \
+         "cg2|proc-gone|effective_cache_size=3145728kB" "hv2|proc-gone|"; do
+  IFS='|' read -r d p want <<<"$c"
+  EXTRA_ENV="PG_CGROUP_DIR=$work/$d PG_PROC_CGROUP=$work/$p" run "starts with cgroup $d, $p" 0 ROOT/data
+  got="$(grep -o 'effective_cache_size=[^ ]*' <<<"$out" || true)"
+  if [ "$got" = "$want" ]; then echo "ok   cgroup $d, $p gives '$want'"; else echo "FAIL cgroup $d, $p: got '$got', wanted '$want'"; fail=1; fi
+done
+EXTRA_ENV="PG_CGROUP_DIR=$work/cg2 PG_EFFECTIVE_CACHE_SIZE=12GB" run "starts with PG_EFFECTIVE_CACHE_SIZE" 0 ROOT/data
+if [[ "$(grep -o "effective_cache_size=[^ ]*" <<<"$out")" == effective_cache_size=12GB ]]; then echo "ok   PG_EFFECTIVE_CACHE_SIZE overrides the limit"; else echo "FAIL PG_EFFECTIVE_CACHE_SIZE overrides the limit: $out"; fail=1; fi
+# Role setup writes, so after a point-in-time restore it waits for the end of recovery (the server answers on TCP while it replays WAL,
+# read-only), and only so long. Stand-ins: the server answers at once, is in recovery for its first three queries, the role script logs.
+printf '#!/bin/sh\nexit 0\n' > "$work/bin/pg_isready"
+# run as root, the entrypoint goes through gosu postgres
+printf '#!/bin/sh\nshift\nexec "$@"\n' > "$work/bin/gosu"
+# shellcheck disable=SC2016 # the stand-ins expand at their own run
+printf '#!/bin/sh\nn=$(($(cat "%s/q" 2>/dev/null || echo 0) + 1)); echo $n > "%s/q"; [ "$n" -le "${RECOVERY_QUERIES:-3}" ] && echo t || echo f\n' \
+  "$work" "$work" > "$work/bin/psql"
+# shellcheck disable=SC2016
+printf '#!/bin/sh\necho "ROLES after $(cat "%s/q") queries"\n' "$work" > "$work/roles.sh"
+chmod +x "$work/bin/pg_isready" "$work/bin/gosu" "$work/bin/psql" "$work/roles.sh"
+roles_run() { rm -f "$work/q"; rm -rf "$work/vol"; mkdir -p "$work/vol/data"
+  # the role setup runs in the background with this output: $(...) returns once it is done
+  # shellcheck disable=SC2086 # $pw and EXTRA_ENV are NAME=value words
+  out="$(env $pw ${EXTRA_ENV:-} PATH="$work/bin:$PATH" PG_ROLES_SCRIPT="$work/roles.sh" PG_AUTH_DIR="$work/auth" PG_VOLUME_ROOT="$work/vol" \
+         PGDATA="$work/vol/data" timeout 60 sh postgres/pg-entrypoint.sh postgres 2>&1)"; }
+roles_run
+if [[ "$out" == *"ROLES after 4 queries"* && "$out" == *"role setup waits until it ends"* && "$out" != *"trying role setup anyway"* ]]; then
+  echo "ok   role setup waits for the end of recovery"; else echo "FAIL role setup waits for the end of recovery: $out"; fail=1; fi
+EXTRA_ENV="RECOVERY_QUERIES=1000 PG_ROLES_RECOVERY_WAIT_SECS=2" roles_run
+if [[ "$out" == *"still in recovery after 2s"* && "$out" == *"ROLES after"* ]]; then
+  echo "ok   and only for PG_ROLES_RECOVERY_WAIT_SECS"; else echo "FAIL and only for PG_ROLES_RECOVERY_WAIT_SECS: $out"; fail=1; fi
 exit $fail

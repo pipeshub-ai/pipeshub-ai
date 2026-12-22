@@ -13,11 +13,13 @@ import pytest
 
 from app.modules.retrieval.record_cut import MAX_FUSION_DEPTH, RecordCut
 from app.modules.retrieval.retrieval_service import _OVERFETCH_ABSOLUTE_CAP
+from app.services.vector_db.fusion import MAX_TIE_READ, TIE_MARGIN
 from app.services.vector_db.models import HybridSearchRequest, SparseVector
 from app.services.vector_db.opensearch.utils import OpenSearchUtils
-from app.services.vector_db.qdrant.utils import TIE_MARGIN, QdrantUtils
+from app.services.vector_db.qdrant.utils import QdrantUtils
 from app.services.vector_db.redis import redis_vector
 from app.services.vector_db.redis.config import RedisVectorConfig
+from tests.unit.services.vector_db.redis_mocks import holding
 
 # OpenSearch's default index.max_result_window and its k-NN `k` ceiling.
 _OPENSEARCH_MAX_WINDOW = 10_000
@@ -41,24 +43,24 @@ def test_the_deepest_request_is_the_cap() -> None:
 
 
 def test_qdrant_legs() -> None:
-    query = QdrantUtils.search_request_to_qdrant(
+    legs = QdrantUtils.search_request_to_qdrant(
         _request(sparse_query=SparseVector(indices=[1], values=[1.0]))
     )
 
-    assert query.limit == 300 + TIE_MARGIN
-    assert [leg.limit for leg in query.prefetch] == [600, 600]
+    assert [leg.limit for leg in legs] == [600 + TIE_MARGIN, 600 + TIE_MARGIN]
 
 
-def test_qdrant_asks_only_for_the_named_payload_fields() -> None:
+def test_qdrant_legs_carry_no_payload_and_survive_grpc() -> None:
     from qdrant_client.conversions.conversion import RestToGrpc
 
-    query = QdrantUtils.search_request_to_qdrant(_request(with_payload=["page_content", "metadata"]))
+    # Payloads are read once for the fused points, with the named fields only
+    # (test_qdrant_search_params); the legs ask for none.
+    (leg,) = QdrantUtils.search_request_to_qdrant(_request(with_payload=["page_content", "metadata"]))
 
-    assert query.with_payload == ["page_content", "metadata"]
-    # The service talks gRPC: the list must survive into its include selector.
-    grpc = RestToGrpc.convert_query_request(query, "c")
-    assert list(grpc.with_payload.include.fields) == ["page_content", "metadata"]
-    assert QdrantUtils.search_request_to_qdrant(_request()).with_payload is True
+    assert leg.with_payload is False
+    # The service talks gRPC: the leg must convert.
+    grpc = RestToGrpc.convert_query_request(leg, "c")
+    assert grpc.with_payload.enable is False
 
 
 def test_opensearch_window_and_k() -> None:
@@ -69,12 +71,13 @@ def test_opensearch_window_and_k() -> None:
     assert knn["k"] == 600
     assert knn["k"] <= _OPENSEARCH_MAX_WINDOW
     assert body["size"] <= _OPENSEARCH_MAX_WINDOW
+    assert max(600 + TIE_MARGIN, MAX_TIE_READ) <= _OPENSEARCH_MAX_WINDOW        # each leg is read on its own, deeper on a tie at its cut
 
 
 @pytest.mark.asyncio
 async def test_redis_window_and_limit() -> None:
     service = redis_vector.RedisVectorService(RedisVectorConfig(host="localhost", port=6379))
-    client = AsyncMock()
+    client = holding(AsyncMock())
     client.execute_command = AsyncMock(return_value=[0])
     pipeline = MagicMock()
     pipeline.execute = AsyncMock(return_value=[])
@@ -83,9 +86,10 @@ async def test_redis_window_and_limit() -> None:
 
     await service.query_nearest_points("records", [_request(text_query="quarterly revenue")])
 
-    args = list(client.execute_command.await_args.args)
-    window = int(args[args.index("K") + 1])
-    limit = int(args[args.index("LIMIT") + 2])
-    assert (window, limit) == (600, 300)
-    assert int(args[args.index("WINDOW") + 1]) == window
-    assert window <= redis_vector._MAX_SEARCH_RESULTS
+    legs = [list(c.args) for c in client.execute_command.await_args_list if c.args[0] == "FT.SEARCH"]
+    assert len(legs) == 2                                                   # lexical and KNN, fused in the service
+    for args in legs:
+        assert int(args[args.index("LIMIT") + 2]) == 600 + TIE_MARGIN
+    knn = next(args for args in legs if "PARAMS" in args)
+    assert int(knn[knn.index("k") + 1]) == 600 + TIE_MARGIN
+    assert max(600 + TIE_MARGIN, MAX_TIE_READ) <= redis_vector._MAX_SEARCH_RESULTS     # deeper reads on a tie stop at MAX_TIE_READ

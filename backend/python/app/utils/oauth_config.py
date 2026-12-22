@@ -6,9 +6,28 @@ from dataclasses import dataclass
 from typing import Any, Dict, Optional  # noqa: UP035 - keep aliases for legacy callers
 from urllib.parse import quote, urlparse
 
-from app.config.configuration_service import ConfigurationService
-from app.connectors.core.base.token_service.oauth_service import OAuthConfig
+from yarl import URL
+
+from app.config.configuration_service import (
+    NO_CHANGE,
+    ConfigurationService,
+    update_config_changed,
+)
+from app.connectors.core.base.token_service.oauth_service import (
+    OAuthConfig,
+    OAuthStoreUnavailableError,
+)
 from app.connectors.core.constants import AuthFieldKeys
+from app.connectors.sources.web.address_guard import is_allowed_host
+from app.utils.encryption.encryption_service import SecretUnavailable
+from app.utils.url_fetcher import (
+    PRIVATE_ADDRESS_SWITCH_ENV,
+    FetchError,
+    check_http_url_without_resolving,
+    is_never_allowed_address,
+    literal_ip,
+    private_addresses_blocked,
+)
 
 logger = logging.getLogger(__name__)
 
@@ -73,12 +92,15 @@ def extract_oauth_error_message(exc: Exception) -> str:
     fixed allow-list of known messages. Callers hand ``exc`` to the request
     line without its text (``mark_request_failure(..., include_error_text=False)``).
 
-    The function tries, in order:
+    An ``OAuthStoreUnavailableError`` (our own store failed, not the provider) answers a retry message. Otherwise
+    the function tries, in order:
       1. Parse the embedded JSON response from the exception message
       2. Map the ``error`` code to a known user-friendly string
       3. Use the HTTP status code for a generic message
       4. Fall back to a safe generic message
     """
+    if isinstance(exc, OAuthStoreUnavailableError):
+        return "PipesHub couldn't record this sign-in because its own storage didn't respond. Please try again."
     msg = str(exc)
 
     # --- 1. Try to extract the JSON body from the exception string --------
@@ -129,6 +151,9 @@ def extract_oauth_error_message(exc: Exception) -> str:
     # --- 5. Check for common ValueError messages from handle_callback -----
     if "Invalid or expired state" in msg:
         return "The authentication session has expired. Please close this window and try again."
+    if "already submitted" in msg:
+        return ("This sign-in was already submitted. Close this window and check the connector; "
+                "if it isn't connected, start a new sign-in.")
     if "already been used" in msg:
         return "This authorization code has already been used. Please close this window and start a new authentication."
 
@@ -166,6 +191,11 @@ def _override_oauth_host_with_instance(url: str, instance_url: str) -> str:
 
 SALESFORCE_PRODUCTION_LOGIN_HOST = "login.salesforce.com"
 _SALESFORCE_DOMAIN = "salesforce.com"
+# Salesforce token responses carry no expires_in: each org sets its own session timeout, two hours
+# unless changed. An hour keeps the scheduled refresh (ten minutes before expiry) inside the default
+# and the one-hour setting; an org with a shorter timeout still refreshes when a call is rejected.
+SALESFORCE_DEFAULT_TOKEN_LIFETIME_S = 3600
+_SALESFORCE_TOKEN_DOMAINS = (_SALESFORCE_DOMAIN, "salesforce.mil")
 _DNS_LABEL = re.compile(r"^[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?$")
 _HTTPS_DEFAULT_PORT = 443
 SALESFORCE_LOGIN_URL_ERROR = (
@@ -181,20 +211,35 @@ def normalize_salesforce_login_url(value: object) -> str:
     The token request carries the client secret and runs on the server, so only hosts
     Salesforce owns are accepted. Raises ValueError for anything else.
     """
+    host = _salesforce_https_host(value, SALESFORCE_LOGIN_URL_ERROR, (_SALESFORCE_DOMAIN,))
+    return f"https://{host}" if host else ""
+
+
+# Salesforce-owned hosts an org's API can live on: My Domain and sandboxes on salesforce.com,
+# Lightning and Experience hosts on force.com, Government Cloud Plus on salesforce.mil.
+_SALESFORCE_INSTANCE_DOMAINS = ("salesforce.com", "force.com", "salesforce.mil")
+SALESFORCE_INSTANCE_URL_ERROR = (
+    "The Salesforce Instance URL must be your org's https My Domain address with nothing after "
+    "the host, such as https://yourcompany.my.salesforce.com."
+)
+
+
+def _salesforce_https_host(value: object, error: str, domains: tuple[str, ...]) -> str:
+    """Return the lowercase host of an ``https://<host>`` URL on one of ``domains``, or "" when blank."""
     if value is None:
         return ""
     if not isinstance(value, str):
-        raise ValueError(SALESFORCE_LOGIN_URL_ERROR)
+        raise ValueError(error)
     raw = value.strip()
     if not raw:
         return ""
     if any(ch.isspace() or ch == "\\" or ord(ch) < 0x20 for ch in raw):
-        raise ValueError(SALESFORCE_LOGIN_URL_ERROR)
+        raise ValueError(error)
     try:
         parsed = urlparse(raw)
         port = parsed.port
     except ValueError:
-        raise ValueError(SALESFORCE_LOGIN_URL_ERROR) from None
+        raise ValueError(error) from None
     host = (parsed.hostname or "").lower()
     if (
         parsed.scheme.lower() != "https"
@@ -206,11 +251,21 @@ def normalize_salesforce_login_url(value: object) -> str:
         or parsed.query
         or parsed.fragment
         or parsed.netloc.lower() not in (host, f"{host}:{_HTTPS_DEFAULT_PORT}")
-        or not host.endswith(f".{_SALESFORCE_DOMAIN}")
+        or not any(host.endswith(f".{domain}") for domain in domains)
         or not all(_DNS_LABEL.match(label) for label in host.split("."))
     ):
-        raise ValueError(SALESFORCE_LOGIN_URL_ERROR)
-    return f"https://{host}"
+        raise ValueError(error)
+    return host
+
+
+def normalize_salesforce_instance_url(value: object) -> str:
+    """Return ``https://<host>`` for a Salesforce Instance URL, or "" when it is blank.
+
+    API calls go to this host, so it must be a Salesforce host (https, no path, user
+    info or port). Raises ValueError for anything else.
+    """
+    host = _salesforce_https_host(value, SALESFORCE_INSTANCE_URL_ERROR, _SALESFORCE_INSTANCE_DOMAINS)
+    return f"https://{host}" if host else ""
 
 
 def _is_salesforce_production_login(url: str) -> bool:
@@ -252,8 +307,12 @@ def apply_tenant_to_microsoft_oauth_url(url: str, tenant_id: str | None) -> str:
     return _MICROSOFT_TENANT_SEGMENT.sub(lambda m: f"{m.group(1)}{segment}{m.group(2)}", url, count=1)
 
 
+# The Salesforce connector's own field name for the org's API host (``connector.py``).
+SALESFORCE_INSTANCE_URL_FIELD = "instance_url"
+
+
 def check_salesforce_login_url_setting(connector_type: str, settings: dict[str, Any] | None) -> None:
-    """Raise ValueError when a Salesforce OAuth app's Login URL is not a Salesforce host.
+    """Raise ValueError when a Salesforce OAuth app's Login or Instance URL is not a Salesforce host.
 
     Other connector and toolset types are left alone. Called on save, so an admin
     hears about a bad value at once instead of at sign-in.
@@ -261,6 +320,7 @@ def check_salesforce_login_url_setting(connector_type: str, settings: dict[str, 
     if (connector_type or "").replace(" ", "").lower() != "salesforce":
         return
     normalize_salesforce_login_url((settings or {}).get(AuthFieldKeys.LOGIN_URL))
+    normalize_salesforce_instance_url((settings or {}).get(SALESFORCE_INSTANCE_URL_FIELD))
 
 
 @dataclass(frozen=True)
@@ -290,16 +350,266 @@ def register_oauth_url_rule(connector_type: str, rule: OAuthUrlRule) -> None:
     _OAUTH_URL_RULES[connector_type.replace(" ", "").lower()] = rule
 
 
+# Where an OAuth app's requests go. Every request carries the client secret.
+OAUTH_DESTINATION_KEYS = ("tokenUrl", "authorizeUrl", "instanceUrl")
+_OAUTH_SECRET_KEYS = ("clientSecret", "client_secret", "clientsecret")
+CREDENTIAL_REENTRY_MESSAGE = "Enter the credentials again to use this new endpoint."
+
+# Setting names (any case) that choose which server a saved secret is sent to.
+# A URL-typed field also counts; see ``is_destination_field``.
+DESTINATION_FIELD_NAMES = frozenset({
+    "host", "hostname", "port", "domain", "subdomain", "baseurl", "url", "endpoint",
+    "instanceurl", "instance_url", "tokenurl", "authorizeurl", "apiurl", "serverurl",
+    "server", "account", "accounturl", "siteurl", "workspaceurl", "region", "base_url",
+    "endpointurl", "consoleurl", "sharepointdomain", "accountidentifier", "loginurl",
+    # How the connection to that server is protected: weakening it exposes the secret.
+    "verifyssl", "verify_ssl", "usessl", "use_ssl", "sslca", "ssl_ca",
+})
+
+
+def is_destination_field(name: str, field_type: Any = "") -> bool:  # noqa: ANN401
+    return name.lower() in DESTINATION_FIELD_NAMES or str(field_type or "").upper() == "URL"
+
+
+def destination_changed(incoming: Any, existing: Any) -> bool:  # noqa: ANN401
+    """True when ``incoming`` names a different scheme, user, host, port, path or query than
+    ``existing``, by the same rule as the Node ``normalizeDestination``: scheme and host ignore
+    case, a default port and a trailing dot on the host name the same address, and the user
+    and query count (either can route a request elsewhere).
+    A value that cannot be read as an address counts as changed."""
+
+    def normalize(value: Any) -> str:  # noqa: ANN401
+        text = "" if value is None else str(value).strip()
+        parsed = urlparse(text)
+        if not (parsed.scheme and parsed.netloc):
+            # A bare host name has no scheme, and host names ignore case.
+            return text.rstrip(".").lower()
+        scheme = parsed.scheme.lower()
+        userinfo, _, _ = parsed.netloc.rpartition("@")
+        host = (parsed.hostname or "").rstrip(".")
+        if ":" in host:
+            # An IPv6 literal keeps its brackets, or a port could not be told from its last group.
+            host = f"[{host}]"
+        port = parsed.port  # raises ValueError for a port that is not a number
+        if port is not None and port != {"http": 80, "https": 443}.get(scheme):
+            host = f"{host}:{port}"
+        params = f";{parsed.params}" if parsed.params else ""
+        query = f"?{parsed.query}" if parsed.query else ""
+        return f"{scheme}://{userinfo}@{host}{parsed.path.rstrip('/')}{params}{query}"
+
+    try:
+        return normalize(incoming) != normalize(existing)
+    except ValueError:
+        return True
+
+
+def _filled(value: object) -> bool:
+    return isinstance(value, str) and bool(value.strip())
+
+
+def reuses_secret_for_new_destination(
+    incoming: dict[str, Any], saved: dict[str, Any], defaults: dict[str, Any] | None = None,
+) -> bool:
+    """True when ``saved`` has a client secret that ``incoming`` does not type again while
+    it changes any setting that picks where the app's requests go (see ``is_destination_field``).
+    Every spelling of the secret saved with a value must be typed again under that same spelling. ``incoming`` must not carry masked
+    placeholders. A blank saved address is compared with the provider's ``defaults``."""
+    kept = [k for k in _OAUTH_SECRET_KEYS if _filled(saved.get(k))]
+    if not kept or all(_filled(incoming.get(k)) for k in kept):
+        return False
+    return any(
+        is_destination_field(key) and address_moved(value, saved.get(key), (defaults or {}).get(key))
+        for key, value in incoming.items()
+    )
+
+
+def address_moved(value: Any, stored: Any, default: Any = None) -> bool:  # noqa: ANN401
+    """True when ``value`` is not the address that is in force: the stored one, or the
+    field's own default when none is stored. A blank address, sent or stored, means the default."""
+    blank = (None, "")
+    return destination_changed(default if value in blank else value, default if stored in blank else stored)
+
+
+def schema_field_defaults(fields: list[Any]) -> dict[str, Any]:
+    """Default value of each declared field that has one."""
+    return {
+        f["name"]: f.get("defaultValue", f.get("default_value"))
+        for f in fields
+        if isinstance(f, dict) and f.get("name") and f.get("defaultValue", f.get("default_value")) not in (None, "")
+    }
+
+
+# ---------------------------------------------------------------------------
+# OAuth-app destination-URL validation
+# ---------------------------------------------------------------------------
+
+# The URL fields an OAuth app's code exchange and refresh send the client secret to.
+# A value saved here decides where that secret travels, so each is validated on save.
+_OAUTH_DESTINATION_URL_KEYS = ("tokenUrl", "authorizeUrl", "instanceUrl")
+
+# Hosts Salesforce owns: login and My Domain on salesforce.com, Lightning and Experience
+# sites on force.com, Government Cloud Plus on salesforce.mil.
+_SALESFORCE_OAUTH_DESTINATION_DOMAINS = ("salesforce.com", "force.com", "salesforce.mil")
+
+
+def _oauth_destination_error(key: str) -> str:
+    if private_addresses_blocked():
+        where = f"a public address ({PRIVATE_ADDRESS_SWITCH_ENV} is on)"
+    else:
+        where = "not this server (localhost or loopback), a link-local or a cloud metadata address"
+    return (
+        f"The OAuth app's {key} must be an https URL with no user name or password in it, "
+        f"on a host this server may reach: {where}."
+    )
+
+
+def _refuse_unreachable_destination(key: str, host: str) -> None:
+    """Refuse a destination host that the token request would be refused anyway, so the
+    admin hears it on save instead of at sign-in.
+
+    The rule is the deployment's rule for hosts an admin types, the one ``OAuthProvider``'s
+    session holds every request to against the address it connects to: this server
+    (loopback, ``localhost``), link-local, cloud metadata, multicast, reserved and unspecified
+    addresses never; private ones only while PIPESHUB_BLOCK_PRIVATE_ADDRESSES is on, so a
+    self-hosted Jira, Confluence or GitLab on the deployment's own network still works. An
+    address is read the way the socket layer reads it, legacy spellings (``2130706433``,
+    ``127.1``) and a trailing dot included. A host listed in WEB_CONNECTOR_ALLOWED_HOSTS is
+    held to link-local and metadata only, as at sign-in. Names are not looked up here: the
+    session checks what a name resolves to on every request, redirects included."""
+    name = host.removesuffix(".")
+    ip = literal_ip(name) if name else None
+    if is_allowed_host(name):
+        if ip is not None and is_never_allowed_address(ip):
+            raise ValueError(_oauth_destination_error(key))
+        return
+    allow_private = not private_addresses_blocked()
+    target = name if ip is None else (f"[{ip}]" if ip.version == 6 else str(ip))
+    try:
+        check_http_url_without_resolving(
+            f"https://{target}/", block_non_global=not allow_private, allow_private=allow_private
+        )
+    except FetchError:
+        raise ValueError(_oauth_destination_error(key)) from None
+
+
+def _salesforce_destination_error(key: str) -> str:
+    return (
+        f"The Salesforce OAuth app's {key} must be an https URL on a Salesforce host, such "
+        "as https://login.salesforce.com or https://yourcompany.my.salesforce.com."
+    )
+
+
+def _oauth_destination_https_host(key: str, value: object, error: Callable[[str], str]) -> str:
+    """Return the lowercase host of a non-blank https destination URL, or "" when blank.
+
+    A token or authorize endpoint carries a path (``/services/oauth2/token``), so a path or
+    query is allowed; only the scheme and host are constrained. Embedded credentials and a
+    missing host are rejected. The host is the one aiohttp dials: yarl folds it (IDNA with
+    NFKC) first, so ``169。254。169。254`` is read as 169.254.169.254. Raises
+    ValueError(``error(key)``)."""
+    if value is None:
+        return ""
+    if not isinstance(value, str):
+        raise ValueError(error(key))
+    raw = value.strip()
+    if not raw:
+        return ""
+    if any(ch.isspace() or ch == "\\" or ord(ch) < 0x20 for ch in raw):
+        raise ValueError(error(key))
+    try:
+        parsed = urlparse(raw)
+        port = parsed.port
+        host = (URL(raw).raw_host or "").lower()
+    except ValueError:
+        raise ValueError(error(key)) from None
+    if (
+        parsed.scheme.lower() != "https"
+        or parsed.username is not None
+        or parsed.password is not None
+        or port == 0
+        or not host
+    ):
+        raise ValueError(error(key))
+    return host
+
+
+def validate_oauth_destinations(connector_type: str, settings: dict[str, Any] | None) -> None:
+    """Refuse an OAuth app whose destination URLs could leak the client secret or reach inside.
+
+    ``tokenUrl``, ``authorizeUrl`` and ``instanceUrl`` each receive the client secret from the
+    server, so every value present must be an https URL with no credentials in it, on a host the
+    deployment lets this server reach (see ``_refuse_unreachable_destination``): never this
+    server, a link-local or a cloud metadata address such as 127.0.0.1, ::1 or 169.254.169.254
+    (SSRF), and a private one such as 10.0.0.5 only while private addresses are allowed. For
+    Salesforce the host must also be one Salesforce owns, the same rule its Login and Instance
+    URLs already follow. Runs for every connector type, those with no rule of their own
+    included, so a custom OAuth app cannot be aimed inside either. Raises ValueError with a
+    message an admin can act on; the caller turns it into a 400. A personal app is held to
+    public addresses on top of this by its caller."""
+    settings = settings or {}
+    for key in _OAUTH_DESTINATION_URL_KEYS:
+        host = _oauth_destination_https_host(key, settings.get(key), _oauth_destination_error)
+        if host:
+            _refuse_unreachable_destination(key, host)
+    _check_salesforce_destinations(connector_type, settings)
+
+
+def _check_salesforce_destinations(connector_type: str, settings: dict[str, Any]) -> None:
+    """For the Salesforce connector, refuse a destination URL that is not https on a host
+    Salesforce owns. Other connector types are left alone."""
+    if (connector_type or "").replace(" ", "").lower() != "salesforce":
+        return
+    for key in _OAUTH_DESTINATION_URL_KEYS:
+        host = _oauth_destination_https_host(key, settings.get(key), _salesforce_destination_error)
+        if host and (
+            not any(host.endswith(f".{domain}") for domain in _SALESFORCE_OAUTH_DESTINATION_DOMAINS)
+            or not all(_DNS_LABEL.match(label) for label in host.split("."))
+        ):
+            raise ValueError(_salesforce_destination_error(key))
+
+
+def kept_secret_follows_new_address(
+    sent: dict[str, Any],
+    stored: dict[str, Any] | None,
+    secret_fields: frozenset[str] | set[str],
+    fields: list[Any] | None = None,
+) -> bool:
+    """True when a save leaves a stored secret in place (``sent`` has no value for it) while
+    it moves a destination setting. ``sent`` must have had masked secrets removed; ``fields``
+    are the schema's field definitions (their URL types and defaults count)."""
+    stored = stored or {}
+    kept = any(_filled(stored.get(k)) and k not in sent for k in secret_fields)
+    if not kept:
+        return False
+    declared = [f for f in fields or [] if isinstance(f, dict) and f.get("name")]
+    named = {f["name"] for f in declared if is_destination_field(f["name"], f.get("fieldType"))}
+    defaults = schema_field_defaults(declared)
+    return any(
+        (key in named or is_destination_field(key)) and address_moved(value, stored.get(key), defaults.get(key))
+        for key, value in sent.items()
+    )
+
+
 def check_oauth_url_settings(connector_type: str, settings: dict[str, Any] | None) -> None:
     rule = _rule_for(connector_type)
     if rule:
         rule.check(settings or {})
+    validate_oauth_destinations(connector_type, settings)
 
 
 def pin_oauth_urls(connector_type: str, flow_config: dict[str, Any]) -> None:
     rule = _rule_for(connector_type)
     if rule:
         rule.pin(flow_config)
+    # Runs before every code exchange, refresh and revoke, so a destination saved before the
+    # save-time check (or by a path that skips it) cannot keep receiving the secret: Salesforce's
+    # must be on a Salesforce host, and every one must be https with no user name or password, the
+    # token URL and the instance URL whose scheme ``get_oauth_config`` copies onto it included.
+    # The address rule needs no repeat here: the token request's session enforces it on the
+    # address it connects to (and holds it, and every redirect, to https too).
+    _check_salesforce_destinations(connector_type, flow_config)
+    for key in _OAUTH_DESTINATION_URL_KEYS:
+        _oauth_destination_https_host(key, flow_config.get(key), _oauth_destination_error)
 
 
 def carry_oauth_url_settings(connector_type: str, source: dict[str, Any], flow_config: dict[str, Any]) -> None:
@@ -345,6 +655,8 @@ def get_oauth_config(auth_config: dict) -> OAuthConfig:
             scope=' '.join(auth_config.get('scopes', [])) if auth_config.get('scopes') else ''
         )
 
+    oauth_config.public_only = bool(auth_config.get("publicOnly"))
+
     if auth_config.get('tokenAccessType'):
         oauth_config.token_access_type = auth_config.get('tokenAccessType')
     if auth_config.get('additionalParams'):
@@ -373,6 +685,8 @@ def get_oauth_config(auth_config: dict) -> OAuthConfig:
                 oauth_config.additional_params["notion_version"] = "2025-09-03"
             if any(_is_host_or_subdomain(hostname, host) for host in _BASIC_AUTH_ONLY_TOKEN_HOSTS):
                 oauth_config.token_endpoint_auth_method = "client_secret_basic"
+            if any(_is_host_or_subdomain(hostname, host) for host in _SALESFORCE_TOKEN_DOMAINS):
+                oauth_config.default_expires_in = SALESFORCE_DEFAULT_TOKEN_LIFETIME_S
         except Exception:
             # If URL parsing fails, skip the provider-specific configuration
             pass
@@ -495,6 +809,8 @@ async def fetch_toolset_oauth_config_by_id(
             logger.warning("Requested toolset OAuth config was not found")
         return None
 
+    except SecretUnavailable:
+        raise
     except Exception:
         if logger:
             logger.error("Error fetching toolset OAuth config")
@@ -574,7 +890,106 @@ async def fetch_oauth_config_by_id(
             logger.warning("Requested OAuth config was not found")
         return None
 
+    except SecretUnavailable:
+        raise
     except Exception:
         if logger:
             logger.error("Error fetching OAuth config")
         return None
+
+
+# ============================================================================
+# Personal OAuth apps
+# ============================================================================
+
+# Set by the server on an OAuth app someone created for their own personal connector, and
+# never taken from a request. Only that person may list, link, change or sign in with the
+# app. An app without it belongs to the org.
+OAUTH_APP_OWNER_FIELD = "ownerUserId"
+
+OAUTH_APPS_PREFIX = "/services/oauth/"
+
+
+def oauth_app_owner(app: dict[str, Any] | None) -> str | None:
+    """The user a personal OAuth app belongs to, or None for an org app."""
+    owner = (app or {}).get(OAUTH_APP_OWNER_FIELD)
+    # Any other stored value still names an owner, so a damaged record stays private.
+    return None if owner in (None, "") else str(owner)
+
+
+def oauth_app_usable_by(app: dict[str, Any] | None, user_id: str | None) -> bool:
+    """Whether ``user_id`` may see and use ``app``: an org app, or their own personal app."""
+    owner = oauth_app_owner(app)
+    return owner is None or (bool(user_id) and owner == user_id)
+
+
+async def oauth_app_public_only(
+    auth_config: dict[str, Any] | None,
+    config_service: ConfigurationService,
+    logger: logging.Logger | None = None,
+) -> bool:
+    """Whether a connector's server calls may reach public addresses only.
+
+    A person's own connector may carry addresses they typed (a GitLab instance URL), so it is
+    held to public addresses unless it is linked to an org app that still exists. A team
+    connector's addresses come from an administrator and keep the deployment's rule.
+    """
+    auth_config = auth_config or {}
+    if str(auth_config.get("connectorScope") or "").lower() != "personal":
+        return False
+    app = await fetch_oauth_config_by_id(
+        oauth_config_id=auth_config.get("oauthConfigId") or "",
+        connector_type=auth_config.get("connectorType") or "",
+        config_service=config_service,
+        logger=logger,
+    )
+    if app is None or oauth_app_owner(app) is not None:
+        return True
+    # The org app vouches only for its own server: a typed instance URL elsewhere is the person's.
+    typed = str(auth_config.get("instanceUrl") or "").strip()
+    app_url = str((app.get("config") or {}).get("instanceUrl") or "").strip()
+    return bool(typed) and (_url_origin(typed) is None or _url_origin(typed) != _url_origin(app_url))
+
+
+def _url_origin(url: str) -> tuple[str, str, int] | None:
+    """(scheme, host, port) of ``url``; None for one that parsers may read differently
+    (a backslash, user info, whitespace) or that has no host or a bad port."""
+    if "\\" in url or any(c.isspace() or ord(c) < 0x20 for c in url):
+        return None
+    parts = urlparse(url)
+    if parts.username is not None or parts.password is not None or not parts.hostname:
+        return None
+    try:
+        port = parts.port or {"http": 80, "https": 443}.get(parts.scheme.lower())
+    except ValueError:
+        return None
+    if port is None:
+        return None
+    return parts.scheme.lower(), parts.hostname.lower().removesuffix("."), port
+
+
+async def remove_personal_oauth_apps(config_service: ConfigurationService, org_id: str, user_id: str) -> int:
+    """Remove a deleted user's personal OAuth apps of every connector type. Returns how many went."""
+    removed = 0
+    for key in await config_service.list_keys_in_directory(OAUTH_APPS_PREFIX):
+        dropped = 0
+
+        # One compare-and-set: an app another request adds meanwhile is kept, and a list that
+        # cannot be read raises instead of reading as a type with no apps.
+        def drop_theirs(apps: Any) -> Any:  # noqa: ANN401
+            nonlocal dropped
+            dropped = 0  # per attempt: a retry after a lost write must not keep the earlier attempt's count
+            if not isinstance(apps, list):
+                return NO_CHANGE
+            kept = [
+                app for app in apps
+                if not (isinstance(app, dict) and app.get("orgId") == org_id and oauth_app_owner(app) == user_id)
+            ]
+            dropped = len(apps) - len(kept)
+            return kept if dropped else NO_CHANGE
+
+        # False with nothing dropped: the list holds none of theirs.
+        if not await update_config_changed(config_service, key, drop_theirs, default=[]) and dropped:
+            raise RuntimeError(f"Could not save {key} without the deleted user's OAuth apps")
+        removed += dropped
+    return removed

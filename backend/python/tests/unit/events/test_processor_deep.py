@@ -15,6 +15,7 @@ from app.exceptions.indexing_exceptions import (
     DocumentProcessingError,
     RecordDeletedError,
 )
+from app.modules.parsers.pdf.page_ocr import PdfPagesParsed
 from app.services.docling.client import DoclingParseError
 from app.services.messaging.config import (
     IndexingEvent,
@@ -148,7 +149,8 @@ class TestProcessHtmlDocument:
 
         with pytest.raises(DocumentProcessingError, match="parse failure"):
             await _collect_events(
-                proc.process_html_document("t.html", "r1", "1", "w", "o1", b"<p>Hi</p>", "vr1")
+                # NUL bytes: not text, so the parse error stands instead of the plain-text fallback.
+                proc.process_html_document("t.html", "r1", "1", "w", "o1", b"<p>Hi</p>\x00\x00\x00" * 8, "vr1")
             )
 
 
@@ -616,7 +618,7 @@ class TestProcessPdfWithPymupdf:
         proc = _make_processor()
 
         mock_processor = AsyncMock()
-        mock_processor.parse_document = AsyncMock(return_value=MagicMock())
+        mock_processor.parse_document_with_page_ocr = AsyncMock(return_value=PdfPagesParsed(pages=[]))
         mock_blocks = MagicMock()
         mock_blocks.blocks = []
         mock_processor.create_blocks = AsyncMock(return_value=mock_blocks)
@@ -641,7 +643,7 @@ class TestProcessPdfWithPymupdf:
         proc = _make_processor()
 
         mock_processor = AsyncMock()
-        mock_processor.parse_document = AsyncMock(return_value=MagicMock())
+        mock_processor.parse_document_with_page_ocr = AsyncMock(return_value=PdfPagesParsed(pages=[]))
         mock_processor.create_blocks = AsyncMock(return_value=MagicMock())
 
         proc.graph_provider.get_document = AsyncMock(return_value=None)
@@ -658,7 +660,7 @@ class TestProcessPdfWithPymupdf:
         proc = _make_processor()
 
         mock_processor = AsyncMock()
-        mock_processor.parse_document = AsyncMock(side_effect=RuntimeError("bad pdf"))
+        mock_processor.parse_document_with_page_ocr = AsyncMock(side_effect=RuntimeError("bad pdf"))
 
         with patch("app.events.processor.PDFPlumberOpenCVProcessor", return_value=mock_processor):
             with pytest.raises(DocumentProcessingError, match="bad pdf"):
@@ -672,7 +674,7 @@ class TestProcessPdfWithPymupdf:
         proc = _make_processor()
 
         mock_processor = AsyncMock()
-        mock_processor.parse_document = AsyncMock(return_value=MagicMock())
+        mock_processor.parse_document_with_page_ocr = AsyncMock(return_value=PdfPagesParsed(pages=[]))
         mock_processor.create_blocks = AsyncMock(return_value=MagicMock())
         proc.graph_provider.get_document = AsyncMock(return_value=_mock_record_dict(recordName="report"))
 
@@ -686,7 +688,7 @@ class TestProcessPdfWithPymupdf:
             )
 
         # parse_document should receive the name with .pdf appended
-        call_args = mock_processor.parse_document.call_args
+        call_args = mock_processor.parse_document_with_page_ocr.call_args
         assert call_args[0][0] == "report.pdf"
 
 

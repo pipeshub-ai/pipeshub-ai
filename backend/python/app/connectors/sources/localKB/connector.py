@@ -16,7 +16,13 @@ from fastapi.responses import Response, StreamingResponse
 from starlette.background import BackgroundTask
 
 from app.config.configuration_service import ConfigurationService
-from app.config.constants.arangodb import FOLDER_MIME_TYPES, AppGroups, Connectors, OriginTypes
+from app.config.constants.arangodb import (
+    FOLDER_MIME_TYPES,
+    AppGroups,
+    Connectors,
+    OriginTypes,
+    PermissionModel,
+)
 from app.config.constants.http_status_code import HttpStatusCode
 from app.config.constants.service import DefaultEndpoints, config_node_constants
 from app.connectors.core.base.connector.connector_service import BaseConnector
@@ -24,20 +30,23 @@ from app.connectors.core.base.data_processor.data_source_entities_processor impo
     DataSourceEntitiesProcessor,
 )
 from app.connectors.core.base.data_store.data_store import DataStoreProvider
+from app.connectors.core.base.error.stream_errors import to_internal_service_error
 from app.connectors.core.interfaces.connector.apps import App
-from app.config.constants.arangodb import PermissionModel
 from app.connectors.core.registry.connector_builder import (
     ConnectorBuilder,
     ConnectorScope,
     SyncStrategy,
 )
 from app.connectors.core.registry.filters import FilterOptionsResponse
+from app.connectors.core.sync.full_sync_coverage import FullSyncCoverage
 from app.models.entities import Record
 from app.services.storage_documents import StorageDocuments, StorageUploadError
 from app.utils.api_call import make_api_call
 from app.utils.content_tag import SERVED_VERSION_TIMEOUT_SECONDS
+from app.utils.encryption.encryption_service import SecretUnavailable
 from app.utils.jwt import generate_jwt
-from app.connectors.core.base.error.stream_errors import to_internal_service_error
+from app.utils.storage_download import is_signed_url_reply
+from app.utils.http_client_events import aiohttp_tracing
 
 if TYPE_CHECKING:
     from app.services.storage_documents import StorageDocumentInfo
@@ -164,16 +173,14 @@ class KnowledgeBaseConnector(BaseConnector):
             # Call storage service to get the signed URL
             download_endpoint = f"{storage_url}/api/v1/document/internal/{record.external_record_id}/download"
 
-            async with aiohttp.ClientSession() as session:
+            async with aiohttp.ClientSession(**aiohttp_tracing("storage")) as session:
                 async with session.get(
                     download_endpoint,
                     headers={"Authorization": f"Bearer {storage_token}"}
                 ) as response:
                     if response.status == HttpStatusCode.OK.value:
-                        content_type = response.headers.get("Content-Type", "")
-
-                        # Check if response is JSON (cloud storage) or file (local storage)
-                        if "application/json" in content_type:
+                        # Cloud storage answers with {signedUrl}; local storage with the file itself
+                        if is_signed_url_reply(response.headers):
                             # Cloud storage: response contains signed URL
                             data = await response.json()
                             signed_url = data.get("signedUrl")
@@ -193,6 +200,8 @@ class KnowledgeBaseConnector(BaseConnector):
                             f"Storage service returned {response.status} for record {record.id}: {error_text}"
                         )
                         return None
+        except SecretUnavailable:
+            raise
         except Exception as e:
             self.logger.error(f"Failed to get signed URL for record {record.id}: {e}", exc_info=True)
             return None
@@ -330,6 +339,12 @@ class KnowledgeBaseConnector(BaseConnector):
             # there is a deployment fault, and telling the user to reconnect a connector
             # would point them at something they cannot fix.
             raise to_internal_service_error(e) from e
+
+    def full_sync_coverage(self) -> FullSyncCoverage:
+        """A Collection has no source to re-read: its files arrive and leave only
+        through its own upload and delete routes, so a full sync sees none of them
+        and must unlink none, and a retry would see no more."""
+        return FullSyncCoverage(lists_everything=False)
 
     async def run_sync(self) -> None:
         """No-op for KB connector - KBs are local storage"""

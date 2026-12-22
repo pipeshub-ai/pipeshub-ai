@@ -8,6 +8,11 @@ import {
   UpdateServiceAccountInput,
 } from '../services/service-accounts.service';
 import { auditUserRefusal } from '../utils/user-audit';
+import {
+  CONFIG_SERVICE_ACCOUNT_CHANGED,
+  notifyConfigChanged,
+  type ServiceAccountEventData,
+} from '../../notification/registry/config-events';
 
 @injectable()
 export class ServiceAccountsController {
@@ -27,6 +32,7 @@ export class ServiceAccountsController {
       const input = req.body as CreateServiceAccountInput;
       const account = await this.serviceAccounts.create(this.orgId(req), input);
       res.status(201).json(account);
+      this.tellAdmins(req, account.fullName, 'created');
     } catch (error) {
       auditUserRefusal('service_account.create', error);
       next(error);
@@ -75,6 +81,15 @@ export class ServiceAccountsController {
         input,
       );
       res.json(account);
+      this.tellAdmins(
+        req,
+        account.fullName,
+        input.isDisabled === true
+          ? 'disabled'
+          : input.isDisabled === false
+            ? 'enabled'
+            : 'updated',
+      );
     } catch (error) {
       auditUserRefusal('service_account.update', error, this.target(req));
       next(error);
@@ -87,15 +102,37 @@ export class ServiceAccountsController {
     next: NextFunction,
   ): Promise<void> {
     try {
+      const name = await this.serviceAccounts
+        .get(this.orgId(req), req.params.id as string)
+        .then((account) => account.fullName)
+        .catch(() => '');
       await this.serviceAccounts.remove(
         this.orgId(req),
         req.params.id as string,
+        req.user?.userId === undefined ? undefined : String(req.user.userId),
       );
       res.status(204).send();
+      this.tellAdmins(req, name, 'deleted');
     } catch (error) {
       auditUserRefusal('service_account.delete', error, this.target(req));
       next(error);
     }
+  }
+
+  private tellAdmins(
+    req: AuthenticatedUserRequest,
+    name: string | undefined,
+    change: ServiceAccountEventData['change'],
+  ): void {
+    void notifyConfigChanged(
+      CONFIG_SERVICE_ACCOUNT_CHANGED,
+      this.orgId(req),
+      req.user?.userId as string | undefined,
+      {
+        name: name ?? '',
+        change,
+      },
+    );
   }
 
   private target(req: AuthenticatedUserRequest): {

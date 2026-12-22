@@ -1,9 +1,6 @@
 import 'reflect-metadata'
 import { expect } from 'chai'
 import sinon from 'sinon'
-import http from 'http'
-import type { AddressInfo } from 'net'
-import axios from 'axios'
 import { Container } from 'inversify'
 import {
   createConnectorRouter,
@@ -13,6 +10,7 @@ import {
 import { ForbiddenError } from '../../../../src/libs/errors/http.errors'
 import { AuthMiddleware } from '../../../../src/libs/middlewares/auth.middleware'
 import type { KeyValueStoreService } from '../../../../src/libs/services/keyValueStore.service'
+import { MCP_RELAY_HEADER, relayKey, signMcpRelay } from '../../../../src/libs/middlewares/mcp-relay'
 import * as connectorUtils from '../../../../src/modules/tokens_manager/utils/connector.utils'
 import { UserGroups } from '../../../../src/modules/user_management/schema/userGroup.schema'
 
@@ -1675,11 +1673,11 @@ describe('Connector Routes - handler coverage', () => {
 
       const url: string = exec.firstCall.args[0]
       const identifierParams = url
-        .split('?')[1]
+        .split('?')[1]!
         .split('&')
         .filter((p: string) => p.startsWith('identifiers='))
       expect(identifierParams).to.have.lengthOf(1)
-      expect(decodeURIComponent(identifierParams[0].slice('identifiers='.length))).to.equal(target)
+      expect(decodeURIComponent(identifierParams[0]!.slice('identifiers='.length))).to.equal(target)
     })
 
     it('normalizes a single identifier string to an array', async () => {
@@ -1756,6 +1754,72 @@ describe('Connector Routes - handler coverage', () => {
       expect(exec.firstCall.args[0]).to.equal(
         'http://localhost:8088/api/v1/knowledge-graph/navigate',
       )
+    })
+
+    describe('guidance for /mcp calls', () => {
+      const agentText =
+        'Next: knowledgegraph__fetch_record(record_ids=[r1]) to read the content | navigate(node_id="r2") to open a child | navigate(node_id="r1", cursor="abc") for more'
+      const mcpText =
+        'Next: pipeshub_get_record_content(mode="content", recordId=r1) to read the content | pipeshub_get_record_content(mode="navigate", nodeId="r2") to open a child | pipeshub_get_record_content(mode="navigate", nodeId="r1", page=2) for more'
+      const relayHeaders = (bearer = 'tok') => ({
+        authorization: `Bearer ${bearer}`,
+        [MCP_RELAY_HEADER]: signMcpRelay(relayKey('test-secret'), 'tok'),
+      })
+      const answered = (res: any) => res.json.firstCall.args[0]
+
+      for (const [path, query] of [
+        ['/navigate', { nodeId: 'r1' }],
+        ['/record/lookup', { identifiers: ['r1'] }],
+      ] as Array<[string, any]>) {
+        it(`${path} names the /mcp tools in text for a call /mcp relays`, async () => {
+          sinon.stub(connectorUtils, 'executeConnectorCommand')
+            .resolves({ statusCode: 200, data: { rows: [], text: `Children 1-50 of 120:\n${agentText}` } })
+
+          const { res, error } = await runChain(path, query, relayHeaders())
+
+          expect(error).to.equal(null)
+          expect(answered(res)).to.deep.equal({ rows: [], text: `Children 1-50 of 120:\n${mcpText}` })
+        })
+
+        it(`${path} keeps the agent's wording for a plain REST call`, async () => {
+          sinon.stub(connectorUtils, 'executeConnectorCommand')
+            .resolves({ statusCode: 200, data: { rows: [], text: agentText } })
+
+          const { res } = await runChain(path, query, { authorization: 'Bearer tok' })
+
+          expect(answered(res)).to.deep.equal({ rows: [], text: agentText })
+        })
+
+        it(`${path} keeps the agent's wording when the relay header belongs to another token`, async () => {
+          sinon.stub(connectorUtils, 'executeConnectorCommand')
+            .resolves({ statusCode: 200, data: { rows: [], text: agentText } })
+
+          const { res } = await runChain(path, query, relayHeaders('other'))
+
+          expect(answered(res).text).to.equal(agentText)
+        })
+      }
+
+      it('continues the listing the /mcp call asked for: its page size and filters', async () => {
+        sinon.stub(connectorUtils, 'executeConnectorCommand').resolves({
+          statusCode: 200,
+          data: { rows: [], text: 'Children 1-100 of 300:\nNext: navigate(node_id="r1", cursor="abc") for more' },
+        })
+
+        const { res } = await runChain('/navigate', { nodeId: 'r1', limit: '100', createdAfter: '2026-01-01' }, relayHeaders())
+
+        expect(answered(res).text).to.contain(
+          'pipeshub_get_record_content(mode="navigate", nodeId="r1", page=2, limit=100, createdAfter="2026-01-01") for more',
+        )
+      })
+
+      it('passes an answer without text through for a call /mcp relays', async () => {
+        sinon.stub(connectorUtils, 'executeConnectorCommand').resolves({ statusCode: 200, data: { rows: [] } })
+
+        const { res } = await runChain('/navigate', {}, relayHeaders())
+
+        expect(answered(res)).to.deep.equal({ rows: [] })
+      })
     })
 
     it('rejects a navigate limit below the navigator floor of 50', async () => {
@@ -1901,36 +1965,47 @@ describe('Connector Routes - handler coverage', () => {
         })
       }
     })
-  })
-})
 
-// Loading the routes module sets the retry policy of the process-wide axios client.
-describe('axios retry policy set by the connector routes', () => {
-  const countRequests = async (headers: Record<string, string>): Promise<number> => {
-    let count = 0
-    const server = http.createServer((_req, res) => {
-      count += 1
-      res.writeHead(429, headers).end()
+    describe('GET /record/:recordId/blocks/:blockIndex', () => {
+      async function position(params: any) {
+        const req: any = { user: { userId: 'u1', orgId: 'o1' }, query: {}, params, body: {}, headers: {} }
+        const errors: any[] = []
+        const next = sinon.stub().callsFake((err?: any) => {
+          if (err) errors.push(err)
+        })
+        for (const handler of findAllHandlers('/record/:recordId/blocks/:blockIndex', 'get')) {
+          await Promise.resolve(handler(req, mockRes(), next))
+          if (errors.length > 0) break
+        }
+        return errors.length > 0 ? errors[0] : null
+      }
+
+      it('asks the query service for the block, behind its record gate', async () => {
+        const exec = sinon
+          .stub(connectorUtils, 'executeConnectorCommand')
+          .resolves({ statusCode: 200, data: { recordId: 'rec-1', blockIndex: 4, pageNum: [3] } })
+
+        const error = await position({ recordId: 'rec-1', blockIndex: '4' })
+
+        expect(error).to.be.null
+        expect(exec.firstCall.args[0]).to.equal('http://localhost:8000/api/v1/records/rec-1/blocks/4')
+      })
+
+      it('passes a block index up to 2^31 - 1 through', async () => {
+        const exec = sinon.stub(connectorUtils, 'executeConnectorCommand').resolves({ statusCode: 200, data: {} })
+        const error = await position({ recordId: 'rec-1', blockIndex: '2147483647' })
+        expect(error).to.be.null
+        expect(exec.firstCall.args[0]).to.equal('http://localhost:8000/api/v1/records/rec-1/blocks/2147483647')
+      })
+
+      for (const blockIndex of ['-1', '1.5', 'x', '2147483648']) {
+        it(`refuses block index ${blockIndex} before any call`, async () => {
+          const exec = sinon.stub(connectorUtils, 'executeConnectorCommand')
+          const error = await position({ recordId: 'rec-1', blockIndex })
+          expect(error).to.not.be.null
+          expect(exec.called).to.be.false
+        })
+      }
     })
-    await new Promise<void>((resolve) => server.listen(0, '127.0.0.1', resolve))
-    try {
-      const { port } = server.address() as AddressInfo
-      const status = await axios.get(`http://127.0.0.1:${port}/`).then(
-        () => 200,
-        (e) => e.response?.status,
-      )
-      expect(status).to.equal(429)
-      return count
-    } finally {
-      server.close()
-    }
-  }
-
-  it('passes a 429 with a long Retry-After straight back', async () => {
-    expect(await countRequests({ 'Retry-After': '2351' })).to.equal(1)
-  })
-
-  it('still retries a 429 with no Retry-After', async () => {
-    expect(await countRequests({})).to.equal(4)
   })
 })

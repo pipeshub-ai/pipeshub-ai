@@ -35,10 +35,12 @@ from app.agents.actions.storage_search.storage_search import (
     _MAX_OUTPUT_CHARS,
     _build_date_filtered_command,
     _force_xargs_null_delimited,
+    _is_valid_mount_name,
     _kill_tree,
     _resolve_mount_root,
     _run_subprocess,
     _sanitize_xargs_input,
+    _stored_mount_name,
     _truncate,
     _validate_command,
     is_local_storage,
@@ -696,6 +698,81 @@ class TestConnectorPathResolution:
         with patch("platform.system", return_value="Linux"):
             root = _resolve_mount_root("MyMountName")
         assert "MyMountName" in root
+
+    @pytest.mark.parametrize("system", ["Linux", "Windows"])
+    @pytest.mark.parametrize(
+        "mount",
+        ["..", ".", "../x", "/tmp/x", "a/b", "a\\b", "C:x", "", "a\x00b", "a\x1fb", "a\x85b", "a\ud800",
+         "m" * 256, "\u00e9" * 128],
+    )
+    def test_a_mount_name_that_is_not_one_folder_is_refused(self, mount: str, system: str) -> None:
+        with patch("platform.system", return_value=system), pytest.raises(ValueError, match="mount name"):
+            _resolve_mount_root(mount)
+
+    # Names Windows changes (it drops trailing dots and spaces) or that a space pads: a new save refuses them, but one
+    # stored before is refused only where it opens on Windows; on Linux it keeps the folder it always had.
+    WINDOWS_ONLY = (".. .", "...", " ", "a.", "a ", " a", ".. ", "a\u00a0", "\u3000a")
+
+    @pytest.mark.parametrize("mount", WINDOWS_ONLY)
+    def test_a_stored_mount_name_windows_would_change_is_refused_on_windows(self, mount: str) -> None:
+        with patch("platform.system", return_value="Windows"), pytest.raises(ValueError, match="mount name"):
+            _resolve_mount_root(mount)
+
+    @pytest.mark.parametrize(
+        "mount", ["PipesHub", "Team Files", ".hidden", "a.b", "m" * 255, "\u00e9" * 127 + "a", *WINDOWS_ONLY]
+    )
+    def test_a_stored_mount_name_of_one_folder_is_kept_on_linux(self, mount: str) -> None:
+        with patch("platform.system", return_value="Linux"):
+            assert os.path.basename(_resolve_mount_root(mount)) == mount
+
+    @pytest.mark.parametrize("mount", WINDOWS_ONLY)
+    def test_a_new_name_is_held_to_every_rule_and_a_stored_one_to_its_platforms(self, mount: str) -> None:
+        assert _is_valid_mount_name(mount) is False
+        assert _is_valid_mount_name(mount, "Windows") is False
+        assert _is_valid_mount_name(mount, "Linux") is True
+        assert _is_valid_mount_name(mount, "Darwin") is True
+
+    @pytest.mark.asyncio
+    async def test_a_stored_mount_name_that_is_not_one_folder_is_an_answer_not_a_crash(self) -> None:
+        state = _make_state()
+        state["org_id"] = "org-1"
+        state["config_service"].get_config = AsyncMock(
+            return_value={"storageType": "local", "local": '{"mountName":"../outside"}'}
+        )
+        path, err = await StoragePatternMatch(state)._resolve_connector_path("conn-id")
+        assert path is None
+        assert err.startswith("Error: The local storage mount name (mountName in the storage settings) is not valid.")
+
+    @pytest.mark.asyncio
+    async def test_the_mount_name_saved_inside_the_local_settings_is_the_one_searched(
+        self, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        monkeypatch.delenv("PIPESHUB_LOCAL_STORAGE_DIR", raising=False)
+        state = _make_state()
+        state["org_id"] = "org-1"
+        # As the storage settings route saves it: the local settings are a JSON string.
+        state["config_service"].get_config = AsyncMock(
+            return_value={"storageType": "local", "local": '{"mountName":"uploads"}'}
+        )
+        with patch("platform.system", return_value="Linux"):
+            records_dir, _ = await StoragePatternMatch(state)._read_records_root()
+        home = os.path.expanduser("~")
+        assert records_dir == os.path.join(home, ".local", "uploads", "org-1", "PipesHub", "records")
+
+    @pytest.mark.parametrize(
+        ("cfg", "expected"),
+        [
+            ({"storageType": "local", "local": {"mountName": "uploads"}}, "uploads"),
+            ({"storageType": "local", "mountName": "uploads"}, "PipesHub"),
+            ({"storageType": "local", "local": "not json"}, "PipesHub"),
+            ({"storageType": "local", "local": '{"mountName":""}'}, "PipesHub"),
+            ({"storageType": "local", "local": "[]"}, "PipesHub"),
+            ({"storageType": "local"}, "PipesHub"),
+            (None, "PipesHub"),
+        ],
+    )
+    def test_the_stored_mount_name_in_any_shape_or_the_default(self, cfg: dict | None, expected: str) -> None:
+        assert _stored_mount_name(cfg) == expected
 
     @pytest.mark.asyncio
     async def test_valid_connector_resolves_path(self, tmp_path):
@@ -1606,6 +1683,7 @@ class TestReviewFindings:
             'find . -name "*.json" -print0 | xargs -0 cat', cwd=str(tmp_path), timeout=20,
         )
         assert success is True
+        # wall-clock-ok: a hang waits out the 20 s pipeline timeout (and then fails success); the fix takes ms
         assert loop.time() - started < 10
 
 
@@ -2715,6 +2793,45 @@ def test_startup_sweep_continues_past_an_org_it_cannot_read(tmp_path) -> None:
     assert not (tmp_path / "org-2" / "PipesHub" / _VIEWS_DIR_NAME / "old").exists()
 
 
+async def test_startup_sweep_reads_each_orgs_storage_in_its_own_context(monkeypatch: pytest.MonkeyPatch) -> None:
+    from app.agents.actions.storage_search import storage_search as ss
+    from app.core import org_context
+
+    graph = MagicMock()
+    graph.get_all_orgs = AsyncMock(return_value=[{"_key": "org-1"}, {"_key": "org-2"}, {"_key": "org-3"}])
+    mounts = {"org-1": "shared", "org-2": "shared", "org-3": "own"}
+    config = MagicMock()
+    config.get_config = AsyncMock(
+        side_effect=lambda *_a, **_k: {"local": json.dumps({"mountName": mounts[org_context.current_org_id()]})}
+    )
+    swept: list[str] = []
+    monkeypatch.setattr(ss, "is_local_storage", lambda _cfg: True)
+    monkeypatch.setattr(ss, "_resolve_mount_root", lambda name: f"/data/{name}")
+    monkeypatch.setattr(ss, "sweep_orphan_views", swept.append)
+
+    await ss.sweep_orphan_views_at_startup(config, graph)
+
+    assert sorted(swept) == ["/data/own", "/data/shared"]  # a mount two orgs share is swept once
+    assert org_context.peek() is None
+
+
+@pytest.mark.parametrize("mount", ["..", "/etc", "a/b", "a\\b", "C:..", "D:x"])
+async def test_startup_sweep_walks_no_mount_that_is_not_a_directory_name(monkeypatch: pytest.MonkeyPatch, mount: str) -> None:
+    from app.agents.actions.storage_search import storage_search as ss
+
+    graph = MagicMock()
+    graph.get_all_orgs = AsyncMock(return_value=[{"_key": "org-1"}])
+    config = MagicMock()
+    config.get_config = AsyncMock(return_value={"local": json.dumps({"mountName": mount})})
+    swept: list[str] = []
+    monkeypatch.setattr(ss, "is_local_storage", lambda _cfg: True)
+    monkeypatch.setattr(ss, "sweep_orphan_views", swept.append)
+
+    await ss.sweep_orphan_views_at_startup(config, graph)
+
+    assert swept == []
+
+
 _needs_grep_and_landlock = pytest.mark.skipif(
     shutil.which("grep") is None
     or __import__("app.agents.actions.storage_search.landlock_exec", fromlist=["abi_version"]).abi_version() < 1,
@@ -2995,9 +3112,10 @@ class TestResolvesInside:
 
     def test_no_descriptor_is_left_open(self, tmp_path, mode) -> None:
         from app.agents.actions.storage_search.storage_search import _resolves_inside
+        from tests.support.descriptors import open_under
 
         scope, _outside = self._tree(tmp_path)
-        before = len(os.listdir("/proc/self/fd"))
+        before = open_under(tmp_path)
         from app.agents.actions.storage_search.storage_search import _read_scored_record
 
         os.mkfifo(os.path.join(scope, "a", "b", "doc1", "record_4.json"))
@@ -3008,7 +3126,7 @@ class TestResolvesInside:
             _resolves_inside(os.path.join(scope, "a", "b", "doc1", "record_1.json"), scope)
             _resolves_inside(os.path.join(scope, "a", "b", "inner.json"), scope)
             _resolves_inside(os.path.join(scope, "a", "out", "doc", "record_2.json"), scope)
-        assert len(os.listdir("/proc/self/fd")) == before
+        assert open_under(tmp_path) == before
 class TestConnectorPathResolutionPerCall:
     """The records root is read once per tool; each connector then costs one lstat."""
 

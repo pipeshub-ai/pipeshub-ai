@@ -71,8 +71,8 @@ describe('toolsets/routes/toolsets_routes', () => {
   describe('POST /instances', () => {
     async function validated(body: Record<string, unknown>) {
       const route = findRoute(createToolsetsRouter(makeContainer().container), '/instances', 'post')
-      // [authenticate, requireScopes, validate, controller]: the body the controller gets is the validator's.
-      const validate = route!.handlers[2].handle
+      // [authenticate, session guard, requireScopes, validate, controller]: the body the controller gets is the validator's.
+      const validate = route!.handlers[route!.handlers.length - 2].handle
       const req: any = { body, query: {}, params: {}, headers: {} }
       const next = sinon.spy()
       await validate(req, {}, next)
@@ -83,6 +83,23 @@ describe('toolsets/routes/toolsets_routes', () => {
       const { req, next } = await validated({ instanceName: 'Mine', toolsetType: 'jira', authType: 'API_TOKEN', scope: 'personal' })
       expect(next.calledOnceWithExactly()).to.equal(true)
       expect(req.body.scope).to.equal('personal')
+    })
+
+    it('keeps the explicit replaceUnreadable flag so it reaches the connector service', async () => {
+      const { req, next } = await validated({
+        instanceName: 'Fresh',
+        toolsetType: 'jira',
+        authType: 'API_TOKEN',
+        authConfig: { apiToken: 'fresh' },
+        replaceUnreadable: true,
+      })
+      expect(next.calledOnceWithExactly()).to.equal(true)
+      expect(req.body.replaceUnreadable).to.equal(true)
+    })
+
+    it('refuses a replaceUnreadable that is not the boolean true or false', async () => {
+      const { next } = await validated({ instanceName: 'x', toolsetType: 'jira', authType: 'API_TOKEN', replaceUnreadable: 'true' })
+      expect(next.firstCall.args[0]).to.be.instanceOf(Error)
     })
 
     it('refuses a scope that is not one', async () => {

@@ -112,6 +112,22 @@ def _png(variant: str) -> bytes:
     return b"\x89PNG\r\n\x1a\n" + variant.encode() * 8
 
 
+def _pptx(variant: str) -> bytes:
+    import io
+
+    from pptx import Presentation
+
+    deck = Presentation()
+    for title, body in ((f"Title {variant}", f"Intro about {variant}."), ("Shared", "Repeat."), ("Shared", "Repeat.")):
+        slide = deck.slides.add_slide(deck.slide_layouts[1])
+        slide.shapes.title.text = title
+        slide.placeholders[1].text_frame.text = body
+        slide.notes_slide.notes_text_frame.text = "The same note"
+    out = io.BytesIO()
+    deck.save(out)
+    return out.getvalue()
+
+
 def _blocks_json(variant: str) -> bytes:
     from app.modules.parsers.text.plain_text_parser import plain_text_to_blocks
 
@@ -165,6 +181,12 @@ def _builders() -> dict[str, tuple[str, Callable[[str], bytes], Callable[[bytes]
 
         return (await ImageParser(MagicMock()).parse(content, "pic.png", {"extension": "png"})).block_container
 
+    async def chat_presentation(content: bytes) -> BlocksContainer:
+        from app.modules.parsers.pptx.chat_presentation import presentation_to_blocks
+        from app.services.chat_attachments.presentations import CAPS
+
+        return presentation_to_blocks(content, CAPS)
+
     markdown = MarkdownItParser()
     return {
         "plain_text": ("text/plain_text_parser.py", _text, plain),
@@ -184,6 +206,7 @@ def _builders() -> dict[str, tuple[str, Callable[[str], bytes], Callable[[bytes]
         "image": ("image_parser/image_parser.py", _png, image),
         "blocks": ("blocks/blocks_parser.py", _blocks_json, lambda c: _parse_with(BlocksParser(MagicMock(), MagicMock()), c)),
         "sql_table": ("sql/sql_table_parser.py", _sql_table, lambda c: _parse_with(SQLTableParser(), c)),
+        "chat_presentation": ("pptx/chat_presentation.py", _pptx, chat_presentation),
     }
 
 

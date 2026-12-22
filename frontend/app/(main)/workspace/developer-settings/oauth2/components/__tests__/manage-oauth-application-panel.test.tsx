@@ -1,6 +1,7 @@
 import React from 'react';
 import { describe, it, expect, vi, afterEach } from 'vitest';
-import { cleanup, fireEvent, screen } from '@testing-library/react';
+import { cleanup, fireEvent, screen, waitFor } from '@testing-library/react';
+import { Theme } from '@radix-ui/themes';
 import { en } from '@/lib/__tests__/test-i18n';
 import { installBrowserShims, renderInTheme } from '@/app/(main)/agents/agent-builder/__tests__/agent-builder-harness';
 import { useUserStore } from '@/lib/store/user-store';
@@ -8,11 +9,16 @@ import type { OAuthClient } from '../../types';
 
 vi.mock('@/app/components/ui/MaterialIcon', () => ({ MaterialIcon: () => null }));
 vi.mock('@/app/components/ui/lottie-loader', () => ({ LottieLoader: () => null }));
+vi.mock('@/chat/components/chat-panel/expansion-panels/connectors-collections', () => ({
+  CollectionsTab: () => null,
+}));
 
 const getOAuthClient = vi.hoisted(() => vi.fn());
+const updateOAuthClient = vi.hoisted(() => vi.fn());
 vi.mock('../../api', () => ({
   Oauth2Api: {
     getOAuthClient,
+    updateOAuthClient,
     getScopes: vi.fn().mockResolvedValue({ scopes: {} }),
     regenerateOAuthClientSecret: vi.fn(),
   },
@@ -104,5 +110,99 @@ describe('ManageOAuthApplicationPanel for an app someone else created', () => {
     expect(screen.queryByText(text.manageApplication.creatorOnlyNotice)).toBeNull();
     expect(screen.getByText(text.manageApplication.generateSecret)).toBeTruthy();
     expect(nameInput().matches(':disabled')).toBe(false);
+  });
+});
+
+describe('ManageOAuthApplicationPanel when another app is opened in it', () => {
+  afterEach(() => {
+    cleanup();
+    useUserStore.setState({ profile: null });
+  });
+
+  it("does not carry one app's picks to the next app", async () => {
+    await openPanelFor(ME);
+    getOAuthClient.mockReset();
+    getOAuthClient.mockImplementation(async (id: string) =>
+      id === 'a1'
+        ? { ...app(ME), knowledgeLimit: { apps: ['app-1'], recordGroups: [], records: [] } }
+        : { ...app(ME), id: 'a2', clientId: 'cid2', name: 'Docs', knowledgeLimit: undefined },
+    );
+    cleanup();
+    const view = renderInTheme(
+      <ManageOAuthApplicationPanel open onOpenChange={() => {}} clientId="a1" onSaved={() => {}} />
+    );
+    await screen.findByDisplayValue('Payroll');
+    const granular = document.querySelector('[role="tab"][id$="-trigger-granular"]') as HTMLElement;
+    fireEvent.mouseDown(granular);
+    fireEvent.click(granular);
+    const only = () => document.getElementById('oauth-app-manage-knowledge-limit-only') as HTMLInputElement;
+    await waitFor(() => expect(only().checked).toBe(true));
+
+    view.rerender(
+      <Theme>
+        <ManageOAuthApplicationPanel open onOpenChange={() => {}} clientId="a2" onSaved={() => {}} />
+      </Theme>
+    );
+    // The name field is on another tab; the second app has loaded once "only" is no longer chosen.
+    await waitFor(() => expect(getOAuthClient).toHaveBeenCalledWith('a2'));
+    await waitFor(() => expect(only().checked).toBe(false));
+    fireEvent.click(only());
+
+    // Nothing is picked for this app yet.
+    expect(screen.getAllByText(en.knowledgeLimit.pickOne).length).toBeGreaterThan(0);
+  });
+});
+
+describe('ManageOAuthApplicationPanel redirect URI check on save', () => {
+  afterEach(() => {
+    cleanup();
+    updateOAuthClient.mockReset();
+    useUserStore.setState({ profile: null });
+  });
+
+  async function addRedirect(value: string) {
+    await openPanelFor(ME);
+    fireEvent.click(screen.getByText(text.create.addRedirectUri));
+    const fields = screen.getAllByPlaceholderText('https://yourapp.com/callback');
+    fireEvent.change(fields[fields.length - 1], { target: { value } });
+    fireEvent.click(screen.getByRole('button', { name: text.manageApplication.saveChanges }));
+  }
+
+  it('saves when every redirect URI is accepted', async () => {
+    await addRedirect('https://other.example/cb');
+    await waitFor(() => expect(updateOAuthClient).toHaveBeenCalled());
+  });
+
+  it('names the https rule for a plain http URI and does not save', async () => {
+    await addRedirect('http://example.com/cb');
+    expect(await screen.findByText(text.create.errorRedirectInsecure)).toBeTruthy();
+    expect(updateOAuthClient).not.toHaveBeenCalled();
+  });
+});
+
+describe('ManageOAuthApplicationPanel knowledge limit on save', () => {
+  afterEach(() => {
+    cleanup();
+    updateOAuthClient.mockReset();
+    useUserStore.setState({ profile: null });
+  });
+
+  // A stored limit the API would now refuse must not block an edit to another field.
+  it('leaves an unchanged limit out of the update', async () => {
+    await openPanelFor(ME);
+    getOAuthClient.mockResolvedValue({
+      ...app(ME),
+      knowledgeLimit: { apps: ['app-1'], recordGroups: [], records: [] },
+    });
+    cleanup();
+    renderInTheme(
+      <ManageOAuthApplicationPanel open onOpenChange={() => {}} clientId="a1" onSaved={() => {}} />
+    );
+    fireEvent.change(await screen.findByDisplayValue('Payroll'), { target: { value: 'Payroll 2' } });
+    fireEvent.click(screen.getByRole('button', { name: text.manageApplication.saveChanges }));
+
+    await waitFor(() => expect(updateOAuthClient).toHaveBeenCalled());
+    expect(updateOAuthClient.mock.calls[0][1]).not.toHaveProperty('knowledgeLimit');
+    expect(updateOAuthClient.mock.calls[0][1]).toMatchObject({ name: 'Payroll 2' });
   });
 });

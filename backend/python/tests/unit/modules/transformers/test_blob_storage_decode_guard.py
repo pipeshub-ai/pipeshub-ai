@@ -34,6 +34,7 @@ from app.modules.transformers.blob_storage import (
     _decode_slot_for,
     max_decoded_record_bytes,
 )
+from tests.support.settle import settle
 
 LARGE = 512
 
@@ -479,7 +480,8 @@ class TestGate:
         with patch.object(storage, "_decompressed_payload", side_effect=route):
             large = asyncio.create_task(storage._decode_record(_envelope(_record(5000))))
             await _until(fake.entered.is_set)
-            assert await asyncio.wait_for(storage._decode_record(small), 1) == _record(10)
+            assert await settle(storage._decode_record(small)) == _record(10)
+            assert not large.done() and fake.inside == 1
             fake.release.set()
             await large
 
@@ -593,7 +595,7 @@ class TestGetRecordFromStorage:
             await storage.get_record_from_storage("vr-1", "org", _LOOKUP)
         storage._record_from_signed_url.assert_awaited_once()
         storage._fetch_record_envelope.assert_not_awaited()
-        storage.logger.warning.assert_called()
+        storage.logger.warning.assert_not_called()
         storage.logger.exception.assert_not_called()
 
     async def test_other_cached_url_failures_still_re_sign(self) -> None:
@@ -603,7 +605,7 @@ class TestGetRecordFromStorage:
             assert await storage.get_record_from_storage("vr-1", "org", _LOOKUP) == {"a": 1}
         storage._fetch_record_envelope.assert_awaited_once()
 
-    async def test_over_the_ceiling_is_a_warning_not_a_traceback(
+    async def test_over_the_ceiling_is_raised_typed_without_a_log_line(
         self, monkeypatch: pytest.MonkeyPatch
     ) -> None:
         monkeypatch.setenv(bs_mod._MAX_DECODED_BYTES_ENV, "600")
@@ -612,9 +614,10 @@ class TestGetRecordFromStorage:
             StoredRecordTooLargeError
         ):
             await storage.get_record_from_storage("vr-big", "org", _LOOKUP)
+        # Raised typed: the caller logs the outcome once (index.end), so this layer writes nothing at WARNING or above.
         storage.logger.exception.assert_not_called()
-        (args, _), = storage.logger.warning.call_args_list
-        assert "vr-big" in args
+        storage.logger.warning.assert_not_called()
+        storage.logger.error.assert_not_called()
 
 
 class TestStoredSizeGatesTheDownload:
@@ -646,9 +649,8 @@ class TestStoredSizeGatesTheDownload:
         slot = await self._hold_slot()
         try:
             with patch.object(bs_mod, "get_shared_session", return_value=MagicMock()):
-                got = await asyncio.wait_for(
+                got = await settle(
                     storage.get_record_from_storage("vr-1", "org", {"record_doc_id": "doc-1", "fileSizeBytes": stored}),
-                    1,
                 )
             assert got == {"a": 1}
         finally:

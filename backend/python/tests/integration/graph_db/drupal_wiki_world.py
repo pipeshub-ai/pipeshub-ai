@@ -46,6 +46,7 @@ from app.models.entities import (
 )
 from app.models.permission import EntityType, Permission, PermissionType
 from app.utils.time_conversion import get_epoch_timestamp_in_ms
+from tests.support.in_memory_config import InMemoryConfigService
 
 logger = logging.getLogger("drupal-wiki-access-it")
 
@@ -206,7 +207,7 @@ class DrupalWorld:
                 [{"from_id": user_id, "from_collection": CollectionNames.USERS.value, "to_id": self.org_id,
                   "to_collection": CollectionNames.ORGS.value, "entityType": "ORGANIZATION", **stamps}],
                 collection=CollectionNames.BELONGS_TO.value)
-        self.processor = DataSourceEntitiesProcessor(logger, GraphDataStore(logger, self.graph), MagicMock())
+        self.processor = DataSourceEntitiesProcessor(logger, GraphDataStore(logger, self.graph), InMemoryConfigService())
         self.processor.org_id = self.org_id
         self.processor.messaging_producer = MagicMock(
             send_message=AsyncMock(return_value=True),

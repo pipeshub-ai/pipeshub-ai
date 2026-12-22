@@ -26,7 +26,9 @@ from tests.integration.gitlab_simulated.glsim.model import (
     Call,
     Group,
     Issue,
+    Iteration,
     MergeRequest,
+    Milestone,
     Note,
     Project,
     User,
@@ -107,13 +109,17 @@ class Render:
         values = {"id": p.id, "name": p.name, "path": p.path, "path_with_namespace": p.path_with_namespace,
                       "name_with_namespace": p.path_with_namespace.replace("/", " / "), "description": None,
                       "web_url": f"{self.base}/{p.path_with_namespace}", "visibility": p.visibility,
-                      "namespace": self.namespace(p.namespace), "default_branch": p.default_branch if p.head() else None,
+                      "namespace": self.namespace(p.namespace),
                       "archived": p.archived, "created_at": iso(p.commits[min(p.commits, key=lambda s: p.commits[s].date)].date)
                       if p.commits else iso(self.gl.clock.t), "last_activity_at": iso(self.gl.clock.t),
-                      "issues_enabled": p.issues_enabled, "merge_requests_enabled": p.merge_requests_enabled,
-                      "empty_repo": not bool(p.head())}
+                      "issues_enabled": p.issues_enabled, "merge_requests_enabled": p.merge_requests_on,
+                      "empty_repo": not bool(p.head()), **p.feature_levels()}
+        # An empty repository still names its default branch; a project without the repository feature
+        # names none (lib/api/entities/basic_project_details.rb: only when read_code is allowed).
+        if p.repository_enabled:
+            values["default_branch"] = p.default_branch
         if definition == "API_Entities_BasicProjectDetails":
-            for k in ("archived", "issues_enabled", "merge_requests_enabled", "empty_repo"):
+            for k in ("archived", "issues_enabled", "merge_requests_enabled", "empty_repo", *p.feature_levels()):
                 values.pop(k)
         return spec.make(definition, **values)
 
@@ -126,6 +132,20 @@ class Render:
                          full_name=g.full_path.replace("/", " / "), visibility=g.visibility,
                          parent_id=g.parent.id if g.parent else None, web_url=f"{self.base}/groups/{g.full_path}",
                          description="", created_at=iso(self.gl.clock.t), avatar_url=None)
+
+    def milestone(self, m: Milestone, owner: Project | Group) -> dict[str, Any]:
+        own = {"project_id": owner.id} if isinstance(owner, Project) else {"group_id": owner.id}
+        web = (self.web(owner, "milestones", m.iid) if isinstance(owner, Project)
+               else f"{self.base}/groups/{owner.full_path}/-/milestones/{m.iid}")
+        return spec.make("API_Entities_Milestone", id=m.id, iid=m.iid, title=m.title, description="", state=m.state,
+                         created_at=iso(m.created_at), updated_at=iso(m.updated_at), due_date=m.due_date,
+                         start_date=m.start_date, expired=False, web_url=web, **own)
+
+    def iteration(self, it: Iteration, group: Group) -> dict[str, Any]:
+        return spec.make("API_Entities_Iteration", id=it.id, iid=it.iid, sequence=it.sequence, group_id=group.id,
+                         title=it.title, description=None, state=it.state, created_at=iso(it.created_at),
+                         updated_at=iso(it.updated_at), start_date=it.start_date, due_date=it.due_date,
+                         web_url=f"{self.base}/groups/{group.full_path}/-/iterations/{it.id}")
 
     def web(self, p: Project, kind: str, iid: int) -> str:
         return f"{self.base}/{p.path_with_namespace}/-/{kind}/{iid}"
@@ -212,6 +232,21 @@ def tree_diff(gl: World, a: dict[str, bytes], b: dict[str, bytes]) -> list[dict[
             out.append(diff_entry(old, new, a[old], b[new], renamed=True, diff=""))
         deleted = [d for d in deleted if d not in renamed_from.values()]
         added = [x for x in added if x not in renamed_from]
+        if gl.behaviour.compare_detects_edited_renames:
+            import difflib
+
+            edited: dict[str, str] = {}
+            for path in list(deleted):
+                best = max(
+                    (x for x in added if x not in edited),
+                    key=lambda x: difflib.SequenceMatcher(None, a[path], b[x]).ratio(), default=None,
+                )
+                if best is not None and difflib.SequenceMatcher(None, a[path], b[best]).ratio() >= 0.6:
+                    edited[best] = path
+            for new, old in edited.items():
+                out.append(diff_entry(old, new, a[old], b[new], renamed=True))
+            deleted = [d for d in deleted if d not in edited.values()]
+            added = [x for x in added if x not in edited]
     for path in sorted(set(deleted) | set(added) | set(modified)):
         if path in deleted:
             out.append(diff_entry(path, path, a[path], None, deleted=True))
@@ -255,24 +290,31 @@ class Api:
         add("GET", r"/api/v4/projects", self.projects,
             {"membership", "min_access_level", "owned", "simple", "search", "search_namespaces", "order_by", "sort",
              "pagination", "id_after", "page", "per_page"})
-        add("GET", rf"/api/v4/projects/{P}", self.project, set())
+        add("GET", rf"/api/v4/projects/{P}", self.project, {"statistics"})
         add("GET", rf"/api/v4/projects/{P}/members/all", self.project_members_all, {"page", "per_page"})
         add("GET", rf"/api/v4/projects/{P}/issues", self.issues,
             {"updated_after", "updated_before", "created_after", "created_before", "order_by", "sort", "state",
-             "page", "per_page", "pagination", "cursor", "scope"})
+             "page", "per_page", "pagination", "cursor", "scope", "iids"})
         add("GET", rf"/api/v4/projects/{P}/issues/(?P<iid>\d+)", self.issue, set())
         add("GET", rf"/api/v4/projects/{P}/issues/(?P<iid>\d+)/notes", self.issue_notes,
-            {"page", "per_page", "sort", "order_by"})
+            {"page", "per_page", "sort", "order_by", "activity_filter"})
+        add("GET", rf"/api/v4/projects/{P}/milestones", self.milestones, {"include_ancestors", "state", "page", "per_page"})
+        add("GET", rf"/api/v4/projects/{P}/iterations", self.iterations, {"include_ancestors", "state", "page", "per_page"})
         add("GET", rf"/api/v4/projects/{P}/merge_requests", self.mrs,
             {"updated_after", "updated_before", "created_after", "created_before", "order_by", "sort", "state",
-             "page", "per_page", "scope"})
+             "page", "per_page", "scope", "iids"})
         add("GET", rf"/api/v4/projects/{P}/merge_requests/(?P<iid>\d+)", self.mr, set())
         add("GET", rf"/api/v4/projects/{P}/merge_requests/(?P<iid>\d+)/notes", self.mr_notes,
-            {"page", "per_page", "sort", "order_by"})
+            {"page", "per_page", "sort", "order_by", "activity_filter"})
         add("GET", rf"/api/v4/projects/{P}/merge_requests/(?P<iid>\d+)/changes", self.mr_changes, {"access_raw_diffs"})
+        add("GET", rf"/api/v4/projects/{P}/merge_requests/(?P<iid>\d+)/diffs", self.mr_diffs,
+            {"page", "per_page"})
         add("GET", rf"/api/v4/projects/{P}/merge_requests/(?P<iid>\d+)/commits", self.mr_commits, {"page", "per_page"})
         add("GET", rf"/api/v4/projects/{P}/repository/branches", self.branches, {"search", "page", "per_page"})
         add("GET", rf"/api/v4/projects/{P}/repository/branches/(?P<branch>[^/]+)", self.branch, set())
+        add("GET", rf"/api/v4/projects/{P}/repository/tags/(?P<tag>[^/]+)", self.tag, set())
+        add("GET", rf"/api/v4/projects/{P}/repository/commits/(?P<sha>[^/]+)", self.commit_by_sha, set())
+        add("GET", rf"/api/v4/projects/{P}/repository/merge_base", self.merge_base, {"refs"})
         add("GET", rf"/api/v4/projects/{P}/repository/compare", self.compare, {"from", "to", "straight"})
         add("GET", rf"/api/v4/projects/{P}/repository/tree", self.tree, {"path", "ref", "recursive", "page", "per_page"})
         add("GET", rf"/api/v4/projects/{P}/repository/files/(?P<fp>[^/]+)/raw", self.file_raw, {"ref"})
@@ -360,7 +402,10 @@ class Api:
         u = self.gl.users.get(int(uid))
         if u is None:
             raise not_found("404 User Not Found")
-        return self.r.user_full(u, me=False)
+        out = self.r.user_full(u, me=False)
+        if me.is_admin:
+            out["email"] = u.email
+        return out
 
     # ------------------------------------------------------------ projects
 
@@ -392,7 +437,13 @@ class Api:
         raise Reply(200, [render(p) for p in chunk], h)
 
     def project(self, me: User, q: dict[str, str], id: str) -> Any:  # noqa: A002, ANN401
-        return self.r.project(self.readable_project(me, id))
+        p = self.readable_project(me, id)
+        body = self.r.project(p)
+        if q.get("statistics") == "true" and self.gl.can_read_code(me, p):
+            # the bytes of the head's files, as ``statistics.repository_size`` counts the repository's (the field the history fetch is priced by)
+            head = p.head()
+            body["statistics"] = {"repository_size": sum(len(b) for b in head.tree.values()) if head else 0}
+        return body
 
     def project_members_all(self, me: User, q: dict[str, str], id: str) -> Any:  # noqa: A002, ANN401
         p = self.readable_project(me, id)
@@ -400,11 +451,42 @@ class Api:
         chunk, h = self.paginate(rows, q, f"/api/v4/projects/{id}/members/all")
         raise Reply(200, [self.r.member(self.gl.users[uid], m) for uid, (m, _) in chunk], h)
 
+    # ------------------------------------------------------------ milestones and iterations
+
+    @staticmethod
+    def _groups_of(p: Project, q: dict[str, str], *, ancestors_by_default: bool) -> list[Group]:
+        """The project's group and, with ``include_ancestors``, every group above it."""
+        if not isinstance(p.namespace, Group):
+            return []
+        wanted = q.get("include_ancestors", "true" if ancestors_by_default else "false").lower() in ("true", "1", "yes", "t")
+        return [p.namespace, *p.namespace.ancestors()] if wanted else [p.namespace]
+
+    def milestones(self, me: User, q: dict[str, str], id: str) -> Any:  # noqa: A002, ANN401
+        p = self.readable_project(me, id)
+        owned: list[tuple[Milestone, Project | Group]] = [(m, p) for m in p.milestones.values()]
+        if q.get("include_ancestors", "false").lower() in ("true", "1", "yes", "t"):
+            owned += [(m, g) for g in self._groups_of(p, q, ancestors_by_default=False) for m in g.milestones.values()]
+        if q.get("state") in ("active", "closed"):
+            owned = [(m, o) for m, o in owned if m.state == q["state"]]
+        owned.sort(key=lambda mo: (mo[0].due_date is None, mo[0].due_date or "", mo[0].id))  # GitLab's default: due_date_asc
+        chunk, h = self.paginate(owned, q, f"/api/v4/projects/{id}/milestones")
+        raise Reply(200, [self.r.milestone(m, o) for m, o in chunk], h)
+
+    _ITERATION_STATES = {"upcoming": {1}, "opened": {1, 2}, "current": {2}, "closed": {3}}
+
+    def iterations(self, me: User, q: dict[str, str], id: str) -> Any:  # noqa: A002, ANN401
+        p = self.readable_project(me, id)
+        rows = [(it, g) for g in self._groups_of(p, q, ancestors_by_default=True) for it in g.iterations.values()]
+        if q.get("state") in self._ITERATION_STATES:
+            rows = [(it, g) for it, g in rows if it.state in self._ITERATION_STATES[q["state"]]]
+        rows.sort(key=lambda ig: ig[0].id)
+        chunk, h = self.paginate(rows, q, f"/api/v4/projects/{id}/iterations")
+        raise Reply(200, [self.r.iteration(it, g) for it, g in chunk], h)
+
     # ------------------------------------------------------------ issues
 
     def _issue_listing(self, me: User, p: Project) -> list[Issue]:
-        if not p.issues_enabled:
-            raise Reply(403, {"message": "403 Forbidden"})
+        # With the feature off GitLab answers 200 with no items (not 403); can_read_issue is False for each.
         return [i for i in p.issues.values() if self.gl.can_read_issue(me, i)]
 
     @staticmethod
@@ -426,11 +508,19 @@ class Api:
         desc = (q.get("sort") or "desc") == "desc"
         return sorted(items, key=lambda x: (getattr(x, key), x.id), reverse=desc)
 
+    @staticmethod
+    def _iids(items: list[Any], q: dict[str, str]) -> list[Any]:
+        """``iids[]``: only the items with these iids (the request parser joins the repeats with commas)."""
+        if "iids" not in q:
+            return items
+        wanted = {int(x) for x in q["iids"].split(",") if x.strip().isdigit()}
+        return [x for x in items if x.iid in wanted]
+
     def issues(self, me: User, q: dict[str, str], id: str) -> Any:  # noqa: A002, ANN401
         p = self.readable_project(me, id)
         if q.get("state") and q["state"] != "all":
             pass
-        items = self._order(self._window(self._issue_listing(me, p), q), q)
+        items = self._order(self._window(self._iids(self._issue_listing(me, p), q), q), q)
         if q.get("state") in ("opened", "closed"):
             items = [i for i in items if i.state == q["state"]]
         if q.get("pagination") == "keyset" and self.gl.behaviour.issues_keyset:
@@ -468,6 +558,9 @@ class Api:
     def _notes(self, me: User, item: Any, q: dict[str, str], path: str) -> Any:  # noqa: ANN401
         p = item.project
         notes = [n for n in item.notes if not n.internal or self.gl.can_read_internal_note(me, p)]
+        activity = q.get("activity_filter", "all_notes")  # the spec layer refused any other value
+        if activity != "all_notes":
+            notes = [n for n in notes if n.system == (activity == "only_activity")]
         key = q.get("order_by") or "created_at"
         notes.sort(key=lambda n: (getattr(n, key), n.id), reverse=(q.get("sort") or "desc") == "desc")
         chunk, h = self.paginate(notes, q, path)
@@ -478,17 +571,24 @@ class Api:
 
     # ------------------------------------------------------------ merge requests
 
+    def mr_project(self, me: User, ref: str) -> Project:
+        """The project for a merge request call: 403 when its feature is off, as GitLab answers."""
+        p = self.code_project(me, ref)
+        if not p.merge_requests_on:
+            raise Reply(403, {"message": "403 Forbidden"})
+        return p
+
     def mrs(self, me: User, q: dict[str, str], id: str) -> Any:  # noqa: A002, ANN401
-        p = self.code_project(me, id)
+        p = self.mr_project(me, id)
         items = [m for m in p.mrs.values() if self.gl.can_read_mr(me, m)]
-        items = self._order(self._window(items, q), q)
+        items = self._order(self._window(self._iids(items, q), q), q)
         if q.get("state") in ("opened", "closed", "merged", "locked"):
             items = [m for m in items if m.state == q["state"]]
         chunk, h = self.paginate(items, q, f"/api/v4/projects/{id}/merge_requests")
         raise Reply(200, [self.r.mr(m) for m in chunk], h)
 
     def _mr(self, me: User, id: str, iid: str) -> MergeRequest:  # noqa: A002
-        p = self.code_project(me, id)
+        p = self.mr_project(me, id)
         m = p.mrs.get(int(iid))
         if m is None or not self.gl.can_read_mr(me, m):
             raise not_found("404 Not found")
@@ -507,6 +607,12 @@ class Api:
         body["overflow"] = False
         return body
 
+    def mr_diffs(self, me: User, q: dict[str, str], id: str, iid: str) -> Any:  # noqa: A002, ANN401
+        """Paged, one entry per file, patches expanded (GitLab 15.7+, ``lib/api/merge_requests.rb``)."""
+        m = self._mr(me, id, iid)
+        chunk, h = self.paginate(m.files, q, f"/api/v4/projects/{id}/merge_requests/{iid}/diffs")
+        raise Reply(200, [dict(f) for f in chunk], h)
+
     def mr_commits(self, me: User, q: dict[str, str], id: str, iid: str) -> Any:  # noqa: A002, ANN401
         m = self._mr(me, id, iid)
         chunk, h = self.paginate(m.commits, q, f"/api/v4/projects/{id}/merge_requests/{iid}/commits")
@@ -520,6 +626,8 @@ class Api:
             ref = p.default_branch
         if ref in p.branches:
             return p.branches[ref]
+        if ref in p.tags:
+            return p.tags[ref]
         if ref in p.commits:
             return ref
         raise not_found("404 Commit Not Found")
@@ -549,6 +657,42 @@ class Api:
         if name not in p.branches:
             raise not_found("404 Branch Not Found")
         return self._branch(p, name)
+
+    def tag(self, me: User, q: dict[str, str], id: str, tag: str) -> Any:  # noqa: A002, ANN401
+        p = self.code_project(me, id)
+        name = unquote(tag)
+        if name not in p.tags:
+            raise not_found("404 Tag Not Found")
+        sha = p.tags[name]
+        obj = p.tag_objects.get(name)  # an annotated tag: ``target`` is the tag object, ``commit`` the commit it peels to
+        return spec.make("API_Entities_Tag", name=name, message="annotated" if obj else None, target=obj or sha, commit=self.r.commit(p, sha), protected=False,
+                         created_at=None)
+
+    def commit_by_sha(self, me: User, q: dict[str, str], id: str, sha: str) -> Any:  # noqa: A002, ANN401
+        p = self.code_project(me, id)
+        return self.r.commit(p, self._resolve_ref(p, sha))
+
+    def merge_base(self, me: User, q: dict[str, str], id: str) -> Any:  # noqa: A002, ANN401
+        p = self.code_project(me, id)
+        refs = q.get("refs") or ""
+        parts = [r for r in refs.split(",") if r]
+        if len(parts) != 2:
+            raise Reply(400, {"error": "refs must contain at least two items"})
+        a, b = (self._resolve_ref(p, r) for r in parts)
+
+        def ancestors(sha: str) -> list[str]:
+            out: list[str] = []
+            while sha and sha in p.commits and sha not in out:
+                out.append(sha)
+                parents = p.commits[sha].parents
+                sha = parents[0] if parents else ""
+            return out
+
+        from_b = set(ancestors(b))
+        base = next((s for s in ancestors(a) if s in from_b), None)
+        if base is None:
+            raise not_found("404 Merge base cannot be determined")
+        return self.r.commit(p, base)
 
     def compare(self, me: User, q: dict[str, str], id: str) -> Any:  # noqa: A002, ANN401
         p = self.code_project(me, id)
@@ -709,6 +853,17 @@ class Api:
         return gql.execute(self.gl, self.r, me, body)
 
 
+def _graphql_operation(path: str, body: bytes) -> str:
+    """The work-item reads go by project ``ids``; the repository tree walk by ``fullPath``."""
+    if path != "/api/graphql":
+        return ""
+    try:
+        variables = (json.loads(body or b"{}") or {}).get("variables") or {}
+    except ValueError:
+        return ""
+    return "work_items" if "ids" in variables else "tree"
+
+
 class Server:
     def __init__(self, gl: World) -> None:
         self.gl = gl
@@ -757,7 +912,14 @@ class Server:
         raw_path = h.path
         parts = urlsplit(raw_path)
         path = parts.path
-        query = dict(parse_qsl(parts.query, keep_blank_values=True))
+        pairs = parse_qsl(parts.query, keep_blank_values=True)
+        query = dict(pairs)
+        repeated = [v for k, v in pairs if k == "iids[]"]
+        if repeated:
+            query["iids"] = ",".join(repeated)  # an array parameter arrives as repeated iids[]; handlers read the joined list
+        merge_refs = [v for k, v in pairs if k == "refs[]"]
+        if merge_refs:
+            query["refs"] = ",".join(merge_refs)
         length = int(h.headers.get("Content-Length") or 0)
         body = h.rfile.read(length) if length else b""
         token = h.headers.get("PRIVATE-TOKEN")
@@ -779,7 +941,7 @@ class Server:
             limited = self._rate_limited(token)
         try:
             if fault is not None and fault.kind == "drop":
-                gl.calls.append(Call(method, path, query, 0, token, resource))
+                gl.calls.append(Call(method, path, query, 0, token, resource, _graphql_operation(path, body)))
                 h.close_connection = True
                 with contextlib.suppress(OSError):
                     h.connection.shutdown(socket.SHUT_RDWR)
@@ -811,7 +973,7 @@ class Server:
         except Exception as e:  # a simulator bug must show, not pass as a connector failure
             gl.gaps.append(f"simulator raised on {method} {path}: {e!r}")
             status, payload = 500, json.dumps({"message": "500 simulator error"}).encode()
-        gl.calls.append(Call(method, path, query, status, token, resource))
+        gl.calls.append(Call(method, path, query, status, token, resource, _graphql_operation(path, body)))
         if fault is not None and fault.kind == "truncate":
             payload = payload[: max(1, len(payload) // 2)]
         h.send_response(status)
@@ -838,6 +1000,11 @@ class Server:
             h.close_connection = True
 
     def _rate_limited(self, token: str | None) -> Reply | None:
+        spent_until = self.gl.quota_spent_until
+        if spent_until and token and self.gl.clock.t < spent_until:
+            return Reply(429, {"message": "Retry later"}, {
+                "RateLimit-Limit": "2000", "RateLimit-Remaining": "0", "RateLimit-Reset": str(int(spent_until)),
+                "Retry-After": str(max(1, int(spent_until - self.gl.clock.t)))})
         limit = self.gl.behaviour.rate_limit_per_minute
         if not limit or not token:
             return None

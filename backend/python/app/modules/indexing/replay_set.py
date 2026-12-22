@@ -38,6 +38,8 @@ a replay that asks for more (a forced run after a non-forced completion, another
 
 from __future__ import annotations
 
+import asyncio
+import contextlib
 import hashlib
 import os
 import re
@@ -45,7 +47,9 @@ from contextvars import ContextVar
 from dataclasses import dataclass
 from typing import TYPE_CHECKING, Any
 
-from app.telemetry.backend import METRICS_BACKEND
+from app import platform_events
+from app.services.redis.advisory import RedisAdvisoryDown
+from app.utils.env_utils import env_int
 
 if TYPE_CHECKING:
     from collections.abc import Awaitable, Callable, Mapping
@@ -55,23 +59,22 @@ if TYPE_CHECKING:
 
 #: Newest deliveries kept per record: more than any plausible window of redelivered events for one record.
 REPLAY_SET_SIZE = 32
-REPLAY_SET_TTL_MS = 7 * 24 * 3600 * 1000
 KEY_PREFIX = "messaging:indexed:"
 
 #: Payload keys: the envelope event id (set by the consumer from the verified envelope) and the delivery id.
 EVENT_ID_KEY = "_event_id"
 DELIVERY_ID_KEY = "_delivery_id"
 
-REPLAY_SET_ERRORS = METRICS_BACKEND.counter(
-    "pipeshub_replay_set_errors_total",
-    "Replay-set reads or writes that failed; the replay guard is weaker for that record, nothing else changes",
-    ["op"],
-)
-REPLAYS_ACKNOWLEDGED = METRICS_BACKEND.counter(
-    "pipeshub_replay_set_acknowledged_total",
-    "Redelivered events of an already completed delivery acknowledged without work",
-    ["service"],
-)
+
+def ttl_ms() -> int:
+    """How long a record's keys outlive its last completion: ``REPLAY_SET_TTL_HOURS``, 24 by default, 1 to 168.
+
+    A replay older than this runs again (a re-embed, never a wrong result); every indexed record holds two keys this
+    long on a ``noeviction`` Redis. Only with envelope signing on (``ENVELOPE_SIGN``, off by default) is an old signed
+    replay refused as stale by age; without it, a broker replaying its retained log (a Kafka offset reset, often 7 days
+    of retention) re-embeds what is older than this TTL, so raise it to the retention where that matters.
+    """
+    return env_int("REPLAY_SET_TTL_HOURS", 24, lo=1, hi=168) * 3600 * 1000
 
 
 def enabled() -> bool:
@@ -172,9 +175,26 @@ async def record_delivery(
         return
     await redis.eval(  # type: ignore[misc]
         _RECORD_LUA, 2, hash_key(record_id), order_key(record_id),
-        completed_at_ms, REPLAY_SET_SIZE, REPLAY_SET_TTL_MS,
+        completed_at_ms, REPLAY_SET_SIZE, ttl_ms(),
         f"{flags}|{completed_at_ms}|{delivery_id or ''}", event_id,
     )
+
+
+#: Records per pipeline round trip when a delete forgets its records.
+FORGET_CHUNK = 500
+
+
+async def forget_records(redis: Redis, record_ids: list[str]) -> int:
+    """Drop the replay set of deleted records; returns how many keys went. Raises on a Redis failure; the caller
+    treats it as best effort: a key left behind only lives out its TTL, and a gone record never reaches the replay read."""
+    removed = 0
+    for i in range(0, len(record_ids), FORGET_CHUNK):
+        pipe = redis.pipeline(transaction=False)
+        for record_id in record_ids[i:i + FORGET_CHUNK]:
+            # One command per record: both keys share its hash tag, so it stays on one cluster slot.
+            pipe.execute_command("UNLINK", hash_key(record_id), order_key(record_id))
+        removed += sum(int(n or 0) for n in await pipe.execute())
+    return removed
 
 
 async def read_entries(redis: Redis, record_id: str, payload: Mapping[str, Any]) -> dict[str, StoredDelivery]:
@@ -267,20 +287,24 @@ async def note_record_completed(record_id: str, completed_at_ms: int, logger: Lo
         return
     try:
         await ref.remember(record_id, completed_at_ms)
+    except RedisAdvisoryDown:
+        return      # skipped inside the window of a failure that was already warned about
     except Exception as exc:
-        REPLAY_SET_ERRORS.inc("write")
+        platform_events.emit("indexing.replay_set.failed", operation="write")
         if logger is not None:
             logger.warning("Replay set not written for record %s: %s", record_id, type(exc).__name__)
 
 
+#: Longest the start-up eviction check waits for Redis (as the Node API's check).
+EVICTION_CHECK_TIMEOUT_SECONDS = 10.0
+
 #: Eviction policies that cannot silently drop a ``messaging:`` or ``sg:`` key.
 SAFE_EVICTION_POLICIES = frozenset({"noeviction"})
 
-EVICTION_POLICY_UNSAFE = METRICS_BACKEND.gauge(
-    "pipeshub_redis_eviction_policy_unsafe",
-    "1 when the Redis maxmemory-policy can evict the replay set, pause counters and budgets silently",
-    ["service"],
-)
+
+class UnsafeEvictionPolicyError(RuntimeError):
+    """An ``allkeys-*`` policy on the Redis that holds the key-value store and broker streams, whose keys have no TTL:
+    it can drop stored configuration and queued events. ``volatile-*`` only evicts keys that expire, so it is a warning."""
 
 #: What ``/health`` reports under ``redis.evictionPolicyWarning`` (None: safe, or not read).
 _eviction_warning: str | None = None
@@ -290,19 +314,57 @@ def eviction_policy_warning() -> str | None:
     return _eviction_warning
 
 
-async def check_eviction_policy(redis: Redis, logger: Logger | None = None) -> str | None:
+async def _maxmemory_policies(redis: Redis) -> tuple[list[str], list[Exception]]:
+    """``maxmemory-policy`` of every primary that answered, and the errors of those that did not. A cluster client sends
+    an untargeted ``INFO`` to one node only, so each primary is asked on its own; one that fails must not hide another's
+    answer."""
+    if callable(getattr(type(redis), "get_primaries", None)):  # a cluster client (no client import outside the providers)
+        # The node list is empty until the client has loaded the slot map, and an empty list must not read as safe.
+        # With every node down the client keeps retrying; start-up must not wait out the outage.
+        await asyncio.wait_for(redis.initialize(), EVICTION_CHECK_TIMEOUT_SECONDS)  # type: ignore[attr-defined]
+        primaries = redis.get_primaries()  # type: ignore[attr-defined]
+        if not primaries:
+            raise RuntimeError("Redis Cluster reported no primaries")
+        reads = [redis.info("memory", target_nodes=node) for node in primaries]  # type: ignore[misc]
+    else:
+        reads = [redis.info("memory")]  # type: ignore[misc]
+    policies: list[str] = []
+    errors: list[Exception] = []
+    for read in reads:
+        try:
+            # Each primary has its own deadline, so a slow one cannot discard what the others already answered.
+            info = await asyncio.wait_for(read, EVICTION_CHECK_TIMEOUT_SECONDS)
+        except Exception as exc:
+            errors.append(exc)
+            continue
+        policies.append(str(info.get("maxmemory_policy") or "").strip().lower())
+    return policies, errors
+
+
+async def check_eviction_policy(redis: Redis, logger: Logger | None = None, service: str = "indexing") -> str | None:
     """Read ``maxmemory-policy`` from ``INFO memory`` (``CONFIG GET`` is often disabled on managed Redis) and
-    report a policy that can evict keys silently. Indexing keeps running either way; the admin is told."""
+    report a policy that can evict keys silently; the admin is told. An ``allkeys-*`` policy raises
+    ``UnsafeEvictionPolicyError`` instead. A Redis that cannot be read is not a reason to stop."""
     global _eviction_warning  # noqa: PLW0603 - module state read by /health
     try:
-        info = await redis.info("memory")  # type: ignore[misc]
-        policy = str(info.get("maxmemory_policy") or "").strip().lower()
+        policies, errors = await _maxmemory_policies(redis)
     except Exception as exc:
-        if logger is not None:
-            logger.warning("Redis eviction policy not read: %s", type(exc).__name__)
+        errors, policies = [exc], []
+    if errors and logger is not None:
+        logger.warning("Redis eviction policy not read on %d node(s): %s", len(errors), type(errors[0]).__name__)
+    if not policies:
         return _eviction_warning
+    # The worst readable one decides, whatever the unreadable ones are: any primary can hold any key.
+    unsafe_policies = [p for p in policies if p and p not in SAFE_EVICTION_POLICIES]
+    policy = next((p for p in unsafe_policies if p.startswith("allkeys-")), unsafe_policies[0] if unsafe_policies else "")
+    if policy.startswith("allkeys-"):
+        raise UnsafeEvictionPolicyError(
+            f"Redis maxmemory-policy is '{policy}' on the Redis that holds the key-value store, broker streams, leases "
+            "and counters: it can drop stored configuration and queued events. Set it to 'noeviction' (or a volatile-* "
+            "policy), and put caches on their own Redis with REDIS_CACHE_URL if they need an evicting policy."
+        )
     unsafe = bool(policy) and policy not in SAFE_EVICTION_POLICIES
-    EVICTION_POLICY_UNSAFE.set("indexing", value=1.0 if unsafe else 0.0)
+    platform_events.emit("redis.eviction_policy.checked", service=service, unsafe=unsafe)
     _eviction_warning = (
         f"maxmemory-policy is '{policy}': Redis may evict the replay set, pause counters and budgets silently. "
         "Use 'noeviction'."
@@ -311,3 +373,26 @@ async def check_eviction_policy(redis: Redis, logger: Logger | None = None) -> s
     if unsafe and logger is not None:
         logger.warning(_eviction_warning)
     return _eviction_warning
+
+
+async def check_main_redis_eviction_policy(config_service: Any, logger: Logger, service: str) -> None:  # noqa: ANN401
+    """Start-up check run by every service that writes to the main Redis (the configuration service's Redis config: the
+    key-value store, broker streams, leases and counters). Raises ``UnsafeEvictionPolicyError`` on ``allkeys-*``; a Redis
+    that cannot be read leaves the warning unset and the service starts. Skipped when there is no Redis server."""
+    from app.services.redis.connection_provider_factory import default_redis_mode
+    from app.services.vector_db.rebuild_state import redis_from_config_service
+
+    if default_redis_mode() in ("postgres", "inprocess"):
+        return
+    redis = None
+    try:
+        redis = await redis_from_config_service(config_service)
+        await check_eviction_policy(redis, logger, service)
+    except UnsafeEvictionPolicyError:
+        raise
+    except Exception as exc:
+        logger.warning("Redis eviction policy not checked: %s", type(exc).__name__)
+    finally:
+        if redis is not None:
+            with contextlib.suppress(Exception):
+                await redis.aclose()

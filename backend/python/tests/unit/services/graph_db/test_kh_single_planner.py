@@ -2,18 +2,29 @@
 
 A cold listing statement can take Neo4j minutes to plan. Requests with the same text wait for the one planning it
 instead of each planning a copy; a wait past its budget is busy (503), while the planner runs on so the plan is cached.
+The planning is an ``EXPLAIN``: every request then runs its own read, and a slow read holds up no other.
 """
 
 import asyncio
 import logging
 import time
-from collections.abc import Awaitable
+from collections.abc import Awaitable, Callable
 from types import SimpleNamespace
 
 import pytest
 
 from app.exceptions.graph_db_exceptions import KnowledgeHubListingBusy
+from app.services.graph_db.neo4j.neo4j_client import Neo4jClient
 from app.services.graph_db.neo4j.neo4j_provider import Neo4jProvider
+from app.utils.db_query_log import CALLER_FRAME
+from app.utils.logger import log_record_fields
+from app.utils.request_deadline import deadline_after
+from tests.support.settle import settle
+
+
+@pytest.fixture(autouse=True)
+def _keeps_plans(monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setattr(Neo4jProvider, "_KH_KEEP_PLANS", True)  # whatever NEO4J_KH_KEEP_PLANS was at import
 
 
 class FakeClient:
@@ -92,6 +103,7 @@ async def test_a_wait_past_its_budget_is_busy_and_the_planner_runs_on() -> None:
     await asyncio.sleep(0.01)
     assert client.running == 1  # the waiter giving up did not stop the planning
     assert not planner.done()  # the planner's own request is not cut off by the waiters' budget
+    assert client.calls[0]["query"] == "CYPHER replan=skip EXPLAIN MATCH (a:App) RETURN a"
     planner.cancel()  # its client gives up
     await asyncio.sleep(0.01)
     assert client.running == 1  # and the planning still runs on
@@ -114,7 +126,87 @@ async def test_a_failed_planner_hands_planning_to_a_waiter() -> None:
     with pytest.raises(RuntimeError, match="planner failed"):
         await leader
     assert await follower
-    assert len(client.calls) == 2
+    assert len(client.calls) == 3  # the failed planning, the follower's own, and its read
+
+
+class SlowFirstRead:
+    """Holds the planning until ``plan`` is set, and the read of the user named ``slow`` until ``release`` is."""
+
+    def __init__(self) -> None:
+        self.planning = asyncio.Event()
+        self.plan = asyncio.Event()
+        self.release = asyncio.Event()
+        self.calls: list[str] = []
+
+    async def execute_query(self, query, parameters=None, txn_id=None, **kw) -> list[dict]:
+        self.calls.append(query)
+        if "EXPLAIN " in query:
+            self.planning.set()
+            await self.plan.wait()
+        elif (parameters or {}).get("user") == "slow":
+            await self.release.wait()
+        return [{"user": (parameters or {}).get("user")}]
+
+
+@pytest.mark.asyncio
+async def test_a_slow_first_read_holds_up_no_other_request() -> None:
+    client = SlowFirstRead()
+    # A wait for the slow read would outlast the hang backstop.
+    p = provider(client, wait_s=3600.0)  # type: ignore[arg-type]
+    text = "MATCH (u:User {id: $user}) RETURN u.id AS user"
+    slow = asyncio.create_task(p._kh_query(text, {"user": "slow"}))
+    await settle(client.planning.wait())
+    others = [asyncio.create_task(p._kh_query(text, {"user": f"u{i}"})) for i in range(4)]
+    await asyncio.sleep(0)  # they wait for the plan
+    client.plan.set()
+    assert await settle(asyncio.gather(*others)) == [[{"user": f"u{i}"}] for i in range(4)]  # answered, none of them busy
+    assert not slow.done()
+    assert sum("EXPLAIN " in q for q in client.calls) == 1  # still one planner
+    client.release.set()
+    assert await settle(slow) == [{"user": "slow"}]
+
+
+class OneSlowRead:
+    """Holds the read whose parameters name ``slow`` until ``release`` is set; every other statement is answered."""
+
+    def __init__(self) -> None:
+        self.reading = asyncio.Event()
+        self.release = asyncio.Event()
+        self.planned: list[str] = []
+
+    async def execute_query(self, query, parameters=None, txn_id=None, **kw) -> list[dict]:
+        if "EXPLAIN " in query:
+            self.planned.append(query)
+            await asyncio.sleep(0)
+            return []
+        if "'slow'" in repr(parameters):
+            self.reading.set()
+            await self.release.wait()
+        ids = (parameters or {}).get("kh_lists", {}).get("kh_ids") or []
+        return [{"grantees": ["g1"], "gatedApps": ["app"], "grantSets": [],
+                 "items": [{"id": i, "vrid": None, "connectorId": None, "indexingStatus": None, "isInternal": False} for i in ids]}]
+
+
+async def _grantees(p: Neo4jProvider, name: str) -> bool:
+    return await p._kh_v3_connector_grantees(name, "c1", None) == ["g1"]
+
+
+async def _access_check(p: Neo4jProvider, name: str) -> bool:
+    return name in (await p.check_access(f"user-{name}", "org-1", node_ids=[name], timeout=10.0)).node_ids
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("ask", [_grantees, _access_check], ids=["grantee-lookup", "access-check"])
+async def test_one_users_slow_first_read_fails_no_other_users_access_check(ask: Callable[[Neo4jProvider, str], Awaitable[bool]]) -> None:
+    client = OneSlowRead()
+    p = provider(client, wait_s=3600.0)  # type: ignore[arg-type]
+    slow = asyncio.create_task(ask(p, "slow"))
+    await settle(client.reading.wait())
+    assert await settle(asyncio.gather(*(ask(p, f"n{i}") for i in range(3)))) == [True] * 3
+    assert not slow.done()
+    assert len(client.planned) == 1  # and none of them planned it again
+    client.release.set()
+    assert await settle(slow)
 
 
 @pytest.mark.asyncio
@@ -137,6 +229,49 @@ async def test_inside_a_transaction_the_statement_runs_as_before() -> None:
     p = provider(client)
     await p._kh_query("RETURN 1", txn_id="txn-1")
     assert client.calls == [{"query": "RETURN 1", "txn_id": "txn-1", "plain": True}]
+
+
+@pytest.mark.asyncio
+async def test_a_listing_statement_keeps_its_plan_unless_turned_off(monkeypatch: pytest.MonkeyPatch) -> None:
+    client = FakeClient()
+    client.release.set()
+    p = provider(client)
+    await p._kh_query("MATCH (a:App) RETURN a")  # planned, then run
+    await p._kh_query("MATCH (a:App) RETURN a")  # run
+    assert [c["query"] for c in client.calls] == [
+        "CYPHER replan=skip EXPLAIN MATCH (a:App) RETURN a", *["CYPHER replan=skip MATCH (a:App) RETURN a"] * 2]
+    monkeypatch.setattr(Neo4jProvider, "_KH_KEEP_PLANS", False)
+    await p._kh_query("MATCH (r:Record) RETURN r")
+    assert [c["query"] for c in client.calls[-2:]] == ["EXPLAIN MATCH (r:Record) RETURN r", "MATCH (r:Record) RETURN r"]
+
+
+async def _a_listing(p: Neo4jProvider) -> list[dict]:
+    return await p._kh_query("MATCH (a:App) RETURN a")
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("seconds", [None, 30.0], ids=["no-deadline", "request-deadline"])
+async def test_a_slow_listing_statement_names_the_method_that_ran_it(
+    monkeypatch: pytest.MonkeyPatch, caplog: pytest.LogCaptureFixture, seconds: float | None,
+) -> None:
+    # The planning is a task of its own, with no caller on its stack; a read runs under the deadline helpers.
+    async def slow(*_a: object, **_k: object) -> list[dict]:
+        await asyncio.sleep(0.02)
+        return [{"n": 1}]
+
+    logger = logging.getLogger("test_kh_single_planner")
+    client = Neo4jClient(uri="bolt://localhost:7687", username="neo4j", password="pw", database="neo4j", logger=logger)
+    monkeypatch.setattr(client, "_execute_query", slow)
+    monkeypatch.setenv("DB_SLOW_QUERY_MS", "1")
+    p = provider(client)
+    p._KH_SERVER_CHECK_S = 0  # no read of the server's start time: only the listing's own statements are logged
+    with caplog.at_level(logging.WARNING, logger=logger.name), deadline_after(seconds):
+        await _a_listing(p)  # planned, then run
+        await _a_listing(p)  # run
+    records = [r for r in caplog.records if r.getMessage() == "db.query.slow"]
+    assert [log_record_fields(r)["caller"] for r in records] == ["test_kh_single_planner._a_listing"] * 3
+    assert {r.funcName for r in records} == {"_a_listing"}
+    assert CALLER_FRAME.get() is None  # the request's own context is left as it was
 
 
 def _coded(code: str) -> Exception:
@@ -197,12 +332,12 @@ async def test_a_waiters_out_of_memory_is_timed_from_its_own_run() -> None:
     client = StepClient([(0.5, None), (0.0, oom)])
     p = provider(client)
     planner = asyncio.create_task(p._kh_query("MATCH (a:App) RETURN a"))
+    planner.add_done_callback(lambda t: t.exception())  # its own read finds the pool spent as well
     await asyncio.sleep(0.01)
     started = time.monotonic()
     with pytest.raises(KnowledgeHubListingBusy) as busy:
         await p._kh_query("MATCH (a:App) RETURN a")
     answered = time.monotonic()
-    await planner
     assert busy.value.out_of_memory is True
     planned = client.finished[0]
     assert started < planned  # this request did wait for the plan

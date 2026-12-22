@@ -16,10 +16,14 @@ import pytest
 
 from app.config.constants.service import config_node_constants
 from app.config.providers.etcd.etcd3_encrypted_store import Etcd3EncryptedKeyValueStore
-from app.utils.encryption.encryption_service import DecryptionError, EncryptionService
+from app.utils.encryption.encryption_service import (
+    DecryptionError,
+    EncryptionService,
+    SecretUnavailable,
+)
 
 ENDPOINTS_KEY = config_node_constants.ENDPOINTS.value
-SECRET_KEY = "etcdcov-throwaway-test-secret"
+SECRET_KEY = "d98199b9a509244a592d6b8e9aec6dcfd4a2951ce1af5dcf6d2d5a76b7557cb5"
 OTHER_HEX_KEY = "11" * 32
 ETCD3_CLIENT = "app.config.providers.etcd.etcd3_connection_manager.etcd3.client"
 
@@ -158,11 +162,15 @@ class TestConstruction:
         with pytest.raises(ValueError, match="ETCD_URL"):
             Etcd3EncryptedKeyValueStore(logging.getLogger("etcdcov-test"))
 
-    def test_url_scheme_is_dropped_and_host_port_timeout_parsed(
+    def test_https_url_parsed_with_the_client_certificate(
         self, env, monkeypatch, etcd_client_factory
     ) -> None:
+        """SEC-D-06: an https URL connects with TLS and this component's certificate; it used to drop to plaintext."""
         monkeypatch.setenv("ETCD_URL", "https://etcd.internal:12379")
         monkeypatch.setenv("ETCD_TIMEOUT", "2500")
+        monkeypatch.setenv("ETCD_CA_FILE", "/tls/ca.crt")
+        monkeypatch.setenv("ETCD_CERT_FILE", "/tls/tls.crt")
+        monkeypatch.setenv("ETCD_KEY_FILE", "/tls/tls.key")
 
         store = Etcd3EncryptedKeyValueStore(logging.getLogger("etcdcov-test"))
 
@@ -170,6 +178,15 @@ class TestConstruction:
         assert config.hosts == ["etcd.internal"]
         assert config.port == 12379
         assert config.timeout == 2.5
+        assert (config.ca_cert, config.cert_cert, config.cert_key) == ("/tls/ca.crt", "/tls/tls.crt", "/tls/tls.key")
+
+    def test_https_url_without_the_client_certificate_is_refused(self, env, monkeypatch) -> None:
+        monkeypatch.setenv("ETCD_URL", "https://etcd.internal:12379")
+        for name in ("ETCD_CA_FILE", "ETCD_CERT_FILE", "ETCD_KEY_FILE"):
+            monkeypatch.delenv(name, raising=False)
+
+        with pytest.raises(ValueError, match="ETCD_CA_FILE, ETCD_CERT_FILE, ETCD_KEY_FILE"):
+            Etcd3EncryptedKeyValueStore(logging.getLogger("etcdcov-test"))
 
     def test_timeout_defaults_to_five_seconds(self, env, etcd_client_factory) -> None:
         store = Etcd3EncryptedKeyValueStore(logging.getLogger("etcdcov-test"))
@@ -268,6 +285,17 @@ class TestWriteAndRead:
         assert json.loads(_raw(fake, ENDPOINTS_KEY)) == endpoints
         assert await store.get_key(ENDPOINTS_KEY) == endpoints
 
+    async def test_the_precision_verdict_is_stored_as_plain_json(self, store, fake) -> None:
+        from app.config.providers.etcd.etcd3_encrypted_store import is_unencrypted_key
+        from app.services.messaging.precision_check import VERDICT_KEY
+
+        verdict = {"mismatch": True, "reasons": ["r"], "holds": ["fp32"], "at": 1}
+
+        assert await store.create_key(VERDICT_KEY, verdict, ttl=30) is True
+
+        assert is_unencrypted_key(VERDICT_KEY)
+        assert json.loads(_raw(fake, VERDICT_KEY)) == verdict
+
     async def test_ttl_attaches_a_lease_to_a_new_key(self, store, fake) -> None:
         await store.create_key("/state/abc", {"v": 1}, ttl=600)
 
@@ -307,13 +335,14 @@ class TestWriteAndRead:
 class TestUnreadableValues:
     """A value that exists but cannot be read must never look like an empty slot."""
 
-    async def test_value_under_another_secret_key_reads_as_none_by_default(
+    async def test_value_under_another_secret_key_raises_by_default(
         self, store
     ) -> None:
         await store.create_key("/k", {"v": 1})
         store.encryption_service = EncryptionService("aes-256-gcm", OTHER_HEX_KEY, logging.getLogger("etcdcov-test"))
 
-        assert await store.get_key("/k") is None
+        with pytest.raises(SecretUnavailable):
+            await store.get_key("/k")
 
     async def test_value_under_another_secret_key_raises_when_asked(self, store) -> None:
         await store.create_key("/k", {"v": 1})
@@ -327,15 +356,17 @@ class TestUnreadableValues:
     ) -> None:
         fake.data["/k"] = b'{"v": 1}'
 
-        assert await store.get_key("/k") is None
+        with pytest.raises(SecretUnavailable):
+            await store.get_key("/k")
         with pytest.raises(DecryptionError):
             await store.get_key("/k", raise_on_error=True)
 
     async def test_bytes_that_are_not_utf8_raise_when_asked(self, store, fake) -> None:
         fake.data["/k"] = b"\xff\xfe"
 
-        assert await store.get_key("/k") is None
-        with pytest.raises(ConnectionError):
+        with pytest.raises(SecretUnavailable):
+            await store.get_key("/k")
+        with pytest.raises(SecretUnavailable):
             await store.get_key("/k", raise_on_error=True)
 
     async def test_an_undecryptable_value_is_not_replaced_by_a_claim(self, store, fake) -> None:
@@ -584,4 +615,4 @@ class TestAFailureIsLoggedOnce:
         with patch.object(fake, "get", side_effect=ConnectionError("etcd down")):
             assert await store.get_key("/k") is None
 
-        assert self._logged(caplog) == ["ERROR Failed to get config /k: ConnectionError"]
+        assert self._logged(caplog) == ["WARNING config.read_failed"]  # an outage, answered as None

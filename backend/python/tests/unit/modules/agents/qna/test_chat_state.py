@@ -79,6 +79,17 @@ class TestBuildInitialState:
         assert state["keyword_search_budget"] == expected
 
     @pytest.mark.parametrize(("chat_query", "expected"), [
+        ({"query": "q", "codeVectorScope": "summary"}, "summary"),
+        ({"query": "q", "code_vector_scope": "units"}, "units"),
+        ({"query": "q"}, None),
+    ], ids=["camel-case", "snake-case", "absent"])
+    def test_code_vector_scope_reaches_the_search_tools(
+        self, mock_deps, minimal_user_info, chat_query, expected,
+    ) -> None:
+        state = build_initial_state(chat_query=chat_query, user_info=minimal_user_info, **mock_deps)
+        assert state["code_vector_scope"] == expected
+
+    @pytest.mark.parametrize(("chat_query", "expected"), [
         ({"query": "q", "deepResearch": True}, True),
         ({"query": "q", "deepResearch": False}, False),
         ({"query": "q"}, False),
@@ -239,6 +250,23 @@ class TestBuildInitialState:
         assert state["instructions"] == "Focus on finance"
         assert state["custom_instructions"] == "Always respond in Spanish."
         assert state["project_instructions"] == "Cite the Q3 report for every financial claim."
+        assert state["project_id"] is None
+
+    def test_response_language_passthrough_and_default(self, mock_deps, minimal_user_info) -> None:
+        """Labs' answer language reaches the state only when the caller sends it; an
+        Agent Builder agent's query carries none, so its state stays without one."""
+        with_language = build_initial_state(
+            chat_query={"query": "q", "response_language": "Hindi"}, user_info=minimal_user_info, **mock_deps,
+        )
+        without = build_initial_state(chat_query={"query": "q"}, user_info=minimal_user_info, **mock_deps)
+        assert with_language["response_language"] == "Hindi"
+        assert without["response_language"] is None
+
+    def test_project_id_passthrough(self, mock_deps, minimal_user_info) -> None:
+        """The project the instructions came from, which the answer's label names."""
+        cq = {"query": "q", "projectInstructions": "Cite the Q3 report.", "projectId": "proj-1"}
+        state = build_initial_state(chat_query=cq, user_info=minimal_user_info, **mock_deps)
+        assert state["project_id"] == "proj-1"
 
     def test_with_toolsets(self, mock_deps, minimal_user_info):
         cq = {

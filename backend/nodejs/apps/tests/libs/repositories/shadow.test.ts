@@ -5,23 +5,23 @@ import { join } from 'node:path';
 import { READ_METHODS, idsOf, isReadMethod, pathsOf, shadowEnabled, shadowInFlight, shadowWrap, type RunPg } from '../../../src/libs/repositories/shadow';
 import { Logger } from '../../../src/libs/services/logger.service';
 import { docStore, pickStore } from '../../../src/libs/repositories/store-select';
-import { docstoreMetrics } from '../../../src/libs/repositories/metrics';
+import { onPlatformEvent } from '../../../src/libs/platform-events';
 
 const wait = (ms: number) => new Promise((r) => setTimeout(r, ms));
 const counts: Record<string, number> = {};
-const realInc = docstoreMetrics.shadowReads.inc.bind(docstoreMetrics.shadowReads);
+let stopCounting = (): void => undefined;
 
 describe('shadow reads (DOC_STORE=shadow)', () => {
   const saved = { DOC_STORE: process.env.DOC_STORE, S: process.env.DOC_STORE_SHADOW_SAMPLE, T: process.env.DOC_STORE_SHADOW_SETTLE_MS, O: process.env.DOC_STORE_SHADOW_TIMEOUT_MS, M: process.env.DOC_STORE_SHADOW_MAX_IN_FLIGHT };
   const put = (k: string, v: string | undefined): void => { if (v === undefined) delete process.env[k]; else process.env[k] = v };
   before(() => {
-    (docstoreMetrics.shadowReads as any).inc = (l: { repo: string; result: string }) => { counts[`${l.repo}:${l.result}`] = (counts[`${l.repo}:${l.result}`] ?? 0) + 1; };
+    stopCounting = onPlatformEvent('docstore.shadow_read.compared', (l) => { counts[`${l.repo}:${l.result}`] = (counts[`${l.repo}:${l.result}`] ?? 0) + 1; });
     process.env.DOC_STORE_SHADOW_SAMPLE = '1';
     process.env.DOC_STORE_SHADOW_SETTLE_MS = '20';
     process.env.DOC_STORE_SHADOW_TIMEOUT_MS = '200';
   });
   after(() => {
-    (docstoreMetrics.shadowReads as any).inc = realInc;
+    stopCounting();
     put('DOC_STORE', saved.DOC_STORE); put('DOC_STORE_SHADOW_SAMPLE', saved.S); put('DOC_STORE_SHADOW_SETTLE_MS', saved.T); put('DOC_STORE_SHADOW_TIMEOUT_MS', saved.O); put('DOC_STORE_SHADOW_MAX_IN_FLIGHT', saved.M);
   });
   beforeEach(() => { for (const k of Object.keys(counts)) delete counts[k]; });
@@ -71,6 +71,22 @@ describe('shadow reads (DOC_STORE=shadow)', () => {
     await wait(100);
     expect(counts['document:equal']).to.equal(1);
     expect(counts['document:diff']).to.equal(undefined);
+  });
+
+  it('the org a grant runs in is not compared: MongoDB answers null, PostgreSQL names the org', async () => {
+    for (const method of ['resolveCodeOrg', 'resolveRefreshOrg', 'resolveDeviceOrg'] as const) {
+      for (const k of Object.keys(counts)) delete counts[k];
+      const repo = shadowWrap(
+        'identity-lookup',
+        { [method]: async () => null },
+        () => ({ [method]: async () => 'org-1' }),
+        runPg,
+      ) as Record<typeof method, () => Promise<string | null>>;
+      await repo[method]();
+      await wait(100);
+      expect(counts['identity-lookup:diff'], method).to.equal(undefined);
+      expect(counts['identity-lookup:equal'], method).to.equal(1);
+    }
   });
 
   it('a different ROW in getWithFingerprintState is still a difference', async () => {
@@ -152,6 +168,19 @@ describe('shadow reads (DOC_STORE=shadow)', () => {
     });
   }
 
+  it('a read that answers a Map (findAnswers) is compared by its entries: another order is equal, another answer a difference', async () => {
+    const left = new Map([['q1', 'a1'], ['q2', 'a2']]);
+    const read = (answer: Map<string, string>) =>
+      shadowWrap('conversation', { findAnswers: async () => left }, () => ({ findAnswers: async () => answer }), runPg).findAnswers!();
+    await read(new Map([['q2', 'a2'], ['q1', 'a1']]));
+    await wait(100);
+    expect(counts['conversation:equal'], 'reordered').to.equal(1);
+    expect(counts['conversation:diff'], 'reordered').to.equal(undefined);
+    await read(new Map([['q1', 'a1']]));
+    await wait(100);
+    expect(counts['conversation:diff'], 'different').to.equal(1);
+  });
+
   it('keeps a synchronous method synchronous (isConnected is a boolean, not a promise)', () => {
     const repo = shadowWrap('thing', { isConnected: () => false }, () => ({ isConnected: () => true }), runPg);
     expect(isReadMethod('isConnected')).to.equal(false);
@@ -198,13 +227,13 @@ describe('shadow reads (DOC_STORE=shadow)', () => {
   it('never blocks or fails the caller: a slow PostgreSQL read times out, an error is counted, writes are untouched', async () => {
     const wrote: unknown[] = [];
     const repo = shadowWrap('thing', { findOpen: async () => 1, findMessage: async () => 2, create: async (x: unknown) => (wrote.push(x), 'ok') }, () => ({
-      findOpen: () => wait(2000).then(() => 1), findMessage: async () => { throw new Error('boom'); }, create: async () => { throw new Error('must not run'); },
+      findOpen: () => new Promise(() => undefined), findMessage: async () => { throw new Error('boom'); }, create: async () => { throw new Error('must not run'); },
     }), runPg);
-    const t0 = Date.now();
     expect(await repo.findOpen()).to.equal(1);
     expect(await repo.findMessage()).to.equal(2);
     expect(await repo.create('x')).to.equal('ok');
-    expect(Date.now() - t0).to.be.lessThan(150);
+    // The PostgreSQL read never answers: a caller that waited for it would return only after the timeout was counted.
+    expect(counts['thing:timeout']).to.equal(undefined);
     await wait(400);
     expect(counts['thing:timeout']).to.equal(1);
     expect(counts['thing:error']).to.equal(1);

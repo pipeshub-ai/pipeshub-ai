@@ -73,6 +73,19 @@ class TestLevels:
         [record] = _end_lines(caplog)
         assert record.levelno == level
 
+    @pytest.mark.parametrize(("stop_reason", "outcome"), [
+        ("error", "failure"), ("done", None), ("cancelled", None), ("max_turns", None),
+    ])
+    def test_an_error_end_is_a_failure_whatever_its_level(
+        self, caplog: pytest.LogCaptureFixture, stop_reason: str, outcome: str | None,
+    ) -> None:
+        # A WARN line's outcome would otherwise default to success.
+        with caplog.at_level(logging.DEBUG, logger=_LOG.name):
+            log_turn_end(_LOG, stop_reason, error_class="bad_request")
+
+        [record] = _end_lines(caplog)
+        assert getattr(record, "outcome", None) == outcome
+
     def test_a_crash_is_one_failure_line_then_an_info_end(self, caplog: pytest.LogCaptureFixture) -> None:
         try:
             raise KeyError("missing")
@@ -119,6 +132,17 @@ class TestEnd:
         assert (fields["error_class"], fields["code"], fields["end_event"]) == (
             "rate_limited", "rate_limit", "llm_call_failed",
         )
+
+    def test_the_clients_code_is_read_from_the_raw_error(self, caplog: pytest.LogCaptureFixture) -> None:
+        """`error` is text-free (`HTTP 400` reads as no code); the client's code came from `error_detail`."""
+        result = _result(
+            success=False, error="LLM call failed: bad_request (BadRequestError, HTTP 400)",
+            end_event="llm_call_failed", error_class="bad_request",
+        ).with_error_detail("LLM call failed: Error code: 400 - {'error': {'code': 'context_length_exceeded'}}")
+        with caplog.at_level(logging.DEBUG, logger=_LOG.name):
+            _timing().end(_LOG, "error", result=result)
+
+        assert log_record_fields(_end_lines(caplog)[0])["code"] == "request_too_large"
 
     def test_the_stop_reason_is_derived_from_the_result_when_not_given(
         self, caplog: pytest.LogCaptureFixture,

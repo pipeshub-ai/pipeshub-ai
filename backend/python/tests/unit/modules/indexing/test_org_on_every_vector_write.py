@@ -19,7 +19,9 @@ from app.services.vector_db.collection_locator import StaticCollectionLocator
 from app.services.vector_db.errors import OrgRequired
 from app.services.vector_db.filters import build_filter_expression
 from app.services.vector_db.membership import (
-    rewrite_or_delete_virtual_record,
+    rewrite_or_delete_virtual_record as _membership_rewrite,
+)
+from app.services.vector_db.membership import (
     sync_vector_membership,
     write_membership_batch_locked,
 )
@@ -35,6 +37,15 @@ if TYPE_CHECKING:
 
     from app.modules.indexing.run import IndexingPipeline
     from app.modules.transformers.vectorstore import VectorStore
+
+async def rewrite_or_delete_virtual_record(vector_db, locator, graph, vrid, logger, release_mapping=None):  # noqa: ANN201
+    """The release runs the way the pipeline wires it: the mapping row is dropped after the points."""
+
+    async def drop_row(ids):  # noqa: ANN202
+        await graph.delete_nodes(keys=ids, collection="virtualRecordToDocIdMapping")
+
+    return await _membership_rewrite(vector_db, locator, graph, vrid, logger, release_mapping or drop_row)
+
 
 A, B = "a" * 24, "b" * 24
 VRID = "vr-1"
@@ -287,8 +298,8 @@ async def test_the_orphan_sweep_binds_each_mappings_org_and_skips_one_without() 
     )
 
     graph = AsyncMock()
-    graph.get_documents_paginated = AsyncMock(
-        return_value=[{"_key": "v-a", "orgId": A}, {"_key": "v-none"}]
+    graph.get_virtual_record_mappings_page = AsyncMock(
+        side_effect=lambda org_id, after_key, limit: [] if after_key else [{"_key": "v-a", "orgId": A}, {"_key": "v-none"}]
     )
     graph.get_virtual_record_ids_in_use = AsyncMock(return_value=set())
     seen: list[tuple[str, str]] = []
@@ -341,6 +352,9 @@ def _shared_graph(owners: dict[str, str]) -> AsyncMock:
     graph.get_records_by_virtual_record_id = AsyncMock(side_effect=lambda *a, **k: list(owners))
     graph.get_document = AsyncMock(
         side_effect=lambda key, *a, **k: {"_key": key, "orgId": owners[key], "connectorId": "c9", "recordGroupId": None}
+    )
+    graph.get_nodes_by_field_in = AsyncMock(
+        side_effect=lambda _c, _f, keys, **k: [{"id": key, "orgId": owners[key]} for key in keys]
     )
     graph.get_edges_from_node = AsyncMock(return_value=[])
     return graph
@@ -410,6 +424,7 @@ async def test_bulk_delete_with_an_org_other_than_the_bound_one_raises(db) -> No
 # the orphan sweep finds the owners of a row that names none from the points themselves
 def _sweep_graph(rows: list[dict]) -> AsyncMock:
     graph = AsyncMock()
+    graph.get_virtual_record_mappings_page = AsyncMock(side_effect=lambda org_id, after_key, limit: [] if after_key else list(rows))
     graph.get_documents_paginated = AsyncMock(side_effect=lambda *a, **k: list(rows))
     graph.get_virtual_record_ids_in_use = AsyncMock(return_value=set())
     return graph
@@ -418,7 +433,7 @@ def _sweep_graph(rows: list[dict]) -> AsyncMock:
 async def test_the_orphan_sweep_cleans_a_row_with_no_org_org_by_org_then_drops_the_row(db) -> None:
     import app.indexing_main as m
 
-    m._unscoped_mapping_cursor = 0
+    m._unscoped_mapping_cursor = ""
     pipeline = _pipeline(db)
     swept = await m._clean_mappings_without_org(graph_provider=_sweep_graph([{"_key": VRID}]), pipeline=pipeline, logger=MagicMock(), page_size=10)
 
@@ -430,7 +445,7 @@ async def test_the_orphan_sweep_cleans_a_row_with_no_org_org_by_org_then_drops_t
 async def test_the_orphan_sweep_drops_a_row_with_no_org_and_no_points(db) -> None:
     import app.indexing_main as m
 
-    m._unscoped_mapping_cursor = 0
+    m._unscoped_mapping_cursor = ""
     pipeline = _pipeline(db)
     await m._clean_mappings_without_org(graph_provider=_sweep_graph([{"_key": "vr-nothing-left"}]), pipeline=pipeline, logger=MagicMock(), page_size=10)
 

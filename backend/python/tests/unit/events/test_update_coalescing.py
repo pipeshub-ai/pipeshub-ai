@@ -82,8 +82,7 @@ class _World:
             logging.getLogger("test"), processor, graph, MagicMock(), stage_ingress=self.ingress
         )
         self.ep._check_duplicate_by_md5 = AsyncMock(return_value=DedupDecision())
-        self.ep._spawn_abandoned_vrid_cleanup = MagicMock()
-        self.ep._rewrite_or_delete_vrid_vectors = AsyncMock()
+        self.ep._release_abandoned_vrid = AsyncMock()
 
     async def _write(self, _key: str, _collection: str, fields: dict[str, Any]) -> bool:
         self.state.update(fields)
@@ -150,16 +149,24 @@ async def test_same_bytes_update_side_effects() -> None:
     assert world.parses == 0
     world.processor.indexing_pipeline.sync_vector_membership.assert_awaited_once_with(VRID)
     # Unforced: only the redrive that keeps a stage's pause budget. A forced one is not used.
-    world.ingress.redrive_unchanged.assert_awaited_once_with(VRID, content_revision(NEW), world.state)
+    world.ingress.redrive_unchanged.assert_awaited_once_with(VRID, content_revision(NEW), world.state, record_events=False)
     world.ingress.redrive.assert_not_awaited()
     # Nothing of the record is written: statuses and `reason` stay as they were.
     world.graph.update_node.assert_not_awaited()
     world.graph.update_node_fields_if_match.assert_not_awaited()
     world.graph.compare_and_set_record_fields.assert_not_awaited()
     assert world.state["reason"] == "an earlier failure"
-    world.ep._rewrite_or_delete_vrid_vectors.assert_not_awaited()
-    world.ep._spawn_abandoned_vrid_cleanup.assert_not_called()
+    world.ep._release_abandoned_vrid.assert_not_awaited()
     assert noted == [("rec-1", 1_700_000_000_000)]
+
+
+@pytest.mark.asyncio
+async def test_a_same_bytes_update_that_asks_for_its_outcome_redrives_with_the_flag() -> None:
+    world = _World(node={"contentRev": content_revision(NEW), "parsingStatus": "COMPLETED"})
+    world.state["md5Checksum"] = _md5(world, NEW)
+    await world.run(world.event(NEW, recordEvents=True))
+    assert world.parses == 0
+    assert world.ingress.redrive_unchanged.await_args.kwargs == {"record_events": True}
 
 
 @pytest.mark.asyncio
@@ -367,7 +374,8 @@ async def test_a_hand_back_is_bounded_by_the_backstop_and_delayed() -> None:
 async def test_a_type_change_queued_behind_an_update_of_the_same_bytes_is_skipped_known_limit() -> None:
     """Documents a limit: the stored record and the event agree on the new type, and nothing stored says which parser
     produced the indexed copy, so the skip cannot see that a type change landed while an earlier update was queued.
-    A forced reindex repairs it. Dispatching on the stored record's type instead of the event's would close it."""
+    A forced reindex repairs it. This is the behaviour with ``RECORD_PARSER_IDENTITY_WRITE`` off (the default); with it on the
+    skip compares the parser that built the copy (``test_same_bytes_parser_identity.py``)."""
     world = _World(node={"contentRev": content_revision(NEW), "mimeType": "text/markdown", "recordName": "notes.md"})
 
     events = await world.run(world.event(NEW, mime="text/markdown", ext="md"))

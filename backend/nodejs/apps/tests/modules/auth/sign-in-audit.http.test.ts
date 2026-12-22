@@ -65,6 +65,8 @@ import { createMockRedisService } from '../../helpers/mock-redis';
 import { useCommunitySignInLists } from '../../helpers/sign-in-lists';
 import { stubGoogleIdTokenCheck } from '../../helpers/google-id-token';
 import { GOOGLE_SIGN_IN_FAILED } from '../../../src/modules/auth/utils/googleIdTokenValidation';
+import { registerUpstreams } from '../../../src/libs/http/upstream-call';
+import { registerAppUpstreams } from '../../../src/modules/tokens_manager/config/config';
 
 const JWT_SECRET = 'sign-in-audit-jwt-secret';
 const SCOPED_SECRET = 'sign-in-audit-scoped-secret';
@@ -129,6 +131,13 @@ describe('the check that a log does not quote a token segment', () => {
 
 describe('auth audit lines (HTTP)', function () {
   this.timeout(20000);
+
+  // Sign out tells the person's live sockets through the notification module, which the app loads at boot. Loaded once
+  // here, so its first compile (seconds under ts-node) is not paid inside a request's 5 s limit.
+  before(async function () {
+    this.timeout(120000);
+    await import('../../../src/modules/notification/container/notification.container');
+  });
   useCommunitySignInLists();
 
   let server: Server;
@@ -262,6 +271,7 @@ describe('auth audit lines (HTTP)', function () {
     };
     const events = { start: async () => undefined, stop: async () => undefined, publishEvent: async () => undefined };
     const config = { jwtSecret: JWT_SECRET, scopedJwtSecret: SCOPED_SECRET, cmBackend: 'http://cm', connectorBackend: 'http://connector.test', frontendUrl: 'http://app', iamBackend: IAM_BACKEND, maxAuthRequestsPerMinute, rsAvailable: 'false' };
+    registerAppUpstreams(config as never);
     const logger = Logger.getInstance({ service: 'UserAccountController' });
     const controller = new UserAccountController(
       ...([config, iamProxy, mailService, sessionService, configService, logger, new JitProvisioningService(logger, events as any), events] as unknown as ConstructorParameters<typeof UserAccountController>),
@@ -285,6 +295,8 @@ describe('auth audit lines (HTTP)', function () {
   }
 
   beforeEach(async () => {
+    // Email is set up here; its own tests cover the refusal when it is not.
+    sinon.stub(UserAccountController.prototype as unknown as { assertSignInEmailReady: () => Promise<void> }, 'assertSignInEmailReady').resolves()
     records = [];
     otpCodes = [];
     steps = [['password', 'otp', 'google', 'microsoft']];
@@ -355,8 +367,10 @@ describe('auth audit lines (HTTP)', function () {
       record: async (a: Rec) => { if (a.activityType === 'PASSWORD CHANGED') lastPasswordChange = new Date(Date.now() + 1000); },
       latestSessionEnding: async () => sessionEnding,
       latestPasswordChange: async () => (lastPasswordChange ? { createdAt: lastPasswordChange } : null),
+      listSessionEndingSince: async () => [],
     } as any);
     sinon.stub(orgRepo, 'getOrgRepository').returns({
+      isActive: async () => true,
       getFirstLive: async () => ({ _id: orgId, shortName: 'Acme' }),
       getLive: async () => ({ _id: orgId, shortName: 'Acme' }),
     } as any);
@@ -392,6 +406,7 @@ describe('auth audit lines (HTTP)', function () {
 
   afterEach(async () => {
     sinon.restore();
+    registerUpstreams({});
     nock.cleanAll();
     root().level = savedLevel;
     delete process.env.TURNSTILE_SECRET_KEY;

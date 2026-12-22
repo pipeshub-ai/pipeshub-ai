@@ -2,7 +2,7 @@
 Redis Streams broker.
 
 Requires:
-  docker compose -f deployment/docker-compose/docker-compose.integration.messaging.yml up -d
+  docker compose -f deployment/docker-compose/integration/docker-compose.integration.messaging.yml up -d
 """
 from __future__ import annotations
 

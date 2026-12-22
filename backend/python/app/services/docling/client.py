@@ -5,9 +5,12 @@ import logging
 import os
 from typing import TYPE_CHECKING, Any, Optional
 
+from app.config.constants.service import TokenScopes
+from app.core.org_context import bound_org_id
 from app.exceptions.indexing_exceptions import DocumentProcessingError, IndexingError
 from app.models.blocks import BlocksContainer
 from app.services.base_client import (
+    DROPPED_MID_ANSWER,
     TRANSIENT_STATUS_CODES,
     BaseServiceClient,
     ServiceAuthRefusedError,
@@ -16,17 +19,20 @@ from app.services.base_client import (
     ServiceUnavailableError,
 )
 from app.services.messaging.backpressure import get_default_backpressure_coordinator
+from app.services.messaging.consumer_concurrency import RequeueWithoutAttempt
 from app.utils.env_config import env_int
 from app.utils.error_class import classify_error, mark_error
+from app.utils.user_errors import WAITING_FOR_PARSING_CAPACITY
 
 if TYPE_CHECKING:
     import contextlib
 
+    import httpx
+
+    from app.config.configuration_service import ConfigurationService
     from app.services.messaging.backpressure import BackpressureCoordinator
-import httpx
 from docling_core.types.doc.document import DoclingDocument
 
-from app.config.constants.http_status_code import HttpStatusCode
 from app.utils.logger import create_logger
 from app.utils.pdf_utils import PAGE_BATCH_SIZE, get_pdf_page_count
 
@@ -48,6 +54,28 @@ class DoclingUnavailableError(IndexingError):
     def __init__(self, message: str, *, status_code: int | None = None) -> None:
         super().__init__(message)
         self.status_code = status_code
+
+
+class DoclingNotServing(DoclingUnavailableError, RequeueWithoutAttempt):
+    """Docling never received the file (a refused or timed-out connection, an open circuit, load shed before any work).
+
+    The record waits for Docling: the record handler turns it into a ``DependencyUnavailableRequeue`` (``dependency_outage``): no attempt
+    is counted, and the wait is bounded by the time since the outage began, as for the parsing service. A failure after the file reached Docling stays a counted
+    ``DoclingUnavailableError``, since the file may have caused it (a PDF that brings Docling down).
+    """
+
+    counts_toward_backstop = True
+    pauses_consumer = False  # one record's wait; records that do not need Docling keep flowing
+    give_up_label = "Docling stayed unavailable"
+    HANDBACK_DELAY_S = 60.0
+    queued_reason = WAITING_FOR_PARSING_CAPACITY
+
+    def __init__(self, message: str, *, status_code: int | None = None) -> None:
+        super().__init__(message, status_code=status_code)
+        # Set after super(): through the MRO, IndexingError's init runs RequeueWithoutAttempt's, which resets both.
+        self.delay_s = self.HANDBACK_DELAY_S
+        # The outage is already reported by the client at WARNING; each waiting record's hand-back is routine.
+        self.log_level = logging.INFO
 
 
 class DoclingParseError(DocumentProcessingError):
@@ -123,8 +151,13 @@ def _docling_unavailable(exc: ServiceCallError) -> bool:
     return (
         isinstance(exc, (ServiceUnavailableError, ServiceAuthRefusedError, ServiceBackpressureError))
         or exc.status_code in TRANSIENT_STATUS_CODES
-        or isinstance(exc.__cause__, (httpx.ReadError, httpx.RemoteProtocolError))
+        or isinstance(exc.__cause__, DROPPED_MID_ANSWER)
     )
+
+
+def _docling_never_saw_it(exc: ServiceCallError) -> bool:
+    """No attempt of the call reached Docling: it refused, timed out connecting, or shed the load from the first answer."""
+    return isinstance(exc, (ServiceUnavailableError, ServiceBackpressureError)) and not exc.delivered
 
 
 class DoclingClient(BaseServiceClient):
@@ -142,6 +175,7 @@ class DoclingClient(BaseServiceClient):
         max_retries: int = 3,
         retry_delay: float = 1.0,
         backpressure_coordinator: "BackpressureCoordinator | None" = None,
+        config_service: "ConfigurationService | None" = None,
     ) -> None:
         from app.modules.parse_engine import wiring as parse_wiring
 
@@ -164,6 +198,8 @@ class DoclingClient(BaseServiceClient):
             backpressure_coordinator=(
                 None if isolated else backpressure_coordinator or get_default_backpressure_coordinator()
             ),
+            config_service=config_service,
+            service_scope=TokenScopes.DOCUMENT_PARSE,
         )
         self.timeout = timeout
         self._limiter = None
@@ -207,6 +243,7 @@ class DoclingClient(BaseServiceClient):
             files={"file": (record_name, pdf_binary, "application/pdf")},
             data=form_data,
             operation="parse_pdf",  # no name: this text rides on the cause of every failure
+            org_id=bound_org_id(),
             extra_headers=self._class_headers() if self._limiter is not None else None,
         )
         if self._limiter is not None:
@@ -245,6 +282,8 @@ class DoclingClient(BaseServiceClient):
         try:
             response = await self._call_parse_pdf(record_name, pdf_binary, form_data)
         except ServiceCallError as exc:
+            if _docling_never_saw_it(exc):
+                raise DoclingNotServing("Docling is not serving", status_code=exc.status_code) from exc
             if _docling_unavailable(exc):
                 raise DoclingUnavailableError(
                     "Docling is not serving", status_code=exc.status_code,
@@ -314,47 +353,3 @@ class DoclingClient(BaseServiceClient):
         # concatenate() names the result by joining every input name with " + ".
         merged.name = record_name
         return merged
-
-    async def _check_service_health(self, client: httpx.AsyncClient) -> bool:
-        """
-        Internal method to check service health using an existing client
-
-        Args:
-            client: Existing httpx.AsyncClient instance
-
-        Returns:
-            True if service is healthy, False otherwise
-        """
-        try:
-            response = await client.get(
-                f"{self.service_url}/health",
-                timeout=10.0
-            )
-            is_healthy = response.status_code == HttpStatusCode.SUCCESS.value
-            if is_healthy:
-                self.logger.info("✅ Docling service is healthy")
-            else:
-                self.logger.warning(f"⚠️ Docling service health check returned status {response.status_code}")
-            return is_healthy
-        except httpx.ConnectError:
-            self.logger.error("❌ Cannot connect to Docling service - service appears to be down")
-            return False
-        except Exception as e:
-            self.logger.error(f"❌ Health check failed: {str(e)}")
-            return False
-
-    async def health_check(self) -> bool:
-        """Check if the Docling service is healthy"""
-        try:
-            timeout_config = httpx.Timeout(
-                connect=10.0,
-                read=10.0,
-                write=10.0,
-                pool=10.0
-            )
-
-            async with httpx.AsyncClient(timeout=timeout_config) as client:
-                return await self._check_service_health(client)
-        except Exception as e:
-            self.logger.error(f"❌ Health check failed: {str(e)}")
-            return False

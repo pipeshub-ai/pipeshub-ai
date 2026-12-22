@@ -21,6 +21,8 @@ export interface AppServices {
   docling: ServiceStatus;
   parsing?: ServiceStatus;
   extraction?: ServiceStatus;
+  /** A check added on the server's health extension point, by its name. */
+  [added: string]: ServiceStatus | undefined;
 }
 
 interface ServicesHealthState {
@@ -147,8 +149,11 @@ export const useServicesHealthStore = create<ServicesHealthStore>()(
             timeout: 10000,
           });
           set((state) => { state.apiServerReachable = true; });
-          get().stopBackgroundPolling();
-          get().startBackgroundPolling();
+          // Check at once, but never restart polling that its owner stopped while this retry was out.
+          if (bgPolling) {
+            get().stopBackgroundPolling();
+            get().startBackgroundPolling();
+          }
         } catch {
           // Still unreachable
         } finally {

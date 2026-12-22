@@ -1,9 +1,12 @@
 """Unit tests for app.services.redis.standalone_provider.StandaloneRedisProvider."""
 
 import asyncio
+import gc
 from unittest.mock import AsyncMock, MagicMock, patch
 
 import pytest
+from redis.asyncio import BlockingConnectionPool
+from redis.asyncio.connection import SSLConnection
 
 from app.services.redis.config import ClientOptions, RedisConnectionConfig
 from app.services.redis.standalone_provider import StandaloneRedisProvider
@@ -14,6 +17,11 @@ def _config(**overrides) -> RedisConnectionConfig:
     for key, value in overrides.items():
         setattr(base, key, value)
     return base
+
+
+def _conn_kwargs(mock_redis_cls) -> dict:
+    """What every connection of the client's pool is opened with."""
+    return mock_redis_cls.call_args.kwargs["connection_pool"].connection_kwargs
 
 
 @pytest.fixture
@@ -48,8 +56,7 @@ class TestCreateClient:
         provider = StandaloneRedisProvider(_config())
         provider.create_client(ClientOptions(decode_responses=False, max_connections=25))
 
-        kwargs = mock_redis_cls.call_args.kwargs
-        assert kwargs["decode_responses"] is False
+        assert _conn_kwargs(mock_redis_cls)["decode_responses"] is False
 
     def test_blocking_option_uses_blocking_connection_pool(self, mock_redis_cls):
         provider = StandaloneRedisProvider(_config())
@@ -63,6 +70,43 @@ class TestCreateClient:
         kwargs = mock_redis_cls.call_args.kwargs
         assert "connection_pool" in kwargs
 
+    async def test_a_shared_client_queues_on_redis_py_s_pool_size(self) -> None:
+        """redis-py's own pool raises MaxConnectionsError the moment it is full, which
+        failed every caller of a shared client during one caller's burst."""
+        client = StandaloneRedisProvider(_config()).create_client()
+        pool = client.connection_pool
+        assert isinstance(pool, BlockingConnectionPool)
+        assert (pool.max_connections, pool.timeout) == (100, 5.0)
+        assert client.auto_close_connection_pool is True  # the pool closes with its client
+        await client.aclose()
+
+    async def test_a_full_pool_waits_for_a_free_connection(self) -> None:
+        client = StandaloneRedisProvider(_config()).create_client(ClientOptions(blocking=True, max_connections=1))
+        pool = client.connection_pool
+        pool.ensure_connection = AsyncMock()  # no server: only the queueing is under test
+        held = await pool.get_connection()
+        waiter = asyncio.ensure_future(pool.get_connection())
+        await asyncio.sleep(0.05)
+        assert not waiter.done()  # queued, not refused
+        await pool.release(held)
+        assert await waiter is held  # pytest's timeout guards a hang
+        await client.aclose()
+
+    async def test_tls_pool_opens_ssl_connections(self) -> None:
+        client = StandaloneRedisProvider(_config(tls=True)).create_client()
+        assert isinstance(client.connection_pool.make_connection(), SSLConnection)
+        await client.aclose()
+
+    def test_blocking_pool_waits_as_long_as_asked(self, mock_redis_cls) -> None:
+        provider = StandaloneRedisProvider(_config())
+        with patch("app.services.redis.standalone_provider.BlockingConnectionPool") as mock_pool_cls:
+            provider.create_client(ClientOptions(blocking=True, max_connections=7))
+            provider.create_client(ClientOptions(blocking=True, pool_timeout_seconds=2.0))
+
+        first, second = (call.kwargs for call in mock_pool_cls.call_args_list)
+        assert (first["timeout"], first["max_connections"]) == (5.0, 7)
+        assert second["timeout"] == 2.0
+
     @pytest.mark.parametrize("attempts", [0, 1, 3])
     def test_the_requested_retry_attempts_reach_the_client(self, mock_redis_cls, attempts) -> None:
         """A caller that falls back on failure (the lane map) asks for fewer
@@ -70,13 +114,13 @@ class TestCreateClient:
         provider = StandaloneRedisProvider(_config())
         provider.create_client(ClientOptions(retry_attempts=attempts))
 
-        assert mock_redis_cls.call_args.kwargs["retry"]._retries == attempts
+        assert _conn_kwargs(mock_redis_cls)["retry"]._retries == attempts
 
     def test_three_retries_unless_asked_otherwise(self, mock_redis_cls) -> None:
         provider = StandaloneRedisProvider(_config())
         provider.create_client()
 
-        assert mock_redis_cls.call_args.kwargs["retry"]._retries == 3
+        assert _conn_kwargs(mock_redis_cls)["retry"]._retries == 3
 
     def test_tls_sets_ssl_kwargs(self, mock_redis_cls):
         provider = StandaloneRedisProvider(
@@ -84,8 +128,10 @@ class TestCreateClient:
         )
         provider.create_client()
 
-        kwargs = mock_redis_cls.call_args.kwargs
-        assert kwargs["ssl"] is True
+        pool = mock_redis_cls.call_args.kwargs["connection_pool"]
+        kwargs = pool.connection_kwargs
+        assert pool.connection_class is SSLConnection
+        assert "ssl" not in kwargs  # a pool passes it to the connection, which refuses it
         assert kwargs["ssl_cert_reqs"] is None
         assert kwargs["ssl_ca_certs"] == "/ca.pem"
 
@@ -93,7 +139,7 @@ class TestCreateClient:
         provider = StandaloneRedisProvider(_config(username="u", password="p"))
         provider.create_client()
 
-        kwargs = mock_redis_cls.call_args.kwargs
+        kwargs = _conn_kwargs(mock_redis_cls)
         assert kwargs["username"] == "u"
         assert kwargs["password"] == "p"
 
@@ -245,7 +291,7 @@ class TestClose:
 
         c1.aclose.assert_awaited_once()
         c2.aclose.assert_awaited_once()
-        assert provider._created_clients == []
+        assert len(provider._created_clients) == 0
         assert provider._clients == {}
 
     @pytest.mark.asyncio
@@ -258,6 +304,31 @@ class TestClose:
         await provider.close()
 
         c2.aclose.assert_awaited_once()
+
+
+class TestCallerOwnedClients:
+    """A caller that creates its own client, closes it and drops it (a check run on every pass) must not leave it
+    held by the provider: each one kept about 25 KB for the life of the process."""
+
+    @pytest.mark.asyncio
+    async def test_dropped_clients_are_not_kept(self) -> None:
+        provider = StandaloneRedisProvider(_config())
+        for _ in range(200):
+            client = provider.create_client(ClientOptions(decode_responses=True))
+            await client.aclose()
+        del client
+        gc.collect()
+
+        assert len(provider._created_clients) == 0
+
+    @pytest.mark.asyncio
+    async def test_a_client_still_held_is_closed_by_close(self) -> None:
+        provider = StandaloneRedisProvider(_config())
+        kept = provider.create_client()
+        with patch.object(kept, "aclose", AsyncMock()) as aclose:
+            gc.collect()
+            await provider.close()
+        aclose.assert_awaited_once()
 
 
 class TestModeAndCluster:

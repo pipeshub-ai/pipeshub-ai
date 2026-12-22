@@ -5,7 +5,7 @@ real Lua runtime, including two separate OS processes placing the same
 connectors at once, which is what two indexing or connectors replicas do.
 
 Requires:
-  docker compose -f deployment/docker-compose/docker-compose.integration.messaging.yml up -d
+  docker compose -f deployment/docker-compose/integration/docker-compose.integration.messaging.yml up -d
 """
 from __future__ import annotations
 
@@ -99,7 +99,7 @@ async def test_two_processes_placing_the_same_connectors_agree_and_never_stack_a
     per_lane = Counter(first.values())
     assert max(per_lane.values()) - min(per_lane.values()) <= 1
     meta = await _provider(host, port).get_client().hgetall(lane_meta_key(topic))
-    assert sum(int(meta.get(f"large:{lane}", 0)) for lane in range(LANES)) == 100
+    assert sum(int(meta.get(f"large:{lane}", 0)) for lane in range(int(meta["laneCount"]))) == 100  # an org opens lanes past LANES
 
 
 async def test_colliding_connectors_are_separated_and_a_free_hash_lane_is_kept(

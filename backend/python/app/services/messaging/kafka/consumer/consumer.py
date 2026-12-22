@@ -1,21 +1,23 @@
 import asyncio
 import json
-import ssl
 import time
 from collections import deque
+import logging
 from logging import Logger
 from typing import TYPE_CHECKING, Any, Optional
 
 from aiokafka import AIOKafkaConsumer  # type: ignore
 from pydantic import ValidationError
 
-from app.core.envelope import DuplicateEnvelope, EnvelopeRejected, decode_message, open_configured
+from app.core.envelope import DuplicateEnvelope, EnvelopeRejected, Inbox, decode_message, open_configured, record_processed
 from app.core.org_context import spawn_detached
+from app.exceptions.non_retryable import NonRetryableError
 from app.services.messaging import message_log
 from app.services.messaging.config import MessageHandler, StreamMessage, messaging_env
 from app.services.messaging.error_classifier import MessageErrorClassifier, MessageErrorType
 from app.services.messaging.interface.consumer import IMessagingConsumer
-from app.services.messaging.kafka.config.kafka_config import KafkaConsumerConfig
+from app.utils.error_class import log_failure
+from app.services.messaging.kafka.config.kafka_config import KafkaConsumerConfig, kafka_security_kwargs
 
 if TYPE_CHECKING:
     from collections.abc import Callable
@@ -73,8 +75,10 @@ class KafkaMessagingConsumer(IMessagingConsumer):
         logger: Logger,
         kafka_config: KafkaConsumerConfig,
         retry_manager: Optional["RetryManager"] = None,
+        inbox: Inbox | None = None,
     ) -> None:
         self.logger = logger
+        self.inbox = inbox  # skips events this group already finished (see app.services.messaging.inbox)
         self.consumer: AIOKafkaConsumer | None = None
         self.running = False
         self.kafka_config = kafka_config
@@ -112,18 +116,7 @@ class KafkaMessagingConsumer(IMessagingConsumer):
             'topics': kafka_config.topics  # Include topics in the dictionary
         }
 
-        # Add SSL/SASL configuration
-        if kafka_config.ssl:
-            config["ssl_context"] = ssl.create_default_context()
-            sasl_config = kafka_config.sasl or {}
-            if sasl_config.get("username"):
-                config["security_protocol"] = "SASL_SSL"
-                config["sasl_mechanism"] = sasl_config.get("mechanism", "SCRAM-SHA-512").upper()
-                config["sasl_plain_username"] = sasl_config["username"]
-                config["sasl_plain_password"] = sasl_config["password"]
-            else:
-                config["security_protocol"] = "SSL"
-
+        config.update(kafka_security_kwargs(ssl_enabled=kafka_config.ssl, sasl=kafka_config.sasl))
         return config
 
     # implementing abstract methods from IMessagingConsumer
@@ -237,17 +230,19 @@ class KafkaMessagingConsumer(IMessagingConsumer):
                 message_log.note(reason="unparseable", size_bytes=size_bytes)
                 return False, e
 
-            if not (self.message_handler and parsed_message):
-                message_log.note(reason="no_handler" if parsed_message else "unparseable", size_bytes=size_bytes)
+            if not self.message_handler:
+                message_log.note(reason="no_handler", size_bytes=size_bytes)
                 return False, ValueError("No message handler available")
             if not isinstance(parsed_message, dict):
                 message_log.note(reason="unparseable", size_bytes=size_bytes)
-                return False, TypeError("message is not an envelope")
+                return False, NonRetryableError("message is not an envelope")
 
             # Carry the producer's trace id into consumer-side logs.
             message_log.bind_envelope(parsed_message)
             try:
-                opened = await open_configured(message.topic, parsed_message)
+                opened = await open_configured(
+                    message.topic, parsed_message, inbox=self.inbox, consumer=self.kafka_config.group_id
+                )
             except DuplicateEnvelope:
                 message_log.note(outcome="skipped", reason="duplicate")
                 return True, None
@@ -263,6 +258,8 @@ class KafkaMessagingConsumer(IMessagingConsumer):
             result = await self.message_handler(stream_message)
             if not result:
                 message_log.note(reason="handler_false")
+            else:
+                await record_processed(self.inbox, self.kafka_config.group_id, opened.ctx)
             return result, None
 
         except Exception as e:
@@ -306,6 +303,7 @@ class KafkaMessagingConsumer(IMessagingConsumer):
         """Main consumption loop with Redis-based retry tracking."""
         try:
             self.logger.info("Starting Kafka consumer loop")
+            failures = message_log.LoopFailures(self.logger)
             while self.running:
                 try:
                     self.__resume_retried_partitions()
@@ -324,7 +322,10 @@ class KafkaMessagingConsumer(IMessagingConsumer):
                     for topic_partition, messages in message_batch.items():
                         for message in messages:
                             message_id = f"{message.topic}-{message.partition}-{message.offset}"
-                            with message_log.delivery(self.logger, topic=message.topic, message_id=message_id):
+                            with message_log.delivery(
+                                self.logger, topic=message.topic, message_id=message_id,
+                                broker="kafka", published_at_ms=getattr(message, "timestamp", None),
+                            ):
                                 if not await self.__handle_message(topic_partition, message, message_id):
                                     break
 
@@ -332,22 +333,25 @@ class KafkaMessagingConsumer(IMessagingConsumer):
                     self.logger.info("Kafka consumer task cancelled")
                     break
                 except Exception as e:
-                    self.logger.error(f"Error in consume_messages loop: {e}")
+                    failures.failed(e, retry_in_s=1)
                     await asyncio.sleep(1)
 
         except Exception as e:
-            self.logger.error(f"Fatal error in consume_messages: {e}")
+            log_failure(self.logger, "consumer.loop_stopped", e, level=logging.ERROR)
         finally:
             await self.cleanup()
 
     async def __handle_message(self, topic_partition: "TopicPartition", message: Any, message_id: str) -> bool:  # noqa: ANN401 - aiokafka ConsumerRecord
         """Handle one delivery and settle or retry it. False when the partition was rewound for a
-        retry: the rest of the batch is read again and must not be handled now."""
+        retry: the rest of the batch is read again and must not be handled now.
+
+        A message given up on writes its dead-letter line before the commit: the retried attempts were WARNINGs,
+        so a cancellation during the commit must not leave a dropped message without its ERROR."""
         try:
             if await self.__attempts_exhausted(message_id):
                 # Given up on earlier, but that commit failed.
-                await self.__commit_settled(topic_partition, message, message_id)
                 message_log.end("dead_letter", reason="attempts_exhausted")
+                await self.__commit_settled(topic_partition, message, message_id)
                 return True
 
             success, exc = await self.__process_message(message)
@@ -363,20 +367,20 @@ class KafkaMessagingConsumer(IMessagingConsumer):
 
             if error_type == MessageErrorType.TERMINAL or not self.retry_manager:
                 # Terminal, or no retry manager (always commit to avoid an infinite loop): dropped.
-                await self.__commit_settled(topic_partition, message, message_id)
                 message_log.end("dead_letter")
+                await self.__commit_settled(topic_partition, message, message_id)
                 return True
             count, should_dead_letter = await self.__count_failed_attempt(message_id)
             if should_dead_letter:
-                await self.__commit_settled(topic_partition, message, message_id)
                 message_log.end("dead_letter", attempt=count)
+                await self.__commit_settled(topic_partition, message, message_id)
                 return True
         except Exception as e:
             message_log.note(reason="exception", exc=e)
             count, give_up = await self.__count_failed_attempt(message_id)
             if give_up:
-                await self.__commit_settled(topic_partition, message, message_id)
                 message_log.end("dead_letter", attempt=count)
+                await self.__commit_settled(topic_partition, message, message_id)
                 return True
 
         # Kafka never re-sends a fetched record on its own, so

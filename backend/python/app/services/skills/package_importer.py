@@ -4,40 +4,47 @@ uploaded zip/tarball into a normalized, NOT-YET-PERSISTED `ImportPreview`
 
 Design (stateless preview/confirm, deliberately no server-side staging):
 every `preview_*` method is a pure fetch-and-parse with no write to the
-graph. The REST layer (`api/routes/skills.py`) shows the user this preview,
-and a SEPARATE, source-agnostic `finalize()` call — fed the exact
-`content`/`resources` the preview already returned — does the actual
-`SkillManager.create()` + `write_resource()` persistence. This avoids any
-server-side staging-table/TTL-cache statefulness (which would need to be
-sticky-session or Redis-backed to work across multiple query-service
-instances) at the cost of the client round-tripping the (typically small,
-KB-sized) SKILL.md text + resource contents it already received back on
-confirm — an explicit, deliberate trade documented here so it isn't
-"rediscovered" as a bug later.
+graph. The REST layer (`api/routes/skills.py`) shows the user this preview;
+saving it sends the same request to the matching `/import/{npm,url,upload}/save`
+route, so the server fetches and parses the source again and stores what it finds. `ImportPreview.digest`
+(the content digest a run would pin) names what the user saw: a save that
+finds other content is refused, so what is saved is what was previewed.
+Nothing is kept between the two calls, so there is no staging to share
+across query-service instances and nothing left over when the user cancels.
+The older `finalize` route, fed the `content`/`resources` the preview
+returned, still persists text-only skills for API clients.
 
-Binary resource files (anything that isn't valid UTF-8 text) are skipped
-with a warning rather than persisted — `agentSkills.resourceContents` is a
-graph-doc string field (see `graph_store.py`), not a blob store; the plan's
-Phase 3 blob-storage offload (`blob_resources` in the Node.js gateway) is
-the intended home for binary bundled resources, wired at the Node.js layer
-since only it holds the `StorageService`.
+Binary resource files (anything that isn't valid UTF-8 text) are refused
+unless the edition's `SkillBinaryResourcePolicy` (`binary_resources.py`)
+admits them; admitted ones are stored in blob storage like every other skill
+file. A preview lists each refused file with its reason (`ImportPreview.refused`)
+and each admitted file's warning: the save routes store nothing while files are
+refused, unless the caller confirms the import without them.
 """
 
 from __future__ import annotations
 
+import asyncio
 import io
 import json
+import os
 import re
-import tarfile
-import zipfile
+import unicodedata
 from dataclasses import dataclass, field
 from http import HTTPStatus
-from typing import IO, Any
+from typing import TYPE_CHECKING, Any
 
 from pydantic import BaseModel, ValidationError
 
 from app.agent_loop_lib.modules.providers.skills.loader import parse_skill_md
-from app.agent_loop_lib.modules.providers.skills.validator import SkillFormatError, SkillValidator
+from app.agent_loop_lib.modules.providers.skills.validator import (
+    MAX_RESOURCE_FILE_BYTES,
+    SkillFormatError,
+    SkillValidator,
+    resource_bytes,
+)
+from app.harness.contracts.workspace import normalize_workspace_file_path
+from app.services.skills.binary_resources import check_file
 from app.services.skills.npm_command_parser import PackageSpec
 from app.utils.logger import create_logger
 from app.utils.public_http import (
@@ -49,18 +56,42 @@ from app.utils.public_http import (
     UnsafeUrlError,
 )
 from app.utils.url_redaction import redact_url
+from harness_core.archive_limits import (
+    EXPANDED_TOO_LARGE,
+    RATIO_TOO_HIGH,
+    TOO_MANY_MEMBERS,
+)
+from harness_core.archive_reader import (
+    ENCRYPTED,
+    ENTRY_TOO_LARGE,
+    LINK_ENTRY,
+    NOT_AN_ARCHIVE,
+    SPECIAL_ENTRY,
+    UNSAFE_PATH,
+    ArchiveKind,
+    ArchiveLimits,
+    ArchiveRefused,
+    iter_archive,
+)
+from harness_core.skills import skill_bundle_digest
+
+if TYPE_CHECKING:
+    from collections.abc import Mapping
 
 __all__ = [
+    "INTERNET_IMPORT_ENV",
+    "MAX_UPLOAD_BYTES",
     "ImportPreview",
     "PackageImportError",
     "SkillPackageImporter",
+    "internet_import_enabled",
 ]
 
 logger = create_logger(__name__)
 
 _MIB = 1024 * 1024
 # Directories/files never imported as bundled resources, on top of the
-# archive-wide zip-slip guard in `_reject_unsafe_path`. Not restricted to
+# archive-wide path guard in `_canonical_archive_path`. Not restricted to
 # `scripts/`/`references/`/`assets/` — the agentskills.io spec allows "any
 # additional files or directories" (real community skills rely on this,
 # e.g. Anthropic's `docx` skill ships an `ooxml/` directory of scripts and
@@ -86,13 +117,49 @@ _GITHUB_OWNER_REPO_RE = re.compile(
 )
 _CATALOG_INSTALL_URL = "https://www.openagentskill.com/api/skills/{slug}/install"
 _MAX_MANIFEST_BYTES = 5 * _MIB
-_MAX_ARCHIVE_BYTES = 25 * _MIB  # a skill pack is markdown + small scripts, not a model checkpoint
+_MAX_ARCHIVE_BYTES = 50 * _MIB  # markdown and scripts, and at most a few document templates
 _MAX_EXTRACTED_BYTES = 4 * _MAX_ARCHIVE_BYTES
-_MAX_ARCHIVE_MEMBERS = 500
-_READ_CHUNK_BYTES = 64 * 1024
+_MAX_ARCHIVE_MEMBER_BYTES = _MAX_ARCHIVE_BYTES
+# Entries of an archive as a whole: a repository's archive holds every skill in it, of which one is imported; that
+# one is held to the skill limits (`SkillValidator`), and the bytes cap bounds the rest.
+_MAX_ARCHIVE_MEMBERS = 5000
+# Entries of a GitHub directory fetched file by file: the files of one skill at most.
+_MAX_GITHUB_DIR_ENTRIES = 500
+MAX_UPLOAD_BYTES = _MAX_ARCHIVE_BYTES
 _MANIFEST_LIMITS = PublicFetchLimits(max_bytes=_MAX_MANIFEST_BYTES)
 _ARCHIVE_LIMITS = PublicFetchLimits(max_bytes=_MAX_ARCHIVE_BYTES)
 _UNSAFE_URL_MESSAGE = "This URL is not allowed: it must point to a public address."
+# A GitHub directory read through the Contents API holds what an archive may: `_GitHubBudget`.
+_MAX_GITHUB_DIR_DEPTH = 10
+_GITHUB_FILE_LIMITS = PublicFetchLimits(max_bytes=MAX_RESOURCE_FILE_BYTES)
+
+
+@dataclass
+class _GitHubBudget:
+    """What one GitHub directory import may still fetch, across all its subdirectories: as many entries and bytes
+    as an archive may hold."""
+
+    entries_left: int = _MAX_GITHUB_DIR_ENTRIES
+    bytes_left: int = _MAX_ARCHIVE_BYTES
+
+    def take_entry(self) -> None:
+        self.entries_left -= 1
+        if self.entries_left < 0:
+            raise PackageImportError(f"The GitHub directory has too many files (over {_MAX_GITHUB_DIR_ENTRIES}).")
+
+    def check_size(self, size: int) -> None:
+        if size > MAX_RESOURCE_FILE_BYTES:
+            raise PackageImportError(
+                f"A skill file is too large (limit {MAX_RESOURCE_FILE_BYTES // _MIB} MB)."
+            )
+        if size > self.bytes_left:
+            raise PackageImportError(
+                f"The GitHub directory is too large (limit {_MAX_ARCHIVE_BYTES // _MIB} MB)."
+            )
+
+    def take_bytes(self, size: int) -> None:
+        self.check_size(size)
+        self.bytes_left -= size
 
 
 class _NpmDist(BaseModel):
@@ -117,10 +184,23 @@ class ImportPreview:
     description: str
     version: str
     content: str
-    resources: dict[str, str] = field(default_factory=dict)
+    # Text files as `str`; binary files the edition admits as bytes.
+    resources: dict[str, str | bytes] = field(default_factory=dict)
     warnings: list[str] = field(default_factory=list)
+    # Paths of the refused files (`refused` says why).
     skipped_binary_resources: list[str] = field(default_factory=list)
+    # Files that will not be imported: `{path: why}`, the reason naming the file.
+    refused: dict[str, str] = field(default_factory=dict)
+    # Admitted files people should know something of: `{path: warning}`.
+    file_warnings: dict[str, str] = field(default_factory=dict)
     source_label: str = ""  # e.g. "npm:@acme/skill-pack@1.2.0", surfaced to the user for confirmation
+
+    @property
+    def digest(self) -> str:
+        """The content digest a run would pin for this skill as found (before any rename)."""
+        return skill_bundle_digest(
+            {"SKILL.md": self.content.encode("utf-8"), **{p: resource_bytes(c) for p, c in self.resources.items()}}
+        )
 
 
 def _decode_text(data: bytes) -> str | None:
@@ -142,72 +222,86 @@ def _strip_common_prefix(paths: list[str]) -> str:
     return ""
 
 
-def _read_bounded(fileobj: IO[bytes], remaining: int) -> bytes:
-    """Read one archive member, failing once the extraction budget is spent. Counts the
-    bytes actually produced, because the sizes an archive declares can lie."""
-    chunks: list[bytes] = []
-    received = 0
-    while chunk := fileobj.read(_READ_CHUNK_BYTES):
-        received += len(chunk)
-        if received > remaining:
-            raise PackageImportError(
-                f"Archive is too large once extracted (limit {_MAX_EXTRACTED_BYTES // _MIB} MB)."
-            )
-        chunks.append(chunk)
-    return b"".join(chunks)
+def _too_large_once_extracted() -> PackageImportError:
+    return PackageImportError(
+        f"Archive is too large once extracted (limit {_MAX_EXTRACTED_BYTES // _MIB} MB)."
+    )
+
+
+def _canonical_archive_path(path: str) -> str:
+    """Zip-slip guard: the one canonical, relative, NFC form of a member path, or a
+    rejection (absolute, `..`/`.`/empty segments, backslashes, NUL, over-long/deep)."""
+    try:
+        return normalize_workspace_file_path(unicodedata.normalize("NFC", path))
+    except ValueError as exc:
+        raise PackageImportError(f"Archive contains an unsafe path: {path!r}") from exc
+
+
+def _check_duplicate_path(path: str, seen: set[str]) -> None:
+    # Resources may be materialized on a case-insensitive filesystem, so
+    # case-folded aliases of one path are the same file.
+    key = path.casefold()
+    if key in seen:
+        raise PackageImportError(f"Archive contains a duplicate path: {path!r}")
+    seen.add(key)
+
+
+_REFUSALS = {
+    EXPANDED_TOO_LARGE: _too_large_once_extracted,
+    RATIO_TOO_HIGH: _too_large_once_extracted,
+    TOO_MANY_MEMBERS: lambda: PackageImportError(f"Archive has too many files (over {_MAX_ARCHIVE_MEMBERS})."),
+    LINK_ENTRY: lambda: PackageImportError("Archive contains a link or special file."),
+    SPECIAL_ENTRY: lambda: PackageImportError("Archive contains a link or special file."),
+    ENCRYPTED: lambda: PackageImportError("Encrypted zip archives are not supported."),
+    NOT_AN_ARCHIVE: lambda: PackageImportError("Not a valid zip or tar/tgz archive."),
+}
+
+
+def _reader_limits() -> ArchiveLimits:
+    return ArchiveLimits(
+        max_total_bytes=_MAX_EXTRACTED_BYTES,
+        max_entry_bytes=_MAX_ARCHIVE_MEMBER_BYTES,
+        max_entries=_MAX_ARCHIVE_MEMBERS,
+    )
+
+
+def _extract(data: bytes, kind: ArchiveKind | None) -> dict[str, bytes]:
+    """Every file of the archive by canonical path, read through the shared metered reader (SEC-C-05): a member
+    over a limit is refused from its header, before its bytes are inflated."""
+    files: dict[str, bytes] = {}
+    seen: set[str] = set()
+    try:
+        for entry, stream in iter_archive(io.BytesIO(data), _reader_limits(), kind=kind):
+            if stream is None:
+                continue
+            path = _canonical_archive_path(entry.path)
+            _check_duplicate_path(path, seen)
+            files[path] = stream.read()
+    except ArchiveRefused as exc:
+        if exc.reason_code == ENTRY_TOO_LARGE:
+            raise PackageImportError(f"Archive member is too large: {exc}") from exc
+        if exc.reason_code == UNSAFE_PATH:
+            raise PackageImportError(f"Archive contains an unsafe path ({exc}).") from exc
+        refusal = _REFUSALS.get(exc.reason_code)
+        if refusal is not None:
+            raise refusal() from exc
+        label = "zip" if kind == "zip" else "tar/tgz" if kind == "tar" else "zip or tar/tgz"
+        raise PackageImportError(f"Not a valid {label} archive: {exc}") from exc
+    return files
 
 
 def _extract_zip(data: bytes) -> dict[str, bytes]:
-    files: dict[str, bytes] = {}
-    budget = _MAX_EXTRACTED_BYTES
-    try:
-        with zipfile.ZipFile(io.BytesIO(data)) as zf:
-            infos = zf.infolist()
-            if len(infos) > _MAX_ARCHIVE_MEMBERS:
-                raise PackageImportError(f"Archive has too many files ({len(infos)} > {_MAX_ARCHIVE_MEMBERS}).")
-            for info in infos:
-                if info.is_dir():
-                    continue
-                _reject_unsafe_path(info.filename)
-                with zf.open(info) as member:
-                    content = _read_bounded(member, budget)
-                budget -= len(content)
-                files[info.filename] = content
-    except zipfile.BadZipFile as e:
-        raise PackageImportError(f"Not a valid zip archive: {e}") from e
-    return files
+    return _extract(data, "zip")
 
 
 def _extract_tar(data: bytes) -> dict[str, bytes]:
-    files: dict[str, bytes] = {}
-    budget = _MAX_EXTRACTED_BYTES
-    try:
-        with tarfile.open(fileobj=io.BytesIO(data), mode="r:*") as tf:
-            members = tf.getmembers()
-            if len(members) > _MAX_ARCHIVE_MEMBERS:
-                raise PackageImportError(f"Archive has too many files ({len(members)} > {_MAX_ARCHIVE_MEMBERS}).")
-            for member in members:
-                if not member.isfile():
-                    continue
-                _reject_unsafe_path(member.name)
-                extracted = tf.extractfile(member)
-                if extracted is not None:
-                    content = _read_bounded(extracted, budget)
-                    budget -= len(content)
-                    files[member.name] = content
-    except tarfile.TarError as e:
-        raise PackageImportError(f"Not a valid tar/tgz archive: {e}") from e
-    return files
+    return _extract(data, "tar")
 
 
 def _extract_archive(data: bytes) -> dict[str, bytes]:
     """Pick the parser from the bytes, not a name: a URL ending in .zip can redirect to a
     tarball, and an upload's name is whatever the user's machine called the file."""
-    if tarfile.is_tarfile(io.BytesIO(data)):
-        return _extract_tar(data)
-    if zipfile.is_zipfile(io.BytesIO(data)):
-        return _extract_zip(data)
-    raise PackageImportError("Not a valid zip or tar/tgz archive.")
+    return _extract(data, None)
 
 
 def _is_ignored_resource(rel_path: str) -> bool:
@@ -221,13 +315,6 @@ def _is_ignored_resource(rel_path: str) -> bool:
     if any(part.startswith(".") for part in parts):
         return True
     return any(part in _IGNORED_RESOURCE_DIR_NAMES for part in parts[:-1])
-
-
-def _reject_unsafe_path(path: str) -> None:
-    """Zip-slip guard: reject absolute paths and any `..` traversal segment
-    before a single byte is written/kept in memory."""
-    if path.startswith("/") or path.startswith("\\") or re.search(r"(^|/)\.\.(/|$)", path):
-        raise PackageImportError(f"Archive contains an unsafe path: {path!r}")
 
 
 def _skill_id_from_path(path: str) -> str:
@@ -289,8 +376,9 @@ def _files_to_preview(
     except SkillFormatError as e:
         raise PackageImportError(f"Invalid SKILL.md: {e}") from e
 
-    resources: dict[str, str] = {}
-    skipped: list[str] = []
+    resources: dict[str, str | bytes] = {}
+    refused: dict[str, str] = {}
+    file_warnings: dict[str, str] = {}
     for path, data in stripped.items():
         if path == skill_md_path or not path.startswith(skill_dir_prefix):
             continue
@@ -301,25 +389,25 @@ def _files_to_preview(
             validator.validate_resource_path(rel)
         except SkillFormatError as e:
             logger.warning("Skipping resource with an invalid path in archive: %s", e)
+            # Escaped: a path refused for control or bidi characters must not reorder the text it is shown in.
+            why = f"{rel}: a skill can't hold a file at this path ({e})"
+            refused[rel] = why.encode("ascii", "backslashreplace").decode("ascii")
             continue
-        text = _decode_text(data)
-        if text is None:
-            skipped.append(rel)
+        # A file of a binary kind goes to the policy even when its bytes are UTF-8 (`check_file`).
+        checked = check_file(rel, data)
+        if checked.content is None:
+            refused[rel] = checked.refusal
             continue
-        resources[rel] = text
+        resources[rel] = checked.content
+        if checked.warning:
+            file_warnings[rel] = checked.warning
 
     try:
-        validator.validate_resource_budget(resources)
+        # SKILL.md counts towards the per-skill cap, as it does when the skill is created: a preview the save
+        # would refuse is refused here.
+        validator.validate_resource_budget(resources, skill_md=raw_content)
     except SkillFormatError as e:
         raise PackageImportError(str(e)) from e
-
-    warnings = [w.message for w in validator.lint(skill)]
-    if skipped:
-        warnings.append(
-            f"{len(skipped)} bundled resource file(s) are binary and were not imported "
-            f"(text-only resources are supported today): {', '.join(sorted(skipped)[:5])}"
-            + ("…" if len(skipped) > 5 else "")
-        )
 
     return ImportPreview(
         name=skill.metadata.name,
@@ -327,10 +415,39 @@ def _files_to_preview(
         version=skill.metadata.version,
         content=raw_content,
         resources=resources,
-        warnings=warnings,
-        skipped_binary_resources=skipped,
+        warnings=[w.message for w in validator.lint(skill)],
+        skipped_binary_resources=sorted(refused),
+        refused=dict(sorted(refused.items())),
+        file_warnings=file_warnings,
         source_label=source_label,
     )
+
+
+INTERNET_IMPORT_ENV = "SKILL_IMPORT_FROM_INTERNET"
+_INTERNET_IMPORT_OFF_MESSAGE = (
+    "Importing skills from npm, GitHub, the skill catalog or a URL is turned off on this server. "
+    "Upload the skill as a .zip or .tar.gz instead."
+)
+
+
+def internet_import_enabled(env: Mapping[str, str] | None = None) -> bool:
+    """Whether a skill may be fetched from npm, GitHub, the skill catalog or a URL: ``SKILL_IMPORT_FROM_INTERNET``
+    (``true`` or ``false``), else the build's default. An upload never reaches the network and is not affected."""
+    raw = (os.environ if env is None else env).get(INTERNET_IMPORT_ENV, "").strip().lower()
+    if raw in ("true", "1", "yes", "on"):
+        return True
+    if raw in ("false", "0", "no", "off"):
+        return False
+    if raw:
+        logger.warning("%s=%r is not true or false; using the default", INTERNET_IMPORT_ENV, raw)
+    from app import edition_services
+
+    return edition_services.skill_internet_import_default()
+
+
+def _require_internet_import() -> None:
+    if not internet_import_enabled():
+        raise PackageImportError(_INTERNET_IMPORT_OFF_MESSAGE)
 
 
 class SkillPackageImporter:
@@ -375,6 +492,7 @@ class SkillPackageImporter:
         return response.content
 
     async def preview_npm(self, spec: PackageSpec) -> ImportPreview:
+        _require_internet_import()
         raw_manifest = await self._download(
             f"{_NPM_REGISTRY_BASE}/{spec.name}/{spec.version}",
             _MANIFEST_LIMITS,
@@ -391,9 +509,10 @@ class SkillPackageImporter:
         resolved_version = manifest.version or spec.version
 
         data = await self._download(tarball_url, _ARCHIVE_LIMITS, "the package tarball")
-        files = _extract_tar(data)
-        return _files_to_preview(
-            files, source_label=f"npm:{spec.name}@{resolved_version}", skill_filter=spec.skill_filter,
+        files = await asyncio.to_thread(_extract_tar, data)
+        # The edition's binary check reads every admitted file: off the event loop, as the upload preview is.
+        return await asyncio.to_thread(
+            _files_to_preview, files, source_label=f"npm:{spec.name}@{resolved_version}", skill_filter=spec.skill_filter,
         )
 
     @staticmethod
@@ -410,10 +529,14 @@ class SkillPackageImporter:
 
     async def _github_contents_files(
         self, owner: str, repo: str, path: str, ref: str | None = None,
+        budget: _GitHubBudget | None = None, depth: int = 0,
     ) -> dict[str, bytes] | None:
         """List a GitHub directory via the Contents API. Returns None on 403/404
         so callers can fall back to a tarball (unauthenticated Contents is
-        rate-limited)."""
+        rate-limited). ``budget`` bounds the whole tree, subdirectories included."""
+        budget = budget if budget is not None else _GitHubBudget()
+        if depth > _MAX_GITHUB_DIR_DEPTH:
+            raise PackageImportError("The GitHub directory is nested too deeply.")
         url = f"https://api.github.com/repos/{owner}/{repo}/contents/{path}" if path else (
             f"https://api.github.com/repos/{owner}/{repo}/contents"
         )
@@ -444,16 +567,22 @@ class SkillPackageImporter:
             if not isinstance(item_path, str):
                 continue
             if item.get("type") == "file" and item.get("download_url"):
-                files[item_path] = await self._download(
-                    str(item["download_url"]), _ARCHIVE_LIMITS, "a skill file",
-                )
+                budget.take_entry()
+                declared = item.get("size")
+                if isinstance(declared, int):
+                    budget.check_size(declared)  # refused before it is downloaded
+                data = await self._download(str(item["download_url"]), _GITHUB_FILE_LIMITS, "a skill file")
+                budget.take_bytes(len(data))
+                files[item_path] = data
             elif item.get("type") == "dir":
-                nested = await self._github_contents_files(owner, repo, item_path, ref)
+                budget.take_entry()
+                nested = await self._github_contents_files(owner, repo, item_path, ref, budget, depth + 1)
                 if nested:
                     files.update(nested)
         return files or None
 
     async def preview_url(self, url: str, skill_filter: str | None = None) -> ImportPreview:
+        _require_internet_import()
         if not url.lower().startswith(("https://", "http://")):
             raise PackageImportError("Only http(s) URLs are supported.")
 
@@ -463,7 +592,18 @@ class SkillPackageImporter:
                 tree["owner"], tree["repo"], tree["subpath"].rstrip("/"), tree["ref"],
             )
             if files:
-                return _files_to_preview(files, source_label=f"url:{url}", skill_filter=skill_filter)
+                return await asyncio.to_thread(_files_to_preview, files, source_label=f"url:{url}", skill_filter=skill_filter)
+            # The listing was refused (unauthenticated requests are rate-limited): the repository's archive at that
+            # ref holds the same directory; its skill is the one the path names.
+            data = await self._download(
+                self._codeload_url(tree["owner"], tree["repo"], tree["ref"]), _ARCHIVE_LIMITS, "the archive",
+            )
+            files = await asyncio.to_thread(_extract_archive, data)
+            subpath = tree["subpath"].rstrip("/")
+            return await asyncio.to_thread(
+                _files_to_preview, files, source_label=f"url:{url}",
+                skill_filter=skill_filter or subpath.rsplit("/", 1)[-1],
+            )
 
         repo = _GITHUB_REPO_RE.match(url)
         if repo and skill_filter:
@@ -471,17 +611,17 @@ class SkillPackageImporter:
             for subpath in (f"skills/{skill_filter}", skill_filter):
                 files = await self._github_contents_files(repo["owner"], repo["repo"], subpath, ref)
                 if files:
-                    return _files_to_preview(
-                        files, source_label=f"url:{url}", skill_filter=skill_filter,
+                    return await asyncio.to_thread(
+                        _files_to_preview, files, source_label=f"url:{url}", skill_filter=skill_filter,
                     )
 
         download_url = self._normalize_url(url)
         data = await self._download(download_url, _ARCHIVE_LIMITS, "the archive")
-        return _files_to_preview(
-            _extract_archive(data), source_label=f"url:{url}", skill_filter=skill_filter,
-        )
+        files = await asyncio.to_thread(_extract_archive, data)
+        return await asyncio.to_thread(_files_to_preview, files, source_label=f"url:{url}", skill_filter=skill_filter)
 
     async def preview_catalog_slug(self, slug: str, skill_filter: str | None = None) -> ImportPreview:
+        _require_internet_import()
         raw = await self._download(
             _CATALOG_INSTALL_URL.format(slug=slug),
             _MANIFEST_LIMITS,
@@ -506,6 +646,7 @@ class SkillPackageImporter:
         return await self.preview_url(source, skill_filter=skill_filter)
 
     def preview_upload(self, filename: str, data: bytes) -> ImportPreview:
+        """Synchronous and CPU-bound: an async caller runs it in a thread."""
         if len(data) > _MAX_ARCHIVE_BYTES:
             raise PackageImportError(f"Uploaded file is too large ({len(data)} bytes).")
         return _files_to_preview(_extract_archive(data), source_label=f"upload:{filename}")

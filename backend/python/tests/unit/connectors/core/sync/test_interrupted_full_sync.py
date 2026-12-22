@@ -24,12 +24,20 @@ from unittest.mock import AsyncMock, MagicMock, patch
 import pytest
 from app.config.constants.arangodb import AppStatus
 from app.connectors.core.constants import ConnectorStateKeys
+from app.connectors.core.sync.resume_claim import StartOutcome
 from app.connectors.core.sync.sync_coordinator import SyncLease
 from app.connectors.core.sync.sync_runner import run_sync_task
 
 _LOG = logging.getLogger("test")
 _OWED = ConnectorStateKeys.PENDING_FULL_SYNC
 
+
+
+@pytest.fixture(autouse=True)
+def _no_claim_store():  # noqa: ANN202
+    """One process: no claim store to open (a configured store that cannot be reached is waited for; these tests are not about it)."""
+    with patch("app.connectors_main._open_claim_store", AsyncMock(return_value=None)):
+        yield
 
 def _graph_provider() -> AsyncMock:
     gp = AsyncMock()
@@ -242,6 +250,7 @@ class TestTheBootResume:
             {"_key": "c1", "type": "Slack", "scope": "personal", _OWED: True},
         ])
         graph.get_users = AsyncMock(return_value=[{"id": "u1"}])
+        graph.get_document = AsyncMock(return_value={"_key": "c1", "type": "Slack", "scope": "personal", _OWED: True})
         data_store = MagicMock()
         data_store.graph_provider = graph
 
@@ -249,7 +258,7 @@ class TestTheBootResume:
         container.logger = MagicMock(return_value=_LOG)
         container.connectors_map = {}
 
-        create = AsyncMock(return_value=MagicMock())
+        create = AsyncMock(return_value=(MagicMock(), StartOutcome.NOT_REQUESTED))
         publish = AsyncMock()
         with patch(
             "app.connectors_main.scope_org_resources",

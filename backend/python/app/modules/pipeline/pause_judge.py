@@ -19,14 +19,19 @@ from dataclasses import dataclass, field, replace
 from typing import TYPE_CHECKING, Any
 
 from app.modules.pipeline.pause_budget import (
+    PARK_RECHECK_S,
+    PER_RUN_SENDS,
     PauseDecision,
     PauseLimits,
+    PauseNote,
     PauseState,
     Verdict,
+    backoff_delay,
     budget_spent,
     counters_spent,
     decide,
     fail_reason,
+    is_parked,
     outcome_counts,
 )
 from app.modules.pipeline.pause_store import (
@@ -60,6 +65,9 @@ class Judgement:
     # The key scope (``pk:cls``) the redrives are owed under, and the hold episode they are owed for.
     scope: str = ""
     episode: str = ""
+    # Seconds before the next send when this outcome sent something (the backoff), or the parked job's re-check;
+    # None leaves the schedule to the caller (a refusal that sent nothing).
+    delay_s: float | None = None
 
 
 class PauseJudge:
@@ -130,8 +138,8 @@ class PauseJudge:
         with one that cannot be read, a job waits."""
         return self._store.available
 
-    async def prior(self, state_key: str) -> PauseState | None:
-        return await self._store.get(state_key)
+    async def prior(self, job: StageJob) -> PauseState | None:
+        return await self._store.get(job.budget_key)
 
     async def spent(self, job: StageJob, prior: PauseState | None) -> tuple[Verdict, str] | None:
         """Whether a revision that has paused before has used up its budget (judged before it runs again). The counter
@@ -149,14 +157,17 @@ class PauseJudge:
             # A hold owes this job a redrive whose reset has not happened yet: its charges were the key's, not its own.
             # The scope is indexed first, so the leader also finds the other jobs it owes, which do not wake by themselves.
             await self._store.note_owed_scope(prior.scope)
-            reset = await self._store.release_charged(job.state_key, episode)
-            await self._store.redrive_done(prior.scope, job.state_key)
+            reset = await self._store.new_epoch(job.budget_key, episode, max_epochs=limits.recovery_epochs, record=job.state_key)
+            if reset is not ResetResult.NO_EPOCH_LEFT:
+                await self._store.redrive_done(prior.scope, job.state_key)
             if reset is ResetResult.RESET:
-                prior = replace(prior, charged=0)
+                prior = replace(prior, charged=0, sends=0, trials=0, epochs=prior.epochs + 1, due_ms=0, final=False)
+            elif reset is ResetResult.NO_EPOCH_LEFT:
+                pass
             else:
                 # ALREADY: the reset was done before, possibly after ``prior`` was read, so judge the budget as stored
                 # now: what it holds is the new run's own.
-                prior = await self._store.get(job.state_key) or replace(prior, charged=0)
+                prior = await self._store.get(job.budget_key) or replace(prior, charged=0, sends=0, trials=0, final=False)
             verdict = counters_spent(prior, limits)
         if verdict is Verdict.FAIL_CHARGED and episode is None and prior.scope:
             # The charged cap was reached by runs that did not pause (a failed request inside an attempt, then no pause):
@@ -169,42 +180,72 @@ class PauseJudge:
                 {"now_ms": now, "ledger_now": await self._ledger(prior.scope), "limits": limits},
             )
             if decision.verdict is Verdict.REDRIVE:
-                prior = (await self._store.get(job.state_key)) or replace(prior, charged=0)
+                prior = (await self._store.get(job.budget_key)) or replace(prior, charged=0, sends=0, trials=0, final=False)
                 verdict = counters_spent(prior, limits)
         if verdict is None:
             ledger = await self._ledger(prior.scope)
             verdict = budget_spent(prior, await self._now(), ledger, limits)
         if verdict is None:
             return None
-        return verdict, fail_reason(verdict, prior, limits)
+        # The wake that crosses the wall is refused here, before it runs: only the stored note still says what it waited for.
+        return verdict, fail_reason(verdict, prior, limits, waited_for=prior.waited_for or None)
 
-    async def clear(self, state_key: str, *, attempt: int) -> None:
-        """The revision completed or was skipped as ``attempt``: its budget starts over, unless a later attempt has
-        written it since (a redrive that claimed the revision meanwhile keeps its own counts)."""
+    async def release(self, job: StageJob, *, attempt: int) -> None:
+        """The revision completed or was skipped as ``attempt``: its run settles. This deletes no reservation (the commit already removed this run's, and one still held is a run whose commit failed); the budget itself is the
+        content's and stays (only a user's reindex or a provider hold's redrive starts it over)."""
         try:
-            await self._store.clear(state_key, attempt=attempt)
+            # Deletes nothing: a reservation still held here is a run whose commit failed, and stays until it goes stale.
+            await self._store.release_run(job.budget_key, run=_run_id(job, attempt))
         except PauseStoreUnavailable:
-            self._logger.warning("could not clear the pause budget of %s; it expires on its own", state_key)
+            self._logger.warning("could not release the reservation of %s; it goes stale on its own", job.state_key)
 
-    async def judge(self, job: StageJob, result: StageResult, *, attempt: int = 0) -> Judgement | None:
-        """The verdict of one PAUSED outcome of run ``attempt``; None when the budget cannot be read (the job just pauses)."""
+    async def finalize(self, job: StageJob, scope: str = "", *, attempt: int, gen: str | None = None) -> None:
+        """The revision ends FAILED by its budget (``scope``: its key, to record the hold in force; a later refusal passes none and
+        only refreshes the horizon): the budget is kept for the spent horizon (``SPENT_TTL_SECONDS``, sliding), so an
+        automatic re-dispatch after the ordinary TTL still finds it spent. Never raises: a failed write leaves the ordinary TTL."""
         try:
-            return await self._judge(job, result, attempt)
+            await self._store.finalize(job.budget_key, await self._hold_episode(scope), job.state_key, attempt, gen)
+        except PauseStoreUnavailable as exc:
+            self._logger.warning("could not keep the spent pause budget of %s (%s); it keeps the ordinary TTL", job.state_key, exc)
+
+    async def _hold_episode(self, scope: str) -> str:
+        """The provider hold in force on the key ``scope`` (``pk:cls``), '' when it is not held or cannot be read."""
+        breaker = self._breaker()
+        pk, _, size_class = scope.rpartition(":")
+        if breaker is None or not pk or not size_class:
+            return ""
+        try:
+            hold = await breaker.hold(pk, size_class)
+        except FleetBreakerUnavailable:
+            return ""
+        return (hold or {}).get("episode", "")
+
+    async def judge(
+        self, job: StageJob, result: StageResult, *, attempt: int = 0, fingerprint: str = ""
+    ) -> Judgement | None:
+        """The verdict of one PAUSED outcome of run ``attempt``; None when the budget cannot be read (the job just pauses).
+        The outcome's note is stored with its counts: what it waited for, and its output, valid for ``fingerprint``."""
+        try:
+            return await self._judge(job, result, attempt, fingerprint)
         except (PauseStoreUnavailable, FleetBreakerUnavailable) as exc:
             self._logger.warning("pause budget of %s not updated: %s", job.state_key, exc)
             return None
 
-    async def _judge(self, job: StageJob, result: StageResult, attempt: int) -> Judgement:
+    async def _judge(self, job: StageJob, result: StageResult, attempt: int, fingerprint: str) -> Judgement:
         now = await self._now()
         scope = f"{result.provider_pk}:{result.size_class}" if result.provider_pk and result.size_class else ""
         # Read only to pick the ledger a new budget starts from; the counts are added atomically below.
-        prior = await self._store.get(job.state_key)
+        prior = await self._store.get(job.budget_key)
+        # An output is only worth keeping with the fingerprint that says when it is still valid.
+        kept = (result.output or "") if fingerprint else ""
         counts = outcome_counts(
             sent=result.sent, trial=result.trial, chargeable=result.chargeable, requests=result.requests,
             charged=result.charged,
         )
         state = await self._store.apply(
-            job.state_key,
+            job.budget_key,
+            run=_run_id(job, attempt),
+            fence=job.state_key,
             attempt=attempt,
             sends=counts.sends,
             charged=counts.charged,
@@ -213,10 +254,12 @@ class PauseJudge:
             ledger_at_since=await self._ledger(prior.scope if prior and prior.scope else scope),
             scope=scope,
             scope_ledger=await self._ledger(scope),
+            note=PauseNote(waited_for=result.waited_for or "", kept_fingerprint=fingerprint if kept else "", kept_output=kept),
         )
         limits = await self.limits()
         decide_kwargs = {
             "now_ms": now, "ledger_now": await self._ledger(state.scope), "limits": limits, "provider": result.provider_label,
+            "waited_for": result.waited_for,
         }
         decision = decide(state, **decide_kwargs)
         redrive: tuple[str, ...] = ()
@@ -228,7 +271,39 @@ class PauseJudge:
             decision, redrive, newly_held, capped_episode = held
             if decision.verdict is Verdict.REDRIVE:
                 jitter = self._rng.uniform(0, HOLD_COOLDOWN_MS / 1000.0)
-        return Judgement(decision, redrive, jitter, newly_held, scope, episode=capped_episode)
+        delay = await self._backoff(job, result, decision, now)
+        return Judgement(decision, redrive, jitter, newly_held, scope, episode=capped_episode, delay_s=delay)
+
+    async def _backoff(self, job: StageJob, result: StageResult, decision: PauseDecision, now: int) -> float | None:
+        """The wait before this job's next send, recorded as its due time so a redelivery or a restart cannot shorten it."""
+        if decision.verdict is Verdict.PARK:
+            delay = PARK_RECHECK_S * (1.0 + 0.5 * self._rng.random())
+        elif decision.verdict is Verdict.PAUSE and result.sent:
+            delay = backoff_delay(
+                decision.state.sends, retry_after_s=result.retry_after_s, latency_s=result.latency_s, rng=self._rng
+            )
+        else:
+            return None
+        try:
+            await self._store.set_due(job.budget_key, now + int(delay * 1000))
+        except PauseStoreUnavailable as exc:
+            self._logger.warning("the backoff of %s could not be recorded (%s); the requeue delay still applies", job.state_key, exc)
+        return delay
+
+    async def wait_before_run(self, job: StageJob, prior: PauseState | None) -> float | None:
+        """Seconds a non-forced job must still wait before it may run, or None. Its due time (the backoff) has not come:
+        nothing is claimed or sent. A parked job whose due time has come takes its recovery epoch and runs: while the key
+        is open or held its calls are refused at the gateway and send nothing, and the half-open probe is the key's, not
+        this document's. Raises ``PauseStoreUnavailable`` (the caller defers the job)."""
+        if prior is None:
+            return None
+        now = await self._now()
+        if prior.due_ms > now:
+            return (prior.due_ms - now) / 1000.0
+        limits = await self.limits()
+        if is_parked(prior, limits):
+            await self._store.new_epoch(job.budget_key, "", max_epochs=limits.recovery_epochs, record=job.state_key)
+        return None
 
     async def _ask_hold(
         self, job: StageJob, state: PauseState, pk: str | None, size_class: str | None, label: str | None, now: int,
@@ -259,8 +334,11 @@ class PauseJudge:
         recovery leader, either of which resets it before it can be failed at the old count."""
         try:
             await self._store.note_owed_scope(scope)
-            await self._store.release_charged(job.state_key, episode)
-            await self._store.redrive_done(scope, job.state_key)
+            reset = await self._store.new_epoch(
+                job.budget_key, episode, max_epochs=(await self.limits()).recovery_epochs, record=job.state_key
+            )
+            if reset is not ResetResult.NO_EPOCH_LEFT:
+                await self._store.redrive_done(scope, job.state_key)
         except PauseStoreUnavailable as exc:
             self._logger.warning("the charge count of %s is reset later (%s): it stays owed", job.state_key, exc)
 
@@ -278,18 +356,22 @@ class PauseJudge:
         """The failed sends run ``attempt`` may make (``PauseStore.reserve``), held for it until it commits."""
         limits = await self.limits()
         return await self._store.reserve(
-            job.state_key, attempt=attempt, absolute=limits.absolute_sends, now_ms=await self._now(), stale_ms=stale_ms
+            job.budget_key, run=_run_id(job, attempt), attempt=attempt, cap=limits.sends, per_run=PER_RUN_SENDS, now_ms=await self._now(), stale_ms=stale_ms
         )
 
-    async def commit(self, job: StageJob, *, attempt: int, trace: JobTrace | None) -> None:
+    async def commit(
+        self, job: StageJob, *, attempt: int, trace: JobTrace | None, finished: bool = False
+    ) -> PauseState | None:
         """Commit a run that did not pause: its failed sends, charged sends and trials, and release its reservation. A
         run that spent nothing creates no budget."""
         scope = trace.scope() if trace is not None else None
         scope_key = f"{scope[0]}:{scope[1]}" if scope else ""
         try:
             scope_ledger = await self._ledger(scope_key)
-            await self._store.apply(
-                job.state_key,
+            return await self._store.apply(
+                job.budget_key,
+                run=_run_id(job, attempt),
+                fence=job.state_key,
                 attempt=attempt,
                 sends=trace.requests if trace is not None else 0,
                 charged=trace.charged if trace is not None else 0,
@@ -300,14 +382,30 @@ class PauseJudge:
                 scope=scope_key,
                 scope_ledger=scope_ledger,
                 create=False,
+                finished=finished,
             )
         except PauseStoreUnavailable as exc:
             self._logger.warning("the sends of %s were not committed (%s); its reservation counts them", job.state_key, exc)
+            return None
 
-    async def release_charged(self, state_key: str, episode: str = "") -> ResetResult:
-        """A fresh charge count for a job a hold redrives. Raises ``PauseStoreUnavailable``: a redrive must not go out
+    async def back_off(
+        self, job: StageJob, state: PauseState, *, retry_after_s: float | None, latency_s: float | None
+    ) -> None:
+        """A run that did not pause (a RETRY) made failed sends: its next one waits the same backoff as a paused job's."""
+        if state.sends <= 0 or state.sends >= (await self.limits()).sends:
+            return
+        delay = backoff_delay(state.sends, retry_after_s=retry_after_s, latency_s=latency_s, rng=self._rng)
+        try:
+            await self._store.set_due(job.budget_key, await self._now() + int(delay * 1000))
+        except PauseStoreUnavailable as exc:
+            self._logger.warning("the backoff of %s could not be recorded (%s)", job.state_key, exc)
+
+    async def new_epoch(self, job: StageJob, episode: str = "") -> ResetResult:
+        """A recovery epoch for a job a hold redrives. Raises ``PauseStoreUnavailable``: a redrive must not go out
         with the old count, which the pre-run check would fail at once."""
-        return await self._store.release_charged(state_key, episode)
+        return await self._store.new_epoch(
+            job.budget_key, episode, max_epochs=(await self.limits()).recovery_epochs, record=job.state_key
+        )
 
     async def pending_redrives(self) -> dict[str, list[tuple[str, str]]]:
         return await self._store.pending_redrives()
@@ -331,6 +429,11 @@ class PauseJudge:
         except FleetBreakerUnavailable:
             return 0.0
         return self._rng.uniform(0, HOLD_COOLDOWN_MS / 1000.0) if hold else 0.0
+
+
+def _run_id(job: StageJob, attempt: int) -> str:
+    """One id per run of a state: runs of two records that share a budget (identical content) never share a reservation."""
+    return f"{job.state_key}@{attempt}"
 
 
 SPEND_GUARD_KEY = "/services/indexing/spendGuard"

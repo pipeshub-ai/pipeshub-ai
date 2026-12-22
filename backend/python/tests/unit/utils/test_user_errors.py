@@ -118,7 +118,9 @@ class TestSpecificCauses:
         assert ue.to_user_reason(exc) == ue.EMBEDDING_NOT_CONFIGURED
 
     def test_password_protected_file(self) -> None:
-        exc = _wrapped(DocumentProcessingError("Failed to process document"), ValueError("File has not been decrypted"))
+        FileNotDecryptedError = type("FileNotDecryptedError", (Exception,), {"__module__": "pypdf.errors"})
+
+        exc = _wrapped(DocumentProcessingError("Failed to process document"), FileNotDecryptedError("File has not been decrypted"))
         assert ue.to_user_reason(exc) == ue.PASSWORD_PROTECTED
 
     def test_the_typed_password_error_gives_the_password_reason_without_any_wording(self) -> None:
@@ -129,9 +131,13 @@ class TestSpecificCauses:
         assert ue.is_password_protected(exc)
 
     def test_status_follows_the_type_not_the_text(self) -> None:
-        # Both read as password-protected to a person; only the typed one is a verdict on the file.
+        # Only a typed error is a verdict on the file; the same words in a plain error are not.
+        FileNotDecryptedError = type("FileNotDecryptedError", (Exception,), {"__module__": "pypdf.errors"})
+        typed_by_library = _wrapped(DocumentProcessingError("Failed to process document"), FileNotDecryptedError("x"))
+        assert ue.to_user_reason(typed_by_library) == ue.PASSWORD_PROTECTED
+        assert not ue.is_password_protected(typed_by_library)
         worded = _wrapped(DocumentProcessingError("Failed to process document"), ValueError("File has not been decrypted"))
-        assert ue.to_user_reason(worded) == ue.PASSWORD_PROTECTED
+        assert ue.to_user_reason(worded) != ue.PASSWORD_PROTECTED
         assert not ue.is_password_protected(worded)
         assert not ue.is_password_protected(DocumentProcessingError("the password column is missing"))
         assert not ue.is_password_protected(None)
@@ -145,11 +151,11 @@ class TestSpecificCauses:
 
     def test_a_copy_of_a_locked_file_is_not_a_classification_failure(self) -> None:
         from app.services.graph_db.interface.graph_db_provider import (
-            promoted_duplicate_extraction_status,
+            copy_enrichment_fields,
         )
 
-        assert promoted_duplicate_extraction_status("PASSWORD_PROTECTED", {}) == "SKIPPED"
-        assert promoted_duplicate_extraction_status("FAILED", {}) == "FAILED"
+        assert copy_enrichment_fields("PASSWORD_PROTECTED", {}, 0) == {"extractionStatus": "SKIPPED"}
+        assert copy_enrichment_fields("FAILED", {}, 0) == {"extractionStatus": "FAILED"}
 
     def test_a_copy_of_a_locked_file_says_so(self) -> None:
         assert "password-protected" in ue.duplicate_password_protected(ue.PASSWORD_PROTECTED)
@@ -483,10 +489,18 @@ _JARGON = re.compile(
 
 
 def test_no_reason_shown_to_people_uses_internal_words() -> None:
-    texts = [v for k, v in vars(ue).items() if k.isupper() and isinstance(v, str)]
+    texts = [v for k, v in vars(ue).items() if k.isupper() and isinstance(v, str) and k != "PDF_PAGE_LIMIT_NOTE"]
     texts += [*ue._ai_messages("AI model").values(), ue.unsupported_file_type("xyz")]
     for text in texts:
         assert not _JARGON.search(text), text
+
+
+def test_the_page_limit_texts_use_no_internal_words() -> None:
+    """They state the limit, a number of three digits that the status-code pattern above would flag."""
+    words = re.compile(_JARGON.pattern.replace(r"|\d{3}", ""), re.IGNORECASE)
+    assert r"\d{3}" not in words.pattern
+    for text in (ue.PDF_PAGE_LIMIT_NOTE, ue.pdf_over_page_limit(501)):
+        assert not words.search(text), text
 
 
 # Record reasons in the indexing path come from the mapper or a constant, never
@@ -722,12 +736,43 @@ class TestRateLimitedSource:
 class TestStorageRefusal:
     """A record the storage service refuses is reported for what it is, not as a temporary problem."""
 
-    def test_a_record_refused_as_too_large_says_the_file_is_too_large(self) -> None:
+    def test_a_record_refused_as_too_large_names_the_limit_storage_gave(self) -> None:
         from app.exceptions.storage_exceptions import StorageRequestRejectedError
-        from app.utils.user_errors import FILE_TOO_LARGE, to_user_reason
+        from app.utils.user_errors import stored_content_too_large, to_user_reason
 
         error = StorageRequestRejectedError("refused (HTTP 400): larger than the 30 MB limit", 400, too_large=True)
-        assert to_user_reason(error) == FILE_TOO_LARGE
+        assert to_user_reason(error) == stored_content_too_large("30 MB")
+        assert "30 MB" in to_user_reason(error)
+
+    def test_the_limit_comes_from_the_storage_service_s_own_answer(self) -> None:
+        from app.exceptions.storage_exceptions import StorageRequestRejectedError
+        from app.utils.user_errors import to_user_reason
+
+        error = StorageRequestRejectedError(
+            "Failed to upload record: the storage service refused it (HTTP 413)", 413, too_large=True,
+            detail="The upload is larger than 46 MiB. Send fewer or smaller files.",
+        )
+        wrapped = RuntimeError("Failed to save record")
+        wrapped.__cause__ = error
+        assert "larger than the 46 MiB limit" in to_user_reason(wrapped)
+        synced = to_user_reason(
+            wrapped, record={"origin": "CONNECTOR", "recordType": "FILE", "connectorName": "DRIVE"}, source="Drive",
+        )
+        assert synced.startswith("This file from Drive is too large to index")
+        assert synced.endswith("PipesHub stores at most 46 MiB of indexed content for one item.")
+
+    def test_a_refusal_with_no_size_in_it_still_says_what_was_too_large(self) -> None:
+        from app.exceptions.storage_exceptions import StorageRequestRejectedError
+        from app.utils.user_errors import stored_content_too_large, to_user_reason
+
+        assert to_user_reason(StorageRequestRejectedError("refused (HTTP 413)", 413, too_large=True)) == (
+            stored_content_too_large(None)
+        )
+
+    def test_other_too_large_reasons_keep_their_words(self) -> None:
+        from app.utils.user_errors import FILE_TOO_LARGE, to_user_reason
+
+        assert to_user_reason(MemoryError()) == FILE_TOO_LARGE
 
     def test_another_refusal_is_a_plain_failure_not_a_temporary_one(self) -> None:
         from app.exceptions.storage_exceptions import StorageRequestRejectedError
@@ -779,3 +824,64 @@ class TestTooLargeRefusal:
         a, b = ValueError("a"), ValueError("b")
         a.__cause__, b.__cause__ = b, a
         assert ue.too_large_refusal(a) is None
+
+
+class TestPasswordWordIsNotAVerdict:
+    """A word in a file's name or content is not an encryption marker: only a typed error or a library's own verdict is."""
+
+    @pytest.mark.parametrize(
+        "name",
+        ["shill_output_with_password_variable.json", "encrypted_notes.json", "decrypt_helper.json", "password.html"],
+    )
+    def test_a_parse_failure_of_a_file_with_the_word_in_its_name_is_not_password_protected(self, name: str) -> None:
+        from app.services.parsing.interface import ParseError, ParseErrorCode
+
+        parse_error = ParseError(ParseErrorCode.PARSE_FAILED, f"Failed to parse JSON for '{name}': Expecting value")
+        exc = _wrapped(DocumentProcessingError(f"Failed to process document: {parse_error}"), parse_error)
+        assert ue.to_user_reason(exc) != ue.PASSWORD_PROTECTED
+        assert not ue.is_password_protected(exc)
+
+
+class TestPasswordIsOnlyEverATypedVerdict:
+    """No wording of an error message, a file name or a library's text decides that a file is locked."""
+
+    @pytest.mark.parametrize(
+        "name", ["wifi password required.json", "file is encrypted.json", "incorrect password.csv", "requires a password.md"],
+    )
+    def test_a_quoted_file_name_is_not_a_verdict(self, name: str) -> None:
+        exc = _wrapped(DocumentProcessingError(f"Failed to process document: could not read '{name}'"), ValueError(f"bad '{name}'"))
+        assert ue.to_user_reason(exc) != ue.PASSWORD_PROTECTED
+
+    @pytest.mark.parametrize(
+        ("module", "name"),
+        [("pypdf.errors", "FileNotDecryptedError"), ("pypdf.errors", "WrongPasswordError"),
+         ("msoffcrypto.exceptions", "InvalidKeyError"), ("pikepdf._core", "PasswordError")],
+    )
+    def test_a_library_error_type_still_counts(self, module: str, name: str) -> None:
+        FileNotDecryptedError = type(name, (Exception,), {"__module__": module})
+
+        exc = _wrapped(DocumentProcessingError("Failed to process document"), FileNotDecryptedError("File has not been decrypted"))
+        assert ue.to_user_reason(exc) == ue.PASSWORD_PROTECTED
+
+    @pytest.mark.parametrize(
+        ("module", "name"),
+        [("jwt.exceptions", "InvalidKeyError"), ("nats.js.errors", "InvalidKeyError"), ("myapp.errors", "PasswordError")],
+    )
+    def test_the_same_class_name_in_another_library_is_not_a_verdict(self, module: str, name: str) -> None:
+        other = type(name, (Exception,), {"__module__": module})
+        exc = _wrapped(DocumentProcessingError("Failed to process document"), other("bad key"))
+        assert ue.to_user_reason(exc) != ue.PASSWORD_PROTECTED
+
+    def test_the_same_words_in_a_plain_error_do_not(self) -> None:
+        exc = _wrapped(DocumentProcessingError("Failed to process document"), ValueError("File has not been decrypted"))
+        assert ue.to_user_reason(exc) != ue.PASSWORD_PROTECTED
+
+
+@pytest.mark.parametrize(
+    ("detail", "limit"),
+    [("The upload is larger than 46 MiB.", "46 MiB"), ("larger than 1,024 MiB", "1,024 MiB"),
+     ("larger than the 30 MB limit", "30 MB"), ("larger than 500 bytes", "500 bytes"), ("larger than 1.5 GB", "1.5 GB"),
+     ("larger than 2 KB", "2 KB"), ("no size here", None)],
+)
+def test_the_storage_limit_is_named_in_every_unit(detail: str, limit: str | None) -> None:
+    assert ue.storage_limit(detail) == limit

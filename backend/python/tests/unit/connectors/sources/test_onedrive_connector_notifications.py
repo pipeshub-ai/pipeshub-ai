@@ -12,6 +12,7 @@ from app.connectors.sources.microsoft.onedrive.connector import (
     OneDriveUserStatus,
 )
 from app.services.notification.types import NotificationSeverity, NotificationType
+from tests.unit.connectors.sources.microsoft.source_accounts_stub import stub_source_accounts
 
 
 # ---------------------------------------------------------------------------
@@ -23,6 +24,7 @@ def _make_connector() -> OneDriveConnector:
     logger = logging.getLogger("test.onedrive.notifications")
     data_entities_processor = MagicMock()
     data_entities_processor.org_id = "org-123"
+    data_entities_processor.skips_permission_writes = AsyncMock(return_value=False)
     data_entities_processor.on_new_app_users = AsyncMock()
     data_entities_processor.get_all_active_users = AsyncMock(return_value=[])
 
@@ -36,7 +38,7 @@ def _make_connector() -> OneDriveConnector:
         "creator-user-id",
     )
     connector.notify = AsyncMock()
-    return connector
+    return stub_source_accounts(connector)
 
 
 def _make_403_odata_error() -> ODataError:

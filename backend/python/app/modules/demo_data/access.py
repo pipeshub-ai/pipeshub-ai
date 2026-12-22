@@ -14,8 +14,11 @@ import time
 from dataclasses import dataclass
 from typing import TYPE_CHECKING, Any
 
+from fastapi import HTTPException
+
 from app.config.configuration_service import delete_config_confirmed
 from app.config.constants.arangodb import Connectors, ProgressStatus
+from app.config.constants.http_status_code import HttpStatusCode
 from app.utils.error_class import log_failure
 
 if TYPE_CHECKING:
@@ -37,12 +40,15 @@ _real_data_locks: dict[str, asyncio.Lock] = {}
 _PROBE_BATCH = 16
 
 
+DEMO_DATA_DIRECTORY = "/services/demoData/"
+
+
 def preference_key(org_id: str, user_id: str) -> str:
-    return f"/services/demoData/{org_id}/users/{user_id}"
+    return f"{DEMO_DATA_DIRECTORY}{org_id}/users/{user_id}"
 
 
 def workspace_key(org_id: str) -> str:
-    return f"/services/demoData/{org_id}/workspace"
+    return f"{DEMO_DATA_DIRECTORY}{org_id}/workspace"
 
 
 @dataclass(frozen=True)
@@ -174,7 +180,7 @@ async def write_preference(
             return
         saved = await delete_config_confirmed(config_service, key)
     else:
-        saved = await config_service.set_config(key, {"include": include})
+        saved = await config_service.update_config(key, lambda _current: {"include": include})
     if not saved:
         raise RuntimeError("could not save the demo data setting")
 
@@ -186,7 +192,7 @@ async def read_workspace_enabled(config_service: ConfigurationService, org_id: s
 
 
 async def write_workspace_enabled(config_service: ConfigurationService, org_id: str, *, enabled: bool) -> None:
-    if not await config_service.set_config(workspace_key(org_id), {"enabled": enabled}):
+    if not await config_service.update_config(workspace_key(org_id), lambda _current: {"enabled": enabled}):
         raise RuntimeError("could not save the demo data setting for the organization")
 
 
@@ -262,6 +268,24 @@ async def is_hidden_demo_record(
     if not connector_id:
         return False
     return connector_id in await excluded_demo_connector_ids(graph_provider, config_service, org_id, user_id)
+
+
+async def refuse_hidden_demo_record(
+    graph_provider: IGraphDBProvider,
+    config_service: ConfigurationService,
+    org_id: str,
+    user_id: str,
+    connector_id: str | None,
+) -> None:
+    """Opening a switched-off demo record by id answers like a record the user cannot see (404)."""
+    try:
+        hidden = await is_hidden_demo_record(graph_provider, config_service, org_id, user_id, connector_id)
+    except Exception as exc:
+        # Like search (search.demo_setting_failed): an unreadable setting hides nothing.
+        log_failure(_logger, "record_open.demo_setting_failed", exc, include_error_text=False)
+        return
+    if hidden:
+        raise HTTPException(status_code=HttpStatusCode.NOT_FOUND.value, detail="Record not found")
 
 
 def clear_caches() -> None:

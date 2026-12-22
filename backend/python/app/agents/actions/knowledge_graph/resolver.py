@@ -8,6 +8,9 @@ connector needs a special lookup method, one row in the table.
 
 Resolution order for each identifier:
 1. ``resolve_canonical_ref`` → ``RefKind`` + optional connector hint.
+   A bare identifier is first tried as a PipesHub Record ID: it is what every
+   other knowledge tool shows the model, and a Record ID is lexically just an
+   external id (or, UUID-shaped, a Drive file id).
 2. Walk ``STRATEGY_TABLE[kind]`` in order; execute each strategy over the
    catalog-filtered connector set; stop on the first that yields a match the
    user may open and the turn may read (step 5), so a ticket denied or out of
@@ -35,6 +38,7 @@ from dataclasses import dataclass
 from typing import TYPE_CHECKING, Any
 
 from app.config.constants.arangodb import (
+    FOLDER_MIME_TYPES,
     RECORD_TYPE_COLLECTION_MAPPING,
     CollectionNames,
     Connectors,
@@ -47,6 +51,8 @@ from app.exceptions.graph_db_exceptions import PermissionVerificationUnavailable
 from app.models.entities import Record
 from app.services.graph_db.interface.graph_db_provider import IGraphDBProvider
 from app.utils.concurrency import GRAPH_FANOUT_CONCURRENCY, gather_with_concurrency
+from app.utils.error_class import log_failure
+from app.utils.not_indexed import is_not_indexed
 
 from .catalog import ConnectorCatalog, ConnectorInfo
 from .identifiers import CanonicalRef, RefKind, normalize_weburl, resolve_canonical_ref
@@ -68,6 +74,7 @@ class LookupStrategy:
     """One step in the resolution chain for a given RefKind.
 
     method:
+        "record_id"   — get_record_by_id(value), held to the catalog's connectors
         "external_id" — get_record_by_external_id(connector_id, value)
         "issue_key"   — get_record_by_issue_key(connector_id, value)
         "weburl"      — get_records_by_weburls([value], org_id), each row read by id
@@ -108,11 +115,13 @@ STRATEGY_TABLE: dict[RefKind, list[LookupStrategy]] = {
         LookupStrategy("weburl", None),
     ],
     RefKind.DRIVE_FILE: [
+        LookupStrategy("record_id", None),
         # Try Drive-type connectors first, then widen to all
         LookupStrategy("external_id", _DRIVE_TYPES),
         LookupStrategy("external_id", None),
     ],
     RefKind.EXTERNAL_ID: [
+        LookupStrategy("record_id", None),
         # Hinted connectors first, then all — handled in _fetch_by_external_id
         LookupStrategy("external_id", None),
     ],
@@ -154,6 +163,14 @@ def _holds_token(name: str, token: str) -> bool:
 # ---------------------------------------------------------------------------
 
 
+def _lookup_status(status: str | None, is_file: object, mime_type: object) -> str | None:
+    """``FOLDER`` for a folder that is not indexed: a read never parses a folder,
+    so its note must not offer one."""
+    if is_not_indexed(status) and (is_file is False or mime_type in FOLDER_MIME_TYPES):
+        return "FOLDER"
+    return status
+
+
 def _record_to_match(
     record: Any, identifier_used: str, frontend_url: str | None = None,
 ) -> LookupMatch | None:
@@ -178,8 +195,10 @@ def _record_to_match(
             name=record.record_name or "",
             record_type=record.record_type.value if record.record_type else None,
             connector_name=record.connector_name.value if record.connector_name else None,
-            web_url=record.weburl,
-            indexing_status=record.indexing_status,
+            web_url=None if record.hide_weburl else record.weburl,
+            indexing_status=_lookup_status(
+                record.indexing_status, getattr(record, "is_file", None), record.mime_type,
+            ),
             identifier_used=identifier_used,
             external_id=record.external_record_id or None,
             context_block=record.to_llm_context(frontend_url=frontend_url),
@@ -191,7 +210,9 @@ def _record_to_match(
             record_type=record.get("recordType"),
             connector_name=record.get("connectorName"),
             web_url=record.get("webUrl"),
-            indexing_status=record.get("indexingStatus"),
+            indexing_status=_lookup_status(
+                record.get("indexingStatus"), record.get("isFile"), record.get("mimeType"),
+            ),
             identifier_used=identifier_used,
             external_id=record.get("externalRecordId") or record.get("external_record_id"),
         )
@@ -229,6 +250,8 @@ class RecordResolver:
     ) -> None:
         self._graph = graph_provider
         self._within_scope = within_scope
+        # By identifier: the ids the user may open that ``within_scope`` left out, so the caller can say why.
+        self.left_out: dict[str, list[str]] = {}
         self._excluded_app_ids = excluded_app_ids
         self._hub = KnowledgeHubService(
             logger=logger,
@@ -317,6 +340,8 @@ class RecordResolver:
         """The candidates the user may open and the turn may read."""
         gated = await self._gated(raw, candidates)
         inside = set(await self._in_scope([m.id for m in gated]))
+        if left_out := [m.id for m in gated if m.id not in inside]:
+            self.left_out.setdefault(raw, []).extend(left_out)
         return [m for m in gated if m.id in inside]
 
     async def _in_scope(self, ids: list[str]) -> list[str]:
@@ -357,6 +382,22 @@ class RecordResolver:
 
         return gated
 
+    async def _can_open(self, record_id: str) -> bool:
+        """Whether the user may open ``record_id`` as ``_gated`` decides it, for a match the turn's scope left out.
+
+        It only decides whether the miss is explained, so a check that fails answers False (the match reads as not
+        found) instead of failing the lookup and its admitted matches.
+        """
+        try:
+            node = await self._graph.get_knowledge_hub_node_access(
+                node_id=record_id, user_key=self._user_key, org_id=self._org_id,
+                folder_mime_types=self._folder_mime_types,
+            )
+            return bool(node) and node.get("isPlaceholder") is not True and not await self._in_excluded_app(record_id)
+        except Exception as exc:
+            log_failure(logger, "lookup.left_out_check_failed", exc, include_error_text=False)
+            return False
+
     async def _in_excluded_app(self, record_id: str) -> bool:
         if not self._excluded_app_ids:
             return False
@@ -366,7 +407,12 @@ class RecordResolver:
     async def _fetch_candidates(
         self, raw: str, ref: CanonicalRef
     ) -> tuple[list[LookupMatch], list[str]]:
-        """Walk the strategy table for *ref*; return (admitted matches, searched-type-names)."""
+        """Walk the strategy table for *ref*; return (admitted matches, searched-type-names).
+
+        Each strategy's candidates pass the access gate and the turn's scope before the walk stops, so a record
+        the user may not open, or the turn may not read, neither ends the walk early nor shortens the searched
+        trail: it reads exactly as one that does not exist.
+        """
         is_url = raw.startswith(("http://", "https://"))
         strategies = STRATEGY_TABLE.get(ref.kind, [])
 
@@ -383,8 +429,8 @@ class RecordResolver:
                 continue
 
             type_label = (
-                "/".join(sorted(strategy.connector_types))
-                if strategy.connector_types
+                "record id" if strategy.method == "record_id"
+                else "/".join(sorted(strategy.connector_types)) if strategy.connector_types
                 else "all"
             )
             searched_types.append(type_label)
@@ -392,7 +438,7 @@ class RecordResolver:
             matches = await self._execute_strategy(strategy.method, connectors, ref, raw)
             all_matches.extend(await self._admitted(raw, matches))
             if all_matches:
-                break  # first successful strategy wins
+                break  # first strategy with an accessible match wins
 
         # Universal URL fallback: if input was a URL and nothing found yet
         if is_url and not all_matches and ref.kind != RefKind.WEB_URL:
@@ -447,6 +493,8 @@ class RecordResolver:
         ref: CanonicalRef,
         raw: str,
     ) -> list[LookupMatch]:
+        if method == "record_id":
+            return await self._by_record_id(ref.value, raw)
         if method == "issue_key":
             return await self._by_issue_key(ref.value, connectors, raw)
         if method == "external_id":
@@ -455,16 +503,18 @@ class RecordResolver:
             return await self._by_weburl(ref.value if ref.kind == RefKind.WEB_URL else raw)
         if method == "slack_ts":
             return await self._by_slack_ts(ref, connectors)
-        if method == "record_id":
-            return await self._by_record_id(ref.value, raw)
         return []
 
     async def _by_record_id(self, record_id: str, raw: str) -> list[LookupMatch]:
-        """``get_record_by_id``; the caller's ACL gate still decides access."""
+        """``get_record_by_id``; the connector hint never narrows an exact id, the catalog and the ACL gate still bound it."""
         try:
             rec = await self._graph.get_record_by_id(record_id)
         except Exception as exc:
             logger.debug("_by_record_id(%r): %s", record_id, exc)
+            return []
+        # A provider answers a ``Record``; a dict row (its raw form) is held to the catalog the same way.
+        connector_id = rec.connector_id if isinstance(rec, Record) else rec.get("connectorId") if isinstance(rec, dict) else None
+        if connector_id not in set(self._catalog.connector_ids()):
             return []
         m = _record_to_match(rec, raw, self._frontend_url)
         return [m] if m and m.id else []
@@ -488,7 +538,11 @@ class RecordResolver:
                 sort_order="asc",
                 flattened=True,
             )
-            ids += await self._in_scope([item.id for item in page.items if _holds_token(item.name, name_part)])
+            named = [item.id for item in page.items if _holds_token(item.name, name_part)]
+            inside = await self._in_scope(named)
+            if left_out := [i for i in named if i not in inside and await self._can_open(i)]:
+                self.left_out.setdefault(raw, []).extend(left_out)
+            ids += inside
             if len(ids) >= _KB_NAME_MATCH_LIMIT or not (page.pagination and page.pagination.hasNext):
                 break
         found = await asyncio.gather(*(self._by_record_id(i, raw) for i in ids[:_KB_NAME_MATCH_LIMIT]))

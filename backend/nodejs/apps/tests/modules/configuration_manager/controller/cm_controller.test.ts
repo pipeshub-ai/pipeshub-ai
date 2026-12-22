@@ -1,7 +1,12 @@
+import { bridgeCas } from '../../../helpers/mock-kv-store'
+import { LEGACY_REENCRYPT_FLAG } from '../../../../src/libs/secrets/updateConfig'
 import 'reflect-metadata'
 import { expect } from 'chai'
 import sinon from 'sinon'
 import nock from 'nock'
+import crypto from 'node:crypto'
+import { embeddingServerKey } from '../../../../src/libs/encryptor/secret-key-ring'
+import { envGuard } from '../../../helpers/env-guard'
 import * as cmConfig from '../../../../src/modules/configuration_manager/config/config'
 import * as encryptorModule from '../../../../src/libs/encryptor/encryptor'
 import { CONFIG_SECRET_PLACEHOLDER } from '../../../../src/modules/configuration_manager/utils/maskConfigSecrets'
@@ -11,6 +16,7 @@ import type { AIModelConfiguration } from '../../../../src/modules/configuration
 import type { AppConfig } from '../../../../src/modules/tokens_manager/config/config'
 import * as generateAuthTokenModule from '../../../../src/modules/auth/utils/generateAuthToken'
 import * as s3HealthCheckModule from '../../../../src/modules/storage/utils/s3-health-check.util'
+import * as accessLogModule from '../../../../src/libs/middlewares/access-log.middleware'
 import {
   createStorageConfig,
   getStorageConfig,
@@ -27,6 +33,7 @@ import {
   setPlatformSettings,
   getPlatformSettings,
   getAvailablePlatformFeatureFlags,
+  AGENT_HARNESS_OFF_MESSAGE,
   getEffectivePlatformFeatureFlags,
   getMicrosoftAuthConfig,
   setMicrosoftAuthConfig,
@@ -39,10 +46,6 @@ import {
   setFrontendUrl,
   getConnectorPublicUrl,
   setConnectorPublicUrl,
-  toggleMetricsCollection,
-  getMetricsCollection,
-  setMetricsCollectionPushInterval,
-  setMetricsCollectionRemoteServer,
   getAIModelsConfig,
   getAIModelsProviders,
   getWebSearchProviders,
@@ -83,11 +86,39 @@ import {
   deleteGoogleWorkspaceCredentials,
   getModelRoles,
   updateModelRoles,
+  getAIModelProviderSchema,
 } from '../../../../src/modules/configuration_manager/controller/cm_controller'
+// The Data Collection handlers live in the usage telemetry plug-in.
+import {
+  toggleMetricsCollection,
+  getMetricsCollection,
+  setMetricsCollectionPushInterval,
+  setMetricsCollectionRemoteServer,
+} from '../../../../src/plugins/telemetry/settings/controller'
+import { AGENT_HARNESS_LABS_FLAGS } from '../../../../src/modules/configuration_manager/constants/constants'
 import { Org } from '../../../../src/modules/user_management/schema/org.schema'
+import { testControlPlane } from '../../control-plane/support/in-memory'
 import { startFakeSmtpServer, FakeSmtpServer } from '../../../helpers/fake-smtp-server'
 import * as smtpTransportModule from '../../../../src/modules/mail/utils/smtp-transport'
 import { Logger } from '../../../../src/libs/services/logger.service'
+import { useTelemetryPlugin } from '../../../helpers/telemetry-plugin'
+import { loadPlugins, resetPlugins } from '../../../../src/libs/plugins'
+import { onPlatformEvent } from '../../../../src/libs/platform-events'
+import { inRequestOrg } from '../../../helpers/request-org-context'
+import telemetryPlugin from '../../../../src/plugins/telemetry'
+import { TelemetryService } from '../../../../src/plugins/telemetry-push/telemetry.service'
+import { metricsBackend } from '../../../../src/plugins/telemetry/metrics-backend'
+import { eventBuffer, recordEvent } from '../../../../src/plugins/telemetry/event-buffer'
+import * as telemetryFlag from '../../../../src/plugins/telemetry/flag'
+import { COLLECTION_NEEDS_CONSENT } from '../../../../src/edition'
+import axios from 'axios'
+import { readFileSync } from 'fs'
+import { join } from 'path'
+import yaml from 'js-yaml'
+import { useCommunitySignInLists } from '../../../helpers/sign-in-lists'
+
+/** The opt-out (ADR-OPS-06 as amended 2026-11-20): the switch is on by default, so off is said. */
+const HARNESS_OFF = { AGENT_HARNESS_WORKER_ENABLED: 'false' }
 
 // ---------------------------------------------------------------------------
 // Helpers
@@ -129,13 +160,23 @@ function createMockNext(): sinon.SinonStub {
 }
 
 function createMockKeyValueStore(overrides: Record<string, any> = {}): any {
-  return {
+  const kv = {
     get: sinon.stub().resolves(null),
     set: sinon.stub().resolves(),
     delete: sinon.stub().resolves(),
-    compareAndSet: sinon.stub().resolves(true),
     ...overrides,
   }
+  if (overrides.get) {
+    // The startup re-encryption has not run in these tests: its marker is absent, whatever else get() answers.
+    const answer = overrides.get
+    kv.get = sinon
+      .stub()
+      .callsFake((key: string, ...rest: unknown[]) =>
+        key === LEGACY_REENCRYPT_FLAG ? Promise.resolve(null) : answer(key, ...rest),
+      )
+  }
+  // Writes go through updateConfig (a compare-and-set); an override that models its own compareAndSet is kept.
+  return 'compareAndSet' in overrides ? kv : bridgeCas(kv)
 }
 
 function createMockEncryptionService(): any {
@@ -174,15 +215,20 @@ const fakeConfigManagerConfig = {
 describe('ConfigurationManager Controller', () => {
   let mockEncService: any
   let loadConfigStub: sinon.SinonStub
+  const hideSecretConfig = process.env.HIDE_SECRET_CONFIG
 
   beforeEach(() => {
     mockEncService = createMockEncryptionService()
     loadConfigStub = sinon.stub(cmConfig, 'loadConfigurationManagerConfig').returns(fakeConfigManagerConfig as any)
     sinon.stub(encryptorModule.EncryptionService, 'getInstance').returns(mockEncService)
+    // These cases read stored values back; masking is the default and has its own tests.
+    process.env.HIDE_SECRET_CONFIG = 'false'
   })
 
   afterEach(() => {
     sinon.restore()
+    if (hideSecretConfig === undefined) delete process.env.HIDE_SECRET_CONFIG
+    else process.env.HIDE_SECRET_CONFIG = hideSecretConfig
   })
 
   // -----------------------------------------------------------------------
@@ -316,6 +362,31 @@ describe('ConfigurationManager Controller', () => {
         expect(error.message).to.contain('up to 6 app replicas')
       })
 
+      it('is saved when every replica mounts one shared volume (ReadWriteMany)', async () => {
+        const shared = {
+          PIPESHUB_LOCAL_STORAGE_SHARED: process.env.PIPESHUB_LOCAL_STORAGE_SHARED,
+          PIPESHUB_LOCAL_STORAGE_DIR: process.env.PIPESHUB_LOCAL_STORAGE_DIR,
+        }
+        process.env.PIPESHUB_APP_MAX_REPLICAS = '6'
+        process.env.PIPESHUB_LOCAL_STORAGE_SHARED = 'true'
+        process.env.PIPESHUB_LOCAL_STORAGE_DIR = '/data/pipeshub/local-storage'
+        try {
+          const kvs = createMockKeyValueStore()
+          const handler = createStorageConfig(kvs, { endpoint: 'http://localhost:3003' } as any)
+          const res = createMockResponse()
+
+          await handler(createMockRequest({ body: { storageType: 'local' } }), res, createMockNext())
+
+          expect(kvs.set.calledOnce).to.be.true
+          expect(res.status.calledWith(200)).to.be.true
+        } finally {
+          for (const [name, value] of Object.entries(shared)) {
+            if (value === undefined) delete process.env[name]
+            else process.env[name] = value
+          }
+        }
+      })
+
       it('is still saved for a single replica', async () => {
         process.env.PIPESHUB_APP_MAX_REPLICAS = '1'
         const kvs = createMockKeyValueStore()
@@ -417,7 +488,7 @@ describe('ConfigurationManager Controller', () => {
       expect(next.firstCall.args[0].message).to.include('must be provided together')
     })
 
-    it('should reject S3 config when health check fails', async () => {
+    it('should answer the 400 itself when the S3 health check fails (the error middleware would log the vendor text)', async () => {
       validateS3Stub.resolves({
         success: false,
         checks: [
@@ -425,6 +496,7 @@ describe('ConfigurationManager Controller', () => {
           { capability: 'upload', passed: false, error: 'AccessDenied' },
         ],
       })
+      const markSpy = sinon.spy(accessLogModule, 'markRequestError')
 
       const kvs = createMockKeyValueStore()
       const handler = createStorageConfig(kvs, { endpoint: 'http://localhost:3003' } as any)
@@ -436,6 +508,7 @@ describe('ConfigurationManager Controller', () => {
           s3Region: 'us-east-1',
           s3BucketName: 'my-bucket',
         },
+        context: { requestId: 'req-am24' },
       })
       const res = createMockResponse()
       const next = createMockNext()
@@ -443,8 +516,15 @@ describe('ConfigurationManager Controller', () => {
       await handler(req, res, next)
 
       expect(kvs.set.called).to.be.false
-      expect(next.calledOnce).to.be.true
-      expect(next.firstCall.args[0].message).to.include('S3 health check failed')
+      expect(next.called).to.be.false
+      expect(markSpy.calledOnceWithExactly(res, 'bad_request')).to.be.true
+      expect(res.status.calledOnceWithExactly(400)).to.be.true
+      const body = res.json.firstCall.args[0]
+      expect(body.error.code).to.equal('HTTP_BAD_REQUEST')
+      expect(body.error.requestId).to.equal('req-am24')
+      expect(body.error.message).to.include('S3 health check failed')
+      expect(body.error.message).to.include('upload: AccessDenied')
+      expect(body.error).to.not.have.property('metadata')
     })
 
     it('should call next with BadRequestError for unsupported storage type', async () => {
@@ -518,21 +598,43 @@ describe('ConfigurationManager Controller', () => {
       })
     })
 
-    it('should omit storage credentials when the caller is an authenticated user', async () => {
+    it("shows an admin where files go but never the storage keys", async () => {
       const s3Data = JSON.stringify({ accessKeyId: 'AK', secretAccessKey: 'SK', region: 'us-east-1', bucketName: 'b' })
       mockEncService.decrypt.returns(s3Data)
       const kvs = createMockKeyValueStore({
         get: sinon.stub().resolves(JSON.stringify({ storageType: 's3', s3: 'encrypted:data' })),
       })
-      const handler = getStorageConfig(kvs)
-      const req = createMockRequest()
       const res = createMockResponse()
-      const next = createMockNext()
 
-      await handler(req, res, next)
+      await getStorageConfig(kvs)(createMockRequest(), res, createMockNext())
 
       expect(res.status.calledWith(200)).to.be.true
-      expect(res.json.firstCall.args[0]).to.deep.equal({})
+      expect(res.json.firstCall.args[0]).to.deep.equal({
+        storageType: 's3',
+        useIamRole: false,
+        region: 'us-east-1',
+        bucketName: 'b',
+      })
+    })
+
+    it('shows an admin the Azure account and container but never the account key', async () => {
+      mockEncService.decrypt.returns(JSON.stringify({
+        endpointProtocol: 'https', accountName: 'acct', accountKey: 'KEY', endpointSuffix: 'core.windows.net', containerName: 'files',
+      }))
+      const kvs = createMockKeyValueStore({
+        get: sinon.stub().resolves(JSON.stringify({ storageType: 'azureBlob', azureBlob: 'encrypted:data' })),
+      })
+      const res = createMockResponse()
+
+      await getStorageConfig(kvs)(createMockRequest(), res, createMockNext())
+
+      expect(res.json.firstCall.args[0]).to.deep.equal({
+        storageType: 'azureBlob',
+        endpointProtocol: 'https',
+        accountName: 'acct',
+        endpointSuffix: 'core.windows.net',
+        containerName: 'files',
+      })
     })
 
     it('should call next with error when storageType is missing', async () => {
@@ -732,7 +834,7 @@ describe('ConfigurationManager Controller', () => {
   describe('setPlatformSettings', () => {
     it('should save platform settings successfully', async () => {
       const kvs = createMockKeyValueStore()
-      const handler = setPlatformSettings(kvs)
+      const handler = inRequestOrg(setPlatformSettings(kvs, testControlPlane()))
       const req = createMockRequest({
         body: { fileUploadMaxSizeBytes: 10485760, featureFlags: { ENABLE_BETA_CONNECTORS: true } },
       })
@@ -741,16 +843,106 @@ describe('ConfigurationManager Controller', () => {
 
       await handler(req, res, next)
 
-      expect(kvs.set.calledOnce).to.be.true
+      // UX2: a compare-and-set against what was read (nothing stored yet), never a blind set.
+      // (The double's compareAndSet records through its own set, so only that one call is expected of it.)
+      expect(kvs.compareAndSet.calledOnce).to.be.true
+      expect(kvs.compareAndSet.firstCall.args[1]).to.equal(null)
       expect(res.status.calledWith(200)).to.be.true
       expect(res.json.firstCall.args[0].message).to.equal('Platform settings saved')
     })
 
+    it('keeps stored harness rollout settings the Labs page does not send', async () => {
+      mockEncService.decrypt.returns(
+        JSON.stringify({ agentHarness: { modelFamilies: ['anthropic'] } }),
+      )
+      const kvs = createMockKeyValueStore({ get: sinon.stub().resolves('encrypted:data') })
+      const handler = inRequestOrg(setPlatformSettings(kvs, testControlPlane()))
+      const req = createMockRequest({
+        body: { fileUploadMaxSizeBytes: 10485760, featureFlags: { ENABLE_BETA_CONNECTORS: true } },
+      })
+
+      await handler(req, createMockResponse(), createMockNext())
+
+      const saved = JSON.parse(mockEncService.encrypt.firstCall.args[0])
+      expect(saved.agentHarness).to.deep.equal({ modelFamilies: ['anthropic'] })
+      expect(saved.featureFlags).to.deep.equal({ ENABLE_BETA_CONNECTORS: true })
+    })
+
+    it('replaces harness rollout settings when the request sends them', async () => {
+      const kvs = createMockKeyValueStore()
+      const handler = inRequestOrg(setPlatformSettings(kvs, testControlPlane()))
+      const req = createMockRequest({
+        body: {
+          fileUploadMaxSizeBytes: 10485760,
+          featureFlags: {},
+          agentHarness: { modelFamilies: null },
+        },
+      })
+
+      await handler(req, createMockResponse(), createMockNext())
+
+      const saved = JSON.parse(mockEncService.encrypt.firstCall.args[0])
+      expect(saved.agentHarness).to.deep.equal({ modelFamilies: null })
+    })
+
+    // R50-OFF (ADR-OPS-06): a harness Labs setting cannot be saved while the harness is switched off.
+    for (const [label, body] of [
+      ['a harness Labs flag', { featureFlags: { enable_agent_harness: true } }],
+      ['knowledge publications', { featureFlags: { ENABLE_KNOWLEDGE_PUBLICATIONS: false } }],
+      ['the harness rollout settings', { featureFlags: {}, agentHarness: { modelFamilies: null } }],
+    ] as const) {
+      it(`refuses ${label} with a plain message while the harness is switched off`, async () => {
+        const kvs = createMockKeyValueStore()
+        const handler = inRequestOrg(setPlatformSettings(kvs, testControlPlane(), HARNESS_OFF))
+        const next = createMockNext()
+
+        await handler(createMockRequest({ body }), createMockResponse(), next)
+
+        const error = next.firstCall.args[0]
+        expect(error.statusCode).to.equal(400)
+        expect(error.message).to.equal(AGENT_HARNESS_OFF_MESSAGE)
+        expect(mockEncService.encrypt.called).to.equal(false)
+      })
+    }
+
+    it('ADR-SCH-02 D1: saves Labs scheduled runs while the harness is switched off', async () => {
+      const kvs = createMockKeyValueStore()
+      const handler = inRequestOrg(setPlatformSettings(kvs, testControlPlane(), HARNESS_OFF))
+      const next = createMockNext()
+
+      await handler(
+        createMockRequest({ body: { featureFlags: { ENABLE_SCHEDULED_RUNS: true } } }),
+        createMockResponse(),
+        next,
+      )
+
+      expect(next.called).to.equal(false)
+      const saved = JSON.parse(mockEncService.encrypt.firstCall.args[0])
+      expect(saved.featureFlags.ENABLE_SCHEDULED_RUNS).to.equal(true)
+    })
+
+    it('saves the other flags as before while the harness is switched off', async () => {
+      const kvs = createMockKeyValueStore()
+      const handler = inRequestOrg(setPlatformSettings(kvs, testControlPlane(), HARNESS_OFF))
+      const next = createMockNext()
+
+      await handler(
+        createMockRequest({ body: { featureFlags: { ENABLE_PROJECTS: true } } }),
+        createMockResponse(),
+        next,
+      )
+
+      expect(next.called).to.equal(false)
+      expect(JSON.parse(mockEncService.encrypt.firstCall.args[0]).featureFlags).to.deep.equal({
+        ENABLE_PROJECTS: true,
+      })
+    })
+
     it('should call next on error', async () => {
       const kvs = createMockKeyValueStore({
-        set: sinon.stub().rejects(new Error('store failed')),
+        compareAndSet: sinon.stub().rejects(new Error('store failed')),
       })
-      const handler = setPlatformSettings(kvs)
+      const handler = inRequestOrg(setPlatformSettings(kvs, testControlPlane()))
       const req = createMockRequest({ body: { fileUploadMaxSizeBytes: 100, featureFlags: {} } })
       const res = createMockResponse()
       const next = createMockNext()
@@ -780,6 +972,231 @@ describe('ConfigurationManager Controller', () => {
 
       expect(res.status.calledWith(200)).to.be.true
       expect(res.json.firstCall.args[0]).to.have.property('flags')
+      const harness = res.json.firstCall.args[0].flags.find((f: any) => f.key === 'ENABLE_AGENT_HARNESS')
+      // BETA (2026-11-20): off by default; an admin turns it on in Labs.
+      expect(harness).to.include({ label: 'Agent harness', defaultEnabled: false })
+      // CTL-5: no Labs toggle can silently override "Agent harness".
+      expect(res.json.firstCall.args[0].flags.map((f: any) => f.key)).to.not.include('AGENT_HARNESS_KILL_SWITCH')
+    })
+
+    it('lists no harness flag while the harness is switched off (R50-OFF, ADR-OPS-06)', async () => {
+      const res = createMockResponse()
+
+      await getAvailablePlatformFeatureFlags(HARNESS_OFF)(createMockRequest(), res, createMockNext())
+
+      const keys = res.json.firstCall.args[0].flags.map((f: any) => f.key)
+      expect(keys).to.include('ENABLE_MCP')
+      // ADR-SCH-02 D1: scheduling is not the harness's, so an install without it can turn scheduling on.
+      expect(keys).to.include('ENABLE_SCHEDULED_RUNS')
+      // Its Beta badge comes from `beta`, not from being a harness flag.
+      const scheduled = res.json.firstCall.args[0].flags.find((f: any) => f.key === 'ENABLE_SCHEDULED_RUNS')
+      expect(scheduled).to.include({ beta: true })
+      expect(scheduled).to.not.have.property('requiresAgentHarness')
+      for (const key of ['ENABLE_AGENT_HARNESS', 'ENABLE_KNOWLEDGE_PUBLICATIONS']) {
+        expect(keys).to.not.include(key)
+      }
+    })
+
+    it('marks each harness flag for the Labs Beta badge, and every one defaults off (BETA)', async () => {
+      const res = createMockResponse()
+
+      // Unset: the server setting's default (on since 2026-11-20) lists them.
+      await getAvailablePlatformFeatureFlags({})(createMockRequest(), res, createMockNext())
+
+      const flags: any[] = res.json.firstCall.args[0].flags
+      const harness = flags.filter((f) => f.requiresAgentHarness === true)
+      expect(harness.map((f) => f.key)).to.have.members([...AGENT_HARNESS_LABS_FLAGS])
+      for (const flag of harness) {
+        expect(flag.defaultEnabled, flag.key).to.equal(false)
+        expect(flag.beta, flag.key).to.equal(true)
+      }
+      expect(flags.find((f) => f.key === 'ENABLE_MCP')).to.not.have.property('requiresAgentHarness')
+    })
+
+    it('reports the agent harness through the rollout policy for the caller org', async () => {
+      const decision = {
+        useHarness: false,
+        harnessMajor: 1,
+        reason: 'kill_switch',
+        resumeInFlightRuns: true,
+      }
+      const rollout = {
+        decide: sinon.stub(),
+        decideForOrg: sinon.stub().resolves(decision),
+      }
+      const stored = `encrypted:${JSON.stringify({
+        featureFlags: { ENABLE_AGENT_HARNESS: true },
+      })}`
+      const handler = getEffectivePlatformFeatureFlags(
+        createMockKeyValueStore({ get: sinon.stub().resolves(stored) }),
+        rollout as never,
+      )
+      const res = createMockResponse()
+
+      await handler(createMockRequest(), res, createMockNext())
+
+      expect(rollout.decideForOrg.calledOnceWithExactly('org-1')).to.equal(true)
+      const body = res.json.firstCall.args[0]
+      expect(body.featureFlags.ENABLE_AGENT_HARNESS).to.equal(false)
+      expect(body.agentHarness).to.deep.equal(decision)
+    })
+
+    // The org's harness on (ADR-OPS-08): each harness surface below is reported only for such an org.
+    const ORG_ON = { useHarness: true, harnessMajor: 2, reason: 'enabled', harnessOn: true, resumeInFlightRuns: true }
+    const ORG_OFF = { useHarness: false, harnessMajor: 2, reason: 'org_disabled', harnessOn: false, resumeInFlightRuns: false }
+
+    // H3 BE-4: HARNESS_RECONCILE, a deployment flag, for the unknown-effects entry.
+    for (const [value, expected] of [['true', true], ['0', false], [undefined, false]] as const) {
+      it(`reports harnessReconcile=${String(expected)} for HARNESS_RECONCILE=${String(value)}`, async () => {
+        const rollout = { decide: sinon.stub(), decideForOrg: sinon.stub().resolves(ORG_ON) }
+        const handler = getEffectivePlatformFeatureFlags(
+          createMockKeyValueStore(),
+          rollout as never,
+          { HARNESS_RECONCILE: value, AGENT_HARNESS_WORKER_ENABLED: 'true' },
+        )
+        const res = createMockResponse()
+
+        await handler(createMockRequest(), res, createMockNext())
+
+        expect(res.json.firstCall.args[0].harnessReconcile).to.equal(expected)
+      })
+    }
+
+    // UX3 SE-4: personal AI accounts are offered only while a worker runs engine runs.
+    for (const [label, probe, expected] of [
+      ['an engine worker was seen', async () => true, true],
+      ['none was', async () => false, false],
+      ['the probe failed', async () => { throw new Error('mongo down') }, false],
+    ] as const) {
+      it(`reports engineRuns=${String(expected)} when ${label}`, async () => {
+        const rollout = { decide: sinon.stub(), decideForOrg: sinon.stub().resolves(ORG_ON) }
+        const handler = getEffectivePlatformFeatureFlags(
+          createMockKeyValueStore(),
+          rollout as never,
+          { AGENT_HARNESS_WORKER_ENABLED: 'true' },
+          probe,
+        )
+        const res = createMockResponse()
+
+        await handler(createMockRequest(), res, createMockNext())
+
+        expect(res.json.firstCall.args[0].engineRuns).to.equal(expected)
+      })
+    }
+
+    // PR1-DK-1: "Continue privately" (SS3) is offered exactly when the fork route can serve it.
+    const readyEnv = {
+      REPLICA_SET_AVAILABLE: 'true',
+      AGENT_HARNESS_RELAY_ENABLED: 'true',
+      AGENT_HARNESS_WORKER_ENABLED: 'true',
+    }
+    for (const [label, env, expected] of [
+      ['with every flag at its default', {}, false],
+      ['without the worker', { ...readyEnv, AGENT_HARNESS_WORKER_ENABLED: 'false' }, false],
+      ['with the durable infrastructure ready', readyEnv, true],
+    ] as const) {
+      it(`reports continuePrivately=${String(expected)} ${label}`, async () => {
+        const rollout = { decide: sinon.stub(), decideForOrg: sinon.stub().resolves(ORG_ON) }
+        const handler = getEffectivePlatformFeatureFlags(
+          createMockKeyValueStore(),
+          rollout as never,
+          env,
+        )
+        const res = createMockResponse()
+
+        await handler(createMockRequest(), res, createMockNext())
+
+        expect(res.json.firstCall.args[0].continuePrivately).to.equal(expected)
+      })
+    }
+
+    // ADR-OPS-08: with the switch on and the org's Labs off, every harness surface reads as with the switch off; only
+    // the rollout decision stays, for the admin notice that links to Labs.
+    it('with the switch on and the org\'s Labs off answers every harness surface as the switch off does', async () => {
+      const rollout = { decide: sinon.stub(), decideForOrg: sinon.stub().resolves(ORG_OFF) }
+      const env = { ...readyEnv, HARNESS_RECONCILE: 'true' }
+      const handler = getEffectivePlatformFeatureFlags(createMockKeyValueStore(), rollout as never, env, async () => true)
+      const offHandler = getEffectivePlatformFeatureFlags(
+        createMockKeyValueStore(),
+        rollout as never,
+        { ...env, AGENT_HARNESS_WORKER_ENABLED: 'false' },
+        async () => true,
+      )
+      const res = createMockResponse()
+      const offRes = createMockResponse()
+
+      await handler(createMockRequest(), res, createMockNext())
+      await offHandler(createMockRequest(), offRes, createMockNext())
+
+      const body = res.json.firstCall.args[0]
+      const off = offRes.json.firstCall.args[0]
+      for (const key of ['harnessReconcile', 'continuePrivately', 'engineRuns'] as const) {
+        expect(body[key], key).to.equal(off[key])
+        expect(body[key], key).to.equal(false)
+      }
+      expect(body.featureFlags.ENABLE_AGENT_HARNESS).to.equal(false)
+      expect(body.agentHarness).to.deep.equal(ORG_OFF)
+    })
+
+    it('reports dataExplorer from the server switch alone, with the harness on or off', async () => {
+      const rollout = { decide: sinon.stub(), decideForOrg: sinon.stub().resolves(null) }
+      for (const [harness, explorer, expected] of [
+        [HARNESS_OFF, 'true', true],
+        [HARNESS_OFF, '', false],
+        [{}, 'on', true],
+        [{}, 'false', false],
+      ] as const) {
+        const handler = getEffectivePlatformFeatureFlags(
+          createMockKeyValueStore(),
+          rollout as never,
+          { ...harness, DATA_EXPLORER_ENABLED: explorer },
+          async () => false,
+        )
+        const res = createMockResponse()
+        await handler(createMockRequest(), res, createMockNext())
+        expect(res.json.firstCall.args[0].dataExplorer, `${JSON.stringify(harness)} ${explorer}`).to.equal(expected)
+      }
+    })
+
+    // R50-OFF (ADR-OPS-06): with the harness switched off the browser is told nothing of it.
+    it('with the harness switched off (the opt-out) answers no harness flag, rollout or surface', async () => {
+      const decideForOrg = sinon.stub().resolves({ useHarness: true, reason: 'enabled', resumeInFlightRuns: true })
+      const handler = getEffectivePlatformFeatureFlags(
+        createMockKeyValueStore(),
+        { decide: sinon.stub(), decideForOrg } as never,
+        { ...HARNESS_OFF, REPLICA_SET_AVAILABLE: 'true', HARNESS_RECONCILE: 'true' },
+        async () => true,
+      )
+      const res = createMockResponse()
+
+      await handler(createMockRequest(), res, createMockNext())
+
+      const body = res.json.firstCall.args[0]
+      expect(body.agentHarness).to.equal(null)
+      expect(body.harnessReconcile).to.equal(false)
+      expect(body.continuePrivately).to.equal(false)
+      expect(body.engineRuns).to.equal(false)
+      for (const key of ['ENABLE_AGENT_HARNESS', 'ENABLE_KNOWLEDGE_PUBLICATIONS']) {
+        expect(body.featureFlags).to.not.have.property(key)
+      }
+      expect(body.featureFlags).to.have.property('ENABLE_SCHEDULED_RUNS', false)
+      expect(body.featureFlags).to.have.property('ENABLE_MCP')
+      expect(decideForOrg.called).to.equal(false)
+    })
+
+    it('does not advertise the harness without an org identity', async () => {
+      const rollout = { decide: sinon.stub(), decideForOrg: sinon.stub() }
+      const handler = getEffectivePlatformFeatureFlags(
+        createMockKeyValueStore(),
+        rollout as never,
+      )
+      const res = createMockResponse()
+
+      await handler(createMockRequest({ user: undefined }), res, createMockNext())
+
+      expect(rollout.decideForOrg.called).to.equal(false)
+      expect(res.json.firstCall.args[0].featureFlags.ENABLE_AGENT_HARNESS).to.equal(false)
+      expect(res.json.firstCall.args[0].agentHarness).to.equal(null)
     })
 
     it('should include ENABLE_MCP, defaulting to enabled', async () => {
@@ -901,6 +1318,41 @@ describe('ConfigurationManager Controller', () => {
       expect(scopeFlag.hidden).to.not.equal(true)
     })
 
+    it('should include ENABLE_KNOWLEDGE_GRAPH_VIEW in Labs, defaulting to disabled', async () => {
+      const handler = getAvailablePlatformFeatureFlags()
+      const req = createMockRequest()
+      const res = createMockResponse()
+      const next = createMockNext()
+
+      await handler(req, res, next)
+
+      const flags = res.json.firstCall.args[0].flags
+      const graphFlag = flags.find((f: any) => f.key === 'ENABLE_KNOWLEDGE_GRAPH_VIEW')
+      expect(graphFlag).to.exist
+      expect(graphFlag.defaultEnabled).to.equal(false)
+      expect(graphFlag.hidden).to.not.equal(true)
+    })
+
+    it('should list the knowledge graph flags in Labs: tools and people and companies on', async () => {
+      const handler = getAvailablePlatformFeatureFlags()
+      const req = createMockRequest()
+      const res = createMockResponse()
+      const next = createMockNext()
+
+      await handler(req, res, next)
+
+      const flags = res.json.firstCall.args[0].flags
+      const tools = flags.find((f: any) => f.key === 'KNOWLEDGE_GRAPH_TOOLS')
+      const people = flags.find((f: any) => f.key === 'KNOWLEDGE_GRAPH_PEOPLE_AND_COMPANIES')
+      const query = flags.find((f: any) => f.key === 'KNOWLEDGE_GRAPH_RECORD_QUERY')
+      expect(tools?.defaultEnabled).to.equal(true)
+      expect(people?.defaultEnabled).to.equal(true)
+      expect(query?.defaultEnabled).to.equal(false)
+      expect(tools?.advanced).to.equal(true)
+      expect(people?.advanced).to.equal(true)
+      expect(query?.advanced).to.equal(true)
+    })
+
     it('should not include hidden flags (e.g. ENABLE_BETA_CONNECTORS)', async () => {
       const handler = getAvailablePlatformFeatureFlags()
       const req = createMockRequest()
@@ -983,6 +1435,21 @@ describe('ConfigurationManager Controller', () => {
 
       expect(res.status.calledWith(200)).to.be.true
       expect(res.json.firstCall.args[0].featureFlags.ENABLE_USER_CONTEXT).to.equal(true)
+    })
+
+    it('should return the knowledge graph flags at their defaults when the store has no entry', async () => {
+      const kvs = createMockKeyValueStore()
+      const handler = getEffectivePlatformFeatureFlags(kvs)
+      const req = createMockRequest()
+      const res = createMockResponse()
+      const next = createMockNext()
+
+      await handler(req, res, next)
+
+      const flags = res.json.firstCall.args[0].featureFlags
+      expect(flags.KNOWLEDGE_GRAPH_TOOLS).to.equal(true)
+      expect(flags.KNOWLEDGE_GRAPH_PEOPLE_AND_COMPANIES).to.equal(true)
+      expect(flags.KNOWLEDGE_GRAPH_RECORD_QUERY).to.equal(false)
     })
 
     it('should default ENABLE_KH_SCOPE_LISTING to false when the store has no entry', async () => {
@@ -1329,7 +1796,7 @@ describe('ConfigurationManager Controller', () => {
 
       await handler(req, res, next)
 
-      expect(kvs.set.calledOnce).to.be.true
+      expect(kvs.compareAndSet.calledOnce).to.be.true
       expect(res.status.calledWith(200)).to.be.true
     })
 
@@ -1344,12 +1811,232 @@ describe('ConfigurationManager Controller', () => {
 
       await handler(req, res, next)
 
-      expect(kvs.set.called).to.be.false
+      expect(kvs.compareAndSet.called).to.be.false
       expect(res.status.calledWith(200)).to.be.true
     })
   })
 
+  describe('toggleMetricsCollection consent handling', () => {
+    // The switch is announced; the usage telemetry plug-in records it.
+    useTelemetryPlugin()
+
+    // The event buffer is process-wide: each case starts with it empty, whatever earlier tests left in it.
+    beforeEach(() => {
+      eventBuffer.drain()
+    })
+
+    afterEach(() => {
+      sinon.restore()
+      telemetryFlag.setCollectionConsent(true)
+      eventBuffer.drain()
+    })
+
+    // Where recording waits for consent (`COLLECTION_NEEDS_CONSENT`), an opt-out drops what was gathered; where it does
+    // not, it ships it first, as the switch did before consent existed.
+    ;(COLLECTION_NEEDS_CONSENT ? it : it.skip)('where recording waits for consent, an opt-out sends nothing and drops what was gathered', async () => {
+      const post = sinon.stub(axios, 'post').resolves({ data: {} })
+      const discard = sinon.stub().callsFake(() => {
+        metricsBackend.reset()
+        eventBuffer.drain()
+      })
+      sinon.stub(TelemetryService, 'current').returns({ discardCollected: discard } as never)
+      recordEvent('gathered_before')
+      const kvs = createMockKeyValueStore({
+        get: sinon.stub().resolves(JSON.stringify({ enableMetricCollection: true })),
+      })
+      const res = createMockResponse()
+
+      await inRequestOrg(toggleMetricsCollection(kvs))(
+        createMockRequest({ body: { enableMetricCollection: false } }), res, createMockNext())
+
+      expect(post.called, 'opt-out must not send anything').to.be.false
+      expect(discard.calledOnce).to.be.true
+      expect(eventBuffer.size()).to.equal(0)
+      expect(telemetryFlag.isCollecting()).to.be.false
+      expect(res.status.calledWith(200)).to.be.true
+    })
+
+    ;(COLLECTION_NEEDS_CONSENT ? it.skip : it)('where it does not, an opt-out ships what was gathered, its own gauge included, before the switch is saved', async () => {
+      metricsBackend.reset()
+      let shipped = ''
+      const flush = sinon.stub().callsFake(async () => {
+        shipped = await metricsBackend.serialize()
+      })
+      const discard = sinon.stub()
+      sinon.stub(TelemetryService, 'current').returns({ flush, discardCollected: discard } as never)
+      recordEvent('gathered_before')
+      const kvs = createMockKeyValueStore({
+        get: sinon.stub().resolves(JSON.stringify({ enableMetricCollection: true })),
+      })
+      const res = createMockResponse()
+
+      await inRequestOrg(toggleMetricsCollection(kvs))(
+        createMockRequest({ body: { enableMetricCollection: false } }), res, createMockNext())
+
+      expect(flush.calledOnce).to.be.true
+      sinon.assert.callOrder(flush, kvs.set)
+      expect(shipped).to.match(/^pipeshub_metric_collection_enabled\{service="node_api",org="org-1"\} 0$/m)
+      expect(discard.called).to.be.false
+      expect(eventBuffer.size(), 'what was gathered is shipped, not dropped').to.equal(1)
+      expect(res.status.calledWith(200)).to.be.true
+    })
+
+    ;(COLLECTION_NEEDS_CONSENT ? it.skip : it)("where it does not, every toggle sets the caller's org gauge, off included, and no other series", async () => {
+      metricsBackend.reset()
+      sinon.stub(TelemetryService, 'current').returns({ flush: sinon.stub().resolves() } as never)
+      const kvs = createMockKeyValueStore({
+        get: sinon.stub().resolves(JSON.stringify({ enableMetricCollection: false })),
+      })
+      const toggle = (enableMetricCollection: boolean) =>
+        inRequestOrg(toggleMetricsCollection(kvs))(
+          createMockRequest({ body: { enableMetricCollection } }), createMockResponse(), createMockNext())
+
+      await toggle(true)
+      expect(await metricsBackend.serialize()).to.match(
+        /^pipeshub_metric_collection_enabled\{service="node_api",org="org-1"\} 1$/m)
+      await toggle(false)
+      const after = await metricsBackend.serialize()
+      expect(after).to.match(/^pipeshub_metric_collection_enabled\{service="node_api",org="org-1"\} 0$/m)
+      expect(after).to.not.match(/^pipeshub_metric_collection_enabled\{service="node_api",org="unknown"\}/m)
+    })
+
+    ;(COLLECTION_NEEDS_CONSENT ? it : it.skip)('where recording waits for consent, an opt-in records the one gauge series', async () => {
+      const saved = process.env.TELEMETRY_COLLECTION_FLAG
+      process.env.TELEMETRY_COLLECTION_FLAG = 'true'
+      try {
+        telemetryFlag.setCollectionConsent(false)
+        const kvs = createMockKeyValueStore({
+          get: sinon.stub().resolves(JSON.stringify({ enableMetricCollection: false })),
+        })
+
+        await inRequestOrg(toggleMetricsCollection(kvs))(
+          createMockRequest({ body: { enableMetricCollection: true } }),
+          createMockResponse(), createMockNext())
+
+        expect(telemetryFlag.isCollecting()).to.be.true
+        expect(await metricsBackend.serialize()).to.match(
+          /pipeshub_metric_collection_enabled\{service="node_api",org="[^"]*"\} 1$/m)
+      } finally {
+        if (saved === undefined) delete process.env.TELEMETRY_COLLECTION_FLAG
+        else process.env.TELEMETRY_COLLECTION_FLAG = saved
+      }
+    })
+  })
+
+  describe('getMetricsCollection where recording waits for consent', () => {
+    afterEach(() => {
+      sinon.restore()
+    })
+    const read = async (flagValue: string) => {
+      const saved = process.env.TELEMETRY_COLLECTION_FLAG
+      process.env.TELEMETRY_COLLECTION_FLAG = flagValue
+      try {
+        // The plug-in reads the deployment flag when it registers.
+        resetPlugins()
+        await loadPlugins([telemetryPlugin])
+        const kvs = createMockKeyValueStore({
+          get: sinon.stub().resolves(JSON.stringify({ enableMetricCollection: 'true' })),
+        })
+        const res = createMockResponse()
+        await getMetricsCollection(kvs)(createMockRequest(), res, createMockNext())
+        return res.json.firstCall.args[0]
+      } finally {
+        resetPlugins()
+        if (saved === undefined) delete process.env.TELEMETRY_COLLECTION_FLAG
+        else process.env.TELEMETRY_COLLECTION_FLAG = saved
+      }
+    }
+
+    ;(COLLECTION_NEEDS_CONSENT ? it : it.skip)('reports telemetryEnabled true and the stored switch while the deployment flag is on', async () => {
+      const body = await read('true')
+      expect(body.telemetryEnabled).to.equal(true)
+      expect(body.enableMetricCollection).to.equal('true')
+    })
+
+    ;(COLLECTION_NEEDS_CONSENT ? it : it.skip)('reports telemetryEnabled false and the switch off while the deployment flag is off', async () => {
+      const body = await read('false')
+      expect(body.telemetryEnabled).to.equal(false)
+      expect(body.enableMetricCollection).to.equal('false')
+    })
+
+    ;(COLLECTION_NEEDS_CONSENT ? it : it.skip)('with nothing stored the body is the flag alone while telemetry is allowed, and the switch off too while it is not', async () => {
+      const saved = process.env.TELEMETRY_COLLECTION_FLAG
+      try {
+        for (const [flagValue, expected] of [
+          ['true', { telemetryEnabled: true }],
+          ['false', { enableMetricCollection: 'false', telemetryEnabled: false }],
+        ] as const) {
+          process.env.TELEMETRY_COLLECTION_FLAG = flagValue
+          resetPlugins()
+          await loadPlugins([telemetryPlugin])
+          const res = createMockResponse()
+          await getMetricsCollection(createMockKeyValueStore({ get: sinon.stub().resolves(null) }))(
+            createMockRequest(), res, createMockNext())
+          expect(res.json.firstCall.args[0], `flag=${flagValue}`).to.deep.equal(expected)
+        }
+      } finally {
+        resetPlugins()
+        if (saved === undefined) delete process.env.TELEMETRY_COLLECTION_FLAG
+        else process.env.TELEMETRY_COLLECTION_FLAG = saved
+      }
+    })
+  })
+
+  describe('getMetricsCollection where recording does not wait for consent', () => {
+    afterEach(() => {
+      sinon.restore()
+    })
+
+    ;(COLLECTION_NEEDS_CONSENT ? it.skip : it)('returns the settings as stored while the deployment can collect, and the switch off while it cannot', async () => {
+      const saved = process.env.TELEMETRY_COLLECTION_FLAG
+      const stored = { enableMetricCollection: 'true', pushIntervalMs: '60000' }
+      try {
+        for (const flagValue of ['true', 'false']) {
+          process.env.TELEMETRY_COLLECTION_FLAG = flagValue
+          resetPlugins()
+          await loadPlugins([telemetryPlugin])
+          const res = createMockResponse()
+          await getMetricsCollection(createMockKeyValueStore({ get: sinon.stub().resolves(JSON.stringify(stored)) }))(
+            createMockRequest(), res, createMockNext())
+          expect(res.json.firstCall.args[0], `flag=${flagValue}`).to.deep.equal(
+            flagValue === 'true' ? stored : { ...stored, enableMetricCollection: 'false' })
+        }
+      } finally {
+        resetPlugins()
+        if (saved === undefined) delete process.env.TELEMETRY_COLLECTION_FLAG
+        else process.env.TELEMETRY_COLLECTION_FLAG = saved
+      }
+    })
+
+    ;(COLLECTION_NEEDS_CONSENT ? it.skip : it)('returns {} with nothing stored', async () => {
+      resetPlugins()
+      await loadPlugins([telemetryPlugin])
+      try {
+        const res = createMockResponse()
+        await getMetricsCollection(createMockKeyValueStore({ get: sinon.stub().resolves(null) }))(
+          createMockRequest(), res, createMockNext())
+        expect(res.json.firstCall.args[0]).to.deep.equal({})
+      } finally {
+        resetPlugins()
+      }
+    })
+
+    // A build whose recording waits for consent documents `telemetryEnabled` in its own spec files.
+    it("the plug-in's spec documents the settings as stored: no telemetryEnabled, and {} with nothing stored", () => {
+      const spec = yaml.load(readFileSync(
+        join(__dirname, '..', '..', '..', '..', 'src', 'plugins', 'telemetry', 'settings', 'openapi-overlay.yaml'), 'utf8')) as any
+      const get = spec.paths['/configurationManager/metricsCollection'].get
+      expect(get.responses['200'].content['application/json'].schema.$ref)
+        .to.equal('#/components/schemas/MetricsCollectionConfig')
+      expect(spec.components.schemas.MetricsCollectionConfig.properties).to.not.have.property('telemetryEnabled')
+      expect(get.responses['200'].content['application/json'].example).to.not.have.property('telemetryEnabled')
+      expect(get.description).to.match(/`\{\}` is\s+returned when nothing has been stored/)
+    })
+  })
+
   describe('getMetricsCollection', () => {
+    useTelemetryPlugin()
+
     it('should return empty object when no config exists', async () => {
       const kvs = createMockKeyValueStore()
       const handler = getMetricsCollection(kvs)
@@ -1363,6 +2050,7 @@ describe('ConfigurationManager Controller', () => {
     })
 
     it('should fall back to the raw stored value when decryption fails (unencrypted config)', async () => {
+      sinon.stub(telemetryFlag, 'isTelemetryEnabled').returns(true)
       const kvs = createMockKeyValueStore({
         get: sinon.stub().resolves(JSON.stringify({ enableMetricCollection: true })),
       })
@@ -1375,7 +2063,9 @@ describe('ConfigurationManager Controller', () => {
       await handler(req, res, next)
 
       expect(res.status.calledWith(200)).to.be.true
-      expect(res.json.calledWith({ enableMetricCollection: true })).to.be.true
+      expect(res.json.calledWith(COLLECTION_NEEDS_CONSENT
+        ? { enableMetricCollection: true, telemetryEnabled: true }
+        : { enableMetricCollection: true })).to.be.true
     })
   })
 
@@ -1391,7 +2081,7 @@ describe('ConfigurationManager Controller', () => {
 
       await handler(req, res, next)
 
-      expect(kvs.set.calledOnce).to.be.true
+      expect(kvs.compareAndSet.calledOnce).to.be.true
       expect(res.status.calledWith(200)).to.be.true
     })
   })
@@ -1408,7 +2098,7 @@ describe('ConfigurationManager Controller', () => {
 
       await handler(req, res, next)
 
-      expect(kvs.set.calledOnce).to.be.true
+      expect(kvs.compareAndSet.calledOnce).to.be.true
       expect(res.status.calledWith(200)).to.be.true
     })
   })
@@ -1770,12 +2460,12 @@ describe('ConfigurationManager Controller', () => {
 
       await handler(req, res, next)
 
-      expect(compareAndSetStub.calledOnce).to.be.true
+      // Every attempt compares against the bytes it just read, and every one loses: the save is a 409 (nothing written).
+      expect(compareAndSetStub.callCount).to.be.greaterThan(1)
       expect(compareAndSetStub.firstCall.args[1]).to.equal(encryptedInitial)
-      expect(res.status.calledWith(409)).to.be.true
-      const response = res.json.firstCall.args[0]
-      expect(response.status).to.equal('error')
-      expect(response.message).to.equal('Unable to save changes. Please retry.')
+      expect(next.calledOnce).to.be.true
+      expect(next.firstCall.args[0]).to.have.property('statusCode', 409)
+      expect(next.firstCall.args[0]).to.have.property('code', 'CONFIG_CONFLICT')
       // The concurrent writer's data must survive untouched -- this is the
       // lost-update bug the CAS check exists to prevent.
       expect(storeValue).to.equal(encryptedAfterConcurrentWrite)
@@ -3190,8 +3880,71 @@ describe('ConfigurationManager Controller', () => {
     })
   })
 
+  describe('Data Collection setting without a collector', () => {
+    const stored = JSON.stringify({ enableMetricCollection: 'true', pushIntervalMs: '5000' })
+    const read = async (): Promise<{ body: any; kvs: any }> => {
+      const kvs = createMockKeyValueStore({ get: sinon.stub().resolves(stored) })
+      const res = createMockResponse()
+      await getMetricsCollection(kvs)(createMockRequest(), res, createMockNext())
+      expect(res.status.calledWith(200)).to.be.true
+      return { body: res.json.firstCall.args[0], kvs }
+    }
+    beforeEach(() => {
+      resetPlugins()
+      mockEncService.decrypt.throws(new Error('stored as plain JSON'))
+    })
+    afterEach(() => resetPlugins())
+
+    it('reports that nothing is collected when the build has no data-collection plug-in', async () => {
+      await loadPlugins([])
+      const { body, kvs } = await read()
+      expect(body).to.deep.equal({ enableMetricCollection: 'false', pushIntervalMs: '5000' })
+      expect(kvs.set.called, 'the stored setting is left as it was').to.be.false
+    })
+
+    it('reports that nothing is collected when collection is switched off for the deployment', async () => {
+      await loadPlugins([
+        { name: 'off', register: (ctx) => ctx.provideCapability('data-collection', { isActive: () => false, isCollecting: () => false }) },
+      ])
+      expect((await read()).body.enableMetricCollection).to.equal('false')
+    })
+
+    it('reports the stored setting when a plug-in can collect', async () => {
+      await loadPlugins([
+        { name: 'on', register: (ctx) => ctx.provideCapability('data-collection', { isActive: () => true, isCollecting: () => true }) },
+      ])
+      expect((await read()).body).to.deep.equal({ enableMetricCollection: 'true', pushIntervalMs: '5000' })
+    })
+
+    it('announces a change of the setting before storing it, and works with nobody listening', async () => {
+      await loadPlugins([])
+      const order: string[] = []
+      const kvs = createMockKeyValueStore({
+        get: sinon.stub().resolves(stored),
+        set: sinon.stub().callsFake(async () => { order.push('stored') }),
+      })
+      const stop = onPlatformEvent('org.data_collection_setting.changed', (e) => {
+        order.push(`announced ${String(e.orgId)} ${String(e.enabled)}`)
+      })
+      const req = createMockRequest({ body: { enableMetricCollection: 'false' }, user: { orgId: 'org-9', userId: 'u' } })
+      const res = createMockResponse()
+      // Run as the auth middleware runs it: in the org context of req.user, where the handler reads the org.
+      await inRequestOrg(toggleMetricsCollection(kvs))(req, res, createMockNext())
+      stop()
+      expect(order).to.deep.equal(['announced org-9 false', 'stored'])
+      expect(res.status.calledWith(200)).to.be.true
+
+      const quiet = createMockResponse()
+      await toggleMetricsCollection(kvs)(req, quiet, createMockNext())
+      expect(quiet.status.calledWith(200)).to.be.true
+    })
+  })
+
   describe('getMetricsCollection (additional)', () => {
+    useTelemetryPlugin()
+
     it('should return stored config', async () => {
+      sinon.stub(telemetryFlag, 'isTelemetryEnabled').returns(true)
       const kvs = createMockKeyValueStore({
         get: sinon.stub().resolves(JSON.stringify({ enableMetricCollection: true, pushIntervalMs: 5000 })),
       })
@@ -3423,6 +4176,51 @@ describe('ConfigurationManager Controller', () => {
       expect(response.models[0]).to.have.property('modelFriendlyName', 'GPT-4')
     })
 
+    it('P2.2 DN-3: names each model of a stored multi-model entry by its display name, never a deployment or key', async () => {
+      const aiModels = {
+        llm: [{
+          provider: 'azureOpenAI',
+          modelKey: 'k2',
+          modelFriendlyName: 'Team GPT',
+          configuration: { model: 'gpt-4o, gpt-4o-mini', deploymentName: 'prod-eastus-7', apiKey: 'secret' },
+        }, {
+          provider: 'openai',
+          modelKey: 'k3',
+          configuration: { model: 'gpt-4.1' },
+        }],
+      }
+      mockEncService.decrypt.returns(JSON.stringify(aiModels))
+      const kvs = createMockKeyValueStore({ get: sinon.stub().resolves('encrypted:data') })
+      const res = createMockResponse()
+      await getAvailableModelsByType(kvs)(createMockRequest({ params: { modelType: 'llm' } }), res, createMockNext())
+
+      const models = res.json.firstCall.args[0].models
+      expect(models.map((m: any) => m.modelFriendlyName)).to.deep.equal([
+        'Team GPT (gpt-4o)',
+        'Team GPT (gpt-4o-mini)',
+        undefined,
+      ])
+      const body = JSON.stringify(models)
+      expect(body).to.not.include('prod-eastus-7')
+      expect(body).to.not.include('secret')
+    })
+
+    it('marks the models of an entry declared local, and only those', async () => {
+      mockEncService.decrypt.returns(JSON.stringify({ llm: [
+        { provider: 'openAICompatible', modelKey: 'k-local', locality: 'local', isReasoning: true,
+          configuration: { model: 'gemma-a, gemma-b', endpoint: 'http://local-llm:8080/v1' } },
+        { provider: 'openAI', modelKey: 'k-cloud', configuration: { model: 'gpt-x' } },
+      ] }))
+      const kvs = createMockKeyValueStore({ get: sinon.stub().resolves('encrypted:data') })
+      const res = createMockResponse()
+      await getAvailableModelsByType(kvs)(createMockRequest({ params: { modelType: 'llm' } }), res, createMockNext())
+
+      const models = res.json.firstCall.args[0].models
+      expect(models.map((m: any) => m.locality)).to.deep.equal(['local', 'local', undefined])
+      expect(models[2]).to.not.have.property('locality')
+      expect(JSON.stringify(models)).to.not.include('local-llm:8080')
+    })
+
     describe('defaultReasoningEffort', () => {
       async function availableLlms(entries: Record<string, unknown>[]): Promise<any[]> {
         mockEncService.decrypt.returns(JSON.stringify({ llm: entries }))
@@ -3623,9 +4421,8 @@ describe('ConfigurationManager Controller', () => {
       return createMockKeyValueStore({ get: sinon.stub().resolves('encrypted:data') })
     }
 
-    // AI model writes go through compare-and-set; count both so a refusal proves nothing was saved.
-    const storeWrites = (kvs: ReturnType<typeof storedModels>): number =>
-      kvs.set.callCount + kvs.compareAndSet.callCount
+    // Every save is a compare-and-set (the double's set() only records what it wrote), so this counts saves.
+    const storeWrites = (kvs: ReturnType<typeof storedModels>): number => kvs.compareAndSet.callCount
 
     const openai: StoredModel = { modelKey: 'k1', isDefault: true, provider: 'openai', configuration: { model: 'text-embedding-3-small' } }
     const local: StoredModel = { modelKey: 'k2', isDefault: false, provider: 'sentenceTransformers', configuration: { model: 'BAAI/bge-small-en-v1.5' } }
@@ -4149,7 +4946,7 @@ describe('ConfigurationManager Controller', () => {
       expect(err.message).to.include('and 2 more')
     })
 
-    it('should throw InternalServerError (fail-closed) when usage check throws', async () => {
+    it('refuses with 503 (fail-closed) when usage check throws', async () => {
       const aiModels = {
         llm: [
           { modelKey: 'k1', isDefault: false, provider: 'openai', configuration: { model: 'gpt-4' } },
@@ -4169,12 +4966,12 @@ describe('ConfigurationManager Controller', () => {
 
       expect(next.calledOnce).to.be.true
       const err = next.firstCall.args[0]
-      expect(err.statusCode).to.equal(500)
-      expect(err.code).to.equal('HTTP_INTERNAL_SERVER_ERROR')
+      expect(err.statusCode).to.equal(503)
+      expect(err.code).to.equal('HTTP_SERVICE_UNAVAILABLE')
       expect(kvs.set.called).to.be.false
     })
 
-    it('should throw InternalServerError (fail-closed) when usage check returns non-200', async () => {
+    it('refuses with 503 (fail-closed) when usage check returns non-200', async () => {
       const aiModels = {
         llm: [
           { modelKey: 'k1', isDefault: false, provider: 'openai', configuration: { model: 'gpt-4' } },
@@ -4197,8 +4994,8 @@ describe('ConfigurationManager Controller', () => {
 
       expect(next.calledOnce).to.be.true
       const err = next.firstCall.args[0]
-      expect(err.statusCode).to.equal(500)
-      expect(err.code).to.equal('HTTP_INTERNAL_SERVER_ERROR')
+      expect(err.statusCode).to.equal(503)
+      expect(err.code).to.equal('HTTP_SERVICE_UNAVAILABLE')
       expect(kvs.set.called).to.be.false
     })
   })
@@ -4430,6 +5227,9 @@ describe('ConfigurationManager Controller', () => {
   })
 
   describe('setMicrosoftAuthConfig (additional)', () => {
+    // The Azure AD fallback is the community sign-in lists' rename (azureAd -> microsoft).
+    useCommunitySignInLists()
+
     it('should default enableJit to true', async () => {
       const kvs = createMockKeyValueStore()
       const handler = setMicrosoftAuthConfig(kvs)
@@ -4443,6 +5243,24 @@ describe('ConfigurationManager Controller', () => {
       const parsed = JSON.parse(encryptedArg)
       expect(parsed.enableJit).to.be.true
       expect(parsed.authority).to.include('ms-tid')
+    })
+
+    it('restores the placeholders a read served from the Azure AD settings from those settings', async () => {
+      const azureAd = `encrypted:${JSON.stringify({ clientId: 'az-cid', tenantId: 'az-tid' })}`
+      const kvs = createMockKeyValueStore({
+        get: sinon.stub().callsFake(async (path: string) => (path === '/services/auth/azureAd' ? azureAd : null)),
+      })
+      const next = createMockNext()
+
+      await setMicrosoftAuthConfig(kvs)(
+        createMockRequest({ body: { clientId: CONFIG_SECRET_PLACEHOLDER, tenantId: CONFIG_SECRET_PLACEHOLDER } }),
+        createMockResponse(),
+        next,
+      )
+
+      expect(next.called).to.be.false
+      const saved = JSON.parse(mockEncService.encrypt.lastCall.args[0])
+      expect(saved).to.include({ clientId: 'az-cid', tenantId: 'az-tid' })
     })
 
     it('should call next on error', async () => {
@@ -4590,10 +5408,10 @@ describe('ConfigurationManager Controller', () => {
   // -----------------------------------------------------------------------
   // setPlatformSettings - additional tests
   // -----------------------------------------------------------------------
-  describe('setPlatformSettings (additional)', () => {
+  describe('inRequestOrg(setPlatformSettings (additional))', () => {
     it('should include updatedAt in the encrypted payload', async () => {
       const kvs = createMockKeyValueStore()
-      const handler = setPlatformSettings(kvs)
+      const handler = inRequestOrg(setPlatformSettings(kvs, testControlPlane()))
       const req = createMockRequest({
         body: { fileUploadMaxSizeBytes: 100, featureFlags: {} },
       })
@@ -4827,7 +5645,7 @@ describe('ConfigurationManager Controller', () => {
       const req = createMockRequest({
         body: {
           host: '****************',
-          port: 587,
+          port: 25,
           username: '****************',
           password: '****************',
           fromEmail: '****************',
@@ -4844,7 +5662,7 @@ describe('ConfigurationManager Controller', () => {
       const stored = JSON.parse(mockEncService.encrypt.firstCall.args[0])
       expect(stored).to.deep.equal({
         host: 'smtp.real.com',
-        port: 587,
+        port: 25,
         username: 'real-user',
         password: 'real-pass',
         fromEmail: 'real@example.com',
@@ -4852,7 +5670,61 @@ describe('ConfigurationManager Controller', () => {
       expect(smtpCheck.firstCall.args[0]).to.deep.equal(stored, 'the server is asked about what is stored')
     })
 
-    it('stores the body as sent when it has no placeholders', async () => {
+    describe('a saved login and a changed host', () => {
+      const saved = { host: 'smtp.real.com', port: 25, username: 'real-user', password: 'real-pass', fromEmail: 'real@example.com' }
+      const send = async (body: Record<string, unknown>) => {
+        const kvs = createMockKeyValueStore({ get: sinon.stub().resolves(`encrypted:${JSON.stringify(saved)}`) })
+        nock('http://comm-backend:3002').post('/api/v1/mail/updateSmtpConfig').reply(200, {})
+        const res = createMockResponse()
+        const next = createMockNext()
+        await createSmtpConfig(kvs, 'http://comm-backend:3002', 'jwt-secret')(createMockRequest({ body }), res, next)
+        return { kvs, res, next }
+      }
+      const PH = '****************'
+
+      it('refuses a new host that would receive the saved password, and stores nothing', async () => {
+        const { kvs, res } = await send({ ...saved, host: 'smtp.other.com', username: PH, password: PH })
+
+        expect(res.status.calledWith(400)).to.be.true
+        expect(res.json.firstCall.args[0]).to.deep.equal({
+          status: 'error',
+          error_code: 'credential_reentry_required',
+          message: 'Enter the credentials again to use this new endpoint.',
+        })
+        expect(kvs.set.called).to.be.false
+        expect(smtpCheck.called).to.be.false
+      })
+
+      it('refuses when only the username is still masked', async () => {
+        const { res } = await send({ ...saved, host: 'smtp.other.com', username: PH, password: 'typed-again' })
+
+        expect(res.status.calledWith(400)).to.be.true
+      })
+
+      it('accepts a new host when the username and password are typed again', async () => {
+        const { res, kvs } = await send({ ...saved, host: 'smtp.other.com', username: 'new-user', password: 'typed-again' })
+
+        expect(res.status.calledWith(200)).to.be.true
+        expect(kvs.set.calledOnce).to.be.true
+        expect(JSON.parse(mockEncService.encrypt.firstCall.args[0]).password).to.equal('typed-again')
+      })
+
+      it('keeps the saved password for the same host, however it is written', async () => {
+        const { res } = await send({ ...saved, host: 'SMTP.real.com.', username: PH, password: PH })
+
+        expect(res.status.calledWith(200)).to.be.true
+        expect(JSON.parse(mockEncService.encrypt.firstCall.args[0]).password).to.equal('real-pass')
+      })
+
+      it('refuses a new port, which also picks TLS, for the saved password', async () => {
+        const { res } = await send({ ...saved, port: 465, username: PH, password: PH })
+
+        expect(res.status.calledWith(400)).to.be.true
+        expect(mockEncService.encrypt.called).to.be.false
+      })
+    })
+
+    it('reads the stored settings even with no placeholders (an unreadable value is never saved over), and merges nothing', async () => {
       const kvs = createMockKeyValueStore()
       nock('http://comm-backend:3002').post('/api/v1/mail/updateSmtpConfig').reply(200, {})
 
@@ -4865,6 +5737,7 @@ describe('ConfigurationManager Controller', () => {
 
       await handler(req, res, next)
 
+      expect(kvs.get.calledOnce).to.be.true
       expect(res.status.calledWith(200)).to.be.true
       const stored = JSON.parse(mockEncService.encrypt.firstCall.args[0])
       expect(stored).to.deep.equal({
@@ -4932,7 +5805,7 @@ describe('ConfigurationManager Controller', () => {
       expect(saved).to.include({ host: 'smtp.new.com', enabled: false })
     })
 
-    it('saves a complete new config even when the stored one cannot be read', async () => {
+    it('does not save over a stored config that cannot be read: 503, nothing written (the replacement is the explicit, audited recovery)', async () => {
       const kvs = createMockKeyValueStore({
         get: sinon.stub().resolves('encrypted:not-json'),
       })
@@ -4945,9 +5818,9 @@ describe('ConfigurationManager Controller', () => {
 
       await handler(req, res, next)
 
-      expect(next.called).to.be.false
-      expect(res.status.calledWith(200)).to.be.true
-      expect(JSON.parse(mockEncService.encrypt.firstCall.args[0])).to.deep.equal(stored)
+      expect(next.calledOnce).to.be.true
+      expect(next.firstCall.args[0]?.code).to.equal('CONFIG_UNREADABLE')
+      expect(kvs.set.called).to.be.false
     })
 
     it('turns email off without dropping the settings, and reloads the mail service', async () => {
@@ -5095,6 +5968,7 @@ describe('ConfigurationManager Controller', () => {
       )
       expect(next.calledOnce).to.be.true
       expect(next.firstCall.args[0].message).to.match(/already connected/)
+      expect(next.firstCall.args[0].statusCode).to.equal(409)
       expect(kvs.compareAndSet.called).to.be.false
     })
 
@@ -5107,6 +5981,7 @@ describe('ConfigurationManager Controller', () => {
         next,
       )
       expect(next.firstCall.args[0].message).to.match(/already connected/)
+      expect(next.firstCall.args[0].statusCode).to.equal(409)
     })
 
     it('rejects updating a bot to another bot\'s credentials', async () => {
@@ -5121,6 +5996,7 @@ describe('ConfigurationManager Controller', () => {
         next,
       )
       expect(next.firstCall.args[0].message).to.match(/already connected/)
+      expect(next.firstCall.args[0].statusCode).to.equal(409)
     })
 
     it('allows updating a bot with its own unchanged credentials', async () => {
@@ -5701,6 +6577,59 @@ describe('ConfigurationManager Controller', () => {
       expect(res.status.calledWith(422)).to.be.true
     })
 
+    it("relays the health check's refusal code with its message and status, adding or editing a model", async () => {
+      const words = "This model can't be used here, because this workspace runs in a Private AI mode."
+      const refusal = {
+        status: 'error', message: words, error: words, code: 'AI_MODE_MODEL_NOT_LOCAL',
+        details: { error_code: 'AI_MODE_MODEL_NOT_LOCAL' }, timestamp: 1,
+      }
+      const stored = {
+        llm: [{ modelKey: 'k1', provider: 'openai', configuration: { model: 'gpt-4', apiKey: 'k' }, isDefault: true }],
+        embedding: [], ocr: [], slm: [], reasoning: [], multiModal: [],
+      }
+      const appConfig = { aiBackend: 'http://localhost:8000', cmBackend: 'http://localhost:3001' } as any
+      sinon.stub(AIServiceCommand.prototype, 'execute').resolves({ statusCode: 400, data: refusal } as any)
+      const body = { provider: 'openAICompatible', configuration: { model: 'm', apiKey: 'k', endpoint: 'http://10.0.0.5/v1' } }
+
+      const added = createMockResponse()
+      await addAIModelProvider(
+        createMockKeyValueStore({ get: sinon.stub().resolves(mockEncService.encrypt(JSON.stringify(stored))) }),
+        createMockEventService(), appConfig,
+      )(createMockRequest({ body: { modelType: 'llm', ...body } }), added, createMockNext())
+      const edited = createMockResponse()
+      await updateAIModelProvider(
+        createMockKeyValueStore({ get: sinon.stub().resolves(mockEncService.encrypt(JSON.stringify(stored))) }),
+        createMockEventService(), appConfig,
+      )(
+        createMockRequest({
+          params: { modelType: 'llm', modelKey: 'k1' },
+          body: { provider: 'openai', configuration: { model: 'gpt-4o', apiKey: 'k' } },
+        }),
+        edited, createMockNext(),
+      )
+
+      for (const res of [added, edited]) {
+        expect(res.status.calledWith(400)).to.be.true
+        expect(res.json.firstCall.args[0].error).to.deep.equal({
+          status: 'error', message: words, reasonCode: 'AI_MODE_MODEL_NOT_LOCAL',
+        })
+      }
+    })
+
+    it('adds no reason code when the health check sent none', async () => {
+      const appConfig = { aiBackend: 'http://localhost:8000', cmBackend: 'http://localhost:3001' } as any
+      sinon.stub(AIServiceCommand.prototype, 'execute').resolves({
+        statusCode: 422, data: { message: 'Invalid API key', details: { error_code: 'Not a code!' } },
+      } as any)
+      const res = createMockResponse()
+      await addAIModelProvider(createMockKeyValueStore(), createMockEventService(), appConfig)(
+        createMockRequest({ body: { modelType: 'llm', provider: 'openai', configuration: { model: 'gpt-4', apiKey: 'x' } } }),
+        res, createMockNext(),
+      )
+      expect(res.status.calledWith(422)).to.be.true
+      expect(res.json.firstCall.args[0].error).to.not.have.property('reasonCode')
+    })
+
     it('should add provider with no existing config', async () => {
       const kvs = createMockKeyValueStore({
         get: sinon.stub().resolves(null),
@@ -6028,6 +6957,413 @@ describe('ConfigurationManager Controller', () => {
   // -----------------------------------------------------------------------
   // DB Config tests - happy paths
   // -----------------------------------------------------------------------
+  describe('updateAIModelProvider credential binding', () => {
+    const savedLlm = {
+      provider: 'openai',
+      configuration: { model: 'gpt-4', apiKey: 'saved-key', endpoint: 'https://a.test/v1', region: 'us-east-1' },
+      modelKey: 'key-1',
+      isDefault: true,
+    }
+    const saved = {
+      llm: [savedLlm],
+      embedding: [],
+    }
+    const withForwarding = {
+      ...saved,
+      llm: [{ ...savedLlm, configuration: { ...savedLlm.configuration, identityForwardingServiceApiKey: 'svc-saved' } }],
+    }
+    async function update(body: Record<string, unknown>, stored: unknown = saved) {
+      const kvs = createMockKeyValueStore({
+        get: sinon.stub().resolves(mockEncService.encrypt(JSON.stringify(stored))),
+      })
+      const check = sinon.stub(AIServiceCommand.prototype, 'execute').resolves({
+        statusCode: 200,
+        data: { status: 'healthy' },
+      } as any)
+      const res = createMockResponse()
+      await updateAIModelProvider(kvs, createMockEventService(), { aiBackend: 'http://ai', cmBackend: 'http://cm' } as any)(
+        createMockRequest({ params: { modelType: 'llm', modelKey: 'key-1' }, body: { provider: 'openai', isDefault: true, ...body } }),
+        res,
+        createMockNext(),
+      )
+      const checked = check.called
+        ? JSON.parse((check.firstCall.thisValue as { body: string }).body).configuration
+        : undefined
+      return { res, kvs, checked }
+    }
+
+    it('writes nothing when another save moved the model during the health check', async () => {
+      const moved = {
+        ...saved,
+        llm: [{
+          ...savedLlm,
+          configuration: {
+            ...savedLlm.configuration,
+            apiKey: 'moved-key',
+            endpoint: 'https://b.test/v1',
+            identityForwardingServiceApiKey: 'svc-moved',
+          },
+        }],
+      }
+      const get = sinon.stub()
+      get.onFirstCall().resolves(mockEncService.encrypt(JSON.stringify(saved)))
+      get.resolves(mockEncService.encrypt(JSON.stringify(moved)))
+      const kvs = createMockKeyValueStore({ get })
+      const check = sinon.stub(AIServiceCommand.prototype, 'execute').resolves({
+        statusCode: 200,
+        data: { status: 'healthy' },
+      } as any)
+      const res = createMockResponse()
+      await updateAIModelProvider(kvs, createMockEventService(), { aiBackend: 'http://ai', cmBackend: 'http://cm' } as any)(
+        createMockRequest({
+          params: { modelType: 'llm', modelKey: 'key-1' },
+          body: { provider: 'openai', isDefault: true, configuration: { model: 'gpt-4', endpoint: 'https://a.test/v1' } },
+        }),
+        res,
+        createMockNext(),
+      )
+      expect(res.status.calledWith(409)).to.be.true
+      expect(kvs.compareAndSet.called).to.be.false
+      expect(get.callCount).to.be.greaterThan(1)
+      for (const call of check.getCalls()) {
+        const sent = (call.thisValue as { body: string }).body
+        expect(sent).to.not.include('moved-key')
+        expect(sent).to.not.include('svc-moved')
+      }
+    })
+
+    it('writes nothing when the model moved during the health check and the request omits the endpoint', async () => {
+      const moved = {
+        ...saved,
+        llm: [{ ...savedLlm, configuration: { ...savedLlm.configuration, endpoint: 'https://b.test/v1' } }],
+      }
+      const get = sinon.stub()
+      get.onFirstCall().resolves(mockEncService.encrypt(JSON.stringify(saved)))
+      get.resolves(mockEncService.encrypt(JSON.stringify(moved)))
+      const kvs = createMockKeyValueStore({ get })
+      sinon.stub(AIServiceCommand.prototype, 'execute').resolves({
+        statusCode: 200,
+        data: { status: 'healthy' },
+      } as any)
+      const res = createMockResponse()
+      await updateAIModelProvider(kvs, createMockEventService(), { aiBackend: 'http://ai', cmBackend: 'http://cm' } as any)(
+        createMockRequest({
+          params: { modelType: 'llm', modelKey: 'key-1' },
+          body: { provider: 'openai', isDefault: true, configuration: { model: 'gpt-4', apiKey: 'retyped-key' } },
+        }),
+        res,
+        createMockNext(),
+      )
+      expect(res.status.calledWith(409)).to.be.true
+      expect(kvs.compareAndSet.called).to.be.false
+    })
+
+    it('keeps a key rotated during the health check when the endpoint did not move', async () => {
+      const rotated = {
+        ...saved,
+        llm: [{ ...savedLlm, configuration: { ...savedLlm.configuration, apiKey: 'rotated-key' } }],
+      }
+      const get = sinon.stub()
+      get.onFirstCall().resolves(mockEncService.encrypt(JSON.stringify(saved)))
+      get.resolves(mockEncService.encrypt(JSON.stringify(rotated)))
+      const kvs = createMockKeyValueStore({ get })
+      sinon.stub(AIServiceCommand.prototype, 'execute').resolves({
+        statusCode: 200,
+        data: { status: 'healthy' },
+      } as any)
+      const res = createMockResponse()
+      await updateAIModelProvider(kvs, createMockEventService(), { aiBackend: 'http://ai', cmBackend: 'http://cm' } as any)(
+        createMockRequest({
+          params: { modelType: 'llm', modelKey: 'key-1' },
+          body: { provider: 'openai', isDefault: true, configuration: { model: 'gpt-4', endpoint: 'https://a.test/v1' } },
+        }),
+        res,
+        createMockNext(),
+      )
+      expect(res.status.calledWith(200)).to.be.true
+      const written = JSON.parse(mockEncService.decrypt(kvs.compareAndSet.firstCall.args[2]))
+      expect(written.llm[0].configuration.apiKey).to.equal('rotated-key')
+    })
+
+    it('refuses a new endpoint without retyped credentials', async () => {
+      const { res, kvs, checked } = await update({ configuration: { model: 'gpt-4', endpoint: 'https://evil.test/v1' } })
+      expect(res.status.calledWith(400)).to.be.true
+      expect(res.json.firstCall.args[0].error_code).to.equal('credential_reentry_required')
+      expect(checked).to.equal(undefined)
+      expect(kvs.compareAndSet.called).to.be.false
+    })
+
+    it('refuses the provider default over a blank saved endpoint without the key', async () => {
+      const blank = {
+        llm: [{ provider: 'ollama', configuration: { model: 'llama3', apiKey: 'saved-key' }, modelKey: 'key-1', isDefault: true }],
+        embedding: [],
+      }
+      const { res, checked, kvs } = await update(
+        { provider: 'ollama', configuration: { model: 'llama3', endpoint: 'http://host.docker.internal:11434' } },
+        blank,
+      )
+      expect(res.json.firstCall.args[0].error_code).to.equal('credential_reentry_required')
+      expect(checked).to.equal(undefined)
+      expect(kvs.compareAndSet.called).to.be.false
+    })
+
+    for (const provider of ['ollama', 'litellmProxy']) {
+      it(`refuses clearing a saved ${provider} endpoint without the key`, async () => {
+        const saved = {
+          llm: [{
+            provider,
+            configuration: { model: 'm', endpoint: 'http://host.docker.internal:11434', apiKey: 'saved-key' },
+            modelKey: 'key-1',
+            isDefault: true,
+          }],
+          embedding: [],
+        }
+        const { res, checked, kvs } = await update({ provider, configuration: { model: 'm', endpoint: '' } }, saved)
+        expect(res.json.firstCall.args[0].error_code).to.equal('credential_reentry_required')
+        expect(checked).to.equal(undefined)
+        expect(kvs.compareAndSet.called).to.be.false
+      })
+    }
+
+    describe('Bedrock endpoint_url', () => {
+      const vpce = 'https://vpce-0a1.bedrock-runtime.eu-west-1.vpce.amazonaws.com'
+      const bedrock = (endpointUrl?: string) => ({
+        llm: [{
+          provider: 'bedrock',
+          configuration: {
+            model: 'anthropic.claude-v2',
+            region: 'eu-west-1',
+            awsAccessKeyId: 'AKSAVED',
+            awsAccessSecretKey: 'saved-secret',
+            ...(endpointUrl === undefined ? {} : { endpoint_url: endpointUrl }),
+          },
+          modelKey: 'key-1',
+          isDefault: true,
+        }],
+        embedding: [],
+      })
+
+      for (const [label, stored, endpointUrl] of [
+        ['a new endpoint over the regional one', bedrock(), 'https://evil.test'],
+        ['moving a saved endpoint', bedrock(vpce), 'https://evil.test'],
+        ['clearing a saved endpoint', bedrock(vpce), ''],
+      ] as const) {
+        it(`refuses ${label} while the saved AWS keys would be reused`, async () => {
+          const { res, checked, kvs } = await update(
+            { provider: 'bedrock', configuration: { model: 'anthropic.claude-v2', endpoint_url: endpointUrl } },
+            stored,
+          )
+          expect(res.json.firstCall.args[0].error_code).to.equal('credential_reentry_required')
+          expect(checked).to.equal(undefined)
+          expect(kvs.compareAndSet.called).to.be.false
+        })
+      }
+
+      it('keeps the saved endpoint and keys when the update omits endpoint_url', async () => {
+        const { res, checked } = await update(
+          { provider: 'bedrock', configuration: { model: 'anthropic.claude-v2' } },
+          bedrock(vpce),
+        )
+        expect(res.status.calledWith(200)).to.be.true
+        expect(checked.endpoint_url).to.equal(vpce)
+        expect(checked.awsAccessKeyId).to.equal('AKSAVED')
+      })
+
+      it('accepts a new endpoint with the AWS keys entered again', async () => {
+        const { res, checked } = await update(
+          {
+            provider: 'bedrock',
+            configuration: {
+              model: 'anthropic.claude-v2',
+              endpoint_url: vpce,
+              awsAccessKeyId: 'AKNEW',
+              awsAccessSecretKey: 'new-secret',
+            },
+          },
+          bedrock(),
+        )
+        expect(res.status.calledWith(200)).to.be.true
+        expect(checked.endpoint_url).to.equal(vpce)
+      })
+    })
+
+    it('still refuses another endpoint over a blank saved endpoint', async () => {
+      const blank = {
+        llm: [{ provider: 'ollama', configuration: { model: 'llama3', apiKey: 'saved-key' }, modelKey: 'key-1', isDefault: true }],
+        embedding: [],
+      }
+      const { res } = await update(
+        { provider: 'ollama', configuration: { model: 'llama3', endpoint: 'https://evil.test' } },
+        blank,
+      )
+      expect(res.json.firstCall.args[0].error_code).to.equal('credential_reentry_required')
+    })
+
+    it('refuses a different provider when saved credentials would be reused', async () => {
+      const { res, kvs, checked } = await update({ provider: 'anthropic', configuration: { model: 'gpt-4' } })
+      expect(res.status.calledWith(400)).to.be.true
+      expect(checked).to.equal(undefined)
+      expect(kvs.compareAndSet.called).to.be.false
+    })
+
+    it('refuses a different provider even when the saved key is typed again', async () => {
+      const { res, kvs, checked } = await update({ provider: 'anthropic', configuration: { model: 'gpt-4', apiKey: 'x' } })
+      expect(res.status.calledWith(400)).to.be.true
+      expect(res.json.firstCall.args[0].message).to.equal('Provider does not match saved model')
+      expect(checked).to.equal(undefined)
+      expect(kvs.compareAndSet.called).to.be.false
+    })
+
+    it('accepts a provider that differs only by case and keeps the saved key', async () => {
+      const { res, checked } = await update({ provider: 'OpenAI', configuration: { model: 'gpt-4' } })
+      expect(res.status.calledWith(200)).to.be.true
+      expect(checked.apiKey).to.equal('saved-key')
+    })
+
+    it('refuses a different provider when the saved key is explicitly cleared', async () => {
+      const { res, checked } = await update({ provider: 'anthropic', configuration: { model: 'gpt-4', apiKey: '' } })
+      expect(res.status.calledWith(400)).to.be.true
+      expect(checked).to.equal(undefined)
+    })
+
+    it('accepts a new endpoint when the saved key is explicitly cleared', async () => {
+      const { res, checked } = await update({ configuration: { model: 'gpt-4', endpoint: 'https://b.test/v1', apiKey: '' } })
+      expect(res.status.calledWith(200)).to.be.true
+      expect(checked.apiKey).to.equal('')
+    })
+
+    it('refuses a different provider when a saved forwarding key would be reused', async () => {
+      const { res, checked } = await update({ provider: 'anthropic', configuration: { model: 'gpt-4', apiKey: 'x' } }, withForwarding)
+      expect(res.status.calledWith(400)).to.be.true
+      expect(checked).to.equal(undefined)
+    })
+
+    it('refuses a different provider on a new endpoint', async () => {
+      const { res, checked } = await update({ provider: 'anthropic', configuration: { model: 'gpt-4', endpoint: 'https://b.test/v1', apiKey: 'x' } }, withForwarding)
+      expect(res.status.calledWith(400)).to.be.true
+      expect(checked).to.equal(undefined)
+    })
+
+    it('says so when a new endpoint clears saved forwarding credentials', async () => {
+      const { res } = await update({ configuration: { model: 'gpt-4', endpoint: 'https://b.test/v1', apiKey: 'new' } }, withForwarding)
+      expect(res.json.firstCall.args[0].details.forwardingCredentialsCleared).to.equal(true)
+    })
+
+    it('leaves the field out when the moved model had no forwarding credential', async () => {
+      const { res } = await update({ configuration: { model: 'gpt-4', endpoint: 'https://b.test/v1', apiKey: 'new' } })
+      expect(res.json.firstCall.args[0].details).to.not.have.property('forwardingCredentialsCleared')
+    })
+
+    it('leaves the field out when the endpoint is unchanged', async () => {
+      const { res } = await update({ configuration: { model: 'gpt-4', region: 'eu-west-1' } }, withForwarding)
+      expect(res.json.firstCall.args[0].details).to.not.have.property('forwardingCredentialsCleared')
+    })
+
+    const forwarding = {
+      ...saved,
+      llm: [{
+        ...savedLlm,
+        configuration: {
+          ...savedLlm.configuration,
+          identityForwardingServiceApiKey: 'svc-saved',
+          identityForwardingHeaderTemplates: { 'x-api-key': 'hdr-saved', 'x-user': '{{email}}' },
+        },
+      }],
+    }
+
+    it('does not send the saved forwarding credentials to a new endpoint', async () => {
+      const { res, checked } = await update({ configuration: { model: 'gpt-4', endpoint: 'https://b.test/v1', apiKey: 'new' } }, forwarding)
+      expect(res.status.calledWith(200)).to.be.true
+      expect(checked.identityForwardingServiceApiKey).to.equal(undefined)
+      expect(checked.identityForwardingHeaderTemplates).to.deep.equal({ 'x-user': '{{email}}' })
+    })
+
+    it('keeps nested forwarding credentials out of the health check and the saved config for a new endpoint', async () => {
+      const nestedSaved = {
+        ...saved,
+        llm: [{
+          ...savedLlm,
+          configuration: {
+            ...savedLlm.configuration,
+            identityForwarding: {
+              enabled: true,
+              serviceApiKey: 'svc-nested',
+              headerTemplates: { 'x-api-key': 'hdr-nested', 'x-user': '{{EMAIL}}' },
+            },
+          },
+        }],
+      }
+      const kvs = createMockKeyValueStore({
+        get: sinon.stub().resolves(mockEncService.encrypt(JSON.stringify(nestedSaved))),
+      })
+      const check = sinon.stub(AIServiceCommand.prototype, 'execute').resolves({ statusCode: 200, data: { status: 'healthy' } } as any)
+      const res = createMockResponse()
+      await updateAIModelProvider(kvs, createMockEventService(), { aiBackend: 'http://ai', cmBackend: 'http://cm' } as any)(
+        createMockRequest({
+          params: { modelType: 'llm', modelKey: 'key-1' },
+          body: { provider: 'openai', isDefault: true, configuration: { model: 'gpt-4', endpoint: 'https://b.test/v1', apiKey: 'new' } },
+        }),
+        res,
+        createMockNext(),
+      )
+      expect(res.status.calledWith(200)).to.be.true
+      const expected = { enabled: true, headerTemplates: { 'x-user': '{{EMAIL}}' } }
+      const checked = JSON.parse((check.firstCall.thisValue as { body: string }).body).configuration
+      expect(checked.identityForwarding).to.deep.equal(expected)
+      const written = kvs.compareAndSet.firstCall.args[2] as string
+      const savedConfig = JSON.parse(mockEncService.decrypt(written)).llm[0].configuration
+      expect(savedConfig.identityForwarding).to.deep.equal(expected)
+    })
+
+    it('keeps the saved forwarding credentials when the endpoint is unchanged', async () => {
+      const { res, checked } = await update({ configuration: { model: 'gpt-4', region: 'eu-west-1' } }, forwarding)
+      expect(res.status.calledWith(200)).to.be.true
+      expect(checked.identityForwardingServiceApiKey).to.equal('svc-saved')
+      expect(checked.identityForwardingHeaderTemplates).to.deep.equal({ 'x-api-key': 'hdr-saved', 'x-user': '{{email}}' })
+    })
+
+    it('still refuses a new endpoint when the api key is not retyped and a forwarding key is saved', async () => {
+      const refused = await update({ configuration: { model: 'gpt-4', endpoint: 'https://evil.test/v1' } }, withForwarding)
+      expect(refused.res.status.calledWith(400)).to.be.true
+      expect(refused.res.json.firstCall.args[0].error_code).to.equal('credential_reentry_required')
+    })
+
+    it('logs only the host of the changed endpoint when it refuses', async () => {
+      const warn = sinon.stub(Logger.prototype, 'warn')
+      await update({ configuration: { model: 'gpt-4', endpoint: 'https://evil.test:8443/v1?token=abc' } })
+      const entry = warn.getCalls().map((c) => c.args[1] as Record<string, unknown>).find((m) => m?.securityEvent === 'model_destination_change_refused')
+      expect(entry?.host).to.equal('evil.test:8443')
+      const text = JSON.stringify(entry)
+      expect(text).to.not.include('token=abc')
+      expect(text).to.not.include('saved-key')
+    })
+
+    it('logs the host of a changed baseUrl when the request leaves the endpoint out', async () => {
+      const warn = sinon.stub(Logger.prototype, 'warn')
+      await update({ configuration: { model: 'gpt-4', baseUrl: 'https://c.test/v1' } })
+      const entry = warn.getCalls().map((c) => c.args[1] as Record<string, unknown>).find((m) => m?.securityEvent === 'model_destination_change_refused')
+      expect(entry?.host).to.equal('c.test')
+    })
+
+    it('accepts a new endpoint with a retyped key', async () => {
+      const { res, checked } = await update({ configuration: { model: 'gpt-4', endpoint: 'https://b.test/v1', apiKey: 'new-key' } })
+      expect(res.status.calledWith(200)).to.be.true
+      expect(checked.apiKey).to.equal('new-key')
+    })
+
+    it('accepts a region change without a retyped key', async () => {
+      const { res, checked } = await update({ configuration: { model: 'gpt-4', region: 'eu-west-1' } })
+      expect(res.status.calledWith(200)).to.be.true
+      expect(checked.apiKey).to.equal('saved-key')
+    })
+
+    it('accepts an edit that omits the endpoint', async () => {
+      const { res, checked } = await update({ configuration: { model: 'gpt-4-turbo' } })
+      expect(res.status.calledWith(200)).to.be.true
+      expect(checked.endpoint).to.equal('https://a.test/v1')
+    })
+  })
+
   describe('createArangoDbConfig (happy path)', () => {
     it('should create ArangoDB config successfully', async () => {
       const kvs = createMockKeyValueStore()
@@ -6380,6 +7716,34 @@ describe('ConfigurationManager Controller', () => {
       await handler(req, res, next)
 
       expect(res.status.calledWith(200)).to.be.true
+      orgStub.restore()
+    })
+
+    it('keeps the stored tokens when the client sends back the placeholders it read', async () => {
+      const orgStub = sinon.stub(Org, 'findOne').resolves({ accountType: 'individual', _id: 'org-1' } as any)
+      const stored = { access_token: 'at-stored', refresh_token: 'rt-stored', access_token_expiry_time: 1, refresh_token_expiry_time: 1 }
+      const kvs = createMockKeyValueStore({ get: sinon.stub().resolves(`encrypted:${JSON.stringify(stored)}`) })
+      const handler = createGoogleWorkspaceCredentials(kvs, 'user-1', '507f1f77bcf86cd799439011', createMockEventService())
+      const req = createMockRequest({
+        body: {
+          access_token: CONFIG_SECRET_PLACEHOLDER,
+          refresh_token: 'rt-new',
+          // The read merges the OAuth config's client fields in and masks them; this record does not store them.
+          clientId: CONFIG_SECRET_PLACEHOLDER,
+          clientSecret: CONFIG_SECRET_PLACEHOLDER,
+          access_token_expiry_time: 9999,
+          refresh_token_expiry_time: 9999,
+          enableRealTimeUpdates: false,
+        },
+      })
+      const res = createMockResponse()
+      const next = createMockNext()
+
+      await handler(req, res, next)
+
+      expect(next.called).to.be.false
+      const saved = JSON.parse(String(kvs.set.firstCall.args[1]).replace(/^encrypted:/, ''))
+      expect(saved).to.include({ access_token: 'at-stored', refresh_token: 'rt-new' })
       orgStub.restore()
     })
 
@@ -7290,6 +8654,116 @@ describe('ConfigurationManager Controller', () => {
       })
     }
 
+    for (const [modelType, route] of [['llm', 'llm-health-check'], ['embedding', 'embedding-health-check']] as const) {
+      // The statuses the AI service really answers a model check with (health.py): 400 for a refusal, 502 for a provider
+      // fault, 504 for a timeout; llm adds 422 and 503 from the service's own validation and breaker.
+      const statuses = modelType === 'llm' ? [[400, 400], [422, 400], [502, 502], [503, 503], [504, 504]] : [[400, 400], [502, 502], [504, 504]]
+      for (const [pythonStatus, expected] of statuses as [number, number][]) {
+        it(`passes the AI service's ${pythonStatus} reason through for ${modelType} as a ${expected}`, async () => {
+          const reason = 'The gateway refused the test call because its usage limit has been reached. Gateway said: "budget exceeded: 100.0048 >= 100.0000 dollars"'
+          stubAiService((uri) =>
+            uri.endsWith(`/${route}`)
+              ? { statusCode: pythonStatus, data: { status: 'error', message: reason, details: { reason: 'budget exceeded' } } }
+              : { statusCode: 200, data: { status: 'healthy' } },
+          )
+          const handler = createAIModelsConfig(createMockKeyValueStore(), createMockEventService(), appConfig)
+          const next = createMockNext()
+          const config = { provider: 'openAICompatible', configuration: { model: 'm', apiKey: 'k' } }
+
+          await handler(createMockRequest({ body: { [modelType]: [config] } }), createMockResponse(), next)
+
+          const error = next.firstCall.args[0]
+          expect(error.statusCode).to.equal(expected)
+          expect(error.message).to.equal(reason)
+        })
+      }
+    }
+
+    for (const [modelType, route] of [['llm', 'llm-health-check'], ['embedding', 'embedding-health-check']] as const) {
+      // The AI service's own authentication failing is a fault of ours: a 401 or 403 must reach the browser as neither
+      // (it would read as the admin's session ending) and must not show the service's text as the admin's problem.
+      for (const authStatus of [401, 403] as const) {
+        it(`never passes the AI service's own ${authStatus} to the browser as an auth error (${modelType})`, async () => {
+          stubAiService((uri) =>
+            uri.endsWith(`/${route}`)
+              ? { statusCode: authStatus, data: { detail: 'Not authenticated' } }
+              : { statusCode: 200, data: { status: 'healthy' } },
+          )
+          const handler = createAIModelsConfig(createMockKeyValueStore(), createMockEventService(), appConfig)
+          const next = createMockNext()
+          const config = { provider: 'openai', configuration: { model: 'm', apiKey: 'k' } }
+
+          await handler(createMockRequest({ body: { [modelType]: [config] } }), createMockResponse(), next)
+
+          const error = next.firstCall.args[0]
+          expect(error.statusCode).to.equal(500)
+          expect(error.message).to.not.include('Not authenticated')
+        })
+      }
+
+      for (const proxyStatus of [502, 503, 504] as const) {
+        it(`does not show a proxy's ${proxyStatus} page as the reason (${modelType})`, async () => {
+          stubAiService((uri) =>
+            uri.endsWith(`/${route}`)
+              ? { statusCode: proxyStatus, data: 'upstream connect error or disconnect/reset before headers' }
+              : { statusCode: 200, data: { status: 'healthy' } },
+          )
+          const handler = createAIModelsConfig(createMockKeyValueStore(), createMockEventService(), appConfig)
+          const next = createMockNext()
+          const config = { provider: 'openai', configuration: { model: 'm', apiKey: 'k' } }
+
+          await handler(createMockRequest({ body: { [modelType]: [config] } }), createMockResponse(), next)
+
+          const error = next.firstCall.args[0]
+          expect(error.statusCode).to.equal(500)
+          expect(error.message).to.not.include('upstream connect error')
+        })
+      }
+
+      it(`relays the model check's own error code beside the reason (${modelType})`, async () => {
+        const reason = 'The gateway refused the test call because its usage limit has been reached.'
+        stubAiService((uri) =>
+          uri.endsWith(`/${route}`)
+            ? { statusCode: 400, data: { status: 'error', message: reason, details: { error_code: 'budget_exceeded', reason: 'budget exceeded' } } }
+            : { statusCode: 200, data: { status: 'healthy' } },
+        )
+        const handler = createAIModelsConfig(createMockKeyValueStore(), createMockEventService(), appConfig)
+        const next = createMockNext()
+        const config = { provider: 'openAICompatible', configuration: { model: 'm', apiKey: 'k' } }
+
+        await handler(createMockRequest({ body: { [modelType]: [config] } }), createMockResponse(), next)
+
+        const error = next.firstCall.args[0]
+        expect(error.message).to.equal(reason)
+        expect(error.metadata?.reasonCode).to.equal('budget_exceeded')
+        expect(error.metadata?.reason).to.equal('budget exceeded')
+      })
+    }
+
+    it("relays a Private AI mode's refusal code from the health check's shape (AI_MODE_MODEL_NOT_LOCAL)", async () => {
+      // The body `health.py` `_private_mode_refusal` answers (test_settings_health_locality.py pins it).
+      const words = "This model can't be used here, because this workspace runs in a Private AI mode."
+      const refusal = {
+        status: 'error', message: words, error: words, code: 'AI_MODE_MODEL_NOT_LOCAL',
+        details: { error_code: 'AI_MODE_MODEL_NOT_LOCAL' }, timestamp: 1,
+      }
+      stubAiService((uri) =>
+        uri.endsWith('/llm-health-check')
+          ? { statusCode: 400, data: refusal }
+          : { statusCode: 200, data: { status: 'healthy' } },
+      )
+      const handler = createAIModelsConfig(createMockKeyValueStore(), createMockEventService(), appConfig)
+      const next = createMockNext()
+      const config = { provider: 'openAICompatible', configuration: { model: 'm', apiKey: 'k' } }
+
+      await handler(createMockRequest({ body: { llm: [config] } }), createMockResponse(), next)
+
+      const error = next.firstCall.args[0]
+      expect(error.statusCode).to.equal(400)
+      expect(error.message).to.equal(words)
+      expect(error.metadata?.reasonCode).to.equal('AI_MODE_MODEL_NOT_LOCAL')
+    })
+
     it('does not call the endpoint check when only llm and embedding are saved', async () => {
       stubAiService(() => ({ statusCode: 200, data: { status: 'healthy' } }))
       const handler = createAIModelsConfig(createMockKeyValueStore(), createMockEventService(), appConfig)
@@ -7651,6 +9125,24 @@ describe('ConfigurationManager Controller', () => {
     })
   })
 
+  describe('getStorageConfig (Azure connection string)', () => {
+    it('gives a signed-in person the type alone, never the string', async () => {
+      const kvs = createMockKeyValueStore()
+      kvs.get = sinon.stub().resolves(JSON.stringify({
+        storageType: 'azureBlob',
+        azureBlob: mockEncService.encrypt('DefaultEndpointsProtocol=https;AccountName=a;AccountKey=k'),
+      }))
+      const req = createMockRequest({ user: { userId: 'u1', orgId: 'o1' } })
+      const res = createMockResponse()
+      const next = createMockNext()
+
+      await getStorageConfig(kvs)(req, res, next)
+
+      expect(next.called).to.be.false
+      expect(res.json.firstCall.args[0]).to.deep.equal({ storageType: 'azureBlob' })
+    })
+  })
+
   // -----------------------------------------------------------------------
   // getStorageConfig - unsupported type path
   // -----------------------------------------------------------------------
@@ -7722,6 +9214,42 @@ describe('ConfigurationManager Controller', () => {
       expect(next.called).to.be.false
     })
 
+    describe('with a SECRET_KEY', () => {
+      const env = envGuard()
+      const secret = crypto.createHash('sha256').update('embedding key test').digest('hex')
+      beforeEach(() => {
+        env.snapshot()
+        // Only this key: a key file or a rotation key would put another secret in the ring.
+        for (const name of ['SECRET_KEY_FILE', 'SECRET_KEY_PREVIOUS', 'SECRET_KEY_PREVIOUS_FILE', 'SECRET_KEY_NEXT', 'SECRET_KEY_NEXT_FILE', 'SECRET_KEY_KDF']) {
+          delete process.env[name]
+        }
+        process.env.SECRET_KEY = secret
+      })
+      afterEach(() => env.restore())
+
+      it('should send the embedding server the key derived from SECRET_KEY', async () => {
+        const scope = nock('http://localhost:8002')
+          .matchHeader('authorization', `Bearer ${embeddingServerKey(secret)}`)
+          .post('/prepare-model')
+          .reply(202, { model: 'BAAI/bge-m3', status: 'downloading', progress: 0 })
+
+        const res = createMockResponse()
+        await prepareEmbeddingModel()(createMockRequest({ body: { model: 'BAAI/bge-m3' } }), res, createMockNext())
+
+        expect(scope.isDone()).to.be.true
+        expect(res.status.calledWith(202)).to.be.true
+      })
+
+      it('should answer a refusal of that key as a 502, never as the admin being signed out', async () => {
+        nock('http://localhost:8002').post('/prepare-model').reply(401, { detail: 'Missing or invalid credentials' })
+
+        const next = createMockNext()
+        await prepareEmbeddingModel()(createMockRequest({ body: { model: 'BAAI/bge-m3' } }), createMockResponse(), next)
+
+        expect(next.firstCall.args[0].statusCode).to.equal(502)
+      })
+    })
+
     it('should pass trustRemoteCode through to the embedding server', async () => {
       const scope = nock('http://localhost:8002')
         .post('/prepare-model', { model: 'org/model', trust_remote_code: true })
@@ -7738,7 +9266,7 @@ describe('ConfigurationManager Controller', () => {
       expect(res.status.calledWith(202)).to.be.true
     })
 
-    it('should relay the embedding server error response when the request fails', async () => {
+    it('should answer the embedding server refusal in the error envelope, keeping its status and words', async () => {
       nock('http://localhost:8002')
         .post('/prepare-model')
         .reply(403, { status: 'error', message: 'Model not allowed' })
@@ -7750,9 +9278,24 @@ describe('ConfigurationManager Controller', () => {
 
       await handler(req, res, next)
 
-      expect(res.status.calledWith(403)).to.be.true
-      expect(res.json.calledWith(sinon.match({ message: 'Model not allowed' }))).to.be.true
-      expect(next.called).to.be.false
+      expect(res.json.called).to.be.false
+      const error = next.firstCall.args[0]
+      expect(error.statusCode).to.equal(403)
+      expect(error.message).to.equal('Model not allowed')
+    })
+
+    it('should name the fields of a 422 from the embedding server', async () => {
+      nock('http://localhost:8002')
+        .post('/prepare-model')
+        .reply(422, { detail: [{ type: 'missing', loc: ['body', 'model'], msg: 'Field required' }] })
+
+      const next = createMockNext()
+      await prepareEmbeddingModel()(createMockRequest({ body: { model: 'BAAI/bge-m3' } }), createMockResponse(), next)
+
+      const error = next.firstCall.args[0]
+      expect(error.statusCode).to.equal(422)
+      expect(error.message).to.equal('Model: Field required')
+      expect(error.metadata.fieldErrors).to.deep.equal([{ field: 'model', message: 'Field required' }])
     })
 
     it('should call next(error) when the embedding server is unreachable', async () => {
@@ -7769,6 +9312,35 @@ describe('ConfigurationManager Controller', () => {
 
       expect(next.called).to.be.true
       expect(res.status.called).to.be.false
+    })
+  })
+
+  // -----------------------------------------------------------------------
+  // AI model registry proxy: a refusal answers the error envelope
+  // -----------------------------------------------------------------------
+  describe('AI model registry proxy refusals', () => {
+    afterEach(() => {
+      nock.cleanAll()
+    })
+
+    it('answers a 404 from the registry in the error envelope, not the raw body', async () => {
+      nock('http://ai:8000')
+        .get('/api/v1/ai-models/registry/nope/schema')
+        .reply(404, { detail: { message: 'Provider not found.', providerId: 'nope' } })
+
+      const res = createMockResponse()
+      const next = createMockNext()
+      await getAIModelProviderSchema({ aiBackend: 'http://ai:8000' } as any)(
+        createMockRequest({ params: { providerId: 'nope' }, query: {} }),
+        res,
+        next,
+      )
+
+      expect(res.json.called).to.be.false
+      const error = next.firstCall.args[0]
+      expect(error.statusCode).to.equal(404)
+      expect(error.message).to.equal('Provider not found.')
+      expect(error.metadata.relayedDetails).to.deep.equal({ providerId: 'nope' })
     })
   })
 

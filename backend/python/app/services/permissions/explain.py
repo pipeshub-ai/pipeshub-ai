@@ -18,11 +18,11 @@ from collections import deque
 from dataclasses import dataclass, replace
 from typing import TYPE_CHECKING, Literal
 
+from app import platform_events
 from app.config.constants.arangodb import CollectionNames
 
 from .adapters import GraphPrincipalView
 from .errors import ViewerScopesUnavailable
-from .metrics import EXPLAIN_MISMATCH
 from .projector import MAX_DEPTH, ScopeProjector
 
 if TYPE_CHECKING:
@@ -329,7 +329,10 @@ class ExplainService:
         return Explanation(graph_admitted, walk.code, container, tuple(named[i] for i in chain), reference)
 
     async def _in_org(self, org_id: str, viewer_key: str) -> bool:
-        """The person is a user of this organisation (the org-scoped user lookup both stores have); one of another is not found."""
+        """The person is a user of this organisation: their own record in it (the org-scoped user lookup both stores have), as main's
+        org isolation reads it. A record of another organisation is not found, whatever membership edge it holds."""
+        if not viewer_key:
+            return False
         # Without raise_on_error a failed read looks like "no such user", which would answer a store outage with a 404.
         try:
             doc = await self._provider.get_document(viewer_key, CollectionNames.USERS.value, raise_on_error=True) or {}
@@ -340,7 +343,7 @@ class ExplainService:
         return any(u.id == viewer_key for u in found.values())
 
     def _mismatch(self, m: Mismatch) -> None:
-        EXPLAIN_MISMATCH.inc("admit" if m.graph_admitted else "deny")
+        platform_events.emit("permission.explanation.mismatched", graph_verdict="admit" if m.graph_admitted else "deny")
         self.mismatches.append(m)
         logger.warning("explain mismatch ref=%s org=%s viewer=%s record=%s graph=%s walk=%s",
                        m.reference, m.org_id, m.viewer_key, m.record_id, m.graph_admitted, m.walk_admitted)

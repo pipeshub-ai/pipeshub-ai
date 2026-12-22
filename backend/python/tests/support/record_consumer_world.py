@@ -106,7 +106,8 @@ class Message:
             "orgId": self.org_id,
             "connectorId": self.connector_id,
             "extension": self.extension,
-            "mimeType": "text/plain",
+            # A real PDF event carries the PDF mime: a .pdf stored as text/plain is read, and admitted, as text.
+            "mimeType": "application/pdf" if self.extension == "pdf" else "text/plain",
         }
         if self.retry_not_before is not None:
             payload["_retry_not_before"] = self.retry_not_before
@@ -410,7 +411,9 @@ class FakePgTx:
     async def fetchval(self, sql: str, *args: Any) -> None:  # noqa: ANN401
         self.world.statements.append(["lock", self.world.sql_name(sql), list(args)])
 
-    async def fetch(self, sql: str, group: str, topics: list[str], limit: int, visibility: float, consumer: str) -> list[dict]:
+    async def fetch(
+        self, sql: str, group: str, topics: list[str], limit: int, visibility: float, consumer: str, *_turn: int
+    ) -> list[dict]:
         self.world.statements.append(["claim", self.world.sql_name(sql), [group, topics, limit, visibility, consumer]])
         rows = self.world.rows
         out: list[dict] = []

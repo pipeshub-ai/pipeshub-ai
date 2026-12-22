@@ -242,6 +242,8 @@ class KbPushService:
                 raise _refuse(404, "KB_NOT_FOUND", "Knowledge base not found.")
             if code == 409:
                 raise _refuse(409, "KB_BEING_DELETED", "This knowledge base is being deleted.")
+            if code == 503:
+                raise _refuse(503, "DATABASE_UNAVAILABLE", "The database could not answer just now; retry.", retryAfter=5)
             raise _refuse(500, "INTERNAL_ERROR", "The push could not be started.")
         return user_key
 
@@ -684,7 +686,7 @@ class KbPushService:
             if e.status == 413 and e.limit_bytes is not None:
                 raise resolved_too_large(min(MAX_INLINED_BYTES, e.limit_bytes), e.limit_bytes) from None
             if e.status == 400:
-                # Not an oversize file (create() maps that to 413): retrying the same bytes cannot succeed.
+                # Not an oversize file (storage answers 413 for that): retrying the same bytes cannot succeed.
                 raise _refuse(500, "STORAGE_REJECTED", "The content was rejected by storage.") from None
             raise _refuse(503, "STORAGE_UNAVAILABLE", "The content could not be stored; retry.", retryAfter=5) from None
 
@@ -755,7 +757,7 @@ class KbPushService:
                 external_record_id=new_doc, external_revision_id=revision, external_record_group_id=kb_id,
                 parent_external_record_id=parent, version=v.version, origin=OriginTypes.UPLOAD,
                 connector_name=Connectors.KNOWLEDGE_BASE, connector_id=kb_id, mime_type=PUSH_MIME,
-                indexing_status=ProgressStatus.NOT_STARTED.value, size_in_bytes=v.size,
+                indexing_status=ProgressStatus.NOT_STARTED.value, strand_republish=True, size_in_bytes=v.size,
                 source_created_at=source_ts or now, source_updated_at=source_ts or now,
                 uploaded_by=user_id, is_file=True, extension=None, created_at=now, updated_at=now,
                 fetch_signed_url=f"{storage_url}/api/v1/document/internal/{new_doc}/download",
@@ -780,6 +782,7 @@ class KbPushService:
             record.external_record_id = new_doc
             record.external_revision_id = revision
             record.md5_hash = None
+            record.strand_republish = True
             record.indexing_status = ProgressStatus.NOT_STARTED.value
             record.size_in_bytes = v.size
             record.fetch_signed_url = f"{storage_url}/api/v1/document/internal/{new_doc}/download"

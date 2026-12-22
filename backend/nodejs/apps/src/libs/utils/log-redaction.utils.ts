@@ -1,4 +1,5 @@
 import type { AxiosError } from 'axios';
+import { redactAmbiguousUrls } from './log-redaction-urls.utils';
 
 /**
  * Redaction for anything request-shaped that ends up in a log line.
@@ -60,6 +61,24 @@ const CREDENTIAL_WORDS = new Set([
   'apikey',
 ]);
 
+// Log-only names; kept in step with LOG_CREDENTIAL_WORDS in backend/python/app/utils/sensitive_names.py.
+const LOG_CREDENTIAL_WORDS = new Set([
+  'authorization',
+  'cookie',
+  'passphrase',
+  'privatekey',
+  'accesskey',
+  'secretkey',
+  'connectionstring',
+]);
+
+/** Decoded claims and scope lists are not credentials and stay useful in logs. */
+export const SAFE_LOG_FIELD_NAMES = new Set([
+  'tokenpayload',
+  'tokenscopes',
+  'tokenusage',
+]);
+
 const SECRET_HEADERS = new Set([
   'authorization',
   'proxy-authorization',
@@ -84,6 +103,37 @@ const URL_LIKE_KEYS = new Set(['path', 'href']);
 
 export const REDACTED = '[REDACTED]';
 
+const KEY_QUALIFIERS = new Set([
+  'api',
+  'private',
+  'secret',
+  'access',
+  'auth',
+  'encryption',
+  'signing',
+  'master',
+  'account',
+]);
+
+/**
+ * Whether a metadata field name labels a credential (`apiKey`,
+ * `awsAccessSecretKey`, `serviceAccountJson`). Unlike a query name, a bare
+ * `state`, `code` or `key` is an ordinary field here.
+ */
+const isCredentialFieldName = (name: string): boolean => {
+  if (SAFE_LOG_FIELD_NAMES.has(name.toLowerCase().replace(/[^a-z0-9]/g, '')))
+    return false;
+  const words = keyWords(name);
+  return words.some(
+    (word, i) =>
+      CREDENTIAL_WORDS.has(word) ||
+      LOG_CREDENTIAL_WORDS.has(word) ||
+      (i > 0 && word === 'string' && words[i - 1] === 'connection') ||
+      (i > 0 && word === 'key' && KEY_QUALIFIERS.has(words[i - 1] ?? '')) ||
+      (i > 0 && word === 'json' && words[i - 1] === 'account'),
+  );
+};
+
 const PLACEHOLDER_ORIGIN = 'http://placeholder.invalid';
 
 // How many layers of URL-inside-a-parameter (or percent-encoding) are opened.
@@ -103,6 +153,8 @@ const ENCODED_URL_SYNTAX = /%(3d|3f|23|26|40|25)|%3a%2f%2f/i;
 const keyWords = (key: string): string[] =>
   key
     .replace(/([a-z0-9])([A-Z])/g, '$1 $2')
+    // An acronym before a capitalised word (`AWSAccessKey`, `SMTPPassphrase`).
+    .replace(/([A-Z])(?=[A-Z][a-z])/g, '$1 ')
     .toLowerCase()
     .split(/[^a-z0-9]+/)
     .filter((word) => word !== '');
@@ -437,8 +489,9 @@ export function redactSensitiveQueryParams(url: string): string {
   if (typeof url !== 'string' || url === '') {
     return url;
   }
-  return redactCapped(url, (text) => {
+  return redactCapped(url, (kept) => {
     // The logged text itself: its raw `&` and `#` are real separators.
+    const text = redactAmbiguousUrls(kept, true);
     const redacted = redactUrl(text, 0, true);
     return hasResidualSecret(redacted) ? redactWholly(text) : redacted;
   });
@@ -456,16 +509,32 @@ const QUOTED_JSON_FIELD =
 // Starts only where no token character precedes: `\b` also matches after `-`, which made `eyJ-eyJ-…` quadratic.
 const JWT = /(?<![\w-])eyJ[\w-]*\.[\w-]+\.[\w-]*/g;
 
+// V8's JSON.parse error quotes the text it could not read, which may be a decrypted setting or a request body: all of it up
+// to 20 UTF-16 units, else 10 each side of the error (`Unexpected token 'x', ..."<text>"... is not valid JSON`). The
+// offending character goes too. Bounded at 32 units so the lazy match stays linear on a long run of quotes.
+const JSON_PARSE_QUOTE =
+  /(Unexpected token '[\s\S]', )?(?:\.\.\.)?"[\s\S]{0,32}?"(?:\.\.\.)?(?= is not valid JSON)/g;
+
+const redactJsonParseQuote = (text: string): string =>
+  text.includes(' is not valid JSON')
+    ? text.replace(
+        JSON_PARSE_QUOTE,
+        (_quote, token?: string) =>
+          `${token !== undefined ? 'Unexpected token, ' : ''}"${REDACTED}"`,
+      )
+    : text;
+
 /**
  * Free text such as an error message or stack: each word that could hold a
  * `name=value` pair or a `user:password@` URL is redacted on its own, so the
  * rest of the text (stack frames, Mongo key errors) stays readable. A quoted
- * JSON field (`"access_token":"..."`) is redacted by its key.
+ * JSON field (`"access_token":"..."`) is redacted by its key, and the text a
+ * JSON.parse error quotes is redacted whole.
  */
 
 export const redactSecretsInText = (text: string): string =>
   // Split, not a \S*[=@]\S* scan: that pattern backtracks quadratically on a long word.
-  text
+  redactAmbiguousUrls(redactJsonParseQuote(text))
     .replace(QUOTED_JSON_FIELD, (field, opening: string, key: string) =>
       isSensitiveQueryKey(key) || SECRET_HEADERS.has(key.toLowerCase())
         ? `${opening}${REDACTED}"`
@@ -702,70 +771,6 @@ const redactUrlValue = (value: unknown): unknown => {
   return value;
 };
 
-/**
- * Headers fit to log: credentials replaced by a marker (so a reader still sees
- * that one was sent), URL-valued headers redacted.
- */
-export function redactHeadersForLog(
-  headers: Record<string, unknown> | undefined | null,
-): Record<string, unknown> {
-  const out: Record<string, unknown> = {};
-  for (const [name, value] of Object.entries(headers ?? {})) {
-    const lower = name.toLowerCase();
-    if (SECRET_HEADERS.has(lower) || isSensitiveQueryKey(lower)) {
-      out[name] = REDACTED;
-    } else if (URL_HEADERS.has(lower)) {
-      out[name] = redactUrlValue(value);
-    } else {
-      out[name] = value;
-    }
-  }
-  return out;
-}
-
-/** A parsed query object (Express `req.query`) fit to log. */
-export function redactQueryForLog(query: unknown, depth = 0): unknown {
-  if (depth > MAX_NESTING) return REDACTED;
-  if (typeof query === 'string') {
-    return redactCapped(query, (text) => {
-      const redacted = redactEmbedded(text, 1);
-      return hasResidualSecret(redacted) ? REDACTED : redacted;
-    });
-  }
-  if (Array.isArray(query)) {
-    return query.map((item) => redactQueryForLog(item, depth + 1));
-  }
-  if (query === null || typeof query !== 'object') return query;
-  const out: Record<string, unknown> = {};
-  for (const [key, value] of Object.entries(query)) {
-    // The name itself can hold the secret (`code%3D<code>` parses as a
-    // parameter named "code=<code>"), so a sensitive one is logged trimmed,
-    // and one holding several pairs is logged with those pairs redacted.
-    if (isSensitiveQueryKey(key)) {
-      out[loggedName(key)] = REDACTED;
-      continue;
-    }
-    // A name is not cut as a URL is: its value may be the secret of a pair
-    // the dropped part of the name ends with, so neither is logged.
-    if (key.length > MAX_LOGGED_TEXT_LENGTH) {
-      out[TRUNCATED] = REDACTED;
-      continue;
-    }
-    const name = redactParamName(key, 1);
-    const logged = redactQueryForLog(value, depth + 1);
-    // The parser may have split a secret across the name and its value.
-    const pair = `${name}=${typeof logged === 'string' ? logged : ''}`;
-    if (hasResidualSecret(name)) {
-      out[REDACTED] = REDACTED;
-    } else if (hasResidualSecret(pair)) {
-      out[name] = REDACTED;
-    } else {
-      out[name] = logged;
-    }
-  }
-  return out;
-}
-
 const isUrlLikeKey = (key: string): boolean => {
   const lower = key.toLowerCase();
   return (
@@ -825,7 +830,14 @@ function redactContainer(
   let out: Record<string, unknown> | null = null;
   for (const [key, value] of Object.entries(meta)) {
     let next: unknown;
-    if (SECRET_HEADERS.has(key.toLowerCase()) && value != null) {
+    if (
+      value != null &&
+      (SECRET_HEADERS.has(key.toLowerCase()) ||
+        // A count or a flag under a credential-like name is not a credential.
+        (isCredentialFieldName(key) &&
+          typeof value !== 'number' &&
+          typeof value !== 'boolean'))
+    ) {
       next = REDACTED;
     } else if (
       isUrlLikeKey(key) &&

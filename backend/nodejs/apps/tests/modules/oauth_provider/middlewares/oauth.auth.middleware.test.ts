@@ -11,7 +11,8 @@ import {
   InvalidTokenError,
   ExpiredTokenError,
 } from '../../../../src/libs/errors/oauth.errors'
-import { getCurrentOrgId } from '../../../../src/libs/context/orgContext'
+import { setOrgRepository } from '../../../../src/libs/repositories/org'
+import { currentOrgContext, getCurrentOrgId } from '../../../../src/libs/context/orgContext'
 import { RequestContextStore, getRequestContext, runWithRequestContext } from '../../../../src/libs/context/request-context'
 import { Users } from '../../../../src/modules/user_management/schema/users.schema'
 import { ServiceAccountDelegation } from '../../../../src/modules/oauth_provider/schema/service-account-delegation.schema'
@@ -37,6 +38,7 @@ describe('OAuthAuthMiddleware', () => {
     mockLogger = { info: sinon.stub(), warn: sinon.stub(), error: sinon.stub(), debug: sinon.stub() }
     mockOAuthTokenService = {
       verifyAccessToken: sinon.stub(),
+      mcpResource: 'https://example.test/mcp',
     }
     mockScopeValidatorService = {
       hasAllScopes: sinon.stub(),
@@ -81,6 +83,60 @@ describe('OAuthAuthMiddleware', () => {
       expect(mockNext.calledOnce).to.be.true
       expect(req.oauth.clientId).to.equal('cid')
       expect(req.oauth.scopes).to.deep.equal(['org:read', 'org:write'])
+    })
+
+    // The profile endpoint and everything else behind this middleware: a removed organisation's tokens stop with it.
+    it('answers 401 invalid_token for a token whose organisation was removed, and runs nothing after it', async () => {
+      setOrgRepository({ isActive: async () => false } as never)
+      try {
+        mockOAuthTokenService.verifyAccessToken.resolves({ client_id: 'cid', userId: 'user-1', orgId: 'org-1', scope: 'openid' })
+        const req = { headers: { authorization: 'Bearer valid-token' } } as any
+
+        await middleware.authenticate(req, mockRes, mockNext)
+
+        expect(mockRes.status.calledWith(401)).to.be.true
+        expect(mockRes.json.firstCall.args[0]).to.deep.equal({
+          error: 'invalid_token',
+          error_description: 'Organization not found or has been removed',
+        })
+        expect(mockNext.called).to.be.false
+        expect(req.oauth).to.equal(undefined)
+      } finally {
+        setOrgRepository()
+      }
+    })
+
+    it('answers 401 invalid_token for a token that names no org, before reading the organisation', async () => {
+      const asked: string[] = []
+      // As the PostgreSQL store reads it: the org of the call, failing closed when none is bound.
+      setOrgRepository({ isActive: async (id: string) => { asked.push(String(currentOrgContext().orgId), id); return true } } as never)
+      try {
+        mockOAuthTokenService.verifyAccessToken.resolves({ client_id: 'cid', userId: 'user-1', scope: 'openid' })
+        const req = { headers: { authorization: 'Bearer valid-token' } } as any
+
+        await middleware.authenticate(req, mockRes, mockNext)
+
+        expect(mockRes.status.calledWith(401)).to.be.true
+        expect(mockRes.json.firstCall.args[0].error).to.equal('invalid_token')
+        expect(asked).to.deep.equal([])
+        expect(mockNext.called).to.be.false
+        expect(req.oauth).to.equal(undefined)
+      } finally {
+        setOrgRepository()
+      }
+    })
+
+    it('asks about the organisation the token names, as that organisation', async () => {
+      const asked: Array<string | undefined> = []
+      setOrgRepository({ isActive: async (id: string) => { asked.push(id, getCurrentOrgId()); return true } } as never)
+      try {
+        mockOAuthTokenService.verifyAccessToken.resolves({ client_id: 'cid', userId: 'user-1', orgId: 'org-1', scope: 'openid' })
+        await middleware.authenticate({ headers: { authorization: 'Bearer valid-token' } } as any, mockRes, mockNext)
+        expect(asked).to.deep.equal(['org-1', 'org-1'])
+        expect(mockNext.calledOnce).to.be.true
+      } finally {
+        setOrgRepository()
+      }
     })
 
     it('runs the handlers after it in the token organisation', async () => {
@@ -132,6 +188,60 @@ describe('OAuthAuthMiddleware', () => {
       )
     })
 
+    it('accepts a token bound to /mcp that carries openid, as ChatGPT sends to read who signed in', async () => {
+      const payload = {
+        client_id: 'https://chatgpt.com/oauth/abc/client.json',
+        userId: 'user-1',
+        orgId: 'org-1',
+        scope: 'openid email offline_access kb:read',
+        aud: 'https://example.test/mcp',
+      }
+      mockOAuthTokenService.verifyAccessToken.resolves(payload)
+      const req = { headers: { authorization: 'Bearer mcp-token' } } as any
+
+      await middleware.authenticate(req, mockRes, mockNext)
+
+      expect(mockRes.status.called).to.be.false
+      expect(mockNext.calledOnce).to.be.true
+      expect(req.oauth.userId).to.equal('user-1')
+      expect(req.oauth.scopes).to.include('openid')
+    })
+
+    for (const [what, scope, aud] of [
+      ['a token bound to /mcp without openid', 'email offline_access kb:read', 'https://example.test/mcp'],
+      ['a token bound to another audience, even with openid', 'openid profile email', 'https://example.test/other'],
+    ] as const) {
+      it(`refuses ${what}, and runs nothing after it`, async () => {
+        mockOAuthTokenService.verifyAccessToken.resolves({
+          client_id: 'cid',
+          userId: 'user-1',
+          orgId: 'org-1',
+          scope,
+          aud,
+        })
+        const req = { headers: { authorization: 'Bearer mcp-token' } } as any
+
+        await middleware.authenticate(req, mockRes, mockNext)
+
+        expect(mockNext.called).to.be.false
+        expect(req.oauth).to.be.undefined
+        expect(mockRes.status.calledWith(401)).to.be.true
+        expect(mockRes.json.firstCall.args[0]).to.deep.equal({
+          error: 'invalid_token',
+          error_description: 'This token is only valid at /mcp',
+        })
+        expect(mockRes.setHeader.calledWith(
+          'WWW-Authenticate',
+          sinon.match('error="invalid_token"'),
+        )).to.be.true
+        expect(mockLogger.debug.calledOnceWithExactly(
+          'oauth.request.refused',
+          { code: 'invalid_token' },
+        )).to.be.true
+        expect(mockLogger.error.called).to.be.false
+      })
+    }
+
     it('should return 401 for expired token', async () => {
       mockOAuthTokenService.verifyAccessToken.rejects(new ExpiredTokenError('expired'))
       const req = { headers: { authorization: 'Bearer expired-token' } } as any
@@ -150,12 +260,13 @@ describe('OAuthAuthMiddleware', () => {
       expect(mockRes.status.calledWith(401)).to.be.true
     })
 
-    it('should return 401 for unknown errors', async () => {
+    // An unknown error is ours (a store read, a dropped connection), not the token's.
+    it('should return 503 for unknown errors', async () => {
       mockOAuthTokenService.verifyAccessToken.rejects(new Error('unknown'))
       const req = { headers: { authorization: 'Bearer token' } } as any
 
       await middleware.authenticate(req, mockRes, mockNext)
-      expect(mockRes.status.calledWith(401)).to.be.true
+      expect(mockRes.status.calledWith(503)).to.be.true
       expect(mockLogger.error.calledOnce).to.be.true
     })
   })
@@ -252,14 +363,15 @@ describe('OAuthAuthMiddleware', () => {
       await middleware.authenticate(req, mockRes, mockNext)
 
       // Still refused, because failing open on an unreadable allow-list would
-      // be worse than any wording.
+      // be worse than any wording; but 503, not 401: the token may be fine.
       expect(mockNext.called).to.be.false
-      expect(mockRes.status.calledWith(401)).to.be.true
+      expect(mockRes.status.calledWith(503)).to.be.true
+      expect(mockRes.json.firstCall.args[0].error).to.equal('temporarily_unavailable')
 
       // But not with the driver's text, and not silently: an outage must not
       // read like an administrator having withdrawn a permission.
       const description = mockRes.json.firstCall.args[0].error_description
-      expect(description).to.equal('Token validation failed')
+      expect(description).to.equal('The authorization server could not complete the request')
       expect(description).to.not.contain('mongo')
       expect(mockLogger.error.called).to.be.true
     })
@@ -301,6 +413,17 @@ describe('OAuthAuthMiddleware', () => {
       expect(response.error).to.equal('insufficient_scope')
     })
 
+    // Our failure, answered 500 with a fixed text, and logged once with the error (not its message alone).
+    it('should answer a failed scope check 500 and log it once', async () => {
+      const failure = new TypeError('scopes is not iterable')
+      mockScopeValidatorService.hasAllScopes.throws(failure)
+      const mw = middleware.requireScopes('org:read')
+      await mw({ oauth: { scopes: ['org:read'] } } as any, mockRes, mockNext)
+      expect(mockRes.status.calledWith(500)).to.be.true
+      expect(mockRes.json.firstCall.args[0].error_description).to.equal('Scope validation failed')
+      expect(mockLogger.error.calledOnceWith('oauth.request.failed', { error: failure })).to.be.true
+    })
+
     it('should call next when all scopes present', async () => {
       mockScopeValidatorService.hasAllScopes.returns(true)
       const mw = middleware.requireScopes('org:read')
@@ -324,6 +447,15 @@ describe('OAuthAuthMiddleware', () => {
       const req = { oauth: { scopes: ['org:read'] } } as any
       await mw(req, mockRes, mockNext)
       expect(mockRes.status.calledWith(403)).to.be.true
+    })
+
+    it('should answer a failed scope check 500 and log it once', async () => {
+      const failure = new TypeError('scopes is not iterable')
+      mockScopeValidatorService.hasAnyScope.throws(failure)
+      const mw = middleware.requireAnyScope('org:read')
+      await mw({ oauth: { scopes: ['org:read'] } } as any, mockRes, mockNext)
+      expect(mockRes.status.calledWith(500)).to.be.true
+      expect(mockLogger.error.calledOnceWith('oauth.request.failed', { error: failure })).to.be.true
     })
 
     it('should call next when any scope matches', async () => {

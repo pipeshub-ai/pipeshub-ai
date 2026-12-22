@@ -20,7 +20,9 @@ import httpx
 
 from app.services.model_identity.propagation import PCP_CLAIM, encode_pcp
 from app.services.resource_governor.feedback import get_default_downstream_feedback
+from app.utils import http_client_events
 from app.utils.jwt import generate_jwt
+from app.utils.logging_fields import log_event
 from app.utils.request_context import inject_request_headers
 
 if TYPE_CHECKING:
@@ -41,7 +43,15 @@ DEFAULT_MAX_RETRIES = 3
 DEFAULT_RETRY_DELAY = 1.0           # seconds; doubled on each retry (exponential)
 TRANSIENT_STATUS_CODES = (set(range(500, 600)) - {501}) | {429}
 HTTP_TOO_MANY_REQUESTS = 429
+HTTP_SERVICE_UNAVAILABLE = 503
+# The longest a marked drain answer's Retry-After is waited, and the wait when it is missing or invalid.
+DRAIN_RESEND_WAIT_CAP = 5.0
+DRAIN_RESEND_DEFAULT_WAIT = 1.0
 AUTH_REFUSED_STATUS_CODES = {401, 403}
+# A connection that was never made: the request reached no service.
+NEVER_CONNECTED = (httpx.ConnectError, httpx.ConnectTimeout, httpx.PoolTimeout)
+# A connection dropped mid-answer: the service's outage, though the request may have done its work.
+DROPPED_MID_ANSWER = (httpx.ReadError, httpx.RemoteProtocolError)
 
 # Backpressure (429 + Retry-After) gets its own, longer attempt budget so a
 # saturated-but-healthy downstream service is waited out instead of being
@@ -82,6 +92,18 @@ def parse_retry_after(value: str | None) -> float | None:
         return None
 
 
+def _drain_resend_wait(value: str | None) -> float:
+    """Seconds to wait before sending again after a marked drain answer: its Retry-After, capped; 1 s when it is missing,
+    not a number or negative."""
+    try:
+        seconds = float((value or "").strip())
+    except ValueError:
+        return DRAIN_RESEND_DEFAULT_WAIT
+    if not seconds >= 0:
+        return DRAIN_RESEND_DEFAULT_WAIT
+    return min(seconds, DRAIN_RESEND_WAIT_CAP)
+
+
 class ServiceCallError(Exception):
     """Raised when a service call fails after all retries."""
 
@@ -103,11 +125,47 @@ class ServiceUnavailableError(ServiceCallError):
 
     ``delivered``: a request may have reached the service (it answered 5xx, or the connection broke or timed out
     after the request was written), so it may have done paid work. False only when no attempt got that far (an open
-    circuit, a refused or timed-out connection); a caller that cannot tell reads True."""
+    circuit, a refused or timed-out connection); a caller that cannot tell reads True.
 
-    def __init__(self, message: str, *args: Any, delivered: bool = True, **kwargs: Any) -> None:  # noqa: ANN401
+    ``drained``: the service answered that it is stopping (the answer a caller opted into with ``resend_when_marked``)
+    and the call gave up re-sending; no circuit-breaker failure was recorded for it. ``None`` when not known to be so;
+    read it through :func:`is_drained`, which also sees it through wrapping errors. Both are a stable interface."""
+
+    def __init__(
+        self, message: str, *args: Any, delivered: bool = True, drained: bool | None = None, **kwargs: Any  # noqa: ANN401
+    ) -> None:
         super().__init__(message, *args, **kwargs)
         self.delivered = delivered
+        self.drained = drained
+
+
+def drained_error(exc: BaseException | None) -> ServiceUnavailableError | None:
+    """The first ServiceUnavailableError with ``drained`` True in *exc*'s ``__cause__``/``__context__`` chain (itself
+    included), or None. The walk keeps a seen-set: error chains can contain cycles."""
+    seen: set[int] = set()
+    pending: list[BaseException | None] = [exc]
+    while pending:
+        current = pending.pop(0)
+        if current is None or id(current) in seen:
+            continue
+        seen.add(id(current))
+        if isinstance(current, ServiceUnavailableError) and current.drained is True:
+            return current
+        pending.append(current.__cause__)
+        pending.append(current.__context__)
+    return None
+
+
+def found_no_listener(drained: ServiceUnavailableError) -> bool:
+    """True when the call that raised *drained* ended on a connection that was never made (no pod was listening). Only
+    the error itself is read: it carries a cause only when marked answers were followed by nothing but such failures."""
+    return isinstance(drained.__cause__, NEVER_CONNECTED)
+
+
+def is_drained(exc: BaseException | None) -> bool:
+    """True when *exc*, or any exception in its ``__cause__``/``__context__`` chain, is a ServiceUnavailableError with
+    ``drained`` True. A stable interface: a caller can apply it to whatever wraps the service's error."""
+    return drained_error(exc) is not None
 
 
 class ServiceAuthRefusedError(ServiceCallError):
@@ -126,6 +184,9 @@ class ServiceBackpressureError(ServiceCallError):
     breaker must not see this as a failure (or a success), so callers should
     treat it as a retryable/transient outcome on their own longer schedule
     (e.g. re-queue the message) rather than opening the breaker.
+
+    ``delivered``: an earlier attempt of the same call reached the service (it answered 5xx, or broke after the request
+    was written) before the backpressure; as on :class:`ServiceUnavailableError`.
     """
 
     def __init__(
@@ -134,9 +195,21 @@ class ServiceBackpressureError(ServiceCallError):
         retry_after: float,
         service_name: str = "",
         details: dict[str, Any] | None = None,
+        *,
+        delivered: bool = False,
     ) -> None:
         super().__init__(message, status_code=HTTP_TOO_MANY_REQUESTS, service_name=service_name, details=details)
         self.retry_after = retry_after
+        self.delivered = delivered
+
+
+# Set on every response ``_request_with_retry`` returns: whether an earlier attempt of the same call reached the service.
+EARLIER_ATTEMPT_DELIVERED = "pipeshub_earlier_attempt_delivered"
+
+
+def earlier_attempt_delivered(response: httpx.Response) -> bool:
+    """Whether an attempt of the call before this response reached the service; True when unknown."""
+    return bool(response.extensions.get(EARLIER_ATTEMPT_DELIVERED, True))
 def _extract_service_error_message(response: httpx.Response) -> str | None:
     """Pull a useful error message from a failed service JSON/text body."""
     try:
@@ -438,8 +511,15 @@ class BaseServiceClient:
         budget_seconds: float | None = None,
         read_timeout: float | None = None,
         retry_after_delivery: bool = True,
+        resend_when_marked: str | None = None,
     ) -> httpx.Response:
         """Execute *method* request with exponential-backoff retry.
+
+        ``resend_when_marked`` names a response header. A 503 carrying it with the value ``1`` is the service saying it is
+        stopping. Such an answer is sent again once per call, after its ``Retry-After`` (missing or invalid: 1 s; capped
+        at 5 s), and spends no transient attempt, records no circuit-breaker failure and does not count as delivered. A
+        second marked answer, a budget that cannot fit the re-send, or a marked answer followed only by failures that
+        never connected, raises ``ServiceUnavailableError(drained=True)``. Without the argument every 503 is as before.
 
         ``retry_after_delivery=False`` is for a request whose work is paid and must not be repeated: once an attempt may
         have reached the service (a 5xx answer, or a failure after the request was written), it is not sent again. A 5xx
@@ -507,11 +587,16 @@ class BaseServiceClient:
         last_exc: Exception | None = None
         last_status: int | None = None
         transient_attempts = 0
+        # Every failed attempt so far was a 429: a busy service, not a failing one (see the exhaustion below).
+        only_429 = True
         # Whether any attempt may have reached the service (see ``ServiceUnavailableError.delivered``).
         delivered = False
         backpressure_attempts = 0
         last_error_message: str | None = None
         started_at = time.monotonic()
+        # A marked drain answer was seen; and whether anything that may have reached the service failed since.
+        marked_seen = False
+        delivered_since_mark = False
 
         async with self._make_client() as client:
             while True:
@@ -541,12 +626,24 @@ class BaseServiceClient:
                         kwargs["data"] = data
 
                     async with self._attempt_slot():
-                        response = await client.request(method, url, **kwargs)
+                        attempt_started = time.perf_counter()
+                        try:
+                            response = await client.request(method, url, **kwargs)
+                        except BaseException:
+                            http_client_events.completed(self.service_name, method, attempt_started)
+                            raise
+                        http_client_events.completed(self.service_name, method, attempt_started, response.status_code)
                     last_status = response.status_code
-                    # A 429 with Retry-After is the service declining before any work; every other answer may
-                    # have done some.
+                    response.extensions[EARLIER_ATTEMPT_DELIVERED] = delivered
+                    marked = (
+                        resend_when_marked is not None
+                        and response.status_code == HTTP_SERVICE_UNAVAILABLE
+                        and response.headers.get(resend_when_marked) == "1"
+                    )
+                    # A 429 with Retry-After is the service declining before any work, and a marked answer is the
+                    # service stopping before it took the work; every other answer may have done some.
                     delivered = delivered or not (
-                        response.status_code == HTTP_TOO_MANY_REQUESTS and response.headers.get("Retry-After")
+                        marked or (response.status_code == HTTP_TOO_MANY_REQUESTS and response.headers.get("Retry-After"))
                     )
 
                     if response.status_code not in TRANSIENT_STATUS_CODES:
@@ -565,6 +662,34 @@ class BaseServiceClient:
                                 details={"error_message": detail} if detail else None,
                             )
                         return response
+
+                    if marked:
+                        if marked_seen:
+                            self.logger.info(
+                                "[%s] %s: the service was stopping again, not sent again", self.service_name, operation,
+                            )
+                            raise ServiceUnavailableError(
+                                f"{self.service_name} {operation} was cut by the service stopping twice",
+                                status_code=HTTP_SERVICE_UNAVAILABLE, service_name=self.service_name,
+                                delivered=delivered, drained=True,
+                            )
+                        marked_seen = True
+                        delivered_since_mark = False
+                        marked_wait = _drain_resend_wait(response.headers.get("Retry-After"))
+                        if budget_seconds is not None and (
+                            time.monotonic() - started_at + marked_wait + _effective_read() > budget_seconds
+                        ):
+                            raise ServiceUnavailableError(
+                                f"{self.service_name} {operation} was cut by the service stopping and the remaining "
+                                f"budget cannot fit another attempt",
+                                status_code=HTTP_SERVICE_UNAVAILABLE, service_name=self.service_name,
+                                delivered=delivered, drained=True,
+                            )
+                        self.logger.debug(
+                            "[%s] %s: the service is stopping, sending again in %.1fs", self.service_name, operation, marked_wait,
+                        )
+                        await asyncio.sleep(marked_wait)
+                        continue
 
                     retry_after = (
                         parse_retry_after(response.headers.get("Retry-After"))
@@ -596,6 +721,7 @@ class BaseServiceClient:
                                 f"after {backpressure_attempts} attempts",
                                 retry_after=retry_after,
                                 service_name=self.service_name,
+                                delivered=delivered,
                             )
                         if budget_seconds is not None:
                             spent = time.monotonic() - started_at
@@ -608,6 +734,7 @@ class BaseServiceClient:
                                     f"the remaining budget cannot fit another attempt",
                                     retry_after=retry_after,
                                     service_name=self.service_name,
+                                    delivered=delivered,
                                 )
                         self.logger.debug(
                             "[%s] %s backpressured (429, Retry-After=%.1fs), waiting %.1fs (%d/%d)",
@@ -617,12 +744,15 @@ class BaseServiceClient:
                         await asyncio.sleep(wait)
                         continue
 
+                    if marked_seen:
+                        delivered_since_mark = True
                     if not retry_after_delivery:
                         # The service may have done the work: the caller decides, nothing is sent twice.
                         self.circuit_breaker.record_failure()
                         return response
                     # Transient 5xx / bare 429 (no Retry-After) — retryable.
                     transient_attempts += 1
+                    only_429 = only_429 and response.status_code == HTTP_TOO_MANY_REQUESTS
                     # Transient 5xx / 429 — retryable. Keep body message for final raise.
                     last_error_message = _extract_service_error_message(response)
                     self.logger.debug(
@@ -636,8 +766,12 @@ class BaseServiceClient:
                     httpx.WriteError,
                 ) as exc:
                     transient_attempts += 1
+                    only_429 = False
                     # A connection that was never made carried no request; any later failure may have.
-                    delivered = delivered or not isinstance(exc, (httpx.ConnectError, httpx.ConnectTimeout, httpx.PoolTimeout))
+                    never_connected = isinstance(exc, NEVER_CONNECTED)
+                    delivered = delivered or not never_connected
+                    if marked_seen and not never_connected:
+                        delivered_since_mark = True
                     self.logger.debug(
                         "[%s] %s transport error on attempt %d: %s",
                         self.service_name, operation, transient_attempts, exc,
@@ -648,15 +782,16 @@ class BaseServiceClient:
                         # reported once, as unavailable, if the retries run out.
                         get_default_downstream_feedback().report_timeout(self.service_name)
                 except httpx.RequestError as exc:
-                    # Everything else under RequestError (InvalidURL,
-                    # UnsupportedProtocol, ProtocolError, ...) is a
-                    # client-side/config bug, not a signal that the
-                    # downstream service is unhealthy — raise immediately
-                    # without retrying or counting it against the circuit
-                    # breaker (which would otherwise open on our own bug).
-                    self.logger.error(
-                        "[%s] %s client-side request error (not retried): %s",
-                        self.service_name, operation, exc,
+                    # Raised at once: not retried, not counted against the circuit breaker. A connection
+                    # dropped mid-answer is the service's outage, but the request may have done its work,
+                    # so the caller decides. The rest (UnsupportedProtocol, LocalProtocolError, ...) are
+                    # client-side errors of ours. log_event, not log_failure: the caller's own failure
+                    # line keeps its level. No text: httpx's can quote the URL or a header.
+                    outage = isinstance(exc, DROPPED_MID_ANSWER)
+                    log_event(
+                        self.logger, "service.call_failed", level=logging.WARNING if outage else logging.ERROR,
+                        outcome="failure", error_class="unavailable" if outage else "internal",
+                        error_type=type(exc).__name__, upstream=self.service_name, operation=operation,
                     )
                     raise ServiceCallError(
                         f"{self.service_name} {operation} failed due to a "
@@ -693,14 +828,20 @@ class BaseServiceClient:
             "[%s] %s failed after %d attempt(s): %s",
             self.service_name, operation, attempted, summary,
         )
-        self.circuit_breaker.record_failure()
-        get_default_downstream_feedback().report_unavailable(self.service_name)
+        if not only_429:
+            # A service that answered 429 on every attempt is saturated, not failing: counting it would open the circuit
+            # after a few exhausted calls and reject the very callers that are waiting their turn.
+            self.circuit_breaker.record_failure()
+            get_default_downstream_feedback().report_unavailable(self.service_name)
 
         if last_exc is not None:
+            # A marked answer followed only by failures that never connected: no other pod could take the file, and
+            # the cut itself was the service's stopping. The breaker has counted the failures as before.
             raise ServiceUnavailableError(
                 f"{self.service_name} {operation} failed after {attempted} attempts: {last_exc}",
                 service_name=self.service_name,
                 delivered=delivered,
+                drained=True if marked_seen and not delivered_since_mark else None,
             ) from last_exc
 
         message = f"{self.service_name} {operation} failed with status {last_status}"
@@ -717,6 +858,11 @@ class BaseServiceClient:
     # Public helpers for sub-classes
     # ------------------------------------------------------------------
 
+    def _extra_claims(self) -> dict[str, Any]:
+        """Claims a subclass adds to the service token it signs; this client adds none.
+        The scope, the org and the caller's identity are this client's own: a subclass's values for them are dropped."""
+        return {}
+
     async def _auth_headers(self, org_id: str | None) -> dict[str, str]:
         """Bearer header for a client that declares a service scope; empty otherwise."""
         if self._service_scope is None:
@@ -727,14 +873,24 @@ class BaseServiceClient:
                 "but this client has no config service to mint one",
                 service_name=self.service_name,
             )
-        claims: dict[str, Any] = {"scopes": [self._service_scope.value]}
+        reserved = ("scopes", "orgId", PCP_CLAIM)
+        claims: dict[str, Any] = {k: v for k, v in self._extra_claims().items() if k not in reserved}
+        claims["scopes"] = [self._service_scope.value]
         if org_id:
             claims["orgId"] = org_id
         # Lets the callee make its own model calls as the same person or service.
         propagated = encode_pcp()
         if propagated is not None and (not org_id or propagated["org"] in ("", org_id)):
             claims[PCP_CLAIM] = propagated
-        token = await generate_jwt(self._config_service, claims)
+        try:
+            token = await generate_jwt(self._config_service, claims)
+        except Exception as exc:
+            # Nothing was sent: the caller treats it as the service not serving (fallback, then a retry), never as
+            # the file's fault, and the secrets read may succeed on the next attempt.
+            raise ServiceUnavailableError(
+                f"{self.service_name} could not mint its {self._service_scope.value} service token",
+                service_name=self.service_name, delivered=False,
+            ) from exc
         return {"Authorization": f"Bearer {token}"}
 
     async def _post_json(
@@ -769,6 +925,7 @@ class BaseServiceClient:
         org_id: str | None = None,
         read_timeout: float | None = None,
         extra_headers: dict[str, str] | None = None,
+        resend_when_marked: str | None = None,
     ) -> httpx.Response:
         url = f"{self.service_url}{path}"
         return await self._request_with_retry(
@@ -776,6 +933,7 @@ class BaseServiceClient:
             headers={**await self._auth_headers(org_id), **(extra_headers or {})},
             budget_seconds=budget_seconds,
             read_timeout=read_timeout,
+            resend_when_marked=resend_when_marked,
         )
 
     async def _get_json(
@@ -804,5 +962,9 @@ class BaseServiceClient:
                     )
                 return healthy
         except Exception as exc:
-            self.logger.error("[%s] health check failed: %s", self.service_name, exc)
+            # Imported here: error_class imports this module.
+            from app.utils.error_class import log_failure
+
+            # An outage is WARNING (unavailable, timeout), our bug ERROR; httpx's text can quote the URL.
+            log_failure(self.logger, "service.health_check_failed", exc, include_error_text=False, upstream=self.service_name)
             return False

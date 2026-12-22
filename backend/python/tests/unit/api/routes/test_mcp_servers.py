@@ -44,6 +44,8 @@ from app.api.routes.mcp_servers import (
     handle_oauth_callback,
     remove_credentials,
 )
+from tests.support.bound_org import bind_test_org
+from tests.support.config_double import bridge_cas
 
 
 def _mock_request(user=None, headers=None, app_state=None) -> MagicMock:
@@ -353,6 +355,57 @@ class TestBuildInstanceRecord:
         assert record["requiredEnv"] == ["MY_API_KEY"]
 
 
+class TestTheHostsACustomStdioServerReaches:
+    """Without per-server runner settings, a custom STDIO server's runner reaches what its setup lists."""
+
+    @staticmethod
+    def _payload(hosts: list[str], **changes: object) -> MCPServerInstanceConfig:
+        fields: dict[str, object] = {
+            "name": "Internal",
+            "transport": MCPTransport.STDIO,
+            "auth_mode": MCPAuthMode.API_TOKEN,
+            "command": "/opt/mcp/server",
+            "egress_hosts": hosts,
+            **changes,
+        }
+        return MCPServerInstanceConfig(**fields)
+
+    @staticmethod
+    def _registry() -> MagicMock:
+        registry = MagicMock()
+        registry.get_template.return_value = None
+        return registry
+
+    def test_its_setup_lists_them_and_the_record_keeps_them(self, monkeypatch: pytest.MonkeyPatch) -> None:
+        monkeypatch.setenv("MCP_ALLOW_CUSTOM_STDIO", "true")
+        monkeypatch.setenv("MCP_STDIO_ALLOWED_COMMANDS", "/opt/mcp/server")
+        payload = self._payload([" api.internal.test ", "api.other.test:8080"])
+        _validate_instance_config(payload, self._registry())
+        record = _build_instance_record(payload, "inst-h", "org-1", "user-1", self._registry())
+        assert record["declaredEgressHosts"] == ["api.internal.test", "api.other.test:8080"]
+
+    def test_a_bad_entry_is_refused(self, monkeypatch: pytest.MonkeyPatch) -> None:
+        monkeypatch.setenv("MCP_ALLOW_CUSTOM_STDIO", "true")
+        with pytest.raises(HTTPException) as refused:
+            _validate_instance_config(self._payload(["api.internal.test:http"]), self._registry())
+        assert refused.value.status_code == 400
+
+    def test_no_other_server_lists_hosts(self) -> None:
+        remote = self._payload(["api.internal.test"], transport=MCPTransport.SSE, command=None, url="https://x.test/sse")
+        with pytest.raises(HTTPException) as refused:
+            _validate_instance_config(remote, self._registry())
+        assert refused.value.status_code == 400
+
+    def test_another_host_is_a_new_target_so_credentials_go(self) -> None:
+        from app.api.routes.mcp_servers import _connection_target_changed
+
+        existing = _build_instance_record(self._payload(["api.a.test"]), "inst-h", "org-1", "u", self._registry())
+        same = _build_instance_record(self._payload(["api.a.test"]), "inst-h", "org-1", "u", self._registry())
+        wider = _build_instance_record(self._payload(["api.a.test", "api.b.test"]), "inst-h", "org-1", "u", self._registry())
+        assert not _connection_target_changed(existing, same)
+        assert _connection_target_changed(existing, wider)
+
+
 # ---------------------------------------------------------------------------
 # _assert_non_oauth_auth_mode / _assert_can_write_credentials
 # ---------------------------------------------------------------------------
@@ -574,6 +627,28 @@ class TestBuildCredentialRecord:
             _build_credential_record(instance, payload, "user-1", "org-1")
         assert exc.value.status_code == 400
 
+    @pytest.mark.parametrize(
+        ("auth_mode", "payload", "field"),
+        [
+            (MCPAuthMode.API_TOKEN.value, {"apiToken": "k9z"}, "apiToken"),
+            (MCPAuthMode.API_TOKEN.value, {"apiToken": "   "}, "apiToken"),
+            (MCPAuthMode.HEADERS.value, {"headerValue": "abc"}, "headerValue"),
+            (MCPAuthMode.HEADERS.value, {"headerValue": "Token a"}, "The last word of headerValue"),
+        ],
+    )
+    def test_a_credential_under_four_characters_is_refused(self, auth_mode: str, payload: dict, field: str) -> None:
+        """A server can echo the credential in an error; one this short can't be masked inside words."""
+        instance = {"_id": "inst-1", "authMode": auth_mode}
+        with pytest.raises(HTTPException) as exc:
+            _build_credential_record(instance, AuthenticateRequest(**payload), "user-1", "org-1")
+        assert exc.value.status_code == 400
+        assert exc.value.detail == f"{field} must be at least 4 characters."
+
+    def test_a_credential_of_four_characters_is_accepted(self) -> None:
+        instance = {"_id": "inst-1", "authMode": MCPAuthMode.HEADERS.value}
+        record = _build_credential_record(instance, AuthenticateRequest(headerValue="Token abcd"), "user-1", "org-1")
+        assert record["credentials"]["headerValue"] == "Token abcd"
+
 
 # ---------------------------------------------------------------------------
 # _resolve_effective_user_auth
@@ -603,8 +678,8 @@ class TestResolveEffectiveUserAuth:
         config_service = MagicMock()
         config_service.get_config = AsyncMock(return_value={"isAuthenticated": True})
         await _resolve_effective_user_auth(instance, "user-2", config_service)
-        called_path = config_service.get_config.await_args.args[0]
-        assert called_path.endswith("/inst-1/user-2")
+        called = [c.args[0] for c in config_service.get_config.await_args_list]
+        assert any(path.endswith("/inst-1/user-2") for path in called)  # the credential read (the OAuth app is read too)
 
     @pytest.mark.asyncio
     async def test_own_record_when_no_admin_auth(self) -> None:
@@ -612,8 +687,8 @@ class TestResolveEffectiveUserAuth:
         config_service = MagicMock()
         config_service.get_config = AsyncMock(return_value={"isAuthenticated": True})
         await _resolve_effective_user_auth(instance, "user-2", config_service)
-        called_path = config_service.get_config.await_args.args[0]
-        assert called_path.endswith("/inst-1/user-2")
+        called = [c.args[0] for c in config_service.get_config.await_args_list]
+        assert any(path.endswith("/inst-1/user-2") for path in called)  # the credential read (the OAuth app is read too)
 
     @pytest.mark.asyncio
     async def test_no_record_returns_none(self) -> None:
@@ -750,6 +825,7 @@ class TestBuildOauthAuthorizationUrlDcrReuse:
         svc = MagicMock()
         svc.get_config = AsyncMock(side_effect=_get_config)
         svc.set_config = AsyncMock()
+        bridge_cas(svc)
         svc.create_config_if_absent = AsyncMock(return_value=True)
         return svc
 
@@ -1542,6 +1618,7 @@ class TestHandleOauthCallback:
         config_service.delete_config = AsyncMock()
         config_service.create_config_if_absent = AsyncMock(return_value=True)
         config_service.set_config = AsyncMock()
+        bridge_cas(config_service)
         request = _mock_request(user={"userId": "user-1", "orgId": "org-1"}, app_state={"config_service": config_service})
 
         tokens = MagicMock()
@@ -1575,6 +1652,7 @@ class TestHandleOauthCallback:
         config_service.delete_config = AsyncMock()
         config_service.create_config_if_absent = AsyncMock(return_value=True)
         config_service.set_config = AsyncMock()
+        bridge_cas(config_service)
         return config_service, state_record
 
     @pytest.mark.asyncio
@@ -1646,6 +1724,7 @@ class TestHandleOauthCallback:
         config_service.delete_config = AsyncMock()
         config_service.create_config_if_absent = AsyncMock(return_value=True)
         config_service.set_config = AsyncMock()
+        bridge_cas(config_service)
         request = _mock_request(user={"userId": "user-1", "orgId": "org-1"}, app_state={"config_service": config_service})
 
         with (
@@ -1674,6 +1753,7 @@ class TestHandleOauthCallback:
         config_service.delete_config = AsyncMock()
         config_service.create_config_if_absent = AsyncMock(return_value=True)
         config_service.set_config = AsyncMock()
+        bridge_cas(config_service)
         request = _mock_request(user={"userId": "user-1", "orgId": "org-1"}, app_state={"config_service": config_service})
         tokens = OAuthTokens(access_token="at", refresh_token="rt", token_endpoint_auth_method="client_secret_basic")
 
@@ -1734,6 +1814,7 @@ class TestHandleOauthCallback:
         config_service.delete_config = AsyncMock()
         config_service.create_config_if_absent = AsyncMock(return_value=True)
         config_service.set_config = AsyncMock()
+        bridge_cas(config_service)
         return config_service
 
     async def _call_back(self, config_service: MagicMock, exchange: AsyncMock) -> dict:
@@ -1917,6 +1998,7 @@ class TestTheSignInStateBelongsToItsInitiator:
         config_service.delete_config = AsyncMock()
         config_service.create_config_if_absent = AsyncMock(return_value=True)
         config_service.set_config = AsyncMock()
+        bridge_cas(config_service)
         return config_service
 
     @staticmethod
@@ -2045,3 +2127,9 @@ class TestTokenExchangeFailureMessage:
 
         message = _token_exchange_failure_message(code, registered_client=False)
         assert message == "Failed to exchange the authorization code for tokens. Please try connecting again."
+
+
+@pytest.fixture(autouse=True)
+def _bound_org() -> Iterator[str]:
+    """The auth middleware binds the verified token's org; these tests call the route functions directly."""
+    yield from bind_test_org("o1")

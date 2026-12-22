@@ -44,13 +44,24 @@ class UsageLedger:
     labelled by its source: `main`, `sub_agent:<name>`, `single_shot:<name>`,
     `auto_compact`, `plan_critic`, `result_critic`, `planner`, `replanner`
     (from the request's transports, see `UsageReportingTransport`),
-    `grep_generation` and `entity_linking`. Filled for every request: the turn's
+    `grep_generation`, `entity_linking` and `record_judge` (find_records'
+    judge). Filled for every request: the turn's
     `agent_turn.end` line sums it, and the `run_usage` frame stays opt-in."""
 
     entries: list[tuple[str, TokenUsage]] = field(default_factory=list)
+    # Positions in `entries` of rows for a call an interceptor answered: listed with their tokens, but no provider was asked.
+    # Said by the caller, never read from a source name (a sub-agent may be called anything).
+    served: set[int] = field(default_factory=set)
 
-    def add(self, source: str, usage: TokenUsage) -> None:
+    def add(self, source: str, usage: TokenUsage, *, served: bool = False) -> None:
+        if served:
+            self.served.add(len(self.entries))
         self.entries.append((source, usage))
+
+    @property
+    def call_count(self) -> int:
+        """The rows that were a model call."""
+        return len(self.entries) - len(self.served)
 
 
 def llm_usage_reporter(
@@ -121,12 +132,12 @@ class RunUsagePayload(BaseModel):
         shown = entries[:MAX_CALLS_PER_FRAME]
         return cls(
             model=model,
-            llmCalls=len(entries),
+            llmCalls=ledger.call_count,
             inputTokens=sum(u.input_tokens for _, u in entries),
             outputTokens=sum(u.output_tokens for _, u in entries),
             cacheReadTokens=sum(u.cache_read_tokens for _, u in entries),
             cacheWriteTokens=sum(u.cache_write_tokens for _, u in entries),
-            auxiliaryLlmCalls=sum(1 for source, _ in entries if source != MAIN_SOURCE),
+            auxiliaryLlmCalls=sum(1 for i, (source, _) in enumerate(entries) if source != MAIN_SOURCE and i not in ledger.served),
             calls=[
                 [u.input_tokens, u.output_tokens, u.cache_read_tokens, u.cache_write_tokens]
                 for _, u in shown

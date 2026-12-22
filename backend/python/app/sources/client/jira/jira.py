@@ -6,6 +6,12 @@ from typing import Any, Optional
 from app.config.configuration_service import ConfigurationService
 from app.config.constants.http_status_code import HttpStatusCode
 from app.connectors.core.constants import OAuthConfigKeys
+from app.sources.client.config_error import (
+    ADMIN_FIX_AUTH_TYPE,
+    ADMIN_FIX_SITE_URL,
+    USER_FIX_CREDENTIALS,
+    ClientConfigError,
+)
 from app.sources.client.http.http_client import HTTPClient
 from app.sources.client.http.http_request import HTTPRequest
 from app.sources.client.iclient import IClient
@@ -249,6 +255,8 @@ class JiraClient(IClient):
         config_service: ConfigurationService,
         connector_instance_id: Optional[str] = None,
         connector_type: str = "Jira",
+        *,
+        public_only: bool = True,
     ) -> "JiraClient":
         """Build JiraClient using configuration service
         Args:
@@ -258,6 +266,9 @@ class JiraClient(IClient):
             connector_type: Registry name of the calling connector. Selects which
                 ``/services/oauth/<type>`` list the shared OAuth app is read from —
                 a Cloud Personal instance's app id is not in the workspace Jira list.
+            public_only: Send requests to public addresses only. The default is strict: a
+                caller that builds a client for a team connector passes
+                ``public_only_for_scope(scope)`` (see ``app.connectors.core.address_policy``)
         Returns:
             JiraClient instance
         """
@@ -361,6 +372,8 @@ class JiraClient(IClient):
         else:
             raise ValueError(f"Invalid auth type: {auth_type}")
 
+        if public_only:
+            client.require_public_addresses()
         jira_client = cls(client)
         jira_client.site_url = (site_url or "").rstrip("/") or None
         return jira_client
@@ -499,11 +512,13 @@ class JiraClient(IClient):
                 api_token = user_auth.get("apiToken", "").strip()
 
                 if not base_url:
-                    raise ValueError("Base URL is required. Admin must configure the Atlassian instance URL.")
+                    raise ClientConfigError(
+                        "Base URL is required. Admin must configure the Atlassian instance URL.", fix=ADMIN_FIX_SITE_URL
+                    )
                 if not api_token:
                     if email:
-                        raise ValueError("Email and API token are required for API_TOKEN auth")
-                    raise ValueError("API token is required for API_TOKEN auth")
+                        raise ClientConfigError("Email and API token are required for API_TOKEN auth", fix=USER_FIX_CREDENTIALS)
+                    raise ClientConfigError("API token is required for API_TOKEN auth", fix=USER_FIX_CREDENTIALS)
 
                 # Normalize base URL - remove trailing slash
                 base_url = base_url.rstrip("/")
@@ -529,16 +544,19 @@ class JiraClient(IClient):
                 username = user_auth.get("username", "").strip()
                 password = user_auth.get("password", "").strip()
                 if not base_url:
-                    raise ValueError("Base URL is required. Admin must configure the Atlassian instance URL.")
+                    raise ClientConfigError(
+                        "Base URL is required. Admin must configure the Atlassian instance URL.", fix=ADMIN_FIX_SITE_URL
+                    )
                 if not username or not password:
-                    raise ValueError("Username and password are required for BASIC_AUTH")
+                    raise ClientConfigError("Username and password are required for BASIC_AUTH", fix=USER_FIX_CREDENTIALS)
                 client = JiraRESTClientViaUsernamePassword(
                     base_url.rstrip("/"), username, password, "Basic"
                 )
 
             else:
-                raise ValueError(
-                    f"Unsupported auth type: {auth_type}. Supported: OAUTH, API_TOKEN, BASIC_AUTH"
+                raise ClientConfigError(
+                    f"Unsupported auth type: {auth_type}. Supported: OAUTH, API_TOKEN, BASIC_AUTH",
+                    fix=ADMIN_FIX_AUTH_TYPE,
                 )
 
             # A personal action's address is its owner's: connect only to the public one checked.
@@ -549,6 +567,8 @@ class JiraClient(IClient):
             logger.info(f"Created Jira client from toolset config (auth type: {auth_type})")
             return cls(client)
 
+        except ClientConfigError:
+            raise
         except Exception as e:
             logger.error(f"Failed to build Jira client from toolset: {e}")
             raise ValueError(f"Failed to create Jira client: {str(e)}") from e

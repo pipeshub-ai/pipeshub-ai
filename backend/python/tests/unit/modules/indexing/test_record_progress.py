@@ -26,6 +26,7 @@ from app.modules.indexing.record_progress import (
     StallHistory,
     carried_counters,
 )
+from harness_core.testing.virtual_time import on_virtual_time
 
 FLOOR = 0.3
 
@@ -130,7 +131,8 @@ class TestTheStallLimit:
         assert h.stall_seconds(360, 1200) == 360
 
 
-@pytest.mark.asyncio
+# The deadlines are on the loop's clock: on virtual time they are read exactly, whatever the host is doing.
+@on_virtual_time
 class TestTheDeadline:
     async def test_a_record_that_stops_finishing_batches_is_cut_at_the_stall_limit_not_the_cap(self) -> None:
         # Kills: no stall timer (the cap alone ends it).
@@ -507,3 +509,28 @@ def test_the_shipped_limits(monkeypatch: pytest.MonkeyPatch) -> None:
     assert messaging_env.embed_record_ceiling_seconds == 21600.0
     assert messaging_env.embed_cut_requeue_delay_seconds == 5.0
     assert rp.PAUSE_LIMIT_SECONDS == 1800.0
+
+
+async def test_blocks_packed_after_the_plan_are_logged_then_and_the_plan_does_not_say_none(
+    caplog: pytest.LogCaptureFixture,
+) -> None:
+    # A partial update plans before its text is chunked (the summary is embedded first).
+    progress = _progress()
+    progress.record_id = "r1"
+    with caplog.at_level("INFO", logger=rp.logger.name):
+        progress.plan(0, 0)
+        progress.note_packed({"code": 2, "sentences": 0})
+    lines = [r.getMessage() for r in caplog.records if "embed plan" in r.getMessage()]
+    assert len(lines) == 2
+    assert "blocks packed" not in lines[0]
+    assert lines[1].endswith("blocks packed: code 2")
+
+
+async def test_blocks_packed_before_the_plan_are_on_the_plan_line(caplog: pytest.LogCaptureFixture) -> None:
+    progress = _progress()
+    progress.record_id = "r1"
+    with caplog.at_level("INFO", logger=rp.logger.name):
+        progress.note_packed({})
+        progress.plan(5, 0)
+    lines = [r.getMessage() for r in caplog.records if "embed plan" in r.getMessage()]
+    assert len(lines) == 1 and lines[0].endswith("blocks packed: none)")

@@ -1,5 +1,6 @@
 import asyncio
 import functools
+import itertools
 import json
 import logging
 import re
@@ -7,6 +8,7 @@ import zipfile
 from collections.abc import Iterator
 from contextlib import contextmanager
 from datetime import datetime, time
+from decimal import ROUND_HALF_UP, Decimal
 from typing import Any
 
 from langchain_core.language_models.chat_models import BaseChatModel
@@ -55,6 +57,18 @@ from app.modules.parsers.excel.workbook_model import (
     get_cell_font_color,
     load_workbook_model,
 )
+from app.modules.parsers.plain_table_layout import (
+    KEY_VALUE_COLUMNS,
+    ROW_CAP_KEY,
+    SCAN_ROWS,
+    first_row_layout,
+    is_blank,
+    plain_layout,
+    row_cap_lead,
+    table_row_cap,
+    table_summary_lead,
+)
+from app.modules.pipeline.ai_mode import indexing_mode
 from app.services.llm_gateway.gateway import get_llm_gateway, provider_key
 from app.services.paid_cache.access import cached_model_call
 from app.services.paid_cache.keys import (
@@ -65,21 +79,29 @@ from app.services.parsing.interface import ParseError, ParseErrorCode, ParseResu
 from app.services.resource_governor.kinds import ParseKind
 from app.utils.aimodels import INDEXING_SDK_RETRIES, coerce_message_content_to_text
 from app.utils.concurrency import max_table_rows_for_llm, table_row_batch_size
+from app.utils.cooperative_yield import ROW_SLICE_CELLS as _ROW_SLICE_CELLS
+from app.utils.cooperative_yield import CooperativeYield
 from app.utils.env_config import env_int, env_positive_int
-from app.utils.error_class import log_failure
-from app.utils.indexing_helpers import generate_simple_row_text
+from app.utils.error_class import classify_error, log_failure, model_key_level
+from app.utils.indexing_helpers import deduplicate_headers, generate_simple_row_text
 from app.utils.indexing_metrics import note_rows_over_budget
 from app.utils.is_truncated import is_truncated
 from app.utils.llm import get_llm_for_role
 from app.utils.opik import get_llm_invoke_config
+from app.utils.spool import SpoolHandle
 from app.utils.streaming import (
     invoke_with_structured_output_and_reflection,
 )
 from app.utils.table_enrichment import (
+    PlainRowText,
     RetryBudget,
     describe_row_dicts,
     fallback_table_summary,
+    stored_row_texts,
+    tables_without_model,
+    with_plain_table_summaries,
 )
+from app.utils.table_row_memory import with_row_digest
 from app.utils.user_errors import EXCEL_TOO_LARGE, UNREADABLE_FILE
 
 __all__ = ["ExcelParser", "get_cell_background_color", "get_cell_font_color"]
@@ -513,6 +535,44 @@ def format_excel_datetime(dt_value: datetime | time | str | int | float | None, 
         return dt_value.isoformat()
 
 
+def _label(value: object) -> str:
+    return KEY_VALUE_COLUMNS[0] if value is None or not str(value).strip() else str(value)
+
+
+_FORMAT_LITERALS = re.compile(r'"[^"]*"|\\.')
+
+
+def _percent(value: object, number_format: str) -> object:
+    """A fraction under a percent format as the sheet shows it (0.125 under "0.0%" is "12.5%", rounded half up as
+    Excel does). A quoted or escaped "%" is a literal, not a percent format."""
+    if isinstance(value, bool) or not isinstance(value, (int, float)):
+        return value
+    section = _FORMAT_LITERALS.sub("", number_format.split(";")[0])
+    if "%" not in section:
+        return value
+    decimals = section.split("%")[0].partition(".")[2].count("0")
+    shown = (Decimal(repr(value)) * 100).quantize(Decimal(1).scaleb(-decimals), rounding=ROUND_HALF_UP)
+    return f"{shown}%"
+
+
+def shown_value(cell: Cell | MergedCell | ModelMergedCell, *, percent: bool = True) -> object:
+    """The value a person sees in ``cell``: a merged cell shows its range's top-left value, a date or time its format,
+    and (``percent``) a fraction under a percent format the percentage."""
+    if isinstance(cell, ModelMergedCell):
+        cell = cell.anchor_cell()
+    elif isinstance(cell, MergedCell):
+        merged = next((r for r in cell.parent.merged_cells.ranges if cell.coordinate in r), None)
+        if merged is None:
+            return None
+        cell = cell.parent.cell(row=merged.min_row, column=merged.min_col)
+    value = cell.value
+    if not hasattr(cell, "number_format"):
+        return value
+    if isinstance(value, (datetime, time)):
+        return format_excel_datetime(value, cell.number_format)
+    return _percent(value, cell.number_format or "") if percent else value
+
+
 class ExcelParser:
     def __init__(self, logger: logging.Logger,config_service: ConfigurationService) -> None:
         self.logger = logger
@@ -520,6 +580,8 @@ class ExcelParser:
         self.workbook = None
         self.file_binary = None
         self._output = _OutputBudget(OUTPUT_BUDGET_FACTOR * EXCEL_MAX_TEXT_CHARS)
+        # Lets the event loop run during the loops below that have no await of their own.
+        self._pacer = CooperativeYield()
 
         # Store prompts
         self.sheet_summary_prompt = sheet_summary_prompt
@@ -537,13 +599,22 @@ class ExcelParser:
         config: dict[str, Any] | None = None,
     ) -> ParseResult:
             document_parser = self.new_document_parser()
-            llm, _ = await get_llm_for_role(
-                self.config_service, "indexing", reasoning_effort="low", sdk_retries=INDEXING_SDK_RETRIES,
-            )
+            plain = await tables_without_model(config)
+            llm = None
+            if not plain:
+                llm, _ = await get_llm_for_role(
+                    self.config_service, "indexing", reasoning_effort="low", sdk_retries=INDEXING_SDK_RETRIES,
+                )
             # openpyxl's load is synchronous and can take seconds on large
             # workbooks; keep it off the event loop.
             await asyncio.to_thread(document_parser.load_workbook_from_binary, content)
-            blocks_containers = await document_parser.create_blocks(llm)
+            # The org's mode, not the table-summary setting: a cloud org may turn table summaries off too.
+            private = (await indexing_mode()).private
+            if llm is None:
+                blocks_containers = await document_parser.create_blocks_plain(private=private)
+            else:
+                # Only a Private mode asks for the row cap's note: the cloud call stays as it was.
+                blocks_containers = await document_parser.create_blocks(llm, **({"private_mode": True} if private else {}))
 
             return ParseResult(
                 block_container=blocks_containers,
@@ -570,19 +641,29 @@ class ExcelParser:
         """
         self.logger.info("Loading workbook from binary data")
         self.file_binary = file_binary
+        self._load(file_binary, len(file_binary) if file_binary else 0)
+
+    def load_workbook_from_spool(self, handle: SpoolHandle) -> None:
+        """``load_workbook_from_binary`` for a record's spool file: the load job carries the path and the worker opens
+        the file read-only, so neither this process nor the job holds the workbook's bytes. The caller keeps the
+        handle until this returns. Blocks the calling thread."""
+        self.logger.info("Loading workbook from the spool file")
+        self._load(handle.path if handle.size else b"", handle.size)
+
+    def _load(self, source: bytes | str, size: int) -> None:
         self._output = _OutputBudget(OUTPUT_BUDGET_FACTOR * EXCEL_MAX_TEXT_CHARS)
-        if not self.file_binary:
+        if not source:
             return
         try:
             model = parse_pool.run_blocking(
                 load_workbook_model,
-                file_binary,
+                source,
                 EXCEL_LOAD_MAX_BYTES,
                 EXCEL_MAX_SHEET_XML_BYTES,
                 EXCEL_MAX_TEXT_CHARS,
                 EXCEL_LOAD_MAX_SECONDS,
                 label="xlsx workbook",
-                size=len(file_binary),
+                size=size,
                 timeout=EXCEL_LOAD_MAX_SECONDS,
                 kind=ParseKind.EXCEL_LOAD,
             )
@@ -592,6 +673,8 @@ class ExcelParser:
             if error.cause == "timed_out":
                 # the pool stopped the worker: a workbook that takes this long is refused, not retried
                 raise _too_large(f"the load ran past {EXCEL_LOAD_MAX_SECONDS} s") from None
+            if error.cause == "at_memory_limit":
+                raise _too_large(f"the load stayed at its {EXCEL_LOAD_MAX_BYTES}-byte allowance") from None
             raise
         except LoaderFailure as failure:
             raise _loader_error(failure) from None
@@ -606,13 +689,16 @@ class ExcelParser:
             len(model.sheetnames), model.sheetnames, model.worker_peak_kb // 1024,
         )
 
-    async def create_blocks(self, llm: BaseChatModel) -> BlocksContainer:
+    async def create_blocks(self, llm: BaseChatModel, *, private_mode: bool = False) -> BlocksContainer:
         """Create blocks from loaded workbook (involves LLM calls).
 
         This is the second phase - involves LLM calls for table summaries and row descriptions.
-        Must call load_workbook_from_binary() first.
+        Must call load_workbook_from_binary() first. ``private_mode`` (a Private AI mode) makes a table cut at
+        ``EXCEL_MAX_TABLE_ROWS_TO_INDEX`` say so in its summary and its ``row_cap`` entry, as the plain path does,
+        and shows a percentage as the sheet does; without it the output is the cloud's, unchanged.
         """
         self.logger.info("Starting block creation from workbook with LLM")
+        self._private_mode = private_mode
         try:
             result = await self.get_blocks_from_workbook(llm)
             self.logger.info(f"Block creation completed. Generated {len(result.blocks)} blocks and {len(result.block_groups)} block groups")
@@ -635,21 +721,36 @@ class ExcelParser:
             if self.workbook:
                 self.workbook.close()
 
-    async def create_blocks_lightweight(self, max_rows: int | None = None) -> BlocksContainer:
+    async def create_blocks_plain(self, *, private: bool = True) -> BlocksContainer:
+        """Blocks with no model call, for an org whose AI mode turns table summaries off: each sheet one table,
+        every row as plain text with its headers, and a table summary written without the model. In a Private mode
+        (``private``) a sheet past ``table_row_cap()`` rows is indexed up to it and says so in its summary; a cloud
+        org that turned table summaries off keeps every row."""
+        return with_plain_table_summaries(
+            await self.create_blocks_lightweight(max_table_rows=table_row_cap() if private else None, private=private)
+        )
+
+    async def create_blocks_lightweight(
+        self, max_rows: int | None = None, *, max_table_rows: int | None = None, private: bool = False,
+    ) -> BlocksContainer:
         """Create blocks from a loaded workbook without LLM enrichment.
 
         Must call ``load_workbook_from_binary()`` first. Used by chat attachment
         upload where latency matters and the chat LLM will see the raw blocks.
+        ``private`` (a Private AI mode) reads each sheet by its layout and its cells as shown
+        (``_process_sheet``); without it the output is the cloud's, unchanged.
         """
         self.logger.info("Starting lightweight (no-LLM) block creation from workbook")
         try:
-            return await asyncio.to_thread(self._build_basic_block_container, max_rows)
+            return await asyncio.to_thread(self._build_basic_block_container, max_rows, max_table_rows, private)
         finally:
             if self.workbook:
                 self.logger.info("Closing workbook")
                 self.workbook.close()
 
-    def _build_basic_block_container(self, max_rows: int | None = None) -> BlocksContainer:
+    def _build_basic_block_container(
+        self, max_rows: int | None = None, max_table_rows: int | None = None, private: bool = False,  # noqa: FBT001, FBT002 - passed positionally to a thread or worker
+    ) -> BlocksContainer:
         """Build a BlocksContainer from the loaded workbook without LLM calls.
 
         Mirrors the structure of ``get_blocks_from_workbook`` but treats each
@@ -668,7 +769,9 @@ class ExcelParser:
                 break
 
             remaining = None if max_rows is None else max_rows - rows_emitted
-            sheet_data = self._process_sheet(self.workbook[sheet_name], max_data_rows=remaining)
+            sheet_data = self._process_sheet(
+                self.workbook[sheet_name], max_data_rows=remaining, table_cap=max_table_rows, private=private,
+            )
             headers: list = sheet_data.get("headers") or []
             rows: list = sheet_data.get("data") or []
             held_cells = len(headers) + sum(len(r) for r in rows)
@@ -678,10 +781,14 @@ class ExcelParser:
                 self._output.release_cells(held_cells)
                 continue
 
-            col_names = [
+            # A repeated header is suffixed (Name, Name_2), as the CSV path does: keyed by it, a row kept one value.
+            col_names = KEY_VALUE_COLUMNS if sheet_data["key_value"] else deduplicate_headers([
                 str(h) if h is not None else f"col_{i}"
                 for i, h in enumerate(headers)
-            ]
+            ])
+            caption = sheet_data["caption"]
+            indexed, total = sheet_data["rows_indexed"], sheet_data["rows_total"]
+            lead = table_summary_lead(caption, indexed, total)
             # the sheet name is written into the sheet group, the table group and every block
             self._output.charge_text(sheet_name, sheet_name, *col_names)
             self._output.charge(2 * _GROUP_BYTES)
@@ -704,7 +811,7 @@ class ExcelParser:
             block_groups.append(
                 BlockGroup(
                     index=tg_idx,
-                    name=None,
+                    name=caption or None,
                     type=GroupType.TABLE,
                     parent_index=sg_idx,
                     table_metadata=TableMetadata(
@@ -713,7 +820,8 @@ class ExcelParser:
                         num_of_cells=len(rows) * len(headers),
                     ),
                     data={
-                        "table_summary": "",
+                        # the title rows and the row cap lead the summary; the plain summary is added after them
+                        "table_summary": f"{lead} {fallback_table_summary(col_names, len(rows))}" if lead else "",
                         "column_headers": col_names,
                         "sheet_number": sheet_idx,
                         "sheet_name": sheet_name,
@@ -722,16 +830,21 @@ class ExcelParser:
                 )
             )
 
+            if total > indexed:
+                block_groups[tg_idx].data[ROW_CAP_KEY] = {
+                    "indexed": indexed, "total": total, "where": f"sheet {sheet_name}",
+                }
+
             # TABLE_ROW blocks
             row_indices: list[int] = []
             for ri, row in enumerate(rows):
-                row_data = {
-                    (
-                        cell.get("header")
-                        or (col_names[ci] if ci < len(col_names) else f"col_{ci}")
-                    ): cell.get("value")
-                    for ci, cell in enumerate(row)
-                }
+                row_data = (
+                    {_label(row[0].get("value")): row[1].get("value") if len(row) > 1 else None}
+                    if sheet_data["key_value"] else {
+                        (col_names[ci] if ci < len(col_names) else f"col_{ci}"): cell.get("value")
+                        for ci, cell in enumerate(row)
+                    }
+                )
                 bi = len(blocks)
                 row_text = generate_simple_row_text(row_data)
                 self._output.charge_text(row_text, sheet_name)
@@ -779,28 +892,62 @@ class ExcelParser:
         return str(obj)
 
     def _process_sheet(
-        self, sheet: Worksheet, max_data_rows: int | None = None
-    ) -> dict[str, list[list[dict[str, Any]]]]:
+        self, sheet: Worksheet, max_data_rows: int | None = None, table_cap: int | None = None, *,
+        private: bool = False,
+    ) -> dict[str, Any]:
         """Process individual sheet and extract cell data.
 
         ``max_data_rows`` bounds how many data rows are read from ``iter_rows``,
         so callers with a row cap (e.g. chat attachment uploads) don't pay the
         cost of building every row of a large sheet just to truncate it after.
+        ``table_cap`` keeps that many data rows with a value and counts the ones past it: ``rows_indexed`` of
+        ``rows_total``, both counting rows with a value only. ``private`` (a Private AI mode) reads the header from
+        the sheet's layout (``plain_layout``) and the cells as shown (``shown_value``); without it the first row with a
+        value is the header, a merged cell past its range's first is empty and a cell's value is its raw one, as
+        before (the cloud's chat attachments).
         """
         try:
             self.logger.info(f"Processing sheet: {sheet.title}")
-            sheet_data = {"headers": [], "data": []}
+            sheet_data: dict[str, Any] = {"headers": [], "data": [], "caption": "", "key_value": False}
 
-            # Extract headers from first row
-            first_row = next(sheet.iter_rows(min_row=1, max_row=1))
-            sheet_data["headers"] = [cell.value for cell in first_row]
-            self.logger.info(f"Extracted {len(sheet_data['headers'])} headers from first row")
+            # The table starts at the first row with a value: empty rows above it are layout, not its header. Its
+            # first rows then say where the header is (title rows above it, two header rows, or none).
+            rows = enumerate(sheet.iter_rows(), 1)
+            head: list[tuple[int, tuple]] = []
+            for number, row in rows:
+                if head or any(not is_blank(cell.value) for cell in row):
+                    head.append((number, row))
+                    if len(head) >= SCAN_ROWS:
+                        break
+            width = max((len(row) for _, row in head), default=0)
+            layout = (plain_layout if private else first_row_layout)([[cell.value for cell in row] for _, row in head], width)
+            sheet_data["headers"] = list(layout.headers) if head else []
+            sheet_data["caption"] = layout.caption
+            sheet_data["key_value"] = layout.key_value
+            self.logger.info(
+                "Extracted %d headers from row %d", len(sheet_data["headers"]),
+                head[layout.header_start][0] if head else 1,
+            )
 
-            # Start from second row
             self._output.charge_cells(len(sheet_data["headers"]))
-            for row_idx, row in enumerate(sheet.iter_rows(min_row=2), 2):
+            kept = past_cap = 0
+            for row_idx, row in itertools.chain(head[layout.data_start:], rows):
                 if max_data_rows is not None and len(sheet_data["data"]) >= max_data_rows:
                     break
+                # In a Private mode a merged cell holds its range's value: a row a merge covers is filled by it.
+                filled = any(
+                    (value := shown_value(cell) if private and isinstance(cell, (MergedCell, ModelMergedCell))
+                     else cell.value) is not None and value != ""
+                    for cell in row
+                )
+                if private and not filled:
+                    # A styled but empty cell or merge far down keeps the sheet's extent: its empty rows are no rows
+                    # of the table, and become no cells or blocks.
+                    continue
+                if table_cap is not None and kept >= table_cap:
+                    past_cap += filled
+                    continue
+                kept += filled
                 self._output.charge_cells(len(row))
                 row_data = []
 
@@ -808,7 +955,8 @@ class ExcelParser:
                     # Handle merged cells
                     if isinstance(cell, (MergedCell, ModelMergedCell)):
                         cell_data = {
-                            "value": None,  # Merged cells don't contain values
+                            # a Private mode gives the merged range's value to every cell it covers
+                            "value": shown_value(cell) if private else None,
                             "header": (
                                 sheet_data["headers"][col_idx - 1]
                                 if col_idx - 1 < len(sheet_data["headers"])
@@ -824,7 +972,7 @@ class ExcelParser:
                         }
                     else:
                         cell_data = {
-                            "value": cell.value,
+                            "value": shown_value(cell) if private else cell.value,
                             "header": (
                                 sheet_data["headers"][col_idx - 1]
                                 if col_idx - 1 < len(sheet_data["headers"])
@@ -860,11 +1008,12 @@ class ExcelParser:
 
                 sheet_data["data"].append(row_data)
 
+            sheet_data["rows_indexed"], sheet_data["rows_total"] = kept, kept + past_cap
             self.logger.info(f"Processed {len(sheet_data['data'])} data rows from sheet: {sheet.title}")
             return sheet_data
 
         except Exception as e:
-            self.logger.error(f"Error processing sheet {sheet.title}: {e}", exc_info=True)
+            self.logger.debug(f"Error processing sheet {sheet.title}: {e}")
             raise
 
     async def find_tables(self, sheet: Worksheet, llm: BaseChatModel) -> list[dict[str, Any]]:
@@ -885,7 +1034,9 @@ class ExcelParser:
             # attribute no longer exists.
             if isinstance(sheet, SheetModel):
                 # Compact model: the extent is known without building a set of positions.
-                non_empty_positions = sheet.value_positions()
+                # One synchronous pass over every cell key, so it cannot take a yield: it
+                # runs on a thread.
+                non_empty_positions = await asyncio.to_thread(sheet.value_positions)
                 effective_max_row: int = non_empty_positions.max_row
                 effective_max_col: int = non_empty_positions.max_col
             else:
@@ -915,6 +1066,8 @@ class ExcelParser:
                     f"(openpyxl reported {sheet.max_row}\u00d7{sheet.max_column})"
                 )
 
+            pacer = self._pacer
+
             def get_visited_range(row: int, col: int) -> tuple[int, int, int, int] | None:
                 for start_row, end_row, start_col, end_col in visited_ranges:
                     if start_row <= row <= end_row and start_col <= col <= end_col:
@@ -927,6 +1080,8 @@ class ExcelParser:
                 # Step 1: Find table boundaries (max_row, max_col)
                 max_col = start_col
                 for col in range(start_col, effective_max_col + 1):
+                    if pacer.due():
+                        await pacer.pause()
                     has_data = False
                     for r in range(start_row, effective_max_row + 1):
                         cell = sheet.cell(row=r, column=col)
@@ -934,11 +1089,15 @@ class ExcelParser:
                             has_data = True
                             max_col = col
                             break
+                        if pacer.due():
+                            await pacer.pause()
                     if not has_data:
                         break
 
                 max_row = start_row
                 for row in range(start_row+1, effective_max_row + 1):
+                    if pacer.due():
+                        await pacer.pause()
                     has_data = False
                     for col in range(start_col, max_col + 1):
                         cell = sheet.cell(row=row, column=col)
@@ -946,11 +1105,15 @@ class ExcelParser:
                             has_data = True
                             max_row = row
                             break
+                        if pacer.due():
+                            await pacer.pause()
                     if not has_data and row != start_row+1:
                         break
 
                 # Step 1.5: Expand left to include additional columns
                 for col in range(start_col - 1, 0, -1):  # Go left from start_col to column 1
+                    if pacer.due():
+                        await pacer.pause()
                     has_data = False
                     for row in range(start_row, max_row + 1):  # Check within rectangular region
                         cell = sheet.cell(row=row, column=col)
@@ -958,6 +1121,8 @@ class ExcelParser:
                             has_data = True
                             start_col = col  # Update start_col to include this column
                             break
+                        if pacer.due():
+                            await pacer.pause()
                     if not has_data:
                         break  # Found empty column, stop expanding left
 
@@ -972,6 +1137,8 @@ class ExcelParser:
                         cell = sheet.cell(row=row_idx, column=col)
                         cell_data = self._process_cell(cell, None, row_idx, col)
                         row_values.append(cell_data["value"])
+                        if pacer.due():
+                            await pacer.pause()
                     first_rows.append(row_values)
                 # only the values are kept; the cell dicts are garbage
                 self._output.release_cells(len(first_rows) * column_count)
@@ -1013,6 +1180,8 @@ class ExcelParser:
                             cell = sheet.cell(row=row_idx, column=col)
                             cell_data = self._process_cell(cell, None, row_idx, col)
                             row_values.append(cell_data["value"])
+                            if pacer.due():
+                                await pacer.pause()
                         all_rows.append(row_values)
                     self._output.release_cells(len(all_rows) * column_count)
 
@@ -1042,6 +1211,8 @@ class ExcelParser:
                         self.logger.warning(f"Truncating headers from {len(headers)} to {column_count}")
                         headers = headers[:column_count]
 
+                    # Each row is keyed by its headers: a repeated one (Name, Name) would keep only the last value.
+                    headers = deduplicate_headers(headers)
                     self.logger.info(f"Normalized headers ({len(headers)} total): {headers}")
 
                 # Handle empty headers case
@@ -1075,6 +1246,8 @@ class ExcelParser:
                         header = headers[col_idx]
                         cell_data = self._process_cell(cell, header, row_idx, col)
                         row_data.append(cell_data)
+                        if pacer.due():
+                            await pacer.pause()
                     table_data.append(row_data)
 
                 return {
@@ -1092,11 +1265,15 @@ class ExcelParser:
             row = 1
             populated_rows: set[int] | None = getattr(non_empty_positions, "rows", None)
             while row <= effective_max_row:
+                if pacer.due():
+                    await pacer.pause()
                 if populated_rows is not None and row not in populated_rows:
                     row += 1  # no position of an empty row can start a table
                     continue
                 col = 1
                 while col <= effective_max_col:
+                    if pacer.due():
+                        await pacer.pause()
                     visited_range = get_visited_range(row, col)
                     if visited_range is not None:
                         _start_row, end_row, start_col, end_col = visited_range
@@ -1109,7 +1286,7 @@ class ExcelParser:
 
                     # O(1) set lookup instead of sheet.cell() creation
                     if (row, col) in non_empty_positions:
-                        self.logger.info(f"Found potential table start at ({row}, {col})")
+                        self.logger.debug(f"Found potential table start at ({row}, {col})")
                         table = await get_table(row, col)
                         if table["data"]:  # Only add if table has data
                             tables.append(table)
@@ -1136,7 +1313,7 @@ class ExcelParser:
             return tables
 
         except Exception as e:
-            self.logger.error(f"Error finding tables in sheet {sheet.title}: {e}", exc_info=True)
+            self.logger.debug(f"Error finding tables in sheet {sheet.title}: {e}")
             raise
 
     def _process_cell(self, cell: Cell | MergedCell, header: str | None, row: int, col: int) -> dict[str, Any]:
@@ -1147,26 +1324,7 @@ class ExcelParser:
         try:
             # Check if the cell is a merged cell
             if isinstance(cell, (MergedCell, ModelMergedCell)):
-                # Look for the merged range that contains this cell.
-                merged_value = None
-
-                if isinstance(cell, ModelMergedCell):
-                    top_left_cell = cell.anchor_cell()
-                    merged_value = top_left_cell.value
-                    if isinstance(merged_value, (datetime, time)) and hasattr(top_left_cell, 'number_format'):
-                        merged_value = format_excel_datetime(merged_value, top_left_cell.number_format)
-                else:
-                    for merged_range in cell.parent.merged_cells.ranges:
-                        if cell.coordinate in merged_range:
-                            # Get the top-left cell of the merged range
-                            top_left_cell = cell.parent.cell(
-                                row=merged_range.min_row, column=merged_range.min_col
-                            )
-                            merged_value = top_left_cell.value
-                            # Apply datetime/time formatting if applicable
-                            if isinstance(merged_value, (datetime, time)) and hasattr(top_left_cell, 'number_format'):
-                                merged_value = format_excel_datetime(merged_value, top_left_cell.number_format)
-                            break
+                merged_value = shown_value(cell, percent=getattr(self, "_private_mode", False))
 
                 return {
                     "value": merged_value,  # Use the top-left cell's value (formatted if datetime)
@@ -1181,9 +1339,8 @@ class ExcelParser:
 
             # If not a merged cell, process normally.
             # Apply datetime/time formatting if the cell contains such a value
-            cell_value = cell.value
-            if isinstance(cell_value, (datetime, time)) and hasattr(cell, 'number_format'):
-                cell_value = format_excel_datetime(cell_value, cell.number_format)
+            cell_value = shown_value(cell, percent=getattr(self, "_private_mode", False))
+            if cell_value is not cell.value:
                 self._output.charge_text(cell_value)
 
             return {
@@ -1211,7 +1368,7 @@ class ExcelParser:
                 },
             }
         except Exception as e:
-            self.logger.error(f"Error processing cell at ({row}, {col}): {e}", exc_info=True)
+            self.logger.debug(f"Error processing cell at ({row}, {col}): {e}")
             raise
 
     def _count_empty_values(self, row: dict[str, Any]) -> int:
@@ -1490,8 +1647,9 @@ Respond with ONLY a JSON object with EXACTLY {column_count} headers:
         except NonRetryableError:
             raise
         except Exception as e:
-            self.logger.error(f"Error in Excel header generation: {e}", exc_info=True)
-            self.logger.warning(f"Using generic fallback headers for {column_count} columns")
+            # Generic headers stand in: an LLM outage is a WARNING, a refused model key follows the model-key gate.
+            log_failure(self.logger, "excel.header_generation_failed", e, include_error_text=False, fallback="generic_headers",
+                        columns=column_count)
             return [f"Column_{i}" for i in range(1, column_count + 1)]
 
 
@@ -1569,7 +1727,7 @@ Respond with ONLY a JSON object with EXACTLY {column_count} headers:
             return tables
 
         except Exception as e:
-            self.logger.error(f"Error getting tables in sheet {sheet_name}: {e}", exc_info=True)
+            self.logger.debug(f"Error getting tables in sheet {sheet_name}: {e}")
             raise
 
     async def get_table_summary(self, table: dict[str, Any]) -> str:
@@ -1622,7 +1780,10 @@ Respond with ONLY a JSON object with EXACTLY {column_count} headers:
         except NonRetryableError:
             raise
         except Exception as e:
-            log_failure(self.logger, "table_summary.failed", e, include_error_text=False, parser="excel")
+            log_failure(
+                self.logger, "table_summary.failed", e, include_error_text=False,
+                level=model_key_level(classify_error(e)), parser="excel",
+            )
             return fallback_table_summary(table["headers"], len(table["data"]))
 
     @contextmanager
@@ -1648,6 +1809,22 @@ Respond with ONLY a JSON object with EXACTLY {column_count} headers:
         finally:
             self._output.release(prompt_charge)
 
+    async def _simple_row_text(self, row_data: dict[Any, Any]) -> str:
+        """``generate_simple_row_text`` for one row, in slices with a yield between them.
+
+        The text of a 16,000-column row is one long join; the same pieces joined by ``", "`` per slice
+        give the same string, so the event loop is not held for the whole row.
+        """
+        if len(row_data) <= _ROW_SLICE_CELLS:
+            return generate_simple_row_text(row_data)
+        items = list(row_data.items())
+        pieces: list[str] = []
+        for start in range(0, len(items), _ROW_SLICE_CELLS):
+            pieces.append(generate_simple_row_text(dict(items[start : start + _ROW_SLICE_CELLS])))
+            if self._pacer.due(_ROW_SLICE_CELLS):
+                await self._pacer.pause()
+        return ", ".join(pieces)
+
     async def get_rows_text(
         self,
         rows: list[list[dict[str, Any]]],
@@ -1663,17 +1840,21 @@ Respond with ONLY a JSON object with EXACTLY {column_count} headers:
         """
         self.logger.info(f"Converting {len(rows)} rows to natural language text")
         try:
-            rows_data = [
-                {
-                    cell["header"]: (
-                        cell["value"].isoformat()
-                        if isinstance(cell["value"], (datetime, time))
-                        else cell["value"]
-                    )
-                    for cell in row
-                }
-                for row in rows
-            ]
+            # A batch of wide rows is a lot of cells: build the dicts row by row and hand the event
+            # loop back between rows. (The prompt guard that follows is a synchronous context manager
+            # and cannot yield; neither can the model call's own prompt building.)
+            pacer = self._pacer
+            rows_data = []
+            for row in rows:
+                row_dict: dict[Any, Any] = {}
+                # in slices, so a 16,000-column row is not one 15 ms stretch
+                for start in range(0, len(row), _ROW_SLICE_CELLS):
+                    for cell in row[start : start + _ROW_SLICE_CELLS]:
+                        value = cell["value"]
+                        row_dict[cell["header"]] = value.isoformat() if isinstance(value, (datetime, time)) else value
+                    if pacer.due(_ROW_SLICE_CELLS):
+                        await pacer.pause()
+                rows_data.append(row_dict)
             descriptions = await describe_row_dicts(
                 self.llm,
                 rows_data,
@@ -1689,7 +1870,7 @@ Respond with ONLY a JSON object with EXACTLY {column_count} headers:
             self.logger.info(f"Generated natural language descriptions for {len(descriptions)} rows")
             return descriptions
         except Exception as e:
-            self.logger.error(f"Error converting rows to natural language text: {e}", exc_info=True)
+            self.logger.debug(f"Error converting rows to natural language text: {e}")
             raise
 
     async def process_sheet_with_summaries(
@@ -1719,13 +1900,18 @@ Respond with ONLY a JSON object with EXACTLY {column_count} headers:
         # Get tables in the sheet
         tables = await self.get_tables_in_sheet(sheet_name, llm)
         # the tables' cell dicts live until this sheet is processed; only the row dicts and texts go on
-        table_cells = sum(len(row) for table in tables for row in table["data"])
-        table_structures = sum(
-            _TABLE_BYTES
-            + _TABLE_LIST_SLOT_BYTES * len(table["headers"])
-            + sum(self._output.table_row_bytes(len(row)) for row in table["data"])
-            for table in tables
-        )
+        # Two sums over every row of every table, written as loops so a large sheet lets the
+        # event loop run between rows (a row is counted by its cells, not as one unit).
+        pacer = self._pacer
+        table_cells = 0
+        table_structures = 0
+        for table in tables:
+            table_structures += _TABLE_BYTES + _TABLE_LIST_SLOT_BYTES * len(table["headers"])
+            for row in table["data"]:
+                table_cells += len(row)
+                table_structures += self._output.table_row_bytes(len(row))
+                if pacer.due(len(row) or 1):
+                    await pacer.pause()
 
         # Process each table
         processed_tables = []
@@ -1749,13 +1935,33 @@ Respond with ONLY a JSON object with EXACTLY {column_count} headers:
                 # Process rows in batches (INDEXING_TABLE_ROW_BATCH_SIZE, default 50) in parallel using LLM
                 batch_size = table_row_batch_size()
 
-                # Create batches
-                batches = []
-                for i in range(0, len(table["data"]), batch_size):
-                    batch = table["data"][i : i + batch_size]
-                    batches.append((i, batch))  # Store start index and batch data
+                # On an update a row the stored version had keeps its text and is not sent.
+                table_rows = table["data"]
+                # Every pass over the rows below is paced (a wide row in slices): on a tall or wide table each is a long
+                # stretch of the event loop otherwise.
+                row_dicts = []
+                for row in table_rows:
+                    row_dict: dict[Any, Any] = {}
+                    for start in range(0, len(row), _ROW_SLICE_CELLS):
+                        piece = row[start : start + _ROW_SLICE_CELLS]
+                        row_dict.update((cell["header"], cell["value"]) for cell in piece)
+                        if pacer.due(len(piece)):
+                            await pacer.pause()
+                    row_dicts.append(row_dict)
+                digests, row_texts = await stored_row_texts(row_dicts, pacer)
+                del row_dicts  # only the digests and texts go on
+                kept, pending = [], []
+                for i, text in enumerate(row_texts):
+                    if text is None:
+                        pending.append(i)
+                    else:
+                        kept.append(text)
+                    if pacer.due():
+                        await pacer.pause()
+                self._output.charge_text(*kept)
+                batches = [pending[i : i + batch_size] for i in range(0, len(pending), batch_size)]
 
-                self.logger.info(f"Processing {len(table['data'])} rows in {len(batches)} batches of {batch_size}")
+                self.logger.info(f"Processing {len(pending)} rows in {len(batches)} batches of {batch_size}")
                 table_retry_budget = RetryBudget.for_batches(len(batches))
 
                 # Limit parallel processing to at most 10 concurrent batches
@@ -1773,47 +1979,57 @@ Respond with ONLY a JSON object with EXACTLY {column_count} headers:
                     self._output.charge_text(*texts)
                     return texts
 
-                # Create throttled tasks for all batches
+                # Throttled tasks for all batches; wait for them all (max 10 running concurrently). A refusal by
+                # the output budget (or any failure) stops the batches still running, a cancel while spawning too.
                 batch_tasks = []
-                for start_idx, batch in batches:
-                    task = spawn_in_request(limited_get_rows_text(batch))
-                    batch_tasks.append((start_idx, batch, task))
-
-                # Wait for all batches to complete (max 10 running concurrently). A refusal by the
-                # output budget (or any failure) stops the batches still running.
                 try:
-                    task_results = await asyncio.gather(*[task for _, _, task in batch_tasks])
+                    for batch in batches:
+                        task = spawn_in_request(limited_get_rows_text([table_rows[j] for j in batch]))
+                        batch_tasks.append((batch, task))
+                        if pacer.due(len(batch)):
+                            await pacer.pause()
+                    task_results = await asyncio.gather(*[task for _, task in batch_tasks])
                 except BaseException:
-                    for _, _, task in batch_tasks:
+                    for _, task in batch_tasks:
                         task.cancel()
                     # Wait for them: no task is pending, and no call completes, once the error leaves.
-                    await asyncio.gather(*[task for _, _, task in batch_tasks], return_exceptions=True)
+                    await asyncio.gather(*[task for _, task in batch_tasks], return_exceptions=True)
                     raise
                 self.logger.info(f"Completed processing {len(batch_tasks)} batches with LLM")
+                for (batch, _), texts in zip(batch_tasks, task_results):
+                    for j, text in zip(batch, texts):
+                        row_texts[j] = text
+                if len(pending) < len(table_rows):
+                    self.logger.info(
+                        "Table rows: %d kept from the stored version, %d described",
+                        len(table_rows) - len(pending), len(pending),
+                    )
 
-                # Combine results with their metadata and process
-                for i, (_start_idx, batch, _) in enumerate(batch_tasks):
-                    row_texts = task_results[i]
-
-                    # Add processed rows to results
-                    for row, row_text in zip(batch, row_texts):
-                        if row:
-                            self._output.charge(_ROW_DICT_BASE_BYTES + _ROW_DICT_CELL_BYTES * len(row))
-                            processed_rows.append(
-                                {
-                                    "raw_data": {cell["header"]: cell["value"] for cell in row},
-                                    "natural_language_text": row_text,
-                                    "row_num": row[0]["row"],  # Include row number
-                                }
-                            )
+                # Add processed rows to results
+                for row, row_text, digest in zip(table_rows, row_texts, digests):
+                    if pacer.due(len(row) or 1):
+                        await pacer.pause()
+                    if row and row_text is not None:
+                        self._output.charge(_ROW_DICT_BASE_BYTES + _ROW_DICT_CELL_BYTES * len(row))
+                        processed_rows.append(
+                            {
+                                "raw_data": {cell["header"]: cell["value"] for cell in row},
+                                "natural_language_text": row_text,
+                                "row_num": row[0]["row"],  # Include row number
+                                # A row whose text is plain fallback gets no digest: the next update describes it again.
+                                "row_digest": None if isinstance(row_text, PlainRowText) else digest,
+                            }
+                        )
             else:
                 self.logger.info(f"Using simple format for row processing (exceeded threshold of {threshold})")
                 note_rows_over_budget(len(table["data"]))
                 # Use simple format for rows (skip LLM)
                 for row in table["data"]:
+                    if pacer.due(len(row) or 1):
+                        await pacer.pause()
                     if row:
                         row_data = {cell["header"]: cell["value"] for cell in row}
-                        row_text = generate_simple_row_text(row_data)
+                        row_text = await self._simple_row_text(row_data)
                         self._output.charge_text(row_text)
                         self._output.charge(_ROW_DICT_BASE_BYTES + _ROW_DICT_CELL_BYTES * len(row))
                         processed_rows.append(
@@ -1831,6 +2047,9 @@ Respond with ONLY a JSON object with EXACTLY {column_count} headers:
                     "headers": table["headers"],
                     "summary": table_summary,
                     "rows": processed_rows,
+                    # the table's data rows and how many of them were read (EXCEL_MAX_TABLE_ROWS_TO_INDEX)
+                    "rows_total": table.get("total_data_rows", len(table["data"])),
+                    "rows_indexed": len(table["data"]),
                     "location": {
                         "start_row": table["start_row"],
                         "start_col": table["start_col"],
@@ -1922,12 +2141,18 @@ Respond with ONLY a JSON object with EXACTLY {column_count} headers:
                     },
                     format=DataFormat.JSON,
                 )
+                indexed, total = table.get("rows_indexed", 0), table.get("rows_total", 0)
+                if getattr(self, "_private_mode", False) and total > indexed:
+                    table_group.data["table_summary"] = f"{row_cap_lead(indexed, total)} {table_group.data['table_summary']}"
+                    table_group.data[ROW_CAP_KEY] = {"indexed": indexed, "total": total, "where": f"sheet {sheet_name}"}
                 block_groups.append(table_group)
                 sheet_table_group_indices.append(table_group_index)
 
 
                 # Create TABLE_ROW blocks under this table
                 for i, row in enumerate(rows):
+                    if self._pacer.due():
+                        await self._pacer.pause()
                     block_index = len(blocks)
                     self._output.charge_text(sheet_name)
                     self._output.charge(_BLOCK_BYTES)
@@ -1936,14 +2161,18 @@ Respond with ONLY a JSON object with EXACTLY {column_count} headers:
                             index=block_index,
                             type=BlockType.TABLE_ROW,
                             format=DataFormat.JSON,
-                            data={
-                                "row_natural_language_text": row.get("natural_language_text", ""),
-                                "row_number": int(row.get("row_num") or (i + 1)),
-                                "row_end_number": int(row.get("row_end_num") or row.get("row_num") or (i + 1)),
-                                "row_count": int(row.get("row_count") or 1),
-                                "sheet_number": sheet_idx,
-                                "sheet_name": sheet_name,
-                            },
+                            data=with_row_digest(
+                                {
+                                    "row_natural_language_text": row.get("natural_language_text", ""),
+                                    "row_number": int(row.get("row_num") or (i + 1)),
+                                    "row_end_number": int(row.get("row_end_num") or row.get("row_num") or (i + 1)),
+                                    "row_count": int(row.get("row_count") or 1),
+                                    "sheet_number": sheet_idx,
+                                    "sheet_name": sheet_name,
+                                },
+                                [row.get("row_digest")],
+                                0,
+                            ),
                             parent_index=table_group_index,
                         )
                     )

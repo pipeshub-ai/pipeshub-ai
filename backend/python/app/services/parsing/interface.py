@@ -88,6 +88,18 @@ class IParser(Protocol):
         ...  # pragma: no cover
 
 
+# ``details.reason`` of a ``PARSE_BACKPRESSURE`` answer whose cause is that Docling never received the file.
+DOCLING_UNAVAILABLE_REASON = "docling_unavailable"
+# A 424 PARSE_BACKPRESSURE answered before any work: the parser could not read the workspace's AI settings.
+AI_SETTINGS_UNAVAILABLE_REASON = "ai_settings_unavailable"
+
+# The response header (value ``1``) with which the parsing service marks a 503 as its own stopping.
+DRAIN_MARK_HEADER = "X-Parsing-Draining"
+
+# The parse request's part carrying the stored version's table rows (``table_row_memory.encode_stored_tables``) on an update.
+STORED_ROWS_PART = "stored_rows"
+
+
 class ParseErrorCode(str, Enum):
     UNSUPPORTED_FORMAT = "UNSUPPORTED_FORMAT"
     PARSE_FAILED = "PARSE_FAILED"
@@ -106,6 +118,12 @@ class ParseErrorCode(str, Enum):
     # The record's delete marker changed while the service was parsing it (a stop, not a fact about the file): answered
     # with a 410. The caller confirms with the graph before it drains, and never retries it as a transient error.
     RECORD_GONE = "RECORD_GONE"
+    # The service is stopping and could not finish this parse before it stops: answered with a 503 marked
+    # ``X-Parsing-Draining: 1``. Not a fact about the file; the caller sends it again.
+    PARSE_DRAINING = "PARSE_DRAINING"
+    # The parsing pod has too little memory for this kind of file, whatever else it is doing: answered with a 422 that
+    # carries ``details.user_reason``. A fact about the pod's sizing, not the file; the record fails once and is not re-sent.
+    POD_MEMORY_TOO_SMALL = "POD_MEMORY_TOO_SMALL"
 
 
 class ParseError(Exception):

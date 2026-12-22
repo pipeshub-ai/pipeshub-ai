@@ -18,8 +18,10 @@ from app.connectors.sources.google.common.scopes import (
     GOOGLE_TOOLSET_SCOPES,
     SERVICES_WITH_PARSER_SCOPES,
 )
+from app.sources.client.google.send_safe_http import install_send_safe_http
 from app.sources.client.iclient import IClient
 from app.sources.client.utils.utils import merge_scopes
+from app.utils.encryption.encryption_service import SecretUnavailable
 
 # httplib2's default (unset) timeout blocks forever on a stalled socket, which
 # under the shared connector thread pool would pin a worker permanently since a
@@ -30,14 +32,6 @@ GOOGLE_HTTP_TIMEOUT_SECONDS = 300
 # Retries passed to googleapiclient's own execute() backoff so a timeout or
 # transient network error doesn't surface as an outright failure.
 GOOGLE_HTTP_NUM_RETRIES = 3
-
-
-def configure_google_http_timeout(client: object) -> object:
-    authorized_http = getattr(client, "_http", None)
-    http = getattr(authorized_http, "http", authorized_http)
-    if http is not None:
-        http.timeout = GOOGLE_HTTP_TIMEOUT_SECONDS
-    return client
 
 
 try:
@@ -72,7 +66,7 @@ class GoogleClient(IClient):
 
     def __init__(self, client: object) -> None:
         """Initialize with a Google Drive client object"""
-        self.client = configure_google_http_timeout(client)
+        self.client = install_send_safe_http(client, timeout=GOOGLE_HTTP_TIMEOUT_SECONDS)
 
     def get_client(self) -> object:
         """Return the Google Drive client object"""
@@ -364,6 +358,8 @@ class GoogleClient(IClient):
                                     client_secret = oauth_config_data.get("clientSecret") or oauth_config_data.get("client_secret")
                                     logger.info("Using shared OAuth config for token retrieval")
                                 break
+                except SecretUnavailable:
+                    raise
                 except Exception as e:
                     logger.warning(f"Failed to fetch shared OAuth config: {e}, using connector auth config")
 

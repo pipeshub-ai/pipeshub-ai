@@ -21,6 +21,7 @@ import {
   SERVICE_TOKEN_APP_CLIENT_ID_PREFIX,
 } from '../constants/constants';
 import { getUserRepository } from '../../../libs/repositories/user';
+import type { KnowledgeLimit } from '../types/oauth.types';
 import { audit } from '../../../libs/services/audit';
 import { userRefusal } from '../../user_management/utils/user-audit';
 
@@ -66,6 +67,12 @@ export interface CreateServiceTokenRequest {
   name: string;
   scopes: string[];
   expiryDays?: number;
+  /**
+   * Signed into the token and stored with it. The service-token routes never
+   * set it; an extension that does must also make the stored limit editable
+   * (setEditableKnowledgeLimitClients), or a later change would not apply.
+   */
+  knowledgeLimit?: KnowledgeLimit;
 }
 
 export interface ServiceTokenListItem {
@@ -76,6 +83,8 @@ export interface ServiceTokenListItem {
   createdAt: Date;
   expiresAt: Date;
   lastUsedAt?: Date;
+  /** Absent: everything the service account can see. */
+  knowledgeLimit?: KnowledgeLimit;
 }
 
 export interface ServiceTokenWithSecret
@@ -185,7 +194,7 @@ export class ServiceTokenService {
    * be used to mint a token that authenticates as a colleague by passing their
    * user id.
    */
-  private async findServiceAccount(
+  async findServiceAccount(
     orgId: string,
     serviceAccountId: string,
     options: { mustBeEnabled: boolean },
@@ -314,6 +323,7 @@ export class ServiceTokenService {
       {
         accessTokenLifetimeOverrideSeconds: lifetimeSeconds,
         name: request.name,
+        knowledgeLimit: request.knowledgeLimit,
       },
     );
 
@@ -359,6 +369,7 @@ export class ServiceTokenService {
       createdAt: new Date(),
       expiresAt: new Date(Date.now() + lifetimeSeconds * 1000),
       accessToken: `${SERVICE_TOKEN_PREFIX}${tokens.accessToken}`,
+      knowledgeLimit: request.knowledgeLimit,
     };
   }
 
@@ -393,6 +404,7 @@ export class ServiceTokenService {
       createdAt: t.createdAt,
       expiresAt: t.expiresAt,
       lastUsedAt: t.lastUsedAt,
+      knowledgeLimit: t.knowledgeLimit,
     }));
   }
 
@@ -452,10 +464,10 @@ export class ServiceTokenService {
     );
 
     this.logger.info('Revoked every token held by a service account', {
-      orgId,
-      serviceAccountId,
-      actingClientIds: actingClientIds.length,
-      delegatedTokensRevoked: delegated,
+      org_id: orgId,
+      service_account_id: serviceAccountId,
+      acting_client_count: actingClientIds.length,
+      delegated_tokens_revoked: delegated,
     });
   }
 
@@ -481,8 +493,8 @@ export class ServiceTokenService {
       );
     if (revoked > 0) {
       this.logger.info('Revoked a service account’s delegated tokens', {
-        orgId,
-        serviceAccountId,
+        org_id: orgId,
+        service_account_id: serviceAccountId,
         revoked,
       });
     }

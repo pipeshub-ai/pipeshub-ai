@@ -7,6 +7,7 @@ from unittest.mock import AsyncMock, MagicMock, patch
 import pytest
 from google.oauth2.credentials import Credentials
 
+from app.config.constants.arangodb import AppGroups, Connectors
 from app.connectors.sources.google.common.apps import (
     GmailIndividualApp,
     GmailTeamApp,
@@ -40,8 +41,7 @@ from app.connectors.sources.google.common.scopes import (
     GOOGLE_PARSER_SCOPES,
     GOOGLE_SERVICE_SCOPES,
 )
-from app.config.constants.arangodb import AppGroups, Connectors
-
+from tests.support.config_double import bridge_cas_class
 
 # ---------------------------------------------------------------------------
 # Apps
@@ -578,6 +578,14 @@ class _Settings:
         self.writes.append(copy.deepcopy(value))
         self.config = copy.deepcopy(value)
         return True
+
+    async def create_config_if_absent(self, path: str, value: object, **_: object) -> bool:
+        return True  # the refresh lock; one process here
+
+    async def delete_config(self, path: str) -> bool:
+        return True
+
+bridge_cas_class(_Settings)
 
 
 def _oauth_client(credentials: Credentials) -> tuple[MagicMock, MagicMock]:

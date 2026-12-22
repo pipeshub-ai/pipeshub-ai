@@ -2,6 +2,7 @@
 
 import base64
 import json
+import logging
 from unittest.mock import AsyncMock, MagicMock, patch
 
 import aiohttp
@@ -15,7 +16,8 @@ from app.modules.transformers.blob_storage import (
     StorageDocumentNotFoundError,
     StorageLookupUnavailableError,
 )
-
+from app.utils.storage_move import MoveTreeError, MoveTreeSourceMissing
+from tests.support.log_capture import assert_not_logged, failure_line
 
 # ---------------------------------------------------------------------------
 # Helpers
@@ -283,19 +285,36 @@ class TestGetAuthAndConfig:
             await bs._get_auth_and_config("org-1")
 
     @pytest.mark.asyncio
-    async def test_missing_storage_type_raises(self):
+    @pytest.mark.parametrize("storage", [{}, None], ids=["no-storage-type", "no-storage-settings"])
+    async def test_missing_storage_type_defaults_to_local(self, storage):
         config_service = AsyncMock()
         config_service.get_config = AsyncMock(
             side_effect=[
                 {"scopedJwtSecret": "secret"},
                 {"cm": {"endpoint": "http://localhost:3000"}},
-                {},  # STORAGE without storageType
+                storage,
             ]
         )
         bs = _make_blob_storage(config_service=config_service)
 
-        with pytest.raises(ValueError, match="Missing storage type"):
+        _, _, storage_type = await bs._get_auth_and_config("org-1")
+        assert storage_type == "local"
+
+    @pytest.mark.asyncio
+    async def test_unreadable_storage_settings_raise_instead_of_local(self):
+        config_service = AsyncMock()
+        config_service.get_config = AsyncMock(
+            side_effect=[
+                {"scopedJwtSecret": "secret"},
+                {"cm": {"endpoint": "http://localhost:3000"}},
+                ConnectionError("config store unreachable"),
+            ]
+        )
+        bs = _make_blob_storage(config_service=config_service)
+
+        with pytest.raises(ConnectionError):
             await bs._get_auth_and_config("org-1")
+        assert config_service.get_config.await_args_list[2].kwargs["raise_on_error"] is True
 
     @pytest.mark.asyncio
     async def test_missing_endpoint_uses_default(self):
@@ -572,7 +591,7 @@ class TestBlobStorageApplyDeep:
 
         result = await bs.apply(ctx)
 
-        record.model_dump.assert_called_once_with(mode='json', exclude_none=True)
+        record.model_dump.assert_called_once_with(mode='json', exclude_none=True, exclude={"edition_fields"})
         # save_record_to_storage should receive cleaned dict
         call_args = bs.save_record_to_storage.call_args
         assert call_args[0][0] == "org-1"
@@ -608,7 +627,8 @@ class TestSaveRecordToStorage:
     """Tests for BlobStorage.save_record_to_storage."""
 
     @pytest.mark.asyncio
-    async def test_local_storage_success(self):
+    @pytest.mark.parametrize("storage", [{"storageType": "local"}, {}], ids=["local", "no-storage-type"])
+    async def test_local_storage_success(self, storage):
         """Successful upload to local storage returns doc id and file size."""
         bs = _make_blob_storage()
 
@@ -617,7 +637,7 @@ class TestSaveRecordToStorage:
             side_effect=[
                 {"scopedJwtSecret": "test-secret"},
                 {"cm": {"endpoint": "http://localhost:3001"}},
-                {"storageType": "local"},
+                storage,
             ]
         )
 
@@ -648,20 +668,6 @@ class TestSaveRecordToStorage:
             return_value={"otherKey": "val"}
         )
         with pytest.raises(ValueError, match="Missing scoped JWT secret"):
-            await bs.save_record_to_storage("org-1", "rec-1", "vr-1", {})
-
-    @pytest.mark.asyncio
-    async def test_missing_storage_type_raises(self):
-        """Missing storage type should raise ValueError."""
-        bs = _make_blob_storage()
-        bs.config_service.get_config = AsyncMock(
-            side_effect=[
-                {"scopedJwtSecret": "secret"},
-                {"cm": {"endpoint": "http://localhost"}},
-                {},  # No storageType
-            ]
-        )
-        with pytest.raises(ValueError, match="Missing storage type"):
             await bs.save_record_to_storage("org-1", "rec-1", "vr-1", {})
 
 
@@ -1049,7 +1055,7 @@ class TestGetSignedUrl:
             await bs._get_signed_url(mock_session, "http://api/url", {}, {})
 
         logger.warning.assert_called_once_with(
-            "⚠️ Signed URL request indicates legacy non-versioned document"
+            "Signed URL request indicates legacy non-versioned document"
         )
 
 
@@ -2537,6 +2543,16 @@ class TestRelocateOnReindex:
         move.assert_not_awaited()
 
     @pytest.mark.asyncio
+    async def test_a_path_the_store_trimmed_is_not_moved(self) -> None:
+        # A name cut at 100 characters can end in a space; the document store keeps the path trimmed.
+        bs = self._bs(stored_at="org-1/PipesHub/records/conn/Team/report", computed="records/conn/Team/report ")
+        ctx = self._ctx()
+        with patch("app.modules.transformers.blob_storage.post_move_tree", new_callable=AsyncMock) as move:
+            await bs.apply(ctx)
+        move.assert_not_awaited()
+        assert ctx.settings["storage_path"] == "records/conn/Team/report"
+
+    @pytest.mark.asyncio
     async def test_a_failed_move_keeps_indexing_going(self) -> None:
         bs = self._bs()
         ctx = self._ctx()
@@ -2545,6 +2561,86 @@ class TestRelocateOnReindex:
             await bs.apply(ctx)
         assert ctx.settings["storage_path"] == "records/vr-1"
         bs._switch_mapping.assert_awaited_once()
+
+    # A title-shaped path: the relocation lines must carry ids, never these names.
+    TITLED = "records/conn/Platform Stability/[PP-682] A seat that went below zero"
+
+    LOGGER = "test.blob_storage.relocate"
+
+    def _logged_bs(self, caplog: pytest.LogCaptureFixture) -> BlobStorage:
+        bs = self._bs(computed=self.TITLED)
+        bs.logger = logging.getLogger(self.LOGGER)
+        caplog.set_level(logging.DEBUG, logger=self.LOGGER)
+        return bs
+
+    def _lines(self, caplog: pytest.LogCaptureFixture) -> list:
+        return [r for r in caplog.records if r.name == self.LOGGER]
+
+    def _relocate_lines(self, caplog: pytest.LogCaptureFixture) -> list:
+        return [r for r in self._lines(caplog) if r.getMessage().startswith("blob.relocate")]
+
+    def _warnings(self, caplog: pytest.LogCaptureFixture) -> list:
+        return [r for r in self._lines(caplog) if r.levelno >= logging.WARNING]
+
+    def _assert_no_names(self, caplog: pytest.LogCaptureFixture) -> None:
+        assert_not_logged(self._lines(caplog), "PP-682", "Platform Stability", "records/")
+
+    @pytest.mark.asyncio
+    async def test_nothing_at_the_source_with_the_copy_at_its_destination_is_a_success(
+        self, caplog: pytest.LogCaptureFixture,
+    ) -> None:
+        bs = self._logged_bs(caplog)
+        bs._get_current_document_path = AsyncMock(side_effect=[
+            "org-1/PipesHub/records/vr-1", f"org-1/PipesHub/{self.TITLED}",
+        ])
+        ctx = self._ctx()
+        with patch("app.modules.transformers.blob_storage.post_move_tree",
+                   new_callable=AsyncMock, side_effect=MoveTreeSourceMissing(404, "STORAGE_NOT_FOUND")):
+            await bs.apply(ctx)
+        assert ctx.settings["storage_path"] == self.TITLED
+        assert not self._warnings(caplog)
+        [line] = self._relocate_lines(caplog)
+        assert (line.levelno, line.outcome, line.reason) == (logging.DEBUG, "skipped", "nothing_at_source")
+        assert (line.virtual_record_id, line.record_id, line.document_id) == ("vr-1", "rec-1", "doc-1")
+        self._assert_no_names(caplog)
+
+    @pytest.mark.asyncio
+    async def test_nothing_at_the_source_and_none_at_the_destination_keeps_the_stored_path(
+        self, caplog: pytest.LogCaptureFixture,
+    ) -> None:
+        # The document was just written, so its content is readable by its stored URL; only its
+        # folder differs from the row. The record keeps the row's path and the write goes through.
+        bs = self._logged_bs(caplog)
+        ctx = self._ctx()
+        with patch("app.modules.transformers.blob_storage.post_move_tree",
+                   new_callable=AsyncMock, side_effect=MoveTreeSourceMissing(404, "STORAGE_NOT_FOUND")):
+            await bs.apply(ctx)
+        assert ctx.settings["storage_path"] == "records/vr-1"
+        bs._switch_mapping.assert_awaited_once()
+        assert not self._warnings(caplog)
+
+    @pytest.mark.asyncio
+    @pytest.mark.parametrize("outage", [
+        MoveTreeError(503, "SERVICE_UNAVAILABLE"),
+        aiohttp.ClientConnectionError("refused"),
+    ])
+    async def test_a_storage_outage_is_not_read_as_nothing_to_move(
+        self, outage: Exception, caplog: pytest.LogCaptureFixture,
+    ) -> None:
+        bs = self._logged_bs(caplog)
+        ctx = self._ctx()
+        with patch("app.modules.transformers.blob_storage.post_move_tree",
+                   new_callable=AsyncMock, side_effect=outage):
+            await bs.apply(ctx)
+        # Not moved: the record keeps the path its row has, and the row is not read again as if it moved.
+        assert ctx.settings["storage_path"] == "records/vr-1"
+        assert bs._get_current_document_path.await_count == 1
+        fields = failure_line(
+            self._lines(caplog), "blob.relocate.failed", "unavailable", logging.WARNING,
+            "PP-682", "Platform Stability", "records/",
+        )
+        assert (fields["virtual_record_id"], fields["record_id"], fields["document_id"]) == ("vr-1", "rec-1", "doc-1")
+        self._assert_no_names(caplog)
 
     @pytest.mark.asyncio
     async def test_never_moved_into_its_own_folder(self) -> None:

@@ -56,14 +56,36 @@ PARSE_POOL_ALLOWED = {
     "run_blocking",  # the optional cancel event, pinned by test_run_blocking_cancel_event_is_optional
     "import:from app.modules.parse_engine import pools as class_pools",  # PARSE_ADMISSION=classes: the pool routing and the lane permit
     "import:from app.modules.parse_engine import wiring",
+    # Idle workers given back on demand (the pod memory guard): a lock a lane holds while it runs a job or drops an idle
+    # worker, and ``retire_idle`` that only takes it without waiting. Pinned by test_parse_pool_retire_idle.py.
+    "_Lane.__init__", "_Lane.serve", "_Lane.retire_idle", "_ParsePool.retire_idle", "retire_idle_parse_workers",
     "_ParsePool.__init__", "_ParsePool._make_lane",  # one lane factory hook; the default factory builds the same _Lane (test_parse_pool_classes::test_default_lane_factory_is_the_legacy_lane)
     "set_resource_governor",  # refuses PARSE_LANES=on with PARSE_ADMISSION=classes; a no-op with the flag off
     "_Job.kind", "_Job.covered", "_covered",  # the optional kind and covered fields: None and False leave the legacy pool untouched
-    "_Lane._crashed",  # a worker ended by its job's CPU limit is a timeout (test_excel_worker_load_round6); any other death is still a crash (test_parse_pool::TestWorkerCrash)
+    # A worker wedged at its own RLIMIT_DATA is stopped (only the Excel load sets one), pinned by
+    # test_r47polish_fu2_excel_at_cap.test_a_load_wedged_in_c_at_the_cap_is_stopped_by_the_pool.
+    "_Lane._run", "_at_data_limit", "assign:_AT_DATA_LIMIT_MARGIN_KB", "assign:_AT_DATA_LIMIT_SECONDS",
+    "_Lane._crashed",  # a worker ended by its job's CPU limit is a timeout (test_excel_worker_load_round6); the first SIGKILL of a record's worker is retried (TestKilledWorkerIsRetriedOnce); any other death is still a crash (test_parse_pool::TestWorkerCrash)
+    "ParseWorkerError.__init__",  # the optional retrying flag, False unless a worker was SIGKILLed on its record's first death (test_parse_pool::TestKilledWorkerIsRetriedOnce)
+    "_Job.record_id", "_current_record_id",  # the record the job parses for, read where the job is made; None outside a record leaves a crash terminal as before
+    "import:from app.modules.parsers import parse_worker, worker_deaths",  # the memory of first deaths (test_worker_deaths)
+    "import:from app.modules.parsers import parse_worker",  # the recorded form of the line above
+    "import:from app.utils.user_errors import PARSE_WORKER_KILLED_RETRYING, PARSE_WORKER_OUT_OF_MEMORY, PARSE_WORKER_UNAVAILABLE, PROCESSING_TIMED_OUT",  # the retrying text
+    "import:from app.utils.user_errors import PARSE_WORKER_OUT_OF_MEMORY, PARSE_WORKER_UNAVAILABLE, PROCESSING_TIMED_OUT",  # the recorded form of the line above
+    # Pools of their own for chat decks, built only by a submit_dedicated call and shut with the rest; no other
+    # caller reaches them (test_parse_pool_dedicated, and test_off_pin_pool_branches for the shared pool).
+    "class DedicatedPool", "DedicatedPool:Expr", "DedicatedPool.name", "DedicatedPool.workers",
+    "_State.dedicated", "_dedicated_pool", "submit_dedicated",
+    # Which workers are running a job, for OCR admission: a set added to on send and emptied on reply or stop; the
+    # messages to the worker are the same (test_pipeline::test_a_worker_is_busy_from_its_job_to_its_reply).
+    "assign:_busy", "busy_worker_pids", "_Worker.send", "_Worker.receive", "_Worker.stop",
 }
 TABLE_DETECTOR_ALLOWED = {
     "_session",  # reads _threads()
     "_threads", "assign:_THREADS_EXPLICIT",  # new; _THREADS and its parsing are untouched
+    # The gate's picture-size rule and batched heron runs, unrelated to the lanes; pinned by test_table_detector.
+    "_gate_passes", "_gate", "assign:_GATE_PICTURE_MIN_AREA", "detect_layout_boxes", "detect_layout_boxes_batch",
+    "import:from app.utils.error_class import log_failure",  # the batch's failure lines, without the model's error text
 }
 
 

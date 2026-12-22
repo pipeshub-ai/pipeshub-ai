@@ -7,16 +7,24 @@ to the ambient org; the per-record access filter sits in the agent tools (``Reco
 from __future__ import annotations
 
 import json
+import logging
 import re
 from contextlib import contextmanager
-from typing import TYPE_CHECKING, Any
+from typing import TYPE_CHECKING, Any, ClassVar
 
-from app.config.constants.arangodb import CollectionNames
+from app.config.constants.arangodb import CollectionNames, ProgressStatus
 from app.core import org_context
-from app.core.org_context import current_or_system, current_org_id
+from app.core.org_context import current_or_system, current_org_id, org_optional
+from app.models.entities import repo_key
 from app.modules.indexing.record_diagnostics import WriteKind, sql_patch, with_run_patch
+from app.services.graph_db.common.chunk_budget import (
+    POSTGRES_BYTES_PER_KEY,
+    chunk_keys,
+    postgres_budget_bytes,
+)
 from app.services.graph_db.common.record_visibility import indexed_copy_fields
-from app.services.graph_db.interface.graph_db_provider import CodeFileInfo
+from app.services.graph_db.common.uncalled_scan import Candidate, find_uncalled
+from app.services.graph_db.interface.graph_db_provider import CodeFileInfo, ScopeCursor
 from app.services.graph_db.postgres.base import (
     _LINK_COLLS,
     _VALIDATOR,
@@ -29,10 +37,12 @@ from app.services.graph_db.postgres.base import (
     _field,
     _j,
 )
+from app.utils import error_class
+from app.utils.logging_fields import log_event
 from app.utils.time_conversion import get_epoch_timestamp_in_ms
 
 if TYPE_CHECKING:
-    from collections.abc import Awaitable, Callable, Iterator
+    from collections.abc import Awaitable, Callable, Iterator, Sequence
 
     from app.core.db import Tx
 
@@ -48,6 +58,24 @@ def _filters(filters: dict | None, in_filters: dict | None = None) -> list:
     Empty ones constrain nothing (a missing property equals null only through ``IS DISTINCT FROM``, as before)."""
     keys = list(filters or {})
     return [[_field(k) for k in keys], [_j((filters or {})[k]) for k in keys], _j({_field(k): list(v) for k, v in (in_filters or {}).items()})]
+
+
+def _records_by_group(collection: str, filters: dict[str, Any] | None, in_filters: dict[str, list[Any]] | None) -> tuple[str, list[str] | None, str | None] | None:
+    """The arguments of ``graph.records_count_by_group`` when ``count_nodes_by_filters`` asks exactly what it answers (the records of one group, optionally at some
+    statuses, optionally with the org the record carries), else None. Anything else (another key, a value that is not a string) stays on the generic statement."""
+    filters = filters or {}
+    group = filters.get("recordGroupId")
+    if collection != CollectionNames.RECORDS.value or not isinstance(group, str) or not 1 <= len(group) <= 200 or not set(filters) <= {"recordGroupId", "orgId"}:
+        return None
+    doc_org = filters.get("orgId")
+    if "orgId" in filters and not (isinstance(doc_org, str) and 1 <= len(doc_org) <= 200):
+        return None
+    if not set(in_filters or {}) <= {"indexingStatus"}:
+        return None
+    statuses = (in_filters or {}).get("indexingStatus")
+    if statuses is not None and not (isinstance(statuses, list) and len(statuses) <= 64 and all(isinstance(v, str) and 1 <= len(v) <= 200 for v in statuses)):
+        return None
+    return group, statuses, doc_org
 
 
 def _like(s: str) -> str:
@@ -170,13 +198,17 @@ _HOP_PAGE_WHOLE_KEY_SQL = """/* pipeshub:graph.get_neighbors_for_nodes_by_relati
 # With few statistics, or a cursor whose range the planner cannot size, a scan of the edges (or a bitmap of them) and a sort can look cheaper than the ordered index and a page: both are off for
 # the page, and so is a parallel scan (a page is a few rows). The plan is the generic one from the first run (planned once per connection, not on every call; it is as good as a plan for the values,
 # see the test of it). The sort left is the incremental one over the index's order (an expression of the document cannot be an index column under row-level security).
-# The statement returns the four settings as they were, and a page read in a caller's transaction puts them back (``_HOP_RESTORE``); in a unit of its own they end with it.
-_HOP_PROFILE = ("/* pipeshub:graph.hop_page_profile */ SELECT w.b, w.s, w.p, w.m, set_config('enable_bitmapscan', 'off', true), set_config('enable_seqscan', 'off', true), "
-                "set_config('max_parallel_workers_per_gather', '0', true), set_config('plan_cache_mode', 'force_generic_plan', true) "
+# A full sort is off too: PostgreSQL 18 can skip-scan the other direction's index for the anchor (its id is that index's last column), and a generic plan costs every leaf of the
+# partitioned table, so statistics that say ids repeat (the partitioned parent's, which autovacuum never refreshes) made that scan of every edge of the anchor and a sort of them win.
+# A sort that remains (of the branches' pages, a few pages of rows) still costs ``disable_cost`` on PostgreSQL 17, so JIT is off, or it would compile every page.
+# The statement returns the six settings as they were, and a page read in a caller's transaction puts them back (``_HOP_RESTORE``); in a unit of its own they end with it.
+_HOP_PROFILE = ("/* pipeshub:graph.hop_page_profile */ SELECT w.b, w.s, w.p, w.m, w.o, w.j, set_config('enable_bitmapscan', 'off', true), set_config('enable_seqscan', 'off', true), "
+                "set_config('max_parallel_workers_per_gather', '0', true), set_config('plan_cache_mode', 'force_generic_plan', true), set_config('enable_sort', 'off', true), "
+                "set_config('jit', 'off', true) "
                 "FROM (SELECT current_setting('enable_bitmapscan') AS b, current_setting('enable_seqscan') AS s, current_setting('max_parallel_workers_per_gather') AS p, "
-                "current_setting('plan_cache_mode') AS m OFFSET 0) w")
+                "current_setting('plan_cache_mode') AS m, current_setting('enable_sort') AS o, current_setting('jit') AS j OFFSET 0) w")
 _HOP_RESTORE = ("/* pipeshub:graph.hop_page_restore */ SELECT set_config('enable_bitmapscan', $1, true), set_config('enable_seqscan', $2, true), "
-                "set_config('max_parallel_workers_per_gather', $3, true), set_config('plan_cache_mode', $4, true)")
+                "set_config('max_parallel_workers_per_gather', $3, true), set_config('plan_cache_mode', $4, true), set_config('enable_sort', $5, true), set_config('jit', $6, true)")
 
 
 # A cursor of the paged read is "v2:" and the seven fields of the row's order (anchor, direction, neighbour collection, neighbour id, type, edge collection, edge key), each with "\\" written "\\\\" and the
@@ -246,7 +278,7 @@ async def _hop_page(tx: Tx, org: str, node_collection: str, node_keys: list[str]
         recs = await tx.fetch(_HOP_PAGE_SQL, *args)
     rows = [{**r, "page_key": _cursor(r)} for r in recs]
     if restore:      # the caller's transaction goes on with the settings it had
-        await tx.fetchval(_HOP_RESTORE, was["b"], was["s"], was["p"], was["m"])
+        await tx.fetchval(_HOP_RESTORE, was["b"], was["s"], was["p"], was["m"], was["o"], was["j"])
     return rows
 
 
@@ -283,6 +315,20 @@ async def _unheld_revisions(query: Callable[..., Awaitable[Any]], org: str, ids:
     return [(r["v"], r["rev"]) for r in rows]
 
 
+# The next page of an org's code files lacking ``connectorId``, past a key: the column's own collation for the compare and the order, so the primary key
+# (org_id, coll, id) serves both as an index scan (a test reads its plan).
+CODE_FILE_SCOPE_PAGE_SQL = """/* pipeshub:graph.code_file_scope_page */ SELECT id FROM graph.nodes
+    WHERE org_id = $1 AND coll = 'codeFiles' AND NOT (doc ? 'connectorId') AND id > $2 ORDER BY id LIMIT $3"""
+
+
+# The fill of one page: the code files of the page's ids, by the primary key, and their records by the same ids.
+CODE_FILE_SCOPE_FILL_SQL = """/* pipeshub:graph.backfill_code_file_scope_page */ WITH u AS (UPDATE graph.nodes c
+    SET doc = c.doc || jsonb_build_object('connectorId', r.doc->'connectorId', 'recordGroupId', r.doc->'recordGroupId')
+    FROM graph.nodes r WHERE c.org_id = $1 AND c.coll = 'codeFiles' AND c.id = ANY($2::text[]) AND r.org_id = $1 AND r.coll = 'records' AND r.id = c.id
+      AND NOT (c.doc ? 'connectorId') AND r.doc->>'connectorId' IS NOT NULL
+    RETURNING 1) SELECT count(*) FROM u"""
+
+
 class CodeGraphMixin(PgBase):
     async def _sweep_orgs(self) -> list[str | None]:
         """``[None]`` under an org context (the ambient org); under a system context (the indexing tick's sweeps) every organisation, through the
@@ -312,7 +358,10 @@ class CodeGraphMixin(PgBase):
             with org_context.for_org(org, job="graph.sweep"):
                 yield
         except Exception as e:
-            self.logger.exception("Sweep failed for org %s", org)
+            # A per-org line, not the handling one: _raise_failed raises the first failure after the loop, and its handler
+            # logs it once (log_failure here would mark it logged and demote that line).
+            log_event(self.logger, "graph.provider.step_failed", level=logging.WARNING, op="_sweep", step="org_sweep",
+                      target_org_id=org, outcome="failure", error_class=error_class.classify_error(e), error_type=type(e).__name__)
             errors.append((org, e))
 
     @staticmethod
@@ -337,10 +386,11 @@ class CodeGraphMixin(PgBase):
                     WHERE n.org_id = $1 AND n.coll = $2 AND n.doc->>$3 ~>=~ $4::text AND n.doc->>$3 ~<~ ($4::text || chr(1114111))
                     AND NOT EXISTS (SELECT 1 FROM unnest($6::text[], $7::text[]) f(k, v) WHERE n.doc->f.k IS DISTINCT FROM f.v::jsonb)
                 AND NOT EXISTS (SELECT 1 FROM jsonb_each($8::jsonb) f WHERE NOT EXISTS (SELECT 1 FROM jsonb_array_elements(f.value) x WHERE x = n.doc->f.key)) LIMIT $5""", org, collection, _field(field_name), prefix, limit, keys, vals, ins), transaction)
-        except Exception:
+        except Exception as e:
             if raise_on_error:
                 raise
-            self.logger.exception("get_nodes_by_field_prefix failed")
+            error_class.log_failure(self.logger, "graph.provider.failed", e, include_error_text=False,
+                                    op="get_nodes_by_field_prefix")
             return []
         docs = [_doc(r["doc"]) for r in rows]
         if return_fields is not None:      # only these fields; _key, _id and id all name the stored id, and _id gains its collection
@@ -359,16 +409,22 @@ class CodeGraphMixin(PgBase):
                 WHERE n.org_id = $1 AND n.coll = $2 AND lower(n.doc->>$3) LIKE ANY($4::text[])
                 AND NOT EXISTS (SELECT 1 FROM unnest($6::text[], $7::text[]) f(k, v) WHERE n.doc->f.k IS DISTINCT FROM f.v::jsonb)
                 AND NOT EXISTS (SELECT 1 FROM jsonb_each($8::jsonb) f WHERE NOT EXISTS (SELECT 1 FROM jsonb_array_elements(f.value) x WHERE x = n.doc->f.key)) LIMIT $5""", org, collection, _field(field_name), pats, limit, keys, vals, ins), transaction)
-        except Exception:
+        except Exception as e:
             if raise_on_error:
                 raise
-            self.logger.exception("search_nodes_by_field_terms failed")
+            error_class.log_failure(self.logger, "graph.provider.failed", e, include_error_text=False,
+                                    op="search_nodes_by_field_terms")
             return []
         return [_arango(_doc(r["doc"]), collection) for r in rows]
 
     async def count_nodes_by_filters(self, collection: str, filters: dict[str, Any] | None = None, in_filters: dict[str, list[Any]] | None = None,
                                      transaction: str | None = None) -> int:
         org = current_org_id()
+        if (group := _records_by_group(collection, filters, in_filters)) is not None:
+            # The one count a connector sync owes: by group and status, from the vetted function that reads the partial index (a plain statement under row-level
+            # security cannot use it). The same rows as the statement below counts.
+            return int(await self._q(lambda tx: tx.fetchval(
+                "/* pipeshub:graph.records_count_by_group */ SELECT graph.records_count_by_group($1, $2, $3)", *group), transaction) or 0)
         keys, vals, ins = _filters(filters, in_filters)
         return int(await self._q(lambda tx: tx.fetchval("""/* pipeshub:graph.count_nodes_by_filters */ SELECT count(*) FROM graph.nodes n
             WHERE n.org_id = $1 AND n.coll = $2
@@ -393,10 +449,11 @@ class CodeGraphMixin(PgBase):
                 WHERE n.org_id = $1 AND n.coll = $2 AND n.doc->$3 > to_jsonb($4::bigint)
                 AND NOT EXISTS (SELECT 1 FROM unnest($5::text[], $6::text[]) f(k, v) WHERE n.doc->f.k IS DISTINCT FROM f.v::jsonb)
                 AND NOT EXISTS (SELECT 1 FROM jsonb_each($7::jsonb) f WHERE NOT EXISTS (SELECT 1 FROM jsonb_array_elements(f.value) x WHERE x = n.doc->f.key))""", org, collection, _field(timestamp_field), since, keys, vals, ins), transaction)
-        except Exception:
+        except Exception as e:
             if raise_on_error:
                 raise
-            self.logger.exception("get_nodes_updated_since failed")
+            error_class.log_failure(self.logger, "graph.provider.failed", e, include_error_text=False,
+                                    op="get_nodes_updated_since")
             return []
         docs = [_arango(_doc(r["doc"]), collection) for r in rows]
         return [{f: d.get("_key" if f == "_key" else f) for f in return_fields} for d in docs] if return_fields else docs
@@ -432,9 +489,20 @@ class CodeGraphMixin(PgBase):
                                                   org, collection, sync_point_key, _j(data), _j(expected)), None, write=True)
         return bool(r)
 
+    async def create_sync_point_if_absent(self, sync_point_key: str, sync_point_data: dict, collection: str) -> bool:
+        org, now = current_org_id(), get_epoch_timestamp_in_ms()
+        data = {k: v for k, v in sync_point_data.items() if v is not None and k not in ("_key", "_id", "id")}
+        data.update(syncPointKey=sync_point_key, updatedAtTimestamp=now)
+        # The key is the row's primary key, so two first claims meet on one index entry: the later one waits for the earlier to commit, then does nothing.
+        n = await self._q(lambda tx: tx.fetchval("""/* pipeshub:graph.create_sync_point_if_absent */ WITH i AS (INSERT INTO graph.nodes (org_id, coll, id, doc)
+            SELECT $1, $2, $3, $4::jsonb || jsonb_build_object('id', $3::text, 'createdAtTimestamp', $5::bigint)
+            WHERE NOT EXISTS (SELECT 1 FROM graph.nodes WHERE org_id = $1 AND coll = $2 AND doc->>'syncPointKey' = $3)
+            ON CONFLICT (org_id, coll, id) DO NOTHING RETURNING 1) SELECT count(*) FROM i""", org, collection, sync_point_key, _j(data), now), None, write=True)
+        return bool(n)
+
     # ---- code links ----------------------------------------------------------------------------------------------
     async def batch_upsert_node_relations(
-        self, edges: list[dict], transaction: str | None = None, *, count_created: bool = False
+        self, edges: list[dict], transaction: str | None = None, *, count_created: bool = False, keep_newer: bool = False
     ) -> bool | int:
         if count_created:  # this store does not report which edges a write created; the store's before/after comparison covers it
             raise NotImplementedError("batch_upsert_node_relations(count_created=True) is not supported on the PostgreSQL graph store")
@@ -469,8 +537,9 @@ class CodeGraphMixin(PgBase):
             SELECT $1, $2, fcoll, fi, tcoll, ti, k, (SELECT coalesce(jsonb_object_agg(_nv.key, _nv.value), '{}'::jsonb) FROM jsonb_each(doc) AS _nv WHERE _nv.value <> 'null'::jsonb) FROM src
             ON CONFLICT (org_id, coll, from_coll, from_id, to_coll, to_id, ekey) DO UPDATE SET doc = (SELECT coalesce(jsonb_object_agg(_nv.key, _nv.value), '{}'::jsonb) FROM jsonb_each(graph.edges.doc || (
                 SELECT s.doc - 'createdAtTimestamp' FROM src s WHERE s.fcoll = graph.edges.from_coll AND s.fi = graph.edges.from_id
-                AND s.tcoll = graph.edges.to_coll AND s.ti = graph.edges.to_id AND s.k = graph.edges.ekey)) AS _nv WHERE _nv.value <> 'null'::jsonb)""",
-                                                  org, _LINKS, _j(rows), list(_LINK_ENDS)), transaction, write=True)
+                AND s.tcoll = graph.edges.to_coll AND s.ti = graph.edges.to_id AND s.k = graph.edges.ekey)) AS _nv WHERE _nv.value <> 'null'::jsonb)
+              WHERE NOT $5::bool OR coalesce((graph.edges.doc->>'buildGeneration')::numeric, 0) <= coalesce((excluded.doc->>'buildGeneration')::numeric, 0)""",
+                                                  org, _LINKS, _j(rows), list(_LINK_ENDS), keep_newer), transaction, write=True)
         return True
 
     async def get_neighbors_by_relationship_types(self, node_key: str, node_collection: str, relationship_types: list[str], direction: str,
@@ -489,8 +558,9 @@ class CodeGraphMixin(PgBase):
                 SELECT e.from_coll, e.from_id, coalesce(e.doc->>'relationshipType', nullif(e.ekey, '')), e.doc FROM graph.edges e
                   WHERE NOT $7::bool AND e.org_id = $1 AND e.coll = ANY($2::text[]) AND e.to_coll = $3 AND e.to_id = $4) l
                 WHERE l.rel = ANY($5::text[]) LIMIT $6""", org, _LINK_COLLS, node_collection, node_key, relationship_types, limit, out), transaction)
-        except Exception:
-            self.logger.exception("get_neighbors_by_relationship_types failed")
+        except Exception as e:
+            error_class.log_failure(self.logger, "graph.provider.failed", e, include_error_text=False,
+                                    op="get_neighbors_by_relationship_types")
             return []
         return [_neighbour(r, r["key"], r["coll"]) for r in rows]
 
@@ -518,10 +588,11 @@ class CodeGraphMixin(PgBase):
                         AND NOT ($9::bool AND e.from_coll = e.to_coll AND e.from_id = e.to_id)) e
                     WHERE coalesce(e.doc->>'relationshipType', nullif(e.ekey, '')) = ANY($5::text[]) LIMIT $6""",
                                                           org, _LINK_COLLS, node_collection, node_keys, relationship_types, limit, out, inn, both), transaction)
-        except Exception:
+        except Exception as e:
             if raise_on_error:
                 raise
-            self.logger.exception("get_neighbors_for_nodes_by_relationship_types failed")
+            error_class.log_failure(self.logger, "graph.provider.failed", e, include_error_text=False,
+                                    op="get_neighbors_for_nodes_by_relationship_types")
             return []
         return [{"anchorKey": r["anchor"], "direction": r["dir"], **_neighbour(r, r["key"], r["coll"]),
                  **({"cursor": r["page_key"]} if paged else {})} for r in rows]
@@ -539,10 +610,11 @@ class CodeGraphMixin(PgBase):
                 AND EXISTS (SELECT 1 FROM jsonb_array_elements_text(CASE WHEN jsonb_typeof(n.doc->'externalRefs') = 'array'
                     THEN n.doc->'externalRefs' END) r(v), unnest($6::text[]) p(v) WHERE starts_with(r.v, p.v))
                 ORDER BY n.id LIMIT $7""", org, _BLOCKS, org_id, connector_id, record_group_ids, prefixes, limit), transaction)
-        except Exception:
+        except Exception as e:
             if raise_on_error:
                 raise
-            self.logger.exception("find_blocks_by_external_ref_prefix failed")
+            error_class.log_failure(self.logger, "graph.provider.failed", e, include_error_text=False,
+                                    op="find_blocks_by_external_ref_prefix")
             return []
         return [_arango(_doc(r["doc"]), _BLOCKS) for r in rows]
 
@@ -564,15 +636,17 @@ class CodeGraphMixin(PgBase):
                 AND (t.c = '' OR e.to_coll = t.c) AND ($5::int = 0 OR ($5::int = 1 AND e.ekey = '') OR ($5::int = 2 AND (e.coll = 'recordLinks' OR e.ekey <> '')))
                 AND NOT EXISTS (SELECT 1 FROM unnest($6::text[], $7::text[]) f(k, v) WHERE e.doc->f.k IS DISTINCT FROM f.v::jsonb)
                 AND NOT EXISTS (SELECT 1 FROM jsonb_each($8::jsonb) f WHERE NOT EXISTS (SELECT 1 FROM jsonb_array_elements(f.value) x WHERE x = e.doc->f.key))""", org, pcolls, ends, ids, kind, keys, vals, ins, want_from), transaction)
-        except Exception:
+        except Exception as e:
             if raise_on_error:
                 raise
-            self.logger.exception("get_edges_by_target_keys failed")
+            error_class.log_failure(self.logger, "graph.provider.failed", e, include_error_text=False,
+                                    op="get_edges_by_target_keys")
             return []
         return [f"{r['coll']}/{r['key']}" for r in rows]
 
     async def delete_edges_by_source_keys(self, source_keys: list[str], edge_collection: str, filters: dict[str, Any] | None = None,
-                                          transaction: str | None = None, exclude: dict[str, Any] | None = None) -> int:
+                                          transaction: str | None = None, exclude: dict[str, Any] | None = None,
+                                          older_than: dict[str, int] | None = None) -> int:
         org = current_org_id()
         if not source_keys:
             return 0
@@ -580,6 +654,12 @@ class CodeGraphMixin(PgBase):
         keys, vals, ins = _filters(filters)
         ex_keys = [_field(k) for k in (exclude or {})]
         ex_vals = [_j(v) for v in (exclude or {}).values()]      # a missing property keeps the edge
+        if len(older_than or {}) > 1:
+            # One bound, written as a test of the row itself: a NOT EXISTS over the bounds is planned as an anti-join that a write which waited on a
+            # lock does not read again, so a lapsed owner's pass could remove an edge a newer owner committed while it waited.
+            raise ValueError("older_than takes one property")
+        old_keys = [_field(k) for k in (older_than or {})]
+        old_vals = [int(v) for v in (older_than or {}).values()]
         pcolls, kind = _edge_scope(edge_collection)
         return int(await self._q(lambda tx: tx.fetchval("""/* pipeshub:graph.delete_edges_by_source_keys */ WITH d AS (DELETE FROM graph.edges e
             USING unnest($3::text[], $4::text[]) s(c, i) WHERE e.org_id = $1 AND e.coll = ANY($2::text[]) AND e.from_id = s.i AND (s.c = '' OR e.from_coll = s.c)
@@ -587,7 +667,25 @@ class CodeGraphMixin(PgBase):
             AND NOT EXISTS (SELECT 1 FROM unnest($6::text[], $7::text[]) f(k, v) WHERE e.doc->f.k IS DISTINCT FROM f.v::jsonb)
                 AND NOT EXISTS (SELECT 1 FROM jsonb_each($8::jsonb) f WHERE NOT EXISTS (SELECT 1 FROM jsonb_array_elements(f.value) x WHERE x = e.doc->f.key))
             AND NOT (cardinality($9::text[]) > 0 AND EXISTS (SELECT 1 FROM unnest($9::text[], $10::text[]) x(k, v) WHERE e.doc->x.k = x.v::jsonb))
-            RETURNING 1) SELECT count(*) FROM d""", org, pcolls, ends, ids, kind, keys, vals, ins, ex_keys, ex_vals), transaction, write=True) or 0)
+            AND (cardinality($11::text[]) = 0 OR (e.doc->>($11::text[])[1])::bigint IS NULL OR (e.doc->>($11::text[])[1])::bigint < ($12::bigint[])[1])
+            RETURNING 1) SELECT count(*) FROM d""", org, pcolls, ends, ids, kind, keys, vals, ins, ex_keys, ex_vals, old_keys, old_vals), transaction, write=True) or 0)
+
+    async def max_edge_generation(self, edge_collection: str, filters: dict[str, Any], transaction: str | None = None) -> int:
+        org = current_org_id()
+        keys, vals, _ins = _filters(filters)
+        pcolls, kind = _edge_scope(edge_collection)
+        group = filters.get("recordGroupId")
+        if isinstance(group, str) and group:
+            # By the vetted read: row-level security keeps the group's equality (a jsonb field read, not leakproof) out of the index conditions
+            # of a statement it binds, so a plain statement could not seek ``edges_by_record_group``.
+            return int(await self._q(lambda tx: tx.fetchval(
+                """/* pipeshub:graph.edges_max_generation */ SELECT generation FROM graph.edges_max_generation($1::text[], $2, $3, $4::text[], $5::jsonb[])""",
+                pcolls, kind, group, keys, vals), transaction) or 0)   # text; none when no edge carries one
+        return int(await self._q(lambda tx: tx.fetchval("""/* pipeshub:graph.max_edge_generation */ SELECT coalesce(max((e.doc->>'buildGeneration')::numeric), 0)::bigint
+            FROM graph.edges e WHERE e.org_id = $1 AND e.coll = ANY($2::text[])
+            AND ($3::int = 0 OR ($3::int = 1 AND e.ekey = '') OR ($3::int = 2 AND (e.coll = 'recordLinks' OR e.ekey <> '')))
+            AND NOT EXISTS (SELECT 1 FROM unnest($4::text[], $5::text[]) f(k, v) WHERE e.doc->f.k IS DISTINCT FROM f.v::jsonb)""",
+                                                  org, pcolls, kind, keys, vals), transaction) or 0)
 
     async def delete_edges_touching_nodes(self, node_keys: list[str], node_collection: str, edge_collection: str, transaction: str | None = None) -> int:
         org = current_org_id()
@@ -622,8 +720,9 @@ class CodeGraphMixin(PgBase):
                 LEFT JOIN graph.nodes t ON t.org_id = $1 AND t.coll = l.oc AND t.id = l.oi
               WHERE coalesce(l.doc->>'relationshipType', nullif(l.ekey, '')) = ANY($6::text[])
               GROUP BY 1, 2, 3, 4 LIMIT $7""", org, _LINK_COLLS, org_id, file_path_prefix, connector_id, relationship_types, limit, out, inn, both), transaction)
-        except Exception:
-            self.logger.exception("get_edge_rollup_by_file_prefix failed")
+        except Exception as e:
+            error_class.log_failure(self.logger, "graph.provider.failed", e, include_error_text=False,
+                                    op="get_edge_rollup_by_file_prefix")
             return []
         return [dict(r) for r in rows]
 
@@ -637,10 +736,11 @@ class CodeGraphMixin(PgBase):
                 FROM graph.nodes r LEFT JOIN graph.nodes c ON c.org_id = r.org_id AND c.coll = 'codeFiles' AND c.id = r.id
                 WHERE r.org_id = $1 AND r.coll = 'records' AND r.doc->>'orgId' = $2 AND r.id = ANY($3::text[])""",
                                                   org, org_id, record_ids), transaction)
-        except Exception:
+        except Exception as e:
             if raise_on_error:
                 raise
-            self.logger.exception("get_file_paths_for_records failed")
+            error_class.log_failure(self.logger, "graph.provider.failed", e, include_error_text=False,
+                                    op="get_file_paths_for_records")
             return {}
         out: dict[str, CodeFileInfo] = {}
         for r in rows:
@@ -652,6 +752,20 @@ class CodeGraphMixin(PgBase):
                                              commit_sha=cf.get("commitSha") or None)
         return out
 
+    _uncounted_chunk: ClassVar[int | None] = None  # a test sets it to cut the list small
+
+    async def _uncounted_chunk_size(self) -> int:
+        """Keys of the unreadable-caller list one statement carries: the per-operation memory (``work_mem``) over the measured cost of a key."""
+        if self._uncounted_chunk is not None:
+            return self._uncounted_chunk
+        try:
+            work_mem = await self._q(lambda tx: tx.fetchval("SHOW work_mem"), None)
+        except Exception as e:
+            error_class.log_failure(self.logger, "graph.provider.step_failed", e, include_error_text=False,
+                                    op="_uncounted_chunk_size", step="work_mem")
+            work_mem = None
+        return chunk_keys(postgres_budget_bytes(work_mem), POSTGRES_BYTES_PER_KEY)
+
     async def find_uncalled_blocks(self, org_id: str, connector_id: str, record_ids: list[str], kinds: list[str], relations: list[str],
                                    limit: int, after_key: str | None = None, uncounted_caller_records: list[str] | None = None,
                                    transaction: str | None = None, *, raise_on_error: bool = False) -> tuple[list[dict[str, Any]], str | None]:
@@ -659,24 +773,50 @@ class CodeGraphMixin(PgBase):
         if not record_ids:
             return [], None
         try:
-            # The caller's record: a block's recordId, or the record itself for a link that starts at one.
-            rows = await self._q(lambda tx: tx.fetch("""/* pipeshub:graph.find_uncalled_blocks */ SELECT b.doc FROM graph.nodes b
-                WHERE b.org_id = $1 AND b.coll = 'blocks' AND b.doc->>'orgId' = $2 AND b.doc->>'connectorId' = $3
-                  AND b.doc->>'kind' = ANY($4::text[]) AND b.doc->>'recordId' = ANY($5::text[])
-                  AND ($6::text IS NULL OR b.id COLLATE "C" > $6::text)
-                  AND NOT EXISTS (SELECT 1 FROM graph.edges e
-                    WHERE e.org_id = $1 AND e.coll = ANY($7::text[]) AND e.to_coll = 'blocks' AND e.to_id = b.id
-                      AND coalesce(e.doc->>'relationshipType', nullif(e.ekey, '')) = ANY($8::text[])
-                      AND NOT coalesce(CASE WHEN e.from_coll = 'blocks' THEN (SELECT c.doc->>'recordId' FROM graph.nodes c
-                            WHERE c.org_id = $1 AND c.coll = 'blocks' AND c.id = e.from_id) ELSE e.from_id END, '') = ANY($9::text[]))
-                ORDER BY b.id COLLATE "C" LIMIT $10""", org, org_id, connector_id, kinds, record_ids, after_key, _LINK_COLLS, relations,
-                                                      uncounted_caller_records or [], limit), transaction)
-        except Exception:
+            if not uncounted_caller_records:
+                rows = await self._q(lambda tx: tx.fetch("""/* pipeshub:graph.find_uncalled_blocks */ SELECT b.doc FROM graph.nodes b
+                    WHERE b.org_id = $1 AND b.coll = 'blocks' AND b.doc->>'orgId' = $2 AND b.doc->>'connectorId' = $3
+                      AND b.doc->>'kind' = ANY($4::text[]) AND b.doc->>'recordId' = ANY($5::text[])
+                      AND ($6::text IS NULL OR b.id COLLATE "C" > $6::text)
+                      AND NOT EXISTS (SELECT 1 FROM graph.edges e
+                        WHERE e.org_id = $1 AND e.coll = ANY($7::text[]) AND e.to_coll = 'blocks' AND e.to_id = b.id
+                          AND coalesce(e.doc->>'relationshipType', nullif(e.ekey, '')) = ANY($8::text[]))
+                    ORDER BY b.id COLLATE "C" LIMIT $9""", org, org_id, connector_id, kinds, record_ids, after_key, _LINK_COLLS, relations, limit), transaction)
+                page = [_arango(_doc(r["doc"]), _BLOCKS) for r in rows]
+                return page, (page[-1]["_key"] if len(page) == limit else None)
+
+            # The list of callers that do not count is as large as the connector: counted chunk by chunk (common/uncalled_scan.py).
+            async def read_candidates(cursor: str | None, n: int) -> list[Candidate]:
+                rows = await self._q(lambda tx: tx.fetch("""/* pipeshub:graph.find_uncalled_blocks */ SELECT b.id, b.doc,
+                    (SELECT count(*) FROM graph.edges e
+                      WHERE e.org_id = $1 AND e.coll = ANY($7::text[]) AND e.to_coll = 'blocks' AND e.to_id = b.id
+                        AND coalesce(e.doc->>'relationshipType', nullif(e.ekey, '')) = ANY($8::text[])) AS callers
+                    FROM graph.nodes b
+                    WHERE b.org_id = $1 AND b.coll = 'blocks' AND b.doc->>'orgId' = $2 AND b.doc->>'connectorId' = $3
+                      AND b.doc->>'kind' = ANY($4::text[]) AND b.doc->>'recordId' = ANY($5::text[])
+                      AND ($6::text IS NULL OR b.id COLLATE "C" > $6::text)
+                    ORDER BY b.id COLLATE "C" LIMIT $9""", org, org_id, connector_id, kinds, record_ids, cursor, _LINK_COLLS, relations, n), transaction)
+                return [Candidate(r["id"], _arango(_doc(r["doc"]), _BLOCKS), int(r["callers"])) for r in rows]
+
+            async def count_callers(keys: Sequence[str], chunk: Sequence[str]) -> dict[str, int]:
+                # The caller's record: a block's recordId, or the record itself for a link that starts at one.
+                rows = await self._q(lambda tx: tx.fetch("""/* pipeshub:graph.find_uncalled_blocks */ SELECT b.id,
+                    (SELECT count(*) FROM graph.edges e
+                      WHERE e.org_id = $1 AND e.coll = ANY($3::text[]) AND e.to_coll = 'blocks' AND e.to_id = b.id
+                        AND coalesce(e.doc->>'relationshipType', nullif(e.ekey, '')) = ANY($4::text[])
+                        AND coalesce(CASE WHEN e.from_coll = 'blocks' THEN (SELECT c.doc->>'recordId' FROM graph.nodes c
+                              WHERE c.org_id = $1 AND c.coll = 'blocks' AND c.id = e.from_id) ELSE e.from_id END, '') = ANY($5::text[])) AS n
+                    FROM graph.nodes b WHERE b.org_id = $1 AND b.coll = 'blocks' AND b.id = ANY($2::text[])""", org, list(keys), _LINK_COLLS, relations, list(chunk)), transaction)
+                return {r["id"]: int(r["n"]) for r in rows}
+
+            page = await find_uncalled(
+                read_candidates, count_callers, uncounted_caller_records, limit=limit, after=after_key, chunk=await self._uncounted_chunk_size(),
+            )
+        except Exception as e:
             if raise_on_error:
                 raise
-            self.logger.exception("find_uncalled_blocks failed")
+            error_class.log_failure(self.logger, "graph.provider.failed", e, include_error_text=False, op="find_uncalled_blocks")
             return [], None
-        page = [_arango(_doc(r["doc"]), _BLOCKS) for r in rows]
         return page, (page[-1]["_key"] if len(page) == limit else None)
 
     # ---- blocks --------------------------------------------------------------------------------------------------
@@ -709,8 +849,94 @@ class CodeGraphMixin(PgBase):
         self._raise_failed(errors)
         return done
 
+    async def _code_scope_orgs(self, org_id: str | None) -> list[str | None]:
+        """``org_id`` alone (under an org context it must be the bound org), else every org the sweep reaches."""
+        if org_id is None:
+            return await self._sweep_orgs()
+        if current_or_system().kind == "system":
+            return [org_id]
+        if current_org_id() != org_id:
+            raise ValueError("org_id is not the bound org")
+        return [None]
+
+    @org_optional
+    async def backfill_code_path_scope(self, limit: int = 5000, *, org_id: str | None = None, cursor: ScopeCursor | None = None) -> int:
+        current_or_system()
+        done = 0
+        errors: list[tuple[str, Exception]] = []
+        if cursor is not None and not cursor.exhausted:
+            done = await self._backfill_code_file_scope_page(limit, org_id, cursor)
+            if not cursor.exhausted:
+                return done          # the code files are all walked in the call that finds none left: the record groups follow in it
+        for sweep_org in await self._code_scope_orgs(org_id):     # ``limit`` bounds the whole pass, as backfill_block_name_folded's
+            if done >= limit:
+                break
+            with self._sweep(sweep_org, errors):
+                org = current_org_id()
+                done += 0 if cursor is not None else int(await self._q(lambda tx, org=org, n=limit - done: tx.fetchval("""/* pipeshub:graph.backfill_code_file_scope */ WITH u AS (UPDATE graph.nodes c
+                SET doc = c.doc || jsonb_build_object('connectorId', r.doc->'connectorId', 'recordGroupId', r.doc->'recordGroupId')
+                FROM graph.nodes r WHERE c.org_id = $1 AND c.coll = 'codeFiles' AND r.org_id = $1 AND r.coll = 'records' AND r.id = c.id AND NOT (c.doc ? 'connectorId')
+                  AND c.id IN (SELECT f.id FROM graph.nodes f JOIN graph.nodes x ON x.org_id = f.org_id AND x.coll = 'records' AND x.id = f.id
+                    WHERE f.org_id = $1 AND f.coll = 'codeFiles' AND NOT (f.doc ? 'connectorId') AND x.doc->>'connectorId' IS NOT NULL LIMIT $2)
+                RETURNING 1) SELECT count(*) FROM u""", org, n), None, write=True) or 0)
+                if done >= limit:
+                    break
+                groups = await self._q(lambda tx, org=org, n=limit - done: tx.fetch("""/* pipeshub:graph.backfill_group_repo_key_page */ SELECT id, doc->>'groupName' AS name
+                    FROM graph.nodes WHERE org_id = $1 AND coll = 'recordGroups' AND NOT (doc ? 'repoKey') AND doc->>'groupName' IS NOT NULL LIMIT $2""", org, n), None)
+                if groups:
+                    ids, names = [g["id"] for g in groups], [g["name"] for g in groups]
+                    # The name is read again in the update: a rename since the page keeps the key its writer gave it.
+                    done += int(await self._q(lambda tx, org=org, ids=ids, names=names: tx.fetchval("""/* pipeshub:graph.backfill_group_repo_key */ WITH u AS (UPDATE graph.nodes g
+                        SET doc = g.doc || jsonb_build_object('repoKey', k.key) FROM unnest($2::text[], $3::text[], $4::text[]) k(id, name, key)
+                        WHERE g.org_id = $1 AND g.coll = 'recordGroups' AND g.id = k.id AND g.doc->>'groupName' = k.name AND NOT (g.doc ? 'repoKey')
+                        RETURNING 1) SELECT count(*) FROM u""", org, ids, names, [repo_key(n) for n in names]), None, write=True) or 0)
+        self._raise_failed(errors)
+        return done
+
+    async def _backfill_code_file_scope_page(self, limit: int, org_id: str | None, cursor: ScopeCursor) -> int:
+        """The next ``limit`` code files lacking ``connectorId`` by (org, id), from ``cursor.org``/``cursor.after`` on, across orgs."""
+        errors: list[tuple[str, Exception]] = []
+        left, updated = limit, 0
+        for sweep_org in sorted(await self._code_scope_orgs(org_id), key=lambda o: o or ""):
+            if left <= 0:
+                break
+            with self._sweep(sweep_org, errors):
+                org = current_org_id()
+                if cursor.org is not None and org < cursor.org:
+                    continue
+                after = cursor.after if cursor.org == org else ""
+                ids = [r["id"] for r in await self._q(lambda tx, org=org, after=after, n=left: tx.fetch(CODE_FILE_SCOPE_PAGE_SQL, org, after, n), None)]
+                if not ids:
+                    continue
+                cursor.org, cursor.after = org, ids[-1]
+                left -= len(ids)
+                updated += int(await self._q(lambda tx, org=org, ids=ids: tx.fetchval(CODE_FILE_SCOPE_FILL_SQL, org, ids), None, write=True) or 0)
+        self._raise_failed(errors)
+        if left == limit:          # no org had a row past the cursor
+            cursor.exhausted = True
+        return updated
+
+    @org_optional
+    async def code_path_scope_pending(self, *, org_id: str | None = None) -> bool:
+        current_or_system()
+        errors: list[tuple[str, Exception]] = []
+        pending = False
+        for sweep_org in await self._code_scope_orgs(org_id):
+            with self._sweep(sweep_org, errors):
+                org = current_org_id()
+                pending = bool(await self._q(lambda tx, org=org: tx.fetchval("""/* pipeshub:graph.code_path_scope_pending */ SELECT
+                    EXISTS (SELECT 1 FROM graph.nodes f JOIN graph.nodes x ON x.org_id = f.org_id AND x.coll = 'records' AND x.id = f.id
+                        WHERE f.org_id = $1 AND f.coll = 'codeFiles' AND NOT (f.doc ? 'connectorId') AND x.doc->>'connectorId' IS NOT NULL)
+                    OR EXISTS (SELECT 1 FROM graph.nodes WHERE org_id = $1 AND coll = 'recordGroups' AND NOT (doc ? 'repoKey') AND doc->>'groupName' IS NOT NULL)""", org), None))
+            if pending:
+                break
+        self._raise_failed(errors)
+        return pending
+
     # ---- records: revision-guarded write -------------------------------------------------------------------------
-    async def compare_and_set_record_fields(self, record_ids: list[str], content_rev: str, fields: dict[str, Any]) -> list[str]:
+    async def compare_and_set_record_fields(
+        self, record_ids: list[str], content_rev: str, fields: dict[str, Any], *, if_searchable: dict[str, Any] | None = None
+    ) -> list[str]:
         org = current_org_id()
         keys = sorted({r for r in record_ids if r})
         if not keys:
@@ -718,13 +944,18 @@ class CodeGraphMixin(PgBase):
         if "indexingStatus" in fields:
             fields = {**indexed_copy_fields(fields["indexingStatus"]), **fields}
         _VALIDATOR.validate_node_update("records", fields)
+        if_searchable = if_searchable or {}
+        if if_searchable:
+            _VALIDATOR.validate_node_update("records", if_searchable)
         # The run rule reads the stored document in this statement; with no status in the fields the status is null and the patch is empty.
         run = sql_patch("n.doc", WriteKind.STATUS_VAR, now="$6::bigint", status="$5::text")
         # Locks are taken in id order, and the revision is read after the lock.
         rows = await self._q(lambda tx: tx.fetch(with_run_patch("""/* pipeshub:graph.compare_and_set_record_fields */ WITH l AS (SELECT id FROM graph.nodes
             WHERE org_id = $1 AND coll = 'records' AND id = ANY($2::text[]) AND doc->>'contentRev' = $3 ORDER BY id FOR UPDATE)
-            UPDATE graph.nodes n SET doc = (SELECT coalesce(jsonb_object_agg(_nv.key, _nv.value), '{}'::jsonb) FROM jsonb_each(n.doc || {RUN_PATCH} || $4::jsonb) AS _nv WHERE _nv.value <> 'null'::jsonb) FROM l WHERE n.org_id = $1 AND n.coll = 'records' AND n.id = l.id RETURNING n.id""", run),
-                                                  org, keys, content_rev, _j(fields), fields.get("indexingStatus"), get_epoch_timestamp_in_ms()), None, write=True)
+            UPDATE graph.nodes n SET doc = (SELECT coalesce(jsonb_object_agg(_nv.key, _nv.value), '{}'::jsonb) FROM jsonb_each(n.doc || {RUN_PATCH} || $4::jsonb
+                || CASE WHEN n.doc->>'indexingStatus' = $8 THEN $7::jsonb ELSE '{}'::jsonb END) AS _nv WHERE _nv.value <> 'null'::jsonb) FROM l WHERE n.org_id = $1 AND n.coll = 'records' AND n.id = l.id RETURNING n.id""", run),
+                                                  org, keys, content_rev, _j(fields), fields.get("indexingStatus"), get_epoch_timestamp_in_ms(),
+                                                  _j(if_searchable), ProgressStatus.COMPLETED.value), None, write=True)
         return [r["id"] for r in rows]
 
     # ---- stage states --------------------------------------------------------------------------------------------
@@ -760,6 +991,34 @@ class CodeGraphMixin(PgBase):
             SET doc = (SELECT coalesce(jsonb_object_agg(_nv.key, _nv.value), '{}'::jsonb) FROM jsonb_each(n.doc || $5::jsonb || jsonb_build_object('status', $4::text)) AS _nv WHERE _nv.value <> 'null'::jsonb)
             WHERE n.org_id = $1 AND n.coll = $2 AND n.id = $3 AND n.doc->>'status' = $6 AND ($7::bigint IS NULL OR (n.doc->>'attempt')::bigint = $7)
             RETURNING 1) SELECT count(*) FROM u""", org, _STAGES, key, new, _j(fields), expected, expected_attempt), None, write=True))
+
+    async def stage_state_followers_cas(self, key: str, *, expected_attempt: int, expected_after_key: str | None, after_key: str | None, clear_due: bool) -> bool:
+        """Follower progress on a stage state, in one statement fenced on the run's ``attempt`` and on the ``followersAfterKey`` the caller read
+        (absent reads as None); not on ``updatedAtMs``, which every page of a chain moves. A page moves ``updatedAtMs`` too, so the coordinator
+        sweep sees a live chain as recent. ``clear_due`` removes ``followersDue`` and ``followersAfterKey``."""
+        org = current_org_id()
+        patch = {} if clear_due or after_key is None else {"followersAfterKey": after_key}
+        _VALIDATOR.validate_node_update(_STAGES, patch)
+        return bool(await self._q(lambda tx: tx.fetchval("""/* pipeshub:graph.stage_state_followers_cas */ WITH u AS (UPDATE graph.nodes n
+            SET doc = CASE WHEN $6::boolean THEN n.doc - 'followersDue' - 'followersAfterKey'
+                           ELSE n.doc || $5::jsonb || jsonb_build_object('updatedAtMs', (extract(epoch FROM clock_timestamp()) * 1000)::bigint) END
+            WHERE n.org_id = $1 AND n.coll = $2 AND n.id = $3 AND (n.doc->>'attempt')::bigint = $4
+              AND n.doc->>'followersAfterKey' IS NOT DISTINCT FROM $7::text
+            RETURNING 1) SELECT count(*) FROM u""", org, _STAGES, key, expected_attempt, _j(patch), clear_due, expected_after_key), None, write=True))
+
+    async def stage_states_followers_due(self, updated_before_ms: int, limit: int) -> list[dict[str, Any]]:
+        current_or_system()
+        out: list[dict[str, Any]] = []
+        errors: list[tuple[str, Exception]] = []
+        for org_id in await self._sweep_orgs():
+            with self._sweep(org_id, errors):
+                org = current_org_id()
+                rows = await self._q(lambda tx, org=org: tx.fetch("""/* pipeshub:graph.stage_states_followers_due */ SELECT doc FROM graph.nodes
+                    WHERE org_id = $1 AND coll = 'stageStates' AND doc->>'followersDue' = 'true' AND (doc->>'updatedAtMs')::bigint < $2
+                    ORDER BY (doc->>'updatedAtMs')::bigint, id LIMIT $3""", org, updated_before_ms, limit), None)
+                out += [{**_doc(r["doc"]), "orgId": org} for r in rows]
+        self._raise_failed(errors)
+        return sorted(out, key=lambda d: d.get("updatedAtMs") or 0)[:limit]
 
     async def get_stage_states_with_records(self, org_id: str, connector_id: str, stage: str, status: str, *, limit: int, after_key: str | None = None,
                                             exclude_indexing_statuses: list[str] | None = None) -> list[tuple[str, list[str]]]:

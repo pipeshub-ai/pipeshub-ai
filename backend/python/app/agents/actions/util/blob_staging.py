@@ -29,7 +29,9 @@ from app.config.constants.service import (
     TokenScopes,
     config_node_constants,
 )
+from app.utils.http_client_events import aiohttp_tracing
 from app.utils.jwt import mint_service_token
+from app.utils.storage_download import is_signed_url_reply
 
 logger = logging.getLogger(__name__)
 
@@ -68,7 +70,7 @@ async def _session_or_default(
     if session is not None:
         yield session
         return
-    async with aiohttp.ClientSession() as new_session:
+    async with aiohttp.ClientSession(**aiohttp_tracing("record_content")) as new_session:
         yield new_session
 
 
@@ -153,8 +155,7 @@ async def fetch_blob_bytes(
                 raise BlobStagingError(
                     f"Storage download failed [{resp.status}]: {detail}"
                 )
-            content_type = (resp.headers.get("Content-Type") or "").lower()
-            if "application/json" in content_type:
+            if is_signed_url_reply(resp.headers):
                 payload = await resp.json()
                 signed_url = (
                     payload.get("signedUrl")
