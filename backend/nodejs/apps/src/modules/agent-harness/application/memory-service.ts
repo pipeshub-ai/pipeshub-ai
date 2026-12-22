@@ -834,18 +834,21 @@ export class MemoryService {
   ): Promise<MemoryEntry | 'replaced_changed' | null> {
     const accepted = { ...change, status: 'accepted' as const };
     const { orgId, memoryId, status } = entry;
+    // Held or released since it was read, it is decided from a card that showed another version (or none).
+    const held = heldOf(entry);
     if (replaces === null) {
       // A correction may have retired it while it waited (`currentVersionOf`); accepted then, it would only seem kept.
       return this.store.update(orgId, memoryId, accepted, {
         status,
         current: true,
+        held,
       });
     }
     const updated = await this.store.updateCorrection(
       orgId,
       memoryId,
       accepted,
-      status,
+      { status, held },
       { memoryId: replaces.memoryId, retire: true, status: replaces.status },
     );
     if (updated !== null) {
@@ -1443,7 +1446,14 @@ export class MemoryService {
       },
       target,
     );
-    if (updated === null) throw memoryNotReviewable();
+    if (updated === null) {
+      // Still current and waiting with the status read: held or released since, so the card decided from is stale.
+      const stored = await this.store.get(viewer.orgId, entry.memoryId);
+      if (stored?.status === entry.status && isCurrent(stored)) {
+        throw memoryChanged();
+      }
+      throw memoryNotReviewable();
+    }
     if (updated === 'replaced_changed') {
       // The review did not happen: no label, reviewer or audit line was written.
       await this.holdForChangedTarget(entry, now);

@@ -55,7 +55,8 @@ export const useMemoriesStore = create<MemoriesState>()(
         try {
           data = await MemoriesApi.listOwn(filter);
           if (load !== loads) return;
-          set({ own: { status: 'ready', data } });
+          // An earlier load's quotes may be of a version edited since; until this load reads them, none is shown.
+          set({ own: { status: 'ready', data }, quotes: {} });
         } catch (error) {
           if (load === loads) set({ own: failed(error) });
           return;

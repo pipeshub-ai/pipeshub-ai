@@ -383,6 +383,36 @@ describe('MyMemories', () => {
     expect(useMemoriesStore.getState().quotes).toEqual({ m8: 'Fiscal year starts in August' });
   });
 
+  it('a reload publishes its list without the words an earlier load quoted, while it reads them again', async () => {
+    own = [
+      memory({ memoryId: 'm8', status: 'accepted', content: 'Fiscal year starts in July' }),
+      memory({ memoryId: 'm9', status: 'proposed', content: 'Fiscal year starts in June', targetChanged: { currentMemoryId: 'm8' } }),
+    ];
+    await useMemoriesStore.getState().loadOwn('review');
+    expect(useMemoriesStore.getState().quotes).toEqual({ m8: 'Fiscal year starts in July' });
+    own = own.map((m) => (m.memoryId === 'm8' ? { ...m, content: 'Fiscal year starts in August' } : m));
+    const answer = get.getMockImplementation()!;
+    let release!: () => void;
+    const held = new Promise<void>((resolve) => {
+      release = resolve;
+    });
+    let reading = false;
+    get.mockImplementation(async (url: string, config?: unknown) => {
+      if (url.endsWith('/m8')) {
+        reading = true;
+        await held;
+      }
+      return answer(url, config as never);
+    });
+    const reload = useMemoriesStore.getState().loadOwn('review', true);
+    await waitFor(() => expect(reading).toBe(true));
+    expect(useMemoriesStore.getState().own.status).toBe('ready');
+    expect(useMemoriesStore.getState().quotes).toEqual({});
+    release();
+    await reload;
+    expect(useMemoriesStore.getState().quotes).toEqual({ m8: 'Fiscal year starts in August' });
+  });
+
   it('a reload a newer one supersedes settles only with it, so its caller reads the list the newer one leaves', async () => {
     own = [memory({ memoryId: 'm9', status: 'proposed', content: 'Fiscal year starts in June' })];
     const answer = get.getMockImplementation()!;

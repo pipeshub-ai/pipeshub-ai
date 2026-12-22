@@ -1,5 +1,6 @@
 import type { MemoryTombstone } from '../domain/memory-tombstones';
 import type {
+  CorrectionPrecondition,
   MemoryEntry,
   MemoryKind,
   MemoryOrigin,
@@ -85,13 +86,14 @@ export interface MemoryStore {
    * Applies `change` to a correction and moves the memory it replaces with it, both or neither. `retire`: the
    * replaced memory is superseded by the correction, only while it is still current and has `replaced.status`;
    * otherwise `replaced_changed`, nothing written. Not `retire`: it is current again if the correction had retired it.
-   * Null, before either, when the correction is gone or no longer has the status `expected`, nothing written.
+   * Null, before either, when the correction is gone, was replaced, or no longer has the status (and, when given, the
+   * review state) `expected`, nothing written.
    */
   updateCorrection(
     orgId: string,
     memoryId: string,
     change: MemoryChange,
-    expected: MemoryStatus,
+    expected: MemoryStatus | CorrectionPrecondition,
     replaced: ReplacedMemory,
   ): Promise<MemoryEntry | 'replaced_changed' | null>;
   /**

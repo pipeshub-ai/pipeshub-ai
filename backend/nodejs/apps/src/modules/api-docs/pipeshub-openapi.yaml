@@ -2818,7 +2818,7 @@ components:
       required: [decision]
       properties:
         decision: { type: string, enum: [accepted, rejected] }
-        expectedCurrentMemoryId: { type: string, nullable: true, maxLength: 128, description: "Required on a correction that waits with `targetChanged`, and only there: the `targetChanged.currentMemoryId` its card showed (null when it showed the memory as deleted). A missing or different value answers 409 `HTTP_AGENT_HARNESS_MEMORY_CHANGED`, so a request never replaces a version its sender was not shown." }
+        expectedCurrentMemoryId: { type: string, nullable: true, minLength: 1, maxLength: 128, description: "Required to accept a correction that waits with `targetChanged`, and only there: the `targetChanged.currentMemoryId` its card showed (null when it showed the memory as deleted). Accepting with a missing or different value answers 409 `HTTP_AGENT_HARNESS_MEMORY_CHANGED`, so a request never replaces a version its sender was not shown. A rejection does not depend on it." }
 
     EngineApprovalLevel:
       type: string
@@ -98580,7 +98580,7 @@ paths:
               required: [content]
               properties:
                 content: { type: string, minLength: 1, maxLength: 500 }
-                expectedCurrentMemoryId: { type: string, nullable: true, maxLength: 128, description: "Required on a correction that waits with `targetChanged`, and only there: the `targetChanged.currentMemoryId` its card showed (null when it showed the memory as deleted). A missing or different value answers 409 `HTTP_AGENT_HARNESS_MEMORY_CHANGED`, so a request never replaces a version its sender was not shown." }
+                expectedCurrentMemoryId: { type: string, nullable: true, minLength: 1, maxLength: 128, description: "Required on a correction that waits with `targetChanged`, and only there: the `targetChanged.currentMemoryId` its card showed (null when it showed the memory as deleted). A missing or different value answers 409 `HTTP_AGENT_HARNESS_MEMORY_CHANGED`, so a request never replaces a version its sender was not shown." }
       responses:
         '200':
           description: The edited memory

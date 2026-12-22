@@ -1,6 +1,8 @@
 import { idOperator } from '../../id-filter-guard/mongo';
 import type { QueryFilter } from 'mongoose';
 import {
+  CorrectionPrecondition,
+  correctionPreconditionOf,
   definedOf,
   MemoryEntry,
   MemoryPrecondition,
@@ -25,6 +27,16 @@ const documentId = (orgId: string, memoryId: string): string =>
   `${orgId}:${memoryId}`;
 
 const DUPLICATE_KEY = 11000;
+
+/** The filter for a `held` precondition: absent, any review state. */
+const heldFilter = (
+  held: MemoryPrecondition['held'],
+): QueryFilter<MemoryDocument> =>
+  held === undefined
+    ? {}
+    : held === null
+      ? { settleReason: null }
+      : { settleReason: 'target_changed', currentHead: held.currentHead };
 
 const entryOf = (document: MemoryDocument): MemoryEntry => {
   const { _id: _ignored, ...entry } = document;
@@ -105,14 +117,7 @@ export class MongoMemoryStore implements MemoryStore, MemoryEraser {
         _id: documentId(orgId, memoryId),
         ...(status !== undefined ? { status } : {}),
         ...(current === true ? { supersededBy: null } : {}),
-        ...(held === undefined
-          ? {}
-          : held === null
-            ? { settleReason: null }
-            : {
-                settleReason: 'target_changed',
-                currentHead: held.currentHead,
-              }),
+        ...heldFilter(held),
       },
       { $set: definedOf(change) },
       { returnDocument: 'after' },
@@ -124,16 +129,18 @@ export class MongoMemoryStore implements MemoryStore, MemoryEraser {
     orgId: string,
     memoryId: string,
     change: MemoryChange,
-    expected: MemoryStatus,
+    expected: MemoryStatus | CorrectionPrecondition,
     replaced: ReplacedMemory,
   ): Promise<MemoryEntry | 'replaced_changed' | null> {
+    const { status, held } = correctionPreconditionOf(expected);
     return inMongoTransaction(async (session) => {
       const _id = documentId(orgId, replaced.memoryId);
       // A correction replaced since it was read is history: it neither retires nor gives back what it replaced.
       const correction = {
         _id: documentId(orgId, memoryId),
-        status: expected,
+        status,
         supersededBy: null,
+        ...heldFilter(held),
       };
       const old = await AgentMemoryModel.findOne(
         replaced.retire

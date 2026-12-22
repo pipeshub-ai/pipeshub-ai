@@ -216,6 +216,29 @@ export function describeMemoryStoreContract(
         expect(await store.get(waiting.orgId, waiting.memoryId)).to.deep.include({ status: 'proposed', supersededBy: fix.memoryId });
       });
 
+      it('writes nothing when the correction was held or released since it was read, retiring or giving back', async () => {
+        const { old, fix } = await pair();
+        await store.update(fix.orgId, fix.memoryId, { settleReason: 'target_changed', currentHead: 'mem_head', updatedAt: 63 });
+        const asRead = (held: { currentHead: string | null } | null) => ({ status: 'pending' as const, held });
+        const retire = (held: { currentHead: string | null } | null) =>
+          store.updateCorrection(fix.orgId, fix.memoryId, { status: 'accepted', updatedAt: 64 }, asRead(held), {
+            memoryId: old.memoryId,
+            retire: true,
+          });
+        expect(await retire(null)).to.equal(null);
+        expect(await retire({ currentHead: 'mem_other' })).to.equal(null);
+        expect((await store.get(old.orgId, old.memoryId))?.supersededBy ?? null).to.equal(null);
+        expect(await retire({ currentHead: 'mem_head' })).to.deep.include({ status: 'accepted' });
+        expect((await store.get(old.orgId, old.memoryId))?.supersededBy).to.equal(fix.memoryId);
+        const giveBack = (held: { currentHead: string | null } | null) =>
+          store.updateCorrection(fix.orgId, fix.memoryId, { status: 'proposed', updatedAt: 65 }, { status: 'accepted', held }, {
+            memoryId: old.memoryId,
+            retire: false,
+          });
+        expect(await giveBack(null)).to.equal(null);
+        expect((await store.get(old.orgId, old.memoryId))?.supersededBy).to.equal(fix.memoryId);
+      });
+
       it('writes nothing for a correction that was itself replaced: it neither retires nor gives back', async () => {
         const { old, fix } = await pair();
         expect(await accept(fix, old.memoryId)).to.deep.include({ status: 'accepted' });

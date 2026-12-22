@@ -112,6 +112,17 @@ export interface MemoryPrecondition {
   held?: { currentHead: string | null } | null;
 }
 
+/** What `MemoryStore.updateCorrection` requires of the correction: its status and, when given, its review state. */
+export type CorrectionPrecondition = Pick<MemoryPrecondition, 'held'> & {
+  status: MemoryStatus;
+};
+
+/** `updateCorrection`'s `expected` as one shape: a bare status is `{ status }`. */
+export const correctionPreconditionOf = (
+  expected: MemoryStatus | CorrectionPrecondition,
+): CorrectionPrecondition =>
+  typeof expected === 'string' ? { status: expected } : expected;
+
 /** The `held` precondition that `entry` meets now. */
 export const heldOf = (entry: MemoryEntry): MemoryPrecondition['held'] =>
   entry.settleReason === 'target_changed'

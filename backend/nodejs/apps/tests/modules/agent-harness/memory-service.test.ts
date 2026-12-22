@@ -1042,6 +1042,36 @@ describe('P7.3 memory service (SV)', () => {
         expect(logged.filter((l) => l.event === 'memory.superseded').map((l) => l.meta['found'])).to.deep.equal([true]);
         expect(await current()).to.deep.equal([july.memoryId]);
       });
+
+      it('an accept from a card read before the correction was held answers MEMORY_CHANGED and keeps the hold', async () => {
+        const july = await waiting();
+        const updateCorrection = store.updateCorrection.bind(store);
+        store.updateCorrection = async (...args) => {
+          store.updateCorrection = updateCorrection;
+          // Another tab's accept found the memory replaced and held the correction, then that version went away.
+          await store.update(ORG, july.memoryId, { settleReason: 'target_changed', currentHead: april.memoryId, updatedAt: 7 });
+          return updateCorrection(...args);
+        };
+        expect(await refusal(service.reviewOwn(viewerOf('alice'), july.memoryId, 'accepted'))).to.equal('MEMORY_CHANGED');
+        expect(await store.get(ORG, july.memoryId)).to.deep.include({
+          status: 'proposed',
+          settleReason: 'target_changed',
+          currentHead: april.memoryId,
+        });
+        expect(await current()).to.deep.equal([april.memoryId]);
+      });
+
+      it('an accept of a new memory from a card read before it was held answers MEMORY_CHANGED', async () => {
+        const fresh = await seed({ ownerId: 'alice', status: 'proposed', content: 'Starts in May.' });
+        const update = store.update.bind(store);
+        store.update = async (...args) => {
+          store.update = update;
+          await update(ORG, fresh.memoryId, { settleReason: 'target_changed', currentHead: null, updatedAt: 7 });
+          return update(...args);
+        };
+        expect(await refusal(service.reviewOwn(viewerOf('alice'), fresh.memoryId, 'accepted'))).to.equal('MEMORY_CHANGED');
+        expect((await store.get(ORG, fresh.memoryId))?.status).to.equal('proposed');
+      });
     });
 
     describe('the version a correction would replace went back to waiting for review', () => {

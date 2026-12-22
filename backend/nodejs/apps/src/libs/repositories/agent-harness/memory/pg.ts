@@ -1,8 +1,11 @@
 import {
+  CorrectionPrecondition,
+  correctionPreconditionOf,
   definedOf,
   MemoryEntry,
   MemoryPrecondition,
   MemoryStatus,
+  meetsHeld,
   preconditionOf,
 } from '../../../../modules/agent-harness/domain/memory';
 import type { MemoryTombstone } from '../../../../modules/agent-harness/domain/memory-tombstones';
@@ -28,6 +31,18 @@ import {
 const REASON = 'memories';
 
 const entryOf = (doc: unknown): MemoryEntry => decodeDoc<MemoryEntry>(doc);
+
+/** A `held` precondition over parameters `$n`..`$n+2` (`heldParams`): absent, any review state. */
+const heldSql = (n: number): string =>
+  `(NOT $${n}::boolean OR (CASE WHEN $${n + 1}::boolean
+    THEN doc->>'settleReason' = 'target_changed' AND doc->>'currentHead' IS NOT DISTINCT FROM $${n + 2}::text
+    ELSE doc->>'settleReason' IS NULL END))`;
+
+const heldParams = (held: MemoryPrecondition['held']): unknown[] => [
+  held !== undefined,
+  held !== undefined && held !== null,
+  held?.currentHead ?? null,
+];
 
 /**
  * `MemoryStore` over `harness.memories` (P7.3): a proposal's id is its idempotency key (`ON CONFLICT DO NOTHING`, then
@@ -140,9 +155,7 @@ export class PgMemoryStore implements MemoryStore, MemoryEraser {
           `/* pipeshub:harness.memories_update */ UPDATE harness.memories SET doc = doc || $3::jsonb
           WHERE org_id = $1 AND memory_id = $2 AND ($4::text IS NULL OR status = $4)
             AND (NOT $5::boolean OR superseded_by IS NULL)
-            AND (NOT $6::boolean OR (CASE WHEN $7::boolean
-              THEN doc->>'settleReason' = 'target_changed' AND doc->>'currentHead' IS NOT DISTINCT FROM $8::text
-              ELSE doc->>'settleReason' IS NULL END))
+            AND ${heldSql(6)}
           RETURNING doc`,
           [
             orgId,
@@ -150,9 +163,7 @@ export class PgMemoryStore implements MemoryStore, MemoryEraser {
             docParam(definedOf(change)),
             status ?? null,
             current === true,
-            held !== undefined,
-            held !== undefined && held !== null,
-            held?.currentHead ?? null,
+            ...heldParams(held),
           ],
         );
         return rows[0] === undefined ? null : entryOf(rows[0].doc);
@@ -164,9 +175,10 @@ export class PgMemoryStore implements MemoryStore, MemoryEraser {
     orgId: string,
     memoryId: string,
     change: MemoryChange,
-    expected: MemoryStatus,
+    expected: MemoryStatus | CorrectionPrecondition,
     replaced: ReplacedMemory,
   ): Promise<MemoryEntry | 'replaced_changed' | null> {
+    const { status, held } = correctionPreconditionOf(expected);
     return orgOrJobsUnit(
       undefined,
       orgId,
@@ -190,15 +202,23 @@ export class PgMemoryStore implements MemoryStore, MemoryEraser {
         if (replaced.retire && moves !== 1) {
           // Accepted already, this correction is itself what replaced it: that is the correction moving on.
           const correction = await this.one(k, orgId, memoryId);
-          return correction?.status === expected &&
-            (correction.supersededBy ?? null) === null
+          return correction?.status === status &&
+            (correction.supersededBy ?? null) === null &&
+            meetsHeld(correction, held)
             ? 'replaced_changed'
             : null;
         }
         const { rows } = await k.query<{ doc: unknown }>(
           `/* pipeshub:harness.memories_update_correction */ UPDATE harness.memories SET doc = doc || $3::jsonb
-            WHERE org_id = $1 AND memory_id = $2 AND status = $4 AND superseded_by IS NULL RETURNING doc`,
-          [orgId, memoryId, docParam(definedOf(change)), expected],
+            WHERE org_id = $1 AND memory_id = $2 AND status = $4 AND superseded_by IS NULL AND ${heldSql(5)}
+            RETURNING doc`,
+          [
+            orgId,
+            memoryId,
+            docParam(definedOf(change)),
+            status,
+            ...heldParams(held),
+          ],
         );
         if (rows[0] === undefined) return null;
         if (moves === 1) {
