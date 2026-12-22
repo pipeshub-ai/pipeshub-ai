@@ -21,9 +21,22 @@ const builtClass = (key: string, sharedClass: string): string =>
 
 describe('secret key classification (shared cases)', () => {
   const config = path.resolve(__dirname, '../../../../../config');
-  const cases: { key: string; class: string }[] = JSON.parse(
-    fs.readFileSync(path.join(config, 'secret_key_classification_cases.json'), 'utf8'),
-  ).cases;
+  // The shared cases and any case file this build adds in a subfolder (EXTRA_CASES in scripts/gen_secret_key_registry.py).
+  const caseFiles = [
+    path.join(config, 'secret_key_classification_cases.json'),
+    ...fs
+      .readdirSync(config, { withFileTypes: true })
+      .filter((d) => d.isDirectory())
+      .flatMap((d) =>
+        fs
+          .readdirSync(path.join(config, d.name))
+          .filter((f) => /^secret_key_classification_cases.*\.json$/.test(f))
+          .map((f) => path.join(config, d.name, f)),
+      ),
+  ];
+  const cases: { key: string; class: string }[] = caseFiles.flatMap(
+    (file) => JSON.parse(fs.readFileSync(file, 'utf8')).cases,
+  );
 
   it('gives every written key the shared class', () => {
     const wrong = cases.filter((c) => classify(c.key) !== builtClass(c.key, c.class));

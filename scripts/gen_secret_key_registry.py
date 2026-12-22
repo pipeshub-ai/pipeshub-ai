@@ -11,7 +11,8 @@ generated module (no runtime path to the file exists in every image the services
 It also writes the boot-key table of the lost-key runbook (between the ``boot-keys`` markers) and adds a row to
 backend/config/secret_key_classification_cases.json for every literal configuration key found in the code that has
 none (``--add-missing-cases``; the expected class comes from the reference rule below, which is independent of both
-languages' code, and the diff is reviewed like any other change).
+languages' code, and the diff is reviewed like any other change). A build may keep more cases in its own file in a
+subfolder of backend/config (``EXTRA_CASES``; there are none here): a key with a case there needs none in the shared file.
 
 Usage: gen_secret_key_registry.py [--check] [--add-missing-cases]
 """
@@ -27,6 +28,8 @@ from pathlib import Path
 ROOT = Path(__file__).resolve().parents[1]
 REGISTRY = ROOT / "backend/config/secret_key_registry.json"
 CASES = ROOT / "backend/config/secret_key_classification_cases.json"
+# More cases a build keeps for keys only its own code writes, read with the shared ones; none here.
+EXTRA_CASES = "*/secret_key_classification_cases*.json"
 FUZZ = ROOT / "backend/config/secret_key_classification_fuzz.json"
 FUZZ_SEEDS = (2331906, 1)
 FUZZ_PER_SEED = 1500
@@ -183,6 +186,14 @@ def fuzz_file(registry: dict) -> str:
     return json.dumps(doc, indent=0, ensure_ascii=True) + "\n"
 
 
+def all_cases() -> dict:
+    """The shared cases and every case file a build adds (``EXTRA_CASES``), in one list."""
+    rows = list(json.loads(CASES.read_text(encoding="utf-8"))["cases"])
+    for path in sorted(CASES.parent.glob(EXTRA_CASES)):
+        rows += json.loads(path.read_text(encoding="utf-8"))["cases"]
+    return {"cases": rows}
+
+
 def missing_cases(registry: dict, cases: dict) -> list[dict]:
     have = {row["key"] for row in cases["cases"]}
     return [
@@ -208,8 +219,7 @@ def main() -> int:
 
     stale = [path for path, content in wanted.items() if not path.exists() or path.read_text(encoding="utf-8") != content]
     if args.check:
-        cases = json.loads(CASES.read_text(encoding="utf-8"))
-        missing = missing_cases(registry, cases)
+        missing = missing_cases(registry, all_cases())
         for path in stale:
             print(f"out of date: {path.relative_to(ROOT)}")  # noqa: T201 - a command-line tool reports on stdout
         for row in missing:
@@ -223,7 +233,7 @@ def main() -> int:
         print(f"wrote {path.relative_to(ROOT)}")  # noqa: T201 - a command-line tool reports on stdout
     if args.add_missing_cases:
         cases = json.loads(CASES.read_text(encoding="utf-8"))
-        added = missing_cases(registry, cases)
+        added = missing_cases(registry, all_cases())
         if added:
             cases["cases"].extend(added)
             CASES.write_text(json.dumps(cases, indent=1) + "\n", encoding="utf-8")

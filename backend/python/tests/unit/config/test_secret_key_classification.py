@@ -22,7 +22,6 @@ from app.edition import extra_unencrypted_keys
 
 BACKEND = Path(__file__).resolve().parents[4]
 REPO = BACKEND.parent
-CASES = json.loads((BACKEND / "config" / "secret_key_classification_cases.json").read_text())["cases"]
 EXTRA_PLAIN = frozenset(extra_unencrypted_keys())
 
 
@@ -37,6 +36,10 @@ def _generator() -> ModuleType:
     module = importlib.util.module_from_spec(spec)
     spec.loader.exec_module(module)
     return module
+
+
+# The shared cases and any case file this build adds (the generator's ``EXTRA_CASES``).
+CASES = _generator().all_cases()["cases"]
 
 
 @pytest.mark.parametrize("case", CASES, ids=[c["key"] for c in CASES])
@@ -90,6 +93,20 @@ def test_the_key_scan_reads_code_literals_not_paths_quoted_in_docstrings() -> No
     assert generator.is_generated_module(generator.python_module('{"k": "/services/data/copy"}'))
     assert not generator.is_generated_module(source)
     assert "/services/mcp/v1/suiteapp/com.netsuite.mcpstandardtools" not in generator.literal_keys()
+
+
+def test_a_case_file_a_build_adds_in_a_config_subfolder_counts_as_a_case(tmp_path: Path) -> None:
+    """A build keeps the cases of keys only its own code writes in its own file; the generator reads them with the shared
+    cases, so such a key needs no row in the shared file. A file elsewhere is not read."""
+    generator = _generator()
+    shared = {"key": "/services/a", "class": "secret"}
+    added = {"key": "/services/b", "class": "secret"}
+    (tmp_path / "secret_key_classification_cases.json").write_text(json.dumps({"cases": [shared]}))
+    (tmp_path / "extra").mkdir()
+    (tmp_path / "extra" / "secret_key_classification_cases_extra.json").write_text(json.dumps({"cases": [added]}))
+    (tmp_path / "other_cases.json").write_text(json.dumps({"cases": [{"key": "/services/c", "class": "plain"}]}))
+    generator.CASES = tmp_path / "secret_key_classification_cases.json"
+    assert generator.all_cases() == {"cases": [shared, added]}
 
 
 def test_the_cases_agree_with_the_independent_reference_rule() -> None:
