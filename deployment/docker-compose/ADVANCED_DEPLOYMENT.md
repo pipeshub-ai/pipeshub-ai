@@ -22,6 +22,8 @@ For the standard interactive install, see the [Deployment Guide in the main READ
 - [Remote access and HTTPS](#remote-access-and-https)
 - [Secrets and configuration](#secrets-and-configuration)
 - [Store credentials](#store-credentials)
+- [Sign-in challenge and hidden email addresses](#sign-in-challenge-and-hidden-email-addresses)
+- [Data of a deleted organization](#data-of-a-deleted-organization)
 - [OAuth dynamic registration and device grant](#oauth-dynamic-registration-and-device-grant)
 - [Runtime tuning (workers and query-service flags)](#runtime-tuning-workers-and-query-service-flags)
 - [Code sandbox capacity](#code-sandbox-capacity)
@@ -698,6 +700,29 @@ TLS by itself.
 **An external store protected another way** (a private network with no login): the app refuses it by default and
 names what to set. If you accept that, set `STORE_AUTH_CHECK=warn`: the app then starts and logs each finding.
 For an external Kafka without SASL, also set `KAFKA_USERNAME=` (empty).
+
+### Sign-in challenge and hidden email addresses
+
+Both are off when blank. Set them in `.env`, then run `docker compose up -d`.
+
+| Variable | Effect |
+|---|---|
+| `HIDE_EMAIL` | `true` leaves the email address of other people out of every user list and profile the API returns. |
+| `TURNSTILE_SECRET_KEY` | The secret key of a Cloudflare Turnstile widget. Password sign-in, password change, password reset and sign-in-code requests then need a token of that widget in `cf-turnstile-response`. The PipesHub web app does not send one, so its password sign-in stops working. Set it only when people sign in through a page of your own. |
+
+### Data of a deleted organization
+
+Deleting an organization ends all access to it at once and cannot be undone. Its stored data (documents, search index,
+chats, files, accounts) stays until a background task, `orgPurge`, erases it. By default that task only logs what it
+would delete, so nothing is erased.
+
+To erase the data, set `JANITOR_ORG_PURGE_DRY_RUN=false` in `.env` and run `docker compose up -d`. The task runs every
+hour and erases every organization that was deleted longer ago than the waiting period, including ones deleted before you
+set this. What it erased cannot be restored.
+
+The waiting period is 30 days and also applies to other deleted items. To change it (1 to 3650 days), read the settings
+with `GET /api/v1/configurationManager/platform/settings`, change `softDeleteGraceDays` in `dataRetention`, and send the
+whole `dataRetention` back with `POST` to the same path: a value you leave out of it goes back to its default.
 
 ### Using an external secrets manager (optional, for stricter environments)
 
