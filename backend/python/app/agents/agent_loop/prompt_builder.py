@@ -1124,6 +1124,7 @@ class PipesHubPromptBuilder:
             self._time_context = build_llm_time_context(
                 current_time=self._context.current_time,
                 time_zone=self._context.timezone,
+                today=self._context.admitted_on,
             )
         tpl.set("time_context", self._time_context or None)
         # A Labs language is the one language directive; the locale line would contradict it.

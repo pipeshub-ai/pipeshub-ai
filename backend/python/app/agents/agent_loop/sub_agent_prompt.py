@@ -115,6 +115,7 @@ def build_sub_agent_prompt(
         time_block = build_llm_time_context(
             current_time=context.current_time,
             time_zone=context.timezone,
+            today=context.admitted_on,
         )
         if time_block:
             parts.append(time_block)

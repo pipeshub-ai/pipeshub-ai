@@ -113,6 +113,7 @@ from app.models.permission import Permission
 from app.sources.client.google.google import GOOGLE_HTTP_NUM_RETRIES, GoogleClient
 from app.sources.external.google.drive.drive import GoogleDriveDataSource
 from app.sources.external.google.gmail.gmail import GoogleGmailDataSource
+from app.utils.error_class import log_skipped_part
 from app.utils.filename_utils import temp_path_for
 from app.utils.pdf_stream_conversion import libreoffice_to_pdf
 from app.utils.streaming import create_stream_record_response
@@ -405,7 +406,7 @@ class GoogleGmailIndividualConnector(BaseConnector):
                 self.connector_id, external_record_id
             )
         except Exception as e:
-            self.logger.error(f"Error getting existing record {external_record_id}: {e}")
+            log_skipped_part(self.logger, e, f"Error getting existing record {external_record_id}: {e}")
             return None
 
     @staticmethod
@@ -614,9 +615,8 @@ class GoogleGmailIndividualConnector(BaseConnector):
             )
 
         except Exception as e:
-            self.logger.error(
-                f"Error processing Gmail message {message.get('id', 'unknown')}: {e}",
-                exc_info=True
+            log_skipped_part(
+                self.logger, e, f"Error processing Gmail message {message.get('id', 'unknown')}: {e}"
             )
             return None
 
@@ -654,7 +654,7 @@ class GoogleGmailIndividualConnector(BaseConnector):
                 await asyncio.sleep(0)
 
             except Exception as e:
-                self.logger.error(f"Error processing message in generator: {e}", exc_info=True)
+                log_skipped_part(self.logger, e, f"Error processing message in generator: {e}")
                 continue
 
     def _extract_attachment_infos(self, message: Dict) -> List[Dict]:
@@ -982,7 +982,7 @@ class GoogleGmailIndividualConnector(BaseConnector):
 
         except Exception as e:
             attachment_identifier = attachment_info.get('driveFileId') or attachment_info.get('attachmentId', 'unknown')
-            self.logger.error(f"Error processing Gmail attachment {attachment_identifier}: {e}")
+            log_skipped_part(self.logger, e, f"Error processing Gmail attachment {attachment_identifier}: {e}")
             return None
 
     async def _process_gmail_attachment_generator(
@@ -1026,7 +1026,7 @@ class GoogleGmailIndividualConnector(BaseConnector):
                 await asyncio.sleep(0)
 
             except Exception as e:
-                self.logger.error(f"Error processing attachment in generator: {e}", exc_info=True)
+                log_skipped_part(self.logger, e, f"Error processing attachment in generator: {e}")
                 continue
 
     async def _sync_user_mailbox(self, user_email: str) -> None:
@@ -1186,7 +1186,6 @@ class GoogleGmailIndividualConnector(BaseConnector):
                 self.logger.info("Using user OAuth credentials for Drive access")
             # A personal connection has no service account to fall back on.
             except GoogleAuthError as e:
-                self.logger.error(f"Failed to create Drive client: {e}")
                 raise HTTPException(
                     status_code=HttpStatusCode.CONFLICT.value,
                     detail="Couldn't connect to Google Drive to download this file. Reconnect the Gmail connector, then try again."
@@ -1429,7 +1428,6 @@ class GoogleGmailIndividualConnector(BaseConnector):
                 self.logger.info(f"Found parent message ID: {message_id} from parent_external_record_id")
 
         if not message_id:
-            self.logger.error(f"Parent message ID not found for attachment record {record.id}")
             raise HTTPException(
                 status_code=HttpStatusCode.NOT_FOUND.value,
                 detail="Parent message not found for attachment"
@@ -1593,7 +1591,7 @@ class GoogleGmailIndividualConnector(BaseConnector):
         try:
             email_address = user_profile.get("emailAddress")
             if not email_address:
-                self.logger.error("Email address not found in Gmail profile")
+                self.logger.debug("Email address not found in Gmail profile")
                 raise ValueError("Email address not found in Gmail profile")
 
             user = AppUser(
@@ -1605,14 +1603,14 @@ class GoogleGmailIndividualConnector(BaseConnector):
             )
             await self.data_entities_processor.on_new_app_users([user])
         except Exception as e:
-            self.logger.error(f"❌ Error creating app user: {e}", exc_info=True)
+            self.logger.debug(f"❌ Error creating app user: {e}", exc_info=True)
             raise
 
     async def _create_personal_record_group(self, user_email: str) -> None:
         """Create personal record groups (INBOX, SENT, OTHERS) for the user."""
         try:
             if not user_email:
-                self.logger.error("User email is required to create record groups")
+                self.logger.debug("User email is required to create record groups")
                 raise ValueError("User email is required to create record groups")
 
             self.logger.info(f"Creating record groups (INBOX, SENT, OTHERS) for user: {user_email}")
@@ -1651,10 +1649,9 @@ class GoogleGmailIndividualConnector(BaseConnector):
                     )
 
                 except Exception as e:
-                    self.logger.error(
-                        f"Error creating record group '{label_name}' "
-                        f"for user {user_email}: {e}",
-                        exc_info=True
+                    log_skipped_part(
+                        self.logger, e, f"Error creating record group '{label_name}' "
+                        f"for user {user_email}: {e}"
                     )
                     continue
 
@@ -1664,7 +1661,7 @@ class GoogleGmailIndividualConnector(BaseConnector):
             )
 
         except Exception as e:
-            self.logger.error(f"❌ Error creating personal record groups: {e}", exc_info=True)
+            self.logger.debug(f"❌ Error creating personal record groups: {e}", exc_info=True)
             raise
 
     async def _find_previous_message_in_thread(
@@ -1766,7 +1763,6 @@ class GoogleGmailIndividualConnector(BaseConnector):
             await self._sync_user_mailbox(user_email)
         except Exception as e:
             self._sync_health.record(user_email, e, "mailbox")
-            self.logger.error(f"❌ Error during sync: {e}", exc_info=True)
             await self._report_sync_problems()
             raise
         await self._report_sync_problems()
@@ -1840,7 +1836,7 @@ class GoogleGmailIndividualConnector(BaseConnector):
                     else:
                         non_updated_records.append(record)
                 except Exception as e:
-                    self.logger.error(f"Error checking record {record.id} at source: {e}")
+                    log_skipped_part(self.logger, e, f"Error checking record {record.id} at source: {e}")
                     continue
 
             # Update DB only for records that changed at source
@@ -1877,7 +1873,7 @@ class GoogleGmailIndividualConnector(BaseConnector):
                 user_profile = await self.gmail_data_source.users_get_profile(userId="me")
                 user_email = user_profile.get("emailAddress")
             except Exception as e:
-                self.logger.error(f"Error getting user profile: {e}")
+                log_skipped_part(self.logger, e, f"Error getting user profile: {e}")
                 return None
 
             if not user_email:
@@ -1900,7 +1896,7 @@ class GoogleGmailIndividualConnector(BaseConnector):
                 return None
 
         except Exception as e:
-            self.logger.error(f"Error checking Google Gmail record {record.id} at source: {e}")
+            log_skipped_part(self.logger, e, f"Error checking Google Gmail record {record.id} at source: {e}")
             return None
 
     async def _check_and_fetch_updated_mail_record(
@@ -1969,7 +1965,7 @@ class GoogleGmailIndividualConnector(BaseConnector):
             return None
 
         except Exception as e:
-            self.logger.error(f"Error checking Google Gmail mail record {record.id} at source: {e}")
+            log_skipped_part(self.logger, e, f"Error checking Google Gmail mail record {record.id} at source: {e}")
             return None
 
     async def _check_and_fetch_updated_file_record(
@@ -2176,7 +2172,7 @@ class GoogleGmailIndividualConnector(BaseConnector):
             return None
 
         except Exception as e:
-            self.logger.error(f"Error checking Google Gmail file record {record.id} at source: {e}")
+            log_skipped_part(self.logger, e, f"Error checking Google Gmail file record {record.id} at source: {e}")
             return None
 
     async def get_filter_options(
