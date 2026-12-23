@@ -4,6 +4,7 @@ import { admittedGates, answerGates } from '../domain/run-gates';
 import type { AnsweredRun } from '../domain/answered-run';
 import type { RunPlacement } from '../ports/run-placement';
 import type { SenderHistory, SenderHistoryCheck } from './sender-history';
+import { openedByAsker } from '../domain/sources-given';
 import { randomUUID } from 'node:crypto';
 import { performance } from 'perf_hooks';
 import type { AdmissionCodingEngine } from './coding-engine-service';
@@ -217,7 +218,11 @@ export type QuestionAnswered = (orgId: string, askingRunId: string) => void;
 /** What the check of a turn's earlier turns puts on its command. */
 type CheckedHistory = Pick<
   AdmitRunCommand,
-  'pinnedHistory' | 'historyWithheld' | 'withheldKey' | 'sourcesGiven'
+  | 'pinnedHistory'
+  | 'historyWithheld'
+  | 'withheldKey'
+  | 'sourcesGiven'
+  | 'historySources'
 >;
 
 /** What admission is built from; everything but the store and the rollout is optional. */
@@ -656,6 +661,8 @@ export class RunAdmissionService {
     const { withheld, given } = history;
     return {
       ...(!isCommand && { sourcesGiven: given }),
+      // A file the turn makes closes with these, a `/run`'s too.
+      historySources: openedByAsker(given),
       ...(withheld !== undefined && turn.pinnedHistory === undefined
         ? {
             pinnedHistory: withheld.turns,

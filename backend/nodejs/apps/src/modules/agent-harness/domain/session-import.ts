@@ -1,7 +1,8 @@
 import { createHash } from 'node:crypto';
 import { canonicalJsonBytes } from '../contracts/canonical-json';
+import type { AdmitRunCommand } from './admission';
 import type { JournalEventInput } from './journal';
-import { openedByAsker, type SourcesGiven } from './sources-given';
+import { inlineContentRef } from './run-content';
 import { joinLabels, MAX_LABEL_SOURCES, type TurnLabel } from './turn-labels';
 
 /**
@@ -220,15 +221,15 @@ const MAX_SOURCE_ID = 1024;
 
 /**
  * An unknown label with the records the answers before the run used: it stays unknown, and a file the run makes still
- * closes with those (`SessionSourceLedger.named_records` in the worker). What the asker may never have been able to
- * open is left out: the file is theirs without it. The first ids that fit, those used first.
+ * closes with those (`SessionSourceLedger.named_records` in the worker). `opened` is `AdmitRunCommand.historySources`:
+ * the first ids that fit are kept, those used first.
  */
 export function labelNaming(
   label: TurnLabel,
-  given: SourcesGiven | undefined,
+  opened: readonly string[] = [],
 ): TurnLabel {
-  if (label.complete || given === undefined) return label;
-  const ids = [...new Set(openedByAsker(given))]
+  if (label.complete || opened.length === 0) return label;
+  const ids = [...new Set(opened)]
     .filter((id) => id.length <= MAX_SOURCE_ID)
     .slice(0, MAX_LABEL_SOURCES);
   return {
@@ -253,4 +254,46 @@ export function historyLabelledEvent(
     visibility: 'owner',
     data: { transcriptDigest: transcript.hash, label },
   };
+}
+
+/** Of no imported turn: the digest names an empty transcript. */
+const NO_TURNS = inlineContentRef(canonicalJsonBytes([]));
+
+/**
+ * What a run journals of the chat's earlier turns before `run.admitted`: its import, with its label, and the records
+ * its person could open of the answers it is given. The label of an unknown import names those; else an event of their
+ * own does, only where the session's events don't say it: `actors` ran in it before, and one of them, not this person,
+ * may have brought those answers in; or the run is given turns of its own. With no import of its digest the worker
+ * reads that event for its names alone. It goes first: what follows a run's import is read as that import's label.
+ */
+export function historyEvents(
+  command: Pick<
+    AdmitRunCommand,
+    'actorId' | 'historySources' | 'pinnedHistory'
+  >,
+  actors: readonly string[],
+  imported?: { plan: ImportPlan; ref: ImportContentRef },
+): JournalEventInput[] {
+  const named = labelNaming(
+    { complete: false, sources: [] },
+    command.historySources,
+  );
+  const isSaid =
+    imported?.plan.label.complete === false ||
+    (command.pinnedHistory === undefined &&
+      actors.every((actor) => actor === command.actorId));
+  return [
+    ...(isSaid || named.sources.length === 0
+      ? []
+      : [historyLabelledEvent(NO_TURNS, named)]),
+    ...(imported === undefined
+      ? []
+      : [
+          sessionImportedEvent(imported.plan, imported.ref),
+          historyLabelledEvent(
+            imported.ref,
+            labelNaming(imported.plan.label, command.historySources),
+          ),
+        ]),
+  ];
 }

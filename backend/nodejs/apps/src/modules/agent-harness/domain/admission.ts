@@ -143,6 +143,11 @@ export interface AdmitRunCommand {
   /** What the earlier answers the run's model is given used (`SenderHistory.given`), kept on the answer it writes. */
   sourcesGiven?: SourcesGiven;
   /**
+   * The records of those the actor could open as the turn started (`openedByAsker`), also for a `/run`, whose answer
+   * keeps none: journaled where the worker can't tell them from the session (`historyEvents`), for the files it makes.
+   */
+  historySources?: string[];
+  /**
    * With `pinnedHistory`: the fields the host stores on the turn's question and answer rows, and what its own answer
    * fields are made from. The question's are written with it; the rest are kept with the run (`HarnessRun.turnRows`).
    */
@@ -616,7 +621,7 @@ export const pinnedTurnConflicts = (
 export const withoutWithheldHistory = (
   command: AdmitRunCommand,
 ): AdmitRunCommand => {
-  const { sourcesGiven: _given, ...own } = command;
+  const { sourcesGiven: _given, historySources: _sources, ...own } = command;
   if (own.historyWithheld !== true) return own;
   const {
     pinnedHistory: _history,

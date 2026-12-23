@@ -1093,6 +1093,17 @@ for (const bin of pgBins()) {
           expect(label?.data?.['label']).to.deep.equal({ complete: false, sources: [{ kind: 'indexed', recordId: 'rec-a' }] });
         });
 
+        it('a turn given turns of its own names the records its person could open of them', async () => {
+          const sessionId = await firstTurn();
+          const pinned = await send(sessionId, 'and the budget?', PINNED, rows, { recordIds: ['rec-a'], complete: true });
+          const labels = (await backend.journal.readStream(orgId, sessionId, 0, 100)).filter(
+            (event) => event.type === 'x.pipeshub.history.labelled',
+          );
+          expect(labels.map((event) => [event.runId, event.data?.['label']])).to.deep.equal([
+            [pinned.run.runId, { complete: false, sources: [{ kind: 'indexed', recordId: 'rec-a' }] }],
+          ]);
+        });
+
         it("a new conversation's first pinned turn carries exactly the pinned turns, and its question names its run without host fields", async () => {
           const first = await send(undefined, 'and the budget?', PINNED, { answer: rows.answer });
           expect(first.run.requires?.features).to.include(PINNED_HISTORY_FEATURE);
