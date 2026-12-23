@@ -322,9 +322,11 @@ class BusyMailbox:
         self.payload = payload
         self.in_flight = 0
         self.most = 0
+        self.reached = asyncio.Event()
 
     async def __call__(self, _request: httpx.Request) -> httpx.Response:
         self.in_flight += 1
+        self.reached.set()
         self.most = max(self.most, self.in_flight)
         try:
             if self.in_flight > 4:
@@ -2134,8 +2136,7 @@ class TestOutlookPersonal:
         personal_api.on("GET", f"/v1.0/users/{OID}/messages/m1", mailbox)
 
         first = [asyncio.create_task(personal.stream_record(self.db.records["m1"])) for _ in range(6)]
-        while not mailbox.in_flight:
-            await asyncio.sleep(0)
+        await asyncio.wait_for(mailbox.reached.wait(), 5)
         self.config_service.config["credentials"]["access_token"] = delegated_token(2)
         responses = await asyncio.gather(*first, *(personal.stream_record(self.db.records["m1"]) for _ in range(6)))
 
