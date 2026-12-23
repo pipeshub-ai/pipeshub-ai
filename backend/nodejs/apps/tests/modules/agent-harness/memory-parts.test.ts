@@ -3,6 +3,7 @@
  * over a conversation store kept in memory. The same rules on MongoDB and PostgreSQL are the shared contract
  * `tests/stores/contract/memory-parts.contract.ts`.
  */
+import sinon from 'sinon';
 import { expect } from 'chai';
 import type {
   HarnessSessionRow,
@@ -609,6 +610,62 @@ describe('memory parts (MEM-V2 V1.1 PR 3)', () => {
       for (let i = 0; i < 50 && (await registry.counts(ORG)).holders === 0; i += 1) await new Promise((x) => setTimeout(x, 5));
       await r.stop();
       expect(await registry.counts(ORG)).to.deep.equal({ parts: 2, holders: 2 });
+    });
+
+    describe('a stop during a pass, which comes before running answers are saved', () => {
+      /** A pass over `a` and `b` that is held at `a` until `release`. */
+      const held = async () => {
+        store.sessions.set('a', { messages: turn('a', 1000) });
+        store.sessions.set('b', { messages: turn('b', 2000) });
+        const at: string[] = [];
+        let release = (): void => undefined;
+        const gate = new Promise<void>((resolve) => (release = resolve));
+        const released: string[] = [];
+        const r = new PartReconciler({
+          ingestion: Object.assign(Object.create(ingestion) as PartIngestion, {
+            syncSession: async (org: string, s: string) => {
+              at.push(s);
+              await gate;
+              return ingestion.syncSession(org, s);
+            },
+          }),
+          registry,
+          conversations: store,
+          orgs: () => Promise.resolve([ORG]),
+          orgDeleted: () => Promise.resolve(false),
+          lease: { ...ALWAYS, release: (name: string) => Promise.resolve(void released.push(name)) },
+          holderId: 'h',
+          logger: silentHarnessLogger,
+        });
+        const pass = r.tick();
+        for (let i = 0; i < 50 && at.length === 0; i += 1) await new Promise((x) => setImmediate(x));
+        return { r, pass, at, release, released };
+      };
+
+      it('ends after the conversation it is at, and starts no other pass', async () => {
+        const { r, pass, at, release } = await held();
+        const stopped = r.stop();
+        r.reconcileSoon(ORG);
+        release();
+        await stopped;
+        await pass;
+        expect(at).to.deep.equal(['a']);
+        expect(await registry.counts(ORG)).to.deep.equal({ parts: 2, holders: 2 });
+        expect(await r.tick()).to.equal(null);
+      });
+
+      it('does not wait for a store that never answers, and still gives the lease up', async () => {
+        const { r, released } = await held();
+        const clock = sinon.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] });
+        try {
+          const stopped = r.stop();
+          await clock.tickAsync(2_000);
+          await stopped;
+        } finally {
+          clock.restore();
+        }
+        expect(released).to.deep.equal(['memory-part-reconciler']);
+      });
     });
 
     it('one conversation that cannot be processed is skipped and logged; the rest of its org is reconciled', async () => {

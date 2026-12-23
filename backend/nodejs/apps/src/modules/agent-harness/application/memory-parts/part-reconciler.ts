@@ -14,6 +14,8 @@ export const PART_RECONCILE_INTERVAL_MS = 60 * 60 * 1000;
 const LEASE_NAME = 'memory-part-reconciler';
 const LEASE_MS = 10 * 60 * 1000;
 const PAGE = 100;
+/** A stop comes before the running answers are saved, so it waits no longer than this for the conversation under way. */
+const STOP_WAIT_MS = 2_000;
 
 export interface PartReconcileReport {
   sessions: number;
@@ -36,6 +38,7 @@ export class PartReconciler {
   private timer: NodeJS.Timeout | null = null;
   private running: Promise<unknown> | null = null;
   private readonly asked = new Set<string>();
+  private stopping = false;
 
   constructor(
     private readonly deps: {
@@ -56,15 +59,24 @@ export class PartReconciler {
 
   start(intervalMs = PART_RECONCILE_INTERVAL_MS): void {
     if (this.timer) return;
+    this.stopping = false;
     this.timer = detachedInterval(() => void this.tick(), intervalMs);
     // Once now: a conversation restored while the process was down (the offline backup CLI) registers at this start.
     spawnDetached(() => void this.tick());
   }
 
+  /** The pass ends after the conversation it is at: what it leaves, the pass at the next start brings in line. */
   async stop(): Promise<void> {
+    this.stopping = true;
     if (this.timer) clearInterval(this.timer);
     this.timer = null;
-    await this.running?.catch(() => undefined);
+    let waited: NodeJS.Timeout | undefined;
+    await Promise.race([
+      this.running?.catch(() => undefined),
+      new Promise<void>((resolve) => {
+        waited = setTimeout(resolve, STOP_WAIT_MS);
+      }),
+    ]).finally(() => clearTimeout(waited));
     await this.deps.lease
       .release(LEASE_NAME, this.deps.holderId)
       .catch(() => undefined);
@@ -77,7 +89,7 @@ export class PartReconciler {
   }
 
   async tick(only?: readonly string[]): Promise<PartReconcileReport | null> {
-    if (this.running) return null;
+    if (this.running || this.stopping) return null;
     const pass = (async () => {
       if (
         !(await this.deps.lease.tryAcquire(
@@ -97,6 +109,7 @@ export class PartReconciler {
       };
       if (only === undefined) total.erasedOrgs = await this.sweepGoneOrgs(orgs);
       for (const orgId of orgs) {
+        if (this.stopping) return total;
         this.asked.delete(orgId);
         try {
           const r = await forEnumeratedOrg(
@@ -118,6 +131,7 @@ export class PartReconciler {
           );
         }
       }
+      if (this.stopping) return total;
       this.deps.logger.info(
         'memory_parts.reconciled',
         harnessLogMeta('memory_parts.reconciled', { ...total }),
@@ -145,6 +159,7 @@ export class PartReconciler {
     const live = new Set(active);
     let erased = 0;
     for (const orgId of await this.deps.registry.orgs()) {
+      if (this.stopping) break;
       if (live.has(orgId)) continue;
       try {
         const deleted = await forEnumeratedOrg(
@@ -211,14 +226,20 @@ export class PartReconciler {
         after,
         PAGE,
       );
-      for (const id of page) await sync(id);
+      for (const id of page) {
+        if (this.stopping) return report;
+        await sync(id);
+      }
       const last = page.at(-1);
       if (page.length < PAGE || last === undefined) break;
       after = last;
     }
     for (let after: string | null = null; ;) {
       const page = await this.deps.registry.sessionsAfter(orgId, after, PAGE);
-      for (const id of page) await sync(id);
+      for (const id of page) {
+        if (this.stopping) return report;
+        await sync(id);
+      }
       const last = page.at(-1);
       if (page.length < PAGE || last === undefined) break;
       after = last;
