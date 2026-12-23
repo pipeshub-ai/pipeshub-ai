@@ -25,7 +25,7 @@ import type { RecordRangeSource } from '@/lib/record-content/pdf-range-transport
 import { openPreviewRange } from '@/lib/record-content/open-preview-range';
 import { openRecordContent, PartyLeftError, SessionEndedError, type Pending, type RecordLease, type Variant, type Grant } from '@/lib/record-content';
 import {
-  canShowReindexMenu,
+  getReindexMenuOptions,
   getReindexNodeFromHubItem,
   isRecordReindexBlocked,
   requiresForceReindexConfirmation,
@@ -486,13 +486,15 @@ export function RecordViewShell({ recordId }: RecordViewShellProps) {
   };
 
   const reindexButtonLabel = getReindexButtonLabel(indexingStatus);
-  const showReindexButton = canShowReindexMenu(
-    getReindexNodeFromHubItem({
-      nodeType: 'record',
-      indexingStatus,
-      hasChildren: false,
-    }),
-  );
+  // Same rule as the file list's menu: no reindex for a file that cannot be indexed (an unsupported type or over the page limit).
+  const showReindexButton =
+    getReindexMenuOptions(
+      getReindexNodeFromHubItem({
+        nodeType: 'record',
+        indexingStatus,
+        hasChildren: false,
+      }),
+    ).length > 0;
 
   const isConnectorRecord = recordDetails?.record?.origin === 'CONNECTOR';
   const isAttachment = recordDetails?.record?.connectorName?.toUpperCase() === 'ATTACHMENTS';

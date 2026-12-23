@@ -22,6 +22,7 @@ from app.services.messaging.redis_streams.stream_read_planner import StreamReadP
 from app.services.distributed.interface import IRetryTracker
 from app.services.redis.config import ClientOptions, RedisConnectionConfig
 from app.services.redis.connection_provider_factory import get_redis_provider
+from app.utils.error_class import error_text
 
 if TYPE_CHECKING:
     from collections.abc import Callable
@@ -98,7 +99,7 @@ class RedisStreamsConsumer(IMessagingConsumer):
             await self._join()
             self.logger.info("Successfully initialized Redis Streams consumer")
         except Exception as e:
-            self.logger.error("Failed to create consumer: %s", e)
+            self.logger.error("Failed to create consumer: %s", error_text(e))
             raise
 
     async def _join(self) -> None:
@@ -139,7 +140,7 @@ class RedisStreamsConsumer(IMessagingConsumer):
                 self.redis = None
                 self.logger.info("Redis Streams consumer stopped")
         except Exception as e:
-            self.logger.error("Error during cleanup: %s", e)
+            self.logger.error("Error during cleanup: %s", error_text(e))
 
     async def start(
         self,
@@ -155,7 +156,7 @@ class RedisStreamsConsumer(IMessagingConsumer):
             self.consume_task = spawn_detached(self._consume_loop())
             self.logger.info("Started Redis Streams consumer task")
         except Exception as e:
-            self.logger.error("Failed to start Redis Streams consumer: %s", e)
+            self.logger.error("Failed to start Redis Streams consumer: %s", error_text(e))
             raise
 
     async def stop(
@@ -183,7 +184,7 @@ class RedisStreamsConsumer(IMessagingConsumer):
             await self.retry_manager.clear(message_id)
         except Exception as e:
             self.logger.error(
-                "Failed to clear retry tracking for %s: %s", message_id, e
+                "Failed to clear retry tracking for %s: %s", message_id, error_text(e)
             )
 
     async def _get_retry_count(self, message_id: str) -> int:
@@ -244,7 +245,7 @@ class RedisStreamsConsumer(IMessagingConsumer):
             self.logger.error(
                 "Error checking delivery count for %s: %s",
                 message_id,
-                e,
+                error_text(e),
             )
         return False
 
@@ -341,7 +342,7 @@ class RedisStreamsConsumer(IMessagingConsumer):
                     if next_id == b"0-0" or next_id == "0-0":
                         break
                 except Exception as e:
-                    self.logger.error("Error during XAUTOCLAIM on %s: %s", topic, e)
+                    self.logger.error("Error during XAUTOCLAIM on %s: %s", topic, error_text(e))
                     break
 
             # Phase 2: read messages already in THIS consumer's PEL
@@ -374,7 +375,7 @@ class RedisStreamsConsumer(IMessagingConsumer):
                     self.logger.error(
                         "Error draining own PEL on %s: %s",
                         topic,
-                        e,
+                        error_text(e),
                     )
                     break
 

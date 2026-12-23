@@ -106,6 +106,7 @@ import {
   COLLECTION_SHARED,
   notifyAccess,
 } from '../../notification/registry/access-events';
+import { minuteBucket } from '../../notification/registry/audiences';
 import { resolveTeamUserIds } from '../../projects/utils/team-membership';
 import { getCurrentOrgId } from '../../../libs/context/orgContext';
 
@@ -778,6 +779,7 @@ export const deleteKnowledgeBase =
       const told = {
         subjectId: kbId,
         name: typeof name === 'string' ? name : undefined,
+        bucket: minuteBucket(),
       };
       notifyAccess(
         COLLECTION_DELETED,
@@ -1994,12 +1996,13 @@ export const createKBPermission =
 
       const { addedUsers, addedTeams, updatedUsers, ...shown } =
         permissionResult as Record<string, unknown>;
+      const told = { subjectId: kbId, bucket: minuteBucket() };
       notifyAccess(
         COLLECTION_SHARED,
         getCurrentOrgId(),
         changedOr(addedUsers, userIds),
         req.user?.userId,
-        { subjectId: kbId },
+        told,
       );
       notifyAccess(
         COLLECTION_ACCESS_CHANGED,
@@ -2018,7 +2021,7 @@ export const createKBPermission =
           getCurrentOrgId(),
           members,
           req.user?.userId,
-          { subjectId: kbId },
+          told,
         );
       });
 
@@ -2153,6 +2156,7 @@ export const removeKBPermission =
       }
 
       const removeResult = response.data as any;
+      const told = { subjectId: kbId, bucket: minuteBucket() };
 
       notifyAccess(
         COLLECTION_ACCESS_REMOVED,
@@ -2162,7 +2166,7 @@ export const removeKBPermission =
           userIds,
         ),
         req.user?.userId,
-        { subjectId: kbId },
+        told,
       );
       void resolveTeamUserIds(
         req,
@@ -2177,7 +2181,7 @@ export const removeKBPermission =
           getCurrentOrgId(),
           members,
           req.user?.userId,
-          { subjectId: kbId },
+          told,
         );
       });
 

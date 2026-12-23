@@ -3150,6 +3150,7 @@ components:
             internalSearch: { type: boolean }
             webSearch: { type: boolean }
             deepSearch: { type: boolean }
+            actions: { type: boolean, description: "false leaves out the agent's toolsets and MCP servers (absent = on)" }
         modelKey: { type: string, maxLength: 256 }
         modelName: { type: string, maxLength: 256 }
         modelProvider: { type: string, maxLength: 128 }
@@ -3560,6 +3561,7 @@ components:
             internalSearch: { type: boolean }
             webSearch: { type: boolean }
             deepSearch: { type: boolean }
+            actions: { type: boolean, description: "false leaves out the agent's toolsets and MCP servers (absent = on)" }
         model:
           type: object
           additionalProperties: false
@@ -3686,6 +3688,7 @@ components:
             internalSearch: { type: boolean }
             webSearch: { type: boolean }
             deepSearch: { type: boolean }
+            actions: { type: boolean, description: "false leaves out the agent's toolsets and MCP servers (absent = on)" }
         modelKey: { type: string }
         modelName: { type: string }
         modelProvider: { type: string }
@@ -11163,6 +11166,8 @@ components:
               type: string
               nullable: true
             hideWeburl:
+              description: >-
+                True when the record's link in its source system must not be shown or opened (for example a storage console link or a local path). The response still carries webUrl; a client that honours this flag shows no external link for the record (where PipesHub can show the record itself, the client may offer that instead). Absent or false: the link may be shown.
               type: boolean
               nullable: true
             isInternal:
@@ -13660,6 +13665,16 @@ components:
           type: boolean
           default: false
           description: Whether the agent may use deeper, higher-latency retrieval for this turn.
+        actions:
+          type: boolean
+          default: true
+          description: |
+            Whether the agent may use its attached actions for this turn: its toolsets (including
+            API toolsets) and its MCP servers. `false` leaves out every one of those tools,
+            whatever `tools` lists. `true` only keeps what the agent has attached and the
+            organization allows; it never adds a tool. A harness run that works on a repository
+            (`repository`) keeps that repository's pull-request tool, which is not an attached action
+            and asks for approval on its own.
     Filters:
       type: object
       nullable: true
@@ -14321,6 +14336,8 @@ components:
             request. When omitted the agent may use any configured tool. Applicable
             only when `chatMode` is `agent`. Web search is not governed by this
             list; `agentCapabilities.webSearch` turns it on or off.
+            `agentCapabilities.actions` set to `false` leaves out every toolset
+            and MCP tool, whatever this list names.
           example: ["jira.create_issue", "confluence.search_content"]
         protocol:
           type: string
@@ -15080,7 +15097,8 @@ components:
             Regenerating a named agent's message (`AgentRegenerateRequest`),
             a list that leaves out `web_search` turns off the agent's web
             search for the turn, even when `agentCapabilities.webSearch` is
-            true.
+            true. `agentCapabilities.actions` set to `false` leaves out every
+            toolset and MCP tool, whatever this list names.
           example: ["jira.create_issue", "confluence.search_content"]
         protocol:
           type: string
@@ -18133,6 +18151,8 @@ components:
           type: boolean
           nullable: true
         hideWeburl:
+          description: >-
+            True when the record's link in its source system must not be shown or opened (for example a storage console link or a local path). The response still carries webUrl; a client that honours this flag shows no external link for the record (where PipesHub can show the record itself, the client may offer that instead). Absent or false: the link may be shown.
           type: boolean
           nullable: true
         updatedAt:
@@ -18511,6 +18531,8 @@ components:
           type: string
           nullable: true
         hideWeburl:
+          description: >-
+            True when the record's link in its source system must not be shown or opened (for example a storage console link or a local path). The response still carries webUrl; a client that honours this flag shows no external link for the record (where PipesHub can show the record itself, the client may offer that instead). Absent or false: the link may be shown.
           type: boolean
           nullable: true
         isInternal:
@@ -18945,6 +18967,8 @@ components:
           type: boolean
           nullable: true
         hideWeburl:
+          description: >-
+            True when the record's link in its source system must not be shown or opened (for example a storage console link or a local path). The response still carries webUrl; a client that honours this flag shows no external link for the record (where PipesHub can show the record itself, the client may offer that instead). Absent or false: the link may be shown.
           type: boolean
           nullable: true
         recordDeleted:

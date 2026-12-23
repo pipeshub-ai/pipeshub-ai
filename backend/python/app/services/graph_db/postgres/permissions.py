@@ -7,7 +7,7 @@ from app.config.constants.arangodb import CollectionNames, Connectors, RecordTyp
 from app.config.constants.neo4j import parse_node_id
 from app.core.org_context import OrgMismatch, current_or_system, current_org_id
 from app.exceptions.graph_db_exceptions import PermissionVerificationUnavailableError
-from app.models.entities import AppUserGroup, User, substitute_user_email
+from app.models.entities import AppUserGroup, User, shown_weburl, substitute_user_email
 from app.models.permission import ORG_SHARE_PERMISSION_TYPES, RETIRED_ROLES
 from app.models.source_dates import DATED_ONLY_TIME_RANGE_KEY, upload_times_undated
 from app.services.graph_db.common.record_visibility import RecordVisibility
@@ -681,11 +681,11 @@ class PermissionsMixin(PgBase):
             d, coll = _doc(row["doc"]), row["coll"]
             if coll == "records":
                 out = {"id": node_id, "name": d.get("recordName"), "nodeType": "folder" if d.get("mimeType") in folder_mime_types else "record", "subType": d.get("recordType"),
-                       "connector": d.get("connectorName"), "webUrl": d.get("webUrl"), "recordType": d.get("recordType"), "indexingStatus": d.get("indexingStatus")}
+                       "connector": d.get("connectorName"), "webUrl": shown_weburl(d), "recordType": d.get("recordType"), "indexingStatus": d.get("indexingStatus")}
             elif coll == "recordGroups":
                 out = {"id": node_id, "name": d.get("groupName"), "nodeType": "recordGroup",
                        "subType": "COLLECTION" if d.get("connectorName") == "KB" else d.get("groupType") or d.get("connectorName"),
-                       "connector": d.get("connectorName"), "webUrl": d.get("webUrl"), "recordType": None, "indexingStatus": None}
+                       "connector": d.get("connectorName"), "webUrl": shown_weburl(d), "recordType": None, "indexingStatus": None}
             else:
                 out = {"id": node_id, "name": d.get("name"), "nodeType": "app", "subType": d.get("type"), "connector": d.get("type"), "webUrl": d.get("webUrl"),
                        "recordType": None, "indexingStatus": None}
