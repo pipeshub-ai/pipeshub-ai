@@ -541,6 +541,14 @@ _CHAT_IS_A_PROMPT = (
     "it only changes what the model is told, and the gateway reaches it only under "
     "/api/v1/agents/:agentKey/conversations, not at the route it serves"
 )
+_PER_USER_NEEDS_NOTION = (
+    "it answers only for a team connector in per-user mode, which only Notion has, "
+    "and switching one on needs a Notion account"
+)
+_PER_USER_BY_ID_TEST = (
+    "backend/python/tests/unit/connectors/api/test_connector_names_under_access_limit.py"
+    "::test_by_id_those_the_limit_admits_and_an_admin_are_answered"
+)
 PYTHON_CONDITIONAL_ADMIN_UNIT_ONLY: dict[str, tuple[str, str, str]] = {
     # A limited source a member cannot open reaches the model by its id only,
     # with no connector config; an admin's turn names it.
@@ -572,6 +580,15 @@ PYTHON_CONDITIONAL_ADMIN_UNIT_ONLY: dict[str, tuple[str, str, str]] = {
         "backend/python/tests/unit/connectors/api/test_connector_names_under_access_limit.py"
         "::test_the_per_user_connector_list_follows_the_same_rule",
     ),
+    # The same connector asked for by id is not found for a member its limit refuses.
+    **{
+        f"connectors/api/user_access_router.py::{handler}": (
+            "a limited connector is not found for members it refuses", _PER_USER_NEEDS_NOTION, _PER_USER_BY_ID_TEST,
+        )
+        for handler in (
+            "get_my_connection", "connect_my_account", "start_my_sign_in", "disconnect_my_account", "set_my_reminders",
+        )
+    },
 }
 
 

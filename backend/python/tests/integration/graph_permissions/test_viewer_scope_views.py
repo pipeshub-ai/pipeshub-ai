@@ -28,6 +28,7 @@ pytestmark = pytest.mark.integration
 RGL_APP, RGL_GROUP = "sv-rgl-app", "sv-rgl-group"
 FA_APP, FG_APP = "sv-foreign-app", "sv-foreign-group-app"
 OTHER_ORG = "org-other"
+WIDE_APP, CREATOR_APP = "sv-app-level", "sv-app-level-creator-limit"
 
 
 def _extra() -> tuple[list, list]:
@@ -49,6 +50,9 @@ def _extra() -> tuple[list, list]:
         rg("sv-foreign-group", "Foreign readers", group_type="CONFLUENCE_SPACES", connector=CONFLUENCE, connectorId=FG_APP,
            permissionModel="RECORD_GROUP_LEVEL", orgId=OTHER_ORG),
     ]
+    # APP_LEVEL opens every record of an app, except where the app is limited to its creator.
+    for app_id, limit in ((WIDE_APP, {}), (CREATOR_APP, {"accessLimit": "CREATOR", "createdBy": "sv-creator"})):
+        nodes.append(app(app_id, app_id, connector=CONFLUENCE, app_group="Atlassian", permissionModel="APP_LEVEL", **limit))
     return nodes, edges
 
 
@@ -82,6 +86,13 @@ async def test_the_structure_views_read_nothing_of_another_organization(views_gr
     assert await view.scope_nodes(OTHER_ORG, APP) == ()
     facts = await view.app_facts(OTHER_ORG, APP)
     assert facts.connector_type == "" and not facts.opens and not facts.record_group_level
+
+
+async def test_an_app_level_model_opens_nothing_under_a_creator_limit(views_graph, provider) -> None:
+    """``opens`` is what lets a container stamp admit every viewer of the app."""
+    view = provider.permission_hierarchy_view()
+    assert (await view.app_facts(ORG, WIDE_APP)).opens
+    assert not (await view.app_facts(ORG, CREATOR_APP)).opens
 
 
 async def test_an_app_with_a_record_group_level_group_is_reported(views_graph, provider) -> None:

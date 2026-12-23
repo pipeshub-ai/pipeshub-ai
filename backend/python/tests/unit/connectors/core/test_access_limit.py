@@ -123,7 +123,7 @@ async def test_clearing_removes_the_limit_and_puts_the_types_model_back(order: l
     await _processor(provider).clear_access_limit(CONNECTOR, model)
 
     provider.update_node.assert_awaited_once_with(
-        CONNECTOR, APPS, {"accessLimit": None, "permissionModel": model.value}, transaction="t",
+        CONNECTOR, APPS, {"accessLimit": None, "accessLimitKept": None, "permissionModel": model.value}, transaction="t",
     )
     assert [step[0] for step in order] == ["write", "bump", "commit", "mark", "drop"]
     _refreshed_after(order, "commit")
