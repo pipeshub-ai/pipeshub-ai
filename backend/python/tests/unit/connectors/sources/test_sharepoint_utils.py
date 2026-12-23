@@ -22,7 +22,7 @@ from app.connectors.sources.microsoft.sharepoint_online.utils import (
     (None, None, "https://contoso.sharepoint.com", "contoso.sharepoint.com"),
     (None, None, None, ""),
 ])
-def test_site_display_name(display_name, name, web_url, expected):
+def test_site_display_name(display_name, name, web_url, expected) -> None:
     site = MagicMock(display_name=display_name, web_url=web_url)
     site.name = name
     assert site_display_name(site) == expected

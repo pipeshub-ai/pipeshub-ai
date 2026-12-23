@@ -2695,7 +2695,7 @@ class TestRunSync:
         c.notify.assert_not_awaited()
 
     @pytest.mark.asyncio
-    async def test_site_with_no_name_or_address_is_reported(self):
+    async def test_site_with_no_name_or_address_is_reported(self) -> None:
         c = _make_connector()
         c._reinitialize_credential_if_needed = AsyncMock()
         _mock_run_sync_state(c)
