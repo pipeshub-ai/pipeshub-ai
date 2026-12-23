@@ -383,7 +383,7 @@ describe('Team connectors page: reads it can reuse', () => {
 
     fireEvent.click(screen.getByRole('button', { name: /Refresh all/ }));
 
-    await waitFor(() => expect(api.getActiveConnectors).toHaveBeenCalledWith('team'));
+    await waitFor(() => expect(api.getActiveConnectors).toHaveBeenCalledWith('team', 1, 100, undefined));
   });
 
   it('shares one list request between the page and its demo check', async () => {
