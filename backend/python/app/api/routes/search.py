@@ -80,7 +80,7 @@ from app.services.model_identity.boundary import principal_from_request_user
 from app.services.model_identity.runtime import call_scope
 from app.services.model_identity.workload import Workload
 from app.utils.email_domain import domain_from_email
-from app.utils.error_class import classify_error, log_failure
+from app.utils.error_class import classify_error, error_text, log_failure
 from app.utils.opik import get_llm_invoke_config
 from app.utils.query_transform import setup_query_transformation
 from app.utils.request_context import current_request_id
@@ -780,7 +780,7 @@ async def search(
         _announce_search_end(request.state.user, "timeline" if timeline else "search", started, exc=e)
         if deadline is None or not guard.expired():
             # Not this route's deadline: a step's own timeout that got out.
-            logger.error("Search failed: %s", e, exc_info=True)
+            logger.error("Search failed: %s", error_text(e), exc_info=True)
             raise HTTPException(status_code=500, detail=action_failed("run this search")) from e
         timer.mark("retrieval")
         timer.emit(logger, "search", detail=format_spans(stages), timed_out=f"{deadline:g}s")
@@ -788,7 +788,7 @@ async def search(
         return JSONResponse(status_code=503, content=_timed_out_response(deadline))
     except Exception as e:
         _announce_search_end(request.state.user, "timeline" if timeline else "search", started, exc=e)
-        logger.error("Search failed: %s", e, exc_info=True)
+        logger.error("Search failed: %s", error_text(e), exc_info=True)
         raise HTTPException(status_code=500, detail=action_failed("run this search")) from e
     finally:
         if by_name_task is not None and not by_name_task.done():
@@ -1160,7 +1160,7 @@ async def retrieve(
         _announce_search_end(user, "retrieve", started, exc=e)
         if deadline is None or not guard.expired():
             # Not this route's deadline: a step's own timeout that got out.
-            logger.error("Retrieve failed: %s", e, exc_info=True)
+            logger.error("Retrieve failed: %s", error_text(e), exc_info=True)
             raise HTTPException(status_code=500, detail=action_failed("retrieve passages")) from e
         timer.mark("retrieval")
         timer.emit(logger, "retrieve", detail=format_spans(stages), timed_out=f"{deadline:g}s")
@@ -1168,5 +1168,5 @@ async def retrieve(
         return JSONResponse(status_code=503, content={"message": SEARCH_TIMED_OUT_MESSAGE})
     except Exception as e:
         _announce_search_end(user, "retrieve", started, exc=e)
-        logger.error("Retrieve failed: %s", e, exc_info=True)
+        logger.error("Retrieve failed: %s", error_text(e), exc_info=True)
         raise HTTPException(status_code=500, detail=action_failed("retrieve passages")) from e

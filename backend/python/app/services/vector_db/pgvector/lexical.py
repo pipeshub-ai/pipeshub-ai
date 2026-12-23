@@ -16,6 +16,7 @@ from typing import TYPE_CHECKING
 
 from app import platform_events
 from app.core.db import ConnectionLost, DbError, DbTimeout
+from app.services.vector_db.pgvector.tuning import POOL_WAIT_MS
 
 if TYPE_CHECKING:
     from app.core.db import KernelDB, Tx
@@ -97,7 +98,8 @@ async def search(
         return [], None
     try:
         rows, partial = await db.run(
-            lambda tx: _run(tx, org, collection_id, sparse, scope, leg, t), timeout_ms=t.h_timeout_ms(leg), custom_plan=True)
+            lambda tx: _run(tx, org, collection_id, sparse, scope, leg, t), timeout_ms=t.h_timeout_ms(leg), pool_wait_ms=POOL_WAIT_MS,
+            custom_plan=True)
         if partial:
             platform_events.emit("vector_search.leg.degraded", reason="partial", tier="lexical", leg_size=leg)
         platform_events.emit("vector_search.leg.completed", tier="lexical", leg_size=leg, duration_seconds=time.monotonic() - started)

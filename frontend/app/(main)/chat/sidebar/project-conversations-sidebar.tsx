@@ -543,15 +543,11 @@ export const ProjectConversationsRail = React.memo(function ProjectConversations
 
       <Flex direction="column" className="no-scrollbar" style={{ flex: 1, minHeight: 0, overflowY: 'auto' }}>
         {hasError ? (
-          <Text size="1" style={{ padding: 'var(--space-2) var(--space-3)', color: '#ef4444' }}>
+          <Text size="1" style={{ padding: 'var(--space-2) var(--space-3)', color: 'var(--red-11)' }}>
             {t('chat.failedToLoad')}
           </Text>
         ) : isLoading || !viewerKnown || !project ? (
-          <Flex direction="column" gap="1">
-            {Array.from({ length: YOUR_CHATS_SKELETON_COUNT }, (_, i) => (
-              <ChatItemSkeleton key={i} />
-            ))}
-          </Flex>
+          <ChatItemSkeleton count={YOUR_CHATS_SKELETON_COUNT} />
         ) : (
           // The chats others read too, as in the main rail, only when there is one or one can be started; then Your chats,
           // always, with a + for a chat only the viewer can see. Each shows its first few, then More for the rest.

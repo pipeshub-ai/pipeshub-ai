@@ -104,6 +104,14 @@ class KeyValueStore(ABC, Generic[T]):
         """
         pass
 
+    async def get_keys(self, keys: list[str]) -> "dict[str, Optional[T]]":
+        """``get_key`` for each of ``keys``: ``{key: value, or None when it is not set}``.
+
+        A store that reads many keys in one round trip overrides it. A failed read raises for all of them, never
+        ``None``, which means the key is not set.
+        """
+        return {key: await self.get_key(key, raise_on_error=True) for key in dict.fromkeys(keys)}
+
     async def get_raw(self, key: str) -> Optional[bytes]:
         """The bytes stored under ``key`` exactly as the backend holds them, or ``None`` when nothing is stored.
 
