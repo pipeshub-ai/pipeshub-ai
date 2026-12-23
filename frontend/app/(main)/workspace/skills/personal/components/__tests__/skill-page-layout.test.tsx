@@ -59,4 +59,24 @@ describe('SkillPageLayout', () => {
     expect(screen.getByText('Available')).toBeTruthy();
     expect(screen.getByRole('switch', { name: 'Available to agents' })).toBeTruthy();
   });
+
+  it('marks a skill shared with the reader, filters to those, and offers sharing on their own skills only', () => {
+    installBrowserShims();
+    const mine = { name: 'my-skill', description: 'd', version: '1', source: 'manual', status: 'active', role: 'owner' };
+    const theirs = { ...mine, name: 'their-skill', role: 'viewer', author: 'Asha' };
+    const onShare = vi.fn();
+    renderInTheme(
+      <SkillPageLayout {...baseProps} skills={[mine, theirs] as unknown as SkillMetadata[]} onShare={onShare} onToggleAvailability={noop} />,
+    );
+    expect(screen.getByTestId('skill-shared-badge').textContent).toBe('Shared by Asha · Viewer');
+    // Only the owner's own card has a Share button and an availability switch.
+    expect(screen.getAllByRole('button', { name: 'Share' })).toHaveLength(1);
+    expect(screen.getAllByRole('switch')).toHaveLength(1);
+    fireEvent.click(screen.getByRole('button', { name: 'Share' }));
+    expect(onShare).toHaveBeenCalledWith(mine);
+
+    fireEvent.click(screen.getByRole('radio', { name: 'Shared with me' }));
+    expect(screen.queryByText('my-skill')).toBeNull();
+    expect(screen.getByText('their-skill')).toBeTruthy();
+  });
 });

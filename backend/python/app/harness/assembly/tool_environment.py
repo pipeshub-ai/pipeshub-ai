@@ -357,9 +357,12 @@ async def _system_assistant(
     try:
         # A toolset whose saved sign-in was withdrawn stays the actor's (WP-64): the pin's grant of it resolves, and
         # its tools wait on the connect card, as an agent's unconnected toolset's do, never a lost capability.
+        # Actions off: nothing of the assistant's toolsets or MCP servers is read. The repository's pull-request tool
+        # comes from the run's grant (`with_repository_toolset`), not from here.
+        off = {"actions_enabled": False, "mcp_enabled": False, "api_toolsets": False} if run.actions_off else {}
         agent, _ = await get_assistant_agent(
             run.actor_id, run.org_id, services.config_service(), graph, catalog, services.logger(),
-            include_withdrawn_toolsets=True,
+            include_withdrawn_toolsets=True, **off,
         )
     except MCPInstancesUnavailable as exc:
         raise RunRefused("mcp_server_config_missing", "the organization's MCP servers could not be read") from exc
@@ -567,7 +570,10 @@ async def _agent_environment(
         exclude_from_state,
         note_org_real_data,
     )
-    from app.services.featureflag.platform_settings import is_user_context_enabled
+    from app.services.featureflag.platform_settings import (
+        is_user_context_enabled,
+        response_language,
+    )
     from app.utils.attachment_utils import keep_accessible_attachments
     from app.utils.connector_instances import fetch_user_connector_instances
     from app.utils.execute_query import connector_instances_have_sql
@@ -701,6 +707,8 @@ async def _agent_environment(
             if system_assistant
             else None
         ),
+        # As legacy's: the Labs answer language is the assistant's; a saved agent follows its own instructions.
+        "response_language": await response_language(config_service) if agent is None or system_assistant else None,
         "timezone": run.timezone,
         "currentTime": run.prompt_time,
         "locale": run.locale,
@@ -713,6 +721,11 @@ async def _agent_environment(
         "knowledge": agent_knowledge,
         # The run's offer is its whole scope (`with_offered_skills`): none offered is none, not the person's own.
         "skills": list(run.skills),
+        # The agent's owner, as the chat route names it: the pin's (a child's carries its parent's), else the agent's
+        # creator. An assigned skill is offered only while its owner can see it.
+        "agentOwnerKey": (
+            run.resolved.scope.agent_owner if run.resolved is not None else None
+        ) or (agent or {}).get("createdBy"),
         "connector_configs": await fetch_connector_configs(config_service, connector_ids),
         "toolsetConfigs": toolset_configs,
         "conversationId": run.session_id,

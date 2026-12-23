@@ -52,7 +52,12 @@ from app.services.parsing.interface import ParseResult
 from app.services.resource_governor.kinds import ParseKind
 from app.utils.aimodels import INDEXING_SDK_RETRIES, coerce_message_content_to_text
 from app.utils.concurrency import max_table_rows_for_llm, table_row_batch_size
-from app.utils.error_class import log_failure
+from app.utils.error_class import (
+    classify_error,
+    error_text,
+    log_failure,
+    model_key_level,
+)
 from app.utils.indexing_helpers import deduplicate_headers, generate_simple_row_text
 from app.utils.indexing_metrics import note_rows_over_budget
 from app.utils.is_truncated import is_truncated
@@ -266,14 +271,13 @@ class CSVParser:
                 )
 
             if parse_pool.should_offload(len(content)):
-                tables = await self.read_tables_in_worker(text, record_name, **({"sniff": True} if private else {}))
+                tables = await self.read_tables_in_worker(text, record_name)
             else:
                 try:
                     # Sync CSV scan; keep large files off the event loop.
-                    # the sniff only in a Private mode: the cloud call stays as it was
-                    all_rows = await asyncio.to_thread(self.read_raw_rows, io.StringIO(text), *((True,) if private else ()))
+                    all_rows = await asyncio.to_thread(self.read_raw_rows, io.StringIO(text))
                 except Exception as e:
-                    logger.warning("Could not read rows from CSV %s: %s", record_name, e)
+                    logger.warning("Could not read rows from CSV %s: %s", record_name, error_text(e))
                     all_rows = None
                 # Detect multiple tables
                 tables = await asyncio.to_thread(self.find_tables_in_csv, all_rows) if all_rows else None
@@ -319,12 +323,10 @@ class CSVParser:
         """Parse CSV/TSV bytes into blocks without LLM enrichment.
 
         Assumes the first non-empty row of each detected table is a header row; ``private`` (a Private AI mode)
-        reads the header from the layout and another separator in a comma file, as indexing does.
+        reads the header from the layout, as indexing does.
         Caps data rows at ``max_rows`` across all tables to keep chat context bounded.
         """
-        all_rows = await asyncio.to_thread(
-            self.read_raw_rows, io.StringIO(decode_text(content)), *((True,) if private else ())
-        )
+        all_rows = await asyncio.to_thread(self.read_raw_rows, io.StringIO(decode_text(content)))
 
         if not all_rows:
             return BlocksContainer(blocks=[], block_groups=[])
@@ -333,7 +335,7 @@ class CSVParser:
         return self._build_basic_block_container_from_tables(tables, max_rows=max_rows, private=private)
 
     async def read_tables_in_worker(
-        self, content: bytes | str, record_name: str, *, sniff: bool = False,
+        self, content: bytes | str, record_name: str,
     ) -> list[dict[str, Any]] | None:
         """Rows and table boundaries, read in a parse worker process.
 
@@ -343,11 +345,11 @@ class CSVParser:
         """
         try:
             return await parse_pool.submit(
-                read_csv_tables, content, self.delimiter, self.quotechar, sniff,
+                read_csv_tables, content, self.delimiter, self.quotechar,
                 label=record_name, size=len(content), kind=ParseKind.CSV,
             )
         except DelimitedReadError as e:
-            logger.warning("Could not read rows from CSV %s: %s", record_name, e)
+            logger.warning("Could not read rows from CSV %s: %s", record_name, error_text(e))
             return None
 
     def _build_basic_block_container_from_tables(
@@ -556,7 +558,7 @@ class CSVParser:
 
         return [row for _, row, _ in selected_rows]
 
-    def read_raw_rows(self, file_stream: TextIO, sniff: bool = False) -> List[List[str]]:  # noqa: FBT001, FBT002 - passed positionally to a thread or worker
+    def read_raw_rows(self, file_stream: TextIO) -> List[List[str]]:
         """
         Read CSV as raw list of lists without any processing.
 
@@ -566,7 +568,7 @@ class CSVParser:
         Returns:
             List of rows, where each row is a list of string values
         """
-        return table_detection.read_raw_rows(file_stream, self.delimiter, self.quotechar, sniff)
+        return table_detection.read_raw_rows(file_stream, self.delimiter, self.quotechar)
 
     def _is_empty_row(self, row: List[Any], start_col: Optional[int] = None, end_col: Optional[int] = None) -> bool:
         """
@@ -830,7 +832,7 @@ class CSVParser:
         except NonRetryableError:
             raise
         except Exception as e:
-            logger.warning(f"Error in header detection: {e}, defaulting to no headers")
+            logger.warning(f"Error in header detection: {error_text(e)}, defaulting to no headers")
             return CSVHeaderDetection(
                 has_headers=False,
                 num_header_rows=0,
@@ -896,7 +898,7 @@ class CSVParser:
         except NonRetryableError:
             raise
         except Exception as e:
-            logger.warning(f"Error in header generation: {e}, using generic headers")
+            logger.warning(f"Error in header generation: {error_text(e)}, using generic headers")
             return [f"Column_{i+1}" for i in range(column_count)]
 
     async def get_table_summary(self, llm, rows: List[Dict[str, Any]]) -> str:
@@ -950,7 +952,10 @@ class CSVParser:
         except NonRetryableError:
             raise
         except Exception as e:
-            log_failure(logger, "table_summary.failed", e, include_error_text=False, parser="csv")
+            log_failure(
+                logger, "table_summary.failed", e, include_error_text=False,
+                level=model_key_level(classify_error(e)), parser="csv",
+            )
             return fallback_table_summary(list(rows[0].keys()) if rows else [], len(rows))
 
     async def get_rows_text(

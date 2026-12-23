@@ -49,6 +49,11 @@ describe('enterprise_search/schema/citation.schema', () => {
   })
 
   describe('metadata sub-schema', () => {
+    it('keeps the slide a presentation is cited by', () => {
+      const cited = new Citation({ metadata: { slideNumber: 5, pageNum: [5] } })
+      expect(cited.metadata.slideNumber).to.equal(5)
+    })
+
     it('should have orgId as required', () => {
       const metadataSchema = Citation.schema.path('metadata').schema
       expect(metadataSchema!.path('orgId')).to.exist
@@ -210,7 +215,7 @@ describe('enterprise_search/schema/citation.schema', () => {
         expect([...published].sort()).to.deep.equal([...stored, ...readTime].sort())
       })
 
-      it('the published schema admits every citation the stores keep, and still requires a record citation\'s name', () => {
+      it('the published schema admits every citation the stores keep, and still requires a record citation\'s name', async () => {
         // eslint-disable-next-line @typescript-eslint/no-require-imports
         const Ajv = require('ajv')
         // eslint-disable-next-line @typescript-eslint/no-require-imports
@@ -231,7 +236,8 @@ describe('enterprise_search/schema/citation.schema', () => {
           expect(kept).to.not.have.property('recordName')
           expect(schemaErrors(SCHEMA, asServed(kept)), 'a chat citation as the repositories keep it').to.equal(null)
           const saved = new Citation(doc({ ...base, ...fields, sourceKind }))
-          expect(saved.validateSync()).to.equal(undefined)
+          // What save() and insertMany() run before writing: it removes the text.
+          await saved.validate()
           expect(schemaErrors(SCHEMA, asServed(saved.toObject().metadata)), 'a chat citation as Mongo keeps it').to.equal(null)
         }
         expect(schemaErrors(SCHEMA, asServed(cleanCitation('c', { ...base, ...fields }).metadata))).to.equal(null)
@@ -239,6 +245,15 @@ describe('enterprise_search/schema/citation.schema', () => {
         delete nameless.recordName
         expect(schemaErrors(SCHEMA, { ...nameless, sourceKind: 'indexed' })).to.not.equal(null)
         expect(schemaErrors(SCHEMA, nameless)).to.not.equal(null)
+
+        // What the stores never keep, the published schema refuses too: text on a chat citation, a partial span or quote.
+        const chat = asServed(cleanCitation('c', { ...base, ...fields, sourceKind: 'chat' }).metadata)
+        for (const text of [{ quote: fields.quote }, { blockText: 'x' }, { recordName: 'n' }])
+          expect(schemaErrors(SCHEMA, { ...chat, ...text }), `a chat citation with ${Object.keys(text)[0]}`).to.not.equal(null)
+        const record = { ...base, ...fields }
+        expect(schemaErrors(SCHEMA, record)).to.equal(null)
+        for (const partial of [{ span: { start: 1 } }, { quote: { prefix: 'a' } }, { quote: { exact: '' } }, { quote: { exact: 'x'.repeat(8193) } }])
+          expect(schemaErrors(SCHEMA, { ...record, ...partial }), JSON.stringify(partial).slice(0, 40)).to.not.equal(null)
       })
 
       it('an older reader (a schema without them) loads a newer citation without error and reads its old fields the same', () => {

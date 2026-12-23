@@ -1,7 +1,7 @@
 'use client';
 
 import React, { useEffect, useMemo, useRef, useState } from 'react';
-import { Box, Button, Dialog, Flex, Select, Spinner, Text, TextField } from '@radix-ui/themes';
+import { Box, Button, Dialog, Flex, Select, Text, TextField } from '@radix-ui/themes';
 import { useTranslation } from 'react-i18next';
 import { useRouter } from 'next/navigation';
 import { MaterialIcon } from '@/app/components/ui/MaterialIcon';
@@ -15,6 +15,7 @@ import {
 } from '@/chat/repository-api';
 import { useRepositoryStore } from '@/chat/repository-store';
 import { repositoryRefusalText } from '@/chat/harness-errors';
+import { ListSkeleton } from '@/app/components/ui/list-skeleton';
 
 /** Where a person connects GitHub: their own actions, opened on the GitHub toolset. */
 export const CONNECT_GITHUB_HREF = '/workspace/actions/personal?toolsetType=github';
@@ -174,7 +175,7 @@ function PickerBody({
   };
 
   const title = (
-    <Dialog.Title size="4" style={{ margin: 0 }}>
+    <Dialog.Title style={{ margin: 0 }}>
       {t('chat.repository.picker.title')}
     </Dialog.Title>
   );
@@ -184,12 +185,9 @@ function PickerBody({
     return (
       <Flex direction="column" gap="4">
         {title}
-        <Flex align="center" gap="2" data-testid="repo-picker-loading">
-          <Spinner size="1" />
-          <Text size="2" color="gray">
-            {t('chat.repository.picker.loading')}
-          </Text>
-        </Flex>
+        <div data-testid="repo-picker-loading">
+          <ListSkeleton variant="menu-row" rowHeight={rowHeight} count={5} statusLabel={t('chat.repository.picker.loading')} />
+        </div>
       </Flex>
     );
   }
@@ -210,7 +208,7 @@ function PickerBody({
           <Text size="2">{failed ? t('chat.repository.picker.connectionsFailed') : t('chat.repository.picker.connectFirst')}</Text>
         </Box>
         <Flex justify="end" gap="2" style={{ marginTop: isMobile ? 'auto' : undefined }}>
-          <Button variant="soft" color="gray" size={isMobile ? '3' : '2'} onClick={onClose}>
+          <Button variant="outline" color="gray" size={isMobile ? '3' : '2'} onClick={onClose}>
             {t('chat.repository.picker.cancel')}
           </Button>
           {failed ? null : (
@@ -280,12 +278,7 @@ function PickerBody({
           }}
         >
           {repos.state === 'loading' ? (
-            <Flex align="center" gap="2" style={{ padding: 'var(--space-3)' }}>
-              <Spinner size="1" />
-              <Text size="2" color="gray">
-                {t('chat.repository.picker.loading')}
-              </Text>
-            </Flex>
+            <ListSkeleton variant="menu-row" count={6} statusLabel={t('chat.repository.picker.loading')} />
           ) : repos.state === 'failed' ? (
             <Text as="p" size="2" color="gray" style={{ padding: 'var(--space-3)', margin: 0 }}>
               {t('chat.repository.picker.reposFailed')}
@@ -361,7 +354,7 @@ function PickerBody({
       ) : null}
 
       <Flex justify="end" gap="2">
-        <Button variant="soft" color="gray" size={isMobile ? '3' : '2'} onClick={onClose}>
+        <Button variant="outline" color="gray" size={isMobile ? '3' : '2'} onClick={onClose}>
           {t('chat.repository.picker.cancel')}
         </Button>
         <Button

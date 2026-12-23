@@ -17,6 +17,8 @@ from collections import Counter
 from dataclasses import dataclass, field
 from typing import TYPE_CHECKING, Protocol, runtime_checkable
 
+from app.utils.error_class import error_text
+
 if TYPE_CHECKING:
     from collections.abc import Sequence
     from logging import Logger
@@ -74,7 +76,7 @@ async def settle_connector_off(
     except Exception as e:
         logger.warning(
             "Could not check this batch for events of turned-off connectors; "
-            "it goes through the normal path: %s", e,
+            "it goes through the normal path: %s", error_text(e),
         )
         return ConnectorOffResult()
     return ConnectorOffResult(

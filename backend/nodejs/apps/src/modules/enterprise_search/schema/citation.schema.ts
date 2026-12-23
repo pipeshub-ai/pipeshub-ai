@@ -30,6 +30,7 @@ export interface ICitationMetadata {
   blockNum?: number[];
   pageNum?: number[];
   sheetNum?: number;
+  slideNumber?: number;
   sheetName?: string;
   subcategoryLevel1?: string;
   subcategoryLevel2?: string;
@@ -143,6 +144,7 @@ const citationMetadataSchema = new Schema<ICitationMetadata>({
   blockNum: [{ type: Number }],
   pageNum: [{ type: Number }],
   sheetNum: { type: Number },
+  slideNumber: { type: Number },
   sheetName: { type: String },
   subcategoryLevel1: { type: String },
   subcategoryLevel2: { type: String },

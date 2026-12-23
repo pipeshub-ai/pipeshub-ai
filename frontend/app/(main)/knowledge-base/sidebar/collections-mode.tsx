@@ -1,7 +1,7 @@
 'use client';
 
-import React, { useEffect, useRef, useState } from 'react';
-import { Flex, Box, Text } from '@radix-ui/themes';
+import React, { useEffect, useRef } from 'react';
+import { Flex, Box, IconButton, Text } from '@radix-ui/themes';
 import { MaterialIcon } from '@/app/components/ui/MaterialIcon';
 import { SECTION_PADDING_BOTTOM, SECTION_HEADER_PADDING } from '@/app/components/sidebar';
 import { FolderTreeItem } from './section-element';
@@ -51,7 +51,7 @@ interface CollectionsModeProps {
 }
 
 // ========================================
-// Add Button Component with Hover State
+// Add button
 // ========================================
 
 interface AddButtonProps {
@@ -59,31 +59,21 @@ interface AddButtonProps {
 }
 
 function AddButton({ onClick }: AddButtonProps) {
-  const [isHovered, setIsHovered] = useState(false);
-
+  const { t } = useTranslation();
   return (
-    <Box
+    <IconButton
+      data-tour="kb-add"
+      variant="ghost"
+      size="1"
+      color="gray"
+      className="touch-hit"
       onClick={onClick}
-      onMouseEnter={() => setIsHovered(true)}
-      onMouseLeave={() => setIsHovered(false)}
-      style={{
-        cursor: 'pointer',
-        display: 'flex',
-        alignItems: 'center',
-        justifyContent: 'center',
-        width: '20px',
-        height: '20px',
-        borderRadius: 'var(--radius-2)',
-        backgroundColor: isHovered ? 'var(--slate-a3)' : 'transparent',
-        transition: 'background-color 0.15s ease',
-      }}
+      aria-label={t('dialog.newCollection')}
+      title={t('dialog.newCollection')}
+      style={{ margin: 0 }}
     >
-      <MaterialIcon
-        name="add"
-        size={16}
-        color={isHovered ? 'var(--slate-12)' : 'var(--slate-11)'}
-      />
-    </Box>
+      <MaterialIcon name="add" size={16} color="var(--slate-11)" />
+    </IconButton>
   );
 }
 
@@ -155,7 +145,7 @@ function CollectionTreeSection({
       {/* Tree items or empty state */}
       {nodes.length > 0 ? (
         <Box ref={treeRef} className="no-scrollbar" style={{ overflow: 'hidden', ...treeIndentStyle }}>
-          <Flex direction="column" gap="0">
+          <Flex data-tour={sectionType === 'private' ? 'kb-private' : undefined} direction="column" gap="0">
             {nodes.map((node) => (
               <FolderTreeItem
                 key={node.id}

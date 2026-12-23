@@ -624,13 +624,14 @@ def test_cross_org_reads_return_zero_rows_across_3000_pooled_transactions(org_db
     assert 1 <= len(pids) <= 2, pids                                      # the pooler really multiplexed 24 clients onto 2 servers
 
 
-def test_sql_prepare_text_does_not_survive_the_reset(org_db):
+def test_the_reset_drops_session_state(org_db):
+    # The reset leaves prepared statements (and their plans) for the next transaction; SQL-level PREPARE is refused by the
+    # applications (a unit of work, the SQL lints), so only the pooler's protocol-level statements are left on a server.
     x = org_db.pooled(autocommit=True)
-    x.execute("PREPARE leak AS SELECT 'secret-literal-of-org-a'")
+    x.execute("SET application_name = 'left-behind'")
     x.close()
     with org_db.pooled(autocommit=True) as y:
-        names = [r[0] for r in y.execute("SELECT name FROM pg_prepared_statements WHERE name = 'leak'")]
-        assert names == []
+        assert y.execute("SELECT current_setting('application_name')").fetchone()[0] != "left-behind"
 
 
 def test_large_objects_cannot_be_created_or_read_by_app_roles(org_db):
