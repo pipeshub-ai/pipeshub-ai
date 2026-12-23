@@ -19022,23 +19022,19 @@ components:
             - recordName
           properties:
             sourceKind:
-              not:
-                enum:
-                  - chat
+              pattern: '^(?!chat$)'
         - required:
             - sourceKind
           properties:
             sourceKind:
               enum:
                 - chat
-          not:
-            anyOf:
-              - required:
-                  - quote
-              - required:
-                  - blockText
-              - required:
-                  - recordName
+            quote:
+              maxProperties: 0
+            blockText:
+              maxLength: 0
+            recordName:
+              maxLength: 0
       properties:
         orgId:
           type: string
