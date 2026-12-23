@@ -11,7 +11,7 @@ import { preflight } from './preflight';
 import { reset } from './reset';
 import { MigrationRuntime } from './runtime';
 import { postLoad, runMigrateJob } from './schema';
-import { JobState } from './state';
+import { JobState, MIGRATION_JOB_KINDS } from './state';
 import { verifyAll } from './verify';
 
 export interface Args {
@@ -21,6 +21,16 @@ export interface Args {
   /** Flags given more than once and words after the first: refused by `checkFlags` (the last of a repeated flag would win). */
   repeated?: string[];
   extra?: string[];
+}
+
+/** What `status` says about the import login: nothing while a migration job runs or the login is shut, else how to shut it. */
+export function importLoginWarning(
+  open: boolean,
+  migrating: boolean,
+): string | undefined {
+  return open && !migrating
+    ? 'the import login (pipeshub_import) can log in and no migration job is running: run scripts/migrate-to-postgres.sh or scripts/rollback-to-mongo.sh to close it, or ALTER ROLE pipeshub_import NOLOGIN'
+    : undefined;
 }
 
 export function parse(argv: string[]): Args {
@@ -538,19 +548,20 @@ export async function runCli(
       }
       case 'status': {
         const j = await JobState.latest(rt);
-        // the import login is open only while a move runs; open with no job running means a script was cut short
-        const open = (
-          await rt.migratePool.query<{ b: boolean }>(
-            "SELECT rolcanlogin AS b FROM pg_roles WHERE rolname = 'pipeshub_import'",
+        // the import login is open only while a migration job runs (this move or the graph store's copy); open with none running means a
+        // script was cut short
+        const row = (
+          await rt.migratePool.query<{ open: boolean; migrating: boolean }>(
+            "SELECT rolcanlogin AS open, EXISTS (SELECT 1 FROM platform.jobs WHERE kind = ANY($1::text[]) AND status = 'running') AS migrating " +
+              "FROM pg_roles WHERE rolname = 'pipeshub_import'",
+            [MIGRATION_JOB_KINDS],
           )
-        ).rows[0]?.b;
-        const warn =
-          open && j?.status !== 'running'
-            ? {
-                warning:
-                  'the import login (pipeshub_import) can log in and no move is running: run scripts/migrate-to-postgres.sh or scripts/rollback-to-mongo.sh to close it, or ALTER ROLE pipeshub_import NOLOGIN',
-              }
-            : {};
+        ).rows[0];
+        const warning = importLoginWarning(
+          row?.open === true,
+          row?.migrating === true,
+        );
+        const warn = warning ? { warning } : {};
         out(j ? { ...j, ...warn } : { job: null, ...warn });
         return 0;
       }

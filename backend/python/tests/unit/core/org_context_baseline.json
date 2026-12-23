@@ -242,6 +242,7 @@
   "app/services/base_client.py": 1,
   "app/services/cache/accessible_records_cache.py": 3,
   "app/services/graph_db/arango/arango_http_provider.py": 17,
+  "app/services/graph_db/capture/feed.py": 1,
   "app/services/graph_db/capture/runtime.py": 1,
   "app/services/graph_db/common/full_sync_unlink.py": 2,
   "app/services/graph_db/common/org_delete.py": 2,
