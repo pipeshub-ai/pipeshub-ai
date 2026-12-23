@@ -1,7 +1,7 @@
 """Batched virtual-record → document mapping resolution.
 
-The batch must be indistinguishable from calling the per-id path once per id,
-including its per-id fallback for ids the batch does not return.
+The batch must resolve each id to what the per-id path does, in two reads
+however many ids miss.
 
 Mapping nodes are keyed by the virtual record id -- that is the field the
 per-id path matches and the one that carries the index.
@@ -32,6 +32,19 @@ def _node(vrid: str, doc_id: str, size: int = 100, metadata_id: str | None = Non
     return node
 
 
+def _graph(*, by_key: list[dict], by_field: list[dict], failing: str | None = None) -> MagicMock:
+    async def read(_collection: str, field: str, values: list[str], *, raise_on_error: bool) -> list[dict]:
+        assert raise_on_error, "a swallowed failure would read as 'no mapping'"
+        if field == failing:
+            raise RuntimeError("bolt down")
+        return [n for n in (by_key if field == "id" else by_field) if n["id" if field == "id" else "virtualRecordId"] in values]
+
+    graph = MagicMock()
+    graph.get_nodes_by_field_in = AsyncMock(side_effect=read)
+    graph.get_document = AsyncMock()
+    return graph
+
+
 class TestBatchLookup:
     @pytest.mark.asyncio
     async def test_resolves_all_ids_in_one_query(self) -> None:
@@ -48,7 +61,7 @@ class TestBatchLookup:
             "vr-1": {"record_doc_id": "doc-1", "fileSizeBytes": 100},
             "vr-2": {"record_doc_id": "doc-2", "fileSizeBytes": 200},
         }
-        graph.get_nodes_by_field_in.assert_awaited_once_with(COLLECTION, "id", ["vr-1", "vr-2"])
+        graph.get_nodes_by_field_in.assert_awaited_once_with(COLLECTION, "id", ["vr-1", "vr-2"], raise_on_error=True)
         graph.get_document.assert_not_called()
 
     @pytest.mark.asyncio
@@ -83,50 +96,35 @@ class TestBatchLookup:
         assert out["vr-1"]["record_doc_id"] == "legacy-doc"
 
     @pytest.mark.asyncio
-    async def test_ids_missing_from_batch_fall_back_per_id(self) -> None:
-        """An id with no mapping row at all still costs its per-id query."""
-        graph = MagicMock()
-        graph.get_nodes_by_field_in = AsyncMock(return_value=[_node("vr-1", "doc-1")])
-        graph.get_document = AsyncMock(return_value={"record_doc_id": "doc-2", "fileSizeBytes": 55})
-
-        out = await _make_blob_storage(graph).get_document_ids_by_virtual_record_ids(["vr-1", "vr-2"])
-
-        assert out["vr-1"]["record_doc_id"] == "doc-1"
-        assert out["vr-2"]["record_doc_id"] == "doc-2"
-        graph.get_document.assert_awaited_once_with("vr-2", COLLECTION)
-
-    @pytest.mark.asyncio
-    async def test_unresolvable_ids_are_absent_not_empty(self) -> None:
-        graph = MagicMock()
-        graph.get_nodes_by_field_in = AsyncMock(return_value=[])
-        graph.get_document = AsyncMock(return_value=None)
-
-        out = await _make_blob_storage(graph).get_document_ids_by_virtual_record_ids(["vr-missing"])
-
-        assert out == {}, "callers must be able to tell 'no mapping' from 'not looked up'"
-
-    @pytest.mark.asyncio
-    async def test_batch_query_failure_degrades_to_per_id(self) -> None:
-        graph = MagicMock()
-        graph.get_nodes_by_field_in = AsyncMock(side_effect=RuntimeError("bolt down"))
-        graph.get_document = AsyncMock(return_value={"record_doc_id": "doc-1", "fileSizeBytes": 1})
-
-        out = await _make_blob_storage(graph).get_document_ids_by_virtual_record_ids(["vr-1"])
-
-        assert out["vr-1"]["record_doc_id"] == "doc-1"
-
-    @pytest.mark.asyncio
-    async def test_one_failed_fallback_does_not_sink_the_batch(self) -> None:
-        graph = MagicMock()
-        graph.get_nodes_by_field_in = AsyncMock(return_value=[])
-        graph.get_document = AsyncMock(
-            side_effect=[RuntimeError("boom"), {"record_doc_id": "doc-2", "fileSizeBytes": 2}]
+    async def test_ids_the_key_misses_are_read_together_by_the_field(self) -> None:
+        graph = _graph(
+            by_key=[_node("vr-1", "doc-1"), {"id": "vr-4", "virtualRecordId": "vr-4"}],
+            by_field=[
+                {"id": "vr-2_doc-old", "virtualRecordId": "vr-2", "documentId": "doc-old", "updatedAt": 1},
+                {"id": "vr-2_doc-new", "virtualRecordId": "vr-2", "documentId": "doc-new", "updatedAt": 2},
+                {"id": "vr-4_doc-4", "virtualRecordId": "vr-4", "documentId": "doc-4"},
+            ],
         )
 
-        out = await _make_blob_storage(graph).get_document_ids_by_virtual_record_ids(["vr-1", "vr-2"])
+        out = await _make_blob_storage(graph).get_document_ids_by_virtual_record_ids(["vr-1", "vr-2", "vr-3", "vr-4"])
 
-        assert "vr-1" not in out
-        assert out["vr-2"]["record_doc_id"] == "doc-2"
+        assert out["vr-1"]["record_doc_id"] == "doc-1"
+        assert out["vr-2"]["record_doc_id"] == "doc-new", "the newest upload, as the per-id path picks"
+        assert out["vr-4"]["record_doc_id"] == "doc-4", "a keyed node that names no document does not hide one that does"
+        assert out["vr-3"] == {}, "looked up, and there is no mapping: read_record must not look it up again"
+        assert [c.args[1:] for c in graph.get_nodes_by_field_in.await_args_list] == [
+            ("id", ["vr-1", "vr-2", "vr-3", "vr-4"]), ("virtualRecordId", ["vr-2", "vr-3", "vr-4"]),
+        ]
+        graph.get_document.assert_not_called()
+
+    @pytest.mark.asyncio
+    @pytest.mark.parametrize("failing", ["id", "virtualRecordId"])
+    async def test_ids_whose_read_failed_are_absent_not_empty(self, failing: str) -> None:
+        """Absent means "not read": the caller's read_record then resolves the id itself."""
+        graph = _graph(by_key=[], by_field=[], failing=failing)
+
+        assert await _make_blob_storage(graph).get_document_ids_by_virtual_record_ids(["vr-1"]) == {}
+        graph.get_document.assert_not_called()
 
     @pytest.mark.asyncio
     async def test_duplicates_and_blanks_are_collapsed(self) -> None:
@@ -139,7 +137,7 @@ class TestBatchLookup:
         )
 
         assert out == {"vr-1": {"record_doc_id": "doc-1", "fileSizeBytes": 100}}
-        graph.get_nodes_by_field_in.assert_awaited_once_with(COLLECTION, "id", ["vr-1"])
+        graph.get_nodes_by_field_in.assert_awaited_once_with(COLLECTION, "id", ["vr-1"], raise_on_error=True)
 
     @pytest.mark.asyncio
     async def test_empty_input_makes_no_queries(self) -> None:
@@ -158,7 +156,7 @@ class TestBatchLookup:
 
         graph = MagicMock()
         graph.get_nodes_by_field_in = AsyncMock(
-            side_effect=lambda _c, _f, values: [_node(v, f"doc-{v}") for v in values]
+            side_effect=lambda _c, _f, values, **_k: [_node(v, f"doc-{v}") for v in values]
         )
         graph.get_document = AsyncMock()
 
@@ -217,55 +215,6 @@ class TestBatchKeyField:
         }
         assert out["vr-2"]["record_doc_id"] == "d2"
 
-    @pytest.mark.asyncio
-    async def test_field_lookup_is_off_by_default(self, monkeypatch) -> None:
-        """The field is unindexed and nothing writes it, so by default a missed
-        id must go straight to the per-id path -- not pay a full label scan."""
-        monkeypatch.delenv("PIPESHUB_VRID_FIELD_LOOKUP", raising=False)
-        graph = MagicMock()
-        graph.get_nodes_by_field_in = AsyncMock(return_value=[])
-        graph.get_document = AsyncMock(return_value={"documentId": "d1", "fileSizeBytes": 3})
-
-        out = await _make_blob_storage(graph).get_document_ids_by_virtual_record_ids(["vr-1"])
-
-        fields = [c.args[1] for c in graph.get_nodes_by_field_in.await_args_list]
-        assert fields == ["id"], "only the indexed key should be queried"
-        graph.get_document.assert_awaited_once_with("vr-1", COLLECTION)
-        assert out["vr-1"]["record_doc_id"] == "d1"
-
-    @pytest.mark.asyncio
-    async def test_field_lookup_runs_when_explicitly_enabled(self, monkeypatch) -> None:
-        """Deployments that dual-write the field can opt back in."""
-        monkeypatch.setenv("PIPESHUB_VRID_FIELD_LOOKUP", "true")
-        graph = MagicMock()
-
-        async def _batch(collection, field, values):
-            if field == "id":
-                return []
-            return [{"virtualRecordId": "vr-1", "documentId": "d1", "fileSizeBytes": 3}]
-
-        graph.get_nodes_by_field_in = AsyncMock(side_effect=_batch)
-        graph.get_document = AsyncMock()
-
-        out = await _make_blob_storage(graph).get_document_ids_by_virtual_record_ids(["vr-1"])
-
-        assert [c.args[1] for c in graph.get_nodes_by_field_in.await_args_list] == [
-            "id", "virtualRecordId",
-        ]
-        graph.get_document.assert_not_called()
-        assert out["vr-1"]["record_doc_id"] == "d1"
-
-    @pytest.mark.asyncio
-    async def test_neither_shape_matching_still_falls_back_per_id(self) -> None:
-        graph = MagicMock()
-        graph.get_nodes_by_field_in = AsyncMock(return_value=[])
-        graph.get_document = AsyncMock(return_value={"documentId": "d9", "fileSizeBytes": 1})
-
-        out = await _make_blob_storage(graph).get_document_ids_by_virtual_record_ids(["vr-9"])
-
-        assert out["vr-9"]["record_doc_id"] == "d9"
-        graph.get_document.assert_awaited_once_with("vr-9", COLLECTION)
-
 
 class TestStrictLookup:
     """A caller that reads an absent id as "no mapping" must not get that for a failed read."""
@@ -284,28 +233,8 @@ class TestStrictLookup:
         assert graph.get_nodes_by_field_in.await_args.kwargs["raise_on_error"] is True
 
     @pytest.mark.asyncio
-    async def test_a_failed_fallback_read_raises(self) -> None:
-        graph = MagicMock()
-        graph.get_nodes_by_field_in = AsyncMock(return_value=[])
-        graph.get_document = AsyncMock(
-            side_effect=[RuntimeError("503"), {"record_doc_id": "doc-2"}]
-        )
+    async def test_a_failed_read_by_field_raises(self) -> None:
+        graph = _graph(by_key=[], by_field=[], failing="virtualRecordId")
 
         with pytest.raises(RuntimeError):
-            await _make_blob_storage(graph).get_document_ids_by_virtual_record_ids(
-                ["vr-1", "vr-2"], raise_on_error=True
-            )
-
-        assert all(c.kwargs["raise_on_error"] is True for c in graph.get_document.await_args_list)
-
-    @pytest.mark.asyncio
-    async def test_a_mapping_that_is_not_there_is_still_absent(self) -> None:
-        graph = MagicMock()
-        graph.get_nodes_by_field_in = AsyncMock(return_value=[_node("vr-1", "doc-1")])
-        graph.get_document = AsyncMock(return_value=None)
-
-        out = await _make_blob_storage(graph).get_document_ids_by_virtual_record_ids(
-            ["vr-1", "vr-2"], raise_on_error=True
-        )
-
-        assert out == {"vr-1": {"record_doc_id": "doc-1", "fileSizeBytes": 100}}
+            await _make_blob_storage(graph).get_document_ids_by_virtual_record_ids(["vr-1"], raise_on_error=True)

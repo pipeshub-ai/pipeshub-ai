@@ -163,7 +163,7 @@ function Oauth2PageContent() {
             <Text size="2" style={{ color: 'var(--red-11)', textAlign: 'center' }}>
               {error}
             </Text>
-            <Button size="2" variant="soft" onClick={() => void fetchClients()}>
+            <Button size="2" variant="soft" color="gray" onClick={() => void fetchClients()}>
               {t('workspace.oauth2.retry')}
             </Button>
           </Flex>

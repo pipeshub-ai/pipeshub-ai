@@ -14,6 +14,7 @@ from qdrant_client.http.models import (  # type: ignore
     MatchExcept,
     MatchValue,
     MinShould,
+    NearestQuery,
     PayloadField,
     QuantizationSearchParams,
     QueryRequest,
@@ -448,11 +449,12 @@ class QdrantUtils:
         # Each leg is searched with the whole filter, as Qdrant applies a fusion
         # query's filter to its prefetches: a leg's candidates are its best
         # ``limit * 2`` after the filter.
+        # Each leg's query is given resolved (a ``NearestQuery``), so the client sends it without copying the vector.
         legs: list[QueryRequest] = []
         if req.dense_query is not None:
             legs.append(
                 QueryRequest(
-                    query=req.dense_query,
+                    query=NearestQuery(nearest=req.dense_query),
                     using="dense",
                     limit=req.limit * 2 + TIE_MARGIN,
                     params=dense_search_params(quantization),
@@ -463,10 +465,10 @@ class QdrantUtils:
         if req.sparse_query is not None:
             legs.append(
                 QueryRequest(
-                    query=QdrantSparseVector(
+                    query=NearestQuery(nearest=QdrantSparseVector(
                         indices=req.sparse_query.indices,
                         values=req.sparse_query.values,
-                    ),
+                    )),
                     using="sparse",
                     limit=req.limit * 2 + TIE_MARGIN,
                     filter=qdrant_filter,

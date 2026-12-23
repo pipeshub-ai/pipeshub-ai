@@ -5,7 +5,7 @@ import json
 import logging
 import random
 import re
-from collections import defaultdict
+from collections import Counter, defaultdict
 from collections.abc import AsyncGenerator, Awaitable, Callable, Mapping
 from collections.abc import Set as AbstractSet
 from datetime import datetime, timedelta, timezone, tzinfo
@@ -1222,7 +1222,7 @@ class JiraConnector(JiraCloudPermissionsMixin, BaseConnector):
             # Their issues were written without their own grants (or lost them when withdrawn).
             self._newly_listed_account_ids = await self._note_newly_listed(jira_users)
             if jira_users:
-                await self.data_entities_processor.on_new_app_users(jira_users)
+                await self._link_app_users(jira_users)
                 self.logger.info(f"👥 Synced {len(jira_users)} Jira users")
             # An account missing from the list is gone only after a complete read; one it shows deactivated or
             # without product access is ineligible whatever the read.
@@ -2498,7 +2498,7 @@ class JiraConnector(JiraCloudPermissionsMixin, BaseConnector):
             # Linked here, they are no longer new to the next sync: its re-read of their issues is saved first.
             await self._note_newly_listed(jira_users)
             if jira_users:
-                await self.data_entities_processor.on_new_app_users(jira_users)
+                await self._link_app_users(jira_users)
             groups_members_map = await self._sync_user_groups(jira_users)
             # Only keys and leads are needed: skip the permission scheme read of every project.
             raw_projects = await self._list_projects_with_filter(*self._project_keys_filter())
@@ -3076,9 +3076,76 @@ class JiraConnector(JiraCloudPermissionsMixin, BaseConnector):
             licensed.update(members)
         return licensed
 
+    async def _link_app_users(self, jira_users: list[AppUser]) -> None:
+        """Link the listed accounts. An address whose one stored link names another account than the one account
+        listed with it was given to a new account (an account can be deleted and its email reassigned,
+        https://support.atlassian.com/user-management/docs/delete-a-managed-account/). That user's grants were written
+        for the old account, and an issue naming it is not read again when nothing on it changes, so they go first, by
+        the user's node, and the old account stops counting as linked this run (on a user list not read in full,
+        ``_linked_not_read`` would resolve an issue naming it to the address). A failed removal raises before anything
+        is linked, and the next pass finds the old link and tries again. The link itself is written by
+        ``on_new_app_users`` as before. Groups and roles are written again after this, and issues naming the new
+        account are read again because it is newly listed (``_note_newly_listed``). A full sync writes projects again
+        too; a link pass leaves permission schemes to the next full sync, so a project that names the new account
+        directly is closed to the user until then. That window is accepted: it fails closed, and the old account's
+        grant must not stand in for the new account's meanwhile.
+
+        An account can also change its email, keeping its account id, which owns its content, access and permissions
+        (https://support.atlassian.com/atlassian-cloud/kb/change-atlassian-account-email-addresses/). After a complete
+        user read, an address listed with no account whose one stored link names an account stored nowhere else and
+        listed at another address is one that account left: the user there holds nothing of it any more, so its grants
+        and its link go (by node, raising like the above), and the account's issues are read again for its new
+        address. Guests count as any stored user (the stored view includes them). The link goes too, since a link left
+        naming the account would still resolve it to the old address."""
+        listed: dict[str, list[AppUser]] = defaultdict(list)
+        for user in jira_users:
+            if user.email and user.source_user_id:
+                listed[user.email.lower()].append(user)
+        # Guests too: ``_stored_app_users`` lists org members only, and a link of a user with no org membership
+        # (written as a guest by another connector) changes hands the same way. A failed read raises.
+        links = await self.data_entities_processor.get_app_user_links(self.connector_id)
+        stored: dict[str, list[Any]] = defaultdict(list)
+        for link in links:
+            if link.email and link.source_user_id and link.id:
+                stored[link.email.lower()].append(link)
+        # shortcut: an address held by two accounts on either side is left as it was, since the email upsert cannot
+        # place two accounts on one address; revisit with links keyed by account.
+        changes = [
+            (stored[email][0], users[0]) for email, users in listed.items()
+            if len(users) == 1 and len(stored.get(email, [])) == 1 and stored[email][0].source_user_id != users[0].source_user_id
+        ]
+        replaced = [old for old, _new in changes]
+        moved: list[Any] = []
+        if self._directory_read_complete():
+            # Stored at one address only: listed elsewhere, its email was read from Jira, not filled from that link.
+            stored_at = Counter(u.source_user_id for held in stored.values() for u in held)
+            listed_at = Counter(u.source_user_id for users in listed.values() for u in users)
+            moved = [
+                held[0] for email, held in stored.items()
+                if email not in listed and len(held) == 1
+                and stored_at[held[0].source_user_id] == 1 and listed_at[held[0].source_user_id] == 1
+            ]
+        # A new holder already linked at another address is not newly listed, yet its issues granted that address:
+        # queued for reread before anything is removed, so a pass that fails midway still reads them. So is an
+        # account that moved, for the address it moved to.
+        linked = {link.source_user_id for link in links}
+        if again := ({new.source_user_id for _old, new in changes} & linked) | {u.source_user_id for u in moved}:
+            self._newly_listed_account_ids = await self._note_people_to_reread(again)
+        for old in replaced:
+            await self.data_entities_processor.remove_user_node_access_to_connector(self.connector_id, old.id)
+        for left in moved:
+            await self.data_entities_processor.withdraw_user_from_connector(self.connector_id, left.id)
+        gone = {old.source_user_id for old in replaced}
+        left_ids = {left.id for left in moved}
+        self._stored_app_users = [
+            u for u in self._stored_app_users if u.source_user_id not in gone and u.id not in left_ids
+        ]
+        await self.data_entities_processor.on_new_app_users(jira_users)
+
     async def _withdraw_ineligible_app_users(self, jira_users: list[AppUser], ineligible_ids: set[str]) -> None:
         """Take the connector away from stored users whose account Jira reports deactivated or
-        without product access, unless another account with their email was kept this run."""
+        without product access, unless another account with their email was kept this run (``_link_app_users``
+        took the old account's grants when it linked that one)."""
         kept_emails = {u.email.lower() for u in jira_users if u.email}
         gone = [
             u for u in self._stored_app_users

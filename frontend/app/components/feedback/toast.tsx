@@ -170,6 +170,8 @@ export function Toast({ toast, onDismiss, style }: ToastProps) {
                     href={toast.action.href}
                     target={toast.action.openInNewTab ? '_blank' : undefined}
                     rel={toast.action.openInNewTab ? 'noopener noreferrer' : undefined}
+                    // Used, the toast is done, as with the button below: focus left on the link would hold it up for good.
+                    onClick={() => onDismiss(toast.id, 'action')}
                     style={{
                       color: 'var(--accent-11)',
                       textDecoration: 'underline',

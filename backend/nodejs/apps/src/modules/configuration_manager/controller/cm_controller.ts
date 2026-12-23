@@ -44,6 +44,7 @@ import {
   safeCause,
 } from '../../../libs/errors/backend-error';
 import { withCause } from '../../../libs/errors/base.error';
+import { ValidationError } from '../../../libs/errors/validation.error';
 import { markClientSafe } from '../../../libs/errors/reader-friendly';
 import {
   googleWorkspaceBusinessCredentialsSchema,
@@ -127,6 +128,7 @@ import {
   PLATFORM_FEATURE_FLAGS,
 } from '../constants/constants';
 import { DURABLE_AGENT_FLAG } from '../utils/flag-overrides';
+import { docStore } from '../../../libs/repositories/store-select';
 import { REASONING_EFFORT_VALUES } from '../../enterprise_search/constants/constants';
 import {
   getPlatformSettingsForSave,
@@ -249,9 +251,12 @@ type SlackBotStore = {
 };
 
 
-/** Hides secrets unless HIDE_SECRET_CONFIG is explicitly "false", so an install that never sets it fails closed. */
-function shouldHideSecrets(): boolean {
-  return process.env.HIDE_SECRET_CONFIG !== 'false';
+/**
+ * Hides secrets unless HIDE_SECRET_CONFIG is explicitly "false", so an install that never sets it fails closed. An access
+ * token or OAuth app never reads them: "false" is for the admin at the settings page.
+ */
+function shouldHideSecrets(req: AuthenticatedUserRequest): boolean {
+  return process.env.HIDE_SECRET_CONFIG !== 'false' || isDelegatedClient(req);
 }
 
 async function requesterIsOrgAdmin(
@@ -805,7 +810,7 @@ export const getSmtpConfig =
       const smtpConfig = await getParsedSmtpConfig(keyValueStoreService);
       if (smtpConfig) {
         const hideSecrets =
-          applyMasking && shouldHideSecrets() && !canRevealSecrets(req);
+          applyMasking && shouldHideSecrets(req) && !canRevealSecrets(req);
         res
           .status(200)
           .json(hideSecrets ? maskSmtpConfig(smtpConfig) : smtpConfig)
@@ -1130,6 +1135,75 @@ export const getInternalSlackBotConfigs =
     }
   };
 
+const SLACK_BOT_AGENT_UNVERIFIABLE =
+  "We couldn't check the selected agent, so the Slack Bot wasn't saved. Please try again in a few seconds.";
+const SLACK_BOT_AGENT_NOT_FOUND =
+  "This agent doesn't exist, or you don't have access to it. Select another agent.";
+const SLACK_BOT_AGENT_TIMEOUT_MS = 10_000;
+
+/**
+ * Refuses a bot linked to an agent the caller cannot open. The agent a bot is linked to already is not asked about:
+ * another admin, who may not open it, can still rename the bot or change its secrets.
+ */
+export const requireSlackBotAgent =
+  (keyValueStoreService: KeyValueStoreService, appConfig: AppConfig) =>
+  async (
+    req: AuthenticatedUserRequest,
+    _res: Response,
+    next: NextFunction,
+  ): Promise<void> => {
+    try {
+      const { agentId } = req.body as { agentId?: string };
+      if (!agentId) {
+        next();
+        return;
+      }
+      const { configId } = req.params;
+      if (configId) {
+        const { configs } = await getSlackBotStore(keyValueStoreService);
+        const saved = configs.find((config) => config.id === configId);
+        if (saved?.agentId === agentId) {
+          next();
+          return;
+        }
+      }
+      const unverifiable = (cause: unknown): ServiceUnavailableError =>
+        withCause(
+          markClientSafe(
+            new ServiceUnavailableError(SLACK_BOT_AGENT_UNVERIFIABLE),
+          ),
+          cause,
+        );
+      const { statusCode } = await new AIServiceCommand({
+        uri: `${appConfig.aiBackend}/api/v1/agent/${encodeURIComponent(agentId)}`,
+        method: HttpMethod.GET,
+        headers: {
+          Authorization: req.headers.authorization ?? '',
+          'Content-Type': 'application/json',
+        },
+        timeoutMs: SLACK_BOT_AGENT_TIMEOUT_MS,
+      })
+        .execute()
+        .catch((error: unknown) => {
+          throw unverifiable(safeCause(error));
+        });
+      if (statusCode === 403 || statusCode === 404) {
+        throw new ValidationError(SLACK_BOT_AGENT_NOT_FOUND, [
+          {
+            field: 'body.agentId',
+            message: SLACK_BOT_AGENT_NOT_FOUND,
+            code: 'VALIDATION_ERROR',
+            value: '',
+          },
+        ]);
+      }
+      if (statusCode !== 200) throw unverifiable({ status: statusCode });
+      next();
+    } catch (error) {
+      next(error);
+    }
+  };
+
 export const createSlackBotConfig =
   (keyValueStoreService: KeyValueStoreService) =>
   async (req: AuthenticatedUserRequest, res: Response, next: NextFunction) => {
@@ -1299,6 +1373,20 @@ const withoutHarnessFlags = <T>(flags: Record<string, T>): Record<string, T> =>
 export const AGENT_HARNESS_OFF_MESSAGE =
   'The agent harness is not enabled on this install. Set AGENT_HARNESS_WORKER_ENABLED=true and restart to use it.';
 
+/** Each flag the install's document store cannot serve (ChatCompareFeature refuses it too), and why. */
+export const unavailableFlags = (
+  env: EnvFlagEnvironment,
+): Map<string, string> =>
+  new Map(
+    docStore(env) === 'postgres'
+      ? PLATFORM_FEATURE_FLAGS.flatMap((f) =>
+          f.unavailableOnPostgres !== undefined
+            ? [[f.key, f.unavailableOnPostgres]]
+            : [],
+        )
+      : [],
+  );
+
 /** What a Labs save decides, for its audit entry: the settings it sends, by path; never `expected`. */
 const labsDecision = (save: {
   fileUploadMaxSizeBytes?: unknown;
@@ -1351,6 +1439,13 @@ export const setPlatformSettings =
         throw new BadRequestError(AGENT_HARNESS_OFF_MESSAGE, {
           reasonCode: 'agent_harness_off',
         });
+      }
+      for (const [key, reason] of unavailableFlags(env)) {
+        if (featureFlags?.[key] === true) {
+          throw new BadRequestError(reason, {
+            reasonCode: 'feature_unavailable',
+          });
+        }
       }
       const orgId = String(currentOrgContext().orgId);
       // Read for a save: an admin's explicit replacement starts from the defaults when the stored settings cannot be read.
@@ -1517,9 +1612,21 @@ export const getAvailablePlatformFeatureFlags =
     // Labs UI.
     // `previousDefault` only reads settings saved before overrides (UX1); the page never needs it.
     const harnessOn = agentHarnessSwitchedOn(env);
+    const unavailable = unavailableFlags(env);
     const flags = PLATFORM_FEATURE_FLAGS.filter(
       (f) => !f.hidden && (harnessOn || f.requiresAgentHarness !== true),
-    ).map(({ previousDefault: _previous, ...flag }) => flag);
+    ).map(
+      ({
+        previousDefault: _previous,
+        unavailableOnPostgres: _onPostgres,
+        ...flag
+      }) => ({
+        ...flag,
+        ...(unavailable.has(flag.key)
+          ? { unavailableReason: unavailable.get(flag.key) }
+          : {}),
+      }),
+    );
     res.status(200).json({ flags }).end();
   };
 
@@ -1545,6 +1652,7 @@ export const getEffectivePlatformFeatureFlags =
       const { featureFlags } = await getPlatformSettingsFromStore(
         keyValueStoreService,
       );
+      for (const key of unavailableFlags(env).keys()) featureFlags[key] = false;
       if (!agentHarnessSwitchedOn(env)) {
         // ADR-OPS-06: the browser shows nothing of the harness; the fields stay for clients that read them.
         res
@@ -1667,9 +1775,7 @@ export const getMicrosoftAuthConfig =
 
       if (authConfig) {
         const hideSecrets =
-          applyMasking &&
-          (shouldHideSecrets() || isDelegatedClient(req)) &&
-          !canRevealSecrets(req);
+          applyMasking && shouldHideSecrets(req) && !canRevealSecrets(req);
         res
           .status(200)
           .json(hideSecrets ? maskMicrosoftAuthConfig(authConfig) : authConfig)
@@ -1748,9 +1854,7 @@ export const getGoogleAuthConfig =
           ).decrypt(encryptedAuthConfig),
         );
         const hideSecrets =
-          applyMasking &&
-          (shouldHideSecrets() || isDelegatedClient(req)) &&
-          !canRevealSecrets(req);
+          applyMasking && shouldHideSecrets(req) && !canRevealSecrets(req);
         res
           .status(200)
           .json(hideSecrets ? maskGoogleAuthConfig(authConfig) : authConfig)
@@ -2266,7 +2370,7 @@ export const getGoogleWorkspaceCredentials =
   ) =>
   async (req: AuthenticatedUserRequest, res: Response, next: NextFunction) => {
     const hideSecrets =
-      applyMasking && shouldHideSecrets() && !canRevealSecrets(req);
+      applyMasking && shouldHideSecrets(req) && !canRevealSecrets(req);
     const shown = (config: Record<string, unknown>): Record<string, unknown> =>
       hideSecrets
         ? maskConnectorSecrets(config, GOOGLE_WORKSPACE_CREDENTIAL_SECRET_KEYS)
@@ -2545,7 +2649,7 @@ export const getGoogleWorkspaceOauthConfig =
           ).decrypt(encryptedGoogleWorkSpaceConfig),
         );
         const hideSecrets =
-          applyMasking && shouldHideSecrets() && !canRevealSecrets(req);
+          applyMasking && shouldHideSecrets(req) && !canRevealSecrets(req);
         res
           .status(200)
           .json(
@@ -2589,7 +2693,7 @@ export const getAtlassianOauthConfig =
           ).decrypt(encryptedAtlassianConfig),
         );
         const hideSecrets =
-          applyMasking && shouldHideSecrets() && !canRevealSecrets(req);
+          applyMasking && shouldHideSecrets(req) && !canRevealSecrets(req);
         res
           .status(200)
           .json(
@@ -2667,7 +2771,7 @@ export const getAtlassianCredentials =
           ).decrypt(encryptedAtlassianCredentials),
         );
         const hideSecrets =
-          applyMasking && shouldHideSecrets() && !canRevealSecrets(req);
+          applyMasking && shouldHideSecrets(req) && !canRevealSecrets(req);
         res
           .status(200)
           .json(
@@ -2746,7 +2850,7 @@ export const getOneDriveCredentials =
           ).decrypt(encryptedOneDriveCredentials),
         );
         const hideSecrets =
-          applyMasking && shouldHideSecrets() && !canRevealSecrets(req);
+          applyMasking && shouldHideSecrets(req) && !canRevealSecrets(req);
         res
           .status(200)
           .json(
@@ -2825,7 +2929,7 @@ export const getSharePointCredentials =
           ).decrypt(encryptedSharePointCredentials),
         );
         const hideSecrets =
-          applyMasking && shouldHideSecrets() && !canRevealSecrets(req);
+          applyMasking && shouldHideSecrets(req) && !canRevealSecrets(req);
         res
           .status(200)
           .json(
@@ -3732,7 +3836,10 @@ export const streamEmbeddingDownloadProgress =
           res.write(`event: progress\ndata: ${JSON.stringify(payload)}\n\n`);
         }
 
-        if (payload.status === 'ready' || payload.status === 'failed') {
+        // `not_found`: nothing prepares this model, so nothing more will come.
+        if (
+          ['ready', 'failed', 'not_found'].includes(payload.status as string)
+        ) {
           break;
         }
       } catch (error: any) {
@@ -4109,15 +4216,7 @@ export const updateAIModelProvider =
         });
         return;
       }
-      const {
-        provider,
-        configuration,
-        isMultimodal = false,
-        isReasoning = false,
-        isDefault = false,
-        contextLength,
-        locality,
-      } = req.body;
+      const { provider, configuration, locality } = req.body;
 
       // Validate required fields
       if (!provider || !configuration) {
@@ -4150,6 +4249,20 @@ export const updateAIModelProvider =
       }
       const targetModel = located.model;
       const targetModelType = located.modelType;
+      // A field the request leaves out stays as it is stored.
+      const sent = req.body as Partial<
+        Pick<
+          AIModelConfiguration,
+          'isMultimodal' | 'isReasoning' | 'isDefault' | 'contextLength'
+        >
+      >;
+      const isMultimodal = sent.isMultimodal ?? targetModel.isMultimodal;
+      const isReasoning = sent.isReasoning ?? targetModel.isReasoning;
+      const isDefault = sent.isDefault ?? targetModel.isDefault;
+      const contextLength =
+        sent.contextLength === undefined
+          ? targetModel.contextLength
+          : sent.contextLength;
 
       // Verify the model type matches if provided
       if (modelType && targetModelType !== modelType) {
@@ -4290,10 +4403,10 @@ export const updateAIModelProvider =
         activeEmbeddingBefore?.modelKey === activeEmbeddingAfter?.modelKey &&
         isRateLimitOnlyUpdate(targetModel, {
           configuration: mergedConfiguration as Record<string, unknown>,
-          isDefault: isDefault as boolean,
-          isMultimodal: isMultimodal as boolean,
-          isReasoning: isReasoning as boolean,
-          contextLength: contextLength as number | null | undefined,
+          isDefault,
+          isMultimodal,
+          isReasoning,
+          contextLength,
         });
 
       if (!rateLimitOnly) {
@@ -4427,10 +4540,14 @@ export const updateAIModelProvider =
             configuration,
             moved ? withoutForwardingCredentials(latestSaved) : latestSaved,
           );
-          current.model.isMultimodal = isMultimodal;
-          current.model.isDefault = isDefault;
-          current.model.isReasoning = isReasoning;
-          current.model.contextLength = contextLength || null;
+          if (sent.isMultimodal !== undefined)
+            current.model.isMultimodal = sent.isMultimodal;
+          if (sent.isDefault !== undefined)
+            current.model.isDefault = sent.isDefault;
+          if (sent.isReasoning !== undefined)
+            current.model.isReasoning = sent.isReasoning;
+          if (sent.contextLength !== undefined)
+            current.model.contextLength = sent.contextLength || null;
           if (modelFriendlyName !== undefined) {
             current.model.modelFriendlyName = modelFriendlyName;
           }
@@ -4443,7 +4560,7 @@ export const updateAIModelProvider =
           localityRemoved =
             locality === undefined &&
             revalidateLocality(current.modelType, current.model);
-          if (isDefault) {
+          if (sent.isDefault) {
             for (const config of latest[current.modelType] ?? []) {
               if (config.modelKey !== modelKey) {
                 config.isDefault = false;
@@ -5301,7 +5418,7 @@ export const getWebSearchProviders =
       // may read their API keys or server addresses.
       const isAdmin = await requesterIsOrgAdmin(req);
       const hideSecrets =
-        !isAdmin || (shouldHideSecrets() && !canRevealSecrets(req));
+        !isAdmin || (shouldHideSecrets(req) && !canRevealSecrets(req));
       const mask = isAdmin
         ? maskWebSearchProvider
         : maskWebSearchProviderForMember;

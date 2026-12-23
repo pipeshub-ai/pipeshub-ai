@@ -21,6 +21,7 @@ import { ConflictError, NotFoundError } from '../errors';
 import { stripNul } from '../strip-nul';
 import {
   Params,
+  asOrg,
   assertOrg,
   fill,
   inUnit,
@@ -106,7 +107,9 @@ import type {
   OpeningMessageDto,
   DeletedSessionCursor,
   DeletedSessionDto,
+  IdleRunSession,
   UndatedDeletedSession,
+  AgentSessionInProject,
   SessionAttachmentRef,
   EditionRowFilter,
   EditionSessionFilter,
@@ -116,6 +119,7 @@ import type {
   TurnSessionPatch,
   ConversationListPart,
   ConversationListQuery,
+  ConversationListSection,
   ContentCandidates,
   ListAccess,
   ListScope,
@@ -333,6 +337,8 @@ interface Plan {
   /** the caller's placeholder, allocated only when the owned or member way reads it (an unread one has no type) */
   user?: string;
   owned: boolean;
+  /** what the owned way adds to `common`: in a shared section, only the caller's shared or project-readable chats */
+  ownedOnly: string;
   member?: { writeOnly: boolean };
   /** the placeholder holding the accessible project ids */
   project?: string;
@@ -350,18 +356,26 @@ type PlanQuery = SessionListQuery & {
   anyKind?: boolean;
   status?: string;
   agentKeysExcluded?: readonly string[];
+  excludedProjectIds?: readonly string[];
   /** `archived` means what it says for a chat list too (`any`: no archive condition). */
   archivedAsGiven?: boolean;
   /** Plain chats only, in a list of agent chats: no row. */
   matchesNothing?: boolean;
+  /** One section of the list for its caller (`ConversationListFilter.section`). */
+  section?: ConversationListSection;
 };
 
 export function planOf(q: PlanQuery, p: Params): Plan {
   p.add(q.orgId); // $1
   const chat = q.scope.kind === 'chat';
   const ownedWay = chat ? q.owned : q.owned !== false;
+  // The caller's own section holds only their private chats, which no membership and no shared project reaches: a
+  // branch for either would read every chat of theirs in the project and keep none.
+  const ownSection = q.section === 'own';
   const memberWay =
-    Boolean(chat ? q.shared : q.sharedAccess) && q.memberRows !== false;
+    !ownSection &&
+    Boolean(chat ? q.shared : q.sharedAccess) &&
+    q.memberRows !== false;
   const user = ownedWay || memberWay ? p.add(q.userId) : undefined;
   const bothKinds =
     q.anyKind || (chat && q.shared && !q.owned && q.sharedIncludesAgentChats);
@@ -400,10 +414,19 @@ export function planOf(q: PlanQuery, p: Params): Plan {
   if (q.endDate) common.push(`s.created_at <= ${p.add(q.endDate)}`);
   if (q.isSharedFilter !== undefined)
     common.push(`s.is_shared = ${p.add(q.isSharedFilter)}`);
+  if (q.section) {
+    const own = `s.user_id = ${p.add(q.userId)}::text AND NOT s.is_shared AND s.project_visibility IS DISTINCT FROM 'project'`;
+    common.push(q.section === 'own' ? `(${own})` : `NOT (${own})`);
+  }
   if (q.status !== undefined) common.push(`s.status = ${p.add(q.status)}`);
   if (q.agentKeysExcluded?.length)
     common.push(
       `(s.agent_key IS NULL OR NOT s.agent_key = ANY(${p.add([...q.agentKeysExcluded])}::text[]))`,
+    );
+  const leftOut = oidsOf(q.excludedProjectIds ?? []);
+  if (leftOut.length)
+    common.push(
+      `(s.project_id IS NULL OR NOT s.project_id = ANY(${p.add(leftOut)}::text[]))`,
     );
   // `no` on an agent list too (a chat list took it above)
   if (q.archived === 'notTrue' || (q.archived === 'no' && !chat))
@@ -418,6 +441,12 @@ export function planOf(q: PlanQuery, p: Params): Plan {
     common: common.join(' AND '),
     user,
     owned: false,
+    // Implied by the shared section's condition for the caller's own chats; said here so that the way reads the index of
+    // those alone (`chat_sessions_owner_project_shared`), not every private chat of theirs in the project.
+    ownedOnly:
+      q.section === 'shared'
+        ? "AND (s.is_shared OR s.project_visibility = 'project')"
+        : '',
     access: '',
     memberArch: bothKinds ? MEMBER_ARCH : chat ? '' : 'AND NOT s.is_archived',
   };
@@ -433,7 +462,7 @@ export function planOf(q: PlanQuery, p: Params): Plan {
     plan.member = { writeOnly };
     access.push(memberSql(writeOnly));
   }
-  if (projects.length && (chat ? q.shared : true)) {
+  if (!ownSection && projects.length && (chat ? q.shared : true)) {
     plan.project = p.add(projects);
     access.push(
       `(s.project_id = ANY(${plan.project}::text[]) AND s.project_visibility = 'project' ${PROJECT_ARCH})`,
@@ -446,9 +475,9 @@ export function planOf(q: PlanQuery, p: Params): Plan {
 /** The ways to a session, each a static statement fragment (the org is `$1`); @{LEVEL} narrows a membership to write access. */
 const WAY = {
   owned: {
-    page: '(SELECT @{COLS} FROM conversation.chat_sessions s WHERE @{COMMON} AND s.user_id = @{USER}::text ORDER BY @{ORDER_S} LIMIT @{TAKE})',
+    page: '(SELECT @{COLS} FROM conversation.chat_sessions s WHERE @{COMMON} AND s.user_id = @{USER}::text @{OWNED} ORDER BY @{ORDER_S} LIMIT @{TAKE})',
     count:
-      '/* pipeshub:conversation.count_sessions */ SELECT s.id FROM conversation.chat_sessions s WHERE @{COMMON} AND s.user_id = @{USER}::text',
+      '/* pipeshub:conversation.count_sessions */ SELECT s.id FROM conversation.chat_sessions s WHERE @{COMMON} AND s.user_id = @{USER}::text @{OWNED}',
   },
   member: {
     page: `(SELECT @{COLS} FROM conversation.chat_session_members w JOIN conversation.chat_sessions s ON s.org_id = $1 AND s.id = w.session_id
@@ -486,6 +515,7 @@ export function pageStatement(
     COLS: withMembers ? MACROS.S : SESSION_COLS,
     COMMON: plan.common,
     USER: plan.user ?? '',
+    OWNED: plan.ownedOnly,
     LEVEL: plan.member?.writeOnly ? "AND w.access_level = 'write'" : '',
     MARCH: plan.memberArch,
     PARCH: PROJECT_ARCH,
@@ -520,6 +550,7 @@ export function countStatement(
   const m = {
     COMMON: plan.common,
     USER: plan.user ?? '',
+    OWNED: plan.ownedOnly,
     LEVEL: plan.member?.writeOnly ? "AND w.access_level = 'write'" : '',
     MARCH: plan.memberArch,
     PARCH: PROJECT_ARCH,
@@ -674,7 +705,9 @@ function planQueryOf(
     ...(part.isSharedFilter !== undefined && {
       isSharedFilter: part.isSharedFilter,
     }),
+    ...(part.section && { section: part.section }),
     ...(part.projectFilter && { projectFilter: part.projectFilter }),
+    ...(a.excludedProjectIds && { excludedProjectIds: a.excludedProjectIds }),
     ...(part.status !== undefined && { status: part.status }),
     ...(part.agentKeysExcluded && {
       agentKeysExcluded: part.agentKeysExcluded,
@@ -818,6 +851,62 @@ async function namedCitations(
     ],
   );
   return rows.map((r) => r.id);
+}
+
+/**
+ * A live agent chat in a project, for the start-up move-out. The partial index `chat_sessions_agent_in_project` holds
+ * exactly these, by id, so a page reads only them (none, once every agent chat is out of its project).
+ */
+const AGENT_IN_PROJECT_SQL = {
+  AGENT_IN_PROJECT: `s.session_type = 'agent' AND s.project_id IS NOT NULL AND NOT s.is_deleted`,
+  COLUMNS:
+    's.org_id, s.id, s.user_id, s.agent_key, s.project_id, s.project_visibility',
+};
+interface AgentInProjectRow {
+  org_id: string;
+  id: string;
+  user_id: string;
+  agent_key: string | null;
+  project_id: string;
+  project_visibility: 'private' | 'project' | null;
+}
+
+/** The rows as the move-out reads them, with whether anyone is named on each (its share rows). */
+async function agentsInProjectOf(
+  k: PgKernelTx,
+  rows: readonly AgentInProjectRow[],
+): Promise<AgentSessionInProject[]> {
+  const idsByOrg = new Map<string, string[]>();
+  for (const r of rows)
+    idsByOrg.set(r.org_id, [...(idsByOrg.get(r.org_id) ?? []), r.id]);
+  // Share rows are read through SHARED_WITH, which names the org as $1 and reads where this build keeps them.
+  const named = new Set<string>();
+  for (const [orgId, ids] of idsByOrg) {
+    const shared = await k.query<{
+      id: string;
+      shared_with: unknown[] | null;
+    }>(
+      SQL(
+        `/* pipeshub:conversation.agent_sessions_in_projects_shared */ SELECT s.id, @{SHARED}
+          FROM conversation.chat_sessions s WHERE s.org_id = $1 AND s.id = ANY($2::text[])`,
+        { SHARED: SHARED_WITH },
+      ),
+      [orgId, ids],
+    );
+    for (const r of shared.rows)
+      if ((r.shared_with?.length ?? 0) > 0) named.add(r.id);
+  }
+  return rows.map((r) => ({
+    orgId: r.org_id,
+    id: r.id,
+    userId: r.user_id,
+    ...(r.agent_key !== null ? { agentKey: r.agent_key } : {}),
+    projectId: r.project_id,
+    ...(r.project_visibility !== null
+      ? { projectVisibility: r.project_visibility }
+      : {}),
+    hasMembers: named.has(r.id),
+  }));
 }
 
 /** Why `rowsNamingRecords` opens its unit (`orgOrJobsUnit`): it runs inside a record delete, for the org or a job. */
@@ -1858,7 +1947,7 @@ export class PgConversationRepository
       assertOrg(k, orgId);
       const { rows } = await k.query<{ project_id: string; n: number }>(
         `/* pipeshub:conversation.count_by_projects */ SELECT s.project_id, count(*)::int AS n FROM conversation.chat_sessions s
-          WHERE s.org_id = $1 AND s.project_id = ANY($2::text[]) AND NOT s.is_deleted AND NOT s.is_temporary
+          WHERE s.org_id = $1 AND s.project_id = ANY($2::text[]) AND NOT s.is_deleted AND NOT s.is_temporary AND NOT s.is_archived
             AND ($6::text IS NULL OR s.session_type = $6) AND ($7::text IS NULL OR s.agent_key = $7)
             AND (($4::boolean AND s.user_id = $3)
               OR ($5::boolean AND s.is_shared AND NOT (s.is_archived AND s.session_type = 'agent') AND EXISTS (SELECT 1 FROM conversation.chat_session_members w
@@ -2038,9 +2127,6 @@ export class PgConversationRepository
     patch: TurnSessionPatch,
     tx?: Tx,
   ): Promise<boolean> {
-    if (patch.leaseRunId !== undefined) {
-      throw new Error('Run leases are not supported on PostgreSQL');
-    }
     const oid = oidOf(id);
     if (!oid) return false;
     const modelPatch: Record<string, unknown> = {};
@@ -2061,7 +2147,9 @@ export class PgConversationRepository
     };
     return inUnit(tx, { write: true }, async (k) => {
       assertOrg(k, orgId);
-      // The newest MAX_CONVERSATION_ERRORS errors are kept, as the document store's `$slice` keeps them.
+      // The newest MAX_CONVERSATION_ERRORS errors are kept, as the document store's `$slice` keeps them. A `leaseRunId`
+      // matches the run the chat holds in `ext`, read through the row since not every database has that column; a chat
+      // that holds no run matches nothing.
       const r = await k.query(
         `/* pipeshub:conversation.patch_turn_session */ UPDATE conversation.chat_sessions s SET
             last_activity_at = $3,
@@ -2075,7 +2163,9 @@ export class PgConversationRepository
                 WITH ORDINALITY AS x(e, i)
               WHERE i > jsonb_array_length(s.conversation_errors) + 1 - $11) END,
             updated_at = $12
-          WHERE s.org_id = $1 AND s.id = $2::text AND NOT s.is_deleted`,
+          WHERE s.org_id = $1 AND s.id = $2::text AND NOT s.is_deleted
+            AND ($13::text IS NULL OR to_jsonb(s) -> 'ext' -> 'activeRun' ->> 'runId' = $13)
+            AND ($14::timestamptz IS NULL OR (s.status = $15 AND s.last_activity_at < $14))`,
         [
           k.orgId,
           oid,
@@ -2093,6 +2183,12 @@ export class PgConversationRepository
             : null,
           MAX_CONVERSATION_ERRORS,
           now,
+          patch.leaseRunId ?? null,
+          // The column keeps microseconds, the time read from it only milliseconds.
+          patch.onlyIfIdleSince !== undefined
+            ? new Date(patch.onlyIfIdleSince + 1)
+            : null,
+          LIVE,
         ],
       );
       return (r.rowCount ?? 0) > 0;
@@ -2437,19 +2533,31 @@ export class PgConversationRepository
     );
   }
 
-  async liveSessionIdsOfProject(
+  async softDeleteProjectSessions(
     orgId: string,
     projectId: string,
+    deletedBy: string,
+    tx?: Tx,
   ): Promise<string[]> {
     const project = oidOf(projectId);
+    const by = oidOf(deletedBy);
     if (!project) return [];
-    return inUnit(undefined, { write: false }, async (k) => {
+    // Not "none taken": the caller would mark the project deleted and leave its chats live.
+    if (!by) {
+      throw new InternalServerError('A project delete needs the deleting user');
+    }
+    return inUnit(tx, { write: true }, async (k) => {
       assertOrg(k, orgId);
+      const now = new Date();
       const { rows } = await k.query<{ id: string }>(
-        '/* pipeshub:conversation.project_live_sessions */ SELECT s.id FROM conversation.chat_sessions s WHERE s.org_id = $1 AND s.project_id = $2::text AND NOT s.is_deleted',
-        [k.orgId, project],
+        `/* pipeshub:conversation.soft_delete_project_sessions */ UPDATE conversation.chat_sessions SET is_deleted = true,
+          deleted_by = $3, last_activity_at = $4, updated_at = $4, deleted_at = $5
+          WHERE org_id = $1 AND project_id = $2::text AND NOT is_deleted RETURNING id`,
+        [k.orgId, project, by, now, now.getTime()],
       );
-      return rows.map((r) => r.id);
+      const ids = rows.map((r) => r.id);
+      await this.sessionsChanged(k, 'session.deleted', ids);
+      return ids;
     });
   }
 
@@ -2669,6 +2777,34 @@ export class PgConversationRepository
     );
   }
 
+  async listIdleRuns(
+    since: number,
+    until: number,
+    limit: number,
+  ): Promise<IdleRunSession[]> {
+    return jobsReadAcrossOrgs('conversation-idle-runs', async (k) => {
+      const { rows } = await k.query<{
+        org_id: string;
+        id: string;
+        user_id: string;
+        last_activity_at: Date;
+      }>(
+        // shortcut: reads the whole table once a minute, add a partial index on the status if it holds millions of chats
+        `/* pipeshub:conversation.idle_runs */ SELECT s.org_id, s.id, s.user_id, s.last_activity_at FROM conversation.chat_sessions s
+          WHERE s.status = $1 AND s.last_activity_at BETWEEN $2 AND $3 AND NOT s.is_deleted AND s.harness_version IS NULL
+            AND to_jsonb(s) -> 'ext' -> 'activeRun' ->> 'runId' IS NULL
+          ORDER BY s.last_activity_at LIMIT $4`,
+        [LIVE, new Date(since), new Date(until), Math.max(1, limit)],
+      );
+      return rows.map((r) => ({
+        orgId: r.org_id,
+        id: r.id,
+        userId: r.user_id,
+        lastActivityAt: r.last_activity_at.getTime(),
+      }));
+    });
+  }
+
   // ---- messages
   /**
    * Allocates the block of `seq` numbers under the session's row lock, then inserts the rows in order. A deleted
@@ -2852,13 +2988,14 @@ export class PgConversationRepository
         provenance: unknown;
         label_history: unknown;
         run_id: string | null;
+        parts: unknown;
         consent: unknown;
         consent_to: unknown;
         citations: MessageSqlRow['citations'];
         content_rev: number | null;
       }>(
         `/* pipeshub:conversation.message_position */ SELECT m.id, m.session_id, m.message_type, m.label_ver, m.provenance, m.label_history,
-            m.harness->>'runId' AS run_id, m.consent, m.consent_to, m.citations, m.content_rev
+            m.harness->>'runId' AS run_id, m.parts, m.consent, m.consent_to, m.citations, m.content_rev
           FROM conversation.chat_messages m WHERE m.org_id = $1 AND m.id = $2::text AND m.removed_at IS NULL FOR UPDATE`,
         [k.orgId, oid],
       );
@@ -2871,6 +3008,8 @@ export class PgConversationRepository
         provenance: current.provenance ?? undefined,
         labelHistory: current.label_history,
         ...(current.run_id !== null && { runId: current.run_id }),
+        // A row saved without a lease names its run only in its steps: the archive keeps that run, as the Mongo store's does.
+        parts: current.parts,
         consent: current.consent ?? undefined,
         consentTo: current.consent_to,
       });
@@ -2960,12 +3099,13 @@ export class PgConversationRepository
         provenance: unknown;
         label_history: unknown;
         run_id: string | null;
+        parts: unknown;
         consent: unknown;
         consent_to: unknown;
         citations: MessageSqlRow['citations'];
       }>(
         `/* pipeshub:conversation.retire_rows_read */ SELECT m.id, m.message_type, m.label_ver, m.provenance, m.label_history,
-            m.harness->>'runId' AS run_id, m.consent, m.consent_to, m.citations
+            m.harness->>'runId' AS run_id, m.parts, m.consent, m.consent_to, m.citations
           FROM conversation.chat_messages m
           WHERE m.org_id = $1 AND m.session_id = $2::text AND m.id = ANY($3::text[]) AND m.removed_at IS NULL
           ORDER BY m.seq FOR UPDATE`,
@@ -2982,6 +3122,7 @@ export class PgConversationRepository
             provenance: row.provenance ?? undefined,
             labelHistory: row.label_history,
             ...(row.run_id !== null && { runId: row.run_id }),
+            parts: row.parts,
             consent: row.consent ?? undefined,
             consentTo: row.consent_to,
           },
@@ -5065,6 +5206,75 @@ export class PgConversationRepository
         updatedAt: r.updated_at.getTime(),
       }));
     });
+  }
+
+  async listAgentSessionsInProjects(
+    after: string | null,
+    limit: number,
+  ): Promise<AgentSessionInProject[]> {
+    const afterId = after !== null ? oidOf(after) : null;
+    if (limit <= 0 || afterId === undefined) return [];
+    return jobsReadAcrossOrgs('agent-chats-out-of-projects', async (k) => {
+      const { rows } = await k.query<AgentInProjectRow>(
+        SQL(
+          `/* pipeshub:conversation.agent_sessions_in_projects_page */ SELECT @{COLUMNS}
+            FROM conversation.chat_sessions s
+            WHERE @{AGENT_IN_PROJECT} AND ($1::text IS NULL OR s.id > $1::text)
+            ORDER BY s.id LIMIT $2`,
+          AGENT_IN_PROJECT_SQL,
+        ),
+        [afterId, limit],
+      );
+      return agentsInProjectOf(k, rows);
+    });
+  }
+
+  async findAgentSessionInProject(
+    orgId: string,
+    id: string,
+  ): Promise<AgentSessionInProject | null> {
+    const sessionId = oidOf(id);
+    if (sessionId === undefined) return null;
+    return jobsReadAcrossOrgs('agent-chats-out-of-projects', async (k) => {
+      const { rows } = await k.query<AgentInProjectRow>(
+        SQL(
+          `/* pipeshub:conversation.agent_session_in_project */ SELECT @{COLUMNS}
+            FROM conversation.chat_sessions s
+            WHERE s.org_id = $1 AND s.id = $2::text AND @{AGENT_IN_PROJECT}`,
+          AGENT_IN_PROJECT_SQL,
+        ),
+        [orgId, sessionId],
+      );
+      return (await agentsInProjectOf(k, rows))[0] ?? null;
+    });
+  }
+
+  async moveAgentSessionOutOfProject(
+    session: { orgId: string; id: string; projectId: string },
+    accessUpdate: Record<string, unknown>,
+  ): Promise<boolean> {
+    if (Object.keys(accessUpdate).length > 0) {
+      throw new Error('Access versions are not kept on this document store');
+    }
+    const id = oidOf(session.id);
+    const projectId = oidOf(session.projectId);
+    if (id === undefined || projectId === undefined || !oidOf(session.orgId))
+      return false;
+    // In the chat's own organisation, not as the jobs role: its change row is appended inside an organisation.
+    return asOrg(session.orgId, () =>
+      inUnit(undefined, { write: true }, async (k) => {
+        assertOrg(k, session.orgId);
+        const r = await k.query(
+          `/* pipeshub:conversation.move_agent_session_out_of_project */ UPDATE conversation.chat_sessions s
+              SET project_id = NULL, project_visibility = NULL, rev = s.rev + 1, updated_at = $4
+            WHERE s.org_id = $1 AND s.id = $2::text AND s.session_type = 'agent' AND NOT s.is_deleted AND s.project_id = $3::text`,
+          [k.orgId, id, projectId, new Date()],
+        );
+        if ((r.rowCount ?? 0) === 0) return false;
+        await this.sessionsChanged(k, 'session.project', [id]);
+        return true;
+      }),
+    );
   }
 
   async setDeletedAtIfUndated(
