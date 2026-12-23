@@ -29301,6 +29301,28 @@ class Neo4jProvider(Neo4jExplorerMixin, NamedEntityGraphMixin, IGraphDBProvider)
         )
         return {str(r["id"]) for r in rows or []}
 
+    async def org_node_kinds(self, org_id: str, node_ids: Sequence[str]) -> dict[str, str]:
+        """See :meth:`IGraphDBProvider.org_node_kinds`: one seek per id and label, on the org's own nodes. An app is the
+        org's by the shared app rule (``cypher_app_in_org``), so one the orgId backfill left unstamped still counts; a
+        record or group with no orgId is the org's when its connector is."""
+        ids = sorted({i for i in node_ids if i and "\x00" not in i})
+        if not ids or not org_id:
+            return {}
+        order = (CollectionNames.RECORDS.value, CollectionNames.RECORD_GROUPS.value, CollectionNames.APPS.value)
+        owned = (f"(n.orgId = $org_id OR (coalesce(n.orgId, '') = '' AND EXISTS {{ MATCH (kh_nc:App {{id: n.connectorId}})"
+                 f" WHERE {cypher_app_in_org('kh_nc', '$org_id')} }}))")
+        parts = [
+            f"""UNWIND $ids AS nid MATCH (n:{collection_to_label(coll)} {{id: nid}})
+            WHERE {cypher_app_in_org("n", "$org_id") if coll == CollectionNames.APPS.value else owned}
+              AND {cypher_live_record("n")} RETURN n.id AS id, '{coll}' AS kind"""
+            for coll in order
+        ]
+        rows = await self.client.execute_query(" UNION ALL ".join(parts), parameters={"ids": ids, "org_id": org_id})
+        found: dict[str, str] = {}
+        for row in sorted(rows or [], key=lambda r: order.index(r["kind"])):
+            found.setdefault(str(row["id"]), str(row["kind"]))
+        return found
+
     async def get_vrid_copies(
         self,
         org_id: str,
@@ -29386,8 +29408,9 @@ class Neo4jProvider(Neo4jExplorerMixin, NamedEntityGraphMixin, IGraphDBProvider)
                     )
         return results
 
-    # A record a title may name: live, neither a placeholder nor internal.
-    _PLAIN_TITLE_RECORD = """coalesce(rec.isDeleted, false) = false
+    # A record a title may name: live (as every store reads it: a non-boolean flag is live), neither a placeholder nor
+    # internal.
+    _PLAIN_TITLE_RECORD = f"""{cypher_live_record("rec")}
               AND NOT coalesce(rec.isPlaceholder = true, false) AND NOT coalesce(rec.isInternal = true, false)"""
 
     @staticmethod
