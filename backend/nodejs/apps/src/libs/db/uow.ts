@@ -43,6 +43,7 @@ export interface PgClient {
     text: string;
     values?: unknown[];
     name?: string;
+    query_timeout?: number;
   }): Promise<{ rows: unknown[]; rowCount: number | null; command?: string }>;
   release(destroy?: boolean | Error): void;
   /** pg's ReadyForQuery status: 'I' idle (no transaction), 'T' in a transaction, 'E' failed transaction. */
@@ -121,6 +122,9 @@ const CLASS_TIMEOUTS: Record<string, [number, number]> = {
   // the one-off copy of an existing install: its statements read and write whole tables (a verify counts a million rows), like a job's
   import: [900_000, 5_000],
 };
+// How much longer than the unit's statement budget a query waits for a reply. The server ends a statement at its
+// statement_timeout and answers; no reply by then plus this means the server or the path to it is gone.
+export const REPLY_SLACK_MS = 10_000;
 const MAX_RETRIES = 3;
 const RETRY_BASE_MS = 10;
 const SERVICE_RE = /^[a-z][a-z0-9_]{0,30}$/;
@@ -161,6 +165,23 @@ SELECT pre.r, s.fence, s.ts FROM pre, LATERAL (
          now()::text AS ts,
          ${fence ? `CASE WHEN $9::boolean THEN ${fence}($10::int) END` : 'NULL::int'} AS fence
   WHERE pre.r IS NOT NULL AND pre.org IS NOT NULL) s`;
+}
+
+const lower = (base: number, ...want: Array<number | undefined>): number =>
+  Math.min(base, ...want.filter((w): w is number => w !== undefined));
+
+/**
+ * `c` with a reply bound on every query: no reply within `ms` fails the query ('Query read timeout', a ConnectionLost, so the
+ * connection is destroyed) instead of holding the unit forever on a connection that went silent.
+ */
+function withReplyBound(c: PgClient, ms: number): PgClient {
+  return {
+    query: (q) => c.query({ ...q, query_timeout: ms }),
+    release: (d) => c.release(d),
+    getTransactionStatus: c.getTransactionStatus?.bind(c),
+    on: c.on?.bind(c),
+    removeListener: c.removeListener?.bind(c),
+  };
 }
 
 interface Binding {
@@ -453,9 +474,13 @@ export class PgRuntime {
     fn: (tx: Tx) => Promise<T>,
   ): Promise<T> {
     const waited = process.hrtime.bigint();
+    const statementMs = this.statementMs(b, opts);
     let client: PgClient;
     try {
-      client = await pool.connect();
+      client = withReplyBound(
+        await pool.connect(),
+        statementMs + REPLY_SLACK_MS,
+      );
     } catch (e) {
       throw mapPgError(e);
     }
@@ -487,7 +512,7 @@ export class PgRuntime {
         });
         const pro = await client.query({
           text: this.prologue(),
-          values: this.prologueValues(b, opts),
+          values: this.prologueValues(b, opts, statementMs),
         });
         const row = pro.rows[0] as { r?: string; ts?: string } | undefined;
         const leaked = row?.r;
@@ -597,18 +622,29 @@ export class PgRuntime {
     return prologueSql(this.cfg.fence?.fn);
   }
 
-  private prologueValues(b: Binding, opts: UowOptions): unknown[] {
-    const service = b.role.slice('pipeshub_'.length);
-    const [stmt, lock] = CLASS_TIMEOUTS[service] ?? [15_000, 2_000];
+  private timeouts(b: Binding): [number, number] {
+    return CLASS_TIMEOUTS[b.role.slice('pipeshub_'.length)] ?? [15_000, 2_000];
+  }
+
+  /** The unit's statement_timeout: its class's, lowered by the caller or the org's limits. */
+  private statementMs(b: Binding, opts: UowOptions): number {
     const lim = b.ctx ? this.cfg.orgLimits?.(b.ctx) : undefined;
-    const lower = (base: number, ...want: Array<number | undefined>): number =>
-      Math.min(base, ...want.filter((w): w is number => w !== undefined));
+    return lower(opts.timeoutMs ?? this.timeouts(b)[0], lim?.timeoutMs);
+  }
+
+  private prologueValues(
+    b: Binding,
+    opts: UowOptions,
+    statementMs: number,
+  ): unknown[] {
+    const lock = this.timeouts(b)[1];
+    const lim = b.ctx ? this.cfg.orgLimits?.(b.ctx) : undefined;
     const values: unknown[] = [
       b.role,
       b.orgId,
       b.requestId,
       b.userId,
-      String(lower(opts.timeoutMs ?? stmt, lim?.timeoutMs)),
+      String(statementMs),
       String(lower(opts.lockTimeoutMs ?? lock, lim?.lockTimeoutMs)),
       opts.customPlan ? 'force_custom_plan' : 'auto',
       opts.workMem ?? null,

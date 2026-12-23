@@ -47,6 +47,9 @@ result = await db.run(fn, write=True)            # re-runs fn on 40001 / 40P01 a
   only 53300 (`TooManyConnections`) is not retried, by `run` or by the vector search.
 * **Timeouts by class** (`config.py`): query 5 s, api 15 s, indexing 60 s, jobs 15 min; an `org_limits` hook
   (`KernelDB(cfg, org_limits=async fn(org) -> OrgLimits | None)`, default `app.edition.db_org_limits()`) can only lower them.
+  The client waits at most the class's budget plus 10 s for any reply (`TimeoutClass.reply_ms`, asyncpg `command_timeout` on
+  every pool): past it the connection is dropped and the unit fails with `ConnectionLost` (`CommitOutcomeUnknown` for a COMMIT),
+  so a connection that went silent never holds a unit forever (`tests/integration/pg_fault/test_connection_loss.py`).
 * **Capabilities** (`capabilities.py`, `backend/db/capabilities.yaml`): floors and tested-up-to versions as data.
 * **Catalog and lints** (`catalog.py`, `sql_lint.py`): tag every statement `/* pipeshub:<module>.<fn> */`; record with
   `catalog.recording()`, export JSON, and run `explain_gate` in tests; `sql_lint.scan_paths` flags session SQL,

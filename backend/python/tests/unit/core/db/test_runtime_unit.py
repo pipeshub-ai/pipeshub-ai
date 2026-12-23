@@ -169,14 +169,43 @@ def test_a_missing_codec_is_not_a_lost_connection() -> None:
     assert isinstance(_db().map_error(codec, _tx(), prologue=True), PrologueFailed)
 
 
-def test_unclassified_errors_pass_through_and_timeouts_are_not_connection_loss() -> None:
+def test_unclassified_errors_pass_through() -> None:
     db, tx = _db(), _tx()
     unique = _pg(asyncpg.UniqueViolationError, "23505")
     assert db.map_error(unique, tx) is unique
-    assert db.map_error(TimeoutError(), tx).__class__ is TimeoutError
     assert isinstance(db.map_error(_pg(asyncpg.InsufficientPrivilegeError, "42501"), tx, prologue=True), PrologueFailed)
     assert isinstance(db.map_error(_pg(asyncpg.ObjectNotInPrerequisiteStateError, "55000"), tx, prologue=True), ProfileEpochMismatch)
     assert db.map_error(_pg(asyncpg.ObjectNotInPrerequisiteStateError, "55000"), tx).__class__ is asyncpg.ObjectNotInPrerequisiteStateError
+
+
+def test_no_reply_within_the_reply_bound_is_a_lost_connection() -> None:
+    """asyncpg raises TimeoutError only when the pool's reply bound passed: the connection is dropped, and a COMMIT with no reply
+    has an unknown outcome (``isinstance(mapped, ConnectionLost)`` turns it into CommitOutcomeUnknown)."""
+    lost = _db().map_error(TimeoutError(), _tx())
+    assert isinstance(lost, ConnectionLost) and lost.retry_safe
+    assert not _db().map_error(TimeoutError(), _tx(completed=2)).retry_safe
+
+
+@pytest.mark.parametrize(("service", "jobs", "klass"), [("query", False, "query"), ("indexing", False, "indexing"), ("node", False, "api"),
+                                                        ("query", True, "jobs")])
+def test_every_pool_bounds_a_reply_by_its_class_statement_budget_and_slack(monkeypatch: pytest.MonkeyPatch, service: str, jobs: bool,
+                                                                           klass: str) -> None:
+    from app.core.db import config as db_config
+    got: list[float] = []
+
+    async def fake_create_pool(*_a: object, reply_s: float, **_k: object) -> _FakePool:
+        got.append(reply_s)
+        return _FakePool()
+
+    monkeypatch.setattr("app.core.db.uow.create_pool", fake_create_pool)
+    db = KernelDB(DbConfig(service=service, dsn="postgresql://x@h/db", jobs_dsn="postgresql://j@h/db"))
+    db._pool = db._jobs_pool = _FakePool()  # type: ignore[assignment]
+
+    async def side() -> object:
+        return await db._pool_here(jobs=jobs)
+    asyncio.run(side())        # not the home loop: a pool of its own
+    want = db_config.TIMEOUT_CLASSES[klass]
+    assert got == [(want.statement_ms + db_config.REPLY_SLACK_MS) / 1000] and want.reply_ms > want.statement_ms
 
 
 @pytest.mark.parametrize(
@@ -1105,7 +1134,7 @@ async def test_a_pool_that_cannot_open_its_first_connection_raises_connection_lo
 
     monkeypatch.setattr(pool_mod.asyncpg, "create_pool", AsyncMock(side_effect=refusal))
     with pytest.raises(ConnectionLost) as raised:
-        await pool_mod.create_pool("postgresql://x@h/db", max_size=2, statement_cache_size=0, application_name="t")
+        await pool_mod.create_pool("postgresql://x@h/db", max_size=2, statement_cache_size=0, application_name="t", reply_s=15)
     assert raised.value.__cause__ is refusal and classify_error(raised.value) == "unavailable"
     assert raised.value.retry_safe is (refusal is not _FULL)
     assert isinstance(raised.value, TooManyConnections) is (refusal is _FULL)
@@ -1119,7 +1148,7 @@ async def test_a_pool_refused_for_its_configuration_or_timing_out_raises_the_err
 
     monkeypatch.setattr(pool_mod.asyncpg, "create_pool", AsyncMock(side_effect=refusal))
     with pytest.raises(type(refusal)) as raised:
-        await pool_mod.create_pool("postgresql://x@h/db", max_size=2, statement_cache_size=0, application_name="t")
+        await pool_mod.create_pool("postgresql://x@h/db", max_size=2, statement_cache_size=0, application_name="t", reply_s=15)
     assert raised.value is refusal
 
 

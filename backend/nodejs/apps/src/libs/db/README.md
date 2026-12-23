@@ -59,6 +59,8 @@ Event listeners that outlive a request must capture the org (from the event payl
 - Lost connection: retried once, only before the first statement or for an `idempotent` unit, never after `COMMIT` was sent
   (`ConnectionLost.commitSent`).
 - Timeouts (57014, 55P03) are not retried: `DbTimeout`, `LockNotAvailable`.
+- Every query of a unit waits at most its statement budget plus `REPLY_SLACK_MS` (10 s) for a reply (node-pg `query_timeout`).
+  Past it the connection is destroyed and the unit fails with `ConnectionLost`, so a connection that went silent never holds it forever.
 - Typed errors in `errors.ts`: 23505 `UniqueConstraintError`, 23503 `ForeignKeyError`, 25006 `DbReadOnly`, 55P04/55000
   `DbFenced`, 25P02 `FailedTransaction`, 42501 `PermissionDenied`, plus `PrologueFailed`, `PoolTimeout`. The repository seam's `VersionConflictError` (libs/repositories/errors) is what a guarded update raises.
 - Write units run at read committed only (`WriteIsolationRefused` otherwise); the write fence asserts it server-side too. Higher levels are for read-only units.

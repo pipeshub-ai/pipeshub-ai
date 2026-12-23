@@ -25,11 +25,15 @@ class PooledConnection(asyncpg.Connection):
 
 
 async def create_pool(
-    dsn: str, *, max_size: int, statement_cache_size: int, application_name: str, idle_seconds: float = 300.0, min_size: int = 1
+    dsn: str, *, max_size: int, statement_cache_size: int, application_name: str, reply_s: float, idle_seconds: float = 300.0,
+    min_size: int = 1,
 ) -> asyncpg.Pool:
+    """``reply_s`` bounds every operation on the pool's connections: without it, a connection that went silent (its packets
+    dropped, no reset) blocks the statement forever."""
     try:
         return await asyncpg.create_pool(
             dsn=dsn,
+            command_timeout=reply_s,
             min_size=min(min_size, max_size),
             max_size=max_size,
             max_inactive_connection_lifetime=idle_seconds,

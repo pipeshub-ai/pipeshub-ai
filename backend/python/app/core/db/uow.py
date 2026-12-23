@@ -585,13 +585,15 @@ class KernelDB:
         name = f"pipeshub-{cfg.service}/{cfg.app_version}"
         self._home_loop = asyncio.get_running_loop()
         self._pool = await create_pool(cfg.dsn, max_size=cfg.pool_max, statement_cache_size=cfg.statement_cache_size, application_name=name,
-                                       idle_seconds=cfg.pool_idle_seconds, min_size=cfg.pool_min)
+                                       reply_s=_reply_s(cfg.timeout_class), idle_seconds=cfg.pool_idle_seconds, min_size=cfg.pool_min)
         try:
             self._reserved_pool = await create_pool(cfg.reserved_dsn or cfg.dsn, max_size=RESERVED_POOL_MAX, statement_cache_size=cfg.statement_cache_size,
-                                                    application_name=name + "/reserved", idle_seconds=cfg.pool_idle_seconds, min_size=0)
+                                                    application_name=name + "/reserved", reply_s=_reply_s(cfg.timeout_class),
+                                                    idle_seconds=cfg.pool_idle_seconds, min_size=0)
             if cfg.jobs_dsn:
                 self._jobs_pool = await create_pool(cfg.jobs_dsn, max_size=cfg.jobs_pool_max, statement_cache_size=cfg.statement_cache_size,
-                                                    application_name=name + "/jobs", idle_seconds=cfg.pool_idle_seconds, min_size=cfg.pool_min)
+                                                    application_name=name + "/jobs", reply_s=_reply_s("jobs"), idle_seconds=cfg.pool_idle_seconds,
+                                                    min_size=cfg.pool_min)
             table = caps_mod.load_table()
             async with self._open(self._pool, role=cfg.role, org_id="", request_id="boot", klass=cfg.timeout_class, write=False) as tx:
                 sql, names = caps_mod.probe_sql(table)
@@ -754,7 +756,7 @@ class KernelDB:
                 fut = mine[jobs] = org_context.spawn_detached(create_pool(
                     cfg.jobs_dsn if jobs else cfg.dsn, max_size=cfg.jobs_pool_max if jobs else cfg.pool_max,
                     statement_cache_size=cfg.statement_cache_size, application_name=name + ("/jobs" if jobs else ""),
-                    idle_seconds=cfg.pool_idle_seconds, min_size=cfg.pool_min))
+                    reply_s=_reply_s("jobs" if jobs else cfg.timeout_class), idle_seconds=cfg.pool_idle_seconds, min_size=cfg.pool_min))
                 fut.add_done_callback(lambda f: f.cancelled() or f.exception())    # mark a failure as seen: the callers get it
             return fut
 
@@ -1000,9 +1002,9 @@ class KernelDB:
             return LockTimeout(str(e))
         if prologue and state == "55000":
             return ProfileEpochMismatch(str(e))
-        lost = isinstance(e, asyncpg.InterfaceError) or _broken_protocol(e, tx._con) or (
-            not isinstance(e, TimeoutError) and isinstance(e, (OSError, asyncio.IncompleteReadError))
-        ) or lost_state(state)
+        # A TimeoutError here is the pool's reply bound (create_pool ``reply_s``): no answer in the class's statement budget and
+        # more, so the connection is dropped, and a COMMIT that got none has an unknown outcome.
+        lost = isinstance(e, (asyncpg.InterfaceError, OSError, asyncio.IncompleteReadError)) or _broken_protocol(e, tx._con) or lost_state(state)
         if lost:
             safe = not tx.commit_sent and (tx.idempotent or tx.completed == 0)
             return ConnectionLost(str(e) or type(e).__name__, retry_safe=safe)
@@ -1062,6 +1064,10 @@ def connection_closed(con: asyncpg.Connection) -> bool:
         return con.is_closed()
     except asyncpg.InterfaceError:
         return True
+
+
+def _reply_s(klass: str) -> float:
+    return TIMEOUT_CLASSES[klass].reply_ms / 1000
 
 
 def _terminate(con: asyncpg.Connection) -> None:

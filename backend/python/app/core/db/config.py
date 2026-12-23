@@ -49,11 +49,22 @@ def warn_if_plaintext_remote(var: str, url: str) -> None:
         )
 
 
+# How much longer than the class's statement budget the client waits for any reply. The server ends a statement at its
+# statement_timeout and answers; no reply by then plus this means the server or the path to it is gone (a connection that
+# went silent). Above the in-unit raises of statement_timeout (kg samples raise query units to 10 s).
+REPLY_SLACK_MS = 10_000
+
+
 @dataclass(frozen=True, slots=True)
 class TimeoutClass:
     statement_ms: int
     lock_ms: int
     work_mem_kb: int | None = None
+
+    @property
+    def reply_ms(self) -> int:
+        """The longest the client waits for a reply on a connection of this class (asyncpg ``command_timeout``)."""
+        return self.statement_ms + REPLY_SLACK_MS
 
 
 # Defaults by service class. An org limit can lower them, never raise them.

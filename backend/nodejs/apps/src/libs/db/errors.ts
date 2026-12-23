@@ -212,7 +212,8 @@ export function isConnectionLoss(e: unknown): boolean {
     code === '57P02' || // crash_shutdown
     code === '57P03' || // cannot_connect_now
     CONNECTION_NODE_CODES.has(code) ||
-    /connection terminated|not queryable|connection error|server closed the connection/i.test(
+    // 'Query read timeout': no reply within the unit's reply bound (uow.ts withReplyBound)
+    /connection terminated|not queryable|connection error|server closed the connection|query read timeout/i.test(
       message,
     )
   );

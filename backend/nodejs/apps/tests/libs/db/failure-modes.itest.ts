@@ -12,7 +12,7 @@ import { Client, Pool } from 'pg'
 import { Bouncer, Cluster, PG_BINS, createKernelDb, haveStack, startBouncer, startCluster } from './pg-harness'
 import {
   ConnectionLost, FailedTransaction, PgRuntime, PrologueFailed, SerializationFailure, DeadlockDetected,
-  SessionRoleLeak, UowUsageError, WriteIsolationRefused, createPgPool, DbTimeout, LockNotAvailable,
+  SessionRoleLeak, UowUsageError, WriteIsolationRefused, createPgPool, DbTimeout, LockNotAvailable, REPLY_SLACK_MS,
 } from '../../../src/libs/db'
 import { UniqueConstraintError } from '../../../src/libs/errors/database.errors'
 import { MissingOrgContext, currentOrgContext, makeOrgContext, runWithOrgContext, spawnDetached } from '../../../src/libs/context/orgContext'
@@ -29,8 +29,9 @@ async function inFlight(n: number, width: number, task: (i: number) => Promise<u
   await Promise.all(Array.from({ length: width }, async () => { while (next < n) await task(next++) }))
 }
 
-/** TCP proxy in front of the cluster; `hook` decides what happens to each client->server chunk. */
-type Action = 'forward' | 'kill' | 'forward_then_kill'
+/** TCP proxy in front of the cluster; `hook` decides what happens to each client->server chunk. `silence`: from that chunk on nothing
+ * passes either way and nothing closes, as on a connection whose packets are dropped. */
+type Action = 'forward' | 'kill' | 'forward_then_kill' | 'silence'
 class Proxy {
   server!: Server
   port = 0
@@ -43,13 +44,16 @@ class Proxy {
       const u = connect(this.target, '127.0.0.1')
       this.sockets.push(c, u)
       let dead = false
+      let silent = false
       const die = () => { dead = true; c.destroy(); u.destroy() }
-      u.on('data', (d) => { if (!dead) c.write(d) })
+      u.on('data', (d) => { if (!dead && !silent) c.write(d) })
       u.on('error', () => c.destroy()); c.on('error', () => u.destroy())
       u.on('close', () => c.destroy()); c.on('close', () => u.destroy())
       c.on('data', (d) => {
+        if (silent) return
         const a = this.hook(d.toString('latin1'), idx)
-        if (a === 'forward') u.write(d)
+        if (a === 'silence') silent = true
+        else if (a === 'forward') u.write(d)
         else if (a === 'kill') die()
         else { u.write(d); dead = true; setTimeout(() => { c.destroy(); u.destroy() }, 150) } // server gets it, client never hears back
       })
@@ -234,6 +238,34 @@ for (const bin of PG_BINS.length ? PG_BINS : ['none']) {
     })
 
     // ---------------------------------------------------------------- pool error handler
+    describe('a connection that goes silent', () => {
+      for (const via of ['server', 'pooler'] as const) {
+        it(`mid-unit (${via}): ConnectionLost within the statement budget and the reply slack, not retried, the pool serves again`, async () => {
+          const proxy = new Proxy(via === 'server' ? cluster.port : reset.port, (chunk) => (chunk.includes('t.silent') ? 'silence' : 'forward'))
+          await proxy.start()
+          try {
+            const { rt } = rtOn(proxy.port, {}, 2)
+            let runs = 0
+            const t0 = Date.now()
+            // the caller's 2 s budget, below the class's: the reply bound follows the unit's own statement_timeout
+            const e: any = await inOrg('aaaaaaaaaaaaaaaaaaaaaaaa', () => rt.withUow({ timeoutMs: 2_000 }, async (tx) => {
+              runs++
+              await tx.query(Q('t.ok', 'SELECT 1'))
+              await tx.query(Q('t.silent', 'SELECT 2'))
+            })).catch((x) => x)
+            const took = Date.now() - t0
+            expect(e).to.be.instanceOf(ConnectionLost)
+            expect(e.commitSent).to.equal(false)
+            expect(runs).to.equal(1)
+            expect(took).to.be.within(2_000 + REPLY_SLACK_MS, 2_000 + REPLY_SLACK_MS + 2_000)
+            await inOrg('aaaaaaaaaaaaaaaaaaaaaaaa', () => rt.withUow({}, (tx) => tx.query(Q('t.ok', 'SELECT 1'))))
+          } finally {
+            proxy.stop()
+          }
+        })
+      }
+    })
+
     describe('killed connections do not crash the process', () => {
       it('killed between statements while the callable is idle: typed ConnectionLost, no uncaught exception, pool recovers', async () => {
         const before = uncaught.length
