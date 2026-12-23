@@ -3,6 +3,7 @@
  * each server granted whole is known to offer, and the pick is matched to those full names, never to a prefix.
  */
 import 'reflect-metadata';
+import { createHash } from 'node:crypto';
 import { expect } from 'chai';
 import sinon from 'sinon';
 import { AIServiceCommand } from '../../../src/libs/commands/ai_service/ai.service.command';
@@ -172,6 +173,49 @@ describe('a turn that picks MCP tools runs with exactly those', () => {
     expect(await told(['mcp_team_docs_find'])).to.deep.equal(['srv-docs']);
     expect(await told(['mcp_github_find', 'mcp_notes_find'])).to.deep.equal(['srv-code']);
     expect(await told(['mcp_customer_relations_track_find_abc123'])).to.deep.equal(['srv-long']);
+  });
+
+  describe('a server that could not name its tools', () => {
+    type Server = AgentRunDefinition['mcpServers'][number];
+    type Reason = NonNullable<Server['unavailable']>['reason'];
+    const silent = (instanceId: string, namespace: string | undefined, name: string, reason: Reason = 'unreachable'): Server => ({
+      ...server(instanceId, '', [], false),
+      name,
+      unavailable: { reason },
+      ...(namespace !== undefined ? { namespace } : {}),
+    });
+    const outcome = async (definition: AgentRunDefinition, pick: string) => ({
+      tools: granted(definition, [pick]).tools,
+      told: (await authorize([pick], { definition })).notices.map((n) => (n as { item: string }).item),
+    });
+
+    it('may be the one a pick means: the pick grants nothing, and the notice names that server', async () => {
+      const owner = server('srv-a', 'a', ['b_find', 'read']);
+      for (const reason of ['unreachable', 'sign_in', 'not_approved', 'flagged'] as const) {
+        const definition = assistant(owner, silent('srv-ab', 'a_b', 'A b', reason));
+        expect(await outcome(definition, 'mcp_a_b_find'), reason).to.deep.equal({ tools: [], told: ['A b'] });
+        expect(await outcome(definition, 'mcp_a_read'), reason).to.deep.equal({ tools: ['mcp@srv-a/read'], told: [] });
+      }
+      // An older authority does not send the namespace: the name the server goes by stands in for it.
+      expect(await outcome(assistant(owner, silent('srv-ab', undefined, 'A b')), 'mcp_a_b_find')).to.deep.equal({
+        tools: [],
+        told: ['A b'],
+      });
+    });
+
+    it('that answered with no tool cannot be the one', async () => {
+      const definition = assistant(server('srv-a', 'a', ['b_find']), silent('srv-ab', 'a_b', 'A b', 'no_tools'));
+      expect(await outcome(definition, 'mcp_a_b_find')).to.deep.equal({ tools: ['mcp@srv-a/b_find'], told: [] });
+    });
+
+    it('does not take the picks of another server of its type', async () => {
+      const tag = createHash('sha1').update('srv-two').digest('hex').slice(0, 4);
+      const [one, two] = ['notes', `notes_${tag}`];
+      const secondUp = assistant(silent('srv-one', one, 'Notes'), server('srv-two', two, ['find']));
+      expect(await outcome(secondUp, `mcp_${two}_find`)).to.deep.equal({ tools: ['mcp@srv-two/find'], told: [] });
+      const firstUp = assistant(server('srv-one', one, ['find']), silent('srv-two', two, 'Notes'));
+      expect(await outcome(firstUp, 'mcp_notes_find')).to.deep.equal({ tools: ['mcp@srv-one/find'], told: [] });
+    });
   });
 
   it('a picked tool the run does not get is told by its name when no server explains it', async () => {

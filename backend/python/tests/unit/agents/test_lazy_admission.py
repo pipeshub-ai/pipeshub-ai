@@ -220,6 +220,20 @@ async def test_la10_every_server_a_pick_may_be_named_after_is_listed() -> None:
     assert asked == ["mcp-1", "mcp-2", "mcp-3"]
 
 
+@pytest.mark.asyncio
+@pytest.mark.usefixtures("mcp_approvals_open")
+async def test_la12_a_server_that_could_not_name_its_tools_says_how_their_names_start() -> None:
+    [first] = assist._ASSISTANT["mcpServers"]
+    names = {"mcp-1": "a", "mcp-2": "a B/c"}
+    attached = [{**first, "instanceId": key, "name": name, "namespace": name} for key, name in names.items()]
+    named, silent = (await _picked(
+        stored={"mcp-1": ["b_c_find"]}, failures=({"instanceId": "mcp-2", "reason": "timeout"},), servers=attached,
+        picks="mcp_a_b_c_find",
+    ))[0]
+    assert [t["fullName"] for t in named["tools"]] == ["mcp_a_b_c_find"] and "namespace" not in named
+    assert silent["unavailable"]["reason"] == "unreachable" and silent["namespace"] == "a_b_c"
+
+
 @pytest.mark.parametrize("namespace", ["notes", "Team Docs", "my-host/v2", "x" * 24, "customer relations tracker 2", "k" * 60, "é"])
 @pytest.mark.parametrize("tool", ["find", "a.b/c", "t" * 80])
 def test_la11_a_tools_full_name_is_always_named_after_its_server(namespace: str, tool: str) -> None:

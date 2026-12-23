@@ -1,3 +1,4 @@
+import { createHash } from 'node:crypto';
 import { resolveDeliverable } from './deliverable';
 import type { RunSurface } from './admission';
 import type { RunAudience } from './session-audience';
@@ -519,15 +520,18 @@ export const pickedMcpTools = (
 /** The most of a server's part a long tool name keeps (Python `agents/mcp/naming.py` `_MAX_KEY_LENGTH`). */
 const MCP_SERVER_PART_MAX = 24;
 
+type DefinitionMcpServer = AgentRunDefinition['mcpServers'][number];
+
 /**
- * Whether an MCP tool's full name starts with this server's part of it (Python `namespace_key`: the catalog type,
- * else the name). Two servers of one type share it, so it may be true of both; use it to explain, never to grant.
+ * Whether an MCP tool's full name starts with this server's part of it: its `namespace`, else (a server with none, an
+ * older authority) what Python's `namespace_key` makes of the catalog type or the name, which two servers of one type
+ * share. It may be true of two servers; use it to explain or to refuse, never to grant.
  */
 export const namedAfterMcpServer = (
   fullName: string,
-  server: { readonly typeId: string | null; readonly name: string },
+  server: Pick<DefinitionMcpServer, 'typeId' | 'name' | 'namespace'>,
 ): boolean => {
-  const part = (server.typeId || server.name)
+  const part = (server.namespace ?? (server.typeId || server.name))
     .toLowerCase()
     .trim()
     .replace(/[^a-z0-9_]/gu, '_');
@@ -540,14 +544,45 @@ export const namedAfterMcpServer = (
   );
 };
 
-/** The full names two servers granted whole both have: a pick of one does not say which server was meant. */
+/** The suffix that tells a second server of one type apart in its tools' names (Python `instance_tag`). */
+const instanceTag = (instanceId: string): string =>
+  createHash('sha1').update(instanceId, 'utf8').digest('hex').slice(0, 4);
+
+/** Whether `other`, which named no tool, may have the tool `owner` has by this full name. */
+const mayAlsoHave = (
+  other: DefinitionMcpServer,
+  owner: DefinitionMcpServer,
+  fullName: string,
+): boolean =>
+  namedAfterMcpServer(fullName, other) &&
+  // The second server of a type is named after the first plus its own tag: that name says which is meant.
+  !(
+    other.namespace !== undefined &&
+    fullName.startsWith(
+      `${MCP_TOOL_PREFIX}${other.namespace}_${instanceTag(owner.instanceId)}_`,
+    )
+  );
+
+/**
+ * The full names of the servers granted whole that do not say which server was meant: two of them have the tool, or
+ * another server the name fits could not say what it has.
+ */
 export const sharedMcpNames = (definition: AgentRunDefinition): Set<string> => {
+  const silent = definition.mcpServers.filter(
+    (server) =>
+      server.tools.length === 0 &&
+      server.atFirstUse !== true &&
+      server.unavailable?.reason !== 'no_tools',
+  );
   const seen = new Set<string>();
   const shared = new Set<string>();
   for (const server of definition.mcpServers) {
     if (server.atFirstUse !== true) continue;
     for (const { fullName } of server.tools) {
-      (seen.has(fullName) ? shared : seen).add(fullName);
+      const unclear =
+        seen.has(fullName) ||
+        silent.some((other) => mayAlsoHave(other, server, fullName));
+      (unclear ? shared : seen).add(fullName);
     }
   }
   return shared;
