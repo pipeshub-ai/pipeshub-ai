@@ -1561,7 +1561,8 @@ def _shape(
         **{f"from_{name}": count for name, count in sorted(tools.by_source.items())},
     )
     citations = CitationJournal(
-        env.context, registry=registry, log=log, names_reader=claim.journal_accepts(AGENT_READS)
+        env.context, registry=registry, log=log, names_reader=claim.journal_accepts(AGENT_READS),
+        attempt_id=claim.attempt_id,
     )
     presenter = PipesHubPresenter(
         env.context,

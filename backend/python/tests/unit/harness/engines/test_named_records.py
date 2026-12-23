@@ -39,8 +39,10 @@ from app.harness.labels import (
     inherited_records,
     inherited_unnamed_reads,
     label_from_wire,
+    marks_unnamed,
     unknown_label,
 )
+from app.harness.presentation import PipesHubPresenter
 from app.models.entities import ArtifactType
 from app.modules.agents.privacy.ledger import remember_named
 from app.services.artifact_registry.access import ArtifactNotFoundError
@@ -53,11 +55,18 @@ from harness_core.effects.log import RequestEffectLog
 from harness_core.engines.durable.ports import ProgressStamp
 from harness_core.interactions.ports import RunBinding
 from harness_core.journal.types import InputArtifactRef
+from harness_core.kernel.core.messages import AssistantMessage
 from harness_core.logs import HarnessLog
 from harness_core.memories import MEMORY_LABEL_PREFIX
 from harness_core.security.labels import SourceLabel, file_records, named_records
-from harness_core.testing.contracts.source_ledger import EARLIER, ENGINE, Stream
+from harness_core.testing.contracts.source_ledger import (
+    ATTEMPT,
+    EARLIER,
+    ENGINE,
+    Stream,
+)
 from harness_core.testing.engines.durable import engine_profile
+from harness_core.tools.registry import ToolRegistry
 from harness_core.workspace.forks import session_scope
 from harness_core.workspace.memory import InMemoryBinaryObjectStore
 from tests.unit.harness.assembly import world as w
@@ -82,7 +91,14 @@ RUN = RunBinding(ORG, "conv-1", ENGINE)
 
 
 def _admit(stream: Stream, run_id: str, principal: str) -> None:
+    """The run is admitted, and its first attempt says that it marks what no id names."""
     _ = stream.add("run.admitted", {"runKind": "interactive", "principalRef": principal}, run_id=run_id, writer="node")
+    _marks(stream, run_id)
+
+
+def _marks(stream: Stream, run_id: str, *, attempt_id: str = ATTEMPT, of: str | None = None) -> None:
+    said = {"skillLabels": [marks_unnamed(of or attempt_id)]}
+    _ = stream.add(CITATIONS_EVENT, said, run_id=run_id, attempt_id=attempt_id)
 
 
 def _history_named(stream: Stream, run_id: str, *records: str) -> None:
@@ -685,8 +701,9 @@ async def test_what_a_run_s_input_files_were_made_from_is_among_its_sources(
     assert ledger.answer_label(ENGINE)["complete"] is (sources is not None)
 
 
+@pytest.mark.parametrize("marked", [True, False])
 @pytest.mark.parametrize("files", [("art-1",), ()])
-async def test_an_engine_run_is_built_to_say_what_its_input_files_were_made_from(files: tuple[str, ...]) -> None:
+async def test_an_engine_run_is_built_to_say_what_its_input_files_were_made_from(files: tuple[str, ...], marked: bool) -> None:
     rig, seen = EngineRig(), []
     environment = rig.assembler._environment_factory
 
@@ -699,6 +716,8 @@ async def test_an_engine_run_is_built_to_say_what_its_input_files_were_made_from
     claimed = await rig.world.journal.claim("run-in", worker_id="w-in")
     assert claimed is not None
     claim = replace(w.node_claim(claimed), input_artifacts=tuple(InputArtifactRef(f) for f in files))
+    if not marked:
+        claim = replace(claim, accepts=frozenset())
     built = await rig.assembler.build(replace(
         rig.world.kernel().attempt_of(claim, engine_profile()), hold=PendingHold(), effect_log=RequestEffectLog(),
     ))
@@ -706,7 +725,90 @@ async def test_an_engine_run_is_built_to_say_what_its_input_files_were_made_from
     assert built.inputs is not None and built.inputs._state is state
     remember_named(state, ["rec-1"])
     events = built.presenter.started(ProgressStamp("t", "turn-1", itertools.count(1).__next__), "sum it up")
-    assert [e.data["knownRecordIds"] for e in events if e.type == CITATIONS_EVENT] == ([["rec-1"]] if files else [])
+    said = {"knownRecordIds": ["rec-1"], "skillLabels": [marks_unnamed(claim.attempt_id)]}
+    # A journal that can't take the mark is told of the files' sources alone.
+    assert [e.data for e in events if e.type == CITATIONS_EVENT] == [said if marked else {"knownRecordIds": ["rec-1"]}][: marked or len(files)]
+
+
+LATER = "att-later"
+RESPONSE: dict[str, Any] = {"messageRef": {"sha256": "0" * 64, "size": 1}, "toolCalls": []}
+TOOK_IN = pytest.mark.parametrize(("event", "data"), [
+    ("loop.state_saved", {"slots": {"pre_run.goal": {}}}),
+    ("model.response", {**RESPONSE, "provider": "anthropic"}),
+    ("model.response", RESPONSE),
+    ("turn.started", {"turn": 1, "inputs": [{"artifactId": "art-1"}]}),
+    ("tool.outcome", {"invocationId": "inv-1", "status": "ok"}),
+    ("tool.outcome", {"invocationId": "inv-1", "status": "error"}),
+], ids=["before-the-first-call", "a-model-call", "a-call-of-no-provider", "an-engine-s-files", "a-result", "an-error"])
+
+
+@TOOK_IN
+@pytest.mark.parametrize("run", [EARLIER, ENGINE], ids=["an-earlier-turn", "this-run"])
+def test_a_file_names_every_source_only_when_each_attempt_marks_what_no_id_names(
+    event: str, data: dict[str, Any], run: str,
+) -> None:
+    """A worker from before the mark says nothing of the files it told the model of: whatever it took in is not known."""
+
+    def lacks(*say: Callable[[Stream], None]) -> bool:
+        stream, ledger = Stream(), SessionSourceLedger()
+        _admit(stream, EARLIER, "p_alice")
+        _admit(stream, ENGINE, "p_alice")
+        _ = stream.add(event, data, run_id=run, attempt_id=LATER)
+        for each in say:
+            each(stream)
+        ledger.apply(stream.events)
+        if ledger.unnamed_reads(ENGINE):
+            assert ledger.every_source(ENGINE, accounted=adds_no_content) is None
+            assert file_records(ledger, ENGINE) is None
+            assert ledger.context_label(ENGINE)["unnamedReads"] is True
+        return ledger.unnamed_reads(ENGINE)
+
+    assert lacks()
+    assert not lacks(lambda s: _marks(s, run, attempt_id=LATER))
+    # Another run's word, or another attempt's repeated in this one, is not this attempt's.
+    other = ENGINE if run == EARLIER else EARLIER
+    assert lacks(lambda s: _marks(s, other, attempt_id=LATER))
+    assert lacks(lambda s: _marks(s, run, attempt_id=LATER, of=ATTEMPT))
+
+
+@pytest.mark.parametrize(("event", "data", "writer"), [
+    ("model.response", {**RESPONSE, "provider": "engine"}, "worker"),
+    ("turn.started", {"turn": 2}, "worker"),
+    ("loop.state_saved", {"slots": {"budget": 1}}, "worker"),
+    ("tool.outcome", {"invocationId": "inv-1", "status": "cancelled"}, "worker"),
+    ("tool.outcome", {"invocationId": "inv-1", "status": "error"}, "node"),
+], ids=["an-engine-s-answer", "a-turn-without-files", "the-loop-s-own-state", "a-cancelled-call", "node-s-own"])
+def test_an_attempt_that_took_nothing_in_need_not_say_it(event: str, data: dict[str, Any], writer: str) -> None:
+    stream, ledger = Stream(), SessionSourceLedger()
+    _admit(stream, EARLIER, "p_alice")
+    _ = stream.add(event, data, run_id=EARLIER, writer=writer, attempt_id=LATER)
+    ledger.apply(stream.events)
+    assert not ledger.unnamed_reads(EARLIER)
+
+
+async def test_each_attempt_says_once_that_it_marks_what_no_id_names() -> None:
+    state: dict[str, Any] = {SKILL_LABELS_STATE: [], "known_record_ids": {"rec-1"}}
+    journal = CitationJournal(SimpleNamespace(tool_state=state), attempt_id=ATTEMPT)
+    first = journal.delta()
+    assert first == {"knownRecordIds": ["rec-1"], "skillLabels": [marks_unnamed(ATTEMPT)]}
+    assert journal.delta() is None
+    # The next attempt reads that back, and says it for itself.
+    stream = Stream()
+    _ = stream.add(CITATIONS_EVENT, dict(first), run_id=ENGINE)
+    resumed = CitationJournal(SimpleNamespace(tool_state={SKILL_LABELS_STATE: []}, root_agent_spec=None), attempt_id=LATER)
+    await resumed.restore(stream.events)
+    assert resumed.delta("c1") == {"callId": "c1", "skillLabels": [marks_unnamed(LATER)]}
+    # What an answer or a sub-agent's journal reads of the state is not the attempt's word, nor can every journal take it.
+    assert CitationJournal(SimpleNamespace(tool_state={SKILL_LABELS_STATE: []})).delta() is None
+    assert CitationJournal(SimpleNamespace(tool_state={}), attempt_id=ATTEMPT).delta() is None
+
+
+def test_an_attempt_that_takes_over_says_it_with_its_first_response() -> None:
+    context: Any = SimpleNamespace(tool_state={SKILL_LABELS_STATE: []}, chat_state={}, include_retrieval_context=False)
+    presenter = PipesHubPresenter(context, ToolRegistry(), citations=CitationJournal(context, attempt_id=LATER))
+    first = presenter.response(AssistantMessage(content="Hello"))
+    assert first[0].type == CITATIONS_EVENT and first[0].data == {"skillLabels": [marks_unnamed(LATER)]}
+    assert [e for e in presenter.response(AssistantMessage(content="Hello again")) if e.type == CITATIONS_EVENT] == []
 
 
 def test_a_ledger_without_the_facet_names_nothing_apart() -> None:

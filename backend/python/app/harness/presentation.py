@@ -310,8 +310,10 @@ class PipesHubPresenter:
             presented["reasoning"] = reasoning
         if message.truncated:
             presented["truncated"] = True
+        # An attempt that took over after the pre-run steps says here what the first one said there: beside the response.
+        said = self._citation_sources(None) if self._citations is not None and self._citations.unsaid else None
         shown = self._event("x.pipeshub.message.presented", presented)
-        events: list[NewEvent] = [shown] if shown is not None else []
+        events: list[NewEvent] = [e for e in (said, shown) if e is not None]
         for made in message.tool_calls or []:
             # The chat names the tool a call_tool calls, as the kernel runs it (R4).
             call = unwrapped(made)

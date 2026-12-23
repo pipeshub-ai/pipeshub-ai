@@ -49,6 +49,7 @@ from app.models.citation_source import LIVE_SOURCE_KIND, is_live_record_id
 from harness_core.artifacts.types import MAX_PROVENANCE_SOURCES
 from harness_core.effects.flow import ConversationGrants, grants_from_wire
 from harness_core.engines.durable.ledger import HARNESS_OUTCOMES
+from harness_core.kernel.durable.slots import PRE_RUN_SLOT_PREFIX
 from harness_core.kernel.fold import FoldIncompatible, fold_run
 from harness_core.provenance.ledger import ProvenanceFact, ProvenanceLedger
 from harness_core.provenance.types import (
@@ -84,6 +85,9 @@ UNNAMED_READS_KEY = "unnamedReads"
 #: The name under which a call that read a file of the chat back says, among its ``skillLabels``, that what the file was
 #: made from was looked up. No skill can have it. A worker that did not look says nothing.
 FILE_READ_BACK: Final = "artifacts/get_artifact_content"
+#: The name under which an attempt says, among its first ``skillLabels``, that it marks whatever it hands the model that
+#: no id names. A worker from before it did says nothing.
+MARKS_UNNAMED: Final = "harness/marks_unnamed"
 SourceKind = Literal["indexed", "attachment", "generated", "live"]
 ToolKind = Literal["records", "none", "public", "opaque"]
 
@@ -242,6 +246,47 @@ def skill_labels(data: Mapping[str, JsonValue]) -> list[TurnLabel]:
 def _files_looked_up(data: Mapping[str, JsonValue]) -> int:
     entries = data.get("skillLabels")
     return sum(isinstance(e, dict) and e.get("skill") == FILE_READ_BACK for e in entries) if isinstance(entries, list) else 0
+
+
+def marks_unnamed(attempt_id: str) -> dict[str, JsonValue]:
+    """The entry of an attempt's ``skillLabels`` that says it (``MARKS_UNNAMED``). It names the attempt: what another
+    one journaled never stands for it."""
+    return {"skill": f"{MARKS_UNNAMED}/{attempt_id}", "label": {"complete": True, "sources": [], UNNAMED_READS_KEY: False}}
+
+
+def _took_in(event: JournalEvent) -> bool:
+    """Whether by this event something may have reached the model that only its worker could mark: the steps before
+    the first model call, a model call, the files an engine started with, a tool's result. An engine's own answer takes
+    nothing in that its calls and its files did not."""
+    data = event.data
+    match event.type:
+        case "loop.state_saved":
+            slots = data.get("slots")
+            return isinstance(slots, dict) and any(key.startswith(PRE_RUN_SLOT_PREFIX) for key in slots)
+        case "model.response":
+            return data.get("provider") != "engine"
+        case "turn.started":
+            return bool(data.get("inputs"))
+        case "tool.outcome":
+            return data.get("status") != "cancelled"
+        case _:
+            return False
+
+
+def _unmarked_attempts(events: Iterable[JournalEvent]) -> bool:
+    """Whether an attempt took something in and never said that it marks what no id names (``MARKS_UNNAMED``)."""
+    took: set[tuple[str | None, str | None]] = set()
+    said: set[tuple[str | None, str | None]] = set()
+    for event in events:
+        if event.writer != "worker":
+            continue
+        if _took_in(event):
+            took.add((event.run_id, event.attempt_id))
+        elif event.type == CITATIONS_EVENT and event.attempt_id:
+            entries = event.data.get("skillLabels")
+            if isinstance(entries, list) and marks_unnamed(event.attempt_id) in entries:
+                said.add((event.run_id, event.attempt_id))
+    return not took <= said
 
 
 def unnamed_reads(label: object) -> bool:
@@ -898,13 +943,15 @@ class SessionSourceLedger:
 
     def unnamed_reads(self, run_id: str) -> bool:
         """``MissesReads``: whether a run of this session asked for a child, whose reads are in its own stream, or the
-        run began with, or loaded, what such a session wrote. For the sources of a file alone: the flow rule goes by
-        ``label_for``, which counts a child as Node does."""
+        run began with, or loaded, what such a session wrote, or a worker that could not mark what no id names took part
+        in it (``MARKS_UNNAMED``). For the sources of a file alone: the flow rule goes by ``label_for``, which counts a
+        child as Node does."""
         del run_id
-        return self._inherited_unnamed or any(
+        events = [event for run in self.provenance.runs for event in self.provenance.events_of(run)]
+        return self._inherited_unnamed or _unmarked_attempts(events) or any(
             event.type == "child.spawned"
             or (event.type in (CITATIONS_EVENT, MEMORY_RECALLED_EVENT) and brought_unnamed_reads(event.data))
-            for run in self.provenance.runs for event in self.provenance.events_of(run)
+            for event in events
         )
 
     def named_records(self, run_id: str) -> frozenset[str]:
@@ -944,8 +991,7 @@ class SessionSourceLedger:
         """All the records that reached the session, in any run and attempt, whoever read them; ``None`` when something
         reached it that it can't name. ``accounted`` says of a tool id that its results add nothing to what the run held
         before the call; ``reads_file``, that it reads a file of the chat back, whose sources are known where the run
-        says as often that it looked them up (``FILE_READ_BACK``). A session that asked for a child run can't name it
-        all (``unnamed_reads``).
+        says as often that it looked them up (``FILE_READ_BACK``). A session that asked for a child run can't name it all (``unnamed_reads``).
         Read from the provenance record alone, which is fed when no rule reads the labels too; a session never fed
         names nothing."""
         runs = self.provenance.runs
@@ -1028,6 +1074,7 @@ __all__ = [
     "known_tools",
     "label_from_wire",
     "label_wire",
+    "marks_unnamed",
     "PipeshubReplay",
     "call_provenance",
     "citation_provenance",

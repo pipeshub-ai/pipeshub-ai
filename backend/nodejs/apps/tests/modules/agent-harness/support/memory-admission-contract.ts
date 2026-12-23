@@ -616,6 +616,19 @@ export function describeMemoryAdmissionContract(
         expect((await keptAfter([skill({})])).said).to.deep.equal([true, true]);
       });
 
+      it('yes: a worker that does not say it marks what no id names took part, and so for a later turn of that chat', async () => {
+        const began = workerEvent('loop.state_saved', { slots: { 'pre_run.goal': {} } });
+        const marks = workerEvent(
+          'x.pipeshub.citations.recorded',
+          { skillLabels: [{ skill: 'harness/marks_unnamed/attempt-worker-a', label: { ...labelOf(), unnamedReads: false } }] },
+          { critical: false },
+        );
+        expect((await keptAfter([began, marks])).said).to.deep.equal([false, false]);
+        const { sessionId, said } = await keptAfter([began]);
+        expect(said).to.deep.equal([true, true]);
+        expect((await keptAfter([began, marks], sessionId)).said).to.deep.equal([true, true]);
+      });
+
       it('one stored before memories said it says nothing', async () => {
         const older = await seed({ ownerId: alice, label: labelOf('r1') });
         const admitted = await send(alice);

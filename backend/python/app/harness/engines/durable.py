@@ -706,7 +706,8 @@ class PipesHubEngineAssembler:
                 )
                 content = await container.content_store()
                 citations = CitationJournal(
-                    env.context, registry=registry, log=log, names_reader=claim.journal_accepts(AGENT_READS)
+                    env.context, registry=registry, log=log, names_reader=claim.journal_accepts(AGENT_READS),
+                    attempt_id=claim.attempt_id,
                 )
                 await citations.restore(await attempt.run_events())
                 memory = await engine_memory(run, claim, log)
@@ -1122,7 +1123,7 @@ class PipesHubEngineAssembler:
             or endpoint.internal_name(name),
             tags_of=lambda name: _tool_tags(registry, endpoint.internal_name(name)),
             steps=steps,
-            given=(lambda: citations_for(None)) if claim.input_artifacts else None,
+            given=(lambda: citations_for(None)) if claim.input_artifacts or citations.unsaid else None,
         )
         actor = Actor(org_id=claim.org_id, user_id=claim.run.actor_id if claim.run is not None else "")
         publisher = WorkspaceArtifactPublisher(
