@@ -716,7 +716,8 @@ class PipesHubRuntimeAssembler:
                 await write_identity_port().prepare(run, env, policy, log)
                 tools = await load_run_tools(
                     self._services, container, env, run, claim, memory=memory, workspace=workspace, log=log,
-                    lazy_mcp=mcp_at_first_use(policy.tool_disclosure(), deep=run.deep),
+                    # A sub-agent has the fixed tools its parent named and no search to list a server's with.
+                    lazy_mcp=mcp_at_first_use(policy.tool_disclosure(), deep=run.deep or run.sub_agent is not None),
                 )
                 built = await self._parts(
                     claim, run, env, model, tools, memory, child_budget, governance, log,
