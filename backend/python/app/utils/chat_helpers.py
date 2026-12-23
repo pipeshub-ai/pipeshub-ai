@@ -2005,9 +2005,10 @@ async def accessible_node_ids_for_enrichment(
     org_id: str,
 ) -> set[str]:
     """``accessible_node_ids`` for context enrichment, which is optional: when the
-    check cannot answer, no neighbour is named and the turn goes on."""
+    check cannot answer, no neighbour is named and the turn goes on. A placeholder
+    is not named: nobody can open it, so no reader could be given what it says."""
     try:
-        return await accessible_node_ids(graph_provider, node_ids, user_id, org_id, with_placeholders=True)
+        return await accessible_node_ids(graph_provider, node_ids, user_id, org_id)
     except PermissionVerificationUnavailableError as exc:
         logger.warning("Enrichment access check unavailable; naming no neighbours: %s", exc)
         return set()
@@ -3011,8 +3012,7 @@ async def enrich_virtual_record_id_to_result_with_fk_children(
     for relations in record_id_to_fk_relations.values():
         for key in ("children", "parents"):
             relations[key] = [rel for rel in relations[key] if rel.get("record_id") in allowed]
-    # A placeholder table is named in the relation lists above, but it is not a record to read: its blob, metadata, DDL and
-    # sample rows are not added to the context. A check that cannot answer adds no related content.
+    # Asked again for the content: a check that cannot answer adds no related content.
     try:
         related_record_ids &= await accessible_node_ids(graph_provider, allowed, user_id, org_id)
     except PermissionVerificationUnavailableError:
@@ -6555,11 +6555,34 @@ def _address_link_ids(record: dict[str, Any]) -> list[str]:
     return [str(row.get("record_id") or "") for direction, _ in _ADDRESS_LINK_SECTIONS for row in links.get(direction) or []]
 
 
+_LOCATION_ID = re.compile(r"\((?:App ID|Record Group ID|Record ID): ([^()\s]+)\)")
+
+
+def _location_ids(record: dict[str, Any]) -> list[str]:
+    """The folders, groups and apps a record's ``Location:`` line names, except the record's own app.
+
+    The line is checked for the asker only, so whoever reads the answer is judged by what it names. This is the one
+    place that says so: if the line stops naming folders, return nothing here."""
+    own_app = record.get("connector_id") or record.get("connectorId")
+    return [i for i in _LOCATION_ID.findall(str(record.get("location") or "")) if i != own_app]
+
+
+def _own_text_ids(record: dict[str, Any]) -> list[str]:
+    """The other records and containers a record's own header names: its location, a deal's products, and the issues a
+    ticket's live fields name. A link's ``Linked Record ID`` is an id with no name or text, so it is not one of them."""
+    return [
+        *_location_ids(record),
+        *_RECORD_REF.findall(str(record.get("context_metadata") or "")),
+        *(record.get("live_issue_ids") or []),
+    ]
+
+
 def note_search_neighbours(
     state: dict[str, Any] | None, units: Iterable[dict[str, Any]], records: Mapping[str, Any],
 ) -> None:
     """The other records a rendered search result names beside its hits (``build_message_content_array``): the record a
-    hit depends on, related and linked records, a table's linked tables. The answer is judged by them too."""
+    hit depends on, related and linked records, a table's linked tables, what the headers name (``_own_text_ids``).
+    The answer is judged by them too."""
     ids: list[str] = []
     seen: set[str] = set()
     for unit in units:
@@ -6567,19 +6590,25 @@ def note_search_neighbours(
         record = records.get(vrid)
         if not isinstance(record, dict):
             continue
-        ids.append(str((unit.get("parent_node_relation") or {}).get("record_id") or ""))
+        parent = unit.get("parent_node_relation") or {}
+        ids.append(str(parent.get("record_id") or ""))
+        ids.extend(_own_text_ids(parent))
         if unit.get("block_type") == GroupType.TABLE.value:
             ids.extend(_linked_table_ids(unit))
         if vrid not in seen:
             seen.add(vrid)
-            ids.extend(str(rel.get("record_id") or "") for rel in record.get("node_relations") or [] if isinstance(rel, dict))
+            for rel in record.get("node_relations") or []:
+                if isinstance(rel, dict):
+                    ids.extend([str(rel.get("record_id") or ""), *_own_text_ids(rel)])
             ids.extend(_address_link_ids(record))
+            ids.extend(_own_text_ids(record))
     note_named(state, records=[i for i in dict.fromkeys(ids) if i])
 
 
 def note_read_neighbours(state: dict[str, Any] | None, record: dict[str, Any]) -> None:
     """``note_search_neighbours`` for a record read by id (``record_to_message_content``)."""
-    note_named(state, records=[i for i in dict.fromkeys([*_address_link_ids(record), *_linked_table_ids(record)]) if i])
+    ids = [*_address_link_ids(record), *_linked_table_ids(record), *_own_text_ids(record)]
+    note_named(state, records=[i for i in dict.fromkeys(ids) if i])
 
 
 def build_fk_info(result: dict[str, Any]) -> str:

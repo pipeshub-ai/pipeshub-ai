@@ -646,6 +646,7 @@ async def execute_list_files(
                 # Nor one issued outside the turn's dates, whatever this call would list.
                 return False, _NOT_THIS_LISTING_CURSOR
 
+        from app.agents.actions.knowledge_graph.ops.scope import hide_placeholder_names
         from app.agents.actions.knowledge_graph.ops.turn_people import (
             ids_by_turn_people,
             turn_people_clauses,
@@ -675,14 +676,15 @@ async def execute_list_files(
             )
             held = await ids_by_turn_people(state, graph_provider, org_id, [item.id for item in response.items or []])
             response.items = [item for item in response.items or [] if held is None or item.id in held]
-        fetchable = _record_ids_in_items(response.items)
+        placeholders = hide_placeholder_names(response.items)
+        fetchable = [rid for rid in _record_ids_in_items(response.items) if rid not in placeholders]
         remember_record_ids(
             state,
             fetchable,
             names={item.id: item.name for item in response.items or []},
         )
         # Containers are named too: folders' parents, record groups, collections, apps.
-        note_named(state, nodes=[item.id for item in response.items or [] if item.id and item.id not in fetchable])
+        note_named(state, nodes=[item.id for item in response.items or [] if item.id and item.id not in {*fetchable, *placeholders}])
         # The listing states only names, so that is all a citation to one quotes.
         cite_refs = await cite_listed_records(state, graph_provider, org_id, dict.fromkeys(fetchable, ""))
 

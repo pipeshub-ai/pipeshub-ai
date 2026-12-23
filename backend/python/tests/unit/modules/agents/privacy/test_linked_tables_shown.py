@@ -17,6 +17,7 @@ from app.utils.chat_helpers import (
     _fk_lines_text,
     build_message_content_array,
     linked_tables_shown,
+    note_read_neighbours,
     note_search_neighbours,
 )
 
@@ -87,3 +88,30 @@ def test_every_record_a_search_result_prints_beside_its_hits_is_among_what_was_r
     # A durable run journals them, so its label names them too.
     delta = CitationJournal(SimpleNamespace(tool_state=state, root_agent_spec=None)).delta("c1")
     assert delta is not None and set(delta["knownRecordIds"]) == printed
+
+
+_LOCATION = (
+    "Drive (App ID: app-1) -> Plans (2026) (Record Group ID: g-1) -> Other (App ID: app-2) -> Folder (Record ID: r-dir)"
+)
+
+
+@pytest.mark.parametrize("read_by_id", [False, True])
+def test_the_folders_and_groups_a_location_line_names_are_among_what_was_read(read_by_id: bool) -> None:
+    """The record's own app is left out: whoever may open the record sees it."""
+    record = {"id": "r-hit", "connector_id": "app-1", "location": _LOCATION}
+    state: dict[str, Any] = {}
+    if read_by_id:
+        note_read_neighbours(state, record)
+    else:
+        note_search_neighbours(state, [{"virtual_record_id": "v1"}], {"v1": record})
+    assert sources_read_of_state(state)["recordIds"] == ["app-2", "g-1", "r-dir"]
+
+
+def test_the_products_a_deal_names_are_among_what_was_read() -> None:
+    record = {"id": "r-deal", "context_metadata": (
+        "Products in this deal:\n* [1] from records/r-product; product: Widget; qty: 2\n"
+        "DealInfo relations:\n* [1] from organizations/org-9; stage: Won"
+    )}
+    state: dict[str, Any] = {}
+    note_read_neighbours(state, record)
+    assert sources_read_of_state(state)["recordIds"] == ["r-product"]
