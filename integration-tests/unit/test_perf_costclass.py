@@ -775,7 +775,7 @@ def _limits(svc: dict) -> dict:
 
 
 def _pids_capped(svc: dict) -> bool:
-    return bool(svc.get("pids_limit") or _limits(svc).get("pids"))
+    return int(svc.get("pids_limit") or _limits(svc).get("pids") or 0) > 0  # Compose reads -1 as unlimited
 
 
 def bench_stack_problems(bench: Path) -> list[str]:
@@ -804,12 +804,13 @@ def test_bench_compose_layers_into_a_stack_compose_accepts() -> None:
     assert bench_stack_problems(_ROOT / "deployment/docker-compose/integration/docker-compose.bench.yml") == []
 
 
-def test_the_bench_stack_check_names_cpus_beside_deploy_limits_and_a_lost_process_cap(tmp_path: Path) -> None:
+@pytest.mark.parametrize("cap", ["", "    pids_limit: -1\n"])
+def test_the_bench_stack_check_names_cpus_beside_deploy_limits_and_a_lost_process_cap(tmp_path: Path, cap: str) -> None:
     integration = _ROOT / "deployment/docker-compose/integration"
     (tmp_path / "docker-compose.integration.neo4j.yml").write_text(
         (integration / "docker-compose.integration.neo4j.yml").read_text().replace("../docker-compose.yml", str(integration.parent / "docker-compose.yml")))
     (tmp_path / "docker-compose.bench.yml").write_text(
-        "services:\n  redis:\n    cpus: 1\n  mongodb:\n    deploy: !reset null\n    cpus: 2\n")
+        "services:\n  redis:\n    cpus: 1\n  mongodb:\n    deploy: !reset null\n    cpus: 2\n" + cap)
     assert bench_stack_problems(tmp_path / "docker-compose.bench.yml") == [
         "redis: cpus beside deploy.resources.limits", "mongodb: no process cap"]
 
