@@ -1,12 +1,13 @@
 import 'reflect-metadata'
 import { expect } from 'chai'
 import sinon from 'sinon'
-import { InMemoryChatStore, oid, settle } from './chat-test-harness'
+import { InMemoryChatStore, oid, settle, streamCalled } from './chat-test-harness'
 import { recordCitation } from '../../agent-harness/support/citations'
 import { AGENT_KEY, appConfig, finalAnswer, Flow, flows, ORG, OWNER, Prepared, Run, sendAgain, startStream } from './streaming-flows'
 import { registerUpstreams } from '../../../../src/libs/http/upstream-call'
 import { registerAppUpstreams } from '../../../../src/modules/tokens_manager/config/config'
 import { ProjectsFeature } from '../../../../src/modules/projects/utils/projects-feature'
+import Citation from '../../../../src/modules/enterprise_search/schema/citation.schema'
 import { RedactedRecord } from '../../../../src/modules/enterprise_search/schema/redacted.record.schema'
 import { accessCheckBreakers } from '../../../../src/modules/enterprise_search/utils/access-check-breaker'
 import { guardedProject } from '../helpers/guarded-chat'
@@ -122,6 +123,7 @@ describe('the history a turn sends the AI service follows what its asker can ope
         })),
       { wait: false },
     )
+    await streamCalled(run.ai, 1)
     expect(run.ai.streamCalls).to.have.length(1)
     const { previousConversations: sent, sourcesGiven: given } = run.ai.streamCalls[0]?.body as {
       previousConversations: Sent[]
@@ -153,7 +155,8 @@ describe('the history a turn sends the AI service follows what its asker can ope
 
       expect(answers(sent).map((t) => t.content)).to.deep.equal([FACT, OTHER, `Again: ${FACT}`])
       expect(answers(sent)[0]?.tool_results?.[0]?.result).to.equal(FACT)
-      expect(run.answer()?.sourcesGiven).to.deep.include({ read: [PLAN] })
+      // The first names no source, so what its run read counts for the asker too.
+      expect(run.answer()?.sourcesGiven).to.deep.include({ recordIds: [PLAN] })
       // The AI service is told too: a file this turn makes can repeat those answers.
       expect(given).to.deep.equal({ recordIds: [PLAN], complete: true })
     })
@@ -167,6 +170,7 @@ describe('the history a turn sends the AI service follows what its asker can ope
         const session = store.addSession({ orgId: ORG, userId: OWNER, initiator: OWNER, title: 'Plans', sessionType: 'chat', ...chat })
         const { metadata, ...citation } = recordCitation(PLAN, 1)
         const stored = store.addCitation({ ...citation, metadata: { ...(metadata as object), orgId: String(ORG) } })
+        sinon.stub(Citation, 'find').returns({ select: () => ({ lean: async () => store.citations.map((c) => c.toObject()) }) } as never)
         store.addMessage(session, { messageType: 'user_query', content: 'where is it?', ...(appliedFilters && { appliedFilters }) })
         store.addMessage(session, {
           messageType: 'bot_response',
@@ -204,6 +208,7 @@ describe('the history a turn sends the AI service follows what its asker can ope
               })),
             { wait: false },
           )
+          await streamCalled(run.ai, 1)
           run.ai.send('RUN_FINISHED', finalAnswer(`Put differently: ${FACT}`))
           run.ai.finish()
           await run.done
@@ -213,7 +218,7 @@ describe('the history a turn sends the AI service follows what its asker can ope
           open = ['kb-plans']
           run.prepared.body = { query: 'where was it?', ...asked }
           const next = sendAgain(flow, run)
-          await settle()
+          await streamCalled(run.ai, 2)
           run.ai.send('RUN_FINISHED', finalAnswer('Noted.'))
           run.ai.finish()
           await next.done

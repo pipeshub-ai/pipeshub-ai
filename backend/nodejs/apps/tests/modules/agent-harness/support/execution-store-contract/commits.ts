@@ -781,8 +781,8 @@ export function describeCommitCases(
         const run = await h.claim(next.run);
         await complete(run);
         const answers = (await h.backend.transcripts!.written(run)).filter((m) => m['messageType'] === 'bot_response');
-        expect(answers).to.have.length(2);
-        expect(answers[1]!['sourcesGiven']).to.deep.equal(given);
+        // A backend may list the whole conversation's rows: the last is this run's.
+        expect(answers.at(-1)!['sourcesGiven']).to.deep.equal(given);
       } finally {
         h.setSenderHistory(undefined);
       }

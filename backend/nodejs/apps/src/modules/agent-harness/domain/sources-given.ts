@@ -31,11 +31,17 @@ export interface SourcesGiven {
    * which an answer's steps don't say (`SourcesRead.namesAll`).
    */
   namesAll?: true;
+  /**
+   * Set beside `complete: false` when that is only because there were too many to keep. Its asker is then judged by the
+   * earlier answers of their chat too, as an answer from before these were kept is: the answer goes once one of those
+   * does.
+   */
+  tooMany?: true;
   /** False when the run was given a source these do not name: the answer is then unconfirmed for every reader. */
   complete: boolean;
 }
 
-/** Ids and addresses an answer keeps at most; past it only the first ids are kept and the answer is unconfirmed. */
+/** Ids and addresses an answer keeps at most; past it only the first ids are (`tooMany`), and it is unconfirmed for others. */
 export const MAX_SOURCES_GIVEN = 2000;
 /** Ids kept at most of what counts for everyone but the asker (`read`). */
 export const MAX_READ_GIVEN = 1000;
@@ -68,6 +74,9 @@ export function joinSourcesGiven(
   const picked = sorted(all.flatMap((part) => part.picked ?? []));
   const over =
     recordIds.length + urls.length + picked.length > MAX_SOURCES_GIVEN;
+  const tooMany =
+    (over || all.some((part) => part.tooMany === true)) &&
+    all.every((part) => part.complete || part.tooMany === true);
   const used = new Set(recordIds);
   const read = sorted(
     all.flatMap((part) => part.read ?? []).filter((id) => !used.has(id)),
@@ -101,20 +110,22 @@ export function joinSourcesGiven(
     ...(mayLack.length > 0 && { mayLack }),
     ...(cut && { readCut: true as const }),
     ...(namesAll && (cut || !complete) && { namesAll: true as const }),
+    ...(tooMany && { tooMany }),
     complete,
   };
 }
 
 /**
  * What a run is told of its history, for the files it makes: a file can repeat an earlier answer as an answer can, and
- * opens with these records. Whoever reads the file, what those runs read counts, used or not. `mayLack` are those the
- * file's owner may never have been able to open. Never shown.
+ * opens with these records. Whoever reads the file, what those runs read counts, used or not; the used ones go first,
+ * so a file that can't keep them all keeps those. `mayLack` are those the file's owner may never have been able to open.
+ * Never shown.
  */
 export function sourcesGivenToRun(
   given: SourcesGiven,
 ): Pick<SourcesGiven, 'recordIds' | 'mayLack' | 'complete'> {
   return {
-    recordIds: sorted([...given.recordIds, ...(given.read ?? [])]),
+    recordIds: [...new Set([...given.recordIds, ...(given.read ?? [])])],
     ...(given.mayLack !== undefined && { mayLack: given.mayLack }),
     complete: namesAllForFiles(given),
   };
@@ -154,6 +165,8 @@ export function parseSourcesGiven(value: unknown): SourcesGiven | undefined {
     ...(mayLack.length > 0 && { mayLack }),
     ...(given.readCut === true && { readCut: true as const }),
     ...(given.namesAll === true && { namesAll: true as const }),
+    ...(given.tooMany === true &&
+      given.complete !== true && { tooMany: true as const }),
     complete: given.complete === true,
   };
 }
@@ -187,7 +200,15 @@ export function withSourcesLeft(
 export function sourcesGivenToOthers(value: unknown): SourcesGiven | undefined {
   const given = parseSourcesGiven(value);
   if (given === undefined) return undefined;
-  const { read, readCut, namesAll, mayLack: _mayLack, ...rest } = given;
+  // Nobody else is judged by the earlier answers of the chat: too many to keep is unknown to them.
+  const {
+    read,
+    readCut,
+    namesAll,
+    mayLack: _mayLack,
+    tooMany: _tooMany,
+    ...rest
+  } = given;
   const known = namesAll === true && { namesAll };
   return joinSourcesGiven([
     { ...rest, ...known },

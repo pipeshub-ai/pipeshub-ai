@@ -45,15 +45,14 @@ const isHidden = (row: Row): boolean =>
   row.answerHidden !== undefined && row.answerHidden !== null;
 
 /** An answer left out: that it was given, and when, never what it said, cited or returned. */
-const leftOut = (row: Row): Row =>
-  ({
-    _id: row._id,
-    seq: row.seq,
-    messageType: row.messageType,
-    createdAt: row.createdAt,
-    content: '',
-    answerHidden: ANSWER_LOST,
-  }) as Row;
+const leftOut = (row: Row): Row => ({
+  _id: row._id,
+  seq: row.seq,
+  messageType: row.messageType,
+  createdAt: row.createdAt,
+  content: '',
+  answerHidden: ANSWER_LOST,
+});
 
 /**
  * What a new turn's model is given of the chat's earlier turns (`SenderHistoryCheck`). While its sender can open every
@@ -81,7 +80,7 @@ export const senderHistoryCheck =
     ]);
     // Not a chat of this org: the store refuses the turn.
     if (session === null) return null;
-    const ownerId = String(session.session.userId);
+    const ownerId = session.session.userId;
     const authorOf = (row: Row): string =>
       row.senderId != null
         ? String(row.senderId)
@@ -168,7 +167,7 @@ export const senderHistoryCheck =
       rows.map((row) => ({
         ...(isGiven(row) ? (shown.get(row) ?? leftOut(row)) : row),
         senderId: isGiven(row) ? undefined : authorOf(row),
-      })) as unknown as IMessage[],
+      })),
     );
     const ownTurns = answersOnlyTurns(
       JSON.parse(JSON.stringify(turns)) as Array<Record<string, unknown>>,
@@ -238,9 +237,7 @@ export const ownAnswerCheck =
           limit: 1,
           withCitations: true,
         });
-        return read !== undefined && read.dto._id === String(row._id)
-          ? [read.dto]
-          : [];
+        return read !== undefined && read.dto._id === row._id ? [read.dto] : [];
       }),
     );
     const rows = found

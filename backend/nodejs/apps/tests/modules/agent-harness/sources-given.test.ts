@@ -29,17 +29,31 @@ describe('the sources of the earlier answers an answer was given', () => {
     expect(joinSourcesGiven([{ recordIds: ['a'], complete: true }, { recordIds: [], complete: false }]).complete).to.equal(false);
   });
 
-  it('past the cap the first are kept and the answer is unknown to everyone, never open', () => {
+  it('past the cap the first are kept, and that is said; unknown to everyone else, and to all where something unnamed is among them', () => {
     expect(joinSourcesGiven([{ recordIds: ids(MAX_SOURCES_GIVEN), complete: true }]).complete).to.equal(true);
     const over = joinSourcesGiven([{ recordIds: ids(MAX_SOURCES_GIVEN + 1), read: ['x'], complete: true }]);
     expect(over).to.deep.equal({
       recordIds: ids(MAX_SOURCES_GIVEN + 1).sort().slice(0, MAX_SOURCES_GIVEN),
       read: ['x'],
       readCut: true,
+      tooMany: true,
       complete: false,
     });
-    // A file made of them still closes with those that are kept.
-    expect(sourcesGivenToRun(over)).to.deep.equal({ recordIds: [...over.recordIds, 'x'].sort(), complete: false });
+    // A file made of them still closes with those that are kept, the used ones first.
+    expect(sourcesGivenToRun(over)).to.deep.equal({ recordIds: [...over.recordIds, 'x'], complete: false });
+    // The next answer keeps saying so, beside what it can still name.
+    const next = joinSourcesGiven([{ recordIds: [], readCut: true, tooMany: true, complete: false }, { recordIds: ['a'], complete: true }]);
+    expect(next).to.deep.equal({ recordIds: ['a'], readCut: true, tooMany: true, complete: false });
+    expect(joinSourcesGiven([over, { recordIds: ['a'], complete: true }])).to.include({ tooMany: true, complete: false });
+    expect(parseSourcesGiven(JSON.parse(JSON.stringify(over)))).to.deep.equal(over);
+    const others = sourcesGivenToOthers(over)!;
+    expect(others).to.not.have.property('tooMany');
+    expect(others.complete).to.equal(false);
+    for (const parts of [
+      [over, { recordIds: [], complete: false }],
+      [{ recordIds: ids(MAX_SOURCES_GIVEN + 1), complete: false }],
+    ])
+      expect(joinSourcesGiven(parts)).to.not.have.property('tooMany');
   });
 
   it('too many that count for others only: unknown to others, still known to the asker', () => {

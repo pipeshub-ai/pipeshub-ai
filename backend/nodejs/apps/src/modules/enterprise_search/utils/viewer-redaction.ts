@@ -9,7 +9,9 @@
  * outage reads as temporary. Answers that name no record are left as stored,
  * except another user's answers while the check cannot answer: those are hidden
  * as unconfirmed too, since free text can quote a record it never cited.
- * Known limit: a record an answer used but did not cite is not detected.
+ * The viewer's own answer that names no source at all is judged by the records
+ * its run read (`readUnshown`). Known limit: a record an answer used but did not
+ * cite, beside a source it names, is not detected on the viewer's own answer.
  *
  * A shared conversation or search is also rendered for the person looking at
  * it: every structured reference to a record the viewer cannot read (citation,
@@ -1252,6 +1254,11 @@ export const redactMessagesFor = async <M extends ViewerMessage>(
     ];
   };
 
+  // What the viewer's own answer that shows no source is judged by (`readUnshown`).
+  const fromAsker = broughtByAsker(messages);
+  const unshownOf = (m: M): string[] =>
+    isOthers(m) ? [] : readUnshown(m, fromAsker, opts.agentChat === true);
+
   // A deleted record whose redaction finished everywhere removed the answer that used it (`sourceRemoved`): that is
   // no access loss, so the answer is judged on its other sources. The row (a deleted citation, or a removed source it
   // read) and the store must both say so; a redaction still pending, or not yet finished, still hides the answer.
@@ -1269,7 +1276,8 @@ export const redactMessagesFor = async <M extends ViewerMessage>(
         if (id !== undefined) goneAsked.add(id);
       }
     if (removedFrom(m))
-      for (const id of [...readOf(m).ids, ...givenIds(m)]) goneAsked.add(id);
+      for (const id of [...readOf(m).ids, ...unshownOf(m), ...givenIds(m)])
+        goneAsked.add(id);
   }
   const gone = new Set(
     goneAsked.size === 0
@@ -1290,6 +1298,7 @@ export const redactMessagesFor = async <M extends ViewerMessage>(
     viewer,
     checked.flatMap((m) => [
       ...readOf(m).ids,
+      ...unshownOf(m),
       ...givenIds(m),
       ...(givenOf(m)?.picked ?? []),
       // What `leftOutOfHistory` reads next, in the same request.
@@ -1403,7 +1412,12 @@ export const redactMessagesFor = async <M extends ViewerMessage>(
       urls.push(
         ...(given.urls ?? []).filter((url) => !readable.unmatched.has(url)),
       );
-      if (!given.complete || (given.readCut === true && ofAnother(m)))
+      // Too many to keep: its asker is judged by their chat's earlier answers (`mayRepeat`).
+      const byChat = given.tooMany === true && !ofAnother(m);
+      if (
+        (!given.complete && !byChat) ||
+        (given.readCut === true && ofAnother(m))
+      )
         unknown = true;
     }
     return { ids, urls, unknown, denied };
@@ -1461,6 +1475,8 @@ export const redactMessagesFor = async <M extends ViewerMessage>(
     const deps = (named ? namedDeps : turnDeps)[t];
     const ids = [...own.ids, ...(deps?.ids ?? [])];
     const urls = [...own.urls, ...(deps?.urls ?? [])];
+    for (const id of unshownOf(m))
+      if (!(clearedWhole(m) && gone.has(id))) ids.push(id);
     // A settled denial hides the answer whatever else could not be checked.
     if (
       own.denied ||
@@ -1492,15 +1508,16 @@ export const redactMessagesFor = async <M extends ViewerMessage>(
         fresh?.(m) !== true);
     return unconfirmed ? ANSWER_UNCONFIRMED : null;
   });
-  // The viewer's own answer from before `sourcesGiven` was stored, which names no source or can't say what its run read:
-  // it may repeat what an answer of theirs before it said, so it is unconfirmed once one of those is hidden from them.
+  // The viewer's own answer from before `sourcesGiven` was stored, which names no source or can't say what its run read,
+  // and one given more than could be kept: it may repeat what an answer of theirs before it said, so it is unconfirmed once one of those is hidden from them.
   const mayRepeat = (m: M): boolean =>
     isAnswer(m) &&
     !ofAnother(m) &&
     fresh?.(m) !== true &&
-    givenOf(m) === undefined &&
-    ((m.citations ?? []).length === 0 ||
-      ((m as { sourcesRead?: unknown }).sourcesRead ?? null) === null) &&
+    (givenOf(m)?.tooMany === true ||
+      (givenOf(m) === undefined &&
+        ((m.citations ?? []).length === 0 ||
+          ((m as { sourcesRead?: unknown }).sourcesRead ?? null) === null))) &&
     ((m.content ?? '') !== '' || (m.parts ?? []).length > 0) &&
     // A bare error is the product's own words.
     !(m.messageType === 'error' && (m.parts ?? []).length === 0);
@@ -1513,15 +1530,43 @@ export const redactMessagesFor = async <M extends ViewerMessage>(
     }
     if (answerVerdict[i] !== null && !ofAnother(m)) ownHidden = true;
   });
-  if (unread.length > 0 && opts.whole !== true) {
+  // A list that holds every row before the answer settles it; the rest are read from the store.
+  const placeOf = (m: M): string | undefined =>
+    idOfValue((m as { sessionId?: unknown }).sessionId) ?? opts.sessionId;
+  const held = new Map<string | undefined, Map<number, number>>();
+  if (unread.length > 0 && opts.whole !== true)
+    messages.forEach((m, i) => {
+      const seq = seqOf(m);
+      if (seq === undefined) return;
+      const places = held.get(placeOf(m)) ?? new Map<number, number>();
+      held.set(placeOf(m), places.set(seq, i));
+    });
+  const toRead = unread.filter((i) => {
+    if (opts.whole === true) return false;
+    const m = messages[i] as M;
+    const places = held.get(placeOf(m));
+    const at = seqOf(m);
+    if (places === undefined || placeOf(m) === undefined || at === undefined)
+      return true;
+    let isBuilt = false;
+    for (let seq = 1; seq < at; seq += 1) {
+      const before = places.get(seq);
+      if (before === undefined) return true;
+      isBuilt ||=
+        answerVerdict[before] !== null && !ofAnother(messages[before] as M);
+    }
+    if (isBuilt) answerVerdict[i] = ANSWER_UNCONFIRMED;
+    return false;
+  });
+  if (toRead.length > 0) {
     const built = await builtOnHidden(
       appConfig,
       viewer,
-      unread.map((i) => messages[i] as M),
+      toRead.map((i) => messages[i] as M),
       ownerOf as (message: ViewerMessage) => string | undefined,
       opts as RedactOptions<ViewerMessage>,
     );
-    unread.forEach((i) => {
+    toRead.forEach((i) => {
       if (built.has(messages[i] as M)) answerVerdict[i] = ANSWER_UNCONFIRMED;
     });
   }
@@ -1662,7 +1707,7 @@ export type RowsBefore = (
 
 /** The person a row says sent it or asked for it; undefined when it names nobody (the chat owner's). */
 const actorNamedBy = (m: ViewerMessage): string | undefined =>
-  idOfValue(m.senderId) ?? rowAuthorOf(m as ReaderRow, undefined);
+  idOfValue(m.senderId) ?? rowAuthorOf(m, undefined);
 
 /** Rows read per step, and steps allowed, when an answer's chat is read back to its start (`builtOnHidden`). */
 const CHAT_READ_ROWS = 500;
@@ -2261,6 +2306,12 @@ const NAMES_RECORDS = /^(knowledgegraph|retrieval)_|fetch_full_record/;
 const RECORD_ID_TEXT =
   /\brecord[ _]?ids?["']?\s*[:=]\s*\[?\s*["']?([A-Za-z0-9_-]{8,128})/gi;
 
+/** The tool a stored step names; empty when it names none. */
+const toolNameOf = (part: object): string => {
+  const { toolName } = part as { toolName?: unknown };
+  return typeof toolName === 'string' ? toolName : '';
+};
+
 /** The records an answer's search and read steps name: what each asked for, and what its stored result lists. */
 const recordsInSteps = (parts: readonly unknown[] | undefined): string[] =>
   (parts ?? []).flatMap((entry) => {
@@ -2273,7 +2324,7 @@ const recordsInSteps = (parts: readonly unknown[] | undefined): string[] =>
       parts?: unknown[];
     };
     const nested = Array.isArray(part.parts) ? recordsInSteps(part.parts) : [];
-    if (!NAMES_RECORDS.test(String(part.toolName ?? ''))) return nested;
+    if (!NAMES_RECORDS.test(toolNameOf(part))) return nested;
     const texts = [part.args, part.resultPreview, part.resultSummary].filter(
       (text): text is string => typeof text === 'string',
     );
@@ -2318,7 +2369,7 @@ export const resultsUnlisted = (row: object): boolean => {
     (m.referenceData ?? []).length > 0 ||
     (m.parts ?? []).some((part) => {
       if (part === null || WORDS.has(String(part.type))) return false;
-      const tool = String((part as { toolName?: unknown }).toolName ?? '');
+      const tool = toolNameOf(part);
       return !OPEN_TOOLS.has(tool) && !tool.includes('ask_user_question');
     })
   );
@@ -2346,13 +2397,15 @@ const readGiven = (row: HistoryRow): string[] =>
 
 /**
  * Whether an answer after one that was left out may repeat it: its list says it was given what a lost source was read
- * for. One that names no source of its own may also where it can't say what it was given.
+ * for, or was given more than could be kept. One that names no source of its own may also where it can't say what it was
+ * given.
  */
 const mayRepeatLost = (
   row: HistoryRow,
   closed: ReadonlySet<string>,
 ): boolean => {
   const given = parseSourcesGiven(row.sourcesGiven);
+  if (given?.tooMany === true) return true;
   if ((given?.read ?? []).some((id) => closed.has(id))) return true;
   return (row.citations ?? []).length === 0 && given?.complete !== true;
 };
@@ -2459,7 +2512,7 @@ export const withoutToolResults = <M extends ViewerMessage>(m: M): M => ({
   referenceData: [],
   parts: (m.parts ?? []).map((part) => {
     if (part === null || WORDS.has(String(part.type))) return part;
-    const tool = String((part as { toolName?: unknown }).toolName ?? '');
+    const tool = toolNameOf(part);
     return tool.includes('ask_user_question') ? part : { type: part.type };
   }),
 });
@@ -2555,8 +2608,7 @@ export const sourcesGivenBy = async (
       [...new Set(bare)],
       viewer.orgId,
     );
-    for (const doc of docs)
-      if (doc._id) metas.set(doc._id, doc.metadata as CitedMeta | undefined);
+    for (const doc of docs) if (doc._id) metas.set(doc._id, doc.metadata);
   }
   const brought = broughtByAsker(rows);
   const isTold = new Set(answers);
@@ -2610,6 +2662,8 @@ export const sourcesGivenBy = async (
         ...filterLists(filters).flatMap(([, list]) => list.flatMap(refIds)),
       );
     }
+    if (mine)
+      part.recordIds.push(...readUnshown(m, brought, opts.agentChat === true));
     if (!namesAllItRead(m)) part.readCut = true;
     const read = parseSourcesRead((m as { sourcesRead?: unknown }).sourcesRead);
     if (read !== undefined) {
@@ -2617,8 +2671,12 @@ export const sourcesGivenBy = async (
         (id) => !id.startsWith(LIVE_RECORD_ID_PREFIX),
       );
       const whole = read.complete && ids.length === read.recordIds.length;
-      if (mine) part.read.push(...ids);
-      else {
+      if (mine) {
+        part.read.push(...ids);
+        // It may have been read as the agent itself: not known to be the asker's.
+        if (opts.agentChat === true && !saysWhoRead(m))
+          part.mayLack.push(...ids);
+      } else {
         // Another person's answer is read by what its run read too, cited or not.
         part.recordIds.push(...ids);
         if (!whole) part.complete = false;
@@ -2706,11 +2764,11 @@ export const namesAllItRead = (row: object): boolean => {
   }
   if (m.copied === true || m.messageType === 'error' || m.status === 'stopped')
     return false;
-  return ((m.parts ?? []) as Array<PartEntry | null>).every((part) => {
+  return (m.parts ?? []).every((part) => {
     if (part === null) return true;
     if (WORDS.has(String(part.type))) return true;
     if (part.type !== 'tool_call') return false;
-    const tool = String((part as { toolName?: unknown }).toolName ?? '');
+    const tool = toolNameOf(part);
     return OPEN_TOOLS.has(tool) || (saysRead && RECORD_TOOLS.has(tool));
   });
 };
@@ -2730,6 +2788,64 @@ export const broughtByAsker = (
       ]),
   );
 
+/** Whether a reference names something the access check can be asked about: a record or an address. */
+const namesPlace = (e: RefEntry | null): boolean =>
+  (e?.recordId ?? (e && refMeta(e)) ?? '') !== '' || (e?.webUrl ?? '') !== '';
+
+/** Whether the run behind `m` read as a service agent, by its label or by what it says it read. */
+const readsAsAgent = (m: ViewerMessage): boolean =>
+  readAsAgentBy(m, new Set()) !== undefined;
+
+/**
+ * Whether `m` says whom its run read as, the person or the agent itself: an answer of an agent's chat from before that
+ * was kept does not.
+ */
+const saysWhoRead = (m: ViewerMessage): boolean => {
+  const row = m as ViewerMessage & {
+    sourcesGiven?: unknown;
+    provenance?: { complete?: unknown; direct?: { agents?: unknown } } | null;
+  };
+  const agents = row.provenance?.direct?.agents;
+  return (
+    (row.sourcesGiven ?? null) !== null ||
+    row.provenance?.complete === true ||
+    (Array.isArray(agents) && agents.length > 0)
+  );
+};
+
+/**
+ * What a person's own answer that shows no source is judged by: the records its run read. Such an answer says nothing of
+ * where its words came from, and may state any of them; one that names a source is judged by what it names, since a
+ * search also returns records its answer never uses. What its question picked names none: a collection still open says
+ * nothing of a record in it that is not. A record a tool only listed counts too: an answer that lists or counts files
+ * can hold its name.
+ *
+ * - An incomplete list counts for the records it names and for nothing more: that something could not be named is no
+ *   sign that anything was lost, and such an answer would else be hidden from the person it was given to for good.
+ * - What a service agent read as itself is not the asker's to have lost: only what they brought to the chat counts. In
+ *   an agent's chat (`agentChat`) a row from before a run said whom it read as is left as it is.
+ * - A bare error is the product's own words.
+ */
+const readUnshown = (
+  m: ViewerMessage,
+  brought: ReadonlySet<string>,
+  agentChat: boolean,
+): string[] => {
+  if (
+    !isAnswer(m) ||
+    (m.citations ?? []).some((c) => c !== null) ||
+    (m.referenceData ?? []).some(namesPlace) ||
+    (m.messageType === 'error' && (m.parts ?? []).length === 0)
+  )
+    return [];
+  const read = parseSourcesRead((m as { sourcesRead?: unknown }).sourcesRead);
+  const ids = (read?.recordIds ?? []).filter(
+    (id) => !id.startsWith(LIVE_RECORD_ID_PREFIX),
+  );
+  if (readsAsAgent(m)) return ids.filter((id) => brought.has(id));
+  return agentChat && !saysWhoRead(m) ? [] : ids;
+};
+
 const attachedIds = (m: ViewerMessage): string[] =>
   (m.attachments ?? []).flatMap((a) =>
     (a?.recordId ?? '') === '' ? [] : [a?.recordId as string],
@@ -2743,7 +2859,7 @@ export const readAsAgentBy = (
   m: ViewerMessage,
   brought: ReadonlySet<string>,
 ): ReadonlySet<string> | undefined => {
-  const byLabel = readAsServiceAgent(m as ReaderRow);
+  const byLabel = readAsServiceAgent(m);
   if (byLabel !== undefined) return byLabel;
   const stored = (m as { sourcesRead?: { asAgent?: unknown } | null })
     .sourcesRead;

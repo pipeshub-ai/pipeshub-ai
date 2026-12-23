@@ -213,6 +213,7 @@ describe("a finished run's views follow the answer its actor's chat shows", () =
 
   it('its steps and command logs are not found once hidden', async () => {
     const service = new RunActivityService({
+      setting: { enabled: async () => true },
       runs: access(run('run-1')),
       ...reading(journal().events),
       ownRuns: { hidden: async () => true },
@@ -230,6 +231,22 @@ describe("a finished run's views follow the answer its actor's chat shows", () =
       } as never).read(scope, 'run-1', 5_000);
     expect(await followups(true)).to.deep.equal([]);
     expect(await followups(false)).to.have.length(1);
+  });
+
+  it('nor once its answer is hidden while the read waited for them', async () => {
+    const asked: string[] = [];
+    const read = (hiddenAtEnd: boolean) => {
+      const ended = run('run-1', { followups: [{ text: SECRET }] as never });
+      return new RunFollowupsService({
+        runs: access(run('run-1', { status: 'running' })),
+        executions: { get: async () => ended },
+        bus: null,
+        ownRuns: { hidden: async (of: HarnessRun) => (asked.push(of.status), of.status === 'completed' && hiddenAtEnd) },
+      } as never).read(scope, 'run-1', 5_000);
+    };
+    expect(await read(true)).to.deep.equal([]);
+    expect(await read(false)).to.have.length(1);
+    expect(asked).to.deep.equal(['running', 'completed', 'running', 'completed']);
   });
 
   it("the person's run list names no title of a job whose request's answer is hidden", async () => {

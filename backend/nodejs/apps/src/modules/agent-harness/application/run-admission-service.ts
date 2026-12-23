@@ -600,8 +600,9 @@ export class RunAdmissionService {
   /**
    * What the earlier answers this turn's model is given used, and the turns it is given in place of the session's own
    * when the sender can't open a source of one of their earlier answers now. A host that chose the turns keeps its
-   * choice: what they used is then at most this. Nothing for a `/run`, whose answer no model writes. A check that fails
-   * refuses the turn: it is never admitted on an unchecked history.
+   * choice: what they used is then at most this. A `/run`'s answer no model writes, so it says nothing of what it was
+   * given, but it works on the files earlier turns wrote, so it leaves the same turns, and their files, out. A check
+   * that fails refuses the turn: it is never admitted on an unchecked history.
    */
   private async checkedHistory(
     turn: Pick<
@@ -616,12 +617,11 @@ export class RunAdmissionService {
     >,
   ): Promise<CheckedHistory> {
     const check = this.senderHistory();
-    if (check === undefined || turn.input.sandboxCommand !== undefined) {
-      return {};
-    }
+    if (check === undefined) return {};
+    const isCommand = turn.input.sandboxCommand !== undefined;
     // A new chat: no earlier answer, unless its host pinned some, whose sources nobody told.
     if (turn.sessionId === undefined) {
-      return (turn.pinnedHistory?.length ?? 0) > 0
+      return isCommand || (turn.pinnedHistory?.length ?? 0) > 0
         ? {}
         : { sourcesGiven: { recordIds: [], complete: true } };
     }
@@ -655,7 +655,7 @@ export class RunAdmissionService {
     if (history === null) return {};
     const { withheld, given } = history;
     return {
-      sourcesGiven: given,
+      ...(!isCommand && { sourcesGiven: given }),
       ...(withheld !== undefined && turn.pinnedHistory === undefined
         ? {
             pinnedHistory: withheld.turns,

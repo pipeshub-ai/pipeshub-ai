@@ -691,7 +691,8 @@ describe('agent-harness projection: RunStreamService', () => {
       await open(world, sink, 'completed').done;
 
       const types = sink.frames().map((f) => f.type);
-      expect(types[0]).to.equal('RUN_STARTED');
+      // The chat's own frame comes first, as on every stream: it names the chat and the run.
+      expect(types.slice(0, 2)).to.deep.equal(['CUSTOM', 'RUN_STARTED']);
       expect(types.at(-1)).to.equal('RUN_FINISHED');
       expect(types.filter((type) => /^(TEXT_MESSAGE_CONTENT|TOOL_CALL|REASONING)/.test(type))).to.deep.equal([]);
       expect(sink.body).to.not.include(ANSWER);

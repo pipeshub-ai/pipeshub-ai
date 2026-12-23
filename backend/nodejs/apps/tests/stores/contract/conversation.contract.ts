@@ -3224,7 +3224,9 @@ export function describeConversationContract(fx: ConversationFixture): void {
           botMsg('given some', { sourcesRead: code, sourcesGiven: given } as Partial<NewMessage>),
         ]);
         const rows = await repo.listMessages(session._id, { orgId: org });
-        const kept = rows.map(({ dto }) => [dto.sourcesRead ?? null, dto.sourcesGiven ?? null]);
+        const kept = rows
+          .filter(({ dto }) => dto.messageType === 'bot_response')
+          .map(({ dto }) => [dto.sourcesRead ?? null, dto.sourcesGiven ?? null]);
         expect(JSON.parse(JSON.stringify(kept))).to.deep.equal([[none, none], [null, null], [code, given]]);
       });
 
