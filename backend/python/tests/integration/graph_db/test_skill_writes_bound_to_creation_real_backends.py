@@ -230,6 +230,10 @@ CASES: dict[str, tuple[Callable[[GraphSkillStore], Awaitable[object]], str, bool
     "remove-resource": (lambda s: s.remove_resource(NAME, "a.md"), "user-a", False, (SkillConflictError,)),
     "overlapping-delete": (lambda s: s.delete_skill(NAME), "user-a", False, (SkillConflictError,)),
     "update": (lambda s: s.update_skill(NAME, _md("owner-a-v3")), "user-a", False, (SkillConflictError,)),
+    "status": (lambda s: s.set_skill_status(NAME, SkillStatus.DISABLED), "user-a", False, (SkillConflictError,)),
+    "disable": (
+        lambda s: s.set_skill_status(NAME, SkillStatus.DISABLED, from_status=SkillStatus.ACTIVE), "user-a", False, False,
+    ),
     # The versions are looked up by the creation that was read, and a delete erases them: past
     # the read there is nothing to roll back to; at the write, the swap is what loses.
     "rollback": (
@@ -271,10 +275,9 @@ async def test_a_held_write_leaves_the_skill_created_again_alone(graph, monkeypa
     await run_case(provider, org, monkeypatch, case, same_millisecond=same_millisecond, hold_at=hold_at)
 
 
-async def test_an_admin_cannot_write_a_members_skill(graph) -> None:
+async def run_admin_refused(provider: IGraphDBProvider, org: str) -> None:
     """Admins hold no role of their own on a member's skill: every write is refused before it
     reaches the graph, and the skill, its revisions and its agent are left as they were."""
-    provider, org = graph
     owner = _store(provider, org, "user-a")
     await owner.create_skill(NAME, _md("owner-a"), resources={"a.md": "from a"})
     await owner.update_skill(NAME, _md("owner-a-v2"))
@@ -288,6 +291,11 @@ async def test_an_admin_cannot_write_a_members_skill(graph) -> None:
             await write(admin)
         assert await _skill_state(provider, org) == before, case
     assert await provider.get_nodes_by_filters(VERSIONS, {"orgId": org, "name": NAME}) == versions
+
+
+async def test_an_admin_cannot_write_a_members_skill(graph) -> None:
+    provider, org = graph
+    await run_admin_refused(provider, org)
 
 
 class _HeldManagerStore:
