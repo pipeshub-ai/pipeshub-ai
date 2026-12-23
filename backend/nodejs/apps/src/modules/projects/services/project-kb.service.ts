@@ -397,7 +397,7 @@ export class ProjectKnowledgeBaseService {
       teamIds: new Set<string>(),
     };
     // Whose access could not be taken away or lowered in the last pass, and why.
-    const left = new Map<string, unknown>();
+    const left = new Map<string, BaseError>();
     /** All in one request; when that is refused, each alone. */
     const each = async (
       ids: string[],
@@ -480,11 +480,14 @@ export class ProjectKnowledgeBaseService {
           // there, or at the next sync; the others' access is still taken away.
           ownerRefused = error;
           given.add(`${stored.userId}:OWNER`);
-          logger.warn('A project owner got no access to the project files yet', {
-            projectId: project._id,
-            knowledgeBaseId: linked,
-            reason: error.message,
-          });
+          logger.warn(
+            'A project owner got no access to the project files yet',
+            {
+              projectId: project._id,
+              knowledgeBaseId: linked,
+              reason: error.message,
+            },
+          );
         }
         const wasOwner = (id: string): boolean => has.users.get(id) === 'OWNER';
         const take = (userIds: string[]): Promise<void> =>
@@ -534,7 +537,8 @@ export class ProjectKnowledgeBaseService {
           given.add(id);
         }
       }
-      throw [...left.values()].pop() ?? new Error('The access kept changing');
+      const [refusal] = left.values();
+      throw refusal ?? new Error('The access kept changing');
     } catch (error) {
       if (kbId) {
         await this.takeBackAdded(appConfig, headers, project._id, kbId, added);
