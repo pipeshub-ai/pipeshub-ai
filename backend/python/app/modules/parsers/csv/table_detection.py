@@ -59,7 +59,7 @@ def comma_or_other(sample: str) -> str:
     for separator in _OTHER_SEPARATORS:
         widths = _row_widths(sample, separator)
         split = sum(width > 1 for width in widths)
-        if not widths or widths[0] < 2 or split * 2 <= len(widths) or split < split_by_comma:  # noqa: PLR2004
+        if not widths or widths[0] < 2 or split * 2 <= len(widths) or split < split_by_comma:
             continue
         if (split, widths[0]) > best_score:
             best, best_score = separator, (split, widths[0])

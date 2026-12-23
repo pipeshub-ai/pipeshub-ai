@@ -311,7 +311,7 @@ def see_through_to_white_png(content: bytes) -> bytes | None:
         with Image.open(io.BytesIO(content)) as image:
             if not _has_alpha(image) or image.width * image.height > MAX_DECODED_PIXELS:
                 return None
-            if image.convert("RGBA").getchannel("A").getextrema()[0] == 255:  # noqa: PLR2004 - fully opaque
+            if image.convert("RGBA").getchannel("A").getextrema()[0] == 255:  # fully opaque
                 return None
             flat = on_white(image)
         if flat.convert("L").getextrema()[0] > _FAINT_ON_WHITE:
