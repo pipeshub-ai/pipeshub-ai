@@ -173,7 +173,8 @@ async function sourceVerdicts(
       [],
       undefined,
       SOURCE_NAMES_TIMEOUT_MS,
-      { placeholders: true },
+      {},
+      true, // a placeholder folder they may browse counts as open
     );
     const answer = { open: [] as string[], closed: [] as string[] };
     for (const id of ask) {
