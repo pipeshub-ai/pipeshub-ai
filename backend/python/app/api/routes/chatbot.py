@@ -2138,9 +2138,9 @@ async def check_viewer_record_access(
                 readable = {r: name for r, name in readable.items() if r not in outside}
             deleted = await deleted_among(graph_provider, [r for r in ids if r not in readable], org_id)
             # A request limited to some sources reaches only what lies inside them, which a publication does not say.
-            closed = [] if payload.knowledgeLimit is not None else [
-                r for r in ids if r not in readable and r not in deleted
-            ]
+            # Asked of a missing id too: when it can't be read, that is said of every id alike, and never tells one that
+            # exists from one that does not.
+            closed = [] if payload.knowledgeLimit is not None else [r for r in ids if r not in readable]
             published = await published_to_reader(
                 graph_provider, closed, viewer_id, org_id,
                 timeout=min(ACCESS_CHECK_READ_TIMEOUT_SECONDS, (budget_ends - asyncio.get_running_loop().time()) / 2),
@@ -2170,7 +2170,7 @@ async def check_viewer_record_access(
         **provenance,
         "accessible": accessible,
         # Not theirs to open, but published to them: the viewer's own answer made from one stays theirs meanwhile.
-        "published": [r for r in closed if published is not None and r in published],
+        "published": [r for r in closed if published is not None and r in published and r not in deleted],
         # Not theirs to open, and whether one is published to them could not be read.
         "publishedUnread": closed if published is None else [],
         # Current names, only of the asked nodes the viewer may open, so a shared chat names them as they are now.
