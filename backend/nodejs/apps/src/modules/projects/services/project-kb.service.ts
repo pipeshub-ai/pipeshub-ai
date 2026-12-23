@@ -274,7 +274,7 @@ export class ProjectKnowledgeBaseService {
       );
     }
 
-    const drop = () =>
+    const drop = (): Promise<void> =>
       this.dropUnlinkedKb(appConfig, headers, projectId, kbId);
     let won: ProjectDto | null;
     try {
@@ -409,8 +409,9 @@ export class ProjectKnowledgeBaseService {
         const teams = new Set(teamIds);
         if (stored.visibility === 'org') teams.add(allOrgTeamId(stored.orgId));
 
-        const above = (id: string, role: KbRole) =>
-          (KB_ROLE_RANK[has.users.get(id) ?? ''] ?? 0) - KB_ROLE_RANK[role]!;
+        const above = (id: string, role: KbRole): number =>
+          (KB_ROLE_RANK[has.users.get(id) ?? ''] ?? 0) -
+          (KB_ROLE_RANK[role] ?? 0);
         const close = {
           userIds: [...has.users.keys()].filter(
             (id) => !users.has(id) && id !== callerUserId,
@@ -434,7 +435,7 @@ export class ProjectKnowledgeBaseService {
           return;
         }
 
-        const grant = async (role: KbRole) => {
+        const grant = async (role: KbRole): Promise<void> => {
           const ids = open.filter(([, r]) => r === role).map(([id]) => id);
           await this.grantUsers(appConfig, headers, linked, ids, role);
           ids.forEach((id) => given.add(`${id}:${role}`));
@@ -445,7 +446,7 @@ export class ProjectKnowledgeBaseService {
         taken.users += close.userIds.length;
         taken.teams += close.teamIds.length;
         // A former owner alone: the collection does not change them with others.
-        const wasOwner = (id: string) => has.users.get(id) === 'OWNER';
+        const wasOwner = (id: string): boolean => has.users.get(id) === 'OWNER';
         for (const [id, role] of lower.filter(([who]) => wasOwner(who))) {
           await this.grantUsers(appConfig, headers, linked, [id], role);
         }

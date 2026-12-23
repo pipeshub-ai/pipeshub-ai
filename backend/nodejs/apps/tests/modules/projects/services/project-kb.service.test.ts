@@ -535,7 +535,7 @@ describe('ProjectKnowledgeBaseService', () => {
       await sync();
 
       expect(state()).to.deep.equal({ users: { [OWNER_ID]: 'OWNER', [editor.id]: 'WRITER' }, teams: [team.id] });
-      const logged = warn.getCalls().find((c) => String(c.args[0]).includes('was not found'));
+      const logged = warn.getCalls().find((c) => c.args[0].includes('was not found'));
       expect(logged?.args[1]).to.deep.equal({ knowledgeBaseId: KB, teamId: gone.id });
     });
 
@@ -591,7 +591,7 @@ describe('ProjectKnowledgeBaseService', () => {
       await sync();
 
       expect(state()).to.deep.equal({ users: { [OWNER_ID]: 'OWNER', [lowered.id]: 'READER' }, teams: [] });
-      const logged = info.getCalls().find((c) => String(c.args[0]).includes('taken away'));
+      const logged = info.getCalls().find((c) => c.args[0].includes('taken away'));
       expect(logged?.args[1]).to.deep.equal({
         projectId: PROJECT_ID, knowledgeBaseId: KB, users: 2, teams: 2, lowered: 1,
       });
@@ -687,7 +687,7 @@ describe('ProjectKnowledgeBaseService', () => {
         await expectRejection(sync(), ServiceUnavailableError, /Make the same change again/);
 
         expect(writes()).to.deep.equal([]);
-        const logged = error.getCalls().find((c) => String(c.args[0]).includes('could not be brought up to date'));
+        const logged = error.getCalls().find((c) => c.args[0].includes('could not be brought up to date'));
         expect(logged?.args[1]).to.deep.equal({ projectId: PROJECT_ID, knowledgeBaseId: KB });
       });
     }

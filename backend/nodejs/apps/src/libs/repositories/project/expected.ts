@@ -20,7 +20,7 @@ export function assertExpected(
 
 /** Whether two reads of a project share its files with the same people, in the same roles. */
 export function sameSharing(a: ProjectDto, b: ProjectDto): boolean {
-  const of = (p: ProjectDto) =>
+  const of = (p: ProjectDto): string =>
     JSON.stringify([
       p.userId,
       p.visibility,

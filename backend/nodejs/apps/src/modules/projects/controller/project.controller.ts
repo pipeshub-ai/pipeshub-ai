@@ -102,7 +102,6 @@ async function shownProject(
   return projectWithRole(shown ?? project, role, req.user?.userId as string);
 }
 
-
 type ProjectRouteHandler = (
   req: AuthenticatedUserRequest,
   res: Response,
