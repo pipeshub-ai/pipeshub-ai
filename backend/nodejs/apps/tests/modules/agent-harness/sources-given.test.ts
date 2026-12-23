@@ -127,7 +127,7 @@ describe('the sources of the earlier answers an answer was given', () => {
 
   it('a run is told every record of them, used or only read, and that not all are named', () => {
     expect(sourcesGivenToRun({ recordIds: ['b'], urls: ['https://a.test'], picked: ['kb'], read: ['a', 'b'], complete: true })).to.deep.equal({
-      recordIds: ['a', 'b'],
+      recordIds: ['b', 'a'],
       complete: true,
     });
     expect(sourcesGivenToRun({ recordIds: ['a'], readCut: true, complete: true })).to.deep.equal({ recordIds: ['a'], complete: false });

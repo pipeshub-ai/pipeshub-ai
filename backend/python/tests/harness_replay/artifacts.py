@@ -67,6 +67,9 @@ class _Lineage:
     async def sources_of(self, org_id: str, artifact_ids: object) -> dict[str, frozenset[str] | None]:
         return {}
 
+    async def opened_sources(self, actor: Actor, pins: object) -> frozenset[str]:
+        return frozenset()
+
 
 class ParityArtifactRegistry:
     """One conversation's artifacts. Ids are sequential, so runs are reproducible."""
@@ -328,6 +331,7 @@ class ParityArtifactRegistry:
         include_lineage: bool = True,
         limit: int = 100,
         visibility_filter: ArtifactVisibility | None = None,
+        told: object = None,
     ) -> list[ArtifactMetadata]:
         listed = [
             e.metadata

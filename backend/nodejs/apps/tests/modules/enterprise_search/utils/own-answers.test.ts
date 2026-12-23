@@ -528,7 +528,10 @@ describe("the harness's checks of a person's own answers", () => {
         ask(3, 'budget?'),
         answer(4, FACT, { citations: [cite('rec-1')], sourcesRead: FROM_1, sourcesGiven: NONE }),
       ]
-      expect(await check({ leaving: rows[3]!._id })).to.deep.equal({ given: { recordIds: ['rec-2'], read: ['rec-1'], complete: true }, through: rows.at(-1)!.seq })
+      expect(await check({ leaving: rows[3]!._id })).to.deep.equal({
+        given: { recordIds: ['rec-2'], read: ['rec-1'], mayLack: ['rec-1'], complete: true },
+        through: rows.at(-1)!.seq,
+      })
       rows[3] = row(4, 'error', 'It stopped.', { runId: 'run-4', sourcesGiven: NONE })
       expect((await check({ leaving: rows[3]!._id }))?.withheld).to.equal(undefined)
     })

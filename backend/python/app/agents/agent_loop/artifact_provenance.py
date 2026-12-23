@@ -38,7 +38,6 @@ import logging
 from collections.abc import Mapping
 from typing import TYPE_CHECKING, Any, cast
 
-from app.agents.agent_loop.skills.labelled_manager import SKILL_LABELS_STATE
 from app.harness.citations import CitationJournal
 from app.harness.labels import (
     citation_sources,
@@ -164,6 +163,9 @@ async def note_artifact_inputs(
         state[_READ_BACK_KEY] = state.get(_READ_BACK_KEY, 0) + 1
     pins = sorted(state[_PINS_KEY] - before)
     if pins:
+        # At use: a worker that waits for a run doesn't load the skills stack.
+        from app.agents.agent_loop.skills.labelled_manager import SKILL_LABELS_STATE
+
         ids = list(dict.fromkeys(aid for aid, _ in pins))
         found: Mapping[str, frozenset[str] | None] = {}
         try:

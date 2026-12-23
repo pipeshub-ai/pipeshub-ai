@@ -58,7 +58,8 @@ describe('FG2: the history label today\'s loop decides from', () => {
     for (const target of [{ kind: 'assistant' as const }, { kind: 'agent' as const, agentKey: 'agent-1' }]) {
       const context = { previousConversations: [{ role: 'user_query', content: 'q1' }], isNewConversation: false };
       const told = buildAiChatRequest(target, { query: 'q' }, { ...context, sourcesGiven: { recordIds: ['r2'], read: ['r1'], complete: true } });
-      expect(told.payload['sourcesGiven']).to.deep.equal({ recordIds: ['r1', 'r2'], complete: true });
+      // What the answers used goes first: it is kept where there are too many.
+      expect(told.payload['sourcesGiven']).to.deep.equal({ recordIds: ['r2', 'r1'], complete: true });
       // A connector action's result names no record: said, not left out.
       const cut = buildAiChatRequest(target, { query: 'q' }, { ...context, sourcesGiven: { recordIds: [], readCut: true, complete: true } });
       expect(cut.payload['sourcesGiven']).to.deep.equal({ recordIds: [], complete: false });

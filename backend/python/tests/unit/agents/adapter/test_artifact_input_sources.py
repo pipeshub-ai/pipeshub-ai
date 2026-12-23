@@ -40,8 +40,8 @@ from app.services.artifact_registry.access import ArtifactNotFoundError
 from app.services.artifact_registry.models import Actor, ArtifactProvenance
 from app.services.artifact_registry.registry import ArtifactRegistryService
 from harness_core.artifacts.types import MAX_PROVENANCE_SOURCES
-from harness_core.kernel.core.types import ToolOutput
 from harness_core.kernel.hooks.events import HookEvent
+from harness_core.tools.base import ToolOutput
 from tests.unit.services.artifact_registry.fakes import FakeBlobStore, FakeGraphProvider
 
 if TYPE_CHECKING:
@@ -414,6 +414,7 @@ async def test_an_ordinary_report_after_a_code_answer_opens_to_whoever_can_open_
     world.graph.access.grant("rec-A", user="maker")
     for person in ("reader", "stranger"):
         world.graph.add_user(person)
+        world.graph.access.user(person, ORG)
     world.graph.access.grant("rec-A", user="reader")
     first = world.turn("rec-A", calls=(SEARCH, RUN_CODE))
     second = world.turn(
