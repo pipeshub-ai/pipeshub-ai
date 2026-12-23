@@ -522,19 +522,24 @@ export class ProjectKnowledgeBaseService {
     }
     const drop = (ids: Set<string>): string[] =>
       [...ids].filter((id) => !keep.has(id));
-    try {
-      await this.revokeGrants(appConfig, headers, kbId, {
-        userIds: [...drop(userIds), ...(stored ? drop(raised) : [])],
-        teamIds: drop(teamIds),
-      });
-    } catch {
-      logger.error(
-        'Access just given to project files could not be taken back',
-        {
-          projectId,
-          knowledgeBaseId: kbId,
-        },
-      );
+    // One by one: a person who is gone refuses the whole request, and must not keep the others' access.
+    const people = [...drop(userIds), ...(stored ? drop(raised) : [])];
+    const requests = [
+      { userIds: [], teamIds: drop(teamIds) },
+      ...people.map((id) => ({ userIds: [id], teamIds: [] })),
+    ];
+    for (const body of requests) {
+      try {
+        await this.revokeGrants(appConfig, headers, kbId, body);
+      } catch {
+        logger.error(
+          'Access just given to project files could not be taken back',
+          {
+            projectId,
+            knowledgeBaseId: kbId,
+          },
+        );
+      }
     }
   }
 

@@ -710,6 +710,25 @@ describe('ProjectKnowledgeBaseService', () => {
       expect(users.has(raised.id), 'not readable: had access before').to.equal(true);
     });
 
+    it('takes the others back when one of the people it added is gone', async () => {
+      const [gone, added] = [userMember('viewer'), userMember('viewer')];
+      stored = project({ members: [gone.member, added.member] });
+      exec
+        .withArgs(permissionsUrl(KB), HttpMethod.DELETE, sinon.match.any, sinon.match((body: any) => body.userIds.includes(gone.id)))
+        .resolves(respond(400));
+      after = {
+        method: HttpMethod.POST,
+        run: () => {
+          stored = project();
+          exec.withArgs(permissionsUrl(KB), HttpMethod.GET).resolves(respond(500));
+        },
+      };
+
+      await expectRejection(sync(), ServiceUnavailableError);
+
+      expect(users.has(added.id)).to.equal(false);
+    });
+
     it('stops after a bounded number of passes when the access keeps changing', async () => {
       users.set('outsider', 'READER');
       const again = () => {
