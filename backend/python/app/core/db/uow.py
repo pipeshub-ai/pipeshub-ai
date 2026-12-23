@@ -62,7 +62,12 @@ from app.core.db.errors import (
     UowUsageError,
     WritesRefused,
 )
-from app.core.db.pool import connect_failure, create_pool, lost_state
+from app.core.db.pool import (
+    connect_failure,
+    create_pool,
+    end_pool_of_closed_loop,
+    lost_state,
+)
 from app.utils import db_query_log, error_class, graph_call_metrics
 
 logger = logging.getLogger(__name__)
@@ -611,8 +616,7 @@ class KernelDB:
         pools, self._pool, self._jobs_pool, self._reserved_pool = [self._pool, self._jobs_pool, self._reserved_pool], None, None, None
         for p in pools:
             if p is not None:
-                with suppress(Exception):
-                    p.terminate()
+                end_pool_of_closed_loop(p)
         with self._side_lock:
             for loop in list(self._side_pools):
                 self._drop_side(loop)
@@ -730,8 +734,7 @@ class KernelDB:
             elif not fut.cancelled() and fut.exception() is None:
                 pool = fut.result()
                 if loop.is_closed():
-                    with suppress(Exception):  # the sockets go with the objects
-                        pool.terminate()
+                    end_pool_of_closed_loop(pool)
                 else:
                     with suppress(RuntimeError):
                         loop.call_soon_threadsafe(pool.terminate)

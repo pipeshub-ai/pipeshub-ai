@@ -4,8 +4,11 @@ from __future__ import annotations
 
 import asyncio
 import hashlib
+import socket
+import struct
 import threading
-from contextlib import asynccontextmanager, nullcontext
+import time
+from contextlib import asynccontextmanager, nullcontext, suppress
 from pathlib import Path
 from types import SimpleNamespace
 from typing import TYPE_CHECKING, ClassVar
@@ -35,11 +38,11 @@ from app.core.db import (
     sql_lint,
 )
 from app.core.db import capabilities as caps
-from app.core.db.pool import PooledConnection
+from app.core.db.pool import PooledConnection, create_pool
 from app.core.db.uow import OrgLimits, Tx
 
 if TYPE_CHECKING:
-    from collections.abc import AsyncIterator
+    from collections.abc import AsyncIterator, Iterator
 
 BACKEND = Path(__file__).resolve().parents[5]
 
@@ -772,6 +775,94 @@ def test_pools_of_ended_loops_are_terminated_and_do_not_pile_up(monkeypatch: pyt
     assert len(made) == 20 and _FakePool.terminated == 19  # the last loop's pool goes at the next lookup or at close()
     asyncio.run(db.close())
     assert _FakePool.terminated == 20 and len(db._side_pools) == 0
+
+
+class _PgListener:
+    """Just enough of a PostgreSQL server for asyncpg to connect. ``open`` counts the connections the client has not ended."""
+
+    def __init__(self) -> None:
+        self.open = 0
+        self._lock = threading.Lock()
+        self._srv = socket.create_server(("127.0.0.1", 0))
+        self.dsn = f"postgresql://u@127.0.0.1:{self._srv.getsockname()[1]}/d?sslmode=disable"
+        threading.Thread(target=self._accept, daemon=True).start()
+
+    def _accept(self) -> None:
+        with suppress(OSError):
+            while True:
+                threading.Thread(target=self._serve, args=(self._srv.accept()[0],), daemon=True).start()
+
+    def _serve(self, con: socket.socket) -> None:
+        with con, con.makefile("rb") as sent:
+            sent.read(struct.unpack("!i", sent.read(4))[0] - 4)  # the start-up message
+            version = b"server_version\x0017.0\x00"
+            with self._lock:
+                self.open += 1
+            con.sendall(b"R" + struct.pack("!ii", 8, 0) + b"S" + struct.pack("!i", 4 + len(version)) + version + b"Z" + struct.pack("!i", 5) + b"I")
+            with suppress(OSError):
+                while (kind := sent.read(1)) not in (b"", b"X"):  # any query goes unanswered; X or the end of the stream is a goodbye
+                    assert kind
+                    sent.read(struct.unpack("!i", sent.read(4))[0] - 4)
+            with self._lock:
+                self.open -= 1
+
+    def settles_at(self, count: int) -> bool:
+        end = time.monotonic() + 5
+        while self.open != count and time.monotonic() < end:
+            time.sleep(0.01)
+        return self.open == count
+
+    def close(self) -> None:
+        self._srv.close()
+
+
+@pytest.fixture
+def pg_listener() -> Iterator[_PgListener]:
+    listener = _PgListener()
+    yield listener
+    listener.close()
+
+
+@pytest.mark.parametrize("side", [False, True], ids=["own pools", "side pool"])
+@pytest.mark.parametrize("busy", [False, True], ids=["idle", "a statement running"])
+def test_every_connection_of_a_closed_loop_is_given_back(pg_listener: _PgListener, side: bool, busy: bool) -> None:
+    """The first connection that cannot be ended on a closed loop must not keep the others open."""
+    db = KernelDB(DbConfig(service="indexing", dsn=pg_listener.dsn))
+    ended, running = asyncio.new_event_loop(), asyncio.new_event_loop()
+
+    def five(loop: asyncio.AbstractEventLoop) -> asyncpg.Pool:
+        return loop.run_until_complete(create_pool(pg_listener.dsn, max_size=5, min_size=5, statement_cache_size=0, application_name="t"))
+
+    async def leave_a_statement_running(pool: asyncpg.Pool) -> None:
+        con = await pool.acquire()
+        unanswered.append(asyncio.ensure_future(con.execute("SELECT 1")))
+        await asyncio.sleep(0.05)
+
+    unanswered: list[asyncio.Future[str]] = []
+    gone, kept = five(ended), five(running)
+    if busy:
+        ended.run_until_complete(leave_a_statement_running(gone))
+    ended.close()
+    assert pg_listener.settles_at(10)
+    if side:
+        done: asyncio.Future[asyncpg.Pool] = running.create_future()
+        done.set_result(gone)
+        db._side_pools[ended] = {False: done}
+        with db._side_lock:
+            db._drop_side(ended)
+    else:
+        db._pool = gone
+        db.terminate()
+    assert pg_listener.settles_at(5), f"{pg_listener.open - 5} connections of the closed loop are still open"
+
+    async def still_works() -> bool:
+        async with kept.acquire() as con:
+            return not con.is_closed()
+
+    assert running.run_until_complete(still_works())  # the pool of a loop that runs is untouched
+    running.run_until_complete(kept.close())
+    running.close()
+    assert pg_listener.settles_at(0)
 
 
 def test_the_number_of_live_side_loops_is_bounded(monkeypatch: pytest.MonkeyPatch) -> None:

@@ -2,6 +2,9 @@
 
 from __future__ import annotations
 
+import socket
+from contextlib import suppress
+
 import asyncpg
 
 from app.core.db.errors import ConnectionLost, TooManyConnections
@@ -42,6 +45,24 @@ async def create_pool(
         if lost is None:
             raise
         raise lost from e
+
+
+def end_pool_of_closed_loop(pool: asyncpg.Pool) -> None:
+    """Give back every connection of a pool whose event loop is closed; never raises. Not for a loop that can still run.
+
+    asyncpg's ``Pool.terminate()`` ends its connections one after the other, and each one first says goodbye to the server and then
+    schedules its clean-up on the loop. On a closed loop that raises, so the call stops at the first connection and the rest stay
+    open on the server. Each one is ended on its own here, and its socket is shut down in case it failed before the goodbye."""
+    with suppress(Exception):
+        pool.terminate()
+    for holder in getattr(pool, "_holders", ()):
+        con = getattr(holder, "_con", None)
+        if con is None:
+            continue
+        with suppress(Exception):
+            con.terminate()
+        with suppress(Exception):
+            con._transport.get_extra_info("socket").shutdown(socket.SHUT_RDWR)
 
 
 def lost_state(state: str | None) -> bool:
