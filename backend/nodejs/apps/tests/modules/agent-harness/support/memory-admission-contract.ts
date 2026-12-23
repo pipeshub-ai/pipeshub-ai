@@ -947,23 +947,27 @@ export function describeMemoryAdmissionContract(
         expect(got.searched).to.deep.equal([readable.memoryId]);
       });
 
-      it('A1-10 KNOWN-NO-SERVE-RECHECK-revoked-mid-run: access revoked after admission is still served by the worker fetch today (MEM-05j must flip this)', async () => {
+      it('A1-10 LEAK-revoked-mid-run: access revoked after admission is neither searched nor fetched for the run', async () => {
         memories = serviceOver(store);
         await setPolicy({ mode: 'user', review: 'auto' });
         records.grant(`Bearer ${alice}`, 'r1');
         const entry = await seed({ ownerId: alice, label: labelOf('r1'), content: `${TOKEN} from a source.` });
         const admitted = await send(alice, asked(TOKEN));
         await h.claim(admitted.run);
+        expect(
+          (await memories.recallForRun(orgId, admitted.run.runId)).map((m) => m.memoryId),
+          'fetched while readable',
+        ).to.deep.equal([entry.memoryId]);
         records.revoke(`Bearer ${alice}`, 'r1');
-        // The search re-checks the label as the person; the worker's fetch of the pin does not.
+        // Both re-check the label as the person when they serve it, not only at admission.
         expect(
           (await memories.searchForRun(orgId, admitted.run.runId, TOKEN)).map((m) => m.memoryId),
           'search re-checks access',
         ).to.deep.equal([]);
         expect(
           (await memories.recallForRun(orgId, admitted.run.runId)).map((m) => m.memoryId),
-          'KNOWN-NO-SERVE-RECHECK fixed: recallForRun now re-checks access; delete this declaration and assert []',
-        ).to.deep.equal([entry.memoryId]);
+          'the worker fetch re-checks access',
+        ).to.deep.equal([]);
       });
 
       /** Proposes `rows` with the given createdAt, a batch at a time (the real stores are slow one by one). */
