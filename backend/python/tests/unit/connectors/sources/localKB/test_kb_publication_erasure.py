@@ -6,6 +6,8 @@ from __future__ import annotations
 from typing import Any
 from unittest.mock import AsyncMock, MagicMock, patch
 
+import pytest
+
 from app.connectors.sources.localKB.handlers import kb_service as module
 from app.harness.knowledge.service import Container, KnowledgePublications
 from harness_core.knowledge.memory import InMemoryPublicationDirectory
@@ -48,3 +50,19 @@ async def test_er1_an_orphaned_publication_grants_nothing_and_is_erased() -> Non
     await directory.create(PublicationDraft("org1", "apps/kb1", Audience(org=True), "full", "owner"), publication_id="p1", now_ms=1)
     assert await publications.admitting(Principal("org1", "alice")) == ()
     assert await directory.list_for_org("org1") == []
+
+
+async def test_er1_a_container_that_cannot_be_read_keeps_its_publications() -> None:
+    async def edge(*_: object, raise_on_error: bool = False) -> None:
+        if raise_on_error:
+            raise ConnectionError("graph down")
+
+    graph = AsyncMock()
+    graph.get_document = AsyncMock(return_value={"_key": "kb1"})
+    graph.get_edge = edge
+    directory = InMemoryPublicationDirectory()
+    publications = KnowledgePublications(graph, None, directory=directory, now_ms=lambda: 10)
+    await directory.create(PublicationDraft("org1", "apps/kb1", Audience(org=True), "full", "owner"), publication_id="p1", now_ms=1)
+    with pytest.raises(ConnectionError):
+        _ = await publications.admitting(Principal("org1", "alice"))
+    assert [p.id for p in await directory.list_for_org("org1")] == ["p1"]

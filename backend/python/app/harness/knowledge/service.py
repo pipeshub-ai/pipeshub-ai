@@ -139,7 +139,8 @@ class KnowledgePublications:
             return None
         if collection == CollectionNames.APPS.value:
             edge = await self._graph.get_edge(
-                org_id, CollectionNames.ORGS.value, key, collection, CollectionNames.ORG_APP_RELATION.value
+                org_id, CollectionNames.ORGS.value, key, collection, CollectionNames.ORG_APP_RELATION.value,
+                raise_on_error=True,  # read as absent, a live container would lose its publications (``admitting``)
             )
             return Container(qualified, collection, key, key) if edge else None
         connector = text(found, "connectorId")
@@ -216,10 +217,15 @@ class KnowledgePublications:
 
     async def admitting(self, principal: Principal) -> tuple[Publication, ...]:
         """The live publications whose audience holds ``principal`` and whose container still exists."""
+        return tuple(publication for publication, _ in await self._admitting_containers(principal))
+
+    async def _admitting_containers(self, principal: Principal) -> list[tuple[Publication, Container]]:
+        """``admitting``, each publication with its container."""
         live = admitting(principal, await self.directory.list_for_org(principal.org_id), self._now())
-        kept: list[Publication] = []
+        kept: list[tuple[Publication, Container]] = []
         for publication in live:
-            if await self.container(principal.org_id, publication.container_id) is None:
+            container = await self.container(principal.org_id, publication.container_id)
+            if container is None:
                 # Its container was deleted (a missed erasure, a connector removal): it grants nothing, and goes.
                 logger.warning(
                     "publications.container_missing orgId=%s publicationId=%s choice=erase",
@@ -227,8 +233,8 @@ class KnowledgePublications:
                 )
                 await self.erase_container(principal.org_id, publication.container_id)
                 continue
-            kept.append(publication)
-        return tuple(kept)
+            kept.append((publication, container))
+        return kept
 
     async def container_records(self, org_id: str, container: Container, cap: int) -> dict[str, str]:
         """``virtualRecordId → recordId`` of the container's live records, at most ``cap``."""
@@ -296,9 +302,8 @@ class KnowledgePublications:
         if principal is None:
             return []
         found: dict[str, Container] = {}
-        for publication in await self.admitting(principal):
-            container = await self.container(org_id, publication.container_id)
-            if container is not None and self._in_grant(container, filters):
+        for _, container in await self._admitting_containers(principal):
+            if self._in_grant(container, filters):
                 found.setdefault(container.id, container)
         return list(found.values())
 

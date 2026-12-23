@@ -35,7 +35,8 @@ class PublicationGraph(Protocol):
     ) -> object: ...
 
     async def get_edge(
-        self, from_id: str, from_collection: str, to_id: str, to_collection: str, collection: str
+        self, from_id: str, from_collection: str, to_id: str, to_collection: str, collection: str, *,
+        raise_on_error: bool = ...,
     ) -> object: ...
 
     async def get_user_by_user_id(
