@@ -4,6 +4,8 @@ from __future__ import annotations
 
 from typing import Any
 
+from tests.support.config_double import bridge_cas_class
+
 
 class FakeGraph:
     def __init__(self) -> None:
@@ -20,6 +22,13 @@ class FakeGraph:
 
     def edge(self, coll: str, fc: str, fk: str, tc: str, tk: str) -> dict[str, Any] | None:
         return self.edges.get((coll, fc, fk, tc, tk))
+
+    async def get_all_orgs(self, **_: Any) -> list[dict]:  # noqa: ANN401
+        return [dict(d) for d in self.docs.get("organizations", {}).values()]
+
+    async def get_edge(self, fk: str, fc: str, tk: str, tc: str, coll: str, **_: Any) -> dict[str, Any] | None:  # noqa: ANN401
+        edge = self.edge(coll, fc, fk, tc, tk)
+        return None if edge is None else dict(edge)
 
     async def get_user_by_user_id(self, user_id: str, *, raise_on_error: bool = False, **_: Any) -> dict | None:  # noqa: ANN401
         return next((dict(d) for d in self.docs.get("users", {}).values() if d.get("userId") == user_id), None)
@@ -45,6 +54,16 @@ class FakeGraph:
                 applied.append(key)
         return applied
 
+    async def update_node_fields_if_match(
+        self, key: str, collection: str, updates: dict, expected: dict, transaction: str | None = None, **_: Any,  # noqa: ANN401
+    ) -> bool:
+        self.calls.append(f"update_node_fields_if_match:{collection}")
+        doc = self.docs.get(collection, {}).get(key)
+        if doc is None or any(doc.get(k) != v for k, v in expected.items()):
+            return False
+        doc.update(updates)
+        return True
+
     async def update_node(self, key: str, collection: str, updates: dict, transaction: str | None = None) -> bool:
         self.calls.append(f"update_node:{collection}")
         self.docs[collection][key].update(updates)
@@ -68,14 +87,20 @@ class FakeGraph:
             self.link(collection, e["from_collection"], e["from_id"], e["to_collection"], e["to_id"], **props)
         return True
 
+    async def batch_upsert_nodes(self, nodes: list[dict], collection: str, transaction: str | None = None) -> bool:
+        for n in nodes:
+            self.put(collection, n["id"], **{k: v for k, v in n.items() if k != "id"})
+        return True
+
     async def batch_delete_edges(self, edges: list[dict], collection: str, transaction: str | None = None) -> int:
         gone = 0
         for e in edges:
             gone += self.edges.pop((collection, e["from_collection"], e["from_id"], e["to_collection"], e["to_id"]), None) is not None
         return gone
 
-    async def ensure_app_membership(self, principal_id: str, principal_collection: str, connector_id: str, **_: Any) -> None:  # noqa: ANN401
-        self.link("userAppRelation", principal_collection, principal_id, "apps", connector_id)
+    async def ensure_app_membership(self, principal_id: str, principal_collection: str, connector_id: str, *, is_external: bool = False, **_: Any) -> None:  # noqa: ANN401
+        if self.edge("userAppRelation", principal_collection, principal_id, "apps", connector_id) is None:
+            self.link("userAppRelation", principal_collection, principal_id, "apps", connector_id, isExternalUser=is_external)
 
     async def get_edges_from_node(self, node_id: str, edge_collection: str, transaction: str | None = None, *, raise_on_error: bool = False) -> list[dict]:
         fc, _, fk = node_id.partition("/")
@@ -100,12 +125,20 @@ class FakeGraph:
             for k in [k for k in self.edges if (k[1], k[2]) == (collection, key) or (k[3], k[4]) == (collection, key)]:
                 del self.edges[k]
 
+    async def delete_node_if_match(self, key: str, collection: str, expected: dict, **_: Any) -> bool:  # noqa: ANN401
+        doc = self.docs.get(collection, {}).get(key)
+        if doc is None or any(doc.get(k) != v for k, v in expected.items()):
+            return False
+        await self.delete_nodes_and_edges([key], collection)
+        return True
+
     async def delete_nodes(self, keys: list[str], collection: str, transaction: str | None = None) -> bool:
         for key in keys:
             self.docs.get(collection, {}).pop(key, None)
         return True
 
 
+@bridge_cas_class  # the code writes with update_config; the fake keeps what it saved
 class FakeKv:
     def __init__(self, keys: dict[str, object]) -> None:
         self.keys = dict(keys)
@@ -115,6 +148,12 @@ class FakeKv:
 
     async def set_config(self, key: str, value: object, **_: object) -> bool:
         self.keys[key] = value
+        return True
+
+    async def compare_and_set_config(self, key: str, expected: object, new: object) -> bool:
+        if self.keys.get(key) != expected:
+            return False
+        self.keys[key] = new
         return True
 
     async def list_keys_in_directory(self, prefix: str) -> list[str]:

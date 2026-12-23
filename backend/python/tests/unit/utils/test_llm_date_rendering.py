@@ -13,9 +13,11 @@ from collections.abc import Iterator
 import pytest
 
 from app.utils.time_conversion import (
+    format_day_for_llm,
     format_epoch_ms_for_llm,
     reset_llm_time_zone,
     set_llm_time_zone,
+    utc_day,
 )
 
 MON_0300_UTC = 1785121200000  # 2026-07-27 03:00:00 UTC, a Monday
@@ -62,6 +64,17 @@ class TestFormatEpochMsForLlm:
     def test_midnight_and_noon_use_twelve(self) -> None:
         assert format_epoch_ms_for_llm(MON_0000_UTC).endswith("(Mon, Jul 27, 2026, 12:00 AM UTC)")
         assert format_epoch_ms_for_llm(MON_1205_UTC).endswith("(Mon, Jul 27, 2026, 12:05 PM UTC)")
+
+    @pytest.mark.parametrize("epoch_ms", [1_798_015_208_931_000, 2**63, -(2**63), 1e300])
+    def test_a_date_no_calendar_shows_is_not_available_instead_of_an_error(self, epoch_ms) -> None:
+        """Microseconds sent as milliseconds: one such file made every search that found it fail."""
+        assert format_epoch_ms_for_llm(epoch_ms) == format_day_for_llm(epoch_ms) == "N/A"
+        assert utc_day(epoch_ms) is None
+
+    def test_the_last_second_of_9999_east_of_utc_is_not_available(self, zone) -> None:
+        zone("Asia/Kolkata")
+        assert format_epoch_ms_for_llm(253402300799000) == format_day_for_llm(253402300799000) == "N/A"
+        assert utc_day(253402300799000) == "9999-12-31"
 
     @pytest.mark.parametrize("name", ["Not/AZone", "   ", "", None])
     def test_unknown_or_blank_zone_falls_back_to_utc(self, zone, name) -> None:

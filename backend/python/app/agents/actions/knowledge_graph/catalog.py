@@ -23,6 +23,7 @@ from pydantic import BaseModel
 
 from app.config.constants.arangodb import Connectors
 from app.modules.demo_data.chat import excluded_app_ids
+from app.utils.error_class import error_text
 
 if TYPE_CHECKING:
     from app.services.graph_db.interface.graph_db_provider import IGraphDBProvider
@@ -144,7 +145,7 @@ class ConnectorCatalog:
             except Exception as exc:
                 if raise_on_error:
                     raise
-                logger.warning("ConnectorCatalog: filter_options fallback failed: %s", exc)
+                logger.warning("ConnectorCatalog: filter_options fallback failed: %s", error_text(exc))
 
         catalog = cls(infos)
         state[_STATE_KEY] = catalog
@@ -169,7 +170,7 @@ class ConnectorCatalog:
         try:
             apps = await graph_provider.get_gated_apps(user_key, org_id)
         except Exception as exc:
-            logger.warning("ConnectorCatalog: knowledge bases unreadable: %s", exc)
+            logger.warning("ConnectorCatalog: knowledge bases unreadable: %s", error_text(exc))
             return cls([])
         infos: list[ConnectorInfo] = []
         for app in apps or []:

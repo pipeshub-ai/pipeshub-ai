@@ -16,7 +16,6 @@ const mocks = vi.hoisted(() => ({
     createSkillWithFiles: vi.fn(),
     getSkill: vi.fn(),
     listSkills: vi.fn(),
-    getCommandShareTargets: vi.fn(),
     listVersions: vi.fn(),
   },
   toast: { success: vi.fn(), error: vi.fn(), warning: vi.fn() },
@@ -68,7 +67,6 @@ beforeEach(() => {
   installBrowserShims();
   for (const fn of Object.values(mocks.api)) fn.mockReset();
   mocks.api.listSkills.mockResolvedValue([]);
-  mocks.api.getCommandShareTargets.mockResolvedValue(null);
   mocks.api.listVersions.mockResolvedValue([]);
   mocks.api.getSkill.mockResolvedValue(SKILL);
   renderInTheme(<SkillEditorPanel />);

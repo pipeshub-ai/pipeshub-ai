@@ -63,7 +63,8 @@ def _arango_queries(provider: ArangoHTTPProvider) -> list[str]:
 
 
 def _neo4j_queries(provider: Neo4jProvider) -> list[str]:
-    return [_query_of(c) for c in provider.client.execute_query.await_args_list]
+    """The statements that read. The planning of a cold one (``EXPLAIN``) is the same text again."""
+    return [q for q in map(_query_of, provider.client.execute_query.await_args_list) if "EXPLAIN " not in q]
 
 
 # ---------------------------------------------------------------------------
