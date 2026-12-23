@@ -7624,10 +7624,6 @@ components:
         email_verified:
           type: boolean
           description: Whether email has been verified
-        picture:
-          type: string
-          format: uri
-          description: Profile picture URL
         updated_at:
           type: integer
           description: Last profile update timestamp (Unix epoch)
@@ -7655,7 +7651,6 @@ components:
         - revocation_endpoint_auth_methods_supported
         - introspection_endpoint_auth_methods_supported
         - subject_types_supported
-        - id_token_signing_alg_values_supported
         - claims_supported
         - code_challenge_methods_supported
       properties:
@@ -7778,18 +7773,12 @@ components:
             type: string
           description: Supported subject identifier types
           example: ["public"]
-        id_token_signing_alg_values_supported:
-          type: array
-          items:
-            type: string
-          description: The one algorithm this instance signs tokens with (`HS256` or `RS256`)
-          example: ["HS256"]
         claims_supported:
           type: array
           items:
             type: string
-          description: Supported claims in ID tokens/UserInfo
-          example: ["sub", "user_id", "iss", "aud", "exp", "iat", "email", "name"]
+          description: The claims `GET /oauth2/userinfo` can return
+          example: ["sub", "user_id", "name", "given_name", "family_name", "updated_at", "email", "email_verified"]
         code_challenge_methods_supported:
           type: array
           items:
@@ -36082,7 +36071,7 @@ paths:
           required: false
           schema:
             type: string
-          description: Accepted and not used
+          description: Accepted and not used, since no ID token is issued
         - name: resource
           in: query
           required: false
@@ -37157,6 +37146,9 @@ paths:
 
         Returns metadata about the OAuth/OIDC authorization server including
         endpoint URLs, supported features, and capabilities.
+
+        This server is OAuth 2.0 with a userinfo endpoint. It issues no ID token: ask
+        `GET /oauth2/userinfo` who signed in.
 
         **Use Cases:**
 

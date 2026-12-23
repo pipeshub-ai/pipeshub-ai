@@ -109,7 +109,6 @@ export interface TokenResponse {
   expires_in: number;
   refresh_token?: string;
   scope: string;
-  id_token?: string;
   /** RFC 8693 section 2.2.1: required on a token-exchange response. */
   issued_token_type?: string;
 }
@@ -382,7 +381,6 @@ export interface OpenIDConfiguration {
   revocation_endpoint_auth_methods_supported: string[];
   introspection_endpoint_auth_methods_supported: string[];
   subject_types_supported: string[];
-  id_token_signing_alg_values_supported: string[];
   claims_supported: string[];
   code_challenge_methods_supported: string[];
 }
