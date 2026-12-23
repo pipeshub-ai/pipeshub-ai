@@ -5,6 +5,7 @@ from pydantic import BaseModel
 
 from app.config.configuration_service import ConfigurationService
 from app.sources.client.iclient import IClient
+from app.utils.error_class import error_text
 
 
 class LinkedInOAuth2Config(BaseModel):
@@ -135,5 +136,5 @@ class LinkedInClient(IClient):
                 raise ValueError(f"Failed to get LinkedIn connector configuration for instance {connector_instance_id}")
             return config
         except Exception as e:
-            logger.error(f"Failed to get LinkedIn connector config: {e}")
+            logger.error(f"Failed to get LinkedIn connector config: {error_text(e)}")
             raise ValueError(f"Failed to get LinkedIn connector configuration for instance {connector_instance_id}")

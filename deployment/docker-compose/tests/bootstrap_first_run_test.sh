@@ -123,6 +123,11 @@ case "$method $path" in
     printf '{"message":"ok","token":{"id":"t1","name":"agent-bootstrap","accessToken":"%s"}}' "${FIXTURE_PAT}" >"$body_out"
     printf '201'
     ;;
+  "GET /api/v1/configurationManager/ai-models/registry?capability=embedding")
+    write_hdr 200
+    printf '{"success":true,"providers":[{"providerId":"default","modelName":"BAAI/bge-large-en-v1.5"}]}' >"$body_out"
+    printf '200'
+    ;;
   "PUT /api/v1/org/onboarding-status")
     write_hdr 200
     printf '{"status":"configured"}' >"$body_out"
@@ -284,7 +289,8 @@ for needle in \
   "METHOD=POST PATH=/api/v1/userAccount/authenticate" \
   "METHOD=POST PATH=/api/v1/configurationManager/ai-models/providers" \
   "METHOD=POST PATH=/api/v1/personal-access-tokens" \
-  "METHOD=PUT PATH=/api/v1/org/onboarding-status"
+  "METHOD=PUT PATH=/api/v1/org/onboarding-status" \
+  "METHOD=GET PATH=/api/v1/configurationManager/ai-models/registry"
  do
   if grep -q "$needle" "$CURL_LOG"; then
     pass "called $needle"
@@ -297,6 +303,11 @@ if grep -q '"accountType":"individual"' "$CURL_LOG"; then
   pass "org body includes accountType"
 else
   fail "org body includes accountType"
+fi
+if grep -q '"modelType":"embedding","provider":"default","configuration":{"model":"BAAI/bge-large-en-v1.5"}' "$CURL_LOG"; then
+  pass "built-in embedding model saved"
+else
+  fail "built-in embedding model saved"
 fi
 if grep -q '"status":"configured"' "$CURL_LOG"; then
   pass "onboarding status configured"
@@ -446,8 +457,8 @@ if grep -q '"email":"alice@acme-demo.example"' "$CURL_LOG" && grep -q '"email":"
 else
   fail "personas carry fixture emails, full names and the starting password"
 fi
-users_line="$(grep -n 'METHOD=POST PATH=/api/v1/users/' "$CURL_LOG" | head -1 | cut -d: -f1)"
-conn_line="$(grep -n 'METHOD=POST PATH=/api/v1/connectors/' "$CURL_LOG" | head -1 | cut -d: -f1)"
+users_line="$(grep -n 'METHOD=POST PATH=/api/v1/users/' "$CURL_LOG" | sed -n 1p | cut -d: -f1)"
+conn_line="$(grep -n 'METHOD=POST PATH=/api/v1/connectors/' "$CURL_LOG" | sed -n 1p | cut -d: -f1)"
 if [[ -n "$users_line" && -n "$conn_line" && "$users_line" -lt "$conn_line" ]]; then
   pass "personas created before the connector sync"
 else

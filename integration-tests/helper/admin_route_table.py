@@ -71,6 +71,30 @@ class AdminRoute:
         return re.sub(r":\w+|\{\w+\}", value, self.path)
 
 
+@dataclass(frozen=True)
+class NotServed:
+    """A row's route that this build does not serve at all, and why.
+
+    The row is taken out of ``NODE_ADMIN_ROUTES``, so no test calls it.
+    ``unit/test_admin_route_inventory.py`` fails while any router still serves the
+    route, admin-gated or not, so an entry cannot hide a dropped admin check. Until the
+    generated route inventory (issue #8323) replaces the source reader, only a PATCH row
+    can be listed (``admin_routes.PROVABLE_UNSERVED_METHODS``).
+    """
+
+    method: str
+    path: str
+    why: str
+
+    @property
+    def key(self) -> tuple[str, str]:
+        return self.method, self.path
+
+    @property
+    def id(self) -> str:
+        return f"{self.method} {self.path}"
+
+
 def _no_admin(method: str, path: str, why: str, **kw: Any) -> AdminRoute:
     return AdminRoute(method, path, admin=None, why_no_admin=why, **kw)
 
@@ -205,6 +229,8 @@ NODE_ADMIN_ROUTES: tuple[AdminRoute, ...] = (
     AdminRoute("GET", "/api/v1/health/updates"),
     # Same file. The admin's request names no offered release, so it is refused before anything is written.
     AdminRoute("POST", "/api/v1/health/updates/upgrade", admin="invalid", member_body={"version": "0.0.0"}),
+    # tokens_manager/routes/build-info.routes.ts (read-only: the version and commit settings show)
+    AdminRoute("GET", "/api/v1/build-info"),
     # ee/modules/license/license-boot.ts (ORG_ADMIN scope, then userAdminCheck)
     AdminRoute("GET", "/api/v1/license"),
     # The admin's body is not a licence file, so the licence check refuses it (400) before anything is stored.
@@ -351,8 +377,10 @@ PYTHON_ADMIN_ROUTES: tuple[AdminRoute, ...] = (
         "connectors/api/user_access_router.py::list_connected_users", refusal_status=404, refusal_words="not found"),
     _py("DELETE", "/api/v1/connectors/:connectorId/user-access/users/:userId",
         "connectors/api/user_access_router.py::remove_connected_user", refusal_status=404, refusal_words="not found"),
-    # Lists every skill of the org (metadata only); an admin's request only reads.
-    _py("GET", "/api/v1/skills/admin/skills", "api/routes/skills.py::list_org_skills"),
+    # Moves every skill of one user to another. The admin's request names users that do not exist, so it is
+    # answered 404 and nothing moves.
+    _py("POST", "/api/v1/skills/_transfer", "api/routes/skills.py::transfer_skills",
+        member_body={"fromUserId": ABSENT_ID, "toUserId": ABSENT_ID}, admin="admin_body"),
 )
 
 # The admin body for rows marked ``admin="admin_body"``: past the admin check,
@@ -362,6 +390,7 @@ ADMIN_BODIES: dict[tuple[str, str], Any] = {
         "oauthInstanceName": "it-admin-probe", "config": {}, "baseUrl": "http://localhost",
     },
     ("POST", f"{_API_TOOLSETS}/validate"): {"spec": "not a spec"},
+    ("POST", "/api/v1/skills/_transfer"): {"fromUserId": ABSENT_ID, "toUserId": ABSENT_ID},
     ("POST", "/api/v1/license"): {"license": "not a licence file"},
     ("POST", f"{_API_TOOLSETS}/instances"): _API_TOOLSET_BODY,
 }
@@ -440,22 +469,9 @@ PYTHON_CONDITIONAL_ADMIN = {
     # skill is theirs alone.
     "api/routes/skills.py::disable_skill": "built-in skills need admin",
     "api/routes/skills.py::enable_skill": "built-in skills need admin",
-    # A team or org /command is changed by those who govern it: an org command by an admin,
-    # a team command by its team's owners or an admin. A personal skill is its author's.
-    "api/routes/skills.py::update_skill": "a shared command is an admin's to change",
-    "api/routes/skills.py::patch_skill_body": "a shared command is an admin's to change",
-    "api/routes/skills.py::rename_skill": "a shared command is an admin's to change",
-    "api/routes/skills.py::deprecate_skill": "a shared command is an admin's to change",
-    "api/routes/skills.py::delete_skill": "a shared command is an admin's to change",
-    "api/routes/skills.py::rollback_skill": "a shared command is an admin's to change",
-    "api/routes/skills.py::list_versions": "only its editors see past versions",
-    "api/routes/skills.py::get_version": "only its editors see past versions",
-    "api/routes/skills.py::write_resource": "a shared command is an admin's to change",
-    "api/routes/skills.py::upload_resource": "a shared command is an admin's to change",
-    "api/routes/skills.py::remove_resource": "a shared command is an admin's to change",
-    "api/routes/skills.py::publish_command": "only an admin shares with the org",
-    "api/routes/skills.py::command_share_targets": "the org is offered to admins only",
-    "api/routes/skills.py::list_skills": "the editor lists what the caller may change",
+    # A custom skill is deleted by its owner alone, whoever it is shared with; a built-in skill by nobody,
+    # though only an admin gets past the availability check to be told so.
+    "api/routes/skills.py::delete_skill": "its owner deletes a skill; built-in skills need admin",
     # A learned proposal is decided by the person it was learned for, or an admin.
     "api/routes/skills.py::approve_candidate": "the learner or an admin decides",
     "api/routes/skills.py::reject_candidate": "the learner or an admin decides",
@@ -641,5 +657,17 @@ PYTHON_CONDITIONAL_ADMIN_UNIT_ONLY = suite_extensions.add_items(
     PYTHON_CONDITIONAL_ADMIN_UNIT_ONLY, "PYTHON_CONDITIONAL_ADMIN_UNIT_ONLY", _extensions)
 SWITCHED_OFF = suite_extensions.add_rows(
     SWITCHED_OFF, "SWITCHED_OFF", _extensions, key=lambda rule: rule.path_prefix)
+# This tree serves every row; a downstream build that replaces a router lists the routes it no longer serves.
+NOT_SERVED: tuple[NotServed, ...] = suite_extensions.add_rows(
+    (), "NOT_SERVED", _extensions, key=lambda entry: entry.key)
+# Every row, served or not: the inventory checks each NOT_SERVED entry against these.
+LISTED_NODE_ADMIN_ROUTES = NODE_ADMIN_ROUTES
+NODE_ADMIN_ROUTES = tuple(row for row in NODE_ADMIN_ROUTES if row.key not in {entry.key for entry in NOT_SERVED})
+
+
+def served(calls: tuple[tuple[Any, ...], ...]) -> tuple[tuple[Any, ...], ...]:
+    """The (method, path, ...) calls a live test makes, without the routes NOT_SERVED lists."""
+    unserved = {entry.key for entry in NOT_SERVED}
+    return tuple(call for call in calls if (call[0], call[1]) not in unserved)
 PYTHON_BEHIND_NODE_ADMIN = frozenset(suite_extensions.add_rows(
     PYTHON_BEHIND_NODE_ADMIN, "PYTHON_BEHIND_NODE_ADMIN", _extensions, key=lambda handler: handler))

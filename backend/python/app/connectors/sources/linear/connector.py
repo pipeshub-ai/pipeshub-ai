@@ -169,6 +169,7 @@ from app.sources.client.linear.upload_urls import (
 )
 from app.sources.external.linear.linear import LinearDataSource
 from app.utils import error_class
+from app.utils.error_class import log_skipped_part
 from app.utils.logging_fields import log_event
 from app.utils.time_conversion import get_epoch_timestamp_in_ms
 
@@ -1037,7 +1038,6 @@ class LinearConnector(LinearPermissionsMixin, BaseConnector):
             )
 
         except Exception as e:
-            self.logger.error(f"❌ Error during Linear sync: {e}", exc_info=True)
             if isinstance(e, LinearAuthError):
                 if not await switched_off_after_rejection(self, e):
                     await notify_reconnect(self, self._sync_failure_message(e))
@@ -1087,7 +1087,7 @@ class LinearConnector(LinearPermissionsMixin, BaseConnector):
             if self._stops_the_sync(e):
                 raise
             self._read_everything = False
-            self.logger.error(f"❌ Linear sync step '{name}' failed: {e}", exc_info=True)
+            log_skipped_part(self.logger, e, f"❌ Linear sync step '{name}' failed: {e}")
             await self.notify(
                 type=NotificationType.CONNECTOR_WARNING,
                 severity=NotificationSeverity.WARNING,
@@ -1473,7 +1473,7 @@ class LinearConnector(LinearPermissionsMixin, BaseConnector):
                     raise
                 self._read_everything = False
                 team_name = team_record_group.name or team_record_group.short_name or "unknown"
-                self.logger.error(f"❌ Error syncing issues for team {team_name}: {e}", exc_info=True)
+                log_skipped_part(self.logger, e, f"❌ Error syncing issues for team {team_name}: {e}")
                 failed_team_keys.append(team_name)
                 continue
 
@@ -1491,6 +1491,8 @@ class LinearConnector(LinearPermissionsMixin, BaseConnector):
                     self._api, self.data_entities_processor, self.issues_sync_point, team,
                     connector_name=self.connector_name, connector_id=self.connector_id,
                     now_ms=self._now(), in_scope=self._cycle_in_date_scope,
+                    indexing_off=bool(self.indexing_filters)
+                    and not self.indexing_filters.is_enabled(IndexingFilterKey.ISSUES),
                 )
                 self.logger.info(
                     "Cycles of team %s: %d new, %d updated, %d unchanged",
@@ -1911,7 +1913,7 @@ class LinearConnector(LinearPermissionsMixin, BaseConnector):
                             if self._stops_the_sync(e):
                                 raise
                             issue_ref = issue_data.get("identifier") or issue_data.get("id", "unknown")
-                            self.logger.error(f"❌ Error processing issue {issue_ref}: {e}", exc_info=True)
+                            log_skipped_part(self.logger, e, f"❌ Error processing issue {issue_ref}: {e}")
                             if failures is not None:
                                 failures.append(issue_ref)
                             continue
@@ -2244,7 +2246,7 @@ class LinearConnector(LinearPermissionsMixin, BaseConnector):
                         if self._stops_the_sync(e):
                             raise
                         attachment_id = attachment_data.get("id", "unknown")
-                        self.logger.error(f"❌ Error processing attachment {attachment_id}: {e}", exc_info=True)
+                        log_skipped_part(self.logger, e, f"❌ Error processing attachment {attachment_id}: {e}")
                         failures.append(attachment_id)
                         continue
 
@@ -2270,7 +2272,7 @@ class LinearConnector(LinearPermissionsMixin, BaseConnector):
             if self._stops_the_sync(e):
                 raise
             self._read_everything = False
-            self.logger.error(f"❌ Error syncing attachments: {e}", exc_info=True)
+            log_skipped_part(self.logger, e, f"❌ Error syncing attachments: {e}")
             await self.notify(
                 type=NotificationType.CONNECTOR_WARNING,
                 severity=NotificationSeverity.WARNING,
@@ -2377,7 +2379,7 @@ class LinearConnector(LinearPermissionsMixin, BaseConnector):
                         if self._stops_the_sync(e):
                             raise
                         document_id = document_data.get("id", "unknown")
-                        self.logger.error(f"❌ Error processing document {document_id}: {e}", exc_info=True)
+                        log_skipped_part(self.logger, e, f"❌ Error processing document {document_id}: {e}")
                         failures.append(document_id)
                         continue
 
@@ -2403,7 +2405,7 @@ class LinearConnector(LinearPermissionsMixin, BaseConnector):
             if self._stops_the_sync(e):
                 raise
             self._read_everything = False
-            self.logger.error(f"❌ Error syncing documents: {e}", exc_info=True)
+            log_skipped_part(self.logger, e, f"❌ Error syncing documents: {e}")
             await self.notify(
                 type=NotificationType.CONNECTOR_WARNING,
                 severity=NotificationSeverity.WARNING,
@@ -2463,7 +2465,7 @@ class LinearConnector(LinearPermissionsMixin, BaseConnector):
                         if self._stops_the_sync(e):
                             raise
                         project_ref = project_data.get("name") or project_data.get("id", "unknown")
-                        self.logger.error(f"❌ Error processing project {project_ref}: {e}", exc_info=True)
+                        log_skipped_part(self.logger, e, f"❌ Error processing project {project_ref}: {e}")
                         failures.append(project_ref)
                 await checkpoint.advance(run, end_cursor)
 
@@ -2482,7 +2484,7 @@ class LinearConnector(LinearPermissionsMixin, BaseConnector):
             if self._stops_the_sync(e):
                 raise
             self._read_everything = False
-            self.logger.error(f"❌ Error syncing projects: {e}", exc_info=True)
+            log_skipped_part(self.logger, e, f"❌ Error syncing projects: {e}")
             await self.notify(
                 type=NotificationType.CONNECTOR_SYNC_ERROR,
                 severity=NotificationSeverity.ERROR,
@@ -2926,7 +2928,7 @@ class LinearConnector(LinearPermissionsMixin, BaseConnector):
 
             except Exception as e:
                 link_id = link_data.get("id", "unknown")
-                self.logger.error(f"❌ Error processing project external link {link_id}: {e}", exc_info=True)
+                log_skipped_part(self.logger, e, f"❌ Error processing project external link {link_id}: {e}")
                 continue
 
         return link_records, block_groups
@@ -3007,7 +3009,7 @@ class LinearConnector(LinearPermissionsMixin, BaseConnector):
 
             except Exception as e:
                 document_id = document_data.get("id", "unknown")
-                self.logger.error(f"❌ Error processing project document {document_id}: {e}", exc_info=True)
+                log_skipped_part(self.logger, e, f"❌ Error processing project document {document_id}: {e}")
                 continue
 
         return document_records, block_groups
@@ -3074,7 +3076,7 @@ class LinearConnector(LinearPermissionsMixin, BaseConnector):
 
             except Exception as e:
                 attachment_id = attachment_data.get("id", "unknown")
-                self.logger.error(f"❌ Error processing issue attachment {attachment_id} for children_records: {e}", exc_info=True)
+                log_skipped_part(self.logger, e, f"❌ Error processing issue attachment {attachment_id} for children_records: {e}")
                 continue
 
         return child_records
@@ -3141,7 +3143,7 @@ class LinearConnector(LinearPermissionsMixin, BaseConnector):
 
             except Exception as e:
                 document_id = document_data.get("id", "unknown")
-                self.logger.error(f"❌ Error processing issue document {document_id} for children_records: {e}", exc_info=True)
+                log_skipped_part(self.logger, e, f"❌ Error processing issue document {document_id} for children_records: {e}")
                 continue
 
         return child_records
@@ -3388,7 +3390,7 @@ class LinearConnector(LinearPermissionsMixin, BaseConnector):
                 file_records.append((file_record, []))
 
             except Exception as e:
-                self.logger.error(f"❌ Error processing file {file_info.get('url', 'unknown')}: {e}", exc_info=True)
+                log_skipped_part(self.logger, e, f"❌ Error processing file {file_info.get('url', 'unknown')}: {e}")
                 self._read_everything = False
                 continue
 
@@ -3645,7 +3647,7 @@ class LinearConnector(LinearPermissionsMixin, BaseConnector):
 
         # Ensure team_id is not None or empty
         if not team_id:
-            self.logger.error(f"Issue {issue_id} has no team_id, cannot create record without team association")
+            self.logger.debug(f"Issue {issue_id} has no team_id, cannot create record without team association")
             raise ValueError(f"team_id is required but was {team_id}")
 
         # Priority mapping
@@ -4422,7 +4424,7 @@ class LinearConnector(LinearPermissionsMixin, BaseConnector):
         except Exception as e:
             if self._stops_the_sync(e):
                 raise
-            self.logger.error(f"❌ Error syncing deleted issues: {e}", exc_info=True)
+            log_skipped_part(self.logger, e, f"❌ Error syncing deleted issues: {e}")
             await self.notify(
                 type=NotificationType.CONNECTOR_WARNING,
                 severity=NotificationSeverity.WARNING,
@@ -4486,7 +4488,7 @@ class LinearConnector(LinearPermissionsMixin, BaseConnector):
         except Exception as e:
             if self._stops_the_sync(e):
                 raise
-            self.logger.error(f"❌ Error syncing deleted projects: {e}", exc_info=True)
+            log_skipped_part(self.logger, e, f"❌ Error syncing deleted projects: {e}")
 
     async def _settle_project_stubs(self, listed: dict[str, dict[str, Any]], team_ids: set[str]) -> None:
         """An issue links to its project before the project sync stores it, so the link can leave a PROJECT
@@ -4524,6 +4526,7 @@ class LinearConnector(LinearPermissionsMixin, BaseConnector):
         try:
             await self._remover.remove(external_record_id)
         except Exception as e:
+            # Nothing tries this removal again, so it alerts.
             self.logger.error(f"❌ Error marking record {external_record_id} as deleted: {e}")
 
     # ==================== SYNC CHECKPOINTS ====================
@@ -5733,7 +5736,7 @@ class LinearConnector(LinearPermissionsMixin, BaseConnector):
                     else:
                         non_updated_records.append(record)
                 except Exception as e:
-                    self.logger.error(f"Error checking record {record.id} at source: {e}")
+                    log_skipped_part(self.logger, e, f"Error checking record {record.id} at source: {e}")
                     continue
 
             # Update DB only for records that changed at source
@@ -5842,7 +5845,7 @@ class LinearConnector(LinearPermissionsMixin, BaseConnector):
                 return None
 
         except Exception as e:
-            self.logger.error(f"Error checking record {record.id} at source: {e}")
+            log_skipped_part(self.logger, e, f"Error checking record {record.id} at source: {e}")
             return None
 
     async def _check_and_fetch_updated_issue(
@@ -5907,7 +5910,7 @@ class LinearConnector(LinearPermissionsMixin, BaseConnector):
             return (ticket_record, permissions)
 
         except Exception as e:
-            self.logger.error(f"Error checking issue {record.id} at source: {e}")
+            log_skipped_part(self.logger, e, f"Error checking issue {record.id} at source: {e}")
             return None
 
     async def _check_and_fetch_updated_project(
@@ -5980,7 +5983,7 @@ class LinearConnector(LinearPermissionsMixin, BaseConnector):
             return (project_record, permissions)
 
         except Exception as e:
-            self.logger.error(f"Error checking project {record.id} at source: {e}")
+            log_skipped_part(self.logger, e, f"Error checking project {record.id} at source: {e}")
             return None
 
     async def _check_and_fetch_updated_document(
@@ -6058,7 +6061,7 @@ class LinearConnector(LinearPermissionsMixin, BaseConnector):
             return (webpage_record, permissions)
 
         except Exception as e:
-            self.logger.error(f"Error checking document {record.id} at source: {e}")
+            log_skipped_part(self.logger, e, f"Error checking document {record.id} at source: {e}")
             return None
 
     async def _check_and_fetch_updated_issue_link(
@@ -6139,7 +6142,7 @@ class LinearConnector(LinearPermissionsMixin, BaseConnector):
             return (link_record, permissions)
 
         except Exception as e:
-            self.logger.error(f"Error checking attachment {record.id} at source: {e}")
+            log_skipped_part(self.logger, e, f"Error checking attachment {record.id} at source: {e}")
             return None
 
     async def _check_and_fetch_updated_project_link(
@@ -6237,7 +6240,7 @@ class LinearConnector(LinearPermissionsMixin, BaseConnector):
             return (link_record, permissions)
 
         except Exception as e:
-            self.logger.error(f"Error checking external link {record.id} at source: {e}")
+            log_skipped_part(self.logger, e, f"Error checking external link {record.id} at source: {e}")
             return None
 
     @classmethod

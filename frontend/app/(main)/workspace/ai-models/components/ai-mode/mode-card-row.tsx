@@ -4,7 +4,7 @@ import React, { useMemo, useState } from 'react';
 import { Badge, Box, Button, Callout, Flex, Grid, Heading, Link, Text } from '@radix-ui/themes';
 import { useTranslation } from 'react-i18next';
 import { MaterialIcon } from '@/app/components/ui/MaterialIcon';
-import { Spinner } from '@/app/components/ui/spinner';
+import { SrLabel, TextLine } from '@/app/components/data-display/page-skeletons';
 import { loadFailureText } from '@/app/(main)/workspace/components/load-failure-text';
 import { revalidateSwrNamespace, SWR_NS } from '@/lib/api/swr-cache';
 import { configuredModelNames } from '../../configured-models';
@@ -79,10 +79,13 @@ export function ModeCardRow({
   if (!status) {
     if (loading) {
       return (
-        <Flex align="center" gap="2" py="2">
-          <Spinner size={14} />
-          <Text size="2" color="gray">{t('workspace.aiModels.aiMode.loading')}</Text>
-        </Flex>
+        // The lines every deployment shows; the mode cards depend on the answer, so none are promised here.
+        <Box mb="4" role="status" aria-busy="true" style={{ position: 'relative' }}>
+          <SrLabel label={t('workspace.aiModels.aiMode.loading')} />
+          <Heading as="h3" size="3" mb="2">{t('workspace.aiModels.aiMode.title')}</Heading>
+          <TextLine width={220} lh={20} />
+          <Box mt="2"><TextLine width="45%" lh={16} delay={70} /></Box>
+        </Box>
       );
     }
     if (!error) return null;

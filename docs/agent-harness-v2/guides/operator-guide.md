@@ -231,7 +231,7 @@ reconnect to another replica with `Last-Event-ID`; (3) closes its stores and exi
 sweep interval (5 s). `sweeper.lease_release_failed` or `audit.anchor_lease_release_failed` at a stop means the
 store was closed or unreachable first: the next leader then waits out the lease (15 s for the run sweeper), as
 after a crash. The image's process monitor signals Node only after the workers have drained (up to 40 s of the
-container's 60 s grace in Compose; `terminationGracePeriodSeconds` is 300 in the chart), so Node's 10 s fit.
+container's 60 s grace in Compose; `terminationGracePeriodSeconds` is 330 in the chart, of which `preStopSleepSeconds` (20) comes first), so Node's 10 s fit.
 
 **A Node that crashed.** Runs it had answered claims for are unaffected (their workers renew through any Node).
 A claim it committed and never answered is recovered within `max(lease, takeover) + 5 s` (SLO #6): the takeover

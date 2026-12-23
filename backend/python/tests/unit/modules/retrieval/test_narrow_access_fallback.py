@@ -152,7 +152,7 @@ def _graph(access: _Access) -> AsyncMock:
             node_ids_in_scope=nodes,
         )
 
-    async def records(record_ids: list[str], org_id: str) -> list[dict[str, Any]]:
+    async def records(record_ids: list[str], org_id: str, **_: object) -> list[dict[str, Any]]:
         return [{
             "_key": rid, "virtualRecordId": rid.removeprefix("rec-"), "origin": "CONNECTOR",
             "recordName": f"{rid}.txt", "mimeType": "text/plain", "connectorName": "X",

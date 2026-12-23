@@ -19,6 +19,7 @@ from app.modules.retrieval.record_fields import (
     PERSON_EDGES_TO_PERSON,
 )
 from app.services.graph_db.taxonomy import TAXONOMY_ENTITY_TYPE_BY_COLLECTION
+from app.utils.error_class import error_text
 
 if TYPE_CHECKING:
     from app.services.graph_db.interface.graph_db_provider import IGraphDBProvider
@@ -614,6 +615,18 @@ def dedupe_agents_by_id(rows: Optional[List[Dict[str, Any]]]) -> List[str]:
     return names
 
 
+def agent_refs_by_id(rows: list[dict[str, Any]] | None) -> list[dict[str, str]]:
+    """``{agentId, agentName}`` rows as ``{"id", "name"}`` references, one per agent id, first occurrence first."""
+    seen: set[str] = set()
+    refs: list[dict[str, str]] = []
+    for r in rows or []:
+        aid = r.get("agentId") if isinstance(r, dict) else None
+        if aid and aid not in seen:
+            seen.add(aid)
+            refs.append({"id": str(aid), "name": str(r.get("agentName") or "")})
+    return refs
+
+
 # Record-node status fields a query may select on (interpolated, so only these names).
 RECORD_STATUS_FIELDS = frozenset({"indexingStatus", "parsingStatus", "extractionStatus"})
 
@@ -865,6 +878,7 @@ INTERNAL_RECORD_FIELDS = frozenset({
     "propsSrc",
     "propsVer",
     "pendingVirtualRecordId",
+    "indexedRevisionId",
     "indexedParser",
     "indexedParserAt",
     "indexedParserVrid",
@@ -1103,7 +1117,7 @@ def taxonomy_refs_from_links(links: Iterable[dict[str, Any]]) -> dict[str, list[
 
 
 async def record_taxonomy_refs(
-    graph: "IGraphDBProvider", record_keys: Iterable[str], logger: Logger,
+    graph: "IGraphDBProvider", record_keys: Iterable[str], logger: Logger, *, transaction: str | None = None,
 ) -> dict[str, list[dict[str, str]]]:
     """The taxonomy entities each record links to, as ``{record key: [{"id",
     "type"}]}``, read before a delete removes the edges so the indexing service
@@ -1111,24 +1125,26 @@ async def record_taxonomy_refs(
     (``EntityVectorStore.delete_unreached_entities``).
 
     A failed read returns ``{}``: the delete must not fail over a cleanup, and
-    without refs the points stay as they always did.
+    without refs the points stay as they always did. ``transaction``: the
+    caller's open one, read in it instead of on a second connection.
     """
     keys = list(dict.fromkeys(str(key) for key in record_keys if key))
     if not keys:
         return {}
     try:
-        links = await graph.get_record_taxonomy_links(keys, include_departments=True)
+        scope = {"transaction": transaction} if transaction else {}
+        links = await graph.get_record_taxonomy_links(keys, include_departments=True, **scope)
     except Exception as exc:
         logger.warning(
             "Could not read the taxonomy links of %d deleted record(s); their entity points stay: %s",
-            len(keys), exc,
+            len(keys), error_text(exc),
         )
         return {}
     return taxonomy_refs_from_links(links)
 
 
 async def deleted_record_taxonomy_refs(
-    graph: "IGraphDBProvider", records: Iterable[dict[str, Any]], logger: Logger,
+    graph: "IGraphDBProvider", records: Iterable[dict[str, Any]], logger: Logger, *, transaction: str | None = None,
 ) -> dict[str, list[dict[str, str]]]:
     """``record_taxonomy_refs`` for the records in ``records`` that
     ``cleans_taxonomy_points``, keyed by ``_key`` (ArangoDB) or ``id`` (Neo4j)."""
@@ -1136,6 +1152,7 @@ async def deleted_record_taxonomy_refs(
         graph,
         [record.get("_key") or record.get("id") for record in records if cleans_taxonomy_points(record)],
         logger,
+        transaction=transaction,
     )
 
 
