@@ -1669,12 +1669,19 @@ export class ExecutionService {
     // What the run's tools read, cited or not, goes on its answer as a classic turn's does, and on a failure that keeps
     // the answers it came after.
     const read = await this.sourcesRead(run, events);
-    if (transcript.kind !== 'answer')
+    if (transcript.kind !== 'answer') {
+      // Not known in full: nobody could be shown the kept answers, and a record's delete would not find them.
+      const parts =
+        read?.complete === false
+          ? transcript.parts?.filter((part) => part['keptAnswer'] !== true)
+          : transcript.parts;
       return {
         ...transcript,
+        parts,
         ...(read !== undefined ? { sourcesRead: read } : {}),
         label,
       };
+    }
     return {
       ...transcript,
       completion:

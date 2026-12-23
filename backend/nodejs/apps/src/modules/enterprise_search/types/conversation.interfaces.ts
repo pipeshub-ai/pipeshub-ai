@@ -207,7 +207,7 @@ export interface IMessagePart {
   messageSeq?: number;
   consumed?: boolean;
   /**
-   * `text` of a failed run's row: an answer the run gave before a message it then took. The row has no citations, so
+   * `text` of a failed or stopped run's row: an answer the run gave before a message it then took. The row has no citations, so
    * its asker reads the text only while they can read what the run read (`sourcesRead`).
    */
   keptAnswer?: true;

@@ -191,6 +191,15 @@ describe('sourcesRead: what a durable run read', () => {
         expect(transcript.sourcesRead).to.deep.equal({ recordIds: [PRIVATE], complete: true });
       });
 
+      it('keeps no earlier answer when what it read is not known in full', async () => {
+        const unknown = { ...read, data: { callId: 'call-search', finalResults: [{ content: 'text' }] } };
+        const transcript = await ending([unknown], upTo('input.consumed'));
+        if (transcript.kind !== 'failure') throw new Error('expected a failure');
+        expect(transcript.sourcesRead?.complete).to.equal(false);
+        expect(transcript.parts?.map((part) => part['type'])).to.deep.equal(['user_input', 'text']);
+        expect(transcript.parts?.some((part) => part['keptAnswer'] === true)).to.equal(false);
+      });
+
       it('carries none when it keeps no answer', async () => {
         const transcript = await ending([read], upTo('model.response'));
         expect(transcript.kind).to.equal('failure');

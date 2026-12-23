@@ -17,7 +17,7 @@ import { isObj, type Obj } from './stored-shapes';
  * record requested and not finished at this version (an older release's redaction, or a run that failed part way) is
  * redacted again by the deleted-record sweep (`listUnfinishedRedactions`). Raise it when a step is added.
  */
-export const CURRENT_REDACTION_VERSION = 2;
+export const CURRENT_REDACTION_VERSION = 3;
 
 /** The most record ids one call redacts. */
 export const REDACT_RECORDS_MAX = 200;

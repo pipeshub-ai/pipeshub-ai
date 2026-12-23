@@ -15834,9 +15834,12 @@ components:
         keptAnswer:
           type: boolean
           description: |
-            On a `text` part of a failed run: an answer the run gave before a message it then took.
+            On a `text` part of a run that failed or was stopped: an answer the run gave before a message it then took.
         answerHidden:
-          $ref: '#/components/schemas/HiddenAnswer'
+          allOf:
+            - $ref: '#/components/schemas/HiddenAnswer'
+          description: |
+            This part's `content` is withheld and replaced by a short notice. The other parts are unchanged.
         truncatedBy:
           type: string
           enum: [budget, turns, time, stall, provider, engine_error, secret_blocked]
