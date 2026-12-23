@@ -370,15 +370,17 @@ async def with_offered_skills(
     viewers: tuple[str | None, ...],
     *,
     enabled: bool,
+    replaced: Collection[str] = (),
 ) -> AgentRunDefinition:
     """The definition granting the skills the run is offered (``skills.offer``, FIX-SKILLS): the agent's own,
     then the builtins and, for an agent that assigns none, the person's own skills. Skills off for the deployment
-    or the org: none, as the loop then has none."""
+    or the org: none, as the loop then has none. ``replaced``: names the agent's version assigned that another skill
+    holds now (``versions.replaced_skills``), assigned still but not granted."""
     if not enabled:
         return definition.model_copy(update={"skills": ()})
     from app.agents.agent_loop.skills.offer import offered_skills
 
-    assigned = frozenset(skill.name for skill in definition.skills)
+    assigned = frozenset(skill.name for skill in definition.skills) | frozenset(replaced)
     offer = await offered_skills(graph, tenant_id, viewers, assigned, definition.agent_key)  # type: ignore[arg-type]
     offered = {m.name for m in offer}
     # An assigned skill the offer refuses (disabled, deprecated, deleted, hidden, or not readable for this run) is not
