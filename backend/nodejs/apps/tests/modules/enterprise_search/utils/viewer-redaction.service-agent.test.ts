@@ -337,6 +337,37 @@ describe("the per-record view of a service agent's answer, read by its asker", (
       expect(given.asAgents).to.deep.equal([{ agentKey: SVC, recordIds: [AGENT_READ] }])
     })
 
+    it('a source named with @ that was closed to its asker then may still have been read by the agent: it counts', async () => {
+      const named = question({ appliedFilters: { records: [{ id: NAMED, name: 'Named', nodeType: 'record', mentioned: true }] } })
+      const sourcesRead = { recordIds: [AGENT_READ, NAMED], complete: true, asAgent: true }
+      const sourcesGiven = { recordIds: [], unopened: [NAMED], complete: true }
+      const next = [question({ _id: 'q3', seq: 3, appliedFilters: undefined }), read({ _id: 'a4', seq: 4, citations: citing(NAMED), sourcesRead, sourcesGiven: { recordIds: [], complete: true } })]
+      for (const cited of [AGENT_READ, NAMED]) {
+        const rows = [named, read({ citations: citing(cited), sourcesRead, sourcesGiven })]
+        expect(await seen(rows, agentOpening([AGENT_READ])), cited).to.deep.equal(LOST)
+        expect(await seen(rows, agentOpening([AGENT_READ]), {}, [NAMED]), cited).to.equal(undefined)
+        // A folder the run read from without naming it.
+        const unnamed = [named, read({ sourcesGiven })]
+        expect(await seen(unnamed, agentOpening([AGENT_READ])), cited).to.deep.equal(LOST)
+        expect(await seen([...rows, ...next], agentOpening([AGENT_READ])), cited).to.deep.equal(LOST)
+        const given = await sourcesGivenBy(viewerOf(ASKER, ORG), rows, rows, { ownerId: ASKER, agentChat: true, agentKey: SVC })
+        expect(given.picked, cited).to.deep.equal([NAMED])
+        expect(given, cited).to.not.have.property('unopened')
+      }
+      // Any other run searched as the asker, so it gave their answer nothing.
+      const plainRun = answer({ provenance: undefined, sourcesRead: { recordIds: [], complete: true }, sourcesGiven })
+      expect(await seen([named, plainRun], agentOpening([]))).to.equal(undefined)
+    })
+
+    it('what its asker brought stays while it is published to them, and is unconfirmed while that can’t be read', async () => {
+      const filed = question({ appliedFilters: undefined, attachments: [{ recordId: FILE, recordName: 'notes.pdf' }] })
+      const rows = [filed, read({ citations: citing(FILE), sourcesRead: { recordIds: [FILE], complete: true, asAgent: true }, sourcesGiven: { recordIds: [], complete: true } })]
+      const known = (over: Partial<Readable>): Readable => ({ ...knownFor(), ...over })
+      expect(await seen(rows, undefined, { known: known({ published: new Set([FILE]) }) })).to.equal(undefined)
+      expect(await seen(rows, undefined, { known: known({ publishedUnread: new Set([FILE]) }) })).to.deep.equal(UNCONFIRMED)
+      expect(await seen(rows, undefined, { known: known({}) })).to.deep.equal(LOST)
+    })
+
     it('many closed answers on a page: the chat before it is read once, and each is told lost', async () => {
       const page = Array.from({ length: 20 }, (_v, i) => read({ _id: `a${100 + i}`, seq: 100 + i, sourcesGiven: { recordIds: [], complete: true } }))
       const rowsBefore = sinon.stub().resolves([])

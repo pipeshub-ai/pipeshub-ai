@@ -1449,11 +1449,23 @@ export const agentReadsCheck = async (
       (m.content ?? '') === '';
     return !isDeleted || (r.named.has(id) && !isCleared);
   };
+  /** Whether the viewer can open an id, or has it published to them for an answer of theirs; undefined while unknown. */
+  const isOpenToViewer = (
+    m: ViewerMessage,
+    id: string,
+  ): boolean | undefined => {
+    if (known.ids.has(id)) return true;
+    const isMine = isAskedBy(m, viewer.userId);
+    if (isMine && known.published?.has(id) === true) return true;
+    if (isMine && known.publishedUnread?.has(id) === true) return undefined;
+    return known.asked.has(`i:${id}`) ? false : undefined;
+  };
   /** Judges by its asker what they brought: the viewer's own answer alone. */
   const judgeForAsker = (m: ViewerMessage, r: AgentReads, id: string): void => {
     if ((actorNamedBy(m) ?? viewer.userId) !== viewer.userId) return;
-    if (known.ids.has(id)) return;
-    if (!known.asked.has(`i:${id}`)) unknown.add(m);
+    const isOpen = isOpenToViewer(m, id);
+    if (isOpen === true) return;
+    if (isOpen === undefined) unknown.add(m);
     else if (counts(m, r, id, known.deleted?.has(id) === true))
       out.set(m, ANSWER_LOST);
   };
@@ -1473,13 +1485,13 @@ export const agentReadsCheck = async (
       }
       if (
         answers.some((a) => a?.ids.has(id) === true) ||
-        (r.unsaid && known.ids.has(id))
+        (r.unsaid && isOpenToViewer(m, id) === true)
       )
         continue;
       const isSettled =
         answers.length > 0 &&
         answers.every((a) => a?.asked.has(`i:${id}`) === true) &&
-        (!r.unsaid || known.asked.has(`i:${id}`));
+        (!r.unsaid || isOpenToViewer(m, id) === false);
       const isDeleted = answers.some((a) => a?.deleted?.has(id) === true);
       if (!isSettled) unknown.add(m);
       else if (!counts(m, r, id, isDeleted)) continue;
@@ -1896,7 +1908,9 @@ export const redactMessagesFor = async <M extends ViewerMessage>(
     turnOf.push(turn);
   }
   // What the asker brought to the chat themselves, with @ or as a file, counts whoever a later run read it as.
-  const brought = new Set(namedDeps.flatMap((deps) => deps.ids));
+  const brought = new Set(
+    namedDeps.flatMap((deps) => [...deps.ids, ...deps.filters]),
+  );
   const readForAsker = (m: M): ReadonlySet<string> | undefined => {
     if (judgedWhole(m)) return undefined;
     const byLabel = readAsServiceAgent(m);
@@ -1925,8 +1939,11 @@ export const redactMessagesFor = async <M extends ViewerMessage>(
       agentRead !== undefined || (opts.agentChat === true && !judgedWhole(m));
     const askerDeps = judgedWhole(m) ? turnDeps : ownDeps;
     const deps = (named ? namedDeps : askerDeps)[t];
-    // A source its question picked that was closed to the asker as they asked gave their answer nothing.
-    const unopened = new Set(ofAnother(m) ? [] : (givenOf(m)?.unopened ?? []));
+    // A source its question picked that was closed to the asker as they asked gave their answer nothing, but for a
+    // service agent's run, which searches as the agent and may have read it.
+    const unopened = new Set(
+      ofAnother(m) || readsAsAgent(m) ? [] : (givenOf(m)?.unopened ?? []),
+    );
     const ids = [
       ...own.ids,
       ...own.filters,
@@ -3198,7 +3215,10 @@ export const sourcesGivenBy = async (
     const kept = parseSourcesGiven(before);
     const inherited = mine ? kept : sourcesGivenToOthers(before);
     // What this answer's own question picked while it was closed to them; one it was given from an earlier turn counts there.
-    const unopened = new Set(inherited?.unopened ?? []);
+    // A service agent's run may have read it all the same.
+    const unopened = new Set(
+      readsAsAgent(m) ? [] : (inherited?.unopened ?? []),
+    );
     const part: Required<
       Omit<SourcesGiven, 'readCut' | 'tooMany' | 'asAgents' | 'unopened'>
     > &

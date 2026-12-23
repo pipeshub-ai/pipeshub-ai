@@ -432,6 +432,12 @@ class TestWhatAnAgentReadsAs:
         assert (out["agentKey"], out["accessible"], out["names"]) == ("agent-1", ["r1"], {})
 
     @pytest.mark.asyncio
+    async def test_a_publication_opens_nothing_to_an_agent(self, monkeypatch: pytest.MonkeyPatch) -> None:
+        monkeypatch.setattr(chatbot, "published_to_reader", AsyncMock(side_effect=lambda _graph, ids, *_a, **_k: set(ids)))
+        out = await self.ask(SERVICE_AGENT, _user("account", kind="service"))
+        assert (out["accessible"], out["published"], out["publishedUnread"]) == (["r1"], [], [])
+
+    @pytest.mark.asyncio
     async def test_an_unbound_agent_goes_by_its_creator(self) -> None:
         out = await self.ask({**SERVICE_AGENT, "serviceAccountUserId": None}, _user("creator"))
         assert out["accessible"] == ["r2"]
