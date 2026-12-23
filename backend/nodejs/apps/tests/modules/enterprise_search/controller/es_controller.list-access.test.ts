@@ -452,7 +452,8 @@ describe('es_controller list surfaces', () => {
       }
       sinon.stub(ChatSessionMessage, 'aggregate').resolves([])
       // Behind the auth middleware, in the caller's org.
-      const handler = inRequestOrg(withListScope(controller.getAllConversations as JsonHandler, 'chat', chatListScope, DEFAULT_SCOPE))
+      const list = withListScope(controller.getAllConversations as JsonHandler, 'chat', chatListScope, DEFAULT_SCOPE)
+      const handler = inRequestOrg(list as (req: any, res: any, next: any) => Promise<unknown>)
 
       const { body } = await call<{ conversations: Row[]; pagination: { totalCount: number } }>(handler, OWNER, { query: { search: 'needle' } })
 
