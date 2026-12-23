@@ -469,7 +469,8 @@
       "shared": "分享"
     },
     "share": {
-      "title": "分享產物"
+      "title": "分享產物",
+      "sharedHint": "只有在我們能確認對方有權存取產生此檔案所用的全部內容時，對方才能開啟它。"
     },
     "emptyShared": "尚無與你分享的內容",
     "emptySharedHint": "隊友與你分享的產物會顯示在這裡。",

@@ -480,7 +480,8 @@
       "shared": "Condivisi"
     },
     "share": {
-      "title": "Condividi artefatto"
+      "title": "Condividi artefatto",
+      "sharedHint": "Potranno aprirlo solo se possiamo confermare che hanno accesso a tutto ciò da cui è stato creato."
     },
     "emptyShared": "Ancora nulla condiviso con te",
     "emptySharedHint": "Gli artefatti che i tuoi colleghi condividono con te compariranno qui.",

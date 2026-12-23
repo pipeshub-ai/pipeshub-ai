@@ -453,7 +453,8 @@
       "shared": "Shared"
     },
     "share": {
-      "title": "Share artifact"
+      "title": "Share artifact",
+      "sharedHint": "They can open it only if we can confirm they have access to everything it was made from."
     },
     "emptyShared": "Nothing shared with you yet",
     "emptySharedHint": "Artifacts your teammates share with you will show up here.",
