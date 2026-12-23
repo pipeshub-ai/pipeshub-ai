@@ -736,8 +736,10 @@ async def search(
                 elif by_name_task is not None and (matches := await by_name_task):
                     results = _with_unindexed_matches(results, matches)
                 # The reader's own answer first: the limit then narrows it, and never sees a parent it did not judge.
+                # The org the request is bound to: none (an unbound call) answers no parent at all.
                 await hide_record_parents_from_reader(
-                    graph_provider, request.state.user.get("orgId"), request.state.user.get("userId"), results,
+                    graph_provider, ctx.org_id if (ctx := peek()) is not None else None, request.state.user.get("userId"),
+                    results,
                 )
                 await hide_record_parents_outside_connection(
                     request, graph_provider, request.state.user.get("orgId"), request.state.user.get("userId"), results,
