@@ -367,7 +367,12 @@ Backups are off after an install: nothing copies your data on a schedule, and `i
   with `./install.sh --stop`, copy its Docker volumes (`docker volume ls --filter name=<project>_`) and `.env` to another
   machine, and start it again with `./install.sh --no-pull`. Do this on your own schedule.
 
-Keep `.env` with every copy: it holds the encryption key and the passwords the data needs.
+Keep `.env` with every copy: it holds the passwords the data needs and, unless you keep the encryption key in a file of
+its own (`docker-compose.secret-key-file.yml`), that key. Copy these too when you use them:
+
+- the encryption key file: without it, encrypted data in the copy cannot be read;
+- `pgbackrest.env`: the credentials and the passphrase of the PostgreSQL backups;
+- the Compose files you added or changed.
 
 ## Qdrant storage upgrades
 
