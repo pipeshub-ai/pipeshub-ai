@@ -220,6 +220,7 @@ export const bindSessionRepositories: HarnessBinder = ({
     .toDynamicValue(
       (context) =>
         new SessionRepositoryService({
+          sessions: dependencies.sessions,
           preferences,
           transaction: controlPlane,
           toolsets,

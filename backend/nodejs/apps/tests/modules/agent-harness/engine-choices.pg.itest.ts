@@ -11,7 +11,10 @@ import { PgCodingEnginePreferences } from '../../../src/libs/repositories/agent-
 import { PgEngineSignIns } from '../../../src/libs/repositories/agent-harness/engine-signin/pg';
 import { getConversationRepository } from '../../../src/libs/repositories/conversation';
 import { HarnessNotFoundError } from '../../../src/modules/agent-harness/domain/errors';
-import { describeCodingEnginePreferencesContract } from './support/coding-engine-preferences-contract';
+import {
+  describeCodingEnginePreferencesContract,
+  handOverClearsRepository,
+} from './support/coding-engine-preferences-contract';
 import { describeEngineSignInStoreContract } from './support/engine-signin-store-contract';
 import {
   PgStack,
@@ -230,6 +233,31 @@ for (const bin of pgBins()) {
             ),
           );
           expect(rows.rows).to.deep.equal([{ subject: 'org' }]);
+        });
+
+        it('CP-P3: a chat handed over leaves its repository to the next owner to choose', async () => {
+          const orgId = await pgOrg(stack);
+          const users: [string, string] = [
+            await pgUser(stack, orgId),
+            await pgUser(stack, orgId),
+          ];
+          await handOverClearsRepository(
+            {
+              store: scopedStore(new PgCodingEnginePreferences(), ORG_ARGS),
+              orgId,
+              users,
+              session: () => conversation(orgId, users[0]),
+            },
+            (sessionId, from, to) =>
+              inOrg(orgId, () =>
+                getConversationRepository().transferOwners(
+                  orgId,
+                  [sessionId],
+                  from,
+                  to,
+                ),
+              ),
+          );
         });
 
         it("CP-P2: a conversation's choice, pin and repository live on its own row; a missing conversation is never written", async () => {

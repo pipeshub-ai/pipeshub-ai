@@ -4694,8 +4694,8 @@ components:
           type: object
           required: [number, url, state]
           description: >-
-            The pull request the conversation's engine opened, as its run journaled `open_pull_request`'s result
-            (the latest of the conversation's last 20 finished engine tasks). `state` is the one GitHub answered
+            The pull request the conversation's engine opened for the caller, as their run journaled
+            `open_pull_request`'s result (the latest among the conversation's last 20 finished engine tasks). `state` is the one GitHub answered
             when it was opened. Absent until one was opened.
           properties:
             number: { type: integer, example: 7 }

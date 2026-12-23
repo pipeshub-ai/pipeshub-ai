@@ -5144,6 +5144,12 @@ export class PgConversationRepository
           WHERE org_id = $1 AND session_id = ANY($2::text[]) AND user_id = $3::text`,
         [k.orgId, rows.map((r) => r.id), to],
       );
+      // The repository the chat works on is each owner's own choice (`coding-engine-preferences/pg.ts` keeps it).
+      await k.query(
+        `/* pipeshub:conversation.transfer_owners_repository */ UPDATE harness.personal_choices SET doc = doc - 'repository'
+          WHERE org_id = $1 AND subject = ANY($2::text[]) AND doc ? 'repository'`,
+        [k.orgId, rows.map((r) => `session:${r.id}`)],
+      );
       await this.sessionsChanged(
         k,
         'session.owner',

@@ -1975,7 +1975,7 @@ export interface ConversationRepository {
     userId: string,
     limit: number,
   ): Promise<string[]>;
-  /** The sessions `fromUserId` owns among `ids` become `toUserId`'s (owner and initiator) and `toUserId` no longer holds a share of them; how many moved. Each keeps whose it was and up to which row, for its files (`listOwnedChatsHolding`). */
+  /** The sessions `fromUserId` owns among `ids` become `toUserId`'s (owner and initiator) and `toUserId` no longer holds a share of them; how many moved. The repository each works on is cleared: the next owner chooses their own. Each keeps whose it was and up to which row, for its files (`listOwnedChatsHolding`). */
   transferOwners(
     orgId: string,
     ids: readonly string[],

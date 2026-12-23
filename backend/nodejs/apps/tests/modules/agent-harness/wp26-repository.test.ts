@@ -84,12 +84,12 @@ class FakeToolsets {
   }
 }
 
-/** A workspace head per session: `repo/.git/HEAD` there means the setup phase cloned it. */
+/** A workspace head per session, or per `session/person` for their own: `repo/.git/HEAD` there means the setup phase cloned it. */
 class FakeWorkspaces {
   cloned = new Set<string>();
 
-  async sessionFiles(scope: { sessionId: string }): Promise<{ revision: number; files: Array<{ path: string; sizeBytes: number }> }> {
-    return this.cloned.has(scope.sessionId)
+  async sessionFiles(scope: { sessionId: string; own?: string }): Promise<{ revision: number; files: Array<{ path: string; sizeBytes: number }> }> {
+    return this.cloned.has(scope.own === undefined ? scope.sessionId : `${scope.sessionId}/${scope.own}`)
       ? { revision: 1, files: [{ path: 'repo/.git/HEAD', sizeBytes: 21 }] }
       : { revision: 0, files: [] };
   }
@@ -150,7 +150,9 @@ describe('WP-26 GIT-FLOW: GET/PUT/DELETE …/repository', () => {
   const toolsets = new FakeToolsets();
   const workspaces = new FakeWorkspaces();
   const changes: unknown[] = [];
+  /** By `session/person`. */
   const opened = new Map<string, { number: number; url: string; state: string }>();
+  const takenOver = new Set<string>();
   let engine: string | null = 'codex';
   const agentEngines: Record<string, unknown> = { 'agent-coder': { engines: ['codex'] }, 'agent-plain': undefined };
 
@@ -177,12 +179,18 @@ describe('WP-26 GIT-FLOW: GET/PUT/DELETE …/repository', () => {
     });
     container.bind(AGENT_HARNESS_SESSION_REPOSITORIES).toConstantValue(
       new SessionRepositoryService({
+        sessions: {
+          findStreamAccess: async ({ sessionId }) => ({
+            audience: sessionId === 'read-by-me' ? 'shared' : 'owner',
+            ...(takenOver.has(sessionId) && { takenOver: true as const }),
+          }),
+        },
         preferences,
         transaction: recordingTransaction(changes),
         toolsets,
         workspaces: workspaces as never,
         engines: { forTurn: async () => (engine === null ? { engine: null, source: 'none' } : { engine, source: 'user' }) } as never,
-        pullRequests: async (_orgId, sessionId) => opened.get(sessionId) ?? null,
+        pullRequests: async (_orgId, sessionId, actorId) => opened.get(`${sessionId}/${actorId}`) ?? null,
       }),
     );
     const app = express();
@@ -305,11 +313,47 @@ describe('WP-26 GIT-FLOW: GET/PUT/DELETE …/repository', () => {
 
   it('RP-7: once the engine opened a pull request, GET names it; before the clone none is looked for', async () => {
     const pr = { number: 7, url: 'https://github.com/acme/widgets/pull/7', state: 'open' };
-    opened.set('s-8', pr);
+    opened.set(`s-8/${USER}`, pr);
     expect((await call('PUT', '/conversations/s-8/repository', REPO)).status).to.equal(200);
     expect(await (await call('GET', '/conversations/s-8/repository')).json()).to.not.have.property('pullRequest');
     workspaces.cloned.add('s-8');
     expect(((await (await call('GET', '/conversations/s-8/repository')).json()) as { pullRequest: unknown }).pullRequest).to.deep.equal(pr);
+  });
+
+  it('RP-8: in a chat handed over, the next owner has none until they choose one, and their own workspace says whether it is cloned', async () => {
+    const other = 'https://github.com/acme/other';
+    // The first owner's clone and pull request; the hand-over cleared their choice.
+    workspaces.cloned.add('s-9');
+    opened.set('s-9/user-0', { number: 3, url: `${URL}/pull/3`, state: 'open' });
+    takenOver.add('s-9');
+    expect((await call('GET', '/conversations/s-9/repository')).status).to.equal(204);
+    for (const url of [URL, other]) {
+      const saved = await call('PUT', '/conversations/s-9/repository', { ...REPO, url });
+      expect(saved.status, url).to.equal(200);
+      expect(((await saved.json()) as { cloned: boolean }).cloned).to.equal(false);
+    }
+    workspaces.cloned.add(`s-9/${USER}`);
+    const mine = (await (await call('GET', '/conversations/s-9/repository')).json()) as object;
+    expect(mine).to.include({ url: other, cloned: true });
+    expect(mine).to.not.have.property('pullRequest');
+    expect(await code(await call('PUT', '/conversations/s-9/repository', REPO))).to.equal('HTTP_AGENT_HARNESS_REPOSITORY_LOCKED');
+  });
+
+  it('RP-9: back with its first owner, a chat has none until they choose again; then their own pull request is named', async () => {
+    const pr = { number: 4, url: `${URL}/pull/4`, state: 'open' };
+    workspaces.cloned.add('s-10');
+    opened.set(`s-10/${USER}`, pr);
+    opened.set('s-10/user-2', { number: 5, url: `${URL}/pull/5`, state: 'open' });
+    expect((await call('GET', '/conversations/s-10/repository')).status).to.equal(204);
+    expect((await call('PUT', '/conversations/s-10/repository', REPO)).status).to.equal(200);
+    expect(await (await call('GET', '/conversations/s-10/repository')).json()).to.deep.include({ url: URL, cloned: true, pullRequest: pr });
+  });
+
+  it('RP-10: a person the chat is shared with is refused by the service too', async () => {
+    await preferences.writeSessionRepository(ORG, 'read-by-me', REPO);
+    expect((await call('GET', '/conversations/read-by-me/repository')).status).to.equal(404);
+    expect((await call('PUT', '/conversations/read-by-me/repository', REPO)).status).to.equal(404);
+    expect((await call('DELETE', '/conversations/read-by-me/repository')).status).to.equal(404);
   });
 });
 
@@ -326,7 +370,7 @@ describe('WP-26 GIT-FLOW: the pull request the chat opened, from its runs\' jour
     expect(pullRequestOf(JSON.stringify({ data: { number: 3, html_url: 'https://evil.example/acme/widgets/pull/3' } }))).to.equal(null);
   });
 
-  it("PR-2: the latest finished child's last completed open_pull_request wins; failures and other tools are skipped", async () => {
+  it("PR-2: the person's latest finished child's last completed open_pull_request wins; failures and other tools are skipped", async () => {
     const journals: Record<string, unknown[]> = {
       newest: [progress(1, 'tool', 'open_pull_request', { callId: 'c1' }), progress(2, 'tool_result', 'open_pull_request', { callId: 'c1', status: 'failed', result: created(8) })],
       middle: [
@@ -341,18 +385,20 @@ describe('WP-26 GIT-FLOW: the pull request the chat opened, from its runs\' jour
       runs: {
         completedRootChildren: async (orgId: string, sessionId: string, limit: number) => {
           asked.push([orgId, sessionId, limit]);
-          return [{ runId: 'newest' }, { runId: 'middle' }, { runId: 'oldest' }] as never;
+          return ['newest', 'middle', 'oldest'].map((runId) => ({ runId, actorId: runId === 'oldest' ? 'user-2' : USER })) as never;
         },
       },
       journal: { read: async (_orgId: string, runId: string) => journals[runId] as never },
     });
-    expect(await read(ORG, 's-1')).to.deep.equal({ number: 6, url: 'https://github.com/acme/widgets/pull/6', state: 'open' });
-    expect(asked).to.deep.equal([[ORG, 's-1', 20]]);
+    expect(await read(ORG, 's-1', USER)).to.deep.equal({ number: 6, url: 'https://github.com/acme/widgets/pull/6', state: 'open' });
+    expect((await read(ORG, 's-1', 'user-2'))?.number, "another person's own").to.equal(2);
+    expect(await read(ORG, 's-1', 'user-3')).to.equal(null);
+    expect(asked.slice(0, 1)).to.deep.equal([[ORG, 's-1', 20]]);
     const none = sessionPullRequests({
-      runs: { completedRootChildren: async () => [{ runId: 'newest' }] as never },
+      runs: { completedRootChildren: async () => [{ runId: 'newest', actorId: USER }] as never },
       journal: { read: async (_orgId: string, runId: string) => journals[runId] as never },
     });
-    expect(await none(ORG, 's-1')).to.equal(null);
+    expect(await none(ORG, 's-1', USER)).to.equal(null);
   });
 });
 
@@ -376,6 +422,7 @@ describe('WP-26 GIT-FLOW: admission pins the repository on engine work', () => {
     });
   const repositories = () =>
     new SessionRepositoryService({
+      sessions: { findStreamAccess: async () => ({ audience: 'owner' }) },
       preferences,
       transaction: recordingTransaction(changes),
       toolsets,

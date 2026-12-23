@@ -6,6 +6,7 @@ import {
 import { canonicalDigest } from '../contracts/canonical-json';
 import {
   HarnessConflictError,
+  HarnessNotFoundError,
   HarnessUnavailableError,
 } from '../domain/errors';
 import {
@@ -19,12 +20,16 @@ import {
 } from '../domain/repository';
 import type { CodingEnginePreferences } from '../ports/coding-engines';
 import type { RepositoryToolsets } from '../ports/repository-toolsets';
-import type { SessionExecutionScope } from '../ports/chat-session-repository';
+import type {
+  ChatSessionRepository,
+  SessionExecutionScope,
+} from '../ports/chat-session-repository';
 import type { CodingEngineService } from './coding-engine-service';
 import { harnessLogMeta, type HarnessLogger } from './harness-log';
 import type { WorkspaceService } from './workspace-service';
 
 export interface SessionRepositoryServiceOptions {
+  sessions: Pick<ChatSessionRepository, 'findStreamAccess'>;
   /** The same per-chat store as the chat's coding engine. */
   preferences: Pick<
     CodingEnginePreferences,
@@ -35,10 +40,11 @@ export interface SessionRepositoryServiceOptions {
   toolsets: RepositoryToolsets;
   workspaces: Pick<WorkspaceService, 'sessionFiles'>;
   engines: Pick<CodingEngineService, 'forTurn'>;
-  /** The pull request the chat's engine opened, from its runs' journals; absent: the view names none. */
+  /** The pull request the chat's engine opened for `actorId`, from their runs' journals; absent: the view names none. */
   pullRequests?: (
     orgId: string,
     sessionId: string,
+    actorId: string,
   ) => Promise<SessionPullRequest | null>;
   logger?: HarnessLogger;
 }
@@ -89,7 +95,11 @@ export class SessionRepositoryService {
   ): Promise<SessionPullRequest | null> {
     if (this.options.pullRequests === undefined) return null;
     try {
-      return await this.options.pullRequests(scope.orgId, scope.sessionId);
+      return await this.options.pullRequests(
+        scope.orgId,
+        scope.sessionId,
+        scope.actorId,
+      );
     } catch (error) {
       this.options.logger?.warn(
         'session.pull_request_unread',
@@ -275,10 +285,16 @@ export class SessionRepositoryService {
     );
   }
 
-  /** The chat's workspace holds the clone: the setup phase's `repo/.git/HEAD` is at its head. */
+  /** The workspace the owner's runs write holds the clone: the setup phase's `repo/.git/HEAD` is at its head. */
   private async cloned(scope: SessionExecutionScope): Promise<boolean> {
+    const access = await this.options.sessions.findStreamAccess(scope);
+    if (access?.audience !== 'owner') throw new HarnessNotFoundError();
     try {
-      const head = await this.options.workspaces.sessionFiles(scope);
+      const head = await this.options.workspaces.sessionFiles({
+        orgId: scope.orgId,
+        sessionId: scope.sessionId,
+        ...(access.takenOver === true ? { own: scope.actorId } : {}),
+      });
       return head.files.some((file) => file.path === REPOSITORY_HEAD_PATH);
     } catch {
       throw new HarnessUnavailableError(
