@@ -25,6 +25,8 @@ export interface User {
   createdAtTimestamp?: number;
   /** Unix timestamp in milliseconds (absent for pending users) */
   updatedAtTimestamp?: number;
+  /** Newest sign-in or session renewal, in milliseconds (absent for a user who never signed in) */
+  lastActiveTimestamp?: number;
 
   // ── Derived fields (computed during API merge) ──
 

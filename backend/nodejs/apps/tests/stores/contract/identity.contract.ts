@@ -1635,7 +1635,50 @@ export function describeIdentityContract(fx: IdentityFixture): void {
       expect((await users.listDirectory(org, { ...q, groupIds: [] })).total).to.equal(2);
     });
 
-    it('listDirectory: createdAt and updatedAt ranges are [from, to) and the total counts only the range', async () => {
+    it('last active is the newest sign-in or token refresh, and listDirectory filters by it in [from, to)', async () => {
+      const [org, other] = [await fx.newOrg(), await fx.newOrg()];
+      const [a, b, never] = [await acct(org), await acct(org), await acct(org)];
+      const act = (userId: string, activityType: string, orgId = org) => activities.record({ userId, orgId, ipAddress: 'ip', activityType });
+      const step = async (): Promise<Date> => {
+        await new Promise((r) => setTimeout(r, 5));
+        const at = new Date();
+        await new Promise((r) => setTimeout(r, 5));
+        return at;
+      };
+      const t0 = await step();
+      await act(a, 'LOGIN');
+      await act(b, 'LOGIN');
+      const t1 = await step();
+      await act(a, 'REFRESH TOKEN');
+      const t2 = await step();
+      // Neither a change to the account nor a sign-in to another organisation is activity here.
+      await act(b, 'PASSWORD CHANGED');
+      await act(never, 'LOGIN', other);
+      await users.updateProfile(org, b, { fullName: uniq('Renamed') });
+
+      const at = new Map((await activities.lastActive(org, [a, b, never])).map((r) => [r.userId, r.at]));
+      expect([...at.keys()].sort()).to.deep.equal([a, b].sort());
+      expect(at.get(a)).to.be.within(t1, t2);
+      expect(at.get(b)).to.be.within(t0, t1);
+      expect(await activities.lastActive(org, [])).to.deep.equal([]);
+
+      const ids = async (lastActive: object) => {
+        const page = await users.listDirectory(org, { skip: 0, limit: 10, includeServiceAccounts: false, lastActive });
+        expect(page.total).to.equal(page.rows.length);
+        return page.rows.map((r) => r._id).sort();
+      };
+      expect(await ids({ from: t0 })).to.deep.equal([a, b].sort());
+      expect(await ids({ from: t1 })).to.deep.equal([a]);
+      expect(await ids({ to: t1 })).to.deep.equal([b]);
+      expect(await ids({ to: t2 })).to.deep.equal([a, b].sort());
+      expect(await ids({ from: t1, to: t2 })).to.deep.equal([a]);
+      expect(await ids({ from: t2 })).to.deep.equal([]);
+      expect(await ids({ to: t0 })).to.deep.equal([]);
+      expect(await ids({ to: at.get(b) })).to.deep.equal([]);
+      expect(await ids({ from: at.get(b), to: t1 })).to.deep.equal([b]);
+    });
+
+    it('listDirectory: the createdAt range is [from, to) and the total counts only the range', async () => {
       const org = await fx.newOrg();
       const a = await person(org);
       const b = await person(org);
@@ -1649,8 +1692,6 @@ export function describeIdentityContract(fx: IdentityFixture): void {
       expect(await ids({ createdAt: { to: past } })).to.deep.equal([]);
       expect(await ids({ createdAt: { from: at(a), to: new Date(at(a).getTime() + 1) } })).to.include(a._id);
       expect(await ids({ createdAt: { to: at(a) } })).to.not.include(a._id);
-      expect(await ids({ updatedAt: { from: future } })).to.deep.equal([]);
-      expect(await ids({ updatedAt: { from: past } })).to.deep.equal([a._id, b._id].sort());
       const page = await users.listDirectory(org, { ...q, limit: 1, createdAt: { from: future } });
       expect(page).to.deep.equal({ rows: [], total: 0 });
       expect((await users.listDirectory(org, { ...q, limit: 1, createdAt: { from: past } })).total).to.equal(2);

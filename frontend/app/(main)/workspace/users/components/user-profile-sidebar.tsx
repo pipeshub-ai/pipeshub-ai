@@ -155,7 +155,7 @@ export function UserProfileSidebar() {
         {/* An invitation nobody accepted has no activity or join date yet, as in the table. */}
         <ProfileField
           label={t('workspace.users.profile.lastActive')}
-          value={profileUser.hasLoggedIn ? formatDateTime(profileUser.updatedAtTimestamp) : '—'}
+          value={profileUser.lastActiveTimestamp ? formatDateTime(profileUser.lastActiveTimestamp) : '—'}
         />
         <ProfileField
           label={t('workspace.users.profile.dateJoined')}

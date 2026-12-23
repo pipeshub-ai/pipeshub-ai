@@ -13,6 +13,7 @@ import {
   assertServiceAccountRole,
 } from '../../../modules/user_management/constants/service-account.constants';
 import { asQueryFilter } from '../../utils/mongo-filter';
+import { lastActiveTimes } from '../activity/mongo';
 import { mapMongoError, sessionOf } from '../mongo';
 import { ServiceUnavailableError } from '../../errors/http.errors';
 import { UniqueConstraintError } from '../errors';
@@ -602,14 +603,20 @@ export class MongoUserRepository implements UserRepository {
       filter._id = { ...(filter._id as object), $in: userIdsInGroups };
     }
 
-    for (const field of ['createdAt', 'updatedAt'] as const) {
-      const range = q[field];
-      if (!range || (range.from === undefined && range.to === undefined))
-        continue;
-      filter[field] = {
-        ...(range.from !== undefined && { $gte: range.from }),
-        ...(range.to !== undefined && { $lt: range.to }),
+    const joined = q.createdAt;
+    if (joined?.from !== undefined || joined?.to !== undefined) {
+      filter.createdAt = {
+        ...(joined.from !== undefined && { $gte: joined.from }),
+        ...(joined.to !== undefined && { $lt: joined.to }),
       };
+    }
+
+    if (q.lastActive?.from !== undefined || q.lastActive?.to !== undefined) {
+      const active = await lastActiveTimes(orgId, { range: q.lastActive });
+      filter.$and = [
+        ...((filter.$and as object[] | undefined) ?? []),
+        { _id: { $in: active.map((a) => a._id) } },
+      ];
     }
 
     const [rows, total] = await Promise.all([
