@@ -21,6 +21,7 @@ describe('CrawlingSchedulerService', () => {
     // but for unit tests we stub the queue methods
     try {
       service = new CrawlingSchedulerService(mockRedisConfig)
+      ;(service as any).pausedJobs = new Map()
     } catch {
       // If Redis isn't available, we still test what we can
     }
@@ -28,6 +29,10 @@ describe('CrawlingSchedulerService', () => {
 
   afterEach(() => {
     sinon.restore()
+  })
+
+  it('listens for the errors of its queue, which BullMQ else prints at every reconnect', () => {
+    expect((service as any).queue.listenerCount('error')).to.equal(1)
   })
 
   // -------------------------------------------------------------------------
@@ -245,9 +250,9 @@ describe('CrawlingSchedulerService', () => {
   // getPausedJobs
   // -------------------------------------------------------------------------
   describe('getPausedJobs', () => {
-    it('should return a copy of the paused jobs map', () => {
+    it('should return a copy of the paused jobs map', async () => {
       if (!service) return
-      const paused = service.getPausedJobs()
+      const paused = await service.getPausedJobs()
       expect(paused).to.be.instanceOf(Map)
       expect(paused.size).to.equal(0)
     })
@@ -461,7 +466,7 @@ describe('CrawlingSchedulerService', () => {
     it('should return most recent job status', async () => {
       if (!service) return
       const mockJob = {
-        data: { connector: 'google', connectorId: 'conn-1', orgId: 'org-1' },
+        data: { connector: 'google', connectorId: 'conn-1', orgId: 'org-1', requestId: 'web-sched' },
         id: 'job-1',
         name: 'crawl-google-conn-1',
         progress: 50,
@@ -480,6 +485,8 @@ describe('CrawlingSchedulerService', () => {
       expect(status).to.not.be.null
       expect(status!.state).to.equal('active')
       expect(status!.id).to.equal('job-1')
+      // The scheduling request's id is for logs, not the status response.
+      expect(status!.data).to.not.have.property('requestId')
     })
 
     it('should throw when queue.getJobs fails', async () => {
@@ -653,7 +660,7 @@ describe('CrawlingSchedulerService', () => {
 
       await service.pauseJob('google', 'conn-1', 'org-1')
 
-      const pausedJobs = service.getPausedJobs()
+      const pausedJobs = await service.getPausedJobs()
       expect(pausedJobs.has('crawl-google-conn-1-org-1')).to.be.true
       ;(service as any).pausedJobs.delete('crawl-google-conn-1-org-1')
     })
@@ -846,12 +853,10 @@ describe('CrawlingSchedulerService', () => {
       if (!service) return
       sinon.stub((service as any).queue, 'close').resolves()
       ;(service as any).repeatableJobMap.set('k', 'v')
-      ;(service as any).pausedJobs.set('k', { orgId: 'o' })
 
       await service.close()
 
       expect((service as any).repeatableJobMap.size).to.equal(0)
-      expect((service as any).pausedJobs.size).to.equal(0)
     })
 
     it('should throw when queue.close fails', async () => {
@@ -921,6 +926,7 @@ describe('CrawlingSchedulerService - additional coverage', () => {
     }
     try {
       service = new CrawlingSchedulerService(mockRedisConfig)
+      ;(service as any).pausedJobs = new Map()
     } catch {
       // Redis might not be available
     }
@@ -1447,13 +1453,11 @@ describe('CrawlingSchedulerService - additional coverage', () => {
       if (!service) return
 
       ;(service as any).repeatableJobMap.set('key1', 'val1')
-      ;(service as any).pausedJobs.set('key2', { orgId: 'org-1' })
 
       sinon.stub((service as any).queue, 'close').resolves()
 
       await service.close()
       expect((service as any).repeatableJobMap.size).to.equal(0)
-      expect((service as any).pausedJobs.size).to.equal(0)
     })
 
     it('should throw when queue.close fails', async () => {
@@ -1485,11 +1489,11 @@ describe('CrawlingSchedulerService - additional coverage', () => {
   })
 
   describe('getPausedJobs', () => {
-    it('should return a copy of paused jobs', () => {
+    it('should return a copy of paused jobs', async () => {
       if (!service) return
 
       ;(service as any).pausedJobs.set('k1', { orgId: 'org-1' })
-      const copy = service.getPausedJobs()
+      const copy = await service.getPausedJobs()
       expect(copy.has('k1')).to.be.true
       ;(service as any).pausedJobs.delete('k1')
     })

@@ -169,7 +169,7 @@ export class MongoSemanticSearchRepository implements SemanticSearchRepository {
     const doc = await EnterpriseSemanticSearch.findOneAndUpdate(
       { _id: id, orgId: ambientOrgId() },
       update,
-      { session: sessionOf(tx) },
+      { session: sessionOf(tx), returnDocument: 'after' },
     );
     return doc ? dto(doc) : null;
   }
@@ -208,7 +208,7 @@ export class MongoSemanticSearchRepository implements SemanticSearchRepository {
           lastActivityAt: Date.now(),
         },
       },
-      { session: sessionOf(tx) },
+      { session: sessionOf(tx), returnDocument: 'after' },
     ).exec();
     return doc ? dto(doc) : null;
   }
@@ -230,7 +230,7 @@ export class MongoSemanticSearchRepository implements SemanticSearchRepository {
           lastActivityAt: Date.now(),
         },
       },
-      { session: sessionOf(tx) },
+      { session: sessionOf(tx), returnDocument: 'after' },
     ).exec();
     return doc ? dto(doc) : null;
   }

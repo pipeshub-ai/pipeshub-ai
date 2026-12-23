@@ -26,6 +26,7 @@ from tests.support import page_ocr_fixtures as fx
 from tests.support.log_capture import assert_text_free, failure_line
 from tests.support.page_ocr_model import PHRASE, ai_config, fake_vlm
 from tests.support.platform_event_capture import event_calls
+from tests.support.provider_errors import openai_error
 
 # A block's id and its place in the running count move with the pages before it; its content and page do not.
 _RUNNING = {"id", "index", "parent_index", "parent_block_index"}
@@ -211,6 +212,34 @@ async def test_a_raised_ocr_failure_is_one_text_free_failure_line(small_12: byte
         own, "page_ocr.all_pages_failed", error_class.classify_error(refusal), logging.ERROR, QUOTED, handler="apply",
     )
     assert fields["pages"] == 4 and fields["error_classes"] == "NonRetryableError"
+
+
+@pytest.mark.asyncio
+async def test_a_refused_model_key_alerts_once_and_the_next_documents_warn(small_12: bytes, caplog: pytest.LogCaptureFixture) -> None:
+    # The customer's key, refused on every PDF: one alert per org and hour (error_class.model_key_level), not one per file.
+    handler = MagicMock()
+    handler.process_document = AsyncMock(side_effect=[openai_error(401), openai_error(401)])
+    with patch.object(page_ocr, "_vlm_ocr_handler", AsyncMock(return_value=handler)), \
+         caplog.at_level(logging.INFO, logger=LOGGER.name):
+        for _ in range(2):
+            await _processor(ai_config()).parse_document_with_page_ocr("x.pdf", small_12)
+    lines = [r for r in caplog.records if r.getMessage() == "page_ocr.all_pages_failed"]
+    assert [(r.error_class, r.levelno) for r in lines] == [("misconfigured", logging.ERROR), ("misconfigured", logging.WARNING)]
+
+
+@pytest.mark.asyncio
+async def test_a_refused_model_key_on_every_page_pages_once_across_documents(small_12: bytes, caplog: pytest.LogCaptureFixture) -> None:
+    # Not DEBUG for every logger: pdfminer's debug output makes parsing the file far slower.
+    caplog.set_level(logging.WARNING)
+    caplog.set_level(logging.INFO, logger=LOGGER.name)
+    for _ in range(2):
+        with fake_vlm({n: openai_error(401) for n in range(1, 5)}):
+            await _processor(ai_config()).parse_document_with_page_ocr("x.pdf", small_12)
+    errors = [r.getMessage() for r in caplog.records if r.levelno >= logging.ERROR]
+    assert errors == ["vlm_ocr.page_failed"]  # the first page of the first document; every later line warns
+    # The document's failure is its outcome line's; the strategy's own note of it is INFO.
+    notes = [r.levelno for r in caplog.records if r.getMessage().startswith("VLM OCR could not read any")]
+    assert notes == [logging.INFO, logging.INFO]
 
 
 @pytest.mark.asyncio

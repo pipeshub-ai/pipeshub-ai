@@ -58,7 +58,7 @@ from app.exceptions.graph_db_exceptions import (
     is_out_of_memory,
     listing_busy,
 )
-from app.models.entities import RecordType, substitute_user_email
+from app.models.entities import RecordType, shown_weburl, substitute_user_email
 from app.modules.demo_data.access import excluded_demo_connector_ids
 from app.modules.retrieval.result_provenance import people_view, read_people
 from app.modules.retrieval.selection_scope import NamedNode
@@ -67,6 +67,7 @@ from app.services.graph_db.interface.graph_db_provider import (
     IGraphDBProvider,
 )
 from app.utils import error_class
+from app.utils.encryption.encryption_service import SecretUnavailable
 from app.utils.kh_cursor import (
     Boundary,
     CursorError,
@@ -278,8 +279,9 @@ class KnowledgeHubService:
         if self._cursor_secret is None:
             if self.config_service is None:
                 return None
+            # Cached, as the auth middleware reads it: this service is built per request, so its own copy never outlives one.
             secret_keys = await self.config_service.get_config(
-                config_node_constants.SECRET_KEYS.value
+                config_node_constants.SECRET_KEYS.value, use_cache=True
             )
             self._cursor_secret = derive_cursor_secret(
                 (secret_keys or {}).get("scopedJwtSecret")
@@ -901,8 +903,9 @@ class KnowledgeHubService:
         """Browse each kind of place once, as the UI does, for a sample user, and
         drop the answers: the database plans a statement the first time it sees
         it (seconds for the listing and the access check) and again when its
-        statistics move, and this takes that cost off a person's click. Returns
-        how many requests were made."""
+        statistics move, and this takes that cost off a person's click. The grants
+        read of a flat listing, which no browse makes, is run beside them
+        (``kh_warm_flat_reads``). Returns how many browses were made."""
         sample, user_id, org_id = None, "", ""
         for candidate in await self.graph_provider.get_knowledge_hub_warm_samples():
             user_id, org_id = candidate["userId"], candidate["orgId"]
@@ -914,6 +917,13 @@ class KnowledgeHubService:
                 break
         if sample is None:
             return 0
+        try:
+            with for_org(org_id, job="kh_plan_keeper"):
+                user = await self._resolve_user(user_id, org_id)
+                if user:
+                    await self.graph_provider.kh_warm_flat_reads(user["_key"], sample["appId"])
+        except Exception as exc:
+            error_class.log_failure(self.logger, "kh_plan_keeper.flat_reads_failed", exc, level=logging.WARNING, include_error_text=False)
         full = ["counts", "permissions", "breadcrumbs", "availableFilters"]
         main = {"limit": 50, "sort_by": "updatedAt", "sort_order": "desc", "include": full}
         requests: list[dict[str, Any]] = [
@@ -1311,6 +1321,9 @@ class KnowledgeHubService:
                 return self._refusal(parent_id, page, limit, str(listing.unavailable().detail), 503)
             self.logger.warning("⚠️ Browse request refused: %s", request_error.message)
             return self._refusal(parent_id, page, limit, request_error.message, request_error.status_code)
+        except SecretUnavailable:
+            # The cursor key cannot be read (wrong SECRET_KEY): a 503 that says so, not a failed listing.
+            raise
         except Exception as e:
             if listing.active:
                 # Whatever the cause, an extended listing answers one way, so the answer tells nothing of why.
@@ -1567,7 +1580,7 @@ class KnowledgeHubService:
                 "sizeInBytes": doc.get("sizeInBytes"),
                 "mimeType": doc.get("mimeType"),
                 "extension": doc.get("extension"),
-                "webUrl": doc.get("webUrl"),
+                "webUrl": shown_weburl(doc),
                 # A container opens whether or not it holds anything; a file is
                 # listed without the extra read that would tell.
                 "hasChildren": node.node_type in ("recordGroup", "folder"),

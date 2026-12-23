@@ -90,7 +90,7 @@ export function MemoryRow({ memory, actions }: { memory: Memory; actions: Memory
             </LoadingButton>
             <Button
               type="button"
-              variant="soft"
+              variant="outline"
               color="gray"
               disabled={busy}
               onClick={() => {

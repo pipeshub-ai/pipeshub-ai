@@ -243,8 +243,9 @@ def stale_world() -> World:
 
 
 async def test_neo4j_a_warm_cache_follows_each_change_to_a_cached_record(neo4j_provider, neo4j_settings) -> None:
-    """The cached candidates are read again on each request: after a record stops belonging to A, is deleted, deleted at the source, or
-    takes another orgId, and after u loses A's gate, the warm cached read (whole and pinned) equals check_access, with no invalidation."""
+    """With the accessible-records cache on, after a record stops belonging to A, is deleted, deleted at the source, or takes another
+    orgId, and after u loses A's gate, the read (whole and pinned) equals check_access, with no invalidation: an app-level connector is
+    read live, never from the cache."""
     layer = neo4j_layer(neo4j_provider, neo4j_settings)
     w = stale_world()
     kept = getattr(neo4j_provider, "accessible_records_cache", None)
@@ -274,4 +275,46 @@ async def test_neo4j_a_warm_cache_follows_each_change_to_a_cached_record(neo4j_p
             await driver.close()
     finally:
         neo4j_provider.accessible_records_cache = kept
+        await layer.release([w])
+
+
+async def test_arango_reads_a_large_connector_in_several_cursor_batches(arango_provider, arango_settings) -> None:
+    """The connector read answers one cursor row per record (each saying whether the app-level arm ran), so a large connector comes back
+    in cursor batches, app-level or not, never as one result that must fit in one response."""
+    n = 25
+    w = World(principals=(Principal(VIEWER),), gates=(Gate(VIEWER, "A"), Gate(VIEWER, "B")), nodes=(
+        A, B, *(Node(f"a{i:02d}", "record", connector="A", belongs=("A",)) for i in range(n)),
+        *(Node(f"b{i:02d}", "record", connector="B", inherits=("B",), belongs=("B",)) for i in range(n))))
+    layer = arango_layer(arango_provider, arango_settings)
+    client = arango_provider.http_client
+    fetches = {"next": 0}
+    real_execute, real_session = client.execute_aql, client._get_session
+
+    async def small_batches(*args: Any, **kwargs: Any) -> Any:  # noqa: ANN401
+        return await real_execute(*args, **{**kwargs, "batch_size": 10})
+
+    async def counting_session() -> Any:  # noqa: ANN401
+        session = await real_session()
+
+        class Counting:
+            def __getattr__(self, name: str) -> Any:  # noqa: ANN401
+                return getattr(session, name)
+
+            def put(self, *args: Any, **kwargs: Any) -> Any:  # noqa: ANN401
+                fetches["next"] += 1
+                return session.put(*args, **kwargs)
+        return Counting()
+
+    try:
+        await layer.preload([w])
+        ns = Namespace(layer._prefix[w])
+        client.execute_aql, client._get_session = small_batches, counting_session
+        with for_org(ns.org, job="permission-conformance"):
+            for connector in ("A", "B"):
+                fetches["next"] = 0
+                found = await arango_provider._get_virtual_ids_for_connector(ns.id(VIEWER), ns.org, ns.id(connector), raise_on_error=True)
+                assert len(found) == n, connector
+                assert fetches["next"] >= 2, f"{connector}: {fetches['next']} cursor fetches"
+    finally:
+        client.execute_aql, client._get_session = real_execute, real_session
         await layer.release([w])

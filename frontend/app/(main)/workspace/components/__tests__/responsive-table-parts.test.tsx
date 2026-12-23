@@ -63,7 +63,7 @@ describe('EntityDataTable', () => {
     expect(screen.getByRole('checkbox', { name: 'Select all' })).toBeTruthy();
   });
 
-  it('shows only the shimmer skeleton while it reloads, with no spinner and no stale rows', () => {
+  it('keeps its rows while it reloads, with no spinner and no skeleton', () => {
     mobile.value = true;
     mobile.belowDesktop = true;
     render(
@@ -79,7 +79,8 @@ describe('EntityDataTable', () => {
       </Theme>,
     );
     expect(screen.queryByLabelText('Refreshing...')).toBeNull();
-    expect(screen.queryByText('a')).toBeNull();
+    expect(document.querySelector('.skeleton-shimmer')).toBeNull();
+    expect(screen.getByText('a')).toBeTruthy();
   });
 
   it('keeps the row actions in view while the table scrolls sideways on tablets', () => {

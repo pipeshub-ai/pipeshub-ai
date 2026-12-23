@@ -3,15 +3,19 @@ import { randomBytes } from 'crypto';
 
 import {
   Collection,
+  copyFilename,
   createCollection,
   deleteCollection,
   deleteFile,
   downloadFile,
+  DUPLICATE_NAME,
   FileInfo,
   getCollection,
   getFile,
+  isUnchanged,
   listCollectionFiles,
   listCollections,
+  readContent,
   renameCollection,
   uploadFile,
 } from '../utils/collections';
@@ -21,6 +25,7 @@ import {
   Json,
   kbIdFromVectorStoreId,
   recordIdFromFileId,
+  toFileId,
   toVectorStoreId,
 } from '../utils/openai-format';
 import {
@@ -31,6 +36,7 @@ import {
   vectorStoreObject,
 } from '../utils/openai-objects';
 import { ApiCaller } from '../utils/pipeshub-api';
+import { ChatRunError } from '../utils/chat-run';
 import { callerOf } from './files.controller';
 import {
   OpenAICompatDeps,
@@ -63,29 +69,140 @@ async function storeObject(caller: ApiCaller, kb: Collection): Promise<Json> {
   return vectorStoreObject(kb, await listCollectionFiles(caller, kb.id));
 }
 
+const isCopyFolder = (folder: string | undefined): boolean =>
+  recordIdFromFileId(folder) !== null;
+
+/** The collection cleans a name as it stores it, and lower-cases the extension. */
+const storedName = (filename: string): string =>
+  copyFilename(filename)
+    // eslint-disable-next-line no-control-regex
+    .replace(/[\x00-\x1f\x7f-\x9f\u2028\u2029]/g, '')
+    .trim()
+    .normalize('NFC')
+    .toLowerCase();
+
 /**
- * The record that holds `fileId` in this collection: the file itself when it
- * lives there, else the copy made when it was added (same name and size).
+ * The files of a collection that can be the copy of `source`. A copy is kept in
+ * a folder named after the file id it was added with, under the name of the
+ * source: `named`. Copies made by an earlier version have no such folder, and a
+ * person can rename a copy: `alike` are those of the same size that fit.
+ * A person can put a file in any of these places, so only the content proves a copy.
  */
-async function resolveStoreFile(
+function possibleCopies(
+  source: FileInfo,
+  inStore: FileInfo[],
+): { named: FileInfo[]; alike: FileInfo[] } {
+  const folder = toFileId(source.recordId);
+  const named = inStore.filter(
+    (f) =>
+      f.folder === folder &&
+      storedName(f.filename) === storedName(source.filename),
+  );
+  const alike = inStore.filter(
+    (f) =>
+      !named.includes(f) &&
+      f.bytes === source.bytes &&
+      (f.folder === folder ||
+        (f.filename === source.filename && !isCopyFolder(f.folder))),
+  );
+  return { named, alike };
+}
+
+/** The first of `files` that holds the same bytes as `source`, and the tag of the version that was read. */
+async function sameContent(
   caller: ApiCaller,
-  kbId: string,
+  source: FileInfo,
+  files: FileInfo[],
+): Promise<{ file: FileInfo; etag: string | null } | null> {
+  if (files.length === 0) return null;
+  const { sha256 } = await readContent(caller, source.recordId);
+  for (const file of files) {
+    const content = await readContent(caller, file.recordId);
+    if (content.sha256 === sha256) return { file, etag: content.etag };
+  }
+  return null;
+}
+
+/** The file a copy is made of, or null when it is gone or not readable by the caller. */
+async function sourceOf(
+  caller: ApiCaller,
   recordId: string,
-  files?: FileInfo[],
 ): Promise<FileInfo | null> {
-  const inStore = files ?? (await listCollectionFiles(caller, kbId));
-  const direct = inStore.find((f) => f.recordId === recordId);
-  if (direct !== undefined) return direct;
-  let source: FileInfo;
   try {
-    source = await getFile(caller, recordId);
-  } catch {
+    return await getFile(caller, recordId);
+  } catch (error) {
+    if (!(error instanceof ChatRunError && [403, 404].includes(error.status)))
+      throw error;
     return null;
   }
+}
+
+/** Finds the record for a file id in a collection's files: the file itself when it lives there, else its copy. */
+type Find<T> = (
+  caller: ApiCaller,
+  recordId: string,
+  inStore: FileInfo[],
+) => Promise<T | null>;
+
+/** For reading: by place, name and size, with no download, so it does not prove that the content is the same. */
+const findToRead: Find<FileInfo> = async (caller, recordId, inStore) => {
+  const direct = inStore.find((f) => f.recordId === recordId);
+  if (direct !== undefined) return direct;
+  const source = await sourceOf(caller, recordId);
+  if (source === null)
+    return inStore.find((f) => f.folder === toFileId(recordId)) ?? null;
+  const { named, alike } = possibleCopies(source, inStore);
+  // A size that differs rules nothing out here: some sources report another size than their download has.
   return (
-    inStore.find(
-      (f) => f.filename === source.filename && f.bytes === source.bytes,
-    ) ?? null
+    named.find((f) => f.bytes === source.bytes) ?? named[0] ?? alike[0] ?? null
+  );
+};
+
+/** For deleting: the file only when it is the one copy and holds the bytes of the source, else 'unsure'. */
+const findToDelete: Find<FileInfo | 'unsure'> = async (
+  caller,
+  recordId,
+  inStore,
+) => {
+  const direct = inStore.find((f) => f.recordId === recordId);
+  if (direct !== undefined) return direct;
+  const source = await sourceOf(caller, recordId);
+  if (source === null) {
+    return inStore.some((f) => f.folder === toFileId(recordId))
+      ? 'unsure'
+      : null;
+  }
+  const { named, alike } = possibleCopies(source, inStore);
+  if (named.length > 1) return 'unsure';
+  try {
+    const same = await sameContent(caller, source, [...named, ...alike]);
+    if (same === null) return named.length > 0 ? 'unsure' : null;
+    // The file can be replaced while it is compared, so the version that was read must still be the current one.
+    return same.file === named[0] &&
+      same.etag !== null &&
+      (await isUnchanged(caller, same.file.recordId, same.etag))
+      ? same.file
+      : 'unsure';
+  } catch {
+    // Not read, so not compared.
+    return 'unsure';
+  }
+};
+
+/** The copy of `source`, by content. A file with other content in the place of the copy is a 409. */
+async function findAdded(
+  caller: ApiCaller,
+  source: FileInfo,
+  inStore: FileInfo[],
+): Promise<FileInfo | null> {
+  const { named, alike } = possibleCopies(source, inStore);
+  const same = await sameContent(caller, source, [...named, ...alike]);
+  if (same !== null) return same.file;
+  if (named[0] === undefined) return null;
+  throw new ChatRunError(
+    `The vector store has a file with other content in the place of this file's copy. Delete '${toFileId(named[0].recordId)}' from the vector store, then add this file again.`,
+    409,
+    'conflict',
   );
 }
 
@@ -99,19 +216,46 @@ async function addFile(
   recordId: string,
   files: FileInfo[],
 ): Promise<FileInfo> {
-  const existing = await resolveStoreFile(caller, kbId, recordId, files);
-  if (existing !== null) return existing;
+  const direct = files.find((f) => f.recordId === recordId);
+  if (direct !== undefined) return direct;
   const source = await getFile(caller, recordId);
+  const existing = await findAdded(caller, source, files);
+  if (existing !== null) return existing;
   const download = await downloadFile(caller, recordId);
   const bytes = new Uint8Array(await download.arrayBuffer());
-  const copyId = await uploadFile(
-    caller,
-    kbId,
-    source.filename,
-    bytes,
-    download.headers.get('content-type') ?? 'application/octet-stream',
-  );
-  const copy = await getFile(caller, copyId);
+  let copy: FileInfo;
+  try {
+    const copyId = await uploadFile(
+      caller,
+      kbId,
+      source.filename,
+      bytes,
+      download.headers.get('content-type') ?? 'application/octet-stream',
+      toFileId(recordId),
+    );
+    copy = {
+      ...(await getFile(caller, copyId)),
+      filename: copyFilename(source.filename),
+      folder: toFileId(recordId),
+    };
+  } catch (error) {
+    if (!(error instanceof ChatRunError && error.code === DUPLICATE_NAME))
+      throw error;
+    // Another request added it after `files` was read. The listing can still be behind.
+    const added = await findAdded(
+      caller,
+      source,
+      await listCollectionFiles(caller, kbId),
+    );
+    if (added === null) {
+      throw new ChatRunError(
+        'This file is being added to the vector store by another request. Try again in a few seconds.',
+        409,
+        'conflict',
+      );
+    }
+    copy = added;
+  }
   files.unshift(copy);
   return copy;
 }
@@ -272,21 +416,23 @@ export const listVectorStoreFiles =
   };
 
 /** `:fileId` resolved to its record in the store, or null after answering 404. */
-async function storeFileParam(
+async function storeFileParam<T>(
   deps: OpenAICompatDeps,
   req: Request,
   res: Response,
-): Promise<{ kbId: string; fileId: string; file: FileInfo } | null> {
+  find: Find<T>,
+): Promise<{ kbId: string; fileId: string; file: T } | null> {
   const kbId = kbIdParam(req, res);
   if (kbId === null) return null;
   const fileId = asString(
     (req.params as Record<string, string | undefined>).fileId,
   );
   const recordId = recordIdFromFileId(fileId);
+  const caller = callerOf(deps, req);
   const file =
     recordId === null
       ? null
-      : await resolveStoreFile(callerOf(deps, req), kbId, recordId);
+      : await find(caller, recordId, await listCollectionFiles(caller, kbId));
   if (file === null) {
     sendError(
       res,
@@ -304,7 +450,7 @@ export const retrieveVectorStoreFile =
   (deps: OpenAICompatDeps): Handler =>
   async (req, res) => {
     try {
-      const found = await storeFileParam(deps, req, res);
+      const found = await storeFileParam(deps, req, res, findToRead);
       if (found === null) return;
       res
         .status(200)
@@ -324,8 +470,18 @@ export const removeVectorStoreFile =
   (deps: OpenAICompatDeps): Handler =>
   async (req, res) => {
     try {
-      const found = await storeFileParam(deps, req, res);
+      const found = await storeFileParam(deps, req, res, findToDelete);
       if (found === null) return;
+      if (found.file === 'unsure') {
+        sendError(
+          res,
+          409,
+          `It is not certain which file in the vector store was added as '${found.fileId}'. List the vector store's files and delete the one you mean by the id in that list.`,
+          'conflict',
+          'file_id',
+        );
+        return;
+      }
       await deleteFile(callerOf(deps, req), found.file.recordId);
       res.status(200).json({
         id: found.fileId,
@@ -360,14 +516,13 @@ async function batchObject(
   kbId: string,
   batchId: string,
   fileIds: string[],
+  inStore: FileInfo[],
 ): Promise<{ batch: Json; files: Json[] }> {
-  const inStore = await listCollectionFiles(caller, kbId);
   const resolved: FileInfo[] = [];
   const files: Json[] = [];
   for (const fileId of fileIds) {
-    const file = await resolveStoreFile(
+    const file = await findToRead(
       caller,
-      kbId,
       recordIdFromFileId(fileId) ?? '',
       inStore,
     );
@@ -429,7 +584,7 @@ export const createFileBatch =
       const batchId = encodeBatchId(fileIds);
       res
         .status(200)
-        .json((await batchObject(caller, kbId, batchId, fileIds)).batch);
+        .json((await batchObject(caller, kbId, batchId, fileIds, files)).batch);
     } catch (error) {
       sendRunError(res, error);
     }
@@ -458,18 +613,15 @@ export const retrieveFileBatch =
     const fileIds = batchParam(req, res);
     if (fileIds === null) return;
     try {
-      res
-        .status(200)
-        .json(
-          (
-            await batchObject(
-              callerOf(deps, req),
-              kbId,
-              asString(req.params.batchId),
-              fileIds,
-            )
-          ).batch,
-        );
+      const caller = callerOf(deps, req);
+      const { batch } = await batchObject(
+        caller,
+        kbId,
+        asString(req.params.batchId),
+        fileIds,
+        await listCollectionFiles(caller, kbId),
+      );
+      res.status(200).json(batch);
     } catch (error) {
       sendRunError(res, error);
     }
@@ -486,11 +638,13 @@ export const listFileBatchFiles =
     const fileIds = batchParam(req, res);
     if (fileIds === null) return;
     try {
+      const caller = callerOf(deps, req);
       const { files } = await batchObject(
-        callerOf(deps, req),
+        caller,
         kbId,
         asString(req.params.batchId),
         fileIds,
+        await listCollectionFiles(caller, kbId),
       );
       const filter =
         typeof req.query.filter === 'string' ? req.query.filter : '';
