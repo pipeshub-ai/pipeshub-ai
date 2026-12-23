@@ -4632,7 +4632,8 @@
             "succeeded": "Abgeschlossen",
             "failed": "Fehlgeschlagen",
             "stopped": "Angehalten",
-            "skipped": "Übersprungen"
+            "skipped": "Übersprungen",
+            "partial": "Unvollständig"
           },
           "stopReason": {
             "max_pages": "Seitenlimit erreicht",

@@ -4688,7 +4688,8 @@
             "succeeded": "Completada",
             "failed": "Fallida",
             "stopped": "Detenida",
-            "skipped": "Omitida"
+            "skipped": "Omitida",
+            "partial": "Incompleta"
           },
           "stopReason": {
             "max_pages": "Alcanzó el límite de páginas",
