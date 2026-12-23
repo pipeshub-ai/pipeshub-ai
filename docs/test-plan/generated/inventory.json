@@ -18850,6 +18850,11 @@
      "markers": []
     },
     {
+     "path": "backend/python/tests/unit/api/routes/test_assistant_published_knowledge.py",
+     "level": "unit",
+     "markers": []
+    },
+    {
      "path": "backend/python/tests/unit/api/routes/test_assistant_quick_path.py",
      "level": "unit",
      "markers": []
