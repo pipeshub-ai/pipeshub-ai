@@ -6,6 +6,7 @@ import type { TurnLabel } from '../../agent-harness/domain/turn-labels';
 import { turnDatesOf } from '../../../libs/validators/turn-dates';
 import { ProjectDto } from '../../projects/types/project.interfaces';
 import { applyProjectScope } from './project-context';
+import { broughtWithQuestion } from './stored-scope';
 
 export const parseChatMode = (
   requestChatMode?: string,
@@ -241,6 +242,8 @@ export const buildAiChatRequest = (
   let path: string;
   if (target.kind === 'agent') {
     path = `/api/v1/agent/${encodeURIComponent(target.agentKey)}/chat`;
+    const brought = broughtWithQuestion(body);
+    if (brought.length > 0) payload.askerSources = brought;
     payload.chatMode = context.guestAgent
       ? parseChatMode(body.chatMode as string | undefined).chatMode
       : body.chatMode || 'quick';

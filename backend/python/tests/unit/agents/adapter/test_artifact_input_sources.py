@@ -3,6 +3,7 @@ file made from it later opens and closes with them. What can't be told is kept a
 
 from __future__ import annotations
 
+from types import SimpleNamespace
 from typing import TYPE_CHECKING, Any
 from unittest.mock import MagicMock
 from uuid import uuid4
@@ -329,6 +330,29 @@ async def test_a_service_agent_s_file_closes_with_what_its_asker_brought_and_not
         assert not await world.opens(report)
         world.graph.access.grant(brought, user="maker")
         assert await world.opens(report)
+
+
+async def test_a_service_agent_s_file_closes_with_what_its_asker_named_in_the_same_question(world: _World) -> None:
+    """rec-A and folder-1 were named with @ in this very question; "elsewhere" is nothing of this organization."""
+    world.graph.access.revoke("rec-R", user="maker")
+    check, folders = world.graph.check_access, {"folder-1"}
+
+    async def with_folder(user_key: str, org_id: str, **asked: Any) -> Any:  # noqa: ANN401
+        found = await check(user_key, org_id, **asked)
+        return SimpleNamespace(node_ids=found.node_ids | (folders & set(asked["node_ids"])))
+
+    world.graph.check_access = with_folder  # type: ignore[method-assign]
+    report = await world.saved(world.turn(
+        "rec-A", "rec-R", calls=(SEARCH,), knowledge_user_id="agent-account", service_agent=True,
+        asker_sources=["rec-A", "folder-1", "elsewhere", None],
+    ))
+    assert (await world.entry(report)).named_record_ids == ["folder-1", "rec-A"]
+    assert await world.opens(report)
+    world.graph.access.revoke("rec-A", user="maker")
+    assert not await world.opens(report)
+    world.graph.access.grant("rec-A", user="maker")
+    folders.clear()
+    assert not await world.opens(report)
 
 
 async def test_a_note_of_another_tool_does_not_stand_for_a_read_nobody_noted(world: _World) -> None:

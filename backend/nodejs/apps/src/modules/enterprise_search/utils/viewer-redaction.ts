@@ -69,13 +69,13 @@ import {
 import type { AppConfig } from '../../tokens_manager/config/config';
 import { getConversationRepository } from '../../../libs/repositories/conversation';
 import { isValidId } from '../../../libs/repositories/ids';
+import { namedByAsker } from '../../../libs/utils/applied-filters';
 import { conversationExtensions } from '../services/conversation/conversation-extensions';
 import {
   cardStubsOf,
   holdsSteps,
   idOf as idOfValue,
   isWithheld,
-  namedByAsker,
   othersTextPart,
   readAsServiceAgent,
   readerView,

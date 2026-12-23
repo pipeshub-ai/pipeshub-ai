@@ -48,6 +48,16 @@ describe('enterprise_search/utils/ai-chat-payload', () => {
       })
     })
 
+    it("tells an agent's turn what its asker brought with the question, and only such a turn", () => {
+      const body = { query: 'q', appliedFilters: { records: [{ id: 'r1', mentioned: true }, { id: 'r2' }] }, attachments: [{ recordId: 'up' }] }
+      const sent = (target: Parameters<typeof buildAiChatRequest>[0], turn: Record<string, unknown>) =>
+        buildAiChatRequest(target, turn, context()).payload
+      const agent = { kind: 'agent' as const, agentKey: 'k' }
+      expect(sent(agent, body).askerSources).to.deep.equal(['r1', 'up'])
+      expect(sent(agent, { query: 'q' })).not.to.have.property('askerSources')
+      expect(sent({ kind: 'assistant' }, body)).not.to.have.property('askerSources')
+    })
+
     it('limits every turn to recordIds through filters.records', () => {
       const body = { query: 'q', recordIds: ['r1', 'r2'], filters: { apps: ['a1'], records: ['r2', 'r0'] } }
       for (const isNewConversation of [true, false]) {

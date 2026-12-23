@@ -146,7 +146,8 @@ export interface AdmitRunCommand {
   sourcesGivenThrough?: number;
   /**
    * The records of those the actor could open as the turn started (`openedByAsker`), also for a `/run`, whose answer
-   * keeps none: journaled with the run (`historyEvents`), for the files it makes.
+   * keeps none, and what they bring to an agent with this question (`broughtWithQuestion`): journaled with the run
+   * (`historyEvents`), for the files it makes.
    */
   historySources?: string[];
   /**

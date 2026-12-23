@@ -261,10 +261,11 @@ const NO_TURNS = inlineContentRef(canonicalJsonBytes([]));
 
 /**
  * What a run journals of the chat's earlier turns before `run.admitted`: its import, with its label, and the records
- * its person could open of the answers it is given. The run's own import names those when its label is unknown or holds
- * them all; else an event of their own does, on every such turn: the session's earlier events may not name them (an
- * import from before they were named, one by somebody else, a source given back since). With no import of its digest
- * the worker reads that event for its names alone. It goes first: what follows a run's import is read as that import's
+ * its person could open of the answers it is given, or that they brought with the question. The run's own import names
+ * those when its label is unknown; else an event of their own does, on every such turn: a known label doesn't tell what
+ * an agent read as itself from what its asker brought, and the session's earlier events may not name them (an import
+ * from before they were named, one by somebody else, a source given back since). With no import of its digest the
+ * worker reads that event for its names alone. It goes first: what follows a run's import is read as that import's
  * label.
  */
 export function historyEvents(
@@ -275,13 +276,8 @@ export function historyEvents(
     { complete: false, sources: [] },
     command.historySources,
   );
-  const label = imported?.plan.label;
-  const held = new Set(
-    label?.sources.flatMap((s) => ('recordId' in s ? [s.recordId] : [])),
-  );
   const isSaid =
-    label?.complete === false ||
-    named.sources.every((s) => 'recordId' in s && held.has(s.recordId));
+    named.sources.length === 0 || imported?.plan.label.complete === false;
   return [
     ...(isSaid ? [] : [historyLabelledEvent(NO_TURNS, named)]),
     ...(imported === undefined

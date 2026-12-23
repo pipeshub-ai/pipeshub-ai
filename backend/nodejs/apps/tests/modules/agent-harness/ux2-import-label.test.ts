@@ -86,7 +86,7 @@ describe('the label of imported history (UX2 VC-5)', () => {
     expect(labels(dana)).to.deep.equal([named]);
     expect(labels({})).to.deep.equal([]);
     expect(labels({ historySources: [] })).to.deep.equal([]);
-    // Beside an import: its own label when that is not known or holds them, else an event before it.
+    // Beside an import: its own label when that is not known, else an event before it.
     const ref = inlineContentRef(canonicalJsonBytes([{ role: 'user_query', content: 'q' }]));
     const beside = (label: typeof UNKNOWN | typeof PRIVATE) => ({
       plan: { upToMessageSeq: 1, turns: [{ role: 'user_query', content: 'q' }], replacesHistory: false, label },
@@ -94,7 +94,9 @@ describe('the label of imported history (UX2 VC-5)', () => {
     });
     expect(labels(dana, beside(UNKNOWN))).to.deep.equal(['session.imported', named]);
     expect(labels(dana, beside(PUBLIC))).to.deep.equal([named, 'session.imported', PUBLIC]);
-    expect(labels({ historySources: ['rec-1'] }, beside(PRIVATE))).to.deep.equal(['session.imported', PRIVATE]);
+    expect(labels({ historySources: ['rec-1'] }, beside(PRIVATE)), 'a known label says nothing of who read it').to.deep.equal([
+      { complete: false, sources: [{ kind: 'indexed', recordId: 'rec-1' }] }, 'session.imported', PRIVATE,
+    ]);
     const append = admittedJournalAppend(
       { orgId: 'org_1', sessionId: 'ses_1', runId: 'run_1', actorId: 'dana' },
       'session',

@@ -296,7 +296,8 @@ def _owner_view(state: Mapping[str, Any]) -> dict[str, Any]:
     as_agent = knowledge_user_id_of(state) != str(artifact_owner_id(state) or "")
     opened = [rid for rid in _ids_given(state, "recordIds") if rid not in may_lack]
     if as_agent:
-        # The files of this turn's question: any other run reads those as the person, and so names them itself.
+        # What came with this turn's question: any other run reads that as the person, and so names it itself.
+        opened += [rid for rid in state.get("asker_sources") or [] if isinstance(rid, str) and rid]
         opened += [str(a["recordId"]) for a in state.get("attachments") or [] if isinstance(a, dict) and a.get("recordId")]
     if callable(session):
         opened += sorted(session())
