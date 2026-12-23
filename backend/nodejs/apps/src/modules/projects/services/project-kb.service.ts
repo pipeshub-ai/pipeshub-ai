@@ -253,6 +253,7 @@ export class ProjectKnowledgeBaseService {
             appConfig,
             headers,
             project,
+            'all',
             callerUserId,
           ).catch(() => undefined);
         }
@@ -387,11 +388,17 @@ export class ProjectKnowledgeBaseService {
    * one stored last decides. Only a KB owner may do this; a caller who is not
    * the project owner keeps their own grant, which they need to finish. Somebody
    * whose access can't be taken away does not hold up the others.
+   *
+   * `gives` limits what is added, so that access somebody else is just taking
+   * away is not given again by a call that has nothing to do with it: the
+   * organization's only when its sharing is saved, and nothing at all in the
+   * background or after a removal.
    */
   static async syncMemberPermissions(
     appConfig: AppConfig,
     headers: Record<string, string>,
     project: ProjectDto,
+    gives: 'all' | 'members' | 'nothing' = 'all',
     callerUserId: string = project.userId,
   ): Promise<void> {
     let kbId: string | undefined;
@@ -456,10 +463,17 @@ export class ProjectKnowledgeBaseService {
           ([id, role]) => above(id, role) > 0 && id !== callerUserId,
         );
         const open = [...users].filter(
-          ([id, role]) => above(id, role) < 0 && !given.has(`${id}:${role}`),
+          ([id, role]) =>
+            gives !== 'nothing' &&
+            above(id, role) < 0 &&
+            !given.has(`${id}:${role}`),
         );
         const openTeams = [...teams].filter(
-          (id) => !has.teams.has(id) && !given.has(id),
+          (id) =>
+            gives !== 'nothing' &&
+            (gives === 'all' || id !== allOrgTeamId(stored.orgId)) &&
+            !has.teams.has(id) &&
+            !given.has(id),
         );
         if (
           [close.userIds, close.teamIds, lower, open, openTeams].every(
@@ -635,7 +649,7 @@ export class ProjectKnowledgeBaseService {
     memberType: 'user' | 'team',
   ): Promise<void> {
     if (callerUserId === project.userId) {
-      await this.syncMemberPermissions(appConfig, headers, project);
+      await this.syncMemberPermissions(appConfig, headers, project, 'nothing');
       return;
     }
     try {
@@ -666,7 +680,7 @@ export class ProjectKnowledgeBaseService {
   private static readonly reconciledOwners = new Set<string>();
 
   /**
-   * Checks the grants of all projects of the caller, archived ones too, once
+   * Takes away what the projects of the caller don't give, archived ones too, once
    * per server start. A grant left by an earlier release would otherwise stay
    * until the owner opens that project.
    */
@@ -694,7 +708,12 @@ export class ProjectKnowledgeBaseService {
         for (const project of page.rows) {
           if (!project.linkedKnowledgeBaseId) continue;
           checked =
-            (await this.syncMemberPermissions(appConfig, headers, project).then(
+            (await this.syncMemberPermissions(
+              appConfig,
+              headers,
+              project,
+              'nothing',
+            ).then(
               () => true,
               () => false,
             )) && checked;

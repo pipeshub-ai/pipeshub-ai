@@ -267,6 +267,8 @@ describe('project.controller', () => {
         )
 
         expect(syncStub.callCount).to.equal(calls)
+        // Opening a page is no save: it only takes access away.
+        if (calls) expect(syncStub.firstCall.args[3]).to.equal('nothing')
       })
     }
 

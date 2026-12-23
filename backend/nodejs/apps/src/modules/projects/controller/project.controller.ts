@@ -279,6 +279,7 @@ export const getProjectById =
           appConfig,
           req.headers as Record<string, string>,
           project,
+          'nothing',
         ).catch(() => undefined);
       }
       res.status(200).json({
@@ -804,6 +805,7 @@ export const upsertProjectMembers =
         appConfig,
         req.headers as Record<string, string>,
         project,
+        'members',
       );
 
       const added = members.filter(
@@ -882,7 +884,7 @@ export const removeProjectMember =
       const callerTeamIds = await resolveCallerTeamIds(req, appConfig);
       const headers = req.headers as Record<string, string>;
       // When the removal can't be saved after the files were closed, the access is not given back here: another removal
-      // may have finished meanwhile. The owner's next opening of the project does it, if they are still a member.
+      // may have finished meanwhile. Removing them again finishes it; saving their role again gives the access back.
       const { project, removed } = await ProjectService.removeMember(
         orgId,
         userId,

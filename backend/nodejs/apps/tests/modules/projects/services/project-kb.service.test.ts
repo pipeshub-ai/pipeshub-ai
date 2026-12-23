@@ -290,6 +290,21 @@ describe('ProjectKnowledgeBaseService', () => {
       expect(bodiesSentTo(exec, permissionsUrl('kb-1'), HttpMethod.POST)).to.have.length.greaterThan(0);
     });
 
+    it('gives the organization its missing access when the owner adds a file', async () => {
+      sinon.stub(Project, 'findOne').resolves(makeProject({ linkedKnowledgeBaseId: 'kb-1', visibility: 'org' }));
+      exec.withArgs(`${KB_URL}/kb-1`, HttpMethod.GET).resolves(respond(200, { id: 'kb-1', userRole: 'OWNER' }));
+      exec
+        .withArgs(permissionsUrl('kb-1'), HttpMethod.GET)
+        .resolves(respond(200, { permissions: [{ id: 'k', userId: OWNER_ID, role: 'OWNER' }] }));
+      exec.withArgs(permissionsUrl('kb-1'), HttpMethod.POST).resolves(respond(200));
+
+      await ProjectKnowledgeBaseService.ensureLinkedKb(appConfig, HEADERS, ORG_ID, PROJECT_ID, OWNER_ID);
+
+      expect(bodiesSentTo(exec, permissionsUrl('kb-1'), HttpMethod.POST)).to.deep.equal([
+        { userIds: [], teamIds: [`all_${ORG_ID}`], byProject: true },
+      ]);
+    });
+
     it('does not re-grant when the already-linked caller is only a WRITER', async () => {
       sinon.stub(Project, 'findOne').resolves(makeProject({ linkedKnowledgeBaseId: 'kb-1' }));
       exec.withArgs(`${KB_URL}/kb-1`, HttpMethod.GET).resolves(respond(200, { id: 'kb-1', userRole: 'WRITER' }));
@@ -471,8 +486,8 @@ describe('ProjectKnowledgeBaseService', () => {
 
     const project = (overrides: Record<string, any> = {}) =>
       makeProject({ linkedKnowledgeBaseId: KB, ...overrides });
-    const sync = (callerUserId?: string) =>
-      ProjectKnowledgeBaseService.syncMemberPermissions(appConfig, HEADERS, project(), callerUserId);
+    const sync = (callerUserId?: string, gives?: 'all' | 'members' | 'nothing') =>
+      ProjectKnowledgeBaseService.syncMemberPermissions(appConfig, HEADERS, project(), gives, callerUserId);
     const writes = () =>
       exec.getCalls().filter((c) => c.args[1] !== HttpMethod.GET).map((c) => [c.args[1], c.args[3]]);
     const state = () => ({ users: Object.fromEntries(users), teams: [...teams].sort() });
@@ -698,6 +713,71 @@ describe('ProjectKnowledgeBaseService', () => {
         });
       }
     }
+
+    // A save to private takes the access away, is stored, and brings the access up to date.
+    const makePrivate = async () => {
+      teams.delete(ALL);
+      stored = { ...stored, visibility: 'private' };
+      await sync();
+    };
+
+    for (const method of [HttpMethod.GET, HttpMethod.POST]) {
+      it(`an older save for the organization ends closed when the newer one to private finishes after its ${method}`, async () => {
+        stored = project({ visibility: 'org' });
+        after = { method, run: makePrivate };
+        await sync();
+        expect(after).to.equal(undefined);
+        expect(teams.has(ALL)).to.equal(false);
+      });
+    }
+
+    describe('beside a save to private, when nothing more can be taken away', () => {
+      beforeEach(() => {
+        stored = project({ visibility: 'org' });
+        exec.withArgs(permissionsUrl(KB), HttpMethod.DELETE).resolves(respond(503));
+      });
+
+      const background: Array<[string, () => Promise<unknown>]> = [
+        ['opening the project', () => sync(undefined, 'nothing')],
+        ['listing the projects', () => {
+          sinon.stub(getProjectRepository(), 'list').resolves({ rows: [stored], total: 1 });
+          return ProjectKnowledgeBaseService.reconcileOwnedOnce(appConfig, HEADERS, `org-${Math.random()}`, OWNER_ID);
+        }],
+        ['removing a member', () =>
+          ProjectKnowledgeBaseService.closeToRemovedMember(appConfig, HEADERS, stored, OWNER_ID, 'gone', 'user')],
+        ['saving a member', () => sync(undefined, 'members')],
+      ];
+      for (const [label, run] of background) {
+        it(`${label} leaves the files closed to the organization, before, during and after it`, async () => {
+          // Before it is stored: the access is gone and the project still says "organization".
+          await run();
+          expect(teams.has(ALL), 'before').to.equal(false);
+
+          after = { method: HttpMethod.GET, run: makePrivate };
+          (getProjectRepository().list as any).restore?.();
+          await run();
+          expect(after).to.equal(undefined);
+          expect(teams.has(ALL), 'during').to.equal(false);
+
+          (getProjectRepository().list as any).restore?.();
+          await run();
+          expect(teams.has(ALL), 'after').to.equal(false);
+          expect(writes()).to.deep.equal([]);
+        });
+      }
+    });
+
+    it('gives the members theirs when they are saved, and nothing without a save', async () => {
+      const [viewer, team] = [userMember('viewer'), teamMember('viewer')];
+      stored = project({ visibility: 'org', members: [viewer.member, team.member] });
+
+      await sync(undefined, 'nothing');
+      expect(state()).to.deep.equal({ users: { [OWNER_ID]: 'OWNER' }, teams: [] });
+      await sync(undefined, 'members');
+      expect(state()).to.deep.equal({ users: { [OWNER_ID]: 'OWNER', [viewer.id]: 'READER' }, teams: [team.id] });
+      await sync();
+      expect(state().teams).to.deep.equal([team.id, ALL].sort());
+    });
 
     it('does not leave access to a member removed while it runs', async () => {
       const gone = userMember('editor');
