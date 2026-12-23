@@ -31,7 +31,7 @@ from app.agents.actions.knowledge_graph.views import CITE_NOTE
 from app.agents.agent_loop.knowledge_graph_policy import knowledge_graph_policy_in
 from app.agents.agent_loop.protocol.run_usage import llm_usage_reporter
 from app.models.work_state import StateCategory
-from app.modules.agents.privacy.ledger import note_shown
+from app.modules.agents.privacy.ledger import note_shown, note_unnamed
 from app.modules.agents.qna.chat_state import remember_record_ids
 from app.modules.pipeline.first_use import classify_on_first_use_later
 from app.modules.record_index.lookup import describe_attributes
@@ -539,6 +539,7 @@ async def resolve_person_names(
         except Exception as exc:
             raise EntityAccessError("person lookup failed") from exc
         if len(shown) > 1:
+            note_unnamed(state)
             return people_op._ambiguous(asked, [group for group, _ in shown], again=_AGAIN), {}
         if not shown and any(id(c) in required for c in conds):
             return people_op._no_match(state, asked, context), {}

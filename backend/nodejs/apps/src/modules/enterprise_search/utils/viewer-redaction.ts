@@ -2697,14 +2697,21 @@ const RECORD_TOOLS: ReadonlySet<string> = new Set([
   'knowledgegraph__search',
   'knowledgegraph__fetch_record',
   'knowledgegraph__summarize',
+  'retrieval__search_internal_knowledge',
+  'retrieval_search_internal_knowledge',
+]);
+
+/**
+ * Those that also show folders, groups, apps and names found in records they don't list. `sourcesRead` names these only
+ * on an answer that stores `sourcesGiven` too: an older one can call its list complete without them.
+ */
+const LISTING_TOOLS: ReadonlySet<string> = new Set([
   'knowledgegraph__lookup_record',
   'knowledgegraph__navigate',
   'knowledgegraph__list_files',
   'knowledgegraph__search_entities',
   'knowledgegraph__search_timeline',
   'knowledgehub__list_files',
-  'retrieval__search_internal_knowledge',
-  'retrieval_search_internal_knowledge',
 ]);
 
 /**
@@ -2750,6 +2757,7 @@ export const namesAllItRead = (row: object): boolean => {
   const m = row as ViewerMessage & {
     sourcesRead?: unknown;
     label?: unknown;
+    sourcesGiven?: unknown;
     copied?: unknown;
     status?: unknown;
     activityWithheld?: unknown;
@@ -2772,12 +2780,17 @@ export const namesAllItRead = (row: object): boolean => {
   }
   if (m.copied === true || m.messageType === 'error' || m.status === 'stopped')
     return false;
+  const saysListed = saysRead && (m.sourcesGiven ?? null) !== null;
   return (m.parts ?? []).every((part) => {
     if (part === null) return true;
     if (WORDS.has(String(part.type))) return true;
     if (part.type !== 'tool_call') return false;
     const tool = toolNameOf(part);
-    return OPEN_TOOLS.has(tool) || (saysRead && RECORD_TOOLS.has(tool));
+    return (
+      OPEN_TOOLS.has(tool) ||
+      (saysRead && RECORD_TOOLS.has(tool)) ||
+      (saysListed && LISTING_TOOLS.has(tool))
+    );
   });
 };
 

@@ -46,6 +46,8 @@ describe('sourcesRead: what a durable run read', () => {
 
     it('an item naming no record, a child nobody could read or too many ids leave it incomplete', () => {
       expect(sourcesReadOfRun([recorded('r', { finalResults: [{ content: 'text' }] })], 'r')).to.deep.equal({ recordIds: [], complete: false });
+      // How a worker says a call showed something no id can name.
+      expect(sourcesReadOfRun([recorded('r', { knownRecordIds: ['', 'rec-a'] })], 'r')).to.deep.equal({ recordIds: ['rec-a'], complete: false });
       expect(sourcesReadOfRun([], 'r', [null])).to.deep.equal({ recordIds: [], complete: false });
       expect(sourcesReadOfRun([], 'r', [{ recordIds: ['c'], complete: true }, undefined])).to.deep.equal({ recordIds: ['c'], complete: true });
       const many = Array.from({ length: MAX_SOURCES_READ + 1 }, (_, i) => `r${String(i).padStart(5, '0')}`);

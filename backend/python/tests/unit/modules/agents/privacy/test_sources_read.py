@@ -117,7 +117,8 @@ def _node_list(name: str) -> set[str]:
 
 
 class TestWhichToolsNameAllTheyShow:
-    """Node keeps the names of the tools whose results come only from what `sourcesRead` names (`RECORD_TOOLS`)."""
+    """Node keeps the names of the tools whose results come only from what `sourcesRead` names (`RECORD_TOOLS`,
+    `LISTING_TOOLS`)."""
 
     def test_every_knowledge_tool_is_on_one_side(self) -> None:
         app = _BACKEND / "python/app"
@@ -127,18 +128,18 @@ class TestWhichToolsNameAllTheyShow:
             for toolset, tool in _KNOWLEDGE_TOOL.findall(path.read_text(encoding="utf-8"))
         }
         assert "knowledgegraph__search" in registered
-        named = _node_list("RECORD_TOOLS")
+        named = _node_list("RECORD_TOOLS") | _node_list("LISTING_TOOLS")
         unchecked = {t for t in registered if t.startswith("codegraph__")}
         assert not named & (_SHOWS_MORE_THAN_IT_NAMES | unchecked)
         missing = registered - named - _SHOWS_MORE_THAN_IT_NAMES - unchecked
         assert not missing, (
-            f"{sorted(missing)}: if `sourcesRead` names all they show, add them to RECORD_TOOLS in {_NODE_LISTS.name}; "
+            f"{sorted(missing)}: if `sourcesRead` names all they show, add them to LISTING_TOOLS in {_NODE_LISTS.name}; "
             "else to _SHOWS_MORE_THAN_IT_NAMES here"
         )
 
     def test_node_opens_no_tool_a_run_s_label_leaves_unknown(self) -> None:
         records, no_content, public = known_tools()
-        assert _node_list("RECORD_TOOLS") <= records
+        assert _node_list("RECORD_TOOLS") | _node_list("LISTING_TOOLS") <= records
         # The names steps had before, and the run's own answer.
         own_words = {"ask_user_question", "final_answer", "web_search", "fetch_url"}
         assert _node_list("OPEN_TOOLS") - own_words <= no_content | public

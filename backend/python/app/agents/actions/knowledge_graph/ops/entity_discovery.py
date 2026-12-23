@@ -526,7 +526,7 @@ async def execute_search_entities(
     payload: dict[str, Any] = {"status": "success"}
     if hits:
         payload["results"] = _show(state, context, hits, with_kind=entity_search_offered,
-                                   details=await _kind_details(graph_provider, context, hits, nameable),
+                                   details=await _kind_details(state, graph_provider, context, hits, nameable),
                                    count_unnamed=nameable is not None)
     else:
         payload["results"] = []
@@ -554,8 +554,6 @@ async def execute_search_entities(
         payload["kindNotes"] = kind_notes
     _mark_incomplete(payload, hits, others_incomplete=others.incomplete)
     _mark_more(payload, [*cut, *others.cut])
-    # Their number is told by type.
-    _name_sources(state, [*cut, *others.cut])
     if note := dates_note(context):
         payload["datesNote"] = note
     return True, json.dumps(payload)
@@ -656,7 +654,7 @@ _LEAD_EDGE = EntityRelations.LEAD_BY.value
 
 
 async def _kind_details(
-    graph_provider: "IGraphDBProvider", context: EntityAccessContext, hits: list[EntityHit],
+    state: "ChatState", graph_provider: "IGraphDBProvider", context: EntityAccessContext, hits: list[EntityHit],
     nameable: frozenset[str] | None = None,
 ) -> dict[str, dict[str, Any]]:
     """What tells kind hits of one name apart, by entity id: state category, status,
@@ -687,6 +685,7 @@ async def _kind_details(
         for g in groups or [] if (name := g.get("groupName") or g.get("name"))
     }
     details: dict[str, dict[str, Any]] = {}
+    containers: set[str] = set()
     for row in rows or []:
         typed = row.get("ticket") or row.get("project") or row.get("pullRequest") or {}
         project = row.get("project") or {}
@@ -702,7 +701,11 @@ async def _kind_details(
             "container": container_names.get(str(row.get("recordGroupId") or ""))
             if _may_name_container(row, nameable) else None,
         }
+        if detail["container"]:
+            containers.add(str(row["recordGroupId"]))
         details[str(row.get("_key"))] = {k: v for k, v in detail.items() if v}
+    # Who can open the record may not open its container: its name has a source of its own.
+    remember_named(state, containers)
     return details
 
 

@@ -453,6 +453,7 @@ describe('an answer is judged by the sources of the answers it was given', () =>
     const label = (complete: boolean, ...sources: object[]) => ({ complete, sources })
     expect(named({})).to.equal(true)
     expect(named({ sourcesRead: FROM_1, parts: [{ type: 'text', content: 'x' }, step('knowledgegraph__search'), step('web_search')] })).to.equal(true)
+    expect(named({ sourcesRead: FROM_1, sourcesGiven: NONE, parts: [step('knowledgegraph__navigate'), step('fetch_tools')] })).to.equal(true)
     expect(named({ sourcesRead: NONE, parts: [step('jira__search')], label: label(true) })).to.equal(true)
     for (const [why, over] of Object.entries({
       'a connector action': { sourcesRead: NONE, parts: [step('jira__search')] },
@@ -462,6 +463,8 @@ describe('an answer is judged by the sources of the answers it was given', () =>
       'an incomplete label': { sourcesRead: FROM_1, label: label(false) },
       'an incomplete list': { sourcesRead: { recordIds: ['rec-1'], complete: false } },
       'a live item': { sourcesRead: { recordIds: ['live:1'], complete: true } },
+      'a listing from before its folders were named': { sourcesRead: FROM_1, parts: [step('knowledgegraph__navigate')] },
+      'the same from a table': { sourcesRead: FROM_1, sourcesGiven: null, parts: [step('knowledgegraph__search_entities')] },
       'a search that recorded nothing': { parts: [step('knowledgegraph__search')] },
       'a citation with no list': { citations: [cite('rec-1')] },
       'a copy with no label': { copied: true, sourcesRead: NONE },
