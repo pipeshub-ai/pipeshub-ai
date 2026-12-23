@@ -131,6 +131,8 @@ class ToolExecution:
     # from a public address (WP-83). Read only by a tool declared with a ``HostClaim`` rule; public readers are also
     # journaled as ``labels.confidentiality`` with public readers and no sources. Only host code sets it.
     provenance: ResultProvenance | None = None
+    # The hosts a page fetch read from, as the fetch itself says (``ToolOutput.read_hosts``). Not journaled.
+    read_hosts: tuple[str, ...] = ()
 
     @property
     def public(self) -> bool:

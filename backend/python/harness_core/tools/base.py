@@ -206,6 +206,9 @@ class ToolOutput:
     retry_after_s: float | None = None
     cause: BaseException | None = None
     """The exception behind a failed output; the executor logs it once. Never shown to the model."""
+    read_hosts: tuple[str, ...] = ()
+    """The hosts a page fetch read from: the one it was asked for and the one that answered (after redirects). Set by
+    the fetch itself, never read out of the text; the run's review of the page decides by them. Never shown or stored."""
     end_fields: Mapping[str, object] = field(default_factory=dict)
     """For the executor's ``tool_call.end`` line: ``reason``, ``error_class``, ``status``,
     ``mcp_reason`` (other keys are dropped). Enums and ids only, never arguments or content."""

@@ -26,6 +26,7 @@ import dataclasses
 import logging
 from collections.abc import Awaitable, Callable
 from typing import TYPE_CHECKING, Any
+from urllib.parse import urlsplit
 
 from app.agent_loop_lib.core.messages import ImagePart, TextPart
 from app.agent_loop_lib.core.types import Source
@@ -46,6 +47,7 @@ from app.utils.tool_handlers import ToolHandlerRegistry
 from app.web.addresses import web_addresses
 from app.web.budget import WEB_BUDGET_KEY, WebBudget
 from app.web.search import FREE_PROVIDERS
+from app.web.tools.fetch_url import resolve_tiny_ref_url
 from app.web.tools.views import web_view
 
 if TYPE_CHECKING:
@@ -54,6 +56,7 @@ if TYPE_CHECKING:
     from app.agent_loop_lib.core.messages import Part
     from app.agent_loop_lib.core.types import ToolResult
     from app.agents.agent_loop.context import AgentContext
+    from app.utils.chat_helpers import CitationRefMapper
 
 logger = logging.getLogger(__name__)
 
@@ -204,6 +207,10 @@ class WebToolAdapter(PipesHubStructuredToolAdapter):
             return output
 
         tool_state = self._context.tool_state
+        if self._tool_name == FETCH_URL:
+            output = dataclasses.replace(
+                output, read_hosts=_read_hosts(kwargs.get("url"), payload, tool_state.get("citation_ref_mapper"))
+            )
         web_addresses(tool_state).note_result(payload)
         handler = ToolHandlerRegistry.get_handler(payload)
         handler_context = {
@@ -242,7 +249,7 @@ class WebToolAdapter(PipesHubStructuredToolAdapter):
         if view is not None:
             # `result_view` finds the card by the returned string, or a list's first text part.
             self._views[data if isinstance(data, str) else text] = view
-        return ToolOutput(success=True, data=data, sources=sources)
+        return dataclasses.replace(output, data=data, sources=sources)
 
     async def _page_images(self, payload: dict[str, Any]) -> list["Part"]:
         """The page's first images as parts after the image admission check, for a model that
@@ -263,6 +270,23 @@ class WebToolAdapter(PipesHubStructuredToolAdapter):
             return []
         # Already decoded in full as they were read (`fetch_image_data_uri`).
         return await admitted_image_parts(uris, self._context, source="on the page", verified=True) if uris else []
+
+
+def _read_hosts(asked: object, payload: dict[str, Any], ref_mapper: "CitationRefMapper | None") -> tuple[str, ...]:
+    """The hosts a page was read from: the address the call asked for (a citation ref stands for its link) and the
+    page's own after any redirect. Empty when either cannot be read, so nothing is concluded from half of it."""
+    hosts: list[str] = []
+    for url in (resolve_tiny_ref_url(asked, ref_mapper) if isinstance(asked, str) else None, payload.get("url")):
+        try:
+            host = urlsplit(url).hostname if isinstance(url, str) else None
+            # An internationalised name in the form an address is declared in.
+            host = host.encode("idna").decode("ascii") if host else None
+        except ValueError:
+            host = None
+        if host is None:
+            return ()
+        hosts.append(host)
+    return tuple(dict.fromkeys(hosts))
 
 
 def _footer(payload: dict[str, Any], tool_state: dict[str, Any]) -> list[str]:
