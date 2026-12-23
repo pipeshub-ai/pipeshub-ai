@@ -45,7 +45,9 @@ _GITLAB_OP_DEFAULT_TIMEOUT_SECONDS = 300.0
 
 # Turning a connector on starts it and then tests the connection, and the API gives up on both together after 60 s.
 # python-gitlab's own ten retries wait 102 s for each, so an address nobody answers at was reported as a timeout. The
-# start keeps more attempts than the test: it also runs when the service restarts, with nobody waiting.
+# start keeps more attempts than the test: it also runs when the service restarts, with nobody waiting. Neither waits a
+# rate limit out: the test says so, and every run reads the account again. A token refresh on the way is not cut short:
+# GitLab takes a refresh token once, so its answer has to be saved.
 INIT_USER_RETRIES = 7  # 12.7 s of waits
 INIT_USER_TIMEOUT_S = 25.0
 CONNECTION_TEST_RETRIES = 5  # 3.1 s of waits

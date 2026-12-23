@@ -121,7 +121,8 @@ def fetch_config(
         safe_directory(git_dir),
     ]
     if ca_file:
-        pairs.append(("http.sslCAInfo", ca_file))
+        # OpenSSL takes a folder of hashed certificates too; git has a setting of its own for one.
+        pairs.append(("http.sslCAPath" if os.path.isdir(ca_file) else "http.sslCAInfo", ca_file))
     pairs.extend(("http.curloptResolve", entry) for entry in resolve)
     require_housekeeping_off(pairs)
     return [*config_args(pairs), "-c", f"remote.origin.url={url}"]

@@ -119,6 +119,9 @@ def test_a_fetch_trusts_the_certificate_file_the_server_is_set_up_with(tmp_path,
     monkeypatch.setenv("REQUESTS_CA_BUNDLE", "/etc/pki/company.pem")
     assert "http.sslCAInfo=/etc/pki/company.pem" in fetch_config(tmp_path, url, threads=1)
     assert "http.sslCAInfo=/given.pem" in fetch_config(tmp_path, url, threads=1, ca_file="/given.pem")
+    monkeypatch.setenv("SSL_CERT_FILE", str(tmp_path))
+    assert f"http.sslCAPath={tmp_path}" in fetch_config(tmp_path, url, threads=1)
+    assert not any("sslCAInfo" in a for a in fetch_config(tmp_path, url, threads=1)), "git reads a folder given there as a file"
 
 
 def test_the_fetch_config_and_env_keep_the_token_off_argv_and_the_url_on_argv_only(tmp_path) -> None:

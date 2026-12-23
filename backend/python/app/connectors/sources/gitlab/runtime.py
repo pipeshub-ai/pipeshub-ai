@@ -133,10 +133,10 @@ def _with_signal(response: GitLabResponse, signal: RateLimitSignal | None) -> Gi
 class _RateLimitWaits:
     """The rate-limit waits of one logical call: at most ``cap`` seconds in all."""
 
-    def __init__(self, runtime: "RuntimeHelper", label: str) -> None:
+    def __init__(self, runtime: "RuntimeHelper", label: str, cap: float | None = None) -> None:
         self.rt = runtime
         self.label = label
-        self.cap = (
+        self.cap = cap if cap is not None else (
             _GITLAB_SYNC_RATE_LIMIT_MAX_WAIT_SECONDS if get_run_sync_id() is not None
             else _GITLAB_RATE_LIMIT_MAX_WAIT_SECONDS
         )
@@ -583,6 +583,7 @@ class RuntimeHelper:
         timeout: float | None = None,
         op_label: str | None = None,
         flag_rate_limit: bool = True,
+        max_rate_limit_wait: float | None = None,
     ) -> GitLabResponse:
         """Run a GitLab data-source op; on a 401-style failure, refresh the OAuth
         token once and retry; on a rate limit, wait as long as GitLab asks and send it again.
@@ -590,7 +591,7 @@ class RuntimeHelper:
         ``timeout`` applies independently to each attempt — a stuck first call
         that triggers a refresh-and-retry still gets the full budget on retry. A
         rate-limit wait is not an attempt: it runs here, on the event loop, and
-        counts against ``_RateLimitWaits.cap`` (longer inside a sync run) instead.
+        counts against ``_RateLimitWaits.cap`` (longer inside a sync run, ``max_rate_limit_wait`` when given) instead.
         A 429 that outlasts that cap marks the run rate-limited, so it sends no notice for what the limit cut off.
         ``flag_rate_limit=False`` leaves that mark alone: the deleted-item check handles a 429 itself
         and must not silence the run's notices.
@@ -599,7 +600,7 @@ class RuntimeHelper:
         """
         if _CALL_POLICY.get() is not None:
             return await self._call_with_auth_retry(op, timeout=timeout, op_label=op_label, flag_rate_limit=False)
-        waits = _RateLimitWaits(self, op_label or getattr(op, "__name__", "<gitlab op>"))
+        waits = _RateLimitWaits(self, op_label or getattr(op, "__name__", "<gitlab op>"), max_rate_limit_wait)
         while True:
             await waits.hold()
             response = await self._call_with_auth_retry(
@@ -655,6 +656,7 @@ class RuntimeHelper:
         *args: Any,
         _gitlab_timeout: float | None = None,
         _flag_rate_limit: bool = True,
+        _max_rate_limit_wait: float | None = None,
         **kwargs: Any,
     ) -> GitLabResponse:
         """Run a synchronous ``GitLabDataSource`` method with OAuth retry on 401.
@@ -672,6 +674,7 @@ class RuntimeHelper:
             timeout=_gitlab_timeout,
             op_label=getattr(method, "__name__", None),
             flag_rate_limit=_flag_rate_limit,
+            max_rate_limit_wait=_max_rate_limit_wait,
         )
 
     async def ds_call_async(
