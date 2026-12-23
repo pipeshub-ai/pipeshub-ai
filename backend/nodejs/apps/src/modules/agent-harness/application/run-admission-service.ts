@@ -217,7 +217,11 @@ export type QuestionAnswered = (orgId: string, askingRunId: string) => void;
 /** What the check of a turn's earlier turns puts on its command. */
 type CheckedHistory = Pick<
   AdmitRunCommand,
-  'pinnedHistory' | 'historyWithheld' | 'withheldKey' | 'sourcesGiven'
+  | 'pinnedHistory'
+  | 'historyWithheld'
+  | 'withheldKey'
+  | 'sourcesGiven'
+  | 'sourcesGivenThrough'
 >;
 
 /** What admission is built from; everything but the store and the rollout is optional. */
@@ -653,9 +657,12 @@ export class RunAdmissionService {
     }
     // Not a chat of the org: the store refuses the turn.
     if (history === null) return {};
-    const { withheld, given } = history;
+    const { withheld, given, through } = history;
     return {
-      ...(!isCommand && { sourcesGiven: given }),
+      ...(!isCommand && {
+        sourcesGiven: given,
+        ...(through !== undefined && { sourcesGivenThrough: through }),
+      }),
       ...(withheld !== undefined && turn.pinnedHistory === undefined
         ? {
             pinnedHistory: withheld.turns,

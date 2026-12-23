@@ -388,7 +388,7 @@ describe("the harness's checks of a person's own answers", () => {
         ask(1, 'budget?'),
         answer(2, FACT, { citations: [cite('rec-1')], sourcesRead: FROM_1, sourcesGiven: NONE, label: label(['rec-1']) }),
       ]
-      expect(await check()).to.deep.equal({ given: { recordIds: ['rec-1'], complete: true } })
+      expect(await check()).to.deep.equal({ given: { recordIds: ['rec-1'], complete: true }, through: rows.at(-1)!.seq })
       rows = [ask(1, 'again'), answer(2, `Again: ${FACT}`, { sourcesRead: NONE, sourcesGiven: FROM_1, label: label([]) })]
       expect((await check())?.given.recordIds).to.deep.equal(['rec-1'])
     })
@@ -397,7 +397,7 @@ describe("the harness's checks of a person's own answers", () => {
       readable = ['rec-1', 'kb-1']
       const picked = { appliedFilters: { kb: [{ id: 'kb-1', name: 'Plans', nodeType: 'kb', mentioned: false }] } }
       rows = [ask(1, 'budget?', picked), answer(2, FACT, { sourcesRead: FROM_1, sourcesGiven: NONE, label: label(['rec-1']) })]
-      expect(await check()).to.deep.equal({ given: { ...FROM_1, picked: ['kb-1'] } })
+      expect(await check()).to.deep.equal({ given: { ...FROM_1, picked: ['kb-1'] }, through: rows.at(-1)!.seq })
       readable = ['kb-1']
       expect(contents(await history())).to.deep.equal(['budget?', ''])
     })
@@ -496,7 +496,7 @@ describe("the harness's checks of a person's own answers", () => {
         ask(3, 'budget?'),
         answer(4, FACT, { citations: [cite('rec-1')], sourcesRead: FROM_1, sourcesGiven: NONE }),
       ]
-      expect(await check({ leaving: rows[3]!._id })).to.deep.equal({ given: { recordIds: ['rec-2'], read: ['rec-1'], complete: true } })
+      expect(await check({ leaving: rows[3]!._id })).to.deep.equal({ given: { recordIds: ['rec-2'], read: ['rec-1'], complete: true }, through: rows.at(-1)!.seq })
       rows[3] = row(4, 'error', 'It stopped.', { runId: 'run-4', sourcesGiven: NONE })
       expect((await check({ leaving: rows[3]!._id }))?.withheld).to.equal(undefined)
     })

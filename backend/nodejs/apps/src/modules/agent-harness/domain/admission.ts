@@ -12,7 +12,7 @@ import type { PinnedModelAccess } from './model-access';
 import { canonicalSha256 } from '../contracts/canonical-json';
 import { HarnessRun, RunInputSnapshot, RunProfile } from './execution';
 import { HarnessMajor } from './rollout';
-import type { SourcesGiven } from './sources-given';
+import { withLaterAnswer, type SourcesGiven } from './sources-given';
 import { joinLabels, type TurnLabel } from './turn-labels';
 import { AgentRunDefinition, bindsDescriptors } from './agent-definition';
 import type { PinnedEngineProfile } from './engine-profiles';
@@ -142,6 +142,8 @@ export interface AdmitRunCommand {
   withheldKey?: string;
   /** What the earlier answers the run's model is given used (`SenderHistory.given`), kept on the answer it writes. */
   sourcesGiven?: SourcesGiven;
+  /** With `sourcesGiven`: the last message it was made from (`SenderHistory.through`). */
+  sourcesGivenThrough?: number;
   /**
    * With `pinnedHistory`: the fields the host stores on the turn's question and answer rows, and what its own answer
    * fields are made from. The question's are written with it; the rest are kept with the run (`HarnessRun.turnRows`).
@@ -612,11 +614,34 @@ export const pinnedTurnConflicts = (
     (active.actorId === command.actorId &&
       !(pinsHistory(active) && active.historyWithheld === true)));
 
+/**
+ * What the run of `command` was given, by the history its store read for it: an answer can be written between the check
+ * of the chat's history and the admission that reads it (the run before it ends). Exactly the pinned turns are given to
+ * a run that has some, whatever the store read.
+ */
+export const sourcesGivenAsRead = (
+  command: Pick<
+    AdmitRunCommand,
+    'sourcesGiven' | 'sourcesGivenThrough' | 'pinnedHistory'
+  >,
+  read: ReadonlyArray<{ seq: number }>,
+): SourcesGiven | undefined => {
+  const { sourcesGiven, sourcesGivenThrough: through, pinnedHistory } = command;
+  if (sourcesGiven === undefined || through === undefined) return sourcesGiven;
+  return pinnedHistory === undefined && read.some(({ seq }) => seq > through)
+    ? withLaterAnswer(sourcesGiven)
+    : sourcesGiven;
+};
+
 /** A command to queue as a next turn, without what the harness found of its history: it is checked again at its start. */
 export const withoutWithheldHistory = (
   command: AdmitRunCommand,
 ): AdmitRunCommand => {
-  const { sourcesGiven: _given, ...own } = command;
+  const {
+    sourcesGiven: _given,
+    sourcesGivenThrough: _through,
+    ...own
+  } = command;
   if (own.historyWithheld !== true) return own;
   const {
     pinnedHistory: _history,

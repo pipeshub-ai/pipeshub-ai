@@ -40,6 +40,7 @@ import { AuditedJournalStore } from '../../../src/modules/agent-harness/applicat
 import { JournalService } from '../../../src/modules/agent-harness/application/journal-service';
 import { ChildRunService } from '../../../src/modules/agent-harness/application/child-run-service';
 import { AdmissionQuotas } from '../../../src/modules/agent-harness/domain/admission-quotas';
+import type { SenderHistoryCheck } from '../../../src/modules/agent-harness/application/sender-history';
 import { HarnessConflictError } from '../../../src/modules/agent-harness/domain/errors';
 import {
   HarnessRun,
@@ -1018,6 +1019,7 @@ for (const bin of pgBins()) {
           query: string,
           pinnedHistory?: Array<Record<string, unknown>>,
           turnRows?: TurnRowFields,
+          senderHistory?: SenderHistoryCheck,
         ) => {
           const outcome = await new RunAdmissionService({
             store: backend.admissionStore,
@@ -1025,6 +1027,7 @@ for (const bin of pgBins()) {
             clock,
             agentAccess: grantingAccess((agentKey) => agentDefinition({ agentKey })),
             modelAccess: testModelAccess(),
+            senderHistory: () => senderHistory,
           }).submit({
             orgId,
             actorId: owner,
@@ -1073,6 +1076,19 @@ for (const bin of pgBins()) {
           await answer(first.run, 'One.');
           return first.sessionId;
         };
+
+        it('an answer written after the check of the history is not taken for one whose sources are named', async () => {
+          const given = { recordIds: ['rec-1'], complete: true };
+          for (const [through, expected] of [
+            [2, given],
+            [0, { recordIds: ['rec-1'], readCut: true, tooMany: true, complete: false }],
+          ] as const) {
+            const { sessionId, run: first } = await send(undefined, `first ${String(through)}`);
+            await answer(first, 'One.');
+            const { run } = await send(sessionId, `next ${String(through)}`, undefined, undefined, async () => ({ given, through }));
+            expect((await backend.executionStore.get(orgId, run.runId))?.sourcesGiven).to.deep.equal(expected);
+          }
+        });
 
         it("a new conversation's first pinned turn carries exactly the pinned turns, and its question names its run without host fields", async () => {
           const first = await send(undefined, 'and the budget?', PINNED, { answer: rows.answer });

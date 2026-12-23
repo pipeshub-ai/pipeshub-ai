@@ -21,6 +21,7 @@ import {
   notLastAnswer,
   assertPinCurrent,
   rootRunDocument,
+  sourcesGivenAsRead,
   rootRunRequirements,
   withAnswersOnlyHistory,
   withPinnedHistory,
@@ -364,6 +365,7 @@ export class PgRunAdmissionStore
       throw notLastAnswer();
     }
     let previousConversations: Array<Record<string, unknown>> = [];
+    let sourcesGiven = command.sourcesGiven;
     let imported: ImportPlan | null = null;
     let binding: SessionBinding | null = null;
     // The session's counter and ledger as this unit leaves them: the turn's write needs no read of it.
@@ -495,6 +497,7 @@ export class PgRunAdmissionStore
       // the authoritative transcript and never trusts a browser-supplied history array.
       const ref = { orgId: command.orgId, sessionId };
       const history = await this.history.read(ref, tx, accounted);
+      sourcesGiven = sourcesGivenAsRead(command, history.messages);
       previousConversations = withoutSandboxCommands(
         history.messages.flatMap((m) => m.turns),
       );
@@ -583,6 +586,7 @@ export class PgRunAdmissionStore
         now,
       }),
       activeSessionKey: activeSessionKey(command.orgId, sessionId),
+      ...(sourcesGiven !== undefined ? { sourcesGiven } : {}),
       ...(audience !== null ? { sessionRole: audience.sessionRole } : {}),
       // Given what earlier turns' tools returned (a chat nobody else reads, or turns its host pinned so): its answer is marked so.
       // A turn whose host pinned it stores the host's fields on its answer too.

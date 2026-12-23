@@ -93,8 +93,9 @@ export const senderHistoryCheck =
       isOwn(row) ||
       (actorId === ownerId &&
         (row.senderId == null || session.session.compareOf != null));
+    const through = Math.max(0, ...stored.map((row) => row.seq));
     if (!stored.some(isAnswer))
-      return { given: { recordIds: [], complete: true } };
+      return { given: { recordIds: [], complete: true }, through };
 
     const viewer = viewerOf(actorId, orgId);
     const known = newReadable();
@@ -159,6 +160,7 @@ export const senderHistoryCheck =
           rows.length === stored.length
             ? given
             : withSourcesLeft(given, await givenBy(stored.slice(rows.length))),
+        through,
       };
     }
 
@@ -187,6 +189,7 @@ export const senderHistoryCheck =
           .slice(0, 32),
       },
       given: await givenBy(rows.filter(isGiven)),
+      through,
     };
   };
 

@@ -26,6 +26,8 @@ export interface SenderHistory {
   };
   /** What the answers it is given used (`SourcesGiven`), which its own answer is then judged by too. */
   given: SourcesGiven;
+  /** The `seq` of the last message the check read, 0 for none: `given` says nothing of one written after it. */
+  through?: number;
 }
 
 /**
