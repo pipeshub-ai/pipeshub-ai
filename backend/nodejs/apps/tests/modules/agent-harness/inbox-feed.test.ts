@@ -270,4 +270,20 @@ describe('G2 the Inbox feed (ADR-INBOX-01)', () => {
     expect(warned[0]![1]).to.deep.equal({ notice_id: bad._id, error_type: 'TypeError' });
     expect(JSON.stringify(warned)).to.not.include('Private words');
   });
+
+  it('IBX-F-limit: a change by a token with a knowledge limit pushes the person all their counts, and answers its own', async () => {
+    const { repo, feed, pushed } = world();
+    const about = (connectorId: string, status: 'unread' | 'archived') =>
+      repo.seed(ANA, { createdAt: new Date(NOW), type: 'CONNECTOR_SYNC_ERROR', status, payload: { connectorId } });
+    const inside = about('in', 'unread');
+    about('out', 'unread');
+    about('out', 'unread');
+    const old = about('in', 'archived');
+    const limited: InboxViewer = { ...ANA, onlySources: ['in'] };
+
+    expect((await feed.apply(limited, 'read', { ids: [inside._id] })).counts.unread).to.equal(0);
+    expect((await feed.removeArchived(limited, { ids: [old._id] })).counts.unread).to.equal(0);
+    await feed.updatePreferences(limited, { pause: { choice: 'off' } });
+    expect(pushed.map(([who, counts]) => [who, counts.unread])).to.deep.equal([['ana', 2], ['ana', 2], ['ana', 2]]);
+  });
 });

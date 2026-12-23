@@ -98684,7 +98684,9 @@ paths:
         newest first: finished and unfinished runs they did not watch end, workflow runs, shares, mentions,
         connector news. Asks are on the first page only; `cursor` continues the notices. A source that could not
         answer is named in `partial` and nothing of it is guessed. The person is the token's; nothing in the
-        request can name another.
+        request can name another. A token with a knowledge limit gets, of the notices about a connector or
+        collection and those of indexing, only the ones about a connector or collection that its limit names as a
+        whole; the counts leave the rest out, and the routes that change or delete notices leave them alone.
       security:
         - bearerAuth: []
         - oauth2: [conversation:read]

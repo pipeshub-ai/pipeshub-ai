@@ -71,6 +71,12 @@ export class FakeNotifications implements NotificationRepository {
   private mine(scope: NotificationScope): NotificationRow[] {
     return this.rows
       .filter((r) => r.orgId === scope.orgId && r.assignedTo === scope.userId && !r.isDeleted)
+      .filter(
+        (r) =>
+          scope.onlySources === undefined ||
+          scope.onlySources.includes(String(r.payload?.['connectorId'])) ||
+          !(/^(CONNECTOR_|collection\.)/.test(r.type) || ['Connector Service', 'Indexing Service'].includes(String(r.originService))),
+      )
       .sort((a, b) => b.createdAt.getTime() - a.createdAt.getTime() || (a._id < b._id ? 1 : -1));
   }
 

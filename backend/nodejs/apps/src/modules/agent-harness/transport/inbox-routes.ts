@@ -19,6 +19,7 @@ import {
   InboxFeedService,
   InboxScheduleNotFoundError,
 } from '../application/inbox-feed';
+import { connectionLimitOf } from '../../enterprise_search/utils/viewer-redaction';
 import type { OrgAdminCheck } from '../binders/inbox';
 import {
   AGENT_HARNESS_INBOX,
@@ -168,10 +169,12 @@ export async function inboxViewer(
     requestVia(req) !== 'service' &&
     admins !== null &&
     (await admins(orgId, userId));
+  const limit = connectionLimitOf(user);
   return {
     orgId,
     userId,
     isAdmin,
+    ...(limit !== null ? { onlySources: limit.apps } : {}),
     ...(typeof req.headers.authorization === 'string'
       ? { authorization: req.headers.authorization }
       : {}),
