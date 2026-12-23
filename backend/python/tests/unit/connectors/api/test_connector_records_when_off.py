@@ -477,7 +477,7 @@ def _refresh_service(graph: object) -> MagicMock:
     service._notify_switched_off = AsyncMock(return_value=False)
     service._is_connector_authenticated = AsyncMock(return_value=True)  # it holds a refresh token
     service._refresh_tasks, service._scheduled_at, service._switch_off_tasks = {}, {}, set()
-    service._marks_to_take_back = {}
+    service._marks_to_take_back, service._told_switched_off = {}, {}
     return service
 
 
@@ -1029,3 +1029,69 @@ async def test_a_queued_take_back_leaves_a_mark_a_switch_off_in_another_process_
     assert graph.doc[CREDENTIALS_REVOKED_AT] == marked_at
     notify.assert_not_awaited()
     assert first._marks_to_take_back == {}
+
+
+@pytest.mark.asyncio
+async def test_a_switch_off_refused_in_its_statement_sends_no_app_disabled_and_tells_no_one() -> None:
+    """The mark is removed between the strike's mark and its switch-off (another process's take-back, or a sign-in). The
+    switch-off's statement is refused; nothing was published before it, so the connector's sync is not stopped, it is not left
+    off without a mark, and its owner is not told it was switched off."""
+    from app.connectors.core.base.token_service.token_refresh_service import (
+        RejectedCredential,
+    )
+
+    graph = _StoredApp()
+    service = _with_stored_credentials(_refresh_service(graph), refresh_token="new")
+    service._send_app_disabled_event = AsyncMock(return_value=True)
+    service._notify_switched_off = AsyncMock(return_value=True)
+    write = graph.update_node_fields_if
+
+    async def mark_removed_first(key: str, collection: str, updates: dict, conditions: list, *a: object, **k: object) -> bool:
+        if updates.get("isAuthenticated") is False:
+            graph.doc[CREDENTIALS_REVOKED_AT] = None
+        return await write(key, collection, updates, conditions, *a, **k)
+
+    graph.update_node_fields_if = mark_removed_first
+    with patch(f"{_REFRESH}.notify_connector_permissions_changed", new_callable=AsyncMock):
+        told = await service._switch_off("c1", reason="invalid_grant", rejected=RejectedCredential(refresh_token="new"))
+    assert told is False
+    assert (graph.doc["isAuthenticated"], graph.doc["isActive"], graph.doc.get(CREDENTIALS_REVOKED_AT)) == (True, True, None)
+    service._send_app_disabled_event.assert_not_awaited()
+    service._notify_switched_off.assert_not_awaited()
+
+
+@pytest.mark.asyncio
+async def test_a_switch_off_publishes_app_disabled_only_after_its_statement_landed() -> None:
+    from app.connectors.core.base.token_service.token_refresh_service import (
+        RejectedCredential,
+    )
+
+    graph = _StoredApp()
+    service = _with_stored_credentials(_refresh_service(graph), refresh_token="old")
+    seen: list[object] = []
+    service._send_app_disabled_event = AsyncMock(side_effect=lambda _c: seen.append(graph.doc["isAuthenticated"]) or True)
+    service._notify_switched_off = AsyncMock(return_value=True)
+    with patch(f"{_REFRESH}.notify_connector_permissions_changed", new_callable=AsyncMock):
+        assert await service._switch_off("c1", reason="invalid_grant", rejected=RejectedCredential(refresh_token="old")) is True
+    assert seen == [False]                      # the event went out once the connector was switched off under the mark
+    assert graph.doc["isActive"] is True        # the event's consumer owns isActive; nothing wrote it here
+
+
+@pytest.mark.asyncio
+async def test_a_switch_off_under_a_queued_mark_empties_this_process_queue_at_once() -> None:
+    """The strike that switches off under a mark this process still means to take back drops that take-back at once, so this
+    process writes no retry for it (the store would refuse it too, once the connector is off)."""
+    from app.connectors.core.base.token_service.token_refresh_service import (
+        RejectedCredential,
+    )
+
+    graph = _StoredApp()
+    _take_back_fails(graph)
+    service = _with_stored_credentials(_refresh_service(graph), refresh_token="new")
+    with patch(f"{_REFRESH}.notify_connector_permissions_changed", new_callable=AsyncMock), patch(f"{_REFRESH}.log_refresh_failure"):
+        await service._switch_off("c1", reason="invalid_grant", rejected=RejectedCredential(refresh_token="old"))
+        assert service._marks_to_take_back
+        graph.down = False
+        await service._switch_off("c1", reason="invalid_grant", rejected=RejectedCredential(refresh_token="new"))
+    assert graph.doc["isAuthenticated"] is False
+    assert service._marks_to_take_back == {}

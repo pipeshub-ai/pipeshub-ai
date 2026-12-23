@@ -240,6 +240,23 @@ class _FailsTakeBack:
         return await self._g.update_node_fields_if_match(key, collection, updates, expected, *a, **k)
 
 
+class _BeforeSwitchOff:
+    """The store, except that ``before`` runs once just before the switch-off's own statement (``isAuthenticated: False``
+    under the mark): what another writer does between a strike's mark and its switch-off."""
+
+    def __init__(self, graph: Any, before: Any) -> None:  # noqa: ANN401
+        self._g, self._before = graph, before
+
+    def __getattr__(self, attr: str) -> Any:  # noqa: ANN401
+        return getattr(self._g, attr)
+
+    async def update_node_fields_if(self, key: str, collection: str, updates: dict, conditions: list, *a: Any, **k: Any) -> bool:  # noqa: ANN401
+        if updates.get("isAuthenticated") is False and self._before is not None:
+            before, self._before = self._before, None
+            await before()
+        return await self._g.update_node_fields_if(key, collection, updates, conditions, *a, **k)
+
+
 def _refresh_service(graph: Any) -> Any:  # noqa: ANN401
     from app.connectors.core.base.token_service.token_refresh_service import (
         TokenRefreshService,
@@ -337,15 +354,17 @@ async def check_a_sign_in_between_mark_and_switch_off_keeps_it_signed_in(world: 
 
     app = world.apps["off"]
     await world.set_off({POLICY: "hide", "authType": "OAUTH"})
-    service = _refresh_service(world.graph)
 
-    async def sign_in_lands(connector_id: str) -> bool:      # the OAuth callback's write, racing the strike
-        await world.graph.update_node(connector_id, CollectionNames.APPS.value, {REVOKED: None, "isAuthenticated": True})
-        return False                                          # no bus: the switch-off writes isActive itself
-    service._send_app_disabled_event = AsyncMock(side_effect=sign_in_lands)
-    await service._switch_off(app, reason="refresh_token_invalid")
+    async def sign_in_lands() -> None:                        # the OAuth callback's write, racing the strike
+        await world.graph.update_node(app, CollectionNames.APPS.value, {REVOKED: None, "isAuthenticated": True})
+    service = _refresh_service(_BeforeSwitchOff(world.graph, sign_in_lands))
+    service._send_app_disabled_event = AsyncMock(return_value=False)
+    service._notify_switched_off = AsyncMock(return_value=True)
+    assert await service._switch_off(app, reason="refresh_token_invalid") is False
     stored = await world.graph.get_document(app, CollectionNames.APPS.value)
     assert (stored.get("isAuthenticated"), stored.get("isActive"), stored.get(REVOKED)) == (True, True, None), stored
+    service._send_app_disabled_event.assert_not_awaited()     # a refused switch-off stops no sync
+    service._notify_switched_off.assert_not_awaited()         # and tells no one it is off
 
 
 async def check_a_failed_take_back_is_retried_by_the_scan(world: World) -> None:
@@ -424,3 +443,131 @@ async def check_a_retried_on_clears_only_after_a_recorded_handoff(world: World) 
     assert stored.get(ADMIN_OFF) is None, stored
     served = await world.paths()
     assert served == dict.fromkeys(served, {"on", "off"}), served
+
+
+async def check_a_take_back_between_mark_and_switch_off_leaves_it_on_and_struck_again(world: World) -> None:
+    """Process A's queued take-back of the old credential's mark lands after process B's strike on the new credential found the
+    mark (so B wrote none) and before B's switch-off. B's switch-off is refused: it sends no appDisabled, so the connector is
+    not left off without a mark, and tells no one. The connector stays on and signed in, so every scan (one that lists only
+    active connectors too) still strikes it, and B's next strike marks it and switches it off."""
+    from unittest.mock import AsyncMock, MagicMock, patch
+
+    from app.connectors.core.base.token_service.token_refresh_service import (
+        RejectedCredential,
+    )
+
+    app, t = world.apps["off"], world.now - 25 * HOUR_MS
+    await world.set_off({POLICY: "hide", "authType": "OAUTH", "isActive": True})
+    trs = "app.connectors.core.base.token_service.token_refresh_service"
+    signed_in_again = {"credentials": {"refresh_token": "new"}}
+    a = _refresh_service(_FailsTakeBack(world.graph))         # process A: the take-back of its own mark fails and is queued
+    a.configuration_service = MagicMock()
+    a.configuration_service.get_config = AsyncMock(return_value=signed_in_again)
+    with patch(f"{trs}.notify_connector_permissions_changed", new_callable=AsyncMock), patch(f"{trs}.get_epoch_timestamp_in_ms", return_value=t):
+        await a._switch_off(app, reason="refresh_token_invalid", rejected=RejectedCredential(refresh_token="old"))
+    assert a._marks_to_take_back == {app: t}
+    a.graph_provider = world.graph                            # the store answers A again
+
+    async def a_retry_lands() -> None:
+        with patch(f"{trs}.notify_connector_permissions_changed", new_callable=AsyncMock):
+            await a._retry_mark_take_backs([{"_key": app, "orgId": world.org}])
+    b = _refresh_service(_BeforeSwitchOff(world.graph, a_retry_lands))     # process B: the new credential is rejected too
+    b.configuration_service = MagicMock()
+    b.configuration_service.get_config = AsyncMock(return_value=signed_in_again)
+    b._send_app_disabled_event = AsyncMock(return_value=True)
+    b._notify_switched_off = AsyncMock(return_value=True)
+    with patch(f"{trs}.notify_connector_permissions_changed", new_callable=AsyncMock):
+        assert await b._switch_off(app, reason="refresh_token_invalid", rejected=RejectedCredential(refresh_token="new")) is False
+    stored = await world.graph.get_document(app, CollectionNames.APPS.value)
+    assert (stored.get("isAuthenticated"), stored.get("isActive"), stored.get(REVOKED)) == (True, True, None), stored
+    b._send_app_disabled_event.assert_not_awaited()
+    b._notify_switched_off.assert_not_awaited()
+
+    b.graph_provider = world.graph                            # B's next strike on the still-stored rejected credential
+    with patch(f"{trs}.notify_connector_permissions_changed", new_callable=AsyncMock):
+        assert await b._switch_off(app, reason="refresh_token_invalid", rejected=RejectedCredential(refresh_token="new")) is True
+    stored = await world.graph.get_document(app, CollectionNames.APPS.value)
+    assert stored.get("isAuthenticated") is False and isinstance(stored.get(REVOKED), (int, float)), stored
+    b._send_app_disabled_event.assert_awaited_once()
+
+
+async def check_a_take_back_and_a_switch_off_racing_leave_one_consistent_state(world: World, rounds: int = 20) -> None:
+    """A take-back of a mark and a switch-off under it, started together many times with random delays: exactly one lands, and the
+    connector is either signed in with no mark or switched off with the mark, never switched off without it."""
+    import asyncio
+    import os
+    import random
+
+    from app.services.graph_db.conditions import NOT_NULL, Cond
+
+    seed = int.from_bytes(os.urandom(4), "big")
+    rng = random.Random(seed)
+    app = world.apps["off"]
+    await world.set_off({POLICY: "hide", "authType": "OAUTH"})
+    for i in range(rounds):
+        t = world.now - 25 * HOUR_MS - i
+        await world.graph.update_node(app, CollectionNames.APPS.value, {REVOKED: t, "isAuthenticated": True, "isActive": True})
+        a = _refresh_service(world.graph)
+
+        async def take_back(d: float = rng.random() * 0.004, t: int = t, a: Any = a) -> bool:  # noqa: ANN401
+            await asyncio.sleep(d)
+            return await a._unmark_credentials_revoked(app, t)
+
+        async def switch_off(d: float = rng.random() * 0.004) -> bool:
+            await asyncio.sleep(d)
+            return await world.graph.update_node_fields_if(
+                app, CollectionNames.APPS.value, {"isAuthenticated": False}, [Cond(REVOKED, NOT_NULL)],
+            )
+
+        took, switched = await asyncio.gather(take_back(), switch_off())
+        stored = await world.graph.get_document(app, CollectionNames.APPS.value)
+        state = (stored.get("isAuthenticated"), stored.get(REVOKED))
+        assert took != switched, (seed, i, took, switched, state)
+        assert state == ((True, None) if took else (False, t)), (seed, i, state)
+
+
+async def check_a_reverted_off_restores_a_handoff_only_for_the_state_it_read(world: World) -> None:
+    """``_revert_toggle`` on the store: with no toggle between the off's read and its number, the on it restores keeps its handoff;
+    with one in between it does not; with one after the off's write, the revert is refused and changes nothing."""
+    from app.connectors.api.router import _handed_off, _revert_toggle
+
+    g, app, apps = world.graph, world.apps["off"], CollectionNames.APPS.value
+    log = logging.getLogger("connector-off-twin")
+    await world.set_off({POLICY: "hide", "isActive": True, ADMIN_OFF: None})
+
+    async def an_on_handed_off() -> None:
+        seq = await g.increment_node_field(app, apps, "toggleSeq")
+        assert await g.update_node(app, apps, {"isActive": True, "handedOffSeq": seq, ADMIN_OFF: None})
+
+    async def an_off(stamp: int) -> int:
+        seq = await g.increment_node_field(app, apps, "toggleSeq")
+        assert await g.update_node(app, apps, {"isActive": False, ADMIN_OFF: stamp, "updatedAtTimestamp": stamp})
+        return seq
+
+    await an_on_handed_off()                                  # nothing between the read and the number
+    stored = await g.get_document(app, apps)
+    stamp = get_epoch_timestamp_in_ms()
+    seq = await an_off(stamp)
+    assert await _revert_toggle(g, app, stored, "isActive", {ADMIN_OFF: stamp}, previous=True, written_at=stamp, logger=log, toggle_seq=seq)
+    after = await g.get_document(app, apps)
+    assert after["toggleSeq"] == seq + 1 and after.get("handedOffSeq") == seq + 1 and _handed_off(after), after
+
+    await an_on_handed_off()                                  # another off and on between the read and the number
+    stored = await g.get_document(app, apps)
+    await an_off(get_epoch_timestamp_in_ms() - 5)
+    await g.increment_node_field(app, apps, "toggleSeq")
+    assert await g.update_node(app, apps, {"isActive": True, ADMIN_OFF: None})
+    stamp = get_epoch_timestamp_in_ms() + 7
+    seq = await an_off(stamp)
+    assert await _revert_toggle(g, app, stored, "isActive", {ADMIN_OFF: stamp}, previous=True, written_at=stamp, logger=log, toggle_seq=seq)
+    after = await g.get_document(app, apps)
+    assert after["toggleSeq"] == seq + 1 and not _handed_off(after), after
+
+    await an_on_handed_off()                                  # another toggle after the off's write
+    stored = await g.get_document(app, apps)
+    stamp = get_epoch_timestamp_in_ms() + 11
+    seq = await an_off(stamp)
+    later = await g.increment_node_field(app, apps, "toggleSeq")
+    assert not await _revert_toggle(g, app, stored, "isActive", {ADMIN_OFF: stamp}, previous=True, written_at=stamp, logger=log, toggle_seq=seq)
+    after = await g.get_document(app, apps)
+    assert after["toggleSeq"] == later and after.get("isActive") is False and after.get(ADMIN_OFF) == stamp, after

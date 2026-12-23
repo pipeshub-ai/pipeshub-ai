@@ -101,12 +101,13 @@ class TestRefreshTokenInvalidThreshold:
 
         await service._handle_refresh_token_invalid(CONNECTOR_ID, error)
 
-        mock_graph_provider.update_node_fields_if.assert_awaited_once()
-        key, collection, updates, _ = mock_graph_provider.update_node_fields_if.await_args.args
+        # The switch-off under the mark, then (no event bus here) isActive under the same mark.
+        switch_off, direct = (call.args for call in mock_graph_provider.update_node_fields_if.await_args_list)
+        key, collection, updates, _ = switch_off
         assert key == CONNECTOR_ID
         assert collection == "apps"
-        assert updates["isAuthenticated"] is False
-        assert updates["isActive"] is False
+        assert updates["isAuthenticated"] is False and "isActive" not in updates
+        assert direct[2] == {"isActive": False}
         assert CONNECTOR_ID not in service._invalid_refresh_failures
 
     @pytest.mark.asyncio
@@ -159,9 +160,9 @@ class TestRefreshTokenInvalidThreshold:
         for _ in range(MAX_REFRESH_TOKEN_INVALID_FAILURES):
             await service._handle_refresh_token_invalid(CONNECTOR_ID, error)
 
-        _, _, updates, _ = mock_graph_provider.update_node_fields_if.await_args.args
-        assert updates["isAuthenticated"] is False
-        assert updates["isActive"] is False
+        switch_off, direct = (call.args[2] for call in mock_graph_provider.update_node_fields_if.await_args_list)
+        assert switch_off["isAuthenticated"] is False
+        assert direct == {"isActive": False}
 
     @pytest.mark.asyncio
     async def test_scan_skips_explicitly_unauthenticated_connectors(
@@ -207,7 +208,7 @@ class TestRefreshTokenInvalidThreshold:
         mock_graph_provider.update_node_fields_if.assert_not_awaited()
 
         await service._handle_refresh_token_invalid(CONNECTOR_ID, error)
-        mock_graph_provider.update_node_fields_if.assert_awaited_once()
+        assert mock_graph_provider.update_node_fields_if.await_args_list[0].args[2]["isAuthenticated"] is False
 
 
 class TestRotatingRefreshTokenSafety:

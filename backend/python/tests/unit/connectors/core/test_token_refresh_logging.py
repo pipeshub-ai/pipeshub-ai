@@ -533,17 +533,17 @@ class TestDeauthentication:
         assert (line.levelno, _fields(line)["outcome"], _fields(line)["reason"]) == (logging.ERROR, "failure", "not_updated")
 
     @pytest.mark.parametrize("cleared", [{}, {"credentialsRevokedAt": None}])      # removed (Neo4j, PostgreSQL), stored null (ArangoDB)
-    async def test_a_switch_off_refused_because_a_sign_in_cleared_the_mark_is_a_warning(
+    async def test_a_switch_off_refused_because_the_mark_was_removed_is_a_warning(
         self, service: trs.TokenRefreshService, graph: MagicMock, caplog: pytest.LogCaptureFixture, cleared: dict,
     ) -> None:
-        """The strike was for the old token: the refusal is right, and an alert on deauthentication errors must not fire."""
+        """A sign-in or a take-back removed the mark: the refusal is right, and an alert on deauthentication errors must not fire."""
         graph.update_node_fields_if = AsyncMock(return_value=False)
         graph.get_document = AsyncMock(return_value={"isActive": True, "isAuthenticated": True, **cleared})
 
         await service._mark_connector_unauthenticated("c1")
 
         [line] = _events(caplog, CR.EVENT_DEAUTHENTICATE_FAILED)
-        assert (line.levelno, _fields(line)["outcome"], _fields(line)["reason"]) == (logging.WARNING, "skipped", "signed_in_again")
+        assert (line.levelno, _fields(line)["outcome"], _fields(line)["reason"]) == (logging.WARNING, "skipped", "mark_removed")
         assert not [r for r in caplog.records if r.levelno >= logging.ERROR]
 
     @pytest.mark.parametrize(("send", "sent", "failure_level"), [

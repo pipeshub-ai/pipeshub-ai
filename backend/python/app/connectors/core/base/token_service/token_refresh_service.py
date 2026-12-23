@@ -900,38 +900,46 @@ class TokenRefreshService:
         # This strike switches off under the stored mark, whoever wrote it: an earlier strike's take-back still queued
         # would remove the mark of a connector this leaves off.
         self._marks_to_take_back.pop(connector_id, None)
-        updates: dict[str, Any] = {
-            ConnectorStateKeys.IS_AUTHENTICATED: False,
-            ConnectorStateKeys.UPDATED_AT_TIMESTAMP: now,
-        }
-        # The appDisabled consumer owns isActive and sync-stop; write directly if it can't be reached
-        event_sent = await self._send_app_disabled_event(connector_id)
-        if not event_sent:
-            updates[ConnectorStateKeys.IS_ACTIVE] = False
-
         updated = False
         try:
-            # Only while the mark is there (applied above, or set by an earlier strike), in the same statement
+            # Only while the mark is there (applied above, or set by an earlier strike), in the same statement. Written before
+            # anything is told: a refused switch-off must not stop the connector's sync or tell its owner it is off.
             updated = await self.graph_provider.update_node_fields_if(
-                connector_id, CollectionNames.APPS.value, updates, [Cond(CREDENTIALS_REVOKED_AT, NOT_NULL)],
+                connector_id, CollectionNames.APPS.value,
+                {ConnectorStateKeys.IS_AUTHENTICATED: False, ConnectorStateKeys.UPDATED_AT_TIMESTAMP: now},
+                [Cond(CREDENTIALS_REVOKED_AT, NOT_NULL)],
             )
-            if updated:
-                log_deauthenticated(
-                    self.logger, reason=reason, strikes=MAX_REFRESH_TOKEN_INVALID_FAILURES,
-                    app_disabled_event="sent" if event_sent else "direct_write",
-                )
-            elif (stored := await self.graph_provider.get_document(connector_id, CollectionNames.APPS.value)) and stored.get(CREDENTIALS_REVOKED_AT) is None:
-                # A sign-in cleared the mark since: this strike was for the old token, and refusing it is right
-                log_event(self.logger, EVENT_DEAUTHENTICATE_FAILED, level=logging.WARNING, outcome="skipped", reason="signed_in_again")
-            else:
-                log_event(self.logger, EVENT_DEAUTHENTICATE_FAILED, level=logging.ERROR, outcome="failure", reason="not_updated")
+            if not updated:
+                stored = await self.graph_provider.get_document(connector_id, CollectionNames.APPS.value)
+                if stored and stored.get(CREDENTIALS_REVOKED_AT) is None:
+                    # The mark was removed since (a sign-in, or a take-back of a strike for the old credential): refusing is
+                    # right, and the connector stays on and signed in, so the next scan strikes again if this one is revoked.
+                    log_event(self.logger, EVENT_DEAUTHENTICATE_FAILED, level=logging.WARNING, outcome="skipped", reason="mark_removed")
+                else:
+                    log_event(self.logger, EVENT_DEAUTHENTICATE_FAILED, level=logging.ERROR, outcome="failure", reason="not_updated")
         except Exception as e:
             log_refresh_failure(self.logger, EVENT_DEAUTHENTICATE_FAILED, e, level=logging.ERROR)
+        event_sent = False
+        if updated:
+            # The appDisabled consumer owns isActive and sync-stop; written here, under the same mark, if it can't be reached
+            event_sent = await self._send_app_disabled_event(connector_id)
+            if not event_sent:
+                try:
+                    _ = await self.graph_provider.update_node_fields_if(
+                        connector_id, CollectionNames.APPS.value, {ConnectorStateKeys.IS_ACTIVE: False},
+                        [Cond(CREDENTIALS_REVOKED_AT, NOT_NULL)],
+                    )
+                except Exception as e:
+                    log_refresh_failure(self.logger, EVENT_DEAUTHENTICATE_FAILED, e, level=logging.ERROR)
+            log_deauthenticated(
+                self.logger, reason=reason, strikes=MAX_REFRESH_TOKEN_INVALID_FAILURES,
+                app_disabled_event="sent" if event_sent else "direct_write",
+            )
         if updated:
             self._stop_timer(connector_id, timer, in_timer=in_timer)
         if marked or updated:
             await notify_connector_permissions_changed(connector_id, await self._org_of_connector(connector_id))
-        told = bool(event_sent or updated) and await self._notify_switched_off(connector_id)
+        told = updated and await self._notify_switched_off(connector_id)
         if told:
             self._told_switched_off[connector_id] = time.monotonic()
         return told
