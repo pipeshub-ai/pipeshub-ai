@@ -5931,8 +5931,7 @@
         "apiKeyLabel": "API-Schlüssel",
         "apiKeyPlaceholder": "Geben Sie Ihren Context.dev-API-Schlüssel ein",
         "apiKeyHelper": "Ihren API-Schlüssel finden Sie unter {{url}}",
-        "fallbackNotice": "Wenn Context.dev der erste konfigurierte Suchanbieter ist, wird es zum Standardanbieter. Durch das Speichern erlauben Sie außerdem Suchanfragen als Ersatzanbieter, solange die Websuche aktiviert ist.",
-        "configuredFallback": "Context.dev ist eingerichtet und kann Suchanfragen als Ersatzanbieter erhalten. Legen Sie es als Standard fest, um es zuerst abzufragen."
+        "fallbackNotice": "Wenn Context.dev der erste konfigurierte Suchanbieter ist, wird es zum Standardanbieter. Es wird nur verwendet, wenn ein Agent es auswählt oder es als Standard im Arbeitsbereich festgelegt ist."
       }
     },
     "profile": {

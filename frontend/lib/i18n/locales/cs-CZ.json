@@ -6480,8 +6480,7 @@
         "apiKeyLabel": "Klíč API",
         "apiKeyPlaceholder": "Zadejte svůj klíč API Context.dev",
         "apiKeyHelper": "Klíč API získáte na {{url}}",
-        "fallbackNotice": "Pokud je Context.dev prvním nakonfigurovaným poskytovatelem vyhledávání, stane se výchozím. Uložení také povolí vyhledávací dotazy přes tohoto záložního poskytovatele, když je webové vyhledávání zapnuté.",
-        "configuredFallback": "Context.dev je nastaven a může přijímat dotazy jako záložní poskytovatel. Nastavte jej jako výchozí, aby se použil jako první."
+        "fallbackNotice": "Pokud je Context.dev prvním nakonfigurovaným poskytovatelem vyhledávání, stane se výchozím. Použije se pouze tehdy, když ho vybere agent nebo je výchozím poskytovatelem pracovního prostoru."
       }
     },
     "profile": {

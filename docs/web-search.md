@@ -62,7 +62,8 @@ When every source fails, the reported `error_type` is the last one's, and `attem
   (API key); SearXNG (self-hosted); Firecrawl (cloud or self-hosted, searches and reads pages)
   (`app/web/search/`).
 - Context.dev requests query-relevant Highlights and uses the description when none are returned.
-  Saving its configuration also permits fallback searches when web search is enabled.
+  Context.dev is used only when selected by an agent or as the workspace default. It is not
+  a fallback for other search providers, and Context.dev searches do not fall back to them.
   Deploy support to all Python search runtimes and update Node and the frontend before saving it.
   Before rollback, keep its stored configuration and all runtimes and management backends on
   compatible versions. Reassign the workspace default and live agents, and have the work owners

@@ -6000,8 +6000,7 @@
         "apiKeyLabel": "Clave API",
         "apiKeyPlaceholder": "Introduce tu clave API de Context.dev",
         "apiKeyHelper": "Obtén tu clave API en {{url}}",
-        "fallbackNotice": "Si Context.dev es el primer proveedor de búsqueda configurado, pasa a ser el predeterminado. Guardarlo también permite que reciba consultas como proveedor alternativo cuando la búsqueda web esté activada.",
-        "configuredFallback": "Context.dev está configurado y puede recibir consultas como proveedor alternativo. Establécelo como predeterminado para consultarlo primero."
+        "fallbackNotice": "Si Context.dev es el primer proveedor de búsqueda configurado, pasa a ser el predeterminado. Solo se usa cuando un agente lo selecciona o es el predeterminado del espacio de trabajo."
       }
     },
     "profile": {

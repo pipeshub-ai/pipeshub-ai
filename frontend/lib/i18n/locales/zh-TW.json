@@ -6271,8 +6271,7 @@
         "apiKeyLabel": "API 金鑰",
         "apiKeyPlaceholder": "輸入你的 Context.dev API 金鑰",
         "apiKeyHelper": "在 {{url}} 取得 API 金鑰",
-        "fallbackNotice": "如果 Context.dev 是第一個設定的搜尋供應商，它將成為預設供應商。儲存後，啟用網頁搜尋時，也允許其作為備用供應商接收搜尋查詢。",
-        "configuredFallback": "Context.dev 已設定，可能作為備用供應商接收搜尋查詢。將其設為預設供應商可優先使用。"
+        "fallbackNotice": "如果 Context.dev 是首個設定的搜尋服務供應商，它將成為預設供應商。僅當代理程式選擇它或將其設為工作區預設供應商時才會使用。"
       }
     },
     "profile": {
