@@ -30,7 +30,9 @@ RECORDS = ("hidden", "shown", "odd")
 
 async def _seed(p: PostgresGraphProvider, db: object, org: str) -> None:
     def record(key: str, link: str, **kw: object) -> dict:
-        return {"_key": key, "recordName": key, "connectorId": "app1", "orgId": org, "recordType": "FILE", "origin": "CONNECTOR",
+        # Records of the S3 app, named as its connector writes them (the link rule checks the name against the app).
+        return {"_key": key, "recordName": key, "connectorId": "app1", "connectorName": "S3", "orgId": org, "recordType": "FILE",
+                "origin": "CONNECTOR",
                 "mimeType": "application/pdf", "webUrl": link, **kw}
 
     with ctx(org):
