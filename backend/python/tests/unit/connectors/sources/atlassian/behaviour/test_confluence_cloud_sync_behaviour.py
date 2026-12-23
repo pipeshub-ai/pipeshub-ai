@@ -976,6 +976,25 @@ class TestAuditLog:
         assert [q.get("cursor") for q in search.queries if q["cql"].startswith("title IN")] == [None, "T2"]
         assert db.records["10"].access_rule == AccessRule.RESTRICTED, "the page on the search's second page gets its restriction"
 
+    async def test_a_restriction_change_does_not_index_a_page_left_out_of_indexing(self, api, db, checkpoints, search) -> None:
+        """With manual indexing on, a page stays out of indexing until someone picks it; a new restriction is not that."""
+        db.add_user("acc-ana", "ana@acme.com")
+        search.by_cursor[None] = search_page([v1_page("10")])
+        connector, _ = await ready_connector(db, checkpoints)
+        await connector._sync_content("ENG", RecordType.CONFLUENCE_PAGE)
+        await connector._sync_permission_changes_from_audit_log()
+        db.records["10"].indexing_status = ProgressStatus.AUTO_INDEX_OFF.value
+        change = {"category": "Permissions", "associatedObjects": [
+            {"objectType": "Page", "name": "Page 10"}, {"objectType": "Space", "name": "ENG"},
+        ]}
+        api.on("GET", f"{V1}/audit", {"results": [change], "size": 1})
+        api.on("GET", f"{V1}/content/10/restriction", read_restricted_to("acc-ana"))
+
+        await connector._sync_permission_changes_from_audit_log()
+
+        assert db.records["10"].access_rule == AccessRule.RESTRICTED
+        assert db.records["10"].indexing_status == ProgressStatus.AUTO_INDEX_OFF.value
+
     async def test_a_failed_second_page_of_the_title_search_keeps_the_audit_clock(self, api, db, checkpoints, search) -> None:
         db.add_user("acc-ana", "ana@acme.com")
         search.by_cursor[None] = search_page([v1_page("10")])
@@ -2525,6 +2544,10 @@ class TestSpentQuotaEdges:
         self, api, db, checkpoints, search, spent_at
     ) -> None:
         TestAttachmentsGoneFromAPage()._page_with(api, search, "att1")
+        # An image: without one the sync reads neither the page's body nor its comments.
+        api.on("GET", f"{V2}/pages/10/attachments", {"results": [{"id": "att1", "title": "att1.png", "mediaType": "image/png",
+            "fileId": "f-att1", "fileSize": 10, "version": {"number": 1}, "_links": {"download": "/download/attachments/10/att1.png"}}],
+            "_links": {"base": WIKI}})
         api.on("GET", f"{V2}/pages/10/footer-comments", {"results": [], "_links": {}})
 
         def spent(_: httpx.Request) -> httpx.Response:

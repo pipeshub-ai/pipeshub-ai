@@ -63,6 +63,7 @@ import {
   type ConversationListFilter,
   type ConversationListPart,
   type EditionRowFilter,
+  type IdleRunSession,
   type MessageDto,
   type TurnSessionPatch,
   type NewMessage,
@@ -98,6 +99,7 @@ import {
 } from '../services/conversation/turn/run-lease';
 import {
   inShortTransaction,
+  sentRunId,
   stampTurnRow,
   TurnRun,
   turnWrite,
@@ -127,7 +129,10 @@ import {
 } from './chat-error-messages';
 import { stripModelAuthoredMarkers } from './answer-markers';
 import { toPlain } from '../../../libs/repositories/plain';
-import { storedCitationMetadata } from '../../../libs/repositories/conversation/stored-shapes';
+import {
+  storedCitationContent,
+  storedCitationMetadata,
+} from '../../../libs/repositories/conversation/stored-shapes';
 import { toDriverId } from '../../../libs/repositories/mongo';
 import { stripSignedUrlLinks } from './signed-url';
 import { sanitizeAnswerMessage } from './answer-sanitizer';
@@ -149,6 +154,7 @@ import { isReplicaSet } from '../../../libs/utils/replica-set';
 import { classifyError, levelFor } from '../../../libs/utils/error-class';
 import { markErasureRequested } from '../../../libs/repositories/agent-harness/session-fields';
 import { parseSourcesRead } from '../../agent-harness/domain/sources-read';
+import { requestKnowledgeLimit } from '../../../libs/context/request-context';
 
 /** A citation as the AI service returns it with an answer. */
 type ICitation = IAIResponse['citations'][number];
@@ -207,13 +213,20 @@ export const buildUserQueryMessage = (
   attachments?: IChatAttachmentRef[],
   command?: RunCommand,
   authorship?: UserQueryAuthorship,
+  reasoningEffort?: IAIModel['reasoningEffort'],
   // A question carries no citations, so the row suits both the conversation's and the repository's message types.
 ): Omit<IMessage, 'citations'> => ({
   messageType: 'user_query',
   content: storedQuestion(query, command),
   contentFormat: 'MARKDOWN',
   ...(appliedFilters ? { appliedFilters } : {}),
-  modelInfo: chatMode ? ({ chatMode } as IAIModel) : undefined,
+  modelInfo:
+    chatMode || reasoningEffort
+      ? (definedFields({
+          chatMode,
+          reasoningEffort: reasoningEffort || undefined,
+        }) as IAIModel)
+      : undefined,
   ...(attachments && attachments.length > 0 ? { attachments } : {}),
   ...(command !== undefined ? { command } : {}),
   ...definedFields(authorship),
@@ -1294,6 +1307,13 @@ export const buildAIResponseMessage = (
   if (read !== undefined) message.sourcesRead = read;
   else if (data.sourcesRead !== undefined && data.sourcesRead !== null)
     message.sourcesRead = { recordIds: [], complete: false };
+  // An answer to a limited token says so, or that token could not read back one that names no source.
+  const within = requestKnowledgeLimit();
+  if (within !== undefined)
+    message.sourcesRead = {
+      ...(message.sourcesRead ?? { recordIds: [], complete: true }),
+      within,
+    };
 
   // Include referenceData if present (IDs for follow-up queries)
   // This stores technical IDs that were in the response for later reference
@@ -2569,16 +2589,18 @@ const savedCitationOf = (citation: ICitation, orgId: string): CitationDto => {
     chunkIndex: citation.chunkIndex ?? 0,
     citationType: citation.citationType,
   };
+  const withOrg = {
+    ...fields,
+    metadata: {
+      ...(citation.metadata as unknown as Record<string, unknown>),
+      orgId,
+    },
+  };
   return {
     _id: newObjectId(),
     ...fields,
-    metadata: storedCitationMetadata({
-      ...fields,
-      metadata: {
-        ...(citation.metadata as unknown as Record<string, unknown>),
-        orgId,
-      },
-    }),
+    content: storedCitationContent(withOrg),
+    metadata: storedCitationMetadata(withOrg),
   };
 };
 
@@ -3018,7 +3040,7 @@ export const addErrorToConversation = (
 };
 
 /** How often an open AI stream refreshes its run's activity, well inside the window after which a run counts as crashed. */
-const RUN_HEARTBEAT_MS = 60 * 1000;
+export const RUN_HEARTBEAT_MS = 60 * 1000;
 
 import type { RunReservation } from '../../../libs/repositories/conversation';
 
@@ -3058,7 +3080,7 @@ export const releaseRun = async (
 /**
  * Keeps `lastActivityAt` fresh while a run's AI stream is open, so a long
  * answer, or a run whose browser left, is never mistaken for a crashed one by
- * `reserveRun`. Stops by itself when the stream closes, however it ends. Pass
+ * `reserveRun` or `failInterruptedRun`. Stops by itself when the stream closes, however it ends. Pass
  * the reservation's `runId` where there is one so a superseded run's beats
  * cannot touch the thread. Does nothing for a run that holds a lease: the
  * lease has its own heartbeat, and a second one would rewrite the session
@@ -3070,7 +3092,24 @@ export const keepRunAlive = (
   runId?: string,
   lease?: LeaseHandle,
 ): void => {
-  if (lease) return;
+  stream.once('close', startHeartbeat(sessionId, runId, lease));
+};
+
+/** `keepRunAlive` for the time `work` takes: opening the AI stream, or an answer that is not streamed. */
+export const aliveDuring = <T>(
+  work: Promise<T>,
+  sessionId: { toString(): string } | string,
+  runId?: string,
+  lease?: LeaseHandle,
+): Promise<T> => work.finally(startHeartbeat(sessionId, runId, lease));
+
+/** Starts a run's heartbeat; call the returned function to end it. */
+const startHeartbeat = (
+  sessionId: { toString(): string } | string,
+  runId?: string,
+  lease?: LeaseHandle,
+): (() => void) => {
+  if (lease) return () => undefined;
   const timer = setInterval(() => {
     void (async () => {
       try {
@@ -3084,9 +3123,9 @@ export const keepRunAlive = (
     })();
   }, RUN_HEARTBEAT_MS);
   timer.unref();
-  stream.once('close', () => {
+  return () => {
     clearInterval(timer);
-  });
+  };
 };
 
 interface FailedTurnOptions {
@@ -3218,6 +3257,67 @@ export const markConversationFailed = (
     run,
     provenance,
   });
+
+/**
+ * Marks a chat whose run died without saying so (the process was killed, or its failure could not be saved) as failed,
+ * unless it showed a sign of life after `lastActivityAt`; false then. The chat keeps its place in the lists.
+ */
+export const failInterruptedRun = async (
+  chat: IdleRunSession,
+): Promise<boolean> => {
+  const { id, orgId, lastActivityAt } = chat;
+  const repo = getConversationRepository();
+  const [row] = await repo.listMessages(id, {
+    orgId,
+    order: 'desc',
+    limit: 1,
+  });
+  const last = row?.dto;
+  const asker = last?.requestedBy ?? last?.authorUserId ?? chat.userId;
+  const failReason = CHAT_ERROR_MESSAGES.interrupted;
+  const ownersTurn = asker === chat.userId;
+  return inShortTransaction(async (tx) => {
+    const failed = await repo.patchTurnSession(
+      id,
+      orgId,
+      {
+        status: CONVERSATION_STATUS.FAILED,
+        failedRunBy: asker,
+        lastActivityAt,
+        onlyIfIdleSince: lastActivityAt,
+        ...(ownersTurn && {
+          failReason,
+          appendError: {
+            ...buildSessionError(failReason, 'interrupted'),
+            requestedBy: asker,
+          },
+        }),
+      },
+      tx,
+    );
+    // A regeneration that died left the answer it was to replace: that one stays, and can be regenerated again.
+    const answered =
+      last?.messageType === 'bot_response' || last?.messageType === 'error';
+    if (failed && !answered) {
+      const inReplyTo =
+        last?.messageType === 'user_query' ? last._id : last?.inReplyTo;
+      await repo.appendMessages(
+        id,
+        orgId,
+        [
+          stampTurnRow(buildAIFailureResponseMessage(failReason), {
+            requestedBy: asker,
+            ...(inReplyTo && { inReplyTo }),
+            ...sentRunId(last),
+          }) as NewMessage,
+        ],
+        tx,
+        { keepActivity: true },
+      );
+    }
+    return failed;
+  });
+};
 
 /**
  * Persists the partial answer of a run Node gave up on: its browser went away

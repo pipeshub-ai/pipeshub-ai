@@ -80,7 +80,7 @@ from .ops.record_query import work_guide as _record_work_guide
 from .ops.results import result_text, search_result_summary
 from .ops.scope import (
     NODE_NOT_FOUND_MESSAGE,
-    OUTSIDE_FILTERS_MESSAGE,
+    OUTSIDE_FILTERS_MESSAGES,
     _has_selection,
     browsable_app_ids,
     ids_by_turn_dates,
@@ -88,6 +88,7 @@ from .ops.scope import (
     ids_refused_by_turn_filters,
     ids_within_scope,
     navigation_nameable_ids,
+    outside_filters_message,
     resolve_scope,
     selection_browse_refusal,
     turn_dates_of,
@@ -95,7 +96,7 @@ from .ops.scope import (
 )
 from .ops.search_budget import RESPONSE_FORMATS
 from .ops.time_range import records_only, time_range_to_kh_filters
-from .ops.turn_people import ids_by_turn_people, turn_people_clauses
+from .ops.turn_people import gate_once_per_call, ids_by_turn_people, turn_people_clauses
 from .resolver import RecordResolver
 from .views import (
     render_lookup_result_with_ids,
@@ -484,6 +485,7 @@ class KnowledgeGraph:
         args_summary=_navigate_args_summary,
         result_summary=_navigate_result_summary,
     )
+    @gate_once_per_call
     async def navigate(
         self,
         node_id: str | None = None,
@@ -660,7 +662,7 @@ class KnowledgeGraph:
                             state, graph_provider, user_key, org_id, [match.id for match in result.matches],
                         )
                         if refused:
-                            return True, OUTSIDE_FILTERS_MESSAGE
+                            return True, outside_filters_message(state)
                     if (
                         connection_sources_of(state.get("filters")) is not None
                         or turn_people_clauses(state) is not None
@@ -672,7 +674,7 @@ class KnowledgeGraph:
 
         refusal = await selection_browse_refusal(state, graph_provider, user_key, org_id, node_id)
         if refusal:
-            return refusal == OUTSIDE_FILTERS_MESSAGE, refusal
+            return refusal in OUTSIDE_FILTERS_MESSAGES, refusal
 
         navigator = GraphNavigator(
             graph_provider=graph_provider,
@@ -735,7 +737,7 @@ class KnowledgeGraph:
                 # The turn's people and dates hold for the node opened too. The listing opened it as the reader; the
                 # person the run acts for may not open it, and then it reads as not there.
                 refused = await ids_refused_by_turn_filters(state, graph_provider, user_key, org_id, current)
-                return (True, OUTSIDE_FILTERS_MESSAGE) if refused else (False, NODE_NOT_FOUND_MESSAGE)
+                return (True, outside_filters_message(state)) if refused else (False, NODE_NOT_FOUND_MESSAGE)
             if turn_people_clauses(state) is not None and view.pagination is not None:
                 # shortcut: the people are applied to the page the listing read (at most 200 rows, page numbers up to
                 # 50), not pushed into get_nodes, so its totals and positions count records outside them. They are not
@@ -853,6 +855,7 @@ class KnowledgeGraph:
         args_summary=_lookup_args_summary,
         result_summary=_lookup_result_summary,
     )
+    @gate_once_per_call
     async def lookup_record(
         self,
         identifiers: list[str] | str,
@@ -965,7 +968,7 @@ class KnowledgeGraph:
         )
         text, emitted = render_lookup_result_with_ids(result, record_id_shortener, cite_refs)
         if outside_filters:
-            text = "\n".join([*filter(None, [text]), *(f"{ident}: {OUTSIDE_FILTERS_MESSAGE}" for ident in outside_filters)])
+            text = "\n".join([*filter(None, [text]), *(f"{ident}: {outside_filters_message(state)}" for ident in outside_filters)])
         remember_record_ids(
             state,
             emitted,
@@ -2022,6 +2025,7 @@ class KnowledgeGraph:
             _list_files_result_summary(args, result)
         ),
     )
+    @gate_once_per_call
     async def list_files(
         self,
         query: str | None = None,
@@ -2254,13 +2258,16 @@ def _find_records_by_entity_result_summary(args: dict[str, Any], result: "ToolRe
 def _failed_if_error(result: Any) -> Any:  # noqa: ANN401 - passes the op's own result through
     """The search ops report a failure as a JSON payload with status "error". Return it as a failed call
     (the agent loop records it as an error; the model still gets the same text). One the model caused
-    carries ``invalid_call``, so the person reads that the agent can try again, not that the tool failed."""
+    carries ``invalid_call``, so the person reads that the agent can try again, not that the tool failed; one the
+    search service answered (it has a ``status_code``) carries that service's message, written for people."""
     if isinstance(result, str):
         from app.agents.actions.util.tool_summaries import parse_json_maybe
         parsed = parse_json_maybe(result)
         if isinstance(parsed, dict) and parsed.get("status") == "error":
             if parsed.get("error_code") == INVALID_CALL:
                 return ToolOutput(success=False, error=result, error_code=INVALID_CALL)
+            if "status_code" in parsed:
+                return ToolOutput(success=False, error=result, public_reason=parsed.get("message"))
             return False, result
     return result
 

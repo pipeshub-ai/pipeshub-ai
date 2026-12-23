@@ -1,4 +1,3 @@
-import { getStoredSettingsErrorKind } from '@/lib/api/stored-settings-error';
 import { apiClient } from '@/lib/api';
 import { REVEAL_PARAMS } from '@/lib/hooks/use-secret-reveal-available';
 import type { SmtpConfig } from './types';
@@ -21,15 +20,9 @@ export const SmtpApi = {
    * Returns the current SMTP configuration, or an empty object if not yet set.
    */
   async getSmtpConfig(): Promise<SmtpConfig | null> {
-    try {
-      const { data } = await apiClient.get<SmtpConfig>(SMTP_URL);
-      if (!data || (!data.host && !data.inherited)) return null;
-      return data;
-    } catch (error) {
-      // "Cannot be read" is not "not configured": the page must say so and must not offer a save over it.
-      if (getStoredSettingsErrorKind(error)) throw error;
-      return null;
-    }
+    // A failed read throws: it is not "not configured", and the page must not offer a save over it.
+    const { data } = await apiClient.get<SmtpConfig>(SMTP_URL);
+    return data?.host || data?.inherited ? data : null;
   },
 
   /** Stored SMTP config with real values instead of placeholders. Only where the deployment allows it. */

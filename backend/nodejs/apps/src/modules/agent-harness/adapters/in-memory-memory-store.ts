@@ -7,6 +7,7 @@ import {
   MemoryFilter,
   MemoryStore,
   PendingRun,
+  PendingRunsOptions,
 } from '../ports/memory-store';
 
 const key = (orgId: string, memoryId: string): string =>
@@ -153,13 +154,27 @@ export class InMemoryMemoryStore implements MemoryStore, MemoryEraser {
     );
   }
 
-  async pendingRuns(before: number, limit: number): Promise<PendingRun[]> {
+  async pendingRuns(
+    before: number,
+    limit: number,
+    options: PendingRunsOptions = {},
+  ): Promise<PendingRun[]> {
+    const skip = new Set(options.skipOrgs ?? []);
+    const skipRuns = new Set(
+      (options.skipRuns ?? []).map((run) => key(run.orgId, run.runId)),
+    );
+    const skipOwners = new Set(
+      (options.skipOwners ?? []).map((who) => key(who.orgId, who.ownerId)),
+    );
     const first = new Map<string, { run: PendingRun; createdAt: number }>();
     for (const entry of this.entries.values()) {
       if (
         entry.status !== 'pending' ||
         entry.runId === null ||
-        entry.createdAt >= before
+        entry.createdAt >= before ||
+        skip.has(entry.orgId) ||
+        skipRuns.has(key(entry.orgId, entry.runId)) ||
+        skipOwners.has(key(entry.orgId, entry.ownerId))
       ) {
         continue;
       }
@@ -172,6 +187,7 @@ export class InMemoryMemoryStore implements MemoryStore, MemoryEraser {
         });
       }
     }
+    const perOrg = new Map<string, number>();
     return [...first.values()]
       .sort((a, b) =>
         a.createdAt !== b.createdAt
@@ -180,6 +196,12 @@ export class InMemoryMemoryStore implements MemoryStore, MemoryEraser {
               `${b.run.orgId}\u0000${b.run.runId}`,
             ),
       )
+      .filter(({ run }) => {
+        if (options.perOrg === undefined) return true;
+        const taken = perOrg.get(run.orgId) ?? 0;
+        perOrg.set(run.orgId, taken + 1);
+        return taken < (options.perOrg ?? 0);
+      })
       .slice(0, limit)
       .map(({ run }) => run);
   }

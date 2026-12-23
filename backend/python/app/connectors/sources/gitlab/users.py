@@ -19,6 +19,7 @@ from typing import TYPE_CHECKING, Any
 from app.connectors.core.base.connector.source_user_listing import SourceUserListing
 from app.connectors.core.registry.filters import FilterOperator, SyncFilterKey
 from app.models.entities import AppUser
+from app.utils.error_class import log_skipped_part
 from app.utils.logging_fields import log_event
 from app.utils.time_conversion import get_epoch_timestamp_in_ms
 from gitlab.v4.objects import GroupMember
@@ -200,7 +201,7 @@ class UsersSync:
             )
             if not groups_res.success:
                 self._cut_members()
-                self.logger.error(
+                self.logger.warning(
                     "Could not list groups for NOT_IN user-sync scope: %s", groups_res.error
                 )
             else:
@@ -237,7 +238,7 @@ class UsersSync:
             )
             if not proj_res.success:
                 self._cut_members()
-                self.logger.error(
+                self.logger.warning(
                     "Could not list projects for NOT_IN user-sync scope: %s", proj_res.error
                 )
             else:
@@ -304,7 +305,7 @@ class UsersSync:
                             self.logger.warning("Members of %s: the project moved, reading them by its id", label)
                             return await _walk_project_members(moved_id, label, configured=True)
                     self._cut_members(refused=refused)
-                    self.logger.error("Error fetching members for %s: %s", label, pres.error)
+                    self.logger.warning("Error fetching members for %s: %s", label, pres.error)
                     return False, 0
                 rows = list(pres.data or [])
                 for member in rows:
@@ -317,7 +318,7 @@ class UsersSync:
                 return bool(rows), len(rows)
             except Exception as e:
                 self._cut_members()
-                self.logger.error("Error in syncing users for %s: %s", label, e, exc_info=True)
+                log_skipped_part(self.logger, e, "Error in syncing users for %s: %s", label, e)
                 return False, 0
 
         for i, group_path in enumerate(group_paths, start=1):
@@ -331,7 +332,7 @@ class UsersSync:
                 )
                 if not members_res.success:
                     self._cut_members()
-                    self.logger.error(
+                    self.logger.warning(
                         "Error fetching members for configured group %s: %s",
                         group_path, members_res.error,
                     )
@@ -348,8 +349,8 @@ class UsersSync:
                     total_groups_synced += 1
             except Exception as e:
                 self._cut_members()
-                self.logger.error(
-                    "Error in syncing users for group %s: %s", group_path, e, exc_info=True
+                log_skipped_part(
+                    self.logger, e, "Error in syncing users for group %s: %s", group_path, e
                 )
 
             try:
@@ -361,11 +362,11 @@ class UsersSync:
                 )
             except Exception as e:
                 self._cut_members()
-                self.logger.error("Error expanding subgroup projects for %s: %s", group_path, e, exc_info=True)
+                log_skipped_part(self.logger, e, "Error expanding subgroup projects for %s: %s", group_path, e)
                 continue
             if not gres.success:
                 self._cut_members()
-                self.logger.error(
+                self.logger.warning(
                     "Could not fully list subgroup projects for user sync of "
                     "group %s: %s. Walking partial list (%s project(s)).",
                     group_path, gres.error, len(gres.data or []),
@@ -477,7 +478,7 @@ class UsersSync:
         groups_failed = not groups_res.success
         if groups_failed:
             self._cut()
-            self.logger.error(
+            self.logger.warning(
                 "Error in fetching groups: %s, continuing with projects members", groups_res.error
             )
         if groups_res.data:
@@ -509,8 +510,8 @@ class UsersSync:
                     total_groups_synced += 1
                 except Exception as e:
                     self._cut()
-                    self.logger.error(
-                        "Error in syncing users for group %s: %s", group_id, e, exc_info=True
+                    log_skipped_part(
+                        self.logger, e, "Error in syncing users for group %s: %s", group_id, e
                     )
 
         proj_scope_kwargs = c.scope.list_projects_scope_kwargs()
@@ -524,7 +525,7 @@ class UsersSync:
         projects_failed = not projects_res.success
         if projects_failed:
             self._cut()
-            self.logger.error("Error in fetching projects: %s", projects_res.error)
+            self.logger.warning("Error in fetching projects: %s", projects_res.error)
 
         # A walk cut short by dead credentials is not the membership.
         c.run_state.raise_if_rejected()
@@ -566,7 +567,7 @@ class UsersSync:
                     )
                     if not members_res.success:
                         self._cut()
-                        self.logger.error("Error in fetching members for project %s", project_id)
+                        self.logger.warning("Error in fetching members for project %s", project_id)
                         total_projects_skipped += 1
                         continue
                     for member in members_res.data:
@@ -574,7 +575,7 @@ class UsersSync:
                     total_projects_synced += 1
                 except Exception as e:
                     self._cut()
-                    self.logger.error("Error in syncing users for project: %s", e, exc_info=True)
+                    log_skipped_part(self.logger, e, "Error in syncing users for project: %s", e)
 
         self.logger.info(
             "Total groups synced: %s, Total groups skipped: %s",
@@ -872,7 +873,7 @@ class UsersSync:
                 if gone:
                     await c.data_entities_processor.withdraw_app_user_access(c.connector_id, gone)
             except Exception as e:
-                self.logger.error("Withdrawing blocked accounts failed; tried again next sync: %s", e, exc_info=True)
+                log_skipped_part(self.logger, e, "Withdrawing blocked accounts failed; tried again next sync: %s", e)
 
         await LeaverWithdrawal(self, {str(i) for i in dict_member}).run()
 

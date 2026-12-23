@@ -282,7 +282,7 @@ def _extract(data: bytes, kind: ArchiveKind | None) -> dict[str, bytes]:
         if exc.reason_code == ENTRY_TOO_LARGE:
             raise PackageImportError(f"Archive member is too large: {exc}") from exc
         if exc.reason_code == UNSAFE_PATH:
-            raise PackageImportError(f"Archive contains an unsafe path ({exc}).") from exc
+            raise PackageImportError(f"{str(exc)[:1].upper()}{str(exc)[1:]}.") from exc
         refusal = _REFUSALS.get(exc.reason_code)
         if refusal is not None:
             raise refusal() from exc

@@ -38,6 +38,7 @@ import * as answerShares from './answer-shares/mongo';
 import * as rows from './row-writer/mongo';
 import * as durableRows from './durable-rows/mongo';
 import * as lists from './list/mongo';
+import { CHAT_SOURCE_KIND } from './citation-fields';
 import { appendChanges, inChangeUnit } from './change-rows/mongo';
 import {
   audienceOf,
@@ -111,6 +112,7 @@ import type {
   ShareMarkRow,
   DeletedSessionCursor,
   DeletedSessionDto,
+  IdleRunSession,
   UndatedDeletedSession,
   AgentSessionInProject,
   SessionAttachmentRef,
@@ -1645,6 +1647,10 @@ export class MongoConversationRepository implements ConversationRepository {
         ...(patch.leaseRunId !== undefined && {
           'activeRun.runId': patch.leaseRunId,
         }),
+        ...(patch.onlyIfIdleSince !== undefined && {
+          status: CONVERSATION_STATUS.INPROGRESS,
+          lastActivityAt: { $lte: patch.onlyIfIdleSince },
+        }),
         _id: id,
         orgId,
         isDeleted: false,
@@ -2383,6 +2389,36 @@ export class MongoConversationRepository implements ConversationRepository {
       { $set: { lastActivityAt: Date.now() } },
       { timestamps: false },
     );
+  }
+
+  async listIdleRuns(
+    since: number,
+    until: number,
+    limit: number,
+  ): Promise<IdleRunSession[]> {
+    const rows = await ChatSession.find(
+      asQueryFilter<IChatSessionDocument>({
+        lastActivityAt: { $gte: since, $lte: until },
+        status: CONVERSATION_STATUS.INPROGRESS,
+        isDeleted: { $ne: true },
+        harnessVersion: { $exists: false },
+        'activeRun.runId': { $exists: false },
+      }),
+      { _id: 1, orgId: 1, userId: 1, lastActivityAt: 1 },
+      // The schema has no `activeRun`; without this its condition would be dropped.
+      { strictQuery: false },
+    )
+      .sort({ lastActivityAt: 1 })
+      .limit(Math.max(1, limit))
+      .read('primary')
+      .lean()
+      .exec();
+    return rows.map((r) => ({
+      orgId: String(r.orgId),
+      id: String(r._id),
+      userId: String(r.userId),
+      lastActivityAt: Number(r.lastActivityAt),
+    }));
   }
 
   // ---- messages: the row writer (`row-writer/mongo.ts`) stamps every write
@@ -3926,6 +3962,8 @@ export class MongoConversationRepository implements ConversationRepository {
         'metadata.recordId':
           after === null ? { $exists: true } : { $gt: after },
         'metadata.recordDeleted': { $ne: true },
+        // Before the limit: a page ending on a chat citation would skip a graph citation with the same record id.
+        'metadata.sourceKind': { $ne: CHAT_SOURCE_KIND },
       },
       {
         _id: 0,
