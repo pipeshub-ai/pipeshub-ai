@@ -126,6 +126,8 @@ function Stat({
         textAlign: 'left',
         cursor: 'pointer',
         minHeight: 44,
+        // A cell with a second line makes the row taller; the others must still start at the top, not centre.
+        alignSelf: 'start',
       }}
     >
       {body}
@@ -243,6 +245,19 @@ export function ConnectorOverview({
   const backlog = countOf(BEING_INDEXED);
   const failed = countOf(['FAILED']);
   const notIndexed = countOf(NOT_INDEXED);
+  // The line sits right above the cells and is read at another moment, from another count: left alone it gives
+  // a different backlog than the cell under it.
+  const lineView = view && records
+    ? {
+        ...view,
+        indexing: {
+          ...view.indexing,
+          waiting: backlog - (byStatus.IN_PROGRESS ?? 0),
+          inProgress: byStatus.IN_PROGRESS ?? 0,
+          failed,
+        },
+      }
+    : view;
 
   const byReason = stats?.byReason ?? [];
   let attentionGroups: ReasonGroup[] = byReason.filter((g) => NEEDS_ATTENTION.has(g.indexingStatus));
@@ -290,7 +305,7 @@ export function ConnectorOverview({
   return (
     <Flex direction="column" gap="6">
       <Flex direction="column" gap="3">
-        {view ? <ConnectorProgressLine view={view} source={source} /> : null}
+        {lineView ? <ConnectorProgressLine view={lineView} source={source} /> : null}
         {failure ? (
           <Box style={{ padding: 'var(--space-3)', borderRadius: 'var(--radius-3)', backgroundColor: 'var(--red-a2)', border: '1px solid var(--red-a5)' }}>
             <Flex direction="column" gap="1">

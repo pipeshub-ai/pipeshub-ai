@@ -184,6 +184,8 @@ describe('OverviewTab: record status', () => {
     expect(['Searchable', 'Being indexed', "Couldn't be indexed", 'Not indexed'].map(value)).toEqual([10, 5, 4, 1]);
     expect(opened('Being indexed')).toBe('5');
     expect(opened("Couldn't be indexed")).toBe('4');
+    expect(screen.getByText(/Making searchable · 5 left/)).toBeTruthy();
+    expect(screen.queryByText(/57 left/)).toBeNull();
     expect(screen.getByRole('button', { name: /Reindex failed \(4\)/ })).toBeTruthy();
   });
 
