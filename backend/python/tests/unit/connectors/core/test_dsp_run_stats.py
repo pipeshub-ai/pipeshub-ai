@@ -24,7 +24,6 @@ from app.connectors.core.sync.run_context import (
     reset_run_stats,
 )
 from app.connectors.core.sync.sync_progress import (
-    ChangeKind,
     SyncProgress,
     reset_current_sync_progress,
     set_current_sync_progress,
