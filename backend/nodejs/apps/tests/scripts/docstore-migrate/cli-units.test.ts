@@ -84,6 +84,8 @@ describe('flags the command line does not have, and words that do not go togethe
         if (cmd === 'migrate' && f === 'online') continue
         // these belong to the online rollback and are refused without it
         if (cmd === 'rollback' && ['sample', 'max-freeze', 'fail-at'].includes(f)) ok(cmd, '--online', `--${f}`)
+        // the hold and the run job it names go together
+        else if (cmd === 'cutover' && ['hold-before-flip', 'run-job'].includes(f)) ok(cmd, '--hold-before-flip', '--run-job', '7')
         else ok(cmd, ...sub, `--${f}`)
       }
       ok(cmd, ...sub, '--help')
@@ -119,7 +121,8 @@ describe('flags the command line does not have, and words that do not go togethe
     // every flag of every command is either a switch or listed as taking a value, and each kind parses as such
     for (const [cmd, flags] of Object.entries(FLAGS))
       for (const k of flags) {
-        if (VALUE_FLAGS.has(k)) expect(() => ok(cmd, `--${k}`, 'x'), `${cmd} --${k} x`).to.not.throw(/takes no value/)
+        if (k === 'hold-before-flip') expect(() => ok(cmd, '--run-job', '7', `--${k}`, 'x')).to.throw(UsageError, 'takes no value')
+        else if (VALUE_FLAGS.has(k)) expect(() => ok(cmd, `--${k}`, 'x'), `${cmd} --${k} x`).to.not.throw(/takes no value/)
         else expect(() => ok(cmd, `--${k}`, 'x'), `${cmd} --${k} x`).to.throw(UsageError, 'takes no value')
       }
   })
@@ -138,6 +141,12 @@ describe('flags the command line does not have, and words that do not go togethe
     expect(() => ok('rollback', '--max-freeze', '5')).to.throw(UsageError, '`rollback --online`')
     ok('rollback', '--online', '--sample', '0.1', '--max-freeze', '5')
     ok('rollback', '--reverse')
+  })
+
+  it('a held cut-over names its run job, and only a held one does', () => {
+    expect(() => ok('cutover', '--hold-before-flip')).to.throw(UsageError, '--hold-before-flip and --run-job go together')
+    expect(() => ok('cutover', '--run-job', '7')).to.throw(UsageError, '--hold-before-flip and --run-job go together')
+    ok('cutover', '--hold-before-flip', '--run-job', '7', '--max-freeze', '60')
   })
 
   it('--help as the first word is help', async () => {
@@ -167,6 +176,11 @@ describe('flags the command line does not have, and words that do not go togethe
         ['reverse', '--force'],
         ['migrate', '--offline', '--online'],
         ['verify', '--incremental', '--only', 'users'],
+        ['cutover', '--hold-before-flip'],
+        ['cutover', '--run-job', '7'],
+        ['cutover', '--hold-before-flip', '--run-job', '0'],
+        ['cutover', '--hold-before-flip', '--run-job', '1.5'],
+        ['cutover', '--hold-before-flip', '--run-job', 'abc'],
       ])
         expect(await runCli(argv, {}), argv.join(' ')).to.equal(2)
     } finally {
