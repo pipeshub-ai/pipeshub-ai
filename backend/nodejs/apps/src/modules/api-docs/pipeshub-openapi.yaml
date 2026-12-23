@@ -5504,8 +5504,9 @@ components:
             - `samlSso`: SAML single sign-on, offered only while the install's license key covers
               SSO. It signs in through `/saml/signIn`, never `/userAccount/authenticate`, and must
               be a one-step sign-in
-            - `github`: accepted and stored, but no sign-in flow implements it:
-              `/userAccount/initAuth` never lists it and `/userAccount/authenticate` answers `400`
+            - `github`: no sign-in flow implements it, so `/orgAuthConfig/updateAuthMethod` refuses
+              it. A policy saved before that may still name it: `/userAccount/initAuth` never lists
+              it and `/userAccount/authenticate` answers `400`
 
             `oauth` (removed in 1.0) and `azureAd` (now `microsoft`) are refused when a policy is
             saved. A stored policy that still names one is read without it (`azureAd` reads as
@@ -40224,6 +40225,10 @@ paths:
         - No method can appear in multiple steps
         - Each step must have at least one allowed method
         - `oauth` was removed in 1.0 and is refused; use `microsoft` in place of `azureAd`
+        - `github` is refused: no sign-in flow implements it
+        - Each step must have at least one method that is ready to use, or nobody could sign in:
+          `password` always is; `otp` when email is set up and turned on; `google` and
+          `microsoft` when their client ID is saved; `samlSso` when its entry point is saved
         - `samlSso` is accepted only while the install's license key covers SSO (`403`
           otherwise), and only in a policy of one step
         - While the license does not cover SSO, a saved `samlSso` is kept where it was: a save
@@ -40309,6 +40314,9 @@ paths:
               (`VALIDATION_ERROR`): `"oauth" sign-in was removed in PipesHub 1.0. Use password,
               email OTP, Google or Microsoft sign-in instead.` or `"azureAd" sign-in is now
               "microsoft". Use "microsoft" instead.`
+            - `github`, which no sign-in flow implements (`VALIDATION_ERROR`)
+            - A step with no method that is ready to use (`HTTP_BAD_REQUEST`, `Nobody could sign in
+              with these settings: ...`)
             - `samlSso` in a policy of more than one step (`VALIDATION_ERROR`)
             - A save while a saved `samlSso` is held back, when the saved policy or the new one
               has more than one step, since `samlSso` could not be kept where it was
