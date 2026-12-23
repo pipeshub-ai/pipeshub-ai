@@ -98,7 +98,8 @@ upd AS (
   SET status = 'claimed', attempts = d.attempts + 1, locked_until = now() + make_interval(secs => $4::double precision), consumer = $5
   FROM picked p WHERE d.group_id = p.group_id AND d.topic = p.topic AND d.message_id = p.message_id
   RETURNING d.topic, d.message_id, d.attempts, d.admission_ms, d.admission_mac)
-SELECT u.topic, u.message_id, u.attempts, m.value, m.msg_key, u.admission_ms, u.admission_mac
+SELECT u.topic, u.message_id, u.attempts, m.value, m.msg_key, u.admission_ms, u.admission_mac,
+  extract(epoch FROM m.created_at)::double precision AS accepted_at
 FROM upd u JOIN platform.queue_messages m ON m.id = u.message_id ORDER BY u.message_id"""
 
 
@@ -212,6 +213,7 @@ class Delivery:
     key: str | None
     admission_ms: int | None = None   # when a consumer admitted this delivery's message, and the MAC that proves it (see app.core.envelope)
     admission_mac: str | None = None
+    accepted_at: float | None = None   # when the queue took the message, by the database's clock (epoch seconds)
 
 
 class PgQueue:
@@ -324,7 +326,8 @@ class PgQueue:
             )
         return [
             Delivery(
-                r["topic"], r["message_id"], r["attempts"], r["value"], r["msg_key"], r["admission_ms"], r["admission_mac"]
+                r["topic"], r["message_id"], r["attempts"], r["value"], r["msg_key"], r["admission_ms"], r["admission_mac"],
+                r["accepted_at"],
             )
             for r in rows
         ]

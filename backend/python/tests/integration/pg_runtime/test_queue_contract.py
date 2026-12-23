@@ -917,6 +917,70 @@ async def test_pg_a_forged_row_is_not_admitted(pg, monkeypatch) -> None:
         envelope.configure(None)
 
 
+async def test_pg_a_claim_says_when_the_queue_took_the_message_not_when_it_was_claimed(pg) -> None:
+    db = await pg.runtime.db()
+
+    async def database_now() -> float:
+        async with db.runtime_uow() as tx:
+            return await tx.fetchval("SELECT extract(epoch FROM clock_timestamp())::double precision")
+
+    await pg.queue.ensure_group(pg.topic, "g", from_start=True)
+    before = await database_now()
+    await _publish_raw(pg, "{}")
+    after = await database_now()
+    await asyncio.sleep(0.5)
+    (plain,) = await pg.queue.claim("g", [pg.topic], "c", 1, 0.0)
+    (ordered,) = await pg.queue.claim("g", [pg.topic], "c", 1, 30.0, ordered=True)
+    assert before - 0.01 <= plain.accepted_at <= after + 0.01
+    assert ordered.accepted_at == plain.accepted_at
+
+
+async def test_pg_a_message_that_only_waited_runs_and_a_copy_written_later_or_a_delete_is_dead_lettered(pg, monkeypatch) -> None:
+    """The indexing consumer, a signature age of two seconds and messages left unread for four."""
+    from app.core import envelope
+    from app.core.org_context import OrgContext
+
+    key = _admission_keys()
+
+    async def keys():  # noqa: ANN202
+        return (key,)
+
+    def signed(record: str, event_type: str = "newRecord") -> str:
+        payload = {"orgId": "org-a", "recordId": record}
+        return json.dumps(envelope.sign(key, pg.topic, payload, OrgContext("org-a", None, "service", "it", "req"), event_type=event_type))
+
+    ran: list[str] = []
+    given_up: list[tuple[str, str]] = []
+
+    class Sink:
+        async def on_message_abandoned(self, message, *, reason, attempts) -> None:
+            given_up.append((message.payload["recordId"], reason))
+
+    async def handler(m: StreamMessage) -> AsyncIterator[PipelineEvent]:
+        ran.append(m.payload["recordId"])
+        yield PipelineEvent(event=IndexingEvent.INDEXING_COMPLETE)
+
+    monkeypatch.setenv("ORG_CONTEXT_MODE", "enforce")
+    monkeypatch.setenv("ENVELOPE_MAX_AGE_SECONDS", "2")
+    envelope.configure(keys, key)
+    try:
+        await pg.queue.ensure_group(pg.topic, "idx", from_start=True)
+        waited, copied, deleted = signed("waited"), signed("copied"), signed("deleted", "deleteRecord")
+        await _publish_raw(pg, waited)
+        await _publish_raw(pg, deleted)
+        await asyncio.sleep(4)
+        await _publish_raw(pg, copied)
+        consumer = PgMessagingConsumer(LOG, pg.config("idx"), indexing=True, disposition_sink=Sink())
+        consumer.queue = pg.queue
+        pg.consumers.append(consumer)
+        await consumer.start(handler)
+        await until(lambda: len(ran) + len(given_up) >= 3)
+    finally:
+        envelope.configure(None)
+    assert ran == ["waited"]
+    assert sorted(given_up) == [("copied", "envelope rejected: stale"), ("deleted", "envelope rejected: stale")]
+
+
 async def test_pg_the_statements_per_delivery_are_counted(pg) -> None:
     """One claim, one admit, one ack: the admission adds exactly one statement per opened message (throughput on this host is not measured)."""
     await pg.queue.ensure_group(pg.topic, "g", from_start=True)
