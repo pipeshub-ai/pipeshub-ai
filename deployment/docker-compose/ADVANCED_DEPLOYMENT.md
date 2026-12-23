@@ -567,7 +567,10 @@ run them on hardened runc with `PIPESHUB_ENGINES_WITHOUT_GVISOR=true`. See
 **Addresses.** The app tells Node where the broker, the proxy's control plane
 and the gateways are (`SANDBOX_BROKER_BACKEND`, `EGRESS_PROXY_CONTROL_BACKEND`,
 `MODEL_GATEWAY_BACKEND`, `TOOL_GATEWAY_BACKEND`); Node writes them into
-`/services/endpoints`. If `10.213.0.0/16` overlaps a network this host routes
+`/services/endpoints`. An empty `SANDBOX_BROKER_BACKEND` says that this install
+has no broker: erasing an organization then skips the step that ends its
+sandboxes, so stop a broker's sandboxes before you take the broker away. If
+`10.213.0.0/16` overlaps a network this host routes
 to, set `SANDBOX_EGRESS_SUBNETS` in `.env`; if `10.212.0.0/16` does (the bridge
 that sandboxes with open egress share), set `SANDBOX_OPEN_EGRESS_SUBNETS`.
 
