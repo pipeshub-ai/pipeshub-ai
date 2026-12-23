@@ -94,10 +94,10 @@ def team_edge(user_key: str, team_id: str, role: str, at: int, held: dict[str, A
 async def lock_team(graph: Any, org_id: str, team_id: str, transaction: str) -> bool:  # noqa: ANN401
     """Writes the org's team first, as every edit of a team does: what this transaction then reads of its members
     cannot change under it. False: the org has no such team any more."""
-    team = await graph.get_document(team_id, _TEAMS, transaction, raise_on_error=True)
-    if not team or team.get("orgId") != org_id:
-        return False
-    return bool(await graph.update_node(team_id, _TEAMS, {"updatedAtTimestamp": get_epoch_timestamp_in_ms()}, transaction))
+    # The write itself asks for the organization: one that is not the team's, or a team that is gone, matches nothing.
+    return bool(await graph.update_node_fields_if_match(
+        team_id, _TEAMS, {"updatedAtTimestamp": get_epoch_timestamp_in_ms()}, {"orgId": org_id}, transaction,
+    ))
 
 
 async def active_team_owner(
