@@ -72,6 +72,7 @@ __all__ = [
     "answer_names_all",
     "bind_session_records",
     "note_artifact_inputs",
+    "note_given_inputs",
     "note_listed_files",
     "note_staged_inputs",
     "note_unlabelled_workspace",
@@ -188,6 +189,18 @@ async def note_artifact_inputs(
     if named:
         known = state.get("known_record_ids")
         state["known_record_ids"] = (known if isinstance(known, set) else set()) | named
+
+
+async def note_given_inputs(
+    state: dict[str, Any], registry: Any, actor: Actor, resolved: Iterable[dict[str, Any]],  # noqa: ANN401 - ArtifactRegistryService
+) -> None:
+    """`note_artifact_inputs` for files a run starts with. No tool call stands for them, so sources of theirs that
+    can't be named are noted as well (`note_unnamed`)."""
+    before = len(state.get(_READS_KEY) or ())
+    await note_artifact_inputs(state, registry, actor, resolved)
+    known = state.get("known_record_ids") or frozenset()
+    if any(read is None or not read <= known for read in (state.get(_READS_KEY) or [])[before:]):
+        note_unnamed(state)
 
 
 def note_listed_files(state: dict[str, Any], files: Iterable[ArtifactMetadata]) -> None:

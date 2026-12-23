@@ -7,7 +7,7 @@ has. Its bytes are stored in the session's sealed object scope, so the workspace
 
 from __future__ import annotations
 
-from typing import TYPE_CHECKING, cast
+from typing import TYPE_CHECKING, Any, cast
 
 from app.models.entities import LifecycleStatus
 from app.services.artifact_registry.access import (
@@ -93,8 +93,11 @@ class RegistryInputSource:
         *,
         object_scope: Callable[[RunBinding], ObjectScope],
         max_input_bytes: int | None = None,
+        state: dict[str, Any] | None = None,
     ) -> None:
-        """``max_input_bytes``: one input's cap (C3.08); the registry's own cap by default."""
+        """``max_input_bytes``: one input's cap (C3.08); the registry's own cap by default. ``state``: the run's tool
+        state, told what each input was made from: so is what the run makes of it."""
+        self._state = state
         self._registry = registry
         self._max_bytes = registry.max_bytes if max_input_bytes is None else max_input_bytes
         self._actor = actor
@@ -122,6 +125,12 @@ class RegistryInputSource:
                 raise EngineInputUnavailable(_UNAVAILABLE) from None
             check_input_size(name, len(content), self._max_bytes)
             stored = await self._objects.put(self._object_scope(binding), content)
+            if self._state is not None:
+                from app.agents.agent_loop.artifact_provenance import note_given_inputs
+
+                await note_given_inputs(
+                    self._state, self._registry, self._actor, [{"artifact_id": metadata.artifact_id, "version": version}],
+                )
             inputs.append(
                 EngineInput(
                     name,
@@ -153,12 +162,13 @@ def run_input_source(
     object_scope: Callable[[RunBinding], ObjectScope],
     deployment_max_bytes: int,
     pinned_max_mb: int | None,
+    state: dict[str, Any] | None = None,
 ) -> RegistryInputSource:
     """A run's input source (J-26): one input may weigh up to the deployment's cap (``HARNESS_INPUT_MAX_MB``), lowered
     by the run pin's ``sandbox.inputMaxMb``."""
     return RegistryInputSource(
         registry, actor, objects, object_scope=object_scope,
-        max_input_bytes=effective_input_max_bytes(deployment_max_bytes, pinned_max_mb),
+        max_input_bytes=effective_input_max_bytes(deployment_max_bytes, pinned_max_mb), state=state,
     )
 
 
