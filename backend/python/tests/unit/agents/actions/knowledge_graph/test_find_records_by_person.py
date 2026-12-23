@@ -24,6 +24,7 @@ from app.agents.agent_loop.knowledge_graph_policy import (
     KnowledgeGraphMode,
     KnowledgeGraphPolicy,
 )
+from app.modules.agents.privacy.sources_read import sources_read_of_state
 from app.modules.retrieval import record_fields
 from app.modules.retrieval.entity_permissions import (
     EntityAccessContext,
@@ -138,6 +139,7 @@ class TestResolvingThePerson:
         assert "Ticket" not in text
         assert "with the person's email" in text
         assert not state.get(RETRIEVED_BY_KEY)
+        assert sources_read_of_state(state) == {"recordIds": [], "complete": False}
 
     async def test_a_candidate_without_readable_records_is_never_named(self, listing) -> None:
         listing.pages["u-d"] = EntityRecordPage(records=[_row("r1")], next_cursor=None)

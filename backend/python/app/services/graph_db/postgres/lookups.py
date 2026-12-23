@@ -731,7 +731,8 @@ class LookupsMixin(PgBase):
 
     async def get_records_by_record_group(self, record_group_id: str, connector_id: str, org_id: str, depth: int, user_key: str | None = None,
                                           limit: int | None = None, offset: int = 0, transaction: str | None = None, status_filters: list[str] | None = None,
-                                          after_key: str | None = None, exclude_statuses: list[str] | None = None) -> list[Record]:
+                                          after_key: str | None = None, exclude_statuses: list[str] | None = None, *,
+                                          raise_on_error: bool = False) -> list[Record]:
         """The file records of a record group and of its nested groups down to ``depth`` (-1: unlimited) the user may read, in id order."""
         org = current_org_id()
         try:
@@ -780,6 +781,8 @@ class LookupsMixin(PgBase):
         except PermissionVerificationUnavailableError:
             raise
         except Exception as e:
+            if raise_on_error:
+                raise
             error_class.log_failure(self.logger, "graph.provider.failed", e, include_error_text=False,
                                     op="get_records_by_record_group")
             return []

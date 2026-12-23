@@ -1,6 +1,7 @@
 """Knowledge publications in PipesHub (P2.13, D21): who may publish, and what a principal's publications admit.
 
-Everything is read when asked (no cache): a revocation or an expiry acts at the next retrieval. Every graph read
+Everything is read when asked (no cache): a revocation or an expiry acts at the next retrieval. A read that fails
+raises: it never counts as "not published". Every graph read
 goes through ``IGraphDBProvider`` (generic node/edge methods and ``get_records_by_record_group``), so Neo4j and
 ArangoDB answer alike. A container is ``apps/<kb>`` (a knowledge base, or a whole connector instance, whose
 records carry ``connectorId`` = the app) or ``recordGroups/<id>`` (its records belong to it or a nested group).
@@ -98,8 +99,9 @@ class KnowledgePublications:
         self._now = now_ms
         self._new_id = new_id
 
-    async def enabled(self) -> bool:
-        return await is_knowledge_publications_enabled(self._config)
+    async def enabled(self, *, raise_on_error: bool = False) -> bool:
+        """Whether publications are on; a setting that can't be read is off, or raises with ``raise_on_error``."""
+        return await is_knowledge_publications_enabled(self._config, raise_on_error=raise_on_error)
 
     async def require_enabled(self) -> None:
         if not await self.enabled():
@@ -109,7 +111,7 @@ class KnowledgePublications:
 
     async def _user_key(self, user_id: str, org_id: str) -> str | None:
         """The user's graph key when they are a user of this org."""
-        user = doc(await self._graph.get_user_by_user_id(user_id, org_id=org_id))
+        user = doc(await self._graph.get_user_by_user_id(user_id, raise_on_error=True, org_id=org_id))
         if user is None or org_of(user) not in (org_id, None):
             return None
         return text(user, "id", "_key")
@@ -118,13 +120,13 @@ class KnowledgePublications:
         """The user as an audience is matched against; ``None`` when they are not a user of this org."""
         if not user_id:
             return None
-        user = doc(await self._graph.get_user_by_user_id(user_id, org_id=org_id))
+        user = doc(await self._graph.get_user_by_user_id(user_id, raise_on_error=True, org_id=org_id))
         if user is None or org_of(user) not in (org_id, None):
             return None
         key = text(user, "id", "_key")
         groups: frozenset[str] = frozenset()
         if key is not None:
-            teams, _ = await self._graph.get_user_teams(key, page=1, limit=_MAX_TEAMS)
+            teams, _ = await self._graph.get_user_teams(key, page=1, limit=_MAX_TEAMS, raise_on_error=True)
             groups = frozenset(t for t in (text(team, "id") for team in docs(teams)) if t is not None)
         return Principal(org_id=org_id, user_id=user_id, group_ids=groups)
 
@@ -139,7 +141,8 @@ class KnowledgePublications:
             return None
         if collection == CollectionNames.APPS.value:
             edge = await self._graph.get_edge(
-                org_id, CollectionNames.ORGS.value, key, collection, CollectionNames.ORG_APP_RELATION.value
+                org_id, CollectionNames.ORGS.value, key, collection, CollectionNames.ORG_APP_RELATION.value,
+                raise_on_error=True,  # read as absent, a live container would lose its publications (``admitting``)
             )
             return Container(qualified, collection, key, key) if edge else None
         connector = text(found, "connectorId")
@@ -251,11 +254,13 @@ class KnowledgePublications:
             after: str | None = None
             while len(found) < cap:
                 records = await self._graph.get_records_by_record_group(
-                    container.key, container.connector_id, org_id, -1, limit=_PAGE, after_key=after,
+                    container.key, container.connector_id, org_id, -1, limit=_PAGE, after_key=after, raise_on_error=True,
                 )
                 # Typed records do not carry virtualRecordId (FileRecord drops it), so it is read by id.
                 vids: Doc = (
-                    doc(await self._graph.get_virtual_record_ids_for_record_ids([r.id for r in records])) or {}
+                    doc(await self._graph.get_virtual_record_ids_for_record_ids(
+                        [r.id for r in records], raise_on_error=True,
+                    )) or {}
                     if records
                     else {}
                 )
@@ -354,8 +359,9 @@ class KnowledgePublications:
     async def disclosed(self, user_id: str, org_id: str, record_ids: Sequence[str]) -> set[str]:
         """The records among ``record_ids`` a live publication discloses to the user now, for answers or in full; none
         with publications off. For what was made from a record: its raw content is ``read_decision``'s to decide. It
-        only reads: a container it does not find closes the record and erases nothing (``admitting`` does)."""
-        if not record_ids or not await self.enabled():
+        only reads: a container it does not find closes the record and erases nothing (``admitting`` does). Any read
+        that fails raises, the setting's too, so the caller can tell "not published" from "not known"."""
+        if not record_ids or not await self.enabled(raise_on_error=True):
             return set()
         principal = await self.principal(user_id, org_id)
         if principal is None:

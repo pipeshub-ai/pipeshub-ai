@@ -185,7 +185,7 @@ class TestGraphPublicationDirectory(_OnBoth):
 def _service(graph: IGraphDBProvider, now: int = NOW) -> KnowledgePublications:
     service = KnowledgePublications(graph, MagicMock(), now_ms=lambda: now)
 
-    async def on() -> bool:
+    async def on(*, raise_on_error: bool = False) -> bool:
         return True
 
     service.enabled = on  # type: ignore[method-assign]

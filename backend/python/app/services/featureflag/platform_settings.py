@@ -641,10 +641,17 @@ async def is_user_context_enabled(config_service: Optional["ConfigurationService
     return await _platform_flag(config_service, CONFIG.ENABLE_USER_CONTEXT)
 
 
-async def is_knowledge_publications_enabled(config_service: "ConfigurationService | None" = None) -> bool:
+async def is_knowledge_publications_enabled(
+    config_service: "ConfigurationService | None" = None, *, raise_on_error: bool = False,
+) -> bool:
     """Org-level gate for knowledge publications (P2.13, D21). Defaults to DISABLED; an unreadable setting
-    reads as off, which is today's retrieval: no publication is read or created."""
-    return await _platform_flag(config_service, CONFIG.ENABLE_KNOWLEDGE_PUBLICATIONS)
+    reads as off, which is today's retrieval: no publication is read or created. With ``raise_on_error`` it raises
+    instead, for a caller that must tell "off" from "not known"."""
+    flag = CONFIG.ENABLE_KNOWLEDGE_PUBLICATIONS
+    if not raise_on_error or config_service is None or pinned_stage(flag) is not None:
+        return await _platform_flag(config_service, flag)
+    settings = await config_service.get_config(PLATFORM_SETTINGS_KEY, default={}, use_cache=False, raise_on_error=True)
+    return _flags_from_settings(settings, {flag: platform_flag_default(flag)})[flag]
 
 
 async def is_knowledge_graph_view_enabled(config_service: "ConfigurationService | None" = None) -> bool:

@@ -667,6 +667,7 @@ class KnowledgeGraph:
                         or turn_dates_of(state) is not None
                     ):
                         return False, _no_readable_match(node_id)
+                    note_named(state, records=[match.id for match in result.matches])
                     return True, _copies_outside_selection(node_id, result.matches)
                 node_id = chosen.id
 

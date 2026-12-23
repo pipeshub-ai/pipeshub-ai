@@ -12,7 +12,14 @@ import pytest
 
 from app.api.routes.chatbot import check_viewer_record_access
 from harness_core.knowledge.publications import Audience
-from tests.support.knowledge_publications import NOW, ORG, publications_over, publish
+from tests.support.knowledge_publications import (
+    DISCLOSED_READS,
+    NOW,
+    ORG,
+    FailingReads,
+    publications_over,
+    publish,
+)
 from tests.unit.api.routes.test_record_access_reader import LIVE, Graph, _request
 
 if TYPE_CHECKING:
@@ -99,6 +106,32 @@ async def test_a_lookup_that_fails_is_said_apart_and_takes_nothing_from_what_the
     assert out["accessible"] == ["own"]
     assert out["published"] == []
     assert out["publishedUnread"] == ["shared", "closed"]
+
+
+_READS = [(container, read) for container, reads in DISCLOSED_READS.items() for read in reads]
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("container", list(DISCLOSED_READS))
+async def test_every_read_answers_and_the_record_is_said_published(container: str) -> None:
+    out = await _ask(FailingReads(container).publications())
+    assert (out["published"], out["publishedUnread"]) == (["shared"], [])
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(("container", "read"), _READS)
+async def test_any_one_read_that_fails_is_not_known_never_not_published(container: str, read: str) -> None:
+    out = await _ask(FailingReads(container, read).publications())
+    assert out["accessible"] == ["own"]
+    assert (out["published"], out["publishedUnread"]) == ([], ["shared", "closed"])
+
+
+@pytest.mark.asyncio
+async def test_a_search_with_a_setting_it_cannot_read_still_goes_on_without_publications() -> None:
+    publications = FailingReads(failing="setting").publications()
+    assert await publications.enabled() is False
+    with pytest.raises(ConnectionError):
+        _ = await publications.enabled(raise_on_error=True)
 
 
 @pytest.mark.asyncio

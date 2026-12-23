@@ -15,6 +15,7 @@ import pytest
 
 from app.agents.actions.knowledge_graph.ops import values
 from app.agents.actions.knowledge_graph.ops.entity_records import LOOKUP_FAILED_MSG
+from app.modules.agents.privacy.sources_read import sources_read_of_state
 from app.modules.named_entities.linking.candidates import Candidate, CandidateSource
 from app.modules.named_entities.linking.service import Linking, LinkResult, LinkStatus
 from app.modules.retrieval.entity_permissions import EntityAccessContext
@@ -535,7 +536,9 @@ async def test_an_ambiguous_name_lists_who_it_may_be_and_lists_no_records(
 ) -> None:
     _linker(monkeypatch, "ambiguous", namesakes=[_candidate("p-1", "Sam Lee", "person"), _candidate("p-2", "Sam Ito", "person")])
     graph = _graph(_rows(3))
-    ok, body = await values.execute_find_records_by_value(_state(graph), name="Sam", amount_min=1)
+    state = _state(graph)
+    ok, body = await values.execute_find_records_by_value(state, name="Sam", amount_min=1)
+    assert sources_read_of_state(state) == {"recordIds": [], "complete": False}
     assert not ok and "Sam Lee" in body and "Sam Ito" in body
     assert 'pass its id as entity_ids: Sam Lee: "p-1"; Sam Ito: "p-2"' in body
     graph.get_records_for_named_entities.assert_not_called()

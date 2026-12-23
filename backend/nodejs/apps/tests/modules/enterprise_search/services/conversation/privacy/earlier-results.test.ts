@@ -1,7 +1,8 @@
 import { expect } from 'chai'
 import { Types } from 'mongoose'
-import { includableRows, resetVisibility } from '../../../../../../src/modules/enterprise_search/services/conversation/privacy/visibility'
+import { includableRows, readerView, resetVisibility } from '../../../../../../src/modules/enterprise_search/services/conversation/privacy/visibility'
 import { answersOnlyTurns, givesEarlierResults } from '../../../../../../src/modules/enterprise_search/utils/earlier-turns'
+import { ANSWER_UNCONFIRMED } from '../../../../../../src/modules/enterprise_search/utils/viewer-redaction'
 import { stampTurnRow } from '../../../../../../src/modules/enterprise_search/services/conversation/turn/turn-run'
 import type { IMessage } from '../../../../../../src/modules/enterprise_search/types/conversation.interfaces'
 import { CAROL, DANA, ORG, ROOM, T1, answer, nextId, room, world, type Row } from './share-world'
@@ -109,6 +110,39 @@ describe("someone else's later run, in a build whose answers carry no label", ()
       'Alpha budget 4.2M.',
       'That is all I found.',
     ])
+  })
+})
+
+describe('while the access check cannot be made, in a build whose answers carry no label', () => {
+  beforeEach(() => resetVisibility())
+  afterEach(() => resetVisibility())
+
+  /** Carol's view of `rows`, the check of every answer in `unchecked` failing. */
+  const reasons = async (rows: Row[], unchecked: Row[]): Promise<unknown[]> => {
+    const w = world(rows)
+    const perRecordView = async <M extends object>(asked: M[]): Promise<M[]> =>
+      asked.map((row) =>
+        unchecked.some((u) => u._id === (row as Row)._id)
+          ? { ...row, content: '', answerHidden: { ...ANSWER_UNCONFIRMED } }
+          : row,
+      )
+    const { rows: shown } = await readerView({ userId: CAROL, orgId: ORG, member: true }, room, rows, {
+      deps: { ...w.deps, labelRule: async () => false },
+      member: true,
+      perRecordView,
+    })
+    return shown.map((row) => ((row as Row).answerHidden as { reason?: string } | undefined)?.reason)
+  }
+  const danas = (content: string, more: Record<string, unknown> = {}): Row => answer(content, DANA, { provenance: undefined, ...more })
+
+  it('an answer given earlier tool results is hidden for good, as is what follows it: trying again changes neither', async () => {
+    const rows = [danas('Themes.'), danas('4.2M.', { earlierResults: true }), danas('Nothing else.')]
+    expect(await reasons(rows, rows)).to.deep.equal([ANSWER_UNCONFIRMED.reason, 'no_access', 'no_access'])
+  })
+
+  it('any other answer, and what follows it, says to try again', async () => {
+    const rows = [danas('Themes.'), danas('Nothing else.')]
+    expect(await reasons(rows, [rows[0] as Row])).to.deep.equal([ANSWER_UNCONFIRMED.reason, ANSWER_UNCONFIRMED.reason])
   })
 })
 

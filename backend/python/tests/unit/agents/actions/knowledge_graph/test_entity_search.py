@@ -24,6 +24,7 @@ from app.agents.actions.knowledge_graph.ops.entity_discovery import (
 )
 from app.agents.actions.knowledge_graph.ops.entity_records import LOOKUP_FAILED_MSG
 from app.agents.agent_loop.protocol.run_usage import ENTITY_LINKING_SOURCE, UsageLedger
+from app.modules.agents.privacy.sources_read import sources_read_of_state
 from app.modules.named_entities.linking.candidates import Candidate, CandidateSource
 from app.modules.named_entities.linking.mentions import parse_mentions
 from app.modules.named_entities.linking.records import (
@@ -316,10 +317,12 @@ async def test_unchecked_and_ambiguous_are_explained_and_a_cut_short_check_is_no
         timed_out=True,
     )
     wired["scope"] = RecordScope(per_name=[])
+    state = _state()
     ok, text = await entity_search.execute_search_by_entities(
-        _state(), mentions=[{"name": "Globex", "kind": "organization"}, {"name": "Sam", "kind": "person"}],
+        state, mentions=[{"name": "Globex", "kind": "organization"}, {"name": "Sam", "kind": "person"}],
     )
     assert ok
+    assert sources_read_of_state(state) == {"recordIds": [], "complete": False}
     assert "could not be checked and were not used: Globex Systems Inc (organization)" in text
     assert '"Sam" (person): too many readable entities start with this name; give the full name.' in text
     # Only candidates not yet found readable keep a check running.
