@@ -4995,7 +4995,7 @@ export class PgConversationRepository
                COALESCE(m.harness->'filesPutBy' @> jsonb_build_array(jsonb_build_object('recordId', $2::text))
                  AND NOT m.harness->'filesPutBy' @> jsonb_build_array(jsonb_build_object('recordId', $2::text, 'assumed', true)), false) AS noted,
                COALESCE(m.harness->>'copied' = 'true', false) AS copied, s.user_id, s.metadata,
-               ARRAY(SELECT w.user_id::text FROM conversation.chat_session_members w
+               ARRAY(SELECT w.user_id::text FROM conversation.session_members w
                  WHERE w.org_id = m.org_id AND w.session_id = m.session_id AND w.access_level = 'write') AS writers
              FROM conversation.chat_messages m
              LEFT JOIN conversation.chat_sessions s ON s.org_id = m.org_id AND s.id = m.session_id
