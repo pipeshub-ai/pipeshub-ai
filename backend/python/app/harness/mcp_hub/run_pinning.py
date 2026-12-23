@@ -106,11 +106,13 @@ async def name_first_use_servers(
     servers: list[dict[str, Any]],
     base: ToolDescriptorSource,
     picks: Sequence[str],
-    list_servers: Callable[[list[dict[str, Any]]], Awaitable[McpListing]],
+    list_servers: Callable[[set[str]], Awaitable[McpListing]],
 ) -> list[dict[str, Any]]:
     """The servers granted whole that one of ``picks`` is named after, with the tools ``list_servers`` names of them, so
-    a client's pick can be matched to a tool of one server; nothing here pins them. One it cannot name is no longer
-    granted whole, and says why. A server no pick is named after is not asked, and names nothing."""
+    a client's pick can be matched to a tool of one server; nothing here pins them. ``list_servers`` takes instance ids:
+    ``servers`` no longer carry the tools they are attached with, and a server with none attached is never listed.
+    One it cannot name is no longer granted whole, and says why. A server no pick is named after is not asked, and
+    names nothing."""
     from app.agents.mcp.naming import may_name_tool_of
     from app.agents.mcp.service import server_namespace
     from app.agents.run_definition import assistant_mcp_servers
@@ -123,7 +125,7 @@ async def name_first_use_servers(
     ]
     if not whole:
         return servers
-    listing = await list_servers(whole)
+    listing = await list_servers({server["instanceId"] for server in whole})
     named = await assistant_mcp_servers(whole, LiveMcpDescriptors(base, listing.live), failures=listing.failures)
     by_instance = {
         server["instanceId"]: server if server["tools"] else {**server, "atFirstUse": False} for server in named

@@ -2572,11 +2572,11 @@ async def _assistant_run_definition(
     servers = list(assistant.get("mcpServers") or [])
     listed = list(servers)
 
-    async def list_servers(named: list[dict[str, Any]] | None = None) -> McpListing:
+    async def list_servers(only: set[str] | None = None) -> McpListing:
         failures: list[dict[str, Any]] = []
         live, answered = await _live_mcp_listing(
-            listed if named is None else named, config_service, user_context, user_doc, logger, failures=failures,
-            stored_first=named is not None,
+            listed if only is None else [server for server in listed if server.get("instanceId") in only],
+            config_service, user_context, user_doc, logger, failures=failures, stored_first=only is not None,
         )
         return McpListing(live, answered, failures)
 

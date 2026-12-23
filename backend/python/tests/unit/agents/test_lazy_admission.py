@@ -123,8 +123,13 @@ async def test_la5_the_default_chat_for_an_older_worker_is_named_by_its_listing(
 async def _picked(
     *, stored: dict[str, list[str]], live: dict[str, dict[str, str]] | None = None,
     failures: tuple[dict[str, Any], ...] = (), servers: list[dict[str, Any]] | None = None, picks: str = "true",
+    offers: list[str] | None = None,
 ) -> tuple[list[dict[str, Any]], list[str]]:
-    """The default chat's definition for a turn that picks MCP tools, and the servers that were listed."""
+    """The default chat's definition for a turn that picks MCP tools, and the servers that were listed. With ``offers``
+    the real listing runs, and only the server's own answer is a stand-in."""
+    from app.agents.agent_loop.mcp_tool_loader import MCPToolProvider
+    from app.agents.mcp.models import MCPToolInfo
+    from app.agents.mcp.naming import build_namespaced_tool_name
     from app.api.routes.agent import get_agent_run_definition
 
     attached = servers or list(assist._ASSISTANT["mcpServers"])
@@ -134,6 +139,13 @@ async def _picked(
         asked.extend(s["instanceId"] for s in context.mcp_servers)
         context.mcp_tool_load_failures.extend(failures)
         return dict(live or {}), frozenset(live or {})
+
+    async def answer(_self: object, server: Any, namespace: str) -> tuple[list[MCPToolInfo], None]:  # noqa: ANN401
+        asked.append(server.instance_id)
+        return [
+            MCPToolInfo(name=name, namespaced_name=build_namespaced_tool_name(namespace, name), description=name, input_schema={})
+            for name in offers or []
+        ], None
 
     configs = {s["instanceId"]: {"instance": {"_id": s["instanceId"]}, "auth": {}} for s in attached}
     with patch("app.api.routes.agent.get_services", new_callable=AsyncMock, return_value=assist._services()), \
@@ -147,7 +159,8 @@ async def _picked(
          patch("app.api.routes.agent._resolve_mcp_server_configs",
                AsyncMock(side_effect=lambda _config, asked, **_: (configs, asked, [], []))), \
          patch("app.agents.agent_loop.mcp_known.stored_tool_names", AsyncMock(return_value=stored)), \
-         patch("app.agents.agent_loop.mcp_tool_loader.MCPToolProvider.live_listing", live_listing):
+         patch("app.agents.agent_loop.mcp_session.MCPSessionManager.tools", answer), \
+         patch.object(MCPToolProvider, "live_listing", live_listing if offers is None else MCPToolProvider.live_listing):
         response = await get_agent_run_definition(
             assist._request(assist._SESSION), ASSISTANT_AGENT_KEY, first_use=True, mcp_names=picks
         )
@@ -232,6 +245,20 @@ async def test_la12_a_server_that_could_not_name_its_tools_says_how_their_names_
     ))[0]
     assert [t["fullName"] for t in named["tools"]] == ["mcp_a_b_c_find"] and "namespace" not in named
     assert silent["unavailable"]["reason"] == "unreachable" and silent["namespace"] == "a_b_c"
+
+
+@pytest.mark.asyncio
+@pytest.mark.usefixtures("mcp_approvals_open")
+@pytest.mark.parametrize("attached_tools", [None, [{"name": "lookup_note"}]])
+async def test_la13_the_real_listing_names_a_picked_server(attached_tools: list[dict[str, Any]] | None) -> None:
+    [first] = assist._ASSISTANT["mcpServers"]
+    attached = {**first, "namespace": "notes", **({} if attached_tools is None else {"tools": attached_tools})}
+    [server], asked = await _picked(
+        stored={}, servers=[attached], picks="mcp_notes_lookup_note", offers=["lookup_note"],
+    )
+    assert asked == ["mcp-1"]
+    assert [t["fullName"] for t in server["tools"]] == ["mcp_notes_lookup_note"] and server["atFirstUse"] is True
+    assert server.get("unavailable") is None
 
 
 @pytest.mark.parametrize("namespace", ["notes", "Team Docs", "my-host/v2", "x" * 24, "customer relations tracker 2", "k" * 60, "é"])
