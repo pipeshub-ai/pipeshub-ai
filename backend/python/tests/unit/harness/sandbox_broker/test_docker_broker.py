@@ -288,6 +288,41 @@ class TestGvisorConfiguration:
         """R32-SECCOMP: Go's flag forms, the last occurrence winning."""
         assert runsc_oci_seccomp(args) is on
 
+    @pytest.mark.parametrize(
+        ("args", "release", "on"),
+        [
+            (["--oci-seccomp"], "20261116.0", True),
+            (["--oci-seccomp=true"], None, True),
+            (["--oci-seccomp=false"], "20261130.0", False),
+            (["--oci-seccomp=0"], "release-20261123.1", False),
+            ([], "20261130.0", True),
+            (None, "release-20261123.1", True),
+            (["--platform=systrap"], "20261130", True),
+            ([], "20261123.0", False),
+            ([], "20261116.0", False),
+            ([], None, False),
+            ([], "", False),
+            ([], "latest", False),
+            (None, "2026-11-30", False),
+        ],
+    )
+    def test_gvs9_without_the_flag_the_recorded_release_s_default_decides(
+        self, args: list[str] | None, release: str | None, on: bool
+    ) -> None:
+        """runsc defaults --oci-seccomp on from release-20261123.1; an explicit flag still wins either way, and an
+        unknown or unreadable release counts as off, so the broker never claims a filter it cannot vouch for."""
+        assert runsc_oci_seccomp(args, release) is on
+
+    async def test_gvs10_the_probe_and_the_health_read_the_default_from_the_recorded_release(self) -> None:
+        provider = _FakeProvider()
+        provider.client = _ProbeClient({"runc": {"path": "runc"}, "runsc": {"path": "/usr/local/bin/runsc"}})
+        assert (await probe(provider)).detail()[GVISOR_SYSCALL_FILTER] == "off"  # type: ignore[arg-type]
+        caps = await probe(provider, runsc_release="20261130.0")  # type: ignore[arg-type]
+        assert caps.detail()[GVISOR_SYSCALL_FILTER] == "on"
+        broker = _broker_on(provider, DockerCapabilities(True, "29.8.1", frozenset({"runc"}), "unix"),
+                            runsc_release="release-20261130.0")
+        assert (await broker.health()).detail[GVISOR_SYSCALL_FILTER] == "on"
+
     @pytest.mark.parametrize(("args", "said"), [(["--oci-seccomp"], "on"), ([], "off")])
     async def test_gvs10_the_health_says_whether_gvisor_filters_its_guest_and_warns_when_not(
         self, args: list[str], said: str, caplog: pytest.LogCaptureFixture

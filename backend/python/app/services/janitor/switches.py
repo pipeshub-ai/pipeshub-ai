@@ -10,6 +10,7 @@ from typing import TYPE_CHECKING, Any
 
 from app.services.featureflag.platform_settings import PLATFORM_SETTINGS_KEY
 from app.services.janitor.settings import SETTINGS_FIELD
+from app.utils.error_class import error_text
 
 if TYPE_CHECKING:
     from logging import Logger
@@ -56,7 +57,7 @@ async def load_switches(config_service: ConfigurationService, section: str, logg
         stored = await config_service.get_config(PLATFORM_SETTINGS_KEY, default={}, use_cache=True, raise_on_error=True)
     except Exception as exc:
         if logger is not None:
-            logger.warning("dataRetention.%s unreadable, treated as off: %s", section, exc)
+            logger.warning("dataRetention.%s unreadable, treated as off: %s", section, error_text(exc))
         return {**DEFAULTS[section], "enabled": False}
     retention = (stored or {}).get(SETTINGS_FIELD) if isinstance(stored, dict) else None
     return resolve_switches(section, (retention or {}).get(section) if isinstance(retention, dict) else None)

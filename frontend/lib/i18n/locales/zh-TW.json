@@ -1112,7 +1112,8 @@
       "notConnected": "未連線",
       "connect": "連線",
       "actionConnected": "{{name}} 已連線",
-      "limitedToCount": "· 限定為 {{count}} 項"
+      "limitedToCount": "· 限定為 {{count}} 項",
+      "allTabsOff": "內部搜尋和動作皆已關閉。請在 + 選單中開啟其中一項，以選擇此聊天使用的內容。"
     },
     "projectResources": {
       "noConnectors": "此專案未啟用任何連接器。",
@@ -1854,7 +1855,9 @@
       "newHarnessAgentNeeds": "此代理程式需要新版代理程式執行框架",
       "newHarnessNewChats": "適用於新聊天",
       "newHarnessPaused": "你的組織已暫停新的 agent harness 執行。恢復之前，聊天使用經典聊天。",
-      "newHarnessPausedHint": "暫時暫停：聊天使用經典聊天"
+      "newHarnessPausedHint": "暫時暫停：聊天使用經典聊天",
+      "actions": "動作",
+      "actionsTooltip": "動作：允許代理程式使用其已連結的應用程式和 MCP 伺服器"
     },
     "resizePanels": "調整對話與預覽面板大小",
     "steering": {
