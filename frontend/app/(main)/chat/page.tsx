@@ -462,6 +462,8 @@ function ChatContent() {
     // Global keyboard shortcuts
     const handleKeyDown = (e: KeyboardEvent) => {
       if (!isCommandKey(e)) return;
+      // Another dialog is open: nothing may open over it or change behind it.
+      if (document.querySelector('.rt-BaseDialogContent[data-state="open"]:not(.cmdk-dialog)')) return;
 
       // ⌘+Shift+K → New Chat
       if (e.shiftKey && e.key.toLowerCase() === 'k') {
