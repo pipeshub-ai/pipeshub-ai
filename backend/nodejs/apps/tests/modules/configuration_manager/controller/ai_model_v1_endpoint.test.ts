@@ -296,6 +296,21 @@ describe('AI models: an OpenAI-compatible endpoint missing /v1', () => {
     expect(sse).to.include('a connection has one endpoint')
     expect(sse).to.include('Add this model on its own')
   })
+  it('batch: a retry that resends the typed URL joins its connection saved with /v1 added', async () => {
+    // The first batch saved its models at /v1; the client retries a failed one with the URL it was given.
+    const atV1 = stored(`${BASE}/v1`)
+    atV1.llm![0]!.connectionId = 'conn-v1'
+    answer = { statusCode: 200, data: { status: 'healthy' } }
+    const store = memoryStore(atV1)
+
+    await batch(store, 'conn-v1')
+
+    expect(sentBodies().map((body) => body.configuration.endpoint)).to.deep.equal([`${BASE}/v1`, `${BASE}/v1`])
+    const joined = (store.snapshot().llm ?? []).filter((entry) => entry.connectionId === 'conn-v1')
+    expect(joined).to.have.length(3)
+    expect(joined.every((entry) => entry.configuration.endpoint === `${BASE}/v1`)).to.equal(true)
+  })
+
   it('batch: the embedding that becomes active is checked and saved before the others, which then use its endpoint', async () => {
     // Its check can rebuild the vector store, so no sibling may be saved first at an endpoint that gets it refused.
     execute.callsFake(async function (this: { body: unknown }) {

@@ -45,7 +45,7 @@ import {
   type AiModelsSaver,
 } from '../utils/ai-models-save';
 import { EXTRA_AI_PUBLIC_CONFIG_KEYS } from '../../../edition';
-import { healthCheckModel } from '../utils/ai-model-health';
+import { correctedEndpoint, healthCheckModel } from '../utils/ai-model-health';
 import {
   assertLocalityDeclarable,
   revalidateLocality,
@@ -232,6 +232,14 @@ export function batchAddAIModels(
             message: 'connectionId does not match a saved connection for this provider',
           });
           return;
+        }
+        // A retry resends the URL that was typed, but the batch it retries may have saved the connection with /v1 added.
+        const ownEndpoint = correctedEndpoint(
+          members.find((entry) => entry.provider === provider)?.configuration,
+          configuration,
+        );
+        if (ownEndpoint) {
+          configuration.endpoint = ownEndpoint;
         }
         if (joinsOtherEndpoint(members)) {
           // No credential fixes this: the endpoint itself differs.
