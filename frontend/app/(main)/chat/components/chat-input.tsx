@@ -314,6 +314,15 @@ interface SpeechInputButtonProps {
   style?: React.CSSProperties;
 }
 
+/**
+ * Stop takes Send's place at once, so the second click of a double click on Send lands on Stop. Not kept in the
+ * composer: the first message of a chat swaps the composer for another one.
+ */
+const DOUBLE_CLICK_MS = 500;
+let sendClickedAt = 0;
+/** `detail` is 0 for a press from the keyboard, which is never the end of a double click. */
+const endsDoubleClickOnSend = (event: React.MouseEvent) => event.detail > 0 && Date.now() - sendClickedAt < DOUBLE_CLICK_MS;
+
 /** The stop square: an 8px outlined frame, drawn in the button's text colour. */
 function StopMark() {
   return (
@@ -2881,7 +2890,7 @@ export function ChatInput({
             <IconButton
               variant="solid"
               size="2"
-              onClick={handleStopStream}
+              onClick={(event) => { if (!endsDoubleClickOnSend(event)) handleStopStream(); }}
               onFocus={() => { stopHadFocusRef.current = true; }}
               onBlur={() => { stopHadFocusRef.current = false; }}
               aria-disabled={isStopping || undefined}
@@ -2911,6 +2920,7 @@ export function ChatInput({
                   event.preventDefault();
                   return;
                 }
+                sendClickedAt = Date.now();
                 handleSubmit(event);
               }}
               aria-disabled={!canSubmit}
@@ -4028,7 +4038,7 @@ export function ChatInput({
               className="touch-size"
               variant="solid"
               size="2"
-              onClick={handleStopStream}
+              onClick={(event) => { if (!endsDoubleClickOnSend(event)) handleStopStream(); }}
               onFocus={() => { stopHadFocusRef.current = true; }}
               onBlur={() => { stopHadFocusRef.current = false; }}
               aria-disabled={isStopping || undefined}
@@ -4054,6 +4064,7 @@ export function ChatInput({
                   event.preventDefault();
                   return;
                 }
+                sendClickedAt = Date.now();
                 handleSubmit(event);
               }}
               aria-disabled={!canSubmit}

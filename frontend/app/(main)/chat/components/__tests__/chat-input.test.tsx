@@ -425,6 +425,29 @@ describe('ChatInput — typing and sending', () => {
     expect(toastTitles()).toContain('Stopping…');
   });
 
+  it('a double click on Send does not stop the question it just sent, a later click does', () => {
+    const now = vi.spyOn(Date, 'now');
+    const at = Date.now() - 10_000;
+    now.mockReturnValue(at);
+    renderInput();
+    type('Summarise the report');
+    fireEvent.click(sendButton());
+    // The first message of a chat swaps the composer for the chat's own one.
+    cleanup();
+    const slotId = startStreamingSlot();
+    renderInput();
+    const stop = screen.getByRole('button', { name: 'Stop generating' });
+
+    now.mockReturnValue(at + 300);
+    fireEvent.click(stop, { detail: 1 });
+    expect(streaming.cancelStreamForSlot).not.toHaveBeenCalled();
+
+    now.mockReturnValue(at + 800);
+    fireEvent.click(stop, { detail: 1 });
+    expect(streaming.cancelStreamForSlot).toHaveBeenCalledWith(slotId);
+    now.mockRestore();
+  });
+
   describe('ST-10: while a durable run streams, a message joins the running task', () => {
     const durableRun = { agentId: 'agent-1', sessionId: 'conv-1', runId: 'run-1' };
 
