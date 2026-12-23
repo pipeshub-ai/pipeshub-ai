@@ -7122,10 +7122,9 @@ async function hiddenBefore(
     if (!row || !isLabelledType(row)) return;
     // Another person's answer given what earlier turns' tools returned is hidden from the reader as `withoutLabels` hides it.
     const hidden =
-      hiddenByView(view as Plain) ??
-      (givenEarlierResults(row) && answerOfAnother(row, viewer, ctx.ownerId)
+      givenEarlierResults(row) && answerOfAnother(row, viewer, ctx.ownerId)
         ? 'hidden'
-        : undefined);
+        : hiddenByView(view as Plain);
     if (hidden === 'hidden' || (hidden === 'unchecked' && out === undefined))
       out = hidden;
   });
@@ -7166,42 +7165,27 @@ function withoutLabels<M extends object>(
       ownerId: turnOwnerOf(row, ctx.ownerId),
     };
     const id = idOf(row._id);
-    let hidden = hiddenByView(view as unknown as Plain);
+    const viewed = hiddenByView(view as unknown as Plain);
+    let hidden = viewed;
+    let reason: 'sources' | 'parent' = 'sources';
+    // What is known without the access check comes before a check that could not be made: trying again changes neither.
+    if (another && viewed !== 'hidden') {
+      if (givenEarlierResults(row)) {
+        hidden = 'hidden';
+      } else if (before === 'hidden' || viewed === undefined) {
+        hidden = before;
+        reason = 'parent';
+      }
+    }
     let out = view;
-    if (hidden !== undefined) {
-      if (another)
-        out = hiddenRowFor(
-          row,
-          { verdict: hidden, reason: 'sources' },
-          hiddenFor,
-        ) as M;
-    } else if (another && givenEarlierResults(row)) {
-      hidden = 'hidden';
-      out = hiddenRowFor(
-        row,
-        { verdict: 'hidden', reason: 'sources' },
-        hiddenFor,
-      ) as M;
-      if (id !== undefined)
+    if (another && hidden !== undefined) {
+      out = hiddenRowFor(row, { verdict: hidden, reason }, hiddenFor) as M;
+      if (id !== undefined && hidden !== viewed)
         verdicts.set(id, {
-          verdict: 'hidden',
-          reason: 'sources',
+          verdict: hidden,
+          reason,
           validUntil: ctx.now + UNCHECKED_TTL_MS,
           // A row that is not the reader's at all stays so: a reply to it must not learn of it.
-          ...(verdicts.get(id)?.absent === true && { absent: true as const }),
-        });
-    } else if (another && before !== undefined) {
-      hidden = before;
-      out = hiddenRowFor(
-        row,
-        { verdict: before, reason: 'parent' },
-        hiddenFor,
-      ) as M;
-      if (id !== undefined)
-        verdicts.set(id, {
-          verdict: before,
-          reason: 'parent',
-          validUntil: ctx.now + UNCHECKED_TTL_MS,
           ...(verdicts.get(id)?.absent === true && { absent: true as const }),
         });
     }
