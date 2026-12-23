@@ -123,7 +123,7 @@ import { withoutRemovedSignInMethods } from '../utils/removedSignInMethods';
 import { getSignInGate } from '../../../libs/edition/sign-in-gate';
 import { AppConfig } from '../../tokens_manager/config/config';
 import { getOrgRepository } from '../../../libs/repositories/org';
-import { assertSmtpReady } from '../../mail/utils/smtp-configured';
+import { assertSmtpReady, isSmtpReady } from '../../mail/utils/smtp-configured';
 import { mailConfigInternalUrl } from '../../user_management/constants/constants';
 import {
   EntitiesEventProducer,
@@ -207,6 +207,8 @@ export const GOOGLE_ID_TOKEN_MISSING =
   "Sign-in with Google didn't include an ID token. Send the token as credentials, or as credentials.credential.";
 export const ADMIN_ONLY_SIGN_IN_SETTINGS =
   'Only workspace admins can view or change sign-in settings.';
+export const SIGN_IN_STEP_NOT_USABLE =
+  'Nobody could sign in with these settings: a step has no sign-in method that is ready to use. Choose password, or first set up the method you chose. Email OTP needs email set up and turned on in Mail settings; Google and Microsoft need their client ID.';
 export const SIGN_IN_ACCOUNT_CHANGED =
   'This step was completed with a different account than the step before it. Start again from the sign-in page and use the same account for every step.';
 export const WRONG_EMAIL_OR_PASSWORD =
@@ -1103,6 +1105,44 @@ export class UserAccountController {
       next(error);
     }
   }
+  /**
+   * Refuses a policy with a step nobody could pass, since that locks out everyone, the admin included.
+   * A setting that can't be read raises: an outage is never taken for "not set up".
+   */
+  async assertEveryStepUsable(
+    steps: readonly { allowedMethods: readonly { type: string }[] }[],
+    orgId: string,
+  ): Promise<void> {
+    const read = async (path: string): Promise<Record<string, unknown>> => {
+      const response = await this.configurationManagerService.getConfig(
+        this.config.cmBackend,
+        path,
+        { orgId, email: '', _id: '' },
+        this.config.scopedJwtSecret,
+      );
+      return (response.data ?? {}) as Record<string, unknown>;
+    };
+    const usable: Record<string, () => Promise<boolean>> = {
+      [AuthMethodType.OTP]: async () =>
+        isSmtpReady(await read(mailConfigInternalUrl)),
+      [AuthMethodType.GOOGLE]: async () =>
+        !!(await read(GOOGLE_AUTH_CONFIG_PATH)).clientId,
+      [AuthMethodType.MICROSOFT]: async () =>
+        !!(await read(MICROSOFT_AUTH_CONFIG_PATH)).clientId,
+      [AuthMethodType.SAML_SSO]: async () =>
+        !!(await read(SSO_AUTH_CONFIG_PATH)).entryPoint,
+    };
+    for (const { allowedMethods } of steps) {
+      const types = allowedMethods.map((method) => method.type);
+      let passable = types.includes(AuthMethodType.PASSWORD);
+      for (const type of types) {
+        if (passable) break;
+        passable = (await usable[type]?.()) ?? false;
+      }
+      if (!passable) throw new BadRequestError(SIGN_IN_STEP_NOT_USABLE);
+    }
+  }
+
   async updateAuthMethod(
     req: AuthSessionRequest,
     res: Response,

@@ -7,9 +7,19 @@ import {
   SAML_IN_MULTI_STEP_POLICY,
   signInMethodRemoved,
   signInMethodRenamed,
+  signInMethodUnsupported,
 } from '../../../../src/modules/auth/routes/orgAuthConfig.routes';
 import * as signInRemoval from '../../../../src/modules/auth/services/signInRemoval.service';
-import { UserAccountController } from '../../../../src/modules/auth/controller/userAccount.controller';
+import {
+  SIGN_IN_STEP_NOT_USABLE,
+  UserAccountController,
+} from '../../../../src/modules/auth/controller/userAccount.controller';
+import {
+  GOOGLE_AUTH_CONFIG_PATH,
+  MICROSOFT_AUTH_CONFIG_PATH,
+} from '../../../../src/modules/auth/services/cm.service';
+import { mailConfigInternalUrl } from '../../../../src/modules/user_management/constants/constants';
+import { BadRequestError } from '../../../../src/libs/errors/http.errors';
 import { AppConfig } from '../../../../src/modules/tokens_manager/config/config';
 import { OrgAuthConfig } from '../../../../src/modules/auth/schema/orgAuthConfiguration.schema';
 import { ValidationError } from '../../../../src/libs/errors/validation.error';
@@ -141,8 +151,19 @@ describe('POST /updateAuthMethod policy validation', () => {
   let container: Container;
   let savedDoc: { orgId: string; authSteps: unknown; save: sinon.SinonStub };
   let findOne: sinon.SinonStub;
+  /** What each settings read answers, by path; a path left out has nothing saved. */
+  let settings: Record<string, unknown>;
+  let getConfig: sinon.SinonStub;
+  const MAIL = { host: 'smtp.example.com', port: 587, fromEmail: 'a@example.com' };
 
   beforeEach(() => {
+    settings = { [mailConfigInternalUrl]: MAIL };
+    getConfig = sinon
+      .stub()
+      .callsFake(async (_backend: string, path: string) => ({
+        statusCode: 200,
+        data: settings[path] ?? {},
+      }));
     container = new Container();
     const controller = new UserAccountController(
       ...([
@@ -152,7 +173,7 @@ describe('POST /updateAuthMethod policy validation', () => {
         },
         {},
         {},
-        {},
+        { getConfig },
         {
           info: sinon.stub(),
           debug: sinon.stub(),
@@ -264,6 +285,73 @@ describe('POST /updateAuthMethod policy validation', () => {
     expect(savedDoc.save.callCount).to.equal(1);
     expect(savedDoc.authSteps).to.deep.equal(policy);
     expect(res.status.firstCall.args).to.deep.equal([200]);
+  });
+
+  const step = (order: number, ...types: string[]) => ({
+    order,
+    allowedMethods: types.map((type) => ({ type })),
+  });
+
+  it('refuses GitHub, which no sign-in flow implements, even beside password', async () => {
+    const { error } = await postPolicy([step(1, 'password', 'github')]);
+
+    expect(error).to.be.instanceOf(ValidationError);
+    expect((error as ValidationError).message).to.equal(
+      signInMethodUnsupported('github'),
+    );
+    expect(savedDoc.save.callCount).to.equal(0);
+  });
+
+  const notUsable: [string, unknown, Record<string, unknown>][] = [
+    ['Google with no client ID', [step(1, 'google')], {}],
+    ['Microsoft with no client ID', [step(1, 'microsoft')], {}],
+    ['email OTP with email not set up', [step(1, 'otp')], {}],
+    [
+      'email OTP with email turned off',
+      [step(1, 'otp')],
+      { [mailConfigInternalUrl]: { ...MAIL, enabled: false } },
+    ],
+    [
+      'a second step nobody could pass',
+      [step(1, 'password'), step(2, 'otp', 'google')],
+      {},
+    ],
+  ];
+  for (const [name, policy, saved] of notUsable) {
+    it(`refuses a policy that would lock everyone out: ${name}`, async () => {
+      settings = saved;
+      const { error } = await postPolicy(policy);
+
+      expect(error).to.be.instanceOf(BadRequestError);
+      expect((error as BadRequestError).message).to.equal(
+        SIGN_IN_STEP_NOT_USABLE,
+      );
+      expect(savedDoc.save.callCount).to.equal(0);
+    });
+  }
+
+  const usable: [string, unknown, Record<string, unknown>][] = [
+    ['password beside methods not set up', [step(1, 'otp', 'google', 'password')], {}],
+    ['Google with a client ID', [step(1, 'google')], { [GOOGLE_AUTH_CONFIG_PATH]: { clientId: 'g' } }],
+    ['Microsoft with a client ID', [step(1, 'otp', 'microsoft')], { [MICROSOFT_AUTH_CONFIG_PATH]: { clientId: 'm' } }],
+  ];
+  for (const [name, policy, saved] of usable) {
+    it(`accepts ${name}`, async () => {
+      settings = saved;
+      const { error } = await postPolicy(policy);
+
+      expect(error).to.equal(undefined);
+      expect(savedDoc.save.callCount).to.equal(1);
+    });
+  }
+
+  it('saves nothing when a setting it needs cannot be read, and passes that failure on', async () => {
+    const outage = new Error('settings unavailable');
+    getConfig.rejects(outage);
+    const { error } = await postPolicy([step(1, 'google')]);
+
+    expect(error).to.equal(outage);
+    expect(savedDoc.save.callCount).to.equal(0);
   });
 });
 
