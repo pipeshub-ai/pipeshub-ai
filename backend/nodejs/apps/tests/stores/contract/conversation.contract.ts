@@ -3275,6 +3275,34 @@ export function describeConversationContract(fx: ConversationFixture): void {
         expect(await holds(ann, 'ann-1'), 'named by the earlier owner').to.equal(false);
       });
 
+      it('a name nobody noted stays marked as assumed however often a question is asked again, edited or put back', async () => {
+        const { org, bob, ann, chat, question: first, holds } = await world({ attachments: [file('bob-1')] });
+        await repo.updateUserQueryContent(first._id, org, chat._id, 'edited', { attachments: ['bob-1', 'ann-1'].map(file), putBy: ann });
+        const put = [
+          { recordId: 'bob-1', userId: bob, assumed: true },
+          { recordId: 'ann-1', userId: ann },
+        ];
+        let question = first;
+        const putBy = () => repo.whoPutQuestionFiles(org, chat._id, question._id);
+        for (const when of ['asked again', 'asked again twice']) {
+          const filesPutBy = await putBy();
+          expect(filesPutBy, when).to.deep.equal(put);
+          await repo.deleteMessages([question._id], org, undefined, chat._id);
+          const [again] = await repo.appendMessages(chat._id, org, [att('bob-1', { attachments: ['bob-1', 'ann-1'].map(file), senderId: ann, filesPutBy })]);
+          question = again!;
+          expect(await putBy(), `stored when ${when}`).to.deep.equal(put);
+        }
+        const before = await putBy();
+        await repo.updateUserQueryContent(question._id, org, chat._id, 'edited', { attachments: ['bob-1', 'ann-1', 'ann-2'].map(file), putBy: ann });
+        expect(await putBy(), 'edited').to.deep.equal([...put, { recordId: 'ann-2', userId: ann }]);
+        await repo.updateUserQueryContent(question._id, org, chat._id, 'hi', { attachments: ['bob-1', 'ann-1'].map(file), putBy: before });
+        expect(await putBy(), 'put back').to.deep.equal(put);
+        // Who a file opens for goes by the name alone.
+        expect(await holds(bob, 'bob-1')).to.equal(true);
+        expect(await holds(ann, 'bob-1')).to.equal(false);
+        for (const { dto } of await repo.listMessages(chat._id, { orgId: org })) expect(dto).to.not.have.property('filesPutBy');
+      });
+
       it('an answer made again after a hand-over cites for whoever asked for it', async () => {
         const { org, bob, ann, chat, holds, citing } = await world();
         const [answer] = await repo.appendMessages(chat._id, org, [await citing('bob-2', { requestedBy: bob } as Partial<NewMessage>)]);
