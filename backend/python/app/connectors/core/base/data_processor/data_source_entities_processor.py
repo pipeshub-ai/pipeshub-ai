@@ -2805,15 +2805,26 @@ class DataSourceEntitiesProcessor:
 
     async def _hand_children_back_to_their_groups(
         self, record: Record, record_group_id: str, stored_external_id: str, tx_store: TransactionStore,
+        *, joined: bool,
     ) -> None:
         """Children a record leaves in another record group, by changing group or
         by syncing for real after standing in as a placeholder of theirs, stop
-        inheriting from it and inherit from their own group. It still lists them."""
+        inheriting from it and inherit from their own group. It still lists them.
+
+        ``joined``: the record just moved into ``record_group_id``. A child synced into
+        that group before it took its access from the group, past whatever restricts this
+        record; it inherits from this record again."""
         orphans: list[dict] = []
         for child in await tx_store.get_records_by_parent(
             record.connector_id, stored_external_id, visibility=RecordVisibility.ALL
         ):
-            if not child.record_group_id or child.record_group_id == record_group_id:
+            if child.record_group_id == record_group_id:
+                if joined and await tx_store.link_record_to_group(
+                    child.id, record_group_id, inherit=False, browse_root=False
+                ):
+                    await tx_store.create_inherit_permissions_relation_record(child.id, record.id)
+                continue
+            if not child.record_group_id:
                 continue
             orphan = await self._cut_from_parent(
                 tx_store, child.id, child.record_group_id, record.id, keep_listed=True
@@ -2910,7 +2921,8 @@ class DataSourceEntitiesProcessor:
         if joining_group_id:
             if existing_record and not record.is_placeholder and (group_changed or existing_record.is_placeholder):
                 await self._hand_children_back_to_their_groups(
-                    record, record_group_id, existing_record.external_record_id, tx_store
+                    record, record_group_id, existing_record.external_record_id, tx_store,
+                    joined=group_changed and not skip,
                 )
 
         prunes_shared = bool(record_group_id) and record.shared_groups_complete
