@@ -598,8 +598,9 @@ describe('E7: what an erased run keeps of its pin', () => {
   });
 
   it('keeps an older spec without an executor or an extension as it was', () => {
-    const { executor: _executor, gates: _gates, extensions: _extensions, ...spec } = namedPin().spec;
-    const old = canonicalJson({ ...namedPin(), spec: { ...spec, schemaVersion: 2 } });
+    // A key set to undefined is left out of the JSON.
+    const spec = { ...namedPin().spec, schemaVersion: 2, executor: undefined, gates: undefined, extensions: undefined };
+    const old = canonicalJson(JSON.parse(JSON.stringify({ ...namedPin(), spec })));
     expect(erasedPin(old)).to.equal(old);
   });
 
