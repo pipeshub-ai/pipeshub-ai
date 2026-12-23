@@ -80,10 +80,10 @@ groups:
             Past query_wait_timeout PgBouncer drops it and the request fails: a pool is too small or held by slow
             transactions.
       - alert: PgBouncerServerPoolSaturated
-        # 90 % of the [users] pools in postgres/pgbouncer.ini together (64). max_db_connections (80) is above that sum, as
+        # 90 % of the [users] pools in postgres/pgbouncer.ini together (68). max_db_connections (72) is above that sum, as
         # headroom for a login without its own pool, so a share of it could never be reached. A test pins the threshold to the ini.
         expr: >-
-          pgbouncer_databases_current_connections{database!="pgbouncer"} >= 58
+          pgbouncer_databases_current_connections{database!="pgbouncer"} >= 62
         for: 5m
         labels:
           severity: warning

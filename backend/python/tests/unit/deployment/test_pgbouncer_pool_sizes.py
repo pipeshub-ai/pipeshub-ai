@@ -53,10 +53,12 @@ def test_the_pools_fit_under_max_db_connections() -> None:
 
 
 def test_max_db_connections_leaves_postgresql_room_for_direct_connections() -> None:
-    # The cap is per database alias, and every alias here points at the same PostgreSQL server.
+    # The cap is per database alias (an alias may set its own), and every alias here points at the same PostgreSQL server.
     pg_max = int(re.search(r"max_connections=\"\$\{PG_MAX_CONNECTIONS:-(\d+)\}\"", ENTRYPOINT.read_text()).group(1))
     ini = _ini()
-    assert int(ini["pgbouncer"]["max_db_connections"]) * len(ini["databases"]) + DIRECT_RESERVE <= pg_max
+    cap = int(ini["pgbouncer"]["max_db_connections"])
+    caps = [int(m.group(1)) if (m := re.search(r"\bmax_db_connections=(\d+)", conn)) else cap for conn in ini["databases"].values()]
+    assert sum(caps) + DIRECT_RESERVE <= pg_max
 
 
 def test_the_server_pool_saturation_alert_can_fire() -> None:

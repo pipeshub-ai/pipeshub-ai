@@ -6,6 +6,8 @@ import json
 import uuid
 from typing import TYPE_CHECKING, Any
 
+import msgspec
+
 from app.config.constants.arangodb import CollectionNames
 from app.core.db.errors import DbTimeout, FailedTransaction, LockTimeout
 from app.core.db.uow import QUERY_LOG_SKIP
@@ -15,7 +17,7 @@ from app.services.graph_db.common.grant_locks import lock_targets
 from app.utils.db_query_log import CALLER_FRAME, caller_origin
 
 if TYPE_CHECKING:
-    from collections.abc import Awaitable, Callable, Sequence
+    from collections.abc import Awaitable, Callable, Mapping, Sequence
     from logging import Logger
 
     from app.core.db import KernelDB, Tx
@@ -26,6 +28,8 @@ _IN_FAILED_TRANSACTION = "25P02"      # a statement sent after an earlier one ab
 _VALIDATOR = NodeSchemaValidator()
 # The bound of the vetted lookups of graph_0007 and graph_0008 (value mentions: one more): a read that returns that many rows may be partial, and the caller reads with its own statement.
 VETTED_BOUND = 100_000
+_RECORDS_BY_MD5_PAGE = 10_000      # the function's largest LIMIT
+_RECORDS_BY_MD5 = "/* pipeshub:graph.records_by_md5 */ SELECT node_id FROM graph.records_by_md5($1, $2)"
 MENTIONS_BOUND = 100_001
 
 
@@ -37,8 +41,13 @@ def _j(v: Any) -> str:  # noqa: ANN401
     return json.dumps(v, default=str)
 
 
+_DOC = msgspec.json.Decoder(dict)
+
+
 def _doc(raw: Any) -> dict:  # noqa: ANN401
-    return json.loads(raw) if isinstance(raw, str) else dict(raw)
+    if not isinstance(raw, str):
+        return dict(raw)
+    return _DOC.decode(raw)      # several times json's speed on the documents a chat's access checks read, and an integer wider than 64 bits stays whole
 
 
 def _node(doc: dict, coll: str) -> dict:
@@ -140,7 +149,9 @@ class _Txn:
         self._db = db
         # a read-only repeatable-read unit: every call reads one snapshot (custom plans, as the listing's own reads)
         self.snapshot = snapshot
-        self._opts: dict[str, Any] = {"isolation": "repeatable_read", "custom_plan": True} if snapshot else {"write": True}
+        # A write transaction (a sync slice) runs many short keyed statements: planned once per server connection, not on every call
+        # (custom plans re-prune the 16 graph partitions each time, which costs more than running them). fetch_custom_plan still plans per call.
+        self._opts: dict[str, Any] = {"isolation": "repeatable_read", "custom_plan": True} if snapshot else {"write": True, "generic_plan": True}
         self._who = (ctx.kind, ctx.org_id)       # the org the transaction began under; every call must run under it
         self._q: asyncio.Queue | None = None
         self._task: asyncio.Task | None = None
@@ -264,12 +275,18 @@ class PgBase:
 
     # ---- plumbing ----------------------------------------------------------------------------------------------
     async def _q(self, fn: Callable[[Tx], Awaitable[Any]], transaction: str | None, *, write: bool = False,
-                 isolation: str = "read_committed", timeout_ms: int | None = None) -> Any:  # noqa: ANN401
+                 isolation: str = "read_committed", timeout_ms: int | None = None, generic_plan: bool = False,
+                 settings: Mapping[str, str] | None = None) -> Any:  # noqa: ANN401
         """``fn`` in the caller's transaction, or in a unit of its own (``isolation`` applies to that unit only);
-        ``timeout_ms`` lowers that unit's statement limit (an open transaction keeps its own)."""
+        ``timeout_ms`` lowers that unit's statement limit (an open transaction keeps its own); ``generic_plan``: the unit's statements keep one
+        plan per server connection (``KernelDB.run``), set with the unit's prologue; ``settings``: the planner settings of its first read (the same)."""
         if transaction:
             return await self._txn(transaction).run(fn)
         limit = {"timeout_ms": timeout_ms} if timeout_ms else {}
+        if generic_plan:
+            limit["generic_plan"] = True
+        if settings:
+            limit["settings"] = settings
         # Fails closed: no ambient org raises MissingOrgContext. A system context (org enumeration at start-up) reads through the jobs role.
         return await self._db.run(fn, write=write, isolation=isolation, jobs=current_or_system().kind == "system", **limit)
 
@@ -367,6 +384,14 @@ class PgBase:
     async def _one(self, sql: str, *args: Any, transaction: str | None = None) -> dict | None:  # noqa: ANN401
         r = await self._q(lambda tx: tx.fetchrow(sql, *args), transaction)
         return _doc(r["doc"]) if r else None
+
+    async def _md5_candidates(self, md5: object, transaction: str | None = None) -> list[str] | None:
+        """The ids of the org's records with this checksum, by the vetted read of graph_0043; the caller narrows its own statement to them by primary key.
+        None when the read cannot answer whole (a checksum it refuses, or a full page): the caller then runs its statement unnarrowed."""
+        if not isinstance(md5, str) or not 0 < len(md5) <= 200:
+            return None
+        rows = await self._q(lambda tx: tx.fetch(_RECORDS_BY_MD5, md5, _RECORDS_BY_MD5_PAGE), transaction)
+        return None if len(rows) >= _RECORDS_BY_MD5_PAGE else [r["node_id"] for r in rows]
 
     @staticmethod
     def _shape(doc: dict, collection: str, fields: list[str] | None) -> dict:

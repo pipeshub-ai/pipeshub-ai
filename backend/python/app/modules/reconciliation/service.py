@@ -140,7 +140,7 @@ class ReconciliationService:
 
         total_block_ids = sum(len(ids) for ids in hash_to_block_ids.values())
         self.logger.debug(
-            f"📊 Built reconciliation metadata: "
+            f"Built reconciliation metadata: "
             f"{len(hash_to_block_ids)} unique hashes, "
             f"{total_block_ids} total block IDs (across hashes), "
             f"{len(block_id_to_index)} block index mappings"
@@ -218,7 +218,7 @@ class ReconciliationService:
             block_ids_to_delete.update(old_ids)
 
         self.logger.info(
-            f"📊 Reconciliation diff: "
+            f"Reconciliation diff: "
             f"{len(blocks_to_index_ids)} blocks to index, "
             f"{len(block_ids_to_delete)} blocks to delete, "
             f"{len(unchanged_id_map)} unchanged (IDs preserved)"
@@ -303,5 +303,5 @@ class ReconciliationService:
                 replaced += 1
 
         self.logger.info(
-            f"📊 Preserved {replaced} block/block_group IDs from previous version"
+            f"Preserved {replaced} block/block_group IDs from previous version"
         )

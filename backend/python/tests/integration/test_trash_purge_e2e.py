@@ -1039,7 +1039,9 @@ async def test_a_run_that_loses_its_lease_resumes_from_its_cursor(
     world.kv.values[PLATFORM_SETTINGS_KEY]["softDeletePurge"]["pageSize"] = 1
     for name in ("upload", "upload_twin", "drive_file"):
         await world.trash(name)
-    world.lease.refreshes_left = 1
+    # The run's start, the first page's stop check, its owed cleanup and its progress each refresh the lease before they
+    # write (a holder that lost it must not overwrite the next one's progress); the second page's stop check finds it lost.
+    world.lease.refreshes_left = 4
 
     assert await world.tick(15) == Outcome.LOST_LEASE
     run = world.state()["run"]

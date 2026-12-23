@@ -87,7 +87,7 @@ tests:
     interval: 1m
     input_series:
       - series: 'pgbouncer_databases_current_connections{instance="b", job="pgbouncer-exporter", database="pipeshub"}'
-        values: '57x5 58x9'
+        values: '61x5 62x9'
       - series: 'pgbouncer_databases_current_connections{instance="b", job="pgbouncer-exporter", database="pgbouncer"}'
         values: '90x14'
     alert_rule_test:
@@ -100,7 +100,7 @@ tests:
           - exp_labels: {severity: warning, instance: b, job: pgbouncer-exporter, database: pipeshub}
             exp_annotations:
               summary: "PgBouncer has nearly all the server connections its pools allow to a database"
-              description: "58 server connections to pipeshub are open, at least 90 % of what the logins' pools in pgbouncer.ini allow together. Further clients wait for one to be released."
+              description: "62 server connections to pipeshub are open, at least 90 % of what the logins' pools in pgbouncer.ini allow together. Further clients wait for one to be released."
 
   - name: wal archiving fails
     interval: 1m

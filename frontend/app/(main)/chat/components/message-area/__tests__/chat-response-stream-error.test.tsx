@@ -16,6 +16,7 @@ import { RunErrorCard } from '../run-error-card';
 import { AnswerSlotContext } from '../answer-slot-scope';
 import { useChatStore } from '../../../store';
 import { useCommandStore } from '@/lib/store/command-store';
+import { answerOffers } from './answer-actions';
 
 const MESSAGE = "This agent requires the following MCP servers to be set up — not authenticated: 'GitHub'.";
 const STREAM_ERROR = {
@@ -212,11 +213,11 @@ describe('with no refusal named', () => {
 describe('ChatResponse regenerate', () => {
   it('offers Regenerate only to someone who can send in this chat', () => {
     const { unmount } = renderInTheme(<ChatResponse question="Q" answer="An answer." isLastMessage messageId="m1" />);
-    expect(screen.getByRole('button', { name: 'Regenerate' })).toBeTruthy();
+    expect(answerOffers('Regenerate')).toBe(true);
     unmount();
 
     renderInTheme(<ChatResponse question="Q" answer="An answer." isLastMessage messageId="m1" canSend={false} />);
-    expect(screen.queryByRole('button', { name: 'Regenerate' })).toBeNull();
+    expect(answerOffers('Regenerate')).toBe(false);
   });
 });
 

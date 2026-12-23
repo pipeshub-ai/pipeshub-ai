@@ -412,6 +412,11 @@ describe('Enterprise Search Utils', () => {
       expect(result.modelInfo).to.deep.equal({ chatMode: 'deep' })
     })
 
+    it('should keep the reasoning effort the question was sent with', () => {
+      const result = buildUserQueryMessage('What is AI?', undefined, 'deep', undefined, undefined, undefined, 'high')
+      expect(result.modelInfo).to.deep.equal({ chatMode: 'deep', reasoningEffort: 'high' })
+    })
+
     it('should not include modelInfo when chatMode is absent', () => {
       const result = buildUserQueryMessage('What is AI?')
       expect(result.modelInfo).to.be.undefined
