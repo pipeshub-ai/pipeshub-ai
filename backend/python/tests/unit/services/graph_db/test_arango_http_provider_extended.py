@@ -20,6 +20,8 @@ from app.services.graph_db.arango.arango_http_provider import (
     ARANGO_ID_PARTS_COUNT,
     MAX_REINDEX_DEPTH,
     ArangoHTTPProvider,
+    _aql_access_limit_filter,
+    _aql_access_limit_user,
 )
 from app.services.graph_db.interface.graph_db_provider import AccessCheck
 from tests.support.edition_defaults import refused_record_group_reindex_code
@@ -405,21 +407,16 @@ class TestGetUserConnectorInstances:
 
 
 class TestGetFilteredConnectorInstances:
-    @pytest.fixture(autouse=True)
-    def _team_keys(self, connected_provider) -> None:
-        # A member's list with no scope reads the team keys to hide limited connectors; a test that cares sets its own.
-        connected_provider._get_user_accessible_team_app_keys = AsyncMock(return_value=[])
-
     @pytest.mark.asyncio
-    async def test_no_scope_hides_a_limited_team_connector_the_limit_does_not_admit(self, connected_provider) -> None:
-        connected_provider._get_user_accessible_team_app_keys = AsyncMock(return_value=["mine"])
+    async def test_no_scope_hides_a_limited_team_connector_the_limit_does_not_name(self, connected_provider) -> None:
+        """By the limit and not by the caller's links: a creator is shown theirs, linked or not."""
         connected_provider.execute_query = AsyncMock(side_effect=[[1], [{"_key": "mine"}]])
         await connected_provider.get_filtered_connector_instances(
             collection="apps", edge_collection="orgAppRelation", org_id="org1", user_id="user1")
         query, bind_vars = connected_provider.execute_query.await_args_list[0].args[0], \
             connected_provider.execute_query.await_args_list[0].kwargs["bind_vars"]
-        assert "doc.scope != @team_scope OR doc.accessLimit == null OR doc._key IN @accessible_team_keys" in query
-        assert bind_vars["accessible_team_keys"] == ["mine"]
+        assert query.startswith(_aql_access_limit_user()) and _aql_access_limit_filter() in query
+        assert "accessible_team_keys" not in bind_vars and bind_vars["user_id"] == "user1"
 
     @pytest.mark.asyncio
     async def test_basic_no_filters(self, connected_provider):

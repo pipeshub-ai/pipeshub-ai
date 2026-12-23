@@ -719,6 +719,9 @@ class JiraDataCenterConnector(JiraDataCenterPermissionsMixin, BaseConnector):
         stored records. Each entry is handled once.
         """
         pending, self._kept_after_refusal = self._kept_after_refusal, []
+        if pending:
+            # Kept, not read: Jira may have withdrawn some of it since, so a limited connector stays limited.
+            self.kept_unread_access = True
         project_ids = {group.short_name: str(group.external_group_id) for group, _ in projects}
         for entity, external_id in pending:
             if entity == "projects":
@@ -1183,6 +1186,7 @@ class JiraDataCenterConnector(JiraDataCenterPermissionsMixin, BaseConnector):
 
             # Fetch and sync users
             self._kept_unread_access = False
+            self.kept_unread_access = False
             self._kept_after_refusal = []
             self._role_ids = {}  # no role list read this sync: a comment restricted to a role grants nobody
             self._principals_stored = {}

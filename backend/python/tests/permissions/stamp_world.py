@@ -26,7 +26,7 @@ def stamp_graph(world: World, prefix: str = "", vrids: dict[str, str] | None = N
             continue
         if n.kind == "app":
             group_level = any(m.kind == "group" and m.connector == n.id and m.model == "RECORD_GROUP_LEVEL" for m in world.nodes)
-            apps[prefix + n.id] = StampApp(n.app_type, n.model == "APP_LEVEL" or n.app_type == "KB", group_level)
+            apps[prefix + n.id] = StampApp(n.app_type, (n.model == "APP_LEVEL" and n.access_limit != "CREATOR") or n.app_type == "KB", group_level)
             nodes[prefix + n.id] = StampNode(prefix + n.id, "app", prefix + n.id)
             continue
         vrid = (vrids or {}).get(n.id) or n.vrid

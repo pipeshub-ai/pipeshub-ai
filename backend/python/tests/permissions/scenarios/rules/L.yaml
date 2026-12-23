@@ -1,7 +1,9 @@
-# The connector's access limit (App.accessLimit). While it is set the connector is written APP_LEVEL, so whoever passes
-# the gate reads every record of it; the limit alone decides who passes, whatever edges, links or grants exist.
+# The connector's access limit (App.accessLimit). CREATOR keeps the connector's edges, links and grants for its creator
+# alone: the creator passes the gate only through one of them, and then reads by the connector's own permission model.
+# APP_LEVEL stored with it (as an earlier release wrote it) is not honoured.
+# Nobody gains anything. ORG is written with APP_LEVEL and decides alone, whatever edges, links or grants exist.
 - id: RULE-L01
-  title: 'Limited to the creator: the creator passes with no edge and reads everything'
+  title: 'Limited to the creator: a creator with no edge does not pass, and nothing is opened to them'
   source: licence gate design B (accessLimit)
   rule: access-limit
   world:
@@ -14,7 +16,7 @@
       - {id: f, kind: record, connector: A, rule: OPEN, parents: [d]}
   expect:
     verdicts:
-      c: {A: admit, d: admit, f: admit}
+      c: {A: deny, d: deny, f: deny}
       o: {A: deny, d: deny, f: deny}
   tags: [rules, access-limit]
 - id: RULE-L02
@@ -36,9 +38,10 @@
       - [o, A]
   expect:
     verdicts:
-      c: {A: admit, f: admit}
+      c: {A: admit, d: deny, f: deny}
       o: {A: deny, d: deny, f: deny}
   tags: [rules, access-limit]
+  comment: APP_LEVEL still stored with the limit opens nothing; the creator reads by grant and inheritance, and has neither here.
 - id: RULE-L03
   title: 'Limited to the creator: a team or group edge does not pass'
   source: licence gate design B (accessLimit)
@@ -64,10 +67,10 @@
       - [g, A]
   expect:
     verdicts:
-      c: {f: admit}
+      c: {A: admit, f: deny}
       o: {A: deny, f: deny}
   tags: [rules, access-limit]
-  comment: The creator is a member of the team too; the team edge neither adds nor takes away.
+  comment: The creator is a member of the team too, and passes through its edge.
 - id: RULE-L04
   title: 'Limited to the creator: an authenticatedAs link does not pass'
   source: licence gate design B (accessLimit)
@@ -83,11 +86,13 @@
       - {id: f, kind: record, connector: A, rule: OPEN, parents: [d]}
     grants:
       - [s, f]
+    gates:
+      - [c, A]
     links:
       - [o, s, A]
   expect:
     verdicts:
-      c: {f: admit}
+      c: {A: admit, f: deny}
       o: {A: deny, f: deny}
   tags: [rules, access-limit]
 - id: RULE-L05
@@ -106,6 +111,8 @@
       - [o, d]
       - [o, f]
       - [org, f, ORG]
+    gates:
+      - [c, A]
   expect:
     verdicts:
       c: {f: admit}
@@ -204,7 +211,7 @@
       w: {A: deny, f: deny}
   tags: [rules, access-limit]
 - id: RULE-L10
-  title: 'Limited to the creator: restricted and non-inheriting nodes are read by the creator (APP_LEVEL)'
+  title: 'Limited to the creator: restricted and non-inheriting nodes stay closed to a creator without a grant, with APP_LEVEL still stored'
   source: licence gate design B (accessLimit)
   rule: access-limit
   world:
@@ -223,13 +230,14 @@
       - [o, d]
       - [o, f]
     gates:
+      - [c, A]
       - [o, A]
   expect:
     verdicts:
-      c: {d: admit, f: admit, g: admit, h: admit, k: admit, z: deny}
+      c: {A: admit, d: deny, f: deny, g: deny, h: deny, k: deny, z: deny}
       o: {d: deny, f: deny, g: deny, h: deny, k: deny}
   tags: [rules, access-limit]
-  comment: No node inherits and only o holds grants; APP_LEVEL opens every hop for whoever passes the gate. A deleted node still blocks.
+  comment: No node inherits and only o holds grants. The limit adds no reader, so the model stored with it is not honoured.
 # The read-side matrix (RULE-L11 onwards): every limit value against every link kind a viewer can hold, from inside and from outside the org,
 # with a second connector that is never limited; then knowledge bases and records that cross connectors.
 - id: RULE-L11
@@ -643,7 +651,7 @@
     one link kind on both A and B (uar user-app edge, perm permission edge to the app, team/grp/role a membership whose team, group or role is linked to the app and holds record grants, src a linked source account holding grants, rec
     record grants, rg a record-group grant, org the org-wide shares every member holds). B is never limited: its verdicts are the unlimited world''s.'
 - id: RULE-L16
-  title: 'Limited to the creator before the model is written (no APP_LEVEL): the creator passes the gate and reads by the record rules, nobody else passes'
+  title: 'Limited to the creator with the type''s own model (no APP_LEVEL): the creator passes the gate and reads by the record rules, nobody else passes'
   source: 'licence gate design B (accessLimit): the read-side matrix'
   rule: access-limit
   world:
@@ -940,7 +948,7 @@
       c: {A: deny, d: deny, f: deny, h: deny, k: deny, z: deny, B: deny, e: deny, j: deny}
       m: {A: deny, d: deny, f: deny, h: deny, k: deny, z: deny, B: deny, e: deny, j: deny}
       i: {A: deny, d: deny, f: deny, h: deny, k: deny, z: deny, B: admit, e: admit, j: admit}
-      cx: {A: admit, d: admit, f: admit, h: admit, k: admit, z: deny, B: deny, e: deny, j: deny}
+      cx: {A: admit, d: admit, f: admit, h: deny, k: deny, z: deny, B: deny, e: deny, j: deny}
       u_uar: {A: deny, d: deny, f: deny, h: deny, k: deny, z: deny, B: admit, e: admit, j: admit}
       x_uar: {A: deny, d: deny, f: deny, h: deny, k: deny, z: deny, B: admit, e: admit, j: admit}
       u_perm: {A: deny, d: deny, f: deny, h: deny, k: deny, z: deny, B: admit, e: admit, j: admit}
@@ -987,10 +995,10 @@
     - {id: f2, kind: record, connector: A, rule: OPEN, parents: [d, K], belongs: [K, A], inherits: [d, K]}
     - {id: q, kind: record, connector: K, rule: OPEN, parents: [K], belongs: [K]}
     grants: [[o, f], [o, f2], [x, f], [o, K], [x, K]]
-    gates: [[o, A]]
+    gates: [[o, A], [c, A]]
   expect:
     verdicts:
-      c: {A: admit, K: deny, d: admit, f: deny, f2: admit, q: deny}
+      c: {A: admit, K: deny, d: deny, f: deny, f2: deny, q: deny}
       o: {A: deny, K: admit, d: deny, f: deny, f2: deny, q: admit}
       x: {A: deny, K: admit, d: deny, f: deny, f2: deny, q: admit}
   tags: [rules, access-limit, access-limit-matrix]
@@ -1037,7 +1045,7 @@
     - {id: jc, kind: record, connector: B, rule: OPEN, parents: [e], inherits: [e], vrid: two}
     - {id: ja, kind: record, connector: B, rule: OPEN, parents: [fb], inherits: [fb]}
     grants: [[o, fa], [o, fb], [o, d]]
-    gates: [[o, B], [o, A]]
+    gates: [[o, B], [o, A], [c, A]]
   expect:
     verdicts:
       c: {A: admit, B: deny, d: admit, e: deny, fa: deny, fb: admit, jb: deny, jc: deny, ja: deny}
@@ -1135,3 +1143,40 @@
   tags: [rules, access-limit, access-limit-matrix, org-isolation]
   comment: Asked under the world's org. U has no access limit, so the gate opens it to whoever holds a user-app link to it. All three users hold one and belong to the world's org by edge, but only m's own node names
     that org; u1's names another org and u2's is blank. RULE-L23 has limited apps only, so it does not reach the unlimited arm.
+- id: RULE-L26
+  title: 'Limited to the creator, record-level: the creator reads what their links and grants already gave them, and nothing more'
+  source: licence gate design B (accessLimit)
+  rule: access-limit
+  world:
+    principals:
+    - {id: c}
+    - {id: o}
+    nodes:
+    - {id: A, kind: app, access_limit: CREATOR, created_by: c}
+    - {id: d, kind: group, connector: A, rule: OPEN, parents: [A], belongs: [A], inherits: [A]}
+    - {id: f, kind: record, connector: A, rule: OPEN, parents: [d], inherits: [d]}
+    - {id: mine, kind: record, connector: A, rule: RESTRICTED, parents: [d], inherits: [d]}
+    - {id: theirs, kind: record, connector: A, rule: RESTRICTED, parents: [d], inherits: [d]}
+    grants: [[c, mine], [o, theirs], [c, d], [o, d]]
+    gates: [[c, A], [o, A]]
+  expect:
+    verdicts:
+      c: {A: admit, d: admit, f: admit, mine: admit, theirs: deny}
+      o: {A: deny, d: deny, f: deny, mine: deny, theirs: deny}
+  tags: [rules, access-limit]
+- id: RULE-L27
+  title: 'Limited to the creator, record-level: a creator whom only the record grants name, with no link to the connector, does not pass'
+  source: licence gate design B (accessLimit)
+  rule: access-limit
+  world:
+    principals:
+    - {id: c}
+    nodes:
+    - {id: A, kind: app, access_limit: CREATOR, created_by: c}
+    - {id: d, kind: group, connector: A, rule: OPEN, parents: [A], belongs: [A], inherits: [A]}
+    - {id: f, kind: record, connector: A, rule: OPEN, parents: [d], inherits: [d]}
+    grants: [[c, f], [c, d]]
+  expect:
+    verdicts:
+      c: {A: deny, d: deny, f: deny}
+  tags: [rules, access-limit]

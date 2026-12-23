@@ -22,7 +22,7 @@ import time
 from dataclasses import dataclass, field, replace
 from typing import TYPE_CHECKING, Any, TypeVar
 
-from app.config.constants.arangodb import CollectionNames, Connectors, PermissionModel
+from app.config.constants.arangodb import CollectionNames
 from app.core.org_context import spawn_in_request
 from app.exceptions.graph_db_exceptions import PermissionVerificationUnavailableError
 from app.models.entities import facet_value
@@ -45,6 +45,7 @@ from app.modules.transformers.entity_vectorstore import (
     EntityFacetRequest,
     EntitySearchPass,
 )
+from app.services.graph_db.common.app_opens import app_opens
 from app.services.graph_db.common.record_visibility import is_searchable_record
 from app.services.graph_db.common.utils import (
     PERSON_EDGES_FROM_USER,
@@ -368,10 +369,7 @@ async def _load_access_context(
             continue
         app_names[app_id] = app.get("name") or app.get("type") or app_id
         app_types[app_id] = str(app.get("type") or "")
-        if (
-            app.get("type") == Connectors.KNOWLEDGE_BASE.value
-            or app.get("permissionModel") == PermissionModel.APP_LEVEL.value
-        ):
+        if app_opens(app):
             app_level.add(app_id)
         else:
             record_level.add(app_id)

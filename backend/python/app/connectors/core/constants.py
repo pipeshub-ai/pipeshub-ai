@@ -145,6 +145,7 @@ class ConnectorStateKeys:
     # Failed runs in a row; a succeeded run sets 0, a stopped or skipped one leaves it.
     FAILED_SYNCS_IN_A_ROW = "failedSyncsInARow"
     ACTION_ITEMS = "actionItems"
+    ACCESS_LIMIT_KEPT = "accessLimitKept"
     UPDATED_AT_TIMESTAMP = "updatedAtTimestamp"
     UPDATED_BY = "updatedBy"
     CREATED_AT_TIMESTAMP = "createdAtTimestamp"

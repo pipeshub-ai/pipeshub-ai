@@ -20,6 +20,7 @@ from app.services.graph_db.neo4j.neo4j_client import (
 from app.services.graph_db.neo4j.neo4j_provider import (
     BLOCK_DELETE_BATCH_SIZE,
     Neo4jProvider,
+    _cypher_access_limit_keeps,
 )
 from tests.support.log_capture import failure_line
 from tests.support.neo4j_walk_fake import WalkClient
@@ -4135,19 +4136,14 @@ class TestRecordRelationOperations:
 class TestNeo4jGetFilteredConnectorInstances:
     """Tests for Neo4jProvider.get_filtered_connector_instances."""
 
-    @pytest.fixture(autouse=True)
-    def _team_ids(self, neo4j_provider: Neo4jProvider) -> None:
-        # A member's list with no scope reads the team ids to hide limited connectors; a test that cares sets its own.
-        neo4j_provider._get_user_accessible_team_app_ids = AsyncMock(return_value=[])
-
     @pytest.mark.asyncio
-    async def test_no_scope_hides_a_limited_team_connector_the_limit_does_not_admit(self, neo4j_provider: Neo4jProvider) -> None:
-        neo4j_provider._get_user_accessible_team_app_ids = AsyncMock(return_value=["mine"])
+    async def test_no_scope_hides_a_limited_team_connector_the_limit_does_not_name(self, neo4j_provider: Neo4jProvider) -> None:
+        """By the limit and not by the caller's links: a creator is shown theirs, linked or not."""
         neo4j_provider.client.execute_query = AsyncMock(side_effect=[[{"total": 1}], [{"doc": {"id": "mine"}}]])
         await neo4j_provider.get_filtered_connector_instances(collection="App", edge_collection="orgAppRelation", org_id="org1", user_id="u1")
         call = neo4j_provider.client.execute_query.await_args_list[0]
-        assert "(doc.scope <> $team_scope OR doc.accessLimit IS NULL OR doc.id IN $accessible_team_ids)" in call.args[0]
-        assert call.kwargs["parameters"]["accessible_team_ids"] == ["mine"]
+        assert f"(doc.scope <> $team_scope OR {_cypher_access_limit_keeps('doc')})" in call.args[0]
+        assert "accessible_team_ids" not in call.kwargs["parameters"]
 
     @pytest.mark.asyncio
     async def test_basic_no_filters_returns_two_tuple(self, neo4j_provider: Neo4jProvider):

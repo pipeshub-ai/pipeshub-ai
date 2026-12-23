@@ -72,19 +72,20 @@ async def test_filtered_instances_page_count_and_narrow_as_the_listing_does(w: W
     assert await p.get_filtered_connector_instances("apps", "orgAppRelation", "", "uid-me") == ([], 0)
 
 
-async def test_a_limited_team_connector_is_listed_for_whom_its_limit_admits_whatever_edges_exist(w: World) -> None:
-    """accessLimit CREATOR lists a team connector for its creator alone, linked or not; ORG for every member of its own org; a limit stored null is
-    no limit. A link to a limited connector lists nothing."""
+async def test_the_team_list_has_a_limited_connector_only_for_whom_its_limit_admits(w: World) -> None:
+    """accessLimit CREATOR lists a team connector for its creator alone, and only through a link they hold; ORG for every member of its own org,
+    linked or not; a limit stored null is no limit. Anyone else's link to a limited connector lists nothing."""
     await w.nodes("users", {"_key": "me", "userId": "uid-me"}, {"_key": "you", "userId": "uid-you"})
     await w.nodes("organizations", {"_key": "elsewhere"})
     await w.edge("belongsTo", ("users", "you"), ("organizations", w.org), entityType="ORGANIZATION")
     await w.edge("belongsTo", ("users", "me"), ("organizations", "elsewhere"), entityType="ORGANIZATION")      # a member of another org only
-    await app(w, "mineLimited", ts=4, accessLimit="CREATOR")                     # created by uid-me, nobody linked
+    await app(w, "mineUnlinked", ts=5, accessLimit="CREATOR")                    # created by uid-me, nobody linked
+    await app(w, "mineLimited", ts=4, accessLimit="CREATOR")                     # created by uid-me
     await app(w, "theirsLimited", ts=3, accessLimit="CREATOR", created_by="uid-you")
     await app(w, "orgWide", ts=2, accessLimit="ORG")
     await app(w, "cleared", ts=1, accessLimit=None)
-    for key in ("theirsLimited", "cleared"):
-        await w.edge("userAppRelation", ("users", "me"), ("apps", key))
+    for who, key in (("me", "mineLimited"), ("me", "theirsLimited"), ("me", "cleared"), ("you", "mineLimited"), ("you", "theirsLimited")):
+        await w.edge("userAppRelation", ("users", who), ("apps", key))
 
     async def keys(user_id: str) -> list[str]:
         rows, _ = await w.p.get_filtered_connector_instances("apps", "orgAppRelation", w.org, user_id, scope="team")
@@ -94,13 +95,16 @@ async def test_a_limited_team_connector_is_listed_for_whom_its_limit_admits_what
 
 
 async def test_a_limited_team_connector_without_an_org_id_is_listed_for_whom_its_limit_admits(w: World) -> None:
-    """A connector from before apps carried an orgId keeps its limit: CREATOR lists it for its creator alone; ORG names no org, so nobody."""
+    """A connector from before apps carried an orgId keeps its limit: CREATOR lists it for its creator alone, through their link; ORG names no org, so nobody."""
     await w.nodes("users", {"_key": "me", "userId": "uid-me"}, {"_key": "you", "userId": "uid-you"})
     for who in ("me", "you"):
         await w.edge("belongsTo", ("users", who), ("organizations", w.org), entityType="ORGANIZATION")
     await app(w, "mineBlank", ts=3, accessLimit="CREATOR", orgId=None)          # created by uid-me
     await app(w, "mineEmpty", ts=2, accessLimit="CREATOR", orgId="")
     await app(w, "orgBlank", ts=1, accessLimit="ORG", orgId=None)
+    for who in ("me", "you"):
+        for key in ("mineBlank", "mineEmpty", "orgBlank"):
+            await w.edge("userAppRelation", ("users", who), ("apps", key))
 
     async def keys(user_id: str) -> list[str]:
         rows, _ = await w.p.get_filtered_connector_instances("apps", "orgAppRelation", w.org, user_id, scope="team")
@@ -130,7 +134,7 @@ async def test_a_limited_team_connector_is_listed_only_for_the_users_own_row_in_
     await app(w, "theirsOrgWide", ts=1, accessLimit="ORG", orgId="elsewhere")
     for user in ("u1", "u2"):
         for key in ("byU1", "byU2", "orgWide", "theirsByU1", "theirsOrgWide"):
-            await w.edge("userAppRelation", ("users", user), ("apps", key))                                 # links count for nothing on a limited connector
+            await w.edge("userAppRelation", ("users", user), ("apps", key))                                 # only the creator's own link counts on one limited to them
 
     async def keys(user_id: str) -> list[str]:
         rows, _ = await w.p.get_filtered_connector_instances("apps", "orgAppRelation", w.org, user_id, scope="team")
@@ -142,7 +146,7 @@ async def test_a_limited_team_connector_is_listed_only_for_the_users_own_row_in_
 async def test_the_connectors_page_lists_a_limited_connector_for_whom_its_limit_admits(w: World) -> None:
     """``GET /connectors/active``, ``/inactive`` (``get_user_connector_instances``) and ``/``, ``/configured``, ``/agents/active``,
     ``/user-access/mine`` (``get_filtered_connector_instances``) for a member: a limited connector only when it is of the request's org and its
-    limit admits them (CREATOR its creator, ORG a member by the edge to that org, any other value nobody), as the team list weighs it; an
+    limit names them (CREATOR its creator, with no link to it either, ORG a member by the edge to that org, any other value nobody); an
     unlimited one as before. The limit is judged on the user's own row in this org only (its orgId names it). With the limit not applied (an
     admin) every one is listed. ``eve``'s own orgId is this org but her membership edge is to another; ``uone`` is the reverse, so no limit
     admits either of them (RULE-L23/L24)."""
@@ -172,7 +176,7 @@ async def test_the_connectors_page_lists_a_limited_connector_for_whom_its_limit_
         assert await listed(user, limited=True) == (names, names), user
         everything = team | ({"annPersonal"} if user == "ann" else set())
         assert await listed(user, limited=False) == (everything, everything), user
-    # the team list with the limit applied too, as /user-access/mine asks it for a member: still only what the limit admits
+    # an admin's team list with the limit applied: still only what the limit names
     rows, _ = await w.p.get_filtered_connector_instances("apps", "orgAppRelation", w.org, "uid-bob", scope="team", is_admin=True, apply_access_limit=True)
     assert {r["_key"] for r in rows} == {"open", "orgWide", "cleared"}
 
@@ -197,6 +201,8 @@ async def test_a_person_in_two_orgs_is_judged_on_their_node_in_the_request_org(p
                 await here.nodes("records", rec(f"r-{key}", connectorId=key, virtualRecordId=f"v-{key}", indexingStatus="COMPLETED",
                                                 origin="CONNECTOR", recordType="FILE"))
                 await here.child(("apps", key), ("records", f"r-{key}"))
+                if key != "orgWide":
+                    await here.edge("userAppRelation", ("users", "here"), ("apps", key))      # the limit keeps them out of theirsLimited all the same
 
             rows, _ = await pg_provider.get_filtered_connector_instances("apps", "orgAppRelation", here.org, "uid-me", scope="team")
             assert [r["_key"] for r in rows] == ["mineLimited", "orgWide"]

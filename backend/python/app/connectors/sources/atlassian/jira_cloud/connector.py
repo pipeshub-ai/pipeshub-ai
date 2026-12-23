@@ -977,6 +977,9 @@ class JiraConnector(JiraCloudPermissionsMixin, BaseConnector):
         stored records. Each entry is handled once.
         """
         pending, self._kept_after_refusal = self._kept_after_refusal, []
+        if pending:
+            # Kept, not read: Jira may have withdrawn some of it since, so a limited connector stays limited.
+            self.kept_unread_access = True
         project_ids = {group.short_name: str(group.external_group_id) for group, _ in projects}
         for entity, external_id in pending:
             if entity == "projects":
@@ -1204,6 +1207,7 @@ class JiraConnector(JiraCloudPermissionsMixin, BaseConnector):
 
             # 4. Sync Jira users and groups (reuse the active-user list from the guard above)
             self._kept_unread_access = False
+            self.kept_unread_access = False
             self._kept_after_refusal = []
             jira_users = await self._fetch_users(active_pipeshub_users=users)
             if self._user_read_unfinished:

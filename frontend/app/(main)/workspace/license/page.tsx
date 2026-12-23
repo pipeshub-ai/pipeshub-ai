@@ -296,7 +296,12 @@ export default function LicensePage() {
                 accept=".json,.lic,.txt,application/json,text/plain"
                 hidden
                 data-testid="license-file-input"
-                onChange={(e) => void readFile(e.target.files?.[0])}
+                onChange={(e) => {
+                  const file = e.target.files?.[0];
+                  // Cleared, so choosing the same file again after a fix is a change too.
+                  e.target.value = '';
+                  void readFile(file);
+                }}
               />
               {installError && (
                 <Callout.Root color="red" role="alert">

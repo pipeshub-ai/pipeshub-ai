@@ -5093,6 +5093,10 @@
             "message": "Private spaces sync only with the access confirmed on an earlier sync, and only for {{days}} days after it was confirmed. Private spaces never synced, or confirmed longer ago, are skipped, and the page hierarchy is not available. Open spaces are not affected. A full sync, including one started by changing the filters, ends this for private spaces until Drupal Wiki lists their members again.",
             "message_dated": "Private spaces sync only with the access confirmed on an earlier sync, and only for {{days}} days after it was confirmed. Private spaces never synced, or confirmed longer ago, are skipped, and the page hierarchy is not available. Open spaces are not affected. A full sync, including one started by changing the filters, ends this for private spaces until Drupal Wiki lists their members again. The oldest access in use was confirmed on {{confirmedOn}}."
           },
+          "access_limit_kept": {
+            "title": "Access could not be brought back",
+            "message": "Access to this connector's content stays limited. Only its creator can open content here, and only what they could already open. The last full sync did not read all content and access from the source. Run a full sync again. If this message comes back, check that the connector's account can read everything it syncs, including groups and roles."
+          },
           "folder_filter_unmatched": {
             "title": "Folder pattern matched nothing",
             "message": "No folder this connector syncs matches {{values}}, so nothing is synced for it. Check the spelling in the Folders filter.",
@@ -11726,15 +11730,15 @@
     "memberRestoring": "Access to some company sources is being restored, so your results may be incomplete for now.",
     "connector": {
       "affected": "Will be limited",
-      "affectedTooltip": "This connector copies access from its source, which needs a license key. Without one, from {{date}} only the person who created it can see its content. Nothing is deleted.",
-      "affectedTooltipKeyLater": "Your license key starts on {{start}}, after the upgrade grace ends on {{date}}. In between, only the person who created this connector can see its content. Nothing is deleted.",
-      "affectedTooltipKeyWithoutSync": "Your license key starts on {{start}}, but it does not include copying access from sources. From {{date}}, when the upgrade grace ends, only the person who created this connector can see its content. Nothing is deleted.",
+      "affectedTooltip": "This connector copies access from its source, which needs a license key. Without one, from {{date}} only the person who created it can see its content. Nothing is deleted. Creators keep only what they could already open.",
+      "affectedTooltipKeyLater": "Your license key starts on {{start}}, after the upgrade grace ends on {{date}}. In between, only the person who created this connector can see its content. Nothing is deleted. Creators keep only what they could already open.",
+      "affectedTooltipKeyWithoutSync": "Your license key starts on {{start}}, but it does not include copying access from sources. From {{date}}, when the upgrade grace ends, only the person who created this connector can see its content. Nothing is deleted. Creators keep only what they could already open.",
       "limited": "Limited",
-      "limitedTooltip": "No license key allows permission sync, so only the person who created this connector can see its content. Install a key to restore access. Nothing was deleted.",
+      "limitedTooltip": "No license key allows permission sync, so only the person who created this connector can see its content. Install a key to restore access. Nothing was deleted. Creators keep only what they could already open.",
       "restoring": "Restoring access",
       "restoringTooltip": "A license key is in place. Access comes back when this connector's full sync finishes."
     },
-    "graceKeyStartsLater": "Your license key starts on {{start}}. The upgrade grace keeps company-wide connectors copying access from their sources until {{date}}. If the grace ends first, only the people who created them can see their content until the key starts.",
+    "graceKeyStartsLater": "Your license key starts on {{start}}. The upgrade grace keeps company-wide connectors copying access from their sources until {{date}}. If the grace ends first, only the people who created them can see their content until the key starts. Creators keep only what they could already open.",
     "graceKeyWithoutSync": "Your license key starts on {{start}}, but it does not include copying access from sources. The upgrade grace keeps company-wide connectors copying access from their sources until {{date}}. After that, they'll be limited to the people who created them, even once the key starts. Nothing is deleted.",
     "graceKeyEnded": "Your license key ended on {{ended}}. The upgrade grace keeps company-wide connectors copying access from their sources until {{date}}. After that, without a new key, they'll be limited to the people who created them. Nothing is deleted.",
     "openLicensePage": "Open license settings",

@@ -105,6 +105,17 @@ async def test_one_statement_answers_what_the_separate_reads_answered(pg_db, mon
         assert serving == {"app1", "app2"}
 
 
+async def test_kg_does_not_serve_a_connector_limited_to_its_creator_with_an_app_level_model_stored(pg_db) -> None:
+    """Its stamps may have been compiled when that model opened every record; the live walk, which ignores it, answers instead."""
+    org = await _two_connectors(pg_db)
+    for fields in ('{"permissionModel": "APP_LEVEL", "accessLimit": "CREATOR"}', '{"permissionModel": "RECORD_LEVEL", "accessLimit": "CREATOR"}'):
+        await _admin(f"UPDATE graph.nodes SET doc = (doc::jsonb || '{fields}')::json WHERE org_id = $1 AND coll = 'apps' AND id = 'app1'", org)
+        await _admin("DELETE FROM kg.graph_changes WHERE org_id = $1", org)      # the change itself hides the connector until it is drained
+        with ctx(org):
+            serving = await pg_db.run(lambda tx: drainer.serving_apps(tx, org, ["app1", "app2"]))
+        assert serving == ({"app2"} if "APP_LEVEL" in fields else {"app1", "app2"}), fields
+
+
 async def test_whether_kg_serves_the_connectors_is_one_statement(pg_db, monkeypatch) -> None:
     org = await _two_connectors(pg_db)
 

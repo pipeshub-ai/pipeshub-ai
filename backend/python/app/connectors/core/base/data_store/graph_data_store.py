@@ -620,17 +620,30 @@ class GraphTransactionStore(TransactionStore):
             connector_id, CollectionNames.APPS.value, {}, expected, transaction=self.txn,
         )
 
-    async def set_app_access_limit(self, connector_id: str, access_limit: str | None, permission_model: str) -> None:
-        """Write the connector's ``accessLimit`` (None: no limit) and its ``permissionModel`` in one write, and raise when the app
-        document was not written. Both decide who reads the connector's records, so its structure generation moves in this
-        transaction."""
+    async def set_app_access_limit(self, connector_id: str, access_limit: str | None, permission_model: str | None) -> None:
+        """Write the connector's ``accessLimit`` (None: no limit) and its ``permissionModel`` (None: leave the stored one) in one
+        write, and raise when the app document was not written. Both decide who reads the connector's records, so its structure
+        generation moves in this transaction."""
         self.structural_connectors.add(connector_id)
+        fields = {"accessLimit": access_limit}
+        if permission_model is not None:
+            fields["permissionModel"] = permission_model
+        if access_limit is None:
+            fields["accessLimitKept"] = None      # said of the limit that ends here, not of a later one
         ensure_written(
             await self.graph_provider.update_node(
-                connector_id, CollectionNames.APPS.value,
-                {"accessLimit": access_limit, "permissionModel": permission_model}, transaction=self.txn,
+                connector_id, CollectionNames.APPS.value, fields, transaction=self.txn,
             ),
             f"the access limit of connector {connector_id}",
+        )
+
+    async def set_app_model_under_limit(self, connector_id: str, access_limit: str, permission_model: str) -> bool:
+        """Write the ``permissionModel`` of a connector while its ``accessLimit`` is still ``access_limit``, and whether it was
+        written: a limit cleared or changed since wrote its own model. Its structure generation moves in this transaction."""
+        self.structural_connectors.add(connector_id)
+        return await self.graph_provider.update_node_fields_if_match(
+            connector_id, CollectionNames.APPS.value, {"permissionModel": permission_model},
+            {"accessLimit": access_limit}, transaction=self.txn,
         )
 
     async def lock_record_if_present(self, record_id: str, org_id: str | None) -> bool:
@@ -2503,9 +2516,10 @@ _HARMLESS_WRITERS = frozenset({
     "name_default_knowledge_base",
     # an empty write that only locks the app document
     "lock_app_if_unchanged",
-    # writes the app document, and adds its connector to `structural_connectors` itself (it is not a provider method, so
-    # `_CONNECTOR_WRITERS` cannot list it)
+    # these two write the app document, and add its connector to `structural_connectors` themselves (they are not provider
+    # methods, so `_CONNECTOR_WRITERS` cannot list them)
     "set_app_access_limit",
+    "set_app_model_under_limit",
     # an empty write that only locks a record document
     "lock_record_if_present",
 })

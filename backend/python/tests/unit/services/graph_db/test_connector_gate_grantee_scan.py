@@ -9,7 +9,10 @@ import pytest
 
 from app.services.graph_db.arango.arango_http_provider import ArangoHTTPProvider
 from app.services.graph_db.interface.graph_db_provider import GATE_GRANTEE_SCAN_MAX
-from app.services.graph_db.neo4j.neo4j_provider import Neo4jProvider
+from app.services.graph_db.neo4j.neo4j_provider import (
+    Neo4jProvider,
+    _cypher_links_count,
+)
 
 
 @pytest.mark.parametrize("org", ["$org_id", "gateOrg"])
@@ -17,7 +20,7 @@ def test_neo4j_admits_the_same_apps_whichever_side_it_reads(org: str) -> None:
     cypher = Neo4jProvider._kh_gate_cypher(org=org, carry="gateOrg" if org == "gateOrg" else "")
     first = cypher[cypher.index("OPTIONAL MATCH (grantee)-[gateRel:USER_APP_RELATION]->(gatedApp:App)"):]
     admission = first[first.index("WHERE ") + len("WHERE "):first.index("RETURN gatedApp")].strip()
-    assert "accessLimit IS NULL" in admission and "'KB'" in admission and "DELETING" in admission
+    assert _cypher_links_count("gatedApp", "u") in admission and "'KB'" in admission and "DELETING" in admission
     assert cypher.count(admission) == 3, "each way of reading the grants must test the App the same way"
     # One degree read for both arms: read in each, a grant committed between the two reads could make both skip.
     assert cypher.count("COUNT { (grantee)-[:PERMISSION]->() }") == 1

@@ -88,7 +88,7 @@ def _stub_app(connector_id: str, app_type: Any = None) -> dict:  # noqa: ANN401
 
 def _limit_keeps(user_id: str) -> str:
     """Whether app ``n`` is kept for the user whose userId is ``user_id``: it is not limited, or it is of the request's org and its limit
-    admits the user, as the team list's limited arm in ``get_filtered_connector_instances`` weighs it. Both lists already require the org's
+    names the user. Both lists already require the org's
     edge to ``n``, so an orgId the backfill left blank is the org's here; one naming another org is not. The user is their own row in this
     org only (its orgId names it), as on the other stores."""
     own = f"FROM graph.nodes u WHERE u.org_id = n.org_id AND u.coll = 'users' AND u.doc->>'userId' = {user_id} AND u.doc->>'orgId' = n.org_id LIMIT 1"
@@ -1022,22 +1022,22 @@ class IdentityMixin(PgBase):
             return [], 0
         # The org edge is the tenant boundary of an instance; only the creator sees a personal one, admins included. Every filter is a bound
         # parameter of one fixed statement (NULL: not asked).
-        # With no scope a member's list hides a limited team connector its limit does not admit, as the team list does; an unlimited one stays.
+        # With no scope a member's list hides a limited team connector its limit does not name, linked or not (the creator still manages it); an
+        # unlimited one stays. The team list follows the gate (PermissionsMixin._gate): the links to one limited to its creator count for the creator alone.
         rows = await self._id_rows("""/* pipeshub:graph.get_filtered_connector_instances */ WITH f AS (SELECT n.id, n.doc FROM graph.nodes n WHERE n.org_id = $1 AND n.coll = $2
               AND EXISTS (SELECT 1 FROM graph.edges o WHERE o.org_id = n.org_id AND o.coll = $3 AND o.from_coll = 'organizations' AND o.from_id = n.org_id AND o.to_id = n.id)
               AND (n.doc->>'scope' = 'team' OR n.doc->>'createdBy' = $4)
               AND ($5::text IS NULL OR n.doc->>'type' <> $5)
               AND (NOT $6::boolean OR (n.doc->>'scope' = 'personal' AND n.doc->>'createdBy' = $4))
-              AND (NOT $7::boolean OR (n.doc->>'scope' = 'team' AND ($8::boolean OR (n.doc->>'accessLimit' IS NOT NULL AND coalesce(n.doc->>'orgId', '') IN ('', n.org_id) AND __LIMIT_ADMITS__)
-                OR (n.doc->>'accessLimit' IS NULL AND n.id IN (
+              AND (NOT $7::boolean OR (n.doc->>'scope' = 'team' AND ($8::boolean OR (coalesce(n.doc->>'orgId', '') IN ('', n.org_id) AND __ORG_LIMIT_ADMITS__)
+                OR (__LINKS_COUNT__ AND n.id IN (
                     SELECT e.to_id FROM graph.nodes u JOIN graph.edges e ON e.org_id = u.org_id AND e.coll = 'userAppRelation' AND e.from_coll = 'users' AND e.from_id = u.id
                     WHERE u.org_id = n.org_id AND u.coll = 'users' AND u.doc->>'userId' = $4 AND u.doc->>'orgId' = n.org_id
                     UNION SELECT t.to_id FROM graph.nodes u JOIN graph.edges p ON p.org_id = u.org_id AND p.coll = 'permission' AND p.from_coll = 'users' AND p.from_id = u.id AND p.to_coll = 'teams' AND p.doc->>'type' = 'USER'
                     JOIN graph.nodes tm ON tm.org_id = p.org_id AND tm.coll = 'teams' AND tm.id = p.to_id
                     JOIN graph.edges t ON t.org_id = p.org_id AND t.coll = 'userAppRelation' AND t.from_coll = 'teams' AND t.from_id = tm.id
                     WHERE u.org_id = n.org_id AND u.coll = 'users' AND u.doc->>'userId' = $4 AND u.doc->>'orgId' = n.org_id)))))
-              AND ($6::boolean OR $7::boolean OR $8::boolean OR n.doc->>'scope' <> 'team' OR n.doc->>'accessLimit' IS NULL
-                   OR (coalesce(n.doc->>'orgId', '') IN ('', n.org_id) AND __LIMIT_ADMITS__))
+              AND ($6::boolean OR $7::boolean OR $8::boolean OR n.doc->>'scope' <> 'team' OR __LIMIT_KEEPS__)
               AND ($9::text IS NULL OR position(lower($9) in lower(coalesce(n.doc->>'name', ''))) > 0 OR position(lower($9) in lower(coalesce(n.doc->>'type', ''))) > 0
                    OR position(lower($9) in lower(coalesce(n.doc->>'appGroup', ''))) > 0)
               AND ($10::boolean IS NULL OR n.doc->'isAuthenticated' = to_jsonb($10::boolean))
@@ -1048,11 +1048,10 @@ class IdentityMixin(PgBase):
               AND ($15::text[] IS NULL OR n.doc->>'type' = ANY($15))
               AND (NOT $18::boolean OR __LIMIT_KEEPS__)), cnt AS (SELECT count(*) AS total FROM f)
             SELECT cnt.total, p.doc FROM cnt LEFT JOIN LATERAL (SELECT doc FROM f ORDER BY doc->'createdAtTimestamp' DESC, id OFFSET $16 LIMIT $17) p ON true""".replace(
-                # a limited team connector is listed for whom its limit admits, whatever edges exist (the gate, PermissionsMixin._gate)
-                "__LIMIT_ADMITS__", access_sql.limit_admits(
+                "__LINKS_COUNT__", access_sql.links_count("n", "$4")).replace(
+                "__ORG_LIMIT_ADMITS__", access_sql.org_limit_admits(
                     "n", "n.org_id",
                     # the user's own row in this org only (its orgId names it): a row of another org's user gets nothing, as on the other stores
-                    "(SELECT u.doc->>'userId' FROM graph.nodes u WHERE u.org_id = n.org_id AND u.coll = 'users' AND u.doc->>'userId' = $4 AND u.doc->>'orgId' = n.org_id LIMIT 1)",
                     "(SELECT u.id FROM graph.nodes u WHERE u.org_id = n.org_id AND u.coll = 'users' AND u.doc->>'userId' = $4 AND u.doc->>'orgId' = n.org_id LIMIT 1)")
             ).replace("__LIMIT_KEEPS__", _limit_keeps("$4")),
                                   [current_org_id(), collection, edge_collection, user_id, kb_connector_type if exclude_kb and kb_connector_type else None,

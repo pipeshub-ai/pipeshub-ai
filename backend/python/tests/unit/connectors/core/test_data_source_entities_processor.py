@@ -8701,9 +8701,74 @@ class TestOrphansKeepTheirOwnAcl:
         await proc._reparent_orphans(tx_store, [
             {"record_id": "inheriting", "record_group_id": "rg-1", "inherits": True},
             {"record_id": "own-acl", "record_group_id": "rg-1", "inherits": False},
-        ])
+        ], "conn-1")
 
         tx_store.create_inherit_permissions_relation_record_group.assert_awaited_once_with("inheriting", "rg-1")
+
+    @pytest.mark.asyncio
+    async def test_no_orphan_inherits_while_the_connector_may_not_copy_access(self) -> None:
+        """No other write gives a record an inherit edge then: it is re-filed, and gains no readers."""
+        proc, tx_store = _make_processor(), _make_tx_store()
+        proc._unlicensed = AsyncMock(return_value=True)
+
+        await proc._reparent_orphans(
+            tx_store, [{"record_id": "inheriting", "record_group_id": "rg-1", "inherits": True}], "conn-1",
+        )
+
+        proc._unlicensed.assert_awaited_once_with("conn-1")
+        tx_store.create_inherit_permissions_relation_record_group.assert_not_awaited()
+
+    @pytest.mark.asyncio
+    @pytest.mark.parametrize(("parent", "parent_inherits", "kept"), [
+        ({}, True, True),                               # whoever reads the group read the parent, and so the child
+        ({}, False, False),                             # the parent had its own readers only
+        ({"accessRule": "RESTRICTED"}, True, False),    # the group's readers did not all read the parent
+        ({"accessRule": "UNKNOWN"}, True, False),
+        ({"isPlaceholder": True}, True, False),
+        ({"recordGroupId": "rg-2"}, True, False),       # filed in another group than the child
+    ])
+    @pytest.mark.parametrize("path", ["single", "cascade", "detached"])
+    async def test_a_child_keeps_inheriting_while_unlicensed_only_where_nobody_gains(
+        self, path: str, parent: dict, parent_inherits: bool, kept: bool,
+    ) -> None:
+        proc, tx_store = _make_processor(), _make_tx_store()
+        proc._unlicensed = AsyncMock(return_value=True)
+        doc = {"id": "parent-1", "connectorId": "conn-1", "externalRecordId": "ext-parent", "recordGroupId": "rg-1", **parent}
+        child_doc = {"connectorId": "conn-1", "externalParentId": "ext-parent", "recordGroupId": "rg-1"}
+        tx_store.get_record_by_key = AsyncMock(side_effect=lambda key, **_k: doc if key == "parent-1" else child_doc)
+        tx_store.get_records_by_parent = AsyncMock(return_value=[self._child("child-1")])
+        stored = MagicMock(parent_external_record_id=None, record_group_id=doc["recordGroupId"], is_placeholder=False)
+        stored.id = "parent-1"
+        tx_store.get_record_by_external_id = AsyncMock(return_value=stored)
+        tx_store.batch_update_nodes = AsyncMock(return_value=True)
+        tx_store.delete_inherit_permissions_relation_record = AsyncMock()
+        edges = {("child-1", "parent-1")} | ({("parent-1", doc["recordGroupId"])} if parent_inherits else set())
+        tx_store.get_edge = AsyncMock(side_effect=lambda f, _fc, t, *_a, **_k: {"_from": f} if (f, t) in edges else None)
+
+        if path == "single":
+            orphans = await proc._collect_orphans(tx_store, doc, "parent-1")
+            await proc._reparent_orphans(tx_store, orphans, "conn-1")
+        elif path == "cascade":
+            root_of_child, above_root = {"child-1": "parent-1"}, {"parent-1": None}
+            from_above = await proc._roots_with_access_from_above(tx_store, "conn-1", above_root)
+            await proc._reparent_orphans(tx_store, proc._with_surviving_parents(
+                [{"record_id": "child-1", "record_group_id": "rg-1", "inherits": True}], root_of_child, above_root, {"parent-1"}, from_above,
+            ), "conn-1")
+        else:
+            proc.data_store_provider.transaction.return_value = _make_ctx(tx_store)
+            await proc.on_records_detached_from_parent(["child-1"])
+
+        inherits = tx_store.create_inherit_permissions_relation_record_group
+        assert [c.args for c in inherits.await_args_list] == ([("child-1", "rg-1")] if kept else [])
+
+    def test_a_child_inherits_past_several_deleted_parents_only_when_each_added_nothing(self) -> None:
+        above = MagicMock()
+        above.id = "b"
+        orphan = {"record_id": "c", "record_group_id": "rg-1", "inherits": True}
+        for from_above, passed in (({"a": "rg-1", "b": "rg-1"}, True), ({"a": "rg-1"}, False), ({"b": "rg-1"}, False), ({}, False)):
+            placed = DataSourceEntitiesProcessor._with_surviving_parents(
+                [orphan], {"c": "a"}, {"a": above, "b": None}, {"a", "b"}, from_above)
+            assert placed[0]["access_from_above"] is passed, from_above
 
 
 class TestCascadeDeleteWriteConflict:

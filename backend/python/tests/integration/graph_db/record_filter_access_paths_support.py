@@ -120,11 +120,11 @@ async def add_kbx(store: Store, variant: str) -> None:
                 _edge(("users", READER), ("roles", ROLE), type="USER", role="READER", createdAtTimestamp=_T)], "permission")
             await p.batch_create_edges([
                 _edge(("roles", ROLE), ("apps", kbx(org)), type="ROLE", role="READER", createdAtTimestamp=_T)], "permission")
-        elif variant in ("uar", "applevel", "removed_creator"):
+        elif variant in ("uar", "applevel", "removed_creator", "access_limit_creator"):
             await p.batch_create_edges([uar], "userAppRelation")
         elif variant == "orgperm":
             await p.batch_create_edges([_edge(("organizations", org), ("apps", kbx(org)), type="ORG", role="READER")], "permission")
-        elif variant not in ("none", "access_limit_org", "access_limit_creator"):
+        elif variant not in ("none", "access_limit_org"):
             raise AssertionError(variant)
 
 

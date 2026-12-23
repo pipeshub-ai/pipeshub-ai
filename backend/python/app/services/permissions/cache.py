@@ -89,7 +89,9 @@ class ViewerScopeCache:
         return f"{self._prefix}:ver:{org_id}"
 
     def _key(self, org_id: str, user_key: str, version: int) -> str:
-        return f"{self._prefix}:vs:{org_id}:{user_key}:{version}"
+        # vs2: entries computed before a creator-limited app stopped counting as one that opens everything are not read. The
+        # counters keep their keys, so a bump from a process of either build reaches both.
+        return f"{self._prefix}:vs2:{org_id}:{user_key}:{version}"
 
     @classmethod
     async def create(cls, config_service: ConfigurationService, ttl_seconds: int = DEFAULT_TTL_SECONDS) -> ViewerScopeCache:

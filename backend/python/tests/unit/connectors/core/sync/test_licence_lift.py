@@ -257,7 +257,7 @@ def _named(key: str, **kw: object) -> dict:
 @pytest.mark.asyncio
 async def test_published_states_list_gated_connectors_only_with_limit_and_status() -> None:
     apps = [
-        _named("a"),                                   # limited
+        _named("a"),                                   # limited, and comes back by itself once licensed
         _named("b", limit=None, status="SYNCING"),     # copies access, not limited
         _named("s3", type_="S3", limit=None),          # storage: never listed
         {**_named("p"), "scope": "personal"},          # personal: never listed
@@ -267,11 +267,26 @@ async def test_published_states_list_gated_connectors_only_with_limit_and_status
     published = await licence_lift.publish_connector_states(config, gp, _LOG, None)
     assert published == {"connectors": [
         {"id": "a", "orgId": "org-1", "name": "Conn a", "type": "JIRA", "createdBy": "u-1", "accessLimit": "CREATOR",
-         "status": "IDLE"},
+         "status": "IDLE", "restores": True},
         {"id": "b", "orgId": "org-1", "name": "Conn b", "type": "JIRA", "createdBy": "u-1", "accessLimit": None,
-         "status": "SYNCING"},
+         "status": "SYNCING", "restores": True},
     ]}
     config.set_config.assert_awaited_once_with(licence_lift.LICENCE_CONNECTORS_KEY, published)
+
+
+@pytest.mark.parametrize(("fields", "restores"), [
+    ({}, True),
+    ({"isAuthenticated": None}, True),                 # a type that keeps no sign-in state
+    ({"isActive": False}, False),                      # switched off: it never syncs
+    ({"isAuthenticated": False}, False),               # signed out: it cannot sync
+    ({"accessLimitKept": None}, True),
+    ({"accessLimitKept": True}, False),                # its last full sync left it limited
+    ({"failedSyncsInARow": 2}, True),
+    ({"failedSyncsInARow": 3}, False),                 # its syncs keep failing
+])
+def test_only_a_connector_a_sync_can_lift_is_published_as_coming_back(fields: dict, restores: bool) -> None:
+    app = {**_named("a"), "isActive": True, "isAuthenticated": True, **fields}
+    assert licence_lift.connector_states({"org-1": [app]})["connectors"][0]["restores"] is restores
 
 
 @pytest.mark.asyncio

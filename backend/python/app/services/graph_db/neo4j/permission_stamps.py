@@ -10,6 +10,7 @@ from __future__ import annotations
 from typing import TYPE_CHECKING
 
 from app.core.org_context import instrument_org_methods
+from app.services.graph_db.common.app_opens import cypher_app_opens
 from app.services.graph_db.neo4j.kh_scope import by_ids
 from app.services.permissions.errors import ViewerScopesUnavailable
 from app.services.permissions.ports import SUBTREE_DEPTH, StampApp, StampNode
@@ -23,9 +24,9 @@ _HIER = "['PARENT_CHILD', 'ATTACHMENT']"
 
 APP = """
 OPTIONAL MATCH (a:App {id: $app}) WHERE a.orgId = $org
-RETURN a IS NOT NULL AND (coalesce(a.permissionModel, '') = 'APP_LEVEL' OR a.type = 'KB') AS opens, coalesce(a.type, '') AS type,
+RETURN a IS NOT NULL AND __APP_OPENS__ AS opens, coalesce(a.type, '') AS type,
        EXISTS { MATCH (g:RecordGroup) WHERE g.connectorId = $app AND g.orgId = $org AND g.permissionModel = 'RECORD_GROUP_LEVEL' } AS groupLevel
-"""
+""".replace("__APP_OPENS__", cypher_app_opens("a"))
 
 NODES = f"""
 {by_ids("n", "Record|RecordGroup|App", "$ids")}

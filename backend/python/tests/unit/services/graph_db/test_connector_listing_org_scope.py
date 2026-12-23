@@ -120,9 +120,14 @@ class TestArangoConnectorListsAreOrgScoped:
         assert call.kwargs["bind_vars"]["@org_edge_collection"] == "orgAppRelation"
 
 
+def _weighs_the_limit(kwargs: dict, limited: bool) -> bool:
+    """A member's list with no scope weighs the limit whether the caller asks or not."""
+    return limited or not kwargs
+
+
 class TestTheAccessLimitIsAskedOnlyWhenTheCallerSaysSo:
     """A member's connectors page asks the lists with ``apply_access_limit`` (the limit filter in count and page alike); an
-    admin's, and every other caller of the lists, without it, so they read as before. The filter's answers are checked on
+    admin's, and every other caller of a list with a scope, without it, so they read as before. The filter's answers are checked on
     real databases (``tests/permissions/test_access_limit_reach.py``)."""
 
     @pytest.mark.asyncio
@@ -133,7 +138,7 @@ class TestTheAccessLimitIsAskedOnlyWhenTheCallerSaysSo:
             collection="apps", edge_collection="orgAppRelation", org_id=ORG, user_id="user-1", apply_access_limit=limited, **kwargs,
         )
         for call in neo4j_provider.client.execute_query.await_args_list:
-            assert (_cypher_access_limit_keeps("doc") in call.args[0]) is limited
+            assert (_cypher_access_limit_keeps("doc") in call.args[0]) is _weighs_the_limit(kwargs, limited)
             assert call.kwargs["parameters"]["user_id"] == "user-1" and call.kwargs["parameters"]["org_id"] == ORG
 
     @pytest.mark.asyncio
@@ -154,7 +159,8 @@ class TestTheAccessLimitIsAskedOnlyWhenTheCallerSaysSo:
         )
         for call in arango_provider.execute_query.await_args_list:
             query = call.args[0]
-            assert (query.startswith(_aql_access_limit_user()) and _aql_access_limit_filter() in query) is limited
+            weighed = query.startswith(_aql_access_limit_user()) and _aql_access_limit_filter() in query
+            assert weighed is _weighs_the_limit(kwargs, limited)
             assert call.kwargs["bind_vars"]["org_id"] == ORG and call.kwargs["bind_vars"]["user_id"] == "user-1"
 
     @pytest.mark.asyncio

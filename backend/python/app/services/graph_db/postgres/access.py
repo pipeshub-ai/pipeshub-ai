@@ -12,6 +12,7 @@ from typing import TYPE_CHECKING, Any
 
 from app.config.constants.arangodb import AccessLimit
 from app.models.permission import ORG_SHARE_PERMISSION_TYPES
+from app.services.graph_db.common.app_opens import app_opens
 from app.services.graph_db.postgres.base import _pgbool
 from app.services.graph_db.postgres.kg.reader import seeks
 
@@ -57,16 +58,32 @@ def app_of_org(a: str, org: str) -> str:
             f" AND kh_oa.to_coll = 'apps' AND kh_oa.to_id = {a}.id)))")
 
 
+def _creator_limit_admits(a: str, user_id: str) -> str:
+    return f"({a}.doc->>'accessLimit' = '{AccessLimit.CREATOR.value}' AND {a}.doc->>'createdBy' = {user_id})"
+
+
+def links_count(a: str, user_id: str) -> str:
+    """Whether the user's (SQL ``user_id``, a ``userId``) links to app ``a`` count at the connector gate: it is not limited, or it is limited to its
+    creator and the user is that creator. The limit takes everyone else out and adds nobody: a creator without a link stays out. As ArangoDB's
+    ``_aql_links_count`` and Neo4j's ``_cypher_links_count``."""
+    return f"({a}.doc->>'accessLimit' IS NULL OR {_creator_limit_admits(a, user_id)})"
+
+
 def limit_admits(a: str, org: str, user_id: str, user_key: str) -> str:
-    """Whether a limited app (alias ``a``, ``accessLimit`` not null) lets the user through, whatever edges exist: CREATOR only the user whose ``userId``
-    (SQL ``user_id``) is the app's ``createdBy``, ORG every member of the app's own org (the user, node id ``user_key``, has a belongsTo edge of entityType
-    ORGANIZATION to the organization whose id is the app's ``orgId``). Any other value lets nobody through; so does a NULL comparison. A cleared limit is
-    stored null or removed, and ``->>`` reads both as NULL. The one definition, as ArangoDB's ``_aql_limit_admits`` and Neo4j's ``_cypher_limit_admits``."""
-    return (f"(({a}.doc->>'accessLimit' = '{AccessLimit.CREATOR.value}' AND {a}.doc->>'createdBy' = {user_id})"
-            f" OR ({a}.doc->>'accessLimit' = '{AccessLimit.ORG.value}' AND EXISTS (SELECT 1 FROM graph.edges lb"
+    """Whether the limit of a limited app (alias ``a``, ``accessLimit`` not null) names the user: CREATOR only the user whose ``userId`` (SQL ``user_id``)
+    is the app's ``createdBy``, ORG as ``org_limit_admits``. Any other value names nobody; so does a NULL comparison. A cleared limit is stored null or
+    removed, and ``->>`` reads both as NULL. It decides who is shown the connector itself; its content is behind the gate, where a creator also needs a
+    link (``links_count``). As ArangoDB's ``_aql_limit_admits`` and Neo4j's ``_cypher_limit_admits``."""
+    return f"({_creator_limit_admits(a, user_id)} OR {org_limit_admits(a, org, user_key)})"
+
+
+def org_limit_admits(a: str, org: str, user_key: str) -> str:
+    """Whether app ``a``, limited to ORG, lets the user through, whatever links exist: every member of the app's own org (the user, node id ``user_key``,
+    has a belongsTo edge of entityType ORGANIZATION to the organization whose id is the app's ``orgId``)."""
+    return (f"({a}.doc->>'accessLimit' = '{AccessLimit.ORG.value}' AND EXISTS (SELECT 1 FROM graph.edges lb"
             f" JOIN graph.nodes lo ON lo.org_id = lb.org_id AND lo.coll = 'organizations' AND lo.id = lb.to_id"
             f" WHERE lb.org_id = {org} AND lb.coll = 'belongsTo' AND lb.from_coll = 'users' AND lb.from_id = {user_key} AND lb.to_coll = 'organizations'"
-            f" AND lb.to_id = {a}.doc->>'orgId' AND lb.doc->>'entityType' = 'ORGANIZATION')))")
+            f" AND lb.to_id = {a}.doc->>'orgId' AND lb.doc->>'entityType' = 'ORGANIZATION'))")
 
 
 _DECLARED_BOUND = 100000        # the rows of graph.declared_record_groups: a read that reaches it may be partial
@@ -821,7 +838,7 @@ async def accessible_rows(tx: Tx, org: str, node_ids: list[str], vrids: list[str
         for a in await tx.fetch("/* pipeshub:graph.access_apps */ SELECT id, doc FROM graph.nodes WHERE org_id = $1 AND coll = 'apps' AND id = ANY($2::text[])",
                                 org, sorted(gated)):
             d = json.loads(a["doc"]) if isinstance(a["doc"], str) else dict(a["doc"])
-            apps[a["id"]] = d.get("permissionModel") == "APP_LEVEL" or d.get("type") == "KB"
+            apps[a["id"]] = app_opens(d)
     ok: set[str] = set()
     pending = []  # gated targets no direct arm admitted
     for coll, nid, doc, app_id in targets:

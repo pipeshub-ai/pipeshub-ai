@@ -23312,6 +23312,7 @@ components:
           description: >-
             What the connector's admin has to do, shown as an action-needed badge on the instance card. Written by
             the connector at the end of each sync and when its auth settings are saved; empty when nothing is needed.
+            Also holds access_limit_kept while accessLimit is set and the last full sync could not lift it.
           items:
             type: object
             required: [code, severity, title, message]
@@ -45667,6 +45668,9 @@ paths:
                         type: integer
                       restoring:
                         type: integer
+                        description: |
+                          Still limited, but a key now allows permission sync and a full sync will bring access back. A
+                          connector that is turned off, signed out or cannot read its whole source is not counted.
                       items:
                         type: array
                         nullable: true
@@ -71445,8 +71449,9 @@ paths:
       description: |
         A team connector in per-user mode shows each user only what the source returns to that
         user's own account. This returns whether the caller has connected their account, without
-        the credential. Any member of the connector's organization may call it. A connector that
-        does not exist, belongs to another organization, or is not in per-user mode gets `404`.
+        the credential. A member of the connector's organization may call it, unless the
+        connector's access limit keeps them out. A connector that does not exist, belongs to
+        another organization, is not in per-user mode, or is limited to others gets the same `404`.
       operationId: getMyConnectorConnection
       security:
         - bearerAuth: []
@@ -71462,7 +71467,7 @@ paths:
           $ref: '#/components/responses/PerUserNoEmail'
         '404':
           description: |-
-            No per-user connector with this ID in the caller's organization, or the caller has no PipesHub user record (`User not found.`).
+            No per-user connector with this ID that the caller may see in their organization, or the caller has no PipesHub user record (`User not found.`).
           content:
             application/json:
               schema:
@@ -71513,7 +71518,7 @@ paths:
           $ref: '#/components/responses/PerUserNoEmail'
         '404':
           description: |-
-            No per-user connector with this ID in the caller's organization, or the caller has no PipesHub user record (`User not found.`).
+            No per-user connector with this ID that the caller may see in their organization, or the caller has no PipesHub user record (`User not found.`).
           content:
             application/json:
               schema:
@@ -71541,7 +71546,8 @@ paths:
       summary: Disconnect your own account from a per-user connector
       description: |
         Deletes the caller's credential and removes their access to the connector's content at
-        once. Content no other connected user can open is deleted at the next sync.
+        once. Content no other connected user can open is deleted at the next sync. A caller who has
+        connected may disconnect even when the connector's access limit now keeps them out.
       operationId: disconnectMyConnectorAccount
       security:
         - bearerAuth: []
@@ -71557,7 +71563,7 @@ paths:
           $ref: '#/components/responses/PerUserNoEmail'
         '404':
           description: |-
-            No per-user connector with this ID in the caller's organization, or the caller has no PipesHub user record (`User not found.`).
+            No per-user connector with this ID that the caller may see in their organization, or the caller has no PipesHub user record (`User not found.`).
           content:
             application/json:
               schema:
@@ -71609,7 +71615,7 @@ paths:
           $ref: '#/components/responses/PerUserNoEmail'
         '404':
           description: |-
-            No per-user connector with this ID in the caller's organization, or the caller has no PipesHub user record (`User not found.`).
+            No per-user connector with this ID that the caller may see in their organization, or the caller has no PipesHub user record (`User not found.`).
           content:
             application/json:
               schema:
@@ -71910,7 +71916,7 @@ paths:
           $ref: '#/components/responses/PerUserNoEmail'
         '404':
           description: |-
-            No per-user connector with this ID in the caller's organization, or the caller has no PipesHub user record (`User not found.`).
+            No per-user connector with this ID that the caller may see in their organization, or the caller has no PipesHub user record (`User not found.`).
           content:
             application/json:
               schema:

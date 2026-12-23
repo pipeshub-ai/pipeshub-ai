@@ -247,6 +247,7 @@ INTEGRATION_HELPERS = (
     f"{PYTHON}/tests/permissions/limit_reach.py",
     f"{PYTHON}/tests/permissions/pinned_scope.py",
     f"{PYTHON}/tests/permissions/test_access_limit_flip.py",
+    f"{PYTHON}/tests/permissions/test_access_limit_nobody_gains.py",
     f"{PYTHON}/tests/permissions/test_access_limit_reach.py",
     f"{PYTHON}/tests/permissions/test_app_level_search_every_path.py",
     f"{PYTHON}/tests/permissions/test_app_level_read_scale.py",

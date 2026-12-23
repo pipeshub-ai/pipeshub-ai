@@ -2096,15 +2096,16 @@ class DataSourceEntitiesProcessor:
                 await self._access_changed(connector_ids, org_id)
 
     async def set_access_limit(self, connector_id: str, limit: AccessLimit) -> None:
-        """Limit who reaches this connector to ``limit``, whatever links exist.
-        ``accessLimit`` and ``permissionModel: APP_LEVEL`` go on the app in one
-        write, so whoever reaches the connector reads every record of it.
-        Nothing else is stored: no link or grant is touched, and the model the
-        connector had is not kept (``clear_access_limit`` is given it).
+        """Limit who reaches this connector to ``limit`` (``AccessLimit``). No
+        link or grant is touched. ``CREATOR`` leaves ``permissionModel`` as it
+        is, so the creator reads what their links and grants already gave them.
+        ``ORG`` writes ``permissionModel: APP_LEVEL`` in the same write, so
+        every member reads every record.
 
         Raises when the write, or marking the knowledge-hub stamps, fails.
         Writing a limit that is already there is safe."""
-        await self._write_access_limit(connector_id, limit.value, PermissionModel.APP_LEVEL)
+        model = PermissionModel.APP_LEVEL if limit is AccessLimit.ORG else None
+        await self._write_access_limit(connector_id, limit.value, model)
 
     async def clear_access_limit(self, connector_id: str, permission_model: PermissionModel) -> None:
         """Remove the connector's access limit and put ``permission_model``
@@ -2113,10 +2114,20 @@ class DataSourceEntitiesProcessor:
         cannot look up. Raises like ``set_access_limit``."""
         await self._write_access_limit(connector_id, None, permission_model)
 
+    async def set_model_under_limit(self, connector_id: str, limit: str, permission_model: PermissionModel) -> bool:
+        """Put a limited connector's ``permissionModel`` right, with the same generation bump and refreshes as the limit
+        itself. Written only while its ``accessLimit`` is still ``limit``; returns whether it was. A write that fails
+        raises and leaves the model it had."""
+        async with self._access_limit_refreshed(connector_id):
+            return await self.data_store_provider.execute_in_transaction(
+                lambda tx_store: tx_store.set_app_model_under_limit(connector_id, limit, permission_model.value),
+                explicit=True,
+            )
+
     async def _write_access_limit(
-        self, connector_id: str, access_limit: str | None, permission_model: PermissionModel
+        self, connector_id: str, access_limit: str | None, permission_model: PermissionModel | None
     ) -> None:
-        """The one write behind both, and what makes it seen: the store bumps
+        """The one write behind both (``permission_model`` None: the stored one stays), and what makes it seen: the store bumps
         the connector's structure generation in the same transaction, so a
         search stamp computed before it is not current; the knowledge-hub scope
         stamps are marked changed and the search cache's access lists dropped
@@ -2124,7 +2135,8 @@ class DataSourceEntitiesProcessor:
         failed may still have landed, and neither costs more than a recompute."""
         async with self._access_limit_refreshed(connector_id):
             await self.data_store_provider.execute_in_transaction(
-                lambda tx_store: tx_store.set_app_access_limit(connector_id, access_limit, permission_model.value),
+                lambda tx_store: tx_store.set_app_access_limit(
+                    connector_id, access_limit, permission_model.value if permission_model else None),
                 explicit=True,
             )
 
@@ -2138,18 +2150,34 @@ class DataSourceEntitiesProcessor:
             finally:
                 await self.data_store_provider.graph_provider.kh_scope_mark_changed(connector_id)
 
+    async def _right_limited_model(self, connector_id: str, app: dict[str, Any]) -> bool:
+        """Whether ``app`` was limited to its creator with ``APP_LEVEL`` stored, which is put right here. No reader honours
+        that model under the limit (``app_opens``); left stored, it would open every record once the limit is gone. To
+        ``RECORD_LEVEL``: no type the licence gates is app-level company-wide, and lifting the limit writes the type's own.
+        Raises when it is not written, a limit that changed since the read included."""
+        if app.get("accessLimit") != AccessLimit.CREATOR.value or app.get("permissionModel") != PermissionModel.APP_LEVEL.value:
+            return False
+        ensure_written(
+            await self.set_model_under_limit(connector_id, AccessLimit.CREATOR.value, PermissionModel.RECORD_LEVEL),
+            f"the permission model of limited connector {connector_id}",
+        )
+        return True
+
     async def limit_unlicensed(self, connector_id: str, app: dict[str, Any]) -> None:
         """Limit an unlicensed connector (its app document ``app``) to its creator, or keep the limit it has. Once
-        ``accessLimit`` and ``permissionModel: APP_LEVEL`` are both stored, the generation bump committed with them,
+        the limit is stored (for ``ORG``, with its ``permissionModel: APP_LEVEL``), the generation bump committed with it,
         so only the refreshes after the write run again: a crash may have left those undone, and writing again would
-        bump the generation, and re-stamp the whole connector, on every call. Raises like ``set_access_limit``.
+        bump the generation, and re-stamp the whole connector, on every call. A model the limit does not allow is put
+        right (``_right_limited_model``). Raises like ``set_access_limit``.
 
         The licence watcher is told every time, once the write has returned or raised: one that raised may still
         have committed, and told before the commit it could read the connector as not limited and settle. Telling it
         about a connector that is not limited only makes it look again."""
         try:
             limit = app.get("accessLimit")
-            if limit and app.get("permissionModel") == PermissionModel.APP_LEVEL.value:
+            if await self._right_limited_model(connector_id, app):
+                return
+            if limit and (limit != AccessLimit.ORG.value or app.get("permissionModel") == PermissionModel.APP_LEVEL.value):
                 async with self._access_limit_refreshed(connector_id):
                     return
             await self.set_access_limit(connector_id, AccessLimit(limit) if limit else AccessLimit.CREATOR)
@@ -2165,6 +2193,7 @@ class DataSourceEntitiesProcessor:
         (``limit_unlicensed``); a stored limit has its refreshes run again, so one that failed after the write
         committed is made good by the next attempt. Licensed while still limited: it owes a full sync, and only that one may lift the
         limit (``lift_access_limit``); content that changed while it was limited has no fresh permissions until then.
+        Either way a stored model the limit does not allow is put right first (``_right_limited_model``).
         ``can_lift`` False (a source that lists only part of what it holds): none is owed, since none would lift the
         limit.
 
@@ -2185,6 +2214,7 @@ class DataSourceEntitiesProcessor:
             await self.limit_unlicensed(connector_id, app)
             known_limited.add(connector_id)
             return False
+        await self._right_limited_model(connector_id, app)
         if limit is None or not can_lift:
             return False
         known_limited.add(connector_id)
@@ -2520,7 +2550,9 @@ class DataSourceEntitiesProcessor:
             await tx_store.delete_edge(record_id, records, group_id, groups, CollectionNames.INHERIT_PERMISSIONS.value)
             await tx_store.delete_edge(group_id, groups, record_id, records, CollectionNames.NODE_RELATIONS.value)
 
-    async def _reparent_orphans(self, tx_store: TransactionStore, orphans: list[dict]) -> None:
+    async def _reparent_orphans(
+        self, tx_store: TransactionStore, orphans: list[dict], connector_id: str | None,
+    ) -> None:
         """Re-point the children of a deleted record at what it hung under: the
         record in ``parent`` when the entry has one, their record group otherwise,
         else the app in ``app_id`` (a knowledge base, whose items have no group).
@@ -2533,8 +2565,11 @@ class DataSourceEntitiesProcessor:
         Only a survivor that inherited from the deleted parent inherits from its
         new one: one with its own ACL would otherwise gain the new parent's
         readers. An entry without ``inherits`` inherits nothing, so an unknown
-        fails closed.
+        fails closed. While the connector may not copy access (``_unlicensed``)
+        only one whose deleted parent added nothing of its own inherits
+        (``access_from_above``): whoever reads the new parent read it already.
         """
+        licensed = not any(o.get("inherits") for o in orphans) or not await self._unlicensed(connector_id)
         under_a_record: list[dict] = []
         for orphan in orphans:
             record_id = orphan.get("record_id")
@@ -2549,7 +2584,7 @@ class DataSourceEntitiesProcessor:
                     tx_store, app_id, CollectionNames.APPS.value, record_id, CollectionNames.RECORDS.value,
                 )
                 continue
-            inherits = orphan.get("inherits", False)
+            inherits = orphan.get("inherits", False) and (licensed or orphan.get("access_from_above", False))
             if parent is not None:
                 await self._create_hierarchy_edge(
                     tx_store, parent.id, CollectionNames.RECORDS.value,
@@ -2581,6 +2616,25 @@ class DataSourceEntitiesProcessor:
         return await tx_store.get_record_by_external_id(
             connector_id=connector_id, external_id=parent_external_id
         )
+
+    async def _access_from_above(self, tx_store: TransactionStore, doc: dict, above: Record | None) -> bool:
+        """Whether everyone who reads what a record hangs under (``above``, else its group) reads the record: it is live
+        and OPEN, and inherits from it. Its children then gain no reader by inheriting from there instead."""
+        if (
+            not doc or not is_live_record(doc) or doc.get("isDeletedAtSource") or doc.get("isPlaceholder")
+            or (doc.get("accessRule") or AccessRule.OPEN.value) != AccessRule.OPEN.value
+        ):
+            return False
+        group_id = doc.get("recordGroupId")
+        if above is not None and not self._parent_in_other_group(above, group_id):
+            target = (above.id, CollectionNames.RECORDS.value)
+        elif group_id:
+            target = (group_id, CollectionNames.RECORD_GROUPS.value)
+        else:
+            return False
+        return await tx_store.get_edge(
+            doc.get("_key") or doc.get("id"), CollectionNames.RECORDS.value, *target, CollectionNames.INHERIT_PERMISSIONS.value,
+        ) is not None
 
     async def _cut_from_parent(
         self, tx_store: TransactionStore, record_id: str, record_group_id: str | None, parent_id: str,
@@ -2631,6 +2685,10 @@ class DataSourceEntitiesProcessor:
         if not children:
             return []
         new_parent = await self._record_above(tx_store, connector_id, deleted_doc.get("externalParentId"))
+        # Read before the edges go; only an unlicensed connector asks (``_reparent_orphans``).
+        from_above = await self._unlicensed(connector_id) and await self._access_from_above(
+            tx_store, {**deleted_doc, "_key": deleted_record_id}, new_parent,
+        )
 
         orphans: list[dict] = []
         for child in children:
@@ -2638,6 +2696,7 @@ class DataSourceEntitiesProcessor:
                 tx_store, child.id, child.record_group_id, deleted_record_id, new_parent=new_parent
             )
             if orphan:
+                orphan["access_from_above"] = from_above and child.record_group_id == deleted_doc.get("recordGroupId")
                 orphans.append(orphan)
 
         if orphans:
@@ -2664,7 +2723,7 @@ class DataSourceEntitiesProcessor:
             )
             if orphan:
                 orphans.append(orphan)
-        await self._reparent_orphans(tx_store, orphans)
+        await self._reparent_orphans(tx_store, orphans, record.connector_id)
 
     async def _link_record_to_group(
         self, record: Record, record_group_id: str | None, tx_store: TransactionStore, existing_record: Record | None = None,
@@ -5046,7 +5105,7 @@ class DataSourceEntitiesProcessor:
                         )
                         for edge in inheriting:
                             child_id = _edge_source_record_id(edge)
-                            if child_id and child_id != old_record.id:
+                            if child_id and child_id != old_record.id and not await self._unlicensed(new_record.connector_id):
                                 await tx_store.create_inherit_permissions_relation_record(
                                     child_id, old_record.id
                                 )
@@ -5538,7 +5597,7 @@ class DataSourceEntitiesProcessor:
                     raise RuntimeError(
                         f"Deleting record {record_id} failed: {(result or {}).get('reason')}"
                     )
-                await self._reparent_orphans(tx_store, orphans)
+                await self._reparent_orphans(tx_store, orphans, existing.get("connectorId"))
                 published = await self._publish_with_commit(tx_store, self._delete_messages((result or {}).get("eventData")))
         if trashed:
             # The single-record delete leaves a record in the trash where it is,
@@ -5617,8 +5676,9 @@ class DataSourceEntitiesProcessor:
             # Clearing the field alone would leave each record hanging off the
             # parent's hierarchy and inheritance edges, which go with the parent:
             # it is re-pointed the way a deleted record's children are.
-            orphans: list[dict] = []
+            orphans: dict[str, list[dict]] = {}
             above: dict[str, Record | None] = {}
+            from_above: dict[str, bool] = {}
             for record_id in record_ids:
                 doc = await tx_store.get_record_by_key(record_id) or {}
                 connector_id = doc.get("connectorId")
@@ -5634,18 +5694,23 @@ class DataSourceEntitiesProcessor:
                     above[parent.id] = await self._record_above(
                         tx_store, connector_id, parent.parent_external_record_id
                     )
+                    from_above[parent.id] = await self._unlicensed(connector_id) and await self._access_from_above(
+                        tx_store, await tx_store.get_record_by_key(parent.id) or {}, above[parent.id],
+                    )
                 orphan = await self._cut_from_parent(
                     tx_store, record_id, doc.get("recordGroupId"), parent.id, new_parent=above[parent.id]
                 )
                 if orphan:
-                    orphans.append(orphan)
+                    orphan["access_from_above"] = from_above[parent.id] and parent.record_group_id == doc.get("recordGroupId")
+                    orphans.setdefault(connector_id, []).append(orphan)
             updated = await tx_store.batch_update_nodes(
                 [{"id": record_id, "externalParentId": None} for record_id in record_ids],
                 CollectionNames.RECORDS.value,
             )
             if updated is False:
                 raise RuntimeError(f"Could not detach {len(record_ids)} records from their deleted parent")
-            await self._reparent_orphans(tx_store, orphans)
+            for connector_id, cut in orphans.items():
+                await self._reparent_orphans(tx_store, cut, connector_id)
 
     async def detach_live_children_of_trashed(self, parent_ids: list[str]) -> dict[str, int]:
         """Re-point the live PARENT_CHILD children of trashed records at the nearest
@@ -5697,7 +5762,7 @@ class DataSourceEntitiesProcessor:
             )
             if updated is False:
                 raise RuntimeError(f"Could not detach {len(live)} live records from trashed parent {parent_id}")
-            await self._reparent_orphans(tx_store, orphans)
+            await self._reparent_orphans(tx_store, orphans, connector_id)
         self.logger.info(
             "Detached %d live record(s) from trashed parent %s so it can be purged", len(live), parent_id,
         )
@@ -5739,23 +5804,45 @@ class DataSourceEntitiesProcessor:
             )
         return root_of_child, above_root
 
+    async def _roots_with_access_from_above(
+        self, tx_store: TransactionStore, connector_id: str, above_root: dict[str, Record | None],
+    ) -> dict[str, str | None]:
+        """Of the roots a delete takes, those ``_access_from_above`` holds for, with their group. Read before the delete,
+        and only for an unlicensed connector: no other asks (``_reparent_orphans``)."""
+        if not above_root or not await self._unlicensed(connector_id):
+            return {}
+        out: dict[str, str | None] = {}
+        for root_id, above in above_root.items():
+            doc = await tx_store.get_record_by_key(root_id) or {}
+            if doc and await self._access_from_above(tx_store, {**doc, "_key": root_id}, above):
+                out[root_id] = doc.get("recordGroupId")
+        return out
+
     @staticmethod
     def _with_surviving_parents(
         orphans: list[dict], root_of_child: dict[str, str],
         above_root: dict[str, Record | None], deleted_ids: set[str],
+        from_above: Mapping[str, str | None] | None = None,
     ) -> list[dict]:
         """Each entry with the nearest record above its deleted parent that this
-        delete leaves in place, if there is one."""
+        delete leaves in place, if there is one. ``from_above``
+        (``_roots_with_access_from_above``): the entry says so when every deleted
+        record between the two is one of them, in the entry's own group."""
         placed: list[dict] = []
         for orphan in orphans:
-            parent = above_root.get(root_of_child.get(orphan.get("record_id")))
+            root_id = root_of_child.get(orphan.get("record_id"))
+            parent = above_root.get(root_id)
             seen: set[str] = set()
             while parent is not None and parent.id in deleted_ids and parent.id not in seen:
                 seen.add(parent.id)
                 parent = above_root.get(parent.id)
             if parent is not None and parent.id in deleted_ids:
                 parent = None
-            placed.append({**orphan, "parent": parent})
+            group_id = orphan.get("record_group_id")
+            passed = from_above or {}
+            placed.append({**orphan, "parent": parent, "access_from_above": all(
+                r in passed and passed[r] == group_id for r in (root_id, *seen)
+            )})
         return placed
 
     @retry_on_deadlock()
@@ -5765,7 +5852,8 @@ class DataSourceEntitiesProcessor:
         Their stored parent external id already names it; only the edges went with the deleted
         record. Rewriting the records instead would re-index content that hasn't changed. The
         delete hung them off their record group (``_reparent_orphans``); under a record they must
-        not keep that edge, and one that inherited from the group inherits from the parent instead.
+        not keep that edge, and one that inherited from the group inherits from the parent instead
+        (not while the connector may not copy access, ``_unlicensed``).
         """
         if not record_ids:
             return
@@ -5793,7 +5881,7 @@ class DataSourceEntitiesProcessor:
                     not parent.get("isPlaceholder", False)
                     and bool(group_id) and bool(parent_group_id) and parent_group_id != group_id
                 )
-                if inherited and not other_group:
+                if inherited and not other_group and not await self._unlicensed(parent.get("connectorId")):
                     await tx_store.create_inherit_permissions_relation_record(record_id, parent_record_id)
 
     @retry_on_deadlock()
@@ -5875,6 +5963,7 @@ class DataSourceEntitiesProcessor:
                         root_of_child, above_root = await self._records_above_survivors(
                             tx_store, record_ids, connector_id
                         )
+                    from_above = await self._roots_with_access_from_above(tx_store, connector_id, above_root)
                     result = await tx_store.delete_records_recursive(
                         record_ids, connector_id, cascade_children=cascade_children,
                         within_folder_id=within_folder_id, include_trashed_roots=include_trashed_roots,
@@ -5887,8 +5976,8 @@ class DataSourceEntitiesProcessor:
                         raise _DeleteFailed
                     await self._reparent_orphans(tx_store, self._with_surviving_parents(
                         (result or {}).get("reparented") or [], root_of_child, above_root,
-                        {d.get("record_id") for d in (result or {}).get("deleted_records") or []},
-                    ))
+                        {d.get("record_id") for d in (result or {}).get("deleted_records") or []}, from_above,
+                    ), connector_id)
                     published = await self._publish_with_commit(tx_store, self._delete_messages((result or {}).get("eventData")))
                 break
             except _DeleteFailed:

@@ -152,6 +152,8 @@ STATE = r"""/* pipeshub:kg.serving_state */ WITH a AS MATERIALIZED (SELECT k.id,
     seen AS MATERIALIZED (SELECT k.id, s.cross_app FROM pend JOIN kg.node_keys k ON k.org_id = $1 AND k.coll = 1 AND k.id = pend.app_id
         JOIN kg.projection_state s ON s.org_id = k.org_id AND s.app_sk = k.sk)
 SELECT (SELECT coalesce(json_agg(json_build_object('id', a.id, 'mode', a.mode, 'cross', a.cross_app, 'epoch', a.code_epoch, 'verified', a.verified_at IS NOT NULL,
+            'model_ignored', EXISTS (SELECT 1 FROM graph.nodes n WHERE n.org_id = $1 AND n.coll = 'apps' AND n.id = a.id
+                AND n.doc->>'permissionModel' = 'APP_LEVEL' AND n.doc->>'accessLimit' = 'CREATOR'),
             'fenced', EXISTS (SELECT 1 FROM kg.restamp_queue q WHERE q.org_id = $1 AND q.app_sk = a.sk AND q.kind = 'app' AND q.fenced))), '[]')::text FROM a) AS apps,
     (SELECT p.backfill_cursor FROM kg.projection_state p WHERE p.org_id = $1 AND p.app_sk = 0) AS principals,
     EXISTS (SELECT 1 FROM kg.graph_changes WHERE org_id = $1 AND EXISTS (SELECT 1 FROM unnest(ends) AS e WHERE e IS NULL OR e !~ '^[1-8]:[\s\S]+$' OR length(e) > 258)) AS poison,
@@ -186,7 +188,8 @@ async def current_apps(tx: Tx, org: str, app_ids: list[str]) -> set[str]:
 async def serves(tx: Tx, org: str, app_id: str) -> bool:
     """May a reader answer from kg for this connector? The stricter question, for the readers: :func:`is_current`, and the connector is in ``enforce`` (``shadow`` only compares), it was
     verified by this code (``code_epoch`` is the code's, ``verified_at`` is set), and the org's principals are copied (their pseudo-connector, ``app_sk`` 0, has finished its copy:
-    the closure of every user is part of every answer). Anything else is the walk."""
+    the closure of every user is part of every answer). Not one limited to its creator with ``APP_LEVEL`` still stored: its stamps may have been compiled as an app that
+    opens everything, which readers no longer take it for (``app_opens``). Anything else is the walk."""
     return app_id in await serving_apps(tx, org, [app_id])
 
 
@@ -205,7 +208,8 @@ async def serving_apps(tx: Tx, org: str, app_ids: list[str]) -> set[str]:
 
 async def _serving(tx: Tx, org: str, app_ids: list[str]) -> set[str]:
     apps, row = await _state(tx, org, app_ids)
-    return {a for a in _current(apps, row) if apps[a]["mode"] == "enforce" and apps[a]["epoch"] == CODE_EPOCH and apps[a]["verified"] and row["principals"] == "done"}
+    return {a for a in _current(apps, row) if apps[a]["mode"] == "enforce" and apps[a]["epoch"] == CODE_EPOCH and apps[a]["verified"] and not apps[a]["model_ignored"]
+            and row["principals"] == "done"}
 
 
 async def drain_or_retry(db: KernelDB, org: str, *, page: int = PAGE, stop: asyncio.Event | None = None) -> int:

@@ -30,12 +30,15 @@ interface StoredConnector {
   accessLimit?: string | null;
   /** Its sync status (`QUEUED`, `SYNCING`, `FULL_SYNCING`, `IDLE`, ...). */
   status?: string | null;
+  /** False when a key alone will not end its limit: it is turned off, signed out, or cannot read its whole source. */
+  restores?: boolean;
 }
 
 /**
  * - `affected`: will be limited when the upgrade grace ends; listed only during the grace.
  * - `limited`: limited to its creator, as permission sync is not allowed.
  * - `restoring`: still limited, but a key now allows permission sync: the full sync that lifts it is owed or running.
+ *   Not one whose limit will not end by itself (`restores` false): that one is not listed.
  */
 export type ConnectorNoticeState = 'affected' | 'limited' | 'restoring';
 
@@ -260,9 +263,11 @@ export async function licenseNotice(
     .flatMap((c) => {
       const state: ConnectorNoticeState | null =
         c.accessLimit != null
-          ? permissionSync
-            ? 'restoring'
-            : 'limited'
+          ? !permissionSync
+            ? 'limited'
+            : c.restores === false
+              ? null
+              : 'restoring'
           : graceEndsAt !== null
             ? 'affected'
             : null;

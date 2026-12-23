@@ -360,6 +360,22 @@ describe('License page: installing a key', () => {
     );
   });
 
+  it('forgets the picked file, so the same file can be picked again', async () => {
+    renderPage();
+    await screen.findByText('No license key');
+    const input = screen.getByTestId('license-file-input') as HTMLInputElement;
+    // A browser fires no change event for a file the input already holds; jsdom cannot show that, so watch the clear.
+    const cleared = vi.fn();
+    Object.defineProperty(input, 'value', { configurable: true, get: () => '', set: cleared });
+    const upload = new File(['x'], 'key.json', { type: 'application/json' });
+    Object.defineProperty(upload, 'text', { value: async () => '{"license":{}}' });
+    fireEvent.change(input, { target: { files: [upload] } });
+    expect(cleared).toHaveBeenCalledWith('');
+    await waitFor(() =>
+      expect((screen.getByLabelText('License key') as HTMLTextAreaElement).value).toBe('{"license":{}}'),
+    );
+  });
+
   it('keeps a key typed while an earlier file was still being read', async () => {
     renderPage();
     await screen.findByText('No license key');

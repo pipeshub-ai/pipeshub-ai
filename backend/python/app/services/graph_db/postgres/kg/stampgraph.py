@@ -14,6 +14,7 @@ from __future__ import annotations
 import json
 from typing import TYPE_CHECKING
 
+from app.services.graph_db.common.app_opens import app_opens
 from app.services.graph_db.postgres.kg.model import (
     CODE_COLL,
     CODE_EPOCH,
@@ -68,16 +69,16 @@ def _json(raw: str | None) -> object:
 def app_facts(doc: dict | None) -> StampApp:
     """An app opens everything for its members when its permission model is app-level or it is a knowledge base."""
     d = doc or {}
-    return StampApp(str(d.get("type") or ""), d.get("permissionModel") == "APP_LEVEL" or d.get("type") == "KB", False)
+    return StampApp(str(d.get("type") or ""), app_opens(d), False)
 
 
 async def app(tx: Tx, org: str, app_id: str) -> StampApp:
     """The app's facts: ``opens``, its connector type, and whether any of its record groups declares its own readers."""
-    row = await tx.fetchrow("""/* pipeshub:kg.stamp_app */ SELECT n.doc->>'type' AS type, n.doc->>'permissionModel' AS model FROM graph.nodes n
+    row = await tx.fetchrow("""/* pipeshub:kg.stamp_app */ SELECT n.doc->>'type' AS type, n.doc->>'permissionModel' AS model, n.doc->>'accessLimit' AS access_limit FROM graph.nodes n
         WHERE n.org_id = $1 AND n.coll = 'apps' AND n.id = $2""", org, app_id)
     rgl = await tx.fetchval("""/* pipeshub:kg.stamp_rgl */ SELECT EXISTS (SELECT 1 FROM graph.nodes n WHERE n.org_id = $1 AND n.coll = 'recordGroups'
         AND n.doc->>'connectorId' = $2 AND n.doc->>'permissionModel' = 'RECORD_GROUP_LEVEL')""", org, app_id)
-    base = app_facts({"type": row["type"], "permissionModel": row["model"]} if row else None)
+    base = app_facts({"type": row["type"], "permissionModel": row["model"], "accessLimit": row["access_limit"]} if row else None)
     return StampApp(base.connector_type, base.opens, bool(rgl))
 
 

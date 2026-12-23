@@ -25,6 +25,7 @@ from uuid import uuid4
 from app import platform_events
 from app.config.constants.arangodb import AppStatus, CollectionNames, PermissionModel
 from app.connectors.core.base.connector.connector_service import (
+    ActionItem,
     ConnectorSyncSkippedError,
     IncompleteSyncError,
     action_items_json,
@@ -90,10 +91,7 @@ from app.utils.time_conversion import get_epoch_timestamp_in_ms
 if TYPE_CHECKING:
     from collections.abc import Callable
 
-    from app.connectors.core.base.connector.connector_service import (
-        ActionItem,
-        BaseConnector,
-    )
+    from app.connectors.core.base.connector.connector_service import BaseConnector
     from app.connectors.core.sync.sync_dispatcher import SyncEventDispatcher, SyncSpec
 
 # Strong refs to detached cleanup tasks; the loop holds only weak ones.
@@ -1047,31 +1045,50 @@ async def _lift_access_limit(
     graph_provider: IGraphDBProvider,
     seen: FullSyncSeen,
     logger: logging.Logger,
-) -> None:
+) -> bool | None:
     """After a full sync with a licence that accounted for the access of everything it holds (``_reads_whole_source``), so
     the limit set while the connector was unlicensed goes, and its type's permission model comes back. Not after one
     that kept stored grants for a user it could not read (``kept_unread_access``). A failure is
-    logged: the limit stays, and the next sync owes another full sync (``apply_licence_gate``)."""
+    logged: the limit stays, and the next sync owes another full sync (``apply_licence_gate``).
+    Returns True once lifted, False when the source was not read whole, None when anything else kept the limit."""
     coverage = _full_sync_coverage(connector, seen)
     if not coverage.complete:
-        return
+        return False
     if not _reads_whole_source(coverage):
         # A record the source no longer lists kept grants this run did not rewrite.
-        return
+        return False
     # Grants it kept for a user whose access it could not read may be ones the source has since withdrawn.
     if getattr(connector, "kept_unread_access", False) is True:
-        return
+        return False
     # A record outside the date window kept the shares this run did not read: confirmed with the source, or dropped.
     if not await settle_shares_outside_window(connector, connector_id, graph_provider, seen, coverage, logger):
-        return
+        return False
     from app.connectors.core.registry.connector_registry import ConnectorRegistry
 
     metadata = getattr(type(connector), "_connector_metadata", None) or {}
     try:
         if await processor.lift_access_limit(connector_id, PermissionModel(ConnectorRegistry._permission_model_for(metadata))):
             logger.info("Full sync with a licence finished: the connector's access limit is lifted")
+            return True
     except Exception as e:
         error_class.log_failure(logger, "sync_step.failed", e, level=logging.ERROR, step="lift_access_limit")
+    return None
+
+
+async def _note_access_limit_kept(graph_provider: IGraphDBProvider, connector_id: str, logger: logging.Logger) -> None:
+    """Keep on the connector that a full sync with a licence ended and left it limited, for its card
+    (``access_limit_kept_item``) and the licence page. In a field of its own, so no later run or save that writes the
+    action items takes it away; lifting the limit does (``set_app_access_limit``)."""
+    logger.warning("The connector stays limited: its full sync did not read the whole source")
+    try:
+        ensure_written(
+            await graph_provider.update_node(
+                connector_id, CollectionNames.APPS.value, {ConnectorStateKeys.ACCESS_LIMIT_KEPT: True},
+            ),
+            f"why connector {connector_id} stays limited",
+        )
+    except Exception as e:
+        error_class.log_failure(logger, "sync_step.failed", e, level=logging.WARNING, step="access_limit_note")
 
 
 async def _failed_syncs_in_a_row(
@@ -1334,8 +1351,13 @@ async def run_sync_task(
                     connector, connector_id, graph_provider, logger, seen
                 )
                 # Not after one that wrote nothing: that most likely failed without saying so.
-                if lifts_limit and not unlink_failed and incomplete is None and seen.count():
-                    await _lift_access_limit(connector, gate, connector_id, graph_provider, seen, logger)
+                if lifts_limit:
+                    lifted = None if _full_sync_coverage(connector, seen).complete and incomplete is None and seen.count() else False
+                    if lifted is None and not unlink_failed:
+                        lifted = await _lift_access_limit(connector, gate, connector_id, graph_provider, seen, logger)
+                    # Not while the retry this run owes may still lift it.
+                    if lifted is False and not unlink_failed:
+                        await _note_access_limit_kept(graph_provider, connector_id, logger)
             else:
                 # Also leaves the access limit on: the full sync it owes is the one that lifts it.
                 logger.warning(

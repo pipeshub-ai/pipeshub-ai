@@ -3,8 +3,8 @@
 In per-user mode a team connector shows each user only what the source returns to that user's own
 credential (app.connectors.core.base.user_access). These routes let any member of the connector's
 organisation connect, see and remove their own connection, and let an admin see and remove anyone's.
-They never return a credential. A connector that is missing, of another organisation, or not in
-per-user mode answers with the same 404.
+They never return a credential. A connector that is missing, of another organisation, not in
+per-user mode, or whose access limit keeps the caller out answers with the same 404.
 
 A user connects either by pasting a token or by signing in with the source (OAuth) through the
 connector's own OAuth app. The sign-in returns to the same callback page as the connector's own
@@ -154,6 +154,31 @@ async def _per_user_connector(request: Request, connector_id: str, graph_provide
     return {**app, "config": config}
 
 
+async def _refuse_outside_limit(
+    graph_provider: IGraphDBProvider, app: dict[str, Any], connector_id: str, user: dict[str, Any], *, is_admin: bool,
+) -> None:
+    """404, as for a connector that does not exist, when the connector's access limit keeps ``user`` out of it. The store
+    weighs the limit, as for the lists (``apply_access_limit``). An admin sees every connector."""
+    if app.get("accessLimit") is None or is_admin:
+        return
+    shown = await await_or_503(graph_provider.get_user_connector_instances(
+        CollectionNames.APPS.value, str(user.get("userId")), str(current_org_id()),
+        ConnectorScope.TEAM.value, ConnectorScope.PERSONAL.value, apply_access_limit=True, raise_on_error=True,
+    ))
+    if connector_id not in {str(a.get("_key") or a.get("id")) for a in shown}:
+        raise _not_found()
+
+
+async def _member_connector(
+    request: Request, connector_id: str, graph_provider: IGraphDBProvider, user: dict[str, Any], *, is_admin: bool,
+) -> dict[str, Any]:
+    """``_per_user_connector`` for a member's own connection. The caller is read before it, so a caller who cannot
+    connect gets the same answer whether the connector exists or not."""
+    app = await _per_user_connector(request, connector_id, graph_provider)
+    await _refuse_outside_limit(graph_provider, app, connector_id, user, is_admin=is_admin)
+    return app
+
+
 async def _caller(request: Request, graph_provider: IGraphDBProvider) -> dict[str, Any]:
     """The signed-in caller's graph user. Only a request with no user is a 401: the bearer is already verified."""
     user_id = request.state.user.get("userId")
@@ -262,8 +287,8 @@ async def list_my_per_user_connectors(
 async def get_my_connection(
     connector_id: str, request: Request, graph_provider: IGraphDBProvider = Depends(get_graph_provider)
 ) -> dict[str, Any]:
-    app = await _per_user_connector(request, connector_id, graph_provider)
     user = await _caller(request, graph_provider)
+    app = await _member_connector(request, connector_id, graph_provider, user, is_admin=is_request_admin(request))
     return _status(await get_connection(_config_service(request), connector_id, str(user.get("userId"))), app["config"])
 
 
@@ -277,8 +302,8 @@ async def connect_my_account(
     token: str = Body(..., embed=True, min_length=1, max_length=_MAX_TOKEN_LENGTH),
     graph_provider: IGraphDBProvider = Depends(get_graph_provider),
 ) -> dict[str, Any]:
-    app = await _per_user_connector(request, connector_id, graph_provider)
     user = await _caller(request, graph_provider)
+    app = await _member_connector(request, connector_id, graph_provider, user, is_admin=is_request_admin(request))
     connection = await _connect(request, graph_provider, app, connector_id, user, token.strip(), method=METHOD_TOKEN)
     return _status(connection, app["config"])
 
@@ -389,8 +414,8 @@ async def start_my_sign_in(
     """The URL that signs the caller in with Notion through the connector's OAuth app. The sign-in
     returns to the connector OAuth callback page, which completes it (``complete_user_sign_in``)."""
     started_at = get_epoch_timestamp_in_ms()
-    await _per_user_connector(request, connector_id, graph_provider)
     user = await _caller(request, graph_provider)
+    await _member_connector(request, connector_id, graph_provider, user, is_admin=is_request_admin(request))
     return {"authorizationUrl": await _authorization_url(
         request, connector_id, str(user.get("userId")), started_at=started_at)}
 
@@ -471,7 +496,10 @@ async def complete_user_sign_in(
     signed out on an error, and one user's failed sign-in must not do that to everyone's connector."""
     try:
         user = await _caller(request, graph_provider)
-        await _complete_user_sign_in(request, graph_provider, user, connector_id=connector_id, state=state, code=code)
+        await _complete_user_sign_in(
+            request, graph_provider, user, connector_id=connector_id, state=state, code=code,
+            is_admin=is_request_admin(request),
+        )
     except Exception as e:
         if not isinstance(e, _SignInFailed):
             logger.warning("Notion sign-in for connector %s failed: %s", connector_id, e)
@@ -485,11 +513,11 @@ async def complete_user_sign_in(
 
 async def _complete_user_sign_in(
     request: Request, graph_provider: IGraphDBProvider, user: dict[str, Any], *,
-    connector_id: str, state: str, code: str,
+    connector_id: str, state: str, code: str, is_admin: bool = False,
 ) -> dict[str, Any]:
     """Finish ``user``'s sign-in and connect them. Returns the connector."""
     try:
-        app = await _per_user_connector(request, connector_id, graph_provider)
+        app = await _member_connector(request, connector_id, graph_provider, user, is_admin=is_admin)
     except HTTPException as e:
         if e.status_code == HttpStatusCode.SERVICE_UNAVAILABLE.value:
             raise
@@ -541,8 +569,11 @@ async def _complete_user_sign_in(
 async def disconnect_my_account(
     connector_id: str, request: Request, graph_provider: IGraphDBProvider = Depends(get_graph_provider)
 ) -> dict[str, Any]:
-    app = await _per_user_connector(request, connector_id, graph_provider)
     user = await _caller(request, graph_provider)
+    app = await _per_user_connector(request, connector_id, graph_provider)
+    if await get_connection(_config_service(request), connector_id, str(user.get("userId"))) is None:
+        # Someone connected may always take their own account back, whatever the limit says now.
+        await _refuse_outside_limit(graph_provider, app, connector_id, user, is_admin=is_request_admin(request))
     await _remove(request, graph_provider, connector_id, str(user.get("userId")), str(user.get("id") or user.get("_key")))
     return _status(None, app["config"])
 
@@ -912,8 +943,8 @@ async def set_my_reminders(
     graph_provider: IGraphDBProvider = Depends(get_graph_provider),
 ) -> dict[str, Any]:
     """The caller's "don't remind me" for this connector."""
-    await _per_user_connector(request, connector_id, graph_provider)
     user = await _caller(request, graph_provider)
+    await _member_connector(request, connector_id, graph_provider, user, is_admin=is_request_admin(request))
     return {"optedOut": await _set_opted_out(_config_service(request), connector_id, str(user["userId"]), opted_out=opted_out)}
 
 
@@ -961,12 +992,13 @@ async def _link_target(
     request: Request, graph_provider: IGraphDBProvider, link: ConnectLink
 ) -> tuple[dict[str, Any], dict[str, Any]]:
     """The link's user and connector, inside ``_as_user``. 404 when the user is no longer an active
-    member or the connector no longer runs per user."""
+    member, the connector no longer runs per user, or its access limit keeps the user out."""
     user = await _link_user(graph_provider, link.org_id, link.user_id)
     if user is None:
         raise HTTPException(status_code=HttpStatusCode.NOT_FOUND.value, detail=_LINK_GONE)
     try:
-        app = await _per_user_connector(request, link.connector_id, graph_provider)
+        # Nobody is signed in here, so an access limit is weighed as for any member.
+        app = await _member_connector(request, link.connector_id, graph_provider, user, is_admin=False)
     except HTTPException as e:
         if e.status_code == HttpStatusCode.SERVICE_UNAVAILABLE.value:
             raise

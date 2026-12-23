@@ -197,8 +197,7 @@ async def test_every_gate_entry_point_admits_the_same_apps(provider, neo4j_setti
 async def test_the_connectors_page_lists_a_limited_connector_for_whom_its_limit_admits(provider, neo4j_settings, arango_settings) -> None:
     """``GET /connectors/active``, ``/inactive`` (``get_user_connector_instances``) and ``/``, ``/configured``, ``/agents/active``,
     ``/user-access/mine`` (``get_filtered_connector_instances``) for a member: a limited connector only when it is of the request's org
-    and its limit admits them (CREATOR its creator, ORG a member by the edge to that org, any other value nobody), as the team list
-    weighs it; an unlimited one as before. The limit is weighed on the person's own node in the request org only (its orgId names
+    and its limit names them (CREATOR its creator, with no link to it either, ORG a member by the edge to that org, any other value nobody); an unlimited one as before. The limit is weighed on the person's own node in the request org only (its orgId names
     it): ``eve``'s own orgId is this org but her membership edge is to another, ``uone`` is the reverse, and neither gets the ORG
     connector (RULE-L23/L24). With the limit not applied (an admin) every one is listed."""
     suffix = uuid.uuid4().hex[:8]
@@ -297,6 +296,7 @@ async def test_a_limited_connector_is_judged_on_the_persons_node_in_the_request_
         bt(ids["here"], org, entity_type="ORGANIZATION"), bt(ids["there"], other, entity_type="ORGANIZATION"),
         user_app(ids["there"], ids["foreign"]),
         bt(ids["sThere"], other, entity_type="ORGANIZATION"), bt(ids["sThere"], org, entity_type="ORGANIZATION"),
+        user_app(ids["here"], ids["mine"]), user_app(ids["here"], ids["theirs"]),
     ] + [{"type": "ORG_APP_RELATION", "from": o, "to": ids[k], "props": {"createdAtTimestamp": TS}}
          for o, k in ((org, "mine"), (org, "company"), (org, "theirs"), (other, "foreign"))]
     for key, connector in (("mine", "JIRA"), ("company", "JIRA"), ("theirs", "CONFLUENCE")):
@@ -405,6 +405,7 @@ async def test_a_person_is_found_in_the_request_org_by_their_node_there_never_by
         bt(ids["pHere"], org, entity_type="ORGANIZATION"), bt(ids["pThere"], other, entity_type="ORGANIZATION"),
         bt(ids["pThere"], org, entity_type="ORGANIZATION"), bt(ids["qNode"], org, entity_type="ORGANIZATION"),
         bt(ids["rNode"], other, entity_type="ORGANIZATION"),
+        user_app(ids["pHere"], ids["pMine"]), user_app(ids["qNode"], ids["qMine"]),
         user_app(ids["qNode"], ids["qDrive"]), perm(ids["qNode"], ids["qTeam"]), user_app(ids["qTeam"], ids["qLevel"]),
         perm(ids["qNode"], ids["qKb"], role="OWNER"), bt(f"r-{ids['qKb']}", ids["qKb"]),
     ] + [{"type": "ORG_APP_RELATION", "from": org, "to": ids[k], "props": {"createdAtTimestamp": TS}}
@@ -508,7 +509,7 @@ async def test_a_connector_without_an_org_id_is_the_org_s_that_links_it(provider
     """A connector from before Apps carried an orgId, which the backfill left blank (linked from two orgs), is still org A's
     when org A links it: a member reaches it, directly or through a team, as the admin's connector list shows it. One that
     only org B links is not org A's, and neither is one whose orgId names org B, whatever links it. A limit set on such a
-    connector still holds: CREATOR admits its creator alone, and ORG, which names no org, admits nobody."""
+    connector still holds: CREATOR keeps the links of its creator alone, and ORG, which names no org, admits nobody."""
     suffix = uuid.uuid4().hex[:8]
     org, other = f"org-n-{suffix}", f"org-o-{suffix}"
     person, peer = f"m-{suffix}", f"v-{suffix}"
@@ -533,7 +534,7 @@ async def test_a_connector_without_an_org_id_is_the_org_s_that_links_it(provider
     edges = [
         bt(ids["u"], org, entity_type="ORGANIZATION"), bt(ids["v"], org, entity_type="ORGANIZATION"), perm(ids["u"], ids["t"]),
         user_app(ids["u"], ids["here"]), user_app(ids["t"], ids["viaTeam"]), user_app(ids["u"], ids["there"]),
-        user_app(ids["u"], ids["foreign"]),
+        user_app(ids["u"], ids["foreign"]), *(user_app(ids["u"], ids[k]) for k in ("limMine", "limOrg", "limThere")),
         perm(ids["u"], ids["kbHere"], role="OWNER"), perm(ids["u"], ids["kbThere"], role="OWNER"),
         bt(f"r-{ids['kbHere']}", ids["kbHere"]), bt(f"r-{ids['kbThere']}", ids["kbThere"]),
     ] + [{"type": "ORG_APP_RELATION", "from": o, "to": ids[k], "props": {"createdAtTimestamp": TS}}

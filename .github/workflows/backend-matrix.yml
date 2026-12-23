@@ -292,6 +292,7 @@ on:
       - 'backend/python/tests/permissions/limit_reach.py'
       - 'backend/python/tests/permissions/pinned_scope.py'
       - 'backend/python/tests/permissions/test_access_limit_flip.py'
+      - 'backend/python/tests/permissions/test_access_limit_nobody_gains.py'
       - 'backend/python/tests/permissions/test_access_limit_reach.py'
       - 'backend/python/tests/permissions/test_app_level_search_every_path.py'
       - 'backend/python/tests/permissions/test_app_level_read_scale.py'

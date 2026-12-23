@@ -5,7 +5,7 @@ in shows up as a read and not as a stored field. The sync runs through the produ
 (``EventService._start_sync_with_lease`` and ``run_sync_task``) with the real processor; only the connector is
 scripted. The state table these tests cover is in the Option B plan, ``gate-write-state-tests.md``.
 
-alice created the connector (``createdBy``); bob is linked to it and, at the source, sometimes reads its content.
+alice created the connector (``createdBy``) and is linked to it, as bob is; the limit leaves her what she already read. bob and, at the source, sometimes reads its content.
 """
 
 from __future__ import annotations
@@ -21,7 +21,12 @@ from unittest.mock import AsyncMock, MagicMock, patch
 
 import pytest
 
-from app.config.constants.arangodb import AppStatus, CollectionNames, Connectors
+from app.config.constants.arangodb import (
+    AppStatus,
+    CollectionNames,
+    Connectors,
+    PermissionModel,
+)
 from app.connectors.core.base.connector.source_user_listing import Presence
 from app.connectors.core.base.data_processor.data_source_entities_processor import (
     DataSourceEntitiesProcessor,
@@ -34,6 +39,7 @@ from app.connectors.core.constants import ConnectorStateKeys
 from app.connectors.core.registry.connector_registry import ConnectorRegistry
 from app.connectors.core.sync import licence_lift
 from app.models.entities import AppUserGroup
+from app.services.permissions.structure_generation import structure_generation_of
 from app.utils.time_conversion import get_epoch_timestamp_in_ms
 from tests.integration.graph_db.test_full_sync_unlink_real_backends import (
     _app_doc,
@@ -249,16 +255,41 @@ async def test_a_connector_synced_before_the_upgrade_is_limited_before_its_first
     _licence(sync.processor, UNLICENSED)
     await _run(sync, script)
 
-    everything = {*NAMES, "m4"}
+    # m4 came while the connector may copy no access, so nothing gives it to anyone, its creator included.
     assert seen == [
         ("before any write", "CREATOR", set(), set(NAMES)),
-        ("after a new record", "CREATOR", set(), everything),
-        ("after an update", "CREATOR", set(), everything),
+        ("after a new record", "CREATOR", set(), set(NAMES)),
+        ("after an update", "CREATOR", set(), set(NAMES)),
     ]
     assert await _readable(sync, sync.bob, (*NAMES, "m4")) == set()
-    assert await _readable(sync, sync.alice, (*NAMES, "m4")) == everything
+    assert await _readable(sync, sync.alice, (*NAMES, "m4")) == set(NAMES)
     assert (await sync.links(RECORDS, await sync.record_id("m1")))["grants"] == 2, "bob's stored grant is kept"
     assert (await sync.links(RECORDS, await sync.record_id("m4")))["grants"] == 0, "no grant was copied"
+
+
+async def test_the_limit_gives_the_creator_nothing_they_could_not_read_before(
+    sync: _Sync, monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """m2 is bob's alone. Limited, alice reads what she read before and not m2. A connector limited while the limit still
+    made it app-level is put right the same way (``set_model_under_limit``, from the startup sweep)."""
+    monkeypatch.setenv("ACL_SCOPE_FIELDS", "on")
+    await _source({"m1": (sync.alice, sync.bob), "m2": (sync.bob,), "m3": (sync.alice,)})(sync)
+    before = await _readable(sync, sync.alice)
+    assert before == {"m1", "m3"}
+    _licence(sync.processor, UNLICENSED)
+    assert await sync.processor.apply_licence_gate(sync.connector_id, full_sync=False) is False
+    assert await _limit(sync) == "CREATOR"
+    assert await _readable(sync, sync.alice) == before
+    assert await _readable(sync, sync.bob) == set()
+
+    await sync.graph.update_node(sync.connector_id, CollectionNames.APPS.value, {"permissionModel": "APP_LEVEL"})
+    generation = structure_generation_of(await _app_doc(sync))
+    assert await sync.processor.set_model_under_limit(sync.connector_id, "CREATOR", PermissionModel.RECORD_LEVEL) is True
+    assert (await _app_doc(sync)).get("permissionModel") == "RECORD_LEVEL"
+    assert structure_generation_of(await _app_doc(sync)) > (generation or 0), "stamps computed before it are stale"
+    assert await _readable(sync, sync.alice) == before
+    assert await sync.processor.set_model_under_limit(sync.connector_id, "ORG", PermissionModel.APP_LEVEL) is False, "another limit"
+    assert (await _app_doc(sync)).get("permissionModel") == "RECORD_LEVEL"
 
 
 # --- 2. a lift that fails, and a restart ------------------------------------------------------------------------
@@ -577,7 +608,7 @@ async def test_the_startup_sweep_limits_a_connector_that_never_syncs_again(sync:
         await registry._limit_unlicensed_connectors(sync.org_id, [await _app_doc(sync)])
 
     app = await _app_doc(sync)
-    assert app.get("accessLimit") == "CREATOR" and app.get("permissionModel") == "APP_LEVEL"
+    assert app.get("accessLimit") == "CREATOR" and app.get("permissionModel") != "APP_LEVEL"
     assert await _readable(sync, sync.bob) == set()
     assert await _readable(sync, sync.alice) == set(NAMES)
 
@@ -673,8 +704,7 @@ async def test_with_stamps_on_setting_and_lifting_the_limit_each_move_the_genera
     """``ACL_SCOPE_FIELDS`` on: each write of the limit bumps the connector's structure generation in its own
     transaction (stamps computed before it are stale), then marks the knowledge-hub stamps changed and drops the
     search cache's access lists."""
-    from app.config.constants.arangodb import AccessLimit, PermissionModel
-    from app.services.permissions.structure_generation import structure_generation_of
+    from app.config.constants.arangodb import AccessLimit
 
     monkeypatch.setenv("ACL_SCOPE_FIELDS", "on")
     await _synced_before_the_upgrade(sync)
@@ -730,7 +760,7 @@ async def test_on_postgres_concurrent_slices_whose_licence_lapses_limit_without_
         for s in syncs:
             assert await _limit(s) == "CREATOR"
             assert await _readable(s, s.bob, ("m1", "m2")) == set()
-            assert await _readable(s, s.alice, ("m1", "m2")) == {"m1", "m2"}
+            assert await _readable(s, s.alice, ("m1", "m2")) == {"m1"}, "m2 is new: no access was copied for it"
 
 
 # --- 13. inherit edges, source-account links and empty grants while limited ------------------------------------

@@ -30,6 +30,7 @@ from app.exceptions.graph_db_exceptions import (
     KnowledgeHubListingTooLarge,
 )
 from app.models.permission import ORG_SHARE_PERMISSION_TYPES
+from app.services.graph_db.common.app_opens import app_opens
 from app.services.graph_db.common.utils import (
     kh_author_edges,
     kh_author_ids,
@@ -299,7 +300,7 @@ def origin_of(app_doc: dict) -> str:
 
 def chain_tops_apply(app_doc: dict) -> bool:
     """Whether a browse of the connector places chain-tops: not in an App that opens everything (``_kh_v3_chain_top_groups``)."""
-    return not (app_doc.get("permissionModel") == "APP_LEVEL" or app_doc.get("type") == "KB")
+    return not app_opens(app_doc)
 
 
 def filtered_out(app_id: str, app_doc: dict, filters: dict[str, Any]) -> bool:

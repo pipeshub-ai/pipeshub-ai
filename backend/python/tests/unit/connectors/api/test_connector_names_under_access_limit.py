@@ -191,6 +191,71 @@ async def test_the_per_user_connector_list_follows_the_same_rule(graph: _LimitGr
     assert graph.asked == [not admin]
 
 
+async def _by_id(call: str, graph: _LimitGraph, key: str, user: str, *, admin: bool = False,
+                 connected: bool = False) -> tuple[int, Any]:
+    """What a by-id route answers ``user``: the status and the detail. What follows the gate is stubbed to succeed."""
+    routes = user_access_router
+    request = MagicMock()
+    request.state.user = {"userId": user, "role": "admin" if admin else "member"}
+    request.app.state.connector_registry.belongs_to_org = AsyncMock(return_value=True)
+    provider = MagicMock()
+    provider.get_document = AsyncMock(side_effect=lambda k, *a, **kw: next((dict(x) for x in graph.apps if x["_key"] == k), None))
+    provider.get_user_connector_instances = graph.get_user_connector_instances
+    config = AsyncMock()
+    config.get_config.return_value = {"sync": {"accessMode": "per_user"}}
+    calls = {
+        "get": lambda: routes.get_my_connection(key, request, graph_provider=provider),
+        "connect": lambda: routes.connect_my_account(key, request, token="tok", graph_provider=provider),
+        "authorize": lambda: routes.start_my_sign_in(key, request, graph_provider=provider),
+        "reminders": lambda: routes.set_my_reminders(key, request, opted_out=True, graph_provider=provider),
+        "disconnect": lambda: routes.disconnect_my_account(key, request, graph_provider=provider),
+    }
+    with patch.object(routes, "current_org_id", return_value=ORG), \
+            patch.object(routes, "_SUPPORTED_TYPES", frozenset({"Notion"})), \
+            patch.object(routes, "get_user_or_503",
+                         new=AsyncMock(return_value={"id": "n1", "userId": user, "email": "x@acme.test", "orgId": ORG})), \
+            patch.object(routes, "_config_service", return_value=config), \
+            patch.object(routes, "get_connection", new=AsyncMock(return_value=MagicMock() if connected else None)), \
+            patch.object(routes, "_status", return_value={}), \
+            patch.object(routes, "_connect", new=AsyncMock()), \
+            patch.object(routes, "_authorization_url", new=AsyncMock(return_value="https://sign.in")), \
+            patch.object(routes, "_set_opted_out", new=AsyncMock(return_value=True)), \
+            patch.object(routes, "_remove", new=AsyncMock()):
+        try:
+            await calls[call]()
+        except HTTPException as e:
+            return e.status_code, e.detail
+    return 200, None
+
+
+BY_ID = ["get", "connect", "authorize", "reminders", "disconnect"]
+
+
+@pytest.mark.parametrize("call", BY_ID)
+async def test_by_id_a_connector_whose_limit_keeps_the_caller_out_answers_like_one_that_does_not_exist(
+    graph: _LimitGraph, call: str,
+) -> None:
+    unknown = await _by_id(call, graph, "no-such-connector", "u-bob")
+    assert unknown[0] == 404
+    for key in ("byAnn", "junk", "foreign", "elsewhereCreator"):
+        assert await _by_id(call, graph, key, "u-bob") == unknown, key
+
+
+@pytest.mark.parametrize("call", BY_ID)
+@pytest.mark.parametrize(("key", "user", "admin"), [
+    ("open", "u-bob", False), ("orgWide", "u-bob", False), ("byAnn", "u-ann", False), ("byAnn", "u-admin", True),
+])
+async def test_by_id_those_the_limit_admits_and_an_admin_are_answered(
+    graph: _LimitGraph, call: str, key: str, user: str, admin: bool,
+) -> None:
+    assert await _by_id(call, graph, key, user, admin=admin) == (200, None)
+
+
+async def test_a_connected_member_can_still_disconnect_and_nothing_else(graph: _LimitGraph) -> None:
+    answers = {call: (await _by_id(call, graph, "byAnn", "u-bob", connected=True))[0] for call in BY_ID}
+    assert answers == {**dict.fromkeys(BY_ID, 404), "disconnect": 200}
+
+
 @pytest.mark.parametrize(("user", "admin", "allowed"), [
     ("u-bob", False, False),       # a member the limit refuses: the same 404 as a connector that does not exist
     ("u-eve", False, False),

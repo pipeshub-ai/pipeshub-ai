@@ -90,7 +90,7 @@ async def test_an_org_limit_opens_a_connector_to_the_members_of_its_own_org_only
 
 async def test_a_limited_connector_without_an_org_id_passes_the_gate_for_whom_its_limit_admits(w: World) -> None:
     """A limited connector the orgId backfill could not stamp is the org's only once the org links it (orgAppRelation); then its limit decides who
-    passes the gate, finds it in entity search and sees it in the team list: CREATOR its creator alone, ORG, which names no org, nobody. One whose
+    passes the gate, finds it in entity search and sees it in the team list: CREATOR its creator alone, through a link they hold, ORG, which names no org, nobody. One whose
     orgId names another org stays out, linked or not."""
     await w.nodes("users", {"_key": "c", "userId": "uid-c"}, {"_key": "m", "userId": "uid-m"})
     await w.nodes("organizations", {"_key": w.org})
@@ -104,8 +104,10 @@ async def test_a_limited_connector_without_an_org_id_passes_the_gate_for_whom_it
     apps = ("mine", "empty", "orgWide", "foreign")
     records = ["r-mine", "r-empty", "r-orgWide", "r-foreign"]
     for app in apps:
-        await w.nodes("records", rec(f"r-{app}", connectorId=app, accessRule="RESTRICTED"))
-        await w.child(("apps", app), ("records", f"r-{app}"), inherits=False)
+        await w.nodes("records", rec(f"r-{app}", connectorId=app))
+        await w.child(("apps", app), ("records", f"r-{app}"))
+        for who in ("c", "m"):      # the limit keeps m out whatever they hold
+            await w.edge("userAppRelation", ("users", who), ("apps", app))
 
     async def reached_by(user_id: str) -> tuple[set[str], set[str]]:
         context = await w.p.get_entity_access_context(user_id, w.org)
@@ -124,6 +126,30 @@ async def test_a_limited_connector_without_an_org_id_passes_the_gate_for_whom_it
         assert {r["_key"] for r in listed} & set(apps) == reached, user_id
         listed, _ = await w.p.get_filtered_connector_instances("apps", "orgAppRelation", w.org, user_id)      # no scope: the same limited ones
         assert {r["_key"] for r in listed} & set(apps) == reached, user_id
+
+
+async def test_a_creator_with_no_link_to_a_limited_connector_reads_nothing_of_it_and_is_still_listed_it(w: World) -> None:
+    """accessLimit CREATOR takes everyone else out and adds nobody: a creator the connector gave no link reads none of its records, not even one granted
+    to them, as before it was limited. The list with no scope still shows it, so the creator can manage it. With a link they read what the record
+    rules give them and no more, for the limit leaves the connector's own permission model."""
+    await w.nodes("users", {"_key": "c", "userId": "uid-c"})
+    await w.nodes("organizations", {"_key": w.org})
+    await w.edge("belongsTo", ("users", "c"), ("organizations", w.org), entityType="ORGANIZATION")
+    await w.nodes("apps", {"_key": "lim", "type": "DRIVE", "permissionModel": "RECORD_LEVEL", "accessLimit": "CREATOR", "createdBy": "uid-c", "scope": "team",
+                           "name": "lim", "createdAtTimestamp": 1})
+    await w.edge("orgAppRelation", ("organizations", w.org), ("apps", "lim"))
+    for key in ("mine", "theirs"):
+        await w.nodes("records", rec(key, connectorId="lim", accessRule="RESTRICTED"))
+        await w.child(("apps", "lim"), ("records", key))
+    await w.edge("permission", ("users", "c"), ("records", "mine"), type="USER", role="READER")
+    assert await w.allowed("c", "lim", "mine", "theirs") == set()
+    listed, _ = await w.p.get_filtered_connector_instances("apps", "orgAppRelation", w.org, "uid-c")
+    assert "lim" in {r["_key"] for r in listed}
+    await w.edge("userAppRelation", ("users", "c"), ("apps", "lim"))
+    assert await w.allowed("c", "lim", "mine", "theirs") == {"lim", "mine"}
+    # APP_LEVEL stored beside the limit, as an earlier release wrote it, opens nothing more.
+    assert await w.p.update_node("lim", "apps", {"permissionModel": "APP_LEVEL"})
+    assert await w.allowed("c", "lim", "mine", "theirs") == {"lim", "mine"}
 
 
 async def test_entity_search_reaches_a_linked_app_only_when_it_is_the_orgs(w: World) -> None:

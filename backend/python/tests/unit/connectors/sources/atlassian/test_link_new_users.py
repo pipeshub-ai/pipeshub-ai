@@ -204,3 +204,13 @@ async def test_a_failed_personal_cleanup_stops_the_sync() -> None:
     c.data_entities_processor.get_all_app_users = AsyncMock(side_effect=RuntimeError("graph down"))
     with pytest.raises(RuntimeError, match="graph down"):
         await BaseConnector.withdraw_app_users_except_creator(c)
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("cls", [JiraConnector, JiraDataCenterConnector])
+@pytest.mark.parametrize(("refused", "kept"), [([("user_groups", "")], True), ([], False)])
+async def test_access_kept_after_a_refusal_keeps_an_access_limit(cls: type, refused: list, kept: bool) -> None:
+    """Kept, not read: the full sync is complete for the unlink, but it does not end an access limit."""
+    c = MagicMock(_kept_after_refusal=refused, kept_unread_access=False, _keep_stored_user_groups=AsyncMock())
+    await cls._note_kept_after_refusal(c, [])
+    assert c.kept_unread_access is kept

@@ -111,6 +111,21 @@ class ActionItem(BaseModel):
     params: dict[str, str] | None = None
 
 
+def access_limit_kept_item() -> dict[str, object]:
+    """The item of a connector that stays limited (``AccessLimit``) after a full sync that did not read its whole source,
+    in the stored shape. Composed when the connector is listed, from ``accessLimitKept``."""
+    return ActionItem(
+        code="access_limit_kept",
+        title="Access could not be brought back",
+        message=(
+            "Access to this connector's content stays limited. Only its creator can open content here, and only what they "
+            "could already open. The last full sync did not read all content and access from the source. Run a full sync "
+            "again. If this message comes back, check that the connector's account can read everything it syncs, including "
+            "groups and roles."
+        ),
+    ).model_dump(by_alias=True, exclude={"params"})
+
+
 def replace_action_item(connector: object, code: str, item: ActionItem | None) -> None:
     """Set or clear the connector's item ``code`` for this run, keeping its other items.
 

@@ -38,8 +38,9 @@ LIMITS = [None, None, None, None, "CREATOR", "CREATOR", "ORG", "ORG", "UNKNOWN",
 
 
 def with_access_limit(b: WorldBuilder, rng: random.Random, apps: list[str], users: list[str]) -> None:
-    """Give each app an access limit drawn from ``LIMITS``, a creator (any user, one outside the org included, or none) and,
-    mostly, the APP_LEVEL model the limit is written with (sometimes not, as before the model is written). The draws come
+    """Give each app an access limit drawn from ``LIMITS``, a creator (any user, one outside the org included, or none).
+    CREATOR leaves the app's own model, sometimes APP_LEVEL (stored by an earlier release, and to be ignored); any other limit
+    mostly has the APP_LEVEL model ORG is written with. The draws come
     from a generator of their own seeded from ``rng``'s state, so ``rng`` and every earlier shape of a seed are unchanged."""
     own = _random.Random(repr(rng.getstate()))
     for a in apps:
@@ -54,7 +55,7 @@ def with_access_limit(b: WorldBuilder, rng: random.Random, apps: list[str], user
             changes["access_limit_null"] = True
         else:
             changes["access_limit"] = limit
-            if own.random() < 0.85:
+            if own.random() < (0.4 if limit == "CREATOR" else 0.85):
                 changes["model"] = "APP_LEVEL"
         b.edit(a, **changes)
 

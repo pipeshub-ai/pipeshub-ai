@@ -5159,6 +5159,10 @@
             "message": "Gli spazi privati vengono sincronizzati solo con gli accessi confermati in una sincronizzazione precedente, e solo per {{days}} giorni dalla conferma. Gli spazi privati mai sincronizzati, o confermati da più tempo, vengono saltati e la gerarchia delle pagine non è disponibile. Gli spazi aperti non sono interessati. Una sincronizzazione completa, anche se avviata modificando i filtri, interrompe questo comportamento per gli spazi privati finché Drupal Wiki non elenca di nuovo i loro membri.",
             "message_dated": "Gli spazi privati vengono sincronizzati solo con gli accessi confermati in una sincronizzazione precedente, e solo per {{days}} giorni dalla conferma. Gli spazi privati mai sincronizzati, o confermati da più tempo, vengono saltati e la gerarchia delle pagine non è disponibile. Gli spazi aperti non sono interessati. Una sincronizzazione completa, anche se avviata modificando i filtri, interrompe questo comportamento per gli spazi privati finché Drupal Wiki non elenca di nuovo i loro membri. L'accesso in uso più vecchio è stato confermato il {{confirmedOn}}."
           },
+          "access_limit_kept": {
+            "title": "Non è stato possibile ripristinare gli accessi",
+            "message": "L'accesso ai contenuti di questo connettore resta limitato. Solo la persona che l'ha creato può aprirne i contenuti, e solo quelli che poteva già aprire. L'ultima sincronizzazione completa non ha letto tutti i contenuti e gli accessi dalla fonte. Esegui di nuovo una sincronizzazione completa. Se questo messaggio ricompare, verifica che l'account del connettore possa leggere tutto ciò che sincronizza, inclusi gruppi e ruoli."
+          },
           "folder_filter_unmatched": {
             "title": "Il pattern di cartella non corrisponde a nulla",
             "message": "Nessuna cartella sincronizzata da questo connettore corrisponde a {{values}}, quindi non viene sincronizzato nulla. Controlla l'ortografia nel filtro Cartelle.",
@@ -11936,15 +11940,15 @@
     "memberRestoring": "È in corso il ripristino dell'accesso ad alcune fonti aziendali, quindi per ora i risultati potrebbero essere incompleti.",
     "connector": {
       "affected": "Sarà limitato",
-      "affectedTooltip": "Questo connettore copia gli accessi dalla sua fonte, il che richiede una chiave di licenza. Senza, dal {{date}} solo la persona che l'ha creato potrà vederne il contenuto. Non viene eliminato nulla.",
-      "affectedTooltipKeyLater": "La tua chiave di licenza inizia il {{start}}, dopo la fine del periodo di tolleranza dell'aggiornamento il {{date}}. Nel frattempo, solo la persona che ha creato questo connettore può vederne il contenuto. Non viene eliminato nulla.",
-      "affectedTooltipKeyWithoutSync": "La tua chiave di licenza inizia il {{start}}, ma non include la copia degli accessi dalle fonti. Dal {{date}}, alla fine del periodo di tolleranza dell'aggiornamento, solo la persona che ha creato questo connettore potrà vederne il contenuto. Non viene eliminato nulla.",
+      "affectedTooltip": "Questo connettore copia gli accessi dalla sua fonte, il che richiede una chiave di licenza. Senza, dal {{date}} solo la persona che l'ha creato potrà vederne il contenuto. Non viene eliminato nulla. I creatori mantengono solo ciò che potevano già aprire.",
+      "affectedTooltipKeyLater": "La tua chiave di licenza inizia il {{start}}, dopo la fine del periodo di tolleranza dell'aggiornamento il {{date}}. Nel frattempo, solo la persona che ha creato questo connettore può vederne il contenuto. Non viene eliminato nulla. I creatori mantengono solo ciò che potevano già aprire.",
+      "affectedTooltipKeyWithoutSync": "La tua chiave di licenza inizia il {{start}}, ma non include la copia degli accessi dalle fonti. Dal {{date}}, alla fine del periodo di tolleranza dell'aggiornamento, solo la persona che ha creato questo connettore potrà vederne il contenuto. Non viene eliminato nulla. I creatori mantengono solo ciò che potevano già aprire.",
       "limited": "Limitato",
-      "limitedTooltip": "Nessuna chiave di licenza consente la sincronizzazione delle autorizzazioni, quindi solo la persona che ha creato questo connettore può vederne il contenuto. Installa una chiave per ripristinare gli accessi. Non è stato eliminato nulla.",
+      "limitedTooltip": "Nessuna chiave di licenza consente la sincronizzazione delle autorizzazioni, quindi solo la persona che ha creato questo connettore può vederne il contenuto. Installa una chiave per ripristinare gli accessi. Non è stato eliminato nulla. I creatori mantengono solo ciò che potevano già aprire.",
       "restoring": "Ripristino degli accessi",
       "restoringTooltip": "Una chiave di licenza è presente. Gli accessi tornano al termine della sincronizzazione completa di questo connettore."
     },
-    "graceKeyStartsLater": "La tua chiave di licenza inizia il {{start}}. Il periodo di tolleranza dell'aggiornamento mantiene la copia degli accessi dalle fonti per i connettori aziendali fino al {{date}}. Se il periodo di tolleranza termina prima, solo le persone che li hanno creati potranno vederne il contenuto fino all'inizio della chiave.",
+    "graceKeyStartsLater": "La tua chiave di licenza inizia il {{start}}. Il periodo di tolleranza dell'aggiornamento mantiene la copia degli accessi dalle fonti per i connettori aziendali fino al {{date}}. Se il periodo di tolleranza termina prima, solo le persone che li hanno creati potranno vederne il contenuto fino all'inizio della chiave. I creatori mantengono solo ciò che potevano già aprire.",
     "graceKeyWithoutSync": "La tua chiave di licenza inizia il {{start}}, ma non include la copia degli accessi dalle fonti. Il periodo di tolleranza dell'aggiornamento mantiene la copia degli accessi dalle fonti per i connettori aziendali fino al {{date}}. Dopo, saranno limitati alle persone che li hanno creati, anche dopo l'inizio della chiave. Non viene eliminato nulla.",
     "graceKeyEnded": "La tua chiave di licenza è scaduta il {{ended}}. Il periodo di tolleranza dell'aggiornamento mantiene la copia degli accessi dalle fonti per i connettori aziendali fino al {{date}}. Dopo, senza una nuova chiave, saranno limitati alle persone che li hanno creati. Non viene eliminato nulla.",
     "openLicensePage": "Apri le impostazioni della licenza",
