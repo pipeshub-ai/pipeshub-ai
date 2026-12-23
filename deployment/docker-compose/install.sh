@@ -1292,12 +1292,15 @@ prefetch_private_models() {
 # names) otherwise silently leaves the graph DB or broker container down.
 derive_compose_profiles() {
   local p=()
-  case "${DATA_STORE:-}" in
-    arangodb) p+=("graph-arango") ;;
-    neo4j)    p+=("graph-neo4j") ;;
-  esac
-  [[ "${KV_STORE_TYPE:-}"  == "etcd"  ]] && p+=("kv-etcd")
-  [[ "${MESSAGE_BROKER:-}" == "kafka" ]] && p+=("broker-kafka")
+  # docker-compose.postgres-only.yml removes these stores, so it needs none of their profiles.
+  if [[ "${PIPESHUB_COMPOSE_OVERRIDES:-}" != *docker-compose.postgres-only.yml* ]]; then
+    case "${DATA_STORE:-}" in
+      arangodb) p+=("graph-arango") ;;
+      neo4j)    p+=("graph-neo4j") ;;
+    esac
+    [[ "${KV_STORE_TYPE:-}"  == "etcd"  ]] && p+=("kv-etcd")
+    [[ "${MESSAGE_BROKER:-}" == "kafka" ]] && p+=("broker-kafka")
+  fi
   # Code execution: the sandbox image and the Docker API proxy. Eval skips it
   # (Neo4j stays: search ACLs live there; run_code is the cut); e2b/local need
   # none of it. The broker and egress proxy run on the broker and while an install
@@ -1902,6 +1905,7 @@ sandbox_isolation_label() { # args: plan gvisor_state
   case "$1" in
     disabled) echo "off (run_code unavailable)"; return ;;
     keep)     echo "SANDBOX_MODE=${SANDBOX_MODE:-} (unchanged)"; return ;;
+    docker)   echo "hardened Docker (runc) through the Docker API proxy (SANDBOX_MODE=docker): reduced isolation, shared host kernel"; return ;;
   esac
   if [[ "$2" == "present" ]]; then
     echo "gVisor (runsc) via the sandbox broker"
@@ -4175,12 +4179,15 @@ if ! ${SKIP_WIZARD:-false}; then
 
   # ── 9. RESOLVE COMPOSE_PROFILES ─────────────────────────────────────────────
   PROFILES=()
-  case "$GRAPH_DB" in
-    arango*) PROFILES+=("graph-arango") ;;
-    neo4j*)  PROFILES+=("graph-neo4j") ;;
-  esac
-  [[ "$KV_STORE"  == "etcd"  ]] && PROFILES+=("kv-etcd")
-  [[ "$BROKER"    == "kafka" ]] && PROFILES+=("broker-kafka")
+  # docker-compose.postgres-only.yml removes these stores, so it needs none of their profiles.
+  if ! pg_only_override; then
+    case "$GRAPH_DB" in
+      arango*) PROFILES+=("graph-arango") ;;
+      neo4j*)  PROFILES+=("graph-neo4j") ;;
+    esac
+    [[ "$KV_STORE"  == "etcd"  ]] && PROFILES+=("kv-etcd")
+    [[ "$BROKER"    == "kafka" ]] && PROFILES+=("broker-kafka")
+  fi
   # Code execution. --reconfigure keeps an explicit choice; docker stays docker
   # so the launch below moves it to the broker only once the broker is healthy.
   SANDBOX_MODE="$(env_unquoted SANDBOX_MODE)"
@@ -5136,15 +5143,20 @@ printf "  %-22s %s\n" "Compose project:" "$PROJECT_NAME"
 printf "  %-22s %s\n" "Image source:"  "${IMAGE_SOURCE:-prebuilt}"
 printf "  %-22s %s\n" "Image tag:"     "${IMAGE_TAG:-latest}"
 # This override puts every store on PostgreSQL, whatever the selections in .env say.
-_pg_only=""
-[[ "${PIPESHUB_COMPOSE_OVERRIDES:-}" == *docker-compose.postgres-only.yml* ]] && _pg_only="postgres (docker-compose.postgres-only.yml)"
+_pg_only=""; _kv_shown=""; _broker_shown=""
+if pg_only_override; then
+  _pg_only="postgres (docker-compose.postgres-only.yml)"
+  # An override after it may put these two back on another store.
+  _kv_shown="$(app_service_config KV_STORE_TYPE)"; [[ "${_kv_shown:-postgres}" != postgres ]] || _kv_shown="$_pg_only"
+  _broker_shown="$(app_service_config MESSAGE_BROKER)"; [[ "${_broker_shown:-postgres}" != postgres ]] || _broker_shown="$_pg_only"
+fi
 # This one puts the graph on PostgreSQL, whatever DATA_STORE in .env says.
 _pg_graph=""
 [[ "${PIPESHUB_COMPOSE_OVERRIDES:-}" == *docker-compose.postgres-graph.yml* ]] && _pg_graph="postgres (docker-compose.postgres-graph.yml)"
 _graph_db="${_pg_graph:-${DATA_STORE:-(unset)}}"
 printf "  %-22s %s\n" "Graph DB:"      "${_pg_only:-$_graph_db}"
-printf "  %-22s %s\n" "KV store:"      "${_pg_only:-${KV_STORE_TYPE:-redis}}"
-printf "  %-22s %s\n" "Broker:"        "${_pg_only:-${MESSAGE_BROKER:-redis}}"
+printf "  %-22s %s\n" "KV store:"      "${_kv_shown:-${KV_STORE_TYPE:-redis}}"
+printf "  %-22s %s\n" "Broker:"        "${_broker_shown:-${MESSAGE_BROKER:-redis}}"
 printf "  %-22s %s\n" "Profiles:"      "${COMPOSE_PROFILES:-(none)}"
 printf "  %-22s %s\n" "Code execution:" "$(case "$SANDBOX_PLAN" in (migrate) echo "moving to the sandbox broker (from SANDBOX_MODE=docker)" ;; (broker) echo "sandbox broker" ;; (docker) echo "SANDBOX_MODE=docker (the app, through the Docker API proxy)" ;; (*) sandbox_isolation_label "$SANDBOX_PLAN" "" ;; esac)"
 # The engine images are checked just before the stack starts, so the state it starts with is printed at the end.
@@ -6647,6 +6659,21 @@ record_previous_image() {
     || warn "Could not write ${history}; ./rollback.sh will need the version to go back to (${prev})."
 }
 
+# PIPESHUB_PG_METRICS=off drops the exporters' profile, but Compose leaves the containers of a profile that is off
+# running: this project's own are removed here.
+remove_metrics_exporters_if_off() {
+  [[ "$PG_METRICS_CHOICE" == off ]] || return 0
+  local svc ids
+  for svc in postgres-exporter pgbouncer-exporter; do
+    ids="$(docker ps -aq --filter "label=com.docker.compose.project=${PROJECT_NAME}" \
+      --filter "label=com.docker.compose.service=${svc}" 2>/dev/null)" || ids=""
+    [[ -n "$ids" ]] || continue
+    # shellcheck disable=SC2086 # one id per line
+    if docker rm -f $ids >/dev/null 2>&1; then info "Removed ${svc} (PIPESHUB_PG_METRICS=off)."
+    else warn "Could not remove ${svc}, which PIPESHUB_PG_METRICS=off turns off; remove it with docker rm -f."; fi
+  done
+}
+
 # MongoDB's one-time fixes, which can stop the app and change its data: run once the images are verified, so a refused
 # image leaves a running deployment and its data as they were (refuse_image says so), and before anything starts.
 prepare_mongo_for_launch() {
@@ -6757,6 +6784,7 @@ else
     die "Fix the error above and re-run install.sh."
   fi
 fi
+remove_metrics_exporters_if_off
 engines_check_broker_after_launch
 
 if $FLAG_UPGRADE && ! $ENGINES_REQUESTED && ! $FLAG_DISABLE_ENGINES && [[ "$(env_unquoted PIPESHUB_ENGINES)" == on ]]; then
@@ -7052,9 +7080,11 @@ printf "  ${BOLD}URLs${RESET}\n"
 printf "  ${DIM}%s${RESET}\n" "$(printf '─%.0s' {1..53})"
 printf "  ${CYAN}Local:${RESET}   http://localhost:${APP_PORT}\n"
 if [[ -n "${FRONTEND_PUBLIC_URL:-}" ]]; then
-  printf "  ${CYAN}Public:${RESET}  %s\n\n" "${FRONTEND_PUBLIC_URL}"
-  printf "  ${YELLOW}Note:${RESET} Ensure DNS for %s points to this machine\n" "${FRONTEND_PUBLIC_URL}"
-  printf "  and that your reverse proxy (Nginx, Caddy, Cloudflare) is configured.\n"
+  printf "  ${CYAN}Public:${RESET}  %s\n" "${FRONTEND_PUBLIC_URL}"
+  if [[ ! "$FRONTEND_PUBLIC_URL" =~ ^https?://(localhost|127\.[0-9.]+|\[::1\])([:/]|$) ]]; then
+    printf "\n  ${YELLOW}Note:${RESET} Ensure DNS for %s points to this machine\n" "${FRONTEND_PUBLIC_URL}"
+    printf "  and that your reverse proxy (Nginx, Caddy, Cloudflare) is configured.\n"
+  fi
 fi
 # curl | bash leaves the user's shell wherever they started. Clone users can
 # re-run the repo-root wrapper; standalone users must use this directory.
