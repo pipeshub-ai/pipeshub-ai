@@ -11457,10 +11457,21 @@ components:
         busy queue can take several minutes). A record that cannot be parsed (for example a
         password-protected file) gets the `Not indexed:` paragraph.
 
-        `content` is the literal `No record found` when the caller may read
-        an indexed record but its stored content could not be loaded. An id
-        that does not exist, a record in the trash, and a record the caller
-        may not read all answer `403` instead.
+        For a whole-record or budgeted read, `content` is the literal
+        `No record found` when the caller may read an indexed record but it
+        has no stored content to return (the graph or the blob store finds
+        none, or the blob store says the mapped document no longer exists).
+        That is a `200`, not an error status. When the store fails while
+        loading the content of such a read (a read error, not an empty
+        answer), the read answers `502` instead. A thread read
+        (`mode=thread`) answers neither way: every record of the thread
+        whose content cannot be loaded, the requested record as well as a
+        reply, is left out and its id is listed in `unreadableRecordIds` of
+        a `200`, so check that list before reading the thread as complete.
+        An id that does not exist, a record in the trash, and a record the
+        caller may not read all answer `404`. A whole-record read of a
+        record the caller reaches only through a publication for answers
+        answers `403` with the code `publication_answer_only`.
 
         An unbudgeted read returns at most 140,000 characters of `content`. A
         longer record is cut there, the content ends with a marker line, and
@@ -19011,23 +19022,19 @@ components:
             - recordName
           properties:
             sourceKind:
-              not:
-                enum:
-                  - chat
+              pattern: '^(?!chat$)'
         - required:
             - sourceKind
           properties:
             sourceKind:
               enum:
                 - chat
-          not:
-            anyOf:
-              - required:
-                  - quote
-              - required:
-                  - blockText
-              - required:
-                  - recordName
+            quote:
+              maxProperties: 0
+            blockText:
+              maxLength: 0
+            recordName:
+              maxLength: 0
       properties:
         orgId:
           type: string
@@ -64574,6 +64581,7 @@ paths:
         '200':
           description: |
             Search ID plus retrieval payload (`searchResponse`) from the AI search service.
+            Records whose name is the query (with or without its file extension) come first.
             `searchResponse.unindexedMatches` lists records found by name whose content is not
             indexed yet.
           content:
@@ -72949,10 +72957,15 @@ paths:
             Successful operation. When the record exists but its content is
             not indexed yet, `content` describes the record (name, link,
             dates) and ends with a `Not indexed:` paragraph naming its
-            indexing status. When the record is indexed but its stored
-            content could not be loaded, `content` is the literal
-            `No record found`. Neither is an error status. An id that does
-            not exist, or a record the caller may not read, answers `403`.
+            indexing status. When a whole-record or budgeted read finds an
+            indexed record with no stored content to return, `content` is the
+            literal `No record found`. Neither is an error status. When the
+            store fails while loading the content of such a read, the read
+            answers `502`. A thread read (`mode=thread`) instead leaves out
+            each record whose content cannot be loaded, the requested record
+            as well as a reply, and lists its id in `unreadableRecordIds`,
+            still with a `200`. An id that does not exist, a record in the
+            trash, or a record the caller may not read answers `404`.
           content:
             application/json:
               schema:
@@ -72965,16 +72978,19 @@ paths:
                 $ref: '#/components/schemas/ErrorResponse'
         '403':
           description: |
-            OAuth token is missing the `connector:read` scope.
+            OAuth token is missing the `connector:read` scope; or, for a
+            whole-record read, the caller reaches the record only through a
+            publication for answers, which allows no raw read (the code
+            `publication_answer_only`).
           content:
             application/json:
               schema:
                 $ref: '#/components/schemas/ErrorResponse'
         '404':
           description: |
-            `Record not found`: no record has this ID, the authenticated user
-            can't open it, or it belongs to demo data the caller has switched
-            off. The answer is the same in every case, for a whole-record read
+            `Record not found`: no record has this ID, it is in the trash, the
+            authenticated user can't open it, or it belongs to demo data the
+            caller has switched off. The answer is the same in every case, for a whole-record read
             and a budgeted one, so the route never reveals whether a record
             exists.
           content:
@@ -72987,6 +73003,15 @@ paths:
             Slack message record can be read in thread mode. Also returned for
             `extract=true` without a `query`, with `startBlock`, or with
             `mode=thread`: an extract reads one record for a question.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorResponse'
+        '502':
+          description: |
+            The store failed to load the record's content (a graph or blob read
+            failed), for a whole-record read and a budgeted one. It is not a
+            claim that the record is missing: retrying may work.
           content:
             application/json:
               schema:
@@ -73112,6 +73137,14 @@ paths:
                 $ref: '#/components/schemas/ErrorResponse'
         '404':
           description: No such record for this caller, or no such block in it.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorResponse'
+        '502':
+          description: |
+            The store failed while reading the record's blocks. It is not a
+            claim that the block or the record is missing: retrying may work.
           content:
             application/json:
               schema:

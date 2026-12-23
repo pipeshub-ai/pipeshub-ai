@@ -13976,6 +13976,7 @@
    "unmatchedTestGlobs": [
     "backend/nodejs/apps/tests/modules/agent-harness/support/project-chats-hand-over.ts",
     "backend/nodejs/apps/tests/modules/agent-harness/support/erasure-census.ts",
+    "backend/nodejs/apps/tests/modules/agent-harness/support/named-run.ts",
     "backend/nodejs/apps/tests/modules/agent-harness/support/folder-sandbox-broker.ts",
     "backend/nodejs/apps/tests/modules/agent-harness/support/conversation-seeds.ts",
     "backend/nodejs/apps/tests/modules/agent-harness/support/erasure-census-rig.ts",
@@ -19490,6 +19491,11 @@
      "markers": []
     },
     {
+     "path": "backend/python/tests/unit/api/routes/test_search_exact_name.py",
+     "level": "unit",
+     "markers": []
+    },
+    {
      "path": "backend/python/tests/unit/api/routes/test_search_llm_resolver.py",
      "level": "unit",
      "markers": []
@@ -19516,6 +19522,11 @@
     },
     {
      "path": "backend/python/tests/unit/api/routes/test_search_people_recent.py",
+     "level": "unit",
+     "markers": []
+    },
+    {
+     "path": "backend/python/tests/unit/api/routes/test_search_same_answer.py",
      "level": "unit",
      "markers": []
     },
@@ -26910,6 +26921,11 @@
     },
     {
      "path": "deployment/helm/tests/test_kafka_waits_for_zookeeper.py",
+     "level": "deployment",
+     "markers": []
+    },
+    {
+     "path": "deployment/helm/tests/test_kind_generated_secrets.py",
      "level": "deployment",
      "markers": []
     },

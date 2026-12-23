@@ -134,9 +134,38 @@ env_copy_left() {
 }
 if _copy_steps="$(env_copy_left)"; then die "$_copy_steps"; fi
 COMPOSE_FILE="${SCRIPT_DIR}/docker-compose.yml"
+# The KEY=value assignments of an env file, one per line, the blanks and an `export ` in front dropped (`. .env` and
+# Compose both read an indented line as an assignment). The lines inside a quoted value that runs over several lines
+# (Compose allows it) are that value's text, not assignments, and are left out.
+# With "lines" as a second argument, "FIRST LAST" for each line outside such a value instead: an assignment whose value
+# runs over several lines spans to the line that closes it. A value that never closes fails that mode. Quotes close as
+# `. .env` reads them: inside double quotes a backslash escapes the next character (\" and \\), inside single quotes
+# nothing is escaped. args: file [lines]
+env_assignments() {
+  awk -v lines="${2:-}" '
+    function closes(str, q,    i, ch) {
+      for (i = 1; i <= length(str); i++) {
+        ch = substr(str, i, 1)
+        if (q == "\"" && ch == "\\") i++
+        else if (ch == q) return i
+      }
+      return 0
+    }
+    q != "" { if (closes($0, q)) { q = ""; if (lines != "") print s, NR }; next }
+    { sub(/^[ \t]+/, ""); sub(/^export[ \t]+/, "") }
+    /^[A-Za-z_][A-Za-z0-9_]*=/ { if (lines == "") print; v = substr($0, index($0, "=") + 1); c = substr(v, 1, 1)
+      if ((c == "\047" || c == "\"") && closes(substr(v, 2), c) == 0) { q = c; s = NR; next } }
+    lines != "" { print NR, NR }
+    END { if (lines != "" && q != "") exit 1 }' "$1"
+}
+
 # PIPESHUB_IMAGE and PIPESHUB_COMPOSE_OVERRIDES are saved in .env when the
 # installer writes it, so later runs (--stop, --upgrade, ...) keep using them.
-_saved_env_val() { [[ -f "$ENV_FILE" ]] && grep -E "^$1=" "$ENV_FILE" | tail -1 | cut -d= -f2- || true; }
+# Read through env_assignments, as Compose reads the file: an `export KEY=` line counts, a line inside a quoted value does not.
+_saved_env_val() { [[ -f "$ENV_FILE" ]] && env_assignments "$ENV_FILE" | grep -E "^$1=" | tail -1 | cut -d= -f2- || true; }
+# Whether the saved .env assigns KEY, even to an empty value. The stream is read to its end: under pipefail a grep -q
+# that stops at the first match would leave awk writing into a closed pipe, and a large .env would read as "absent".
+_saved_env_has() { [[ -f "$ENV_FILE" && -n "$(env_assignments "$ENV_FILE" | grep -E "^$1=" | tail -n 1)" ]]; }
 # A .env value as Compose reads it: KEY="value" and KEY='value' without the quotes (and anything after the closing
 # one, such as a comment), an unquoted value without a ` # comment` and the blanks before it.
 _unquote() {
@@ -409,7 +438,7 @@ if [[ -n "$OFFLINE_BUNDLE" ]]; then
   FLAG_NO_PULL=true
   # The tag the bundle's images carry; the signature over this line is checked before anything is loaded.
   if [[ -z "$CLI_VERSION" && -z "${PIPESHUB_VERSION:-}" && -f "$OFFLINE_BUNDLE" ]]; then
-    CLI_VERSION="$(sed -n 's/^version \([A-Za-z0-9._-]*\)$/\1/p' "$OFFLINE_BUNDLE" | head -1)"
+    CLI_VERSION="$(sed -n 's/^version \([A-Za-z0-9._-]*\)$/\1/p' "$OFFLINE_BUNDLE" | sed -n 1p)"
   fi
 fi
 
@@ -552,15 +581,15 @@ explain_bind_address() {
 sandbox_data_device() {
   local root src majmin name kind parent
   root="$(docker info --format '{{.DockerRootDir}}' 2>/dev/null)" || return 0
-  src="$(findmnt -no SOURCE --target "$root" 2>/dev/null | head -n1)" || return 0
+  src="$(findmnt -no SOURCE --target "$root" 2>/dev/null | sed -n 1p)" || return 0
   src="${src%%\[*}"
   [[ "$src" == /dev/* ]] || return 0
-  kind="$(lsblk -dno TYPE "$src" 2>/dev/null | head -n1)"
-  parent="$(lsblk -dno PKNAME "$src" 2>/dev/null | head -n1)"
+  kind="$(lsblk -dno TYPE "$src" 2>/dev/null | sed -n 1p)"
+  parent="$(lsblk -dno PKNAME "$src" 2>/dev/null | sed -n 1p)"
   if [[ -z "$kind" ]]; then
     # Cloud images mount / as /dev/root, a name with no device node behind it: the mount's device number finds the
     # real one, and a name the kernel cannot cap is never written.
-    majmin="$(findmnt -no MAJ:MIN --target "$root" 2>/dev/null | head -n1)"
+    majmin="$(findmnt -no MAJ:MIN --target "$root" 2>/dev/null | sed -n 1p)"
     majmin="${majmin// /}"
     read -r name kind parent < <(lsblk -rno MAJ:MIN,NAME,TYPE,PKNAME 2>/dev/null |
       awk -v m="$majmin" '$1 == m { print $2, $3, $4; exit }') || return 0
@@ -622,7 +651,7 @@ app_image_capabilities() {
     return 0
   fi
   if out="$(docker buildx imagetools inspect "$ref" --format '{{ json .Image }}' 2>/dev/null)"; then
-    out="$(printf '%s' "$out" | grep -oE '"ai\.pipeshub\.capabilities": *"[^"]*"' | head -1 | sed -E 's/.*: *"([^"]*)"$/\1/')"
+    out="$(printf '%s' "$out" | grep -oE '"ai\.pipeshub\.capabilities": *"[^"]*"' | sed -n 1p | sed -E 's/.*: *"([^"]*)"$/\1/')"
     printf '%s' "${out:-none}"
     return 0
   fi
@@ -752,31 +781,6 @@ pg_password_ok() {
   [[ "$1" != *[!A-Za-z0-9._~-]* ]]
 }
 
-# The KEY=value assignments of an env file, one per line, the blanks and an `export ` in front dropped (`. .env` and
-# Compose both read an indented line as an assignment). The lines inside a quoted value that runs over several lines
-# (Compose allows it) are that value's text, not assignments, and are left out.
-# With "lines" as a second argument, "FIRST LAST" for each line outside such a value instead: an assignment whose value
-# runs over several lines spans to the line that closes it. A value that never closes fails that mode. Quotes close as
-# `. .env` reads them: inside double quotes a backslash escapes the next character (\" and \\), inside single quotes
-# nothing is escaped. args: file [lines]
-env_assignments() {
-  awk -v lines="${2:-}" '
-    function closes(str, q,    i, ch) {
-      for (i = 1; i <= length(str); i++) {
-        ch = substr(str, i, 1)
-        if (q == "\"" && ch == "\\") i++
-        else if (ch == q) return i
-      }
-      return 0
-    }
-    q != "" { if (closes($0, q)) { q = ""; if (lines != "") print s, NR }; next }
-    { sub(/^[ \t]+/, ""); sub(/^export[ \t]+/, "") }
-    /^[A-Za-z_][A-Za-z0-9_]*=/ { if (lines == "") print; v = substr($0, index($0, "=") + 1); c = substr(v, 1, 1)
-      if ((c == "\047" || c == "\"") && closes(substr(v, 2), c) == 0) { q = c; s = NR; next } }
-    lines != "" { print NR, NR }
-    END { if (lines != "" && q != "") exit 1 }' "$1"
-}
-
 # A key written twice counts as its last line, as Compose and `. .env` read it (a final `KEY=` is empty).
 get_existing_val() {
   local key="$1" default="$2" val=""
@@ -884,11 +888,61 @@ _APP_MEMORY_CAP_MB=32768
 # OOM-killing the container.
 _APP_SWAP_HEADROOM_MB=6144
 
+# A setting as the launch will read it, for code that runs before .env is written and sourced over the shell's
+# variables: the saved .env's value (the wizard keeps it), else the PIPESHUB_ENV_EXTRA file's (appended to a new .env,
+# and refused there for a key the installer writes), else the shell's.
+# A key written with no value (KEY=) is set to empty there and wins as such: the caller applies its own default.
+launch_env_val() {
+  local line
+  if [[ -n "${ENV_FILE:-}" ]] && _saved_env_has "$1"; then
+    _unquote "$(_saved_env_val "$1")"
+    return 0
+  fi
+  if [[ -n "${PIPESHUB_ENV_EXTRA:-}" && -f "$PIPESHUB_ENV_EXTRA" ]]; then
+    # Through env_assignments: a line inside a multi-line quoted value is part of that value, not a setting.
+    line="$(env_assignments "$PIPESHUB_ENV_EXTRA" | grep -E "^$1=" | tail -1 || true)"
+    if [[ -n "$line" ]]; then
+      _unquote "${line#*=}"
+      return 0
+    fi
+  fi
+  printf '%s' "${!1:-}"
+}
+
+# The bundled local model server's memory limit in MB when it runs on this host (profile local-ai, as opt_in_profiles
+# decides), else 0. It keeps its weights in memory with no swap, so none of it is the app's. A limit of 0 (none) still
+# holds the model's resident size; a size Compose cannot read counts as the default, which apply_ai_mode then refuses.
+local_llm_memory_mb() {
+  if [[ "$(ai_mode_floor)" != cpu ]] || ! ai_mode_uses_bundled_server; then echo 0; return 0; fi
+  local limit model mb
+  limit="$(launch_env_val LOCAL_LLM_MEMORY_LIMIT)"; limit="${limit:-12G}"
+  model="$(launch_env_val LOCAL_LLM_MODEL_FILE)"; model="${model:-gemma-4-E4B_q4_0-it.gguf}"
+  mb="$(_parse_mem_mb "$limit")" || mb="$(_parse_mem_mb 12G)"
+  (( mb > 0 )) || mb="$(local_llm_resident_mb "$model")"
+  echo "$mb"
+}
+
+# Refuse a local model memory limit the server cannot run under (args: limit model_file). No swap: a limit below what
+# the server holds restarts it in a loop, and a host smaller than the limit takes memory from the other services or
+# kills them. A size this cannot read is refused, so the floor always holds. 0 is no limit, and passes.
+check_local_llm_memory_limit() {
+  local limit_mb floor_mb
+  floor_mb="$(local_llm_resident_mb "$2")"
+  limit_mb="$(_parse_mem_mb "$1")" || die "LOCAL_LLM_MEMORY_LIMIT ($1) is not a size Compose reads (a number, then \
+optionally b, k, m, g, t or p, with or without i and b, such as 12G or 12GiB). Fix it in .env or unset it (default 12G)."
+  [[ "$limit_mb" == 0 ]] && return 0
+  (( limit_mb >= floor_mb )) || die "LOCAL_LLM_MEMORY_LIMIT ($1) is below the ${floor_mb} MB $2 holds in memory (it \
+gets no swap). Raise it in .env, or unset it (default 12G) for the default model."
+  (( ${TOTAL_RAM_MB:-0} == 0 || TOTAL_RAM_MB >= limit_mb )) || die "This machine has ${TOTAL_RAM_MB} MB of RAM, less \
+than the local model's LOCAL_LLM_MEMORY_LIMIT ($1), which it keeps in memory with no swap. Use a larger machine, \
+or run the model on its own machine (deployment/model-server, --model-url)."
+}
+
 # Largest APP_MEMORY_LIMIT this machine can give the app container, in MB.
 # Echoes nothing when the available memory cannot be determined, so the caller
 # falls back to the compose default rather than guessing.
 recommended_app_memory_mb() {
-  local available_mb=0 derived
+  local available_mb=0 derived llm_mb
   # On Docker Desktop the VM is the real ceiling, not host RAM: the host may
   # have 64 GB while the VM is capped at 8.
   if $IS_MACOS || $IS_WINDOWS; then
@@ -899,11 +953,51 @@ recommended_app_memory_mb() {
   fi
   (( available_mb > 0 )) || return 0
 
-  derived=$(( available_mb - _SIBLING_MEMORY_RESERVE_MB ))
-  (( derived < _APP_MEMORY_FLOOR_MB )) && derived=$_APP_MEMORY_FLOOR_MB
+  llm_mb="$(local_llm_memory_mb)"
+  derived=$(( available_mb - _SIBLING_MEMORY_RESERVE_MB - llm_mb ))
+  if (( derived < _APP_MEMORY_FLOOR_MB )); then
+    # Without the local model the floor is the historical default and says nothing; with it the limits add up to more
+    # than the machine has, and the kernel kills one of them under load.
+    (( llm_mb > 0 )) && warn "This machine has ${available_mb} MB of memory, less than the $(( _APP_MEMORY_FLOOR_MB \
++ _SIBLING_MEMORY_RESERVE_MB + llm_mb )) MB the app (at least ${_APP_MEMORY_FLOOR_MB} MB), the local model \
+(${llm_mb} MB, LOCAL_LLM_MEMORY_LIMIT) and the datastores (${_SIBLING_MEMORY_RESERVE_MB} MB) need together. Use a larger \
+machine, or run the model on its own machine (deployment/model-server, --model-url)." >&2
+    derived=$_APP_MEMORY_FLOOR_MB
+  fi
   (( derived > _APP_MEMORY_CAP_MB )) && derived=$_APP_MEMORY_CAP_MB
   # Whole gigabytes: the value goes into .env for humans to read and edit.
   echo $(( derived / 1024 * 1024 ))
+}
+
+# Whole MiB in a size as Compose reads it (go-units RAMInBytes): a decimal number (a fraction or exponent allowed), an
+# optional space, then optionally b, or k, m, g, t or p followed by nothing, b or ib, in any case; binary multiples; a
+# bare number is bytes. 0 means no limit and prints 0; any other size under 1 MiB prints 1. Status 1 for anything
+# Compose refuses: no number, a negative one, another suffix, or more bytes than fit in 64 bits.
+# shortcut: hexadecimal floats (0x1p4g), which Go also parses, are refused; nobody writes a memory size so.
+_parse_mem_mb() {
+  local v="$1" num sfx mul
+  [[ "$v" == *[0-9.\ ]* ]] || return 1
+  sfx="${v##*[0-9. ]}"
+  num="${v%"$sfx"}"
+  [[ "$num" == *" " ]] && num="${num% }"
+  [[ "$num" =~ ^[+-]?([0-9]+\.?[0-9]*|\.[0-9]+)([eE][+-]?[0-9]+)?$ ]] || return 1
+  sfx="$(printf '%s' "$sfx" | tr 'A-Z' 'a-z')"
+  case "$sfx" in
+    ""|b) mul=1 ;;
+    k|kb|kib) mul=1024 ;;
+    m|mb|mib) mul=1048576 ;;
+    g|gb|gib) mul=1073741824 ;;
+    t|tb|tib) mul=1099511627776 ;;
+    p|pb|pib) mul=1125899906842624 ;;
+    *) return 1 ;;
+  esac
+  awk -v n="$num" -v m="$mul" 'BEGIN {
+    b = n * m
+    if (b < 0 || b > 9223372036854775808) exit 1
+    b = int(b); mib = int(b / 1048576)
+    if (mib == 0 && b > 0) mib = 1
+    printf "%.0f\n", mib
+  }'
 }
 
 optional_env_line() {
@@ -1030,7 +1124,8 @@ LOCAL_LLM_KEY_STARTED="${SCRIPT_DIR}/local-ai/.key-started"
 # Whether this install runs its own model server (profile local-ai) rather than one on another machine.
 ai_mode_uses_bundled_server() {
   local url="$CLI_MODEL_URL"
-  [[ -z "$url" && -z "$CLI_AI_MODE" ]] && url="$(_unquote "$(_saved_env_val PIPESHUB_LOCAL_LLM_URL)")"
+  # The saved URL is compared as apply_ai_mode reads it (no trailing slash); an explicit --model-url is taken as given.
+  [[ -z "$url" && -z "$CLI_AI_MODE" ]] && url="$(_unquote "$(_saved_env_val PIPESHUB_LOCAL_LLM_URL)")" && url="${url%/}"
   [[ -z "$url" || "$url" == "http://local-llm:8080/v1" ]]
 }
 
@@ -1181,23 +1276,11 @@ whose image labels cannot be read, set PIPESHUB_IMAGE_CAPABILITIES."
 which you are not in, or which cannot be checked. Re-run with sudo (the key then belongs to the model server's own \
 user, 0600), or set LOCAL_LLM_GID to a group only you are in."
     fi
-    # No swap: a limit below what the server holds restarts it in a loop, and a host smaller than the limit takes
-    # memory from the other services or kills them. A size this cannot read is refused, so the floor always holds.
-    local limit_mb floor_mb model_file="${LOCAL_LLM_MODEL_FILE:-gemma-4-E4B_q4_0-it.gguf}"
-    floor_mb="$(local_llm_resident_mb "$model_file")"
-    limit_mb="$(_parse_mem_mb "${LOCAL_LLM_MEMORY_LIMIT:-12G}")" || die "LOCAL_LLM_MEMORY_LIMIT (${LOCAL_LLM_MEMORY_LIMIT}) \
-is not a size Compose reads (a number, then optionally b, k, m, g, t or p, with or without i and b, such as 12G or \
-12GiB). Fix it in .env or unset it (default 12G)."
-    if [[ "$limit_mb" == 0 ]]; then
+    check_local_llm_memory_limit "${LOCAL_LLM_MEMORY_LIMIT:-12G}" "${LOCAL_LLM_MODEL_FILE:-gemma-4-E4B_q4_0-it.gguf}"
+    if [[ "$(_parse_mem_mb "${LOCAL_LLM_MEMORY_LIMIT:-12G}")" == 0 ]]; then
       # Compose reads 0 as no limit: nothing can restart the server for its size, but its memory may be swapped out.
       warn "LOCAL_LLM_MEMORY_LIMIT=${LOCAL_LLM_MEMORY_LIMIT} sets no memory limit on the local model, so its weights \
 may be swapped out and answers slow to a crawl. Set a size (default 12G) to keep it in memory."
-    else
-      (( limit_mb >= floor_mb )) || die "LOCAL_LLM_MEMORY_LIMIT (${LOCAL_LLM_MEMORY_LIMIT:-12G}) is below the \
-${floor_mb} MB ${model_file} holds in memory (it gets no swap). Raise it in .env, or unset it (default 12G) for the default model."
-      (( ${TOTAL_RAM_MB:-0} == 0 || TOTAL_RAM_MB >= limit_mb )) || die "This machine has ${TOTAL_RAM_MB} MB of RAM, less \
-than the local model's LOCAL_LLM_MEMORY_LIMIT (${LOCAL_LLM_MEMORY_LIMIT:-12G}), which it keeps in memory with no swap. \
-Use a larger machine, or run the model on its own machine (deployment/model-server, --model-url)."
     fi
   fi
   ai_mode_set_env PIPESHUB_AI_MODE "$(ai_mode_floor)"
@@ -1437,7 +1520,7 @@ COMPOSE_FILES=("${BASE_COMPOSE_FILES[@]}")
 # (no healthcheck) or missing (no container yet).
 service_health() { # args: service
   local cid
-  cid="$(docker compose "${COMPOSE_FILES[@]}" -p "$PROJECT_NAME" --env-file "$ENV_FILE" ps -q "$1" 2>/dev/null | head -n 1)"
+  cid="$(docker compose "${COMPOSE_FILES[@]}" -p "$PROJECT_NAME" --env-file "$ENV_FILE" ps -q "$1" 2>/dev/null | sed -n 1p)"
   [[ -n "$cid" ]] || { echo missing; return; }
   docker inspect --format '{{if .State.Health}}{{.State.Health.Status}}{{else}}none{{end}}' "$cid" 2>/dev/null || echo missing
 }
@@ -1600,7 +1683,7 @@ gvisor_plan() {
 # The release a runsc binary reports ("runsc version release-20261130.0") as
 # YYYYMMDD.N, or empty when it reports none.
 runsc_release() { # args: runsc_path
-  gvisor_release_normal "$("$1" --version 2>/dev/null | sed -n 's/^runsc version release-\([0-9.]*\).*/\1/p' | head -n 1)"
+  gvisor_release_normal "$("$1" --version 2>/dev/null | sed -n 's/^runsc version release-\([0-9.]*\).*/\1/p' | sed -n 1p)"
 }
 
 # A release as YYYYMMDD.N (a bare YYYYMMDD is its .0), or empty when it is not one.
@@ -1706,7 +1789,7 @@ install_gvisor() { # args: arch(uname -m) sudo_prefix("" | sudo)
   if command -v systemctl >/dev/null 2>&1; then
     $sudo systemctl reload docker >/dev/null 2>&1 || true
   fi
-  if ! docker info --format '{{json .Runtimes}}' 2>/dev/null | grep -q '"runsc"'; then
+  if ! docker info --format '{{json .Runtimes}}' 2>/dev/null | grep '"runsc"' >/dev/null; then
     warn "runsc is registered, but Docker does not list it yet: restart Docker to pick it up (sudo systemctl restart docker)."
     return 1
   fi
@@ -2112,10 +2195,10 @@ engines_service_running() { # args: service
 check_stateful_images() {
   local svc cid running want
   for svc in "${STATEFUL_SERVICES[@]}"; do
-    cid="$(engines_compose ps -aq "$svc" 2>/dev/null | head -n 1)"
+    cid="$(engines_compose ps -aq "$svc" 2>/dev/null | sed -n 1p)"
     [[ -n "$cid" ]] || continue
     running="$(docker inspect --format '{{.Config.Image}}' "$cid" 2>/dev/null)" || continue
-    want="$(engines_compose config --images "$svc" 2>/dev/null | head -n 1)" || want=""
+    want="$(engines_compose config --images "$svc" 2>/dev/null | sed -n 1p)" || want=""
     [[ -n "$want" && -n "$running" ]] || continue
     if [[ "$want" != "$running" ]]; then
       die "${svc} runs ${running}, but the compose files this run reads (${COMPOSE_FILES_SHOWN}) would run ${want}. Nothing was changed: the installer does not recreate a data store on another image. Make COMPOSE_FILE or PIPESHUB_COMPOSE_OVERRIDES in .env name the files this stack was started with, then re-run."
@@ -2138,7 +2221,7 @@ engines_check_upgrade() {
 # Whether the app container must be recreated to run with HARNESS_ENGINE_RUNS=<value> (and, on, on the broker).
 engines_app_env_differs() { # args: true|false
   local cid env
-  cid="$(engines_compose ps -q pipeshub-ai 2>/dev/null | head -n 1)"
+  cid="$(engines_compose ps -q pipeshub-ai 2>/dev/null | sed -n 1p)"
   [[ -n "$cid" ]] || return 0
   env="$(docker inspect --format '{{range .Config.Env}}{{println .}}{{end}}' "$cid" 2>/dev/null)" || return 0
   env=$'\n'"${env}"$'\n'
@@ -2556,7 +2639,7 @@ claude_code_add() { # args: [binary path]
   esac
   [[ "$status" == ok ]] || return 1
   success "${path} is Claude Code ${version}, the binary PipesHub tested (${digest})"
-  img="$(printf '%s\n' "$pins" | awk -F '\t' -v v="$version" '$1 == v {print $3; exit}')"
+  img="$(printf '%s\n' "$pins" | awk -F '\t' -v v="$version" '$1 == v && !n++ {print $3}')"
   effective="$(engines_effective_images "$img")"
   if docker image inspect "$effective" >/dev/null 2>&1; then
     success "${effective} is already on this Docker host; nothing to build."
@@ -2989,7 +3072,7 @@ project_has_pinned_container_names() {
   docker ps -a \
     --filter "label=com.docker.compose.project=${PROJECT_NAME}" \
     --format '{{.Names}}' 2>/dev/null \
-    | grep -qxE 'pipeshub-ai|mongodb|redis|qdrant|sandbox-image|arango|neo4j|etcd|zookeeper|kafka-1'
+    | grep -xE 'pipeshub-ai|mongodb|redis|qdrant|sandbox-image|arango|neo4j|etcd|zookeeper|kafka-1' >/dev/null
 }
 
 warn_pinned_container_rename() {
@@ -2998,7 +3081,7 @@ warn_pinned_container_rename() {
   info "  docker compose -p ${PROJECT_NAME} exec -T pipeshub-ai …"
   info "  docker compose -p ${PROJECT_NAME} logs -f pipeshub-ai"
   info "Replace docker exec / docker logs of the old container name in any scripts or runbooks."
-  if docker network ls --format '{{.Name}}' 2>/dev/null | grep -qx 'pipeshub-ai_network'; then
+  if docker network ls --format '{{.Name}}' 2>/dev/null | grep -x 'pipeshub-ai_network' >/dev/null; then
     info "The old network pipeshub-ai_network may remain unused after this start. Remove it with: docker network rm pipeshub-ai_network"
   fi
 }
@@ -3119,7 +3202,7 @@ app_service_is_running() {
   docker ps \
     --filter "label=com.docker.compose.project=${PROJECT_NAME}" \
     --filter "label=com.docker.compose.service=pipeshub-ai" \
-    --format '{{.ID}}' 2>/dev/null | grep -q .
+    --format '{{.ID}}' 2>/dev/null | grep . >/dev/null
 }
 
 # Return 0 if a RUNNING container in our project already publishes the given host
@@ -3128,7 +3211,7 @@ port_owned_by_project() {
   local port="$1"
   docker ps \
     --filter "label=com.docker.compose.project=${PROJECT_NAME}" \
-    --format '{{.Ports}}' 2>/dev/null | grep -q ":${port}->"
+    --format '{{.Ports}}' 2>/dev/null | grep ":${port}->" >/dev/null
 }
 
 # Check if a Docker volume (by exact name) exists.
@@ -3203,18 +3286,18 @@ mongo_root_user_state() {
     echo none; return 0
   fi
   id="$(docker ps -q --filter "label=com.docker.compose.project=${PROJECT_NAME}" \
-    --filter "label=com.docker.compose.service=mongodb" 2>/dev/null | head -1)"
+    --filter "label=com.docker.compose.service=mongodb" 2>/dev/null | sed -n 1p)"
   if [[ -n "$id" ]]; then
     count="$(mongo_user_count "$id" "$user")" || count=""
     # The value is only tested, never printed: a non-empty root password means the volume holds the root user.
     if [[ ! "$count" =~ ^[0-9]+$ ]] && docker inspect --format '{{range .Config.Env}}{{println .}}{{end}}' "$id" 2>/dev/null \
-         | grep -q '^MONGO_INITDB_ROOT_PASSWORD=.'; then
+         | grep '^MONGO_INITDB_ROOT_PASSWORD=.' >/dev/null; then
       echo user; return 0
     fi
   elif ${FLAG_PRINT_ENV_ONLY:-false}; then
     echo unchecked; return 0
   else
-    image="$(docker compose "${COMPOSE_FILES[@]}" -p "$PROJECT_NAME" --env-file "$ENV_FILE" config --images mongodb 2>/dev/null | head -1)"
+    image="$(docker compose "${COMPOSE_FILES[@]}" -p "$PROJECT_NAME" --env-file "$ENV_FILE" config --images mongodb 2>/dev/null | sed -n 1p)"
     if [[ -n "$image" ]] && start_mongo_probe "$volume" "$image"; then
       count="$(mongo_user_count "$(mongo_probe_name)" "$user")" || count=""
     fi
@@ -3262,7 +3345,7 @@ port_in_use() {
   local port="$1"
   # ss: Linux (iproute2) — server-side listening check, most reliable
   if command -v ss >/dev/null 2>&1; then
-    ss -tln 2>/dev/null | grep -q ":${port}\b" && return 0
+    ss -tln 2>/dev/null | grep ":${port}\b" >/dev/null && return 0
     return 1
   fi
   # bash /dev/tcp: GNU/Linux bash, Homebrew bash on macOS
@@ -4602,7 +4685,7 @@ if ! ${SKIP_WIZARD:-false}; then
             LOCAL_LLM_GID LOCAL_LLM_MODEL_FILE LOCAL_LLM_MODELS_DIR LOCAL_LLM_SLOTS LOCAL_LLM_CTX LOCAL_LLM_THREADS \
             LOCAL_LLM_MEMORY_LIMIT EMBEDDING_SERVER_RUNTIME EMBEDDING_SERVER_MAX_SEQ_LENGTH EMBEDDING_SERVER_RERANK_THREADS \
             EMBEDDING_SERVER_THREADS; do
-    if [[ -f "$ENV_FILE" ]] && grep -qE "^${_k}=" "$ENV_FILE"; then
+    if _saved_env_has "$_k"; then
       AI_MODE_ENV_LINES="${AI_MODE_ENV_LINES}${_k}=$(get_existing_val "$_k" "")"$'\n'
     fi
   done
@@ -4617,10 +4700,17 @@ if ! ${SKIP_WIZARD:-false}; then
   APP_MEMORY_LIMIT="$(env_unquoted APP_MEMORY_LIMIT "${APP_MEMORY_LIMIT:-}")"
   APP_MEMSWAP_LIMIT="$(env_unquoted APP_MEMSWAP_LIMIT "${APP_MEMSWAP_LIMIT:-}")"
   if [[ -z "$APP_MEMORY_LIMIT" ]]; then
+    # The size leaves room for the local model's limit: one apply_ai_mode would refuse later is refused here, before
+    # anything is written, so no app limit sized for it is saved.
+    if [[ "$(local_llm_memory_mb)" != 0 ]]; then
+      _llm_limit="$(launch_env_val LOCAL_LLM_MEMORY_LIMIT)"; _llm_model="$(launch_env_val LOCAL_LLM_MODEL_FILE)"
+      check_local_llm_memory_limit "${_llm_limit:-12G}" "${_llm_model:-gemma-4-E4B_q4_0-it.gguf}"
+    fi
     _derived_app_mem_mb="$(recommended_app_memory_mb)"
     if [[ -n "$_derived_app_mem_mb" ]] && (( _derived_app_mem_mb > 0 )); then
       APP_MEMORY_LIMIT="$(( _derived_app_mem_mb / 1024 ))G"
-      info "Sizing app container memory: APP_MEMORY_LIMIT=${APP_MEMORY_LIMIT} (reserving $(( _SIBLING_MEMORY_RESERVE_MB / 1024 ))G for the datastores and OS). Override by setting APP_MEMORY_LIMIT before running, or edit .env."
+      _llm_mem_mb="$(local_llm_memory_mb)"
+      info "Sizing app container memory: APP_MEMORY_LIMIT=${APP_MEMORY_LIMIT} (reserving $(( _SIBLING_MEMORY_RESERVE_MB / 1024 ))G for the datastores and OS$( (( _llm_mem_mb > 0 )) && printf ', and %sM for the local model' "$_llm_mem_mb")). Override by setting APP_MEMORY_LIMIT before running, or edit .env."
       if [[ -z "$APP_MEMSWAP_LIMIT" ]]; then
         APP_MEMSWAP_LIMIT="$(( (_derived_app_mem_mb + _APP_SWAP_HEADROOM_MB) / 1024 ))G"
       fi
@@ -5040,36 +5130,6 @@ PROJECT_NAME="$_project_name"
 # otherwise only surface as a cryptic Docker error at container start. Only
 # checked for sizes _parse_mem_mb reads — anything else (e.g. -1) is left to
 # Docker's own validation.
-# Whole MiB in a size as Compose reads it (go-units RAMInBytes): a decimal number (a fraction or exponent allowed), an
-# optional space, then optionally b, or k, m, g, t or p followed by nothing, b or ib, in any case; binary multiples; a
-# bare number is bytes. 0 means no limit and prints 0; any other size under 1 MiB prints 1. Status 1 for anything
-# Compose refuses: no number, a negative one, another suffix, or more bytes than fit in 64 bits.
-# shortcut: hexadecimal floats (0x1p4g), which Go also parses, are refused; nobody writes a memory size so.
-_parse_mem_mb() {
-  local v="$1" num sfx mul
-  [[ "$v" == *[0-9.\ ]* ]] || return 1
-  sfx="${v##*[0-9. ]}"
-  num="${v%"$sfx"}"
-  [[ "$num" == *" " ]] && num="${num% }"
-  [[ "$num" =~ ^[+-]?([0-9]+\.?[0-9]*|\.[0-9]+)([eE][+-]?[0-9]+)?$ ]] || return 1
-  sfx="$(printf '%s' "$sfx" | tr 'A-Z' 'a-z')"
-  case "$sfx" in
-    ""|b) mul=1 ;;
-    k|kb|kib) mul=1024 ;;
-    m|mb|mib) mul=1048576 ;;
-    g|gb|gib) mul=1073741824 ;;
-    t|tb|tib) mul=1099511627776 ;;
-    p|pb|pib) mul=1125899906842624 ;;
-    *) return 1 ;;
-  esac
-  awk -v n="$num" -v m="$mul" 'BEGIN {
-    b = n * m
-    if (b < 0 || b > 9223372036854775808) exit 1
-    b = int(b); mib = int(b / 1048576)
-    if (mib == 0 && b > 0) mib = 1
-    printf "%.0f\n", mib
-  }'
-}
 _app_mem_mb="$(_parse_mem_mb "${APP_MEMORY_LIMIT:-10G}")" || _app_mem_mb=""
 _app_memswap_mb="$(_parse_mem_mb "${APP_MEMSWAP_LIMIT:-16G}")" || _app_memswap_mb=""
 # 0 is Docker's "not set" (no swap limit of its own): only a positive swap limit is compared.
@@ -5496,7 +5556,7 @@ MONGO_RSEQ_PROBE_SECS=12
 # id means a recreated container starts with a clean history.
 mongo_last_die_code() {
   local id
-  id="$(mongo_container_ids | head -1)"
+  id="$(mongo_container_ids | sed -n 1p)"
   [[ -n "$id" ]] || return 0
   docker events --since 1h --until "$(date +%s)" \
     --filter "container=$id" --filter "event=die" \
@@ -5565,7 +5625,7 @@ mongo_restart_delta() {
   local id n base total=0
   for id in $(mongo_container_ids); do
     n="$(docker inspect "$id" --format '{{.RestartCount}}' 2>/dev/null || echo 0)"
-    base="$(printf '%s' "${_MONGO_RESTART_BASELINE:-}" | awk -v i="$id" '$1==i{print $2; exit}')"
+    base="$(printf '%s' "${_MONGO_RESTART_BASELINE:-}" | awk -v i="$id" '$1==i && !n++{print $2}')"
     total=$(( total + ${n:-0} - ${base:-0} ))
   done
   if (( total < 0 )); then total=0; fi
@@ -5622,7 +5682,7 @@ repair_redis_aof() {
   if $REDIS_AOF_HEAL_TRIED; then return 1; fi
   local id started logs image volume report line file size cut backup reply
   id="$(docker ps -aq --filter "label=com.docker.compose.project=${PROJECT_NAME}" \
-    --filter "label=com.docker.compose.service=redis" 2>/dev/null | head -1)" || id=""
+    --filter "label=com.docker.compose.service=redis" 2>/dev/null | sed -n 1p)" || id=""
   [[ -n "$id" ]] || return 1
   # Only since its last start: a container keeps its log across restarts, so an error from before a repair would
   # otherwise stop a Redis that now starts. Read in full before matching: grep -q closing the pipe early fails
@@ -5736,7 +5796,7 @@ ensure_mongo_root_user() {
   if [[ -n "$(mongo_container_ids)" ]]; then
     "${compose_cmd[@]}" stop pipeshub-ai mongodb >/dev/null 2>&1 || true
   fi
-  image="$("${compose_cmd[@]}" config --images mongodb 2>/dev/null | head -1)"
+  image="$("${compose_cmd[@]}" config --images mongodb 2>/dev/null | sed -n 1p)"
   [[ -n "$image" ]] || die "Could not resolve the MongoDB image from ${COMPOSE_FILE}."
   probe="$(mongo_probe_name)"
   if ! start_mongo_probe "$volume" "$image"; then
@@ -5781,9 +5841,9 @@ migrate_mongo_to_replset() {
   local -a compose_cmd=(docker compose "${COMPOSE_FILES[@]}" -p "$PROJECT_NAME" --env-file "$ENV_FILE")
   volume_exists "$volume" || return 0
 
-  id="$(mongo_container_ids | head -1)"
+  id="$(mongo_container_ids | sed -n 1p)"
   if [[ -n "$id" ]]; then
-    if docker inspect -f '{{join .Config.Cmd " "}}' "$id" 2>/dev/null | grep -q -- '--replSet'; then
+    if docker inspect -f '{{join .Config.Cmd " "}}' "$id" 2>/dev/null | grep -- '--replSet' >/dev/null; then
       return 0
     fi
     # The standalone mongod holds the data directory lock; the app must not
@@ -5792,7 +5852,7 @@ migrate_mongo_to_replset() {
     "${compose_cmd[@]}" stop pipeshub-ai mongodb >/dev/null 2>&1 || true
   fi
 
-  image="$("${compose_cmd[@]}" config --images mongodb 2>/dev/null | head -1)"
+  image="$("${compose_cmd[@]}" config --images mongodb 2>/dev/null | sed -n 1p)"
   [[ -n "$image" ]] || die "Could not resolve the MongoDB image from ${COMPOSE_FILE}."
   probe="$(mongo_probe_name)"
   if ! start_mongo_probe "$volume" "$image"; then
@@ -5903,7 +5963,7 @@ qdrant_container_served() {
   # From inside the container, on the port its own environment sets: the image has bash but no curl, and /readyz needs
   # no API key.
   docker exec "$1" bash -c 'port="$(printenv QDRANT__SERVICE__HTTP_PORT || echo 6333)" && exec 3<>"/dev/tcp/127.0.0.1/$port" &&
-    printf "GET /readyz HTTP/1.0\r\nHost: localhost\r\n\r\n" >&3 && head -n 1 <&3' 2>/dev/null | grep -q ' 200'
+    printf "GET /readyz HTTP/1.0\r\nHost: localhost\r\n\r\n" >&3 && head -n 1 <&3' 2>/dev/null | grep ' 200' >/dev/null
 }
 
 # One upgrade of a project's Qdrant volume at a time. Docker refuses a second container with the same name, so creating
@@ -5953,7 +6013,7 @@ qdrant_volume_remove() { # args: volume image path
 qdrant_volume_release() { # args: volume image path
   local out
   out="$(qdrant_volume_read "$1" "$2" "$3")" || return 1
-  printf '%s\n' "$out" | head -n 1 | tr -d '[:space:]'
+  printf '%s\n' "$out" | sed -n 1p | tr -d '[:space:]'
 }
 
 stop_qdrant_probe() {
@@ -6096,7 +6156,7 @@ qdrant_probe_counts() {
     status="$(grep -o '"result":{"status":"[a-z]*"' <<<"$reply" | cut -d'"' -f6)" || true
     [[ -n "$status" && "$status" != "red" ]] || return 1
     reply="$(qdrant_probe_http POST "/collections/${path}/points/count" '{"exact":true}')" || return 1
-    count="$(grep -o '"count":[0-9]*' <<<"$reply" | head -1 | cut -d: -f2)" || true
+    count="$(grep -o '"count":[0-9]*' <<<"$reply" | sed -n 1p | cut -d: -f2)" || true
     [[ -n "$count" ]] || return 1
     out+="${name} ${count}"$'\n'
   done <<<"$names"
@@ -6158,7 +6218,7 @@ run_qdrant_step() { # args: volume version [image]
   QDRANT_STEP_DEADLINE=$(( SECONDS + QDRANT_STEP_READY_SECS ))
   while (( SECONDS < QDRANT_STEP_DEADLINE )); do
     [[ "$(docker inspect -f '{{.State.Running}}' "$probe" 2>/dev/null)" == "true" ]] || break
-    if qdrant_probe_get /readyz | head -1 | grep -q ' 200' && qdrant_probe_counts >/dev/null; then
+    if qdrant_probe_get /readyz | sed -n 1p | grep ' 200' >/dev/null && qdrant_probe_counts >/dev/null; then
       rocksdb=1
       # Status captured in an if: under set -e a bare call that returns 1 or 2 would end the installer.
       if (( $(qdrant_minor "$version") == 16 )); then
@@ -6209,7 +6269,7 @@ upgrade_qdrant_storage_locked() {
   local before after backup="" reply do_backup=true need free differed="" opened baseline pending="" base_from=""
   local -a compose_cmd=(docker compose "${COMPOSE_FILES[@]}" -p "$PROJECT_NAME" --env-file "$ENV_FILE")
   # A project without a Qdrant service (docker-compose.postgres-only.yml) has no storage to upgrade; Compose fails there.
-  image="$("${compose_cmd[@]}" config --images qdrant 2>/dev/null | head -1)" || return 0
+  image="$("${compose_cmd[@]}" config --images qdrant 2>/dev/null | sed -n 1p)" || return 0
   [[ -n "$image" ]] || return 0
   target="$(qdrant_image_version "$image")"
   target_minor="$(qdrant_minor "$target")"
@@ -6225,7 +6285,7 @@ upgrade_qdrant_storage_locked() {
   marker_read="$from"
   from_src="the volume's record"
   id="$(docker ps -aq --filter "label=com.docker.compose.project=${PROJECT_NAME}" \
-    --filter "label=com.docker.compose.service=qdrant" | head -1)"
+    --filter "label=com.docker.compose.service=qdrant" | sed -n 1p)"
   ran="" unproven=""
   if [[ -n "$id" ]]; then
     # The container's image says which release opened the volume only if its command is the Qdrant server (an install
@@ -6407,7 +6467,7 @@ upgrade_qdrant_storage_locked() {
     || die "Qdrant ${from} (${from_src}) could not open ${volume} to count its points. If another release last opened it, write that release into ${QDRANT_MARKER} on the volume and run install.sh again."
   if [[ -n "$baseline" ]]; then
     # The original counts: a rerun compares against them, not against what an interrupted upgrade left.
-    base_from="$(printf '%s\n' "$baseline" | head -n 1)"
+    base_from="$(printf '%s\n' "$baseline" | sed -n 1p)"
     before="$(printf '%s\n' "$baseline" | tail -n +2)"
     from="${base_from:-$from}"
     info "Qdrant ${from}: $(printf '%s\n' "$before" | grep -c . || true) collections counted when this upgrade began."
@@ -6818,7 +6878,7 @@ load_offline_bundle() { # args: manifest mode
     rm -f "$_COSIGN_ERR"
     success "Signature verified: offline bundle ${manifest##*/}"
   fi
-  version="$(sed -n 's/^version \([A-Za-z0-9._-]*\)$/\1/p' "$manifest" | head -1)"
+  version="$(sed -n 's/^version \([A-Za-z0-9._-]*\)$/\1/p' "$manifest" | sed -n 1p)"
   [[ -n "$version" ]] || refuse_bundle "$manifest" "it names no version"
   [[ -z "${IMAGE_TAG:-}" || "$IMAGE_TAG" == "$version" ]] \
     || refuse_bundle "$manifest" "it holds version ${version}, but this install asks for ${IMAGE_TAG}"
@@ -6883,7 +6943,7 @@ record_previous_image() {
   local label='{{ index .Config.Labels "org.opencontainers.image.version" }}'
   prev="$(env_unquoted IMAGE_TAG)"
   cid="$(docker ps -q --filter "label=com.docker.compose.project=${PROJECT_NAME}" \
-    --filter "label=com.docker.compose.service=pipeshub-ai" 2>/dev/null | head -1)" || cid=""
+    --filter "label=com.docker.compose.service=pipeshub-ai" 2>/dev/null | sed -n 1p)" || cid=""
   if [[ -n "$cid" ]]; then
     [[ "$(docker inspect "$cid" --format '{{.Image}}' 2>/dev/null)" != "$(docker image inspect "$_APP_IMAGE" --format '{{.Id}}' 2>/dev/null)" ]] || return 0
     version="$(docker inspect "$cid" --format "$label" 2>/dev/null)" || version=""
@@ -7122,7 +7182,7 @@ crash_looping_containers() {
       || echo 0 -)
     # A container this run created or recreated has a new id, so all of its restarts are this run's.
     read -r base_count base_running base_started < <(printf '%s' "${_RESTART_BASELINE:-}" \
-      | awk -v i="$id" '$1==i{print $2, $3, $4; exit}') || true
+      | awk -v i="$id" '$1==i && !n++{print $2, $3, $4}') || true
     if [[ -n "${base_started:-}" && "$started" == "$base_started" ]]; then
       continue  # not started during this run, so none of its restarts are this run's
     elif [[ "${base_running:-}" == true ]]; then
