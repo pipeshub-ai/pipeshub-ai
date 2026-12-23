@@ -455,7 +455,10 @@ export const ownersRunFailures = <T extends object>(
 };
 
 /** Who a chat is shared with, and at what level, is its owner's to see: anyone else's row carries no `sharedWith`. */
-export const ownersRecipients = <T extends object>(row: T, viewerId: string): T => {
+export const ownersRecipients = <T extends object>(
+  row: T,
+  viewerId: string,
+): T => {
   const fields = row as T & {
     initiator?: unknown;
     userId?: unknown;
