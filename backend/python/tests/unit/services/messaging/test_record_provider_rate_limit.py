@@ -478,19 +478,20 @@ async def test_the_final_status_write_does_not_touch_the_fields_while_the_settin
     assert any("rateLimitedSinceMs" in w for w in on), "with the setting on the record's clock is cleared when it ends"
 
 
-def test_the_startup_warning_is_logged_unless_the_setting_is_off(monkeypatch: pytest.MonkeyPatch) -> None:
+def test_the_startup_notice_is_logged_at_info_unless_the_setting_is_off(monkeypatch: pytest.MonkeyPatch) -> None:
     from unittest.mock import MagicMock
 
-    from app.indexing_main import warn_if_deferral_fields_write
+    from app.indexing_main import note_deferral_fields_write
 
     logger = MagicMock()
     monkeypatch.delenv("RECORD_DEFERRAL_FIELDS_WRITE", raising=False)
-    warn_if_deferral_fields_write(logger)
-    assert logger.warning.call_count == 1 and "rolled back" in logger.warning.call_args.args[0]
+    note_deferral_fields_write(logger)
+    assert logger.info.call_count == 1 and "rolled back" in logger.info.call_args.args[0]
+    logger.warning.assert_not_called()  # the default, on every start: nothing for an operator to act on
     logger.reset_mock()
     monkeypatch.setenv("RECORD_DEFERRAL_FIELDS_WRITE", "false")
-    warn_if_deferral_fields_write(logger)
-    logger.warning.assert_not_called()
+    note_deferral_fields_write(logger)
+    logger.info.assert_not_called()
 
 
 @pytest.mark.parametrize("final", [False, True])
