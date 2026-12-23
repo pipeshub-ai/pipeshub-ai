@@ -8,6 +8,7 @@ from urllib.parse import quote
 from uuid import UUID, uuid4, uuid5
 
 from app import platform_events
+from app.agents.agent_loop.cancellation import stop_user_runs
 from app.agents.agent_loop.skills.graph_store import (
     erase_skill_author,
     transfer_skill_author,
@@ -912,6 +913,15 @@ class EntityEventService(BaseEventService):
                     {"isActive": None},
                 )
 
+            # Only the event of an account switched off or on carries the field. Switched on again, the connectors stay
+            # off until the person turns them on.
+            if payload.get("isDisabled") is True:
+                await self._stop_running_answers(org_id, payload["userId"])
+                stopped = await disable_personal_connectors(
+                    self.graph_provider, self.app_container.messaging_producer, org_id, payload["userId"],
+                )
+                self.logger.info("Deactivated user %s: %d personal connector(s) turned off", payload["userId"], stopped)
+
             self.logger.info("Updated user %s", payload["userId"])
             return True
 
@@ -961,6 +971,8 @@ class EntityEventService(BaseEventService):
             )
             # At once, before any awaited cleanup: until it moves, a scope read before the delete is still served.
             await notify_principals_changed(org_id)
+            if user_id:
+                await self._stop_running_answers(org_id, user_id)
             await self._unlink_source_accounts(existing_user_id)
             await notify_principals_changed(org_id)      # again, for what the unlink changed
             self.logger.info("Soft-deleted graph user %s", existing_user_id)
@@ -1000,6 +1012,16 @@ class EntityEventService(BaseEventService):
         except Exception as e:
             error_class.log_failure(self.logger, "entity_event.failed", e, level=logging.WARNING, target_user_id=payload.get("userId"))
             raise
+
+    async def _stop_running_answers(self, org_id: str, user_id: str) -> None:
+        """The answer a person is waiting for stops with their account. A failure is only logged: the answer ends by
+        itself, and the rest of the deactivation must not wait for it."""
+        try:
+            await stop_user_runs(org_id, user_id)
+        except Exception as e:
+            error_class.log_failure(
+                self.logger, "entity_event.step_failed", e, step="stop_user_runs", target_user_id=user_id,
+            )
 
     async def _unlink_source_accounts(self, user_key: str) -> None:
         """A deleted user reads nothing through the source accounts it was linked to. The accounts stay (they are the connector's and hold

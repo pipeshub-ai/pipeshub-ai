@@ -4,7 +4,10 @@
 
 from __future__ import annotations
 
-from app.agents.agent_loop.cancellation.factory import build_run_cancellation_registry
+from app.agents.agent_loop.cancellation.factory import (
+    build_run_cancellation_registry,
+    stop_user_runs,
+)
 from app.agents.agent_loop.cancellation.in_process import (
     InProcessRunCancellationRegistry,
 )
@@ -22,4 +25,5 @@ __all__ = [
     "RunCancellationRegistry",
     "RunOwner",
     "build_run_cancellation_registry",
+    "stop_user_runs",
 ]

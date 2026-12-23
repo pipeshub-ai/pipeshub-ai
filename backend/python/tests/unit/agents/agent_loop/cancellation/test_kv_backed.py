@@ -14,7 +14,10 @@ import pytest
 
 from app.agent_loop_lib.core.context import CancellationToken
 from app.agents.agent_loop.cancellation import kv_backed as kv_backed_module
-from app.agents.agent_loop.cancellation.kv_backed import KVBackedRunCancellationRegistry
+from app.agents.agent_loop.cancellation.kv_backed import (
+    KVBackedRunCancellationRegistry,
+    stop_runs_of_user,
+)
 from app.agents.agent_loop.cancellation.registry import RunOwner
 from app.utils import logging_fields
 from tests.support.eventually import until
@@ -353,6 +356,28 @@ class TestCrossProcessCancel:
             await owner_registry.unregister("run-1")
 
 
+class TestStopOfAPerson:
+    async def test_every_run_of_the_person_stops_and_nobody_elses(self) -> None:
+        store = _FakeKVStore()
+        registry = KVBackedRunCancellationRegistry(store)
+        owners = {
+            "run-1": _owner(), "run-2": _owner(conversation_id="conv-2"),
+            "other-person": _owner(user_id="user-2"), "other-org": _owner(org_id="org-2"),
+        }
+        tokens = {run: CancellationToken() for run in owners}
+        for run, owner in owners.items():
+            await registry.register(run, tokens[run], owner)
+        try:
+            await stop_runs_of_user(store, "org-1", "user-1")
+            for run in ("run-1", "run-2"):
+                await asyncio.wait_for(tokens[run].wait(), timeout=2.0)
+            await asyncio.sleep(0.05)
+            assert not tokens["other-person"].is_cancelled and not tokens["other-org"].is_cancelled
+        finally:
+            for run in owners:
+                await registry.unregister(run)
+
+
 class _BatchingKVStore(_FakeKVStore):
     """Counts single-key and many-key reads."""
 
@@ -380,8 +405,8 @@ class TestBatchedPolls:
         try:
             assert await until(lambda: len(store.batch_sizes) >= 3)
             assert store.single_reads == 0
-            assert 3 in store.batch_sizes
-            assert max(store.batch_sizes) == 3
+            # one key per run and one for the person they all belong to
+            assert max(store.batch_sizes) == 4
 
             assert await KVBackedRunCancellationRegistry(store).cancel("run-2", _owner()) == "cancelled"
             await asyncio.wait_for(tokens["run-2"].wait(), timeout=2.0)
