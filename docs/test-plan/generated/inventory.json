@@ -4355,6 +4355,11 @@
      "markers": []
     },
     {
+     "path": "backend/python/tests/unit/harness/assembly/test_response_language_agent_mode.py",
+     "level": "unit",
+     "markers": []
+    },
+    {
      "path": "backend/python/tests/unit/harness/assembly/test_room_withheld_skills.py",
      "level": "unit",
      "markers": []
@@ -23619,6 +23624,11 @@
     },
     {
      "path": "frontend/lib/utils/__tests__/contrast.test.ts",
+     "level": "unit",
+     "markers": []
+    },
+    {
+     "path": "frontend/lib/utils/__tests__/format-app-language.test.ts",
      "level": "unit",
      "markers": []
     },
