@@ -7,6 +7,7 @@ in memory for the streams it serves. A Node that does not name ``live_frames`` o
 ``publish`` only queues: one task per attempt and channel posts what gathered, one request at a time, so frames arrive in
 order and neither the model's tokens nor a command's output ever wait for Node. Best effort, like ``RedisLiveBus``:
 a failed or slow post loses its frames, the bus then stays quiet for a backoff period, and the journal supplies the text.
+A run's command output does not come back after that: ``BoundedCommandActivity`` stops at the first refused frame, on Redis too.
 """
 
 from __future__ import annotations
@@ -143,7 +144,7 @@ class NodeLiveBus:
                 if response.status_code >= 500:
                     raise ConnectionError(f"Node answered {response.status_code}")
                 if response.is_error:
-                    # This attempt's alone (superseded, expired): the other runs' frames go on.
+                    # This attempt's alone (its token has expired): the other runs' frames go on.
                     lane.refused = True
                     lane.clear()
                     self._log.warning("live.frames_refused", runId=run_id, status=response.status_code)
