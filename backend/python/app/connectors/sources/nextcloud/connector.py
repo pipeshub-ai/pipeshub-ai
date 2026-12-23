@@ -1976,7 +1976,8 @@ class NextcloudConnector(BaseConnector):
                 path = "/" + path_inside_user_home(href, user_id)
                 modified_paths.add(path)
                 stored = await self.data_entities_processor.get_record_by_external_id(self.connector_id, file_id)
-                if stored is None or in_connector_trash(stored):
+                # A page read again may have saved the folder last time and then failed on what it holds.
+                if stored is None or in_connector_trash(stored) or sync_point_data.get("held_attempts"):
                     with_contents.add(path)
                 self.logger.info(f"🤝 Share change: {path} (ID: {file_id}) is in the drive")
             else:
@@ -2065,7 +2066,8 @@ class NextcloudConnector(BaseConnector):
         if not pending:
             return
         failures = await self._process_modified_files(
-            pending, self.current_user_id, self.current_user_email or self.current_user_id, record_group_id
+            pending, self.current_user_id, self.current_user_email or self.current_user_id, record_group_id,
+            restored_paths=set(pending),  # what failed may be the contents of a folder that is saved by now
         )
         remaining = sorted(failures)
         if remaining != pending:
