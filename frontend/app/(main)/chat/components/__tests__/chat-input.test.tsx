@@ -301,9 +301,9 @@ function type(text: string) {
   fireEvent.change(composer(), { target: { value: text } });
 }
 
-/** The + menu opens on its trigger's press, as a pointer opens it. */
+/** The + menu opens on its trigger's press, as a pointer opens it. Its name says more while a search filter applies. */
 function openPlusMenu() {
-  const trigger = screen.getByRole('button', { name: 'Attach files and capabilities' });
+  const trigger = screen.getByRole('button', { name: /^Attach files and capabilities/ });
   fireEvent.pointerDown(trigger, { button: 0, ctrlKey: false });
   fireEvent.click(trigger);
 }
