@@ -21,6 +21,7 @@ from app.harness.assembly.tool_environment import (
     is_system_assistant,
 )
 from app.harness.credentials.tool_credentials import unavailable_reference
+from app.services.featureflag.platform_settings import PLATFORM_SETTINGS_KEY
 from harness_core.contracts import dump_contract, validate_contract
 from harness_core.contracts.generated.run_spec import RunSpec
 from harness_core.testing import ModelScript, Reply, ScriptedModel, Turn
@@ -106,6 +107,12 @@ class TestEnvironment:
             prompts={"customSystemPromptAgent": "  Cite the handbook.  ", "customSystemPrompt": "not this"},
         )
         assert env.context.tool_state["custom_instructions"] == "Cite the handbook."
+
+    async def test_the_labs_response_language_applies_as_in_legacy(self) -> None:
+        services = w.Services()
+        services.config.answer(PLATFORM_SETTINGS_KEY, lambda _key: {"responseLanguage": "French"})
+        env, _ = await _environment(_run(GRANT), services)
+        assert env.context.response_language == "French"
 
     async def test_a_grant_without_mcp_loads_no_server(self) -> None:
         env, _ = await _environment(_run(["jira@inst-42/search_issues"]), w.Services())

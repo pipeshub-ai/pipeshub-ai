@@ -58,7 +58,7 @@ from app.modules.agents.context.knowledge_context import _build_knowledge_contex
 from app.modules.agents.context.tool_surface import ToolSurfaces
 from app.modules.agents.context.user_context import _format_user_context
 from app.modules.agents.qna.chat_state import is_custom_agent_system_prompt
-from app.utils.output_language import build_output_language
+from app.utils.output_language import build_output_language, build_response_language
 from app.modules.retrieval.entity_filters import describe_entity_filter
 from app.modules.retrieval.filter_schema import ENTITY_FILTERS_KEY
 from app.utils.time_conversion import build_llm_time_context
@@ -997,13 +997,7 @@ class PipesHubPromptBuilder:
             context_note_rule=CONTEXT_NOTE_RULE,
             org_scope_rule=_org_scope_rule(catalog) if self._context.send_user_info else "",
         ).strip())
-        language = self._context.response_language
-        tpl.set("response_language", (
-            f"## Response Language\nWrite every answer to the user in {language}, whatever language the "
-            "question, the sources or the other instructions above are in. Keep names, code, quotes and "
-            "citation markers as they are. Use a different language only when the user explicitly asks for one."
-            if language else None
-        ))
+        tpl.set("response_language", build_response_language(self._context.response_language) or None)
         # Response format and citation rules move into the final_answer tool's
         # parameter description when that tool is enabled, so the always-on
         # prompt doesn't carry them twice.
