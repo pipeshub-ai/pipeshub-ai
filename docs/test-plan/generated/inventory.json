@@ -8228,6 +8228,16 @@
      "markers": []
     },
     {
+     "path": "backend/nodejs/apps/tests/modules/agent-harness/memory-scopes.test.ts",
+     "level": "unit",
+     "markers": []
+    },
+    {
+     "path": "backend/nodejs/apps/tests/modules/agent-harness/memory-serve-gate.test.ts",
+     "level": "unit",
+     "markers": []
+    },
+    {
      "path": "backend/nodejs/apps/tests/modules/agent-harness/memory-service.test.ts",
      "level": "unit",
      "markers": []

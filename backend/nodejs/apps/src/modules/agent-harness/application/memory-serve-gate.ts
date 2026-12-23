@@ -1,0 +1,373 @@
+/**
+ * The serve gate (memory v2, design 3.10): the one place that decides which memory items may leave memory for a
+ * run, a tool call or the person's own export. Nothing calls it yet; the paths that serve memory move onto it in
+ * their own changes.
+ *
+ * At the moment of the call an item is served only if: the org's policy and the person's switch are on; the run's
+ * conversation still exists with memory on; for every part the item rests on, some holder is the current version
+ * of its message, in a live, non-temporary conversation with memory on, and `mayServe` allows that holder; every
+ * holder in its reference set passes the same way; its status and origin allow the path; and its label passes for
+ * the person now. Everything is read live from the conversation store, never from a change row or a cached copy.
+ *
+ * Fails closed: when any of those cannot be read the answer is `incomplete`, never "allowed" and never "none".
+ */
+import type {
+  ConversationRepository,
+  PartVersionDto,
+} from '../../../libs/repositories/conversation';
+import {
+  audienceContains,
+  mayServe,
+  pathAllows,
+  type ItemNature,
+  type RunPlace,
+  type ScopeRef,
+  type ServeSubject,
+  type SharedScopeMembership,
+} from '../domain/memory-scopes';
+import type { LabelledTurn, TurnLabel } from '../domain/turn-labels';
+import type {
+  MemorySettings,
+  PersonalMemoryChoice,
+} from '../ports/memory-store';
+import {
+  harnessLogMeta,
+  HarnessLogger,
+  silentHarnessLogger,
+} from './harness-log';
+import type { CitationViewer } from './shared-citations';
+
+/** A message version an item rests on, as it was when the item was made from it. */
+export interface HolderRef {
+  messageId: string;
+  contentRev: number;
+}
+
+/** One part an item rests on: whose words, and every message version that carries the same text. */
+export interface EvidencePart {
+  authorId: string;
+  holders: readonly HolderRef[];
+}
+
+/** What the gate needs to know about one memory item. */
+export interface ServeItem extends ItemNature {
+  itemId: string;
+  orgId: string;
+  /** The store partition the item lives in (`person:<author>`): the flow rule's source name. */
+  partitionKey: string;
+  scope: ScopeRef;
+  authorId: string;
+  label: TurnLabel | null;
+  /** At least one; each needs a holder that passes. */
+  parts: readonly EvidencePart[];
+  /** The conversation reference set it carries: every holder named here must pass too. */
+  references: ReadonlyArray<EvidencePart | 'erased' | 'suspended'>;
+}
+
+export interface GateSubject extends ServeSubject {
+  /** A message of the run's conversation (its request): the run's own place comes back in the same read. */
+  requestMessageId?: string;
+  /** The person's own credential, for the label check. */
+  authorization: string | undefined;
+  requestId?: string;
+}
+
+/** Whether the person's memory may reach an agent they did not author (design 3.2, "Agents"). */
+export interface AgentMemoryConsent {
+  /** Throws when it cannot be read. */
+  mayReadPerson(
+    orgId: string,
+    actorId: string,
+    agentKey: string,
+  ): Promise<boolean>;
+}
+
+/** The label check, as `SharedCitationService.checkTurns` makes it: an outage is `{ unavailable }`, not "none pass". */
+export interface MemoryLabelCheck {
+  checkTurns(
+    viewer: CitationViewer,
+    turns: readonly LabelledTurn[],
+    choice: string,
+  ): Promise<Set<string> | { unavailable: string }>;
+}
+
+export type WithheldReason =
+  | 'org'
+  | 'path'
+  | 'not_current'
+  | 'scope'
+  | 'audience'
+  | 'agent_consent'
+  | 'reference'
+  | 'label';
+
+export type GateResult<T extends ServeItem> =
+  | {
+      outcome: 'checked';
+      served: T[];
+      /** Counts only: a reason never reaches a model, which would make the gate an oracle. */
+      withheld: Partial<Record<WithheldReason, number>>;
+      /** The flow rule's sensitivity facts (`memory:<partition>`); never part of an answer's label. */
+      flowSources: string[];
+    }
+  | {
+      outcome: 'off';
+      reason:
+        'org_off' | 'person_off' | 'conversation_off' | 'conversation_gone';
+    }
+  | { outcome: 'incomplete'; reason: 'check_unavailable' };
+
+export interface MemoryServeGateDeps {
+  conversations: Pick<ConversationRepository, 'currentPartVersions'>;
+  settings: MemorySettings;
+  personal: Pick<PersonalMemoryChoice, 'memoryOff'>;
+  consent: AgentMemoryConsent;
+  labels: MemoryLabelCheck;
+  /** An edition's shared scopes; unbound, none is ever served. */
+  sharedScopes?: SharedScopeMembership;
+  logger?: HarnessLogger;
+}
+
+class Unavailable extends Error {
+  constructor(readonly dependency: string) {
+    super(dependency);
+  }
+}
+
+const read = async <T>(
+  dependency: string,
+  fn: () => Promise<T>,
+): Promise<T> => {
+  try {
+    return await fn();
+  } catch {
+    throw new Unavailable(dependency);
+  }
+};
+
+export class MemoryServeGate {
+  private readonly logger: HarnessLogger;
+
+  constructor(private readonly deps: MemoryServeGateDeps) {
+    this.logger = deps.logger ?? silentHarnessLogger;
+  }
+
+  async gate<T extends ServeItem>(
+    subject: GateSubject,
+    items: readonly T[],
+  ): Promise<GateResult<T>> {
+    try {
+      return await this.decide(subject, items);
+    } catch (error) {
+      if (!(error instanceof Unavailable)) throw error;
+      this.logger.warn(
+        'memory.serve_gate.unavailable',
+        harnessLogMeta('memory.serve_gate.unavailable', {
+          orgId: subject.orgId,
+          sessionId: subject.sessionId,
+          requestId: subject.requestId,
+          path: subject.path,
+          dependency: error.dependency,
+          items: items.length,
+        }),
+      );
+      return { outcome: 'incomplete', reason: 'check_unavailable' };
+    }
+  }
+
+  private async decide<T extends ServeItem>(
+    subject: GateSubject,
+    items: readonly T[],
+  ): Promise<GateResult<T>> {
+    const { orgId, actorId } = subject;
+    const [policy, personOff] = await read('switches', () =>
+      Promise.all([
+        this.deps.settings.read(orgId),
+        this.deps.personal.memoryOff(orgId, actorId),
+      ]),
+    );
+    if (policy.mode === 'off') return { outcome: 'off', reason: 'org_off' };
+    if (personOff) return { outcome: 'off', reason: 'person_off' };
+
+    const exporting = subject.path === 'export';
+    const ids = new Set<string>();
+    if (!exporting) {
+      if (
+        subject.requestMessageId === undefined ||
+        subject.sessionId === undefined
+      ) {
+        return { outcome: 'off', reason: 'conversation_gone' };
+      }
+      ids.add(subject.requestMessageId);
+    }
+    for (const item of items) {
+      for (const part of [...item.parts, ...item.references]) {
+        if (typeof part !== 'string')
+          for (const h of part.holders) ids.add(h.messageId);
+      }
+    }
+    const versions = new Map<string, PartVersionDto>();
+    if (ids.size > 0) {
+      const rows = await read('conversations', () =>
+        this.deps.conversations.currentPartVersions(orgId, [...ids]),
+      );
+      for (const row of rows) versions.set(row.messageId, row);
+    }
+
+    let place: RunPlace = {
+      agentMemoryOn: policy.mode === 'agent',
+      agentMayReadPerson: true,
+    };
+    if (!exporting) {
+      const run = versions.get(subject.requestMessageId ?? '');
+      if (
+        run === undefined ||
+        !run.session.live ||
+        run.sessionId !== subject.sessionId
+      ) {
+        return { outcome: 'off', reason: 'conversation_gone' };
+      }
+      if (!run.session.memoryOn)
+        return { outcome: 'off', reason: 'conversation_off' };
+      const agentKey = subject.agentKey;
+      const needsConsent =
+        agentKey !== null &&
+        items.some(
+          (i) => i.scope.kind === 'person' || i.scope.kind === 'project',
+        );
+      place = {
+        ...place,
+        audience: run.session.audience,
+        agentMayReadPerson: needsConsent
+          ? await read('agent_consent', () =>
+              this.deps.consent.mayReadPerson(orgId, actorId, agentKey),
+            )
+          : true,
+      };
+    }
+
+    const withheld: Partial<Record<WithheldReason, number>> = {};
+    const candidates: T[] = [];
+    for (const item of items) {
+      const refusal = this.refusal(subject, place, versions, item);
+      if (refusal === null) candidates.push(item);
+      else withheld[refusal] = (withheld[refusal] ?? 0) + 1;
+    }
+
+    let passing = new Set<string>();
+    if (candidates.length > 0) {
+      const viewer: CitationViewer = {
+        authorization: subject.authorization,
+        orgId,
+        ...(subject.sessionId !== undefined && {
+          sessionId: subject.sessionId,
+        }),
+        ...(subject.requestId !== undefined && {
+          requestId: subject.requestId,
+        }),
+        surface: 'memory',
+      };
+      const checked = await read('labels', () =>
+        this.deps.labels.checkTurns(
+          viewer,
+          candidates.map((item) => ({ id: item.itemId, label: item.label })),
+          'memory_withheld',
+        ),
+      );
+      if (!(checked instanceof Set)) throw new Unavailable('labels');
+      passing = checked;
+    }
+    const served = candidates.filter((item) => passing.has(item.itemId));
+    if (served.length < candidates.length) {
+      withheld.label =
+        (withheld.label ?? 0) + candidates.length - served.length;
+    }
+    return {
+      outcome: 'checked',
+      served,
+      withheld,
+      flowSources: [
+        ...new Set(served.map((item) => `memory:${item.partitionKey}`)),
+      ].sort(),
+    };
+  }
+
+  /** Why `item` may not be served, before its label is checked; null when nothing stops it. */
+  private refusal(
+    subject: GateSubject,
+    place: RunPlace,
+    versions: ReadonlyMap<string, PartVersionDto>,
+    item: ServeItem,
+  ): WithheldReason | null {
+    if (item.orgId !== subject.orgId) return 'org';
+    if (!pathAllows(subject.path, item)) return 'path';
+    if (item.parts.length === 0) return 'not_current';
+    let worst: WithheldReason | null = null;
+    for (const part of item.parts) {
+      let best: WithheldReason | null = 'not_current';
+      for (const holder of part.holders) {
+        const version = currentHolder(versions, holder);
+        if (version === null) continue;
+        const refused = mayServe(
+          subject,
+          place,
+          {
+            scope: item.scope,
+            authorId: item.authorId,
+            holderSessionId: version.sessionId,
+            holderProjectId: version.session.projectId,
+            holderAudience: version.session.audience,
+          },
+          this.deps.sharedScopes,
+        );
+        if (refused === null) {
+          best = null;
+          break;
+        }
+        best = refused;
+      }
+      if (best !== null) {
+        worst = best;
+        break;
+      }
+    }
+    if (worst !== null) return worst;
+    for (const ref of item.references) {
+      if (typeof ref === 'string') return 'reference';
+      const passes = ref.holders.some((holder) => {
+        const version = currentHolder(versions, holder);
+        return (
+          version !== null &&
+          (subject.path === 'export' ||
+            (place.audience !== undefined &&
+              audienceContains(
+                place.audience,
+                version.session.audience,
+                ref.authorId,
+              )))
+        );
+      });
+      if (!passes) return 'reference';
+    }
+    return null;
+  }
+}
+
+/** The holder's message as it is now, when it is still that version, in a live conversation with memory on. */
+function currentHolder(
+  versions: ReadonlyMap<string, PartVersionDto>,
+  holder: HolderRef,
+): PartVersionDto | null {
+  const version = versions.get(holder.messageId);
+  if (
+    version === undefined ||
+    version.removed ||
+    version.contentRev !== holder.contentRev ||
+    !version.session.live ||
+    version.session.temporary ||
+    !version.session.memoryOn
+  ) {
+    return null;
+  }
+  return version;
+}

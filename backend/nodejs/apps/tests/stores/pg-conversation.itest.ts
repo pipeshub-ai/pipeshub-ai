@@ -10,6 +10,7 @@ import { PgConversationRepository } from '../../src/libs/repositories/conversati
 import { PgSemanticSearchRepository } from '../../src/libs/repositories/semantic-search/pg';
 import { describeConversationContract } from './contract/conversation.contract';
 import { describeConversationChangeContract } from './contract/conversation-changes.contract';
+import { describeMemoryServeGateContract } from './contract/memory-serve-gate.contract';
 import sinon from 'sinon';
 import { Client } from 'pg';
 import { PgOutboxRepository } from '../../src/libs/repositories/outbox/pg';
@@ -114,6 +115,13 @@ const shareAsEdition = (orgId: string, sessionId: string, share: { userId: strin
             );
             return { rev: Number(rows[0]?.rev), changeRev: Number(rows[0]?.change_rev), updatedAt: rows[0]?.updated_at.getTime() };
           }),
+      });
+    });
+
+    describe('memory serve gate', () => {
+      describeMemoryServeGateContract({
+        repo: scoped(new PgConversationRepository(), ledger, CONVERSATION_ORG_ARGS),
+        newId,
       });
     });
 

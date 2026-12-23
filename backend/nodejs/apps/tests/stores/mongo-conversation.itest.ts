@@ -31,6 +31,7 @@ import {
   forgetMissingIndexWarnings,
 } from '../../src/libs/repositories/conversation/list/mongo-hints';
 import { describeConversationChangeContract } from './contract/conversation-changes.contract';
+import { describeMemoryServeGateContract } from './contract/memory-serve-gate.contract';
 import { OutboxEvent } from '../../src/libs/repositories/outbox/schema/outbox.schema';
 import { copySessionUpToMessage } from '../../src/modules/enterprise_search/utils/fork-conversation';
 import { setMessageFields } from '../../src/libs/repositories/conversation/row-writer/mongo';
@@ -97,6 +98,11 @@ describe('MongoConversationRepository against a real MongoDB', function () {
       );
       expect(matchedCount).to.equal(1);
     },
+  });
+
+  describeMemoryServeGateContract({
+    repo: scoped(new MongoConversationRepository(), ledger, CONVERSATION_ORG_ARGS),
+    newId: () => new mongoose.Types.ObjectId().toHexString(),
   });
 
   describeConversationChangeContract({
