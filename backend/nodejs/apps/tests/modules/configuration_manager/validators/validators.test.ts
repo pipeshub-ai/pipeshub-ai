@@ -159,6 +159,15 @@ describe('CM Validators', () => {
       })
       expect(result.success).to.be.true
     })
+
+    it('refuses Azure storage without a way to sign in', () => {
+      const parse = (body: object) =>
+        storageValidationSchema.safeParse({ body: { storageType: 'azureBlob', containerName: 'c', ...body } }).success
+      expect(parse({})).to.be.false
+      expect(parse({ accountName: 'a' })).to.be.false
+      expect(parse({ accountName: 'a', accountKey: 'k' })).to.be.true
+      expect(parse({ azureBlobConnectionString: 's' })).to.be.true
+    })
   })
 
   describe('smtpConfigSchema', () => {
