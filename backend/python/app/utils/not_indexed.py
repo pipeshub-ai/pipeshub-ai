@@ -149,7 +149,10 @@ def not_indexed_note(
 def _date(epoch_ms: Any) -> str | None:  # noqa: ANN401
     if not isinstance(epoch_ms, (int, float)) or isinstance(epoch_ms, bool) or epoch_ms <= 0:
         return None
-    return datetime.fromtimestamp(epoch_ms / 1000, tz=timezone.utc).strftime("%Y-%m-%d %H:%M UTC")
+    try:
+        return datetime.fromtimestamp(epoch_ms / 1000, tz=timezone.utc).strftime("%Y-%m-%d %H:%M UTC")
+    except (ValueError, OverflowError, OSError):
+        return None
 
 
 def record_metadata_lines(doc: dict[str, Any], frontend_url: str | None = None) -> list[str]:

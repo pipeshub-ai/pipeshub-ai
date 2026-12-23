@@ -1107,7 +1107,7 @@ def taxonomy_refs_from_links(links: Iterable[dict[str, Any]]) -> dict[str, list[
 
 
 async def record_taxonomy_refs(
-    graph: "IGraphDBProvider", record_keys: Iterable[str], logger: Logger,
+    graph: "IGraphDBProvider", record_keys: Iterable[str], logger: Logger, *, transaction: str | None = None,
 ) -> dict[str, list[dict[str, str]]]:
     """The taxonomy entities each record links to, as ``{record key: [{"id",
     "type"}]}``, read before a delete removes the edges so the indexing service
@@ -1115,13 +1115,15 @@ async def record_taxonomy_refs(
     (``EntityVectorStore.delete_unreached_entities``).
 
     A failed read returns ``{}``: the delete must not fail over a cleanup, and
-    without refs the points stay as they always did.
+    without refs the points stay as they always did. ``transaction``: the
+    caller's open one, read in it instead of on a second connection.
     """
     keys = list(dict.fromkeys(str(key) for key in record_keys if key))
     if not keys:
         return {}
     try:
-        links = await graph.get_record_taxonomy_links(keys, include_departments=True)
+        scope = {"transaction": transaction} if transaction else {}
+        links = await graph.get_record_taxonomy_links(keys, include_departments=True, **scope)
     except Exception as exc:
         logger.warning(
             "Could not read the taxonomy links of %d deleted record(s); their entity points stay: %s",
@@ -1132,7 +1134,7 @@ async def record_taxonomy_refs(
 
 
 async def deleted_record_taxonomy_refs(
-    graph: "IGraphDBProvider", records: Iterable[dict[str, Any]], logger: Logger,
+    graph: "IGraphDBProvider", records: Iterable[dict[str, Any]], logger: Logger, *, transaction: str | None = None,
 ) -> dict[str, list[dict[str, str]]]:
     """``record_taxonomy_refs`` for the records in ``records`` that
     ``cleans_taxonomy_points``, keyed by ``_key`` (ArangoDB) or ``id`` (Neo4j)."""
@@ -1140,6 +1142,7 @@ async def deleted_record_taxonomy_refs(
         graph,
         [record.get("_key") or record.get("id") for record in records if cleans_taxonomy_points(record)],
         logger,
+        transaction=transaction,
     )
 
 

@@ -567,6 +567,32 @@ describe('Crawling Manager Controller', () => {
   // -----------------------------------------------------------------------
   // pauseCrawlingJob – happy + error paths
   // -----------------------------------------------------------------------
+  it('uses the type of the connector itself, whatever the address says', async () => {
+    const mockService = createMockCrawlingService()
+    const connectorUtils = require('../../../../src/modules/tokens_manager/utils/connector.utils')
+    sinon.stub(connectorUtils, 'executeConnectorCommand').resolves({
+      statusCode: 200,
+      data: { connector: { type: 'Web', scope: 'team', createdBy: 'user-1' } },
+    })
+    sinon.stub(
+      require('../../../../src/modules/tokens_manager/controllers/connector.controllers'),
+      'isUserAdmin',
+    ).resolves(true)
+    const next = createMockNext()
+
+    for (const [handler, method] of [
+      [getCrawlingJobStatus, 'getJobStatus'],
+      [removeCrawlingJob, 'removeJob'],
+      [pauseCrawlingJob, 'pauseJob'],
+      [resumeCrawlingJob, 'resumeJob'],
+    ] as const) {
+      const req = createMockRequest({ params: { connector: 'jira', connectorId: 'conn-1' } })
+      await handler(mockService, createMockAppConfig())(req, createMockResponse(), next)
+      expect(mockService[method].firstCall.args.slice(0, 2), method).to.deep.equal(['Web', 'conn-1'])
+    }
+    expect(next.called).to.be.false
+  })
+
   describe('pauseCrawlingJob (extended)', () => {
     it('should pause job successfully', async () => {
       const mockService = createMockCrawlingService()

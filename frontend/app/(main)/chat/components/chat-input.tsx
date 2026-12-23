@@ -3,12 +3,12 @@
 import React, { useState, useRef, useCallback, useEffect, useLayoutEffect, useMemo } from 'react';
 import { useRouter } from 'next/navigation';
 import { MaterialIcon } from '@/app/components/ui/MaterialIcon';
+import { pressable } from '@/app/components/ui/pressable';
 import { useComposerResizeAnimation } from '../hooks/use-composer-resize-animation';
 import { useRotatingHint } from '../hooks/use-rotating-hint';
-import { FileIcon } from '@/app/components/ui/file-icon';
-import { Spinner } from '@/app/components/ui/spinner';
+import { ComposerAttachmentTile } from './attachment-tile';
+import { useAttachmentPreview } from '../hooks/use-attachment-preview';
 import { Flex, Box, Text, Button, IconButton, Tooltip, Popover, VisuallyHidden } from '@radix-ui/themes';
-import { getMimeTypeExtension } from '@/lib/utils/file-icon-utils';
 import { ICON_SIZES } from '@/lib/constants/icon-sizes';
 import { ChatInputExpansionPanel } from '@/chat/components/chat-panel/expansion-panels/chat-input-expansion-panel';
 import { ChatInputOverlayPanel } from '@/chat/components/chat-panel/expansion-panels/chat-input-overlay-panel';
@@ -294,19 +294,13 @@ interface ChatInputProps {
   /** While the chat's answer streams, a send joins the chat's queue: Send shows once the box holds something, Stop otherwise. */
   queueDuringRun?: boolean;
   /**
-   * With no `placeholder` given, a chat without an agent reads "Ask or search anything on <workspace>...", and
+   * With no `placeholder` given, a chat without an agent reads "Ask or search anything in <workspace>...", and
    * "Ask about the pasted content..." while a paste waits in an empty box. Only the main chat sets it.
    */
   useWorkspacePlaceholder?: boolean;
 }
 
 type PasteIntent = { kind: 'files'; files: File[] } | { kind: 'text'; text: string };
-
-function formatFileSize(bytes: number): string {
-  if (bytes < 1024) return `${bytes} B`;
-  if (bytes < 1024 * 1024) return `${Math.round(bytes / 1024)} KB`;
-  return `${(bytes / (1024 * 1024)).toFixed(1)} MB`;
-}
 
 interface SpeechInputButtonProps {
   tooltip: string;
@@ -319,6 +313,15 @@ interface SpeechInputButtonProps {
   onToggle: () => void;
   style?: React.CSSProperties;
 }
+
+/**
+ * Stop takes Send's place at once, so the second click of a double click on Send lands on Stop. Not kept in the
+ * composer: the first message of a chat swaps the composer for another one.
+ */
+const DOUBLE_CLICK_MS = 500;
+let sendClickedAt = 0;
+/** `detail` is 0 for a press from the keyboard, which is never the end of a double click. */
+const endsDoubleClickOnSend = (event: React.MouseEvent) => event.detail > 0 && Date.now() - sendClickedAt < DOUBLE_CLICK_MS;
 
 /** The stop square: an 8px outlined frame, drawn in the button's text colour. */
 function StopMark() {
@@ -2027,6 +2030,8 @@ export function ChatInput({
         store.setCollectionMetaCache({ ...store.collectionMetaCache, ...meta });
       }
       const sentFiles = new Set(uploadedFiles.filter((f) => f.status === 'uploaded'));
+      const leftOut = uploadedFiles.filter((f) => f.status === 'error').map((f) => f.name);
+      if (leftOut.length > 0) toast.error(t('chat.attachments.uploadFailedNamedRetry', { name: leftOut.join(', ') }));
       // A send the host confirms later may land after the person typed on: only what was sent leaves the box.
       const clearDraft = () => {
         const now = messageRef.current;
@@ -2038,7 +2043,7 @@ export function ChatInput({
         }
         setMessage('');
         setMentions([]);
-        setUploadedFiles([]);
+        setUploadedFiles((files) => files.filter((f) => !sentFiles.has(f)));
         setShowUploadArea(false);
         setQuotedExcerpt(null);
         setQuotedExcerptTruncated(false);
@@ -2156,10 +2161,12 @@ export function ChatInput({
     }
     // Escape cancels whichever action mode is active (edit or regenerate)
     if (e.key === 'Escape' && isActionMode) {
+      e.preventDefault();
       handleDismissAction();
       return;
     }
     if (e.key === 'Escape' && quotedExcerpt) {
+      e.preventDefault();
       handleDismissQuote();
       return;
     }
@@ -2596,6 +2603,7 @@ export function ChatInput({
   const hasSendableAttachment = uploadedFiles.some((f) => f.status === 'uploaded');
   const pastedTextFiles = uploadedFiles.filter((f) => f.source === 'paste-text');
   const uploadedNonPasteFiles = uploadedFiles.filter((f) => f.source !== 'paste-text');
+  const openAttachment = useAttachmentPreview();
   /** A panel shown in place of the text: the attachment rail steps aside with the text. */
   const inlinePanelOpen =
     (isAgentChat && isAgentStrategyPanelOpen) ||
@@ -2620,12 +2628,14 @@ export function ChatInput({
   const composerHints = useMemo(() => {
     if (!useWorkspacePlaceholder) return [];
     // Where `@` is off (an agent's or a project's own chat) only a list that replaces the plain chat's is taught.
+    const commandsOn = !editionHints?.only && harnessOn;
+    // `@` and `/` are taught in one line where both work, so the box cycles through fewer hints.
     const mentionHints = editionHints?.only
       ? editionHints.list
       : mentionsOff
         ? []
-        : [t('chat.hints.sources'), ...(editionHints?.list ?? [])];
-    const commands = !editionHints?.only && harnessOn ? [t('chat.hints.commands')] : [];
+        : [t(commandsOn ? 'chat.hints.sourcesAndCommands' : 'chat.hints.sources'), ...(editionHints?.list ?? [])];
+    const commands = commandsOn && mentionsOff ? [t('chat.hints.commands')] : [];
     return [...mentionHints, ...commands];
   }, [useWorkspacePlaceholder, editionHints, mentionsOff, harnessOn, t]);
   const hintList = useMemo(() => [fieldPlaceholder, ...composerHints], [fieldPlaceholder, composerHints]);
@@ -2884,7 +2894,7 @@ export function ChatInput({
             <IconButton
               variant="solid"
               size="2"
-              onClick={handleStopStream}
+              onClick={(event) => { if (!endsDoubleClickOnSend(event)) handleStopStream(); }}
               onFocus={() => { stopHadFocusRef.current = true; }}
               onBlur={() => { stopHadFocusRef.current = false; }}
               aria-disabled={isStopping || undefined}
@@ -2914,6 +2924,7 @@ export function ChatInput({
                   event.preventDefault();
                   return;
                 }
+                sendClickedAt = Date.now();
                 handleSubmit(event);
               }}
               aria-disabled={!canSubmit}
@@ -3028,7 +3039,7 @@ export function ChatInput({
           {/* Left scroll arrow */}
           {canScrollLeft && (
             <Box
-              onClick={() => scrollChips('left')}
+              {...pressable(() => scrollChips('left'))}
               style={{
                 flexShrink: 0,
                 display: 'flex',
@@ -3059,130 +3070,13 @@ export function ChatInput({
           >
           <Flex gap="2" style={{ minWidth: 'max-content' }}>
             {uploadedNonPasteFiles.map((file) => (
-              <Box
+              <ComposerAttachmentTile
                 key={file.id}
-                style={{
-                  flexShrink: 0,
-                  width: '196px',
-                  padding: 'var(--space-2)',
-                  backgroundColor: 'var(--surface-subtle)',
-                  border:
-                    file.status === 'error'
-                      ? '1px solid var(--red-7)'
-                      : '1px solid var(--border-subtle)',
-                  borderRadius: 'var(--radius-1)',
-                }}
-              >
-                <Flex direction="column" gap="2">
-                  {/* Header: file icon + per-status action affordance.
-                      - uploading: spinner replaces the close button.
-                      - uploaded:  close button removes the chip (and signals
-                        the server orphan via the future cleanup endpoint).
-                      - error:     retry + close so the user can recover
-                        without losing the other chips' completed uploads. */}
-                  <Flex align="center" justify="between">
-                    <FileIcon
-                      extension={getMimeTypeExtension(file.type) || undefined}
-                      filename={file.name}
-                      size={16}
-                      fallbackIcon="insert_drive_file"
-                    />
-                    {file.status === 'uploading' ? (
-                      <Tooltip
-                        content={t('chat.attachments.uploading', { defaultValue: 'Uploading…' })}
-                        side="top"
-                      >
-                        <Box
-                          aria-label={`Uploading ${file.name}`}
-                          style={{
-                            display: 'flex',
-                            alignItems: 'center',
-                            justifyContent: 'center',
-                            width: 20,
-                            height: 20,
-                            flexShrink: 0,
-                          }}
-                        >
-                          <Spinner
-                            size={14}
-                            thickness={1.5}
-                            color="var(--text-secondary)"
-                            ariaLabel={`Uploading ${file.name}`}
-                          />
-                        </Box>
-                      </Tooltip>
-                    ) : (
-                      <Flex align="center" gap="1" style={{ flexShrink: 0 }}>
-                        {file.status === 'error' && (
-                          <Tooltip
-                            content={t('chat.attachments.retry', { defaultValue: 'Retry upload' })}
-                            side="top"
-                          >
-                            <IconButton
-                              variant="ghost"
-                              size="1"
-                              onClick={() => retryFile(file.id)}
-                              style={{ margin: 0, flexShrink: 0 }}
-                              aria-label={`Retry uploading ${file.name}`}
-                            >
-                              <MaterialIcon
-                                name="refresh"
-                                size={ICON_SIZES.SECONDARY}
-                                color="var(--red-11)"
-                              />
-                            </IconButton>
-                          </Tooltip>
-                        )}
-                        <IconButton
-                          variant="ghost"
-                          size="1"
-                          onClick={() => removeFile(file.id)}
-                          style={{ margin: 0, flexShrink: 0 }}
-                          aria-label={`Remove ${file.name}`}
-                        >
-                          <MaterialIcon
-                            name="close"
-                            size={ICON_SIZES.SECONDARY}
-                            color="var(--text-secondary)"
-                          />
-                        </IconButton>
-                      </Flex>
-                    )}
-                  </Flex>
-
-                  {/* Content: filename + size (or error message in red). */}
-                  <Flex direction="column" gap="1" style={{ minWidth: 0 }}>
-                    <Text
-                      size="1"
-                      weight="medium"
-                      style={{
-                        color: 'var(--text-primary)',
-                        overflow: 'hidden',
-                        textOverflow: 'ellipsis',
-                        whiteSpace: 'nowrap'
-                      }}
-                    >
-                      {file.name}
-                    </Text>
-                    <Text
-                      size="1"
-                      style={{
-                        color: file.status === 'error' ? 'var(--red-11)' : 'var(--text-secondary)',
-                        overflow: 'hidden',
-                        textOverflow: 'ellipsis',
-                        whiteSpace: 'nowrap',
-                      }}
-                    >
-                      {file.status === 'error'
-                        ? file.errorMessage ||
-                          t('chat.attachments.uploadFailed', { defaultValue: 'Upload failed' })
-                        : file.existing
-                          ? (file.ref?.extension ?? '').toUpperCase()
-                          : formatFileSize(file.size)}
-                    </Text>
-                  </Flex>
-                </Flex>
-              </Box>
+                file={file}
+                onRemove={() => removeFile(file.id)}
+                onRetry={() => retryFile(file.id)}
+                onOpen={file.ref ? () => void openAttachment(file.ref!) : undefined}
+              />
             ))}
 
           </Flex>
@@ -3191,7 +3085,7 @@ export function ChatInput({
           {/* Right scroll arrow */}
           {canScrollRight && (
             <Box
-              onClick={() => scrollChips('right')}
+              {...pressable(() => scrollChips('right'))}
               style={{
                 flexShrink: 0,
                 display: 'flex',
@@ -3300,14 +3194,14 @@ export function ChatInput({
               border: `2px dashed ${isDragging ? 'var(--accent-8)' : 'var(--slate-6)'}`,
               borderRadius: 'var(--radius-4)',
               padding: 'var(--space-7)',
-              transition: 'all 0.15s',
+              transition: 'background-color 150ms ease, border-color 150ms ease',
               backgroundColor: isDragging ? 'var(--accent-2)' : 'transparent',
               cursor: 'pointer',
             }}
             onDragOver={handleDragOver}
             onDragLeave={handleDragLeave}
             onDrop={handleDrop}
-            onClick={() => fileInputRef.current?.click()}
+            {...pressable(() => fileInputRef.current?.click())}
           >
             <Flex direction="column" align="center" gap="2">
               <MaterialIcon
@@ -3783,7 +3677,7 @@ export function ChatInput({
                     <Flex
                       align="center"
                       gap="2"
-                      onClick={() => {
+                      {...pressable(() => {
                         if (isRegenerateMode) return;
                         setIsCompactMenuOpen(false);
                         if (usesScopedPanel) {
@@ -3797,7 +3691,7 @@ export function ChatInput({
                           dismissExpansionPanels();
                           setIsCollectionsPanelOpen(next);
                         }
-                      }}
+                      }, { disabled: isRegenerateMode })}
                       style={{
                         padding: 'var(--space-2) var(--space-2)',
                         borderRadius: 'var(--radius-2)',
@@ -3843,12 +3737,12 @@ export function ChatInput({
                     align="center"
                     gap="2"
                     data-testid="chat-model-selector"
-                    onClick={() => {
+                    {...pressable(() => {
                       setIsCompactMenuOpen(false);
                       const next = !isModelPanelOpen;
                       dismissExpansionPanels();
                       setIsModelPanelOpen(next);
-                    }}
+                    })}
                     style={{
                       padding: 'var(--space-2) var(--space-2)',
                       borderRadius: 'var(--radius-2)',
@@ -3885,11 +3779,11 @@ export function ChatInput({
                     <Flex
                       align="center"
                       gap="2"
-                      onClick={() => {
+                      {...pressable(() => {
                         if (isSpeechButtonDisabled) return;
                         setIsCompactMenuOpen(false);
                         toggleSpeech();
-                      }}
+                      }, { disabled: isSpeechButtonDisabled })}
                       style={{
                         padding: 'var(--space-2) var(--space-2)',
                         borderRadius: 'var(--radius-2)',
@@ -4100,7 +3994,10 @@ export function ChatInput({
                 {showComposerFilters && !isRegenerateMode && (
                   <ComposerFiltersPopover
                     open={isComposerFiltersOpen}
-                    onOpenChange={setIsComposerFiltersOpen}
+                    onOpenChange={(open) => {
+                      if (open) dismissExpansionPanels();
+                      setIsComposerFiltersOpen(open);
+                    }}
                     agentKey={isAgentChat ? agentId : null}
                     selection={composerFilters}
                   >
@@ -4145,7 +4042,7 @@ export function ChatInput({
               className="touch-size"
               variant="solid"
               size="2"
-              onClick={handleStopStream}
+              onClick={(event) => { if (!endsDoubleClickOnSend(event)) handleStopStream(); }}
               onFocus={() => { stopHadFocusRef.current = true; }}
               onBlur={() => { stopHadFocusRef.current = false; }}
               aria-disabled={isStopping || undefined}
@@ -4171,6 +4068,7 @@ export function ChatInput({
                   event.preventDefault();
                   return;
                 }
+                sendClickedAt = Date.now();
                 handleSubmit(event);
               }}
               aria-disabled={!canSubmit}

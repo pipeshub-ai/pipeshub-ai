@@ -320,8 +320,8 @@ export class PgOAuthTokenRepository
     const i = stripNul(input, 'oauth-token', 'access');
     return inOrgUnit(i.orgId, undefined, true, async (k) => {
       const { rows } = await k.query<AccessRow>(
-        `/* pipeshub:oauth.access_issue */ INSERT INTO oauth.access_tokens (org_id, id, token_hash, client_id, user_id, scopes, expires_at, name, actor_user_id, knowledge_limit, created_at, updated_at)
-           VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $11) RETURNING ${ACCESS}`,
+        `/* pipeshub:oauth.access_issue */ INSERT INTO oauth.access_tokens (org_id, id, token_hash, client_id, user_id, scopes, expires_at, name, actor_user_id, knowledge_limit, parent_refresh_token_id, created_at, updated_at)
+           VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $12) RETURNING ${ACCESS}`,
         [
           k.orgId,
           newObjectId(),
@@ -333,6 +333,7 @@ export class PgOAuthTokenRepository
           i.name ?? null,
           i.actorUserId ?? null,
           i.knowledgeLimit ?? null,
+          i.signInId ?? null,
           new Date(),
         ],
       );
@@ -344,8 +345,8 @@ export class PgOAuthTokenRepository
     const i = stripNul(input, 'oauth-token', 'refresh');
     return inOrgUnit(i.orgId, undefined, true, async (k) => {
       const { rows } = await k.query<RefreshRow>(
-        `/* pipeshub:oauth.refresh_issue */ INSERT INTO oauth.refresh_tokens (org_id, id, token_hash, client_id, user_id, scopes, expires_at, knowledge_limit, created_at, updated_at)
-           VALUES ($1, $2, $3, $4, $5, $6, $7, $8::jsonb, $9, $9) RETURNING ${REFRESH}`,
+        `/* pipeshub:oauth.refresh_issue */ INSERT INTO oauth.refresh_tokens (org_id, id, token_hash, client_id, user_id, scopes, expires_at, knowledge_limit, previous_token_hash, created_at, updated_at)
+           VALUES ($1, $2, $3, $4, $5, $6, $7, $8::jsonb, $9, $10, $10) RETURNING ${REFRESH}`,
         [
           k.orgId,
           newObjectId(),
@@ -357,6 +358,7 @@ export class PgOAuthTokenRepository
           i.knowledgeLimit === undefined
             ? null
             : JSON.stringify(i.knowledgeLimit),
+          i.signInId ?? null,
           new Date(),
         ],
       );
@@ -577,6 +579,42 @@ export class PgOAuthTokenRepository
           [clientId, u],
           stripNul(reason, 'oauth-token', 'reason'),
         ),
+    );
+  }
+
+  async revokeSignInBecause(
+    clientId: string,
+    userId: string,
+    signInId: string,
+    reason: string,
+  ): Promise<void> {
+    const u = id24(userId);
+    const signIn = id24(signInId);
+    if (!u || !signIn) return;
+    await inKeyUnit(
+      () => clientOrg(clientId),
+      true,
+      undefined,
+      async (k) => {
+        const args = [
+          k.orgId,
+          new Date(),
+          clientId,
+          u,
+          signIn,
+          stripNul(reason, 'oauth-token', 'reason'),
+        ];
+        await k.query(
+          `/* pipeshub:oauth.access_revoke_sign_in */ UPDATE oauth.access_tokens SET is_revoked = true, revoked_at = $2, updated_at = $2, revoked_reason = $6
+            WHERE org_id = $1 AND client_id = $3 AND user_id = $4 AND parent_refresh_token_id = $5 AND NOT is_revoked`,
+          args,
+        );
+        await k.query(
+          `/* pipeshub:oauth.refresh_revoke_sign_in */ UPDATE oauth.refresh_tokens SET is_revoked = true, revoked_at = $2, updated_at = $2, revoked_reason = $6
+            WHERE org_id = $1 AND client_id = $3 AND user_id = $4 AND previous_token_hash = $5 AND NOT is_revoked`,
+          args,
+        );
+      },
     );
   }
 

@@ -30,6 +30,7 @@ backend/python/app/migrations/nextcloud_user_app_edges_migration.py::NextcloudUs
 backend/python/app/migrations/node_relation_migration.py::NodeRelationMigrationService._mark_migration_done: a one-shot migration's own done/progress marker: the same value however often it is set
 backend/python/app/migrations/record_link_migration.py::RecordLinkMigrationService.migrate: a one-shot migration's own done/progress marker: the same value however often it is set
 backend/python/app/migrations/redundant_group_edges_migration.py::RedundantGroupEdgesMigrationService.migrate: a one-shot migration's own done/progress marker: the same value however often it is set
+backend/python/app/migrations/returned_kb_members_migration.py::run_returned_kb_members_migration: a one-shot migration's own done/progress marker: the same value however often it is set
 backend/python/app/migrations/s3_created_date_filter_migration.py::run_s3_created_date_filter_migration: a one-shot migration's own done/progress marker: the same value however often it is set
 backend/python/app/migrations/service_account_kind_migration.py::ServiceAccountKindMigrationService._record_done: a one-shot migration's own done/progress marker: the same value however often it is set
 backend/python/app/migrations/web_browser_identity_migration.py::WebBrowserIdentityBackfill.run: a one-shot migration's own done/progress marker: the same value however often it is set
