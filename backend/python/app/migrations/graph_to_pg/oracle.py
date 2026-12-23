@@ -67,17 +67,17 @@ async def _digests(rows: AsyncIterator[Row], wanted: Callable[[Row], bool]) -> d
 
 def _classify(ident: str, want: list[int], got: list[int]) -> tuple[str, list[tuple[str, str, str]]] | None:
     """The difference of one row and the accept-list entries that cover it (all of them must be in the list); None when equal."""
-    if len(want) > 1 and got and all(w == got[0] for w in want):
+    if sorted(want) == sorted(got):
+        return None          # the same rows, read in another order (two grants of a pair written in one call both stand)
+    if len(want) > 1 and len(set(want)) == 1 and got == want[:1]:
         return "collapsed_equal", []      # the same row twice: nothing is lost
     if len(want) > 1:
         return "collapsed", [entry(ident, "collapsed", w) for w in sorted(want)]
     if not got:
         return "missing", [entry(ident, "missing", want[0])]
     if not want:
-        return "extra", [entry(ident, "extra", got[0])]
-    if got != want:
-        return "changed", [entry(ident, "changed", want[0], got[0])]
-    return None
+        return "extra", [entry(ident, "extra", *sorted(got))]
+    return "changed", [entry(ident, "changed", want[0], *sorted(got))]
 
 
 async def verify(reader: SourceGraphReader, pg: PgGraphReader, *, accept: frozenset[tuple[str, str, str]] = frozenset(),

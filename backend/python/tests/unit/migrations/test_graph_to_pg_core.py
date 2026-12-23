@@ -26,6 +26,7 @@ from app.migrations.graph_to_pg.model import (
     entry,
     node_row,
 )
+from app.migrations.graph_to_pg.oracle import _classify
 from app.migrations.graph_to_pg.ports import Page, Stream
 from app.migrations.graph_to_pg.stage import REFUSED_KEPT, GraphStage, Stores
 
@@ -232,3 +233,10 @@ async def test_the_deployment_closes_the_source_through_its_provider(monkeypatch
     monkeypatch.delenv("PG_JOBS_URL")
     with pytest.raises(Usage, match="PG_JOBS_URL"):          # the install's org is read with it: unset is an error, never a pass
         await cli.deployment(logging.getLogger("t"))
+
+
+def test_a_row_is_judged_by_its_digests_in_any_order() -> None:
+    assert _classify("r", [1, 2], [2, 1]) is None                       # two grants of a pair written in one call both stand: equal
+    assert _classify("r", [3, 3], [3]) == ("collapsed_equal", [])
+    assert _classify("r", [1, 2], [2])[0] == "collapsed"
+    assert _classify("r", [1], [])[0] == "missing" and _classify("r", [], [1])[0] == "extra" and _classify("r", [1], [2])[0] == "changed"

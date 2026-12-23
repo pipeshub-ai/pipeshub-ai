@@ -35,7 +35,8 @@ class Row:
 
     @property
     def identity(self) -> tuple[str, ...]:
-        """What PostgreSQL keeps one row of: a grant is one per pair, whatever its type (``batch_create_edges``)."""
+        """What PostgreSQL keeps one row of: a grant is one per pair, whatever its type (``batch_create_edges`` replaces the pair's grant
+        of another type; only two written in one call both stand), so two source grants of a pair are one row that may lose one."""
         return self.key[:4] if self.coll == "permission" else self.key
 
     @property
