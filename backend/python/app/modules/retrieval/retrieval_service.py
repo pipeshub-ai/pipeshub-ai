@@ -224,7 +224,6 @@ _STORE_CHUNKS_MAX_ORGS = 1000
 
 
 if TYPE_CHECKING:
-    from app.modules.reranker.interface import IReranker
     from app.modules.retrieval.context.evidence import EvidencePlan
 
 
@@ -1023,16 +1022,11 @@ class RetrievalService:
         (then the ``limit`` results the caller asked for are reordered). Raises what chat raises when the org's mode
         cannot be read: nothing is sent while it is unknown."""
         from app.ai_mode.probe import CapsBudgetProbe
-        from app.modules.reranker.factory import reranker_for_class, standard_reranker
-        from app.modules.retrieval.evidence_plan import evidence_plan_for
-        from app.services.featureflag.platform_settings import is_search_rerank_enabled
-
-        async def hosted() -> "IReranker | None":
-            # The environment first: a deployment that names no service reads no flag.
-            reranker = standard_reranker(self.config_service)
-            if reranker is None or not await is_search_rerank_enabled(self.config_service):
-                return None
-            return reranker
+        from app.modules.reranker.factory import reranker_for_class
+        from app.modules.retrieval.evidence_plan import (
+            evidence_plan_for,
+            hosted_reranker,
+        )
 
         if self._ai_mode_resolver is None:
             from app.ai_mode.runtime import shared_resolver
@@ -1042,7 +1036,8 @@ class RetrievalService:
         resolved = await self._ai_mode_resolver.resolve_for_chat(org_id)
         return await evidence_plan_for(
             resolved, query, reranker_for=lambda cls: reranker_for_class(cls, self.config_service),
-            probe=CapsBudgetProbe(self.config_service), limit=limit, standard_reranker=hosted,
+            probe=CapsBudgetProbe(self.config_service), limit=limit,
+            standard_reranker=lambda: hosted_reranker(self.config_service),
         )
 
     @property

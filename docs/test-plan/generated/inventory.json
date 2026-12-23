@@ -19561,6 +19561,11 @@
      "markers": []
     },
     {
+     "path": "backend/python/tests/unit/api/routes/test_search_rerank.py",
+     "level": "unit",
+     "markers": []
+    },
+    {
      "path": "backend/python/tests/unit/api/routes/test_search_same_answer.py",
      "level": "unit",
      "markers": []

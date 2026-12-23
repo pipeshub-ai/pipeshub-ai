@@ -9,7 +9,7 @@ The contract's override keys this module reads, through the resolver's policy: `
 
 from __future__ import annotations
 
-from typing import TYPE_CHECKING, Final
+from typing import TYPE_CHECKING, Any, Final
 
 from app.ai_mode.budget import budget_for
 from app.modules.retrieval.context.evidence import EvidencePlan, floor_for
@@ -36,6 +36,47 @@ def query_language(query: str) -> str:
     return detect_language(query, default="und")
 
 
+def hosted_plan(query: str, limit: int, reranker: IReranker) -> EvidencePlan:
+    """The standard mode's plan: ``reranker`` reorders the first stage and the ``limit`` results asked for are kept.
+    None of a Private mode's cuts: they are tuned for small local models."""
+    return EvidencePlan(
+        query=query,
+        language=query_language(query),
+        first_stage=max(FIRST_STAGE_PASSAGES, limit),
+        rerank_top_n=None,
+        keep_max=limit,
+        evidence_tokens=None,
+        reranker=reranker,
+        hosted=True,
+    )
+
+
+async def hosted_reranker(config_service: Any) -> IReranker | None:  # noqa: ANN401 - the process's ConfigurationService
+    """The deployment's hosted reranker; None while it names none or ``ENABLE_SEARCH_RERANK`` is off."""
+    from app.modules.reranker.factory import standard_reranker
+    from app.services.featureflag.platform_settings import is_search_rerank_enabled
+
+    # The environment first: a deployment that names no service reads no flag.
+    reranker = standard_reranker(config_service)
+    if reranker is None or not await is_search_rerank_enabled(config_service):
+        return None
+    return reranker
+
+
+async def hosted_rerank_plan(config_service: Any, org_id: str, query: str, limit: int) -> EvidencePlan | None:  # noqa: ANN401
+    """Only the standard mode's plan, for the search API: None in a Private mode (whose own plan is the chat path's,
+    never built here), and None while the deployment names no rerank service or the Labs flag is off, when neither
+    the flag's settings nor the org's mode are read. Raises when the mode cannot be read."""
+    reranker = await hosted_reranker(config_service)
+    if reranker is None:
+        return None
+    from app.ai_mode.runtime import shared_resolver
+
+    if (await shared_resolver(config_service).resolve_for_chat(org_id)).private:
+        return None
+    return hosted_plan(query, limit, reranker)
+
+
 async def evidence_plan_for(
     resolved: ResolvedMode,
     query: str,
@@ -49,19 +90,7 @@ async def evidence_plan_for(
     mode, None from it while the deployment names none or the Labs flag is off; never asked in a Private mode."""
     if not resolved.private:
         reranker = await standard_reranker() if standard_reranker is not None and limit else None
-        if reranker is None:
-            return None
-        # None of a Private mode's cuts: they are tuned for small local models. Only the order changes.
-        return EvidencePlan(
-            query=query,
-            language=query_language(query),
-            first_stage=max(FIRST_STAGE_PASSAGES, limit),
-            rerank_top_n=None,
-            keep_max=limit,
-            evidence_tokens=None,
-            reranker=reranker,
-            hosted=True,
-        )
+        return None if reranker is None else hosted_plan(query, limit, reranker)
     policy = resolved.policy
     budget = await budget_for(resolved, probe=probe)
     language = query_language(query)

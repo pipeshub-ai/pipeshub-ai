@@ -274,7 +274,7 @@ export const PLATFORM_FEATURE_FLAGS: PlatformFeatureFlagDef[] = [
     key: 'ENABLE_SEARCH_RERANK',
     label: 'Rerank Search Results',
     description:
-      'Before a chat or an agent reads its search results, send the top passages (with the question) to the reranking service configured for this deployment (RERANKER_URL and RERANKER_MODEL) and use the order it returns. The passages leave PipesHub for that service. The number of results does not change, and if the service fails or is slow the usual order is kept. Does nothing when no reranking service is configured, and never applies in a Private AI mode.',
+      'Before search results reach a chat, an agent or a caller of the search API (which the MCP server uses), send the top passages (with the question) to the reranking service configured for this deployment (RERANKER_URL and RERANKER_MODEL) and use the order it returns. The passages leave PipesHub for that service. The number of results does not change, and if the service fails or is slow the usual order is kept. Does nothing when no reranking service is configured, and never applies in a Private AI mode.',
     defaultEnabled: false,
     advanced: true,
   },

@@ -154,13 +154,22 @@ Outside the Private AI modes, search merges keyword and vector results and does 
 
 **What leaves the deployment.** For each search, the question and the text of up to 64 passages (each cut to 1,600 characters, with its record's name) are sent to the service at `RERANKER_URL`. Only passages the asker may read are sent: the step runs after the permission filter, as in the Private modes. Point the URL at a service inside your network if passages must not leave it.
 
-**Where it applies.** The first-turn search of a chat and the agents' search tool (`evidence_for` in `RetrievalService.search_with_filters`, consumed by `KnowledgeContextBuilder`). The search API routes (`/search` and `/retrieve` in `app/api/routes/search.py`) are not reranked, and neither is an agent search that names several sources at once (each source keeps its own results there).
+**Where it applies.**
+
+- The first-turn search of a chat and the agents' search tool (`evidence_for` in `RetrievalService.search_with_filters`, consumed by `KnowledgeContextBuilder`).
+- The search API: `POST /search`, which the MCP server's search tool and the public search endpoint call, and `POST /retrieve` (`_reranked` in `app/api/routes/search.py`).
+  - On `/search` a ranked search is reranked. A timeline search is not: its limit is per period and its order is by date. A record whose name is the typed text still comes first, and the suggestions from outside the asked dates keep the search's order.
+  - On `/retrieve` the candidates are reranked before `maxChunksPerRecord` is applied and the page is cut, so both keep the reranker's best.
+  - The reranker reads the query as typed, never the model's rewrites of it (`rewriteQuery`).
+  - Each passage's `score` stays the search's own score, raised just enough that sorting by score gives the reranker's order. The reranker's own score is not returned.
+
+Not reranked: an agent search that names several sources at once (each source keeps its own results there).
 
 **What it changes.** The search fetches a first stage of at least 50 readable passages (`FIRST_STAGE_PASSAGES`), the service scores them in one call, and the caller gets the number of results it asked for, best first. Queries in any language are reranked. None of the Private modes' cuts apply: no score floor, no token budget, and no "nothing relevant" answer without the model (`EvidencePlan.hosted`, `app/modules/retrieval/context/evidence.py`).
 
-**When the service fails.** A timeout (1.8 seconds for the call), an HTTP error, an answer that is not the expected JSON, or a refusal by the organization's placement rule leaves the results in their usual order and count. Every search logs one `evidence.selected` line with `rerank_documents`, `rerank_scored`, `rerank_timeouts`, `rerank_errors` and `rerank_ms`; a failure also logs `evidence.rerank_failed` with the error's class and no text.
+**When the service fails.** A timeout (1.8 seconds for the call), an HTTP error, an answer that is not the expected JSON, or a refusal by the organization's placement rule leaves the results in the search's own order and the count asked for. They are the best of the deeper first stage, so they can differ slightly from the same search with the flag off, which reads fewer candidates. On the search API the call gets at most the time the request's deadline (`SEARCH_DEADLINE_SECONDS`) can spare, and is not started when that is nothing; the request's timing line shows it as `rerank=<ms>`. Every search logs one `evidence.selected` line with `rerank_documents`, `rerank_scored`, `rerank_timeouts`, `rerank_errors` and `rerank_ms`; a failure also logs `evidence.rerank_failed` with the error's class and no text.
 
-**Private modes.** An organization in a Private mode keeps its own plan and never calls this service: the plan is not built for it, the placement check refuses a reranker that is not local, and the client's request guard refuses the request (`standard_reranker`, `app/modules/reranker/factory.py`).
+**Private modes.** An organization in a Private mode keeps its own plan and never calls this service, and its `/search` and `/retrieve` answers are unchanged: the plan is not built for it, the placement check refuses a reranker that is not local, and the client's request guard refuses the request (`standard_reranker`, `app/modules/reranker/factory.py`).
 
 ## Query instruction (BGE, experimental, off by default)
 
