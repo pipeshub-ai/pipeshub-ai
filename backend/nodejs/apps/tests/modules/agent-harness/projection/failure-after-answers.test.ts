@@ -186,6 +186,22 @@ describe('a run that fails after it answered an added message', () => {
     expect(list.some((part) => 'keptAnswer' in part)).to.equal(false);
   });
 
+  it('a run out of its budget before the second answer says so after the message, and the first answer stays', () => {
+    const ranOut: Spec = [
+      'x.pipeshub.answer.finalized',
+      {
+        outcome: 'answered',
+        answer: 'I ran out.',
+        partTexts: ['An essay.', 'I ran out.'],
+        citations: [{ metadata: { recordId: 'r1' } }],
+        truncatedBy: 'budget',
+      },
+      'worker',
+    ];
+    const list = parts([...answeredOnce, ranOut, ['run.completed', { outcome: 'answered' }, 'worker']]);
+    expect(read(list)).to.deep.equal(['text:An essay.', 'user_input:And 2 + 100?', 'text*:I ran out.']);
+  });
+
   it('a stop nobody finalized keeps the answer and the message', () => {
     const specs: Spec[] = [...answeredOnce, ['run.cancelled', { reason: 'user' }, 'node']];
     expect(read(parts(specs))).to.deep.equal(['text:An essay.', 'user_input:And 2 + 100?']);
