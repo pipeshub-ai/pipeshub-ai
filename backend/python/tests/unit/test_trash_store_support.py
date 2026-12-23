@@ -49,8 +49,8 @@ async def test_a_deleted_record_stays_stored_with_its_edges() -> None:
 async def test_only_a_new_write_of_what_the_connector_deleted_restores_it() -> None:
     trash = TrashWorld()
     await trash.processor.on_new_records([(a_file("file"), [])])
+    trash.settle()
     before = trash.snapshot("file")
-    trash.mark_indexed()
     await trash.processor.on_record_deleted(before["_key"])
 
     await trash.processor.on_record_metadata_update(a_file("file"))
@@ -77,12 +77,12 @@ async def test_an_unchanged_live_record_is_not_indexed_again() -> None:
     trash = TrashWorld()
     await trash.processor.on_new_records([(a_file("file"), [])])
     assert trash.indexed_again("file")
-    trash.mark_indexed()
+    trash.settle()
 
     await trash.processor.on_new_records([(a_file("file"), [])])
 
     assert trash.row("file")["indexingStatus"] == ProgressStatus.COMPLETED.value
-    assert trash.events == []
+    assert (trash.written, trash.events) == (["file"], [])
 
 
 async def test_outside_a_full_sync_a_write_of_a_live_record_adds_grants() -> None:

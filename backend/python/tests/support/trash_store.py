@@ -16,18 +16,26 @@ from __future__ import annotations
 
 import logging
 from contextlib import asynccontextmanager
-from typing import TYPE_CHECKING, Any
+from typing import TYPE_CHECKING, Any, Protocol
 from unittest.mock import AsyncMock
 
 from app.config.constants.arangodb import (
     CollectionNames,
     DeleteSource,
     ProgressStatus,
+    RecordRelations,
 )
 from app.connectors.core.base.data_processor.data_source_entities_processor import (
     DataSourceEntitiesProcessor,
 )
-from app.models.entities import AppUserGroup, FileRecord, Record, RecordGroup, User
+from app.models.entities import (
+    AppUser,
+    AppUserGroup,
+    FileRecord,
+    Record,
+    RecordGroup,
+    User,
+)
 from app.models.permission import EntityType, Permission, PermissionType
 from app.services.graph_db.common.record_visibility import (
     RecordVisibility,
@@ -49,7 +57,7 @@ from tests.unit.connectors.sources.test_connector_workflow_integration import (
 if TYPE_CHECKING:
     from collections.abc import AsyncIterator
 
-__all__ = ["LIVE", "TRASH", "TrashStore", "TrashWorld"]
+__all__ = ["LIVE", "TRASH", "RestoredItemContract", "Source", "TrashStore", "TrashWorld"]
 
 LIVE = "live"
 TRASH = "trash"
@@ -82,6 +90,7 @@ class TrashStore(MockTransactionStore):
             self._s.upsert_node(RECORDS, {k: v for k, v in doc.items() if v is not None})
             if isinstance(record, FileRecord):
                 self._s.upsert_node(CollectionNames.FILES.value, record.to_arango_record())
+            self._s.written.append(record.external_record_id)
 
     # --- the trash --------------------------------------------------------------------------------------------
 
@@ -176,6 +185,9 @@ class TrashStore(MockTransactionStore):
         return next((RecordGroup.from_arango_base_record_group(d) for d in self._s.collections.get(GROUPS, {}).values()
                      if d.get("connectorId") == connector_id and d.get("externalGroupId") == external_id), None)
 
+    async def get_record_group_organization(self, *_: object, **__: object) -> None:
+        return None      # no record group stands for a customer's organization
+
     async def get_users_with_permission_to_node(
         self, node_id: str, node_collection: str, *, raise_on_error: bool = False,
     ) -> list[User]:
@@ -187,6 +199,57 @@ class TrashStore(MockTransactionStore):
     async def get_groups_with_permission_to_node(
         self, node_id: str, node_collection: str, *, raise_on_error: bool = False,
     ) -> list[AppUserGroup]:
+        return []
+
+    def _path(self, doc: dict[str, Any]) -> list[str]:
+        above = next((d for d in self._records.values() if d["connectorId"] == doc["connectorId"]
+                      and d["externalRecordId"] == doc.get("externalParentId")), None)
+        return [*(self._path(above) if above else []), doc["recordName"]]
+
+    async def get_record_path(self, record_id: str) -> str | None:
+        return "/".join(self._path(self._records[record_id])) if record_id in self._records else None
+
+    async def get_record_by_path(self, connector_id: str, path: list[str], external_record_group_id: str) -> dict | None:
+        """A trashed record too, as the providers answer."""
+        return next((dict(d) for d in self._records.values() if d["connectorId"] == connector_id
+                     and d.get("externalGroupId") == external_record_group_id and self._path(d) == list(path)), None)
+
+    async def get_user_by_user_id(
+        self, user_id: str, *, raise_on_error: bool = False, org_id: str | None = None,
+    ) -> dict | None:
+        return next((dict(u) for u in self._s.collections.get(USERS, {}).values() if u["userId"] == user_id), None)
+
+    async def get_record_owner_source_user_email(self, record_id: str, *, raise_on_error: bool = False) -> str | None:
+        for edge in self._s.get_edges_to_node(f"{RECORDS}/{record_id}", PERMISSION):
+            if edge.get("role") == PermissionType.OWNER.value and edge["_from"].startswith(f"{USERS}/"):
+                return self._s.get_node(USERS, edge["_from"].partition("/")[2])["email"]
+        return None
+
+    async def reap_stale_external_app_relations(self, connector_id: str) -> int:
+        return 0
+
+    async def get_edge(
+        self, from_id: str, from_collection: str, to_id: str, to_collection: str, collection: str,
+        *, raise_on_error: bool = False,
+    ) -> dict | None:
+        return self._s.get_edge(collection, from_id, from_collection, to_id, to_collection)
+
+    async def get_user_granted_records(self, connector_id: str, user_node_id: str) -> list[dict]:
+        """Trashed records too, as every provider answers."""
+        held = {e["_to"].partition("/")[2] for e in self._s.get_edges_from_node(f"{USERS}/{user_node_id}", PERMISSION)}
+        return [{"id": d["_key"], "externalRecordId": d["externalRecordId"], "recordType": d["recordType"]}
+                for d in self._records.values() if d["_key"] in held and d["connectorId"] == connector_id]
+
+    async def get_app_users(self, org_id: str, connector_id: str, *, raise_on_error: bool = False) -> list[AppUser]:
+        return await super().get_app_users(org_id, connector_id)
+
+    async def get_app_user_links(self, org_id: str, connector_id: str) -> list[dict]:
+        """The connector's source users that have a PipesHub account, by its id."""
+        accounts = {u.email: u.id for u in await self.get_users(org_id)}
+        return [{"id": accounts[u.email], "sourceUserId": u.source_user_id, "email": u.email}
+                for u in await self.get_app_users(org_id, connector_id) if u.email in accounts]
+
+    async def get_user_groups(self, connector_id: str, org_id: str, *, raise_on_error: bool = False) -> list[AppUserGroup]:
         return []
 
     # --- sync points -------------------------------------------------------------------------------------------
@@ -216,6 +279,7 @@ class TrashWorld:
         self.org_id = org_id
         self.graph = MockNeo4jProvider()
         self.graph.sync_points = {}
+        self.graph.written = []      # external ids, in the order their rows were written
         self.provider = _Provider(self.graph)
         config = AsyncMock()
         config.get_config.return_value = None      # no saved setting: the trash is on, as by default
@@ -262,8 +326,19 @@ class TrashWorld:
                  for e in self.graph.get_edges_from_node(node, CollectionNames.INHERIT_PERMISSIONS.value)]
         return {str(n.get("externalRecordId") or n.get("externalGroupId")) for n in above}
 
+    def children(self, external_id: str) -> list[str]:
+        """The external ids of the records stored under it, live or not."""
+        return sorted(d["externalRecordId"] for d in self.graph.collections.get(RECORDS, {}).values()
+                      if d.get("externalParentId") == external_id)
+
+    def relations(self, relation: RecordRelations) -> set[tuple[str, str]]:
+        """The (from, to) record ids that hold this relation."""
+        edges = self.graph.edges.get(CollectionNames.NODE_RELATIONS.value, [])
+        return {(e["_from"].partition("/")[2], e["_to"].partition("/")[2]) for e in edges
+                if e.get("relationshipType") == relation.value}
+
     def indexed_again(self, external_id: str) -> bool:
-        """Whether the record was sent for indexing since ``mark_indexed``."""
+        """Whether the record was sent for indexing since ``settle``."""
         row = self.row(external_id)
         return row["indexingStatus"] == ProgressStatus.QUEUED.value and any(key == row["_key"] for key, _ in self.events)
 
@@ -276,11 +351,17 @@ class TrashWorld:
         })
         return user_id
 
-    def mark_indexed(self) -> None:
-        """Indexing caught up: every record is COMPLETED and what was published before is forgotten."""
+    def settle(self, *, version: int = 5) -> None:
+        """Indexing caught up: every record is COMPLETED at ``version``, and what was written and published is forgotten."""
         for row in self.graph.collections.get(RECORDS, {}).values():
-            row["indexingStatus"] = ProgressStatus.COMPLETED.value
+            row.update(indexingStatus=ProgressStatus.COMPLETED.value, version=version)
         self.events.clear()
+        self.graph.written.clear()
+
+    @property
+    def written(self) -> list[str]:
+        """The external ids of the records written since ``settle``."""
+        return self.graph.written
 
     def grant(self, external_id: str, email: str) -> None:
         """Store a grant of the person's own on the record, one the source no longer has."""
@@ -291,10 +372,86 @@ class TrashWorld:
         self.graph.add_edge(PERMISSION, edge)
 
     def deleted_by_user(self, external_id: str) -> None:
-        """Turn the trashed record into one a person deleted, which a sync must never bring back."""
+        """Turn the trashed record, with all that is under it, into one a person deleted: a sync must never bring it back."""
         row = self.row(external_id)
         assert not is_live_record(row)
         row["deleteSource"] = DeleteSource.USER.value
+        for child in self.children(external_id):
+            self.deleted_by_user(child)
 
     def snapshot(self, external_id: str) -> dict[str, Any]:
         return dict(self.row(external_id))
+
+
+class Source(Protocol):
+    """One connector over a fake source that holds ``item``, as ``RestoredItemContract`` drives it."""
+
+    trash: TrashWorld
+    item: str
+    # What a write of the unchanged item adds to its stored version: a mail connector counts every write.
+    version_step: int = 0
+
+    async def sync(self) -> None: ...
+    def delete(self) -> None: ...
+    def restore(self) -> None: ...
+
+
+class RestoredItemContract:
+    """What a connector does with an item the source deletes and then restores unchanged. The test class of a connector
+    inherits this and provides a ``source`` fixture."""
+
+    REVOKED = "revoked@example.com"
+
+    async def deleted_at_the_source(self, source: Source) -> dict[str, Any]:
+        """The item synced, indexed, then deleted at the source and synced again; its row as it was while live."""
+        await source.sync()
+        assert source.trash.where(source.item) == LIVE
+        source.trash.settle()
+        before = source.trash.snapshot(source.item)
+        source.delete()
+        await source.sync()
+        assert source.trash.where(source.item) == TRASH
+        source.trash.settle()
+        return before
+
+    async def test_it_comes_back_as_the_same_record_and_is_indexed_again(self, source: Source) -> None:
+        before = await self.deleted_at_the_source(source)
+
+        source.restore()
+        await source.sync()
+
+        assert source.trash.where(source.item) == LIVE
+        row = source.trash.row(source.item)
+        assert (row["_key"], row["version"]) == (before["_key"], before["version"] + source.version_step)
+        assert source.trash.indexed_again(source.item)
+
+    async def test_access_revoked_while_it_was_in_the_trash_does_not_return(self, source: Source) -> None:
+        await self.deleted_at_the_source(source)
+        source.trash.grant(source.item, self.REVOKED)
+        assert self.REVOKED in source.trash.readers(source.item)
+
+        source.restore()
+        await source.sync()
+
+        assert source.trash.where(source.item) == LIVE
+        assert self.REVOKED not in source.trash.readers(source.item)
+
+    async def test_one_a_person_deleted_stays_in_the_trash(self, source: Source) -> None:
+        await self.deleted_at_the_source(source)
+        source.trash.deleted_by_user(source.item)
+
+        source.restore()
+        await source.sync()
+
+        assert source.trash.where(source.item) == TRASH
+        assert source.trash.events == []
+
+    async def test_a_live_unchanged_item_is_neither_written_nor_indexed_again(self, source: Source) -> None:
+        await source.sync()
+        assert source.trash.where(source.item) == LIVE
+        source.trash.settle()
+
+        await source.sync()
+
+        assert source.item not in source.trash.written
+        assert source.trash.events == []
