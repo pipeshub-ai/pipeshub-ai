@@ -148,6 +148,34 @@ describe('RunSweeper', () => {
     ]);
   });
 
+  it('the leader rechecks the runs an admitting Node left held for their history check, and logs the count', async () => {
+    const asked: number[] = [];
+    const log = recording();
+    const sweeper = new RunSweeper({
+      executions: { sweep: async () => 0 },
+      lease: leader(),
+      liveness: new InMemoryControlPlaneLiveness(),
+      logger: log,
+      holderId: 'holder-h',
+      heldRuns: {
+        recheck: async (limit: number): Promise<number> => {
+          asked.push(limit);
+          return 3;
+        },
+      },
+    });
+    await sweeper.tick();
+    expect(asked).to.deep.equal([SWEEP_BATCH_LIMIT]);
+    expect(log.lines).to.deep.equal([
+      acquired('holder-h'),
+      [
+        'info',
+        'sweeper.held_runs_rechecked',
+        { event: 'sweeper.held_runs_rechecked', runs: 3 },
+      ],
+    ]);
+  });
+
   it('does nothing on a replica that is not the leader', async () => {
     const executions = { sweep: sinon.stub().resolves(1) };
     const sweeper = new RunSweeper({

@@ -516,6 +516,19 @@ export const KnowledgeHubApi = {
 // ACTION OPERATIONS - KB CRUD APIs (Create, Update, Delete)
 // ============================================================================
 
+/** `GET /api/v1/connectors/record/{recordId}/blocks/{blockIndex}`: absent fields do not apply to the file type. */
+export interface RecordBlockPosition {
+  recordId: string;
+  blockIndex: number;
+  pageNum?: number[];
+  slideNumber?: number;
+  blockNum?: number[];
+  sheetName?: string;
+  sheetNum?: number;
+  boundingBox?: Array<{ x: number; y: number }>;
+  text?: string;
+}
+
 /**
  * Knowledge Base Action Operations
  * 
@@ -975,6 +988,18 @@ export const KnowledgeBaseApi = {
       if (status === 403 || status === 404 || status === 409) evictRecordContent(recordId);
       throw error;
     }
+  },
+
+  /**
+   * Where one block of a record is in its file (page or slide, box, sheet and row), for a citation link
+   * (`/record/{id}/preview#blockIndex=N`) to open the preview at it. Quiet: the record still opens without it.
+   */
+  async getRecordBlockPosition(recordId: string, blockIndex: number): Promise<RecordBlockPosition> {
+    const { data } = await apiClient.get<RecordBlockPosition>(
+      `/api/v1/connectors/record/${encodeURIComponent(recordId)}/blocks/${blockIndex}`,
+      { suppressErrorToast: true },
+    );
+    return data;
   },
 
   /**

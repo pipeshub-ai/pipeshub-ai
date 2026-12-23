@@ -62,6 +62,11 @@ export interface AdmitRunCommand {
   /** Decided once at admission; the run keeps it for its whole life. */
   harnessMajor: HarnessMajor;
   /**
+   * How long no worker may claim the new run (ms): its admitted-history check holds it until it passed
+   * (`withAdmittedHistoryCheck`), then `releaseClaimHold` makes it due. Never stored with a queued next turn.
+   */
+  claimHoldMs?: number;
+  /**
    * What the agent granted this actor at admission: the upper bound the claim
    * resolves the RunSpec from. Kept off the idempotency hash, so a replay
    * after the agent changed still replays.
@@ -347,6 +352,11 @@ export interface RunAdmissionStore {
     command: AdmissionIdentity & Pick<AdmitRunCommand, 'payloadHash'>,
   ): Promise<RunAdmissionResult | null>;
   /**
+   * Makes a run admitted with `claimHoldMs` due now and tells the workers (a dispatched run), while it is still the
+   * queued run its admission left (`run.revision`); false when it is not. A store without it takes no hold.
+   */
+  releaseClaimHold?(run: HarnessRun): Promise<boolean>;
+  /**
    * The session's finished root runs someone other than `actorId` started
    * that carry a complete label (P2.5a), newest first, at most
    * `MAX_VISIBLE_RUNS`: what admission checks before the actor's run may see
@@ -445,7 +455,7 @@ export function rootRunDocument(
     absoluteDeadlineAt: placement.absoluteDeadlineAt,
     checkpoint: null,
     attempts: 0,
-    notBefore: placement.now,
+    notBefore: placement.now + Math.max(0, command.claimHoldMs ?? 0),
     ...(command.gates !== undefined
       ? { gates: structuredClone(command.gates) }
       : {}),
