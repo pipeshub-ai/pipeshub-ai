@@ -146,6 +146,7 @@ import type { CitationMaps, CitationCallbacks } from './response-tabs/citations'
 import { emptyCitationMaps } from './response-tabs/citations';
 import { repairStreamingMarkdown } from '../../utils/repair-streaming-markdown';
 import { citedAnswer, type CitedAnswer } from '../../utils/cited-answer';
+import { downloadOriginal } from '../../utils/download-original';
 import { extractAnswerMarkers } from '../../utils/parse-download-markers';
 import { isAskUserQuestionTool, isRefusedQuestion } from '../../utils/tool-display';
 import { hasAnyFilter } from '../../utils/tree-selection';
@@ -528,7 +529,13 @@ export const ChatResponse = React.memo(function ChatResponse({
       const isStale = () =>
         requestSeq !== latestPreviewRequest || useChatStore.getState().previewFile?.id !== att.recordId;
       const hideFileDetails = !options?.withDetails;
-      const base = { id: att.recordId, name: att.recordName, hideFileDetails, showDownload: true };
+      const base = {
+        id: att.recordId,
+        name: att.recordName,
+        hideFileDetails,
+        showDownload: true,
+        onDownload: () => void downloadOriginal(att.recordId, att.recordName),
+      };
       setPreviewFile({ ...base, url: '', type: att.mimeType, isLoading: true });
       setPreviewMode('panel');
 
