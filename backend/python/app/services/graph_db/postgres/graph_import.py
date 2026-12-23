@@ -13,7 +13,7 @@ from app.schema.node_validator import SchemaValidationError
 from app.services.graph_db.interface.graph_import import ImportRefusal
 from app.services.graph_db.postgres.base import _VALIDATOR, _j, _node
 
-_NOT_JSONB = "a value PostgreSQL cannot store (NaN, Infinity or U+0000)"
+_NOT_JSONB = "a value PostgreSQL cannot store (NaN, Infinity, U+0000 or an unpaired surrogate)"
 
 # A re-copy of an unchanged document updates no row: a resumed or repeated copy adds no dead row versions.
 _IMPORT_NODES = """/* pipeshub:graph.import_nodes */ INSERT INTO graph.nodes (org_id, coll, id, doc)
@@ -21,13 +21,20 @@ _IMPORT_NODES = """/* pipeshub:graph.import_nodes */ INSERT INTO graph.nodes (or
     ON CONFLICT (org_id, coll, id) DO UPDATE SET doc = EXCLUDED.doc WHERE graph.nodes.doc IS DISTINCT FROM EXCLUDED.doc"""
 
 
-def _has_nul(v: object) -> bool:
-    """Whether a string anywhere in ``v``, a key included, holds U+0000, which jsonb cannot store."""
+def _bad_text(v: object) -> bool:
+    """Whether a string anywhere in ``v``, a key included, holds what jsonb cannot store: U+0000 or an unpaired surrogate (which
+    ``json.dumps`` writes as an escape PostgreSQL refuses). A supplementary character is one code point here and encodes fine."""
     if isinstance(v, str):
-        return "\x00" in v
+        if "\x00" in v:
+            return True
+        try:
+            v.encode("utf-8")
+        except UnicodeEncodeError:
+            return True
+        return False
     if isinstance(v, dict):
-        return any(_has_nul(k) or _has_nul(x) for k, x in v.items())
-    return isinstance(v, (list, tuple)) and any(_has_nul(x) for x in v)
+        return any(_bad_text(k) or _bad_text(x) for k, x in v.items())
+    return isinstance(v, (list, tuple)) and any(_bad_text(x) for x in v)
 
 
 class GraphImportMixin:
@@ -64,7 +71,7 @@ class GraphImportMixin:
                 encoded = json.dumps(doc, allow_nan=False, default=str)      # one bad value must not fail the statement for the rest
             except ValueError:
                 encoded = None
-            if encoded is None or _has_nul(doc):
+            if encoded is None or _bad_text(doc):
                 refused.append(ImportRefusal(collection, key, _NOT_JSONB))
                 continue
             docs[key] = encoded
