@@ -3473,14 +3473,14 @@ class BlobStorage(Transformer):
         try:
             fresh = await self.get_document_id_by_virtual_record_id(virtual_record_id)
         except Exception as e:
-            self.logger.warning(
-                "Re-lookup of virtual_record_id %s after a failed read failed: %s",
-                virtual_record_id, _error_text(e),
-            )
             platform_events.emit("record.reader.relooked_up", outcome="lookup_failed", trigger=trigger)
             if trigger == "not_found":
                 # Every caller reads StorageDocumentNotFoundError as "no content"; an outage must not pass for that.
                 raise StorageLookupUnavailableError("the record's document mapping could not be re-read after a 404") from e
+            self.logger.warning(
+                "Re-lookup of virtual_record_id %s after a failed read failed: %s",
+                virtual_record_id, _error_text(e),
+            )
             return None
         fresh_id = (fresh or {}).get("record_doc_id")
         if not fresh_id:
