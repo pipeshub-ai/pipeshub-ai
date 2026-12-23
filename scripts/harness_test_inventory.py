@@ -239,6 +239,19 @@ def inherited_tests(name: str, index: dict, seen: set[str] | None = None) -> lis
 CLASS_INDEX: dict[str, tuple[list[str], list[str]]] = {}
 
 
+def is_test_case(bases: list[str], index: dict, seen: set[str] | None = None) -> bool:
+    """Whether a class with these bases is a unittest case: unittest and pytest collect one whatever its name."""
+    seen = seen or set()
+    for b in bases:
+        if b.endswith("TestCase"):
+            return True
+        if b not in seen and b in index:
+            seen.add(b)
+            if is_test_case(index[b][0], index, seen):
+                return True
+    return False
+
+
 def python_facts(text: str) -> tuple[list[str], list[str]]:
     tree = _parse(text)
     if tree is None:
@@ -252,7 +265,7 @@ def python_facts(text: str) -> tuple[list[str], list[str]]:
             names.append(node.name)
             for d in node.decorator_list:
                 markers += _mark_names(d)
-        if isinstance(node, ast.ClassDef) and node.name.startswith("Test"):
+        if isinstance(node, ast.ClassDef) and (node.name.startswith("Test") or is_test_case(_base_names(node), CLASS_INDEX)):
             for d in node.decorator_list:
                 markers += _mark_names(d)
             own = []
@@ -500,7 +513,13 @@ def build_at(ref: str, root: Path = ROOT) -> dict | None:
     with tempfile.TemporaryDirectory() as tmp:
         tree = Path(tmp).resolve() / "base"
         # A post-checkout hook of the repository would run in this throwaway tree, and its failure would stop the report.
-        git("-c", "core.hooksPath=/dev/null", "worktree", "add", "--quiet", "--detach", str(tree), sha)
+        try:
+            git("-c", "core.hooksPath=/dev/null", "worktree", "add", "--quiet", "--detach", str(tree), sha)
+        # A checkout can fail on what the base holds (a required filter that is not installed, say); git then
+        # registers no worktree.
+        except subprocess.CalledProcessError:
+            print(f"the base at {sha} does not check out, nothing to compare with", file=sys.stderr)
+            return None
         try:
             return build(tree)
         # load_components reads the map as plain JSON: a malformed entry surfaces as any of these.
@@ -573,8 +592,12 @@ def main(argv: list[str] | None = None) -> int:
     ap.add_argument("--component", help="print the test files of one component id")
     ap.add_argument("--counts", action="store_true", help="print files and tests per component, and the totals")
     args = ap.parse_args(argv)
-    if args.check and not args.base:
-        return check()
+    printed = 0 if args.check and not (args.base or args.component or args.counts) else output(args)
+    # The check runs after any output: --counts, --component or --base must not turn it off.
+    return max(printed, check()) if args.check else printed
+
+
+def output(args: argparse.Namespace) -> int:
     inv = build()
     if args.component:
         for c in inv["components"]:
@@ -597,7 +620,7 @@ def main(argv: list[str] | None = None) -> int:
           f"{len(inv['unmappedHarnessTestFiles'])} unmapped harness files\n")
     if args.base:
         report_losses(args.base, inv)
-    return check() if args.check else 0
+    return 0
 
 
 if __name__ == "__main__":

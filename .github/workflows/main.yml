@@ -522,14 +522,6 @@ jobs:
           set -o pipefail
           python3 scripts/harness_test_inventory.py --check --base 'HEAD^1' | tee -a "$GITHUB_STEP_SUMMARY"
 
-      - name: Upload the test inventory
-        if: always()
-        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
-        with:
-          name: test-inventory
-          path: docs/test-plan/generated/inventory.*
-          if-no-files-found: ignore
-
       # Fails only when a connector is registered without an integration test
       # that was not already recorded as a known gap. Existing gaps do not fail
       # the build; the list can shrink freely and only grows on purpose.
@@ -539,3 +531,13 @@ jobs:
       - name: Report coverage
         if: always()
         run: python3 scripts/connector_coverage.py >> "$GITHUB_STEP_SUMMARY"
+
+      # Last, and never a failure: a failed upload would otherwise skip the checks after it or fail the job.
+      - name: Upload the test inventory
+        if: always()
+        continue-on-error: true
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: test-inventory
+          path: docs/test-plan/generated/inventory.*
+          if-no-files-found: ignore

@@ -77,6 +77,23 @@ class FactsTest(unittest.TestCase):
             inv.CLASS_INDEX.clear()
         self.assertEqual(names, ["TestInMemory.test_one", "TestInMemory.test_two"])
 
+    def test_unittest_cases_count_whatever_their_name(self):
+        # unittest and pytest collect every TestCase subclass; the name prefix applies only to plain classes.
+        inv.CLASS_INDEX.clear()
+        inv.CLASS_INDEX.update({"StoreCase": (["TestCase"], ["test_one"]), "Helper": ([], ["test_not_a_test"])})
+        try:
+            _, names = inv.python_facts(
+                "import unittest\n"
+                "class JourneyMatrixTest(unittest.TestCase):\n    def test_rows(self):\n        pass\n"
+                "class AsyncChecks(unittest.IsolatedAsyncioTestCase):\n    async def test_wait(self):\n        pass\n"
+                "class PgStoreChecks(StoreCase):\n    pass\n"
+                "class Helper:\n    def test_not_a_test(self):\n        pass\n"
+                "class UsesHelper(Helper):\n    pass\n"
+            )
+        finally:
+            inv.CLASS_INDEX.clear()
+        self.assertEqual(names, ["JourneyMatrixTest.test_rows", "AsyncChecks.test_wait", "PgStoreChecks.test_one"])
+
     def test_typescript_it_and_test_calls(self):
         names = inv.ts_facts("describe('x', () => {\n  it('does a', () => {});\n  it.skip(\"does b\", () => {});\n  test(`c`, () => {});\n});\n")
         self.assertEqual(names, ["does a", "does b", "c"])
@@ -324,6 +341,38 @@ class BaseReportTest(RepoFixture, unittest.TestCase):
         self.assertIn(f"gone (deleted, moved or no longer claimed): `{self.OTHER}`, 1 tests", done.stdout)
         self.assertEqual(len(self.git("worktree", "list").splitlines()), 1)
 
+    def test_a_failed_base_checkout_is_nothing_to_compare_with_and_the_check_still_runs(self) -> None:
+        # A required smudge filter that fails (git-lfs missing, say) stops the checkout of the base.
+        self.write(".gitattributes", "*.py filter=broken\n")
+        self.git("config", "filter.broken.clean", "cat")
+        self.git("config", "filter.broken.smudge", "false")
+        self.git("config", "filter.broken.required", "true")
+        self.commit()
+        new = "backend/python/tests/unit/harness/test_new.py"
+        self.write(new, "def test_f():\n    pass\n")
+
+        done = self.inventory("--check", "--base", "HEAD")
+
+        self.assertEqual(done.returncode, 1, done.stderr)
+        self.assertIn("nothing to compare with", done.stderr)
+        self.assertIn(f"unclaimed harness file: {new}", done.stderr)
+        self.assertNotIn("Traceback", done.stderr)
+        self.assertEqual(len(self.git("worktree", "list").splitlines()), 1)
+
+    def test_the_check_runs_whatever_is_printed(self) -> None:
+        new = "backend/python/tests/unit/harness/test_new.py"
+        self.write(new, "def test_f():\n    pass\n")
+
+        for args, shown in ((("--counts",), "| RTE Routes |"), (("--component", "RTE"), self.CLAIMED),
+                            (("--base", "HEAD", "--counts"), "| RTE Routes |"),
+                            (("--base", "HEAD", "--component", "RTE"), self.CLAIMED)):
+            with self.subTest(args=args):
+                done = self.inventory("--check", *args)
+
+                self.assertEqual(done.returncode, 1, done.stderr)
+                self.assertIn(f"unclaimed harness file: {new}", done.stderr)
+                self.assertIn(shown, done.stdout)
+
     def test_added_tests_are_no_loss(self) -> None:
         self.write(self.OTHER, "def test_c():\n    pass\ndef test_e():\n    pass\n")
         self.commit()
@@ -389,6 +438,27 @@ class BaseReportTest(RepoFixture, unittest.TestCase):
 
     def test_an_unknown_base_fails(self) -> None:
         self.assertNotEqual(self.inventory("--check", "--base", "no-such-ref").returncode, 0)
+
+
+class WorkflowTest(unittest.TestCase):
+    """The workflows that publish the inventory."""
+
+    def test_publishing_the_inventory_never_decides_a_job(self) -> None:
+        import yaml
+
+        uploads = 0
+        for name in ("main.yml", "unit-test.yml"):
+            jobs = yaml.safe_load((inv.ROOT / ".github/workflows" / name).read_text())["jobs"]
+            for job_id, job in jobs.items():
+                steps = job.get("steps", [])
+                for i, step in enumerate(steps):
+                    if (step.get("with") or {}).get("name") != "test-inventory":
+                        continue
+                    uploads += 1
+                    with self.subTest(workflow=name, job=job_id):
+                        self.assertIs(step.get("continue-on-error"), True)
+                        self.assertEqual(i, len(steps) - 1, "a failed upload would skip the steps after it")
+        self.assertEqual(uploads, 2)
 
 
 if __name__ == "__main__":

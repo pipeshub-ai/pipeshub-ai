@@ -86,7 +86,7 @@ Does the code do what the PR claims? Trace the happy path and the failure paths.
 
 Name at most one or two test cases most likely to catch regressions, usually the happy path plus the failure mode the PR fixes.
 
-A PR that deletes a test file or test functions must name the test that replaces each, or say why it is dropped (docs/test-plan/06-ci-and-execution.md §3 rule 5); flag one that does not. CI's `--base` test-inventory report lists the losses in the job summary, which this review does not see, so read them from the diff.
+A PR that deletes a test file or test functions must name the test that replaces each (docs/test-plan/06-ci-and-execution.md §3 rule 5); flag one that does not. CI's `--base` test-inventory report lists the losses in the job summary, which this review does not see, so read them from the diff.
 
 ## Output
 
