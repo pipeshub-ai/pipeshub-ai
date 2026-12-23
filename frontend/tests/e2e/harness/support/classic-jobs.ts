@@ -640,9 +640,9 @@ export async function useLook(page: Page, look: Look): Promise<void> {
 }
 
 /**
- * Runs `check` on the chat at `url` in a look. A phone look gets a touch screen, which some controls need to be 44 px
+ * Runs `check` on the page at `url` in a look. A phone look gets a touch screen, which some controls need to be 44 px
  * and only a new context can have. Each page load replaces the session cookie, so only one of the two pages is open at
- * a time and the phone's cookie is handed back. `preparePhone` runs on the phone's page before it loads the chat, for
+ * a time and the phone's cookie is handed back. `preparePhone` runs on the phone's page before it loads `url`, for
  * the routes the spec serves.
  */
 export async function inLook(
