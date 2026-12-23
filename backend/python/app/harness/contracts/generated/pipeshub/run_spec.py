@@ -320,6 +320,12 @@ class Memory(BaseModel):
             max_length=3,
         ),
     ]
+    unavailable: Annotated[
+        Literal[True] | None,
+        Field(
+            description="The org's memory policy or the person's memory switch could not be read at admission: memory is unavailable for this run, never off. Nothing is recalled or written (recalled and writeScopes are empty); the worker tells the model memory could not be checked and its memory tools answer incomplete (check_unavailable). Requires the worker feature memory_unavailable."
+        ),
+    ] = None
 
 
 class Release(BaseModel):
@@ -423,10 +429,10 @@ class Deliverable1(BaseModel):
 
 
 class WorkerFeature(
-    RootModel[Literal['agent_code', 'answers_only_history', 'approval_edits', 'assistant_agent', 'caller', 'chat', 'child_asks', 'child_models', 'child_runs', 'code_task_tool', 'command_input', 'compact_request', 'deep_mode', 'deliverable_pin', 'descriptor_pins', 'engine_inputs', 'environment_pin', 'executor_engine', 'governed_memory', 'inherited_grants', 'inherited_labels', 'keyword_search_budget', 'knowledge_selection', 'mcp_carried_pins', 'mcp_first_use', 'model_fallback', 'output_locale', 'pinned_history', 'region_aware', 'release_pin', 'resolved_config', 'resolved_notes', 'run_gates', 'run_surface', 'sandbox_command', 'session_roles', 'steering', 'steering_by', 'steering_references', 'trace_content', 'trigger_context', 'turn_dates', 'turn_filters', 'turn_labels', 'vendor_signin', 'workspace_forks']]
+    RootModel[Literal['agent_code', 'answers_only_history', 'approval_edits', 'assistant_agent', 'caller', 'chat', 'child_asks', 'child_models', 'child_runs', 'code_task_tool', 'command_input', 'compact_request', 'deep_mode', 'deliverable_pin', 'descriptor_pins', 'engine_inputs', 'environment_pin', 'executor_engine', 'governed_memory', 'inherited_grants', 'inherited_labels', 'keyword_search_budget', 'knowledge_selection', 'mcp_carried_pins', 'mcp_first_use', 'memory_unavailable', 'model_fallback', 'output_locale', 'pinned_history', 'region_aware', 'release_pin', 'resolved_config', 'resolved_notes', 'run_gates', 'run_surface', 'sandbox_command', 'session_roles', 'steering', 'steering_by', 'steering_references', 'trace_content', 'trigger_context', 'turn_dates', 'turn_filters', 'turn_labels', 'vendor_signin', 'workspace_forks']]
 ):
     root: Annotated[
-        Literal['agent_code', 'answers_only_history', 'approval_edits', 'assistant_agent', 'caller', 'chat', 'child_asks', 'child_models', 'child_runs', 'code_task_tool', 'command_input', 'compact_request', 'deep_mode', 'deliverable_pin', 'descriptor_pins', 'engine_inputs', 'environment_pin', 'executor_engine', 'governed_memory', 'inherited_grants', 'inherited_labels', 'keyword_search_budget', 'knowledge_selection', 'mcp_carried_pins', 'mcp_first_use', 'model_fallback', 'output_locale', 'pinned_history', 'region_aware', 'release_pin', 'resolved_config', 'resolved_notes', 'run_gates', 'run_surface', 'sandbox_command', 'session_roles', 'steering', 'steering_by', 'steering_references', 'trace_content', 'trigger_context', 'turn_dates', 'turn_filters', 'turn_labels', 'vendor_signin', 'workspace_forks'],
+        Literal['agent_code', 'answers_only_history', 'approval_edits', 'assistant_agent', 'caller', 'chat', 'child_asks', 'child_models', 'child_runs', 'code_task_tool', 'command_input', 'compact_request', 'deep_mode', 'deliverable_pin', 'descriptor_pins', 'engine_inputs', 'environment_pin', 'executor_engine', 'governed_memory', 'inherited_grants', 'inherited_labels', 'keyword_search_budget', 'knowledge_selection', 'mcp_carried_pins', 'mcp_first_use', 'memory_unavailable', 'model_fallback', 'output_locale', 'pinned_history', 'region_aware', 'release_pin', 'resolved_config', 'resolved_notes', 'run_gates', 'run_surface', 'sandbox_command', 'session_roles', 'steering', 'steering_by', 'steering_references', 'trace_content', 'trigger_context', 'turn_dates', 'turn_filters', 'turn_labels', 'vendor_signin', 'workspace_forks'],
         Field(
             description="Every worker feature Node knows (worker-capabilities features): the harness core's run shapes (approval_edits, child_runs, steering, steering_by, steering_references) and PipesHub's. A feature is added here once workers advertise it."
         ),
@@ -716,7 +722,7 @@ class PipeshubRunSpecExtension(BaseModel):
     memory: Annotated[
         Memory | None,
         Field(
-            description="Governed memory (P7.3), pinned by Node at admission when the org's memory policy recalls or grants anything; absent otherwise (today's behaviour). Requires the worker feature governed_memory."
+            description="Governed memory (P7.3), pinned by Node at admission when the org's memory policy recalls or grants anything, or when it could not be read (`unavailable`); absent otherwise (today's behaviour). Requires the worker feature governed_memory."
         ),
     ] = None
     resolved: Annotated[

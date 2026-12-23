@@ -1383,11 +1383,13 @@ export function nodeJournalAppend(
 /**
  * What Node tells the person beside a run's steps (CTL-5b, `x.pipeshub.run.notice`): `mcp_unavailable` with
  * run.admitted, one per server left out (MCPNOTE-1); `signin_unavailable` on a parent whose code_task child runs on
- * the org's model access because no live worker carries the person's own sign-in (SIGNGAP).
+ * the org's model access because no live worker carries the person's own sign-in (SIGNGAP); `memory_unavailable`
+ * with run.admitted when the memory policy or the person's switch could not be read (the run goes without memory).
  */
 export type RunNotice =
   | 'signin_unavailable'
   | 'resumed'
+  | 'memory_unavailable'
   | McpUnavailableNotice
   | McpToolHeldNotice
   | CodeToolsNotice

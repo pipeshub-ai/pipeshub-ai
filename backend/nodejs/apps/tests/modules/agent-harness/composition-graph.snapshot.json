@@ -299,6 +299,7 @@
       "string",
       "string",
       "string",
+      "string",
       "string"
      ],
      "history": {
@@ -430,6 +431,7 @@
        "string",
        "string",
        "string",
+       "string",
        "string"
       ],
       "history": "RunHistoryContent",
@@ -504,6 +506,7 @@
        "function"
       ],
       "guardedFeatures": [
+       "string",
        "string",
        "string",
        "string",
@@ -713,6 +716,7 @@
        "string",
        "string",
        "string",
+       "string",
        "string"
       ],
       "history": "RunHistoryContent",
@@ -806,6 +810,7 @@
        "function"
       ],
       "guardedFeatures": [
+       "string",
        "string",
        "string",
        "string",
@@ -949,6 +954,7 @@
      "function"
     ],
     "guardedFeatures": [
+     "string",
      "string",
      "string",
      "string",
@@ -1284,6 +1290,7 @@
       "string",
       "string",
       "string",
+      "string",
       "string"
      ],
      "history": {
@@ -1561,6 +1568,7 @@
      "function"
     ],
     "guardedFeatures": [
+     "string",
      "string",
      "string",
      "string",
@@ -1949,6 +1957,7 @@
        "string",
        "string",
        "string",
+       "string",
        "string"
       ],
       "history": "RunHistoryContent",
@@ -2217,6 +2226,7 @@
       "string",
       "string",
       "string",
+      "string",
       "string"
      ],
      "history": {
@@ -2381,6 +2391,7 @@
        "string",
        "string",
        "string",
+       "string",
        "string"
       ],
       "history": "RunHistoryContent",
@@ -2462,6 +2473,7 @@
       "function"
      ],
      "guardedFeatures": [
+      "string",
       "string",
       "string",
       "string",
@@ -3081,6 +3093,7 @@
     "string",
     "string",
     "string",
+    "string",
     "string"
    ],
    "history": {
@@ -3524,6 +3537,7 @@
       "string",
       "string",
       "string",
+      "string",
       "string"
      ],
      "history": {
@@ -3707,6 +3721,7 @@
        "function"
       ],
       "guardedFeatures": [
+       "string",
        "string",
        "string",
        "string",
@@ -4076,6 +4091,7 @@
       "string",
       "string",
       "string",
+      "string",
       "string"
      ],
      "history": {
@@ -4360,6 +4376,7 @@
        "string",
        "string",
        "string",
+       "string",
        "string"
       ],
       "history": "RunHistoryContent",
@@ -4453,6 +4470,7 @@
        "function"
       ],
       "guardedFeatures": [
+       "string",
        "string",
        "string",
        "string",
@@ -5246,6 +5264,7 @@
      "string",
      "string",
      "string",
+     "string",
      "string"
     ],
     "history": {
@@ -5545,6 +5564,7 @@
       "string",
       "string",
       "string",
+      "string",
       "string"
      ],
      "history": {
@@ -5709,6 +5729,7 @@
        "string",
        "string",
        "string",
+       "string",
        "string"
       ],
       "history": "RunHistoryContent",
@@ -5804,6 +5825,7 @@
        "function"
       ],
       "guardedFeatures": [
+       "string",
        "string",
        "string",
        "string",
@@ -6128,6 +6150,7 @@
       "string",
       "string",
       "string",
+      "string",
       "string"
      ],
      "history": {
@@ -6299,6 +6322,7 @@
        "string",
        "string",
        "string",
+       "string",
        "string"
       ],
       "history": "RunHistoryContent",
@@ -6432,6 +6456,7 @@
       "function"
      ],
      "guardedFeatures": [
+      "string",
       "string",
       "string",
       "string",
@@ -6670,6 +6695,7 @@
      "function"
     ],
     "guardedFeatures": [
+     "string",
      "string",
      "string",
      "string",
@@ -6932,6 +6958,7 @@
       "string",
       "string",
       "string",
+      "string",
       "string"
      ],
      "history": {
@@ -7057,6 +7084,7 @@
        "function"
       ],
       "guardedFeatures": [
+       "string",
        "string",
        "string",
        "string",
@@ -7199,6 +7227,7 @@
       "function"
      ],
      "guardedFeatures": [
+      "string",
       "string",
       "string",
       "string",
@@ -7640,6 +7669,7 @@
      "string",
      "string",
      "string",
+     "string",
      "string"
     ],
     "history": {
@@ -7900,6 +7930,7 @@
        "string",
        "string",
        "string",
+       "string",
        "string"
       ],
       "history": "RunHistoryContent",
@@ -8046,6 +8077,7 @@
       "function"
      ],
      "guardedFeatures": [
+      "string",
       "string",
       "string",
       "string",
@@ -8400,6 +8432,7 @@
      "function"
     ],
     "guardedFeatures": [
+     "string",
      "string",
      "string",
      "string",
@@ -8955,6 +8988,7 @@
       "string",
       "string",
       "string",
+      "string",
       "string"
      ],
      "history": {
@@ -9084,6 +9118,7 @@
        "string",
        "string",
        "string",
+       "string",
        "string"
       ],
       "history": "RunHistoryContent",
@@ -9159,6 +9194,7 @@
        "function"
       ],
       "guardedFeatures": [
+       "string",
        "string",
        "string",
        "string",
@@ -9349,6 +9385,7 @@
        "string",
        "string",
        "string",
+       "string",
        "string"
       ],
       "history": "RunHistoryContent",
@@ -9443,6 +9480,7 @@
        "function"
       ],
       "guardedFeatures": [
+       "string",
        "string",
        "string",
        "string",
@@ -9618,6 +9656,7 @@
      "function"
     ],
     "guardedFeatures": [
+     "string",
      "string",
      "string",
      "string",
@@ -9938,6 +9977,7 @@
       "function"
      ],
      "guardedFeatures": [
+      "string",
       "string",
       "string",
       "string",
@@ -10281,6 +10321,7 @@
      "function"
     ],
     "guardedFeatures": [
+     "string",
      "string",
      "string",
      "string",
@@ -10782,6 +10823,7 @@
       "string",
       "string",
       "string",
+      "string",
       "string"
      ],
      "history": {
@@ -11092,6 +11134,7 @@
        "string",
        "string",
        "string",
+       "string",
        "string"
       ],
       "history": "RunHistoryContent",
@@ -11340,6 +11383,7 @@
       "function"
      ],
      "guardedFeatures": [
+      "string",
       "string",
       "string",
       "string",
@@ -11972,6 +12016,7 @@
        "string",
        "string",
        "string",
+       "string",
        "string"
       ],
       "history": "RunHistoryContent",
@@ -12071,6 +12116,7 @@
       "function"
      ],
      "guardedFeatures": [
+      "string",
       "string",
       "string",
       "string",
@@ -12690,6 +12736,7 @@
     "string",
     "string",
     "string",
+    "string",
     "string"
    ],
    "history": {
@@ -13247,6 +13294,7 @@
      "string",
      "string",
      "string",
+     "string",
      "string"
     ],
     "history": {
@@ -13514,8 +13562,10 @@
        "journal": "ExecutionService",
        "logger": "fake:logger",
        "now": "function",
+       "random": "function",
        "runs": "MongoExecutionStore",
        "settings": "Object",
+       "settleBackoff": "Map",
        "store": "fake:memory.store"
       },
       "name": "string"
@@ -13598,6 +13648,7 @@
       "function"
      ],
      "guardedFeatures": [
+      "string",
       "string",
       "string",
       "string",
@@ -13785,6 +13836,7 @@
        "function"
       ],
       "guardedFeatures": [
+       "string",
        "string",
        "string",
        "string",
@@ -14082,6 +14134,7 @@
      "string",
      "string",
      "string",
+     "string",
      "string"
     ],
     "history": {
@@ -14256,6 +14309,7 @@
    },
    "logger": "fake:logger",
    "now": "function",
+   "random": "function",
    "runs": {
     "class": "MongoExecutionStore",
     "approverNotices": "null",
@@ -14288,6 +14342,9 @@
    "settings": {
     "class": "Object",
     "read": "function"
+   },
+   "settleBackoff": {
+    "class": "Map"
    },
    "store": "fake:memory.store"
   },
@@ -14505,6 +14562,7 @@
       "function"
      ],
      "guardedFeatures": [
+      "string",
       "string",
       "string",
       "string",
@@ -14786,6 +14844,7 @@
        "string",
        "string",
        "string",
+       "string",
        "string"
       ],
       "history": "RunHistoryContent",
@@ -14880,6 +14939,7 @@
        "function"
       ],
       "guardedFeatures": [
+       "string",
        "string",
        "string",
        "string",
@@ -15146,6 +15206,7 @@
        "string",
        "string",
        "string",
+       "string",
        "string"
       ],
       "history": "RunHistoryContent",
@@ -15244,6 +15305,7 @@
       "function"
      ],
      "guardedFeatures": [
+      "string",
       "string",
       "string",
       "string",
@@ -15438,6 +15500,7 @@
        "function"
       ],
       "guardedFeatures": [
+       "string",
        "string",
        "string",
        "string",
@@ -16728,6 +16791,7 @@
      "string",
      "string",
      "string",
+     "string",
      "string"
     ],
     "history": {
@@ -17015,6 +17079,7 @@
       "string",
       "string",
       "string",
+      "string",
       "string"
      ],
      "history": {
@@ -17177,6 +17242,7 @@
        "string",
        "string",
        "string",
+       "string",
        "string"
       ],
       "history": "RunHistoryContent",
@@ -17273,6 +17339,7 @@
        "function"
       ],
       "guardedFeatures": [
+       "string",
        "string",
        "string",
        "string",
@@ -17757,6 +17824,7 @@
       "string",
       "string",
       "string",
+      "string",
       "string"
      ],
      "history": {
@@ -17926,6 +17994,7 @@
        "string",
        "string",
        "string",
+       "string",
        "string"
       ],
       "history": "RunHistoryContent",
@@ -18065,6 +18134,7 @@
       "function"
      ],
      "guardedFeatures": [
+      "string",
       "string",
       "string",
       "string",
@@ -18560,6 +18630,7 @@
      "string",
      "string",
      "string",
+     "string",
      "string"
     ],
     "history": {
@@ -18807,6 +18878,7 @@
       "string",
       "string",
       "string",
+      "string",
       "string"
      ],
      "history": {
@@ -18930,6 +19002,7 @@
        "function"
       ],
       "guardedFeatures": [
+       "string",
        "string",
        "string",
        "string",
@@ -19073,6 +19146,7 @@
       "function"
      ],
      "guardedFeatures": [
+      "string",
       "string",
       "string",
       "string",
@@ -19481,6 +19555,7 @@
        "string",
        "string",
        "string",
+       "string",
        "string"
       ],
       "history": "RunHistoryContent",
@@ -19750,6 +19825,7 @@
      "function"
     ],
     "guardedFeatures": [
+     "string",
      "string",
      "string",
      "string",
@@ -20163,6 +20239,7 @@
        "string",
        "string",
        "string",
+       "string",
        "string"
       ],
       "history": "RunHistoryContent",
@@ -20315,6 +20392,7 @@
       "function"
      ],
      "guardedFeatures": [
+      "string",
       "string",
       "string",
       "string",
@@ -20656,6 +20734,7 @@
      "function"
     ],
     "guardedFeatures": [
+     "string",
      "string",
      "string",
      "string",
