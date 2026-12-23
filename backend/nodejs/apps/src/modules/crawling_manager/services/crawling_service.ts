@@ -918,7 +918,7 @@ export class CrawlingSchedulerService {
     ]);
 
     // Filter before the newest 10 are taken, so other connectors' jobs do not push these out
-    const orgJobs = jobs.filter((job) =>
+    const orgJobs = (jobs as Job<CrawlingJobData>[]).filter((job) =>
       isJobOf(job.data, orgId, connectorIds),
     );
 
