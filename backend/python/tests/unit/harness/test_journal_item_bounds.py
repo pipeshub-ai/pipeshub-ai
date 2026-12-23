@@ -2,6 +2,8 @@
 
 from __future__ import annotations
 
+import copy
+import random
 import re
 from pathlib import Path
 from types import SimpleNamespace
@@ -10,13 +12,17 @@ from typing import Any
 import pytest
 
 from app.harness.citations import (
+    DELTA_MAX_BYTES,
     DELTA_MAX_ITEMS,
     EVENT,
     TRIMMED_KEY,
     CitationJournal,
     bound_delta,
 )
+from app.harness.knowledge.provenance import untrusted_in
+from app.harness.labels import citation_sources
 from app.modules.parsers.code_parser.code_file_parser import CodeFileParser
+from harness_core.contracts import canonical_json
 from harness_core.journal.bounds import (
     COMMIT_MAX_ITEMS,
     CONTAINER_MAX_ITEMS,
@@ -122,6 +128,130 @@ def test_many_small_entries_are_held_too(field: str) -> None:
     assert json_items(data)[0] <= DELTA_MAX_ITEMS
     assert _accepted([NewEvent(EVENT, data)])
     assert data[field]["0" if field == "records" else 0]["url"] == "https://x/0", "the oldest are kept"
+    # Entries that name no record cannot be accounted for by an id; a page or a citation number was never a record.
+    assert (MARK in data.get("toolRecords", [])) is (field in ("finalResults", "records"))
+
+
+MARK = {TRIMMED_KEY: True}
+
+
+def _hit(record_id: str, index: int, **more: Any) -> dict[str, Any]:  # noqa: ANN401
+    return {
+        "virtual_record_id": f"v-{record_id}", "block_index": index, "content": "x", "score": 1,
+        "metadata": {"recordId": record_id, "recordName": "n", "connector": "DRIVE", "orgId": "o", "mimeType": "m", **more},
+    }
+
+
+def test_a_record_whose_only_hit_was_dropped_is_still_named() -> None:
+    delta = _journal(final_results=[*(_hit("rec-long", i) for i in range(6000)), _hit("rec-last", 0)]).delta("c")
+    assert delta is not None and _accepted([NewEvent(EVENT, delta)])
+    assert len(delta["finalResults"]) < 6000  # type: ignore[arg-type]
+    label = citation_sources(delta)
+    assert {s.record_id for s in label.sources} == {"rec-long", "rec-last"}
+    assert label.complete, "every record is named, so nothing is missing"
+
+
+def test_tool_records_past_the_longest_list_are_named_or_the_sources_are_incomplete() -> None:
+    whole = [{"id": f"rec-{i}", "connector_name": "DRIVE"} for i in range(NODE_ARRAY + 501)]
+    delta = _journal(tool_records=whole).delta("c")
+    assert delta is not None and _accepted([NewEvent(EVENT, delta)])
+    assert _names(delta) == {r["id"] for r in whole} and MARK not in delta["toolRecords"]  # type: ignore[operator]
+    # The same with no room left in the list of ids.
+    known = {f"known-{i}" for i in range(NODE_ARRAY)}
+    full = _journal(tool_records=whole, known_record_ids=known).delta("c")
+    assert full is not None and _accepted([NewEvent(EVENT, full)])
+    assert MARK in full["toolRecords"] and not citation_sources(full).complete  # type: ignore[operator]
+
+
+@pytest.mark.parametrize("more", [{"publicationId": "pub-1"}, {"connector": "ATTACHMENTS"}, {"recordId": None}])
+def test_an_entry_a_bare_id_cannot_stand_in_for_leaves_the_sources_incomplete(more: dict[str, Any]) -> None:
+    data: dict[str, Any] = {"finalResults": [_hit(f"rec-{i}", i, **more) for i in range(NODE_ARRAY + 1)]}
+    bound_delta(data, log=LOG)
+    assert _accepted([NewEvent(EVENT, data)])
+    assert MARK in data["toolRecords"]
+    assert not citation_sources(data).complete
+
+
+@pytest.mark.parametrize("field", ["knownRecordIds", "knownRecordNames", "shortIds", "fetchSelectedRecords"])
+def test_a_list_of_ids_longer_than_node_reads_is_cut_and_says_so(field: str) -> None:
+    def entry(i: int) -> Any:  # noqa: ANN401
+        named = {"knownRecordNames": {"id": f"r{i}", "name": "n"}, "shortIds": {"full": f"r{i}", "short": f"R{i}"}}
+        return named.get(field, f"r{i}")
+
+    exact: dict[str, Any] = {field: [entry(i) for i in range(NODE_ARRAY)]}
+    bound_delta(exact, log=LOG)
+    assert len(exact[field]) == NODE_ARRAY and "toolRecords" not in exact
+    data: dict[str, Any] = {field: [entry(i) for i in range(NODE_ARRAY + 1)]}
+    bound_delta(data, log=LOG)
+    assert _accepted([NewEvent(EVENT, data)])
+    assert data[field][-1] == entry(NODE_ARRAY), "the newest are kept"
+    assert data["toolRecords"] == [MARK] and not citation_sources(data).complete
+
+
+def _names(data: dict[str, Any]) -> set[str]:
+    """Every record id ``data`` names, wherever it names it."""
+    out = {*data.get("knownRecordIds", []), *data.get("fetchSelectedRecords", [])}
+    out |= {n["id"] for n in data.get("knownRecordNames", [])} | {s["full"] for s in data.get("shortIds", [])}
+    entries = [*data.get("records", {}).values(), *data.get("toolRecords", []), *data.get("finalResults", [])]
+    for entry in entries:
+        named = entry.get("metadata", entry) if isinstance(entry, dict) else {}
+        out.add(named.get("recordId") or named.get("id") or "")
+    return out - {""}
+
+
+def _random_delta(rng: random.Random) -> dict[str, Any]:
+    # Half of them hold only what a bare id can stand in for, and short lists of ids: nothing of those may be missing.
+    plain = rng.random() < 0.5
+    connectors = ["DRIVE", "SLACK", "CONFLUENCE", *([] if plain else ["ATTACHMENTS", "IMAGE_GENERATION"])]
+    kinds = rng.sample(connectors, rng.randint(1, len(connectors)))
+    text = "x" * rng.choice([1, 1, 200, 2000])
+
+    def count(*, ids: bool = False) -> int:
+        return rng.choice([0, 3, 700] if plain and ids else [0, 0, 3, 700, 4500, 9999, 10_000, 10_001, 14_000])
+
+    def hit(i: int) -> dict[str, Any]:
+        more: dict[str, Any] = {"connector": rng.choice(kinds)}
+        if not plain and rng.random() < 0.01:
+            more["publicationId"] = f"p{i}"
+        if not plain and rng.random() < 0.0002:
+            more["recordId"] = None
+        return {**_hit(f"h{rng.randrange(4_000 if plain else 20_000)}", i, **more), "content": text}
+
+    def record(i: int) -> Any:  # noqa: ANN401
+        size = rng.choice([0, 0, 0, 1, 10, 10_001 if rng.random() < 0.01 else 2])
+        return {
+            "id": f"r{i}", "connector_name": rng.choice(kinds), "path": ["p"] * rng.choice([0, 0, 40]),
+            "block_containers": {"blocks": [{"data": text}] * size},
+        }
+
+    data: dict[str, Any] = {
+        "records": {f"vr{i}": record(i) for i in range(count())},
+        "toolRecords": [record(20_000 + i) for i in range(count())],
+        "finalResults": [hit(i) for i in range(count())],
+        "webRecords": [{"url": f"https://x/{i}", "content": text} for i in range(count())],
+        "refs": [{"url": f"https://x/{i}", "ref": f"ref{i}"} for i in range(count())],
+        "knownRecordIds": [f"k{i}" for i in range(count(ids=True))],
+        "knownRecordNames": [{"id": f"k{i}", "name": "n" * 30} for i in range(count(ids=True))],
+        "shortIds": [{"full": f"s{i}", "short": f"R{i}"} for i in range(count(ids=True))],
+        "fetchSelectedRecords": [f"f{i}" for i in range(count(ids=True))],
+    }
+    return {field: value for field, value in data.items() if value}
+
+
+@pytest.mark.parametrize("seed", range(16))
+def test_any_delta_is_held_and_names_every_record_or_says_it_does_not(seed: int) -> None:
+    whole = _random_delta(random.Random(seed))
+    held = copy.deepcopy(whole)
+    bound_delta(held, log=LOG)
+    assert _accepted([NewEvent(EVENT, held)])
+    assert json_items(held)[0] <= DELTA_MAX_ITEMS and len(canonical_json(held)) <= DELTA_MAX_BYTES
+    before, after = citation_sources(whole), citation_sources(held)
+    if MARK in held.get("toolRecords", []):
+        assert not after.complete
+    else:
+        assert _names(whole) <= _names(held)
+        assert after == before, "the reader's check is asked the same records"
+    assert set(untrusted_in(whole)) == set(untrusted_in(held)), "who wrote it is never lost"
 
 
 def test_a_full_commit_of_small_events_is_within_the_items_too() -> None:

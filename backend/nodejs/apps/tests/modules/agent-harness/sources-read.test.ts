@@ -53,6 +53,11 @@ describe('sourcesRead: what a durable run read', () => {
       expect(read?.complete).to.equal(false);
     });
 
+    it('the entry a worker leaves for what it could not name makes the list incomplete, whatever else is named', () => {
+      const events = [recorded('r', { knownRecordIds: ['rec-a'], toolRecords: [{ trimmed: true }] }), recorded('r', { knownRecordIds: ['rec-b'] })];
+      expect(sourcesReadOfRun(events, 'r')).to.deep.equal({ recordIds: ['rec-a', 'rec-b'], complete: false });
+    });
+
     it('reads a stored one back; a malformed one is never read as complete', () => {
       expect(parseSourcesRead({ recordIds: ['a'], complete: true })).to.deep.equal({ recordIds: ['a'], complete: true });
       expect(parseSourcesRead({ recordIds: ['a', 3], complete: true })).to.deep.equal({ recordIds: ['a'], complete: false });
