@@ -18282,6 +18282,7 @@
     "runs": {
      "class": "MongoSessionRunLookup"
     },
+    "sources": "fake:forks.sources",
     "store": "fake:forks.store",
     "transaction": "function",
     "workspaces": {

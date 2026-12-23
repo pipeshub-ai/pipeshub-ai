@@ -35,7 +35,14 @@ import {
   pointMessageAtCopies,
 } from './fork-artifacts';
 import { detachCopiedRuns } from './copied-runs';
-import { messageActor, withoutOthersSteps } from './viewer-redaction';
+import {
+  messageActor,
+  othersFiltersFor,
+  sourceIdsOf,
+  withoutOthersSteps,
+} from './viewer-redaction';
+import type { SourcesForCopier } from '../../agent-harness/ports/session-forks';
+import { conversationExtensions } from '../services/conversation/conversation-extensions';
 import { appliedFiltersFor } from '../../../libs/utils/applied-filters';
 import {
   harnessVersionOf,
@@ -46,8 +53,10 @@ import type { CallerIdentity } from '../../../libs/types/caller-identity';
 
 import {
   answersACard,
+  DEFAULT_CHECK_TIMEOUT_MS,
   idOf as idOfValue,
   rowAuthorOf,
+  visibilityDeps,
   visibleRows,
   withheldCardAnswer,
   withoutQuote,
@@ -226,6 +235,66 @@ export function withPeopleOfSenderOnly(
     ? message
     : { ...message, appliedFilters: kept };
 }
+
+/**
+ * Other people's rows as `copier` may keep them in a chat of their own: the sources each was asked with as the page
+ * shows them to the copier (`viewSources`, `othersFiltersFor`). Once copied the rows are the copier's, and no later read
+ * would cut them. A check that can't be made opens no source.
+ */
+async function withSourcesFor<R extends object>(
+  copier: { userId: string; orgId: string },
+  rows: R[],
+): Promise<R[]> {
+  if (rows.length === 0) return rows;
+  const viewed = await conversationExtensions().views.viewSources(
+    rows,
+    copier,
+    () => '',
+    rows,
+  );
+  const filtersOf = (row: R): object | undefined =>
+    (row as { appliedFilters?: object | null }).appliedFilters ?? undefined;
+  const ids = [
+    ...new Set(viewed.flatMap((row) => sourceIdsOf(filtersOf(row)))),
+  ];
+  const { readable } =
+    ids.length === 0
+      ? { readable: new Set<string>() }
+      : await visibilityDeps().readable(copier, ids, DEFAULT_CHECK_TIMEOUT_MS);
+  return viewed.map((row) => {
+    const filters = filtersOf(row);
+    return filters === undefined
+      ? row
+      : {
+          ...row,
+          appliedFilters: othersFiltersFor(
+            filters,
+            '',
+            copier.userId,
+            (id) => id !== undefined && readable.has(id),
+          ),
+        };
+  });
+}
+
+/** `withSourcesFor` for the turns of other people that "continue privately" copies. */
+export const sourcesForCopier: SourcesForCopier = async (copier, messages) => {
+  const rows = await withSourcesFor(
+    copier,
+    messages.map(({ messageType, content, fields }) => ({
+      messageType,
+      content,
+      appliedFilters: fields.appliedFilters,
+    })),
+  );
+  return messages.map((message, i) => ({
+    ...message,
+    content: rows[i]?.content ?? '',
+    ...(message.fields.appliedFilters !== undefined && {
+      fields: { ...message.fields, appliedFilters: rows[i]?.appliedFilters },
+    }),
+  }));
+};
 
 /** A stored id as text: a string as is, an ObjectId as its hex. */
 const idText = (id: { toString(): string }): string => id.toString();
@@ -872,7 +941,7 @@ async function forkerMaySee<R extends object>(
     { member: true, fresh: true, chatsRead: [forkId] },
   );
   const ownerId = idOfValue(source.initiator) ?? idOfValue(source.userId) ?? '';
-  return batch.flatMap((row) => {
+  const kept = batch.flatMap((row) => {
     const r = row as unknown as ReaderRow;
     const judged = verdicts.get(String(r._id));
     const mine = rowAuthorOf(r, ownerId) === idOfValue(userId);
@@ -905,6 +974,15 @@ async function forkerMaySee<R extends object>(
       },
     ];
   });
+  const theirs = kept.filter(
+    ({ stored }) => !isForkersOwn(stored, ownerId, userId),
+  );
+  const views = await withSourcesFor(
+    { userId, orgId },
+    theirs.map(({ view }) => view),
+  );
+  const viewOf = new Map(theirs.map((row, i) => [row, views[i]]));
+  return kept.map((row) => ({ ...row, view: viewOf.get(row) ?? row.view }));
 }
 
 /** A row a fork copies: as stored, and as it goes into the fork. */
@@ -992,6 +1070,14 @@ const copyOf = (row: MessageRow, authorId?: string): NewMessage =>
     authorId,
   ) as unknown as NewMessage;
 
+/** Whose a row of the caller's chat is, as its Compare branch copies it. */
+const compareAskerOf = (
+  dto: ReaderRow,
+  ownerId: string | undefined,
+): string | undefined =>
+  // A collaborator's turn the harness stored names them by `senderId` alone: theirs, as the reader check reads it.
+  rowAuthorOf(dto, idOfValue(dto.senderId) ?? ownerId);
+
 /**
  * A row of the caller's chat as its Compare branch copies it. The chat is theirs and shared with nobody now, but
  * others may have written in it while it was: another person's answer to a card goes as they read it, that it was
@@ -1001,8 +1087,7 @@ const compareCopyOf =
   (ownerId: string | undefined, userId: string) =>
   (row: MessageRow): NewMessage => {
     const dto = row.dto as unknown as ReaderRow;
-    // A collaborator's turn the harness stored names them by `senderId` alone: theirs, as the reader check reads it.
-    const asker = rowAuthorOf(dto, idOfValue(dto.senderId) ?? ownerId);
+    const asker = compareAskerOf(dto, ownerId);
     const theirs = asker !== userId;
     // Their run's steps are theirs too: the branch is the caller's own, and its model reads the copy as history.
     const shown = theirs
@@ -1017,19 +1102,26 @@ const compareCopyOf =
           ) as unknown as typeof row.dto,
         }
       : row;
-    // The people another person filtered by are theirs: the copy would read as the caller's own filter.
-    return copyOf(
-      {
-        ...shown,
-        dto: withPeopleOfSenderOnly(
-          shown.dto as unknown as IMessage,
-          asker ?? '',
-          userId,
-        ) as unknown as typeof shown.dto,
-      },
-      theirs ? undefined : userId,
-    );
+    return copyOf(shown, theirs ? undefined : userId);
   };
+
+/** Rows a Compare branch copies, with the sources other people's were asked with as the page shows them to the caller. */
+async function compareRowsFor(
+  rows: MessageRow[],
+  ownerId: string | undefined,
+  caller: { userId: string; orgId: string },
+): Promise<MessageRow[]> {
+  const theirs = rows.filter(
+    ({ dto }) =>
+      compareAskerOf(dto as unknown as ReaderRow, ownerId) !== caller.userId,
+  );
+  const cut = await withSourcesFor(
+    caller,
+    theirs.map(({ dto }) => dto),
+  );
+  const dtoOf = new Map(theirs.map((row, i) => [row, cut[i]]));
+  return rows.map((row) => ({ ...row, dto: dtoOf.get(row) ?? row.dto }));
+}
 
 export interface CompareBranchResult {
   conversation: ChatSessionDto;
@@ -1053,6 +1145,7 @@ export async function createCompareBranch(
   repo: ConversationRepository = getConversationRepository(),
 ): Promise<CompareBranchResult> {
   const unit = tx ?? undefined;
+  const ownerId = idOfValue(source.initiator) ?? idOfValue(source.userId);
   const conversation = await repo.createSession(
     {
       orgId,
@@ -1086,11 +1179,8 @@ export async function createCompareBranch(
       await repo.appendMessages(
         conversation._id,
         orgId,
-        batch.map(
-          compareCopyOf(
-            idOfValue(source.initiator) ?? idOfValue(source.userId),
-            userId,
-          ),
+        (await compareRowsFor(batch, ownerId, { userId, orgId })).map(
+          compareCopyOf(ownerId, userId),
         ),
         unit,
       );

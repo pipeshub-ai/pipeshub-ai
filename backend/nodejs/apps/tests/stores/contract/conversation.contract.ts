@@ -3058,6 +3058,13 @@ export function describeConversationContract(fx: ConversationFixture): void {
         expect(names(rated!)).to.deep.equal({ requestedBy: bob });
       });
 
+      it('a question keeps a source stored without its name and id as that', async () => {
+        const { org, chat, rows } = await world();
+        const kb = [{ name: 'Restricted source', redacted: true }];
+        await repo.appendMessages(chat._id, org, [{ ...turn('eves')[0]!, appliedFilters: { apps: [], kb } } as unknown as NewMessage]);
+        expect((await rows()).at(-1)!.appliedFilters).to.deep.equal({ apps: [], kb });
+      });
+
       it("a turn's history names that owner as the sender too", async () => {
         const { bob, carl, rows } = await world();
         expect((await rows({ withSenders: true })).map((m) => m.senderId ?? null)).to.deep.equal([bob, bob, null, null, carl, carl]);

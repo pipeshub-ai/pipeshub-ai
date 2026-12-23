@@ -866,6 +866,27 @@ const filterLists = (f: object | undefined): Array<[string, RefEntry[]]> =>
       ? [[k, (f as Record<string, RefEntry[]>)[k]] as [string, RefEntry[]]]
       : [],
   );
+/** The ids of the sources a message was asked with, whatever kind each is. */
+export const sourceIdsOf = (filters: object | undefined): string[] =>
+  filterLists(filters).flatMap(([, l]) => l.flatMap(refIds));
+/**
+ * Another person's `appliedFilters` as someone who did not send the message may see them, on the page and in a copy
+ * of their own: without the people, and each source `ok` does not name as readable without its name and id.
+ */
+export const othersFiltersFor = <F extends object>(
+  filters: F,
+  actor: string,
+  viewerId: string,
+  ok: (id?: string) => boolean,
+): F => ({
+  ...appliedFiltersFor(filters, actor, viewerId),
+  ...Object.fromEntries(
+    filterLists(filters).map(([k, l]) => [
+      k,
+      l.map((e) => (refVisible(e, ok) ? e : restrictedRef())),
+    ]),
+  ),
+});
 /** A source a view already replaced because the reader can't open it: it names something unreadable, with no id left. */
 const isMarker = (e: RefEntry | null): boolean => e?.redacted === true;
 
@@ -1273,7 +1294,7 @@ export const redactMessagesFor = async <M extends ViewerMessage>(
         const id = e?.recordId ?? (e ? refMeta(e) : undefined);
         return id === undefined || id === '' ? [] : [id];
       }),
-      ...filterLists(m.appliedFilters).flatMap(([, l]) => l.flatMap(refIds)),
+      ...sourceIdsOf(m.appliedFilters),
     ]) as string[],
     checked.flatMap((m) => [
       ...(m.referenceData ?? []).map((e) => e?.webUrl ?? ''),
@@ -1528,22 +1549,13 @@ export const redactMessagesFor = async <M extends ViewerMessage>(
       view.referenceData = m.referenceData.map((e) =>
         refVisible(e, ok, okUrl) ? e : restrictedRef(),
       );
-    if (m.appliedFilters) {
-      const shown = appliedFiltersFor(
+    if (m.appliedFilters)
+      view.appliedFilters = othersFiltersFor(
         m.appliedFilters,
         ownerOf(m) ?? '',
         viewer.userId,
+        ok,
       );
-      view.appliedFilters = {
-        ...shown,
-        ...Object.fromEntries(
-          filterLists(m.appliedFilters).map(([k, l]) => [
-            k,
-            l.map((e) => (refVisible(e, ok) ? e : restrictedRef())),
-          ]),
-        ),
-      };
-    }
     // The views extension gets the row with its steps cut, and what it gives back is cut again: no extension shows
     // another person's steps.
     const viewed = conversationExtensions().views.viewOthersRow(

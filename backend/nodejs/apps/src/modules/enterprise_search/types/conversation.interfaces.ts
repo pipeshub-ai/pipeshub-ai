@@ -113,6 +113,8 @@ export interface IAppliedFilterNode {
   extension?: string;
   mimeType?: string;
   mentioned?: boolean;
+  /** In a copy of another person's question: a source its copier could not open, with no id. */
+  redacted?: boolean;
   /** Only when read back: the source was deleted since. */
   deleted?: boolean;
 }

@@ -37,6 +37,8 @@ import { SharedArtifactService } from '../../../../src/modules/agent-harness/app
 import { SharedCitationService } from '../../../../src/modules/agent-harness/application/shared-citations';
 import { WorkspaceObjectResealer } from '../../../../src/modules/agent-harness/application/workspace-object-resealer';
 import { WorkspaceService } from '../../../../src/modules/agent-harness/application/workspace-service';
+import { sourcesForCopier } from '../../../../src/modules/enterprise_search/utils/fork-conversation';
+import { configureVisibility, resetVisibility } from '../../../../src/modules/enterprise_search/services/conversation/privacy/visibility';
 import { JournalStore } from '../../../../src/modules/agent-harness/ports/journal-store';
 import { SessionRunLookup } from '../../../../src/modules/agent-harness/ports/session-erasure';
 import {
@@ -165,6 +167,8 @@ export interface StoredMessage {
   /** Copied from the source, naming none of its runs (FORKFIX); a stub is not. */
   copied: boolean;
   citations: Array<{ citationId: string; data: ForkCitationData | null }>;
+  /** The sources and people its question was asked with. */
+  appliedFilters?: Record<string, unknown>;
   /** The fields the stored message holds (so a test can see nothing else was copied). */
   fields: string[];
 }
@@ -242,6 +246,7 @@ export function forkWorld<Tx>(backend: ForkBackend<Tx>): ForkWorld<Tx> {
         journal: backend.journal,
         recorder: backend.recorder,
         citations: new SharedCitationService(records),
+        sources: sourcesForCopier,
         artifacts: new SharedArtifactService(artifactAccess),
         copier: registry,
         workspaces: {
@@ -822,6 +827,64 @@ export function describeSessionForkContract<Tx>(name: string, createBackend: () 
         const outcome = await forkAs(world, s, s.bob);
         const messages = await world.backend.messages(outcome.sessionId);
         expect(messages.map((m) => (m.foreignTurn ? 'stub' : m.content))).to.deep.equal(['stub', 'stub', 'BOB question', 'BOB answer']);
+      });
+
+      describe('the sources a copied turn was asked with', () => {
+        afterEach(() => resetVisibility());
+        const KB = { id: 'kb-1', name: 'Plan HERON', nodeType: 'collection', connector: 'KB' };
+        const PEOPLE = [{ roles: ['author'], ids: ['person-1'], labels: ['Priya Shah'] }];
+        const CLOSED = { redacted: true, name: 'Restricted source' };
+
+        /** One turn that names nobody, whose answer rests on a record `forker` opens; asked with the collection `KB`. */
+        const forked = async (opens: string[] | null, handedOver: boolean, own = false) => {
+          const [orgId, first, forker] = [id(), id(), id()];
+          const sessionId = await world.backend.seed({
+            orgId,
+            ownerId: handedOver || own ? forker : first,
+            shares: handedOver || own ? [] : [[forker, 'write']],
+            title: 'Sources',
+            ...(handedOver ? { handedOver: [{ from: first, seq: 2 }] } : {}),
+            messages: [
+              { messageType: 'user_query', senderId: null, content: 'asked', extra: { appliedFilters: { apps: [], kb: [KB], people: PEOPLE } } },
+              { messageType: 'bot_response', senderId: null, content: 'answered', label: labelOf('rec-A') },
+            ],
+          });
+          world.records.grant(bearer(forker), 'rec-A');
+          configureVisibility({
+            readable: async (_who, ids) => ({
+              readable: new Set(opens ?? []),
+              asked: new Set(opens === null ? [] : ids),
+              deleted: new Set<string>(),
+              failed: opens === null,
+              validUntil: Date.now() + 30_000,
+            }),
+          });
+          const outcome = await forkAs(world, { orgId, sessionId, alice: first, bob: forker, carol: first }, forker);
+          const [question, answer] = await world.backend.messages(outcome.sessionId);
+          expect([question!.content, answer!.content]).to.deep.equal(['asked', 'answered']);
+          return question!.appliedFilters!;
+        };
+
+        for (const [who, handedOver] of [["the owner's, copied by a member", false], ["an earlier owner's, copied by the owner", true]] as const) {
+          it(`${who}: one the forker can't open has neither name nor id`, async () => {
+            const filters = await forked([], handedOver);
+            expect(filters['kb']).to.have.length(1);
+            expect((filters['kb'] as object[])[0]).to.include(CLOSED).and.not.have.property('id');
+            expect(JSON.stringify(filters)).to.not.include('HERON').and.not.include('kb-1').and.not.include('Priya');
+          });
+          it(`${who}: one the forker can open is kept as it is`, async () => {
+            expect((await forked(['kb-1'], handedOver))['kb']).to.deep.equal([KB]);
+          });
+          it(`${who}: when access can't be checked, none is named`, async () => {
+            const [kept] = (await forked(null, handedOver))['kb'] as object[];
+            expect(kept).to.include(CLOSED).and.not.have.property('id');
+          });
+        }
+        it("the forker's own turn keeps the sources and people they picked", async () => {
+          const filters = await forked([], false, true);
+          expect(filters['kb']).to.deep.equal([KB]);
+          expect(filters['people']).to.deep.equal(PEOPLE);
+        });
       });
 
       it('NB-16: a group chat\'s fork (stubOthers) stubs every other person\'s turn whose label passes; no text of it is stored or given to a model', async () => {

@@ -20,6 +20,7 @@ import { createOrgDeletedAnnouncer } from '../../../libs/repositories/agent-harn
 import { MailService as AuthMailService } from '../../auth/services/mail.service';
 import { Logger } from '../../../libs/services/logger.service';
 import { redactRunConversationFor } from '../utils/utils';
+import { sourcesForCopier } from '../utils/fork-conversation';
 import { ConfigurationManagerConfig } from '../../configuration_manager/config/config';
 import { KeyValueStoreService } from '../../../libs/services/keyValueStore.service';
 import { AuthTokenService } from '../../../libs/services/authtoken.service';
@@ -455,6 +456,7 @@ export class EnterpriseSearchAgentContainer {
         },
         forks: {
           store: createSessionForkStore(),
+          sources: sourcesForCopier,
           artifacts: new HarnessArtifactCopier(() => ({
             aiBackend: appConfig.aiBackend,
             jwtSecret: appConfig.jwtSecret,

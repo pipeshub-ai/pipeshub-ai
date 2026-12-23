@@ -236,7 +236,11 @@ import {
 } from './ports/session-erasure';
 import { SessionErasureWorker } from './application/session-erasure';
 import { SessionForkService } from './application/session-fork-service';
-import { ArtifactCopier, SessionForkStore } from './ports/session-forks';
+import {
+  ArtifactCopier,
+  SessionForkStore,
+  SourcesForCopier,
+} from './ports/session-forks';
 import { WorkspaceObjectBytes } from './ports/workspace-objects';
 import { DURABLE_TRANSACTION_OPTIONS } from '../../libs/repositories/agent-harness/durable-transaction/mongo';
 import { ConfigDocumentStore } from './ports/config-document-store';
@@ -634,6 +638,7 @@ export interface AgentHarnessDependencies {
     store: SessionForkStore<StoreSession>;
     artifacts: ArtifactCopier;
     objects: WorkspaceObjectBytes;
+    sources: SourcesForCopier;
   };
   /**
    * Scheduled and triggered runs (P8a): who a schedule acts as (read at each

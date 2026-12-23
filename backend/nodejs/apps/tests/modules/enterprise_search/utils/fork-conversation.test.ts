@@ -29,6 +29,7 @@ import Citation from '../../../../src/modules/enterprise_search/schema/citation.
 import { labelContentHash, labelStateOf } from '../../../../src/modules/enterprise_search/services/conversation/privacy/label'
 import { configureVisibility, rememberAnswerClosures, resetVisibility, visibleRows, type ReaderRow } from '../../../../src/modules/enterprise_search/services/conversation/privacy/visibility'
 import { memoryClosureStore, type Row } from '../services/conversation/privacy/closure-world'
+import { conversationExtensions, useConversationExtensions } from '../../../../src/modules/enterprise_search/services/conversation/conversation-extensions'
 import type { ChatSessionDto } from '../../../../src/libs/repositories/conversation/types'
 import { asRequestUser } from '../../../helpers/request-org-context'
 
@@ -478,7 +479,8 @@ describe('copySessionUpToMessage', () => {
     const PEOPLE = [{ roles: ['author'], ids: ['person-1'], labels: ['Priya Shah'] }]
     const applied = () => ({ people: PEOPLE, apps: [{ id: 'app-1', name: 'Drive', nodeType: 'app', connector: 'DRIVE' }], records: [] })
 
-    const forkOf = async (forker: 'owner' | 'other') => {
+    /** `opens`: the sources the forker can open; null when that can't be checked. */
+    const forkOf = async (forker: 'owner' | 'other', opens: string[] | null = ['app-1'], handedOver = false) => {
       const store = new InMemoryChatStore()
       store.install()
       const orgId = oid()
@@ -488,7 +490,7 @@ describe('copySessionUpToMessage', () => {
       // Sent by the owner (no sender stored), as the owner's first question.
       configureVisibility({
         labelRule: async () => true,
-        readable: async (_who, ids) => ({ readable: new Set<string>(), asked: new Set(ids), deleted: new Set<string>(), failed: false, validUntil: Date.now() + 30_000 }),
+        readable: async (_who, ids) => ({ readable: new Set(opens ?? []), asked: new Set(opens === null ? [] : ids), deleted: new Set<string>(), failed: opens === null, validUntil: Date.now() + 30_000 }),
       })
       store.addMessage(source, { messageType: 'user_query', content: 'Q', appliedFilters: applied() } as any)
       // Answered, with an answer the owner shared: a fork leaves out another person's question that has no answer.
@@ -501,6 +503,10 @@ describe('copySessionUpToMessage', () => {
         provenance: { v: 5, ver, contentHash: labelContentHash(content, parts), direct, parents: [], complete: true, tagset: 1, pub: false },
         consent: { by: owner, ver, scope: 'everyone' },
       } as never)
+      if (handedOver)
+        sinon.stub(handOvers, 'handedOverChats').resolves(
+          new Map([[String(source._id), { ownerId: String(owner), handedOver: [{ from: String(other), seq: (last as { seq: number }).seq }] }]]),
+        )
       const result = await copySessionUpToMessage(
         source as unknown as ChatSessionDto,
         String(last._id),
@@ -522,6 +528,41 @@ describe('copySessionUpToMessage', () => {
       expect(copy.appliedFilters).to.not.have.property('people')
       expect(JSON.stringify(copy)).to.not.contain('Priya Shah')
       expect(copy.appliedFilters.apps).to.deep.equal(applied().apps)
+    })
+
+    for (const [form, forker, handedOver] of [['someone who did not ask', 'other', false], ['the owner, of a question from before the chat was theirs,', 'owner', true]] as const) {
+      for (const [when, opens] of [["one they can't open", []], ['one whose access could not be checked', null]] as const) {
+        it(`${form} forks and gets neither name nor id of ${when}`, async () => {
+          const copy = await forkOf(forker, opens as string[] | null, handedOver)
+          expect(copy.content).to.equal('Q')
+          expect(copy.appliedFilters.apps).to.have.length(1)
+          expect(copy.appliedFilters.apps[0]).to.include({ redacted: true, name: 'Restricted source' })
+          expect(JSON.stringify(copy)).to.not.contain('app-1').and.not.contain('Drive').and.not.contain('Priya Shah')
+        })
+      }
+    }
+
+    it('a source named in the words of the question reads in the copy as the views give it to the forker', async () => {
+      const asked: string[] = []
+      useConversationExtensions({
+        views: {
+          ...conversationExtensions().views,
+          viewSources: async (rows, reader) => {
+            asked.push(reader.userId)
+            return rows.map((row) => ((row as { content?: string }).content === 'Q' ? { ...row, content: 'as shown' } : row))
+          },
+        },
+      })
+      try {
+        expect((await forkOf('other')).content).to.equal('as shown')
+        expect(asked).to.have.length(1)
+      } finally {
+        useConversationExtensions(undefined)
+      }
+    })
+
+    it("the asker keeps a source they picked and can't open any more", async () => {
+      expect((await forkOf('owner', [])).appliedFilters.apps).to.deep.equal(applied().apps)
     })
   })
 

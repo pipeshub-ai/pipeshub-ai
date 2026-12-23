@@ -1730,6 +1730,43 @@ describe("in a chat that was handed over, a turn that names no one is its owner'
     })
   }
 
+  for (const deleted of [false, true]) {
+    const picked = () => {
+      const all = rows({ sourcesRead: { recordIds: ['rec-in-kb'], complete: true }, ...cites })
+      Object.assign(all[0]!, { appliedFilters: { apps: [], kb: [{ id: 'kb-no', name: SECRET, nodeType: 'collection' }] } })
+      return all
+    }
+    const gone = deleted ? ['kb-no', 'rec-no', 'rec-in-kb'] : []
+    const which = deleted ? 'that was deleted' : "the owner can't open"
+    const NO_NAME = { redacted: true, reason: 'no_access', name: 'Restricted source' }
+    it(`the page: a collection ${which}, picked for an earlier owner's question, has neither name nor id, and the answer from it neither steps nor citation`, async () => {
+      handed(EARLIER)
+      const [question, answered] = await read(picked(), [], gone)
+      expect(question.content).to.equal('asked before')
+      expect(question.appliedFilters.kb).to.deep.equal([NO_NAME])
+      expect(answered.answerHidden.redacted).to.equal(true)
+      expect(answered.parts ?? []).to.deep.equal([])
+      expect(answered.citations ?? []).to.deep.equal([])
+      const wire = JSON.stringify([question, answered])
+      for (const hidden of [SECRET, 'kb-no', 'rec-no', 'rec-in-kb', CIT_NO, 'answered before']) expect(wire, hidden).to.not.contain(hidden)
+    })
+    it(`the archive: a collection ${which}, picked for an earlier owner's question, has neither name nor id`, async () => {
+      handed(EARLIER)
+      stubAccess([], [], gone)
+      sinon.stub(ChatSession, 'find').returns(chain([{ _id: SESSION, title: 't', initiator: OWNER, userId: OWNER, updatedAt: new Date(), archivedBy: OWNER }]))
+      sinon.stub(ChatSession, 'countDocuments').resolves(1)
+      sinon.stub(ChatSessionMessage, 'find').returns(chain(picked()))
+      const r = res()
+      const next = sinon.stub()
+      await listArchives()(req(OWNER), r, next)
+      sinon.assert.notCalled(next)
+      const [question, answered] = r.json.firstCall.args[0].conversations[0].messages
+      expect(question.appliedFilters.kb).to.deep.equal([NO_NAME])
+      const wire = JSON.stringify([question, answered])
+      for (const hidden of [SECRET, 'kb-no', 'answered before']) expect(wire, hidden).to.not.contain(hidden)
+    })
+  }
+
   it('what a tool returned to an earlier owner stays out', async () => {
     handed(EARLIER)
     const [, answered] = await read(rows(), [])

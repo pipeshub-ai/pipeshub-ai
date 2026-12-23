@@ -7,6 +7,16 @@ import type {
 import type { SessionParticipants } from '../domain/session-roles';
 import type { SessionExecutionScope } from './chat-session-repository';
 
+/**
+ * Turns of other people as `copier` may keep them: the sources each was asked with as the conversation page shows them
+ * to the copier, one they can't open without its name and id. In the order given; when access can't be checked, no
+ * source is named.
+ */
+export type SourcesForCopier = (
+  copier: { userId: string; orgId: string },
+  messages: readonly ForkedMessage[],
+) => Promise<ForkedMessage[]>;
+
 export class ForkAlreadyCommittedError extends Error {
   constructor() {
     super('This fork was already committed');

@@ -9,6 +9,8 @@ const filterItemSchema = new Schema(
     extension: String,
     mimeType: String,
     mentioned: Boolean,
+    // In a copy of another person's question: a source its copier could not open, kept without its name and id.
+    redacted: Boolean,
   },
   { _id: false },
 );

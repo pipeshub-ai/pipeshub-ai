@@ -25,6 +25,7 @@ import {
   ArtifactCopier,
   ForkAlreadyCommittedError,
   SessionForkStore,
+  SourcesForCopier,
 } from '../ports/session-forks';
 import { SessionParticipantRecorder } from '../ports/session-participants';
 import {
@@ -70,6 +71,8 @@ export interface SessionForkServiceOptions<Tx> {
   journal: Pick<JournalStore<Tx>, 'lastSeq'>;
   recorder: SessionParticipantRecorder<Tx>;
   citations: SharedCitationService;
+  /** The sources another participant's copied turns were asked with, as the forker may see them. */
+  sources: SourcesForCopier;
   artifacts: SharedArtifactService;
   /** Absent: a fork with artifacts to copy is refused (503). */
   copier: ArtifactCopier | null;
@@ -181,6 +184,11 @@ export class SessionForkService<Tx> {
     const passed = transcript.filter((message) => message.passed === true);
     const shownOwn = await this.citationCheck(viewer, own);
     const shownPassed = await this.citationCheck(forker, passed);
+    const withSources = await this.options.sources(
+      { userId: request.actorId, orgId: request.orgId },
+      passed,
+    );
+    const copyOf = new Map(passed.map((m, i) => [m, withSources[i]]));
     const copies = new Map([
       ...(await this.copyArtifacts(
         request,
@@ -204,8 +212,9 @@ export class SessionForkService<Tx> {
 
     let citations = 0;
     let citationsHidden = 0;
-    const messages: ForkedMessage[] = transcript.map((message) => {
-      if (message.foreignTurn) return message;
+    const messages: ForkedMessage[] = transcript.map((original) => {
+      if (original.foreignTurn) return original;
+      const message = copyOf.get(original) ?? original;
       const kept = message.citations.filter(
         message.passed === true ? shownPassed : shownOwn,
       );
