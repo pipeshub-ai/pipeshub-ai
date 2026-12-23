@@ -639,7 +639,7 @@ class _RecordResolver:
         await attach_connector_instance_names(self._graph_provider, [graph_record], self._connection_sources)
         await get_record(
             vrid, self._map, blob_store, self._org_id, {vrid: graph_record},
-            self._graph_provider, self._frontend_url,
+            self._graph_provider, self._frontend_url, user_id=self._user_id,
         )
         record = self._map.get(vrid)
         if record:

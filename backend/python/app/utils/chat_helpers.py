@@ -3268,8 +3268,10 @@ def _raise_group_score(unit: dict[str, Any], score: float, hit_block_index: int 
                 child["score"] = score
 
 
-async def get_flattened_results(result_set: list[dict[str, Any]], blob_store: BlobStorage, org_id: str, is_multimodal_llm: bool, virtual_record_id_to_result: dict[str, dict[str, Any]],virtual_to_record_map: dict[str, dict[str, Any]]=None,from_retrieval_service: bool = False,graph_provider: IGraphDBProvider | None = None) -> list[dict[str, Any]]:  # noqa: FBT001, FBT002
+async def get_flattened_results(result_set: list[dict[str, Any]], blob_store: BlobStorage, org_id: str, is_multimodal_llm: bool, virtual_record_id_to_result: dict[str, dict[str, Any]],virtual_to_record_map: dict[str, dict[str, Any]]=None,from_retrieval_service: bool = False,graph_provider: IGraphDBProvider | None = None,*,user_id: str | None = None) -> list[dict[str, Any]]:  # noqa: FBT001, FBT002
     """Resolve search hits into renderable units: blocks, list and section groups, tables.
+
+    ``user_id`` is who the records are read for (``get_record``).
 
     Neighbouring context blocks are not added here: they are added after
     ranking, around the units kept (``app/modules/retrieval/context``).
@@ -3402,7 +3404,7 @@ async def get_flattened_results(result_set: list[dict[str, Any]], blob_store: Bl
         # One unreadable blob (e.g. its storage document was deleted) must not
         # fail the whole search; treat it like a record that fetched empty.
         try:
-            await get_record(virtual_record_id,virtual_record_id_to_result,blob_store,org_id,virtual_to_record_map,graph_provider,frontend_url,batched_lookups.get(virtual_record_id),type_docs)
+            await get_record(virtual_record_id,virtual_record_id_to_result,blob_store,org_id,virtual_to_record_map,graph_provider,frontend_url,batched_lookups.get(virtual_record_id),type_docs,user_id=user_id)
         except Exception as e:
             logger.warning("Skipping record %s: fetch failed: %s", virtual_record_id, error_text(e))
             virtual_record_id_to_result[virtual_record_id] = None
@@ -4224,7 +4226,16 @@ def extract_bounding_boxes(citation_metadata) -> list[dict[str, float]]:  # noqa
         except Exception as e:
             raise e
 
-async def get_record(virtual_record_id: str,virtual_record_id_to_result: dict[str, dict[str, Any]],blob_store: BlobStorage,org_id: str,virtual_to_record_map: dict[str, dict[str, Any]]=None,graph_provider: IGraphDBProvider | None = None,frontend_url: str | None = None,lookup_result: dict[str, Any] | None = None,type_docs: dict[str, dict[str, Any]] | None = None) -> None:
+async def get_record(virtual_record_id: str,virtual_record_id_to_result: dict[str, dict[str, Any]],blob_store: BlobStorage,org_id: str,virtual_to_record_map: dict[str, dict[str, Any]]=None,graph_provider: IGraphDBProvider | None = None,frontend_url: str | None = None,lookup_result: dict[str, Any] | None = None,type_docs: dict[str, dict[str, Any]] | None = None,*,user_id: str | None = None) -> None:
+    """Read a stored record into ``virtual_record_id_to_result``, described from its own graph document.
+
+    ``user_id`` is who the record is read for: a deal's text lists the products
+    this person can open, and none without one. So the record belongs to this
+    reader's run and is not to be handed to another's.
+    """
+    async def readable_ids(ids: set[str]) -> set[str]:
+        return await accessible_node_ids(graph_provider, ids, user_id or "", org_id)
+
     try:
         record = await record_artifact_reader(blob_store).read_record(virtual_record_id, org_id, lookup=lookup_result)
         if record:
@@ -4297,6 +4308,7 @@ async def get_record(virtual_record_id: str,virtual_record_id_to_result: dict[st
                         record["context_metadata"] = await record_instance.to_llm_context_with_graph(
                             frontend_url=frontend_url,
                             graph_provider=graph_provider,
+                            readable_ids=readable_ids if user_id else None,
                         )
                     else:
                         record["context_metadata"] = record_instance.to_llm_context(
