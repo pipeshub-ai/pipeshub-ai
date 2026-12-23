@@ -678,7 +678,13 @@ export function ChatInput({
   const setProjectKnowledgeScope = useChatStore((s) => s.setProjectKnowledgeScope);
   const projectStreamToolsSel = useChatStore((s) => s.projectStreamTools);
   const isProjectChat = !isAgentChat && projectScope !== null;
-  const projectCapsKey = isProjectChat && projectScope ? projectCapabilitiesKey(projectScope.projectId) : null;
+  // The project whose switches the question is sent with (`buildStreamChatRequestForSlot`), known before its details load.
+  const capsProjectId = useChatStore((s) => {
+    const slot = variant !== 'widget' && s.activeSlotId ? s.slots[s.activeSlotId] : undefined;
+    const opened = variant === 'widget' || slot ? null : s.activeProjectId;
+    return slot?.projectId ?? s.projectScope?.projectId ?? opened;
+  });
+  const projectCapsKey = !isAgentChat && capsProjectId ? projectCapabilitiesKey(capsProjectId) : null;
   const projectCaps = useChatStore((s) =>
     projectCapsKey ? s.scopedAgentCapabilities[projectCapsKey] : undefined
   );
@@ -725,7 +731,7 @@ export function ChatInput({
     };
     const hasAttached = isAgentChat
       ? canPersistScoped && ((actionsFlagOn && agentHasActions) || (mcpFlagOn && agentHasMcpServers))
-      : projectCapsKey
+      : isProjectChat
         ? (actionsFlagOn && (projectScope?.toolGroups ?? []).length > 0) ||
           (mcpFlagOn && (projectScope?.mcpGroups ?? []).length > 0)
         : true; // The assistant's catalog loads when its panel opens; its switch is there either way.

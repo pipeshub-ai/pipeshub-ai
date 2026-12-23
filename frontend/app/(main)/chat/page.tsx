@@ -968,7 +968,7 @@ function ChatContent() {
         // Restore filter state from the latest question, which brings back the selected
         // connectors/collections after a hard refresh. It decides even when it carried no scope (an API
         // caller that sent no filters): in an agent chat it ran on the agent's own sources, elsewhere on
-        // none narrowed, which the reset above already holds.
+        // none narrowed, which the reset above already holds. In a project chat one before it may (`filtersToRestore`).
         const forAgentChat = Boolean(historyAndShareAgentId);
         const asked = messages.filter(
           (msg) =>

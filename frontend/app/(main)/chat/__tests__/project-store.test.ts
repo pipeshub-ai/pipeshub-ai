@@ -430,6 +430,16 @@ describe('buildStreamChatRequestForSlot — project scope', () => {
       expect(buildStreamChatRequestForSlot(slotId, 'hello')?.filters).toEqual({ apps: [], kb: [] });
     });
 
+    it('keeps the switches saved for the project, and leaves the general ones to other chats', () => {
+      const off = { internalSearch: false, webSearch: false, actions: false };
+      window.localStorage.setItem('pipeshub-agent-capabilities:project:p1', JSON.stringify(off));
+      const { settings } = useChatStore.getState();
+      useChatStore.setState({ settings: { ...settings, queryMode: 'agent' }, scopedAgentCapabilities: {} });
+      expect(ask().agentCapabilities).toEqual(off);
+      expect(ask('p2').agentCapabilities).toEqual({ internalSearch: true, webSearch: true });
+      window.localStorage.removeItem('pipeshub-agent-capabilities:project:p1');
+    });
+
     it('an action off stays off, also while the list of actions is still out', () => {
       useChatStore.setState({ settings: { ...useChatStore.getState().settings, queryMode: 'agent' } });
       useChatStore.getState().restoreProjectKnowledgeScope('p1', null, ['i1:slack.read']);

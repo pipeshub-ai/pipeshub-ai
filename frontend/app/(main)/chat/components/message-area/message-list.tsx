@@ -1359,7 +1359,7 @@ export function MessageList({
       }
     });
     return () => cancelAnimationFrame(frame);
-  }, [oldestLoadedPage, triggerLoadOlderMessages]);
+  }, [activeSlotId, oldestLoadedPage, triggerLoadOlderMessages]);
 
   // A page that failed ends its load on the same page number: say so to a screen reader, which sees no change.
   const [olderPageFailed, setOlderPageFailed] = useState(false);

@@ -2170,6 +2170,19 @@ describe('ChatInput — @ in agent and project chats', () => {
       expect(useChatStore.getState().scopedAgentCapabilities[key]?.internalSearch).toBe(true);
       expect(internalSearch()).toBe(false);
     });
+
+    it('turns on the project chat’s own switch while the project is still loading too', () => {
+      const key = projectCapabilitiesKey('p1');
+      useChatStore.getState().setScopedAgentCapabilities(key, { internalSearch: false });
+      const slotId = useChatStore.getState().createSlot('conv-1');
+      useChatStore.getState().updateSlot(slotId, { projectId: 'p1' });
+      useChatStore.setState({ activeSlotId: slotId, projectScope: null });
+      renderInput();
+      nameSource();
+      fireEvent.click(screen.getByRole('button', { name: 'Turn on internal search' }));
+      expect(useChatStore.getState().scopedAgentCapabilities[key]?.internalSearch).toBe(true);
+      expect(internalSearch()).toBe(false);
+    });
   });
 
   it('says nothing about a named source while Internal search is on', () => {

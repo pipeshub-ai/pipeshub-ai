@@ -77,12 +77,16 @@ export function projectCapabilitiesKey(projectId: string): string {
   return `project:${projectId}`;
 }
 
-/** The capabilities a project chat sends: its own choice, else everything on. */
+/**
+ * The capabilities a project chat sends: its own choice, else everything on. Read from storage when the page has not
+ * yet: a question can be sent before the project's details have loaded.
+ */
 export function projectAgentCapabilities(
   scoped: Record<string, AgentCapabilities>,
   projectId: string,
 ): AgentCapabilities {
-  return scoped[projectCapabilitiesKey(projectId)] ?? { ...DEFAULT_AGENT_CAPABILITIES };
+  const key = projectCapabilitiesKey(projectId);
+  return scoped[key] ?? lsGetAgentCapabilities(key);
 }
 
 function lsSetAgentCapabilities(caps: AgentCapabilities, agentId?: string): void {
