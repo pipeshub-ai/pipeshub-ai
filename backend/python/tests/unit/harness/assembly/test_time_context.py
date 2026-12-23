@@ -36,6 +36,12 @@ def test_p45_2_no_time_zone_and_no_client_time_shows_no_time_as_today() -> None:
     assert _run(timezone=None, created_at=ADMITTED).prompt_time is None
 
 
+def test_an_engine_is_told_the_admission_time_when_the_client_gave_no_time_and_no_zone() -> None:
+    assert _run(timezone=None, created_at=ADMITTED).engine_time == "2026-10-06T00:00:00Z"
+    told = _run(current_time="2026-10-06T09:15:00+02:00", created_at=ADMITTED)
+    assert told.engine_time == told.prompt_time == "2026-10-06T09:15:00+02:00"
+
+
 async def test_p45_2_every_turn_of_a_run_sends_the_same_system_prompt(monkeypatch: pytest.MonkeyPatch) -> None:
     monkeypatch.delenv("HARNESS_CONTEXT_COMPILER", raising=False)
     scenario = next(s for s in AGENT_SCENARIOS if s.name == "agent_quick_tool_call")

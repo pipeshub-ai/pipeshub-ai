@@ -237,10 +237,12 @@ class TestFormatUserTimezonePromptLine:
 class TestBuildLlmTimeContext:
     """Tests for build_llm_time_context()."""
 
-    def test_both_empty_returns_empty_string(self) -> None:
-        assert build_llm_time_context() == ""
-        assert build_llm_time_context(current_time=None, time_zone=None) == ""
-        assert build_llm_time_context(current_time="  ", time_zone="  ") == ""
+    @pytest.mark.parametrize("blank", [None, "  "])
+    def test_neither_given_shows_todays_date_in_utc(self, blank: str | None) -> None:
+        with patch("app.utils.time_conversion._utc_reference_now_iso", return_value="2026-10-06T23:30:00.123456Z"):
+            result = build_llm_time_context(current_time=blank, time_zone=blank)
+        # The day only, and no zone claimed for the person.
+        assert result == "Today (UTC): 2026-10-06"
 
     def test_only_current_time(self) -> None:
         result = build_llm_time_context(current_time="2024-06-15T12:00:00Z")
