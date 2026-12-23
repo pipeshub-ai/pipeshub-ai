@@ -286,6 +286,22 @@ class KnowledgePublications:
             readable |= set((await self._graph.check_access(key, org_id, node_ids=rids[start:start + _PAGE])).node_ids)
         return {vid: rid for vid, rid in records.items() if rid in readable}
 
+    async def containers_for(
+        self, user_id: str | None, org_id: str, filters: Mapping[str, Any] | None = None
+    ) -> list[Container]:
+        """The containers published to the user that ``filters`` admit; none with publications off."""
+        if not await self.enabled():
+            return []
+        principal = await self.principal(user_id, org_id)
+        if principal is None:
+            return []
+        found: dict[str, Container] = {}
+        for publication in await self.admitting(principal):
+            container = await self.container(org_id, publication.container_id)
+            if container is not None and self._in_grant(container, filters):
+                found.setdefault(container.id, container)
+        return list(found.values())
+
     @staticmethod
     def _in_grant(container: Container, filters: Mapping[str, Any] | None) -> bool:
         scope = requested_scope_ids(dict(filters or {}))

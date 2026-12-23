@@ -125,6 +125,7 @@ from app.core.org_context import bound_org_id, current_org_id
 from app.harness.agent_deletion import agent_deletion_state
 from app.harness.agent_names import MAX_AGENT_KEYS, agent_names, latest_versions
 from app.harness.credentials.sources import configured_llm_entries
+from app.harness.knowledge.service import KnowledgePublications
 from app.harness.legacy.resolved_request import (
     bind_resolved_stages,
     bound_installations,
@@ -4142,6 +4143,26 @@ async def _assistant_api_toolset_tools(
         return []
 
 
+#: The user may hold no role on a published collection, so the source list does not show its name.
+PUBLISHED_COLLECTION_LABEL = "Published collection"
+
+
+async def _published_collection_ids(
+    graph_provider: IGraphDBProvider, config_service: ConfigurationService, user_id: str, org_id: str,
+) -> list[str]:
+    """The collections published to the user. A search admits a published record only when its source is in the scope.
+
+    Collections only: the code tools take the assistant's apps as apps the user can open. A hidden collection stays
+    out, as it does from the user's own list.
+    """
+    ids: dict[str, None] = {}
+    for container in await KnowledgePublications(graph_provider, config_service).containers_for(user_id, org_id):
+        app = await graph_provider.get_document(container.connector_id, CollectionNames.APPS.value)
+        if app and app.get("type") == Connectors.KNOWLEDGE_BASE.value and not app.get("isHidden"):
+            ids[container.connector_id] = None
+    return list(ids)
+
+
 async def get_assistant_agent(
     user_id: str,
     org_id: str,
@@ -4305,6 +4326,24 @@ async def get_assistant_agent(
                 knowledge_sources.append(knowledge_entry)
         except Exception as e:
             error_class.log_failure(logger, "assistant_agent.part_unread", e, part="connectors", include_error_text=False)
+
+        try:
+            listed = {source["connectorId"] for source in knowledge_sources}
+            published = await _published_collection_ids(graph_provider, config_service, user_id, org_id)
+            knowledge_sources.extend(
+                {
+                    "connectorId": collection_id,
+                    "name": PUBLISHED_COLLECTION_LABEL,
+                    "displayName": PUBLISHED_COLLECTION_LABEL,
+                    "type": Connectors.KNOWLEDGE_BASE.value,
+                    "filters": {},
+                    "filtersParsed": {"records": []},
+                }
+                for collection_id in published
+                if collection_id not in listed
+            )
+        except Exception as e:
+            error_class.log_failure(logger, "assistant_agent.part_unread", e, part="publications", include_error_text=False)
     except Exception as e:
         error_class.log_failure(logger, "assistant_agent.part_unread", e, part="knowledge", include_error_text=False)
         knowledge_sources = []

@@ -764,6 +764,7 @@ async def unreadable_scope_error(
         if selection is not None and selection.is_empty:
             return "selection_empty", SELECTION_EMPTY_MESSAGE
         return None
+    from app.harness.knowledge.service import KnowledgePublications
     from app.modules.retrieval.retrieval_service import (
         ACCESSIBLE_RECORDS_NOT_FOUND_MESSAGE,
     )
@@ -774,5 +775,9 @@ async def unreadable_scope_error(
         user_id, org_id, {key: (filters or {})[key] for key in CONTAINER_SCOPE_FILTER_KEYS if key in (filters or {})},
     )
     if containers.fallback_reason is None and containers.is_empty:
+        # What is published to the user is searched too, though they hold no role on it.
+        publications = KnowledgePublications(graph_provider, getattr(graph_provider, "config_service", None))
+        if await publications.containers_for(user_id, org_id, filters):
+            return None
         return "accessible_records_not_found", ACCESSIBLE_RECORDS_NOT_FOUND_MESSAGE
     return None
