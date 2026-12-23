@@ -231,6 +231,42 @@ describe('sourcesRead: what a durable run read', () => {
       }
     });
 
+    describe('a memory counts by its own sources, whatever else the run was given', () => {
+      const memory = (...ids: string[]) =>
+        workerEvent(
+          'x.pipeshub.memory.recalled',
+          {
+            entries: [{ memoryId: 'm1', scope: 'user', kind: 'fact', label: { complete: true, sources: ids.map((recordId) => ({ kind: 'indexed', recordId })) } }],
+            chars: 10,
+            truncated: false,
+          },
+          { critical: false },
+        );
+      /** The normal mode searches before its model runs: what it found is journaled with no call. */
+      const searchedFirst = workerEvent('x.pipeshub.citations.recorded', { records: { v1: { id: 'rec-open' } } }, { critical: false });
+      const listOf = async (...events: Parameters<typeof ending>[0]) => {
+        const transcript = await ending(events);
+        if (transcript.kind !== 'answer') throw new Error('expected an answer');
+        return transcript.completion.sourcesRead;
+      };
+
+      // Agent mode searches only by a call: with its searches off, or on and none called, its journal is the same.
+      it('agent mode, searches off or on and unused, nothing picked: the memory is all it was given', async () => {
+        expect(await listOf(memory(PRIVATE))).to.deep.equal({ recordIds: [PRIVATE], complete: true });
+      });
+
+      it('normal mode: the memory counts beside what the search before the model found', async () => {
+        expect(await listOf(searchedFirst, memory(PRIVATE))).to.deep.equal({ recordIds: [PRIVATE, 'rec-open'].sort(), complete: true });
+        expect(await listOf(searchedFirst)).to.deep.equal({ recordIds: ['rec-open'], complete: true });
+      });
+
+      it('a memory without sources adds none, in either', async () => {
+        expect((await listOf(memory()))?.recordIds ?? []).to.deep.equal([]);
+        expect((await listOf(memory()))?.complete ?? true).to.equal(true);
+        expect(await listOf(searchedFirst, memory())).to.deep.equal({ recordIds: ['rec-open'], complete: true });
+      });
+    });
+
     it("a child whose call recorded nothing leaves its parent's list incomplete, unless the child's label is whole", async () => {
       const web = workerEvent('x.pipeshub.citations.recorded', { callId: 'call-search', webRecords: [] }, { critical: false });
       const call = workerEvent('tool.intent', { invocationId: 't1.0' });
