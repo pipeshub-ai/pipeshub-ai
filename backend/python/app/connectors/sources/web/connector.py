@@ -241,6 +241,7 @@ WEB_FILE_TYPES = [
     ExtensionTypes.MD,
     *(ExtensionTypes(ext) for ft in _IMAGE_TYPES for ext in ft.extensions),
 ]
+_WEB_FILE_TYPE_VALUES = frozenset(t.value for t in WEB_FILE_TYPES)
 # Where sitemaps usually are when robots.txt names none.
 DEFAULT_SITEMAP_PATHS = ("/sitemap.xml", "/sitemap_index.xml")
 SITEMAP_TIMEOUT_SECONDS = 30
@@ -3896,12 +3897,19 @@ class WebConnector(BaseConnector):
     def _determine_mime_type(self, url: str, content_type: str) -> Tuple[MimeTypes, Optional[str]]:
         """Determine MIME type and extension from URL and content-type header.
 
-        A URL suffix the served type is also known by (``.tif`` for TIFF, ``.jpg`` for JPEG) is the extension: the
-        file-type filter matches extensions exactly and offers each of them."""
+        A URL suffix the served type is also known by is the extension only when the file-type filter offers it
+        (``.tif`` beside ``.tiff``, ``.jpg`` beside ``.jpeg``): the filter matches extensions exactly, so an alias it
+        does not offer (``.htm``, ``.markdown``) keeps the canonical value, or Web pages would drop ``/page.htm``."""
         mime_type, extension = self._mime_type_and_default_extension(url, content_type)
         suffix = PurePosixPath(urlparse(url).path.lower()).suffix
-        if suffix and FILE_MIME_TYPES.get(suffix) == mime_type:
-            return mime_type, suffix.lstrip('.')
+        offered = suffix.lstrip('.')
+        if offered in _WEB_FILE_TYPE_VALUES and FILE_MIME_TYPES.get(suffix) == mime_type:
+            return mime_type, offered
+        if extension not in _WEB_FILE_TYPE_VALUES:
+            # Typed by an unoffered alias in the URL alone (no content type): use the type's offered extension.
+            canonical_mime, canonical = self._mime_type_and_default_extension("", mime_type.value)
+            if canonical_mime == mime_type and canonical in _WEB_FILE_TYPE_VALUES:
+                return mime_type, canonical
         return mime_type, extension
 
     def _mime_type_and_default_extension(self, url: str, content_type: str) -> tuple[MimeTypes, str | None]:

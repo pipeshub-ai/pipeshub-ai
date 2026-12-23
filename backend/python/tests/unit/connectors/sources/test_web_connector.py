@@ -15,6 +15,7 @@ from app.connectors.sources.web.connector import (
     IMAGE_MIME_TYPES,
     MAX_RETRIES,
     RETRYABLE_STATUS_CODES,
+    WEB_FILE_TYPES,
     CrawlFetchResult,
     RecordUpdate,
     RetryUrl,
@@ -596,6 +597,20 @@ class TestWebConnectorMimeType:
         """The file-type filter matches extensions exactly and offers .tif and .jpg beside .tiff and .jpeg, so a
         /scan.tif served as image/tiff keeps tif; a suffix that names another type than the one served does not."""
         assert _make_connector()._determine_mime_type(url, content_type) == (mime, ext)
+
+    @pytest.mark.parametrize(
+        ("url", "content_type", "mime", "ext"),
+        [("https://example.com/page.htm", "text/html", MimeTypes.HTML, "html"),
+         ("https://example.com/page.htm", "", MimeTypes.HTML, "html"),
+         ("https://example.com/notes.markdown", "text/markdown", MimeTypes.MARKDOWN, "md")],
+    )
+    def test_an_alias_the_file_type_filter_does_not_offer_keeps_the_canonical_extension(
+        self, url: str, content_type: str, mime: MimeTypes, ext: str,
+    ) -> None:
+        """Web pages filters on html and offers no htm, so /page.htm must stay html or the crawl drops the page."""
+        connector = _make_connector()
+        assert connector._determine_mime_type(url, content_type) == (mime, ext)
+        assert ext in {t.value for t in WEB_FILE_TYPES}
 
     def test_determine_mime_type_docx_from_url(self):
         connector = _make_connector()
