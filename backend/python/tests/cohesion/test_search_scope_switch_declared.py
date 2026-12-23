@@ -12,6 +12,7 @@ A fast hint only: it reads source, so a helper, an alias or a mocked store gets 
 
 from __future__ import annotations
 
+import ast
 import re
 from typing import TYPE_CHECKING
 
@@ -29,12 +30,37 @@ SKIPPED_DIRS = {"venv", ".venv", "node_modules", "site-packages", "__pycache__"}
 FIXTURES_HOME = PYTHON_ROOT / "tests" / "conftest.py"
 
 
+def _declares(path: Path) -> bool:
+    """The file names the switch in its code: a fixture request, a fixture parameter, the constant. Comments and docstrings
+    do not count, so a test that drops its fixture but keeps the comment explaining it is still caught."""
+    text = path.read_text(encoding="utf-8", errors="replace")
+    try:
+        tree = ast.parse(text)
+    except SyntaxError:
+        return bool(DECLARES.search(text))
+    prose = {id(node.value) for node in ast.walk(tree) if isinstance(node, ast.Expr) and isinstance(node.value, ast.Constant)}
+    for node in ast.walk(tree):
+        if isinstance(node, ast.Constant) and isinstance(node.value, str) and id(node) not in prose:
+            words = node.value
+        elif isinstance(node, ast.Name):
+            words = node.id
+        elif isinstance(node, ast.Attribute):
+            words = node.attr
+        elif isinstance(node, ast.arg):
+            words = node.arg
+        else:
+            continue
+        if DECLARES.search(words):
+            return True
+    return False
+
+
 def _declared(path: Path, root: Path, fixtures_home: Path) -> bool:
-    if DECLARES.search(path.read_text(encoding="utf-8", errors="replace")):
+    if _declares(path):
         return True
     for parent in path.parents:
         conftest = parent / "conftest.py"
-        if conftest != fixtures_home and conftest.is_file() and DECLARES.search(conftest.read_text(encoding="utf-8", errors="replace")):
+        if conftest != fixtures_home and conftest.is_file() and _declares(conftest):
             return True
         if parent == root:
             return False
@@ -67,10 +93,33 @@ def test_the_check_flags_an_undeclared_test_and_nothing_else(tmp_path: Path) -> 
     (tmp_path / "tests" / "test_declared.py").write_text('pytestmark = pytest.mark.usefixtures("container_filter_on")\n' + world + search)
     (tmp_path / "tests" / "test_no_search.py").write_text(world)
     (tmp_path / "tests" / "test_no_world.py").write_text(search)
+    (tmp_path / "tests" / "test_by_parameter.py").write_text(f"async def test_x(container_filter_off):\n    {world}    {search}")
+    # Naming the switch only in a comment or a docstring declares nothing.
+    (tmp_path / "tests" / "test_comment_only.py").write_text(
+        '"""Uses SEARCH_CONTAINER_FILTER."""\n# needs container_filter_on\n' + world + search,
+    )
     (tmp_path / "tests" / "planner").mkdir()
     (tmp_path / "tests" / "planner" / "conftest.py").write_text("monkeypatch.setattr(rs, 'SEARCH_CONTAINER_FILTER', True)\n")
     (tmp_path / "tests" / "planner" / "test_by_conftest.py").write_text("ServingPlanner(graph)\n" + search)
     fixtures_home = tmp_path / "tests" / "conftest.py"
     fixtures_home.write_text("def container_filter_on(): ...\n")  # defining the fixture declares nothing for the tests below it
 
-    assert undeclared(tmp_path, fixtures_home) == ["tests/test_undeclared.py"]
+    (tmp_path / "tests" / "commented").mkdir()
+    (tmp_path / "tests" / "commented" / "conftest.py").write_text("# container_filter_on is requested by each test\n")
+    (tmp_path / "tests" / "commented" / "test_by_comment_conftest.py").write_text(world + search)
+
+    assert undeclared(tmp_path, fixtures_home) == [
+        "tests/commented/test_by_comment_conftest.py", "tests/test_comment_only.py", "tests/test_undeclared.py",
+    ]
+
+
+# Every Compose file that runs the app passes the switch through, so an operator who sets it gets the route they asked for.
+COMPOSE_ROOT = PYTHON_ROOT.parent.parent / "deployment" / "docker-compose"
+RUNS_THE_APP = re.compile(r"^\s*- (?:GREP_THREADS|FUSION_RECORD_CUT)=", re.MULTILINE)
+FORWARDS = re.compile(r"^\s*- SEARCH_CONTAINER_FILTER=\$\{SEARCH_CONTAINER_FILTER:-\}$", re.MULTILINE)
+
+
+def test_every_compose_file_that_runs_the_app_forwards_the_switch() -> None:
+    files = [path for path in sorted(COMPOSE_ROOT.rglob("*.yml")) if RUNS_THE_APP.search(path.read_text(encoding="utf-8"))]
+    assert len(files) >= 6, files
+    assert [str(path.relative_to(COMPOSE_ROOT)) for path in files if not FORWARDS.search(path.read_text(encoding="utf-8"))] == []
