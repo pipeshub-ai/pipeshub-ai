@@ -51,6 +51,11 @@ on:
       - 'backend/python/app/services/graph_db/**'
       # Memory's chat nodes in its own graph collection (tests/integration/graph_db/*memory_chat_nodes*).
       - 'backend/python/app/harness/memory_graph.py'
+      # The age check of a consumed message (tests/integration/messaging/test_stage_consumer_it.py).
+      - 'backend/python/app/core/envelope.py'
+      # What a code edge build reads of its repository (tests/integration/graph_db/test_repository_reads_real_backends.py).
+      - 'backend/python/app/modules/code_graph/edge_builder.py'
+      - 'backend/python/app/modules/code_graph/edge_build_trigger.py'
       # The graph call metrics every graph client reports to (tests/integration/graph_db/test_graph_call_metrics_real_backends.py).
       - 'backend/python/app/utils/graph_call_metrics.py'
       - 'backend/python/app/utils/indexing_timing.py'

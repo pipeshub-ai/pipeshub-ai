@@ -5259,6 +5259,7 @@ Globs in the component map that match nothing. A test glob here names a planned 
 - `frontend/app/(main)/workspace/skills/personal/components/__tests__/skill-page-layout.test.tsx` unit
 - `frontend/app/(main)/workspace/skills/personal/components/__tests__/skill-resources-tab.test.tsx` unit
 - `frontend/app/(main)/workspace/skills/personal/components/__tests__/version-when.test.ts` unit
+- `frontend/app/(main)/workspace/storage/__tests__/storage-page.test.tsx` unit
 - `frontend/app/(main)/workspace/teams/__tests__/api.test.ts` unit
 - `frontend/app/(main)/workspace/teams/__tests__/page-delete-confirm.test.tsx` unit
 - `frontend/app/(main)/workspace/teams/__tests__/page-search-race.test.tsx` unit
@@ -5303,6 +5304,7 @@ Globs in the component map that match nothing. A test glob here names a planned 
 - `frontend/tests/e2e/workspace/profile.spec.ts` e2e-browser
 - `frontend/tests/e2e/workspace/prompts.spec.ts` e2e-browser
 - `frontend/tests/e2e/workspace/services.spec.ts` e2e-browser
+- `frontend/tests/e2e/workspace/storage.spec.ts` e2e-browser
 - `frontend/tests/e2e/workspace/u4-schedules.spec.ts` e2e-browser
 - `frontend/tests/e2e/workspace/ui3-trigger-settings.spec.ts` e2e-browser
 - `frontend/tests/e2e/workspace/web-search.spec.ts` e2e-browser
@@ -5379,6 +5381,7 @@ Globs in the component map that match nothing. A test glob here names a planned 
 - `deployment/docker-compose/tests/offline_bundle_test.sh` deployment
 - `deployment/docker-compose/tests/pg_backup_metrics_test.sh` deployment
 - `deployment/docker-compose/tests/pg_backup_schedule_test.sh` deployment
+- `deployment/docker-compose/tests/pg_drill_exec_target_test.sh` deployment
 - `deployment/docker-compose/tests/pg_entrypoint_layout_test.sh` deployment
 - `deployment/docker-compose/tests/pg_fault_soak.sh` deployment
 - `deployment/docker-compose/tests/pg_fault_soak_guard_test.sh` deployment
@@ -5418,6 +5421,7 @@ Globs in the component map that match nothing. A test glob here names a planned 
 - `deployment/helm/tests/purge_bucket_test.sh` deployment
 - `deployment/helm/tests/test_app_drain.py` deployment
 - `deployment/helm/tests/test_app_probes.py` deployment
+- `deployment/helm/tests/test_app_rollout.py` deployment
 - `deployment/helm/tests/test_arango_memory.py` deployment
 - `deployment/helm/tests/test_broker_defaults.py` deployment
 - `deployment/helm/tests/test_check_values_refs.py` deployment
@@ -5448,9 +5452,12 @@ Globs in the component map that match nothing. A test glob here names a planned 
 - `deployment/helm/tests/test_qdrant_seccomp_oci.py` deployment
 - `deployment/helm/tests/test_qdrant_vector_storage.py` deployment
 - `deployment/helm/tests/test_replica_range.py` deployment
+- `deployment/helm/tests/test_rollout_availability.py` deployment
+- `deployment/helm/tests/test_rollout_gap.py` deployment
 - `deployment/helm/tests/test_secret_key_ring.py` deployment
 - `deployment/helm/tests/test_security_profile.py` deployment
 - `deployment/helm/tests/test_store_auth.py` deployment
+- `deployment/helm/tests/test_store_readonly_root.py` deployment
 - `integration-tests/harness/e2e/test_assist1_assistant_agent.py` fault
 - `integration-tests/harness/e2e/test_knowledge_e2e.py` fault `mcp_hub`
 - `integration-tests/harness/e2e/test_mcp_changes.py` fault `mcp_hub,slow`
