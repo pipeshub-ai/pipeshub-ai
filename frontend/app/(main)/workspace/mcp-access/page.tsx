@@ -6,6 +6,7 @@ import { useTranslation } from 'react-i18next';
 import { useRouter } from 'next/navigation';
 import { Badge, Box, Button, Flex, Heading, Switch, Text, TextField } from '@radix-ui/themes';
 import { SettingsSaveBar, SettingsSection } from '../components';
+import { LoadFailed } from '@/app/(main)/workspace/components/load-failed';
 import { SettingsPageContainer } from '@/app/(main)/workspace/components/settings-page-container';
 import { MaterialIcon } from '@/app/components/ui/MaterialIcon';
 import { useToastStore } from '@/lib/store/toast-store';
@@ -101,6 +102,7 @@ export default function McpAccessPage() {
   const [form, setForm] = useState<McpAccessPolicy | null>(null);
   const [tools, setTools] = useState<McpAccessTool[] | null>(null);
   const [loadFailed, setLoadFailed] = useState(false);
+  const [attempt, setAttempt] = useState(0);
   const [isSaving, setIsSaving] = useState(false);
   const [query, setQuery] = useState('');
   const [filter, setFilter] = useState<ToolFilter>('all');
@@ -117,6 +119,7 @@ export default function McpAccessPage() {
   useEffect(() => {
     if (!isProfileInitialized || isAdmin === false) return;
     let cancelled = false;
+    setLoadFailed(false);
     void (async () => {
       const [policyResult, toolsResult] = await Promise.allSettled([
         McpAccessApi.getPolicy(),
@@ -134,7 +137,7 @@ export default function McpAccessPage() {
     return () => {
       cancelled = true;
     };
-  }, [isProfileInitialized, isAdmin]);
+  }, [isProfileInitialized, isAdmin, attempt]);
 
   const endpoint = useMemo(() => {
     const origin = getApiBaseUrl() || (typeof window === 'undefined' ? '' : window.location.origin);
@@ -236,9 +239,7 @@ export default function McpAccessPage() {
         </Flex>
 
         {loadFailed || !form ? (
-          <Text size="2" style={{ color: 'var(--red-a11)' }}>
-            {t('workspace.mcpAccess.loadError')}
-          </Text>
+          <LoadFailed title={t('workspace.mcpAccess.loadError')} onRetry={() => setAttempt((n) => n + 1)} />
         ) : (
           <Flex direction="column" gap="5" style={{ paddingBottom: 'var(--space-9)' }}>
             <McpConnectCard url={endpoint} />

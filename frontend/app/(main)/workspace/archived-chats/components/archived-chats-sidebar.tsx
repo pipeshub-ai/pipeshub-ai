@@ -25,12 +25,15 @@ import type { Conversation, AgentArchivedGroup } from '../types';
 import { ArchivedChatsApi } from '../api';
 import { DeleteConfirmDialog } from './delete-confirm-dialog';
 import { chatExtension } from '@/config';
+import { LoadFailed } from '@/app/(main)/workspace/components/load-failed';
 
 interface ArchivedChatsSidebarProps {
   conversations: Conversation[];
   agentGroups: AgentArchivedGroup[];
   isLoading: boolean;
   isLoadingAgentGroups: boolean;
+  /** Set when one of the two lists could not be read. */
+  onRetry?: () => void;
   selectedConversationId: string | null;
   selectedAgentKey: string | null;
   onSelect: (conversation: Conversation, agentKey?: string | null) => void;
@@ -375,6 +378,7 @@ export function ArchivedChatsSidebar({
   agentGroups,
   isLoading,
   isLoadingAgentGroups,
+  onRetry,
   selectedConversationId,
   selectedAgentKey,
   onSelect,
@@ -622,7 +626,8 @@ export function ArchivedChatsSidebar({
         )}
 
         {/* ── Empty state ────────────────────────────────────────── */}
-        {!isLoading && !isLoadingAgentGroups && !hasNormal && !hasAgents && (
+        {!isLoading && !isLoadingAgentGroups && onRetry && <LoadFailed onRetry={onRetry} />}
+        {!isLoading && !isLoadingAgentGroups && !onRetry && !hasNormal && !hasAgents && (
           <Flex align="center" justify="center" style={{ paddingTop: 'var(--space-8)' }}>
             <Text size="1" style={{ color: 'var(--slate-11)' }}>
               {t('workspace.archivedChats.emptyList')}

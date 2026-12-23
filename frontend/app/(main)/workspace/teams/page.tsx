@@ -24,6 +24,7 @@ import {
   AvatarCell,
   ConfirmationDialog,
 } from '../components';
+import { LoadFailed } from '../components/load-failed';
 import type { ColumnConfig } from '../components';
 import type { FilterChipConfig } from '../components/entity-filter-bar';
 import type { RowAction } from '../components/entity-row-action-menu';
@@ -67,6 +68,7 @@ function TeamsPageContent() {
     searchQuery,
     filters,
     isLoading,
+    error,
     setTeams,
     setSelectedTeams,
     setPage,
@@ -499,7 +501,8 @@ function TeamsPageContent() {
     filters.createdAfter ||
     filters.createdBefore
   );
-  const isEmpty = !isLoading && teams.length === 0 && !hasActiveFilters;
+  const loadFailed = !isLoading && Boolean(error);
+  const isEmpty = !isLoading && !loadFailed && teams.length === 0 && !hasActiveFilters;
   const isEmptyFiltered = !isLoading && teams.length === 0 && hasActiveFilters;
 
   // Guard: don't render until profile is resolved
@@ -564,7 +567,9 @@ function TeamsPageContent() {
             {/* Filter bar */}
             <EntityFilterBar filters={filterChips} renderFilter={renderFilter} />
 
-            {isEmptyFiltered ? (
+            {loadFailed ? (
+              <LoadFailed onRetry={() => void fetchTeams()} />
+            ) : isEmptyFiltered ? (
               <Flex
                 direction="column"
                 align="center"

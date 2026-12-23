@@ -805,7 +805,8 @@
     "discard": "Discard",
     "showDetails": "Show details",
     "clearAll": "Clear all",
-    "discardChanges": "Discard changes"
+    "discardChanges": "Discard changes",
+    "loadFailed": "This couldn't be loaded"
   },
   "units": {
     "bytes": "Bytes",
@@ -4235,7 +4236,7 @@
         }
       },
       "appliesNote": "Changes apply to new MCP requests within a few seconds.",
-      "loadError": "MCP access settings could not be loaded. Reload the page to try again.",
+      "loadError": "MCP access settings could not be loaded",
       "toasts": {
         "saveSuccess": "MCP access settings saved",
         "saveError": "Could not save MCP access settings"
@@ -7017,7 +7018,7 @@
     "license": {
       "title": "License",
       "subtitle": "Install the Business license key for this installation and see what it covers.",
-      "loadFailed": "Couldn't load the license status. Refresh the page to try again.",
+      "loadFailed": "Couldn't load the license status.",
       "upgradeGrace": "This installation copies access from its sources, which needs a license key. Permission sync stays on until {{date}}. To keep it on, install a key that includes permission sync and is still in force on that date.",
       "permissionSyncOff": "Permission sync is off. Company-wide connectors that copy access from their source are limited to the person who created them. Nothing was deleted: install a key that includes permission sync, and each connector's access comes back once a full sync reads its whole source.",
       "statusTitle": "Status",

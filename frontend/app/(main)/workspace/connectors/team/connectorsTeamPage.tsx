@@ -153,6 +153,7 @@ function TeamConnectorsPageContent() {
     data: teamList,
     error: teamListError,
     isLoading: isTeamListLoading,
+    mutate: rereadTeamList,
   } = useSWR(ACTIVE_TEAM_CONNECTORS_KEY, fetchActiveTeamConnectors, SWR_POLICY.list60s);
 
   // The personal page writes the same store field, so the team list is applied on every mount too.
@@ -622,6 +623,14 @@ function TeamConnectorsPageContent() {
         onAddInstance={handleAddInstanceFromCatalog}
         onCardClick={handleCardClick}
         isLoading={isLoading}
+        onRetry={
+          registryFailed || teamListError
+            ? () => {
+                void fetchRegistry();
+                void rereadTeamList();
+              }
+            : undefined
+        }
         footer={
           isLoading ? null : (
             <EnterpriseFeatureNotice availableIn="enterprise"

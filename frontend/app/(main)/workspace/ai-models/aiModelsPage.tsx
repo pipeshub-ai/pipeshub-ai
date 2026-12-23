@@ -104,6 +104,7 @@ export default function AIModelsPage() {
         onRotate={manager.openRotate}
         onIdentityForwarding={manager.openIdentityForwarding}
         isLoading={manager.isLoading}
+        loadFailed={manager.loadFailed}
         onRefresh={() => {
           void manager.loadProviders();
           void manager.loadModels();

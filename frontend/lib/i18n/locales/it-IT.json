@@ -817,7 +817,8 @@
     "discard": "Scarta",
     "showDetails": "Mostra dettagli",
     "clearAll": "Cancella tutto",
-    "discardChanges": "Scarta modifiche"
+    "discardChanges": "Scarta modifiche",
+    "loadFailed": "Impossibile caricare il contenuto"
   },
   "units": {
     "bytes": "Byte",
@@ -4299,7 +4300,7 @@
         }
       },
       "appliesNote": "Le modifiche si applicano alle nuove richieste MCP entro pochi secondi.",
-      "loadError": "Impossibile caricare le impostazioni di accesso MCP. Ricarica la pagina per riprovare.",
+      "loadError": "Impossibile caricare le impostazioni di accesso MCP",
       "toasts": {
         "saveSuccess": "Impostazioni di accesso MCP salvate",
         "saveError": "Impossibile salvare le impostazioni di accesso MCP"
@@ -7105,7 +7106,7 @@
     "license": {
       "title": "Licenza",
       "subtitle": "Installa la chiave di licenza Business per questa installazione e vedi cosa copre.",
-      "loadFailed": "Impossibile caricare lo stato della licenza. Aggiorna la pagina per riprovare.",
+      "loadFailed": "Impossibile caricare lo stato della licenza.",
       "upgradeGrace": "Questa installazione copia gli accessi dalle sue origini, il che richiede una chiave di licenza. La sincronizzazione dei permessi resta attiva fino al {{date}}. Per mantenerla attiva, installa una chiave che includa la sincronizzazione dei permessi e sia ancora valida in quella data.",
       "permissionSyncOff": "La sincronizzazione dei permessi è disattivata. I connettori aziendali che copiano gli accessi dalla loro origine sono limitati alla persona che li ha creati. Non è stato eliminato nulla: installa una chiave che includa la sincronizzazione dei permessi e l'accesso di ogni connettore tornerà dopo che una sincronizzazione completa avrà letto tutta l'origine.",
       "statusTitle": "Stato",

@@ -143,6 +143,7 @@ function PersonalConnectorsPageContent() {
     data: personalList,
     error: personalListError,
     isLoading: isPersonalListLoading,
+    mutate: rereadPersonalList,
   } = useSWR(ACTIVE_PERSONAL_CONNECTORS_KEY, fetchActivePersonalConnectors, SWR_POLICY.list60s);
 
   // The team page writes the same store field, so the personal list is applied on every mount too.
@@ -643,6 +644,14 @@ function PersonalConnectorsPageContent() {
         onAddInstance={handleAddInstanceFromCatalog}
         onCardClick={handleCardClick}
         isLoading={isLoading}
+        onRetry={
+          registryFailed || personalListError
+            ? () => {
+                void fetchRegistry();
+                void rereadPersonalList();
+              }
+            : undefined
+        }
       />
       <ConnectorPanel />
     </>

@@ -21,7 +21,7 @@ function Harness({ column, onScreen, spare = 1000 }: { column: KbColumn | 'name'
       <div data-kb-fill ref={sized(spare)} />
       {/* The header cell the handle follows */}
       <div ref={onScreen ? sized(onScreen) : undefined} />
-      <ColumnResizeHandle label="handle" onPointerDown={(e) => startResize(e, column)} onReset={() => reset([column])} />
+      <ColumnResizeHandle label="handle" onPointerDown={(e) => startResize(e, column)} onReset={reset} />
       <output data-testid="w">{`${vars['--kb-col-size']} ${vars['--kb-col-created']} ${vars['--kb-col-updated']}`}</output>
       <output data-testid="name">{vars['--kb-col-name'] ?? 'fills'}</output>
     </div>

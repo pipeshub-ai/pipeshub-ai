@@ -11,6 +11,7 @@ import { EXTERNAL_LINKS } from '@/lib/constants/external-links';
 import { useBrand } from '@/lib/branding';
 import { useIsMobile, useIsBelowDesktop } from '@/lib/hooks/use-is-mobile';
 import { MOBILE_PAGE_PADDING_TOP, PAGE_PADDING_TOP } from '@/app/(main)/workspace/components/settings-page-container';
+import { LoadFailed } from '@/app/(main)/workspace/components/load-failed';
 import type { AIModelProvider, ConfiguredModel } from '../types';
 import type { CapabilitySection } from '../types';
 import { CAPABILITY_SECTION_ORDER, modelTypesForSection } from '../types';
@@ -38,6 +39,8 @@ interface ProviderGridProps {
   onRotate?: (model: ConfiguredModel) => void;
   onIdentityForwarding?: (model: ConfiguredModel) => void;
   isLoading?: boolean;
+  /** The list of the open tab could not be read. */
+  loadFailed?: boolean;
   onRefresh: () => void;
   /** Full workspace page vs compact onboarding-style panel. */
   layout?: ProviderGridLayout;
@@ -91,6 +94,7 @@ export function ProviderGrid({
   onRotate,
   onIdentityForwarding,
   isLoading = false,
+  loadFailed = false,
   onRefresh,
   layout = 'page',
   showPageHeader: showPageHeaderProp,
@@ -183,7 +187,9 @@ export function ProviderGrid({
     ? { height: '100%', overflowY: 'auto' }
     : { minHeight: '100%', overflowY: 'visible' };
 
-  const body = mainSection === 'providers' ? (
+  const body = loadFailed && !isLoading ? (
+    <LoadFailed onRetry={onRefresh} />
+  ) : mainSection === 'providers' ? (
     isLoading ? (
       <ModelRowsSkeleton
         variant="provider"

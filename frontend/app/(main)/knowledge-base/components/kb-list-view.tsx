@@ -1111,7 +1111,7 @@ export function KbListView({
         label={t('table.resizeColumn', { column: label })}
         column={column}
         onPointerDown={(e) => startResize(e, column)}
-        onReset={() => resetColumns([column])}
+        onReset={resetColumns}
       />
     );
   };

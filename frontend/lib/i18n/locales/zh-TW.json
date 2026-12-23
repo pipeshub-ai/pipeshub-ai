@@ -802,7 +802,8 @@
     "discard": "捨棄",
     "showDetails": "查看詳細資料",
     "clearAll": "全部清除",
-    "discardChanges": "捨棄變更"
+    "discardChanges": "捨棄變更",
+    "loadFailed": "無法載入此內容"
   },
   "units": {
     "bytes": "位元組",
@@ -4199,7 +4200,7 @@
         }
       },
       "appliesNote": "變更會在幾秒內套用到新的 MCP 請求。",
-      "loadError": "無法載入 MCP 存取設定。請重新載入頁面後再試一次。",
+      "loadError": "無法載入 MCP 存取設定",
       "toasts": {
         "saveSuccess": "MCP 存取設定已儲存",
         "saveError": "無法儲存 MCP 存取設定"
@@ -6967,7 +6968,7 @@
     "license": {
       "title": "授權",
       "subtitle": "為此安裝安裝 Business 授權金鑰，並查看其涵蓋的內容。",
-      "loadFailed": "無法載入授權狀態。請重新整理頁面再試一次。",
+      "loadFailed": "無法載入授權狀態。",
       "upgradeGrace": "此安裝執行個體會從資料來源複製存取權限，這需要授權金鑰。權限同步將維持開啟至 {{date}}。請安裝包含權限同步、且在該日期仍然有效的金鑰以維持開啟。",
       "permissionSyncOff": "權限同步已關閉。從資料來源複製存取權限的全公司連接器現在僅限其建立者使用。沒有刪除任何內容：安裝包含權限同步的金鑰後，當某次完整同步讀完連接器的全部資料來源時，其存取權限就會恢復。",
       "statusTitle": "狀態",

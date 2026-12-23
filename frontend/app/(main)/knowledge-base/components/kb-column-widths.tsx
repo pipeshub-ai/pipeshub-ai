@@ -185,12 +185,10 @@ export function useKbColumnWidths(extras: KbExtraColumnWidth[] = []) {
     []
   );
 
-  /** Puts the given columns back to their default widths. */
-  const reset = useCallback((columns: string[]) => {
-    const next = { ...current.current.saved };
-    columns.forEach((c) => delete next[c]);
-    setSaved(next);
-    save(next);
+  /** Puts every column back to its default width: a drag also narrows its neighbours, so one column alone is not enough. */
+  const reset = useCallback(() => {
+    setSaved({});
+    save({});
   }, []);
 
   const nameSet = widths.name !== undefined;
@@ -205,7 +203,7 @@ export function useKbColumnWidths(extras: KbExtraColumnWidth[] = []) {
 
 /**
  * Zero-width drag target on a header boundary, so it never shifts the columns.
- * Double-click puts the column back to its default width.
+ * Double-click puts the columns back to their default widths.
  */
 export function ColumnResizeHandle({
   column,

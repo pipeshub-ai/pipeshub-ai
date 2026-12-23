@@ -141,7 +141,9 @@ describe('Team connectors page: list', () => {
     renderInTheme(<TeamConnectorsPage />);
 
     await waitFor(() => expect(toasts().map((t) => t.title)).toContain('Failed to load connectors'));
-    expect(await screen.findByText('No connectors found')).toBeTruthy();
+    // Not "No connectors found": that is not known
+    expect(await screen.findByRole('button', { name: 'Try again' })).toBeTruthy();
+    expect(screen.queryByText('No connectors found')).toBeNull();
   });
 
   it("puts the server's reason and reference under the failure's title", async () => {

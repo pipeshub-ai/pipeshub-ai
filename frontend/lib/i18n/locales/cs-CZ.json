@@ -829,7 +829,8 @@
     "discard": "Zahodit",
     "showDetails": "Zobrazit podrobnosti",
     "clearAll": "Vymazat vše",
-    "discardChanges": "Zahodit změny"
+    "discardChanges": "Zahodit změny",
+    "loadFailed": "Obsah se nepodařilo načíst"
   },
   "units": {
     "bytes": "bajtů",
@@ -4363,7 +4364,7 @@
         }
       },
       "appliesNote": "Změny se na nové požadavky MCP uplatní během několika sekund.",
-      "loadError": "Nastavení přístupu MCP se nepodařilo načíst. Zkuste stránku načíst znovu.",
+      "loadError": "Nastavení přístupu MCP se nepodařilo načíst",
       "toasts": {
         "saveSuccess": "Nastavení přístupu MCP uloženo",
         "saveError": "Nastavení přístupu MCP se nepodařilo uložit"
@@ -7193,7 +7194,7 @@
     "license": {
       "title": "Licence",
       "subtitle": "Nainstalujte licenční klíč Business pro tuto instalaci a podívejte se, co pokrývá.",
-      "loadFailed": "Stav licence se nepodařilo načíst. Obnovte stránku a zkuste to znovu.",
+      "loadFailed": "Stav licence se nepodařilo načíst.",
       "upgradeGrace": "Tato instalace přebírá přístupová práva ze svých zdrojů, k čemuž je potřeba licenční klíč. Synchronizace oprávnění zůstane zapnutá do {{date}}. Aby zůstala zapnutá i potom, nainstalujte klíč se synchronizací oprávnění, který bude v tu chvíli stále platit.",
       "permissionSyncOff": "Synchronizace oprávnění je vypnutá. Celofiremní konektory, které přebírají přístupová práva ze svého zdroje, jsou omezené na osobu, která je vytvořila. Nic nebylo smazáno: nainstalujte klíč se synchronizací oprávnění a přístup ke každému konektoru se obnoví, jakmile úplná synchronizace přečte celý jeho zdroj.",
       "statusTitle": "Stav",

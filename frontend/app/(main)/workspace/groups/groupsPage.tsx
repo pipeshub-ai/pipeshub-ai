@@ -23,6 +23,7 @@ import {
   AvatarCell,
   ConfirmationDialog,
 } from '../components';
+import { LoadFailed } from '../components/load-failed';
 import type { ColumnConfig } from '../components';
 import type { FilterChipConfig } from '../components/entity-filter-bar';
 import type { RowAction } from '../components/entity-row-action-menu';
@@ -68,7 +69,7 @@ function GroupsPageContent() {
     searchQuery,
     filters,
     isLoading,
-    error: _error,
+    error,
     setGroups,
     setSelectedGroups,
     setPage,
@@ -428,7 +429,8 @@ function GroupsPageContent() {
     filters.createdAfter ||
     filters.createdBefore
   );
-  const isEmpty = !isLoading && groups.length === 0 && !hasActiveFilters;
+  const loadFailed = !isLoading && Boolean(error);
+  const isEmpty = !isLoading && !loadFailed && groups.length === 0 && !hasActiveFilters;
   const isEmptyFiltered = !isLoading && groups.length === 0 && hasActiveFilters;
 
   // Guard: don't render until profile is resolved / redirect non-admin users
@@ -493,7 +495,9 @@ function GroupsPageContent() {
             {/* Filter bar */}
             <EntityFilterBar filters={filterChips} renderFilter={renderFilter} />
 
-            {isEmptyFiltered ? (
+            {loadFailed ? (
+              <LoadFailed onRetry={() => void fetchGroups()} />
+            ) : isEmptyFiltered ? (
               <Flex
                 direction="column"
                 align="center"
