@@ -1007,8 +1007,11 @@ async def _execute_search(
                     return head + block
             targets = targeted_records(agent_filters)
             pending = await pending_records(state, targets)
-            remember_named(state, [record["recordId"] for record in pending])
-            return with_pending(_empty_result(), pending, every=len(pending) == len(targets))
+            empty = _empty_result()
+            answer = with_pending(empty, pending, every=len(pending) == len(targets))
+            if answer != empty:      # an error answer names none of them
+                remember_named(state, [record["recordId"] for record in pending])
+            return answer
 
         # Retrieval treats this key as a control flag, not a filter: with it, an
         # empty scope searches nothing instead of everything the user can reach.

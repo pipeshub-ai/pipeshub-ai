@@ -144,6 +144,20 @@ async def test_kn_09k_a_search_that_names_no_record_reads_nothing_more() -> None
     assert graph.access.asked_about == []
 
 
+@pytest.mark.asyncio
+@pytest.mark.parametrize("failed", [False, True], ids=["searched", "search-incomplete"])
+async def test_a_pending_record_counts_as_read_only_when_the_answer_names_it(*, failed: bool) -> None:
+    state = _state(_graph(ProgressStatus.QUEUED.value), {"recordsExact": [PENDING_ID]})
+    if failed:
+        state["retrieval_service"].search_with_filters.return_value["searchIncomplete"] = "Part of the index did not answer."
+    with patch("app.agents.actions.knowledge_graph.ops.time_range.parse_time_range", return_value=({}, None)):
+        body = json.loads(await execute_search(state, "pricing"))
+
+    assert (body["status"] == "error") is failed
+    assert (NAME in json.dumps(body)) is not failed
+    assert (PENDING_ID in ((sources_read_of_state(state) or {}).get("recordIds") or [])) is not failed
+
+
 _BUILDER = "app.modules.retrieval.context.builder"
 _SEARCH = "app.agents.actions.knowledge_graph.ops.search"
 

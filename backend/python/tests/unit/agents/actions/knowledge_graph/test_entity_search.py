@@ -180,9 +180,9 @@ async def test_linked_names_are_searched_inside_their_records(wired: dict[str, A
 
 
 @pytest.mark.asyncio
-@pytest.mark.parametrize(("shown", "read"), [("r1", ["r1"]), ("r2", ["r1", "r2"])])
-async def test_an_accepted_name_names_a_record_it_is_in_when_the_passages_show_none(
-    wired: dict[str, Any], shown: str, read: list[str],
+@pytest.mark.parametrize("shown", ["r1", "r2"])
+async def test_every_record_a_name_is_counted_in_is_read_whatever_the_passages_show(
+    wired: dict[str, Any], shown: str,
 ) -> None:
     wired["linking"] = _linking(_result("Acme", LinkStatus.MATCHED, accepted=[_candidate("e-acme", "Acme Corporation")]))
     wired["scope"] = RecordScope(
@@ -191,9 +191,25 @@ async def test_an_accepted_name_names_a_record_it_is_in_when_the_passages_show_n
     wired["shown"] = {"v": {"id": shown, "record_name": "Plan"}}
     state = _state()
 
-    await entity_search.execute_search_by_entities(state, mentions=[{"name": "Acme", "kind": "organization"}])
+    result = await entity_search.execute_search_by_entities(state, mentions=[{"name": "Acme", "kind": "organization"}])
 
-    assert sources_read_of_state(state) == {"recordIds": read, "complete": True}
+    assert "mentioned in 2 readable records" in result
+    assert sources_read_of_state(state) == {"recordIds": ["r1", "r2"], "complete": True}
+
+
+@pytest.mark.asyncio
+async def test_the_counts_of_names_no_record_has_together_are_read_too(wired: dict[str, Any]) -> None:
+    wired["linking"] = _linking(
+        _result("Acme", LinkStatus.MATCHED, accepted=[_candidate("e-acme", "Acme")]),
+        _result("Globex", LinkStatus.MATCHED, accepted=[_candidate("e-globex", "Globex")]),
+    )
+    wired["scope"] = RecordScope(per_name=[NameRecords("Acme", ["r1", "r2"], True), NameRecords("Globex", ["r3"], True)])
+    state = _state()
+
+    ok, _ = await entity_search.execute_search_by_entities(state, mentions=["Acme", "Globex"], match="all")
+
+    assert ok and wired["search"] == []
+    assert (sources_read_of_state(state) or {})["recordIds"] == ["r1", "r2", "r3"]
 
 
 @pytest.mark.asyncio
