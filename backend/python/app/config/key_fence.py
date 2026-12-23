@@ -252,7 +252,8 @@ async def ensure_key_fence(encrypted_store: Any, service: str, log: logging.Logg
         else:
             secret_keys = sorted(k for k in await raw_store.get_all_keys()
                                  if isinstance(k, str) and holds_secret_key_secret(k))
-            readable = tag_failures = 0
+            readable = 0
+            tag_failures: list[str] = []  # the key paths, never a value: the operator has to know which secrets are lost
             for checked, key in enumerate(secret_keys):
                 # 40 keys decide, unless every one of them was skipped: then the first that reads (or fails its tag) does
                 if checked >= 40 and (readable or tag_failures):
@@ -265,7 +266,7 @@ async def ensure_key_fence(encrypted_store: Any, service: str, log: logging.Logg
                     readable += 1
                 except SecretUnavailable as unreadable:
                     if unreadable.reason == "tag_failure":
-                        tag_failures += 1
+                        tag_failures.append(key)
                     else:
                         log.warning("Key fence proof skipped %s (%s)", key, unreadable.reason)
             if not secret_keys or (readable and not tag_failures):
@@ -273,8 +274,9 @@ async def ensure_key_fence(encrypted_store: Any, service: str, log: logging.Logg
                 log.info("Key fence established for this install (key %s...)", fence.fp[:8])
             else:
                 log.error(
-                    "Key fence not established: %d stored secret(s) do not decrypt with this SECRET_KEY. "
-                    "See docs/deployment/lost-secret-key-recovery.md.", tag_failures,
+                    "Key fence not established: %d stored secret(s) do not decrypt with this SECRET_KEY%s. "
+                    "See docs/deployment/lost-secret-key-recovery.md.",
+                    len(tag_failures), f" ({', '.join(tag_failures)})" if tag_failures else "",
                 )
         record = parse_fence(await raw_store.get_raw(FENCE_KEY))
     if record.state == "ok" and record.fp not in fence.accepted:
