@@ -292,6 +292,8 @@ const chatSessionMessageSchema = new Schema<IChatSessionMessageDocument>(
       processingTimeMs: { type: Number },
       modelVersion: { type: String },
       aiTransactionId: { type: String },
+      // A turn of another member copied into a fork: who said it, for the memory parts registry only.
+      partAuthorId: { type: String },
     },
     modelInfo: {
       modelKey: { type: String },

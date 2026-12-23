@@ -859,6 +859,27 @@ export const ownerIdOf = (session: unknown): string | undefined => {
  * `viewerId` is who the response goes to: each message passes through the message view extension for that viewer,
  * and the conversation through the conversation view unless `asStored` (a detail or list that shapes it itself).
  */
+/** The author the memory parts registry keeps for a copied turn is the registry's alone: never in a response. */
+const withoutPartAuthor = (
+  message: Record<string, unknown>,
+): Record<string, unknown> => {
+  const metadata = message.metadata;
+  if (
+    typeof metadata !== 'object' ||
+    metadata === null ||
+    !(PART_AUTHOR_FIELD in metadata)
+  )
+    return message;
+  const { [PART_AUTHOR_FIELD]: _author, ...kept } = metadata as Record<
+    string,
+    unknown
+  >;
+  const { metadata: _metadata, ...without } = message;
+  return Object.keys(kept).length > 0
+    ? { ...without, metadata: kept }
+    : without;
+};
+
 export const attachMessages = (
   session: any,
   messages: any[],
@@ -882,8 +903,9 @@ export const attachMessages = (
         orgId,
         seq,
         changeRev: _changeRev,
-        ...rest
+        ...stored
       } = message as Record<string, unknown>;
+      const rest = withoutPartAuthor(stored);
       const shaped =
         rest.parts === undefined
           ? rest
@@ -3054,6 +3076,7 @@ export const addErrorToConversation = (
 export const RUN_HEARTBEAT_MS = 60 * 1000;
 
 import type { RunReservation } from '../../../libs/repositories/conversation';
+import { PART_AUTHOR_FIELD } from '../../agent-harness/domain/memory-parts';
 
 export type { RunReservation };
 

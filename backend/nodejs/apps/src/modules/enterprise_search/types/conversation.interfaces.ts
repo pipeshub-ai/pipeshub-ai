@@ -87,6 +87,8 @@ interface IMessageMetadata {
   modelVersion?: string;
   aiTransactionId?: string;
   reason?: string;
+  /** A turn of another member copied into a fork: who said it, for the memory parts registry only. */
+  partAuthorId?: string;
 }
 
 // Reference data item for follow-up queries (stores IDs that were in the response)
