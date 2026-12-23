@@ -3215,7 +3215,9 @@ Globs in the component map that match nothing. A test glob here names a planned 
 - `backend/python/tests/unit/agent_loop_lib/transport/test_opik_tracing.py` unit
 - `backend/python/tests/unit/agent_loop_lib/transport/test_prompt_cache_conflicts.py` unit
 - `backend/python/tests/unit/agent_loop_lib/transport/test_prompt_cache_policy.py` unit
+- `backend/python/tests/unit/agents/actions/artifacts/test_agent_file_writers.py` unit
 - `backend/python/tests/unit/agents/actions/artifacts/test_artifacts.py` unit
+- `backend/python/tests/unit/agents/actions/artifacts/test_reshown_file_marker.py` unit
 - `backend/python/tests/unit/agents/actions/artifacts/test_service_account_artifact_owner.py` unit
 - `backend/python/tests/unit/agents/actions/artifacts/test_staging_artifacts.py` unit
 - `backend/python/tests/unit/agents/actions/behaviour/test_gmail_tools_behaviour.py` unit
@@ -4117,6 +4119,9 @@ Globs in the component map that match nothing. A test glob here names a planned 
 - `frontend/app/(main)/chat/__tests__/build-chat-url.test.ts` unit
 - `frontend/app/(main)/chat/__tests__/cardfail-card-send.test.ts` unit
 - `frontend/app/(main)/chat/__tests__/chat-extension.test.tsx` unit
+- `frontend/app/(main)/chat/__tests__/chat-open-in-project.entry-points.test.tsx` unit
+- `frontend/app/(main)/chat/__tests__/chat-open-in-project.model.test.tsx` unit
+- `frontend/app/(main)/chat/__tests__/chat-open.test.tsx` unit
 - `frontend/app/(main)/chat/__tests__/chat-page.test.tsx` unit
 - `frontend/app/(main)/chat/__tests__/chat-share-adapter.test.ts` unit
 - `frontend/app/(main)/chat/__tests__/child-interaction-waits.test.ts` unit
@@ -4157,6 +4162,7 @@ Globs in the component map that match nothing. A test glob here names a planned 
 - `frontend/app/(main)/chat/__tests__/model-timeout-answers.test.tsx` unit
 - `frontend/app/(main)/chat/__tests__/model-timeout-parity.test.tsx` unit
 - `frontend/app/(main)/chat/__tests__/new-chat-default-model.test.ts` unit
+- `frontend/app/(main)/chat/__tests__/only-me-project-chat.test.ts` unit
 - `frontend/app/(main)/chat/__tests__/pasted-secret-dialog.test.tsx` unit
 - `frontend/app/(main)/chat/__tests__/pasted-secrets.test.ts` unit
 - `frontend/app/(main)/chat/__tests__/pf17-activity-batching.test.ts` unit
@@ -4165,6 +4171,7 @@ Globs in the component map that match nothing. A test glob here names a planned 
 - `frontend/app/(main)/chat/__tests__/project-api.test.ts` unit
 - `frontend/app/(main)/chat/__tests__/project-scope.test.ts` unit
 - `frontend/app/(main)/chat/__tests__/project-share-adapter.test.ts` unit
+- `frontend/app/(main)/chat/__tests__/project-source-names-withheld.test.tsx` unit
 - `frontend/app/(main)/chat/__tests__/project-store.test.ts` unit
 - `frontend/app/(main)/chat/__tests__/qa-download-name.test.ts` unit
 - `frontend/app/(main)/chat/__tests__/qa14-secret-key-names.test.ts` unit
@@ -4270,8 +4277,10 @@ Globs in the component map that match nothing. A test glob here names a planned 
 - `frontend/app/(main)/chat/components/__tests__/knowledge-tree.test.tsx` unit
 - `frontend/app/(main)/chat/components/__tests__/ma1-activity-model.test.tsx` unit
 - `frontend/app/(main)/chat/components/__tests__/mention-composer-field.test.tsx` unit
+- `frontend/app/(main)/chat/components/__tests__/mention-menu-project.test.tsx` unit
 - `frontend/app/(main)/chat/components/__tests__/mention-menu-requests.test.tsx` unit
 - `frontend/app/(main)/chat/components/__tests__/mention-menu.test.tsx` unit
+- `frontend/app/(main)/chat/components/__tests__/mobile-query-options-sheet-project.test.tsx` unit
 - `frontend/app/(main)/chat/components/__tests__/mobile-query-options-sheet.test.tsx` unit
 - `frontend/app/(main)/chat/components/__tests__/model-picker-unavailable.test.tsx` unit
 - `frontend/app/(main)/chat/components/__tests__/pasted-text-chip.test.tsx` unit
@@ -4296,6 +4305,7 @@ Globs in the component map that match nothing. A test glob here names a planned 
 - `frontend/app/(main)/chat/components/answer-panel/__tests__/context-list.test.tsx` unit
 - `frontend/app/(main)/chat/components/answer-panel/__tests__/panel-preference.test.tsx` unit
 - `frontend/app/(main)/chat/components/answer-panel/__tests__/panel-toggle.test.tsx` unit
+- `frontend/app/(main)/chat/components/answer-panel/__tests__/sources-button.test.tsx` unit
 - `frontend/app/(main)/chat/components/background-agents/__tests__/background-agents.test.tsx` unit
 - `frontend/app/(main)/chat/components/chat-grants/__tests__/chat-grants.test.tsx` unit
 - `frontend/app/(main)/chat/components/chat-panel/__tests__/beta-harness-switch.test.tsx` unit
@@ -4314,7 +4324,9 @@ Globs in the component map that match nothing. A test glob here names a planned 
 - `frontend/app/(main)/chat/components/chat-panel/expansion-panels/connectors-collections/__tests__/record-pick-lock-absent.test.tsx` unit
 - `frontend/app/(main)/chat/components/chat-panel/expansion-panels/connectors-collections/__tests__/record-pick-lock.test.tsx` unit
 - `frontend/app/(main)/chat/components/chat-panel/expansion-panels/connectors-collections/__tests__/use-node-children-viewer.test.tsx` unit
+- `frontend/app/(main)/chat/components/chat-panel/expansion-panels/connectors-collections/__tests__/use-node-places-batches.test.tsx` unit
 - `frontend/app/(main)/chat/components/chat-panel/expansion-panels/connectors-collections/__tests__/use-node-places-session.test.tsx` unit
+- `frontend/app/(main)/chat/components/chat-panel/expansion-panels/connectors-collections/__tests__/use-node-places-sign-out.test.tsx` unit
 - `frontend/app/(main)/chat/components/chat-panel/expansion-panels/model-selector/__tests__/model-selector-panel.test.tsx` unit
 - `frontend/app/(main)/chat/components/composer-filters/__tests__/composer-filters-extra-kind.test.tsx` unit
 - `frontend/app/(main)/chat/components/composer-filters/__tests__/composer-filters-stability.test.tsx` unit
@@ -4518,6 +4530,7 @@ Globs in the component map that match nothing. A test glob here names a planned 
 - `frontend/app/(main)/chat/hooks/__tests__/use-hydrate-unread-conversations.test.ts` unit
 - `frontend/app/(main)/chat/hooks/__tests__/use-load-retry.test.ts` unit
 - `frontend/app/(main)/chat/hooks/__tests__/use-project-detail.test.tsx` unit
+- `frontend/app/(main)/chat/hooks/__tests__/use-project-scope-names.test.tsx` unit
 - `frontend/app/(main)/chat/hooks/__tests__/use-rotating-hint.test.ts` unit
 - `frontend/app/(main)/chat/hooks/__tests__/use-split-width.test.ts` unit
 - `frontend/app/(main)/chat/hooks/__tests__/use-tool-catalog.test.tsx` unit
@@ -4535,6 +4548,7 @@ Globs in the component map that match nothing. A test glob here names a planned 
 - `frontend/app/(main)/chat/sidebar/__tests__/chat-section-empty.test.tsx` unit
 - `frontend/app/(main)/chat/sidebar/__tests__/chat-section-export.test.tsx` unit
 - `frontend/app/(main)/chat/sidebar/__tests__/chat-section-pin.test.tsx` unit
+- `frontend/app/(main)/chat/sidebar/__tests__/chat-section-project-menu.test.tsx` unit
 - `frontend/app/(main)/chat/sidebar/__tests__/chat-section-streaming-guard.test.tsx` unit
 - `frontend/app/(main)/chat/sidebar/__tests__/chat-sections-pinned.test.tsx` unit
 - `frontend/app/(main)/chat/sidebar/__tests__/chat-sections-shared-pinned.test.tsx` unit
@@ -4545,10 +4559,15 @@ Globs in the component map that match nothing. A test glob here names a planned 
 - `frontend/app/(main)/chat/sidebar/__tests__/header.test.tsx` unit
 - `frontend/app/(main)/chat/sidebar/__tests__/jobs-nav-entries.test.tsx` unit
 - `frontend/app/(main)/chat/sidebar/__tests__/more-chats-open-keeps-time.test.tsx` unit
+- `frontend/app/(main)/chat/sidebar/__tests__/more-chats-project.test.tsx` unit
 - `frontend/app/(main)/chat/sidebar/__tests__/more-chats-reuse.test.tsx` unit
 - `frontend/app/(main)/chat/sidebar/__tests__/more-chats-search-kept.test.tsx` unit
 - `frontend/app/(main)/chat/sidebar/__tests__/more-chats-sync.test.tsx` unit
+- `frontend/app/(main)/chat/sidebar/__tests__/project-conversations-sidebar-active.test.tsx` unit
 - `frontend/app/(main)/chat/sidebar/__tests__/project-conversations-sidebar-cache.test.tsx` unit
+- `frontend/app/(main)/chat/sidebar/__tests__/project-conversations-sidebar-row-menus.test.tsx` unit
+- `frontend/app/(main)/chat/sidebar/__tests__/project-conversations-sidebar-section-events.test.tsx` unit
+- `frontend/app/(main)/chat/sidebar/__tests__/project-conversations-sidebar-sections.test.tsx` unit
 - `frontend/app/(main)/chat/sidebar/__tests__/project-conversations-sidebar.test.tsx` unit
 - `frontend/app/(main)/chat/sidebar/__tests__/rail-first-paint.test.tsx` unit
 - `frontend/app/(main)/chat/sidebar/__tests__/rail-rows-after-own-change.test.tsx` unit
@@ -4558,9 +4577,12 @@ Globs in the component map that match nothing. A test glob here names a planned 
 - `frontend/app/(main)/chat/sidebar/__tests__/sidebar-row-states.test.tsx` unit
 - `frontend/app/(main)/chat/sidebar/__tests__/sign-out-clears-rails.test.tsx` unit
 - `frontend/app/(main)/chat/sidebar/__tests__/time-group.test.ts` unit
+- `frontend/app/(main)/chat/sidebar/__tests__/use-rail-focus.test.tsx` unit
+- `frontend/app/(main)/chat/sidebar/__tests__/use-sidebar-conversations-section-events.test.tsx` unit
 - `frontend/app/(main)/chat/sidebar/__tests__/use-sidebar-conversations.test.tsx` unit
 - `frontend/app/(main)/chat/sidebar/dialogs/__tests__/create-project-dialog.test.tsx` unit
 - `frontend/app/(main)/chat/sidebar/dialogs/__tests__/delete-chat-dialog.test.tsx` unit
+- `frontend/app/(main)/chat/sidebar/dialogs/__tests__/move-to-project-dialog-focus.test.tsx` unit
 - `frontend/app/(main)/chat/stores/__tests__/composer-filters-store.test.ts` unit
 - `frontend/app/(main)/chat/utils/__tests__/artifact-version-after-fork.test.ts` unit
 - `frontend/app/(main)/chat/utils/__tests__/attachment-error.test.ts` unit
@@ -4583,6 +4605,7 @@ Globs in the component map that match nothing. A test glob here names a planned 
 - `frontend/app/(main)/chat/utils/__tests__/paste-attachment.test.ts` unit
 - `frontend/app/(main)/chat/utils/__tests__/pinned-conversations.test.ts` unit
 - `frontend/app/(main)/chat/utils/__tests__/process-markdown-content.test.ts` unit
+- `frontend/app/(main)/chat/utils/__tests__/project-mention-scope.test.ts` unit
 - `frontend/app/(main)/chat/utils/__tests__/queued-send.test.ts` unit
 - `frontend/app/(main)/chat/utils/__tests__/quoted-selection.test.ts` unit
 - `frontend/app/(main)/chat/utils/__tests__/recent-sources.test.ts` unit

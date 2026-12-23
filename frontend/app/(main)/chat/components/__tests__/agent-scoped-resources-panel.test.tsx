@@ -108,6 +108,80 @@ describe('Agent chat sources panel', () => {
   });
 });
 
+describe('Project chat sources panel: sources with no name, or that cannot be opened', () => {
+  const IDS = ['app-pend-1', 'app-revoked-2', 'kb-pend-3', 'kb-revoked-4', 'kb-ok-5'];
+  /** What a person or a screen reader is given: the text, and every aria-label, title and alt. */
+  const shown = () =>
+    [
+      document.body.textContent ?? '',
+      ...[...document.querySelectorAll('[aria-label],[title],[alt]')].flatMap((el) => ['aria-label', 'title', 'alt'].map((a) => el.getAttribute(a) ?? '')),
+    ].join('\n');
+  const count = (text: string, part: string) => text.split(part).length - 1;
+
+  beforeEach(() => {
+    api.getNodeChildren.mockImplementation(() => new Promise(() => {}));
+    api.searchNodes.mockImplementation(() => new Promise(() => {}));
+    useChatStore.setState({
+      projectScope: {
+        projectId: 'p1',
+        connectors: [
+          { id: 'app-pend-1', label: '', connectorKind: '' },
+          // Saved with a name, refused for this person since.
+          { id: 'app-revoked-2', label: 'Old app name', connectorKind: 'JIRA' },
+        ],
+        knowledgeCollectionRows: [
+          { id: 'kb-pend-3', name: '', sourceType: 'KB' },
+          { id: 'kb-revoked-4', name: 'Secret plan', sourceType: 'KB' },
+          { id: 'kb-ok-5', name: 'Real OK name', sourceType: 'KB' },
+        ],
+        knowledgeDefaults: { apps: ['app-pend-1', 'app-revoked-2'], kb: ['kb-pend-3', 'kb-revoked-4', 'kb-ok-5'] },
+        linkedKnowledgeBaseId: null,
+        toolGroups: [],
+        mcpGroups: [],
+        toolCatalogFullNames: [],
+      },
+      projectKnowledgeScope: null,
+      collectionMetaCache: {
+        'app-pend-1': { name: '', nodeType: 'app', connector: '' },
+        'app-revoked-2': { name: 'Old app name', nodeType: 'app', connector: 'JIRA', ancestorIds: [], unavailable: true },
+        'kb-pend-3': { name: '', nodeType: 'recordGroup', connector: 'KB' },
+        'kb-revoked-4': { name: 'Secret plan', nodeType: 'recordGroup', connector: 'KB', ancestorIds: [], unavailable: true },
+        'kb-ok-5': { name: 'Real OK name', nodeType: 'recordGroup', connector: 'KB', ancestorIds: ['root'] },
+      },
+      collectionNamesCache: { 'app-revoked-2': 'Old app name', 'kb-revoked-4': 'Secret plan', 'kb-ok-5': 'Real OK name' },
+    } as never);
+  });
+
+  const renderProjectPanel = () =>
+    render(
+      <Theme>
+        <AgentScopedResourcesPanel scope="project" />
+      </Theme>
+    );
+
+  it('says each is loading or cannot be opened, never an id or a name known before', () => {
+    renderProjectPanel();
+    const connectors = shown();
+    expect(count(document.body.textContent ?? '', 'Loading…')).toBe(1);
+    expect(count(document.body.textContent ?? '', "A source you can't open")).toBe(1);
+    fireEvent.click(screen.getByRole('tab', { name: /collections/i }));
+    const collections = shown();
+    expect(count(document.body.textContent ?? '', 'Loading…')).toBe(1);
+    expect(count(document.body.textContent ?? '', "A source you can't open")).toBe(1);
+    expect(collections).toContain('Real OK name');
+    for (const old of ['Old app name', 'Secret plan']) expect(connectors + collections, old).not.toContain(old);
+    for (const id of IDS) expect(connectors + collections, id).not.toContain(id);
+  });
+
+  it('does not find a source that cannot be opened by a name known before', () => {
+    renderProjectPanel();
+    fireEvent.click(screen.getByRole('tab', { name: /collections/i }));
+    fireEvent.change(screen.getByRole('textbox'), { target: { value: 'secret' } });
+    expect(screen.queryByText("A source you can't open")).toBeNull();
+    expect(shown()).not.toContain('Secret plan');
+  });
+});
+
 describe('Agent chat MCP tab', () => {
   it("shows an attached server's own logo, on its tools too", () => {
     const agent = {
