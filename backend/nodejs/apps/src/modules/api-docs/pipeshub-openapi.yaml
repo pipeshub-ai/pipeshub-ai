@@ -74171,7 +74171,7 @@ paths:
                   - success
         '400':
           description: 'Invalid body, or the connector cannot be turned on yet: OAuth sign-in is not complete,
-            it is not configured, or its connection test failed'
+            it is not configured, its connection test failed, or its source could not be reached'
           content:
             application/json:
               schema:

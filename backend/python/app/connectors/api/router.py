@@ -10243,17 +10243,28 @@ async def toggle_connector_instance(
                 owner_updates = _local_fs_owner_claim(connector_id, instance, body)
 
             # Initialize connector when enabling (if not already initialized)
-            await _ensure_connector_initialized(
-                container=container,
-                connector_id=connector_id,
-                connector_type=connector_type,
-                connector_registry=connector_registry,
-                graph_provider=graph_provider,
-                user_id=user_id,
-                org_id=org_id,
-                is_admin=is_admin,
-                logger=logger
-            )
+            try:
+                await _ensure_connector_initialized(
+                    container=container,
+                    connector_id=connector_id,
+                    connector_type=connector_type,
+                    connector_registry=connector_registry,
+                    graph_provider=graph_provider,
+                    user_id=user_id,
+                    org_id=org_id,
+                    is_admin=is_admin,
+                    logger=logger
+                )
+            except HTTPException as e:
+                if e.status_code != HttpStatusCode.BAD_GATEWAY.value:
+                    raise
+                # The source did not answer, most often because its address is wrong. A 502 would read
+                # as a fault of ours: its words are replaced on the way to the person who typed it.
+                detail = e.detail if isinstance(e.__cause__, ConnectorInitError) else (
+                    f"Could not reach {instance.get('type') or 'the source'}. Check the address in the connector's "
+                    "settings and that the server is running, then try again."
+                )
+                raise HTTPException(status_code=HttpStatusCode.BAD_REQUEST.value, detail=detail) from e
 
         if toggle_type == "agent" and not current_agent_status:
             # Check if connector supports agent functionality
