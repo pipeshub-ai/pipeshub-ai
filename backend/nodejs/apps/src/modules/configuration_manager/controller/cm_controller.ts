@@ -1775,9 +1775,7 @@ export const getMicrosoftAuthConfig =
 
       if (authConfig) {
         const hideSecrets =
-          applyMasking &&
-          shouldHideSecrets(req) &&
-          !canRevealSecrets(req);
+          applyMasking && shouldHideSecrets(req) && !canRevealSecrets(req);
         res
           .status(200)
           .json(hideSecrets ? maskMicrosoftAuthConfig(authConfig) : authConfig)
@@ -1856,9 +1854,7 @@ export const getGoogleAuthConfig =
           ).decrypt(encryptedAuthConfig),
         );
         const hideSecrets =
-          applyMasking &&
-          shouldHideSecrets(req) &&
-          !canRevealSecrets(req);
+          applyMasking && shouldHideSecrets(req) && !canRevealSecrets(req);
         res
           .status(200)
           .json(hideSecrets ? maskGoogleAuthConfig(authConfig) : authConfig)
