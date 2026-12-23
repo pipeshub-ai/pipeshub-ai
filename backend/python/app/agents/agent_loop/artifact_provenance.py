@@ -49,7 +49,12 @@ from app.harness.labels import (
     unknown_label,
 )
 from app.models.citation_source import LIVE_SOURCE_KIND
-from app.modules.agents.privacy.ledger import note_named, note_unnamed
+from app.modules.agents.privacy.ledger import (
+    NAMED_STATE_KEY,
+    note_named,
+    note_unnamed,
+)
+from app.modules.agents.privacy.sources_read import MAX_SOURCES_READ
 from app.services.artifact_registry.models import (
     ArtifactProvenance,
     ArtifactVersionPin,
@@ -72,6 +77,7 @@ __all__ = [
     "answer_names_all",
     "bind_session_records",
     "note_artifact_inputs",
+    "note_given_inputs",
     "note_listed_files",
     "note_staged_inputs",
     "note_unlabelled_workspace",
@@ -190,6 +196,18 @@ async def note_artifact_inputs(
         state["known_record_ids"] = (known if isinstance(known, set) else set()) | named
 
 
+async def note_given_inputs(
+    state: dict[str, Any], registry: Any, actor: Actor, resolved: Iterable[dict[str, Any]],  # noqa: ANN401 - ArtifactRegistryService
+) -> None:
+    """`note_artifact_inputs` for files a run starts with. No tool call stands for them, so sources of theirs that
+    can't be named are noted as well (`note_unnamed`)."""
+    before = len(state.get(_READS_KEY) or ())
+    await note_artifact_inputs(state, registry, actor, resolved)
+    known = state.get("known_record_ids") or frozenset()
+    if any(read is None or not read <= known for read in (state.get(_READS_KEY) or [])[before:]):
+        note_unnamed(state)
+
+
 def note_listed_files(state: dict[str, Any], files: Iterable[ArtifactMetadata]) -> None:
     """The model was told of these files of the chat, by name: the answer can repeat what a name or a description says,
     so what they were made from counts as read. What the turn was given of the answers before it counts already. A file
@@ -204,8 +222,12 @@ def note_listed_files(state: dict[str, Any], files: Iterable[ArtifactMetadata]) 
         ids = (every or frozenset()) if read_as_agent(state) else file.owner_record_ids
         named |= ids - used
         whole = whole and every is not None and every <= ids | used
-    if named:
-        note_named(state, records=sorted(named))
+    before = state.get(NAMED_STATE_KEY) or ()
+    # An answer lists no more than this, and the event that journals them has a bound.
+    fresh, room = sorted(named.difference(before)), max(0, MAX_SOURCES_READ - len(before))
+    if fresh:
+        note_named(state, records=fresh[:room])
+        whole = whole and len(fresh) <= room
     if not whole and not (isinstance(given, dict) and given.get("complete") is not True):
         note_unnamed(state)
 

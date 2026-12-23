@@ -400,7 +400,7 @@ class ImageGenerator:
             file_name_hint=file_name,
             edit_record_id=record_id if is_edit else None,
             # The prompt carries what the request showed the model; an edit also
-            # keeps the edited artifact's earlier versions' sources.
+            # carries the version it was made from (`_fetch_edit_source_image`).
             provenance=request_provenance(self.chat_state, task_id="image_generator.generate_image"),
         )
 
@@ -442,8 +442,7 @@ class ImageGenerator:
         Returns ``(image_bytes, source_name, None)`` on success, or
         ``(None, None, error_result)`` where ``error_result`` is the
         ``(bool, str)`` tuple the tool should return immediately.
-        ``source_name`` is best-effort — it only feeds the retry guidance in
-        the edit-failure path, so a lookup failure must not fail the edit.
+        ``source_name`` only feeds the retry guidance in the edit-failure path.
         """
         if graph_provider is None or blob_store is None:
             return None, None, self._result(False, {
@@ -465,7 +464,11 @@ class ImageGenerator:
         registry = ArtifactRegistryService(graph_provider, blob_store)
         actor = Actor(org_id=org_id, user_id=user_id)
         try:
-            image_bytes = await registry.get_content(actor=actor, artifact_id=record_id)
+            metadata = await registry.resolve(actor=actor, ref=record_id)
+            # The version noted below, whatever is written meanwhile.
+            image_bytes = await registry.get_content(
+                actor=actor, artifact_id=metadata.artifact_id, version=metadata.version,
+            )
         except ArtifactNotFoundError:
             return None, None, self._result(False, {
                 "success": False,
@@ -492,15 +495,13 @@ class ImageGenerator:
                 "error": f"Artifact {record_id!r} has no content to edit",
             })
 
-        source_name: str | None = None
-        try:
-            metadata = await registry.resolve(actor=actor, ref=record_id)
-            source_name = metadata.name if isinstance(metadata.name, str) else None
-        except Exception:
-            logger.debug(
-                "[generate_image] could not resolve source artifact name for %s",
-                record_id, exc_info=True,
-            )
+        from app.agents.agent_loop.artifact_provenance import note_artifact_inputs
+
+        # The edited image was made from what this one was made from too.
+        await note_artifact_inputs(
+            self.chat_state, registry, actor, [{"artifact_id": metadata.artifact_id, "version": metadata.version}],
+        )
+        source_name = metadata.name if isinstance(metadata.name, str) else None
         return image_bytes, source_name, None
 
     async def _add_version_to_artifact(

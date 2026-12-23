@@ -3,6 +3,8 @@ they reach the files an engine publishes."""
 
 from __future__ import annotations
 
+import itertools
+from dataclasses import replace
 from types import SimpleNamespace
 from typing import TYPE_CHECKING, Any
 
@@ -11,11 +13,15 @@ import pytest
 from app.agents.agent_loop.artifact_provenance import (
     adds_no_content,
     bind_session_records,
+    noted_inputs,
     request_provenance,
 )
 from app.config.constants.arangodb import CollectionNames
 from app.harness.artifacts.registry_store import RegistryArtifactStore
 from app.harness.citations import EVENT as CITATIONS_EVENT
+from app.harness.citations import CitationJournal, citations_event
+from app.harness.engines.inputs import run_input_source
+from app.harness.engines.presenter import PipesHubEngineRunPresenter
 from app.harness.labels import (
     HISTORY_LABELLED_EVENT,
     INHERITED_LABEL_KEY,
@@ -29,16 +35,25 @@ from app.harness.labels import (
     unknown_label,
 )
 from app.models.entities import ArtifactType
+from app.modules.agents.privacy.ledger import remember_named
 from app.services.artifact_registry.access import ArtifactNotFoundError
 from app.services.artifact_registry.models import Actor, ArtifactVersionPin
 from app.services.artifact_registry.registry import ArtifactRegistryService
 from harness_core.artifacts.errors import ArtifactNotWritable
 from harness_core.artifacts.types import Provenance, artifact_id_for
 from harness_core.effects.flow import GrantingLedger, sensitivity_of
+from harness_core.effects.log import RequestEffectLog
+from harness_core.engines.durable.ports import ProgressStamp
 from harness_core.interactions.ports import RunBinding
+from harness_core.journal.types import InputArtifactRef
+from harness_core.logs import HarnessLog
 from harness_core.memories import MEMORY_LABEL_PREFIX
 from harness_core.security.labels import SourceLabel, file_records, named_records
 from harness_core.testing.contracts.source_ledger import EARLIER, ENGINE, Stream
+from harness_core.testing.engines.durable import engine_profile
+from harness_core.workspace.forks import session_scope
+from harness_core.workspace.memory import InMemoryBinaryObjectStore
+from tests.unit.harness.assembly import world as w
 from tests.unit.harness.engines.test_source_ledger import (
     DIGEST,
     TOOL_NAMES,
@@ -46,10 +61,13 @@ from tests.unit.harness.engines.test_source_ledger import (
     _intent,
     _outcome,
 )
+from tests.unit.harness.pinning.support import EngineRig, PendingHold
 from tests.unit.services.artifact_registry.fakes import FakeBlobStore, FakeGraphProvider
 
 if TYPE_CHECKING:
     from collections.abc import Callable
+
+    from harness_core.journal.types import NewEvent
 
 ORG = "org-1"
 OWNER = Actor(org_id=ORG, user_id="owner")
@@ -483,6 +501,65 @@ def test_what_a_run_started_with_must_be_known_too() -> None:
 
 def test_a_session_nothing_was_read_from_yet_names_nothing() -> None:
     assert SessionSourceLedger().every_source(ENGINE, accounted=adds_no_content) is None
+
+
+@pytest.mark.parametrize("sources", [["rec-1"], [], None])
+async def test_what_a_run_s_input_files_were_made_from_is_among_its_sources(
+    world: tuple[FakeGraphProvider, ArtifactRegistryService], sources: list[str] | None,
+) -> None:
+    """The run is handed the files, no tool call reads them: its first turn says what they were made from."""
+    _, registry = world
+    given = await _published(
+        RegistryArtifactStore(registry, OWNER), sources=None if sources is None else frozenset(sources), named=None,
+    )
+    state: dict[str, Any] = {}
+    source = run_input_source(
+        registry, OWNER, InMemoryBinaryObjectStore(), object_scope=lambda b: session_scope(b.tenant, b.scope),
+        deployment_max_bytes=1 << 20, pinned_max_mb=None, state=state,
+    )
+    (file,) = await source.resolve(RUN, [InputArtifactRef(given)])
+    assert [(p.artifact_id, p.version) for p in noted_inputs(state)] == [(given, file.source.version)]
+
+    citations, log = CitationJournal(SimpleNamespace(tool_state=state)), HarnessLog.named("t")
+
+    def recorded() -> NewEvent | None:
+        delta = citations.delta()
+        return citations_event(delta, log=log) if delta is not None else None
+
+    presenter = PipesHubEngineRunPresenter(given=recorded)
+    events = presenter.started(ProgressStamp("t", "turn-1", itertools.count(1).__next__), "sum it up")
+    stream, ledger = Stream(), SessionSourceLedger()
+    _admit(stream, ENGINE, "p_alice")
+    for event in events:
+        if event.type == CITATIONS_EVENT:
+            _ = stream.add(event.type, dict(event.data), run_id=ENGINE)
+    ledger.apply(stream.events)
+    assert file_records(ledger, ENGINE) == (None if sources is None else frozenset(sources))
+    assert ledger.answer_label(ENGINE)["complete"] is (sources is not None)
+
+
+@pytest.mark.parametrize("files", [("art-1",), ()])
+async def test_an_engine_run_is_built_to_say_what_its_input_files_were_made_from(files: tuple[str, ...]) -> None:
+    rig, seen = EngineRig(), []
+    environment = rig.assembler._environment_factory
+
+    async def remembered(*args: Any) -> Any:  # noqa: ANN401
+        seen.append(await environment(*args))
+        return seen[-1]
+
+    rig.assembler._environment_factory = remembered
+    rig.world.journal.admit("run-in", org_id=w.ORG, session_id="ses-in", spec=w.pinned_spec(tool_ids=[]), input_text="q")
+    claimed = await rig.world.journal.claim("run-in", worker_id="w-in")
+    assert claimed is not None
+    claim = replace(w.node_claim(claimed), input_artifacts=tuple(InputArtifactRef(f) for f in files))
+    built = await rig.assembler.build(replace(
+        rig.world.kernel().attempt_of(claim, engine_profile()), hold=PendingHold(), effect_log=RequestEffectLog(),
+    ))
+    state = seen[0].context.tool_state
+    assert built.inputs is not None and built.inputs._state is state
+    remember_named(state, ["rec-1"])
+    events = built.presenter.started(ProgressStamp("t", "turn-1", itertools.count(1).__next__), "sum it up")
+    assert [e.data["knownRecordIds"] for e in events if e.type == CITATIONS_EVENT] == ([["rec-1"]] if files else [])
 
 
 def test_a_ledger_without_the_facet_names_nothing_apart() -> None:

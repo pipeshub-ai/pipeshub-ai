@@ -22,6 +22,7 @@ from app.services.artifact_registry.access import AccessDeniedError, ArtifactNot
 from app.exceptions.graph_db_exceptions import Neo4jUnavailableError
 from app.services.graph_db.neo4j.neo4j_client import describe_neo4j_error
 from app.utils.error_class import mark_error
+from app.modules.agents.privacy.sources_read import sources_read_of_state
 from app.web.own_files import ISSUED_DOWNLOAD_LINKS_KEY, IssuedFile, issued_file
 from tests.support.record_access import InMemoryRecordAccess
 
@@ -401,6 +402,8 @@ class TestGetRecordDownloadUrl:
         assert success is True
         assert (body["download_url"], body["url_type"]) == ("https://s3.example/signed", "direct_download")
         blob.get_download_url.assert_awaited_once_with("org-1", "doc-1")
+        # The answer gives the record's name, so it read the record.
+        assert sources_read_of_state(manager.chat_state) == {"recordIds": ["rec-1"], "complete": True}
 
     async def test_record_outside_the_turns_scope_gets_no_signed_url(self) -> None:
         """Readable by the user, but outside the folder the turn is limited to."""

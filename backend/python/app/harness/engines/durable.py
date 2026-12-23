@@ -917,7 +917,7 @@ class PipesHubEngineAssembler:
             shelf_relay=shelf,
         )
 
-        def citations_for(invocation_id: str) -> NewEvent | None:
+        def citations_for(invocation_id: str | None) -> NewEvent | None:
             delta = citations.delta(invocation_id)
             return citations_event(delta, log=log) if delta is not None else None
 
@@ -1122,6 +1122,7 @@ class PipesHubEngineAssembler:
             or endpoint.internal_name(name),
             tags_of=lambda name: _tool_tags(registry, endpoint.internal_name(name)),
             steps=steps,
+            given=(lambda: citations_for(None)) if claim.input_artifacts else None,
         )
         actor = Actor(org_id=claim.org_id, user_id=claim.run.actor_id if claim.run is not None else "")
         publisher = WorkspaceArtifactPublisher(
@@ -1158,7 +1159,7 @@ class PipesHubEngineAssembler:
             inputs=run_input_source(
                 env.context.artifact_registry, actor, objects,
                 object_scope=lambda b: session_scope(b.tenant, claim.session_id),
-                deployment_max_bytes=controller.input_max_bytes, pinned_max_mb=input_max_mb,
+                deployment_max_bytes=controller.input_max_bytes, pinned_max_mb=input_max_mb, state=env.context.tool_state,
             ),
             ledger=ledger,
             secrets=route.secret_values,

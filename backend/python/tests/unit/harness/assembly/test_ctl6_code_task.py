@@ -322,6 +322,7 @@ class _Registry:
         return SimpleNamespace(
             artifact_id=ref, name="q3.csv", logical_name="q3.csv", mime_type="text/csv", size_bytes=2048,
             version=2, conversation_id="ses-1", lifecycle_status=LifecycleStatus.PUBLISHED,
+            source_record_ids=frozenset({"rec-1"}), owner_record_ids=frozenset({"rec-1"}),
         )
 
     async def get_content(self, **kwargs: Any) -> bytes:  # noqa: ANN401
@@ -331,16 +332,21 @@ class _Registry:
 
 async def test_input_artifacts_the_loop_is_told_which_files_came_with_the_turn_never_their_bytes() -> None:
     from app.harness.engines.inputs import input_listing
+    from app.modules.agents.privacy.sources_read import sources_read_of_state
     from app.services.artifact_registry.models import Actor
     from harness_core.journal.types import InputArtifactRef
 
     registry = _Registry(denied=frozenset({"art-secret"}))
+    state: dict[str, Any] = {}
     listing = await input_listing(
         registry,  # type: ignore[arg-type]
         Actor(org_id=w.ORG, user_id=w.ACTOR),
         (InputArtifactRef("art-q3", 2), InputArtifactRef("art-secret")),
         "ses-1",
+        state=state,
     )
+    # The name says what the file was made from; the one that is not available is not named.
+    assert sources_read_of_state(state) == {"recordIds": ["rec-1"], "complete": True}
     assert "q3.csv (text/csv, 2048 bytes; artifact id art-q3, version 2)" in listing
     assert "art-secret: not available to you" in listing
     assert registry.read == []

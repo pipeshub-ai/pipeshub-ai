@@ -153,6 +153,12 @@ class ArtifactManager:
 
         return request_provenance(self.chat_state, task_id=task_id)
 
+    def _note_named(self, *files: ArtifactMetadata) -> None:
+        """The answer of the tool names `files`."""
+        from app.agents.agent_loop.artifact_provenance import note_listed_files
+
+        note_listed_files(self.chat_state, files)
+
     @staticmethod
     async def _record_provenance(registry: Any, artifact_id: str, version: int, provenance: Any) -> None:  # noqa: ANN401
         from app.agents.agent_loop.artifact_provenance import record_output_provenance
@@ -343,6 +349,8 @@ class ArtifactManager:
         provenance = self._provenance("artifacts.update_artifact")
         try:
             current = await registry.resolve(actor=self._actor(), ref=artifact_id)
+            # Every answer below can name it. The new version's own sources are stored after it.
+            self._note_named(current)
             refusal = _not_a_real_document(current.name, mime_type or current.mime_type, raw)
             if refusal:
                 return _result(False, {"success": False, "error": refusal})
@@ -491,6 +499,7 @@ class ArtifactManager:
             # size means "not recorded" (artifacts predating the field), not
             # "empty" — refusing on that would make them unreadable forever.
             if metadata.size_bytes and metadata.size_bytes > _MAX_ARTIFACT_FETCH_BYTES:
+                self._note_named(metadata)
                 return _result(False, {
                     "success": False,
                     "artifact_id": metadata.artifact_id,
@@ -520,6 +529,7 @@ class ArtifactManager:
         except UnicodeDecodeError:
             # Binary in the context window is wasted tokens at best and can
             # wedge the turn at worst; the download URL is the right handle.
+            self._note_named(metadata)
             return _result(False, {
                 "success": False,
                 "artifact_id": metadata.artifact_id,
@@ -631,10 +641,22 @@ class ArtifactManager:
             return _result(False, {"success": False, "error": "Failed to check access to this record"})
         if outside:
             return not_found
-        from app.modules.agents.privacy.ledger import note_shown
+        from app.modules.agents.privacy.ledger import (
+            note_named,
+            note_shown,
+            note_unnamed,
+        )
 
-        # The link and the file name both come from this record.
-        note_shown(records=[record_id])
+        # The link and the file name both come from this record; a file of a chat says what it was made from.
+        if _is_artifact(record):
+            note_shown(records=[record_id])
+            try:
+                self._note_named(await self._registry().resolve(actor=self._record_actor(), ref=record_id))
+            except Exception as exc:
+                log_failure(logger, "artifact.download_url.sources_unknown", exc, record_id=record_id, include_error_text=False)
+                note_unnamed(self.chat_state)
+        else:
+            note_named(self.chat_state, records=[record_id])
 
         if record.origin == OriginTypes.UPLOAD:
             if not record.external_record_id:
@@ -719,9 +741,7 @@ class ArtifactManager:
         except Exception:
             logger.exception("[list_artifacts] failed for conversation=%s", conversation_id)
             return _result(False, {"success": False, "error": "Failed to list artifacts"})
-        from app.agents.agent_loop.artifact_provenance import note_listed_files
-
-        note_listed_files(self.chat_state, artifacts)
+        self._note_named(*artifacts)
 
         return _result(True, {
             "success": True,
@@ -780,6 +800,7 @@ class ArtifactManager:
             logger.exception("[promote_artifact] failed for %s", artifact_id)
             return _result(False, {"success": False, "error": "Failed to promote artifact"})
 
+        self._note_named(metadata)
         # Emit a live SSE artifact event when an event_sink is available in
         # the chat state (stored there by stream_bridge / bridge at context
         # construction time).  Falls back gracefully to the ::artifact marker

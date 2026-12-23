@@ -16,9 +16,18 @@ from fastapi import HTTPException
 from fastapi.responses import Response
 
 from app.agents.actions.artifacts.artifacts import ArtifactManager
-from app.config.constants.arangodb import CollectionNames, Connectors
+from app.agents.agent_loop.artifact_provenance import note_listed_files
+from app.config.constants.arangodb import (
+    CollectionNames,
+    Connectors,
+    OriginTypes,
+)
+from app.harness.citations import CitationJournal
 from app.models.entities import ArtifactType, LifecycleStatus, RecordType
-from app.modules.agents.privacy.sources_read import sources_read_of_state
+from app.modules.agents.privacy.sources_read import (
+    MAX_SOURCES_READ,
+    sources_read_of_state,
+)
 from app.modules.authz.chat_content_access import (
     SERVED_VERSION,
     NoChatContentAccess,
@@ -262,6 +271,8 @@ async def test_the_model_is_neither_told_of_the_file_nor_given_its_text(world: W
     for ref in (report, "report.md"):
         ok, body = await manager.get_artifact_content(ref)
         assert not ok and "No artifact found" in json.loads(body)["error"]
+    ok, body = await manager.promote_artifact(report)
+    assert not ok and "report.md" not in body
     # What `list_artifacts` and the reminder at the start of a turn are built from.
     listed = await world.registry.list_for_conversation(actor=MAKER, conversation_id=CHAT)
     assert [m.artifact_id for m in listed] == [kept]
@@ -281,11 +292,64 @@ async def test_an_answer_told_of_a_file_read_what_the_file_was_made_from(world: 
     """A name can say what the records said. An answer written again is given no answer that names them."""
     _ = await world.make(["other"], name="budget-2027.md")
     _ = await world.make(["src"], name="budget-2027.md", content=b"v2")
-    both = {"recordIds": ["src"], "complete": True}
-    assert await _read_by_listing(world) == both
-    assert await _read_by_listing(world, sources_given={"recordIds": ["other"], "complete": True}) == both
+    # The first version gave the file its name; the newest is the one listed.
+    assert await _read_by_listing(world) == {"recordIds": ["other", "src"], "complete": True}
     # What the turn was given of the answers before it counts already.
-    assert await _read_by_listing(world, sources_given={"recordIds": ["src"], "complete": True}) is None
+    given = {"recordIds": ["other"], "complete": True}
+    assert await _read_by_listing(world, sources_given=given) == {"recordIds": ["src"], "complete": True}
+    assert await _read_by_listing(world, sources_given={"recordIds": ["other", "src"], "complete": True}) is None
+
+
+@pytest.mark.parametrize("sources", [["src"], None], ids=["known", "unknown"])
+@pytest.mark.parametrize("answer", ["promoted", "promoted already", "updated", "too large", "binary", "linked"])
+async def test_an_answer_of_a_file_tool_that_names_a_file_counts_what_it_was_made_from(
+    world: World, answer: str, sources: list[str] | None,
+) -> None:
+    """Each says the file's name and gives nothing of its content."""
+    report = await world.make(sources, content=b"\x89PNG\xff\x00" if answer == "binary" else b"v1")
+    doc, record = world.graph.nodes[ARTIFACTS][report], world.graph.nodes[RECORDS][report]
+    if answer == "promoted":
+        doc["visibility"] = "STAGING"
+    elif answer == "too large":
+        for node in (doc, record):
+            node["sizeBytes"] = node["sizeInBytes"] = 6_000_000
+    state: dict[str, Any] = {"org_id": ORG, "user_id": "maker", "conversation_id": CHAT}
+    manager = ArtifactManager(state)  # type: ignore[arg-type]
+    manager._registry = lambda: world.registry  # type: ignore[method-assign]
+    if answer == "linked":
+        graph = world.graph
+        graph.get_record_by_id = AsyncMock(return_value=SimpleNamespace(
+            id=report, org_id=ORG, record_name=record["recordName"], record_type=RecordType.ARTIFACT,
+            origin=OriginTypes.UPLOAD, external_record_id=record["externalRecordId"], mime_type="text/markdown",
+        ))
+        state |= {"graph_provider": graph, "blob_store": MagicMock(get_download_url=AsyncMock(return_value="https://s"))}
+        with patch("app.agents.actions.knowledge_graph.ops.scope.ids_outside_scope", AsyncMock(return_value=set())):
+            ok, body = await manager.get_record_download_url(report)
+    elif answer == "updated":
+        ok, body = await manager.update_artifact(report, "v2")
+    elif answer.startswith("promoted"):
+        ok, body = await manager.promote_artifact(report)
+    else:
+        ok, body = await manager.get_artifact_content(report)
+    assert ok is (answer not in ("too large", "binary")), body
+    assert "report.md" in body
+    assert sources_read_of_state(state) == {"recordIds": sources or [], "complete": sources is not None}
+
+
+async def test_a_list_of_more_sources_than_an_answer_can_name_names_the_most_and_is_not_whole(world: World) -> None:
+    ids = [f"{i:036d}" for i in range(2 * MAX_SOURCES_READ)]
+    shown = (await world.registry.resolve(actor=MAKER, ref=await world.make([])))
+    halves = [frozenset(ids[:MAX_SOURCES_READ]), frozenset(ids[MAX_SOURCES_READ:])]
+    files = [shown.model_copy(update={"source_record_ids": half, "owner_record_ids": half}) for half in halves]
+    state: dict[str, Any] = {}
+    note_listed_files(state, files[:1])
+    # As many as an answer can name are named, and it is whole.
+    assert sources_read_of_state(state) == {"recordIds": ids[:MAX_SOURCES_READ], "complete": True}
+    note_listed_files(state, files)
+    named = CitationJournal(SimpleNamespace(tool_state=state)).delta()["knownRecordIds"]
+    assert [rid for rid in named if rid] == ids[:MAX_SOURCES_READ]
+    assert "" in named
+    assert (sources_read_of_state(state) or {})["complete"] is False
 
 
 async def test_an_answer_told_of_a_file_of_unknown_sources_cannot_say_all_it_read(world: World) -> None:
@@ -576,6 +640,37 @@ async def test_a_version_written_while_a_list_is_read_is_closed_until_its_source
     _ = await world.make(None, content=b"v2", recorded=False)
     withheld = (await withheld_versions(world.graph, READER, [stale]))[report]
     assert (1 in withheld, 2 in withheld) == (False, True)
+
+
+async def test_an_edited_image_was_made_from_what_the_first_one_was_made_from(world: World) -> None:
+    """Edited by its id in a chat that read none of it: the new version holds the picture, so it opens as that did."""
+    from app.agents.actions.image_generator import image_generator as images
+
+    picture = await world.make(["src"], name="chart.png")
+    await world.give(picture)
+    state = {
+        "org_id": ORG, "user_id": "maker", "conversation_id": "conv-2", "all_tool_results": [],
+        "graph_provider": world.graph, "blob_store": world.blob, "config_service": MagicMock(),
+    }
+    model = SimpleNamespace(provider="p", model="m", edit=AsyncMock(return_value=[b"edited"]))
+    uploads: list[Awaitable[Any]] = []
+    with (
+        patch.object(images, "get_image_generation_config", AsyncMock(return_value={"provider": "p"})),
+        patch("app.utils.llm.build_image_generation_model", AsyncMock(return_value=model)),
+        patch.object(images, "register_task", lambda _chat, task: uploads.append(task)),
+    ):
+        ok, _ = await images.ImageGenerator(state).generate_image("add a title", file_name="chart", record_id=picture)
+        assert ok
+        for upload in uploads:
+            await upload
+
+    assert await world.content(picture, READER, 2) == b"edited"
+    world.lose(user_id="reader")
+    assert not await world.opens(picture, READER, 2)
+    assert await world.opens(picture, MAKER, 2)
+    # The answer that made it says what it took in.
+    read = sources_read_of_state(state)
+    assert read is not None and read["recordIds"] == ["src"]
 
 
 async def test_a_check_that_cannot_be_made_says_to_try_again_and_names_nothing(world: World) -> None:

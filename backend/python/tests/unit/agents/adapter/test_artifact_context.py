@@ -7,12 +7,19 @@ from __future__ import annotations
 from types import SimpleNamespace
 from unittest.mock import AsyncMock, MagicMock
 
+import pytest
+
 from app.agents.agent_loop.context import AgentContext
 from app.agents.agent_loop.hooks.artifact_context import artifact_context_reminder
+from app.harness.assembly.loop import GOAL_SLOT
+from app.harness.citations import EVENT, CitationJournal
+from app.harness.presentation import PipesHubPresenter
 from app.models.entities import ArtifactType, LifecycleStatus
 from app.modules.agents.context.told_files import ToldFiles
 from app.modules.agents.privacy.sources_read import sources_read_of_state
 from app.services.artifact_registry import ArtifactMetadata
+from harness_core.journal import JournalEvent
+from harness_core.tools.registry import ToolRegistry
 
 
 async def _noop_next() -> None:
@@ -103,6 +110,30 @@ class TestArtifactContextReminder:
         # The model is told of the file, not of the records, and no copy of the metadata carries them.
         assert "rec-1" not in goal.constraints[0]
         assert "rec-1" not in listed.model_dump_json()
+
+    @pytest.mark.parametrize("made_from", [frozenset({"rec-1"}), None], ids=["known", "unknown"])
+    async def test_a_run_that_calls_no_tool_and_one_that_resumes_say_the_same(self, monkeypatch, made_from) -> None:
+        """The reminder's files are journaled with the goal, before any tool call; the next attempt reads them back."""
+        listed = _make_metadata(source_record_ids=made_from, owner_record_ids=made_from or frozenset())
+        registry = MagicMock()
+        registry.list_for_conversation = AsyncMock(return_value=[listed])
+        monkeypatch.setattr(AgentContext, "artifact_registry", property(lambda self: registry))
+        context = _make_context(graph_provider=MagicMock(), blob_store=MagicMock())
+        ctx, _ = _make_turn_ctx()
+        await artifact_context_reminder(context)(ctx, _noop_next)
+
+        presenter = PipesHubPresenter(context, ToolRegistry(), citations=CitationJournal(context))
+        [event] = [e for e in presenter.pre_run({GOAL_SLOT: {"description": "d"}}) if e.type == EVENT]
+        expected = {"recordIds": sorted(made_from or ()), "complete": made_from is not None}
+        assert sources_read_of_state(context.tool_state) == expected
+
+        resumed = _make_context()
+        await CitationJournal(resumed).restore([JournalEvent(
+            org_id="org-1", session_id="conv-1", stream_id="conv-1", seq=1, run_id="run-1", attempt_id="att-1", fence=1,
+            type=EVENT, schema_version=1, critical=False, ts="2026-10-01T12:00:00Z", writer="worker", visibility="owner",
+            data=event.data,
+        )])
+        assert sources_read_of_state(resumed.tool_state) == expected
 
     async def test_includes_args_and_summary_from_conversation(self, monkeypatch) -> None:
         previous_conversations = [
