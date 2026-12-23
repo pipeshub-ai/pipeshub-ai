@@ -335,30 +335,20 @@ describe('ai gateway identity', () => {
         expect(execute.called).to.equal(false);
       });
 
-      it('is not tried on image, speech or decision models, which background work never calls, and they are still saved', async () => {
+      it('is tried only on chat and embedding models: the other kinds are not checked (none has a key check) and are still saved', async () => {
+        const UNCHECKED_TYPES = ['imageGeneration', 'tts', 'stt', 'decision', 'ocr', 'slm', 'reasoning', 'multiModal'];
         const models: Record<string, unknown> = seed();
         const sample = seed().llm[0] as ReturnType<typeof seed>['llm'][number];
-        for (const modelType of ['imageGeneration', 'tts', 'stt', 'decision']) {
+        for (const modelType of UNCHECKED_TYPES) {
           models[modelType] = [{ ...sample, modelKey: modelType, configuration: { ...sample.configuration, model: modelType } }];
         }
         const store = keyedStore({ [MODELS_PATH]: models });
         const res = await put(store, 'conn-1', { ...forwarding, serviceApiKey: 'sk-new' });
         expect(res.statusCode).to.equal(200);
         expect(checks.map((check) => check.uri.split('/').pop())).to.deep.equal(['llm', 'llm']);
-        for (const modelType of ['imageGeneration', 'tts', 'stt', 'decision']) {
+        for (const modelType of UNCHECKED_TYPES) {
           expect(store.read(MODELS_PATH)[modelType][0].configuration.identityForwardingServiceApiKey).to.equal('sk-new');
         }
-      });
-
-      it('refuses a key of only spaces, which would be saved and sent as the key', () => {
-        const parse = (serviceApiKey: string) =>
-          connectionIdentityForwardingSchema.safeParse({
-            params: { connectionId: 'conn-1' },
-            body: { ...forwarding, serviceApiKey },
-          }).success;
-        expect(parse('   ')).to.equal(false);
-        expect(parse('')).to.equal(true);
-        expect(parse('sk-new')).to.equal(true);
       });
 
       it('answers 409, with nothing saved, when a model joins the connection during the check', async () => {

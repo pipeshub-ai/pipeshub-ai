@@ -424,6 +424,11 @@ class StageJobHandler:
                 # failure of this job. It waits for the budget like for any dependency that is down: backed off, no attempt
                 # spent, and ended by the pause wall with a reason that names the budget.
                 result = StageResult.paused_for_budget()
+            elif (
+                refused := _fail_refused_model_access(StageResult(outcome=StageOutcome.RETRY, reason=type(exc).__name__), refusals)
+            ).outcome is StageOutcome.FAILED:
+                # A refusal raised out of the stage (a write that embeds re-raises it) would be queued and sent again, refused the same.
+                result = refused
             else:
                 await self._commit_sends(job, run_attempt, trace)
                 # The consumer classifies it (retry or dead-letter); the reason stays for whoever looks next.

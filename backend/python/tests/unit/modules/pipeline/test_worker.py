@@ -2217,6 +2217,31 @@ async def test_a_run_past_its_budget_fails_only_after_a_model_access_refusal(ref
 
 
 @pytest.mark.asyncio
+@pytest.mark.parametrize("refused", [True, False], ids=["after-a-model-access-refusal", "plain"])
+async def test_a_failure_raised_out_of_the_stage_fails_only_after_a_model_access_refusal(refused: bool) -> None:
+    """A write that embeds re-raises the refusal instead of returning a result; it must not be queued and sent again."""
+    from app.modules.pipeline.worker import MODEL_ACCESS_REFUSED
+
+    h, job = _Harness(), _job()
+    h.seed(job)
+
+    async def run(job: StageJob, io: StageIO) -> StageResult:
+        if refused:
+            record_refusal(GatewayPolicyError(GatewayPolicyKind.MODEL_ACCESS, 403), "background")
+        raise RuntimeError("the summary's embedding was refused")
+
+    h.stage.run = run  # type: ignore[method-assign]
+    with pytest.raises(StageFailed if refused else RuntimeError):
+        await h.deliver(job)
+    state = h.state(job)
+    if refused:
+        assert state.status is ProgressStatus.FAILED
+        assert state.reason is not None and state.reason.startswith(MODEL_ACCESS_REFUSED) and "RuntimeError" in state.reason
+    else:
+        assert state.status is ProgressStatus.QUEUED
+
+
+@pytest.mark.asyncio
 @pytest.mark.parametrize("kind", ["BUDGET", "RATE_LIMIT"])
 async def test_a_budget_or_rate_limit_refusal_still_retries(kind: str) -> None:
     h, job = _Harness(), _job()
