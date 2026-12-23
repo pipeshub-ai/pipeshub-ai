@@ -6078,14 +6078,18 @@ class SalesforceConnector(SalesforcePermissionsMixin, BaseConnector):
                 for node in (task_existing_nodes or [])
                 if node.get("externalRecordId") and node.get("connectorId") == self.connector_id
             }
-            new_task_records = [r for r in records if r.external_record_id not in task_existing_by_ext_id]
+            # One restored in Salesforce is new again, as for deals, and its files are owed.
+            restored = {ext_id for ext_id, node in task_existing_by_ext_id.items() if in_connector_trash(node)}
+            new_task_records = [
+                r for r in records
+                if r.external_record_id not in task_existing_by_ext_id or r.external_record_id in restored
+            ]
             update_task_records = [
                 r for r in records
-                if r.external_record_id in task_existing_by_ext_id
+                if r.external_record_id in task_existing_by_ext_id and r.external_record_id not in restored
                 and not self._unchanged(task_existing_by_ext_id[r.external_record_id], r)
             ]
             self._note_written(records)
-            restored = {ext_id for ext_id, node in task_existing_by_ext_id.items() if in_connector_trash(node)}
             await self._owe_children(files=self._note_moves(task_existing_by_ext_id, records) | restored)
 
             if new_task_records:

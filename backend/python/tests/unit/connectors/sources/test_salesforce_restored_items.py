@@ -189,6 +189,22 @@ class TestSalesforceFiles(RestoredItemContract):
 
         assert source.where(*everything) == [LIVE] * 4
 
+    @pytest.mark.parametrize("record", [DEAL, TASK], ids=["deal", "task"])
+    async def test_a_restored_record_does_not_return_with_its_old_grants(self, source: _Salesforce, record: str) -> None:
+        """The access step grants it to its readers afterwards. When it cannot read who they are it leaves the stored
+        grants alone; here it does nothing at all."""
+        await source.sync()
+        source.delete(DEAL)
+        await source.sync()
+        assert source.where(DEAL, TASK) == [TRASH] * 2
+        source.trash.grant(record, self.REVOKED)
+
+        source.restore(DEAL)
+        await source.sync()
+
+        assert source.where(DEAL, TASK) == [LIVE] * 2
+        assert source.trash.readers(record) == set()
+
     async def test_what_a_filter_leaves_out_stays_with_its_files(self, source: _Salesforce) -> None:
         await source.sync()
         source.delete(DEAL)
