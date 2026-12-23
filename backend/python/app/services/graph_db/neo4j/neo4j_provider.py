@@ -31017,6 +31017,7 @@ class Neo4jProvider(Neo4jExplorerMixin, NamedEntityGraphMixin, IGraphDBProvider)
                 name: v.recordName,
                 recordType: v.recordType,
                 connectorName: v.connectorName,
+                connectorId: v.connectorId,
                 webUrl: """ + _cypher_shown_weburl("v") + """,
                 relationshipType: relationshipType,
                 indexingStatus: v.indexingStatus,

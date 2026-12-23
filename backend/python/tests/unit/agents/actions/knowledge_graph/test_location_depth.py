@@ -179,3 +179,26 @@ async def test_many_paths_through_hidden_folders_cost_reads_linear_in_the_folder
     trail = location.walk_ancestors(FILE, adjacency, readable=store.readable | {FILE}, own_app="A")
     assert [seg["id"] for seg in trail] == ["A", "G", "top"]
     assert _Counting.reads < 10 * len(adjacency["nodes"]), _Counting.reads
+
+
+class _GroupCut:
+    """The file sits in a group whose parent group the store's read did not reach (its group walk is bounded too): the
+    group edge names a parent the adjacency does not hold."""
+
+    async def get_record_parent_adjacency(self, ids: list[str], org_id: str, *, max_depth: int = 20) -> dict:
+        nodes = {"A": {"id": "A", "type": "app", "name": "A"},
+                 "g-near": {"id": "g-near", "type": "recordGroup", "name": "near"},
+                 FILE: {"id": FILE, "type": "record", "name": FILE, "connectorId": "A"}}
+        parents = {FILE: [{"parent_id": "g-near", "parent_type": "recordGroup", "via": "belongsTo"}],
+                   "g-near": [{"parent_id": "g-far", "parent_type": "recordGroup", "via": "belongsTo"}]}
+        return {"nodes": nodes, "parents": parents}
+
+    async def check_access(self, user_key: str, org_id: str, *, node_ids: list[str]) -> SimpleNamespace:
+        return SimpleNamespace(node_ids=list(node_ids))
+
+
+async def test_a_group_chain_the_read_did_not_hold_whole_gets_no_trail() -> None:
+    adjacency, unread = await location.read_parent_adjacency(_GroupCut(), [FILE], ORG)
+    assert unread == {FILE}, "a group parent outside the read: the trail is not known to be whole"
+    trail, failed = await _told(_GroupCut())  # type: ignore[arg-type]
+    assert failed == {FILE} and trail == {FILE: ["A"]}

@@ -576,7 +576,9 @@ class TestRecordDownloadLinksAreRemembered:
 
         _, payload = await manager.get_record_download_url(record_id="rec-1")
 
-        assert json.loads(payload)["source_url"] == "https://drive.example/x"
+        body = json.loads(payload)
+        assert body["source_url"] == "https://drive.example/x"
+        assert body["source_url_kind"] == "source"
 
     @pytest.mark.parametrize(("connector", "link"), [
         ("ONEDRIVE", "https://contoso-my.sharepoint.com/personal/a/Documents/Board%20Only%20-%20Layoffs/plan.docx"),
@@ -594,7 +596,11 @@ class TestRecordDownloadLinksAreRemembered:
         _, payload = await manager.get_record_download_url(record_id="rec-1")
 
         assert "Board%20Only" not in payload
-        assert json.loads(payload)["source_url"] == "/record/rec-1"
+        body = json.loads(payload)
+        assert body["source_url"] == "/record/rec-1"
+        # The agent is told it is a page of this app, not a link to the file in its source system.
+        assert body["source_url_kind"] == "record_page"
+        assert "source system" not in body["hint"] and "record's page in this app" in body["hint"]
 
     @pytest.mark.parametrize("connector", [None, "NEW_CONNECTOR"])
     async def test_a_parsed_record_with_no_known_source_gives_its_own_page(self, connector: str | None) -> None:

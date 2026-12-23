@@ -1654,7 +1654,10 @@ class KnowledgeHubService:
     @staticmethod
     def _shown_web_url(doc: dict[str, Any], doc_id: str, node_type: NodeType) -> str | None:
         """A node's link: none when it hides it; for a source whose links spell folders, a record's own page (none for
-        a group)."""
+        a group); an App's own page, which the listing builds from its id and no source ever stores."""
+        if node_type == NodeType.APP:
+            url = doc.get('webUrl')
+            return url if isinstance(url, str) and url == f"/app/{doc_id}" else None
         return answered_link(
             doc.get('webUrl'), doc.get('hideWeburl'), doc.get('connectorName'), doc_id or None,
             connector_id=doc.get('connectorId'), is_record=node_type in (NodeType.RECORD, NodeType.FOLDER),

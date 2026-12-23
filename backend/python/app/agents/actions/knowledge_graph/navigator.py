@@ -17,7 +17,12 @@ from app.connectors.sources.localKB.handlers.knowledge_hub_service import (
     KnowledgeHubService,
 )
 from app.exceptions.graph_db_exceptions import PermissionVerificationUnavailableError
-from app.models.entities import answered_link, link_source_of, shown_web_url
+from app.models.entities import (
+    answered_link,
+    learn_app_types,
+    link_source_of,
+    shown_web_url,
+)
 from app.services.graph_db.interface.graph_db_provider import IGraphDBProvider
 from app.utils.error_class import error_text
 
@@ -521,6 +526,8 @@ class GraphNavigator:
                     limit=_MAX_RELATED,
                     **({"created_at": related_dates[0], "updated_at": related_dates[1]} if related_dates else {}),
                 )
+                # The link rule reads each record's app.
+                await learn_app_types(self._graph, [d.get("connectorId") for d in linked])
                 related = [_linked_dict_to_row(d) for d in linked if d.get("id")]
             except PermissionVerificationUnavailableError:
                 # Fail closed like the listing itself: an unanswerable access

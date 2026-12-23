@@ -6,6 +6,7 @@ Records are written and read through the class production builds (``app.edition_
 
 from __future__ import annotations
 
+import inspect
 from typing import TYPE_CHECKING
 
 import pytest
@@ -49,6 +50,16 @@ class _AsBase:
         attr = getattr(self._p, name)
         if not callable(attr):
             return attr
+        if not inspect.iscoroutinefunction(attr):
+            # A plain method stays plain: GraphDataStore calls opens_explicit_transaction and is_transient_error
+            # without awaiting them, and a coroutine there would read as false.
+            def call_now(*args: object, **kwargs: object) -> object:
+                self._p.__class__ = self._base
+                try:
+                    return getattr(self._p, name)(*args, **kwargs)
+                finally:
+                    self._p.__class__ = self._edition
+            return call_now
 
         async def call(*args: object, **kwargs: object) -> object:
             self._p.__class__ = self._base
@@ -73,7 +84,7 @@ async def test_a_reader_is_told_the_same_with_or_without_a_hidden_folder_above(s
 
 
 @pytest.mark.hidden_ancestor_placement
-@pytest.mark.xfail(strict=True, raises=AssertionError, reason="the Knowledge Hub placement walk still treats a hidden folder as deleted")
+@pytest.mark.xfail(strict=True, raises=twins.PlacementMismatch, reason="the Knowledge Hub placement walk still treats a hidden folder as deleted")
 @pytest.mark.parametrize("shape", ["onedrive", "sharepoint"])
 async def test_the_knowledge_hub_lists_the_same_with_or_without_a_hidden_folder_above(stores, shape: str) -> None:
     await twins.case_existence_twins_knowledge_hub(*stores, ORG, shape)
@@ -99,7 +110,7 @@ def _hub_cases() -> list:
     for spec in sorted(twins.SPECS):
         for shape in SHAPES:
             marks = [pytest.mark.hidden_ancestor_placement,
-                     pytest.mark.xfail(strict=True, raises=AssertionError,
+                     pytest.mark.xfail(strict=True, raises=twins.PlacementMismatch,
                                        reason="the Knowledge Hub placement walk still treats a hidden folder as deleted")
                      ] if (spec[:2], shape) in twins.HUB_PLACEMENT_DIFFERS else []
             out.append(pytest.param(spec, shape, marks=marks, id=f"{spec[:2]}-{shape}"))
@@ -131,3 +142,26 @@ async def test_a_source_name_that_is_not_the_apps_keeps_no_link(stores, shape: s
 
 async def test_a_record_group_written_back_keeps_a_missing_source_name(stores) -> None:
     await twins.case_group_write_back_keeps_the_source_name(*stores, ORG)
+
+
+def test_the_adapter_keeps_a_plain_method_plain_and_restores_the_class() -> None:
+    """No store needed: the adapter's own contract, which every case above leans on."""
+
+    class Base:
+        def is_transient_error(self, error: object) -> bool:
+            return type(self) is Base
+
+        async def read(self) -> str:
+            return type(self).__name__
+
+    class Production(Base):
+        pass
+
+    provider = Production()
+    adapted = _AsBase(provider, Base, Production)
+    assert adapted.is_transient_error(None) is True, "called through the base class, and not a coroutine"
+    assert type(provider) is Production
+    import asyncio
+
+    assert asyncio.run(adapted.read()) == "Base"
+    assert type(provider) is Production

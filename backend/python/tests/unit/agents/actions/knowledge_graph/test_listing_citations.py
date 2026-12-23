@@ -37,7 +37,9 @@ def _graph(*docs: dict) -> AsyncMock:
     graph = AsyncMock()
     graph.get_records_by_record_ids.return_value = list(docs)
     # The records' app, whose type the link rule reads.
-    graph.get_document.side_effect = lambda key, coll, *a, **k: {"_key": key, "type": "Confluence"} if coll == "apps" else None
+    # Only the records' own app answers: a lookup of any other key would read as an unknown app.
+    graph.get_document.side_effect = lambda key, coll, *a, **k: (
+        {"_key": key, "type": "Confluence"} if coll == "apps" and key == "conf-1" else None)
     return graph
 
 

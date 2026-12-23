@@ -60,3 +60,12 @@ async def test_a_gitlab_merge_request_and_a_hidden_ticket_link_follow_the_rule()
     assert rows["Fix target"]["url"] == "/record/pr-old"
     assert rows["PA-7: speed up target"]["tickets"][0]["url"] is None
     assert "hidden-group" not in str(out)
+
+
+async def test_a_gitlab_file_of_a_gitlab_app_still_gives_the_records_page() -> None:
+    """The record's name matches its app, so only the source allowlists decide (the cases above use another app, which
+    the name check alone refuses)."""
+    graph = _file_graph("GITLAB", GITLAB_FILE)
+    graph.app_types[CONN] = "GitLab"
+    out = await _read(graph, lines="1-2")
+    assert out.get("web_url") == "/record/rec-b" and "hidden-group" not in str(out)

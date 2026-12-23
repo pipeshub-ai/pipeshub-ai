@@ -147,3 +147,23 @@ describe('a saved hit of a source whose link spells folders is read with the rec
     })
   }
 })
+
+describe('a public page citation keeps its own address', () => {
+  // A repository or web page has no stored record: its recordId is its address, never a record key.
+  for (const meta of [
+    { connector: 'REPOSITORY', origin: 'REPOSITORY', sourceKind: 'web' },
+    { connector: 'WEB', origin: 'WEB_SEARCH' },
+  ]) {
+    it(`a ${meta.connector} citation of a stored conversation`, async () => {
+      const page = 'https://github.com/acme/tool/blob/main/README.md'
+      const rows = [{
+        _id: 'a1', messageType: 'bot_response', content: 'a [1]',
+        citations: [{ citationData: { _id: 'c1', content: 't', metadata: { ...meta, recordId: page, webUrl: `${page}#:~:text=Install` } } }],
+      }]
+      const shown: any[] = await withShownProvenance({} as any, viewerOf('cccccccccccccccccccccccc', 'bbbbbbbbbbbbbbbbbbbbbbbb'), rows)
+      const shownMeta = shown[0].citations[0].citationData.metadata
+      expect(shownMeta.webUrl).to.equal(`${page}#:~:text=Install`)
+      expect(shownMeta.hideWeburl).to.not.equal(true)
+    })
+  }
+})

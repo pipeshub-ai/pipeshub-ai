@@ -33,7 +33,7 @@ from app.connectors.core.registry.tool_builder import (
     ToolsetBuilder,
     ToolsetCategory,
 )
-from app.models.entities import RecordType, answered_link, learn_app_types, link_source_of
+from app.models.entities import RecordType, answered_link, learn_app_types, link_source_of, record_page
 from app.modules.agents.context.told_files import told_files_in
 from app.modules.agents.qna.chat_state import ChatState
 from app.sandbox.artifact_upload import infer_artifact_type
@@ -673,6 +673,12 @@ class ArtifactManager:
             })
 
         await learn_app_types(graph_provider, [getattr(record, "connector_id", None)])
+        # A source whose links may spell folders above the file gives the record's own page.
+        source_url = answered_link(
+            record.weburl, record.hide_weburl, link_source_of(record), record.id,
+            connector_id=getattr(record, "connector_id", None),
+        )
+        on_page = source_url is not None and source_url == record_page(record.id)
         return _result(False, {
             "success": False,
             "error": (
@@ -680,14 +686,15 @@ class ArtifactManager:
                 "is available. To use this content in an artifact, use the text already "
                 "provided in search results rather than trying to link to the source file."
             ),
-            # A source whose links may spell folders above the file gives the record's own page.
-            "source_url": answered_link(
-                record.weburl, record.hide_weburl, link_source_of(record), record.id,
-                connector_id=getattr(record, "connector_id", None),
-            ),
+            "source_url": source_url,
+            "source_url_kind": None if source_url is None else ("record_page" if on_page else "source"),
             "file_name": record.record_name,
             "hint": (
+                "source_url is the record's page in this app (a relative path), not a link to the file "
+                "in its source; it opens only for signed-in users who may read the record. "
+                if on_page else
                 "source_url is a link to the file in its source system (e.g. Google Drive). "
+            ) + (
                 "You may include it as a clickable reference link in an artifact, but do NOT "
                 "use it as an image src or iframe src — it will not render."
             ),

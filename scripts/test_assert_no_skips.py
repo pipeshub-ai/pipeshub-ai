@@ -22,6 +22,21 @@ class AssertNoSkips(unittest.TestCase):
         self.assertEqual(main([f]), 1)
         self.assertEqual(main([f, "--allow", "a.b::t2"]), 0)
 
+    def test_allow_xfail_passes_an_expected_failure_but_never_a_skip(self) -> None:
+        f = self._report(
+            '<testsuites><testsuite><testcase classname="m.twins" name="hub[a]"><skipped type="pytest.xfail" message="gap"/></testcase>'
+            '<testcase classname="m.twins" name="hub[b]"><skipped type="pytest.skip" message="store down"/></testcase>'
+            '<testcase classname="m.other" name="x"><skipped type="pytest.xfail" message="gap"/></testcase></testsuite></testsuites>'
+        )
+        self.assertEqual(main([f, "--allow-xfail", "m.twins::"]), 1, "the store-down skip of the same module still fails")
+        self.assertEqual(main([f, "--allow-xfail", "m.twins::", "--allow", "m.twins::hub[b]", "--allow", "m.other::x"]), 0)
+        only_xfail = self._report(
+            '<testsuites><testsuite><testcase classname="m.twins" name="hub[a]"><skipped type="pytest.xfail" message="gap"/>'
+            '</testcase></testsuite></testsuites>'
+        )
+        self.assertEqual(main([only_xfail]), 1, "an xfail is still refused unless named")
+        self.assertEqual(main([only_xfail, "--allow-xfail", "m.twins::"]), 0)
+
     def test_empty_run_fails(self) -> None:
         self.assertEqual(main([self._report("<testsuites/>")]), 1)
 

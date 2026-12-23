@@ -41,7 +41,7 @@ def _graph_record(id_field: str, *, name: str = "Doc1") -> dict:
     }
 
 
-def _graph_provider(graph_record: dict) -> MagicMock:
+def _graph_provider(graph_record: dict, app_type: str = "Drive") -> MagicMock:
     graph = MagicMock()
     graph.config_service = MagicMock()
     graph.get_accessible_containers = AsyncMock(return_value=AccessibleContainers())
@@ -49,7 +49,7 @@ def _graph_provider(graph_record: dict) -> MagicMock:
     graph.filter_accessible_virtual_record_ids = AsyncMock(return_value={VRID: RECORD_ID})
     graph.get_records_by_record_ids = AsyncMock(return_value=[graph_record])
     # The record, and its app (the link rule reads the app's type from the store).
-    graph.get_document = AsyncMock(side_effect=lambda *a, **k: {"type": "Drive"}
+    graph.get_document = AsyncMock(side_effect=lambda *a, **k: {"type": app_type}
                                    if k.get("collection", a[1] if len(a) > 1 else None) == "apps" else graph_record)
     graph.access = InMemoryRecordAccess().readable(USER, ORG, RECORD_ID)
     return graph.access.serve(graph)
@@ -195,14 +195,17 @@ async def test_grep_hit_on_shared_mail_shows_the_viewers_gmail_link() -> None:
         **_graph_record("id", name="Hi"),
         "recordType": "MAIL",
         "connectorName": "GMAIL WORKSPACE",
+        "connectorId": "conn-mail",
         "webUrl": "https://mail.google.com/mail?authuser={user.email}#all/m1",
     }
-    graph = _graph_provider(mail)
+    graph = _graph_provider(mail, app_type="Gmail Workspace")
     graph.get_user_by_user_id = AsyncMock(return_value={"id": "user-key", "email": "viewer@acme.com"})
 
-    _entries, vr_map = await _merge(graph)
+    entries, vr_map = await _merge(graph)
 
     assert vr_map[VRID]["webUrl"] == "https://mail.google.com/mail?authuser=viewer@acme.com#all/m1"
+    assert "https://mail.google.com/mail?authuser=viewer@acme.com#all/m1" in render_pattern_match_hint(entries, vr_map), \
+        "the hint gives the viewer's own link, not the record page"
     assert mail["webUrl"].endswith("{user.email}#all/m1"), "the graph's own record must stay a template"
 
 

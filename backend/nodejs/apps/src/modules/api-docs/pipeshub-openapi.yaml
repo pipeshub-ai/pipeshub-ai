@@ -10821,9 +10821,13 @@ components:
         item alone (for example Box, Google Drive, Confluence, Jira, Slack) or
         whose access is set on a whole container; for any other source
         (OneDrive, SharePoint Online, Dropbox among them) it is the record's
-        own page (`/record/{recordId}`) and `hideWeburl` is `true`. When
-        access cannot be checked, the parent fields and `fileRecord.path`
-        are `null`.
+        own page (`/record/{recordId}`) and `hideWeburl` is `true`; a record
+        that stores no source link has `webUrl` `null` there, still with
+        `hideWeburl` `true`. When access cannot be checked, the parent
+        fields are `null`, and so is `fileRecord.path` for a source whose
+        access is set per item; a source whose access is set on a whole
+        container keeps its stored path, as its path never depends on the
+        caller's access.
 
         For a connected app with a limit, a collection or folder the limit
         leaves out is not named: `knowledgeBase` and `folder` are `null` for
@@ -11268,9 +11272,13 @@ components:
                   type: string
                   nullable: true
                   description: |
-                    The file's path in its source, which names every folder
-                    above it. `null` for a connected app whose limit does not
-                    cover the file's whole app or collection.
+                    The file's path in its source. For a source whose access
+                    is set on a whole container it is the stored path, which
+                    names every folder above the file; for a source whose
+                    access is set per item it lists only the folders of the
+                    caller's trail (see the record's description). `null` for
+                    a connected app whose limit does not cover the file's
+                    whole app or collection.
                 localFsRelativePath:
                   type: string
                   nullable: true
@@ -18487,6 +18495,11 @@ components:
         recordGroupId:
           type: string
           nullable: true
+        rootRecordGroupId:
+          type: string
+          nullable: true
+          description: |
+            The top-most record group of the record's chain, or `null` when the caller may not read it.
         version:
           type: number
           nullable: true

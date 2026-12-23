@@ -141,9 +141,22 @@ ITEM_ONLY_LINKS = _sources(
 )
 
 
+def _spelled(name: str) -> str:
+    return name.replace("_", " ").upper()
+
+
+# An app type spells its connector with spaces or underscores in any case ("Local FS" is a LOCAL_FS app), so both
+# sides are compared in one spelling and the connector's own value is returned.
+_CONNECTOR_BY_SPELLING = {_spelled(c.value): c.value for c in Connectors}
+
+
 def app_source(app_type: object) -> str | None:
-    """The connector name an app's type stands for: an app of type "SharePoint Online" holds SHAREPOINT ONLINE records."""
-    return app_type.replace("_", " ").upper() if isinstance(app_type, str) and app_type.strip() else None
+    """The connector name an app's type stands for: an app of type "SharePoint Online" holds SHAREPOINT ONLINE records,
+    one of type "Local FS" LOCAL_FS records. A type that names no connector is returned in that one spelling."""
+    if not isinstance(app_type, str) or not app_type.strip():
+        return None
+    spelled = _spelled(app_type)
+    return _CONNECTOR_BY_SPELLING.get(spelled, spelled)
 
 
 # The type of each app (connector instance) by its id, read from the store by ``learn_app_types``. A record write can

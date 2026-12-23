@@ -71,7 +71,7 @@ async def test_a_reader_is_told_the_same_with_or_without_a_hidden_folder_above(s
 
 
 @pytest.mark.hidden_ancestor_placement
-@pytest.mark.xfail(strict=True, raises=AssertionError, reason="the Knowledge Hub placement walk still treats a hidden folder as deleted")
+@pytest.mark.xfail(strict=True, raises=twins.PlacementMismatch, reason="the Knowledge Hub placement walk still treats a hidden folder as deleted")
 @pytest.mark.parametrize("shape", ["onedrive", "sharepoint"])
 async def test_the_knowledge_hub_lists_the_same_with_or_without_a_hidden_folder_above(stores, org, shape: str) -> None:
     with _in(org):
@@ -101,7 +101,7 @@ def _hub_cases() -> list:
     for spec in sorted(twins.SPECS):
         for shape in SHAPES:
             marks = [pytest.mark.hidden_ancestor_placement,
-                     pytest.mark.xfail(strict=True, raises=AssertionError,
+                     pytest.mark.xfail(strict=True, raises=twins.PlacementMismatch,
                                        reason="the Knowledge Hub placement walk still treats a hidden folder as deleted")
                      ] if (spec[:2], shape) in twins.HUB_PLACEMENT_DIFFERS else []
             out.append(pytest.param(spec, shape, marks=marks, id=f"{spec[:2]}-{shape}"))

@@ -190,6 +190,10 @@ ALLOWED: dict[tuple[str, str], tuple[str, tuple[str, ...]]] = {
         SHAPED,
         ('item.webUrl', 'item.webUrl'),
     ),
+    ('connectors/sources/localKB/handlers/knowledge_hub_service.py', 'KnowledgeHubService._shown_web_url'): (
+        "an App row: kept only when it is the app's own page, built from the row's id; no source stores it",
+        ("doc.get('webUrl')",),
+    ),
     ('connectors/sources/localKB/handlers/knowledge_hub_service.py', 'KnowledgeHubService.named_node_items'): (
         CARRIES + ' (the row goes through _doc_to_node_item)',
         ("doc.get('webUrl')", 'item.webUrl', 'item.webUrl'),

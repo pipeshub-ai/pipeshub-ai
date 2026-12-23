@@ -108,3 +108,46 @@ async def test_navigate_names_no_hidden_folder_through_a_link() -> None:
         assert folder not in text
     assert "/record/rec1" in text
     assert "/record/rec2" in text
+
+
+@pytest.mark.asyncio
+async def test_a_related_record_of_a_source_that_keeps_links_keeps_its_link() -> None:
+    """The linked rows carry their record's app, and navigate learns its type before the link rule reads it."""
+    from app.models.entities import forget_app_types
+
+    box_link = "https://app.box.com/file/123"
+    gp = AsyncMock()
+    gp.get_knowledge_hub_filter_options = AsyncMock(return_value={"apps": []})
+    gp.check_access = AsyncMock(side_effect=_grant_asked)
+    gp.get_selection_nodes = AsyncMock(return_value={"groups": [], "records": []})
+    gp.get_user_by_user_id = AsyncMock(return_value={"_key": "user-key-1"})
+    gp.get_knowledge_hub_node_access = AsyncMock(return_value={
+        "id": "rec1", "name": "plan.docx", "nodeType": "record", "subType": "FILE",
+        "connector": "ONEDRIVE", "webUrl": _ONEDRIVE_URL, "indexingStatus": "COMPLETED",
+    })
+    gp.get_knowledge_hub_breadcrumbs = AsyncMock(return_value=[])
+    gp.get_linked_records = AsyncMock(return_value=[
+        {"id": "rec2", "name": "memo.docx", "connectorName": "BOX", "connectorId": "box-app", "webUrl": box_link,
+         "relationshipType": "RELATED"},
+    ])
+    gp.get_record_by_id = AsyncMock(return_value=None)
+    gp.get_document = AsyncMock(side_effect=lambda key, coll: {"_key": key, "type": "Box"}
+                                if (key, coll) == ("box-app", "apps") else None)
+    state = {
+        "org_id": "org-1", "user_id": "user-1", "graph_provider": gp, "logger": MagicMock(),
+        "agent_knowledge": [{"connectorId": "conn-od", "type": "ONEDRIVE"}],
+    }
+    resp = MagicMock(success=True, items=[], error=None)
+    resp.pagination = MagicMock(page=1, limit=20, totalItems=0, hasNext=False, hasPrev=False,
+                                totalCapped=False, nextCursor=None)
+    forget_app_types()
+    try:
+        with patch(
+            "app.agents.actions.knowledge_graph.navigator.KnowledgeHubService.get_nodes",
+            new=AsyncMock(return_value=resp),
+        ):
+            success, text = await KnowledgeGraph(state=state).navigate(node_id="rec1")
+    finally:
+        forget_app_types()
+    assert success, text
+    assert box_link in text and "/record/rec2" not in text

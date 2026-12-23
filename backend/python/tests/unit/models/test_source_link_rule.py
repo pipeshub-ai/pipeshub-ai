@@ -147,3 +147,15 @@ def test_stored_link_fields_keep_a_kept_link_that_is_not_hidden() -> None:
     doc = {"webUrl": BOX_LINK, "connectorName": "BOX", "connectorId": "c1"}
     assert stored_link_fields(doc, "r1") == {"webUrl": BOX_LINK, "hideWeburl": False}
     assert stored_link_fields({**doc, "connectorName": "KB"}, "r1") == {"webUrl": "/record/r1", "hideWeburl": True}
+
+
+@pytest.mark.parametrize(("connector", "app_type", "link"), [
+    ("ONEDRIVE", "OneDrive", ONEDRIVE_LINK), ("SHAREPOINT ONLINE", "SharePoint Online", ONEDRIVE_LINK),
+    ("DROPBOX", "Dropbox", DROPBOX_LINK), ("GITLAB", "GitLab", f"https://gitlab.example/{HIDDEN}/proj/-/blob/abc/a.py"),
+])
+def test_a_folder_spelling_source_of_its_own_app_still_gives_the_records_page(connector: str, app_type: str, link: str) -> None:
+    """The record's name matches its app here, so only the source allowlists decide: adding one of these sources to an
+    allowlist turns this red (the Box-app cases above are refused by the name check alone)."""
+    remember_app_types({"own-app": app_type})
+    assert keeps_source_link(connector, "own-app") is False
+    assert answered_link(link, False, connector, "r1", connector_id="own-app") == "/record/r1"
