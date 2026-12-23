@@ -1380,9 +1380,11 @@ def type_name(record_name: object) -> str:
     holds (``file.pdf.p7m``). A prompt for content a same-bytes copy shares sends this, so it names no record;
     ``classifies`` reads it as it reads the name."""
     name = record_name if isinstance(record_name, str) else ""
-    if "." not in name:
+    extension = name.rsplit(".", 1)[-1] if "." in name else ""
+    # Only a known file type is an extension: "St. Louis", "Release 2.4 plan" and "v1.2" end in no type.
+    if _ext_type(extension) is None:
         return "file"
-    extension = name.rsplit(".", 1)[-1]
+    extension = normalize_extension(extension)
     held = inside_envelope(extension, name)
     if held is not None and held[0] != "unknown":
         return f"file.{held[0]}.{extension}"
