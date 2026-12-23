@@ -7,18 +7,29 @@ export interface EndpointsSource {
 }
 
 /**
+ * Whether the deployment says that it runs no sandbox broker: the variable is
+ * set but empty. Unset says nothing: Python then asks a broker on localhost.
+ */
+export function runsNoSandboxBroker(
+  env: Readonly<Record<string, string | undefined>> = process.env,
+): boolean {
+  return env['SANDBOX_BROKER_BACKEND'] === '';
+}
+
+/**
  * Where the sandbox broker answers: `/services/endpoints` `sandboxBroker.endpoint`
  * (what every Python process reads), else `SANDBOX_BROKER_BACKEND`; null when
- * neither names one. Rejects when the document cannot be read and the
- * environment names none: that is not "no broker". Read on every call, so a
- * moved broker needs no restart.
+ * neither names one, or when the deployment runs none (`runsNoSandboxBroker`),
+ * whatever address an earlier version stored. Null alone is not "no broker".
+ * Read on every call, so a moved broker needs no restart. Rejects when the
+ * address cannot be read and the variable names none.
  */
 export async function sandboxBrokerEndpoint(
   store: EndpointsSource,
   env: NodeJS.ProcessEnv = process.env,
 ): Promise<string | null> {
-  const named = env['SANDBOX_BROKER_BACKEND'];
-  const fromEnv = named !== undefined && named.length > 0 ? named : null;
+  if (runsNoSandboxBroker(env)) return null;
+  const fromEnv = env['SANDBOX_BROKER_BACKEND'];
   let configured: unknown;
   try {
     const raw = await store.get<string>(configPaths.endpoint);
@@ -27,7 +38,8 @@ export async function sandboxBrokerEndpoint(
         ? null
         : (parseKvObject(raw) as Record<string, unknown>)['sandboxBroker'];
   } catch (error) {
-    if (fromEnv === null) throw error;
+    // Unread is not "no broker": a caller would take the sandboxes for gone.
+    if (fromEnv === undefined) throw error;
     configured = null;
   }
   const endpoint =
@@ -35,5 +47,5 @@ export async function sandboxBrokerEndpoint(
       ? (configured as Record<string, unknown>)['endpoint']
       : undefined;
   if (typeof endpoint === 'string' && endpoint.length > 0) return endpoint;
-  return fromEnv;
+  return fromEnv ?? null;
 }
