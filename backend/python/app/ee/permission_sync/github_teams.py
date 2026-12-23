@@ -18,6 +18,7 @@ from typing import TYPE_CHECKING
 
 from app.connectors.sources.github_teams.constants import AFFILIATION_ALL
 from app.models.permission import EntityType, Permission, PermissionType
+from app.utils.error_class import error_text
 
 if TYPE_CHECKING:
     from app.sources.external.github.github_async import GhObject
@@ -267,5 +268,5 @@ class GitHubTeamsPermissionsMixin:
             # Unbound identity — counted once per repo in _sync_repo_members.
             return None
         except Exception as e:
-            self.logger.error("Failed to create permission for GitHub user %s: %s", source_user_id, e)
+            self.logger.error("Failed to create permission for GitHub user %s: %s", source_user_id, error_text(e))
             return None

@@ -93,6 +93,7 @@ from app.utils.error_class import failure_reason
 from app.utils.log_redaction import redact_error_for_log
 from app.utils.streaming import parse_confidence_from_answer
 from harness_core.contracts.generated.enums import CUT_SHORT_REASONS
+from app.utils.error_class import error_text
 
 if TYPE_CHECKING:
     from collections.abc import Callable, Iterator
@@ -169,6 +170,9 @@ class AnswerFinalizer:
         parts = filter_reasoning_parts(collector.parts)
         if (sign_in := sign_in_part(self._context)) is not None:
             parts = [*parts, sign_in]
+        # A turn stopped before it showed anything stays empty: the chat drops that row.
+        if parts:
+            parts = [*parts, *self._context.mcp_unused_notices]
         completion_data["parts"] = parts
 
     async def run(
@@ -267,7 +271,7 @@ class AnswerFinalizer:
                     truncated_by=truncated_by,
                 )
             except Exception as exc:
-                log.error("AnswerFinalizer failed: %s", exc, exc_info=True)
+                log.error("AnswerFinalizer failed: %s", error_text(exc), exc_info=True)
                 record_named_span_output(span, {"error": failure_reason(exc)})
                 return await self._emit_error_response(
                     "I encountered an issue. Please try again.", event_sink=event_sink
@@ -915,7 +919,7 @@ def _record_answer_generated(
             stopped=stopped,
         )
     except Exception as exc:  # announcing the answer must never break it
-        logging.getLogger(__name__).debug("answer.generated not announced: %s", exc)
+        logging.getLogger(__name__).debug("answer.generated not announced: %s", error_text(exc))
 
 
 def _keep_turn_citations(text: str, ref_mapper: object, context: Any) -> str:  # noqa: ANN401 - AgentContext

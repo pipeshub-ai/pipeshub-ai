@@ -7,6 +7,7 @@ import {
 import { Logger } from '../../../libs/services/logger.service';
 import { ProjectService } from '../../projects/services/project.service';
 import { CONVERSATION_STATUS } from '../constants/constants';
+import { withoutReadAsAgent } from '../../agent-harness/domain/sources-read';
 import { sourcesGivenToOthers } from '../../agent-harness/domain/sources-given';
 import { FOREIGN_TURN_STUB } from '../../agent-harness/domain/session-audience';
 import { getConversationRepository } from '../../../libs/repositories/conversation';
@@ -243,6 +244,9 @@ const WRITTEN_ROWS = new Set(['user_query', 'note']);
  * The copy of a row that is `authorId`'s own keeps them as its author. The server reads a row with no author as the
  * chat owner's, which the copier is; a client matching a card's answer to the person it was put to reads only the
  * stored author, so an answer copied without one answers no card and the card opens again.
+ *
+ * Another person's row keeps what its run read, never that it was read as a service agent (`withoutReadAsAgent`): the
+ * copy is judged as its new owner's answer, who has to be able to open those records.
  */
 function withOwnAuthor(
   message: IMessage,
@@ -250,11 +254,18 @@ function withOwnAuthor(
 ): IMessage {
   // Another person's answer: its copy is judged by all that the earlier turns it was given had read.
   if (authorId === undefined)
-    return message.sourcesGiven == null
+    return message.sourcesRead == null && message.sourcesGiven == null
       ? message
       : {
           ...message,
-          sourcesGiven: sourcesGivenToOthers(message.sourcesGiven),
+          ...(message.sourcesRead != null && {
+            sourcesRead: withoutReadAsAgent(
+              message.sourcesRead,
+            ) as IMessage['sourcesRead'],
+          }),
+          ...(message.sourcesGiven != null && {
+            sourcesGiven: sourcesGivenToOthers(message.sourcesGiven),
+          }),
         };
   return WRITTEN_ROWS.has(message.messageType)
     ? { ...message, authorUserId: authorId }

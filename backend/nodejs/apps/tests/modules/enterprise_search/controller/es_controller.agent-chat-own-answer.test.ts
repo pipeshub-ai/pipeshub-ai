@@ -145,6 +145,20 @@ describe("an agent's chat: its asker's own answers are not hidden for the agent'
         })
       }
 
+      it(`${chat}: a source its questions only searched, lost and used by no answer`, async () => {
+        guardedProject({ _id: PROJECT, orgId: ORG, userId: ASKER }, [])
+        configureVisibility({ switchAt: async () => undefined, labelRule: async () => false, closures: undefined })
+        const session = store.addSession({ orgId: ORG, userId: ASKER, initiator: ASKER, title: 'Plans', sessionType: 'chat', ...fields })
+        for (const content of ['Hello.', 'Hello again.']) {
+          store.addMessage(session, { messageType: 'user_query', content: 'q', appliedFilters: filters })
+          store.addMessage(session, { messageType: 'bot_response', content, sourcesRead: NONE, sourcesGiven: NONE } as never)
+        }
+        const answers = (await open(session)).filter((m) => m.messageType === 'bot_response')
+        // A project's own source is not its asker's to lose; one picked in an ordinary chat is.
+        const hidden = 'projectId' in fields ? undefined : LOST
+        expect(answers.map((m) => m.answerHidden)).to.deep.equal([hidden, hidden])
+      })
+
       it(`${chat}: an answer that shows no source and the next one given it are hidden, one that read nothing stays`, async () => {
         guardedProject({ _id: PROJECT, orgId: ORG, userId: ASKER }, [])
         configureVisibility({ switchAt: async () => undefined, labelRule: async () => false, closures: undefined })
@@ -187,6 +201,25 @@ describe("an agent's chat: its asker's own answers are not hidden for the agent'
         const citing = { referenceData: [{ name: 'Cited', metadata: { recordId: 'rec-cited' } }] }
 
         expect((await read({ agent: true, answer: citing }))?.answerHidden).to.deep.equal(LOST)
+      })
+
+      describe('of a service agent, whose run read the cited record as the agent', () => {
+        const NAMED = { id: 'rec-cited', name: 'Cited', nodeType: 'record', mentioned: true }
+        const readBy = (asAgent: boolean) => ({
+          referenceData: [{ name: 'Cited', metadata: { recordId: 'rec-cited' } }],
+          sourcesRead: { recordIds: ['rec-cited'], complete: true, ...(asAgent && { asAgent }) },
+        })
+
+        it('shows the asker the answer, and hides one their own run read', async () => {
+          expect(await read({ agent: true, answer: readBy(true) })).to.not.have.property('answerHidden')
+          expect((await read({ agent: true, answer: readBy(false) }))?.answerHidden).to.deep.equal(LOST)
+        })
+
+        it('still hides it when the asker named that record with @', async () => {
+          const filters = { ...AGENT_KNOWLEDGE, records: [NAMED] }
+
+          expect((await read({ agent: true, filters, answer: readBy(true) }))?.answerHidden).to.deep.equal(LOST)
+        })
       })
 
       it('hides it in an ordinary chat whose question picked a collection the asker can’t open, as before', async () => {

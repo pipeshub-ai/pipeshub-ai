@@ -7,6 +7,7 @@ from pydantic import BaseModel
 from app.config.configuration_service import ConfigurationService
 from app.sources.client.graphql.client import GraphQLClient
 from app.sources.client.iclient import IClient
+from app.utils.error_class import error_text
 
 
 class PostHogResponse(BaseModel):
@@ -174,7 +175,7 @@ class PostHogClient(IClient):
                 raise ValueError(f"Failed to get PostHog connector configuration for instance {connector_instance_id}")
             return config
         except Exception as e:
-            logger.error(f"Failed to get PostHog connector config: {e}")
+            logger.error(f"Failed to get PostHog connector config: {error_text(e)}")
             raise ValueError(f"Failed to get PostHog connector configuration for instance {connector_instance_id}")
 
     async def close(self) -> None:

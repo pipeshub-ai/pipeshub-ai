@@ -19,6 +19,7 @@ from app.connectors.sources.localKB.handlers.knowledge_hub_service import (
 from app.exceptions.graph_db_exceptions import PermissionVerificationUnavailableError
 from app.models.entities import resolve_weburl
 from app.services.graph_db.interface.graph_db_provider import IGraphDBProvider
+from app.utils.error_class import error_text
 
 from .models import NavigationView, NodeRef, NodeRow, PaginationInfo
 
@@ -259,14 +260,14 @@ class GraphNavigator:
         try:
             record = await self._graph.get_record_by_id(record_id=node_id)
         except Exception as e:
-            logger.warning("get_record_by_id failed for %s: %s", node_id, e)
+            logger.warning("get_record_by_id failed for %s: %s", node_id, error_text(e))
             return None
         if record is None:
             return None
         try:
             block = record.to_llm_context(frontend_url=self._frontend_url)
         except Exception as e:
-            logger.warning("to_llm_context failed for %s: %s", node_id, e)
+            logger.warning("to_llm_context failed for %s: %s", node_id, error_text(e))
             return None
         # A provider that hands back something other than a typed Record
         # must not take the whole navigation down with it.
@@ -521,7 +522,7 @@ class GraphNavigator:
                 # check must not look like "no linked records".
                 raise
             except Exception as e:
-                logger.error("get_linked_records failed for %s: %s", node_id, e, exc_info=True)
+                logger.error("get_linked_records failed for %s: %s", node_id, error_text(e), exc_info=True)
 
         return NavigationView(
             current=current,

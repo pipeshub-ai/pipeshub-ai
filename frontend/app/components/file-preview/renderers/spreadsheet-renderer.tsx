@@ -3,11 +3,19 @@
 import React, { useEffect, useMemo, useRef, useCallback, useReducer, memo } from 'react';
 import { Box, Flex, Text } from '@radix-ui/themes';
 import * as XLSX from 'xlsx';
+import { useTranslation } from 'react-i18next';
 import { useThemeAppearance } from '@/app/components/theme-provider';
+import { PreviewLoader } from '../preview-loader';
+import { pressable } from '@/app/components/ui/pressable';
 import type { PreviewCitation } from '../types';
+import { declaredUnpackedBytes } from './zip-size';
 
 // ─── Constants ──────────────────────────────────────────────────────
 const MAX_ROWS = 5_000;
+/** A workbook is unpacked and read whole before MAX_ROWS applies. Past this many bytes that takes down the tab. */
+const MAX_UNPACKED_BYTES = 256 * 1024 * 1024;
+/** Kept in place of an error text, so the text follows the language on screen. */
+const TOO_LARGE = 'too-large';
 const COL_DEFAULT_WIDTH = 150;
 const COL_MIN_WIDTH = 30;
 const RESIZE_EDGE_PX = 5;
@@ -18,8 +26,10 @@ const XLSX_READ_OPTIONS = {
   cellFormula: false,
   cellHTML: false,
   cellStyles: false,
-  cellText: false,
+  cellText: true,
   cellDates: true,
+  // The short date follows the reader's region in Excel; without one, write it so day and month cannot be mixed up.
+  dateNF: 'yyyy-mm-dd',
   cellNF: false,
   sheetStubs: false,
   WTF: false,
@@ -155,11 +165,39 @@ function ensureSpreadsheetStyles(): void {
 }
 
 // ─── Helpers ────────────────────────────────────────────────────────
+/** The reader returns a stored date as that wall-clock time in UTC; reading it in local time can move it to another day. */
+function formatDate(date: Date): string {
+  const hasTime = date.getUTCHours() !== 0 || date.getUTCMinutes() !== 0 || date.getUTCSeconds() !== 0;
+  return hasTime
+    ? date.toLocaleString(undefined, { timeZone: 'UTC' })
+    : date.toLocaleDateString(undefined, { timeZone: 'UTC' });
+}
+
 function formatCellValue(value: unknown): string {
   if (value == null) return '';
-  if (value instanceof Date) return value.toLocaleDateString();
+  if (value instanceof Date) return formatDate(value);
   if (typeof value === 'object') return JSON.stringify(value);
   return String(value).trim();
+}
+
+/** The text a cell shows: its formatted text when the reader kept one, else its value. */
+export function cellText(cell: XLSX.CellObject | undefined): string {
+  if (!cell) return '';
+  return cell.w || formatCellValue(cell.v);
+}
+
+export function isCsvSpreadsheet(fileName?: string, fileType?: string): boolean {
+  const ext = fileName?.split('.').pop()?.toLowerCase();
+  const mime = fileType?.toLowerCase();
+  return ext === 'csv' || mime === 'text/csv' || mime === 'application/csv';
+}
+
+/**
+ * A CSV is read as text: guessing types would turn a cell such as 2026-11-03 into a date shown in
+ * the viewer's time zone, sometimes on the wrong day. A workbook keeps the types it stores.
+ */
+export function readSpreadsheet(data: ArrayBuffer, csv: boolean): XLSX.WorkBook {
+  return XLSX.read(data, csv ? { ...XLSX_READ_OPTIONS, raw: true } : XLSX_READ_OPTIONS);
 }
 
 function colLetter(index: number): string {
@@ -173,7 +211,7 @@ function colLetter(index: number): string {
 }
 
 // ─── Process workbook into structured data ──────────────────────────
-function processWorkbook(workbook: XLSX.WorkBook): { data: WorkbookData; sheets: string[] } {
+export function processWorkbook(workbook: XLSX.WorkBook): { data: WorkbookData; sheets: string[] } {
   const result: WorkbookData = {};
   const sheets = workbook.SheetNames;
 
@@ -213,7 +251,7 @@ function processWorkbook(workbook: XLSX.WorkBook): { data: WorkbookData; sheets:
     for (const colIndex of visibleColumns) {
       const addr = XLSX.utils.encode_cell({ r: headerRowIndex, c: colIndex });
       const cell = worksheet[addr];
-      headers.push(cell?.w || cell?.v?.toString() || `Column ${colIndex + 1}`);
+      headers.push(cellText(cell) || `Column ${colIndex + 1}`);
     }
 
     // Count total visible data rows (excl. header and hidden rows) before capping.
@@ -243,7 +281,7 @@ function processWorkbook(workbook: XLSX.WorkBook): { data: WorkbookData; sheets:
         const colIndex = visibleColumns[i];
         const addr = XLSX.utils.encode_cell({ r: rowIndex, c: colIndex });
         const cell = worksheet[addr];
-        rowData[`__col_${i}`] = cell?.w || cell?.v?.toString().trim() || '';
+        rowData[`__col_${i}`] = cellText(cell);
       }
 
       data.push(rowData);
@@ -329,6 +367,7 @@ interface SpreadsheetRendererProps {
 export function SpreadsheetRenderer({ fileUrl, fileName, fileType, citations, activeCitationId, citationClickVersion, onHighlightClick }: SpreadsheetRendererProps) {
   const { appearance } = useThemeAppearance();
   const isDark = appearance === 'dark';
+  const { t } = useTranslation();
   const [state, dispatch] = useReducer(viewerReducer, INITIAL_STATE);
   const tableRef = useRef<HTMLDivElement>(null);
   const tableElRef = useRef<HTMLTableElement>(null);
@@ -345,12 +384,8 @@ export function SpreadsheetRenderer({ fileUrl, fileName, fileType, citations, ac
   // We detect CSV via both the filename extension AND the MIME type, because
   // some records (e.g. files named "colors (2)") arrive without a recognisable
   // file extension but carry `text/csv` as their MIME type.
-  const rowOffset = useMemo(() => {
-    const ext = fileName?.split('.').pop()?.toLowerCase();
-    const mime = fileType?.toLowerCase();
-    const isCsv = ext === 'csv' || mime === 'text/csv' || mime === 'application/csv';
-    return isCsv ? 1 : 0;
-  }, [fileName, fileType]);
+  const isCsv = isCsvSpreadsheet(fileName, fileType);
+  const rowOffset = isCsv ? 1 : 0;
 
   // ── Inject animation styles ─────────────────────────────────────
   useEffect(() => { ensureSpreadsheetStyles(); }, []);
@@ -372,7 +407,12 @@ export function SpreadsheetRenderer({ fileUrl, fileName, fileType, citations, ac
         const arrayBuffer = await response.arrayBuffer();
         if (cancelled) return;
 
-        const wb = XLSX.read(arrayBuffer, XLSX_READ_OPTIONS);
+        if (declaredUnpackedBytes(arrayBuffer) > MAX_UNPACKED_BYTES) {
+          dispatch({ type: 'SET_ERROR', error: TOO_LARGE });
+          return;
+        }
+
+        const wb = readSpreadsheet(arrayBuffer, isCsv);
         if (cancelled) return;
 
         const { data, sheets } = processWorkbook(wb);
@@ -389,7 +429,7 @@ export function SpreadsheetRenderer({ fileUrl, fileName, fileType, citations, ac
     dispatch({ type: 'RESET' });
     load();
     return () => { cancelled = true; };
-  }, [fileUrl]);
+  }, [fileUrl, isCsv]);
 
   // ── Current sheet data ──────────────────────────────────────────
   const currentSheetData = useMemo(() => {
@@ -633,9 +673,7 @@ export function SpreadsheetRenderer({ fileUrl, fileName, fileType, citations, ac
   // ── Loading state ───────────────────────────────────────────────
   if (state.loading) {
     return (
-      <Flex align="center" justify="center" style={{ height: '100%', padding: 'var(--space-6)' }}>
-        <Text size="2" color="gray">Loading spreadsheet...</Text>
-      </Flex>
+      <PreviewLoader label="Loading spreadsheet…" />
     );
   }
 
@@ -644,7 +682,9 @@ export function SpreadsheetRenderer({ fileUrl, fileName, fileType, citations, ac
     return (
       <Flex direction="column" align="center" justify="center" gap="3" style={{ height: '100%', padding: 'var(--space-6)' }}>
         <span className="material-icons-outlined" style={{ fontSize: '48px', color: 'var(--red-11)' }}>error_outline</span>
-        <Text size="3" weight="medium" color="red">{state.error || 'Failed to load spreadsheet'}</Text>
+        <Text size="3" weight="medium" color="red" align="center">
+          {state.error === TOO_LARGE ? t('filePreview.tooLarge') : state.error || 'Failed to load spreadsheet'}
+        </Text>
       </Flex>
     );
   }
@@ -869,7 +909,7 @@ function SheetTabs({
         return (
           <Box
             key={name}
-            onClick={() => onSelect(name)}
+            {...pressable(() => onSelect(name))} aria-pressed={isActive}
             style={{
               padding: '6px 16px',
               fontSize: '12px',

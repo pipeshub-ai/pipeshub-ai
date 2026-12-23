@@ -218,8 +218,8 @@ export interface ListAccess {
   shareRows: boolean;
   /** Chats shared to these projects, which the caller can view (never archived ones). */
   projectIds: readonly string[];
-  /** Leaves out every chat in a project: the sidebar's shared list, whose project chats are in their project's list. */
-  noProjectChats?: boolean;
+  /** Leaves out the chats in these projects: the sidebar's shared list, for the projects whose own list the caller can open. */
+  excludedProjectIds?: readonly string[];
 }
 
 /** Who a list shows chats to: the default policy's rule, or a policy's own condition (MongoDB only). */
@@ -349,6 +349,8 @@ export interface TurnSessionPatch {
   failReason?: string;
   /** With a failed status: who asked the run that failed. */
   failedRunBy?: string;
+  /** Writes only while the session is still in progress with no activity after this time (epoch ms). */
+  onlyIfIdleSince?: number;
   /** Clears a failure left by an earlier turn. */
   clearFailReason?: boolean;
   /** Only fields that are neither undefined nor null are written. */
@@ -843,6 +845,14 @@ export class SessionExistsError extends Error {
     super('A conversation with this id already exists');
     this.name = 'SessionExistsError';
   }
+}
+
+/** A session in progress and when it last showed a sign of life (epoch ms). */
+export interface IdleRunSession {
+  orgId: string;
+  id: string;
+  userId: string;
+  lastActivityAt: number;
 }
 
 /** A deleted session written before deletes recorded `deletedAt` (epoch ms fields). */
@@ -1400,11 +1410,20 @@ export interface ConversationRepository {
   ): Promise<RunReservation | null>;
   releaseRun(r: RunReservation): Promise<void>;
   touchRun(id: string, runId?: string): Promise<void>;
+  /**
+   * Sessions of every org still in progress whose last activity is between the two times (epoch ms), oldest first. Left
+   * out: a durable session, which waits on a person for as long as they take and is closed by its own engine, and a
+   * session whose run holds a lease, which has its own expiry.
+   */
+  listIdleRuns(
+    since: number,
+    until: number,
+    limit: number,
+  ): Promise<IdleRunSession[]>;
 
   /**
    * A turn's terminal write: only the fields `patch` names, while the session is not deleted (and, with
-   * `leaseRunId`, while that run still holds its lease). False when nothing matched. A store that keeps no leases
-   * refuses a `leaseRunId`.
+   * `leaseRunId`, while that run still holds its lease). False when nothing matched.
    */
   patchTurnSession(
     id: string,

@@ -21,6 +21,7 @@ from collections.abc import Iterable, Mapping
 from typing import Any
 
 from app.modules.agents.privacy.ledger import NAMED_STATE_KEY, UNNAMED_STATE_KEY
+from app.utils.record_access import read_as_agent
 
 # Ids kept at most; past it the list is incomplete.
 MAX_SOURCES_READ = 2000
@@ -102,7 +103,8 @@ def sources_read_of_state(state: Mapping[str, Any] | None) -> dict[str, Any] | N
         )
         if state.get(UNNAMED_STATE_KEY):
             read = {**(read or {"recordIds": []}), "complete": False}
-        return read
+        # Read as a service agent, not as the asker: Node shows the asker their own answer without asking for each.
+        return {**read, "asAgent": True} if read is not None and read_as_agent(state) else read
     except Exception:
         return {"recordIds": [], "complete": False}
 

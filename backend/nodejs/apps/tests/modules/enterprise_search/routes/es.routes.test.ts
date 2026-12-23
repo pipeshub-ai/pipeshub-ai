@@ -17,6 +17,7 @@ import {
   AGENT_HARNESS_SESSION_RUN_SERVICE,
 } from '../../../../src/modules/agent-harness/composition'
 import { Logger } from '../../../../src/libs/services/logger.service'
+import { useRunClaims } from '../../../../src/modules/enterprise_search/utils/run-claim'
 import { userAdminCheck } from '../../../../src/modules/user_management/middlewares/userAdminCheck'
 
 describe('Enterprise Search Routes', () => {
@@ -827,6 +828,27 @@ describe('Enterprise Search Routes', () => {
         '/:agentKey/conversations/:conversationId/cancel',
       ]) {
         layered(agent, path)
+      }
+    })
+
+    it('every public turn route refuses a runId that was already sent, before anything is stored', async () => {
+      const turns = { conversation: ['/create', '/stream', '/:conversationId/messages', '/:conversationId/messages/stream', '/:conversationId/message/:messageId/regenerate'],
+        agent: ['', '/stream', '/:conversationId/messages', '/:conversationId/messages/stream', '/:conversationId/message/:messageId/regenerate'].map((p) => `/:agentKey/conversations${p}`) }
+      useRunClaims({ setIfAbsent: () => Promise.resolve(false) } as never)
+      try {
+        for (const [router, paths] of [
+          [createConversationalRouter(container), turns.conversation],
+          [createAgentConversationalRouter(container), turns.agent],
+        ] as const) {
+          for (const path of paths) {
+            const layer: any = router.stack.find((l: any) => l.route?.path === path && l.route.methods.post)
+            const next = sinon.stub()
+            await layer.route.stack.at(-1).handle({ user: { orgId: 'o', userId: 'u' }, params: {}, body: { query: 'q', runId: 'r' } }, {}, next)
+            expect(next.firstCall?.args[0]?.statusCode, path).to.equal(409)
+          }
+        }
+      } finally {
+        useRunClaims(undefined)
       }
     })
 

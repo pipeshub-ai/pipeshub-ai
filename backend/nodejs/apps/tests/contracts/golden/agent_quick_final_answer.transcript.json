@@ -37,6 +37,7 @@
       "messageType": "user_query",
       "content": "How much paid leave do I get?",
       "contentFormat": "MARKDOWN",
+      "runId": "node-uuid-1",
       "parts": [],
       "_id": "oid-4",
       "createdAt": "<timestamp>",

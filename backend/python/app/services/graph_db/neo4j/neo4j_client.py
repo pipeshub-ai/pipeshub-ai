@@ -46,6 +46,7 @@ from app.services.graph_db.neo4j.pool_wait import time_pool_acquires
 from app.services.resource_governor.feedback import get_default_downstream_feedback
 from app.utils import error_class, graph_call_metrics
 from app.utils.db_query_log import note_server_ms, query_logged
+from app.utils.error_class import error_text
 from app.utils.logging_fields import log_event
 from harness_core.deadline import CONNECT_TIMEOUT_S, bounded_read
 
@@ -589,7 +590,7 @@ class Neo4jClient:
                 await resource.close()
             return True
         except Exception as e:
-            self.logger.warning("Error closing %s: %s", what, e)
+            self.logger.warning("Error closing %s: %s", what, error_text(e))
             return False
 
     def _close_could_be_retried(self, owner: Any) -> bool:
@@ -838,7 +839,7 @@ class Neo4jClient:
                     # lost connection) cannot be rolled back and needs no
                     # rollback; the session close below still releases the
                     # pooled connection either way.
-                    self.logger.warning("Neo4j rollback of %s raised: %s", txn_id, e)
+                    self.logger.warning("Neo4j rollback of %s raised: %s", txn_id, error_text(e))
             await session.close()
             self.logger.debug(f"Aborted Neo4j transaction: {txn_id}")
         finally:

@@ -6,7 +6,7 @@
  */
 import { expect } from 'chai';
 import { ConflictError } from '../../../src/libs/repositories/errors';
-import { MAX_ANSWER_LOOKUP, MAX_CONVERSATION_ERRORS } from '../../../src/libs/repositories/conversation';
+import { MAX_ANSWER_LOOKUP, MAX_CONVERSATION_ERRORS, setConversationRepository } from '../../../src/libs/repositories/conversation';
 import { CURRENT_REDACTION_VERSION } from '../../../src/libs/repositories/conversation/record-redaction';
 import type { ConversationListPart, ConversationRepository, ListAccess, MessageDto, NewMessage, NewSession, SessionListQuery, SessionScope } from '../../../src/libs/repositories/conversation';
 import { SessionExistsError } from '../../../src/libs/repositories/conversation';
@@ -14,7 +14,7 @@ import { makeOrgContext, runWithOrgContext, system } from '../../../src/libs/con
 import { AgentChatsOutOfProjectsMigration } from '../../../src/modules/configuration_manager/services/migrations/agent_chats_out_of_projects.migration';
 import type { ScopedUnitOfWork } from './unit-of-work-scope';
 import { labelStateOf } from '../../../src/modules/enterprise_search/services/conversation/privacy/label';
-import { historyTurns } from '../../../src/modules/enterprise_search/utils/utils';
+import { failInterruptedRun, historyTurns } from '../../../src/modules/enterprise_search/utils/utils';
 import type { IMessage } from '../../../src/modules/enterprise_search/types/conversation.interfaces';
 
 export interface ConversationFixture {
@@ -927,6 +927,54 @@ export function describeConversationContract(fx: ConversationFixture): void {
       expect((await repo.findOwned(CHAT, s._id, actor(org, user)))!.status).to.equal('Complete');
     });
 
+    it('listIdleRuns finds the silent runs of chats and agents, never a live, durable, leased, ended or deleted one', async () => {
+      const org = fx.newId(), user = fx.newId();
+      const now = Date.now(), silent = now - 5 * 60_000;
+      const dead = await open(org, user, { lastActivityAt: silent });
+      const deadAgent = await open(org, user, { lastActivityAt: silent + 1, sessionType: 'agent', agentKey: 'ag', conversationSource: 'agent_chat' });
+      await open(org, user, { lastActivityAt: silent, status: 'Complete' });
+      await open(org, user, { lastActivityAt: silent, harnessVersion: 'durable-v1' });
+      const gone = await open(org, user, { lastActivityAt: silent });
+      await repo.softDelete(gone._id, actor(org, user));
+      const alive = await open(org, user, { lastActivityAt: silent });
+      await asOrg(org, user, () => repo.touchRun(alive._id));
+      const found = (await repo.listIdleRuns(silent - 1000, now - 120_000, 10_000)).filter((r) => r.orgId === org);
+      expect(found).to.deep.equal([
+        { orgId: org, id: dead._id, userId: user, lastActivityAt: silent },
+        { orgId: org, id: deadAgent._id, userId: user, lastActivityAt: silent + 1 },
+      ]);
+    });
+
+    it('failInterruptedRun ends a dead run once, keeps the chat where it was, and lets the next message in', async () => {
+      const org = fx.newId(), user = fx.newId();
+      const at = Date.now() - 5 * 60_000;
+      const s = await open(org, user, { lastActivityAt: at }, { ...userMsg('q'), authorUserId: user });
+      const chat = { orgId: org, id: s._id, userId: user, lastActivityAt: at };
+      const docStoreBefore = process.env.DOC_STORE;
+      // The unit of work it opens is the configured store's; only PostgreSQL strips U+0000.
+      process.env.DOC_STORE = fx.stripsNul ? 'postgres' : 'mongo';
+      setConversationRepository(fx.unbound);
+      try {
+        await asOrg(org, user, async () => {
+          expect(await failInterruptedRun({ ...chat, lastActivityAt: at - 1 }), 'showed life since').to.equal(false);
+          expect(await failInterruptedRun(chat)).to.equal(true);
+          expect(await failInterruptedRun(chat), 'already ended').to.equal(false);
+        });
+      } finally {
+        setConversationRepository();
+        if (docStoreBefore === undefined) delete process.env.DOC_STORE;
+        else process.env.DOC_STORE = docStoreBefore;
+      }
+      const rows = (await repo.listMessages(s._id, { orgId: org })).map((r) => r.dto);
+      expect(rows.map((r) => r.messageType)).to.deep.equal(['user_query', 'error']);
+      expect(rows[1]!.content).to.match(/interrupted before it finished/);
+      expect(rows[1]).to.include({ requestedBy: user, inReplyTo: rows[0]!._id });
+      const after = (await repo.findOwned(CHAT, s._id, actor(org, user)))!;
+      expect(after).to.include({ status: 'Failed', lastActivityAt: at });
+      expect(after.failReason).to.equal(rows[1]!.content);
+      expect((await repo.reserveRun(CHAT, s._id, actor(org, user), 0))!.previousStatus).to.equal('Failed');
+    });
+
     it('returns null for a session the user cannot write and reports a crashed run as Failed', async () => {
       const org = fx.newId(), user = fx.newId();
       const s = await open(org, user, { lastActivityAt: Date.now() - 11 * 60 * 1000 });
@@ -1718,10 +1766,8 @@ export function describeConversationContract(fx: ConversationFixture): void {
       expect(row.title).to.equal('t2');
       expect(await repo.patchTurnSession(s._id, fx.newId(), { lastActivityAt: 3 })).to.equal(false);
       expect(await repo.patchTurnSession(fx.newId(), org, { lastActivityAt: 3 })).to.equal(false);
-      // A run that holds no lease on the chat writes nothing, on a store that keeps leases or one that refuses them.
-      const fenced = await repo
-        .patchTurnSession(s._id, org, { lastActivityAt: 4, leaseRunId: 'not-held', title: 'fenced' })
-        .catch(() => false);
+      // A run that holds no lease on the chat writes nothing.
+      const fenced = await repo.patchTurnSession(s._id, org, { lastActivityAt: 4, leaseRunId: 'not-held', title: 'fenced' });
       expect(fenced).to.equal(false);
       expect((await repo.findById(s._id))!.title).to.equal('t2');
       await repo.softDelete(s._id, actor(org, user));
@@ -1865,6 +1911,23 @@ export function describeConversationContract(fx: ConversationFixture): void {
         'shared agent archived',
         'shared chat archived',
       ]);
+    });
+
+    it('listConversations: the projects left out of a shared list take their chats with them, page and count, and no others', async () => {
+      const org = fx.newId(), owner = fx.newId(), reader = fx.newId(), opens = fx.newId(), closed = fx.newId();
+      for (const [title, projectId] of [['in no project', undefined], ['project they open', opens], ['project they cannot open', closed]] as const) {
+        const chat = await open(org, owner, { title, ...(projectId && { projectId }) });
+        await repo.setSharing(CHAT, chat._id, { isShared: true, sharedWith: [{ userId: reader, accessLevel: 'read' }] });
+      }
+      const shared = async (over: Partial<ListAccess>) => {
+        const page = await list(org, reader, { scope: { access: access({ kind: 'any', owned: false, shareRows: true, ...over }) }, archived: 'no' }, { countCap: 10 });
+        expect(page.total).to.equal(page.rows.length);
+        return titles(page.rows);
+      };
+      expect(await shared({ excludedProjectIds: [opens] })).to.deep.equal(['in no project', 'project they cannot open']);
+      const everything = ['in no project', 'project they cannot open', 'project they open'];
+      expect(await shared({ excludedProjectIds: [] })).to.deep.equal(everything);
+      expect(await shared({})).to.deep.equal(everything);
     });
 
     it('listConversations: a list read by the project way only (neither own chats nor share rows), its page and its count', async () => {
@@ -2330,7 +2393,7 @@ export function describeConversationContract(fx: ConversationFixture): void {
       const command = { name: 'review', version: '1', contentDigest: 'c', args: { a: '1' }, typed: '/review', owner: 'builtin' };
       await repo.appendMessages(s._id, org, [
         botMsg('answer', harnessFields(sender)),
-        { ...userMsg('q'), command } as NewMessage,
+        { ...userMsg('q'), command, runId: 'run-2' } as NewMessage,
       ]);
       const [plain] = (await repo.listMessages(s._id, { orgId: org, afterSeq: 1 })).map((r) => r.dto);
       expect(plain).to.include({ senderId: sender, runId: 'run-1', errorCode: 'mcp_tool_withdrawn', truncatedBy: 'budget', budgetScope: 'pool-a', copied: true, foreignTurn: true });
@@ -2344,6 +2407,7 @@ export function describeConversationContract(fx: ConversationFixture): void {
       const labelled = (await repo.listMessages(s._id, { orgId: org, withLabels: true, afterSeq: 1 })).map((r) => r.dto);
       expect(labelled[0]!.label).to.deep.equal({ complete: true, sources: [{ kind: 'record', recordId: 'r-1' }] });
       expect(labelled[1]!.command).to.deep.include({ name: 'review', typed: '/review', owner: 'builtin' });
+      expect(labelled[1]!.runId, 'a question names the run that answers it').to.equal('run-2');
       expect(labelled[1]).to.not.have.property('label');
       const found = await repo.findMessage(s._id, org, plain!._id);
       expect(found).to.include({ senderId: sender, runId: 'run-1' });

@@ -226,6 +226,29 @@ describe('the history a turn sends the AI service follows what its asker can ope
     }
   })
 
+  for (const base of ['addMessageStream', 'regenerateAnswers']) {
+    it(`${base}: a project's own source is not its asker's pick, one they named and one picked in an ordinary chat are`, async () => {
+      const pick = (id: string, mentioned: boolean) => ({ id, name: id, nodeType: 'kb', mentioned })
+      for (const [chat, expected] of [
+        [{ projectId: PROJECT }, ['kb-named']],
+        [{}, ['kb-named', 'kb-project']],
+      ] as const) {
+        const flow = withHistory(flowNamed(base), chat)
+        const prepare = (store: InMemoryChatStore): Prepared => {
+          const prepared = flow.prepare(store)
+          store.messages[0]?.set('appliedFilters', { kb: [pick('kb-project', false), pick('kb-named', true)] })
+          return prepared
+        }
+        const { run } = await send({ ...flow, prepare }, [PLAN, 'kb-project', 'kb-named'])
+        expect((run.answer()?.sourcesGiven as { picked?: string[] }).picked).to.deep.equal(expected)
+        sinon.restore()
+        sinon.stub(ProjectsFeature, 'isEnabled').resolves(false)
+        guardedProject({ _id: PROJECT, orgId: ORG, userId: OWNER }, [])
+        sinon.stub(RedactedRecord, 'find').returns({ lean: async () => [] } as never)
+      }
+    })
+  }
+
   it('an old chat that never recorded what its answers read: while nothing is lost, their text goes and their results do not', async () => {
     const base = flowNamed('addMessageStream')
     const { sent } = await send(

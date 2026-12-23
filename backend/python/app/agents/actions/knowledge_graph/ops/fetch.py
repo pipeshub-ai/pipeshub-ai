@@ -24,6 +24,7 @@ from app.agents.actions.knowledge_graph.ops.scope import (
     turn_dates_of,
 )
 from app.agents.actions.knowledge_graph.ops.turn_people import (
+    gate_once_per_call,
     ids_by_turn_people,
     turn_people_clauses,
 )
@@ -437,6 +438,7 @@ def _showing_note(record: dict[str, Any], outcome: Any, *, whole: bool = False) 
 _PRIVATE_FETCH_LOCK_KEY = "private_fetch_lock"
 
 
+@gate_once_per_call
 async def execute_fetch_record(*, context: "AgentContext", **kwargs: Any) -> tuple["ToolOutput", Any]:  # noqa: ANN401
     """Fetch one or more records end-to-end (``_execute_fetch_record``). In a Private mode the turn's fetches run one
     at a time, so two in one response never both size their render from the same reserve."""
@@ -568,7 +570,11 @@ async def _execute_fetch_record(
         record_image_uris,
         record_to_message_content,
     )
-    from app.utils.fetch_full_record import UNAVAILABLE, create_fetch_full_record_tool
+    from app.utils.fetch_full_record import (
+        STORAGE_ERROR,
+        UNAVAILABLE,
+        create_fetch_full_record_tool,
+    )
     from app.utils.image_admission import ImageOrigin, admission_from_state
     from app.utils.record_block_selection import (
         build_selection_query,
@@ -686,12 +692,15 @@ async def _execute_fetch_record(
         # A record outside what the turn is limited to (its sources or its
         # people) is answered like one that does not exist.
         outside = await _ids_outside_scope(context, record_ids)
+        unexplained: list[str] = []
         try:
             filtered = await _ids_outside_filters(context, outside)
         except Exception as exc:
-            # Only the explanation needs this check: the refused ids read as not available, the rest are still read.
+            # Only the explanation needs this check, so the rest are still read. The refused ids stay unread and are
+            # said to be unreadable right now, never "not available": a failed read is not an absence. The same words
+            # for every refused id, so they say nothing of which exist.
             log_failure(logger, "fetch_record.filter_explanation_failed", exc, include_error_text=False)
-            filtered = []
+            filtered, unexplained = [], list(outside)
         readable = [record_id for record_id in record_ids if record_id not in outside]
         result = (
             await structured_tool.coroutine(record_ids=readable, reason=reason)
@@ -701,9 +710,10 @@ async def _execute_fetch_record(
         outside = [*outside, *refused_refs]
         if outside and isinstance(result, dict):
             result["not_available_ids"] = [*(result.get("not_available_ids") or []), *outside]
-            if filtered:
+            if filtered or unexplained:
                 result["unavailable_reasons"] = {
                     **(result.get("unavailable_reasons") or {}), **dict.fromkeys(filtered, OUTSIDE_FILTERS),
+                    **dict.fromkeys(unexplained, STORAGE_ERROR),
                 }
     except Exception as exc:
         # The graph's own error text is never shown: a store failure says only "try again".

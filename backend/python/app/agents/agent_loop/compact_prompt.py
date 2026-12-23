@@ -17,6 +17,7 @@ from app.agent_loop_lib.core.messages import CONTEXT_NOTE_RULE
 from app.agent_loop_lib.tools.base import Tool
 from app.agents.chat_modes.private_mode import FETCH_TOOL, SEARCH_TOOL
 from app.ai_mode.tokens import estimate_tokens
+from app.utils.output_language import build_response_language
 
 if TYPE_CHECKING:
     from app.agent_loop_lib.agent.spec import AgentSpec
@@ -104,12 +105,7 @@ def compact_system_prompt(custom_instructions: str | None, response_language: st
     block stays the same bytes for every turn of the org)."""
     prompt = _with_custom_instructions(custom_instructions)
     if response_language:
-        # The standard builder's words: the workspace's language wins over the question's.
-        prompt += (
-            f"\n\n## Response Language\nWrite every answer to the user in {response_language}, whatever language the "
-            "question, the sources or the other instructions above are in. Keep names, code, quotes and "
-            "citation markers as they are. Use a different language only when the user explicitly asks for one."
-        )
+        prompt += "\n\n" + build_response_language(response_language)
     return prompt
 
 
