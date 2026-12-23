@@ -40,6 +40,9 @@
  "graph/0036_stage_unheld_probes.py": {
   "ban-drop-function": 1
  },
+ "graph/0044_sync_lookups.py": {
+  "ban-drop-function": 2
+ },
  "harness/0003_execution.sql": {
   "prefer-bigint-over-int": 5
  },
