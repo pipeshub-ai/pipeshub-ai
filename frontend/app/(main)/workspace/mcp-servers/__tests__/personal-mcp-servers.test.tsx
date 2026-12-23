@@ -1,11 +1,12 @@
 import React from 'react';
 import { describe, it, expect, vi, beforeEach, afterEach } from 'vitest';
-import { cleanup, fireEvent, render, screen, waitFor, within } from '@testing-library/react';
+import { act, cleanup, fireEvent, render, screen, waitFor, within } from '@testing-library/react';
 import { Theme } from '@radix-ui/themes';
 import { ErrorType } from '@/lib/api/api-error';
 import '@/lib/__tests__/test-i18n';
 import { installBrowserShims, renderInTheme } from '@/app/(main)/agents/agent-builder/__tests__/agent-builder-harness';
 import { toast } from '@/lib/store/toast-store';
+import { useUserStore } from '@/lib/store/user-store';
 import type { McpMyServerEntry, McpServerTemplate } from '../types';
 
 const mcpApi = vi.hoisted(() => ({
@@ -561,6 +562,16 @@ describe('McpServerPage', () => {
 
       expect(await screen.findByText('Shared sign-in')).toBeTruthy();
       expect(screen.queryAllByRole('button', { name: 'Reauthenticate' })).toHaveLength(offered ? 1 : 0);
+    });
+
+    it('an admin is offered it on their own list too', async () => {
+      useUserStore.setState({ profile: { isAdmin: true } as never });
+      try {
+        renderPage(entry({ createdBy: '', authMode: 'api_token', useAdminAuth: true, isAuthenticated: true }), { isAdmin: false });
+        expect(await screen.findByRole('button', { name: 'Reauthenticate' })).toBeTruthy();
+      } finally {
+        act(() => useUserStore.setState({ profile: null }));
+      }
     });
 
     it('a member can still sign in again with their own credential', async () => {
