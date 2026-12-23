@@ -48,7 +48,30 @@ export function requestsOrg(
   return orgId;
 }
 
-export type ErasureStatus = 'pending' | 'completed';
+/**
+ * `completed_with_failures`: every step is over but one gave up (its count in `ERASURE_FAILURE_COUNTS`), so data may
+ * remain. It is never plain `completed`: a privacy erasure must not report success for a step that did not run.
+ */
+export type ErasureStatus = 'pending' | 'completed' | 'completed_with_failures';
+
+/** The count a step records when it gave up, by the step it names. */
+export const ERASURE_FAILURE_COUNTS: Readonly<Record<string, ErasureStep>> = {
+  sandboxFoldersFailed: 'sandbox_folders',
+};
+
+/** The steps that gave up, in order, from a finished job's counts. */
+export function failedErasureSteps(counts: ErasureCounts): ErasureStep[] {
+  const failed = Object.entries(ERASURE_FAILURE_COUNTS)
+    .filter(([name]) => (counts[name] ?? 0) > 0)
+    .map(([, step]) => step);
+  return ERASURE_STEPS.filter((step) => failed.includes(step));
+}
+
+/** The status of a job whose last step is over: `completed` only when no step gave up. */
+export const finishedErasureStatus = (counts: ErasureCounts): ErasureStatus =>
+  failedErasureSteps(counts).length === 0
+    ? 'completed'
+    : 'completed_with_failures';
 
 export interface ErasureJob extends ErasureRequest {
   status: ErasureStatus;
@@ -212,7 +235,7 @@ export const SESSION_DATA_STORES: readonly SessionDataStore[] = [
     kind: 'mongo',
     coverage: { step: 'journal' },
     residue:
-      'the run as a terminal tombstone: ids, status and counters; input, definition, label and follow-up suggestions removed',
+      'the run as a terminal tombstone: ids, status, counters, limits, tool grants and the model route; input, definition, label, follow-up suggestions, and the names and paths in its pin and trigger removed',
   },
   // Dropped before the runs are cancelled, so none is admitted during erasure (SS2).
   { store: 'agentNextRuns', kind: 'mongo', coverage: { step: 'cancel_runs' } },

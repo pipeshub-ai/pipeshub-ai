@@ -238,6 +238,9 @@ export interface ConversationRedactedRecords {
   id: string;
   record_id: string;
   at: Date;
+  version: number | null;
+  done_at: Date | null;
+  request: string | null;
 }
 
 export interface ConversationSemanticSearchMembers {

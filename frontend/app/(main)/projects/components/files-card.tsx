@@ -14,6 +14,7 @@ import { ProjectApi } from '@/chat/project-api';
 import { toastApiFailure } from '@/lib/api/error-toast';
 import { useKbStreamUpload } from '../hooks/use-kb-stream-upload';
 import { ListSkeleton } from '@/app/components/ui/list-skeleton';
+import { checkUploadReady } from '@/lib/api/upload-readiness';
 
 const FILES_LIST_LIMIT = 100;
 
@@ -242,7 +243,11 @@ export function FilesCard({
                 variant="ghost"
                 color="gray"
                 aria-label={t('chat.projects.workspace.uploadFiles')}
-                onClick={() => fileInputRef.current?.click()}
+                onClick={() =>
+                  void checkUploadReady('files').then((ready) => {
+                    if (ready) fileInputRef.current?.click();
+                  })
+                }
               >
                 <MaterialIcon name="upload_file" size={16} color="var(--gray-11)" />
               </IconButton>

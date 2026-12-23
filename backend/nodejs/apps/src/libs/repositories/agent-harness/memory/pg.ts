@@ -10,6 +10,7 @@ import {
   MemoryFilter,
   MemoryStore,
   PendingRun,
+  PendingRunsOptions,
 } from '../../../../modules/agent-harness/ports/memory-store';
 import { Params } from '../../pg-util';
 import { crossOrgUnit } from '../pg-documents/ambient';
@@ -312,13 +313,34 @@ export class PgMemoryStore implements MemoryStore, MemoryEraser {
     );
   }
 
-  pendingRuns(before: number, limit: number): Promise<PendingRun[]> {
+  pendingRuns(
+    before: number,
+    limit: number,
+    options: PendingRunsOptions = {},
+  ): Promise<PendingRun[]> {
     return crossOrgUnit(REASON, { write: false }, async (k) => {
       const { rows } = await k.query<{ org_id: string; run_id: string }>(
-        `/* pipeshub:harness.memories_pending_runs */ SELECT org_id, run_id FROM harness.memories
-          WHERE status = 'pending' AND created_at < $1 AND run_id IS NOT NULL
-          GROUP BY org_id, run_id ORDER BY min(created_at), org_id, run_id LIMIT $2`,
-        [before, Math.max(limit, 1)],
+        `/* pipeshub:harness.memories_pending_runs */ SELECT org_id, run_id FROM (
+            SELECT org_id, run_id, min(created_at) AS first,
+                   row_number() OVER (PARTITION BY org_id ORDER BY min(created_at), run_id) AS rank
+              FROM harness.memories
+             WHERE status = 'pending' AND created_at < $1 AND run_id IS NOT NULL AND NOT (org_id = ANY($3::text[]))
+               AND (org_id, run_id) NOT IN (SELECT * FROM unnest($5::text[], $6::text[]))
+               AND (org_id, owner_id) NOT IN (SELECT * FROM unnest($7::text[], $8::text[]))
+             GROUP BY org_id, run_id
+          ) runs
+          WHERE $4::int IS NULL OR rank <= $4::int
+          ORDER BY first, org_id, run_id LIMIT $2`,
+        [
+          before,
+          Math.max(limit, 1),
+          [...(options.skipOrgs ?? [])],
+          options.perOrg === undefined ? null : Math.max(options.perOrg, 1),
+          (options.skipRuns ?? []).map((run) => run.orgId),
+          (options.skipRuns ?? []).map((run) => run.runId),
+          (options.skipOwners ?? []).map((who) => who.orgId),
+          (options.skipOwners ?? []).map((who) => who.ownerId),
+        ],
       );
       return rows.map((row) => ({ orgId: row.org_id, runId: row.run_id }));
     });
