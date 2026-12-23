@@ -281,11 +281,12 @@ async def test_an_answer_told_of_a_file_read_what_the_file_was_made_from(world: 
     """A name can say what the records said. An answer written again is given no answer that names them."""
     _ = await world.make(["other"], name="budget-2027.md")
     _ = await world.make(["src"], name="budget-2027.md", content=b"v2")
-    both = {"recordIds": ["src"], "complete": True}
-    assert await _read_by_listing(world) == both
-    assert await _read_by_listing(world, sources_given={"recordIds": ["other"], "complete": True}) == both
+    # The first version gave the file its name; the newest is the one listed.
+    assert await _read_by_listing(world) == {"recordIds": ["other", "src"], "complete": True}
     # What the turn was given of the answers before it counts already.
-    assert await _read_by_listing(world, sources_given={"recordIds": ["src"], "complete": True}) is None
+    given = {"recordIds": ["other"], "complete": True}
+    assert await _read_by_listing(world, sources_given=given) == {"recordIds": ["src"], "complete": True}
+    assert await _read_by_listing(world, sources_given={"recordIds": ["other", "src"], "complete": True}) is None
 
 
 async def test_an_answer_told_of_a_file_of_unknown_sources_cannot_say_all_it_read(world: World) -> None:

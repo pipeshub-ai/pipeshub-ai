@@ -221,11 +221,11 @@ def _metadata_at(record: dict, artifact_doc: dict, version: int) -> ArtifactMeta
 
 
 def _with_sources(metadata: ArtifactMetadata, artifact_doc: dict) -> ArtifactMetadata:
-    """`metadata` with what the version listed was made from, and the first one while its description is shown.
+    """`metadata` with what the version listed was made from, and the first one, whose name and description are shown.
     One whose source was removed says nothing of it, so what it was made from is not known."""
     if metadata.lifecycle_status == LifecycleStatus.SOURCE_REMOVED:
         return metadata
-    listed = {metadata.version, 1} if metadata.description else {metadata.version}
+    listed = {metadata.version, 1}
     entries = [e for e in parse_provenance(metadata.artifact_id, artifact_doc.get("provenance")) if e.version in listed]
     known = {e.version for e in entries if e.source_record_ids is not None} == listed
     agent_made = artifact_doc.get("serviceAgentRun") is True
