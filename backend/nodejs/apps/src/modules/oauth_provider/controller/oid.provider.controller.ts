@@ -238,22 +238,16 @@ export class OIDCProviderController {
         'client_secret_post',
       ],
       subject_types_supported: ['public'],
-      id_token_signing_alg_values_supported: [
-        this.oauthTokenService.getAlgorithm(),
-      ],
+      // No ID token is issued, so no signing algorithm for one is named: these are the claims of the userinfo endpoint.
       claims_supported: [
         'sub',
         'user_id',
-        'iss',
-        'aud',
-        'exp',
-        'iat',
         'name',
         'given_name',
         'family_name',
+        'updated_at',
         'email',
         'email_verified',
-        'picture',
       ],
       code_challenge_methods_supported: ['S256'],
     };
