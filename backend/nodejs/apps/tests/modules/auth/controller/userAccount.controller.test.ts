@@ -4226,6 +4226,10 @@ describe('UserAccountController', () => {
         orgId: 'o1',
       } as any);
 
+      sinon.stub(UserCredentials, 'findOneAndUpdate').resolves({ hashedPassword, wrongCredentialCount: 1 } as any);
+      sinon.stub(UserCredentials, 'updateOne').resolves({} as any);
+      sinon.stub(UserActivities, 'findOne').returns(createMockQuery(null) as any);
+
       // Stub updatePassword indirectly through its internal calls
       const findOneForUpdate = sinon.stub();
       findOneForUpdate.onFirstCall().resolves({
