@@ -7946,7 +7946,9 @@
       "loadFailedDescription": "PipesHub konnte den Server nicht erreichen, um die Anmeldeoptionen zu laden. Prüfen Sie Ihre Verbindung oder die Serveradresse und versuchen Sie es erneut.",
       "retry": "Erneut versuchen",
       "tabPassword": "Passwort",
-      "tabEmailOtp": "E-Mail-Code"
+      "tabEmailOtp": "E-Mail-Code",
+      "notCompletedTitle": "Anmeldung nicht abgeschlossen",
+      "notCompletedDescription": "Diese Seite funktioniert nur während einer Anmeldung. Gehen Sie zurück zur Anmeldeseite und versuchen Sie es erneut."
     },
     "common": {
       "signIn": "Anmelden",

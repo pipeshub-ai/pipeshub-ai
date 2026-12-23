@@ -7916,7 +7916,9 @@
       "loadFailedDescription": "PipesHub 无法连接服务器以加载登录选项。请检查网络连接或服务器地址，然后重试。",
       "retry": "重试",
       "tabPassword": "密码",
-      "tabEmailOtp": "邮箱验证码"
+      "tabEmailOtp": "邮箱验证码",
+      "notCompletedTitle": "登录未完成",
+      "notCompletedDescription": "此页面仅在登录过程中有效。请返回登录页面并重试。"
     },
     "common": {
       "signIn": "登录",

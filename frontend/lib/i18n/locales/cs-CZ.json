@@ -8213,7 +8213,9 @@
       "loadFailedDescription": "PipesHub se nepodařilo spojit se serverem a načíst možnosti přihlášení. Zkontrolujte své připojení nebo adresu serveru a zkuste to znovu.",
       "retry": "Zkusit znovu",
       "tabPassword": "Heslo",
-      "tabEmailOtp": "Kód e-mailem"
+      "tabEmailOtp": "Kód e-mailem",
+      "notCompletedTitle": "Přihlášení nebylo dokončeno",
+      "notCompletedDescription": "Tato stránka funguje jen během přihlašování. Vraťte se na přihlašovací stránku a zkuste to znovu."
     },
     "common": {
       "signIn": "Přihlásit se",

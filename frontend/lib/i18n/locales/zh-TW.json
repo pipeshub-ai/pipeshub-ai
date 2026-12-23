@@ -7916,7 +7916,9 @@
       "loadFailedDescription": "PipesHub 無法連線至伺服器以載入登入選項。請檢查網路連線或伺服器位址，然後再試一次。",
       "retry": "重試",
       "tabPassword": "密碼",
-      "tabEmailOtp": "電子郵件驗證碼"
+      "tabEmailOtp": "電子郵件驗證碼",
+      "notCompletedTitle": "登入未完成",
+      "notCompletedDescription": "此頁面僅在登入過程中有效。請返回登入頁面並重試。"
     },
     "common": {
       "signIn": "登入",

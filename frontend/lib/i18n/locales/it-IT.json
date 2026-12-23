@@ -8119,7 +8119,9 @@
       "loadFailedDescription": "PipesHub non è riuscito a raggiungere il server per caricare le opzioni di accesso. Controlla la connessione o l'indirizzo del server e riprova.",
       "retry": "Riprova",
       "tabPassword": "Password",
-      "tabEmailOtp": "OTP via email"
+      "tabEmailOtp": "OTP via email",
+      "notCompletedTitle": "Accesso non completato",
+      "notCompletedDescription": "Questa pagina funziona solo durante l'accesso. Torna alla pagina di accesso e riprova."
     },
     "common": {
       "signIn": "Accedi",

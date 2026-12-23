@@ -7946,7 +7946,9 @@
       "loadFailedDescription": "PipesHub couldn't reach the server to load sign-in options. Check your connection or server address and try again.",
       "retry": "Try again",
       "tabPassword": "Password",
-      "tabEmailOtp": "Email OTP"
+      "tabEmailOtp": "Email OTP",
+      "notCompletedTitle": "Sign-in didn't complete",
+      "notCompletedDescription": "This page only works as part of signing in. Go back to the sign-in page and try again."
     },
     "common": {
       "signIn": "Sign in",

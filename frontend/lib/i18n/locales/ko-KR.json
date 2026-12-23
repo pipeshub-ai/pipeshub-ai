@@ -7916,7 +7916,9 @@
       "loadFailedDescription": "PipesHub가 로그인 옵션을 불러오기 위해 서버에 연결하지 못했습니다. 연결 또는 서버 주소를 확인한 후 다시 시도하세요.",
       "retry": "다시 시도",
       "tabPassword": "비밀번호",
-      "tabEmailOtp": "이메일 OTP"
+      "tabEmailOtp": "이메일 OTP",
+      "notCompletedTitle": "로그인이 완료되지 않았습니다",
+      "notCompletedDescription": "이 페이지는 로그인 과정에서만 작동합니다. 로그인 페이지로 돌아가 다시 시도하세요."
     },
     "common": {
       "signIn": "로그인",
