@@ -1921,6 +1921,7 @@ Globs in the component map that match nothing. A test glob here names a planned 
 - `backend/nodejs/apps/tests/modules/agent-harness/budget-ledger.test.ts` unit
 - `backend/nodejs/apps/tests/modules/agent-harness/budgetend-cut-short.test.ts` unit
 - `backend/nodejs/apps/tests/modules/agent-harness/cost-ledger-domain.test.ts` unit
+- `backend/nodejs/apps/tests/modules/agent-harness/mcp-picked-tools.test.ts` unit
 - `backend/nodejs/apps/tests/modules/agent-harness/mcplazy-first-use.test.ts` unit
 - `backend/nodejs/apps/tests/modules/agent-harness/r31hot-child-mcp.test.ts` unit
 - `backend/nodejs/apps/tests/modules/agent-harness/r31hot2-carried-pins.test.ts` unit

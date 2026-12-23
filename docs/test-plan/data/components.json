@@ -2307,6 +2307,7 @@
         "backend/python/tests/unit/agents/test_lazy_admission.py",
         "backend/python/tests/unit/harness/engines/test_lazy_engine_first_use.py",
         "integration-tests/harness/e2e/test_mcplazy_first_use.py",
+        "backend/nodejs/apps/tests/modules/agent-harness/mcp-picked-tools.test.ts",
         "backend/nodejs/apps/tests/modules/agent-harness/mcplazy-first-use.test.ts",
         "backend/nodejs/apps/tests/modules/agent-harness/r31hot-child-mcp.test.ts",
         "backend/python/tests/unit/harness_core/journal/test_r31hot_child_mcp.py",

@@ -2631,10 +2631,10 @@ async def _live_mcp_listing(
         harness_run=True,
     )
     try:
-        stored = await stored_tool_names(context) if stored_first else {}
-        context.mcp_servers = [server for server in configured if server["instanceId"] not in stored]
+        named = await stored_tool_names(context) if stored_first else {}
+        context.mcp_servers = [server for server in configured if server["instanceId"] not in named]
         live, answered = await MCPToolProvider().live_listing(context) if context.mcp_servers else ({}, frozenset())
-        listed = {**live, **{instance: dict.fromkeys(names, "") for instance, names in stored.items()}}, answered
+        listed = {**live, **{instance: dict.fromkeys(names, "") for instance, names in named.items()}}, answered
     finally:
         await context.close_credentials()
     if failures is not None:
