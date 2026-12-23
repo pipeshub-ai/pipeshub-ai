@@ -18157,6 +18157,10 @@ components:
         sheetNum:
           type: integer
           nullable: true
+        slideNumber:
+          type: integer
+          nullable: true
+          description: 1-based slide of a presentation.
         webUrl:
           type: string
           nullable: true
@@ -19017,6 +19021,10 @@ components:
         sheetNum:
           type: number
           nullable: true
+        slideNumber:
+          type: number
+          nullable: true
+          description: 1-based slide of a presentation.
         sheetName:
           type: string
           nullable: true
