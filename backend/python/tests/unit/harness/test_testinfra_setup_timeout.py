@@ -3,14 +3,16 @@
 pytest-timeout counted fixture setup, so the first test in each xdist worker carried every app import the autouse
 fixtures did (10-30 s on a busy host) and could fail ``ERROR at setup`` with an import stack, whatever the test was.
 
-* ``pytest.ini`` sets ``timeout_func_only``: the limit covers the test call. A hung fixture is still caught by
-  ``faulthandler_timeout`` and the job limit.
+* ``pytest.ini`` sets ``timeout_func_only``: the limit covers the test call. Setup and teardown get their own
+  deadline (``FixtureDeadline`` in ``tests/support/timeout_backstop.py``, 120 s or the test's own limit if longer), so
+  a hung fixture still fails its test and a slow cold import does not.
 * A fixture that only resets a module's state touches the module only when a test already imported it: a module not
   imported holds no state, and importing it would put the import on that test's clock.
 """
 
 from __future__ import annotations
 
+import os
 import subprocess
 import sys
 from pathlib import Path
@@ -21,31 +23,48 @@ import pytest
 PYTEST_INI = Path(__file__).resolve().parents[3] / "pytest.ini"
 UNIT_CONFTEST = Path(__file__).resolve().parents[1] / "conftest.py"
 
-SLOW_SETUP = """
-import time
+BACKSTOP = Path(__file__).resolve().parents[2] / "support" / "timeout_backstop.py"
+# The child run gets the repo's pytest.ini and the two plugins tests/conftest.py registers, loaded by path.
+CONFTEST = f"""
+import importlib.util
 
-import pytest
+spec = importlib.util.spec_from_file_location("timeout_backstop", {str(BACKSTOP)!r})
+backstop = importlib.util.module_from_spec(spec)
+spec.loader.exec_module(backstop)
 
 
-@pytest.fixture(autouse=True)
-def _cold_import():
-    time.sleep(3)
-
-
-def test_quick():
-    assert True
+def pytest_configure(config):
+    config.pluginmanager.register(backstop.TimeoutBackstop(), "pxh-timeout-backstop")
+    config.pluginmanager.register(backstop.FixtureDeadline(), "pxh-fixture-deadline")
 """
+SETUP = "@pytest.fixture(autouse=True)\ndef _f():\n    time.sleep({s})\n"
+TEARDOWN = "@pytest.fixture(autouse=True)\ndef _f():\n    yield\n    time.sleep({s})\n"
+ASYNC_SETUP = "@pytest_asyncio.fixture(autouse=True)\nasync def _f():\n    await asyncio.sleep({s})\n"
+
+
+def _child(tmp_path: Path, fixture: str, deadline_s: int) -> subprocess.CompletedProcess[str]:
+    (tmp_path / "conftest.py").write_text(CONFTEST)
+    (tmp_path / "test_child.py").write_text(f"import asyncio\nimport time\n\nimport pytest\nimport pytest_asyncio\n\n\n{fixture}\n\ndef test_quick():\n    assert True\n")
+    return subprocess.run(
+        [sys.executable, "-m", "pytest", "-c", str(PYTEST_INI), "--rootdir", str(tmp_path), "-p", "no:cacheprovider",
+         "-p", "no:xdist", "--timeout=1", str(tmp_path / "test_child.py")],
+        cwd=tmp_path, capture_output=True, text=True, timeout=120,
+        env={**os.environ, "PXH_FIXTURE_DEADLINE_S": str(deadline_s), "PXH_TIMEOUT_GRACE_S": "5"},
+    )
 
 
 @pytest.mark.timeout(150)  # a child pytest: its own start-up is a cold import too
-def test_testinfra_a_slow_fixture_setup_is_not_on_the_tests_clock(tmp_path: Path) -> None:
-    (tmp_path / "test_slow_setup.py").write_text(SLOW_SETUP)
-    done = subprocess.run(
-        [sys.executable, "-m", "pytest", "-c", str(PYTEST_INI), "--rootdir", str(tmp_path), "-p", "no:cacheprovider",
-         "-p", "no:xdist", "--timeout=1", str(tmp_path / "test_slow_setup.py")],
-        cwd=tmp_path, capture_output=True, text=True, timeout=120,
-    )
+def test_testinfra_a_slow_fixture_is_not_on_the_tests_clock(tmp_path: Path) -> None:
+    done = _child(tmp_path, SETUP.format(s=3), deadline_s=30)
     assert done.returncode == 0, done.stdout + done.stderr
+
+
+@pytest.mark.timeout(150)
+@pytest.mark.parametrize("fixture", [SETUP, TEARDOWN, ASYNC_SETUP], ids=["setup", "teardown", "async-setup"])
+def test_testinfra_a_hung_fixture_fails_its_test_at_the_fixture_deadline(tmp_path: Path, fixture: str) -> None:
+    done = _child(tmp_path, fixture.format(s=10**6), deadline_s=2)
+    assert done.returncode == 1, done.stdout + done.stderr
+    assert "Timeout (>2.0s) from pytest-timeout" in done.stdout
 
 
 def _unit_conftest(config: pytest.Config) -> ModuleType:

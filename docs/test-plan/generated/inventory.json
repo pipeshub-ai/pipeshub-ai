@@ -27324,6 +27324,11 @@
      "markers": []
     },
     {
+     "path": "backend/python/tests/unit/harness/test_testinfra_setup_timeout.py",
+     "level": "unit",
+     "markers": []
+    },
+    {
      "path": "backend/python/tests/unit/harness/test_testing_adapters.py",
      "level": "unit",
      "markers": []
