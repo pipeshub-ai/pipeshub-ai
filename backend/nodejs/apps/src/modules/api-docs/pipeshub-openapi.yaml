@@ -54743,8 +54743,9 @@ paths:
         person never waits on an upload that is then refused.
 
         **Query:** `kind` is `files` (default; a knowledge base upload: embedding model and file storage chosen,
-        and a chat model when a named file is a spreadsheet or an image) or `attachment` (a chat attachment:
-        file storage chosen). `name` may repeat, one per file already chosen; it is read only for its extension.
+        and a chat model when a named file is a spreadsheet or an image, or when no `name` is given, since the
+        file may then be either) or `attachment` (a chat attachment: file storage chosen). `name` may repeat,
+        one per file already chosen; it is read only for its extension.
 
         **Answer:** `200` with `ready: true` when the upload would pass. Otherwise `424` `SETUP_REQUIRED`
         naming everything that is missing at once. A setting that cannot be read counts as ready, as it

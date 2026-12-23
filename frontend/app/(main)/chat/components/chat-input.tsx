@@ -1,6 +1,7 @@
 'use client';
 
 import React, { useState, useRef, useCallback, useEffect, useLayoutEffect, useMemo } from 'react';
+import { flushSync } from 'react-dom';
 import { useRouter } from 'next/navigation';
 import { MaterialIcon } from '@/app/components/ui/MaterialIcon';
 import { pressable } from '@/app/components/ui/pressable';
@@ -2325,6 +2326,17 @@ export function ChatInput({
 
   // Asks the setup question before the file is taken, so a card never costs a finished upload.
   // The list is copied first: the input empties its own once the event is over.
+  const acceptFilesRef = useRef(acceptFiles);
+  acceptFilesRef.current = acceptFiles;
+  const mountedRef = useRef(false);
+  useEffect(() => {
+    mountedRef.current = true;
+    return () => {
+      mountedRef.current = false;
+    };
+  }, []);
+  // Picks that wait for the answer are taken one at a time, so each counts the chips the one before added.
+  const pendingPicks = useRef<Promise<void>>(Promise.resolve());
   const processFiles = useCallback(
     (files: FileList | File[], options?: Parameters<typeof acceptFiles>[1]) => {
       const list = Array.from(files);
@@ -2332,8 +2344,12 @@ export function ChatInput({
         acceptFiles(list, options);
         return;
       }
-      void checkUploadReady('attachment').then((ready) => {
-        if (ready) acceptFiles(list, options);
+      const slot = useChatStore.getState().activeSlotId;
+      pendingPicks.current = pendingPicks.current.then(async () => {
+        const ready = await checkUploadReady('attachment');
+        // Picked for one chat: a closed composer, or another chat opened meanwhile, drops it.
+        if (!ready || !mountedRef.current || useChatStore.getState().activeSlotId !== slot) return;
+        flushSync(() => acceptFilesRef.current(list, options));
       });
     },
     [acceptFiles],

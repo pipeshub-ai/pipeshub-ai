@@ -80,7 +80,7 @@ export const GUIDES: Partial<Record<GuideId, GuideSpec>> = {
   // Set up opens a panel with its own steps; its button is the next stop until the connector is made, and the tick ends it.
   connector: {
     route: (isAdmin) => `/workspace/connectors/${isAdmin ? 'team' : 'personal'}/`,
-    targets: [{ on: tour('drawer-primary'), text: 'connectorPanel' }, { on: first('connector-grid') }],
+    targets: [{ on: tour('drawer-primary'), text: 'connectorPanel', click: true }, { on: first('connector-grid') }],
   },
   // A collection is made with + beside My collections; files go in from New inside one.
   collection: { route: () => '/knowledge-base/', targets: [{ on: tour('kb-add'), click: true, side: 'right' }] },

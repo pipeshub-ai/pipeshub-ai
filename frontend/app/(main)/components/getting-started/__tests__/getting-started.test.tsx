@@ -129,7 +129,7 @@ describe('Getting started', () => {
 
   it('guides the connector panel after Set up, and a click in the grid does not end the guide', () => {
     const { targets, end } = GUIDES.connector!;
-    expect(targets[0]).toEqual({ on: '[data-tour="drawer-primary"]', text: 'connectorPanel' });
+    expect(targets[0]).toEqual({ on: '[data-tour="drawer-primary"]', text: 'connectorPanel', click: true });
     expect(targets[1].on).toBe('[data-tour="connector-grid"] > :first-child');
     expect(end).toBeUndefined();
   });

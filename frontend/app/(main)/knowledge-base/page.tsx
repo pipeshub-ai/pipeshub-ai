@@ -2310,18 +2310,13 @@ function KnowledgeBasePageContent() {
   // Returns false so the upload panel keeps the picked files when there is
   // nowhere to put them, instead of clearing them with nothing uploaded.
   const handleUploadSubmit = useCallback(
-    async (items: UploadFileItem[]) => {
+    (items: UploadFileItem[]) => {
       if (!selectedKbId) {
         toast.error(t('sidebar.noCollectionSelected'), {
           description: t('sidebar.selectCollectionOrCreate'),
         });
         return false;
       }
-      // A spreadsheet or an image also needs a chat model: ask before a byte is sent, and the picked files stay.
-      const names = items.flatMap((item) =>
-        item.type === 'folder' ? (item.filesWithPaths ?? []).map((f) => f.file.name) : item.file ? [item.file.name] : [],
-      );
-      if (!(await checkUploadReady('files', names))) return false;
       void handleUploadSave(items);
       return true;
     },

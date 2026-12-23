@@ -1158,6 +1158,29 @@ describe('ChatInput — attachments', () => {
     expect(screen.queryByText('dropped.pdf')).toBeNull();
   });
 
+  it('takes a file once setup is confirmed, but not when another chat opened while it was asked about', async () => {
+    const onUploadFile = vi.fn(() => new Promise<AttachmentRef>(() => {}));
+    renderInput({ onUploadFile });
+    let answer: (ready: boolean) => void = () => {};
+    const ask = () => new Promise<boolean>((resolve) => { answer = resolve; });
+
+    vi.mocked(uploadKnownReady).mockReturnValueOnce(false);
+    vi.mocked(checkUploadReady).mockImplementationOnce(ask);
+    fireEvent.drop(composer(), { dataTransfer: { types: ['Files'], files: [pdf('kept.pdf')] } });
+    await act(async () => {});
+    await act(async () => answer(true));
+    expect(onUploadFile).toHaveBeenCalledTimes(1);
+
+    vi.mocked(uploadKnownReady).mockReturnValueOnce(false);
+    vi.mocked(checkUploadReady).mockImplementationOnce(ask);
+    fireEvent.drop(composer(), { dataTransfer: { types: ['Files'], files: [pdf('moved.pdf')] } });
+    await act(async () => {});
+    act(() => useChatStore.setState({ activeSlotId: 'another-chat' }));
+    await act(async () => answer(true));
+    expect(onUploadFile).toHaveBeenCalledTimes(1);
+    expect(screen.queryByText('moved.pdf')).toBeNull();
+  });
+
   it('opens the upload area from the + menu and shows the attachment limits', () => {
     renderInput({ onUploadFile: vi.fn() });
 
