@@ -14,6 +14,7 @@ import {
   changedPaths,
   changeKinds,
   childForkOf,
+  mayBeWithheldFork,
   CommitReason,
   ConflictKind,
   conflictKind,
@@ -1260,7 +1261,7 @@ export class WorkspaceService {
         );
       }
       // OWD-16: in a shared conversation a run reaches only its own person's workspaces.
-      if (!workspaceOfPrincipal(await this.principalOf(run), workspaceId)) {
+      if (!(await this.reaches(run, workspaceId))) {
         this.refused(bound, 'other_principal', { workspaceId });
         throw new WorkspaceError(
           'WORKSPACE_FORBIDDEN',
@@ -1269,6 +1270,26 @@ export class WorkspaceService {
       }
     }
     return bound;
+  }
+
+  private async reaches(
+    run: HarnessRun,
+    workspaceId: string,
+  ): Promise<boolean> {
+    const principal = await this.principalOf(run);
+    if (workspaceOfPrincipal(principal, workspaceId)) return true;
+    if (!mayBeWithheldFork(principal, workspaceId)) return false;
+    // By what it was forked from, up to the workspace its root works in. One not made yet holds nothing.
+    let at = workspaceId;
+    for (let hops = 0; hops < MAX_PRINCIPAL_HOPS; hops += 1) {
+      const head = await this.repository.head(run.orgId, at);
+      if (head === null) return at === workspaceId;
+      const origin = head.forkOf?.workspaceId;
+      if (origin === undefined) return false;
+      if (workspaceOfPrincipal(principal, origin)) return true;
+      at = origin;
+    }
+    return false;
   }
 
   /**
@@ -1281,7 +1302,10 @@ export class WorkspaceService {
   ): Promise<WorkspacePrincipal> {
     // A store may hold `parent: null` on a root run (`childOf`).
     if (childOf(run) === null) return run;
-    let current: Pick<WorkspacePrincipal, 'requires' | 'historyWithheld'> &
+    let current: Pick<
+      WorkspacePrincipal,
+      'requires' | 'historyWithheld' | 'withheldKey'
+    > &
       Pick<HarnessRun, 'parent'> = run;
     for (
       let parent = childOf(current), hops = 0;
@@ -1299,7 +1323,10 @@ export class WorkspaceService {
       ? {
           ...run,
           pinnedRoot: true,
-          ...(current.historyWithheld === true && { historyWithheld: true }),
+          ...(current.historyWithheld === true && {
+            historyWithheld: true,
+            withheldKey: current.withheldKey,
+          }),
         }
       : run;
   }

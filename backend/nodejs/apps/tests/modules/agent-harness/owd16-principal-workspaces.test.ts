@@ -166,13 +166,54 @@ describe('OWD-16 per-principal workspaces in a shared conversation', () => {
   it('a run whose history leaves answers out reaches no file of an earlier turn, only a workspace of its own', () => {
     const KEY = 'a'.repeat(32);
     for (const [of, ownId] of [[run('r1', 'u1', 'owner'), 'ws:s1:p:u1'], [run('r2', 'u2', 'collaborator'), MINE]] as const) {
-      const principal = { ...of, historyWithheld: true as const };
+      const principal = { ...of, historyWithheld: true as const, withheldKey: KEY };
       const workspace = withheldWorkspaceId(principal, KEY);
       expect(workspace).to.equal(`${ownId}:fork:withheld-${KEY}`);
       expect(workspaceOfPrincipal(principal, workspace)).to.equal(true);
-      for (const other of [OWNER_WS, ownId, 'ws:s1:p:u9', 'ws:s1:fork:c1', `ws:s1:p:u9:fork:withheld-${KEY}`, 'ws:s2'])
+      for (const other of [OWNER_WS, ownId, `${ownId}:fork:c1`, `${ownId}:fork:withheld-${'b'.repeat(32)}`, 'ws:s1:p:u9', 'ws:s1:fork:c1', `ws:s1:p:u9:fork:withheld-${KEY}`, 'ws:s2'])
         expect(workspaceOfPrincipal(principal, other), other).to.equal(false);
     }
+  });
+
+  it("its children work on forks of that workspace, and none of its tree reaches a fork an earlier run's child made", async () => {
+    const child = (runId: string, parent: string): HarnessRun => {
+      const made = run(runId, 'u1', 'owner', { runId: parent, invocationId: 'i', depth: 1 });
+      runs.set(`org-1/${runId}`, made);
+      return made;
+    };
+    const pinned = { ...owner, requires: { foldVersion: 1, features: ['pinned_history'] } } as HarnessRun;
+    const root = (runId: string, over: Partial<HarnessRun>): HarnessRun => {
+      const made = { ...pinned, runId, attemptId: `attempt-${runId}`, ...over } as HarnessRun;
+      runs.set(`org-1/${runId}`, made);
+      return made;
+    };
+    const own = 'ws:s1:p:u1';
+    // Two earlier runs of the same person: one whose host pinned its history, one that left something else out.
+    const before = root('before', {});
+    await commit(before, own);
+    await service.forkForChild(claims(before), own, childForkOf(own, 'c-before'));
+    const other = root('other', { historyWithheld: true, withheldKey: 'k0' });
+    const otherWs = withheldWorkspaceId(other, 'k0');
+    await commit(other, otherWs);
+    await service.forkForChild(claims(other), otherWs, childForkOf(otherWs, 'c-other'));
+
+    const withheld = root('withheld', { historyWithheld: true, withheldKey: 'k1' });
+    const mine = withheldWorkspaceId(withheld, 'k1');
+    await commit(withheld, mine);
+    const kid = child('kid', 'withheld');
+    const kidFork = childForkOf(mine, 'kid');
+    await service.forkForChild(claims(withheld), mine, kidFork);
+    expect((await commit(kid, kidFork, 1)).revision).to.equal(2);
+    // A child's own child, forked from the fork, reads it and its parent merges it.
+    const grand = child('grand', 'kid');
+    const grandFork = childForkOf(kidFork, 'grand');
+    await service.forkForChild(claims(kid), kidFork, grandFork);
+    expect((await service.head(claims(grand), grandFork)).files).to.have.length(1);
+    await service.merge(claims(kid), kidFork, { forkId: grandFork, mergeKey: 'merge-grand' });
+
+    for (const reader of [withheld, kid, grand])
+      for (const lost of [OWNER_WS, own, otherWs, childForkOf(own, 'c-before'), childForkOf(own, 'c-other')])
+        expect(await workspaceCode(service.head(claims(reader), lost)), `${reader.runId} ${lost}`).to.equal('WORKSPACE_FORBIDDEN');
   });
 
   describe('F3: a group chat turn whose history the host pinned', () => {
