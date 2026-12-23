@@ -251,7 +251,7 @@ describe('an answer is judged by the sources of the answers it was given', () =>
   })
 
   it('a file made after an answer that shows no source closes with all its run read; not with what the agent may have read as itself', async () => {
-    const rows = [ask(1), answer(2, { sourcesRead: BOTH })]
+    const rows = [ask(1), answer(2, { sourcesRead: { recordIds: ['rec-1', 'rec-2'], complete: true } })]
     const given = (agentChat: boolean) => sourcesGivenBy(viewerOf(DANA, ORG), rows, rows, { ownerId: DANA, agentChat })
     expect(sourcesGivenToRun(await given(false))).to.deep.include({ recordIds: ['rec-1', 'rec-2'] }).and.not.have.property('mayLack')
     // An answer of an agent's chat from before it was kept whom its run read as.
