@@ -180,7 +180,7 @@ export function chatsHolding(
           (r) =>
             !(r.cited && attached.has(r.recordId)) &&
             ownerOfFile.get(r.recordId) ===
-            (r.author ?? ownerAt({ ownerId, handedOver }, r.seq)),
+              (r.author ?? ownerAt({ ownerId, handedOver }, r.seq)),
         )
         .map((r) => r.recordId),
       ...files
