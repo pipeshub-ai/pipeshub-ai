@@ -28,7 +28,6 @@ const selectStyle: React.CSSProperties = {
   fontSize: '14px',
   width: '100%',
   outline: 'none',
-  appearance: 'auto',
 };
 
 interface StepStorageProps {

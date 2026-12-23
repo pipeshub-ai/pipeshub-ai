@@ -3419,7 +3419,7 @@
         "sectionTitle": "Assegnazione dei ruoli ai modelli",
         "sectionDescription": "Assegna modelli dedicati ad attività specifiche. Se non assegnato, viene usato il modello predefinito.",
         "onboardingTitle": "Come verranno usati i tuoi modelli?",
-        "onboardingTip": "Assegna un modello piccolo ed economico (es. gpt-5.6-luna, gemini-2.5-flash) alle attività di indicizzazione come riepilogo e classificazione. Riserva il modello più capace (es. gpt-5.6-terra claude-sonnet) a query e agenti, dove la qualità del ragionamento conta di più.",
+        "onboardingTip": "Assegna un modello piccolo ed economico (es. gpt-5.6-luna, gemini-2.5-flash) alle attività di indicizzazione come riepilogo e classificazione. Riserva il modello più capace (es. gpt-5.6-terra o claude-sonnet) a query e agenti, dove la qualità del ragionamento conta di più.",
         "queryRole": "Query e chat",
         "queryRoleSubtitle": "Ricerca, agenti e conversazioni",
         "queryRoleDescription": "Gestisce ricerca, risposte alle domande e risposte degli agenti AI. Usa qui il tuo modello più capace.",
