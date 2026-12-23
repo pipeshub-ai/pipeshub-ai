@@ -901,7 +901,9 @@ class PostgreSQLConnector(BaseConnector):
 
                 listed.update(table_fqn(schema.name, n) for n in table_names)
                 tables = await self._load_tables(schema.name, table_names, snapshot)
-                synced |= await self._sync_tables(schema.name, tables)
+                schema_synced = await self._sync_tables(schema.name, tables)
+                synced |= schema_synced
+                self.logger.info(f"Synced {len(schema_synced)} tables in {schema.name}")
                 await self._remove_dropped_columns(schema.name, tables)
 
             self.sync_stats.tables_new += len(synced)
@@ -1573,7 +1575,7 @@ class PostgreSQLConnector(BaseConnector):
             await self.data_entities_processor.on_new_records(batch)
             synced.update(_table_ids(batch))
 
-        self.logger.info(f"Synced {len(synced)} tables in {schema_name}")
+        self.logger.debug(f"Synced {len(synced)} tables in {schema_name}")
         return synced
 
     async def _sync_updated_tables(

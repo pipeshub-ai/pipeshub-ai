@@ -1064,6 +1064,8 @@ class TestUserPassRefresh:
         assert await connector._run_user_pass(_connection(refresh_token="rt"), SimpleNamespace(id="n")) is True
         connector._revoke_connection.assert_not_awaited()
         assert connector._sync_incomplete is False
+        # Each connected user repeats the walk, so its step lines are asked for at DEBUG.
+        assert all(call.kwargs == {"for_user": True} for call in connector._sync_objects_by_type.await_args_list)
 
     async def test_a_sign_in_that_cannot_be_refreshed_is_revoked(self) -> None:
         connector = self._setup(False, [401])

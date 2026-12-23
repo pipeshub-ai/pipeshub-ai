@@ -1625,13 +1625,13 @@ class SlackConnector(SlackWorkspacePermissionsMixin, SlackFullSyncKeepMixin, Sla
                     break
                 if error == "not_in_channel" and not join_attempted:
                     # Bot is not a member — try joining (works for public channels)
-                    self.logger.info(
+                    self.logger.debug(
                         f"Bot not in channel {channel_id}, attempting to join…"
                     )
                     join_ds = await self._fresh_datasource()
                     join_resp = await join_ds.conversations_join(channel=channel_id)
                     if join_resp and join_resp.success:
-                        self.logger.info(
+                        self.logger.debug(
                             f"✅ Joined channel {channel_id}, retrying sync…"
                         )
                         join_attempted = True

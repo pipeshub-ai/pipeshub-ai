@@ -1393,8 +1393,8 @@ class NotionConnector(NotionPerUserPermissionsMixin, BaseConnector):
                 if getattr(me, "status_code", None) == _UNAUTHORIZED_STATUS:
                     complete = None
                     return None
-                await self._sync_objects_by_type("data_source")
-                await self._sync_objects_by_type("page")
+                await self._sync_objects_by_type("data_source", for_user=True)
+                await self._sync_objects_by_type("page", for_user=True)
                 # shortcut: every sync lists each user's whole view (users x pages / 100 calls under one
                 # workspace rate limit); upgrade to a reconcile interval setting once workspaces outgrow the hour.
                 complete = await self._reconcile_user_view(connection, user)
@@ -3070,7 +3070,7 @@ class NotionConnector(NotionPerUserPermissionsMixin, BaseConnector):
             self.logger.debug(f"❌ Failed to add workspace permissions: {e}", exc_info=True)
             raise
 
-    async def _sync_objects_by_type(self, object_type: str) -> None:
+    async def _sync_objects_by_type(self, object_type: str, *, for_user: bool = False) -> None:
         """
         Generic method to sync objects (pages or data_sources) using Search API with delta sync.
 
@@ -3085,8 +3085,10 @@ class NotionConnector(NotionPerUserPermissionsMixin, BaseConnector):
         Args:
             object_type: "page" or "data_source"
         """
+        # A per-user pass runs this twice for every connected user; only the workspace walk is a step of the run.
+        log = self.logger.debug if for_user else self.logger.info
         type_display = object_type.capitalize()
-        self.logger.info(f"🔄 Starting {type_display} synchronization...")
+        log(f"🔄 Starting {type_display} synchronization...")
         if object_type == "data_source":
             self._fresh_data_sources = set()
             self._walked_pages = set()
@@ -3113,9 +3115,9 @@ class NotionConnector(NotionPerUserPermissionsMixin, BaseConnector):
             # A walk from a checkpoint reads only recent edits: whatever it does not write may
             # still exist, so a full sync that started from one must not unlink the rest.
             self._sync_incomplete = True
-            self.logger.info(f"🔄 Incremental sync: Fetching {object_type}s edited after {last_sync_time}")
+            log(f"🔄 Incremental sync: Fetching {object_type}s edited after {last_sync_time}")
         else:
-            self.logger.info(f"🆕 Full sync: Fetching all {object_type}s (first time)")
+            log(f"🆕 Full sync: Fetching all {object_type}s (first time)")
 
         cursor = None
         page_size = self._SYNC_PAGE_SIZE
@@ -3194,7 +3196,7 @@ class NotionConnector(NotionPerUserPermissionsMixin, BaseConnector):
                     )
                     walk_incomplete = True
                 else:
-                    self.logger.info(f"No {object_type}s found after time {last_sync_time}")
+                    log(f"No {object_type}s found after time {last_sync_time}")
                 break
 
             records_with_permissions: List[Tuple[Record, List[Permission]]] = []
@@ -3217,7 +3219,7 @@ class NotionConnector(NotionPerUserPermissionsMixin, BaseConnector):
                 # the rest of that minute for good.
                 edited_ms = self._parse_iso_timestamp(last_edited_time) if last_edited_time else None
                 if stop_before_ms is not None and edited_ms is not None and edited_ms < stop_before_ms:
-                    self.logger.info(
+                    log(
                         f"Reached sync point threshold for {object_type}s. "
                         f"Record {obj_id} has last_edited_time {last_edited_time}, before "
                         f"sync point {last_sync_time} minus the overlap."
@@ -3298,9 +3300,9 @@ class NotionConnector(NotionPerUserPermissionsMixin, BaseConnector):
                 sync_point_key,
                 {"last_sync_time": current_time}
             )
-            self.logger.info(f"Initialized {object_type}s sync checkpoint to {current_time}")
+            log(f"Initialized {object_type}s sync checkpoint to {current_time}")
 
-        self.logger.info(
+        log(
             f"✅ {type_display} sync complete. "
             f"{type_display}s: {total_synced}, Files: {total_files}"
         )
