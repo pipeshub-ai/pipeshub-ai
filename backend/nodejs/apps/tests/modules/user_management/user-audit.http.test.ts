@@ -85,7 +85,7 @@ describe('user and group audit lines (HTTP)', function () {
     // And the grants naming the user as subject; their projects move to the heir.
     setDelegationRepository({ revokeAllForSubject: async () => 0 } as never);
     setSessionFamilyRepository({ revokeForUser: async () => 0 } as never);
-    setProjectRepository({ transferOwner: async () => [] } as never);
+    setProjectRepository({ transferOwner: async () => [], list: async () => ({ rows: [], total: 0 }) } as never);
   });
   afterEach(() => {
     setSlackUserLinkRepository();

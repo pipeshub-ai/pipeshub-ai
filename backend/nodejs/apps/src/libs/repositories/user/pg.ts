@@ -34,6 +34,7 @@ import type {
   UserAccountState,
   UserAuthSnapshot,
   UserDto,
+  HeirProjectRole,
   UserPurgeState,
   UserFields,
   UserRepository,
@@ -1004,6 +1005,7 @@ export class PgUserRepository implements UserRepository, Importable {
       onlyLive?: boolean;
       heirUserId?: string | null;
       handedOverProjects?: string[];
+      heirProjectRoles?: HeirProjectRole[];
       deleteData?: boolean;
     },
   ): Promise<UserDto | null> {
@@ -1035,6 +1037,9 @@ export class PgUserRepository implements UserRepository, Importable {
                   heirUserId: oidOf(extra.heirUserId) ?? null,
                   ...(extra.handedOverProjects?.length
                     ? { handedOverProjects: extra.handedOverProjects }
+                    : {}),
+                  ...(extra.heirProjectRoles?.length
+                    ? { heirProjectRoles: extra.heirProjectRoles }
                     : {}),
                 }
               : {}),

@@ -9,9 +9,16 @@
  * Every method that reads or writes inside one organisation takes its id; the
  * only cross-organisation calls are on `IdentityPort`.
  */
+import type { ProjectMemberRole } from '../../../modules/projects/types/project.interfaces';
 import type { Tx } from '../uow';
 
 export type UserRole = 'admin' | 'member';
+
+/** A project an heir was a member of before they became its owner, and their role in it. */
+export interface HeirProjectRole {
+  projectId: string;
+  role: ProjectMemberRole;
+}
 
 /** Progress of a removed account's permanent erasure; `requestedAt` is epoch ms. */
 export interface UserPurgeState {
@@ -22,6 +29,8 @@ export interface UserPurgeState {
   heirUserId?: string;
   /** The projects the heir took over, given back by a restore while the heir still owns them. */
   handedOverProjects?: string[];
+  /** The roles the heir had as a member of those projects, put back when they are given back. */
+  heirProjectRoles?: HeirProjectRole[];
   /** The admin chose to delete what only the person reached: the purge deletes it instead of handing it over. */
   deleteData?: boolean;
   /**
@@ -331,6 +340,8 @@ export interface UserRepository {
       heirUserId?: string | null;
       /** Stored as `purge.handedOverProjects`, with the heir. */
       handedOverProjects?: string[];
+      /** Stored as `purge.heirProjectRoles`, with the heir. */
+      heirProjectRoles?: HeirProjectRole[];
       /** Stored as `purge.deleteData`, with or without an heir. */
       deleteData?: boolean;
     },

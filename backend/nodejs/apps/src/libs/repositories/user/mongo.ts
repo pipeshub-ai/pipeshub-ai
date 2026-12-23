@@ -26,6 +26,7 @@ import type {
   UserAccountState,
   UserAuthSnapshot,
   UserDto,
+  HeirProjectRole,
   UserPurgeState,
   UserFields,
   UserRepository,
@@ -928,6 +929,7 @@ export class MongoUserRepository implements UserRepository {
       onlyLive?: boolean;
       heirUserId?: string | null;
       handedOverProjects?: string[];
+      heirProjectRoles?: HeirProjectRole[];
       deleteData?: boolean;
     },
   ): Promise<UserDto | null> {
@@ -947,6 +949,9 @@ export class MongoUserRepository implements UserRepository {
             heirUserId: extra.heirUserId,
             ...(extra.handedOverProjects?.length
               ? { handedOverProjects: extra.handedOverProjects }
+              : {}),
+            ...(extra.heirProjectRoles?.length
+              ? { heirProjectRoles: extra.heirProjectRoles }
               : {}),
           }
         : {};

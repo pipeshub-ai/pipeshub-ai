@@ -12,6 +12,7 @@ import {
 import { getSessionFamilyRepository } from '../../../libs/repositories/session-family';
 import {
   getUserRepository,
+  type HeirProjectRole,
   type UserPurgeState,
 } from '../../../libs/repositories/user';
 import { Logger } from '../../../libs/services/logger.service';
@@ -196,11 +197,17 @@ export async function settleProjectsForDataDelete(
   return { transferred: transferred.length, deleted };
 }
 
+interface Removal {
+  heirUserId: string | null;
+  handedOverProjects: string[];
+  heirProjectRoles: HeirProjectRole[];
+}
+
 /**
  * The shared part of removing a person. `suspend` only revokes access; `delete` also picks the heir and hands the
  * person's OAuth apps and projects over to them (with `deleteData`, only the projects someone else reaches: the rest
- * wait for the purge, which deletes them). Returns the heir (always null for `suspend`) and the projects it took, for
- * `markDeleted` to keep until a restore or the purge.
+ * wait for the purge, which deletes them). Returns the heir (always null for `suspend`), the projects it took and the
+ * roles the heir had in them as a member, for `markDeleted` to keep until a restore or the purge.
  */
 export async function deactivateUser(
   orgId: string,
@@ -210,7 +217,7 @@ export async function deactivateUser(
     reason: 'delete' | 'suspend';
     deleteData?: boolean;
   },
-): Promise<{ heirUserId: string | null; handedOverProjects: string[] }> {
+): Promise<Removal> {
   // As the org it names: a sandbox claim or a directory-sync timer calls it with none bound, and the stores read it there.
   return forEnumeratedOrg(orgId, 'user.removal', () =>
     removeAsOrg(orgId, userId, opts),
@@ -221,26 +228,36 @@ async function removeAsOrg(
   orgId: string,
   userId: string,
   opts: Parameters<typeof deactivateUser>[2],
-): Promise<{ heirUserId: string | null; handedOverProjects: string[] }> {
+): Promise<Removal> {
   await revokeUserAccess(orgId, userId);
   if (opts.reason === 'suspend')
-    return { heirUserId: null, handedOverProjects: [] };
+    return { heirUserId: null, handedOverProjects: [], heirProjectRoles: [] };
   const heirUserId = await pickHeir(orgId, userId, opts.actorUserId);
   await handOverUserApps(orgId, userId, heirUserId);
+  // Read before the move, which drops the new owner's member row.
+  const owned =
+    heirUserId || opts.deleteData ? await ownedProjects(orgId, userId) : [];
   const onlyIds = opts.deleteData
-    ? (await ownedProjects(orgId, userId))
-        .filter(isSharedProject)
-        .map((p) => p._id)
+    ? owned.filter(isSharedProject).map((p) => p._id)
     : undefined;
   const handedOverProjects = heirUserId
     ? await transferProjects(orgId, userId, heirUserId, onlyIds)
     : [];
-  return { heirUserId, handedOverProjects };
+  const heirProjectRoles = owned.flatMap((p) => {
+    const role = p.members.find(
+      (m) => m.principalType === 'user' && m.principalId === heirUserId,
+    )?.role;
+    return role && handedOverProjects.includes(p._id)
+      ? [{ projectId: p._id, role }]
+      : [];
+  });
+  return { heirUserId, handedOverProjects, heirProjectRoles };
 }
 
 /**
  * A restore inside the grace window: the projects the delete handed to the heir come back while the heir still owns
- * them and they are live. `purge` is the removed account's, read before the restore cleared it. Returns their ids.
+ * them and they are live, and the heir is a member again of those they were a member of. `purge` is the removed
+ * account's, read before the restore cleared it. Returns their ids.
  * shortcut: a project's update time also moves with chat activity, so it is not compared; a project the heir edited
  * comes back too. Record a content version on projects if that matters.
  */
@@ -251,12 +268,18 @@ export async function giveBackProjects(
 ): Promise<string[]> {
   const ids = purge?.handedOverProjects ?? [];
   if (!purge?.heirUserId || ids.length === 0) return [];
-  return getProjectRepository().transferOwner(
-    orgId,
-    purge.heirUserId,
-    userId,
-    ids,
-  );
+  const heirUserId = purge.heirUserId;
+  const projects = getProjectRepository();
+  const back = await projects.transferOwner(orgId, heirUserId, userId, ids);
+  for (const { projectId, role } of purge.heirProjectRoles ?? []) {
+    if (back.includes(projectId))
+      await projects.upsertMembers(
+        projectId,
+        [{ principalId: heirUserId, principalType: 'user', role }],
+        userId,
+      );
+  }
+  return back;
 }
 
 /** The `userDeleted` event of a removal; the connectors service runs its own steps by `reason`. */

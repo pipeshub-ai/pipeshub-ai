@@ -27,9 +27,10 @@ describeStores('user and group clean-up', (s) => {
     const heir = await users.create(org, { email: `${uniq()}@example.com`, fullName: 'Heir' });
     const u = await users.create(org, { email: `${uniq()}@example.com`, fullName: 'Gone' });
     const projects = [s.newId(), s.newId()];
-    await users.markDeleted(org, u._id, { onlyLive: true, heirUserId: heir._id, handedOverProjects: projects });
+    const heirProjectRoles = [{ projectId: projects[0]!, role: 'viewer' as const }];
+    await users.markDeleted(org, u._id, { onlyLive: true, heirUserId: heir._id, handedOverProjects: projects, heirProjectRoles });
     const [removed] = (await users.listByEmails(org, [u.email])).filter((x) => x.isDeleted);
-    expect(removed?.purge).to.deep.equal({ heirUserId: heir._id, handedOverProjects: projects });
+    expect(removed?.purge).to.deep.equal({ heirUserId: heir._id, handedOverProjects: projects, heirProjectRoles });
     await users.restoreByEmails(org, [u.email]);
     expect((await users.getAny(org, u._id))?.purge).to.equal(undefined);
   });

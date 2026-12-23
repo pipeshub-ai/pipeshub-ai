@@ -2166,15 +2166,12 @@ export class UserController {
       await getGroupRepository().removeFromAll(orgId, userId);
 
       // Tokens, PATs and delegation grants end; owned OAuth apps and projects move to the heir.
-      const { heirUserId, handedOverProjects } = await deactivateUser(
-        orgId,
-        userId,
-        {
+      const { heirUserId, handedOverProjects, heirProjectRoles } =
+        await deactivateUser(orgId, userId, {
           actorUserId: idOf(actorIdRaw),
           reason: 'delete',
           deleteData,
-        },
-      );
+        });
 
       await ProjectService.removeUserFromAllProjects(orgId, userId);
 
@@ -2207,6 +2204,7 @@ export class UserController {
         onlyLive: true,
         heirUserId,
         handedOverProjects,
+        heirProjectRoles,
         deleteData,
       });
       if (!removed) {

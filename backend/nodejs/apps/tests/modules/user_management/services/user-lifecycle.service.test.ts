@@ -223,6 +223,35 @@ describe('user lifecycle service', () => {
     expect(calls).to.have.length(1);
   });
 
+  it('an heir who was a member of a handed-over project is that member again after the give-back', async () => {
+    const calls = install([{ _id: A1, createdAt: new Date(1) }]);
+    const member = (principalId: string, role: string, principalType = 'user') => ({ principalId, principalType, role });
+    const added: unknown[] = [];
+    setProjectRepository({
+      list: async () => ({
+        rows: [
+          { _id: 'p-member', visibility: 'private', members: [member(A2, 'editor'), member(A1, 'viewer')] },
+          { _id: 'p-stranger', visibility: 'private', members: [member(A1, 'editor', 'team')] },
+          { _id: 'p-moved-by-another', visibility: 'private', members: [member(A1, 'editor')] },
+        ],
+        total: 3,
+      }),
+      transferOwner: async (_o: string, _f: string, _t: string, onlyIds?: string[]) => onlyIds ?? ['p-member', 'p-stranger'],
+      upsertMembers: async (...args: unknown[]) => void added.push(args),
+    } as never);
+    const removal = await deactivateUser(ORG, U, { actorUserId: A1, reason: 'delete' });
+    expect(removal.heirProjectRoles).to.deep.equal([{ projectId: 'p-member', role: 'viewer' }]);
+    expect(calls).to.include('tokens');
+
+    await giveBackProjects(ORG, U, { heirUserId: A1, ...removal } as never);
+    expect(added).to.deep.equal([['p-member', [member(A1, 'viewer')], U]]);
+
+    // The heir passed the project on, or it was deleted: it does not come back and nobody is added.
+    added.length = 0;
+    await giveBackProjects(ORG, U, { ...removal, heirUserId: A1, handedOverProjects: ['p-stranger'] });
+    expect(added).to.deep.equal([]);
+  });
+
   it('deactivateUser suspend only revokes (delegation grants included)', async () => {
     const calls = install([{ _id: A1, createdAt: new Date(1) }]);
     const { heirUserId } = await deactivateUser(ORG, U, { actorUserId: null, reason: 'suspend' });
