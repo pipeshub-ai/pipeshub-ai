@@ -356,6 +356,7 @@ type PlanQuery = SessionListQuery & {
   anyKind?: boolean;
   status?: string;
   agentKeysExcluded?: readonly string[];
+  excludedProjectIds?: readonly string[];
   /** `archived` means what it says for a chat list too (`any`: no archive condition). */
   archivedAsGiven?: boolean;
   /** Plain chats only, in a list of agent chats: no row. */
@@ -421,6 +422,11 @@ export function planOf(q: PlanQuery, p: Params): Plan {
   if (q.agentKeysExcluded?.length)
     common.push(
       `(s.agent_key IS NULL OR NOT s.agent_key = ANY(${p.add([...q.agentKeysExcluded])}::text[]))`,
+    );
+  const leftOut = oidsOf(q.excludedProjectIds ?? []);
+  if (leftOut.length)
+    common.push(
+      `(s.project_id IS NULL OR NOT s.project_id = ANY(${p.add(leftOut)}::text[]))`,
     );
   // `no` on an agent list too (a chat list took it above)
   if (q.archived === 'notTrue' || (q.archived === 'no' && !chat))
@@ -700,11 +706,8 @@ function planQueryOf(
       isSharedFilter: part.isSharedFilter,
     }),
     ...(part.section && { section: part.section }),
-    ...(part.projectFilter
-      ? { projectFilter: part.projectFilter }
-      : a.noProjectChats === true && {
-          projectFilter: { kind: 'unassigned' as const },
-        }),
+    ...(part.projectFilter && { projectFilter: part.projectFilter }),
+    ...(a.excludedProjectIds && { excludedProjectIds: a.excludedProjectIds }),
     ...(part.status !== undefined && { status: part.status }),
     ...(part.agentKeysExcluded && {
       agentKeysExcluded: part.agentKeysExcluded,
