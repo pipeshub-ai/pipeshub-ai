@@ -149,14 +149,13 @@ async def test_a_node_that_never_answers_holds_no_publish_and_is_left_alone_for_
         raise AssertionError
 
     node.answer = never
-    bus, _ = await _bus(node, "run-1", "run-2", timeout_s=0.05, backoff_s=60)
+    bus, _ = await _bus(node, timeout_s=0.05, backoff_s=60)
     for n in range(1, 50):
         _at_once(bus, frame(n=n))
     await _sent(bus)
     assert len(node.posts) == 1
-    for run_id in ("run-1", "run-2"):
-        with pytest.raises(ConnectionError):
-            await bus.publish(frame(run_id=run_id, n=50))
+    with pytest.raises(ConnectionError):
+        await bus.publish(frame(n=50))
     assert len(node.posts) == 1
 
 
@@ -181,6 +180,25 @@ async def test_a_node_that_is_down_loses_frames_only_until_it_is_back(down: str)
     await bus.publish(frame(n=3))
     await _sent(bus)
     assert node.numbers() == [3]
+
+
+async def test_a_slow_post_pauses_its_own_run_and_no_other() -> None:
+    node = _Node()
+
+    async def slow_for_the_first(request: httpx.Request) -> httpx.Response:
+        if "/run-1/" in request.url.path:
+            await asyncio.Event().wait()
+        return httpx.Response(200)
+
+    node.answer = slow_for_the_first
+    bus, _ = await _bus(node, "run-1", "run-2", timeout_s=0.05, backoff_s=60)
+    await bus.publish(frame(n=1))
+    await _sent(bus)
+    with pytest.raises(ConnectionError):
+        await bus.publish(frame(n=2))
+    await bus.publish(frame(run_id="run-2", n=1))
+    await _sent(bus)
+    assert [path.split("/")[-2] for path, _, _ in node.posts] == ["run-1", "run-2"]
 
 
 async def test_a_refused_attempt_stops_its_own_frames_and_no_other_runs() -> None:

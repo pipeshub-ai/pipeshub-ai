@@ -56,6 +56,7 @@ class _Lane:
         self.task: asyncio.Task[None] | None = None
         self.refused = False
         self.dropped = False
+        self.paused_until = 0.0
 
     def take(self) -> list[dict[str, str]]:
         batch: list[dict[str, str]] = []
@@ -99,9 +100,9 @@ class NodeLiveBus:
     async def publish(self, frame: LiveFrame) -> None:
         if not self.cap.admit(frame.run_id):
             return
-        if time.monotonic() < self._down_until:
-            raise ConnectionError("live bus backing off after a failure")
         lane = self._lane(frame)
+        if time.monotonic() < max(self._down_until, lane.paused_until):
+            raise ConnectionError("live bus backing off after a failure")
         if lane.route is None:
             return
         if lane.refused:
@@ -151,6 +152,11 @@ class NodeLiveBus:
         except OwnershipLost:
             lane.refused = True
             lane.clear()
+        except TimeoutError:
+            # One slow answer says nothing about the other runs' posts; each has its own time limit.
+            lane.paused_until = time.monotonic() + self._backoff_s
+            lane.clear()
+            self._log.warning("live.post_failed", runId=run_id, errorType="TimeoutError")
         except Exception as exc:
             self._down_until = time.monotonic() + self._backoff_s
             for waiting in self._lanes.values():
