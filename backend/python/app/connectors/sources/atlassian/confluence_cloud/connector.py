@@ -188,7 +188,10 @@ from app.models.entities import (
     WebpageRecord,
 )
 from app.models.permission import Permission, PermissionType
-from app.services.graph_db.common.record_visibility import RecordVisibility
+from app.services.graph_db.common.record_visibility import (
+    RecordVisibility,
+    in_connector_trash,
+)
 from app.services.notification.types import (
     NotificationOutcome,
     NotificationRecipientRole,
@@ -3396,7 +3399,8 @@ class ConfluenceConnector(ConfluenceCloudPermissionsMixin, BaseConnector):
         Items the search did not return (left out by the filters, or placeholder
         ancestors) are searched again once a day or when the filters change, not every run.
         """
-        stored_ids = {r.external_record_id for r in stored}
+        # One this connector put in the trash is not held: the write here is what takes it out again.
+        stored_ids = {r.external_record_id for r in stored if not in_connector_trash(r)}
         unstored = {
             item_id for item_id, status in existing.items()
             if status == "current" and item_id not in stored_ids and item_id not in listing.seen
