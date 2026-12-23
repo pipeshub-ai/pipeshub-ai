@@ -317,7 +317,7 @@ check "health wait detects crash loops" "$inner" "crash_looping_containers"
 check "crash loop reported as the failure cause" "$inner" "keeps restarting"
 check "crash loop guidance is cause-neutral (137 vs 139)" "$inner" "exit 137"
 check "crash loop guidance covers segfault/corruption" "$inner" "exit 139"
-check "eval is a deploy type" "$inner" 'prompt_choice DEPLOY_TYPE "Deployment type?" "slim" "slim" "full" "eval"'
+check "eval is a deploy type" "$inner" 'prompt_choice DEPLOY_TYPE "Deployment type?" "$(saved_choice DEPLOY_TYPE slim)" "slim" "full" "eval"'
 check "eval forces Neo4j even if an Arango volume exists" "$inner" 'Eval requires Neo4j'
 # Must not revert to asserting OOM as the definitive cause.
 if [[ "$inner" == *"almost always host memory pressure"* ]]; then
@@ -1242,6 +1242,16 @@ check "the exporter port check exists" "$port_block" "PG_EXPORTER_PORT:9187 PGBO
   else
     pass "the project renders with no other store (skipped: no docker compose here)"
   fi
+  # The variable given to a run that reuses a .env without it is saved: the next run without it plans the same stores.
+  for mode in "" --upgrade; do
+    printf 'IMAGE_TAG=0.6.0-slim\nSECRET_KEY=abc\nAPP_PORT=3000\nPROJECT_NAME=testproj\nDATA_STORE=neo4j\nCOMPOSE_PROFILES=graph-neo4j,sandbox\n' >"$work/.env"
+    (cd "$work" && PIPESHUB_COMPOSE_OVERRIDES=docker-compose.postgres-only.yml bash ./install.sh $mode --yes --print-env-only >/dev/null 2>&1)
+    check_exact "an override given to a reused .env is saved ${mode:-on reuse}" "$(grep '^PIPESHUB_COMPOSE_OVERRIDES=' "$work/.env")" "PIPESHUB_COMPOSE_OVERRIDES=docker-compose.postgres-only.yml"
+    out="$(cd "$work" && env -u PIPESHUB_COMPOSE_OVERRIDES bash ./install.sh --yes --print-env-only 2>&1)"
+    check "the next run without the variable keeps the stores ${mode:-on reuse}" "$(printf '%s\n' "$out" | tr -s ' ')" " Graph DB: postgres (docker-compose.postgres-only.yml)"
+    (cd "$work" && PIPESHUB_COMPOSE_OVERRIDES=docker-compose.yml bash ./install.sh $mode --yes --print-env-only >/dev/null 2>&1)
+    check_exact "one already saved is left as it is ${mode:-on reuse}" "$(grep '^PIPESHUB_COMPOSE_OVERRIDES=' "$work/.env")" "PIPESHUB_COMPOSE_OVERRIDES=docker-compose.postgres-only.yml"
+  done
 )
 
 # A reused .env from before the metrics login gets PG_MONITOR_PASSWORD once (the exporters cannot log in without it); later runs and
@@ -1604,7 +1614,7 @@ check "the sudo re-exec keeps an exported monitoring password" "$_kept" "PG_MONI
     "$(grep -cE '^(export[[:space:]]+)?COMPOSE_PROFILES=' "$work/.env"):$(grep -cx 'sandbox"' "$work/.env")" "1:0"
   # A launch pins the new repository's digest after the old pin was queued to be cleared: the save must keep the new digest.
   (
-    for fn in env_file_set env_assignments persist_env_var pin_release_images persist_requested_image_source; do extract_fn "$fn" "$work/install.sh"; done >"$work/pin-fns.sh"
+    for fn in env_file_set env_assignments env_line_value persist_env_var pin_release_images persist_requested_image_source; do extract_fn "$fn" "$work/install.sh"; done >"$work/pin-fns.sh"
     . "$work/pin-fns.sh"
     image_verify_mode() { echo off; }; warn() { :; }
     pin_release_image() { printf '%s@sha256:%s' "$2" "$(printf 'd%.0s' {1..64})"; }
@@ -2018,6 +2028,36 @@ echo "== In-tree installer: --upgrade honours --version / PIPESHUB_VERSION =="
   seed_env "0.7.0-slim"
   run_installer "--upgrade to the tag already in use" -- --upgrade --version 0.7.0-slim
   check "asking for the current tag is a no-op with a clear message" "$out" "Already on image tag 0.7.0-slim"
+
+  # --reconfigure rewrites the settings; it does not move the install to another release, image or store.
+  val() { grep -E "^$1=" "$work/.env" | tail -1 | cut -d= -f2-; }
+  seed_env_with_sandbox "0.7.0" "myregistry.example/pipeshub-sandbox:pinned"
+  printf '%s\n' DEPLOY_TYPE=full DATA_STORE=arangodb ARANGO_PASSWORD=a MESSAGE_BROKER=kafka KV_STORE_TYPE=etcd \
+    FRONTEND_PUBLIC_URL=https://pipeshub.example.com >>"$work/.env"
+  run_installer "--reconfigure --yes on a pinned full install" -- --reconfigure --yes
+  check_exact "it keeps the version and the deployment type" "$(val IMAGE_TAG) $(val DEPLOY_TYPE)" "0.7.0 full"
+  check_exact "and the stores" "$(val DATA_STORE) $(val MESSAGE_BROKER) $(val KV_STORE_TYPE)" "arangodb kafka etcd"
+  check_exact "and the public URL and a mirror's sandbox image" "$(val FRONTEND_PUBLIC_URL) $(val SANDBOX_DOCKER_IMAGE)" \
+    "https://pipeshub.example.com myregistry.example/pipeshub-sandbox:pinned"
+  run_installer "--reconfigure --version" -- --reconfigure --yes --version 0.8.0
+  check_exact "a version it is given still wins" "$(val IMAGE_TAG)" "0.8.0"
+  run_installer "--reconfigure to the slim image" PIPESHUB_DEPLOY_TYPE=slim -- --reconfigure --yes
+  check_exact "a full install made slim keeps its release" "$(val IMAGE_TAG) $(val DEPLOY_TYPE)" "0.8.0-slim slim"
+  run_installer "--reconfigure to the full image" PIPESHUB_DEPLOY_TYPE=full -- --reconfigure --yes
+  check_exact "and back" "$(val IMAGE_TAG) $(val DEPLOY_TYPE)" "0.8.0 full"
+  sed -i 's/^IMAGE_TAG=.*/IMAGE_TAG=latest/' "$work/.env"
+  run_installer "--reconfigure from latest to the slim image" PIPESHUB_DEPLOY_TYPE=slim -- --reconfigure --yes
+  check_exact "a rolling tag becomes the slim one" "$(val IMAGE_TAG)" "slim"
+
+  # Ports Compose would refuse are refused before .env is written; a leading zero is not octal.
+  for port in 99999 65536 0 000 100000 abc -1; do
+    rm -f "$work/.env"; status=0
+    out="$(cd "$work" && PIPESHUB_PORT="$port" PIPESHUB_PROJECT=installer-test-port PATH="$nodocker:$PATH" bash ./install.sh --yes --print-env-only </dev/null 2>&1)" || status=$?
+    check "port $port is refused" "$status $out" "Invalid port: $port. Use a number from 1 to 65535."
+    [[ "$status" -ne 0 && ! -f "$work/.env" ]] && pass "and nothing is written ($port)" || fail "and nothing is written ($port)"
+  done
+  run_installer "a port with a leading zero" PIPESHUB_PORT=08981 PIPESHUB_PROJECT=installer-test-port -- --yes
+  [[ "$(val APP_PORT)" =~ ^(89[89][0-9]|900[01])$ ]] && pass "it is read as decimal" || fail "it is read as decimal (got $(val APP_PORT))"
 
   # --reconfigure rewrites .env in full; datastore sizing an operator set by hand
   # must survive it, or a small machine silently goes back to the defaults.
@@ -2701,6 +2741,10 @@ echo "== A reused .env honours --build and PIPESHUB_IMAGE_SOURCE (--print-env-on
   check "and saves that" "$(val IMAGE_SOURCE)" "prebuilt"
   out="$(cd "$work" && PATH="$nodocker:$PATH" bash ./install.sh --build --print-env-only </dev/null 2>&1)"
   check "a plain reuse with --build builds too" "$out" "up -d --build"
+  (cd "$work" && PATH="$nodocker:$PATH" bash ./install.sh --reconfigure --yes --print-env-only </dev/null >/dev/null 2>&1)
+  check_exact "--reconfigure --yes keeps building this checkout" "$(val IMAGE_SOURCE) $(val IMAGE_TAG)" "local local"
+  (cd "$work" && PIPESHUB_IMAGE_SOURCE=prebuilt PATH="$nodocker:$PATH" bash ./install.sh --reconfigure --yes --print-env-only </dev/null >/dev/null 2>&1)
+  check_exact "and going back to pulling does not pull the build's tag" "$(val IMAGE_SOURCE) $(val IMAGE_TAG)" "prebuilt slim"
   # A launch run checks the host port, which a real stack on this machine may hold.
   sed -i -e 's/^IMAGE_SOURCE=.*/IMAGE_SOURCE=prebuilt/' -e 's/^APP_PORT=.*/APP_PORT=47391/' "$work/.env"; before="$(cat "$work/.env")"
   out="$(cd "$work" && printf 'n\n' | PATH="$nodocker:$PATH" bash ./install.sh --build 2>&1)" || true
