@@ -225,6 +225,7 @@ class FakeGitLab:
         self.uploads: dict[str, bytes] = {}
         self.valid_tokens: set[str] = {"token-1"}
         self.current_user_by_token: dict[str, int] = {}
+        self.awaiting: set[int] = set()  # members whose membership waits for a seat (no access until approved)
         self.max_per_page = 100
         self.graphql_page_size = 100
         # GitLab leaves X-Total (and X-Total-Pages) out of a listing of more items than this.
@@ -485,11 +486,12 @@ class FakeGitLab:
         rows = []
         for uid, level in sorted(levels.items()):
             row = {k: v for k, v in self.users[uid].to_json().items() if k != "public_email"}
-            rows.append({**row, "access_level": level})
+            rows.append({**row, "access_level": level, **({"membership_state": "awaiting"} if uid in self.awaiting else {})})
         return rows
 
     def _level_for(self, user: GLUser | None, project: GLProject) -> int:
-        return 0 if user is None else self.project_members_all(project).get(user.id, 0)
+        # A membership awaiting approval is listed but gives no access.
+        return 0 if user is None or user.id in self.awaiting else self.project_members_all(project).get(user.id, 0)
 
     # -- groups
 

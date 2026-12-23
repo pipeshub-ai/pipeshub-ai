@@ -138,6 +138,7 @@ from app.sources.external.mariadb.profiling import (
     ProfilingBudget,
     TableProfile,
 )
+from app.utils.encryption.encryption_service import SecretUnavailable
 from app.utils.streaming import create_stream_record_response
 from app.utils.time_conversion import get_epoch_timestamp_in_ms
 from app.utils.url_fetcher import HostCheckError
@@ -495,7 +496,7 @@ class MariaDBConnector(SqlSyncLifecycleMixin, BaseConnector):
             self.logger.info("MariaDB connector initialized successfully")
             return True
 
-        except ConnectorInitError:
+        except (SecretUnavailable, ConnectorInitError):
             raise
         except Exception as e:
             self.logger.error(f"Failed to initialize MariaDB connector: {e}", exc_info=True)

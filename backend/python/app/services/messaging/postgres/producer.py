@@ -18,6 +18,16 @@ from app.utils.time_conversion import get_epoch_timestamp_in_ms
 BROKER = "postgres"
 
 
+def lane_of(message: dict[str, JsonValue]) -> str | None:
+    """'<org>/<connector>' of an event, which the queue's claim takes in turn with the others; None without an org."""
+    payload = message.get("payload")
+    fields = payload if isinstance(payload, dict) else message
+    org = fields.get("orgId")
+    if not org:
+        return None
+    return f"{org}/{fields.get('connectorId') or ''}"
+
+
 class PgMessagingProducer(IMessagingProducer):
     def __init__(
         self,
@@ -57,7 +67,7 @@ class PgMessagingProducer(IMessagingProducer):
         signed = sign_message(topic, inject_envelope(message))
         started = time.perf_counter()
         try:
-            await self.queue.publish(topic, [(key, json.dumps(signed))])
+            await self.queue.publish(topic, [(key, json.dumps(signed))], [lane_of(message)])
         except Exception:
             broker_events.published(BROKER, topic, message, ok=False, started=started)
             raise
@@ -77,7 +87,7 @@ class PgMessagingProducer(IMessagingProducer):
                 (key, json.dumps(sign_message(topic, inject_envelope(dict(m)))))
                 for key, m in messages
             ]
-            await self.queue.publish(topic, stamped)  # one transaction: all or none
+            await self.queue.publish(topic, stamped, [lane_of(m) for _, m in messages])  # one transaction: all or none
             for _key, m in messages:
                 broker_events.published(BROKER, topic, m, ok=True, started=started)
             return [True] * len(messages)
