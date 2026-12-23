@@ -2,7 +2,7 @@ import React from 'react';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { cleanup, fireEvent, screen } from '@testing-library/react';
 import '@/lib/__tests__/test-i18n';
-import { installBrowserShims, renderInTheme } from './agent-builder-harness';
+import { installBrowserShims, openPaletteSections, renderInTheme } from './agent-builder-harness';
 import type { BuilderSidebarToolset } from '@/app/(main)/toolsets/api';
 
 vi.mock('@/app/components/ui/MaterialIcon', () => ({ MaterialIcon: () => null }));
@@ -35,6 +35,7 @@ function renderPalette(toolsets: BuilderSidebarToolset[], agentShared: boolean) 
       agentShared={agentShared}
     />,
   );
+  openPaletteSections();
   const drag = (label: string) => {
     const row = screen.getByText(label).closest('[draggable]') as HTMLElement;
     fireEvent.dragStart(row, { dataTransfer: { setData: vi.fn(), effectAllowed: '' } });

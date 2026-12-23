@@ -43,6 +43,7 @@ from app.connectors.core.sql.profiling import (
     detect_numeric_text as detect_kind_numeric_text,
 )
 from app.sources.client.postgres.postgres import PostgreSQLClient, PostgreSQLResponse
+from app.utils.error_class import error_text
 
 logger = logging.getLogger(__name__)
 
@@ -633,10 +634,10 @@ class PostgreSQLDataSource:
         Args:
             client: PostgreSQLClient instance with configured authentication
         """
-        logger.debug("🔧 [PostgreSQLDataSource] __init__ called")
+        logger.debug("[PostgreSQLDataSource] __init__ called")
         self._client = client
         self._has_conparentid: bool | None = None
-        logger.info("🔧 [PostgreSQLDataSource] Initialized successfully")
+        logger.info("[PostgreSQLDataSource] Initialized successfully")
 
     async def _top_level_constraints(self) -> str:
         """The filter that leaves out per-partition clones, where the server has them."""
@@ -673,7 +674,7 @@ class PostgreSQLDataSource:
         Returns:
             PostgreSQLResponse with list of databases
         """
-        logger.debug("🔧 [PostgreSQLDataSource] list_databases called")
+        logger.debug("[PostgreSQLDataSource] list_databases called")
         
         query = """
             SELECT datname as name,
@@ -688,7 +689,7 @@ class PostgreSQLDataSource:
         try:
             results = await self._client.execute_query(query)
             databases = [DatabaseInfo.model_validate(row) for row in results]
-            logger.debug(f"🔧 [PostgreSQLDataSource] Found {len(databases)} databases")
+            logger.debug(f"[PostgreSQLDataSource] Found {len(databases)} databases")
             
             return PostgreSQLResponse(
                 success=True,
@@ -696,7 +697,7 @@ class PostgreSQLDataSource:
                 message=f"Successfully listed {len(databases)} databases"
             )
         except Exception as e:
-            logger.error(f"🔧 [PostgreSQLDataSource] list_databases failed: {e}")
+            logger.error(f"[PostgreSQLDataSource] list_databases failed: {error_text(e)}")
             return PostgreSQLResponse(
                 success=False,
                 error=str(e),
@@ -712,7 +713,7 @@ class PostgreSQLDataSource:
         Returns:
             PostgreSQLResponse with list of schemas
         """
-        logger.debug("🔧 [PostgreSQLDataSource] list_schemas called")
+        logger.debug("[PostgreSQLDataSource] list_schemas called")
         
         query = """
             SELECT schema_name as name,
@@ -726,7 +727,7 @@ class PostgreSQLDataSource:
         try:
             results = await self._client.execute_query(query)
             schemas = [SchemaInfo.model_validate(row) for row in results]
-            logger.debug(f"🔧 [PostgreSQLDataSource] Found {len(schemas)} schemas")
+            logger.debug(f"[PostgreSQLDataSource] Found {len(schemas)} schemas")
             
             return PostgreSQLResponse(
                 success=True,
@@ -734,7 +735,7 @@ class PostgreSQLDataSource:
                 message=f"Successfully listed {len(schemas)} schemas"
             )
         except Exception as e:
-            logger.error(f"🔧 [PostgreSQLDataSource] list_schemas failed: {e}")
+            logger.error(f"[PostgreSQLDataSource] list_schemas failed: {error_text(e)}")
             return PostgreSQLResponse(
                 success=False,
                 error=str(e),
@@ -750,7 +751,7 @@ class PostgreSQLDataSource:
         Returns:
             PostgreSQLResponse with list of tables
         """
-        logger.debug(f"🔧 [PostgreSQLDataSource] list_tables called for schema: {schema}")
+        logger.debug(f"[PostgreSQLDataSource] list_tables called for schema: {schema}")
         
         # A partition is part of its parent table, not a table of its own:
         # listed separately, each would be indexed and could be queried for a
@@ -772,7 +773,7 @@ class PostgreSQLDataSource:
         try:
             results = await self._client.execute_query(query, (schema,))
             tables = [TableListEntry.model_validate(row) for row in results]
-            logger.debug(f"🔧 [PostgreSQLDataSource] Found {len(tables)} tables")
+            logger.debug(f"[PostgreSQLDataSource] Found {len(tables)} tables")
             
             return PostgreSQLResponse(
                 success=True,
@@ -780,7 +781,7 @@ class PostgreSQLDataSource:
                 message=f"Successfully listed {len(tables)} tables"
             )
         except Exception as e:
-            logger.error(f"🔧 [PostgreSQLDataSource] list_tables failed: {e}")
+            logger.error(f"[PostgreSQLDataSource] list_tables failed: {error_text(e)}")
             return PostgreSQLResponse(
                 success=False,
                 error=str(e),
@@ -798,7 +799,7 @@ class PostgreSQLDataSource:
             PostgreSQLResponse with table information including columns with
             complete type info (precision, scale, length), constraints, and defaults
         """
-        logger.debug(f"🔧 [PostgreSQLDataSource] get_table_info called for {schema}.{table}")
+        logger.debug(f"[PostgreSQLDataSource] get_table_info called for {schema}.{table}")
         
         # Get table metadata
         table_query = """
@@ -867,7 +868,7 @@ class PostgreSQLDataSource:
                 'check_constraints': check_constraints,
             })
             
-            logger.debug(f"🔧 [PostgreSQLDataSource] Table has {len(columns)} columns")
+            logger.debug(f"[PostgreSQLDataSource] Table has {len(columns)} columns")
             
             return PostgreSQLResponse(
                 success=True,
@@ -875,7 +876,7 @@ class PostgreSQLDataSource:
                 message=f"Successfully retrieved table info for {schema}.{table}"
             )
         except Exception as e:
-            logger.error(f"🔧 [PostgreSQLDataSource] get_table_info failed: {e}")
+            logger.error(f"[PostgreSQLDataSource] get_table_info failed: {error_text(e)}")
             return PostgreSQLResponse(
                 success=False,
                 error=str(e),
@@ -891,7 +892,7 @@ class PostgreSQLDataSource:
         Returns:
             PostgreSQLResponse with list of views
         """
-        logger.debug(f"🔧 [PostgreSQLDataSource] list_views called for schema: {schema}")
+        logger.debug(f"[PostgreSQLDataSource] list_views called for schema: {schema}")
         
         query = """
             SELECT
@@ -906,7 +907,7 @@ class PostgreSQLDataSource:
         try:
             results = await self._client.execute_query(query, (schema,))
             views = [ViewInfo.model_validate(row) for row in results]
-            logger.debug(f"🔧 [PostgreSQLDataSource] Found {len(views)} views")
+            logger.debug(f"[PostgreSQLDataSource] Found {len(views)} views")
             
             return PostgreSQLResponse(
                 success=True,
@@ -914,7 +915,7 @@ class PostgreSQLDataSource:
                 message=f"Successfully listed {len(views)} views"
             )
         except Exception as e:
-            logger.error(f"🔧 [PostgreSQLDataSource] list_views failed: {e}")
+            logger.error(f"[PostgreSQLDataSource] list_views failed: {error_text(e)}")
             return PostgreSQLResponse(
                 success=False,
                 error=str(e),
@@ -931,13 +932,13 @@ class PostgreSQLDataSource:
         Returns:
             PostgreSQLResponse with foreign key information
         """
-        logger.debug(f"🔧 [PostgreSQLDataSource] get_foreign_keys called for {schema}.{table}")
+        logger.debug(f"[PostgreSQLDataSource] get_foreign_keys called for {schema}.{table}")
         
         try:
             query = _FOREIGN_KEYS_QUERY.format(top_level=await self._top_level_constraints())
             results = await self._client.execute_query(query, (schema, table))
             foreign_keys = [ForeignKeyInfo.model_validate(row) for row in results]
-            logger.debug(f"🔧 [PostgreSQLDataSource] Found {len(foreign_keys)} foreign keys")
+            logger.debug(f"[PostgreSQLDataSource] Found {len(foreign_keys)} foreign keys")
             
             return PostgreSQLResponse(
                 success=True,
@@ -945,7 +946,7 @@ class PostgreSQLDataSource:
                 message=f"Successfully retrieved foreign keys for {schema}.{table}"
             )
         except Exception as e:
-            logger.error(f"🔧 [PostgreSQLDataSource] get_foreign_keys failed: {e}")
+            logger.error(f"[PostgreSQLDataSource] get_foreign_keys failed: {error_text(e)}")
             return PostgreSQLResponse(
                 success=False,
                 error=str(e),
@@ -962,14 +963,14 @@ class PostgreSQLDataSource:
         Returns:
             PostgreSQLResponse with primary key column names
         """
-        logger.debug(f"🔧 [PostgreSQLDataSource] get_primary_keys called for {schema}.{table}")
+        logger.debug(f"[PostgreSQLDataSource] get_primary_keys called for {schema}.{table}")
         
 
         try:
             key_defs = await self._fetch_table_key_definitions(schema, table)
             pk_columns = primary_key_columns_from_key_defs(key_defs)
             primary_keys = [PrimaryKeyInfo(column_name=name) for name in pk_columns]
-            logger.debug(f"🔧 [PostgreSQLDataSource] Found {len(primary_keys)} primary key columns")
+            logger.debug(f"[PostgreSQLDataSource] Found {len(primary_keys)} primary key columns")
             
             return PostgreSQLResponse(
                 success=True,
@@ -977,7 +978,7 @@ class PostgreSQLDataSource:
                 message=f"Successfully retrieved primary keys for {schema}.{table}"
             )
         except Exception as e:
-            logger.error(f"🔧 [PostgreSQLDataSource] get_primary_keys failed: {e}")
+            logger.error(f"[PostgreSQLDataSource] get_primary_keys failed: {error_text(e)}")
             return PostgreSQLResponse(
                 success=False,
                 error=str(e),
@@ -1003,7 +1004,7 @@ class PostgreSQLDataSource:
         Returns:
             PostgreSQLResponse with complete DDL statement
         """
-        logger.debug(f"🔧 [PostgreSQLDataSource] get_table_ddl called for {schema}.{table}")
+        logger.debug(f"[PostgreSQLDataSource] get_table_ddl called for {schema}.{table}")
         
         # Get column definitions with full type info
         columns_query = """
@@ -1079,7 +1080,7 @@ class PostgreSQLDataSource:
             ddl_lines.append(");")
             
             ddl = "\n".join(ddl_lines)
-            logger.debug(f"🔧 [PostgreSQLDataSource] Generated complete DDL for {schema}.{table}")
+            logger.debug(f"[PostgreSQLDataSource] Generated complete DDL for {schema}.{table}")
             
             ddl_result = DDLResult(ddl=ddl)
             return PostgreSQLResponse(
@@ -1088,7 +1089,7 @@ class PostgreSQLDataSource:
                 message=f"Successfully retrieved DDL for {schema}.{table}"
             )
         except Exception as e:
-            logger.error(f"🔧 [PostgreSQLDataSource] get_table_ddl failed: {e}")
+            logger.error(f"[PostgreSQLDataSource] get_table_ddl failed: {error_text(e)}")
             return PostgreSQLResponse(
                 success=False,
                 error=str(e),
@@ -1101,13 +1102,13 @@ class PostgreSQLDataSource:
         Returns:
             PostgreSQLResponse with connection test result
         """
-        logger.debug("🔧 [PostgreSQLDataSource] test_connection called")
+        logger.debug("[PostgreSQLDataSource] test_connection called")
         
         query = "SELECT version() as version, current_database() as database, current_user as user;"
         
         try:
             results = await self._client.execute_query(query)
-            logger.info("🔧 [PostgreSQLDataSource] Connection test successful")
+            logger.info("[PostgreSQLDataSource] Connection test successful")
             
             conn_info = ConnectionTestResult.model_validate(results[0]) if results else ConnectionTestResult()
             return PostgreSQLResponse(
@@ -1116,7 +1117,7 @@ class PostgreSQLDataSource:
                 message="Connection successful"
             )
         except Exception as e:
-            logger.error(f"🔧 [PostgreSQLDataSource] Connection test failed: {e}")
+            logger.error(f"[PostgreSQLDataSource] Connection test failed: {error_text(e)}")
             return PostgreSQLResponse(
                 success=False,
                 error=str(e),
@@ -1159,7 +1160,7 @@ class PostgreSQLDataSource:
             results = await self._client.execute_query(sql, local_settings=PROFILING_QUERY_SETTINGS)
             if not results:
                 logger.warning(
-                    "🔧 [PostgreSQLDataSource] table stats query failed for %s.%s: %s",
+                    "[PostgreSQLDataSource] table stats query failed for %s.%s: %s",
                     schema_name,
                     table_name,
                     "no rows returned",
@@ -1172,10 +1173,10 @@ class PostgreSQLDataSource:
             return total_rows, (total_rows, stats_list)
         except Exception as e:
             logger.warning(
-                "🔧 [PostgreSQLDataSource] table stats query failed for %s.%s: %s",
+                "[PostgreSQLDataSource] table stats query failed for %s.%s: %s",
                 schema_name,
                 table_name,
-                e,
+                error_text(e),
             )
             return None, None
 
@@ -1196,10 +1197,10 @@ class PostgreSQLDataSource:
             return _column_statistics_from_rows(rows)
         except Exception as e:
             logger.warning(
-                "🔧 [PostgreSQLDataSource] column statistics query failed for %s.%s: %s",
+                "[PostgreSQLDataSource] column statistics query failed for %s.%s: %s",
                 schema_name,
                 table_name,
-                e,
+                error_text(e),
             )
             return None
 
@@ -1255,11 +1256,11 @@ class PostgreSQLDataSource:
                 profiles[column.name] = profile
             except Exception as e:
                 logger.warning(
-                    "🔧 [PostgreSQLDataSource] profiling %s.%s.%s failed: %s",
+                    "[PostgreSQLDataSource] profiling %s.%s.%s failed: %s",
                     schema_name,
                     table_name,
                     column.name,
-                    e,
+                    error_text(e),
                 )
 
         if row_count is None or row_count > TOP_VALUES_SCAN_MAX_ROWS:
@@ -1272,11 +1273,11 @@ class PostgreSQLDataSource:
                 counted = await self._count_top_values(schema_name, table_name, column.name)
             except Exception as e:
                 logger.warning(
-                    "🔧 [PostgreSQLDataSource] counting top values of %s.%s.%s failed: %s",
+                    "[PostgreSQLDataSource] counting top values of %s.%s.%s failed: %s",
                     schema_name,
                     table_name,
                     column.name,
-                    e,
+                    error_text(e),
                 )
                 continue
             candidates = top_values_from_counts(counted)
@@ -1309,10 +1310,10 @@ class PostgreSQLDataSource:
             rows = await self._client.execute_query(query, local_settings=PROFILING_QUERY_SETTINGS)
         except Exception as e:
             logger.warning(
-                "🔧 [PostgreSQLDataSource] min/max query failed for %s.%s: %s",
+                "[PostgreSQLDataSource] min/max query failed for %s.%s: %s",
                 schema_name,
                 table_name,
-                e,
+                error_text(e),
             )
             return {}
         if not rows:
@@ -1432,7 +1433,7 @@ class PostgreSQLDataSource:
             rows = await self._client.execute_query(query)
             return PostgreSQLResponse(success=True, data={"sample_hash": rows[0]["sample_hash"]})
         except Exception as e:
-            logger.error(f"🔧 [PostgreSQLDataSource] get_sample_hash failed: {e}")
+            logger.error(f"[PostgreSQLDataSource] get_sample_hash failed: {error_text(e)}")
             return PostgreSQLResponse(success=False, error=str(e), message="Failed to hash table sample")
 
     async def is_in_recovery(self) -> PostgreSQLResponse:
@@ -1441,7 +1442,7 @@ class PostgreSQLDataSource:
             rows = await self._client.execute_query("SELECT pg_is_in_recovery() AS in_recovery")
             return PostgreSQLResponse(success=True, data={"in_recovery": bool(rows[0]["in_recovery"])})
         except Exception as e:
-            logger.error(f"🔧 [PostgreSQLDataSource] is_in_recovery failed: {e}")
+            logger.error(f"[PostgreSQLDataSource] is_in_recovery failed: {error_text(e)}")
             return PostgreSQLResponse(success=False, error=str(e), message="Failed to read recovery state")
 
     async def get_columns(self, schemas: list[str] | None = None) -> PostgreSQLResponse:
@@ -1492,7 +1493,7 @@ class PostgreSQLDataSource:
             rows = await self._client.execute_query(query, (list(schemas),) if schemas else None)
             return PostgreSQLResponse(success=True, data=rows)
         except Exception as e:
-            logger.error(f"🔧 [PostgreSQLDataSource] get_columns failed: {e}")
+            logger.error(f"[PostgreSQLDataSource] get_columns failed: {error_text(e)}")
             return PostgreSQLResponse(success=False, error=str(e), message="Failed to get columns")
 
     async def get_constraint_hashes(self, schemas: list[str] | None = None) -> PostgreSQLResponse:
@@ -1550,7 +1551,7 @@ class PostgreSQLDataSource:
             rows = await self._client.execute_query(query, (list(schemas),) if schemas else None)
             return PostgreSQLResponse(success=True, data=rows)
         except Exception as e:
-            logger.error(f"🔧 [PostgreSQLDataSource] get_constraint_hashes failed: {e}")
+            logger.error(f"[PostgreSQLDataSource] get_constraint_hashes failed: {error_text(e)}")
             return PostgreSQLResponse(success=False, error=str(e), message="Failed to get constraints")
 
     async def get_referencing_tables(self, oids: list[int]) -> PostgreSQLResponse:
@@ -1568,7 +1569,7 @@ class PostgreSQLDataSource:
             rows = await self._client.execute_query(query, ([int(oid) for oid in oids],))
             return PostgreSQLResponse(success=True, data=rows)
         except Exception as e:
-            logger.error(f"🔧 [PostgreSQLDataSource] get_referencing_tables failed: {e}")
+            logger.error(f"[PostgreSQLDataSource] get_referencing_tables failed: {error_text(e)}")
             return PostgreSQLResponse(success=False, error=str(e), message="Failed to get referencing tables")
 
     async def get_primary_keys_by_table(self, schemas: list[str] | None = None) -> PostgreSQLResponse:
@@ -1592,7 +1593,7 @@ class PostgreSQLDataSource:
             rows = await self._client.execute_query(query, (list(schemas),) if schemas else None)
             return PostgreSQLResponse(success=True, data=rows)
         except Exception as e:
-            logger.error(f"🔧 [PostgreSQLDataSource] get_primary_keys_by_table failed: {e}")
+            logger.error(f"[PostgreSQLDataSource] get_primary_keys_by_table failed: {error_text(e)}")
             return PostgreSQLResponse(success=False, error=str(e), message="Failed to get primary keys")
 
     async def get_table_stats(self, schemas: list[str] | None = None) -> PostgreSQLResponse:
@@ -1613,7 +1614,7 @@ class PostgreSQLDataSource:
             - n_tup_upd: Cumulative number of rows updated
             - n_tup_del: Cumulative number of rows deleted
         """
-        logger.debug("🔧 [PostgreSQLDataSource] get_table_stats called")
+        logger.debug("[PostgreSQLDataSource] get_table_stats called")
 
         if schemas is not None and len(schemas) == 0:
             return PostgreSQLResponse(
@@ -1683,7 +1684,7 @@ class PostgreSQLDataSource:
             params = (list(schemas),) if schemas else None
             results = await self._client.execute_query(query, params)
             stats = [TableStats.model_validate(row) for row in results]
-            logger.debug(f"🔧 [PostgreSQLDataSource] Found stats for {len(stats)} tables")
+            logger.debug(f"[PostgreSQLDataSource] Found stats for {len(stats)} tables")
             
             return PostgreSQLResponse(
                 success=True,
@@ -1691,7 +1692,7 @@ class PostgreSQLDataSource:
                 message=f"Successfully retrieved stats for {len(stats)} tables"
             )
         except Exception as e:
-            logger.error(f"🔧 [PostgreSQLDataSource] get_table_stats failed: {e}")
+            logger.error(f"[PostgreSQLDataSource] get_table_stats failed: {error_text(e)}")
             return PostgreSQLResponse(
                 success=False,
                 error=str(e),

@@ -9,6 +9,7 @@ and teardown removes whatever a test left behind.
 from __future__ import annotations
 
 import contextlib
+import os
 import uuid
 import warnings
 from typing import TYPE_CHECKING, override
@@ -18,6 +19,7 @@ import pytest
 from app.harness.sandbox.docker_broker import DockerSandboxBroker, probe
 from app.harness.sandbox.docker_client import DockerClientProvider
 from app.harness.sandbox.docker_egress import DockerEgressWiring
+from harness_core.engines.isolation import GVISOR_RELEASE_ENV
 from harness_core.ids import RandomIds
 from harness_core.sandbox.auth import StaticBearerAuth
 from harness_core.sandbox.egress.addresses import DEFAULT_SUBNET_POOL, SubnetPool
@@ -222,6 +224,7 @@ async def docker_broker(
         allowed_images=frozenset({DOCKER_TEST_IMAGE}),
         label_namespace=namespace,
         volume_prefix=volume_prefix,
+        runsc_release=os.getenv(GVISOR_RELEASE_ENV),
     )
     yield broker
 

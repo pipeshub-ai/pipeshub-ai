@@ -267,6 +267,12 @@ describe('the session cookie on the refresh and sign-out routes (HTTP)', () => {
       expect(r.setCookies).to.deep.equal([]);
     });
 
+    it("clears nothing for another site's form, which carries neither the cookie nor a token", async () => {
+      const r = await post('/api/v1/userAccount/logout/manual', { origin: 'http://attacker.test' });
+      expect(r.status).to.equal(401);
+      expect(r.setCookies).to.deep.equal([]);
+    });
+
     it('clears the cookie even when the server refuses the stale access token', async () => {
       const r = await post('/api/v1/userAccount/logout/manual', { authorization: 'Bearer expired', origin: pageOrigin() });
       expect(r.status).to.equal(401);

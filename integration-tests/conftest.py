@@ -691,12 +691,13 @@ def pytest_collection_modifyitems(
     enterprise-search fans out across the remaining workers. No-op on a serial
     run, which leaves ordering identical to today.
 
-    Two xdist details this depends on, both verified against xdist 3.8:
+    Two xdist details this depends on, both verified against xdist 3.9:
 
-    * ``tryfirst`` is required. xdist's own ``pytest_collection_modifyitems`` in
-      ``remote.py`` is what turns the mark into the ``nodeid@group`` suffix the
-      scheduler reads, and it otherwise runs before this hook -- marks added
-      afterwards are silently ignored and every test spreads.
+    * xdist reads the marks in ``pytest_collection_finish``, after every
+      ``pytest_collection_modifyitems`` hook. 3.8 and older read them in their own
+      ``pytest_collection_modifyitems``, which ran before this one without
+      ``tryfirst`` and silently ignored marks added afterwards; ``tryfirst`` stays
+      so the order never depends on that.
     * Workers cannot be detected via ``--dist``. ``remote.setup_config`` resets
       ``config.option.dist`` to ``"no"`` on each worker, so a ``dist``-only guard
       no-ops in precisely the processes that matter. ``workerinput`` is the
