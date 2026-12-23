@@ -142,7 +142,7 @@ target_sandbox_plane() {
     return 0
   fi
   if out="$(docker buildx imagetools inspect "$IMAGE" --format '{{ json .Image }}' 2>/dev/null)"; then
-    printf '%s' "$out" | grep -oE '"ai\.pipeshub\.sandbox-plane\.version": *"[0-9]+"' | head -1 \
+    printf '%s' "$out" | grep -oE '"ai\.pipeshub\.sandbox-plane\.version": *"[0-9]+"' | sed -n 1p \
       | grep -oE '[0-9]+"$' | tr -d '"' || true
     return 0
   fi

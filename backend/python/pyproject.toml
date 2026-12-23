@@ -498,7 +498,7 @@ extraction-service = "app.extraction_main:app"
 [project.optional-dependencies]
 # One extra per plug-in, named after the last part of its module path (app.plugins.telemetry -> telemetry).
 telemetry = ["prometheus-client==0.26.0"]
-dev = ["ruff==0.17.2", "pyright", "pytest", "pytest-xdist", "pytest-timeout", "pytest-cov", "pytest-asyncio", "fakeredis[lua]>=2.37", "hypothesis", "hypothesis-jsonschema", "pymysql", "import-linter", "mutmut", "datamodel-code-generator==0.83.0", "python-pptx==1.0.2", "graphql-core==3.3.1"]
+dev = ["ruff==0.17.2", "pyright", "pytest", "pytest-xdist", "pytest-timeout", "pytest-cov", "pytest-asyncio", "fakeredis[lua]>=2.37", "hypothesis", "hypothesis-jsonschema", "pymysql", "import-linter", "mutmut", "datamodel-code-generator==0.83.0", "python-pptx==1.0.2", "graphql-core==3.3.1", "shfmt-py==4.3.0"]
 
 [tool.importlinter]
 root_packages = ["harness_core", "harness_engines", "app"]

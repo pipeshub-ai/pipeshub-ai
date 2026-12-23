@@ -2164,34 +2164,7 @@ function ChatContent() {
                   large PDF would cost its own pdf.js worker and fetch the same pages again. */}
               {lingeringPreview.value && dockedShown && (
                 <FilePreviewInlinePanel
-                  source="chat"
-                  file={{
-                    id: lingeringPreview.value.id,
-                    name: lingeringPreview.value.name,
-                    url: lingeringPreview.value.url,
-                    blob: lingeringPreview.value.blob,
-                    rangeSource: lingeringPreview.value.rangeSource,
-                    type: lingeringPreview.value.type,
-                    sourceType: lingeringPreview.value.sourceType,
-                    size: lingeringPreview.value.size,
-                    webUrl: lingeringPreview.value.webUrl,
-                    previewRenderable: lingeringPreview.value.previewRenderable,
-                    version: lingeringPreview.value.version,
-                  }}
-                  isLoading={lingeringPreview.value.isLoading}
-                  error={lingeringPreview.value.error}
-                  recordDetails={lingeringPreview.value.recordDetails}
-                  initialPage={lingeringPreview.value.initialPage}
-                  highlightBox={lingeringPreview.value.highlightBox}
-                  citations={lingeringPreview.value.citations}
-                  initialCitationId={lingeringPreview.value.initialCitationId}
-                  jumpSeq={lingeringPreview.value.jumpSeq}
-                  hideFileDetails={lingeringPreview.value.hideFileDetails}
-                  showDownload={lingeringPreview.value.showDownload}
-                  latestVersion={lingeringPreview.value.latestVersion}
-                  onVersionChange={lingeringPreview.value.onVersionChange}
-                  isSwitchingVersion={lingeringPreview.value.isSwitchingVersion}
-                  defaultTab="preview"
+                  {...chatPreviewProps(lingeringPreview.value)}
                   onToggleFullscreen={() => {
                     exitFullscreenModeRef.current = 'sidebar';
                     setPreviewMode('fullscreen');
