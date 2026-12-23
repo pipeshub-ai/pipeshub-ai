@@ -18,7 +18,11 @@ from harness_core.effects import (
     args_digest,
     tool_id_for,
 )
-from harness_core.effects.failures import ToolFailure, tool_error_code
+from harness_core.effects.failures import (
+    ToolFailure,
+    payload_error_code,
+    tool_error_code,
+)
 from harness_core.effects.results import encode_result
 from harness_core.effects.types import ToolExecution
 from harness_core.kernel.core.messages import ToolCall
@@ -141,3 +145,18 @@ async def test_eu_2_an_error_the_tool_returned_without_a_code_reads_failed() -> 
         result = await EffectRunner(RequestEffectLog()).run(call, context(call), fn)
         assert result.execution is not None
         assert result.execution.error_code == code
+
+
+@pytest.mark.parametrize(("payload", "code"), [
+    ('{"error": "no", "status_code": 401}', "auth"),
+    ('{"error": "no", "status_code": 404}', "not_found"),
+    # These codes also retry the call or pause the tool, which a payload's status must not do.
+    ('{"error": "no", "status_code": 429}', None),
+    ('{"error": "no", "status_code": 503}', None),
+    ('{"error": "no", "status_code": "401"}', None),
+    ("[401]", None),
+    ("HTTP 401", None),
+    (None, None),
+])
+def test_a_connector_payload_names_its_code_by_status(payload: object, code: str | None) -> None:
+    assert payload_error_code(payload) == code

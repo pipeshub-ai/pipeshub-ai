@@ -130,6 +130,10 @@ export async function orgHarnessLabsFlag(
   return orgHarnessReader === null ? null : orgHarnessReader(orgId);
 }
 
+/** Whether the org turned its harness off; one whose switch cannot be read did not. */
+export const orgHarnessTurnedOff = async (orgId: string): Promise<boolean> =>
+  (await orgHarnessLabsFlag(orgId).catch(() => null)) === false;
+
 /** Told when an org's harness turns on from a Labs save; recorded by the harness's background services. */
 export type OrgHarnessTurnedOn = (orgId: string) => void;
 

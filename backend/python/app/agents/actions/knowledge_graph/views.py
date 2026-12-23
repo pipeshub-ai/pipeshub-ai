@@ -17,7 +17,6 @@ the top level — no nesting/indentation.
 
 from __future__ import annotations
 
-from datetime import datetime, timezone
 from typing import TYPE_CHECKING
 
 from app.utils.not_indexed import (
@@ -25,6 +24,7 @@ from app.utils.not_indexed import (
     is_readable_on_request,
     not_indexed_note,
 )
+from app.utils.time_conversion import utc_day
 
 from .models import LookupMatch, LookupResult, NavigationView, NodeRef, NodeRow
 
@@ -74,7 +74,7 @@ def _compact_date(epoch_ms: int | None) -> str | None:
     `navigator._node_item_to_row`) renders nothing."""
     if not epoch_ms:
         return None
-    return datetime.fromtimestamp(epoch_ms / 1000, tz=timezone.utc).strftime("%Y-%m-%d")
+    return utc_day(epoch_ms)
 
 
 def _short(node_id: str, shortener: "RecordIdShortener | None") -> str:
