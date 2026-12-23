@@ -219,8 +219,8 @@ describe('an answer of an agent’s chat that names nobody, in the history of a 
     registerUpstreams({})
   })
 
-  /** What `sender`'s model is told of the owner's answer, which cites a record the agent opens, while they open `opens`. */
-  const told = async (sender: string, opens: string[]) => {
+  /** What `sender`'s model is told of the owner's answer, which cites a record the agent opens, while they open `opens`; `replies`: to a question that replies to it. */
+  const told = async (sender: string, opens: string[], replies = false) => {
     const store = new InMemoryChatStore()
     store.install()
     const ai = new FakeAIBackend()
@@ -242,6 +242,7 @@ describe('an answer of an agent’s chat that names nobody, in the history of a 
       { conversation: session.toObject(), run: { requestedBy: sender } } as never,
       store.messagesOf(session._id).map((row) =>
         String(row._id) === String(written._id) ? { ...row, citations: [{ citationData: { metadata: { recordId: CITED } } }] } : row) as never[],
+      replies ? { replyTargetId: String(written._id) } : {},
     )
     return (history as Array<{ _id?: unknown; content?: string }>).find((m) => String(m._id) === String(written._id))?.content
   }
@@ -252,5 +253,15 @@ describe('an answer of an agent’s chat that names nobody, in the history of a 
     expect(await told(OTHER, [])).to.equal('')
     sinon.restore()
     expect(await told(OTHER, [CITED])).to.equal(ANSWER)
+  })
+
+  it('from before labels, replied to by a member who read the chat then: told to them only while they can open what it read', async () => {
+    configureVisibility({ labelRule: async () => true, switchAt: async () => Date.now() + 60_000 })
+    expect(await told(OTHER, [], true)).to.equal('')
+    sinon.restore()
+    expect(await told(OTHER, [CITED], true)).to.equal(ANSWER)
+    sinon.restore()
+    // It names a source, so not every member is known to have read it: only the reply brings it.
+    expect(await told(OTHER, [CITED])).to.equal('')
   })
 })
