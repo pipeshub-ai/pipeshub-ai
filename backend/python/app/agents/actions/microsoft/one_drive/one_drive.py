@@ -37,6 +37,7 @@ from app.connectors.core.registry.tool_builder import (
 )
 from app.sources.client.microsoft.microsoft import MSGraphClient
 from app.sources.external.microsoft.one_drive.one_drive import OneDriveDataSource
+from app.utils.error_class import error_text
 
 logger = logging.getLogger(__name__)
 
@@ -831,7 +832,7 @@ class OneDrive:
             return True, json.dumps({"value": enriched}, default=str), ordered_drive_ids
 
         except Exception as e:
-            logger.error("Failed to get shared-with-me items: %s", e)
+            logger.error("Failed to get shared-with-me items: %s", error_text(e))
             return False, json.dumps({"error": str(e)}), []
 
     async def _search_drive(self, drive_id: str, query: str, per_drive_top: Optional[int] = None, select: Optional[str] = None) -> _DriveSearchResult:
@@ -853,7 +854,7 @@ class OneDrive:
         except Exception as drive_err:
             logger.warning(
                 "Failed to search drive %s for query '%s': %s",
-                drive_id, query, drive_err,
+                drive_id, query, error_text(drive_err),
             )
             return _DriveSearchResult(
                 drive_id=drive_id,
@@ -906,7 +907,7 @@ class OneDrive:
             return False, _response_json(response)
 
         except Exception as e:
-            logger.error("Failed to get drives: %s", e)
+            logger.error("Failed to get drives: %s", error_text(e))
             return False, json.dumps({"error": str(e)})
 
     @tool(
@@ -948,7 +949,7 @@ class OneDrive:
                 return True, _response_json(response)
             return False, _response_json(response)
         except Exception as e:
-            logger.error("Failed to get drive %s: %s", drive_id, e)
+            logger.error("Failed to get drive %s: %s", drive_id, error_text(e))
             return False, json.dumps({"error": str(e)})
 
     # ------------------------------------------------------------------
@@ -1012,7 +1013,7 @@ class OneDrive:
                 return True, _response_json(response)
             return False, _response_json(response)
         except Exception as e:
-            logger.error("Failed to get files for drive %s: %s", drive_id, e)
+            logger.error("Failed to get files for drive %s: %s", drive_id, error_text(e))
             return False, json.dumps({"error": str(e)})
 
     @tool(
@@ -1066,7 +1067,7 @@ class OneDrive:
                 return True, _response_json(response)
             return False, _response_json(response)
         except Exception as e:
-            logger.error("Failed to get children of folder %s: %s", folder_id, e)
+            logger.error("Failed to get children of folder %s: %s", folder_id, error_text(e))
             return False, json.dumps({"error": str(e)})
 
     @tool(
@@ -1112,7 +1113,7 @@ class OneDrive:
                 return True, _response_json(response)
             return False, _response_json(response)
         except Exception as e:
-            logger.error("Failed to get file %s: %s", item_id, e)
+            logger.error("Failed to get file %s: %s", item_id, error_text(e))
             return False, json.dumps({"error": str(e)})
 
     # ------------------------------------------------------------------
@@ -1163,7 +1164,7 @@ class OneDrive:
                 return True, _response_json(response)
             return False, _response_json(response)
         except Exception as e:
-            logger.error("Failed to search files with query '%s': %s", query, e)
+            logger.error("Failed to search files with query '%s': %s", query, error_text(e))
             return False, json.dumps({"error": str(e)})
 
     # ------------------------------------------------------------------
@@ -1192,7 +1193,7 @@ class OneDrive:
             return success, data
 
         except Exception as e:
-            logger.error("Failed to get shared-with-me items: %s", e)
+            logger.error("Failed to get shared-with-me items: %s", error_text(e))
             return False, json.dumps({"error": str(e)})
 
     @tool(
@@ -1272,7 +1273,7 @@ class OneDrive:
             )
 
         except Exception as e:
-            logger.error("Failed to search shared-with-me items for '%s': %s", query, e)
+            logger.error("Failed to search shared-with-me items for '%s': %s", query, error_text(e))
             return False, json.dumps({"error": str(e)})
 
     # ------------------------------------------------------------------
@@ -1325,7 +1326,7 @@ class OneDrive:
                 return True, _response_json(response)
             return False, _response_json(response)
         except Exception as e:
-            logger.error("Failed to create folder '%s': %s", folder_name, e)
+            logger.error("Failed to create folder '%s': %s", folder_name, error_text(e))
             return False, json.dumps({"error": str(e)})
 
     @tool(
@@ -1385,7 +1386,7 @@ class OneDrive:
                 return True, _response_json(response)
             return False, _response_json(response)
         except Exception as e:
-            logger.error("Failed to rename item %s: %s", item_id, e)
+            logger.error("Failed to rename item %s: %s", item_id, error_text(e))
             return False, json.dumps({"error": str(e)})
 
     @tool(
@@ -1437,7 +1438,7 @@ class OneDrive:
                 return True, result
             return False, _response_json(response)
         except Exception as e:
-            logger.error("Failed to move item %s: %s", item_id, e)
+            logger.error("Failed to move item %s: %s", item_id, error_text(e))
             return False, json.dumps({"error": str(e)})
 
     # ------------------------------------------------------------------
@@ -1483,7 +1484,7 @@ class OneDrive:
                 return True, _response_json(response)
             return False, _response_json(response)
         except Exception as e:
-            logger.error("Failed to get root folder for drive %s: %s", drive_id, e)
+            logger.error("Failed to get root folder for drive %s: %s", drive_id, error_text(e))
             return False, json.dumps({"error": str(e)})
 
     # ------------------------------------------------------------------
@@ -1550,7 +1551,7 @@ class OneDrive:
                 })
             return False, _response_json(response)
         except Exception as e:
-            logger.error("Failed to copy item %s: %s", item_id, e)
+            logger.error("Failed to copy item %s: %s", item_id, error_text(e))
             return False, json.dumps({"error": str(e)})
 
     # ------------------------------------------------------------------
@@ -1635,7 +1636,7 @@ class OneDrive:
                 return True, _response_json(response)
             return False, _response_json(response)
         except Exception as e:
-            logger.error("Failed to share item %s: %s", item_id, e)
+            logger.error("Failed to share item %s: %s", item_id, error_text(e))
             return False, json.dumps({"error": str(e)})
 
     # ------------------------------------------------------------------
@@ -1690,7 +1691,7 @@ class OneDrive:
                 return True, _response_json(response)
             return False, _response_json(response)
         except Exception as e:
-            logger.error("Failed to get download URL for item %s: %s", item_id, e)
+            logger.error("Failed to get download URL for item %s: %s", item_id, error_text(e))
             return False, json.dumps({"error": str(e)})
 
     # ------------------------------------------------------------------
@@ -1778,7 +1779,7 @@ class OneDrive:
                 return False, json.dumps(serialized)
             return False, _response_json(response)
         except Exception as e:
-            logger.error("Failed to get content for item %s: %s", item_id, e)
+            logger.error("Failed to get content for item %s: %s", item_id, error_text(e))
             return False, json.dumps({"error": str(e)})
 
     # ------------------------------------------------------------------
@@ -1873,7 +1874,7 @@ class OneDrive:
                 return True, json.dumps(result)
             return False, _response_json(response)
         except Exception as e:
-            logger.error("Failed to create Office file '%s': %s", file_name, e)
+            logger.error("Failed to create Office file '%s': %s", file_name, error_text(e))
             return False, json.dumps({"error": str(e)})
 
     async def create_office_file(
@@ -1925,7 +1926,7 @@ class OneDrive:
                 return False, _response_json(nb_response)
             return True, _response_json(nb_response)
         except Exception as e:
-            logger.error("Failed to create OneNote notebook '%s': %s", notebook_name, e)
+            logger.error("Failed to create OneNote notebook '%s': %s", notebook_name, error_text(e))
             return False, json.dumps({"error": str(e)})
 
     # ------------------------------------------------------------------
@@ -1977,7 +1978,7 @@ class OneDrive:
 
             return True, _response_json(sec_response)
         except Exception as e:
-            logger.error("Failed to create OneNote section '%s': %s", section_name, e)
+            logger.error("Failed to create OneNote section '%s': %s", section_name, error_text(e))
             return False, json.dumps({"error": str(e)})
 
     # ------------------------------------------------------------------
@@ -2025,7 +2026,7 @@ class OneDrive:
 
             return True, _response_json(page_response)
         except Exception as e:
-            logger.error("Failed to create OneNote page '%s': %s", page_title, e)
+            logger.error("Failed to create OneNote page '%s': %s", page_title, error_text(e))
             return False, json.dumps({"error": str(e)})
 
     # ------------------------------------------------------------------
@@ -2079,7 +2080,7 @@ class OneDrive:
                 return False, _response_json(response)
             return True, _response_json(response)
         except Exception as e:
-            logger.error("Failed to get sections for webUrl %s: %s", web_url, e)
+            logger.error("Failed to get sections for webUrl %s: %s", web_url, error_text(e))
             return False, json.dumps({"error": str(e)})
 
     # ------------------------------------------------------------------

@@ -16,7 +16,8 @@ from pathlib import Path
 from typing import TYPE_CHECKING
 
 import pytest
-from e2e_isolation import e2e_on_path, e2e_scripts
+
+from tests.unit.harness.e2e_isolation import e2e_on_path, e2e_scripts
 
 if TYPE_CHECKING:
     from collections.abc import Iterator

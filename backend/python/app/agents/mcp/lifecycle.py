@@ -31,6 +31,7 @@ from app.config.secret_keys import attributed_to_org
 from app.core.org_context import org_of
 from app.utils import error_class
 from app.utils.encryption.encryption_service import SecretUnavailable
+from app.utils.error_class import error_text
 
 if TYPE_CHECKING:
     from collections.abc import Awaitable, Callable
@@ -72,14 +73,14 @@ async def _delete(config_service: ConfigurationService, key: str, removed: list[
         await config_service.delete_config(key)
         removed.append(key)
     except Exception as e:
-        logger.warning(f"Could not delete MCP key {key}: {e}")
+        logger.warning(f"Could not delete MCP key {key}: {error_text(e)}")
 
 
 async def _list(config_service: ConfigurationService, prefix: str) -> list[str]:
     try:
         return list(await config_service.list_keys_in_directory(prefix))
     except Exception as e:
-        logger.warning(f"Could not list MCP keys to remove: {e}")
+        logger.warning(f"Could not list MCP keys to remove: {error_text(e)}")
         return []
 
 
@@ -213,7 +214,7 @@ async def _delete_instance_keys(config_service: ConfigurationService, record_key
     try:
         removed += await purge_instance_credentials(config_service, instance)
     except Exception as e:
-        logger.warning(f"Could not remove every credential of MCP instance {instance_id}: {e}")
+        logger.warning(f"Could not remove every credential of MCP instance {instance_id}: {error_text(e)}")
     await _delete(config_service, get_mcp_oauth_client_config_path(instance_id), removed)
     await _delete(config_service, get_mcp_logo_path(instance_id), removed)
     return removed
@@ -296,7 +297,7 @@ async def credential_has_instance(config_service: ConfigurationService, credenti
     except SecretUnavailable:
         raise
     except Exception as e:
-        logger.debug(f"Could not tell whether the server of {credential_path} exists: {e}")
+        logger.debug(f"Could not tell whether the server of {credential_path} exists: {error_text(e)}")
         return None
     return isinstance(personal, dict)
 
