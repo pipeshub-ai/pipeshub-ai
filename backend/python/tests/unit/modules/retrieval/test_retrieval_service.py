@@ -2316,10 +2316,40 @@ class TestSearchWithFilters:
         assert [sr["content"] for sr in result["searchResults"]] == ["still here"]
         assert result["searchIncomplete"] == SEARCH_STORAGE_UNAVAILABLE_MESSAGE
         assert result["searchDegraded"] is True
+        assert [r["_key"] for r in result["records"]] == ["rec2"]
         lines = [r for r in caplog.records if r.getMessage() == "search.record_storage_unavailable"]
         assert [r.levelno for r in lines] == [logging.ERROR]
         assert getattr(lines[0], "record_id", None) == "rec1" or "rec1" in str(lines[0].__dict__)
         assert_text_free(lines, "mapping-secret")
+
+    @pytest.mark.asyncio
+    async def test_when_storage_cannot_say_for_every_record_the_answer_is_an_incomplete_empty_one(
+        self, retrieval_service: RetrievalService, mock_graph_provider: MagicMock,
+    ) -> None:
+        """Every matching record's stored text is unknown: nothing was read, so the answer is empty and says why,
+        never "Relevant records retrieved" over records with no passage."""
+        mock_graph_provider.get_accessible_virtual_record_ids.return_value = {"vr1": "rec1"}
+        mock_graph_provider.get_user_by_user_id.return_value = {"_key": "user-key", "email": "u@t.com"}
+        mock_graph_provider.get_records_by_record_ids.return_value = [
+            {"_key": "rec1", "virtualRecordId": "vr1", "origin": "UPLOAD", "recordName": "Doc 1",
+             "webUrl": "https://example.com/doc", "mimeType": "application/pdf"},
+        ]
+        retrieval_service._execute_parallel_searches = AsyncMock(return_value=[
+            {"score": 0.9, "content": "unknown", "citationType": "vectordb|document",
+             "metadata": {"virtualRecordId": "vr1", "orgId": "o1", "isBlockGroup": True}},
+        ])
+        down = AsyncMock(side_effect=StorageLookupUnavailableError("down"))
+        with patch("app.modules.retrieval.retrieval_service.get_record", new=down):
+            result = await retrieval_service.search_with_filters(
+                queries=["test"], user_id="u1", org_id="o1", knowledge_search=True,
+            )
+        down.assert_awaited()
+        assert result["searchResults"] == []
+        assert result.get("records", []) == []
+        assert result["searchIncomplete"] == SEARCH_STORAGE_UNAVAILABLE_MESSAGE
+        assert result["message"].startswith(SEARCH_STORAGE_UNAVAILABLE_MESSAGE)
+        assert "Relevant records retrieved" not in result["message"]
+        assert result["searchDegraded"] is True
 
     async def _knowledge_search_over_a_thread(
         self, retrieval_service: RetrievalService, mock_graph_provider: MagicMock,
