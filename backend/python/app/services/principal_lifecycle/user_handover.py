@@ -2,7 +2,8 @@
 user's purge, so a restore inside the grace window gives back what the heir has not changed since.
 
 Recorded before anything moves and merged across redeliveries; an item is given back while it still names the heir as
-its creator and carries the version it got at the hand-over. Its creator is rewritten last, as in the hand-over, so a
+its creator and carries the version it got at the hand-over (a collection: its name, because each sync, and so each
+start of the service, moves its version). Its creator is rewritten last, as in the hand-over, so a
 crashed give-back resumes.
 """
 
@@ -83,7 +84,9 @@ async def give_back_handover(
             continue
         doc = await graph.get_document(key, collection, raise_on_error=True)
         held_by = heir_user_id if collection == _APPS else heir_key
-        if not doc or doc.get("isDeleted") or doc.get("createdBy") != held_by or doc.get("updatedAtTimestamp") != item.get("at"):
+        if not doc or doc.get("isDeleted") or doc.get("createdBy") != held_by:
+            continue
+        if doc.get("name") != item["name"] if "name" in item else doc.get("updatedAtTimestamp") != item.get("at"):
             continue
         now = get_epoch_timestamp_in_ms()
         # shortcut: an edge the heir had to the item before the hand-over is not put back; record it if heirs miss it.
