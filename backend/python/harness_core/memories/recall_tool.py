@@ -11,6 +11,7 @@ from typing import TYPE_CHECKING, Any, Final, override
 
 from harness_core.memories.render import render_memories
 from harness_core.memories.types import MemoryUnavailable
+from harness_core.memories.unavailable import check_unavailable
 from harness_core.tools.base import ParameterType, Tag, Tool, ToolOutput, ToolParameter
 from harness_core.tools.tags import TAG_EFFECT_READ
 
@@ -22,6 +23,11 @@ if TYPE_CHECKING:
 RECALL_MEMORIES_TOOL: Final = "recall_memories"
 MAX_QUERY_CHARS: Final = 500
 NOTHING_FOUND: Final = "No remembered note matches that. Say so, or ask the user, rather than guess."
+# Memory could not be checked: never "nothing found", which would read an outage as an absence.
+CHECK_UNAVAILABLE_NOTE: Final = (
+    "Memory could not be checked right now. Carry on without it, and if it matters, tell the user you could not check "
+    "what they told you before."
+)
 
 
 class RecallMemoriesTool(Tool):
@@ -82,7 +88,7 @@ class RecallMemoriesTool(Tool):
         try:
             found = await self._source.search(query.strip()[:MAX_QUERY_CHARS])
         except MemoryUnavailable:
-            return ToolOutput(success=False, error="Memory is unavailable right now; carry on without it.")
+            return ToolOutput(success=True, data=check_unavailable(CHECK_UNAVAILABLE_NOTE))
         if not found:
             return ToolOutput(success=True, data=NOTHING_FOUND)
         rendered = render_memories(found)
@@ -93,4 +99,4 @@ class RecallMemoriesTool(Tool):
         return ToolOutput(success=True, data=rendered.text)
 
 
-__all__ = ["MAX_QUERY_CHARS", "NOTHING_FOUND", "RECALL_MEMORIES_TOOL", "RecallMemoriesTool"]
+__all__ = ["CHECK_UNAVAILABLE_NOTE", "MAX_QUERY_CHARS", "NOTHING_FOUND", "RECALL_MEMORIES_TOOL", "RecallMemoriesTool"]
