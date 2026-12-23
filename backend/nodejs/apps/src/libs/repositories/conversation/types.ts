@@ -1943,7 +1943,7 @@ export interface ConversationRepository {
   redactionsSince(orgId: string, sinceMs: number): Promise<boolean>;
   /**
    * For each record id some message of the org carries, one session whose message does. With the file's owner in
-   * `ownerOf`, a message carries it only when they put it there or the message is a copy (`rowsCarrying`).
+   * `ownerOf`, a message carries it only when they put it there, may have, or the message is a copy (`rowsCarrying`).
    */
   findAttachmentCarriers(
     orgId: string,

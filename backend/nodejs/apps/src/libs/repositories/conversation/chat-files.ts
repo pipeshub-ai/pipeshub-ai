@@ -201,8 +201,26 @@ export function chatsHolding(
 
 /** A row that attaches a file, and its chat (none once it is gone), as read to tell whether the file is still needed. */
 export interface CarryingRow extends FileRow {
+  /** `author` is noted for this very file (`filesPutBy`), not only the row's writer. */
+  noted?: boolean;
   copied?: boolean | null;
-  chat?: { ownerId: string; metadata?: unknown } | null;
+  chat?: {
+    ownerId: string;
+    metadata?: unknown;
+    /** The people it is shared with who may write in it. */
+    writers: readonly string[];
+  } | null;
+}
+
+/** What the rows alone do not say, read only when it decides. */
+export interface CarryingLookups {
+  /** Which of `userIds` a row of each of `sessionIds` names: `<session>/<user>`. */
+  wroteIn(
+    sessionIds: string[],
+    userIds: string[],
+  ): Promise<ReadonlySet<string>>;
+  /** Which of `userIds` still have an account. */
+  accounts(userIds: string[]): Promise<ReadonlySet<string>>;
 }
 
 /** Whether the chat's row `seq` was copied into it from another chat. */
@@ -217,46 +235,63 @@ function copiedWithChat(
   return typeof forkedMessageCount !== 'number' || seq <= forkedMessageCount;
 }
 
-/** Whether a row carries a file of `ownerId`'s; null when it names no one and the chat may have been theirs once. */
-function carriesFor(row: CarryingRow, ownerId: string): boolean | null {
-  const { author, copied, chat, seq } = row;
+/** Whether a row carries a file of `ownerId`'s, as far as the row and its chat say. */
+function carriesFor(
+  row: CarryingRow,
+  ownerId: string,
+): boolean | 'names someone else' | 'names no one' {
+  const { author, noted, copied, chat, seq } = row;
   if (!chat || copied === true || author === ownerId) return true;
   const metadata = (chat.metadata ?? {}) as Record<string, unknown>;
   if (copiedWithChat(metadata, seq)) return true;
-  if (author) return false;
-  const handedOver = metadata[HANDED_OVER];
-  if (ownerAt({ ownerId: chat.ownerId, handedOver }, seq) === ownerId)
+  if (noted === true) return false;
+  if (
+    chat.ownerId === ownerId ||
+    chat.writers.includes(ownerId) ||
+    handOversOf(metadata[HANDED_OVER]).some((h) => h.from === ownerId)
+  )
     return true;
-  // A hand-over of theirs is noted, so what was not theirs by then never was.
-  return handOversOf(handedOver).some((h) => h.from === ownerId) ? false : null;
+  return author ? 'names someone else' : 'names no one';
 }
 
 /**
- * The rows that carry the file they attach: the file's owner put it there, or the row is a copy. Every doubt counts: a
- * file whose owner `ownerOf` leaves out, a row of a chat that is gone, and a row that names no one when the file's owner
- * is not among `accounts` any more, since a chat taken over from them may not say so.
+ * The rows that carry the file they attach: the file's owner put it there, or the row is a copy. Every doubt counts:
+ * - a file whose owner `ownerOf` leaves out, and a row of a chat that is gone;
+ * - a row without a note of who put the file there, in a chat its owner has written in, owned or may write in: asked
+ *   again by someone else, a question of theirs reads as that person's;
+ * - a row that names no one when the file's owner has no account any more: a chat taken over from them may not say so.
  */
 export async function rowsCarrying(
   rows: readonly CarryingRow[],
   ownerOf: ReadonlyMap<string, string>,
-  accounts: (userIds: string[]) => Promise<ReadonlySet<string>>,
+  lookups: CarryingLookups,
 ): Promise<CarryingRow[]> {
   const judged = rows.map((row) => {
     const ownerId = ownerOf.get(row.recordId);
     return {
       row,
-      ownerId,
+      ownerId: ownerId ?? '',
       carries: ownerId === undefined ? true : carriesFor(row, ownerId),
     };
   });
-  const unsure = new Set(
-    judged.flatMap((j) =>
-      j.carries === null && j.ownerId !== undefined ? [j.ownerId] : [],
-    ),
+  const open = judged.filter((j) => typeof j.carries === 'string');
+  if (open.length === 0)
+    return judged.filter((j) => j.carries).map((j) => j.row);
+  const wrote = await lookups.wroteIn(
+    [...new Set(open.map((j) => j.row.sessionId))],
+    [...new Set(open.map((j) => j.ownerId))],
   );
-  const known =
-    unsure.size === 0 ? new Set<string>() : await accounts([...unsure]);
+  const nameless = open.filter((j) => j.carries === 'names no one');
+  const accounts =
+    nameless.length === 0
+      ? new Set<string>()
+      : await lookups.accounts([...new Set(nameless.map((j) => j.ownerId))]);
   return judged
-    .filter((j) => j.carries ?? !known.has(j.ownerId ?? ''))
+    .filter(({ row, ownerId, carries }) =>
+      typeof carries === 'boolean'
+        ? carries
+        : wrote.has(`${row.sessionId}/${ownerId}`) ||
+          (carries === 'names no one' && !accounts.has(ownerId)),
+    )
     .map((j) => j.row);
 }

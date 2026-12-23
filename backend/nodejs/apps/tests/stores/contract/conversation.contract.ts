@@ -2985,13 +2985,14 @@ export function describeConversationContract(fx: ConversationFixture): void {
         const { org, ann, bob, carries } = world();
         const own = await open(org, ann, {}, naming('ann-1'));
         await open(org, ann, {}, naming('ann-2', { authorUserId: ann }));
-        const theirs = await open(org, bob, {}, naming('ann-1'));
+        const read = [{ userId: ann, accessLevel: 'read' as const }];
+        const theirs = await open(org, bob, { isShared: true, sharedWith: read } as Partial<NewSession>, naming('ann-1'));
         await repo.appendMessages(theirs._id, org, [
           naming('ann-3'),
           naming('ann-4', { authorUserId: bob }),
           naming('ann-5', { filesPutBy: [{ recordId: 'ann-5', userId: bob }] }),
         ]);
-        await repo.appendMessages(own._id, org, [naming('ann-6', { senderId: bob })]);
+        await repo.appendMessages(own._id, org, [naming('ann-6', { senderId: bob, filesPutBy: [{ recordId: 'ann-6', userId: bob }] })]);
         for (const id of ['ann-1', 'ann-2']) expect(await carries(id), id).to.equal(true);
         for (const id of ['ann-3', 'ann-4', 'ann-5', 'ann-6']) {
           expect(await carries(id), id).to.equal(false);
@@ -3043,12 +3044,38 @@ export function describeConversationContract(fx: ConversationFixture): void {
         const { org, ann, bob, accounts, carries } = world();
         const chat = await open(org, ann, {}, naming('ann-1'));
         await repo.transferOwners(org, [chat._id], ann, bob);
-        await repo.appendMessages(chat._id, org, [naming('ann-2')]);
+        await repo.appendMessages(chat._id, org, [naming('ann-2', { filesPutBy: [{ recordId: 'ann-2', userId: bob }] })]);
         for (const gone of [false, true]) {
           if (gone) accounts.delete(ann);
           expect(await carries('ann-1')).to.equal(true);
           expect(await carries('ann-2'), 'named by the next owner').to.equal(false);
         }
+      });
+
+      it("a question of the owner's that someone else asked again, with no note of its files, still carries them", async () => {
+        const { org, ann, bob, accounts, carries } = world();
+        const chat = await open(org, bob, {}, naming('bob-1'));
+        // Ann's first question is still there; her second one was written again as the chat owner's.
+        await repo.appendMessages(chat._id, org, [{ ...userMsg('first'), senderId: ann } as NewMessage, naming('ann-1')]);
+        // Ann's only question in this chat was: that she may write there is all that is left.
+        await open(org, bob, { isShared: true, sharedWith: [{ userId: ann, accessLevel: 'write' }] } as Partial<NewSession>, naming('ann-2', { authorUserId: bob }));
+        for (const gone of [false, true]) {
+          if (gone) accounts.delete(ann);
+          expect(await carries('ann-1')).to.equal(true);
+          expect(await carries('ann-2')).to.equal(true);
+        }
+      });
+
+      it('in a chat its owner has written in, a file someone else names is kept too, unless who put it there is noted', async () => {
+        const { org, ann, bob, carries } = world();
+        const chat = await open(org, bob, {}, naming('bob-1'));
+        await repo.appendMessages(chat._id, org, [
+          { ...userMsg('hello'), senderId: ann } as NewMessage,
+          naming('ann-1', { authorUserId: bob }),
+          naming('ann-2', { filesPutBy: [{ recordId: 'ann-2', userId: bob }] }),
+        ]);
+        expect(await carries('ann-1')).to.equal(true);
+        expect(await carries('ann-2')).to.equal(false);
       });
 
       it('a copy carries every file it shows, and not what is named below the copied messages', async () => {
