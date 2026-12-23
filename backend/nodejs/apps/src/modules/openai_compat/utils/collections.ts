@@ -290,9 +290,10 @@ export async function uploadFile(
       return asString(data.recordId);
     }
     if (frame.event === 'file:failed') {
-      const message = isJson(data)
-        ? asString(data.error) || asString(data.message)
-        : '';
+      const message =
+        isJson(data) && Array.isArray(data.errors)
+          ? asString(data.errors[0])
+          : '';
       throw new ChatRunError(
         message || 'The upload failed',
         400,
