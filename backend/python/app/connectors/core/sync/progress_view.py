@@ -31,8 +31,9 @@ if TYPE_CHECKING:
 # No record written, checkpoint saved or phase entered for this long, and not
 # waiting on a rate limit: the run is shown as making no progress.
 STALL_AFTER_MS = 20 * 60 * 1000
-# Indexing speed is measured over this window, and an estimate is given only
-# once at least this many records finished in it: fewer is noise.
+# Indexing speed is how fast the backlog drains: the records indexing finished
+# with in this window, searchable or not (``INDEXING_SETTLED_STATUSES``). An
+# estimate is given only once at least this many finished in it: fewer is noise.
 RATE_WINDOW_MS = 10 * 60 * 1000
 MIN_RATE_SAMPLE = 20
 

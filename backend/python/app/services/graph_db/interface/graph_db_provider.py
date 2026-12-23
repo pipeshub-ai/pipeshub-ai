@@ -6012,11 +6012,14 @@ class IGraphDBProvider(ABC):
         *,
         transaction: str | None = None,
     ) -> int:
-        """How many of this connector's records finished indexing after ``since_ms``.
+        """How many of this connector's records indexing finished with after ``since_ms``.
 
-        The indexing speed behind the progress estimate. Counts COMPLETED
-        records by ``lastIndexTimestamp`` on the same index as
-        :meth:`has_records_indexed_since`. Raises on failure.
+        The indexing speed behind the progress estimate: how fast the backlog
+        drains, so it counts every status in ``INDEXING_SETTLED_STATUSES`` (an
+        unsupported or empty file leaves the backlog as an indexed one does),
+        by ``lastIndexTimestamp``. FAILED is left out: a failure may be taken
+        up again, and counting it would promise an earlier finish. Raises on
+        failure.
         """
         raise NotImplementedError
 

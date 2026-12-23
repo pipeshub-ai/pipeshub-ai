@@ -20,9 +20,12 @@ import json
 from contextvars import ContextVar, Token
 from dataclasses import dataclass, field
 from enum import Enum
-from typing import Any
+from typing import TYPE_CHECKING, Any
 
 from app.utils.time_conversion import get_epoch_timestamp_in_ms
+
+if TYPE_CHECKING:
+    from collections.abc import Iterable
 
 
 class SyncPhase(str, Enum):
@@ -95,6 +98,7 @@ class SyncProgress:
     closed: bool = False
     _seen_unchanged: set[int] = field(default_factory=set, repr=False)
     _seen_other: set[int] = field(default_factory=set, repr=False)
+    _seen_containers: set[int] = field(default_factory=set, repr=False)
 
     def __post_init__(self) -> None:
         if not self.last_activity_at:
@@ -162,10 +166,18 @@ class SyncProgress:
         self.removed += count
         self.touch()
 
-    def note_containers(self, count: int) -> None:
-        if self.closed or count <= 0:
+    def note_containers(self, keys: Iterable[str | None]) -> None:
+        """Count the record groups the processor wrote, each once per run however often it is pushed (a deadlock
+        retry pushes the whole batch again)."""
+        pushed = {hash(key) for key in keys if key}
+        if self.closed or not pushed:
             return
-        self.containers += count
+        fresh = pushed - self._seen_containers
+        if len(self._seen_containers) + len(fresh) <= _DEDUPE_LIMIT:
+            self._seen_containers |= fresh
+        else:
+            self.approximate = True
+        self.containers += len(fresh)
         if self.phase in (SyncPhase.STARTING, SyncPhase.PEOPLE):
             self.phase = SyncPhase.CONTAINERS
         self.touch()
@@ -198,6 +210,8 @@ class SyncProgress:
         if self.unit_kind != kind:
             self.unit_kind = kind
             self.units_done = 0
+            # The total announced for the other unit says nothing about this one.
+            self.units_total = None
         self.units_done += by
         if total is not None:
             self.units_total = total
@@ -222,6 +236,7 @@ class SyncProgress:
         self.closed = True
         self._seen_unchanged.clear()
         self._seen_other.clear()
+        self._seen_containers.clear()
 
     # ---- reading ---------------------------------------------------------
 
@@ -236,6 +251,13 @@ class SyncProgress:
             "containers": self.containers,
         }
 
+    def _unit(self) -> dict[str, Any] | None:
+        if not self.unit_kind:
+            return None
+        # A total the count has passed was wrong (a container read twice, a list that grew): no total, not "14 of 12".
+        total = self.units_total if self.units_total is not None and self.units_done <= self.units_total else None
+        return {"kind": self.unit_kind, "done": self.units_done, "total": total}
+
     def snapshot(self) -> dict[str, Any]:
         """The live view stored as ``syncProgress``; camelCase, JSON-safe."""
         now = get_epoch_timestamp_in_ms()
@@ -248,10 +270,7 @@ class SyncProgress:
             "lastActivityAt": self.last_activity_at,
             "counts": self.counts(),
             "filteredByReason": dict(self.filtered_by_reason),
-            "unit": (
-                {"kind": self.unit_kind, "done": self.units_done, "total": self.units_total}
-                if self.unit_kind else None
-            ),
+            "unit": self._unit(),
             "expectedTotal": self.expected_total,
             "throttledUntil": (
                 self.throttled_until if self.throttled_until and self.throttled_until > now else None
@@ -280,7 +299,7 @@ class SyncProgress:
             "approximate": self.approximate,
         }
         if self.unit_kind:
-            entry["unit"] = {"kind": self.unit_kind, "done": self.units_done, "total": self.units_total}
+            entry["unit"] = self._unit()
         if self.filtered_by_reason:
             entry["filteredByReason"] = dict(self.filtered_by_reason)
         if error:
@@ -361,7 +380,7 @@ class NoSyncProgress:
     def note_filtered(self, reason: str, count: int = 1) -> None:
         return None
 
-    def note_containers(self, count: int) -> None:
+    def note_containers(self, keys: Iterable[str | None]) -> None:
         return None
 
     def set_units(self, kind: str, done: int, total: int | None = None) -> None:

@@ -12814,9 +12814,18 @@ components:
                 waiting: { type: integer }
                 inProgress: { type: integer }
                 failed: { type: integer }
-                indexedRecently: { type: integer, description: Records indexed in the last 10 minutes }
-                perMinute: { type: number }
-                etaSeconds: { type: integer, nullable: true }
+                indexedRecently:
+                  type: integer
+                  description: >-
+                    Records indexing finished with in the last 10 minutes, whatever the result
+                    (searchable, empty, unsupported), except failures, which may be tried again
+                perMinute: { type: number, description: indexedRecently per minute }
+                etaSeconds:
+                  type: integer
+                  nullable: true
+                  description: >-
+                    An estimate, waiting and in-progress records over perMinute; null when fewer than 20
+                    records finished in the window
                 waitingInLine: { type: boolean, description: Work is queued but none of it is moving yet }
             stats:
               type: object

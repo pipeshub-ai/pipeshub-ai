@@ -119,6 +119,7 @@ from app.connectors.core.sync.run_context import (
 from app.connectors.core.sync.sync_progress import (
     ChangeKind,
     SyncPhase,
+    SyncProgress,
     current_sync_progress,
 )
 from app.connectors.services.reindex_force import (
@@ -240,6 +241,12 @@ _PENDING_FULL_SYNC_SEEN: contextvars.ContextVar[set[tuple[str, str, str]] | None
 # write that rolled back did not happen, and a retry counts it again from nothing.
 _PENDING_RUN_STATS: contextvars.ContextVar[SyncRunStats | None] = contextvars.ContextVar(
     "pending_run_stats", default=None
+)
+
+# The records the writes inside one _sync_transaction found, for the progress of the sync that wrote them. Counted only
+# once the outermost transaction commits, as the run stats are: a batch that rolled back found nothing anyone can open.
+_PENDING_PROGRESS_NOTES: contextvars.ContextVar[list[tuple[SyncProgress, str, ChangeKind]] | None] = contextvars.ContextVar(
+    "pending_progress_notes", default=None
 )
 
 # The records the writes inside one _sync_transaction created or changed, as (record, outcome), while a record change
@@ -1137,6 +1144,8 @@ class DataSourceEntitiesProcessor:
         pending_stats = SyncRunStats()
         nested = _PENDING_RUN_STATS.get() is not None
         stats_token = _PENDING_RUN_STATS.set(pending_stats)
+        pending_notes: list[tuple[SyncProgress, str, ChangeKind]] = []
+        notes_token = _PENDING_PROGRESS_NOTES.set(pending_notes)
         # Nested: collects when the enclosing transaction does. Outermost: when a listener wants the write.
         collects = _PENDING_RECORD_CHANGES.get() is not None if nested else record_changes.collecting()
         changes: list[tuple[Record, RecordOutcome]] | None = [] if collects else None
@@ -1153,9 +1162,16 @@ class DataSourceEntitiesProcessor:
         finally:
             _PENDING_FULL_SYNC_SEEN.reset(token)
             _PENDING_RUN_STATS.reset(stats_token)
+            _PENDING_PROGRESS_NOTES.reset(notes_token)
             if changes_token is not None:
                 _PENDING_RECORD_CHANGES.reset(changes_token)
         _stats_sink().add(pending_stats)
+        enclosing_notes = _PENDING_PROGRESS_NOTES.get()
+        if enclosing_notes is not None:
+            enclosing_notes.extend(pending_notes)
+        else:
+            for progress, record_id, kind in pending_notes:
+                progress.note_record(record_id, kind)
         for connector_id, collection, node_id in pending:
             run = self._full_sync_run(connector_id)
             if run is not None:
@@ -5061,7 +5077,12 @@ class DataSourceEntitiesProcessor:
             kind = ChangeKind.CHANGED
         else:
             kind = ChangeKind.UNCHANGED
-        progress.note_record(record.id, kind)
+        pending = _PENDING_PROGRESS_NOTES.get()
+        if pending is None:
+            progress.note_record(record.id, kind)
+        else:
+            progress.touch()
+            pending.append((progress, record.id, kind))
 
     def _preserve_indexing_state(self, record: Record, existing_record: Record) -> None:
         """Carry the stored indexing lifecycle onto a metadata-only write.
@@ -6625,10 +6646,6 @@ class DataSourceEntitiesProcessor:
         # relocation -- the graph moved on, storage didn't.
         pending_moves: list[PendingMove] = []
         rewritten: set[str] = set()
-        if record_groups:
-            progress = current_sync_progress(getattr(record_groups[0][0], "connector_id", None))
-            if progress is not None:
-                progress.note_containers(len(record_groups))
         try:
             if not record_groups:
                 self.logger.warning("on_new_record_groups received an empty list; skipping processing.")
@@ -7010,6 +7027,9 @@ class DataSourceEntitiesProcessor:
                         )
                         pending_moves.extend((self.org_id, old_prefix, new_prefix, owner) for owner in owners)
 
+            progress = current_sync_progress(getattr(record_groups[0][0], "connector_id", None))
+            if progress is not None:
+                progress.note_containers(rg.external_group_id or rg.id for rg, _ in record_groups)
             await self._access_changed(rewritten)
             await self._flush_pending_blob_moves(pending_moves)
 

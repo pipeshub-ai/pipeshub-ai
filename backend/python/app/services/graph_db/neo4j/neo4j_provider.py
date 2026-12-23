@@ -35,6 +35,7 @@ from app.config.configuration_service import ConfigurationService  # noqa: TC001
 from app.config.constants.arangodb import (
     FOLDER_MIME_TYPES,
     HIERARCHY_RELATION_TYPES,
+    INDEXING_SETTLED_STATUSES,
     PERSON_CRM_EDGES,
     RECORD_TYPE_COLLECTION_MAPPING,
     AccessLimit,
@@ -7281,15 +7282,15 @@ class Neo4jProvider(Neo4jExplorerMixin, NamedEntityGraphMixin, IGraphDBProvider)
     ) -> int:
         """See :meth:`IGraphDBProvider.count_records_indexed_since`."""
         query = """
-        MATCH (r:Record {connectorId: $connector_id, indexingStatus: $completed})
-        WHERE r.lastIndexTimestamp > $since_ms
+        MATCH (r:Record {connectorId: $connector_id})
+        WHERE r.indexingStatus IN $settled AND r.lastIndexTimestamp > $since_ms
         RETURN count(r) AS cnt
         """
         results = await self.client.execute_query(
             query,
             parameters={
                 "connector_id": connector_id,
-                "completed": ProgressStatus.COMPLETED.value,
+                "settled": INDEXING_SETTLED_STATUSES,
                 "since_ms": since_ms,
             },
             txn_id=transaction,

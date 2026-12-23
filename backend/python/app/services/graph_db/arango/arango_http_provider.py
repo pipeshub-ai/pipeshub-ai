@@ -32,6 +32,7 @@ from app.config.configuration_service import ConfigurationService  # noqa: TC001
 from app.config.constants.arangodb import (
     FOLDER_MIME_TYPES,
     HIERARCHY_RELATION_TYPES,
+    INDEXING_SETTLED_STATUSES,
     PERSON_CRM_EDGES,
     PERSON_CRM_EDGES_INBOUND,
     PERSON_CRM_EDGES_OUTBOUND,
@@ -31816,7 +31817,7 @@ class ArangoHTTPProvider(ArangoExplorerMixin, NamedEntityGraphMixin, IGraphDBPro
         query = f"""
         FOR record IN {CollectionNames.RECORDS.value} OPTIONS {{ indexHint: "{_INDEXED_SINCE_INDEX}" }}
             FILTER record.connectorId == @connector_id
-            AND record.indexingStatus == @completed
+            AND record.indexingStatus IN @settled
             AND record.lastIndexTimestamp > @since_ms
             COLLECT WITH COUNT INTO cnt
             RETURN cnt
@@ -31825,7 +31826,7 @@ class ArangoHTTPProvider(ArangoExplorerMixin, NamedEntityGraphMixin, IGraphDBPro
             query,
             {
                 "connector_id": connector_id,
-                "completed": ProgressStatus.COMPLETED.value,
+                "settled": INDEXING_SETTLED_STATUSES,
                 "since_ms": since_ms,
             },
             transaction,

@@ -80,11 +80,36 @@ def test_a_record_already_counted_new_is_not_moved() -> None:
 def test_phase_only_moves_forward() -> None:
     p = _progress()
     p.enter_phase(SyncPhase.PEOPLE)
-    p.note_containers(3)
+    p.note_containers(["a", "b", "c"])
     p.note_record("r", ChangeKind.NEW)
     assert p.phase is SyncPhase.CONTENT
-    p.note_containers(1)
+    p.note_containers(["d"])
     assert p.phase is SyncPhase.CONTENT
+
+
+def test_a_container_pushed_again_is_counted_once() -> None:
+    p = _progress()
+    p.note_containers(["space-1", "space-2"])
+    p.note_containers(["space-2", "space-3"])
+    assert p.counts()["containers"] == 3
+
+
+def test_a_total_the_count_has_passed_is_not_shown() -> None:
+    """ "14 of 12" is a wrong number; "14" alone is a true one."""
+    p = _progress()
+    p.set_units("bucket", 0, 12)
+    p.advance_units("bucket", 12)
+    assert p.snapshot()["unit"] == {"kind": "bucket", "done": 12, "total": 12}
+    p.advance_units("bucket", 2)
+    assert p.snapshot()["unit"] == {"kind": "bucket", "done": 14, "total": None}
+    assert p.run_entry(outcome="succeeded", finished_at=1)["unit"] == {"kind": "bucket", "done": 14, "total": None}
+
+
+def test_a_total_announced_for_one_unit_is_not_shown_for_another() -> None:
+    p = _progress()
+    p.set_units("mailbox", 0, 40)
+    p.advance_units("user")
+    assert p.snapshot()["unit"] == {"kind": "user", "done": 1, "total": None}
 
 
 def test_short_pauses_are_not_reported_as_throttling() -> None:
@@ -844,11 +869,12 @@ def test_odd_reports_from_a_connector_are_tamed_not_raised() -> None:
     p.set_units("mailbox", -4, -1)
     assert (p.units_done, p.units_total) == (0, 0)
     p.advance_units("site")
-    assert (p.unit_kind, p.units_done, p.units_total) == ("site", 1, 0)
+    assert (p.unit_kind, p.units_done, p.units_total) == ("site", 1, None), "the mailboxes' total is not the sites'"
     p.note_removed(0)
     p.note_removed(-3)
     p.note_filtered("date", 0)
-    p.note_containers(-1)
+    p.note_containers([])
+    p.note_containers([None, ""])
     p.note_record(None, ChangeKind.NEW)
     p.note_record("", ChangeKind.NEW)
     assert p.counts() == {"found": 0, "new": 0, "changed": 0, "unchanged": 0, "removed": 0, "filtered": 0, "containers": 0}

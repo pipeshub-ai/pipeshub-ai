@@ -23,6 +23,13 @@ from app.connectors.core.sync.run_context import (
     bind_run_stats,
     reset_run_stats,
 )
+from app.connectors.core.sync.sync_progress import (
+    ChangeKind,
+    SyncProgress,
+    reset_current_sync_progress,
+    set_current_sync_progress,
+)
+from app.models.entities import RecordGroup, RecordGroupType
 from app.schema.node_validator import SchemaValidationError
 from tests.unit.connectors.core.test_data_source_entities_processor import (
     _DEADLOCK_MESSAGE,
@@ -53,6 +60,21 @@ def _run() -> Iterator[SyncRunStats]:
         yield stats
     finally:
         reset_run_stats(token)
+
+
+@contextlib.contextmanager
+def _sync() -> Iterator[SyncProgress]:
+    """A running sync of the test records' connector, published as run_sync_task publishes it."""
+    progress = SyncProgress(connector_id="conn-1", run_id="run-1", full=True)
+    token = set_current_sync_progress(progress)
+    try:
+        yield progress
+    finally:
+        reset_current_sync_progress(token)
+
+
+def _found(progress: SyncProgress) -> dict[str, int]:
+    return {k: v for k, v in progress.counts().items() if v}
 
 
 def _records(stats: SyncRunStats) -> dict[str, int]:
@@ -266,6 +288,54 @@ class TestCountedOnlyOnCommit:
                 assert _records(stats) == {}, "not before the outer commit"
 
         assert _records(stats) == {}
+
+    async def test_a_rolled_back_write_is_not_in_the_progress_of_the_sync(self) -> None:
+        """The panel says "found": a batch that never reached the store found nothing anyone can open."""
+        proc = _make_processor()
+        _Store(proc, t1=RuntimeError("commit failed"))
+
+        with _sync() as progress, pytest.raises(RuntimeError):
+            await proc.on_new_records(_batch(3))
+
+        assert _found(progress) == {}
+
+    async def test_progress_counts_a_record_when_the_outermost_transaction_commits(self) -> None:
+        proc = _make_processor()
+        _Store(proc)
+        record = _make_record()
+
+        with _sync() as progress:
+            async with proc._sync_transaction():
+                async with proc._sync_transaction():
+                    proc._note_sync_progress(record, None, restored_from_trash=False, content_changed=False)
+                assert _found(progress) == {}, "not before the outer commit"
+            assert _found(progress) == {"found": 1, "new": 1}
+
+    async def test_progress_counts_a_batch_once_across_a_deadlock_retry_and_a_partial_commit(self) -> None:
+        """Slice 1 commits, slice 2 deadlocks, the retry writes both again: 150 records were found, each once."""
+        proc = _make_processor()
+        _Store(proc, t2=_deadlock())
+
+        with _sync() as progress, _no_retry_wait():
+            await proc.on_new_records(_batch(150))
+
+        assert _found(progress) == {"found": 150, "new": 150}
+
+    async def test_a_record_group_is_counted_once_it_is_stored_and_once_however_often_it_is_pushed(self) -> None:
+        proc = _make_processor()
+        store = _Store(proc, t1=RuntimeError("commit failed"))
+        group = RecordGroup(
+            org_id="org-1", name="Space", external_group_id="space-1", connector_name=dsep.Connectors.GOOGLE_MAIL,
+            connector_id="conn-1", group_type=RecordGroupType.DRIVE,
+        )
+
+        with _sync() as progress:
+            with pytest.raises(RuntimeError):
+                await proc.on_new_record_groups([(group, [])])
+            assert _found(progress) == {}, "the write rolled back"
+            await proc.on_new_record_groups([(group, [])])
+            await proc.on_new_record_groups([(group, [])])
+            assert store.opened >= 3 and _found(progress) == {"containers": 1}
 
     async def test_a_deadlock_retry_counts_once(self) -> None:
         proc = _make_processor()

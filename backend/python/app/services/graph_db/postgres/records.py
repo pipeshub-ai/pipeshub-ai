@@ -11,6 +11,7 @@ from typing import TYPE_CHECKING, Any
 
 from app.config.constants.arangodb import (
     FOLDER_MIME_TYPES,
+    INDEXING_SETTLED_STATUSES,
     RECORD_TYPE_COLLECTION_MAPPING,
     CollectionNames,
     ProgressStatus,
@@ -691,12 +692,12 @@ class RecordsMixin(PgBase):
         return {row["status"]: int(row["cnt"]) for row in rows or [] if row["status"]}
 
     async def count_records_indexed_since(self, connector_id: str, since_ms: int, *, transaction: str | None = None) -> int:
-        """How many of the connector's records finished indexing (COMPLETED) after ``since_ms``, by ``lastIndexTimestamp``."""
+        """How many of the connector's records indexing finished with after ``since_ms``, by ``lastIndexTimestamp``."""
         org = current_org_id()
         return int(await self._q(lambda tx: tx.fetchval("""/* pipeshub:graph.count_records_indexed_since */ SELECT count(*) FROM graph.nodes r
-            WHERE r.org_id = $1 AND r.coll = 'records' AND r.doc->>'connectorId' = $2 AND r.doc->>'indexingStatus' = $3
+            WHERE r.org_id = $1 AND r.coll = 'records' AND r.doc->>'connectorId' = $2 AND r.doc->>'indexingStatus' = ANY($3::text[])
               AND jsonb_typeof(r.doc->'lastIndexTimestamp') = 'number' AND (r.doc->>'lastIndexTimestamp')::numeric > $4""",
-                                                   org, connector_id, ProgressStatus.COMPLETED.value, since_ms), transaction) or 0)
+                                                   org, connector_id, INDEXING_SETTLED_STATUSES, since_ms), transaction) or 0)
 
     async def update_record_fields_for_ids(self, record_ids: list[str], fields: dict[str, Any]) -> int:
         """Set ``fields`` on each existing record that is neither internal nor a placeholder, whatever its status; the

@@ -33,7 +33,7 @@ export function ConnectorSyncStatus({ connectorId, source }: { connectorId: stri
   }, [view]);
   if (!view) return null;
   return (
-    <Box style={{ padding: isMobile ? 'var(--space-1) var(--space-2)' : '4px 16px 8px' }}>
+    <Box style={{ padding: isMobile ? 'var(--space-1) var(--space-2)' : 'var(--space-1) var(--space-4) var(--space-2)' }}>
       <ConnectorProgressLine view={view} source={source} />
     </Box>
   );
