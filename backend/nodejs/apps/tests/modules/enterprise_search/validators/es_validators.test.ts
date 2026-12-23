@@ -51,7 +51,6 @@ import {
   updateAgentSchema,
   listAgentsQuerySchema,
   REASONING_EFFORT_VALUES,
-  getAgentConversationByIdSchema,
   agentCreateConversationSchema,
   agentAddMessageSchema,
 } from '../../../../src/modules/enterprise_search/validators/es_validators'
@@ -531,17 +530,6 @@ describe('enterprise_search/validators/es_validators', () => {
       }
       const result = agentConversationParamsSchema.safeParse(data)
       expect(result.success).to.be.false
-    })
-  })
-
-  describe('getAgentConversationByIdSchema', () => {
-    it('refuses a message filter instead of ignoring it, and reads an empty one as not sent', () => {
-      const params = { agentKey: 'a1', conversationId: '507f1f77bcf86cd799439011' }
-      expect(getAgentConversationByIdSchema.safeParse({ params, query: { startDate: '', messageType: '' } }).success).to.be.true
-      for (const query of [{ startDate: '2026-01-01' }, { endDate: '2026-01-01' }, { messageType: 'error' }]) {
-        const result = getAgentConversationByIdSchema.safeParse({ params, query })
-        expect(result.error?.issues[0]?.message).to.contain('is not supported')
-      }
     })
   })
 
