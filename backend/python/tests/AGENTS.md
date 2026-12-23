@@ -23,7 +23,7 @@ flowchart LR
 
 | Path | What it holds |
 | --- | --- |
-| `conftest.py` | Environment, the guard plugin, mocks for absent packages, autouse resets, `mock_graph_provider`, `mock_vector_db_service`, `mock_config_service`, the `stress` skip |
+| `conftest.py` | Environment, the guard plugin, mocks for absent packages, autouse resets, `mock_graph_provider`, `mock_vector_db_service`, `mock_config_service`, the `stress` skip, and `container_filter_on`/`container_filter_off` (which search route a test means; a test that writes the membership arrays or builds the serving planner and searches must request one, `cohesion/test_search_scope_switch_declared.py`) |
 | `unit/conftest.py` | Unit-only autouse fixtures (no table-model download, paid-cache writes on, config epoch, the AI mode of a mock config) |
 | `support/mock_config_ai_mode.py` | A mock configuration service reads as cloud to the AI-mode resolver; resets the AI mode's process state after each test |
 | `support/ai_mode_world.py`, `support/fake_llama.py` | A configuration service with a settable AI mode, and a fake llama.cpp (per-slot prompt cache) behind `httpx.MockTransport` |

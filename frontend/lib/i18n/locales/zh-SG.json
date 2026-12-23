@@ -12110,7 +12110,8 @@
       "createCollectionFirst": "先用“+”创建一个集合，再向其中上传文件。",
       "createSchedule": "点击“新建计划任务”来创建。",
       "runSchedule": "点击“立即运行”来试一下这个计划任务。",
-      "createScheduleFirst": "先用“新建计划任务”创建一个计划任务。"
+      "createScheduleFirst": "先用“新建计划任务”创建一个计划任务。",
+      "connectorPanel": "填写所需内容，然后点击此按钮继续。"
     },
     "back": "返回",
     "goals": {

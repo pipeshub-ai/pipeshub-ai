@@ -763,6 +763,15 @@ def container_filter_on(monkeypatch: pytest.MonkeyPatch) -> None:
 
 
 @pytest.fixture
+def container_filter_off(monkeypatch: pytest.MonkeyPatch) -> None:
+    """Searches keep the record-scoped path, the shipped default, whatever the environment says: for a test whose world
+    writes the membership arrays (so a store would serve containers) but means the record-id route."""
+    import app.modules.retrieval.retrieval_service as retrieval_service
+
+    monkeypatch.setattr(retrieval_service, "SEARCH_CONTAINER_FILTER", False)
+
+
+@pytest.fixture
 def mock_graph_provider():
     """Mock IGraphDBProvider with common async methods."""
     from app.services.graph_db.interface.graph_db_provider import (

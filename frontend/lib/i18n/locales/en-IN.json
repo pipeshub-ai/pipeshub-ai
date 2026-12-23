@@ -12226,7 +12226,8 @@
       "createCollectionFirst": "Make a collection with + first, then upload files into it.",
       "createSchedule": "Click New schedule to set one up.",
       "runSchedule": "Click Run now to try this schedule.",
-      "createScheduleFirst": "Create a schedule first, with New schedule."
+      "createScheduleFirst": "Create a schedule first, with New schedule.",
+      "connectorPanel": "Fill in what it asks for, then press this to go on."
     },
     "back": "Back",
     "goals": {
