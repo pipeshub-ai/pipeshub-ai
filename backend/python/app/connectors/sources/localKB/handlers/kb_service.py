@@ -2068,7 +2068,7 @@ class KnowledgeBaseService:
             return None, {
                 "success": False,
                 "code": 404,
-                "reason": "Knowledge base context not found for record",
+                "reason": "Record not found",
             }
         if not user:
             return None, {

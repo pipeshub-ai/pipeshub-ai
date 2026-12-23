@@ -54823,10 +54823,7 @@ paths:
                 $ref: '#/components/schemas/ErrorResponse'
         '403':
           description: |
-            - OAuth token is missing the required kb:write scope
-            - The caller holds no role on the record's knowledge base:
-              `Insufficient KB permissions. Required: OWNER, WRITER, READER` (for a connector
-              record: `Insufficient permissions. Required: OWNER, WRITER, READER`)
+            OAuth token is missing the required kb:write scope
           content:
             application/json:
               schema:
@@ -54834,7 +54831,7 @@ paths:
         '404':
           description: |
             `Record not found: <recordId>`: no record has this id (a knowledge base id is not a
-            record id). Also `Knowledge base context not found for record <recordId>`.
+            record id), or the caller cannot see the record. Both give the same answer.
           content:
             application/json:
               schema:
