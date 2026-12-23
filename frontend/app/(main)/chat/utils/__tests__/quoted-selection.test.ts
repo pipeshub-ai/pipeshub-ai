@@ -68,9 +68,9 @@ describe('quoted-selection', () => {
     const stored = formatQuotedSelection('a long quoted passage about invoices', 'Who owns this?');
     expect(conversationTitleFromQuery(stored)).toBe('Who owns this?');
     expect(conversationTitleFromQuery('Plain question')).toBe('Plain question');
-    expect(conversationTitleFromQuery(formatQuotedSelection('only excerpt', ''))).toBe(
-      'only excerpt',
-    );
+    expect(conversationTitleFromQuery(formatQuotedSelection('only excerpt', ''))).toBe('Untitled');
+    expect(conversationTitleFromQuery('Quoted excerpt:\n"""\nnever closed')).toBe('Untitled');
+    expect(conversationTitleFromQuery('Quoted excerpt:\n"""\na\n"""\n\nb\n"""\n\nWhy?')).toBe('Why?');
   });
 
   it('copies as a readable quote plus question', () => {
