@@ -502,7 +502,7 @@ CONNECTOR_CODE_MARKERS: dict[str, tuple[str, ...]] = {
     **{
         name: ()
         for name in (
-            "airtable", "asana", "bitbucket", "clickhouse", "clickup", "cloudflare_r2", "databricks", "discord",
+            "airtable", "asana", "bitbucket", "box_personal", "clickhouse", "clickup", "cloudflare_r2", "databricks", "discord",
             "dropbox_individual", "evernote", "freshdesk", "hackernews", "lattice", "linkedin",
             "lumos", "monday", "pagerduty", "posthog", "redshift", "trello", "workday",
         )

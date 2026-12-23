@@ -7,6 +7,10 @@ import sinon from 'sinon';
 import { Container } from 'inversify';
 import mongoose from 'mongoose';
 import { createNotificationRouter } from '../../../../src/modules/notification/routes/notification.routes';
+import {
+  INotificationContextResolver,
+  NOTIFICATION_CONTEXT_RESOLVER,
+} from '../../../../src/modules/notification/controllers/notification.controller';
 import { AuthMiddleware } from '../../../../src/libs/middlewares/auth.middleware';
 import { Notifications } from '../../../../src/modules/notification/schema/notification.schema';
 import { encodeCursor } from '../../../../src/modules/notification/utils/notification-api.utils';
@@ -316,6 +320,32 @@ describe('notification/routes/notification.routes', () => {
     expect(res.status).to.equal(200);
     const body = await res.json();
     expect(body.notification).to.deep.equal(doc);
+  });
+
+  it('GET / and every PATCH of one notification answer through the bound context resolver', async () => {
+    const notifId = new mongoose.Types.ObjectId().toString();
+    const doc = { _id: notifId, type: 't', status: 'read', payload: { hidden: 'words' } };
+    const lean = sinon.stub().resolves(doc);
+    sinon.stub(Notifications, 'findOneAndUpdate').returns({ lean } as any);
+    sinon.stub(Notifications, 'find').returns({
+      sort: sinon.stub().returnsThis(),
+      limit: sinon.stub().returnsThis(),
+      lean: sinon.stub().resolves([doc]),
+    } as any);
+    container.bind<INotificationContextResolver>(NOTIFICATION_CONTEXT_RESOLVER).toConstantValue({
+      resolve: async () => new Map(),
+      shown: async (_req, rows) => rows.map((r) => ({ ...r, payload: {} })),
+    });
+    app = express();
+    app.use('/api/v1/notifications', createNotificationRouter(container));
+
+    const base = `http://127.0.0.1:${await listen()}/api/v1/notifications`;
+    const shown = { ...doc, payload: {} };
+    expect((await (await fetch(base)).json()).notifications).to.deep.equal([shown]);
+    for (const change of ['read', 'unread', 'archive', 'unarchive']) {
+      const res = await fetch(`${base}/${notifId}/${change}`, { method: 'PATCH' });
+      expect(await res.json(), change).to.deep.equal({ notification: shown });
+    }
   });
 
   it('PATCH /:id/unread marks notification unread', async () => {
