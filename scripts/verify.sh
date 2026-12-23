@@ -157,6 +157,14 @@ run shell "release tooling tests" \
   'exists deployment/docker-compose/tests/release_tooling_test.sh' \
   bash deployment/docker-compose/tests/release_tooling_test.sh
 
+run shell "document-store move script tests" \
+  'exists deployment/docker-compose/tests/docstore_move_scripts_test.sh' \
+  bash deployment/docker-compose/tests/docstore_move_scripts_test.sh
+
+run shell "document-store move script tests (bash 3.2, as on macOS)" \
+  '[[ -n "${BASH32:-}" && -x "${BASH32:-}" ]] || { echo "set BASH32 to a bash 3.2 binary to run"; false; }' \
+  env BASH_UNDER_TEST="${BASH32:-}" bash deployment/docker-compose/tests/docstore_move_scripts_test.sh
+
 run shell "native launcher tests" \
   'have node && node -e "const [a,b]=process.versions.node.split(\".\").map(Number); process.exit(a>24||(a===24&&b>=12)?0:1)" || { echo "needs Node 24.12 or later"; false; }' \
   bash -c "cd deployment/native/launcher && npm test --silent"
@@ -183,6 +191,11 @@ run python "edition guard" \
 run python "journey registry coverage" \
   'exists scripts/journey_matrix.py && have python3' \
   bash -c "python3 -I -m unittest discover -s scripts -p 'test_journey_matrix.py' && python3 -I scripts/journey_matrix.py --check && python3 -I scripts/owner_shape.py --check"
+
+# The security gate's own logic (scripts/security/gate.py): pinned downloads, hash checks, the part verdicts.
+run python "security gate" \
+  'exists scripts/security/gate.py && have python3' \
+  bash -c "python3 -I -m unittest discover -s scripts/security -p 'test_*.py'"
 
 run python "python unit tests" \
   "exists backend/python/tests/unit && have $PY && has_pytest $PY" \

@@ -14,6 +14,7 @@ import {
 } from '@radix-ui/themes';
 import { useTranslation } from 'react-i18next';
 import { MaterialIcon } from '@/app/components/ui/MaterialIcon';
+import { Fold } from '@/app/components/ui/fold';
 import { useInteractionFocus } from '../../hooks/use-interaction-focus';
 import { cardWords, groundingCardOf } from './grounding-card';
 import { isAskUserQuestionTool } from '../../utils/tool-display';
@@ -895,7 +896,7 @@ export function AskUserQuestionCard({
         : t('askUserQuestion.questionsHeadingPlural');
     return (
       <Card size="2">
-        <Flex direction="column" gap="3" p="4">
+        <Flex direction="column" gap="3" p="3">
           <Flex direction="column" gap="1">
             {normalized.userIntent ? (
               <Text size="2" color="gray">
@@ -903,7 +904,7 @@ export function AskUserQuestionCard({
               </Text>
             ) : null}
             <Flex align="center" justify="between" gap="3" wrap="wrap">
-              <Heading size="4" style={{ margin: 0 }}>
+              <Heading size="3" style={{ margin: 0 }}>
                 {heading}
               </Heading>
               <Flex
@@ -940,7 +941,7 @@ export function AskUserQuestionCard({
               {closedNote}
             </Text>
           ) : null}
-          {showAnswers ? (
+          <Fold open={showAnswers}>
             <Flex direction="column" gap="4">
               {questions.map((q, i) => {
                 const rows = answeredOptions(
@@ -980,7 +981,7 @@ export function AskUserQuestionCard({
                 );
               })}
             </Flex>
-          ) : null}
+          </Fold>
         </Flex>
       </Card>
     );
@@ -1006,7 +1007,7 @@ export function AskUserQuestionCard({
 
   const optionText = (opt: AskUserQuestionOption) => (
     <Flex direction="column" gap="1" style={{ flex: 1, minWidth: 0 }}>
-      <Text weight="medium">
+      <Text size="2" weight="medium">
         {opt.id === SOMETHING_ELSE_ID ? t('askUserQuestion.somethingElse') : words.label(opt.label)}
       </Text>
       {opt.description ? (
@@ -1036,16 +1037,17 @@ export function AskUserQuestionCard({
           {t('interaction.keysHintQuestion')}
         </span>
       ) : null}
-      <Flex direction="column" gap="4" p="4">
+      <Flex direction="column" gap="3" p="3">
         <Flex direction="column" gap="1">
           <Flex align="center" justify="between" gap="3" wrap="wrap">
             <Heading
-              size="4"
+              size="3"
               id={`${ids}-title`}
               ref={headingRef}
               tabIndex={-1}
               data-testid="interaction-heading"
-              style={{ margin: 0, outlineOffset: 2, outlineColor: 'var(--accent-8)', borderRadius: 4 }}
+              // Focus is moved here so a screen reader reads the card; the heading is no control, so it draws no ring.
+              style={{ margin: 0, outline: 'none' }}
             >
               {total === 1
                 ? t('askUserQuestion.quickQuestionSingular')
@@ -1076,13 +1078,14 @@ export function AskUserQuestionCard({
           </Flex>
         ) : null}
 
+        <Flex key={step} direction="column" gap="3" className="question-step-enter">
         <Flex direction="column" gap="1">
           {currentQ.header ? (
             <Badge size="1" variant="soft" color="gray" style={{ alignSelf: 'flex-start' }}>
               {words.header(currentQ.header)}
             </Badge>
           ) : null}
-          <Heading as="h3" size="3" id={questionHeadingId} style={{ margin: 0 }}>
+          <Heading as="h3" size="2" id={questionHeadingId} style={{ margin: 0 }}>
             {step + 1}. {words.question(currentQ.question)}
           </Heading>
           <Flex align="center" gap="2">
@@ -1098,7 +1101,7 @@ export function AskUserQuestionCard({
         </Flex>
 
         {currentQ.multiSelect ? (
-          <Flex direction="column" gap="3" role="group" aria-labelledby={questionHeadingId}>
+          <Flex direction="column" gap="1" role="group" aria-labelledby={questionHeadingId}>
             {augmentedOptions.map((opt, idx) => {
               const checked = selectedIds.includes(opt.id);
               const isSynthetic = opt.id === SOMETHING_ELSE_ID;
@@ -1106,6 +1109,8 @@ export function AskUserQuestionCard({
               return (
                 <Flex key={`${opt.id}-${idx}`} direction="column" gap="2">
                   <label
+                    className="ask-option"
+                    data-checked={checked ? '' : undefined}
                     style={{
                       cursor: isDisabled ? 'not-allowed' : 'pointer',
                       opacity: isDisabled ? 0.45 : 1,
@@ -1132,7 +1137,7 @@ export function AskUserQuestionCard({
                       maxLength={MAX_TYPED_ANSWER_CHARS}
                       rows={3}
                       disabled={locked}
-                      style={{ marginLeft: '28px' }}
+                      style={{ marginLeft: 'var(--space-6)' }}
                     />
                   ) : null}
                 </Flex>
@@ -1146,7 +1151,7 @@ export function AskUserQuestionCard({
             disabled={sending}
             aria-labelledby={questionHeadingId}
           >
-            <Flex direction="column" gap="3">
+            <Flex direction="column" gap="1">
               {augmentedOptions.map((opt, idx) => {
                 const isSynthetic = opt.id === SOMETHING_ELSE_ID;
                 const isDisabled = sending || locked || (isSomethingElseSelected && !isSynthetic);
@@ -1160,6 +1165,8 @@ export function AskUserQuestionCard({
                     style={{ opacity: isDisabled ? 0.45 : 1 }}
                   >
                     <label
+                      className="ask-option"
+                      data-checked={isSelected ? '' : undefined}
                       style={{
                         cursor: isDisabled ? 'not-allowed' : 'pointer',
                       }}
@@ -1183,7 +1190,7 @@ export function AskUserQuestionCard({
                         maxLength={MAX_TYPED_ANSWER_CHARS}
                         rows={3}
                         disabled={locked}
-                        style={{ marginLeft: '28px' }}
+                        style={{ marginLeft: 'var(--space-6)' }}
                       />
                     ) : null}
                   </Flex>
@@ -1192,6 +1199,7 @@ export function AskUserQuestionCard({
             </Flex>
           </RadioGroup.Root>
         )}
+        </Flex>
 
         <Flex align="center" justify="between" gap="3" wrap="wrap">
           <Button type="button" variant="soft" onClick={handleBack} disabled={step === 0 || sending} className="touch-size">

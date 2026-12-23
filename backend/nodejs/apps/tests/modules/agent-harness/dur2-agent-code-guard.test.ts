@@ -106,12 +106,12 @@ const world = () => {
 
 describe('DUR2: which features live workers advertise', () => {
   it('agent_code, resolved_config, run_surface, release_pin, deliverable_pin and output_locale are guarded: requiring one is an upgrade, never a correctness need', () => {
-    expect(GUARDED_WORKER_FEATURES).to.deep.equal(['agent_code', 'resolved_config', 'run_surface', 'release_pin', 'deliverable_pin', 'output_locale', 'keyword_search_budget', 'card_answers']);
+    expect(GUARDED_WORKER_FEATURES).to.deep.equal(['agent_code', 'resolved_config', 'run_surface', 'release_pin', 'deliverable_pin', 'output_locale', 'keyword_search_budget', 'card_answers', 'memory_unavailable']);
   });
 
   it('CPD10-44: with the policy store as the record resolved_config is a correctness need, no longer guarded', () => {
-    expect(guardedWorkerFeatures(false)).to.deep.equal(['agent_code', 'resolved_config', 'run_surface', 'release_pin', 'deliverable_pin', 'output_locale', 'keyword_search_budget', 'card_answers']);
-    expect(guardedWorkerFeatures(true)).to.deep.equal(['agent_code', 'run_surface', 'release_pin', 'deliverable_pin', 'output_locale', 'keyword_search_budget', 'card_answers']);
+    expect(guardedWorkerFeatures(false)).to.deep.equal(['agent_code', 'resolved_config', 'run_surface', 'release_pin', 'deliverable_pin', 'output_locale', 'keyword_search_budget', 'card_answers', 'memory_unavailable']);
+    expect(guardedWorkerFeatures(true)).to.deep.equal(['agent_code', 'run_surface', 'release_pin', 'deliverable_pin', 'output_locale', 'keyword_search_budget', 'card_answers', 'memory_unavailable']);
   });
 
   it('DUR2-W2: nobody seen: not live; the gap is logged once and the gauge reads 0', async () => {

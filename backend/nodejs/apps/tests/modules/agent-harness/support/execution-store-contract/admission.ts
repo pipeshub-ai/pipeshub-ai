@@ -17,6 +17,7 @@ import { principalRefFor } from '../../../../../src/modules/agent-harness/domain
 import { ContractBackendFactory, ContractHarness, START, conflictCode, contractClock, createContractHarness, freshContractBackend, revisionsOf } from './harness';
 import { PinStale } from '../../../../../src/modules/agent-harness/domain/admission';
 import type { PolicyContext } from '../../../../../src/modules/agent-harness/application/admission/context';
+import type { MemoryPins } from '../../../../../src/modules/agent-harness/domain/memory';
 import type { AdmissionStep } from '../../../../../src/modules/agent-harness/application/admission/pipeline';
 import type { Heads } from '../../../../../src/modules/control-plane';
 import { aPin } from '../a-pin';
@@ -352,6 +353,45 @@ export function describeAdmissionCases(
       h.setPolicySteps([pinnedAt(undefined)]);
       expect(await h.submit({}, runId).catch((error: unknown) => error)).to.be.instanceOf(PinStale);
       expect(await written(runId)).to.equal(null);
+    });
+  });
+
+  describe('the memory pin: decided by the memory module, kept by the store as handed', () => {
+    // Neither pin is one the memory policy would make (more than 20 recalled, scopes out of order, `user` in a
+    // shared pin), so a store that recomputes the pin changes it.
+    const PINS: MemoryPins = {
+      personal: {
+        recalled: Array.from({ length: 25 }, (_, i) => `m-personal-${i}`),
+        writeScopes: ['session', 'user'],
+      },
+      shared: { recalled: ['m-user-in-shared'], writeScopes: ['user', 'agent'] },
+    };
+    const handing = (pins: MemoryPins): AdmissionStep<PolicyContext> => ({
+      name: 'memory',
+      run: async (context) => {
+        context.memory = structuredClone(pins);
+      },
+    });
+    const pinOf = async (run: HarnessRun) =>
+      (await h.backend.executionStore.readClaimSubject(run.orgId, run.runId))?.memory ?? null;
+
+    beforeEach(() => h.setPolicySteps([handing(PINS)]));
+    afterEach(() => h.setPolicySteps([]));
+
+    it('a personal chat: the personal pin, byte for byte', async () => {
+      const { run } = await h.admit();
+      expect(await pinOf(run)).to.deep.equal(PINS.personal);
+    });
+
+    it('a chat whose host pinned its earlier turns is shared: the shared pin, byte for byte', async () => {
+      const { run } = await h.admit({ pinnedHistory: [{ role: 'user_query', content: 'an earlier question' }] });
+      expect(await pinOf(run)).to.deep.equal(PINS.shared);
+    });
+
+    it('no pin for the audience: nothing pinned', async () => {
+      h.setPolicySteps([handing({ personal: null, shared: PINS.shared })]);
+      const { run } = await h.admit();
+      expect(await pinOf(run)).to.equal(null);
     });
   });
 

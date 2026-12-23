@@ -137,9 +137,10 @@ def pytest_configure(config: pytest.Config) -> None:
     if _network_guard is not None:
         _network_guard.register(config)
     if config.pluginmanager.hasplugin("timeout"):
-        from tests.support.timeout_backstop import TimeoutBackstop
+        from tests.support.timeout_backstop import FixtureDeadline, TimeoutBackstop
 
         config.pluginmanager.register(TimeoutBackstop(), "pxh-timeout-backstop")
+        config.pluginmanager.register(FixtureDeadline(), "pxh-fixture-deadline")
     _own_sandbox_objects()
 
 
@@ -496,6 +497,18 @@ def _vrid_lease_binding_is_per_test() -> Iterator[None]:
     module = sys.modules.get("app.modules.transformers.vectorstore")
     if module is not None:
         module.VectorStore.vrid_leases = before
+
+
+@pytest.fixture(autouse=True)
+def _membership_sync_publisher_binding_is_per_test() -> Iterator[None]:
+    """The publisher of a deferred membership sync is a class attribute too, set by the same start-up: left bound, a later test
+    whose resync times out would publish on an earlier test's producer."""
+    module = sys.modules.get("app.modules.transformers.vectorstore")
+    before = None if module is None else module.VectorStore.membership_sync_publisher
+    yield
+    module = sys.modules.get("app.modules.transformers.vectorstore")
+    if module is not None:
+        module.VectorStore.membership_sync_publisher = before
 
 
 @pytest.fixture(autouse=True)

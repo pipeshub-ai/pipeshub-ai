@@ -15,6 +15,7 @@ import {
   AGENT_HARNESS_SESSION_RUN_SERVICE,
 } from '../../../../src/modules/agent-harness/composition'
 import { Logger } from '../../../../src/libs/services/logger.service'
+import { useRunClaims } from '../../../../src/modules/enterprise_search/utils/run-claim'
 import { userAdminCheck } from '../../../../src/modules/user_management/middlewares/userAdminCheck'
 
 describe('Enterprise Search Routes', () => {
@@ -817,6 +818,27 @@ describe('Enterprise Search Routes', () => {
       }
     })
 
+    it('every public turn route refuses a runId that was already sent, before anything is stored', async () => {
+      const turns = { conversation: ['/create', '/stream', '/:conversationId/messages', '/:conversationId/messages/stream', '/:conversationId/message/:messageId/regenerate'],
+        agent: ['', '/stream', '/:conversationId/messages', '/:conversationId/messages/stream', '/:conversationId/message/:messageId/regenerate'].map((p) => `/:agentKey/conversations${p}`) }
+      useRunClaims({ setIfAbsent: () => Promise.resolve(false) } as never)
+      try {
+        for (const [router, paths] of [
+          [createConversationalRouter(container), turns.conversation],
+          [createAgentConversationalRouter(container), turns.agent],
+        ] as const) {
+          for (const path of paths) {
+            const layer: any = router.stack.find((l: any) => l.route?.path === path && l.route.methods.post)
+            const next = sinon.stub()
+            await layer.route.stack.at(-1).handle({ user: { orgId: 'o', userId: 'u' }, params: {}, body: { query: 'q', runId: 'r' } }, {}, next)
+            expect(next.firstCall?.args[0]?.statusCode, path).to.equal(409)
+          }
+        }
+      } finally {
+        useRunClaims(undefined)
+      }
+    })
+
     it('agent router validates the non-streaming chat routes like their streaming twins', () => {
       const router = createAgentConversationalRouter(container)
       const routes = router.stack
@@ -827,12 +849,13 @@ describe('Enterprise Search Routes', () => {
       // an existing conversation also passes the role guard (SS0). The streaming twin also has the durable
       // surface-run layer and the legacy turn metrics before its handler (C-5, DUR3), and the /command expansion (SLASH1).
       // The conversation guards add caller() to a create, and authorize() and runLease() to a follow-up.
-      // A message in an existing conversation also passes the answer-choice step, which turns a pick from a saved block into a re-answer.
+      // Every agent turn checks a chat model is set up right after validation (424 SETUP_REQUIRED); a message in an
+      // existing conversation also passes the answer-choice step, which turns a pick from a saved block into a re-answer.
       for (const [path, guard, historyGuard, conversationGuards, pickStep] of [['/:agentKey/conversations', 0, 1, 1, 0], ['/:agentKey/conversations/:conversationId/messages', 1, 0, 2, 1]] as const) {
         const nonStreaming = routes.find((r: any) => r.path === path && r.methods.post)
         const streaming = routes.find((r: any) => r.path === `${path}/stream` && r.methods.post)
-        expect(nonStreaming?.stack.length, path).to.equal(4 + guard + historyGuard + conversationGuards + pickStep)
-        expect(streaming?.stack.length, path).to.equal(7 + guard + historyGuard + conversationGuards + pickStep)
+        expect(nonStreaming?.stack.length, path).to.equal(5 + guard + historyGuard + conversationGuards + pickStep)
+        expect(streaming?.stack.length, path).to.equal(8 + guard + historyGuard + conversationGuards + pickStep)
       }
     })
 
@@ -896,6 +919,7 @@ describe('Enterprise Search Routes', () => {
       router.stack.find((l: any) => l.route?.path === path && l.route.methods.post)?.route.stack
     const isPick = (l: any) => String(l.handle).includes('ANSWER_CHOICE_FIELD')
     const isValidate = (l: any) => String(l.handle).includes('findArrayLengthViolation')
+    const isModelCheck = (l: any) => String(l.handle).includes('needsNoOrgModel')
 
     for (const [kind, path] of [
       ['chat', '/:conversationId/messages'],
@@ -903,7 +927,8 @@ describe('Enterprise Search Routes', () => {
       ['agent', '/:agentKey/conversations/:conversationId/messages'],
       ['agent', '/:agentKey/conversations/:conversationId/messages/stream'],
     ] as const) {
-      it(`${kind} ${path}: runs right after validation, before the role guard and the turn handlers`, () => {
+      // An agent turn checks its chat model first, so a turn refused for setup leaves its pick untouched.
+      it(`${kind} ${path}: runs right after validation (and an agent turn's model check), before the role guard and the turn handlers`, () => {
         const router = kind === 'chat' ? createConversationalRouter(container) : createAgentConversationalRouter(container)
         const stack = stackOf(router, path)
         expect(stack, path).to.be.an('array')
@@ -913,7 +938,9 @@ describe('Enterprise Search Routes', () => {
         expect(picks, 'one pick step').to.have.length(1)
         expect(validates, 'one validation step').to.have.length(1)
         expect(roleGuard, 'a role guard').to.be.greaterThan(-1)
-        expect(picks[0], 'right after validation').to.equal(validates[0]! + 1)
+        const modelChecks = stack.flatMap((l, i) => (isModelCheck(l) && i < roleGuard ? [i] : []))
+        expect(modelChecks, 'model checks').to.deep.equal(kind === 'agent' ? [validates[0]! + 1] : [])
+        expect(picks[0], 'right after validation').to.equal(validates[0]! + 1 + modelChecks.length)
         expect(picks[0], 'before the role guard').to.be.lessThan(roleGuard)
       })
     }

@@ -12,6 +12,7 @@ import {
   currentDisplayId,
   injectRequestHeaders,
   injectEnvelope,
+  injectEnvelopeText,
   HEADER_MCP_RELAY,
   withoutUserId,
   currentChannel,
@@ -307,6 +308,36 @@ describe('request-context', () => {
   // ---------------------------------------------------------------------------
   // injectEnvelope — returns a copy, never mutates, never clobbers
   // ---------------------------------------------------------------------------
+  describe('injectEnvelopeText', () => {
+    it('adds the request id inside unsigned JSON text and keeps it text', () => {
+      const text = JSON.stringify({ eventType: 'e', payload: { a: 1 } });
+      runWithRequestContext({ rootId: 'web-row' }, () => {
+        const out = injectEnvelopeText(text);
+        expect(out).to.be.a('string');
+        expect(JSON.parse(out as string)).to.include({ requestId: 'web-row', eventType: 'e' });
+      });
+    });
+
+    it('a consumer reads the id back from the text, and the value it hands on stays text', () => {
+      const text = runWithRequestContext({ rootId: 'web-row' }, () =>
+        injectEnvelopeText(JSON.stringify({ eventType: 'e', payload: {} })),
+      ) as string;
+      expect(contextFromEnvelope(text).rootId).to.equal('web-row');
+      expect(contextFromEnvelope('not json').rootId).to.match(/^anon-/);
+      expect(text).to.be.a('string');
+    });
+
+    it('leaves text that is not a JSON object, a non-string, or text outside a context as it is', () => {
+      runWithRequestContext({ rootId: 'web-row' }, () => {
+        expect(injectEnvelopeText('not json')).to.equal('not json');
+        expect(injectEnvelopeText('[1,2]')).to.equal('[1,2]');
+        expect(injectEnvelopeText(7)).to.equal(7);
+      });
+      const text = JSON.stringify({ payload: {} });
+      expect(injectEnvelopeText(text)).to.equal(text);
+    });
+  });
+
   describe('injectEnvelope', () => {
     it('returns the message unchanged when there is no context', () => {
       const msg = { recordId: 'r1' };

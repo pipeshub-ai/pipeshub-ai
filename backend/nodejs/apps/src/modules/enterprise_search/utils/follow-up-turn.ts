@@ -135,12 +135,15 @@ export async function appendPlainFollowUp(
     body.chatMode,
     input.attachments,
     input.command,
+    // The run's id too, so its asker can still stop it after a reload.
     {
       authorUserId,
+      ...sentRunId(body),
       ...(body.openCardReply !== undefined && {
         openCardReply: body.openCardReply,
       }),
     },
+    body.reasoningEffort,
     // Checked against the conversation's saved cards before any extension appends (`appendFollowUpQuery`).
     body.answers,
   );

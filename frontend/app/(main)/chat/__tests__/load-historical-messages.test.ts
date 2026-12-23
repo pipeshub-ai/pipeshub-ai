@@ -13,6 +13,7 @@ vi.mock('@/lib/api', () => ({
 
 const { loadHistoricalMessages } = await import('../runtime');
 const { chatExtension } = await import('@/config');
+const currentUser = await import('../utils/current-user-id');
 
 function message(overrides: Partial<ConversationMessage>): ConversationMessage {
   return {
@@ -1253,6 +1254,14 @@ describe('loadHistoricalMessages, feedback', () => {
     expect(feedbackOf([fb(true), fb(false)])).toEqual({ value: 'dislike' });
     expect(feedbackOf([fb(false), fb(true)])).toEqual({ value: 'like' });
     expect(feedbackOf([fb(true), fb(false), fb(true)])).toEqual({ value: 'like' });
+  });
+
+  it("shows this person's own rating, never another reader's of a shared chat", () => {
+    const viewer = vi.spyOn(currentUser, 'getCurrentUserId').mockReturnValue('u-me');
+    const by = (feedbackProvider: string, isHelpful: boolean) => ({ ...fb(isHelpful), feedbackProvider });
+    expect(feedbackOf([by('u-other', true)])).toBeUndefined();
+    expect(feedbackOf([by('u-me', false), by('u-other', true)])).toEqual({ value: 'dislike' });
+    viewer.mockRestore();
   });
 
   it('shows no rating for an unrated reply', () => {

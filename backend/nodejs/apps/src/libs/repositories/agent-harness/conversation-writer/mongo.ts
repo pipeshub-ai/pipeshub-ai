@@ -102,6 +102,7 @@ export class HarnessConversationWriter implements ConversationWriter<Tx> {
         turn.openCardReply !== undefined
           ? { openCardReply: turn.openCardReply }
           : undefined,
+        undefined,
         turn.answers,
       ),
       _id: messageId,

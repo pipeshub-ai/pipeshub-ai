@@ -23,6 +23,7 @@ import {
   HarnessModelAccessRefusedError,
   HarnessUnavailableError,
   HarnessOperatorControlRefusedError,
+  MemoryCheckUnavailableError,
 } from '../../domain/errors';
 import {
   assistantAgentLoopMode,
@@ -70,6 +71,7 @@ import type { EngineProfileCeilings } from '../../ports/engine-profiles';
 import type { SessionRoleLookup } from '../../ports/session-roles';
 import { elapsedMs, harnessLogMeta, HarnessLogger } from '../harness-log';
 import { codeOf, type AdmissionCodingEngine } from '../coding-engine-service';
+import { memoryPins, unavailableMemoryPins } from '../../domain/memory';
 import type { MemoryService } from '../memory-service';
 import type { SessionRepositoryService } from '../session-repository-service';
 import type { ModelAccessService } from '../model-access-service';
@@ -374,6 +376,9 @@ export class AgentAuthorizer implements PolicyStep {
           ? { agentVersion: request.agentVersion }
           : {}),
         ...(mcpFirstUse ? { mcpFirstUse } : {}),
+        ...(request.input.agentCapabilities?.actions === false
+          ? { actionsOff: true }
+          : {}),
       });
     } catch {
       throw new HarnessUnavailableError('Agent access could not be verified');
@@ -1415,7 +1420,9 @@ export class OwnerOnlyStep implements PolicyStep {
 /**
  * Governed memory (P7.3), decided with the sender's own credential and never
  * remembered; a steering message starts no run and gets none. Any failure
- * recalls nothing and grants no write. A turn whose host pinned its earlier
+ * (the policy or the person's switch cannot be read) makes memory unavailable
+ * for the run: nothing recalled, nothing written, and the run and the person
+ * are told so (`unavailable` pin, `memory_unavailable` notice). A turn whose host pinned its earlier
  * turns (a group chat) gets none either: today's loop gives it no memory, and
  * a memory could carry what the pinned turns leave out.
  */
@@ -1437,30 +1444,42 @@ export class MemoryStep implements PolicyStep {
       return;
     }
     try {
-      context.memory = await this.memory.admission({
-        orgId: request.orgId,
-        actorId: request.actorId,
-        ...(request.agentKey !== undefined
-          ? { agentKey: request.agentKey }
-          : {}),
-        ...(request.sessionId !== undefined
-          ? { sessionId: request.sessionId }
-          : {}),
-        ...(request.authorization !== undefined
-          ? { authorization: request.authorization }
-          : {}),
-        query: request.regenerate?.query ?? request.input.query,
-        ...(request.trigger !== undefined ? { unattended: true } : {}),
-      });
+      context.memory = memoryPins(
+        await this.memory.admission({
+          orgId: request.orgId,
+          actorId: request.actorId,
+          ...(request.agentKey !== undefined
+            ? { agentKey: request.agentKey }
+            : {}),
+          ...(request.sessionId !== undefined
+            ? { sessionId: request.sessionId }
+            : {}),
+          ...(request.authorization !== undefined
+            ? { authorization: request.authorization }
+            : {}),
+          query: request.regenerate?.query ?? request.input.query,
+          ...(request.trigger !== undefined ? { unattended: true } : {}),
+        }),
+      );
     } catch (error) {
+      // Never read as "off" (an outage is not an absence): the run is told memory could not be checked.
+      context.memory = unavailableMemoryPins();
+      context.notices = [
+        ...(context.notices ?? []).filter(
+          (notice) => notice !== 'memory_unavailable',
+        ),
+        'memory_unavailable',
+      ];
+      const cause =
+        error instanceof MemoryCheckUnavailableError ? error.cause : error;
       this.logger.warn(
         'memory.recall_failed',
         harnessLogMeta('memory.recall_failed', {
           orgId: request.orgId,
           sessionId: request.sessionId,
           actorId: request.actorId,
-          errorType: error instanceof Error ? error.name : typeof error,
-          choice: 'memory_off',
+          errorType: cause instanceof Error ? cause.name : typeof cause,
+          choice: 'memory_unavailable',
         }),
       );
     }

@@ -1,3 +1,4 @@
+import { MEMORY_UNAVAILABLE_FEATURE } from './memory';
 import type { ResolvedRunConfig } from '../../control-plane';
 import { runPolicyFields } from './run-policy-fields';
 import { PinnedModelAccess } from './model-access';
@@ -665,6 +666,10 @@ export const childFeatures = (
     // An older worker's strict spec model refuses the field (ADR-RUN-01 D1).
     ...(extension?.deliverable !== undefined
       ? ([DELIVERABLE_PIN_FEATURE] as const)
+      : []),
+    // An older worker's strict spec model refuses a memory pin marked unavailable, which a child inherits.
+    ...(extension?.memory?.unavailable === true
+      ? [MEMORY_UNAVAILABLE_FEATURE]
       : []),
     // SIGNGAP: a worker without the sign-in add-on refuses it in the engine (`signin_unavailable`).
     ...(pinned.spec.model.policy.some(

@@ -87,6 +87,7 @@ export class PgHarnessConversationWriter implements ConversationWriter<Tx> {
         turn.openCardReply !== undefined
           ? { openCardReply: turn.openCardReply }
           : undefined,
+        undefined,
         turn.answers,
       ),
       ...(turn.senderId !== undefined ? { senderId: turn.senderId } : {}),

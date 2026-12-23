@@ -17,6 +17,7 @@ import uuid
 from dataclasses import dataclass, field
 from typing import TYPE_CHECKING, Any
 
+from app.config.configuration_service import ConfigStoreUnavailable
 from app.exceptions.fastapi_responses import Status
 from app.modules.retrieval.context.builder import KnowledgeContextBuilder
 from app.modules.retrieval.context.ordering import relevance_ordered_context
@@ -47,6 +48,7 @@ from app.modules.retrieval.retrieved_review import (
 )
 from app.modules.retrieval.selection_scope import connection_sources_of
 from app.utils.chat_helpers import CitationRefMapper, ImageBudget, is_base64_image
+from app.utils.encryption.encryption_service import SecretUnavailable
 from app.utils.error_class import failure_reason, log_failure
 
 if TYPE_CHECKING:
@@ -83,6 +85,7 @@ _SEARCH_FAILED_STATUSES = frozenset({
     Status.SEARCH_INDEX_UNAVAILABLE.value,
     Status.EMBEDDING_OUT_OF_CREDIT.value,
     Status.EMBEDDING_RATE_LIMITED.value,
+    Status.EMBEDDING_REFUSED.value,
     Status.PERMISSION_CHECK_UNAVAILABLE.value,
     Status.VECTOR_DB_NOT_READY.value,
     # A record filter that ran out of time: what it found so far is not the answer.
@@ -219,6 +222,10 @@ async def prefetch_retrieval(
         )
         # The search's results are known now: their review answers by this moment plus its budget.
         known_at = review_clock()
+    except (ConfigStoreUnavailable, SecretUnavailable):
+        # The settings the search needs cannot be reached or read: the turn fails now (503), instead of answering
+        # without the knowledge it was asked to search, or retrying a search that cannot run.
+        raise
     except Exception as exc:  # noqa: BLE001 - surfaced as a graceful empty prefetch
         # The turn carries on without it. No error text: a search error can quote the query.
         log_failure(logger, "prefetch.failed", exc, include_error_text=False)

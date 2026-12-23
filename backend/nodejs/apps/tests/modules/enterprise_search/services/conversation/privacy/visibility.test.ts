@@ -28,7 +28,7 @@ import { VerdictStore } from '../../../../../../src/modules/enterprise_search/se
 import { labelContentHash } from '../../../../../../src/modules/enterprise_search/services/conversation/privacy/label'
 import { formatPreviousConversations } from '../../../../../../src/modules/enterprise_search/utils/utils'
 import type { EpochSource } from '../../../../../../src/modules/enterprise_search/services/conversation/privacy/epochs'
-import type { Readable } from '../../../../../../src/modules/enterprise_search/utils/viewer-redaction'
+import { newReadable, type Readable } from '../../../../../../src/modules/enterprise_search/utils/viewer-redaction'
 import { settlesAt } from '../../../../../helpers/settles-at'
 import { NO_RECORD_OPTIONS } from '../../../../../../src/libs/utils/card-options-access'
 
@@ -2287,6 +2287,26 @@ describe('the reader check: who may see an answer', () => {
       expect(shown.content).to.not.include('R')
       expect(shown).to.not.have.property('errorCode')
     })
+
+    it('an answer removed with a deleted source says so before any lack of access, and gives nothing else', async () => {
+      const removed = answer('', {
+        sourceRemoved: true,
+        citations: [{ citationId: 'c1' }],
+        parts: [{ type: 'tool_call', resultSummary: 'R-step' }],
+      }, { direct: { records: [R] } })
+      const told = { content: "You can't see this answer. A source it used was deleted.", sourceRemoved: true, answerHidden: { redacted: true, reason: 'deleted' } }
+      // The removal takes the label's sources away, so the label alone reads as no access.
+      const row = { ...removed, provenance: null }
+      const perRecordView = async <M extends object>(rows: M[]): Promise<M[]> => rows
+      const bob = await readerView(reader(BOB), session, [row], { deps: world([row]).deps, member: true, perRecordView })
+      expect(bob.rows[0]).to.deep.equal({ ...hiddenView(row), ...told })
+      expect(hiddenRowFor(row, { verdict: 'unchecked' }, { userId: BOB })).to.deep.equal({ ...hiddenView(row), ...told })
+      // Only the mark itself counts, never an older object value.
+      const old = { ...row, sourceRemoved: { scope: 'whole' } }
+      const shown = hiddenRowFor(old, { verdict: 'hidden', reason: 'label_missing' }, { userId: BOB })
+      expect(shown.answerHidden).to.deep.equal({ redacted: true, reason: 'no_access' })
+      expect(shown).to.not.have.property('sourceRemoved')
+    })
   })
 
   describe("someone else's failed run in a chat", () => {
@@ -2563,6 +2583,20 @@ describe('the reader check: who may see an answer', () => {
       expect(JSON.stringify(carol.rows[1])).to.not.include('thinking about R')
       const dana = await readerView(reader(DANA), session, [q, a], { deps: w.deps, member: true, perRecordView })
       expect(JSON.stringify(dana.rows[1])).to.include('R-step')
+    })
+
+    it('marks a source the asker narrowed the question to as deleted once it is, for them only', async () => {
+      const kept = { id: 'kb-kept', name: 'Handbook' }
+      const q = { ...question('How many days?'), appliedFilters: { apps: [{ id: 'kb-gone', name: 'Old handbook' }, kept] } }
+      const known = { ...newReadable(), deleted: new Set(['kb-gone']) }
+      const perRecordView = async <M extends object>(rows: M[]): Promise<M[]> => rows
+      const appsFor = async (who: string) => {
+        const { rows } = await readerView(reader(who), session, [q], { deps: world([q]).deps, member: true, perRecordView, known })
+        return (rows[0] as unknown as typeof q).appliedFilters.apps
+      }
+
+      expect(await appsFor(DANA)).to.deep.equal([{ id: 'kb-gone', name: 'Old handbook', deleted: true }, kept])
+      expect(await appsFor(CAROL)).to.deep.equal(q.appliedFilters.apps)
     })
 
     it("tells a reader of another person's answer that its steps were left out, and never its asker", async () => {

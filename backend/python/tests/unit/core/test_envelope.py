@@ -370,6 +370,185 @@ async def test_a_dropped_stale_control_message_names_its_event_type_and_record(m
     assert "reason=stale" in dropped.value.describe() and "age_seconds=9" in dropped.value.describe()
 
 
+# --- a newRecord that only waited in the broker ----------------------------------------------
+
+NOW = 1_800_000_000.0
+WAITED = 920  # seconds behind a backlog: past the 900 s signature age
+
+
+def _waited(event_type: str = "newRecord", *, signed_ago: int = WAITED, record_id: str = "rec-late") -> dict:
+    """A message signed ``signed_ago`` seconds before ``NOW``."""
+    return _msg({"orgId": "org_b", "recordId": record_id}, issued_at=int(NOW) - signed_ago, event_type=event_type)
+
+
+async def _open_at(msg: dict, accepted_at: float | None, **kw) -> envelope.Opened:
+    return await _open(msg, now=lambda: NOW, accepted_at=accepted_at, **kw)
+
+
+def _late_count(event_type: str = "newRecord") -> float:
+    return envelope_metrics.LATE_ACCEPTED._metric.labels(TOPIC, event_type)._value.get()
+
+
+def test_only_the_events_that_index_a_record_may_run_late() -> None:
+    from app.config.constants.arangodb import EventTypes
+
+    assert envelope.WAIT_TOLERANT_EVENT_TYPES == {
+        EventTypes.NEW_RECORD.value, EventTypes.UPDATE_RECORD.value, EventTypes.REINDEX_RECORD.value,
+    }
+
+
+@pytest.mark.parametrize("event_type", ["updateRecord", "reindexRecord"])
+async def test_an_update_or_reindex_event_that_waited_in_the_broker_is_processed_and_a_copy_added_later_is_not(
+    monkeypatch, event_type: str,
+) -> None:
+    monkeypatch.setenv("ORG_CONTEXT_MODE", "enforce")
+    stale = envelope_metrics.STALE_BY_TYPE._metric.labels(TOPIC, event_type)
+    before = (_late_count(event_type), stale._value.get())
+    opened = await _open_at(_waited(event_type), accepted_at=NOW - WAITED + 2)
+    assert opened.late_seconds == WAITED and opened.message["eventType"] == event_type
+    assert (_late_count(event_type), stale._value.get()) == (before[0] + 1, before[1])
+    for accepted_at in (NOW, NOW - WAITED + 901, None):  # a replay now, one second past the age at entry, no broker time
+        with pytest.raises(EnvelopeRejected, match="stale") as dropped:
+            await _open_at(_waited(event_type), accepted_at=accepted_at)
+        assert dropped.value.event_type == event_type
+    assert (_late_count(event_type), stale._value.get()) == (before[0] + 1, before[1] + 3)
+
+
+async def test_a_new_record_event_that_waited_in_the_broker_is_processed_and_counted_as_late(monkeypatch, caplog) -> None:
+    """Signed, taken by the broker two seconds later, and read 920 s after that: only the backlog made it old."""
+    monkeypatch.setenv("ORG_CONTEXT_MODE", "enforce")
+    monkeypatch.setattr(logging_fields, "_log_once_last", {})
+    stale = envelope_metrics.STALE._metric.labels(TOPIC)
+    by_type = envelope_metrics.STALE_BY_TYPE._metric.labels(TOPIC, "newRecord")
+    rejected = envelope_metrics.REJECTED._metric.labels(TOPIC, "stale", "newRecord")
+    before = (_late_count(), stale._value.get(), by_type._value.get(), rejected._value.get())
+    with caplog.at_level("INFO", logger=envelope.__name__):
+        opened = await _open_at(_waited(), accepted_at=NOW - WAITED + 2)
+    assert opened.ctx.org_id == "org_b" and opened.message["payload"]["recordId"] == "rec-late"
+    assert opened.late_seconds == WAITED
+    assert (_late_count(), stale._value.get(), by_type._value.get(), rejected._value.get()) == (before[0] + 1, *before[1:])
+    [line] = [r for r in caplog.records if r.name == envelope.__name__]
+    assert line.levelname == "INFO" and "event_type=newRecord" in line.getMessage() and "age_seconds=920" in line.getMessage()
+    assert "rec-late" not in line.getMessage()
+    # The line is a notice, not one per message: a second one inside 30 s is counted and not logged again.
+    with caplog.at_level("INFO", logger=envelope.__name__):
+        await _open_at(_waited(), accepted_at=NOW - WAITED + 2)
+    assert _late_count() == before[0] + 2 and len([r for r in caplog.records if r.name == envelope.__name__]) == 1
+
+
+async def test_a_message_inside_the_signature_age_is_not_late(monkeypatch) -> None:
+    monkeypatch.setenv("ORG_CONTEXT_MODE", "enforce")
+    before = _late_count()
+    opened = await _open_at(_waited(signed_ago=600), accepted_at=NOW - 598)
+    assert opened.late_seconds is None and _late_count() == before
+
+
+async def test_an_old_envelope_written_to_the_broker_again_is_still_stale(monkeypatch) -> None:
+    """The replay the age check exists for: the copy gets the broker's time of the second write."""
+    monkeypatch.setenv("ORG_CONTEXT_MODE", "enforce")
+    before = _late_count()
+    rejected = envelope_metrics.REJECTED._metric.labels(TOPIC, "stale", "newRecord")
+    rejected_before = rejected._value.get()
+    for accepted_at in (NOW, NOW - 5, NOW - WAITED + 901):  # written just now, a moment ago, one second past the age
+        with pytest.raises(EnvelopeRejected, match="stale") as dropped:
+            await _open_at(_waited(), accepted_at=accepted_at)
+        assert (dropped.value.event_type, dropped.value.record_id) == ("newRecord", "rec-late")
+    assert _late_count() == before and rejected._value.get() == rejected_before + 3
+
+
+@pytest.mark.parametrize(
+    "accepted_at",
+    [
+        None,  # a transport that does not say when the broker took the message
+        NOW - WAITED - 301,  # an entry dated before the message was signed, past the skew
+        0.009,  # no time at all in the id
+        NOW + 3600,  # an entry dated in the future
+    ],
+)
+async def test_without_a_believable_broker_time_the_age_check_is_the_plain_one(monkeypatch, accepted_at) -> None:
+    monkeypatch.setenv("ORG_CONTEXT_MODE", "enforce")
+    with pytest.raises(EnvelopeRejected, match="stale"):
+        await _open_at(_waited(), accepted_at=accepted_at)
+
+
+async def test_a_wait_in_the_broker_is_bounded_by_the_admission_cap(monkeypatch) -> None:
+    monkeypatch.setenv("ORG_CONTEXT_MODE", "enforce")
+    day = envelope.DEFAULT_ADMITTED_MAX_AGE_SECONDS
+    inside = _waited(signed_ago=day - 10)
+    assert (await _open_at(inside, accepted_at=NOW - day + 12)).late_seconds == day - 10
+    with pytest.raises(EnvelopeRejected, match="stale"):
+        await _open_at(_waited(signed_ago=day + 10), accepted_at=NOW - day - 8)
+    monkeypatch.setenv("ENVELOPE_ADMITTED_MAX_AGE_SECONDS", "3600")
+    with pytest.raises(EnvelopeRejected, match="stale"):
+        await _open_at(inside, accepted_at=NOW - day + 12)
+
+
+@pytest.mark.parametrize(
+    "event_type", ["deleteRecord", "deindexRecord", "purgePaidResults", "syncVectorMembership", "bulkDeleteRecords", ""],
+)
+async def test_every_other_event_type_keeps_the_age_check(monkeypatch, event_type: str) -> None:
+    monkeypatch.setenv("ORG_CONTEXT_MODE", "enforce")
+    before = _late_count(event_type)
+    with pytest.raises(EnvelopeRejected, match="stale"):
+        await _open_at(_waited(event_type), accepted_at=NOW - WAITED + 2)
+    assert _late_count(event_type) == before
+
+
+async def test_a_late_message_still_passes_every_other_check(monkeypatch) -> None:
+    monkeypatch.setenv("ORG_CONTEXT_MODE", "enforce")
+    accepted_at = NOW - WAITED + 2
+    relabelled = _waited("deleteRecord")
+    relabelled["eventType"] = "newRecord"  # the event type is signed: a stale delete cannot be passed off as a newRecord
+    with pytest.raises(EnvelopeRejected, match="bad_signature"):
+        await _open_at(relabelled, accepted_at=accepted_at)
+    with pytest.raises(EnvelopeRejected, match="bad_signature"):
+        await _open_at(_waited(), accepted_at=accepted_at, keys=(OTHER_KEY,))
+    with pytest.raises(EnvelopeRejected, match="bad_signature"):
+        await _open_at(_waited(), accepted_at=accepted_at, topic="entity-events")
+    other_org = sign(KEY, TOPIC, {"orgId": "org_a", "recordId": "r"}, CTX_B, event_type="newRecord", issued_at=int(NOW) - WAITED)
+    with pytest.raises(EnvelopeRejected, match="org_mismatch"):
+        await _open_at(other_org, accepted_at=accepted_at)
+    malformed = _waited()
+    malformed["ctx"]["v"] = 1
+    with pytest.raises(EnvelopeRejected, match="malformed"):
+        await _open_at(malformed, accepted_at=accepted_at)
+    early = _msg(issued_at=int(NOW) + 3600, event_type="newRecord")
+    with pytest.raises(EnvelopeRejected, match="future"):
+        await _open_at(early, accepted_at=NOW)
+
+
+async def test_shadow_mode_does_not_count_a_late_message_as_stale(monkeypatch, caplog) -> None:
+    monkeypatch.setenv("ORG_CONTEXT_MODE", "shadow")
+    monkeypatch.setattr(logging_fields, "_log_once_last", {})
+    stale = envelope_metrics.STALE._metric.labels(TOPIC)
+    before = stale._value.get()
+    with caplog.at_level("INFO", logger=envelope.__name__):
+        assert (await _open_at(_waited(), accepted_at=NOW - WAITED + 2)).late_seconds == WAITED
+    assert stale._value.get() == before
+    assert [r.levelname for r in caplog.records if r.name == envelope.__name__] == ["INFO"]
+
+
+async def test_the_parse_helper_marks_a_late_message_and_never_takes_the_mark_from_the_wire(monkeypatch) -> None:
+    from app.services.messaging.config import StreamMessage
+
+    async def keys() -> tuple[bytes, ...]:
+        return (KEY,)
+
+    monkeypatch.setenv("ORG_CONTEXT_MODE", "enforce")
+    monkeypatch.setattr(envelope, "_keys", keys)
+    issued = int(time.time()) - WAITED
+    late = _msg(issued_at=issued, event_type="newRecord")
+    m = await envelope.open_stream_message(TOPIC, late, StreamMessage, accepted_at=issued + 1.5)
+    assert m.eventType == "newRecord" and WAITED <= m.late_seconds < WAITED + 60
+    assert "late_seconds" not in m.model_dump() and "late_seconds" not in m.model_dump_json()
+    with pytest.raises(EnvelopeRejected, match="stale"):
+        await envelope.open_stream_message(TOPIC, late, StreamMessage)  # no broker time: as before
+    on_time = await envelope.open_stream_message(TOPIC, {**_msg(event_type="newRecord"), "late_seconds": 5}, StreamMessage)
+    assert on_time.late_seconds is None
+    unsigned = {"eventType": "newRecord", "payload": {"orgId": "org_b"}, "late_seconds": 5}
+    assert (await envelope.open_stream_message(TOPIC, unsigned, StreamMessage)).late_seconds is None
+
+
 async def test_a_dropped_future_message_names_its_event_type_and_record() -> None:
     future = _msg({"orgId": "org_b", "recordId": "rec-early"}, issued_at=int(time.time()) + 3600, event_type="purgePaidResults")
     counter = envelope_metrics.REJECTED._metric.labels(TOPIC, "future", "purgePaidResults")

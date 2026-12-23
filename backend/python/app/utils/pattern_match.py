@@ -24,12 +24,18 @@ from app.agents.actions.storage_search.storage_search import (
     StoragePatternMatch,
     _validate_command,
     is_local_storage,
+    no_records_dir_error,
 )
 from app.agents.chat_modes.private_mode import side_call_allowed, side_call_label
 from app.config.configuration_service import ConfigurationService
 from app.config.constants.arangodb import CollectionNames
 from app.config.constants.service import config_node_constants
-from app.models.entities import USER_EMAIL_PLACEHOLDER, substitute_user_email
+from app.models.entities import USER_EMAIL_PLACEHOLDER, shown_weburl, substitute_user_email
+from app.models.source_dates import (
+    DATED_ONLY_TIME_RANGE_KEY,
+    SOURCE_TIMESTAMP_ORIGIN_FIELD,
+    upload_times_undated,
+)
 from app.modules.demo_data.access import excluded_demo_connector_ids
 from app.modules.retrieval.selection_scope import (
     SelectionScope,
@@ -40,11 +46,6 @@ from app.modules.retrieval.selection_scope import (
     resolve_user_key,
     selection_app_ids,
 )
-from app.models.source_dates import (
-    DATED_ONLY_TIME_RANGE_KEY,
-    SOURCE_TIMESTAMP_ORIGIN_FIELD,
-    upload_times_undated,
-)
 from app.services.graph_db.common.record_visibility import is_searchable_record
 from app.services.graph_db.dated_scope import DatedRow, row_in_time_range
 from app.services.graph_db.interface.graph_db_provider import (
@@ -53,6 +54,13 @@ from app.services.graph_db.interface.graph_db_provider import (
     IGraphDBProvider,
     requested_scope_ids,
 )
+from app.utils.chat_helpers import (
+    _build_record_dict_from_graph_base,
+    create_record_instance_from_dict,
+    get_flattened_results,
+    get_record,
+)
+from app.utils.encryption.encryption_service import SecretUnavailable
 from app.utils.env_utils import accuracy_feature_enabled, high_accuracy_mode
 from app.utils.error_class import log_failure
 from app.utils.exact_text_index import (
@@ -64,12 +72,7 @@ from app.utils.llm import get_llm_for_role
 from app.utils.run_model_scope import run_model_scope_bound
 from app.utils.storage_path import build_record_group_prefix_from_chain
 from app.utils.turn_memo import memo
-from app.utils.chat_helpers import (
-    _build_record_dict_from_graph_base,
-    create_record_instance_from_dict,
-    get_flattened_results,
-    get_record,
-)
+from app.utils.error_class import error_text
 
 if TYPE_CHECKING:
     from app.harness.knowledge.read_gate import PublicationReads
@@ -686,7 +689,11 @@ async def generate_grep_command_via_llm(
     """
     from app.agent_loop_lib.transport.opik_tracing import build_langchain_opik_callbacks
     from app.modules.agents.privacy.ledger import CallKind, model_call_scope
-    from app.utils.streaming import _apply_structured_output, answer_error_class
+    from app.utils.streaming import (
+        _apply_structured_output,
+        _model_call_level,
+        answer_error_class,
+    )
 
     messages = [
         SystemMessage(content=_GREP_GENERATION_SYSTEM_PROMPT),
@@ -696,7 +703,7 @@ async def generate_grep_command_via_llm(
     try:
         structured_llm = _apply_structured_output(llm, schema=GrepCommandResult, include_raw=True)
     except Exception as exc:
-        logger_instance.warning("generate_grep_command_via_llm: LLM setup failed: %s", exc)
+        logger_instance.warning("generate_grep_command_via_llm: LLM setup failed: %s", error_text(exc))
         return None
     opik_callbacks = build_langchain_opik_callbacks()
     config = {"callbacks": opik_callbacks} if opik_callbacks else {}
@@ -722,7 +729,7 @@ async def generate_grep_command_via_llm(
         except Exception as exc:
             log_failure(
                 logger_instance, "grep_generation.failed", exc, include_error_text=False,
-                error_class=answer_error_class(exc), attempt=attempt,
+                error_class=answer_error_class(exc), level=_model_call_level(exc), attempt=attempt,
             )
             continue
         _report_llm_usage(response, on_llm_usage, logger_instance)
@@ -925,7 +932,7 @@ async def _grep_generation_llm(
         )
         return fallback
     except Exception as exc:
-        logger.info("pattern_match: no low-effort LLM for grep generation, using the chat's: %s", exc)
+        logger.info("pattern_match: no low-effort LLM for grep generation, using the chat's: %s", error_text(exc))
         return fallback
     if shared:
         _grep_llm_cache[org_id] = llm
@@ -938,13 +945,14 @@ async def check_pattern_match_eligible(
 ) -> bool:
     """Return True when storage is local (pattern match only works on local)."""
     try:
-        storage_cfg = await config_service.get_config(
-            config_node_constants.STORAGE.value
-        )
+        # Cached: asked several times per chat, and a storage change invalidates the key in every process.
+        storage_cfg = await config_service.get_config(config_node_constants.STORAGE.value, use_cache=True)
         return is_local_storage(storage_cfg)
+    except SecretUnavailable:
+        raise
     except Exception as exc:
         logger_instance.warning(
-            "Could not read storage config for pattern match: %s", exc
+            "Could not read storage config for pattern match: %s", error_text(exc)
         )
         return False
 
@@ -1465,10 +1473,13 @@ async def _run_pattern_match_with_llm_grep(
             scan_keyword = bool(await _match_through_index([keyword_cmd], searcher, **index_kwargs))
 
     if scan_cmds:
+        # What each unfinished command has found, kept if this is cancelled.
+        partial: dict[str, list[dict[str, Any]]] = {cmd: [] for cmd in scan_cmds}
+
         async def _pipeline(cmd: str) -> tuple[str, list[dict[str, Any]] | BaseException]:
             try:
                 return cmd, await execute_pattern_match_pipeline(
-                    **common, grep_command=cmd, skip_grep_validation=True,
+                    **common, grep_command=cmd, skip_grep_validation=True, on_found=partial[cmd].extend,
                 )
             except Exception as exc:
                 return cmd, exc
@@ -1477,16 +1488,21 @@ async def _run_pattern_match_with_llm_grep(
         try:
             for next_done in asyncio.as_completed(tasks):
                 cmd, result = await next_done
+                so_far = partial.pop(cmd, [])
                 if isinstance(result, BaseException):
                     logger_instance.warning(
                         "pattern_match: LLM grep pipeline failed (%s)", type(result).__name__,
                     )
                     if coverage is not None:
                         coverage.stop("one of its keyword searches failed")
+                    _merge_command_hits(found, so_far)
                     continue
                 llm_matched = llm_matched or bool(result)
                 _merge_command_hits(found, result)
         finally:
+            # Before the cleanup below: a caller with a wait budget reads *found* soon after it cancels this.
+            for records in partial.values():
+                _merge_command_hits(found, records)
             for task in tasks:
                 task.cancel()
             await asyncio.gather(*tasks, return_exceptions=True)
@@ -1718,6 +1734,7 @@ async def execute_pattern_match_pipeline(
     coverage: PatternMatchCoverage | None = None,
     max_records_per_connector: int = _MAX_RECORDS_PER_CONNECTOR,
     readable_only: bool = False,
+    on_found: Callable[[list[dict]], None] | None = None,
 ) -> list[dict]:
     """Full pipeline: eligibility check → build grep → resolve connectors → run.
 
@@ -1778,6 +1795,7 @@ async def execute_pattern_match_pipeline(
         coverage=coverage,
         max_records_per_connector=max_records_per_connector,
         readable_only=readable_only,
+        on_found=on_found,
     )
 
 
@@ -1794,6 +1812,7 @@ async def run_pattern_match(
     coverage: PatternMatchCoverage | None = None,
     max_records_per_connector: int = _MAX_RECORDS_PER_CONNECTOR,
     readable_only: bool = False,
+    on_found: Callable[[list[dict]], None] | None = None,
 ) -> list[dict]:
     """Run grep pattern match across connectors. Returns raw, UNADJUDICATED records.
 
@@ -1812,6 +1831,9 @@ async def run_pattern_match(
     One run of the command searches every connector's directories
     (``find_records_batch``) whenever that gives what a run per connector
     would; otherwise each connector with a records directory gets its own run.
+    With *readable_only* a run covers a batch of connectors
+    (``find_readable_records``), and *on_found* is given each batch's records
+    as it finishes, for a caller that may stop this before the end.
     """
     if not connector_ids or not command:
         return []
@@ -1871,6 +1893,7 @@ async def run_pattern_match(
     # The coverage note counts only the sources the user may search: a hit anywhere else is dropped when the results
     # are merged, so a source they cannot reach is neither searched for them nor theirs to be told about.
     counted = connector_ids
+    reachable: frozenset[str] | None = None
     if coverage is not None:
         reachable = await _searchable_sources(graph_provider, containers, group_rows, logger_instance)
         counted = [cid for cid in connector_ids if reachable is None or cid in reachable]
@@ -2048,36 +2071,63 @@ async def run_pattern_match(
             outcomes[cid] = "capped" if cid in capped else "ok"
         return [{**rec, "connector_id": cid} for cid in dirs for rec in found.get(cid) or []]
 
+    async def _search_readable(dirs: dict[str, str]) -> None:
+        """Search the readable view of every connector, batch by batch, into ``all_records`` and *on_found*."""
+        # The user's own sources first: any other can only hold a copy of something they read elsewhere.
+        order = sorted(dirs, key=lambda cid: reachable is not None and cid not in reachable)
+        allowed = dict(zip(order, await asyncio.gather(*(_scoped_vrids(cid) for cid in order))))
+        capped: set[str] = set()
+        async for found in storage_tool.find_readable_records(
+            {cid: (dirs[cid], allowed[cid]) for cid in order},
+            command,
+            max_results=max_records_per_connector,
+            max_stdout_bytes=_MAX_GREP_STDOUT_BYTES,
+            max_output_chars=_MAX_GREP_OUTPUT_CHARS,
+            timeout=min(timeout, _BATCH_GREP_TIMEOUT),
+            capped=capped,
+        ):
+            rows = [{**rec, "connector_id": cid} for cid, recs in found.items() for rec in recs]
+            outcomes.update((cid, "capped" if cid in capped else "ok") for cid in found)
+            all_records.extend(rows)
+            if on_found is not None:
+                on_found(rows)
+
     # A connector without a records directory has nothing to grep.
     # A batch that gave up leaves the per-connector runs only the time that remains.
     loop = asyncio.get_running_loop()
     deadline = loop.time() + timeout
     dirs: dict[str, str | None] = dict.fromkeys(connector_ids)
     batched: list[dict] | None = None
+    all_records: list[dict] = []
     try:
         try:
-            resolved = await asyncio.gather(*(storage_tool._resolve_connector_path(cid) for cid in connector_ids))
+            # One after another: only the first reads the records root (the rest find it kept), and a task per
+            # connector would cost more than the lookups.
+            resolved = [await storage_tool._resolve_connector_path(cid) for cid in connector_ids]
             dirs = {cid: d for cid, (d, _err) in zip(connector_ids, resolved) if d}
-            for cid in connector_ids:
-                if cid not in dirs:
-                    outcomes[cid] = "failed"
-            # The batch greps stored files; the readable view is built per connector.
-            if dirs and not readable_only:
+            for cid, (d, err) in zip(connector_ids, resolved):
+                if not d:
+                    # A source with nothing stored was searched: there is nothing in it.
+                    outcomes[cid] = "ok" if err == no_records_dir_error(cid) else "failed"
+            if dirs and readable_only:
+                await asyncio.wait_for(_search_readable(dirs), timeout=timeout)
+            elif dirs:
                 batched = await asyncio.wait_for(_search_batched(dirs), timeout=timeout)
         except asyncio.TimeoutError:
             logger_instance.warning("Pattern match timed out after %ds", timeout)
-            return []
+            return all_records
         except Exception:
             logger_instance.debug("pattern_match: batched grep unavailable", exc_info=True)
 
+        # What no batch answered gets a run of its own.
+        dirs = {cid: d for cid, d in dirs.items() if cid not in outcomes}
         if batched is not None:
             all_records = batched
-        else:
+        elif dirs:
             results = await asyncio.gather(
                 *(_search_connector_bounded(cid, d, max(1.0, deadline - loop.time())) for cid, d in dirs.items()),
                 return_exceptions=True,
             )
-            all_records = []
             for cid, result in zip(dirs, results):
                 if isinstance(result, Exception):
                     logger_instance.info("Pattern match connector %s error: %s", cid, type(result).__name__)
@@ -2710,7 +2760,7 @@ def _render_graph_record_metadata(graph_rec: dict[str, Any]) -> str:
         f"External ID: {external_id}", f"Connector ID: {connector_id}",
     ]
     mime_type = graph_rec.get("mimeType")
-    web_url = graph_rec.get("webUrl")
+    web_url = shown_weburl(graph_rec)
     if mime_type:
         lines.append(f"MIME Type: {mime_type}")
     if web_url:
@@ -2901,6 +2951,8 @@ async def _get_frontend_url(blob_store: Any) -> str | None:
         )
         if isinstance(endpoints_config, dict):
             return endpoints_config.get("frontend", {}).get("publicEndpoint")
+    except SecretUnavailable:
+        raise
     except Exception:
         pass
     return None
@@ -2952,7 +3004,7 @@ async def _fetch_pattern_record(
             frontend_url,
         )
     except Exception as e:
-        logger_instance.warning("Failed to fetch PM record %s: %s", vrid, e)
+        logger_instance.warning("Failed to fetch PM record %s: %s", vrid, error_text(e))
 
 
 def _build_synthetic_search_results(

@@ -130,6 +130,9 @@ const modelFieldsSchema = {
   reasoningEffort: z.enum(REASONING_EFFORT_VALUES).optional(),
 };
 
+/** The most actions one turn may name. */
+const MAX_TURN_TOOLS = 1024;
+
 /** Execution-context fields shared by every stream/regenerate body schema. */
 const contextFieldsSchema = {
   timezone: z
@@ -144,7 +147,13 @@ const contextFieldsSchema = {
       ),
     )
     .optional(),
-  tools: z.array(z.string().min(1)).optional(),
+  // Refused here, before the turn is stored; the query service refuses the same number (`_MAX_TOOLS`).
+  tools: z
+    .array(z.string().min(1))
+    .max(MAX_TURN_TOOLS, {
+      error: `Too many actions: maximum ${String(MAX_TURN_TOOLS)} actions are allowed per request.`,
+    })
+    .optional(),
   // AG-UI is the only supported wire protocol (see
   // utils/agui.ts::resolveProtocol, which always resolves to `agui`
   // regardless of this field). Kept accepted-but-inert for callers still
@@ -164,6 +173,7 @@ const contextFieldsSchema = {
       internalSearch: z.boolean().optional(),
       webSearch: z.boolean().optional(),
       deepSearch: z.boolean().optional(),
+      actions: z.boolean().optional(),
     })
     .optional(),
   // Client-generated identifier for this run so a later `POST .../cancel
@@ -629,7 +639,7 @@ export const cancelAgentConversationStreamParamsSchema =
     body: cancelRunBodySchema,
   });
 
-/** Schema for GET /:agentKey/conversations/:conversationId — fetch one agent conversation with message pagination/filtering. */
+/** Schema for GET /:agentKey/conversations/:conversationId — fetch one agent conversation with message pagination. */
 export const getAgentConversationByIdSchema = z.object({
   params: z.object({
     ...agentKeyParam,
@@ -646,6 +656,7 @@ export const getAgentConversationByIdSchema = z.object({
       .string()
       .optional()
       .transform((value) => (value === 'asc' ? 'asc' : 'desc')),
+    // Checked, but not applied: every message of the page is returned.
     startDate: z
       .preprocess(
         (value) => (value === '' ? undefined : value),
@@ -1317,22 +1328,7 @@ export const listAgentsQuerySchema = z.object({
       .trim()
       .min(1)
       .max(1000, { message: 'Search parameter too long (max 1000 characters)' })
-      .optional()
-      .superRefine((value, ctx) => {
-        if (!value) {
-          return;
-        }
-
-        try {
-          validateNoXSS(value, 'search parameter');
-          validateNoFormatSpecifiers(value, 'search parameter');
-        } catch (error: any) {
-          ctx.addIssue({
-            code: 'custom',
-            message: error.message,
-          });
-        }
-      }),
+      .optional(),
     sort_by: z
       .string()
       .trim()
@@ -1505,6 +1501,7 @@ export const enterpriseSearchSearchSchema = z.object({
     // also refuses a longer query before it gets here.
     query: z
       .string()
+      .trim()
       .min(1, { message: 'Search query is required' })
       .max(100000, {
         message: 'Search query exceeds maximum length of 100000 characters',
@@ -2093,6 +2090,19 @@ export const redactRecordsSchema = z.object({
     .strict(),
 });
 
+/** `/internal/records/finish`: the records a redaction request (`finish` in the redact answer) left for its caller. */
+export const finishRecordsSchema = z.object({
+  body: z
+    .object({
+      recordIds: z
+        .array(z.string().min(1).max(128))
+        .min(1)
+        .max(REDACT_RECORDS_MAX),
+      request: z.string().min(1).max(64),
+    })
+    .strict(),
+});
+
 /** Citations read in one page of the deleted-record sweep. */
 export const CITED_RECORDS_MAX = 5000;
 
@@ -2105,6 +2115,19 @@ export const citedRecordsSchema = z.object({
       after: z.string().min(1).nullable().optional(),
       limit: z.number().int().min(1).max(CITED_RECORDS_MAX).optional(),
       source: z.enum(['citations', 'journal', 'journalIndex']).optional(),
+    })
+    .strict(),
+});
+
+/** Requested records read in one page of the deleted-record sweep's pass over the unfinished redactions. */
+export const UNFINISHED_RECORDS_MAX = 1000;
+
+/** `/internal/records/unfinished`: a page of the records whose redaction is unfinished, after `after` (a record id). */
+export const unfinishedRecordsSchema = z.object({
+  body: z
+    .object({
+      after: z.string().min(1).max(128).nullable().optional(),
+      limit: z.number().int().min(1).max(UNFINISHED_RECORDS_MAX).optional(),
     })
     .strict(),
 });

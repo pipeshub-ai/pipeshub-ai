@@ -33,7 +33,7 @@ describe('worker-compat: the guarded features whatever loads first', function ()
   this.timeout(60_000);
 
   for (const first of ['run-spec', 'execution', 'worker-compat']) {
-    it(`${first} first: agent_code, resolved_config, run_surface, release_pin, deliverable_pin, output_locale, keyword_search_budget and card_answers`, () => {
+    it(`${first} first: agent_code, resolved_config, run_surface, release_pin, deliverable_pin, output_locale, keyword_search_budget, card_answers and memory_unavailable`, () => {
       expect(guardedAfterLoading(first)).to.deep.equal([
         'agent_code',
         'resolved_config',
@@ -43,6 +43,7 @@ describe('worker-compat: the guarded features whatever loads first', function ()
         'output_locale',
         'keyword_search_budget',
         'card_answers',
+        'memory_unavailable',
       ]);
     });
   }

@@ -3,9 +3,13 @@
 import { useEffect, useLayoutEffect, useCallback, useMemo, useState, Suspense, useRef } from 'react';
 import { useRouter, useSearchParams } from 'next/navigation';
 import { useTranslation } from 'react-i18next';
+import useSWR from 'swr';
 import { useToastStore } from '@/lib/store/toast-store';
 import { getUserFacingErrorMessage } from '@/lib/api/api-error';
 import { toastApiFailure } from '@/lib/api/error-toast';
+import { SWR_NS, SWR_POLICY, writeSwrKey } from '@/lib/api/swr-cache';
+import { ACTIVE_PERSONAL_CONNECTORS_KEY, fetchActivePersonalConnectors } from '../cache-keys';
+import { loadInstanceConfigs } from '../utils/load-instance-configs';
 import { CONNECTOR_LISTS_ITEM, refreshListsThenInstances, toastItemFailures } from '../utils/failure-messages';
 import { useUserStore, selectIsAdmin, selectIsProfileInitialized } from '@/lib/store/user-store';
 import { ServiceGate } from '@/app/components/ui/service-gate';
@@ -67,7 +71,6 @@ function PersonalConnectorsPageContent() {
 
   const managedWatcherIdsRef = useRef<Set<string>>(new Set());
   const [isRefreshingAllInstances, setIsRefreshingAllInstances] = useState(false);
-  const [listsLoaded, setListsLoaded] = useState(false);
   const isAdmin = useUserStore(selectIsAdmin);
   const isProfileInitialized = useUserStore(selectIsProfileInitialized);
 
@@ -76,9 +79,7 @@ function PersonalConnectorsPageContent() {
     activeConnectors,
     searchQuery,
     personalFilterTab,
-    isLoading,
     instances,
-    isLoadingInstances,
     connectorTypeInfo,
     showConfigSuccessDialog,
     newlyConfiguredConnectorId,
@@ -87,11 +88,9 @@ function PersonalConnectorsPageContent() {
     setActiveConnectors,
     setSearchQuery,
     setPersonalFilterTab,
-    setIsLoading,
     setError,
     openPanel,
     setInstances,
-    setIsLoadingInstances,
     setConnectorTypeInfo,
     setInstanceConfig,
     upsertConnectorInstance,
@@ -102,7 +101,6 @@ function PersonalConnectorsPageContent() {
     setShowConfigSuccessDialog,
     setNewlyConfiguredConnectorId,
     catalogRefreshToken,
-    bumpCatalogRefresh,
     setSelectedScope,
   } = useConnectorsStore();
 
@@ -140,44 +138,56 @@ function PersonalConnectorsPageContent() {
   }, [searchParams, setPersonalFilterTab]);
 
   // ── Fetch connector list data ───────────────────────────────
-  const fetchData = useCallback(async () => {
-    setListsLoaded(false);
-    setIsLoading(true);
+  // As on the team page: the active list is reused for a minute, and writes refetch it.
+  const {
+    data: personalList,
+    error: personalListError,
+    isLoading: isPersonalListLoading,
+    mutate: rereadPersonalList,
+  } = useSWR(ACTIVE_PERSONAL_CONNECTORS_KEY, fetchActivePersonalConnectors, SWR_POLICY.list60s);
+
+  // The team page writes the same store field, so the personal list is applied on every mount too.
+  useEffect(() => {
+    if (personalList) {
+      setActiveConnectors(filterConnectorsForScope(personalList.connectors ?? [], 'personal'), 'personal');
+    }
+  }, [personalList, setActiveConnectors]);
+
+  const [isRegistryLoading, setIsRegistryLoading] = useState(true);
+  const [registryFailed, setRegistryFailed] = useState(false);
+  const isLoading = isRegistryLoading || isPersonalListLoading;
+  // Only lists that both loaded can show a connector type is in neither.
+  const listsLoaded = !isLoading && !registryFailed && Boolean(personalList) && !personalListError;
+
+  const fetchRegistry = useCallback(async () => {
+    setIsRegistryLoading(true);
+    setRegistryFailed(false);
     setError(null);
     try {
-      const [registryRes, activeRes] = await Promise.allSettled([
-        ConnectorsApi.getRegistryConnectors('personal'),
-        ConnectorsApi.getActiveConnectors('personal'),
-      ]);
-
-      if (registryRes.status === 'fulfilled') {
-        setRegistryConnectors(
-          filterConnectorsForScope(registryRes.value.connectors, 'personal')
-        );
-      }
-      if (activeRes.status === 'fulfilled') {
-        setActiveConnectors(filterConnectorsForScope(activeRes.value.connectors, 'personal'), 'personal');
-      }
-      // Only lists that both loaded can show a connector type is in neither.
-      if (registryRes.status === 'fulfilled' && activeRes.status === 'fulfilled') {
-        setListsLoaded(true);
-      }
-
-      if (registryRes.status === 'rejected' && activeRes.status === 'rejected') {
-        const title = t('workspace.connectors.toasts.loadError');
-        setError(getUserFacingErrorMessage(activeRes.reason, title));
-        toastApiFailure(activeRes.reason, title);
-      }
-    } catch (error) {
-      setError(getUserFacingErrorMessage(error, t('workspace.connectors.toasts.loadError')));
+      const res = await ConnectorsApi.getRegistryConnectors('personal');
+      setRegistryConnectors(filterConnectorsForScope(res.connectors, 'personal'));
+    } catch {
+      setRegistryFailed(true);
     } finally {
-      setIsLoading(false);
+      setIsRegistryLoading(false);
     }
-  }, [setRegistryConnectors, setActiveConnectors, setIsLoading, setError, t]);
+  }, [setRegistryConnectors, setError]);
 
   useEffect(() => {
-    fetchData();
-  }, [fetchData, catalogRefreshToken]);
+    void fetchRegistry();
+  }, [fetchRegistry, catalogRefreshToken]);
+
+  // Without the list of set-up connectors every card would offer "Set up" again, so the page says it could not load.
+  const activeListMissing = Boolean(personalListError) && !personalList;
+  const bothListsFailed = registryFailed && Boolean(personalListError);
+  useEffect(() => {
+    if (!bothListsFailed) return;
+    const title = t('workspace.connectors.toasts.loadError');
+    setError(getUserFacingErrorMessage(personalListError, title));
+    // The active list is read quietly, so its reason goes under the title here.
+    toastApiFailure(personalListError, title);
+    // Only a new failure raises the toast, not each new error object SWR gives for the same one.
+  }, [bothListsFailed, setError, t]);
 
   // A link can name a connector only an admin adds for the whole organization (Jira,
   // Confluence): it is not in this catalog, and its details page would render empty.
@@ -208,6 +218,19 @@ function PersonalConnectorsPageContent() {
       .sort()
       .join('|');
   }, [activeConnectors, connectorType]);
+
+  // Read from the personal list itself: the store may still hold the team page's list for a render.
+  // An instance deleted here can stay in the server's list for a while; the store already hides it.
+  const deletedInstanceIds = useConnectorsStore((s) => s.deletedInstanceIds);
+  const personalInstanceKeys = useMemo(() => {
+    if (!connectorType || !personalList) return '';
+    const deleted = new Set(deletedInstanceIds);
+    return filterConnectorsForScope(personalList.connectors ?? [], 'personal')
+      .filter((c) => c.type === connectorType && c._key && !deleted.has(c._key))
+      .map((c) => c._key as string)
+      .sort()
+      .join('|');
+  }, [personalList, connectorType, deletedInstanceIds]);
 
   // ── Instance type page: keep list + header in sync (no loading) ──
   useEffect(() => {
@@ -242,68 +265,31 @@ function PersonalConnectorsPageContent() {
     clearLocalSyncStatus,
   ]);
 
-  // ── Fetch config when instance set or catalog refresh changes (full loader) ──
-  useEffect(() => {
-    if (!connectorType) {
-      setIsLoadingInstances(false);
-      return;
-    }
-
-    const instanceIds = instanceDetailKeys.split('|').filter(Boolean);
-    if (instanceIds.length === 0) {
-      setIsLoadingInstances(false);
-      return;
-    }
-
-    let cancelled = false;
-    const isLocalFs = isLocalFsConnectorType(connectorType);
-
-    const run = async () => {
-      setIsLoadingInstances(true);
+  // ── Instance configs: read for this set of instances at most once a minute; writes invalidate ──
+  const isLocalFs = Boolean(connectorType && isLocalFsConnectorType(connectorType));
+  const { isLoading: isLoadingConfigs } = useSWR(
+    connectorType && personalInstanceKeys ? ([SWR_NS.connectorConfigs, personalInstanceKeys] as const) : null,
+    async ([, keys]) => {
+      const ids = keys.split('|');
       try {
-        await Promise.allSettled(
-          instanceIds.map(async (id) => {
-            const config = await ConnectorsApi.getConnectorConfig(id).catch(() => null);
-            if (cancelled) return;
-            if (config) {
-              setInstanceConfig(id, config);
-              if (isLocalFs) {
-                const instanceRow = useConnectorsStore
-                  .getState()
-                  .activeConnectors.find(
-                    (c) => c._key === id && c.type === connectorType
-                  ) as ConnectorInstance | undefined;
-                if (instanceRow) {
-                  await ensureLocalWatcherForInstance(instanceRow, config);
-                }
-              }
-            }
-          })
-        );
+        return await loadInstanceConfigs(ids);
       } finally {
-        if (!cancelled) {
-          setIsLoadingInstances(false);
+        if (isLocalFs) {
+          const { activeConnectors: rows, instanceConfigs: configs } = useConnectorsStore.getState();
+          await Promise.allSettled(
+            rows
+              .filter((c) => c._key && ids.includes(c._key) && configs[c._key])
+              .map((c) => ensureLocalWatcherForInstance(c as ConnectorInstance, configs[c._key as string]))
+          );
         }
       }
-    };
-
-    void run();
-
-    return () => {
-      cancelled = true;
-    };
-  }, [
-    connectorType,
-    catalogRefreshToken,
-    instanceDetailKeys,
-    setIsLoadingInstances,
-    setInstanceConfig,
-    ensureLocalWatcherForInstance,
-  ]);
+    },
+    // A local folder is read on every visit: that is what puts its desktop watcher back under this page.
+    isLocalFs ? { ...SWR_POLICY.list60s, dedupingInterval: 0 } : SWR_POLICY.list60s,
+  );
 
   const refreshInstanceDetailsForPage = useCallback(
     async (connectorId: string) => {
-      const isLocalFs = Boolean(connectorType && isLocalFsConnectorType(connectorType));
       return refreshConnectorInstanceDetails(connectorId, {
         afterConfig: isLocalFs
           ? async (fresh, config) => {
@@ -312,7 +298,7 @@ function PersonalConnectorsPageContent() {
           : undefined,
       });
     },
-    [connectorType, ensureLocalWatcherForInstance]
+    [isLocalFs, ensureLocalWatcherForInstance]
   );
 
   const refreshConnectorRowQuiet = useCallback(
@@ -322,9 +308,11 @@ function PersonalConnectorsPageContent() {
 
   /** Re-sync catalog lists without toggling page `isLoading` (e.g. after sync toggle). */
   const refreshConnectorsListsQuiet = useCallback(async () => {
-    const { registry, active, failure } = await fetchFilteredConnectorLists('personal');
+    const { registry, active, activeResponse, failure } = await fetchFilteredConnectorLists('personal');
     if (registry) setRegistryConnectors(registry);
     if (active) setActiveConnectors(active, 'personal');
+    // The page re-applies the cached list on mount, so the cache must hold this newer answer.
+    if (activeResponse) writeSwrKey(ACTIVE_PERSONAL_CONNECTORS_KEY, activeResponse);
     if (failure !== undefined) throw failure;
   }, [setRegistryConnectors, setActiveConnectors]);
 
@@ -428,9 +416,8 @@ function PersonalConnectorsPageContent() {
   const handleBackToList = useCallback(() => {
     setConnectorTypeInfo(null);
     clearInstanceData();
-    bumpCatalogRefresh();
     router.push('/workspace/connectors/personal/');
-  }, [router, setConnectorTypeInfo, clearInstanceData, bumpCatalogRefresh]);
+  }, [router, setConnectorTypeInfo, clearInstanceData]);
 
   const handleAddInstance = useCallback(() => {
     if (!connectorTypeInfo) return;
@@ -606,7 +593,7 @@ function PersonalConnectorsPageContent() {
   }, [setShowConfigSuccessDialog, setNewlyConfiguredConnectorId]);
 
   // ── Render ─────────────────────────────────────────────────
-  if (showConnectorTypePage) {
+  if (showConnectorTypePage && !activeListMissing) {
     return (
       <>
         <ConnectorDetailsLayout
@@ -614,7 +601,7 @@ function PersonalConnectorsPageContent() {
           scopeLabel={t('workspace.sidebar.nav.connectors')}
           instances={instances}
           instanceConfigs={instanceConfigs}
-          isLoading={isLoadingInstances}
+          isLoading={isLoadingConfigs}
           onBack={handleBackToList}
           onAddInstance={handleAddInstance}
           onOpenDocs={handleOpenDocs}
@@ -653,12 +640,20 @@ function PersonalConnectorsPageContent() {
         tabs={personalTabs}
         activeTab={personalFilterTab}
         onTabChange={handleTabChange}
-        registryConnectors={registryConnectors}
-        activeConnectors={activeConnectors}
+        registryConnectors={activeListMissing ? [] : registryConnectors}
+        activeConnectors={activeListMissing ? [] : activeConnectors}
         onSetup={handleSetup}
         onAddInstance={handleAddInstanceFromCatalog}
         onCardClick={handleCardClick}
         isLoading={isLoading}
+        onRetry={
+          registryFailed || personalListError
+            ? () => {
+                void fetchRegistry();
+                void rereadPersonalList();
+              }
+            : undefined
+        }
       />
       <ConnectorPanel />
     </>

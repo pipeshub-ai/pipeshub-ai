@@ -282,6 +282,8 @@ export interface RunInputSnapshot {
     internalSearch: boolean;
     webSearch: boolean;
     deepSearch?: boolean;
+    /** Off: the agent's attached toolsets and MCP servers are not loaded for the turn (absent = on). */
+    actions?: boolean;
   };
   model: {
     modelKey?: string;
@@ -1406,12 +1408,14 @@ export function nodeJournalAppend(
  * run.admitted, one per server left out (MCPNOTE-1); `signin_unavailable` on a parent whose code_task child runs on
  * the org's model access because no live worker carries the person's own sign-in (SIGNGAP); `chosen_records_unavailable`
  * on a run (and beside a child's spawn) whose conversation has chosen records that no live worker reads, so the answer
- * could not be built from them.
+ * could not be built from them; `memory_unavailable` with run.admitted when the memory policy or the person's switch
+ * could not be read (the run goes without memory).
  */
 export type RunNotice =
   | 'signin_unavailable'
   | 'chosen_records_unavailable'
   | 'resumed'
+  | 'memory_unavailable'
   | McpUnavailableNotice
   | McpToolHeldNotice
   | CodeToolsNotice

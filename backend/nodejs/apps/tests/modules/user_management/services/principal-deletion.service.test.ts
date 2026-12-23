@@ -94,7 +94,8 @@ describe('CLEANUP-G2 PrincipalDeletionService', () => {
       expect(options).to.deep.equal({ session: TX });
       const marked = updates.getCalls().find((call) => !idsOf(call).includes(String(sharedOne._id)))!;
       expect(idsOf(marked)).to.deep.equal([String(mine._id), String(sharedFlagOnly._id)]);
-      expect(marked.args[1]).to.deep.equal({ $set: { isDeleted: true, erasureRequestedAt: NOW } });
+      // An erasure already asked for keeps its time, as on PostgreSQL (`markDeletedForErasure`).
+      expect(marked.args[1]).to.deep.equal([{ $set: { isDeleted: true, erasureRequestedAt: { $ifNull: ['$erasureRequestedAt', NOW] } } }]);
       expect(sessions.enqueue.called).to.equal(false);
       expect(sessions.enqueueMany.callCount).to.equal(1);
       const [requests, tx] = sessions.enqueueMany.firstCall.args as [Array<{ sessionId: string }>, unknown];

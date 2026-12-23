@@ -47,6 +47,7 @@ if TYPE_CHECKING:
 
     import pytest
 
+    from app.config.constants.arangodb import DeleteSource
     from app.connectors.sources.web.connector import WebConnector
     from app.models.entities import FileRecord, Record
 
@@ -523,6 +524,7 @@ class FakeRecordsDb:
         self.metadata_updates: list[Record] = []
         self.permission_updates: list[Record] = []
         self.deleted: list[str] = []
+        self.restored: list[Record] = []
         self.attached: list[tuple[str, list[str]]] = []
         self.record_groups: list[Any] = []
         self.app_users: list[Any] = []
@@ -532,8 +534,17 @@ class FakeRecordsDb:
         # ENABLE_SOFT_DELETE on: a delete keeps the record, marked, and says so.
         self.soft_delete = False
 
-    def _store(self, record: Record) -> None:
+    def _store(self, record: Record, *, publishes_event: bool = True) -> None:
+        """A record in the trash comes back as the processor brings it back: only one the connector
+        put there, and only on a write that publishes an index event."""
+        from app.config.constants.arangodb import DeleteSource
+
         existing = self.records.get(record.external_record_id)
+        held = existing or next((r for r in self.records.values() if r.id == record.id), None)
+        if held is not None and held.is_deleted:
+            if existing is None or not publishes_event or held.delete_source != DeleteSource.CONNECTOR:
+                return
+            self.restored.append(record)
         if existing is not None:
             record.id = existing.id
         # Records are upserted by id, so one stored under an older external id is replaced.
@@ -560,9 +571,12 @@ class FakeRecordsDb:
     async def get_records_in_record_group(
         self, connector_id: str, external_group_id: str, limit: int, after_key: str | None = None, **_: object,
     ) -> list[Record]:
-        """One page of the group's records, ordered by id, like the graph stores."""
+        """One page of the group's live records, ordered by id, like the graph stores."""
         ordered = sorted(
-            (r for r in self.records.values() if r.external_record_group_id == external_group_id),
+            (
+                r for r in self.records.values()
+                if r.external_record_group_id == external_group_id and not r.is_deleted
+            ),
             key=lambda r: r.id,
         )
         return [r for r in ordered if after_key is None or r.id > after_key][:limit]
@@ -590,18 +604,17 @@ class FakeRecordsDb:
 
     async def on_record_metadata_update(self, record: Record) -> None:
         self.metadata_updates.append(record)
-        self._store(record)
+        self._store(record, publishes_event=False)
 
     async def on_updated_record_permissions(self, record: Record, permissions: list[Any]) -> None:
         self.permission_updates.append(record)
 
     async def on_record_deleted(self, record_id: str, **_: object) -> bool:
+        from app.config.constants.arangodb import DeleteSource
+
         self.deleted.append(record_id)
         if self.soft_delete:
-            self.records = {
-                k: v.model_copy(update={"is_deleted": True}) if v.id == record_id else v
-                for k, v in self.records.items()
-            }
+            self.trash(record_id, DeleteSource.CONNECTOR)
             return True
         self.records = {k: v for k, v in self.records.items() if v.id != record_id}
         return False
@@ -618,6 +631,17 @@ class FakeRecordsDb:
     async def get_user_by_user_id(self, user_id: str, **_: object) -> SimpleNamespace:
         return SimpleNamespace(id=user_id, email="owner@example.com", source_user_id=user_id,
                                org_id=self.org_id, full_name="Owner", is_active=True, title=None)
+
+    def trash(self, record_id: str, source: DeleteSource) -> None:
+        """Move a live record to the trash; one already there keeps who put it there."""
+        self.records = {
+            k: v.model_copy(update={"is_deleted": True, "delete_source": source})
+            if v.id == record_id and not v.is_deleted else v
+            for k, v in self.records.items()
+        }
+
+    def live_pages(self) -> dict[str, Record]:
+        return {url: r for url, r in self.pages().items() if not r.is_deleted}
 
     def pages(self) -> dict[str, Record]:
         """Stored records for real pages, keyed by URL (ancestor placeholders left out)."""

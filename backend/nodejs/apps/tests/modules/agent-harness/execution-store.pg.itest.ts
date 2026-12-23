@@ -66,7 +66,25 @@ import {
 import { describeJournalTailContract } from './support/journal-tail-contract';
 import { describeControlPlaneLivenessContract } from './support/control-plane-liveness-contract';
 import { describeWorkerFeatureSightingsContract } from './support/worker-feature-sightings-contract';
-import { describeCollaboratorTurnsContract } from './support/collaborator-turns-contract';
+import {
+  CollaboratorBackend,
+  describeCollaboratorTurnsContract,
+} from './support/collaborator-turns-contract';
+import { describeMemoryAdmissionContract } from './support/memory-admission-contract';
+import { PgMemoryStore } from '../../../src/libs/repositories/agent-harness/memory/pg';
+
+/** Each memory store method takes the org as its first argument. */
+const MEMORY_ORG_ARGS = {
+  get: 0,
+  byIds: 0,
+  list: 0,
+  update: 0,
+  delete: 0,
+  eraseSession: 0,
+  eraseUser: 0,
+  eraseOrg: 0,
+  eraseAgent: 0,
+};
 import { PgHarnessSessionRoles } from '../../../src/libs/repositories/agent-harness/session-roles/pg';
 import { newObjectId } from '../../../src/libs/repositories/ids';
 import { describePendingReapsContract } from './support/pending-reaps-contract';
@@ -296,7 +314,7 @@ for (const bin of pgBins()) {
 
       describeChildRunContract('postgres', (clock) => pgBackend(clock));
 
-      describeCollaboratorTurnsContract('postgres', (clock) => {
+      const pgCollaborators = (clock: StoreClock): CollaboratorBackend => {
         const base = pgBackend(clock);
         return {
           ...base,
@@ -327,6 +345,15 @@ for (const bin of pgBins()) {
               ),
             );
           },
+          openToProject: async (orgId, sessionId) => {
+            await stack.admin((c) =>
+              c.query(
+                `UPDATE conversation.chat_sessions SET project_id = $3::conversation.oid24, project_visibility = 'project'
+                  WHERE org_id = $1 AND id = $2`,
+                [orgId, sessionId, newObjectId()],
+              ),
+            );
+          },
           messages: async (sessionId) =>
             (
               await stack.admin((c) =>
@@ -340,7 +367,12 @@ for (const bin of pgBins()) {
               ...(row.sender_id !== null ? { senderId: row.sender_id } : {}),
             })),
         };
-      });
+      };
+      describeCollaboratorTurnsContract('postgres', pgCollaborators);
+      // The PostgreSQL admission store's own shared decision (a shared context, a chat others read), not the in-memory one.
+      describeMemoryAdmissionContract('postgres admission and memory', pgCollaborators, async () =>
+        scopedStore(new PgMemoryStore(), MEMORY_ORG_ARGS),
+      );
 
       describe('PostgreSQL execution invariants', () => {
         let h: ContractHarness;

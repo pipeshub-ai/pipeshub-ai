@@ -137,6 +137,8 @@ describe('schema-gated claims: the rule (P1b RU-2)', () => {
             'answer_choices',
             'card_answers',
             'pinned_history',
+            // No run admitted before it pinned memory as unavailable.
+            'memory_unavailable',
             'region_aware',
             'trace_content',
             'resolved_notes',
