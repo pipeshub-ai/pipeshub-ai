@@ -4,12 +4,14 @@ import React, { useCallback, useMemo, useState } from 'react';
 import { Badge, Checkbox, Flex, IconButton, Text, Tooltip } from '@radix-ui/themes';
 import { useTranslation } from 'react-i18next';
 import { MaterialIcon } from '@/app/components/ui/MaterialIcon';
+import { Fold } from '@/app/components/ui/fold';
 import { ConnectorIcon, resolveConnectorType } from '@/app/components/ui/ConnectorIcon';
 import { McpServerIcon } from '@/app/(main)/workspace/mcp-servers/components';
 import { useToolCatalog } from '@/chat/hooks/use-project-scope-hydration';
 import { bareToolFullName, type CatalogToolGroupRow } from '@/chat/tool-groups';
 import { toolDisplayName } from '@/app/(main)/workspace/mcp-servers/tool-rules';
 import { useFeatureFlagsStore, selectMcpEnabled } from '@/lib/store/feature-flags-store';
+import { ListSkeleton } from '@/app/components/ui/list-skeleton';
 
 type ToolKind = 'read' | 'write' | 'destructive';
 
@@ -129,16 +131,10 @@ export function ToolsMcpCard({ selectedTools, canEdit, onChange }: ToolsMcpCardP
     [onChange],
   );
 
-  if (isLoading) {
-    return (
-      <Text size="2" style={{ color: 'var(--slate-11)' }}>
-        {t('common.loading', { defaultValue: 'Loading…' })}
-      </Text>
-    );
-  }
+  if (isLoading) return <ListSkeleton variant="menu-row" count={3} />;
   if (loadError) {
     return (
-      <Text size="2" style={{ color: '#ef4444' }}>
+      <Text size="2" style={{ color: 'var(--red-11)' }}>
         {t('chat.projects.workspace.failedToLoad')}
       </Text>
     );
@@ -215,8 +211,9 @@ export function ToolsMcpCard({ selectedTools, canEdit, onChange }: ToolsMcpCardP
                 <MaterialIcon name={isExpanded ? 'expand_less' : 'expand_more'} size={16} color="var(--gray-11)" />
               </IconButton>
             </Flex>
-            {isExpanded &&
-              toolSections(group).map((section) => (
+            <Fold open={isExpanded}>
+              <Flex direction="column" gap="1">
+              {toolSections(group).map((section) => (
                 <Flex key={section.kind ?? 'all'} direction="column" gap="1">
                   {section.kind && (
                     <Text
@@ -286,6 +283,8 @@ export function ToolsMcpCard({ selectedTools, canEdit, onChange }: ToolsMcpCardP
                   })}
                 </Flex>
               ))}
+              </Flex>
+            </Fold>
           </Flex>
         );
       })}

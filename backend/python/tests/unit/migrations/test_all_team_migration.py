@@ -29,6 +29,10 @@ class Flags:
         self.values[key] = value
         return True
 
+    async def update_config(self, key: str, mutate, **_kw: object) -> bool:
+        self.values[key] = mutate(self.values.get(key))
+        return True
+
 
 class PgLikeGraph:
     """Answers as the PostgreSQL provider does: the org list needs a bound context (every org under a system one), and one org's
@@ -71,7 +75,7 @@ async def test_one_org_failing_is_its_own_error_the_others_still_run_and_the_fla
 
     assert result["success"] is False and result["orgs_processed"] == 2 and result["failed_orgs"] == 1, result
     assert [org for org, _ in graph.ensured] == ["org-a", "org-b", "org-c"]
-    assert [r.getMessage() for r in caplog.records if r.levelno == logging.ERROR] == ["❌ Error processing org org-b: team write failed"]
+    assert [r.getMessage() for r in caplog.records if r.levelno == logging.ERROR] == ["Error processing org org-b: RuntimeError: team write failed"]
     assert FLAG not in flags.values
 
 

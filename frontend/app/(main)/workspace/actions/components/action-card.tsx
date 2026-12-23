@@ -2,7 +2,7 @@
 
 import { useState } from 'react';
 import { useTranslation } from 'react-i18next';
-import { Flex, Text } from '@radix-ui/themes';
+import { Flex, Text, Button } from '@radix-ui/themes';
 import { MaterialIcon } from '@/app/components/ui/MaterialIcon';
 import { useIsMobile } from '@/lib/hooks/use-is-mobile';
 import { ConnectorIcon } from '@/app/components/ui';
@@ -31,7 +31,6 @@ export function ActionCard({
   const isMobile = useIsMobile();
   const { t } = useTranslation();
   const [isHovered, setIsHovered] = useState(false);
-  const [isCtaHovered, setIsCtaHovered] = useState(false);
 
   const isMergedType = item.rowKind === 'byToolsetType';
   const authenticatedCount = isMergedType ? item.instances.filter((i) => i.isAuthenticated).length : 0;
@@ -146,37 +145,21 @@ export function ActionCard({
           }}
         />
       ) : (
-        <button
+        <Button
           type="button"
+          size="2"
+          variant="soft"
+          color="gray"
           disabled={cta === 'unavailable'}
-          onMouseEnter={() => setIsCtaHovered(true)}
-          onMouseLeave={() => setIsCtaHovered(false)}
           onClick={(e) => {
             e.stopPropagation();
-            if (cta !== 'unavailable') onCta?.(item);
+            onCta?.(item);
           }}
-          style={{
-            appearance: 'none',
-            margin: 0,
-            width: '100%',
-            height: isMobile ? 44 : 32,
-            borderRadius: 'var(--radius-2)',
-            border: 'none',
-            backgroundColor: isCtaHovered && cta !== 'unavailable' ? 'var(--gray-a4)' : 'var(--gray-a3)',
-            color: cta === 'unavailable' ? 'var(--gray-9)' : 'var(--gray-11)',
-            transition: 'background-color 150ms ease',
-            fontSize: 14,
-            fontWeight: 500,
-            cursor: cta === 'unavailable' ? 'not-allowed' : 'pointer',
-            display: 'flex',
-            alignItems: 'center',
-            justifyContent: 'center',
-            gap: 6,
-          }}
+          style={{ width: '100%', height: isMobile ? 44 : undefined }}
         >
           <MaterialIcon name="add" size={16} color="currentColor" />
           {ctaLabel}
-        </button>
+        </Button>
       )}
     </Flex>
   );
@@ -264,7 +247,6 @@ function ToolsetInstanceSummaryBar({
             margin: 0,
             padding: 0,
             border: 'none',
-            outline: 'none',
             display: 'flex',
             alignItems: 'center',
             justifyContent: 'center',

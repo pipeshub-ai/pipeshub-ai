@@ -34,6 +34,7 @@ from app.services.personal_instance_erasure import (
     PersonalDataRemainsError,
     erase_personal_instances,
 )
+from app.utils.error_class import error_text
 from app.utils.logger import create_logger
 from app.utils.time_conversion import get_epoch_timestamp_in_ms
 from app.utils.user_lookup import caller_node_ensurer, get_user_or_503
@@ -110,7 +111,7 @@ async def _refuse_taken_team_name(
             org_id=org_id, name=name, exclude_team_id=exclude_team_id,
         )
     except Exception as exc:
-        logger.warning("Could not check whether team name is taken: %s", exc)
+        logger.warning("Could not check whether team name is taken: %s", error_text(exc))
         return
     if clash:
         raise HTTPException(status_code=409, detail=TEAM_NAME_TAKEN)
@@ -401,7 +402,7 @@ async def create_team(request: Request) -> JSONResponse:
             )
         except ValueError as exc:
             # the provider names the missing ids; people only need to know who to remove
-            logger.error("Team member lookup failed: %s", exc, exc_info=True)
+            logger.warning("Team member lookup failed: %s", error_text(exc))
             raise HTTPException(status_code=400, detail=PEOPLE_GONE) from exc
 
     for user_role in user_roles:
@@ -434,7 +435,7 @@ async def create_team(request: Request) -> JSONResponse:
     try:
         await GraphDataStore(logger, graph_provider).execute_idempotent_in_transaction(write_team, explicit=True)
     except Exception as e:
-        logger.error(f"Error in create_team: {str(e)}", exc_info=True)
+        logger.error(f"Error in create_team: {error_text(e)}", exc_info=True)
         raise HTTPException(status_code=500, detail=action_failed("create this team")) from e
     finally:
         # Membership edges decide what people can read; the viewer-scope cache version moves with them.
@@ -449,7 +450,7 @@ async def create_team(request: Request) -> JSONResponse:
             team_id=team_key, org_id=user_info.get("orgId"), user_key=user['_key'],
         )
     except Exception as e:
-        logger.error(f"Team {team_key} was created but could not be read back: {str(e)}", exc_info=True)
+        logger.error(f"Team {team_key} was created but could not be read back: {error_text(e)}", exc_info=True)
         team_with_users = None
     if not team_with_users:
         logger.warning(f"Team {team_key} was created but could not be read back; answering with what was written")
@@ -526,7 +527,7 @@ async def get_team(request: Request, team_id: str) -> JSONResponse:
     except HTTPException:
         raise
     except Exception as e:
-        logger.error(f"Error in get_team: {str(e)}", exc_info=True)
+        logger.error(f"Error in get_team: {error_text(e)}", exc_info=True)
         raise HTTPException(status_code=500, detail="Failed to fetch team")
 
 @router.put("/team/{team_id}", dependencies=[Depends(require_scopes(OAuthScopes.TEAM_WRITE))])
@@ -609,7 +610,7 @@ async def update_team(request: Request, team_id: str) -> JSONResponse:
                     chunk_size=MONGO_USER_GRAPH_KEY_LOOKUP_CHUNK_SIZE,
                 )
             except ValueError as exc:
-                logger.error("Team member lookup failed: %s", exc, exc_info=True)
+                logger.warning("Team member lookup failed: %s", error_text(exc))
                 raise HTTPException(status_code=400, detail=PEOPLE_GONE) from exc
 
         # Every check runs before the first write, so a refused request changes nothing.
@@ -725,7 +726,7 @@ async def update_team(request: Request, team_id: str) -> JSONResponse:
     except HTTPException:
         raise
     except Exception as e:
-        logger.error(f"Error in update_team: {str(e)}", exc_info=True)
+        logger.error(f"Error in update_team: {error_text(e)}", exc_info=True)
         raise HTTPException(status_code=500, detail="Failed to update team")
     finally:
         # Members may have been added, removed or re-roled before an error: move the version either way.
@@ -784,7 +785,7 @@ async def delete_team(request: Request, team_id: str) -> JSONResponse:
     except HTTPException:
         raise
     except Exception as e:
-        logger.error(f"Error in delete_team: {str(e)}", exc_info=True)
+        logger.error(f"Error in delete_team: {error_text(e)}", exc_info=True)
         raise HTTPException(status_code=500, detail="Failed to delete team")
     finally:
         await _principals_changed(members)
@@ -903,7 +904,7 @@ async def get_user_teams(
     except HTTPException:
         raise
     except Exception as e:
-        logger.error(f"Error in get_user_teams: {str(e)}", exc_info=True)
+        logger.error(f"Error in get_user_teams: {error_text(e)}", exc_info=True)
         raise HTTPException(status_code=500, detail="Failed to fetch user teams")
 
 async def _caller_is_an_administrator(request: Request) -> bool:
@@ -1019,7 +1020,7 @@ async def get_users(
             }
         )
     except Exception as e:
-        logger.error(f"Error in get_users: {str(e)}", exc_info=True)
+        logger.error(f"Error in get_users: {error_text(e)}", exc_info=True)
         raise HTTPException(status_code=500, detail="Failed to fetch users")
 
 @router.get("/team/{team_id}/users", dependencies=[Depends(require_scopes(OAuthScopes.TEAM_READ))])
@@ -1083,7 +1084,7 @@ async def get_team_users(
     except HTTPException:
         raise
     except Exception as e:
-        logger.error(f"Error in get_team_users: {str(e)}", exc_info=True)
+        logger.error(f"Error in get_team_users: {error_text(e)}", exc_info=True)
         raise HTTPException(status_code=500, detail="Failed to fetch team users")
 
 
@@ -1146,14 +1147,14 @@ async def update_user_email(
         logger.warning(
             "Graph email conflict for userId %s: %s",
             user_id,
-            e,
+            error_text(e),
         )
         raise HTTPException(
             status_code=409,
             detail="Email already belongs to another login user in the graph",
         ) from e
     except Exception as e:
-        logger.error(f"Error updating graph user email: {str(e)}", exc_info=True)
+        logger.error(f"Error updating graph user email: {error_text(e)}", exc_info=True)
         raise HTTPException(status_code=500, detail="Failed to update user email")
 
 
