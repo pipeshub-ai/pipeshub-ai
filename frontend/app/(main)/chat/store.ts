@@ -376,7 +376,33 @@ function startedInProject(slot: ChatSlot): string | null {
   return slot.projectId ?? null;
 }
 
-/** The slots of `conversationId`, known to be in `projectId` (null for none) during open `open`. */
+type SlotPlace = Pick<Partial<ChatSlot>, 'convId' | 'projectId' | 'conversationProjectId'>;
+
+/** The chat is known to be in no project, whatever the page still holds of one it was in. */
+export function inNoProject(slot: SlotPlace | null | undefined): boolean {
+  return Boolean(slot?.convId && !slot.projectId && slot.conversationProjectId === null);
+}
+
+/** The project a chat asks in: its own, else the one the page has loaded, unless the chat is known to be in none. */
+export function projectOfChat(
+  state: { projectScope: Pick<ProjectChatScope, 'projectId'> | null },
+  slot: SlotPlace | null | undefined,
+): string | null {
+  return slot?.projectId ?? (inNoProject(slot) ? null : state.projectScope?.projectId ?? null);
+}
+
+/**
+ * The project whose saved switches a chat uses: `projectOfChat`, else, before a chat has a slot or while where it is
+ * could not be read, the one the address names. For the switches only: an address can name any project.
+ */
+export function projectOfSwitches(
+  state: { projectScope: Pick<ProjectChatScope, 'projectId'> | null; activeProjectId: string | null },
+  slot: SlotPlace | null | undefined,
+): string | null {
+  const unknown = !slot || Boolean(slot.convId && slot.conversationProjectId === undefined);
+  return projectOfChat(state, slot) ?? (unknown ? state.activeProjectId : null);
+}
+
 let whereTicks = 0;
 /** Chats moved in this tab, and when (a `whereAsked` tick): an answer about where a chat is asked before a move is out of date. */
 const movedHere = new Map<string, number>();
@@ -392,6 +418,7 @@ export function movedSince(conversationId: string, asked: number): boolean {
   return (movedHere.get(conversationId) ?? 0) > asked;
 }
 
+/** The slots of `conversationId`, known to be in `projectId` (null for none) during open `open`. */
 function withChatProject(
   slots: Record<string, ChatSlot>,
   conversationId: string,
@@ -401,7 +428,7 @@ function withChatProject(
   let next = slots;
   for (const [id, slot] of Object.entries(slots)) {
     if (slot.convId !== conversationId) continue;
-    next = { ...next, [id]: { ...slot, conversationProjectId: projectId, conversationProjectOpen: open } };
+    next = { ...next, [id]: { ...slot, projectId, conversationProjectId: projectId, conversationProjectOpen: open } };
   }
   return next;
 }

@@ -2302,6 +2302,19 @@ describe('Chat page — a project chat opens in its project', () => {
     expect(fetchConversation).toHaveBeenCalledTimes(1);
   });
 
+  it('a chat read again after it left its project elsewhere is in none', async () => {
+    fetchConversation.mockResolvedValue(chatIn('p-1'));
+    getProject.mockResolvedValue(PROJECT);
+    const slot = () => useChatStore.getState().getSlotByConvId('conv-1')?.slot;
+    openAt('projectId=p-1&conversationId=conv-1');
+    await waitFor(() => expect(slot()?.projectId).toBe('p-1'));
+
+    fetchConversation.mockResolvedValue(chatIn(null));
+    act(() => useChatStore.getState().invalidateConversation('conv-1'));
+    await waitFor(() => expect(slot()?.conversationProjectId).toBeNull());
+    expect(slot()?.projectId).toBeNull();
+  });
+
   it('keeps the + on Your chats’ choice of a private chat, though the page still draws the chat it left once more', async () => {
     fetchConversation.mockResolvedValue(chatIn('p-1'));
     getProject.mockResolvedValue({ ...PROJECT, _id: 'p-1', id: 'p-1' });

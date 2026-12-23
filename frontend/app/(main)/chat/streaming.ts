@@ -24,7 +24,7 @@ import { planStreamCallbacks } from './plan-stream';
 import { hasSavedDurableStream } from './durable-run-stream';
 import { AgentsApi } from '@/app/(main)/agents/api';
 import { confirmNewChatEngine } from './new-chat-engine';
-import { useChatStore, ctxKeyFromAgent, getEffectiveModel, getRequestReasoningEffort, projectAgentCapabilities } from './store';
+import { useChatStore, ctxKeyFromAgent, getEffectiveModel, getRequestReasoningEffort, projectAgentCapabilities, projectOfChat, projectOfSwitches } from './store';
 import { fetchModelsForContext } from './utils/fetch-models-for-context';
 import { buildChatArtifact } from './utils/build-chat-artifact';
 import { appendResumeParts, settledSteps, withQuestionOnAsk } from './utils/tool-display';
@@ -2979,9 +2979,12 @@ export async function streamRegenerateForSlot(
         isUniversalAgent && universalToolsSel !== null
           ? [...new Set([...universalToolsSel].map(stripInstancePrefix))]
           : undefined;
-      const regenProjectId = slot.projectId ?? useChatStore.getState().projectScope?.projectId ?? null;
-      const regenCaps = regenProjectId
-        ? projectAgentCapabilities(useChatStore.getState().scopedAgentCapabilities, regenProjectId)
+      const regenState = useChatStore.getState();
+      const regenSlot = regenState.slots[slotId] ?? slot;
+      const regenProjectId = projectOfChat(regenState, regenSlot);
+      const switchesProjectId = projectOfSwitches(regenState, regenSlot);
+      const regenCaps = switchesProjectId
+        ? projectAgentCapabilities(regenState.scopedAgentCapabilities, switchesProjectId)
         : store.settings.agentCapabilities;
       const assistantRegenReasoningEffort = getRequestReasoningEffort(regenCtxKey, resolvedModel);
       await ChatApi.streamRegenerate(slot.convId, messageId, regenerateCallbacks, {

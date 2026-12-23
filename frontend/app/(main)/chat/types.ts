@@ -2240,9 +2240,9 @@ export interface ChatSlot {
   agentStreamTools: string[] | null;
   /**
    * Project this thread is linked to (`/chat?projectId=…`), or null.
-   * Only used to seed `StreamChatRequest.projectId` on the first message of
-   * a brand-new chat — once `convId` is assigned, the session row is the
-   * source of truth and this field is not sent on follow-ups.
+   * Seeds `StreamChatRequest.projectId` on the first message of a brand-new
+   * chat; once `convId` is assigned the session row is the source of truth and
+   * this field is not sent. It follows the chat when it is moved.
    */
   projectId: string | null;
   /**

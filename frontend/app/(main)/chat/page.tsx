@@ -1027,14 +1027,18 @@ function ChatContent() {
             isLoadingOlder: false,
           },
           ...(modelInfo ? { conversationModelInfo: modelInfo } : {}),
-          // A project conversation opened from anywhere stays project-scoped (UX3 PS-2).
-          ...('projectId' in detail.conversation && detail.conversation.projectId
-            ? { projectId: String(detail.conversation.projectId) }
-            : {}),
           // A move made here while this read was out is newer than what it says.
           ...(movedSince(convId, askedWhere)
             ? {}
-            : { conversationProjectId: projectIdOf(detail.conversation), conversationProjectOpen: askedInOpen }),
+            : {
+                // A project conversation opened from anywhere stays project-scoped (UX3 PS-2), one in none is in none.
+                projectId:
+                  'projectId' in detail.conversation && detail.conversation.projectId
+                    ? String(detail.conversation.projectId)
+                    : null,
+                conversationProjectId: projectIdOf(detail.conversation),
+                conversationProjectOpen: askedInOpen,
+              }),
           pendingAskUserQuestion: unansweredAskUserQuestion,
         });
         if (selectAgentHarnessResumeEnabled(useFeatureFlagsStore.getState())) {

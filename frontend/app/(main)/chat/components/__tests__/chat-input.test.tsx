@@ -2183,6 +2183,35 @@ describe('ChatInput — @ in agent and project chats', () => {
       expect(useChatStore.getState().scopedAgentCapabilities[key]?.internalSearch).toBe(true);
       expect(internalSearch()).toBe(false);
     });
+
+    it('turns on the switch of the project the chat was moved to, and leaves the one it left', () => {
+      const [left, now] = [projectCapabilitiesKey('p1'), projectCapabilitiesKey('p2')];
+      for (const key of [left, now]) useChatStore.getState().setScopedAgentCapabilities(key, { internalSearch: false });
+      const slotId = useChatStore.getState().createSlot('conv-1');
+      useChatStore.getState().updateSlot(slotId, { projectId: 'p1' });
+      useChatStore.setState({ activeSlotId: slotId, projectScope: null });
+      useChatStore.getState().moveConversationToProject('conv-1', 'p2');
+      renderInput();
+      nameSource();
+      fireEvent.click(screen.getByRole('button', { name: 'Turn on internal search' }));
+      expect(useChatStore.getState().scopedAgentCapabilities[now]?.internalSearch).toBe(true);
+      expect(useChatStore.getState().scopedAgentCapabilities[left]?.internalSearch).toBe(false);
+      expect(internalSearch()).toBe(false);
+    });
+
+    it('turns on the general switch of a chat moved out of its project, while the page still holds the project', () => {
+      const key = projectCapabilitiesKey('p1');
+      useChatStore.getState().setScopedAgentCapabilities(key, { internalSearch: false });
+      const slotId = useChatStore.getState().createSlot('conv-1');
+      useChatStore.getState().updateSlot(slotId, { projectId: 'p1' });
+      useChatStore.setState({ activeSlotId: slotId, projectScope: null, activeProjectId: 'p1' });
+      useChatStore.getState().moveConversationToProject('conv-1', null);
+      renderInput();
+      nameSource();
+      fireEvent.click(screen.getByRole('button', { name: 'Turn on internal search' }));
+      expect(useChatStore.getState().scopedAgentCapabilities[key]?.internalSearch).toBe(false);
+      expect(internalSearch()).toBe(true);
+    });
   });
 
   it('says nothing about a named source while Internal search is on', () => {

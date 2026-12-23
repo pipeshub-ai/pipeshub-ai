@@ -15,7 +15,7 @@ import { runFailureWords } from './run-failure-words';
 import { i18n } from '@/lib/i18n';
 import type { ExternalStoreAdapter } from '@assistant-ui/react';
 import type { ThreadMessageLike } from '@assistant-ui/react';
-import { useChatStore, ctxKeyFromAgent, getEffectiveModel, getRequestReasoningEffort, projectAgentCapabilities } from './store';
+import { useChatStore, ctxKeyFromAgent, getEffectiveModel, getRequestReasoningEffort, projectAgentCapabilities, projectOfChat, projectOfSwitches } from './store';
 import { streamMessageForSlot, cancelStreamForSlot } from './streaming';
 import { showRemoteRunInProgressToast } from './utils/remote-run-toast';
 import { fetchModelsForContext } from './utils/fetch-models-for-context';
@@ -285,7 +285,10 @@ export function buildStreamChatRequestForSlot(
     (currentState.settings.queryMode === 'agent' || Boolean(toolApproval) || Boolean(options?.agentMode));
   // Project context is hydrated from the URL/workspace (`useProjectScopeHydration`), the same
   // way `agentId` is read from the URL above. The server re-applies the allow-list regardless.
-  const projectScope = effectiveAgentId ? null : currentState.projectScope;
+  const chatProjectId = effectiveAgentId ? null : projectOfChat(currentState, currentSlot);
+  // Not the one of a project the chat was just moved out of.
+  const projectScope =
+    chatProjectId && currentState.projectScope?.projectId === chatProjectId ? currentState.projectScope : null;
   // What was narrowed for the slot's project before this page read that project (handed over by the project page, or
   // restored from the chat's last question): it holds for a question asked meanwhile.
   const pickAhead =
@@ -296,7 +299,7 @@ export function buildStreamChatRequestForSlot(
   const projectPicked = projectScope || pickAhead ? currentState.projectKnowledgeScope : null;
   const projectIdForCaps = effectiveAgentId
     ? null
-    : currentSlot.projectId ?? projectScope?.projectId ?? null;
+    : projectOfSwitches(currentState, currentSlot);
 
   const toolsSel = effectiveAgentId
     ? currentState.agentStreamTools

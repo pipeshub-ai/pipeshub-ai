@@ -162,6 +162,38 @@ describe('moveConversationToProject', () => {
     expect(useChatStore.getState().conversations[0].projectId).toBeUndefined();
   });
 
+  it('an open chat asks in the project it was moved to, or in none, though the page still holds the one it left', () => {
+    const offIn2 = { internalSearch: true, webSearch: false, actions: false };
+    const { settings } = useChatStore.getState();
+    useChatStore.setState({
+      settings: { ...settings, queryMode: 'agent' },
+      scopedAgentCapabilities: { 'project:p1': { internalSearch: false, webSearch: true }, 'project:p2': offIn2 },
+      activeProjectId: 'p1',
+    });
+    const slotId = useChatStore.getState().createSlot('c1');
+    useChatStore.getState().confirmChatProject('c1', 'p1', 1);
+    useChatStore.getState().setProjectScope(makeScope({ toolCatalogFullNames: ['i1:slack.send', 'i1:slack.read'] }));
+    useChatStore.getState().setProjectKnowledgeScope({ apps: [], kb: ['kb-1'] });
+    useChatStore.getState().setProjectStreamTools(['i1:slack.read']);
+    const ask = () => buildStreamChatRequestForSlot(slotId, 'hello')!;
+    const slot = () => useChatStore.getState().slots[slotId];
+    expect(ask()).toMatchObject({
+      filters: { apps: [], kb: ['kb-1'] },
+      agentStreamTools: ['slack.read'],
+      agentCapabilities: { internalSearch: false, webSearch: true },
+    });
+
+    useChatStore.getState().moveConversationToProject('c1', 'p2');
+    expect(slot()).toMatchObject({ projectId: 'p2', conversationProjectId: 'p2' });
+    expect(ask()).toMatchObject({ filters: { apps: [], kb: [] }, agentCapabilities: offIn2 });
+    expect(ask()).not.toHaveProperty('agentStreamTools');
+
+    useChatStore.getState().moveConversationToProject('c1', null);
+    expect(slot()).toMatchObject({ projectId: null, conversationProjectId: null });
+    expect(ask()).toMatchObject({ filters: { apps: [], kb: [] }, agentCapabilities: settings.agentCapabilities });
+    expect(ask()).not.toHaveProperty('agentStreamTools');
+  });
+
   it('leaves non-matching rows untouched', () => {
     useChatStore.setState({
       conversations: [
@@ -438,6 +470,21 @@ describe('buildStreamChatRequestForSlot — project scope', () => {
       expect(ask().agentCapabilities).toEqual(off);
       expect(ask('p2').agentCapabilities).toEqual({ internalSearch: true, webSearch: true });
       window.localStorage.removeItem('pipeshub-agent-capabilities:project:p1');
+    });
+
+    it("asks with the project's switches, though not in its sources, when only the address says where the chat is", () => {
+      const off = { internalSearch: false, webSearch: false, actions: false };
+      const { settings } = useChatStore.getState();
+      useChatStore.setState({
+        settings: { ...settings, queryMode: 'agent' },
+        scopedAgentCapabilities: { 'project:p1': off },
+        activeProjectId: 'p1',
+      });
+      const slotId = useChatStore.getState().createSlot('conv-unread');
+      expect(buildStreamChatRequestForSlot(slotId, 'hello')?.agentCapabilities).toEqual(off);
+      // Read, and in no project: the address counts for nothing.
+      useChatStore.getState().confirmChatProject('conv-unread', null, 1);
+      expect(buildStreamChatRequestForSlot(slotId, 'hello')?.agentCapabilities).toEqual(settings.agentCapabilities);
     });
 
     it('an action off stays off, also while the list of actions is still out', () => {

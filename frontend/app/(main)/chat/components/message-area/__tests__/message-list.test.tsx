@@ -714,6 +714,31 @@ describe('MessageList — scrolling', () => {
       expect(scroller().scrollTop).toBe(600);
     });
 
+    it('asks for no page of the chat switched to, when a page of the one left landed just before', () => {
+      // Frames that can be cancelled, as a browser's are.
+      let lastFrame = 0;
+      const live = new Set<number>();
+      vi.stubGlobal('requestAnimationFrame', (cb: FrameRequestCallback) => {
+        const id = (lastFrame += 1);
+        live.add(id);
+        frames.push((at) => {
+          if (live.delete(id)) cb(at);
+        });
+        return id;
+      });
+      vi.stubGlobal('cancelAnimationFrame', (id: number) => live.delete(id));
+      thread.messages = TWO_TURNS;
+      const other = openConversation('conv-2', pagination(2));
+      const slotId = openConversation('conv-1', pagination(1));
+      render(<MessageList />);
+      settle();
+      scroller().scrollTop = 0;
+      act(() => useChatStore.getState().updateSlot(slotId, pagination(2)));
+      act(() => useChatStore.getState().setActiveSlot(other));
+      act(() => flushFrames());
+      expect(loadOlder).not.toHaveBeenCalled();
+    });
+
     it.each([
       ['keeps the row in place when a list shorter than the view starts to overflow', 4, 600],
       ['stays at the top when the older rows still fit the view', 1, 0],

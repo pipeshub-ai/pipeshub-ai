@@ -317,6 +317,34 @@ describe('regenerating with an edited question', () => {
     });
   });
 
+  it.each([
+    ['a plain regenerate', undefined],
+    ['an edit', { query: 'Edited question' }],
+  ])('%s goes with the switches of the project the chat was moved to, or of none', async (_name, edit) => {
+    const inP1 = { internalSearch: false, webSearch: true };
+    const inP2 = { internalSearch: true, webSearch: false, actions: false };
+    const { settings } = useChatStore.getState();
+    const askedWith = async (place: () => void) => {
+      fetchMock.mockReset();
+      fetchMock.mockResolvedValueOnce(jsonResponse(404, {}));
+      useChatStore.setState({
+        settings: { ...settings, queryMode: 'agent' },
+        scopedAgentCapabilities: { 'project:p1': inP1, 'project:p2': inP2 },
+        activeProjectId: 'p1',
+      });
+      const slotId = newSlot();
+      place();
+      await streamRegenerateForSlot(slotId, 'a1', MODEL, undefined, edit);
+      return sentBody().agentCapabilities;
+    };
+    const { confirmChatProject, moveConversationToProject } = useChatStore.getState();
+    // Where the chat is could not be read: the address says whose switches.
+    expect(await askedWith(() => {})).toEqual(inP1);
+    expect(await askedWith(() => confirmChatProject('conv-1', 'p1', 1))).toEqual(inP1);
+    expect(await askedWith(() => moveConversationToProject('conv-1', 'p2'))).toEqual(inP2);
+    expect(await askedWith(() => moveConversationToProject('conv-1', null))).toEqual(settings.agentCapabilities);
+  });
+
   it('a plain regenerate that fails adds no edit toast', async () => {
     const { useToastStore } = await import('@/lib/store/toast-store');
     useToastStore.getState().clearAll();

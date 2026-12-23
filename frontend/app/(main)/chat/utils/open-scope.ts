@@ -1,7 +1,7 @@
 import { i18n } from '@/lib/i18n';
 import { toast } from '@/lib/store/toast-store';
 import { isHiddenSource } from '@/chat/project-types';
-import { useChatStore } from '@/chat/store';
+import { inNoProject, useChatStore } from '@/chat/store';
 import type { AppliedFilterNode, AppliedFilters, CollectionMeta } from '@/chat/types';
 import { getCurrentUserId } from '@/chat/utils/current-user-id';
 import { hasAnyFilter, openSources, SELECTION_KEYS } from '@/chat/utils/tree-selection';
@@ -23,7 +23,8 @@ export function isPlainChat(
   agentId: string | null | undefined = agentInAddress()
 ): boolean {
   const slot = slotId ? state.slots[slotId] : undefined;
-  return !agentId && !slot?.threadAgentId && !slot?.projectId && !state.projectScope && !state.activeProjectId;
+  if (agentId || slot?.threadAgentId) return false;
+  return inNoProject(slot) || (!slot?.projectId && !state.projectScope && !state.activeProjectId);
 }
 
 /** Which chat is open and for whom, a new one of the assistant's, an agent's or a project's too: to tell, after a wait, if it still is. */

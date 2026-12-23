@@ -1,5 +1,5 @@
 import { buildAssistantApiFilters, type ChatKnowledgeFilters, type CollectionMeta } from '@/chat/types';
-import type { ProjectChatScope } from '@/chat/store';
+import { inNoProject, projectOfChat, type ProjectChatScope } from '@/chat/store';
 import { withoutClosedSources } from '@/chat/utils/open-scope';
 import { hasAnyFilter } from '@/chat/utils/tree-selection';
 
@@ -7,7 +7,7 @@ import { hasAnyFilter } from '@/chat/utils/tree-selection';
 export interface SearchScopeState {
   settings: { filters: ChatKnowledgeFilters };
   activeSlotId: string | null;
-  slots: Record<string, { projectId?: string | null } | undefined>;
+  slots: Record<string, { convId?: string | null; projectId?: string | null; conversationProjectId?: string | null } | undefined>;
   projectScope: Pick<ProjectChatScope, 'projectId'> | null;
   projectKnowledgeScope: ChatKnowledgeFilters | null;
   /** The project in the page's URL: known before the project's details load, and after they fail to. */
@@ -40,7 +40,7 @@ export function searchScopeOf(state: SearchScopeState, agentId: string | null): 
   if (agentId) return { filters: buildAssistantApiFilters(state.settings.filters) };
   const projectScope = state.projectScope;
   const slot = state.activeSlotId ? state.slots[state.activeSlotId] : undefined;
-  const projectId = slot?.projectId ?? projectScope?.projectId ?? state.activeProjectId ?? null;
+  const projectId = projectOfChat(state, slot) ?? (inNoProject(slot) ? null : state.activeProjectId);
   if (!projectId) {
     return { filters: buildAssistantApiFilters(withoutClosedSources(state.settings.filters, state.collectionMetaCache ?? {})) };
   }

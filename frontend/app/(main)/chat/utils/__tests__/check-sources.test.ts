@@ -113,6 +113,16 @@ describe('the scope a plain chat asks in', () => {
     expect(plain()).toBe(false);
   });
 
+  it('is a chat moved out of its project at once, though the address still names it', () => {
+    const slotId = useChatStore.getState().createSlot('conv-1');
+    useChatStore.setState({ activeProjectId: 'p1' });
+    useChatStore.getState().moveConversationToProject('conv-1', 'p1');
+    expect(isPlainChat(useChatStore.getState(), slotId)).toBe(false);
+    useChatStore.getState().moveConversationToProject('conv-1', null);
+    expect(isPlainChat(useChatStore.getState(), slotId)).toBe(true);
+    useChatStore.setState({ activeProjectId: null });
+  });
+
   it('asks a stored question again in what is left of it, else in what is picked now, never in everything', () => {
     useChatStore.setState({ collectionMetaCache: { lost: closed, other: { name: 'Other', nodeType: 'app', connector: 'KB' } } });
     expect(openTurnScope({ apps: [node('lost'), node('open')], kb: [] })).toEqual({ apps: [node('open')], kb: [] });

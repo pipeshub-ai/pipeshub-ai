@@ -67,6 +67,7 @@ import {
   isModelLocal,
   getModelDefaultReasoningEffort,
   projectCapabilitiesKey,
+  projectOfSwitches,
 } from '@/chat/store';
 import { chatModelOptions, SelectedFiltersRow, useAuthStore, useHasExtraFilterChips } from '@/config';
 import { pillStripVisible } from '@/chat/hooks/use-extra-filter-chips';
@@ -681,8 +682,7 @@ export function ChatInput({
   // The project whose switches the question is sent with (`buildStreamChatRequestForSlot`), known before its details load.
   const capsProjectId = useChatStore((s) => {
     const slot = variant !== 'widget' && s.activeSlotId ? s.slots[s.activeSlotId] : undefined;
-    const opened = variant === 'widget' || slot ? null : s.activeProjectId;
-    return slot?.projectId ?? s.projectScope?.projectId ?? opened;
+    return variant === 'widget' ? s.projectScope?.projectId ?? null : projectOfSwitches(s, slot);
   });
   const projectCapsKey = !isAgentChat && capsProjectId ? projectCapabilitiesKey(capsProjectId) : null;
   const projectCaps = useChatStore((s) =>

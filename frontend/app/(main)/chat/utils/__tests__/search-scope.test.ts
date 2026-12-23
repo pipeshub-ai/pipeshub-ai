@@ -74,6 +74,12 @@ describe('searchScopeOf', () => {
     expect(out).toEqual({ projectId: 'p-slot', filters: { apps: [], kb: [] } });
   });
 
+  it('asks outside any project once the chat was moved out of the one the page still holds', () => {
+    const slots = { s1: { convId: 'c1', projectId: null, conversationProjectId: null } };
+    const out = searchScopeOf(state({ activeSlotId: 's1', slots, activeProjectId: 'p-alpha' }), null);
+    expect(out).toEqual({ filters: { apps: ['elsewhere'], kb: [] } });
+  });
+
   it("a new chat on a project's page whose details have not loaded, or failed to, still searches only that project", () => {
     const out = searchScopeOf(state({ projectScope: null, activeProjectId: 'p-url' }), null);
     expect(out).toEqual({ projectId: 'p-url', filters: { apps: [], kb: [] } });
