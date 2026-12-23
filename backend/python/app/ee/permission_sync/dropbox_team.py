@@ -921,7 +921,7 @@ class DropboxPermissionsMixin:
                     group_id, group_deleted=False,
                 ) from e
             if not self.source_accounts.admits(user_email, member_id):
-                self.logger.info(
+                self.logger.debug(
                     "Skipped a group role change for user %s: the event names an earlier account of the address", user.id
                 )
                 return False

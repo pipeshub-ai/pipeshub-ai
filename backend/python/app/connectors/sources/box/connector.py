@@ -5428,10 +5428,10 @@ class BoxConnector(BoxPermissionsMixin, FolderIdScoped, BaseConnector):
         """
         try:
             if not records:
-                self.logger.info("No records to reindex")
+                self.logger.debug("No records to reindex")
                 return
 
-            self.logger.info(f"Starting reindex for {len(records)} Box records")
+            self.logger.debug(f"Starting reindex for {len(records)} Box records")
             # Read now and strictly: this instance's own may be stale, or empty in a process that never synced. What
             # the filters leave out by a fresh read is not published; the change's event removes it.
             saved_sync, _ = await read_saved_filters(self.config_service, self.connector_id, self.logger)
@@ -5506,12 +5506,12 @@ class BoxConnector(BoxPermissionsMixin, FolderIdScoped, BaseConnector):
 
             # 3. Commit Updates
             if updated_records_batch:
-                self.logger.info(f"📝 Updating {len(updated_records_batch)} records that changed at source.")
+                self.logger.debug(f"📝 Updating {len(updated_records_batch)} records that changed at source.")
                 await self.data_entities_processor.on_new_records(updated_records_batch)
 
             # 4. Non-Updated Records
             if non_updated_records_batch:
-                self.logger.info(f"✅ Verified {len(non_updated_records_batch)} records (no changes).")
+                self.logger.debug(f"✅ Verified {len(non_updated_records_batch)} records (no changes).")
                 await self.data_entities_processor.reindex_existing_records(non_updated_records_batch)
 
         except Exception as e:

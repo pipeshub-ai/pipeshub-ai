@@ -1784,12 +1784,12 @@ class SnowflakeConnector(SyncLifecycleMixin, BaseConnector):
         """Publish reindex events for these records; their content is read again when streamed."""
         try:
             if not records:
-                self.logger.info("No records to reindex")
+                self.logger.debug("No records to reindex")
                 return
             if not self.data_fetcher:
                 raise Exception("Snowflake data source not initialized")
             await self.data_entities_processor.reindex_existing_records(records)
-            self.logger.info(f"Published reindex events for {len(records)} records")
+            self.logger.debug(f"Published reindex events for {len(records)} records")
         except Exception as e:
             self.logger.error(f"Error during Snowflake reindex: {e}", exc_info=True)
             raise

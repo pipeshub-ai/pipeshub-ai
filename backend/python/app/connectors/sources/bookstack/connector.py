@@ -1707,11 +1707,11 @@ class BookStackConnector(BookStackPermissionsMixin, BaseConnector):
     async def reindex_records(self, records: List[Record]) -> None:
         """Re-queue records for indexing: a page changed at the source is brought up to date, the rest re-queued."""
         if not records:
-            self.logger.info("No records to reindex")
+            self.logger.debug("No records to reindex")
             return
         if not self.data_source:
             raise Exception("BookStack client not initialized. Call init() first.")
-        self.logger.info(f"Starting reindex for {len(records)} BookStack records")
+        self.logger.debug(f"Starting reindex for {len(records)} BookStack records")
         self._health = BookStackSyncHealth()
         self._rows_cache = {}
         users = await self.get_all_users()
@@ -1736,7 +1736,7 @@ class BookStackConnector(BookStackPermissionsMixin, BaseConnector):
             await self.data_entities_processor.on_new_records(changed)
         if unchanged:
             await self.data_entities_processor.reindex_existing_records(unchanged)
-        self.logger.info(f"Reindex: {len(changed)} updated from BookStack, {len(unchanged)} re-queued")
+        self.logger.debug(f"Reindex: {len(changed)} updated from BookStack, {len(unchanged)} re-queued")
 
     async def get_filter_options(
         self,

@@ -6477,10 +6477,10 @@ class ConfluenceConnector(ConfluenceCloudPermissionsMixin, BaseConnector):
         """
         try:
             if not records:
-                self.logger.info("No records to reindex")
+                self.logger.debug("No records to reindex")
                 return
 
-            self.logger.info(f"Starting reindex for {len(records)} Confluence records")
+            self.logger.debug(f"Starting reindex for {len(records)} Confluence records")
 
             # Ensure external clients are initialized
             if not self.external_client or not self.data_source:
@@ -6509,7 +6509,7 @@ class ConfluenceConnector(ConfluenceCloudPermissionsMixin, BaseConnector):
                     log_skipped_part(self.logger, e, f"Error checking record {record.id} at source: {e}")
                     continue
             if gone:
-                self.logger.info(
+                self.logger.debug(
                     "Not re-indexing records Confluence no longer has; a later sync removes them",
                     extra={"records_gone": gone},
                 )
@@ -6526,7 +6526,7 @@ class ConfluenceConnector(ConfluenceCloudPermissionsMixin, BaseConnector):
                             updated_record, list(permissions or [])
                         )
 
-                self.logger.info(f"Published update events for {len(updated_records)} records that changed at source")
+                self.logger.debug(f"Published update events for {len(updated_records)} records that changed at source")
 
             # Reindex non-updated records (preserving existing mime types)
             if non_updated_records:
@@ -6536,7 +6536,7 @@ class ConfluenceConnector(ConfluenceCloudPermissionsMixin, BaseConnector):
                 
                 if all_reindex_records:
                     await self.data_entities_processor.reindex_existing_records(all_reindex_records)
-                    self.logger.info(f"Published reindex events for {len(all_reindex_records)} non-updated records")
+                    self.logger.debug(f"Published reindex events for {len(all_reindex_records)} non-updated records")
             # Every re-indexed page: comment indexing may have just been turned on for pages already stored as blocks.
             await self._drop_legacy_comment_records(
                 self._saved_as_blocks([r for r, _ in updated_records] + non_updated_records, every_page=True)

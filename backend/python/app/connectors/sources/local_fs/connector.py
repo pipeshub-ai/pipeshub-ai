@@ -2680,9 +2680,9 @@ class LocalFsConnector(BaseConnector):
         publishes ``reindexRecord`` events like other connectors.
         """
         if not record_results:
-            self.logger.info("Local FS: reindex called with no records")
+            self.logger.debug("Local FS: reindex called with no records")
             return
-        self.logger.info(
+        self.logger.debug(
             "Local FS: publishing reindex for %d record(s)",
             len(record_results),
         )

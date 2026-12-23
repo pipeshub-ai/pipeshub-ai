@@ -6348,7 +6348,7 @@ class DataSourceEntitiesProcessor:
         """
         try:
             if not records:
-                self.logger.info("No records to reindex")
+                self.logger.debug("No records to reindex")
                 return []
 
             existing_keys = await self.data_store_provider.get_existing_record_keys(

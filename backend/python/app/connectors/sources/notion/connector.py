@@ -2534,7 +2534,7 @@ class NotionConnector(NotionPerUserPermissionsMixin, BaseConnector):
         """
         try:
             if not records:
-                self.logger.info("No records to reindex")
+                self.logger.debug("No records to reindex")
                 return
 
             if await self._load_access_mode():
@@ -2544,7 +2544,7 @@ class NotionConnector(NotionPerUserPermissionsMixin, BaseConnector):
                 await self.data_entities_processor.reindex_existing_records(records)
                 return
 
-            self.logger.info(f"Starting reindex for {len(records)} Notion records")
+            self.logger.debug(f"Starting reindex for {len(records)} Notion records")
             await self._ensure_workspace_from_bot()
             if not self._bot_ids_complete:  # a reindex before a complete user sync: a page's untyped bot must not read as a person
                 await self._load_bot_user_ids()
@@ -2578,7 +2578,7 @@ class NotionConnector(NotionPerUserPermissionsMixin, BaseConnector):
                     non_updated_records.append(record)
 
             if gone_count:
-                self.logger.info(
+                self.logger.debug(
                     "Notion reindex: %d record(s) unreachable at source (404 or trashed); deleting them",
                     gone_count,
                 )
@@ -2591,11 +2591,11 @@ class NotionConnector(NotionPerUserPermissionsMixin, BaseConnector):
                     carry_stored_version(fresh, stored)
                     routed.append(synced(fresh, permissions, stored))
                 await save_synced_records(self.data_entities_processor, routed)
-                self.logger.info(f"Updated {len(updated_records)} records in DB that changed at source")
+                self.logger.debug(f"Updated {len(updated_records)} records in DB that changed at source")
 
             if non_updated_records:
                 await self.data_entities_processor.reindex_existing_records(non_updated_records)
-                self.logger.info(f"Published reindex events for {len(non_updated_records)} non updated records")
+                self.logger.debug(f"Published reindex events for {len(non_updated_records)} non updated records")
         except Exception as e:
             self.logger.error(f"Error during Notion reindex: {e}", exc_info=True)
             raise

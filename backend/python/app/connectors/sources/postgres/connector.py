@@ -1916,10 +1916,10 @@ class PostgreSQLConnector(BaseConnector):
         """
         try:
             if not records:
-                self.logger.info("No records to reindex")
+                self.logger.debug("No records to reindex")
                 return
 
-            self.logger.info(f"Starting reindex for {len(records)} PostgreSQL records")
+            self.logger.debug(f"Starting reindex for {len(records)} PostgreSQL records")
 
             if not self.data_source:
                 self.logger.error("Data source not initialized. Call init() first.")
@@ -1928,7 +1928,7 @@ class PostgreSQLConnector(BaseConnector):
             # For PostgreSQL, we just reindex all records
             # since we don't have efficient change detection
             await self.data_entities_processor.reindex_existing_records(records)
-            self.logger.info(f"Published reindex events for {len(records)} records")
+            self.logger.debug(f"Published reindex events for {len(records)} records")
 
         except Exception as e:
             self.logger.error(f"Error during PostgreSQL reindex: {e}", exc_info=True)

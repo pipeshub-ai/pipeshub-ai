@@ -5000,7 +5000,7 @@ class SlackConnector(SlackWorkspacePermissionsMixin, SlackFullSyncKeepMixin, Sla
         if not record_results:
             return
 
-        self.logger.info(f"Re-indexing {len(record_results)} records…")
+        self.logger.debug(f"Re-indexing {len(record_results)} records…")
         updated:     list[tuple[Record, list[Permission]]] = []
         not_updated: list[Record]                          = []
 
@@ -5027,7 +5027,7 @@ class SlackConnector(SlackWorkspacePermissionsMixin, SlackFullSyncKeepMixin, Sla
         if not_updated:
             await self.data_entities_processor.reindex_existing_records(not_updated)
 
-        self.logger.info(
+        self.logger.debug(
             f"Reindex done — updated: {len(updated)}, unchanged: {len(not_updated)}"
         )
 

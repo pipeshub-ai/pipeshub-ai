@@ -2562,10 +2562,10 @@ class GoogleDriveIndividualConnector(BaseConnector):
             # Folder sharing may have changed since an earlier call cached it.
             self._parent_grant_cache = {}
             if not records:
-                self.logger.info("No records to reindex")
+                self.logger.debug("No records to reindex")
                 return
 
-            self.logger.info(f"Starting reindex for {len(records)} Google Drive records")
+            self.logger.debug(f"Starting reindex for {len(records)} Google Drive records")
 
             if not self.drive_data_source:
                 self.logger.error("Drive data source not initialized. Call init() first.")
@@ -2601,12 +2601,12 @@ class GoogleDriveIndividualConnector(BaseConnector):
             # Update DB only for records that changed at source
             if updated_records:
                 await self.data_entities_processor.on_new_records(updated_records)
-                self.logger.info(f"Updated {len(updated_records)} records in DB that changed at source")
+                self.logger.debug(f"Updated {len(updated_records)} records in DB that changed at source")
 
             # Publish reindex events for non updated records
             if non_updated_records:
                 await self.data_entities_processor.reindex_existing_records(non_updated_records)
-                self.logger.info(f"Published reindex events for {len(non_updated_records)} non updated records")
+                self.logger.debug(f"Published reindex events for {len(non_updated_records)} non updated records")
         except Exception as e:
             self.logger.error(f"Error during Google Drive reindex: {e}", exc_info=True)
             raise

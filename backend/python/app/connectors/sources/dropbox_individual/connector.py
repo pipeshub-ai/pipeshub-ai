@@ -1115,10 +1115,10 @@ class DropboxIndividualConnector(BaseConnector):
         """
         try:
             if not records:
-                self.logger.info("No records to reindex")
+                self.logger.debug("No records to reindex")
                 return
 
-            self.logger.info(f"Starting reindex for {len(records)} Dropbox Individual records")
+            self.logger.debug(f"Starting reindex for {len(records)} Dropbox Individual records")
 
             # Ensure Dropbox client is initialized
             if not self.data_source:
@@ -1159,12 +1159,12 @@ class DropboxIndividualConnector(BaseConnector):
                     if not done:
                         self.logger.warning(f"Paths below {new_path} could not all be rewritten; a full sync "
                                             "writes them again")
-                self.logger.info(f"Updated {len(updated_records)} records in DB that changed at source")
+                self.logger.debug(f"Updated {len(updated_records)} records in DB that changed at source")
 
             # Publish reindex events for non-updated records
             if non_updated_records:
                 await self.data_entities_processor.reindex_existing_records(non_updated_records)
-                self.logger.info(f"Published reindex events for {len(non_updated_records)} non-updated records")
+                self.logger.debug(f"Published reindex events for {len(non_updated_records)} non-updated records")
 
         except Exception as e:
             log_unexpected(self.logger, f"Error during Dropbox Individual reindex: {type(e).__name__}", e)

@@ -1978,10 +1978,10 @@ class AzureBlobConnector(BaseConnector):
         """Reindex records by checking for updates at source and publishing reindex events."""
         try:
             if not record_results:
-                self.logger.info("No records to reindex")
+                self.logger.debug("No records to reindex")
                 return
 
-            self.logger.info(f"Starting reindex for {len(record_results)} Azure Blob records")
+            self.logger.debug(f"Starting reindex for {len(record_results)} Azure Blob records")
 
             if not self.data_source:
                 self.logger.error("Azure Blob connector is not initialized.")
@@ -2010,11 +2010,11 @@ class AzureBlobConnector(BaseConnector):
 
             if updated_records:
                 await self.data_entities_processor.on_new_records(updated_records)
-                self.logger.info(f"Updated {len(updated_records)} records in DB")
+                self.logger.debug(f"Updated {len(updated_records)} records in DB")
 
             if non_updated_records:
                 await self.data_entities_processor.reindex_existing_records(non_updated_records)
-                self.logger.info(f"Published reindex events for {len(non_updated_records)} records")
+                self.logger.debug(f"Published reindex events for {len(non_updated_records)} records")
 
         except Exception as e:
             self.logger.error(f"Error during Azure Blob reindex: {e}", exc_info=True)

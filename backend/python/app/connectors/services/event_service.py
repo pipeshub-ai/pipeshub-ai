@@ -1913,7 +1913,7 @@ class EventService:
                 ended.add(record_id)
         kept = running - ended
         if kept:
-            self.logger.info("Kept the Force reindex request of %d record(s) that are running; each is refreshed when its run ends", len(kept))
+            self.logger.debug("Kept the Force reindex request of %d record(s) that are running; each is refreshed when its run ends", len(kept))
         return [r for r in records if r.id not in kept], len(kept)
 
     async def _rerun_stage_by_state(

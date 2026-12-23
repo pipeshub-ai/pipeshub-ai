@@ -1861,7 +1861,7 @@ class GoogleGmailTeamConnector(GmailWorkspacePermissionsMixin, BaseConnector):
                 if group_id.lower() == holder_group.lower():
                     continue
                 if await self.data_entities_processor.on_record_group_deleted(group_id, self.connector_id):
-                    self.logger.info("Removed the mailbox of an earlier account of a re-used address")
+                    self.logger.debug("Removed the mailbox of an earlier account of a re-used address")
                 else:
                     self.logger.warning(
                         "Could not remove the mailbox of an earlier account of a re-used address; retrying next run"
@@ -2417,10 +2417,10 @@ class GoogleGmailTeamConnector(GmailWorkspacePermissionsMixin, BaseConnector):
         """Reindex records for Google Gmail workspace."""
         try:
             if not records:
-                self.logger.info("No records to reindex")
+                self.logger.debug("No records to reindex")
                 return
 
-            self.logger.info(f"Starting reindex for {len(records)} Google Gmail workspace records")
+            self.logger.debug(f"Starting reindex for {len(records)} Google Gmail workspace records")
 
             if not self.gmail_data_source:
                 self.logger.error("Gmail data source not initialized. Call init() first.")
@@ -2445,12 +2445,12 @@ class GoogleGmailTeamConnector(GmailWorkspacePermissionsMixin, BaseConnector):
             # Update DB only for records that changed at source
             if updated_records:
                 await self.data_entities_processor.on_new_records(updated_records, replace_permissions=True)
-                self.logger.info(f"Updated {len(updated_records)} records in DB that changed at source")
+                self.logger.debug(f"Updated {len(updated_records)} records in DB that changed at source")
 
             # Publish reindex events for non updated records
             if non_updated_records:
                 await self.data_entities_processor.reindex_existing_records(non_updated_records)
-                self.logger.info(f"Published reindex events for {len(non_updated_records)} non updated records")
+                self.logger.debug(f"Published reindex events for {len(non_updated_records)} non updated records")
         except Exception as e:
             self.logger.error(f"Error during Google Gmail workspace reindex: {e}", exc_info=True)
             raise

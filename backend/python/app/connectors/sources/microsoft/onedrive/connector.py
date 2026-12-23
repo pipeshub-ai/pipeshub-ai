@@ -2414,10 +2414,10 @@ class OneDriveConnector(OneDrivePermissionsMixin, BaseConnector):
         """Reindex records."""
         try:
             if not records:
-                self.logger.info("No records to reindex")
+                self.logger.debug("No records to reindex")
                 return
 
-            self.logger.info(f"Starting reindex for {len(records)} OneDrive records")
+            self.logger.debug(f"Starting reindex for {len(records)} OneDrive records")
 
             if not self.msgraph_client:
                 self.logger.error("MS Graph client not initialized. Call init() first.")
@@ -2444,12 +2444,12 @@ class OneDriveConnector(OneDrivePermissionsMixin, BaseConnector):
                 # judged while the batch was read; an account admitted meanwhile must not be handed them
                 updated_records = [(r, await self.source_accounts.recheck(p)) for r, p in updated_records]
                 await self.data_entities_processor.on_new_records(updated_records)
-                self.logger.info(f"Updated {len(updated_records)} records in DB that changed at source")
+                self.logger.debug(f"Updated {len(updated_records)} records in DB that changed at source")
 
             # Publish reindex events for non updated records
             if non_updated_records:
                 await self.data_entities_processor.reindex_existing_records(non_updated_records)
-                self.logger.info(f"Published reindex events for {len(non_updated_records)} non updated records")
+                self.logger.debug(f"Published reindex events for {len(non_updated_records)} non updated records")
 
             await self._settle_reindexed_drives({record.external_record_group_id for record in records})
         except Exception as e:

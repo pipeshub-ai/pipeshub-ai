@@ -2035,10 +2035,10 @@ class AzureFilesConnector(BaseConnector):
         """Reindex records by checking for updates at source and publishing reindex events."""
         try:
             if not record_results:
-                self.logger.info("No records to reindex")
+                self.logger.debug("No records to reindex")
                 return
 
-            self.logger.info(
+            self.logger.debug(
                 f"Starting reindex for {len(record_results)} Azure Files records"
             )
 
@@ -2071,13 +2071,13 @@ class AzureFilesConnector(BaseConnector):
 
             if updated_records:
                 await self.data_entities_processor.on_new_records(updated_records)
-                self.logger.info(f"Updated {len(updated_records)} records in DB")
+                self.logger.debug(f"Updated {len(updated_records)} records in DB")
 
             if non_updated_records:
                 await self.data_entities_processor.reindex_existing_records(
                     non_updated_records
                 )
-                self.logger.info(
+                self.logger.debug(
                     f"Published reindex events for {len(non_updated_records)} records"
                 )
 

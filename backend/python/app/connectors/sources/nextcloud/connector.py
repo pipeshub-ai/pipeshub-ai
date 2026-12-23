@@ -2879,10 +2879,10 @@ class NextcloudConnector(BaseConnector):
     async def reindex_records(self, record_results: List[Record]) -> None:
         """Reindex records by fetching fresh metadata."""
         if not record_results:
-            self.logger.info("No records to reindex")
+            self.logger.debug("No records to reindex")
             return
 
-        self.logger.info(f"Starting reindex of {len(record_results)} records")
+        self.logger.debug(f"Starting reindex of {len(record_results)} records")
 
         reindexed_count = 0
         failed_count = 0
@@ -2953,7 +2953,7 @@ class NextcloudConnector(BaseConnector):
                 )
                 failed_count += 1
 
-        self.logger.info(
+        self.logger.debug(
             f"Reindex complete: {reindexed_count} successful, {failed_count} failed "
             f"out of {len(record_results)} total"
         )

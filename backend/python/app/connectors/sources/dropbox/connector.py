@@ -2428,10 +2428,10 @@ class DropboxConnector(DropboxPermissionsMixin, BaseConnector):
         """
         try:
             if not records:
-                self.logger.info("No records to reindex")
+                self.logger.debug("No records to reindex")
                 return
 
-            self.logger.info(f"Starting reindex for {len(records)} Dropbox records")
+            self.logger.debug(f"Starting reindex for {len(records)} Dropbox records")
 
             # Ensure Dropbox client is initialized
             if not self.data_source:
@@ -2462,12 +2462,12 @@ class DropboxConnector(DropboxPermissionsMixin, BaseConnector):
                 # A folder that moved is stored at its new path now, so no later listing sees the move: the
                 # paths below it are rewritten here.
                 await self._repath_moved_folders()
-                self.logger.info(f"Updated {len(updated)} records in DB that changed at source")
+                self.logger.debug(f"Updated {len(updated)} records in DB that changed at source")
 
             # Publish reindex events for non-updated records
             if non_updated_records:
                 await self.data_entities_processor.reindex_existing_records(non_updated_records)
-                self.logger.info(f"Published reindex events for {len(non_updated_records)} non-updated records")
+                self.logger.debug(f"Published reindex events for {len(non_updated_records)} non-updated records")
 
         except Exception as e:
             log_unexpected(self.logger, f"Error during Dropbox reindex: {type(e).__name__}", e)
