@@ -719,6 +719,7 @@ import {
   SEARCH_UNSHARED,
   notifyAccess,
 } from '../../notification/registry/access-events';
+import { minuteBucket } from '../../notification/registry/audiences';
 import { tellSharedUsersOfArchive } from '../services/conversation/sharing/shared-chat-archive-notice';
 
 export { startAIStream };
@@ -6380,6 +6381,7 @@ export const deleteAgent =
       const told = {
         subjectId: agentKey,
         name: typeof name === 'string' ? name : undefined,
+        bucket: minuteBucket(),
       };
       notifyAccess(AGENT_DELETED, getCurrentOrgId(), notifyUsers, userId, told);
       void resolveTeamUserIds(req, appConfig, notifyTeams).then((members) => {
