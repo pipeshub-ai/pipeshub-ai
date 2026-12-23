@@ -319,6 +319,13 @@ describe('CM Validators', () => {
       expect(result.success).to.be.true
     })
 
+    it('takes the masked placeholder for a secret on an edit only', () => {
+      const body = { name: 'MyBot', botToken: CONFIG_SECRET_PLACEHOLDER, signingSecret: CONFIG_SECRET_PLACEHOLDER }
+      const created = createSlackBotConfigSchema.safeParse({ body })
+      expect(created.error?.issues.map((i) => i.path.join('.'))).to.deep.equal(['body.botToken', 'body.signingSecret'])
+      expect(updateSlackBotConfigSchema.safeParse({ params: { configId: 'cfg1' }, body }).success).to.be.true
+    })
+
     it('updateSlackBotConfigSchema should require configId param', () => {
       const result = updateSlackBotConfigSchema.safeParse({
         params: { configId: 'cfg1' },

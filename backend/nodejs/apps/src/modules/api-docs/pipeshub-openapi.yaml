@@ -31541,20 +31541,21 @@ components:
           pattern: '\S'
           description: |
             Slack bot token. On PUT, the masked placeholder `****************` keeps the
-            stored token.
+            stored token. On POST the placeholder is refused with `400`.
         signingSecret:
           type: string
           minLength: 1
           pattern: '\S'
           description: |
             Slack signing secret. On PUT, the masked placeholder `****************` keeps the
-            stored secret.
+            stored secret. On POST the placeholder is refused with `400`.
         agentId:
           type: string
           description: |
-            Agent to link. It is stored as given (trimmed) and never looked up. An empty or
-            whitespace-only value links no agent. `null` is refused. One agent can be linked to
-            only one config: a second link answers `400 HTTP_BAD_REQUEST`.
+            Agent to link. An agent that does not exist, or that the caller cannot open, is
+            refused with `400` on `body.agentId`; a PUT that keeps the agent already linked is not
+            checked again. An empty or whitespace-only value links no agent. `null` is refused.
+            One agent can be linked to only one config: a second link answers `409 HTTP_CONFLICT`.
     SlackBotConfig:
       type: object
       description: A Slack bot configuration as admins see it. Credentials are always masked.
@@ -92050,7 +92051,8 @@ paths:
                     $ref: '#/components/schemas/SlackBotConfig'
         '400':
           description: |
-            Invalid configuration: `VALIDATION_ERROR` for a missing, empty or wrongly typed field.
+            Invalid configuration: `VALIDATION_ERROR` for a missing, empty or wrongly typed field,
+            for the masked placeholder sent as a secret, or for an agent the caller cannot open.
             Nothing is stored.
 
             Every string is trimmed before validation, so text of only whitespace counts as
@@ -92555,8 +92557,8 @@ paths:
                     $ref: '#/components/schemas/SlackBotConfig'
         '400':
           description: |
-            Invalid configuration: `VALIDATION_ERROR` for a missing, empty or wrongly typed field.
-            Nothing changes.
+            Invalid configuration: `VALIDATION_ERROR` for a missing, empty or wrongly typed field,
+            or for a newly linked agent the caller cannot open. Nothing changes.
 
             Every string is trimmed before validation, so text of only whitespace counts as
             empty.
