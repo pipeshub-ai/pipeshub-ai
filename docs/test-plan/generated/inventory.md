@@ -5414,6 +5414,7 @@ Globs in the component map that match nothing. A test glob here names a planned 
 - `deployment/helm/tests/test_indexing_spool_env.py` deployment
 - `deployment/helm/tests/test_jvm_heap_within_limit.py` deployment
 - `deployment/helm/tests/test_kafka_waits_for_zookeeper.py` deployment
+- `deployment/helm/tests/test_kind_generated_secrets.py` deployment
 - `deployment/helm/tests/test_kind_setup_waits.py` deployment
 - `deployment/helm/tests/test_kind_smoke_profile.py` deployment
 - `deployment/helm/tests/test_local_preset_broker.py` deployment

@@ -26924,6 +26924,11 @@
      "markers": []
     },
     {
+     "path": "deployment/helm/tests/test_kind_generated_secrets.py",
+     "level": "deployment",
+     "markers": []
+    },
+    {
      "path": "deployment/helm/tests/test_kind_setup_waits.py",
      "level": "deployment",
      "markers": []
