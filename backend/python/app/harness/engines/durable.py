@@ -103,6 +103,7 @@ from app.harness.labels import (
     inherited_grants,
     inherited_label,
     inherited_records,
+    inherited_unnamed_reads,
     spec_pins_history,
 )
 from app.harness.memories import recalled_event_for, source_free
@@ -925,6 +926,7 @@ class PipesHubEngineAssembler:
             inherited=inherited_label(claim.spec),
             inherited_fields=inherited_fields(claim.spec),
             inherited_records=inherited_records(claim.spec),
+            inherited_unnamed=inherited_unnamed_reads(claim.spec),
             pinned_run=claim.run_id if spec_pins_history(claim.spec) else None,
             reads_as_agent=reads_as_agent,
         )

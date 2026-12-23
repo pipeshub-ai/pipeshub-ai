@@ -26,6 +26,10 @@
         "first_party",
         "external"
       ]
+    },
+    "unnamedReads": {
+      "description": "Set when a run this label comes from asked for a child run, or was itself given a label that says so. What a child read is in the child's own journal, so sources may not name all that reached the run. Only what records the sources of a file reads it: such a file's sources are not all known. complete, sources and who may see a turn do not depend on it. Absent: no child run was asked for.",
+      "const": true
     }
   },
   "examples": [
@@ -55,6 +59,16 @@
     {
       "complete": false,
       "sources": []
+    },
+    {
+      "complete": true,
+      "sources": [
+        {
+          "kind": "indexed",
+          "recordId": "r1"
+        }
+      ],
+      "unnamedReads": true
     }
   ],
   "x-extensible": true

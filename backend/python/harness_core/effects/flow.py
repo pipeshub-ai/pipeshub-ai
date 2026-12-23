@@ -38,6 +38,7 @@ from harness_core.security.labels import (
     AskSource,
     DescribesSources,
     LabelsContext,
+    MissesReads,
     ReadsUntrusted,
     named_records,
 )
@@ -478,6 +479,9 @@ class GrantingLedger:
 
     def named_records(self, run_id: str) -> frozenset[str] | None:
         return named_records(self.inner, run_id)
+
+    def unnamed_reads(self, run_id: str) -> bool:
+        return isinstance(self.inner, MissesReads) and self.inner.unnamed_reads(run_id)
 
     def describe_sources(self, run_id: str) -> tuple[AskSource, ...]:
         return self.inner.describe_sources(run_id) if isinstance(self.inner, DescribesSources) else ()

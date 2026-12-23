@@ -148,6 +148,7 @@ from app.harness.labels import (
     inherited_grants,
     inherited_label,
     inherited_records,
+    inherited_unnamed_reads,
     spec_pins_history,
 )
 from app.harness.mcp_hub.settings import hub_enabled as mcp_hub_enabled
@@ -764,6 +765,7 @@ class PipesHubRuntimeAssembler:
                 inherited=inherited_label(claim.spec),
                 inherited_fields=inherited_fields(claim.spec),
                 inherited_records=inherited_records(claim.spec),
+                inherited_unnamed=inherited_unnamed_reads(claim.spec),
                 pinned_run=claim.run_id if spec_pins_history(claim.spec) else None,
                 reads_as_agent=knowledge_reader_of(env.context) != run.actor_id,
             )

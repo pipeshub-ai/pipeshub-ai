@@ -734,6 +734,10 @@ EXEMPT: dict[str, str] = {
         "an optional SourceLedger facet naming the records a run's person read when the context is unknown;"
         " SessionSourceLedger and GrantingLedger implement it (test_named_records.py)"
     ),
+    "harness_core.security.labels.MissesReads": (
+        "an optional SourceLedger facet saying a child run read what the ledger may not name, for the sources of a"
+        " file; SessionSourceLedger and GrantingLedger implement it (test_named_records.py)"
+    ),
     "harness_core.security.labels.DescribesSources": (
         "an optional SourceLedger facet naming sources by title; SessionSourceLedger and GrantingLedger"
         " implement it (UX1 AR-3)"

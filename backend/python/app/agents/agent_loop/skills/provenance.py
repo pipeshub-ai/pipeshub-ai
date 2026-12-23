@@ -39,7 +39,7 @@ def content_label(metadata: SkillMetadata) -> dict[str, Any] | None:
         from app.harness.labels import label_from_wire, label_wire
 
         parsed = label_from_wire(metadata.label)
-        return dict(label_wire(parsed)) if parsed is not None else dict(UNKNOWN_LABEL)
+        return {**label_wire(parsed), **_unnamed([metadata.label])} if parsed is not None else dict(UNKNOWN_LABEL)
     return dict(UNKNOWN_LABEL) if metadata.source == SkillSource.AGENT_CREATED else None
 
 
@@ -51,12 +51,20 @@ def join_wire(labels: Iterable[dict[str, Any] | None]) -> dict[str, Any] | None:
     present = [label for label in labels if label is not None]
     if not present:
         return None
-    return dict(label_wire(join_labels(label_from_wire(label) or unknown_label() for label in present)))
+    joined = join_labels(label_from_wire(label) or unknown_label() for label in present)
+    return {**label_wire(joined), **_unnamed(present)}
+
+
+def _unnamed(labels: Iterable[dict[str, Any]]) -> dict[str, Any]:
+    """The field one of `labels` has when a child run read what its sources may not name: a join keeps it."""
+    from app.harness.labels import UNNAMED_READS_KEY, unnamed_reads
+
+    return {UNNAMED_READS_KEY: True} if any(unnamed_reads(label) for label in labels) else {}
 
 
 def is_source_free(label: dict[str, Any] | None) -> bool:
     """Whether a wire label adds nothing to a run that loads its content."""
-    return label is None or (label.get("complete") is True and label.get("sources") == [])
+    return label is None or (label.get("complete") is True and label.get("sources") == [] and not _unnamed([label]))
 
 
 class RunSkillProvenance:

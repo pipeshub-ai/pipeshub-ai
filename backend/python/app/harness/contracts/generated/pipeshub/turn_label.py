@@ -26,3 +26,10 @@ class PipeshubTurnLabel(BaseModel):
             description="SEC-B-05 (ADR-MEM-01): who could have written what reached the turn, besides whether a viewer may read it. external: content an outsider can write (a web page, an outsider's email or chat, an MCP result, a fetched repository) reached it; first_party: only the organization's own content did. A join is external when any part is, first_party only when every part says so. Absent: the writer predates it, or a part of the join did not say; a memory the turn proposed then waits for its owner's review, as for external."
         ),
     ] = None
+    unnamed_reads: Annotated[
+        Literal[True] | None,
+        Field(
+            alias='unnamedReads',
+            description="Set when a run this label comes from asked for a child run, or was itself given a label that says so. What a child read is in the child's own journal, so sources may not name all that reached the run. Only what records the sources of a file reads it: such a file's sources are not all known. complete, sources and who may see a turn do not depend on it. Absent: no child run was asked for.",
+        ),
+    ] = None

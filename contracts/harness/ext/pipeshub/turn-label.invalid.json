@@ -23,5 +23,13 @@
       "sources": [],
       "readers": "org"
     }
+  },
+  {
+    "description": "unnamedReads is only ever said, never denied",
+    "instance": {
+      "complete": true,
+      "sources": [],
+      "unnamedReads": false
+    }
   }
 ]

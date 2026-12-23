@@ -187,6 +187,22 @@ async def test_labels_only_rise_through_edits_resources_and_rollback() -> None:
     assert all(content_label(parse_skill_md(v["content"]).metadata) is not None for v in versions)
 
 
+async def test_a_label_that_may_not_name_every_read_says_so_through_edits_and_loading() -> None:
+    graph = FakeGraphProvider()
+    free = {"complete": True, "sources": [], "unnamedReads": True}
+    await _learned(graph, free)
+    assert _label_of(graph) == free
+    # Another run adds a resource: its record, and still that not every read is named.
+    assert await _manager(graph, _provenance(PRIVATE, "conv-2")).write_resource("q3-summary", "references/a.md", "x")
+    assert _label_of(graph) == {**PRIVATE, "unnamedReads": True}
+    # One that names no source is noted all the same when it is loaded.
+    await _learned(graph, free, name="q4-summary")
+    context = _context()
+    _ = await LabelledSkillManager(_manager(graph), context.tool_state).activate_skill("q4-summary")
+    delta = CitationJournal(context).delta("c1")
+    assert delta is not None and delta["skillLabels"] == [{"skill": "q4-summary", "label": free}]
+
+
 async def test_a_queued_candidate_keeps_the_learning_runs_label_and_approval_carries_it() -> None:
     graph = FakeGraphProvider()
     learning = _manager(graph, _provenance(PRIVATE))

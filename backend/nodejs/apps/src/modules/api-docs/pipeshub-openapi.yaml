@@ -97722,6 +97722,13 @@ paths:
                       items:
                         type: object
                         description: A checked source (`record-access-query.schema.json` CheckedSource)
+                    unnamedReads:
+                      type: boolean
+                      enum: [true]
+                      description: |
+                        Set when the parent, or a run before it in the conversation, asked for a child run, whose
+                        own reads the sources may not name. A file the child makes then says that its sources are
+                        not all known.
                 inheritedGrants:
                   type: array
                   maxItems: 256

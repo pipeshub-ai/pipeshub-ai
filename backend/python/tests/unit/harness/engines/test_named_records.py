@@ -23,6 +23,7 @@ from app.harness.labels import (
     SessionSourceLedger,
     inherited_label,
     inherited_records,
+    inherited_unnamed_reads,
     label_from_wire,
     unknown_label,
 )
@@ -32,9 +33,9 @@ from app.services.artifact_registry.models import Actor, ArtifactVersionPin
 from app.services.artifact_registry.registry import ArtifactRegistryService
 from harness_core.artifacts.errors import ArtifactNotWritable
 from harness_core.artifacts.types import Provenance, artifact_id_for
-from harness_core.effects.flow import GrantingLedger
+from harness_core.effects.flow import GrantingLedger, sensitivity_of
 from harness_core.interactions.ports import RunBinding
-from harness_core.security.labels import SourceLabel, named_records
+from harness_core.security.labels import SourceLabel, file_records, named_records
 from harness_core.testing.contracts.source_ledger import EARLIER, ENGINE, Stream
 from tests.unit.harness.engines.test_source_ledger import (
     TOOL_NAMES,
@@ -280,6 +281,113 @@ def test_what_a_child_run_read_is_not_in_the_session() -> None:
         _ = stream.add("child.spawned", {"childRunId": "run_child", "invocationId": "inv-1"}, run_id=ENGINE, writer="node")
 
     assert _every(spawned) is None
+
+
+def _asked_for_a_child(run: str) -> SessionSourceLedger:
+    """A session whose ``run`` asked for a child that handed ``rec-1`` back, seen by the later run ``ENGINE``."""
+    stream, world = Stream(), PipesHubLedgerWorld()
+    _admit(stream, EARLIER, "p_alice")
+    if run == ENGINE:
+        world.ended(stream, EARLIER)
+        _admit(stream, ENGINE, "p_alice")
+    _ = stream.add("child.spawned", {"childRunId": "run_first", "invocationId": "inv-1"}, run_id=run, writer="node")
+    world.recorded(stream, run, "inv-1", ["rec-1"])
+    if run == EARLIER:
+        world.ended(stream, EARLIER)
+        _admit(stream, ENGINE, "p_alice")
+    world.ledger.apply(stream.events)
+    return world.ledger
+
+
+def _child_of(ledger: SessionSourceLedger | GrantingLedger) -> SessionSourceLedger:
+    """The ledger of a child ``ENGINE`` asks for now, from the label its admission pins."""
+    spec: Any = SimpleNamespace(extensions={"x.pipeshub": {INHERITED_LABEL_KEY: ledger.context_label(ENGINE)}})
+    child, stream = SessionSourceLedger(
+        inherited=inherited_label(spec), inherited_records=inherited_records(spec),
+        inherited_unnamed=inherited_unnamed_reads(spec),
+    ), Stream()
+    admitted = {"runKind": "child", "principalRef": "p_alice", "parentRunId": ENGINE}
+    _ = stream.add("run.admitted", admitted, run_id="run_child", writer="node")
+    child.apply(stream.events)
+    return child
+
+
+ASKED = pytest.mark.parametrize("run", [EARLIER, ENGINE], ids=["in-an-earlier-turn", "in-the-same-run"])
+
+
+@ASKED
+def test_a_file_made_after_a_child_ran_does_not_say_it_names_every_source(run: str) -> None:
+    parent = _asked_for_a_child(run)
+    child = _child_of(GrantingLedger(parent))
+    grandchild = _child_of(parent)
+    for ledger, made_by in ((parent, ENGINE), (child, "run_child"), (GrantingLedger(child), "run_child"), (grandchild, "run_child")):
+        assert file_records(ledger, made_by) is None
+        assert named_records(ledger, made_by) == {"rec-1"}
+    assert child.every_source("run_child", accounted=adds_no_content) is None
+    assert child.context_label("run_child")["unnamedReads"] is True
+
+
+@ASKED
+def test_what_an_approval_goes_by_is_the_same_after_a_child_ran(run: str) -> None:
+    """The flow rule reads ``source_records``, for the run and for a child it asks for: no question more than before."""
+    parent = _asked_for_a_child(run)
+    child = _child_of(parent)
+    assert parent.source_records(ENGINE) == child.source_records("run_child") == {"rec-1"}
+    stream = Stream()
+    _admit(stream, ENGINE, "p_alice")
+    _ = stream.add("child.spawned", {"childRunId": "run_first", "invocationId": "inv-1"}, run_id=ENGINE, writer="node")
+    nothing_read = SessionSourceLedger()
+    nothing_read.apply(stream.events)
+    assert sensitivity_of(nothing_read.source_records(ENGINE)) == "public"
+    assert sensitivity_of(_child_of(nothing_read).source_records("run_child")) == "public"
+    assert file_records(_child_of(nothing_read), "run_child") is None
+
+
+def test_the_first_child_s_file_names_every_source() -> None:
+    parent = PipesHubLedgerWorld()
+    stream = Stream()
+    _admit(stream, ENGINE, "p_alice")
+    parent.recorded(stream, ENGINE, "inv-1", ["rec-1"])
+    parent.ledger.apply(stream.events)
+    assert "unnamedReads" not in parent.ledger.context_label(ENGINE)
+    assert file_records(_child_of(parent.ledger), "run_child") == {"rec-1"}
+
+
+@ASKED
+async def test_the_second_child_s_file_is_its_maker_s_and_closes_with_what_the_first_handed_back(
+    world: tuple[FakeGraphProvider, ArtifactRegistryService], run: str,
+) -> None:
+    graph, registry = world
+    reader = Actor(org_id=ORG, user_id="reader")
+    graph.add_user("reader")
+    graph.access.user("reader", ORG)
+    child = _child_of(_asked_for_a_child(run))
+    made = await _published(
+        RegistryArtifactStore(registry, OWNER), sources=file_records(child, "run_child"),
+        named=named_records(child, "run_child"),
+    )
+    await graph.batch_create_edges([{
+        "from_id": "reader", "from_collection": "users", "to_id": made, "to_collection": CollectionNames.RECORDS.value,
+        "role": "READER", "type": "USER",
+    }], CollectionNames.PERMISSION.value)
+    graph.access.grant(made, user="reader")
+    with pytest.raises(ArtifactNotFoundError):
+        _ = await registry.get_content(actor=reader, artifact_id=made)
+    assert await registry.get_content(actor=OWNER, artifact_id=made) == b"v1"
+    graph.access.revoke("rec-1", user="owner")
+    with pytest.raises(ArtifactNotFoundError):
+        _ = await registry.get_content(actor=OWNER, artifact_id=made)
+
+
+def test_a_skill_written_after_a_child_ran_makes_a_file_s_sources_unknown() -> None:
+    label = {"complete": True, "sources": [], "unnamedReads": True}
+    assert _every(_took_in(label)) is None
+    stream, world = Stream(), PipesHubLedgerWorld()
+    _admit(stream, ENGINE, "p_alice")
+    _took_in(label)(world, stream)
+    world.ledger.apply(stream.events)
+    assert file_records(world.ledger, ENGINE) is None
+    assert world.ledger.context_label(ENGINE)["unnamedReads"] is True
 
 
 def test_the_earlier_answers_a_run_was_given_are_among_its_sources() -> None:

@@ -80,6 +80,7 @@ REPOSITORY_FETCHED_EVENT = "x.pipeshub.repository.fetched"
 HISTORY_LABELLED_EVENT = "x.pipeshub.history.labelled"
 INHERITED_LABEL_KEY = "inheritedLabel"
 INHERITED_GRANTS_KEY = "inheritedGrants"
+UNNAMED_READS_KEY = "unnamedReads"
 SourceKind = Literal["indexed", "attachment", "generated", "live"]
 ToolKind = Literal["records", "none", "public", "opaque"]
 
@@ -233,6 +234,17 @@ def skill_labels(data: Mapping[str, JsonValue]) -> list[TurnLabel]:
         label = label_from_wire(entry.get("label")) if isinstance(entry, dict) else None
         labels.append(label if label is not None else unknown_label())
     return labels
+
+
+def unnamed_reads(label: object) -> bool:
+    """Whether a label's wire form says that a child run read what its sources may not name."""
+    return isinstance(label, dict) and label.get(UNNAMED_READS_KEY) is True
+
+
+def brought_unnamed_reads(data: Mapping[str, JsonValue]) -> bool:
+    """As ``unnamed_reads``, of the earlier-written content one ``x.pipeshub.citations.recorded`` brought."""
+    entries = data.get("skillLabels")
+    return isinstance(entries, list) and any(isinstance(e, dict) and unnamed_reads(e.get("label")) for e in entries)
 
 
 def _http(value: str | None) -> str | None:
@@ -657,8 +669,14 @@ def inherited_records(spec: RunSpec) -> frozenset[str]:
     return _wire_records(extension.get(INHERITED_LABEL_KEY)) if isinstance(extension, dict) else frozenset()
 
 
+def inherited_unnamed_reads(spec: RunSpec) -> bool:
+    """Whether the label a child's admission pinned of its parent says that it may not name all it was given."""
+    extension = (spec.extensions or {}).get("x.pipeshub")
+    return isinstance(extension, dict) and unnamed_reads(extension.get(INHERITED_LABEL_KEY))
+
+
 # The turn label's own fields; any other is an edition's (``x-extensible``), carried for its ports.
-_LABEL_FIELDS: Final = frozenset({"complete", "sources", "integrity"})
+_LABEL_FIELDS: Final = frozenset({"complete", "sources", "integrity", UNNAMED_READS_KEY})
 _CARRIED = re.compile(r"^[A-Za-z][A-Za-z0-9]{0,63}$")
 _CARRIED_VALUE = re.compile(r"^[a-z][a-z0-9_-]{0,31}$")
 
@@ -735,6 +753,7 @@ class SessionSourceLedger:
         inherited: TurnLabel | None = None,
         inherited_fields: Mapping[str, str] | None = None,
         inherited_records: frozenset[str] = frozenset(),
+        inherited_unnamed: bool = False,
         pinned_run: str | None = None,
         reads_as_agent: bool = False,
     ) -> None:
@@ -743,6 +762,7 @@ class SessionSourceLedger:
         self._inherited = inherited
         self._inherited_fields = dict(inherited_fields or {})
         self._inherited_records = inherited_records
+        self._inherited_unnamed = inherited_unnamed
         # What an edition adds to the label a child this run asks for inherits (``bind_label_fields``).
         self._label_fields: Callable[[], Mapping[str, str]] | None = None
         self._seq = 0
@@ -819,12 +839,15 @@ class SessionSourceLedger:
     def context_label(self, run_id: str) -> dict[str, JsonValue]:
         """What a child this run asks for inherits (UX2): this run's label as it stands, in its wire form, with the
         fields an edition adds to it when bound (``bind_label_fields``). An unknown one still names what this run's
-        person read (``named_records``): a file the child makes can repeat what it was told, and closes with it."""
+        person read (``named_records``): a file the child makes can repeat what it was told, and closes with it. For the
+        same file it says when a child asked for earlier read what the label may not name (``unnamed_reads``)."""
         label = self.label_for(run_id)
         wire = label_wire(label)
         if not label.complete:
             named = sorted(self.named_records(run_id))[:MAX_PROVENANCE_SOURCES]
             wire["sources"] = [LabelSource("indexed", record_id=r).to_wire() for r in named]
+        if self.unnamed_reads(run_id):
+            wire[UNNAMED_READS_KEY] = True
         if self._label_fields is not None:
             wire.update({key: value for key, value in self._label_fields().items() if key not in _LABEL_FIELDS})
         return wire
@@ -863,6 +886,16 @@ class SessionSourceLedger:
             return None
         return frozenset(s.record_id for s in label.sources)
 
+    def unnamed_reads(self, run_id: str) -> bool:
+        """``MissesReads``: whether a run of this session asked for a child, whose reads are in its own stream, or the
+        run began with, or loaded, what such a session wrote. For the sources of a file alone: the flow rule goes by
+        ``label_for``, which counts a child as Node does."""
+        del run_id
+        return self._inherited_unnamed or any(
+            event.type == "child.spawned" or (event.type == CITATIONS_EVENT and brought_unnamed_reads(event.data))
+            for run in self.provenance.runs for event in self.provenance.events_of(run)
+        )
+
     def named_records(self, run_id: str) -> frozenset[str]:
         """``NamesRecords``: the records this run's person read with their own rights, in every run of theirs in the
         session, those of the earlier answers Node says those runs were given, and those of the label a child
@@ -897,11 +930,13 @@ class SessionSourceLedger:
     def every_source(self, run_id: str, *, accounted: Callable[[str], bool]) -> frozenset[str] | None:
         """All the records that reached the session, in any run and attempt, whoever read them; ``None`` when something
         reached it that it can't name. ``accounted`` says of a tool id that its results add nothing to what the run held
-        before the call. What a child run read is in its own stream, so a session that asked for one can't name it all.
+        before the call. A session that asked for a child run can't name it all (``unnamed_reads``).
         Read from the provenance record alone, which is fed when no rule reads the labels too; a session never fed
         names nothing."""
         runs = self.provenance.runs
         if run_id not in runs or run_id in self._pinned or (self._inherited is not None and not self._inherited.complete):
+            return None
+        if self.unnamed_reads(run_id):
             return None
         named = set(self._inherited_records)
         if self._inherited is not None:
@@ -916,8 +951,6 @@ class SessionSourceLedger:
                     return None
                 named.update(s.record_id for s in fact.provenance.sources if isinstance(s, RecordRef))
             for event in self.provenance.events_of(run):
-                if event.type == "child.spawned":
-                    return None
                 if event.type == "run.spec_pinned" and _pins_history(event.data.get("spec")):
                     return None
                 if (
@@ -969,6 +1002,7 @@ __all__ = [
     "inherited_grants",
     "inherited_label",
     "inherited_records",
+    "inherited_unnamed_reads",
     "known_tools",
     "label_from_wire",
     "label_wire",
@@ -985,4 +1019,6 @@ __all__ = [
     "skill_labels",
     "tool_kind",
     "unknown_label",
+    "brought_unnamed_reads",
+    "unnamed_reads",
 ]

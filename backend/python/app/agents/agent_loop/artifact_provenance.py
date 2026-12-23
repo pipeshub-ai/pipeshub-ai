@@ -40,6 +40,7 @@ from typing import TYPE_CHECKING, Any, cast
 
 from app.harness.citations import CitationJournal
 from app.harness.labels import (
+    brought_unnamed_reads,
     citation_sources,
     label_from_wire,
     label_wire,
@@ -228,8 +229,9 @@ def request_sources(holder: AgentContext | Mapping[str, Any]) -> frozenset[str] 
     if read_calls > state.get(_READ_BACK_KEY, 0):
         # A read nobody noted (a run resumed in another process).
         return None
-    label = citation_sources(CitationJournal(_StateView(state)).delta() or {})
-    if not label.complete or any(source.kind == LIVE_SOURCE_KIND for source in label.sources):
+    cited = CitationJournal(_StateView(state)).delta() or {}
+    label = citation_sources(cited)
+    if brought_unnamed_reads(cited) or not label.complete or any(source.kind == LIVE_SOURCE_KIND for source in label.sources):
         return None
     # The answers before this turn may have been written with an agent's own access: what they used counts for everyone
     # the file is shared with, and for its owner as far as they could open it (`_owner_view`).
