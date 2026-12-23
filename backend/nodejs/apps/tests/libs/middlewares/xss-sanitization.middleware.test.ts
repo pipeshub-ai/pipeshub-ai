@@ -20,7 +20,7 @@ function createMockRequest(overrides: Record<string, any> = {}): any {
     body: {},
     params: {},
     query: {},
-    path: '/test',
+    path: '/api/v1/test',
     method: 'GET',
     ip: '127.0.0.1',
     get: sinon.stub(),
@@ -1291,6 +1291,31 @@ describe('XSS Sanitization Middleware', () => {
       )
 
       expect(resp.status).to.equal(400)
+    })
+
+    it('passes the OpenAI-compatible chat through unchanged, and only its two chat routes', async () => {
+      const sent = {
+        messages: [{ role: 'user', content: 'is 5 > 3? <script>alert(1)</script> & List<String>' }],
+      }
+      for (const path of ['/api/v1/openai/chat/completions', '/api/v1/openai/responses', '/api/v1/openai/responses/']) {
+        const { status, body } = await post(path, sent)
+        expect(status, path).to.equal(200)
+        expect(body.received, path).to.deep.equal(sent)
+      }
+      expect((await post('/api/v1/openai/files', sent)).status).to.equal(400)
+      expect((await post('/api/v1/openai/responses/x', sent)).status).to.equal(400)
+    })
+
+    it('never refuses the address of a page, and still checks everything the server answers itself', async () => {
+      const query = `?q=${encodeURIComponent('<b>Ada</b>')}`
+      for (const page of ['/', '/chat', '/login', '/oauth/authorize', '/apiary', '/versions']) {
+        expect((await fetch(`${baseUrl}${page}${query}`)).status, page).to.equal(200)
+      }
+      for (const path of ['/api/v1/users', '/API/v1/users', '/mcp', '/v1/models', '/slack/events', '/.well-known/x']) {
+        expect((await fetch(`${baseUrl}${path}${query}`)).status, path).to.equal(400)
+      }
+      // A page is only ever loaded: anything sent is checked wherever it goes.
+      expect((await post('/chat', { note: '<b>x</b>' })).status).to.equal(400)
     })
 
     it('leaves the web chat route as it was: skipped entirely', async () => {

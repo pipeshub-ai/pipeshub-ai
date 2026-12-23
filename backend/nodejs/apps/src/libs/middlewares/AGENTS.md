@@ -33,7 +33,7 @@ flowchart LR
 | `agent-call-hooks.ts` | `recordAgentCall` (called by `authenticate` after it accepts a bearer token; records nothing unless `setAgentCallRecorder` installed a recorder), `markScopeDenied` / `wasScopeDenied`; `eraseAgentCallsForUser` (the user purge; erases nothing unless `setAgentCallEraser` installed an eraser) |
 | `rate-limit.middleware.ts`, `email-rate-limit.middleware.ts` | IP and per-address rate limits |
 | `operator-key-guard.middleware.ts` | Refuses query parameter names that could act as MongoDB operators |
-| `xss-sanitization.middleware.ts`, `no-framing.middleware.ts` | Input sanitising and anti-framing headers |
+| `xss-sanitization.middleware.ts`, `no-framing.middleware.ts` | Input sanitising (what this server answers, not a GET for a page of the web app: see `SERVER_PATH`) and anti-framing headers |
 | `../utils/error-class.ts` | `classifyRequestError`, `levelFor`: the class and level both lines use |
 
 ## Rules
