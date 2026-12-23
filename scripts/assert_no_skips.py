@@ -24,26 +24,18 @@ from collections import Counter
 from pathlib import Path
 
 
-def skipped(paths: list[str]) -> tuple[int, list[str]]:
+def skipped(paths: list[str]) -> tuple[int, list[tuple[str, bool]]]:
+    """(cases, one (id, xfail) per skipped occurrence). xfail: pytest reported it as an expected failure
+    (``<skipped type="pytest.xfail">``), so it ran and failed as its mark declares, unlike a case skipped because its store
+    was down. Kept per occurrence: two reports can hold the same id, and an xfail in one never excuses a skip in the other."""
     total, skips = 0, []
     for path in paths:
         for case in ET.parse(path).getroot().iter("testcase"):
             total += 1
-            if case.find("skipped") is not None:
-                skips.append(f"{case.get('classname', '')}::{case.get('name', '')}")
-    return total, skips
-
-
-def xfailed(paths: list[str]) -> set[str]:
-    """The skipped cases pytest reports as expected failures (``<skipped type="pytest.xfail">``): they ran and failed as
-    their mark declares, unlike a case skipped because its store was down."""
-    out = set()
-    for path in paths:
-        for case in ET.parse(path).getroot().iter("testcase"):
             mark = case.find("skipped")
-            if mark is not None and mark.get("type") == "pytest.xfail":
-                out.add(f"{case.get('classname', '')}::{case.get('name', '')}")
-    return out
+            if mark is not None:
+                skips.append((f"{case.get('classname', '')}::{case.get('name', '')}", mark.get("type") == "pytest.xfail"))
+    return total, skips
 
 
 def failed(paths: list[str]) -> list[str]:
@@ -146,8 +138,8 @@ def main(argv: list[str] | None = None) -> int:
     fails = failed(args.reports)
     print("\n".join(fails))
     total, skips = skipped(args.reports)
-    expected = {s for s in xfailed(args.reports) if any(a in s for a in args.allow_xfail)}
-    bad = [s for s in skips if s not in expected and not any(a in s for a in args.allow)]
+    bad = [s for s, xfail in skips
+           if not (xfail and any(a in s for a in args.allow_xfail)) and not any(a in s for a in args.allow)]
     print(f"{total} tests, {len(skips)} skipped, {len(skips) - len(bad)} allow-listed")
     for s in bad:
         print(f"UNEXPECTED SKIP {s}")

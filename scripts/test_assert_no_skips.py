@@ -28,7 +28,7 @@ class AssertNoSkips(unittest.TestCase):
             '<testcase classname="m.twins" name="hub[b]"><skipped type="pytest.skip" message="store down"/></testcase>'
             '<testcase classname="m.other" name="x"><skipped type="pytest.xfail" message="gap"/></testcase></testsuite></testsuites>'
         )
-        self.assertEqual(main([f, "--allow-xfail", "m.twins::"]), 1, "the store-down skip of the same module still fails")
+        self.assertEqual(main([f, "--allow-xfail", "m.twins::", "--allow", "m.other::x"]), 1, "the store-down skip of the same module still fails")
         self.assertEqual(main([f, "--allow-xfail", "m.twins::", "--allow", "m.twins::hub[b]", "--allow", "m.other::x"]), 0)
         only_xfail = self._report(
             '<testsuites><testsuite><testcase classname="m.twins" name="hub[a]"><skipped type="pytest.xfail" message="gap"/>'
@@ -36,6 +36,15 @@ class AssertNoSkips(unittest.TestCase):
         )
         self.assertEqual(main([only_xfail]), 1, "an xfail is still refused unless named")
         self.assertEqual(main([only_xfail, "--allow-xfail", "m.twins::"]), 0)
+
+    def test_allow_xfail_judges_each_occurrence_of_a_case_id(self) -> None:
+        # Two reports (two shards, two stores) can hold the same case id: an xfail in one never excuses a skip in the other.
+        xfail = self._report('<testsuites><testsuite><testcase classname="m.twins" name="hub[a]"><skipped type="pytest.xfail" message="gap"/>'
+                             '</testcase></testsuite></testsuites>')
+        skip = self._report('<testsuites><testsuite><testcase classname="m.twins" name="hub[a]"><skipped type="pytest.skip" message="store down"/>'
+                            '</testcase></testsuite></testsuites>')
+        self.assertEqual(main([xfail, skip, "--allow-xfail", "m.twins::"]), 1)
+        self.assertEqual(main([xfail, xfail, "--allow-xfail", "m.twins::"]), 0)
 
     def test_empty_run_fails(self) -> None:
         self.assertEqual(main([self._report("<testsuites/>")]), 1)

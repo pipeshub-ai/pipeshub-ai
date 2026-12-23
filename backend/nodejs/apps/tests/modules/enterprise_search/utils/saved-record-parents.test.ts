@@ -167,3 +167,22 @@ describe('a public page citation keeps its own address', () => {
     })
   }
 })
+
+describe('a live citation gets no record page', () => {
+  // A file a tool read straight from its connector names a temporary `live:` id: no record was saved, so `/record/live:...` opens nothing.
+  const LIVE = 'live:onedrive:abc'
+
+  it('a stored conversation keeps the link the query service gave it', async () => {
+    const rows = [{
+      _id: 'a1', messageType: 'bot_response', content: 'a [1]',
+      citations: [{ citationData: { _id: 'c1', content: 't', metadata: { recordId: LIVE, connector: 'ONEDRIVE', webUrl: '', hideWeburl: true } } }],
+    }]
+    const shown: any[] = await withShownProvenance({} as any, viewerOf('cccccccccccccccccccccccc', 'bbbbbbbbbbbbbbbbbbbbbbbb'), rows)
+    expect(shown[0].citations[0].citationData.metadata).to.include({ webUrl: '', hideWeburl: true })
+  })
+
+  it('a stored record copy is not given one', () => {
+    const out = apiStoredRecords({ [LIVE]: { _key: LIVE, connectorName: 'ONEDRIVE', webUrl: '' } }) as Record<string, any>
+    expect(out[LIVE].webUrl).to.equal('')
+  })
+})
