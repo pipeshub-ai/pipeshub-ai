@@ -8,16 +8,16 @@ import asyncio
 import logging
 import random
 import time
-from typing import TYPE_CHECKING, Any
+from typing import Any
+
+import pytest
 
 from app.modules.record_rows import warm
 from tests.permissions.gen.proptest import random_world
 from tests.support.eventually import until
+from tests.support.log_capture import failure_line
 from tests.support.record_rows_checks import ask
 from tests.support.record_rows_world import RowsGraph
-
-if TYPE_CHECKING:
-    import pytest
 
 LOG = logging.getLogger("t")
 
@@ -51,7 +51,7 @@ def _fields(graph: RowsGraph) -> list[Any]:
 async def test_each_org_sends_the_answer_a_real_call_sends_as_up_to_three_users() -> None:
     graph = _graph()
     await warm.RowsWarmup(graph, None, LOG).warm_once()
-    listings = [kw for name, kw in graph.calls if name == "get_accessible_virtual_record_ids"]
+    listings = [kw for name, kw in graph.calls if name == "get_accessible_virtual_record_copies"]
     assert len(listings) == warm.WARM_USERS  # one answer per warmed user (the world has more users)
     warmed = _fields(graph)
     assert warmed, "the projection was sent"
@@ -111,7 +111,8 @@ async def test_each_org_has_its_own_budget(monkeypatch: pytest.MonkeyPatch, capl
     with caplog.at_level(logging.WARNING):
         await warm.RowsWarmup(graph, None, LOG).warm_once()
     assert done == ["a"], "a slow org does not take another's budget"
-    assert sum(getattr(r, "op", None) == "rows_warmup" for r in caplog.records) == 1, "one line, for the org that ran out"
+    fields = failure_line(caplog.records, "graph.provider.step_failed", "timeout", logging.WARNING)
+    assert fields.get("op") == "rows_warmup"
 
 
 async def test_a_failure_never_escapes_and_ends_the_run(caplog: pytest.LogCaptureFixture) -> None:
@@ -123,7 +124,8 @@ async def test_a_failure_never_escapes_and_ends_the_run(caplog: pytest.LogCaptur
     with caplog.at_level(logging.WARNING):
         await warmup.warm_once()
     assert warmup.first_done.is_set() and not warmup.running and warmup.runs == 1
-    assert not any("store down" in r.getMessage() for r in caplog.records)
+    fields = failure_line(caplog.records, "graph.provider.step_failed", "unavailable", logging.WARNING, "store down")
+    assert fields.get("op") == "rows_warmup"
 
 
 async def test_a_new_server_start_time_warms_again_and_a_failed_answer_asks_at_once(monkeypatch: pytest.MonkeyPatch) -> None:
@@ -198,6 +200,53 @@ async def test_only_a_warm_up_after_a_seen_restart_holds_rows_calls_and_never_fo
         monkeypatch.setattr(warm, "HOLD_LIMIT_SECONDS", 300.0)
         gate.set()
         assert await until(lambda: not warm.holding() and not warm.warming())
+    finally:
+        task.cancel()
+        await asyncio.gather(task, return_exceptions=True)
+
+
+async def test_start_up_cancelled_while_it_waits_leaves_no_warm_up_running(monkeypatch: pytest.MonkeyPatch) -> None:
+    gate = asyncio.Event()
+
+    async def warm_org(self: warm.RowsWarmup, org_id: str) -> None:
+        await gate.wait()
+
+    monkeypatch.setattr(warm.RowsWarmup, "_warm_org", warm_org)
+    monkeypatch.setattr(warm, "READY_WAIT_SECONDS", 30.0)
+    starter = asyncio.create_task(warm.start_rows_warmup(_graph(), None, LOG))
+    assert await until(warm.warming)
+    keeper = next(t for t in asyncio.all_tasks() if t.get_name() == "rows-warmup")
+    starter.cancel()
+    with pytest.raises(asyncio.CancelledError):
+        await starter
+    assert keeper.done(), "nothing holds the keeper's task once start-up is cancelled, so it must not outlive it"
+    assert warm.RowsWarmup.current is None and not warm.warming()
+
+
+async def test_a_first_start_time_after_a_failed_read_is_a_baseline_not_a_restart(monkeypatch: pytest.MonkeyPatch) -> None:
+    """The start-up read failed (no baseline): the first start time read later is not a restart, so no rows call is held;
+    the warm-up runs again in the background, as the one at start may not have reached the store."""
+    monkeypatch.setattr(warm, "CHECK_SECONDS", 30.0)
+    holding: list[bool] = []
+
+    async def warm_org(self: warm.RowsWarmup, org_id: str) -> None:
+        holding.append(warm.holding())
+
+    monkeypatch.setattr(warm.RowsWarmup, "_warm_org", warm_org)
+    graph = _graph()
+    graph.started = None
+    task = await warm.start_rows_warmup(graph, None, LOG)
+    try:
+        warmup = warm.RowsWarmup.current
+        assert warmup is not None and warmup.runs == 1
+        graph.started = 1
+        warm.suspect_restart()
+        assert await until(lambda: warmup.runs == 2)
+        assert holding == [False, False], "a baseline holds nothing"
+        graph.started = 2
+        warm.suspect_restart()
+        assert await until(lambda: warmup.runs == 3)
+        assert holding == [False, False, True], "a change from the baseline is a restart"
     finally:
         task.cancel()
         await asyncio.gather(task, return_exceptions=True)

@@ -131,7 +131,12 @@ class RowsWarmup:
                     await asyncio.wait_for(self.wake.wait(), CHECK_SECONDS)
                 self.wake.clear()
                 now = await self._server_started()
-                if now is not None and now != started:
+                if now is not None and started is None:
+                    # The first start time this process has read is a baseline, not a restart: the read at start failed,
+                    # so the warm-up then may not have reached the store. Warm again without holding any call.
+                    started = now
+                    await self.warm_once()
+                elif now is not None and now != started:
                     started = now
                     self.logger.info("record_rows.warmup.restart_seen")
                     self.holding_since = time.monotonic()
@@ -150,6 +155,14 @@ async def start_rows_warmup(graph: IGraphDBProvider, config_service: Any, logger
     warmup = RowsWarmup(graph, config_service, logger)
     RowsWarmup.current = warmup
     task = spawn_detached(warmup.keep(), name="rows-warmup")
-    with contextlib.suppress(TimeoutError):
-        await asyncio.wait_for(warmup.first_done.wait(), READY_WAIT_SECONDS)
+    try:
+        with contextlib.suppress(TimeoutError):
+            await asyncio.wait_for(warmup.first_done.wait(), READY_WAIT_SECONDS)
+    except asyncio.CancelledError:
+        # The caller never receives the task, so nothing else could stop it: it would run for the loop's lifetime.
+        task.cancel()
+        await asyncio.gather(task, return_exceptions=True)
+        if RowsWarmup.current is warmup:
+            RowsWarmup.current = None
+        raise
     return task

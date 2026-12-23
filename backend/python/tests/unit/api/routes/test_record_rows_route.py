@@ -112,6 +112,8 @@ BAD_BODIES = [
     ({"distinct": "record"}, "distinct by record (reserved)"),
     ({"distinct": "x"}, "an unknown distinct"),
     ({"sort": {"column": "webUrl"}}, "a sort column that is not a scalar"),
+    ({"sort": {"column": []}}, "a sort column that is a list"),
+    ({"sort": {"column": {}}}, "a sort column that is an object"),
     ({"sort": {"column": "updatedAt", "order": "up"}}, "an unknown order"),
     ({"filters": {"apps": "one"}}, "apps that is not a list"),
     ({"filters": {"updatedAfterMs": "2026-01-01"}}, "a date that is not epoch ms"),
@@ -125,7 +127,7 @@ def test_the_request_is_validated_and_never_carries_an_identity(body: object, wh
     response = _post(_client(graph), "session", body)
     assert response.status_code == 400, why
     assert response.json()["error"] == "invalid"
-    assert not any(name.startswith("check_access") or name == "get_accessible_virtual_record_ids" for name, _ in graph.calls), \
+    assert not any(name.startswith(("check_access", "get_accessible_virtual_record")) for name, _ in graph.calls), \
         "refused before any read"
 
 
@@ -166,10 +168,10 @@ def test_every_enumerated_id_goes_through_check_access_with_the_request_access(m
     monkeypatch.setattr(RowsGraph, "check_access", recording)
     response = _post(_client(graph), "session", {})
     assert response.status_code == 200
-    listing = [kw for name, kw in graph.calls if name == "get_accessible_virtual_record_ids"]
-    assert len(listing) == 1 and listing[0]["raise_on_error"] is True
+    listing = [kw for name, kw in graph.calls if name == "get_accessible_virtual_record_copies"]
+    assert len(listing) == 1
     listed = graph.ns.id(VIEWER)
-    listed_ids = set((_run_listing(graph)).values())
+    listed_ids = {rid for copies in _run_listing(graph).values() for rid in copies}
     asked_nodes = {n for call in seen for n in call.get("node_ids", ())}
     assert asked_nodes == listed_ids, "every listed record is checked; none skipped, none bounded"
     access = next(kw for name, kw in graph.calls if name == "get_knowledge_hub_access_v3")
@@ -181,13 +183,13 @@ def test_every_enumerated_id_goes_through_check_access_with_the_request_access(m
         assert call["user_key"] == listed and call["org_id"] == graph.ns.org
 
 
-def _run_listing(graph: RowsGraph) -> dict[str, str]:
+def _run_listing(graph: RowsGraph) -> dict[str, tuple[str, ...]]:
     import asyncio
 
-    return asyncio.run(graph.get_accessible_virtual_record_ids(graph.ns.id(VIEWER), graph.ns.org))
+    return asyncio.run(graph.get_accessible_virtual_record_copies(graph.ns.id(VIEWER), graph.ns.org))
 
 
-FAULTS = ["get_user_by_user_id", "get_knowledge_hub_access_v3", "get_accessible_virtual_record_ids", "check_access_rows",
+FAULTS = ["get_user_by_user_id", "get_knowledge_hub_access_v3", "get_accessible_virtual_record_copies", "check_access_rows",
           "get_records_by_record_ids", "get_org_apps"]
 
 
@@ -282,7 +284,7 @@ def test_an_unknown_user_reads_nothing_and_no_store_is_asked_for_their_records()
     users["session"]["userId"] = "w-nobody"
     response = _post(_client(graph, users), "session", {})
     assert response.status_code == 200 and response.json()["total"] == 0 and response.json()["rows"] == []
-    assert not any(name == "get_accessible_virtual_record_ids" for name, _ in graph.calls)
+    assert not any(name.startswith("get_accessible_virtual_record") for name, _ in graph.calls)
 
 
 def test_while_a_restart_warm_up_runs_every_viewer_gets_warming_up_at_once(monkeypatch: pytest.MonkeyPatch) -> None:
@@ -325,3 +327,37 @@ def test_a_failed_answer_asks_the_warm_up_to_read_the_server_start_time_at_once(
     response = _post(_client(RowsGraph(WORLD, faults={"get_user_by_user_id"})), "session", {})
     assert response.status_code == 503 and response.json()["error"] == "unavailable"
     assert warmup.wake.is_set()
+
+
+def test_too_broad_names_only_a_narrowing_that_brings_it_under_the_bound() -> None:
+    """The bound counts readable documents before the type and date filters run, so only fewer connectors or
+    collections can bring a request under it."""
+    graph = RowsGraph(WORLD)
+    graph.record_rows_max = 0
+    response = _post(_client(graph), "session", {"filters": {"mimeTypes": ["text/plain"]}})
+    assert response.status_code == 422 and response.json()["error"] == "too_many"
+    detail = response.json()["detail"].lower()
+    assert "connector" in detail and "collection" in detail
+    assert "type" not in detail and "date" not in detail
+
+
+def test_the_listing_is_read_live_never_from_a_cached_map() -> None:
+    """A cached map can miss a document the caller can open now; the never-cached copies listing cannot."""
+
+    class CachedMapRefused(RowsGraph):
+        async def get_accessible_virtual_record_ids(self, *_: object, **__: object) -> dict[str, str]:
+            raise AssertionError("the rows read a listing a cache may answer")
+
+    graph = CachedMapRefused(WORLD)
+    response = _post(_client(graph), "session", {})
+    assert response.status_code == 200
+    assert response.json()["total"] == len(oracle_docs(graph, VIEWER, {}))
+
+
+def test_the_projection_read_takes_the_remaining_budget_as_its_timeout() -> None:
+    graph = RowsGraph(WORLD)
+    assert _post(_client(graph), "session", {}).status_code == 200
+    reads = [kw for name, kw in graph.calls if name == "get_records_by_record_ids"]
+    assert reads
+    for kw in reads:
+        assert kw.get("timeout") is not None and 0 < kw["timeout"] <= route.DEADLINE_SECONDS

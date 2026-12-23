@@ -44,7 +44,7 @@ DEADLINE_SECONDS = 15.0
 _MARGIN = 0.5
 
 UNAVAILABLE_DETAIL = "The rows could not be computed right now; try again."
-TOO_MANY_DETAIL = "This asks about more documents than one answer covers; narrow it by connector, collection, type or date."
+TOO_MANY_DETAIL = "This asks about more documents than one answer covers; ask about fewer connectors or collections."
 WARMING_UP_DETAIL = "The record store has just restarted and the rows are warming up; try again in a minute."
 WARMING_UP_RETRY_SECONDS = 30
 LIMITED_DETAIL = "This connection is limited to some folders or files; rows need whole connectors or collections."

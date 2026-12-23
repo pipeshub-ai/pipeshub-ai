@@ -174,7 +174,7 @@ def refuse_key_field(field_name: str) -> None:
 REF_LINKS_PER_CALL = 128
 #: The fields every store returns with a record whatever is asked: its key in each store's spelling.
 RECORD_KEY_FIELDS = frozenset({"_key", "_id", "id"})
-_FIELD_NAME = re.compile(r"^[A-Za-z_][A-Za-z0-9_]*$")
+_FIELD_NAME = re.compile(r"[A-Za-z_][A-Za-z0-9_]*")
 
 
 def record_projection(fields: Iterable[str] | None) -> tuple[str, ...] | None:
@@ -183,7 +183,7 @@ def record_projection(fields: Iterable[str] | None) -> tuple[str, ...] | None:
     if fields is None:
         return None
     out = tuple(sorted(set(fields) - RECORD_KEY_FIELDS))
-    bad = [f for f in out if not _FIELD_NAME.match(f)]
+    bad = [f for f in out if not _FIELD_NAME.fullmatch(f)]
     if bad:
         raise ValueError(f"not a record field name: {bad[0][:40]!r}")
     return out
@@ -6295,6 +6295,7 @@ class IGraphDBProvider(ABC):
         *,
         raise_on_error: bool = False,
         fields: Sequence[str] | None = None,
+        timeout: float | None = None,
     ) -> list[dict[str, Any]]:
         """
         Batch fetch full record documents by their record IDs (_key in Arango / id in Neo4j).
@@ -6304,7 +6305,8 @@ class IGraphDBProvider(ABC):
 
         With ``fields``, each document holds only those fields and its key (``RECORD_KEY_FIELDS``, as the
         store spells it): the full document restricted to them, a field the record lacks still absent. The
-        records returned are the same as without it. A name that is not a plain identifier raises ValueError.
+        records returned are the same as without it. A name that is not a plain identifier raises ValueError, also
+        with no ids. ``timeout`` (seconds) bounds the statement on the store; None keeps the store's own limit.
 
         This is used after Qdrant search to fetch the specific permission-verified records
         using the recordIds from the accessible virtual ID map, preventing cross-connector

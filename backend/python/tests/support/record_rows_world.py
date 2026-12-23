@@ -139,27 +139,38 @@ class RowsGraph:
         v = self._viewer(user_key, org_id)
         return {rid for rid in self.records if verdict(self.store, v, rid).admitted}
 
-    async def get_accessible_virtual_record_ids(self, user_id: str, org_id: str, filters: dict | None = None,
-                                                time_range: dict | None = None, *, raise_on_error: bool = False,
-                                                exclude_app_ids: frozenset[str] = frozenset(), **_: object) -> dict[str, str]:
-        await self._enter("get_accessible_virtual_record_ids", filters=filters, exclude_app_ids=exclude_app_ids,
-                          raise_on_error=raise_on_error)
+    def _listed(self, user_id: str, org_id: str, filters: dict | None, exclude_app_ids: frozenset[str]) -> dict[str, list[str]]:
         v = self._viewer(user_id, org_id)
         scope = {*((filters or {}).get("apps") or ()), *((filters or {}).get("kb") or ())}
         named = sorted({rid for rid, p in self.records.items() if p.get("connectorId") in v.apps} | self.readable(user_id, org_id))
-        out: dict[str, str] = {}
+        out: dict[str, list[str]] = {}
         for rid in named:
             p = self.records[rid]
             if p.get("isDeleted") or p.get("orgId") != org_id or p.get("connectorId") in exclude_app_ids:
                 continue
             if scope and self.listing_scoped and p.get("connectorId") not in scope:
                 continue
-            out.setdefault(str(p["virtualRecordId"]), rid)
+            out.setdefault(str(p["virtualRecordId"]), []).append(rid)
         return out
 
+    async def get_accessible_virtual_record_ids(self, user_id: str, org_id: str, filters: dict | None = None,
+                                                time_range: dict | None = None, *, raise_on_error: bool = False,
+                                                exclude_app_ids: frozenset[str] = frozenset(), **_: object) -> dict[str, str]:
+        await self._enter("get_accessible_virtual_record_ids", filters=filters, exclude_app_ids=exclude_app_ids,
+                          raise_on_error=raise_on_error)
+        return {v: rids[0] for v, rids in self._listed(user_id, org_id, filters, exclude_app_ids).items()}
+
+    async def get_accessible_virtual_record_copies(self, user_id: str, org_id: str, filters: dict | None = None,
+                                                   time_range: dict | None = None, *,
+                                                   exclude_app_ids: frozenset[str] = frozenset()) -> dict[str, tuple[str, ...]]:
+        await self._enter("get_accessible_virtual_record_copies", filters=filters, exclude_app_ids=exclude_app_ids)
+        return {v: tuple(rids) for v, rids in self._listed(user_id, org_id, filters, exclude_app_ids).items()}
+
     async def get_records_by_record_ids(self, record_ids: list[str], org_id: str, *_: object, raise_on_error: bool = False,
-                                        fields: list[str] | None = None, **__: object) -> list[dict[str, Any]]:
-        await self._enter("get_records_by_record_ids", n=len(record_ids), raise_on_error=raise_on_error, fields=fields)
+                                        fields: list[str] | None = None, timeout: float | None = None,
+                                        **__: object) -> list[dict[str, Any]]:
+        await self._enter("get_records_by_record_ids", n=len(record_ids), raise_on_error=raise_on_error, fields=fields,
+                          timeout=timeout)
         wanted = None if fields is None else {*record_projection(fields), *RECORD_KEY_FIELDS}
         return [{k: v for k, v in {"_key": r, **self.records[r]}.items() if wanted is None or k in wanted} for r in record_ids
                 if r in self.records and self.records[r].get("orgId") == org_id and not self.records[r].get("isDeleted")]

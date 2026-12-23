@@ -143,13 +143,24 @@ async def test_a_copy_pair_across_connectors_is_read_in_the_asked_connector() ->
     assert (await ask(graph, u, {"filters": {"apps": [box]}}))["total"] == 1
 
 
-async def test_a_listed_copy_the_viewer_cannot_open_falls_back_to_a_readable_one() -> None:
+async def test_every_listed_copy_is_checked_and_the_readable_one_is_cited() -> None:
     graph, u = _copy_pair_world(box_readable=False)
     answer = await ask(graph, u, {"columns": ["connector"]})
     assert answer["total"] == 1 and answer["rows"][0]["recordId"] == graph.ns.id("b-copy")
     asked = [c[1] for c in graph.calls if c[0] == "check_access_rows"]
-    assert asked[0]["nodes"] == 1 and asked[1]["vrids"] == 1, "node check first, then the fallback by document"
+    assert [a["nodes"] for a in asked] == [2], "both listed copies in one node check; nothing left for the fallback"
     assert (await ask(graph, u, {"filters": {"apps": [graph.ns.id("box")]}}))["total"] == 0
+
+
+async def test_a_document_whose_listed_copies_all_fail_falls_back_to_a_readable_one() -> None:
+    graph, u = _copy_pair_world(box_readable=False)
+    unlisted = graph.ns.id("b-copy")
+    listed = graph._listed
+    graph._listed = lambda *a: {v: [r for r in rids if r != unlisted] for v, rids in listed(*a).items()}  # type: ignore[method-assign]
+    answer = await ask(graph, u, {"columns": ["connector"]})
+    assert answer["total"] == 1 and answer["rows"][0]["recordId"] == unlisted
+    asked = [c[1] for c in graph.calls if c[0] == "check_access_rows"]
+    assert asked[0]["nodes"] == 1 and asked[1]["vrids"] == 1, "node check first, then the fallback by document"
 
 
 def _shape(copies: list[tuple[str, str, str]], *, apps: tuple[str, ...] = ("A", "B")) -> tuple[RowsGraph, str]:

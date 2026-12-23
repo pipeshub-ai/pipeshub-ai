@@ -3,17 +3,19 @@
 One row per document (virtual record id): copies of the same content count once. The rows are exactly what the access
 check admits for this request, and no figure in the answer depends on a record the caller cannot open:
 
-1. The caller's listing (``get_accessible_virtual_record_ids``, the search enumeration) names one record per document,
-   inside the request's connectors and collections. It may name more than the caller can open; it decides nothing.
-2. ``check_access`` on the listed records (by node id, with the request's ``access``) admits each document whose listed
-   record the caller can open and that is indexed and in scope.
-3. Only the documents whose listed record fails go to ``check_access`` by virtual record id, limited to the request's
-   connectors, which cites the smallest readable indexed copy, if any.
+1. The caller's listing (``get_accessible_virtual_record_copies``, the search enumeration read live, never from a
+   cache) names every record it reaches per document, inside the request's connectors and collections. It may name
+   more than the caller can open; it decides nothing.
+2. ``check_access`` on the listed records (by node id, with the request's ``access``) admits each document with a listed
+   record the caller can open that is indexed and in scope; the smallest such record is cited.
+3. Only the documents with no listed record admitted go to ``check_access`` by virtual record id, limited to the
+   request's connectors, which cites the smallest readable indexed copy, if any.
 4. Type, date and extension filters run in Python on the fields read for the admitted record; they only narrow.
 
 The total counts the documents left after the filters. More than ``record_rows_max`` admitted documents (readable
 ones only, never the listing's count) answers ``RowsTooMany``; the work stops there. Every other failure raises
-``RowsUnavailable`` (or the read's own error); the route answers it at a fixed time. Nothing is cached.
+``RowsUnavailable`` (or the read's own error); the route answers it at a fixed time. Nothing is cached, and no read
+answers from a cache.
 """
 from __future__ import annotations
 
@@ -165,7 +167,7 @@ class RowsRequest:
             raise RowsInvalid("sort must be an object.")
         _known(sort, frozenset({"column", "order"}), "sort")
         sort_column, order = sort.get("column", "updatedAt"), sort.get("order", "desc")
-        if sort_column not in SORTABLE or order not in ("asc", "desc"):
+        if not isinstance(sort_column, str) or sort_column not in SORTABLE or order not in ("asc", "desc"):
             raise RowsInvalid(f"sort.column must be one of {', '.join(sorted(SORTABLE))}; order asc or desc.")
         limit = body.get("limit", DEFAULT_LIMIT)
         if not isinstance(limit, int) or isinstance(limit, bool) or not 1 <= limit <= MAX_LIMIT:
@@ -313,7 +315,8 @@ async def compute_rows(
     excluded_app_ids: frozenset[str] = frozenset(),
 ) -> dict[str, Any]:
     """The answer for ``user_id`` of ``org_id`` (both from the verified token). ``deadline`` is a ``time.monotonic()``
-    instant: each store read gets what is left as its timeout. ``bound``: the whole connectors and collections a
+    instant: the access read, the checks and the projection get what is left as their store timeout; the user, app and
+    listing reads take none (their interfaces have no timeout) and are bounded by the route's wait only. ``bound``: the whole connectors and collections a
     connected app is limited to (None: no limit). ``excluded_app_ids``: demo connectors the caller switched off."""
 
     def left() -> float:
@@ -330,9 +333,8 @@ async def compute_rows(
         return _empty_answer(req, pre.columns_unavailable)
     access = await graph.get_knowledge_hub_access_v3(user_key, org_id, timeout=left())
     listing_filters = {k: list(v) for k, v in (("apps", scope.apps), ("kb", scope.kb)) if v}
-    listing = await graph.get_accessible_virtual_record_ids(
-        user_id=user_id, org_id=org_id, filters=listing_filters or None, raise_on_error=True,
-        exclude_app_ids=excluded_app_ids,
+    listing = await graph.get_accessible_virtual_record_copies(
+        user_id=user_id, org_id=org_id, filters=listing_filters or None, exclude_app_ids=excluded_app_ids,
     )
     in_scope = scope.ids
     keep = ROW_FIELDS | ext.projection_fields(req.extras)
@@ -351,29 +353,34 @@ async def compute_rows(
         ids = sorted(set(record_ids))
         out: list[dict[str, Any]] = []
         for i in range(0, len(ids), PROJECT_BATCH):
-            left()
-            docs = await graph.get_records_by_record_ids(ids[i:i + PROJECT_BATCH], org_id, raise_on_error=True, fields=fields)
+            docs = await graph.get_records_by_record_ids(ids[i:i + PROJECT_BATCH], org_id, raise_on_error=True, fields=fields,
+                                                        timeout=left())
             out.extend({k: v for k, v in d.items() if k in keep} for d in docs or [])
         return out
 
     cited: dict[str, dict[str, Any]] = {}
+
+    def cite(vrid: str, doc: dict[str, Any]) -> None:
+        if vrid not in cited or _rid(doc) < _rid(cited[vrid]):
+            cited[vrid] = doc
+
     vrids = sorted(listing)
     for i in range(0, len(vrids), CHECK_BATCH):
         batch = vrids[i:i + CHECK_BATCH]
-        by_record = {listing[v]: v for v in batch if listing[v]}
+        by_record = {rid: v for v in batch for rid in listing[v] if rid}
         check = await graph.check_access(user_key, org_id, node_ids=list(by_record), access=access, timeout=left())
         passed = check.node_ids - check.placeholder_ids
         for doc in await project(r for r in by_record if r in passed):
             vrid = by_record.get(_rid(doc))
             if vrid is not None and usable(doc, vrid):
-                cited[vrid] = doc
-        rest = [v for v in batch if v not in cited]
+                cite(vrid, doc)
+        rest = {v for v in batch if v not in cited}
         if rest:
             check = await graph.check_access(
-                user_key, org_id, virtual_record_ids=rest, indexed_only=True, connector_ids=in_scope,
+                user_key, org_id, virtual_record_ids=sorted(rest), indexed_only=True, connector_ids=in_scope,
                 access=access, timeout=left(),
             )
-            chosen = {rid: v for v, rid in check.records_by_vrid.items() if v in set(rest)}
+            chosen = {rid: v for v, rid in check.records_by_vrid.items() if v in rest}
             for doc in await project(chosen):
                 vrid = chosen.get(_rid(doc))
                 if vrid is not None and usable(doc, vrid):
