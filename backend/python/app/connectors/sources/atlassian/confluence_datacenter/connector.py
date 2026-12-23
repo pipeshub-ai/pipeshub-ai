@@ -908,8 +908,8 @@ class ConfluenceDataCenterConnector(ConfluenceDataCenterPermissionsMixin, Conflu
             total_synced += await save(held_back)
             # Saved late, a held-back user must not take an address two listed accounts share from the one a save
             # in listing order would have left linked (the last listed).
-            await save([by_address[email][-1] for email in sorted(moved_to)
-                        if by_address[email][-1] is not [u for u in held_back if u.email.lower() == email][-1]])
+            last_held = {u.email.lower(): u for u in held_back}
+            await save([by_address[email][-1] for email in sorted(moved_to) if by_address[email][-1] is not last_held[email]])
 
             # A linked account the complete active list no longer shows was disabled, unlicensed or deleted since: it
             # loses the connector, as it is not linked either. A cut or empty list withdraws nobody. Enabled again, it
