@@ -22,10 +22,18 @@ from psycopg import errors as pg
 from psycopg import sql as pgsql
 from psycopg.types.json import Jsonb
 
-from db import bootstrap_roles, lint, surface, vetted_harness
+from db import lint, surface, vetted_harness
 from db.lib import vetted
 
-from .conftest import BACKEND, EXTENSIONS, VETTED, _drop_roles, _free_port, run_migrate
+from .conftest import (
+    BACKEND,
+    MANAGED_ADMIN,
+    VETTED,
+    _drop_roles,
+    _free_port,
+    fresh_database,
+    run_migrate,
+)
 from .rls_fixture import ORG_A, ORG_B, OrgDb, start_pgbouncer, uow
 
 CORE = BACKEND / "db" / "versions" / "kernel" / "vetted" / "manifest.yaml"
@@ -104,12 +112,7 @@ def vdb(cluster, tmp_path_factory):
     pgb = os.environ.get("MIGRATE_TEST_PGBOUNCER") or shutil.which("pgbouncer")
     if not pgb:
         pytest.skip("no pgbouncer (set MIGRATE_TEST_PGBOUNCER)")
-    with cluster.admin() as admin:
-        admin.execute(f"DROP DATABASE IF EXISTS {DB_NAME} WITH (FORCE)")
-        _drop_roles(admin)
-        admin.execute(f"CREATE DATABASE {DB_NAME}")
-    with cluster.admin(DB_NAME) as admin:
-        bootstrap_roles.bootstrap(admin, ["kt", "ku", *VETTED], extensions=EXTENSIONS)
+    fresh_database(cluster, DB_NAME, ["kt", "ku", *VETTED])
     r = run_migrate(cluster.url(DB_NAME, "pipeshub_migrate"), PG_MIGRATE_SURFACE_CHECK="skip")       # the fixture adds roles and schemas
     assert r.returncode == 0, r.stdout
     with cluster.admin(DB_NAME) as admin:
@@ -886,7 +889,8 @@ def test_a_vetted_owner_holds_nothing_outside_its_schema_and_nobody_is_its_membe
         assert c.execute("SELECT has_table_privilege('pipeshub_vetted_kt', 'kt.secrets', 'SELECT')").fetchone()[0] is False
         members = c.execute("SELECT m.member::regrole::text, m.inherit_option, m.set_option FROM pg_auth_members m "
                             "WHERE m.roleid IN (SELECT oid FROM pg_roles WHERE rolname LIKE 'pipeshub\\_vetted\\_%')").fetchall()
-        assert set(members) == {("pipeshub_owner", False, False)}                  # ADMIN only: it can hand the role out, never act as it
+        # ADMIN only: it can hand the role out, never act as it (and so may a managed service's administrator, which created the role)
+        assert set(members) == {("pipeshub_owner", False, False), *([(MANAGED_ADMIN, False, False)] if MANAGED_ADMIN else [])}
 
 
 def test_a_function_of_one_schema_cannot_read_another_schemas_tables(vdb):
