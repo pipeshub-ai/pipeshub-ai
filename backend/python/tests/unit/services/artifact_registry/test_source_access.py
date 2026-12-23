@@ -474,6 +474,32 @@ async def test_a_copy_of_a_closed_file_is_refused_and_an_open_copy_closes_with_i
         )
 
 
+async def test_a_failed_owner_read_is_not_an_answer_and_no_copy_is_made_on_it(
+    world: World, monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Read as "not the owner's", a copy made then would keep the rules of someone else's file for good."""
+    report = await world.make(None, named_record_ids=["src"])
+    read = world.graph.get_edge
+
+    async def down(*, raise_on_error: bool = False, **_: Any) -> dict | None:  # noqa: ANN401
+        if raise_on_error:
+            raise ConnectionError("store unreachable")
+        return None
+
+    async def copy() -> Any:  # noqa: ANN401
+        return await world.registry.copy_to_conversation(
+            actor=MAKER, artifact_id=report, up_to_version=1, conversation_id="conv-2",
+        )
+
+    monkeypatch.setattr(world.graph, "get_edge", down)
+    with pytest.raises(ConnectionError):
+        await world.content(report)
+    with pytest.raises(ConnectionError):
+        await copy()
+    monkeypatch.setattr(world.graph, "get_edge", read)
+    assert await world.opens((await copy()).artifact_id)
+
+
 # ---- deleted sources, and versions ----
 
 

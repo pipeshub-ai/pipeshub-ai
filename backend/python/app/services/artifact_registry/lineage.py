@@ -38,7 +38,9 @@ from harness_core.artifacts.types import MAX_PROVENANCE_SOURCES, union_sources
 from .models import ArtifactLineage, ArtifactProvenance
 
 if TYPE_CHECKING:
-    from collections.abc import Sequence
+    from collections.abc import Iterable, Sequence
+
+    from .models import Actor
 
 logger = logging.getLogger(__name__)
 
@@ -142,6 +144,11 @@ class LineageTracker:
             "named_record_ids": None,
             "recorded_at": provenance.recorded_at or get_epoch_timestamp_in_ms(),
         })
+        if len(named) > MAX_PROVENANCE_SOURCES:
+            logger.warning(
+                "artifacts.provenance_named_cut artifactId=%s version=%d named=%d kept=%d",
+                artifact_id, version, len(named), MAX_PROVENANCE_SOURCES,
+            )
         if named != owner_sources(entry, agent_made=agent_made):
             # shortcut: past the bound only the first ids are kept, so losing one of the rest is not noticed; keep the
             # list outside the document if runs that read this much become common.
@@ -163,18 +170,8 @@ class LineageTracker:
         given: set[str] = set() if as_agent else set(provenance.given_record_ids)
         pins = {(pin.artifact_id, pin.version) for pin in provenance.input_artifacts}
         try:
-            if pins:
-                inputs = await self._graph_provider.get_nodes_by_field_in(
-                    _ARTIFACTS, "id", sorted({aid for aid, _ in pins}), raise_on_error=True,
-                )
-                for doc in inputs:
-                    aid = str(doc.get("_key") or doc.get("id") or "")
-                    if doc.get("orgId") != org_id:
-                        continue
-                    for entry in parse_provenance(aid, doc.get("provenance")):
-                        if (aid, entry.version) in pins:
-                            agent_made = doc.get("serviceAgentRun") is True
-                            given |= owner_sources(entry, agent_made=agent_made) if as_agent else every_source(entry)
+            for entry, agent_made in await self._entries_of(org_id, pins):
+                given |= owner_sources(entry, agent_made=agent_made) if as_agent else every_source(entry)
             if not given:
                 return frozenset()
             edges = await self._graph_provider.get_edges_to_node(
@@ -189,6 +186,34 @@ class LineageTracker:
             logger.warning("artifacts.provenance_given_unchecked artifactId=%s", artifact_id, exc_info=True)
             return frozenset(given)
         return frozenset(check.node_ids) & given
+
+    async def _entries_of(self, org_id: str, pins: set[tuple[str, int]]) -> list[tuple[ArtifactProvenance, bool]]:
+        """The entries of the artifact versions `pins` names in this org, each with whether a service agent made it."""
+        if not pins:
+            return []
+        docs = await self._graph_provider.get_nodes_by_field_in(
+            _ARTIFACTS, "id", sorted({aid for aid, _ in pins}), raise_on_error=True,
+        )
+        found: list[tuple[ArtifactProvenance, bool]] = []
+        for doc in docs:
+            aid = str(doc.get("_key") or doc.get("id") or "")
+            if doc.get("orgId") == org_id:
+                found += [
+                    (entry, doc.get("serviceAgentRun") is True)
+                    for entry in parse_provenance(aid, doc.get("provenance")) if (aid, entry.version) in pins
+                ]
+        return found
+
+    async def opened_sources(self, actor: Actor, pins: Iterable[tuple[str, int]]) -> frozenset[str]:
+        """The records the artifact versions `pins` names were made from that `actor` can open now. I/O errors
+        propagate."""
+        entries = await self._entries_of(actor.org_id, set(pins))
+        sources = sorted({rid for entry, _ in entries for rid in every_source(entry)})
+        if not sources:
+            return frozenset()
+        from app.services.record_content.authorizer import TieredRecordAuthorizer
+
+        return frozenset(await TieredRecordAuthorizer(self._graph_provider).openable_sources(actor, sources))
 
     async def provenance_of(self, artifact_id: str) -> list[ArtifactProvenance]:
         # A failed read raises: an empty provenance would let a copy lose what a record redaction finds it by.

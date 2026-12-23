@@ -7,6 +7,7 @@ from typing import TYPE_CHECKING, Any
 
 import pytest
 
+from app.agents.agent_loop.artifact_provenance import adds_no_content
 from app.harness.artifacts.registry_store import RegistryArtifactStore
 from app.harness.labels import LabelSource, SessionSourceLedger
 from app.services.artifact_registry.models import Actor, ArtifactVersionPin
@@ -17,7 +18,12 @@ from harness_core.effects.flow import GrantingLedger
 from harness_core.interactions.ports import RunBinding
 from harness_core.security.labels import SourceLabel, named_records
 from harness_core.testing.contracts.source_ledger import EARLIER, ENGINE, Stream
-from tests.unit.harness.engines.test_source_ledger import PipesHubLedgerWorld
+from tests.unit.harness.engines.test_source_ledger import (
+    TOOL_NAMES,
+    PipesHubLedgerWorld,
+    _intent,
+    _outcome,
+)
 from tests.unit.services.artifact_registry.fakes import FakeBlobStore, FakeGraphProvider
 
 if TYPE_CHECKING:
@@ -60,6 +66,50 @@ def test_a_child_names_what_its_parent_s_label_names() -> None:
         True, frozenset({LabelSource("indexed", record_id="rec-parent"), LabelSource("live", connector="DRIVE", external_record_id="f")}),
     )
     assert named_records(SessionSourceLedger(inherited=inherited), ENGINE) == {"rec-parent"}
+
+
+def _names_all(*steps: Callable[[PipesHubLedgerWorld, Stream], None], accounted: Callable[[str], bool] = adds_no_content, **init: Any) -> bool:  # noqa: ANN401
+    """`names_every_source` of a run that read ``rec-1``, after an earlier run that read ``rec-earlier`` and `steps`."""
+    stream, world = Stream(), PipesHubLedgerWorld()
+    ledger = SessionSourceLedger(tool_names=TOOL_NAMES, **init)
+    _admit(stream, EARLIER, "p_alice")
+    world.recorded(stream, EARLIER, "inv-e", ["rec-earlier"])
+    _admit(stream, ENGINE, "p_alice")
+    world.recorded(stream, ENGINE, "inv-1", ["rec-1"])
+    for step in steps:
+        step(world, stream)
+    ledger.apply(stream.events)
+    return ledger.names_every_source(ENGINE, accounted=accounted)
+
+
+def _ran_code(_: PipesHubLedgerWorld, stream: Stream) -> None:
+    _intent(stream, ENGINE, "inv-c", "pipeshub@sandbox/run_code")
+    _outcome(stream, ENGINE, "inv-c")
+
+
+def test_a_session_that_read_only_records_names_all_it_read() -> None:
+    assert _names_all()
+
+
+@pytest.mark.parametrize("run", [EARLIER, ENGINE], ids=["an-earlier-run", "an-earlier-attempt-of-this-run"])
+def test_a_connector_s_result_anywhere_in_the_session_is_not_named(run: str) -> None:
+    """The run's own tool list starts empty when it goes on in another process; its stream does not."""
+    assert not _names_all(lambda world, stream: world.unrecorded(stream, run, "inv-j"))
+
+
+def test_code_that_ran_adds_nothing_the_session_does_not_name() -> None:
+    assert _names_all(_ran_code)
+    assert not _names_all(_ran_code, accounted=lambda _: False)
+
+
+def test_what_a_run_started_with_must_be_known_too() -> None:
+    assert _names_all(inherited=SourceLabel[LabelSource](True, frozenset()))
+    assert not _names_all(inherited=SourceLabel[LabelSource](False, frozenset()))
+    assert not _names_all(pinned_run=ENGINE)
+
+
+def test_a_session_nothing_was_read_from_yet_names_nothing() -> None:
+    assert not SessionSourceLedger().names_every_source(ENGINE, accounted=adds_no_content)
 
 
 def test_a_ledger_without_the_facet_names_nothing_apart() -> None:
@@ -128,7 +178,7 @@ def test_a_run_s_tools_are_told_what_the_session_read(bind: bool) -> None:
     state: dict[str, Any] = {"org_id": ORG, "user_id": "owner", "all_tool_results": []}
     records: Callable[[], frozenset[str]] = lambda: _session().named_records(ENGINE)  # noqa: E731
     if bind:
-        bind_session_records(state, records)
+        bind_session_records(state, records, lambda: True)
     assert request_provenance(state, task_id="t").given_record_ids == (["rec-1", "rec-earlier"] if bind else [])
 
 

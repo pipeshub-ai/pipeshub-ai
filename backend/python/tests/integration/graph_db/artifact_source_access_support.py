@@ -1,0 +1,193 @@
+"""Who opens a file made in a chat, decided by the real registry on a real graph store.
+
+A file version opens to a person who can open the records it was made from now: its maker by those that were named,
+anyone it is shared with by all of them. Shared by the Neo4j/ArangoDB file and the PostgreSQL one, so every store
+answers the same cases. Storage is the unit tests' fake: what is asked here is who may read, not the bytes.
+"""
+
+from __future__ import annotations
+
+from typing import TYPE_CHECKING
+
+import pytest
+
+from app.config.constants.arangodb import CollectionNames
+from app.models.entities import ArtifactType
+from app.services.artifact_registry.access import (
+    AccessDeniedError,
+    ArtifactNotFoundError,
+)
+from app.services.artifact_registry.models import Actor, ArtifactProvenance
+from app.services.artifact_registry.registry import ArtifactRegistryService
+from tests.unit.services.artifact_registry.fakes import FakeBlobStore
+
+if TYPE_CHECKING:
+    import contextlib
+    from collections.abc import Callable
+
+    from app.services.graph_db.interface.graph_db_provider import IGraphDBProvider
+
+C = CollectionNames
+PEOPLE = ("maker", "reader")
+
+
+class SourceWorld:
+    def __init__(self, graph: IGraphDBProvider, org_id: str, run: str, monkeypatch: pytest.MonkeyPatch) -> None:
+        self.graph, self.org_id, self.run = graph, org_id, run
+        self.blob = FakeBlobStore()
+        self.registry = ArtifactRegistryService(graph, self.blob)
+        self.conversation = f"conv-{run}"
+        self.artifacts: list[str] = []
+        self.maker, self.reader = (Actor(org_id=org_id, user_id=f"uid-{who}-{run}") for who in PEOPLE)
+
+        async def fetch(*, org_id: str, storage_document_id: str, version: int | None = None, **_: object) -> bytes:
+            return await self.blob.get_buffer(org_id, storage_document_id, version)
+
+        monkeypatch.setattr("app.agents.actions.util.blob_staging.fetch_blob_bytes", fetch)
+
+    def key(self, who: str) -> str:
+        return f"key-{who}-{self.run}"
+
+    def id(self, name: str) -> str:
+        return f"{name}-{self.run}"
+
+    def seeded(self) -> dict[str, list[str]]:
+        """What `seed` wrote and the cases made, by collection."""
+        records = [self.id(name) for name in ("src", "other", "foreign")]
+        return {
+            C.RECORDS.value: [*records, *self.artifacts],
+            C.FILES.value: records,
+            C.ARTIFACTS.value: self.artifacts,
+            C.APPS.value: [self.id("app")],
+            C.USERS.value: [self.key(who) for who in PEOPLE],
+        }
+
+    async def edge(self, collection: str, frm: tuple[str, str], to: tuple[str, str], **extra: object) -> None:
+        assert await self.graph.batch_create_edges([{
+            "from_collection": frm[0], "from_id": frm[1], "to_collection": to[0], "to_id": to[1],
+            "createdAtTimestamp": 1, **extra,
+        }], collection)
+
+    async def give(self, record_id: str, who: str) -> None:
+        await self.edge(C.PERMISSION.value, (C.USERS.value, self.key(who)), (C.RECORDS.value, record_id), type="USER", role="READER")
+
+    async def lose(self, record_id: str, who: str) -> None:
+        assert await self.graph.delete_edge(
+            self.key(who), C.USERS.value, record_id, C.RECORDS.value, C.PERMISSION.value,
+        )
+
+    async def record(self, name: str, *, org_id: str | None = None) -> None:
+        """A synced record both people were given."""
+        rid = self.id(name)
+        assert await self.graph.batch_upsert_nodes([{
+            "id": rid, "orgId": org_id or self.org_id, "recordName": rid, "externalRecordId": rid, "recordType": "FILE",
+            "origin": "CONNECTOR", "connectorName": "DRIVE", "connectorId": self.id("app"), "virtualRecordId": f"v-{rid}",
+            "isDeleted": False, "indexingStatus": "COMPLETED", "version": 1, "createdAtTimestamp": 1, "updatedAtTimestamp": 1,
+        }], C.RECORDS.value)
+        assert await self.graph.batch_upsert_nodes([{"id": rid, "name": rid, "isFile": True}], C.FILES.value)
+        await self.edge(C.IS_OF_TYPE.value, (C.RECORDS.value, rid), (C.FILES.value, rid))
+        for who in PEOPLE:
+            await self.give(rid, who)
+
+    async def seed(self, *, with_foreign: bool) -> None:
+        """`with_foreign`: also a record of another organization that both people hold an edge to. A store that keeps
+        each organization apart can't hold one."""
+        app = self.id("app")
+        for who in PEOPLE:
+            assert await self.graph.batch_upsert_nodes([{
+                "id": self.key(who), "userId": f"uid-{who}-{self.run}", "orgId": self.org_id,
+                "email": f"{who}-{self.run}@example.com", "isActive": True,
+            }], C.USERS.value)
+        assert await self.graph.batch_upsert_nodes([{
+            "id": app, "orgId": self.org_id, "name": app, "type": "DRIVE", "appGroup": "g", "scope": "team",
+            "isActive": True, "createdAtTimestamp": 1,
+        }], C.APPS.value)
+        for who in PEOPLE:
+            await self.edge(
+                C.USER_APP_RELATION.value, (C.USERS.value, self.key(who)), (C.APPS.value, app),
+                syncState="COMPLETED", lastSyncUpdate=1,
+            )
+        await self.record("src")
+        await self.record("other")
+        if with_foreign:
+            await self.record("foreign", org_id=f"other-{self.org_id}")
+
+    async def make(self, sources: list[str] | None, *, name: str = "report.md", named: list[str] | None = None) -> str:
+        """The maker's file, from the seeded records `sources` names (`None`: not known), and `named` of them."""
+        made = await self.registry.register(
+            actor=self.maker, name=name, artifact_type=ArtifactType.DOCUMENT, mime_type="text/markdown",
+            content=b"# findings", conversation_id=self.conversation,
+        )
+        self.artifacts.append(made.artifact_id)
+        await self.registry.record_derivation(
+            output_artifact_id=made.artifact_id, output_version=made.version,
+            provenance=ArtifactProvenance(
+                version=0, run_id="run-1", task_id="t",
+                source_record_ids=None if sources is None else [self.id(s) for s in sources],
+                named_record_ids=None if named is None else [self.id(s) for s in named],
+            ),
+        )
+        return made.artifact_id
+
+    async def opens(self, artifact_id: str, actor: Actor) -> bool:
+        try:
+            _ = await self.registry.get_content(actor=actor, artifact_id=artifact_id)
+        except (AccessDeniedError, ArtifactNotFoundError):
+            return False
+        return True
+
+
+async def the_maker_loses_the_file_with_its_source_and_gets_it_back(w: SourceWorld) -> None:
+    report, apart = await w.make(["src"]), await w.make(["other"], name="apart.md")
+    assert await w.opens(report, w.maker)
+    await w.lose(w.id("src"), "maker")
+    assert (await w.opens(report, w.maker), await w.opens(apart, w.maker)) == (False, True)
+    await w.give(w.id("src"), "maker")
+    assert await w.opens(report, w.maker)
+
+
+async def a_reader_is_judged_by_their_own_access(w: SourceWorld) -> None:
+    report = await w.make(["src", "other"])
+    assert not await w.opens(report, w.reader)                      # not shared yet
+    await w.give(report, "reader")
+    assert await w.opens(report, w.reader)
+    await w.lose(w.id("src"), "maker")
+    assert (await w.opens(report, w.maker), await w.opens(report, w.reader)) == (False, True)
+    await w.lose(w.id("other"), "reader")
+    assert not await w.opens(report, w.reader)
+    await w.give(w.id("other"), "reader")
+    assert await w.opens(report, w.reader)
+
+
+async def a_file_of_unknown_sources_is_the_maker_s_while_the_named_ones_open(w: SourceWorld) -> None:
+    report = await w.make(None, named=["src"])
+    await w.give(report, "reader")
+    assert (await w.opens(report, w.maker), await w.opens(report, w.reader)) == (True, False)
+    await w.lose(w.id("src"), "maker")
+    assert not await w.opens(report, w.maker)
+
+
+async def a_record_of_another_organization_opens_nothing(w: SourceWorld) -> None:
+    report = await w.make(["foreign"])
+    await w.give(report, "reader")
+    assert (await w.opens(report, w.maker), await w.opens(report, w.reader)) == (False, False)
+
+
+async def a_failed_owner_read_is_no_answer_and_no_copy_is_made_on_it(
+    w: SourceWorld, owner_read_fails: Callable[[], contextlib.AbstractContextManager[None]],
+) -> None:
+    report = await w.make(None, named=["src"])
+
+    async def copy() -> str:
+        made = await w.registry.copy_to_conversation(
+            actor=w.maker, artifact_id=report, up_to_version=1, conversation_id=f"{w.conversation}-2",
+        )
+        w.artifacts.append(made.artifact_id)
+        return made.artifact_id
+
+    with owner_read_fails():
+        for read in (lambda: w.registry.get_content(actor=w.maker, artifact_id=report), copy):
+            with pytest.raises(Exception) as failed:  # each store has its own error for an outage
+                _ = await read()
+            assert not isinstance(failed.value, (AccessDeniedError, ArtifactNotFoundError))
+    assert await w.opens(await copy(), w.maker)

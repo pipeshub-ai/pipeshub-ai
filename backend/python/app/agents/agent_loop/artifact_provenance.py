@@ -10,15 +10,15 @@ sandbox, so its sources are:
 - every record the request's tools showed the model, labelled from the
   request's citation state exactly as a durable run's journal is
   (`labels.citation_sources` over `CitationJournal`'s view);
-- the sources of every registry artifact staged into a sandbox this request,
-  recorded per version.
+- the sources of every registry artifact staged into a sandbox or read back as
+  text this request, recorded per version (`note_artifact_inputs`).
 
 Anything nobody can name leaves them unknown, which hides the artifact from
 everyone but its owner: a tool whose results carry content from no record
 (`labels.tool_kind` "opaque": connector actions, MCP, web fetches, artifact
 reads), a live (unindexed) file, the run's workspace files, or a staged
-artifact whose own provenance is unknown. History from earlier turns is
-not a source for them: every participant already sees those answers.
+artifact whose own provenance is unknown, or an earlier turn of the chat that
+read any of these.
 
 The records that are known are kept even then (`named_record_ids`), for the
 artifact's owner: it stays theirs while they can open those. What earlier
@@ -32,12 +32,15 @@ import logging
 from collections.abc import Mapping
 from typing import TYPE_CHECKING, Any, cast
 
+from app.agents.agent_loop.skills.labelled_manager import SKILL_LABELS_STATE
 from app.harness.citations import CitationJournal
 from app.harness.labels import (
     citation_sources,
     label_from_wire,
+    label_wire,
     own_record_ids,
     tool_kind,
+    unknown_label,
 )
 from app.models.citation_source import LIVE_SOURCE_KIND
 from app.services.artifact_registry.models import (
@@ -52,12 +55,15 @@ if TYPE_CHECKING:
     from collections.abc import Callable, Iterable
 
     from app.agents.agent_loop.context import AgentContext
+    from app.services.artifact_registry.models import Actor
 
 logger = logging.getLogger(__name__)
 
 __all__ = [
     "SANDBOX_TOOL_NAMES",
+    "adds_no_content",
     "bind_session_records",
+    "note_artifact_inputs",
     "note_staged_inputs",
     "note_unlabelled_workspace",
     "noted_inputs",
@@ -91,26 +97,77 @@ _NO_NEW_CONTENT = frozenset(
     for sep in ("__", "_")
 )
 _PINS_KEY = "artifact_provenance_staged_inputs"
+# The recorded sources of each artifact this request took in, one entry per read; `None`: unknown.
+_READS_KEY = "artifact_provenance_reads"
 _UNLABELLED_KEY = "artifact_provenance_unlabelled"
 _SESSION_KEY = "artifact_provenance_session_records"
+_SESSION_NAMED_KEY = "artifact_provenance_session_named"
 
 
-def bind_session_records(tool_state: dict[str, Any], records: Callable[[], frozenset[str]]) -> None:
-    """How a durable run says what its person read in the session so far, asked when an artifact is made."""
+def adds_no_content(tool_id: str) -> bool:
+    """Whether a journaled call (`source@toolset/tool`) is one of the platform's tools whose results `request_sources`
+    does not ask about."""
+    source, _, rest = tool_id.partition("@")
+    toolset, _, name = rest.partition("/")
+    return source == "pipeshub" and (
+        name in SANDBOX_TOOL_NAMES or name in _NO_NEW_CONTENT or f"{toolset}__{name}" in _NO_NEW_CONTENT
+    )
+
+
+def bind_session_records(
+    tool_state: dict[str, Any], records: Callable[[], frozenset[str]], all_named: Callable[[], bool],
+) -> None:
+    """How a durable run says what its person read in the session so far, and whether that is all that reached the
+    session, earlier attempts of the run included; asked when an artifact is made."""
     tool_state[_SESSION_KEY] = records
+    tool_state[_SESSION_NAMED_KEY] = all_named
 
 
 def note_staged_inputs(holder: AgentContext | Mapping[str, Any], resolved: Iterable[dict[str, Any]]) -> None:
     """Remember the registry artifact versions staged into a sandbox, or read back as text, on this request.
 
-    In-memory refs (version 0) are this request's own tool results, already
-    accounted for by the tool list."""
+    Version 0 is an in-memory ref: this request's own tool result, accounted for by the tool list, or
+    one the store read back from the registry and noted itself (`RegistryBackedStore.get`)."""
     pins: set[tuple[str, int]] = cast("dict[str, Any]", _state_of(holder)).setdefault(_PINS_KEY, set())
     for entry in resolved:
         version = entry.get("version")
         artifact_id = entry.get("artifact_id")
         if isinstance(version, int) and version > 0 and isinstance(artifact_id, str) and artifact_id:
             pins.add((artifact_id, version))
+
+
+async def note_artifact_inputs(
+    holder: AgentContext | Mapping[str, Any], registry: Any, actor: Actor, resolved: Iterable[dict[str, Any]],  # noqa: ANN401 - ArtifactRegistryService
+) -> None:
+    """`note_staged_inputs`, with what those versions were made from, so that it counts for whatever the model makes or
+    says next. The records of it `actor` can open join those the request's tools surfaced: the answer names them, and a
+    run that goes on in another process, or a later one of the chat, still knows them. So do the uploads among
+    `resolved` (`record_id`)."""
+    resolved = list(resolved)
+    before = set(cast("dict[str, Any]", _state_of(holder)).get(_PINS_KEY) or ())
+    note_staged_inputs(holder, resolved)
+    state = cast("dict[str, Any]", _state_of(holder))
+    named = {str(entry["record_id"]) for entry in resolved if entry.get("record_id")}
+    pins = sorted(state[_PINS_KEY] - before)
+    if pins:
+        ids = list(dict.fromkeys(aid for aid, _ in pins))
+        found: Mapping[str, frozenset[str] | None] = {}
+        try:
+            found = await registry.lineage.sources_of(actor.org_id, ids)
+            named |= await registry.lineage.opened_sources(actor, pins)
+        except Exception:
+            logger.warning("artifacts.provenance_inputs_unreadable count=%d", len(ids), exc_info=True)
+        reads = [found.get(aid) for aid in ids]
+        state.setdefault(_READS_KEY, []).extend(reads)
+        labels = state.get(SKILL_LABELS_STATE)
+        if None in reads and isinstance(labels, list):
+            # Where a run journals the labels of earlier-written content: the same not known, for its later attempts.
+            entry = {"skill": "artifact", "label": label_wire(unknown_label())}
+            if entry not in labels:
+                labels.append(entry)
+    if named:
+        known = state.get("known_record_ids")
+        state["known_record_ids"] = (known if isinstance(known, set) else set()) | named
 
 
 def note_unlabelled_workspace(context: AgentContext) -> None:
@@ -133,7 +190,7 @@ class _StateView:
 def request_sources(holder: AgentContext | Mapping[str, Any]) -> frozenset[str] | None:
     """The records this request showed the model; `None` when something it saw names no record."""
     state = _state_of(holder)
-    if state.get(_UNLABELLED_KEY):
+    if state.get(_UNLABELLED_KEY) or not _earlier_turns_named(state):
         return None
     calls = state.get("all_tool_results")
     if not isinstance(calls, list):
@@ -147,7 +204,20 @@ def request_sources(holder: AgentContext | Mapping[str, Any]) -> frozenset[str] 
     label = citation_sources(CitationJournal(_StateView(state)).delta() or {})
     if not label.complete or any(source.kind == LIVE_SOURCE_KIND for source in label.sources):
         return None
-    return frozenset(source.record_id for source in label.sources)
+    reads: list[frozenset[str] | None] = state.get(_READS_KEY) or []
+    return union_sources(frozenset(source.record_id for source in label.sources), *reads)
+
+
+def _earlier_turns_named(state: Mapping[str, Any]) -> bool:
+    """Whether everything the chat's earlier turns read is named: by the session of a durable run, else by the label
+    sent with the history. A turn can repeat what an earlier one read, so what is not known there is not known here."""
+    named = state.get(_SESSION_NAMED_KEY)
+    if callable(named):
+        return bool(named())
+    if not state.get("previous_conversations"):
+        return True
+    label = label_from_wire(state.get("history_label"))
+    return label is not None and label.complete
 
 
 def _owner_view(state: Mapping[str, Any]) -> dict[str, Any]:
@@ -201,7 +271,7 @@ async def run_code_provenance(
 def request_provenance(
     holder: AgentContext | Mapping[str, Any], *, task_id: str, command: str | None = None,
 ) -> ArtifactProvenance:
-    """Provenance of an artifact a tool makes from what the model holds (no staged inputs).
+    """Provenance of an artifact a tool makes from what the model holds.
 
     Taken when the tool is called, not when a background upload lands, so a later
     call of the same request neither widens nor narrows it."""

@@ -25,7 +25,9 @@ from dependency_injector import containers, providers
 from app.agents.actions.util.sign_in_rejected import SIGN_IN_REJECTED_STATE
 from app.agents.agent_loop.artifact_provenance import (
     SANDBOX_TOOL_NAMES,
+    adds_no_content,
     bind_session_records,
+    run_code_provenance,
 )
 from app.agents.agent_loop.connected_sources import ConnectedSources
 from app.core.org_context import OrgContext, set_request_context
@@ -780,7 +782,11 @@ class PipesHubRuntimeAssembler:
                 else ProvenanceFeed(sessions.provenance) if claim.journal_accepts(OUTCOME_LEDGER) else None
             )
             # What the person's earlier runs of the session read: a file this run makes can repeat it.
-            bind_session_records(env.context.tool_state, lambda: sessions.named_records(run.run_id))
+            bind_session_records(
+                env.context.tool_state,
+                lambda: sessions.named_records(run.run_id),
+                lambda: sessions.names_every_source(run.run_id, accounted=adds_no_content),
+            )
             if fed is not None and claim.journal_accepts(OUTCOME_LEDGER):
                 pinned = run.history_pinned
 
@@ -1989,7 +1995,7 @@ def _receipted_sandbox(
     Without the conversation's artifact registry there is nowhere durable to keep a
     receipt: the tools keep their plain ``execute`` effect (a lost outcome goes to a person)."""
     from app.harness.assembly.run_code import RECEIPTED_TOOLS, ReceiptedSandboxTools
-    from app.harness.sandbox.receipts import RegistryExecutionReceipts
+    from app.harness.sandbox.receipts import RECEIPT_TOOL, RegistryExecutionReceipts
     context = env.context
     if context.sandbox_manager is None or not any(registry.has(n) for n in RECEIPTED_TOOLS):
         return None
@@ -1998,7 +2004,8 @@ def _receipted_sandbox(
         return None
     receipts = RegistryExecutionReceipts(
         # A service-account agent's receipts belong to the person chatting, as its other artifacts (main #4433).
-        context.artifact_registry, context.artifact_actor, context.conversation_id
+        context.artifact_registry, context.artifact_actor, context.conversation_id,
+        provenance=lambda: run_code_provenance(context, context.artifact_registry, task_id=RECEIPT_TOOL),
     )
     return ReceiptedSandboxTools(
         registry,

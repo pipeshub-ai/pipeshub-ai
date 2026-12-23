@@ -172,6 +172,11 @@ on:
       - 'backend/python/app/connectors/core/base/data_store/**'
       # The authenticator link cases postgres/test_authenticator_link_pg.py runs.
       - 'backend/python/tests/integration/graph_db/authenticator_link_support.py'
+      # Who opens a file made in a chat (postgres/test_artifact_source_access_pg.py): its cases, what they ask, and their storage.
+      - 'backend/python/tests/integration/graph_db/artifact_source_access_support.py'
+      - 'backend/python/tests/unit/services/artifact_registry/fakes.py'
+      - 'backend/python/app/services/artifact_registry/**'
+      - 'backend/python/app/services/record_content/authorizer.py'
       # The shared drivers of the record diagnostics tests that run on every store (their PostgreSQL files are in postgres/).
       - 'backend/python/tests/integration/graph_db/record_diagnostics_*.py'
       - 'backend/python/app/modules/indexing/record_diagnostics.py'

@@ -254,6 +254,8 @@ class AccessPolicy:
                     to_id=artifact_id,
                     to_collection=CollectionNames.RECORDS.value,
                     collection=CollectionNames.PERMISSION.value,
+                    # An outage is not "someone else's": a copy made on that answer would keep its rules for good.
+                    raise_on_error=True,
                 )
 
         edges = await asyncio.gather(*(edge_to(aid) for aid in artifact_ids))

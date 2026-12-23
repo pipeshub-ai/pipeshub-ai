@@ -1,0 +1,48 @@
+"""A file made in a chat follows its reader's present access to what it was made from, on PostgreSQL: the twin of
+../test_artifact_source_access_real_backends.py, with the cases in ../artifact_source_access_support.py.
+
+Needs a migrated database: PG_CORE_URL (a `pipeshub_connectors_login` DSN), PG_POOLER=none; without it each case skips.
+"""
+from __future__ import annotations
+
+import uuid
+from typing import TYPE_CHECKING
+
+import pytest
+
+from tests.integration.graph_db import artifact_source_access_support as cases
+from tests.integration.graph_db.authenticator_link_support import failing
+
+from .test_identity import w  # noqa: F401  (the fixture)
+
+if TYPE_CHECKING:
+    from .test_access import World
+
+pytestmark = pytest.mark.integration
+
+
+@pytest.fixture
+async def world(w: World, monkeypatch: pytest.MonkeyPatch) -> cases.SourceWorld:  # noqa: F811
+    source_world = cases.SourceWorld(w.p, w.org, uuid.uuid4().hex[:10], monkeypatch)      # `w` deletes the whole org afterwards
+    await source_world.seed(with_foreign=False)
+    return source_world
+
+
+async def test_the_maker_loses_the_file_with_its_source_and_gets_it_back(world: cases.SourceWorld) -> None:
+    await cases.the_maker_loses_the_file_with_its_source_and_gets_it_back(world)
+
+
+async def test_a_reader_is_judged_by_their_own_access(world: cases.SourceWorld) -> None:
+    await cases.a_reader_is_judged_by_their_own_access(world)
+
+
+async def test_a_file_of_unknown_sources_is_the_maker_s_while_the_named_ones_open(world: cases.SourceWorld) -> None:
+    await cases.a_file_of_unknown_sources_is_the_maker_s_while_the_named_ones_open(world)
+
+
+async def test_a_record_this_organization_does_not_hold_opens_nothing(world: cases.SourceWorld) -> None:
+    await cases.a_record_of_another_organization_opens_nothing(world)
+
+
+async def test_a_failed_owner_read_is_no_answer_and_no_copy_is_made_on_it(world: cases.SourceWorld) -> None:
+    await cases.a_failed_owner_read_is_no_answer_and_no_copy_is_made_on_it(world, lambda: failing(world.graph, "_q"))

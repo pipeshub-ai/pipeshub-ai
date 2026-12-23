@@ -858,6 +858,29 @@ class SessionSourceLedger:
             named.update(s.record_id for s in self._inherited.sources if s.record_id and not s.publication_id)
         return frozenset(named)
 
+    def names_every_source(self, run_id: str, *, accounted: Callable[[str], bool]) -> bool:
+        """Whether all that reached the session, in any run and attempt, is records it can name. ``accounted`` says
+        of a tool id that its results add nothing to what the run held before the call. Read from the provenance
+        record alone, which is fed when no rule reads the labels too; a session never fed names nothing."""
+        runs = self.provenance.runs
+        if run_id not in runs or run_id in self._pinned or (self._inherited is not None and not self._inherited.complete):
+            return False
+        for run in runs:
+            for fact in self.provenance.facts(run):
+                if fact.provenance.readers == "unknown" and not (fact.tool_id and accounted(fact.tool_id)):
+                    return False
+                if any(isinstance(s, ConnectorItem) for s in fact.provenance.sources):
+                    return False
+            for event in self.provenance.events_of(run):
+                if event.type == "run.spec_pinned" and _pins_history(event.data.get("spec")):
+                    return False
+                if (
+                    event.type == "run.admitted" and self._inherited is None
+                    and event.data.get("parentRunId") and event.data.get("parentRunId") not in runs
+                ):
+                    return False
+        return True
+
     def _principal(self, run_id: str) -> str | None:
         for event in self.provenance.events_of(run_id):
             if event.type == "run.admitted":

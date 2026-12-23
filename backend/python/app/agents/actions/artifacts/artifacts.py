@@ -504,7 +504,10 @@ class ArtifactManager:
                         "run_code's input_artifacts to process it inside the sandbox."
                     ),
                 })
-            raw = await registry.get_content(actor=actor, artifact_id=metadata.artifact_id)
+            # The version named below, whatever was written since: what the model makes next is judged by it.
+            raw = await registry.get_content(
+                actor=actor, artifact_id=metadata.artifact_id, version=metadata.version,
+            )
         except ArtifactNotFoundError:
             return _result(False, {"success": False, "error": f"No artifact found for {artifact_id!r}; it may have been deleted"})
         except AccessDeniedError:
@@ -530,10 +533,12 @@ class ArtifactManager:
                 ),
             })
 
-        from app.agents.agent_loop.artifact_provenance import note_staged_inputs
+        from app.agents.agent_loop.artifact_provenance import note_artifact_inputs
 
         # What the model makes of this file next was made from the file's own sources too.
-        note_staged_inputs(self.chat_state, [{"artifact_id": metadata.artifact_id, "version": metadata.version}])
+        await note_artifact_inputs(
+            self.chat_state, registry, actor, [{"artifact_id": metadata.artifact_id, "version": metadata.version}],
+        )
         total = len(text)
         start = max(0, offset)
         limit = max(1, min(max_chars, _MAX_ARTIFACT_CONTENT_CHARS))
