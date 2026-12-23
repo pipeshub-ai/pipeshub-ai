@@ -235,6 +235,8 @@ export function describeMemoryAdmissionContract(
         settings: { read: async () => current },
         access: new SharedCitationService(records),
         runs: backend.executionStore,
+        // As deployed: the worker's fetch re-checks with a short-lived credential of the run's person.
+        actors: { authorize: async (_org, actorId) => ({ authorization: `Bearer ${actorId}` }) },
       });
       settling = [];
       labelled = [];
@@ -286,6 +288,11 @@ export function describeMemoryAdmissionContract(
       expect(served.map((m) => [m.memoryId, m.content, m.label])).to.deep.equal([
         [newer.memoryId, newer.content, newer.label],
         [older.memoryId, older.content, older.label],
+      ]);
+      // Access lost after admission is honoured at the worker's fetch, not only at the next turn.
+      records.revoke(`Bearer ${alice}`, 'r1');
+      expect((await memories.recallForRun(orgId, admitted.run.runId)).map((m) => m.memoryId)).to.deep.equal([
+        newer.memoryId,
       ]);
     });
 
