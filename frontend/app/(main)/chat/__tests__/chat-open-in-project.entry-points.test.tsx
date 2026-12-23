@@ -2254,6 +2254,28 @@ describe('a click in a project’s rail keeps nothing of the project for a later
     });
     await settle(1500);
   }
+  const shownChat = () => {
+    const s = useChatStore.getState();
+    return s.activeSlotId ? (s.slots[s.activeSlotId]?.convId ?? 'new') : null;
+  };
+
+  it('New chat in P’s rail, not drawn yet, then a click on the chat just left: that chat opens again', { timeout: 20000 }, async () => {
+    await open(`projectId=${P}&conversationId=${Y}`, 700);
+    await clickRow(X, 900);
+    newChatInRail();
+    await clickRow(X, 300);
+    expect(shownChat()).toBe(X);
+  });
+
+  it('the same: the chat stays open once Next draws, and another click on its row keeps it', { timeout: 30000 }, async () => {
+    await open(`projectId=${P}&conversationId=${Y}`, 700);
+    await clickRow(X, 900);
+    newChatInRail();
+    await clickRow(X, 300);
+    await settle(2500);
+    await clickRow(X, 900);
+    expect({ shown: shownChat(), at: window.location.search }).toEqual({ shown: X, at: `?projectId=${P}&conversationId=${X}` });
+  });
 
   it('the location ahead of the screen (New chat in P’s rail, not drawn yet), a click on the open chat’s row; removed; a notice for it: nothing of P', { timeout: 20000 }, async () => {
     await open(`projectId=${P}&conversationId=${Y}`, 700);

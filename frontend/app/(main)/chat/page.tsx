@@ -651,14 +651,25 @@ function ChatContent() {
   // replaced by a new one here, before Next draws the address that leaves it. That chat must not open again (the read
   // of a deleted one fails with a "Not found" toast).
   const syncedChatRef = useRef<string | null>(null);
+  // A click on the row of the chat the address names, while another view is open (`addressAsk`): that chat opens.
+  const addressAsk = useChatStore((s) => s.addressAsk);
+  const addressAskSeenRef = useRef(0);
+  const syncedKeyRef = useRef<string | null>(null);
 
   useEffect(() => {
     // Embedded, there is no address to follow: the page starts as the frame set it up (a search embed in search mode).
     if (embedded) return;
+    const askedNow = addressAsk !== null && addressAsk.n !== addressAskSeenRef.current;
+    if (addressAsk) addressAskSeenRef.current = addressAsk.n;
+    const asked = askedNow && addressAsk.convId === conversationId;
+    const key = `${conversationId}\n${agentId}\n${projectId}`;
+    // Only an ask for another chat, with nothing else changed: Next draws that chat's address.
+    if (askedNow && !asked && syncedKeyRef.current === key) return;
+    syncedKeyRef.current = key;
     urlSyncingRef.current = true;
     const store = useChatStore.getState();
     const addressChat = conversationId ? `${agentId ?? ''}/${conversationId}` : null;
-    const sameChat = syncedChatRef.current === addressChat;
+    const sameChat = syncedChatRef.current === addressChat && !asked;
 
     // Exit search mode on any navigation (sidebar click, new chat, etc.)
     if (store.settings.mode === 'search') {
@@ -823,7 +834,7 @@ function ChatContent() {
     requestAnimationFrame(() => {
       urlSyncingRef.current = false;
     });
-  }, [conversationId, agentId, projectId, embedded]);
+  }, [conversationId, agentId, projectId, embedded, addressAsk]);
 
   // After the effect above and `setActiveProjectId`, which both drop the choice: the address keeps it, so a reload, or
   // the one render that still names the chat the + was pressed on, can't turn a private chat into the project's default.

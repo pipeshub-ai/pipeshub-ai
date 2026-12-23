@@ -11,6 +11,7 @@ import { Conversation } from '@/chat/types';
 import { useChatStore, isConversationStreamingInScope } from '@/chat/store';
 import type { MoreChatsRowSnapshot, RailRowsSnapshot } from '@/chat/store';
 import { ChatApi } from '@/chat/api';
+import { currentOpen } from '@/chat/chat-open';
 import { holdTitle } from '@/chat/utils/held-titles';
 import { dropQueuedFor } from '@/chat/utils/queued-send';
 import { AgentsApi } from '@/app/(main)/agents/api';
@@ -633,7 +634,16 @@ export function ChatSectionElement({
         titleEnd={pinMark}
         isActive={isActive}
         href={conversationHref}
-        onClick={onClick}
+        onClick={() => {
+          // The address already names this chat but another view is open (New chat, not drawn yet): Next draws
+          // nothing for this click, so the page is asked to open it.
+          const state = useChatStore.getState();
+          const shown = state.activeSlotId ? state.slots[state.activeSlotId] : null;
+          if (currentOpen().target === `chat:${conversation.id}` && shown?.convId !== conversation.id) {
+            state.askAddressAgain(conversation.id);
+          }
+          onClick();
+        }}
         textColor="var(--text-primary)"
         forceHighlight={menuOpen}
         onHoverChange={setIsHovered}

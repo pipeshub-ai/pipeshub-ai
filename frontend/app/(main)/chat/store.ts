@@ -568,6 +568,11 @@ interface ChatState {
    * for it. Gone once another chat, or another project, is on screen.
    */
   onlyMeChatIn: string | null;
+  /**
+   * A row of the chat the address names was clicked while another view was open (New chat pressed before Next drew
+   * its address): Next draws nothing for that click, so the chat page syncs with the address again, for that chat.
+   */
+  addressAsk: { convId: string; n: number } | null;
 
   /** When set, agent sidebar lists + streaming prepends apply to this agent */
   agentSidebarAgentId: string | null;
@@ -765,6 +770,8 @@ interface ChatState {
    * slots) keeps running — use this for New Chat / parallel conversations.
    */
   clearActiveSlot: () => void;
+  /** See `addressAsk`. */
+  askAddressAgain: (convId: string) => void;
   /**
    * Make every cached slot of this conversation load its history again the next time it
    * is shown, now if it is open. A slot that is still streaming keeps its live state.
@@ -1211,6 +1218,7 @@ const initialState = {
   activeProjectId: null as string | null,
   projectRail: null as ProjectRail | null,
   onlyMeChatIn: null as string | null,
+  addressAsk: null as { convId: string; n: number } | null,
 
   agentSidebarAgentId: null as string | null,
   agentConversations: [] as Conversation[],
@@ -1511,6 +1519,8 @@ export const useChatStore = create<ChatState>((set, get) => ({
 
   // Leaving for another new chat lets a held `/engine` choice go with the chat it was made in.
   clearActiveSlot: () => set({ activeSlotId: null, pendingCodingEngine: null, onlyMeChatIn: null }),
+
+  askAddressAgain: (convId) => set((state) => ({ addressAsk: { convId, n: (state.addressAsk?.n ?? 0) + 1 } })),
 
   // ── Sidebar actions ──────────────────────────────────────────────
 
