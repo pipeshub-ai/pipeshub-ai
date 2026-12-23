@@ -177,6 +177,7 @@ from app.sources.client.jira.jira import JiraClient
 from app.sources.external.jira.jira import JiraDataSource
 from app.utils import error_class
 from app.utils.api_call import ApiCallError
+from app.utils.error_class import log_skipped_part
 from app.utils.filename_utils import sanitize_filename_for_content_disposition
 from app.utils.streaming import create_stream_record_response
 from app.utils.time_conversion import datetime_to_epoch_ms
@@ -1565,7 +1566,7 @@ class JiraDataCenterConnector(JiraDataCenterPermissionsMixin, BaseConnector):
                 deleted_count += 1
             except Exception as e:
                 failed_keys.append(issue_key)
-                self.logger.error("❌ Error handling deleted issue %s: %s", issue_key, e)
+                log_skipped_part(self.logger, e, "❌ Error handling deleted issue %s: %s", issue_key, e)
 
         if failed_keys:
             # Kept checkpoint: the next sync retries them, and a delete that already
@@ -1729,7 +1730,7 @@ class JiraDataCenterConnector(JiraDataCenterPermissionsMixin, BaseConnector):
             )
 
         except Exception as e:
-            self.logger.error(
+            self.logger.debug(
                 "❌ Error handling deleted issue %s: %s", issue_key, e, exc_info=True,
             )
             raise
@@ -2376,7 +2377,7 @@ class JiraDataCenterConnector(JiraDataCenterPermissionsMixin, BaseConnector):
             self.logger.info(f"🔐 Fetched {len(mapping)} application roles with group mappings")
 
         except Exception as e:
-            self.logger.error(f"❌ Error fetching application roles: {e}", exc_info=True)
+            log_skipped_part(self.logger, e, f"❌ Error fetching application roles: {e}")
             # A network error or an unparseable body: the mapping is unknown, not empty.
             self._app_roles_unread = True
             return {}
@@ -2523,7 +2524,7 @@ class JiraDataCenterConnector(JiraDataCenterPermissionsMixin, BaseConnector):
                 start_at += len(batch_members)
 
             except Exception as e:
-                self.logger.error("❌ Error fetching members for group %s: %s", group_name, e)
+                log_skipped_part(self.logger, e, "❌ Error fetching members for group %s: %s", group_name, e)
                 self._note_unread(None)
                 return None
 
@@ -2694,7 +2695,7 @@ class JiraDataCenterConnector(JiraDataCenterPermissionsMixin, BaseConnector):
             except Exception as e:
                 failed_project_keys.append(project.short_name)
                 failed_project_statuses[project.short_name] = getattr(e, "status", None)
-                self.logger.error(f"❌ Error processing issues for project {project.short_name}: {e}", exc_info=True)
+                log_skipped_part(self.logger, e, f"❌ Error processing issues for project {project.short_name}: {e}")
                 continue
             finally:
                 self._retry_given_up = False
@@ -3382,7 +3383,7 @@ class JiraDataCenterConnector(JiraDataCenterPermissionsMixin, BaseConnector):
                     raise Exception(f"Failed to parse issues response for project {project_key}")
 
             except Exception as e:
-                self.logger.error(f"❌ Failed to fetch issues for project {project_key}: {e}")
+                self.logger.debug(f"❌ Failed to fetch issues for project {project_key}: {e}")
                 raise
 
             batch_issues = issues_batch_response.get("issues") if isinstance(issues_batch_response, dict) else None

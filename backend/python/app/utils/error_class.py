@@ -584,6 +584,23 @@ def log_failure(
             logger.log(level or logging.ERROR, event, extra={"error_type": type(exc).__name__}, stacklevel=1 + stacklevel)
 
 
+def skipped_part_level(exc: BaseException) -> int:
+    """The level for one part of a sync (a folder, a user, an item) that failed while the run goes on and records the
+    gap: WARNING, because ``sync_run.end`` decides whether the run alerts. Our own bug is an ERROR: a run that only ever
+    ends ``partial`` would not report it."""
+    return logging.ERROR if chain_has(exc, *OUR_BUGS) else logging.WARNING
+
+
+def log_skipped_part(logger: logging.Logger, exc: BaseException, message: str, /, *args: object) -> None:
+    """The line for such a part, at :func:`skipped_part_level`: the stack for our own bug, and the error behind ``exc``
+    when it was raised from one."""
+    level = skipped_part_level(exc)
+    if exc.__cause__ is not None:
+        cause = redact_error_for_log(_chain_text(exc.__cause__), max_len=_MAX_ERROR_MESSAGE)
+        message, args = "%s | cause=%s", (message % args if args else message, cause)
+    logger.log(level, message, *args, exc_info=exc if level >= logging.ERROR else None, stacklevel=2)
+
+
 def log_unit_end(
     logger: logging.Logger, event: str, exc: BaseException | None, /, *,
     level: int, error_class: str | None = None, include_error_text: bool = True, **fields: object,

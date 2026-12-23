@@ -213,6 +213,7 @@ from app.connectors.core.base.error.stream_errors import (
     not_downloadable,
     to_stream_error,
 )
+from app.utils.error_class import log_skipped_part
 from app.utils.pdf_stream_conversion import libreoffice_to_pdf, safe_conversion_input
 from app.utils.temp_sweep import CONVERSION_PREFIX, owned_mkdtemp, remove_owned
 from app.utils.streaming import create_stream_record_response
@@ -1116,7 +1117,7 @@ class GoogleDriveTeamConnector(GoogleDriveWorkspacePermissionsMixin, BaseConnect
                                     listing.add_row(alias, user.get("id"))
 
                         except Exception as e:
-                            self.logger.error(f"Error processing user {user.get('id', 'unknown')}: {e}", exc_info=True)
+                            log_skipped_part(self.logger, e, f"Error processing user {user.get('id', 'unknown')}: {e}")
                             # The creator's own row may be the one lost, which would make them look unlisted.
                             listing.row_failed(str(e))
                             continue
@@ -1624,7 +1625,7 @@ class GoogleDriveTeamConnector(GoogleDriveWorkspacePermissionsMixin, BaseConnect
                 # For drives, always raise the error
                 if is_drive:
                     resource_type = "drive"
-                    self.logger.error(f"Error fetching permissions for {resource_type} {resource_id}: {http_error}", exc_info=True)
+                    self.logger.debug(f"Error fetching permissions for {resource_type} {resource_id}: {http_error}", exc_info=True)
                     raise
 
                 # A refusal that lasts (this user may open the file but not read its sharing) leaves the
@@ -1645,11 +1646,11 @@ class GoogleDriveTeamConnector(GoogleDriveWorkspacePermissionsMixin, BaseConnect
                             [],
                         )
                     return ([], True, [])
-                self.logger.error(f"Error fetching permissions for file {resource_id}: {http_error}")
+                self.logger.debug(f"Error fetching permissions for file {resource_id}: {http_error}")
                 raise
             except Exception as e:
                 resource_type = "drive" if is_drive else "file"
-                self.logger.error(f"Error fetching permissions for {resource_type} {resource_id}: {e}")
+                self.logger.debug(f"Error fetching permissions for {resource_type} {resource_id}: {e}")
                 raise
 
         # A successful but empty ACL means this user cannot enumerate permissions: a
@@ -2139,7 +2140,7 @@ class GoogleDriveTeamConnector(GoogleDriveWorkspacePermissionsMixin, BaseConnect
             self.logger.info(f"Successfully synced record group '{drive_name}' ({drive_id})")
 
         except Exception as e:
-            self.logger.error(
+            self.logger.debug(
                 f"Error creating record group for drive '{drive.get('name', 'unknown')}' ({drive.get('id', 'unknown')}): {e}",
                 exc_info=True
             )
@@ -2174,7 +2175,7 @@ class GoogleDriveTeamConnector(GoogleDriveWorkspacePermissionsMixin, BaseConnect
                 self.logger.info(f"Fetched {len(drives_data)} shared drives (total so far: {len(all_drives)})")
 
             except Exception as e:
-                self.logger.error(f"Error fetching shared drives page: {e}", exc_info=True)
+                self.logger.debug(f"Error fetching shared drives page: {e}", exc_info=True)
                 raise
 
         self.logger.info(f"Fetched {len(all_drives)} total shared drives")
@@ -2217,9 +2218,8 @@ class GoogleDriveTeamConnector(GoogleDriveWorkspacePermissionsMixin, BaseConnect
                     await self._create_and_sync_shared_drive_record_group(drive)
                 except Exception as e:
                     self._sync_ledger.note_incomplete()
-                    self.logger.error(
-                        f"Failed to sync shared drive '{drive.get('name', 'unknown')}': {e}",
-                        exc_info=True
+                    log_skipped_part(
+                        self.logger, e, f"Failed to sync shared drive '{drive.get('name', 'unknown')}': {e}"
                     )
                     continue
 
@@ -2236,9 +2236,8 @@ class GoogleDriveTeamConnector(GoogleDriveWorkspacePermissionsMixin, BaseConnect
                     self._sync_ledger.note_incomplete()
                     if self._run_report is not None and self._run_report.note_user_failure(e, user.email):
                         continue
-                    self.logger.error(
-                        f"Failed to create 'My Drive' record group for user {user.email}: {e}",
-                        exc_info=True
+                    log_skipped_part(
+                        self.logger, e, f"Failed to create 'My Drive' record group for user {user.email}: {e}"
                     )
                     continue
 
@@ -2961,8 +2960,8 @@ class GoogleDriveTeamConnector(GoogleDriveWorkspacePermissionsMixin, BaseConnect
                     f"(attempt {runs} of {MAX_UNRECOGNISED_403_RUNS})."
                 )
                 return e
-            self.logger.error(
-                f"Removing only {user.email}'s access to file {file_id}: Google Drive has refused "
+            log_skipped_part(
+                self.logger, e, f"Removing only {user.email}'s access to file {file_id}: Google Drive has refused "
                 f"the check with no reason this connector recognises (HTTP 403) on {MAX_UNRECOGNISED_403_RUNS} "
                 "runs in a row. The file stays indexed for anyone else who has access, so "
                 f"{user.email}'s other changes can sync. A file still in the trash is removed by a "
@@ -4363,7 +4362,7 @@ class GoogleDriveTeamConnector(GoogleDriveWorkspacePermissionsMixin, BaseConnect
             )
 
         except Exception as ex:
-            self.logger.error(f"Error processing Google Drive file {metadata.get('id', 'unknown')}: {ex}", exc_info=True)
+            log_skipped_part(self.logger, ex, f"Error processing Google Drive file {metadata.get('id', 'unknown')}: {ex}")
             self._sync_ledger.fail_item(metadata.get("id"))
             if (failed := _failed_items.get()) is not None and metadata.get("id"):
                 failed.add(str(metadata["id"]))
@@ -6116,9 +6115,8 @@ class GoogleDriveTeamConnector(GoogleDriveWorkspacePermissionsMixin, BaseConnect
                                 f"Skipping this drive."
                             )
                         else:
-                            self.logger.error(
-                                f"❌ Error syncing files from shared drive '{drive_name}' (ID: {drive_id}) for user {user.email}: {e}",
-                                exc_info=True
+                            log_skipped_part(
+                                self.logger, e, f"❌ Error syncing files from shared drive '{drive_name}' (ID: {drive_id}) for user {user.email}: {e}"
                             )
                         # Continue processing other drives
                         continue
@@ -6126,7 +6124,7 @@ class GoogleDriveTeamConnector(GoogleDriveWorkspacePermissionsMixin, BaseConnect
                 self.logger.info(f"✅ Completed syncing shared drives for user {user.email}")
 
         except Exception as e:
-            self.logger.error(f"❌ Error syncing shared drives for user {user.email}: {e}", exc_info=True)
+            log_skipped_part(self.logger, e, f"❌ Error syncing shared drives for user {user.email}: {e}")
             self._sync_ledger.note_incomplete()
             # Don't raise - continue with user sync completion
 

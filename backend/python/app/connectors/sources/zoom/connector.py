@@ -102,6 +102,7 @@ from app.models.entities import (
 from app.models.permission import EntityType, Permission, PermissionType
 from app.sources.client.zoom.zoom import ZoomClient, ZoomResponse
 from app.sources.external.zoom.zoom import ZoomDataSource
+from app.utils.error_class import log_skipped_part
 from app.utils.text_fragments import SourceFormat, build_text_fragment_url
 from app.utils.time_conversion import get_epoch_timestamp_in_ms, parse_timestamp
 
@@ -388,8 +389,8 @@ class ZoomConnector(ZoomPermissionsMixin, BaseConnector):
                 raise
             except Exception as exc:
                 refused += isinstance(exc, ZoomRefusedError)
-                self.logger.error(
-                    "❌ Zoom: error syncing user %s: %s", zoom_user.id or "unknown", exc, exc_info=True
+                log_skipped_part(
+                    self.logger, exc, "❌ Zoom: error syncing user %s: %s", zoom_user.id or "unknown", exc
                 )
                 self._read_everything = False
                 continue
@@ -996,9 +997,8 @@ class ZoomConnector(ZoomPermissionsMixin, BaseConnector):
                     rec.adds_permissions = True
                 return (rec, perms)
             except Exception as exc:
-                self.logger.error(
-                    "❌ Zoom: failed to process meeting %s: %s", meeting_uuid, exc,
-                    exc_info=True,
+                log_skipped_part(
+                    self.logger, exc, "❌ Zoom: failed to process meeting %s: %s", meeting_uuid, exc,
                 )
                 self._read_everything = False
                 return None

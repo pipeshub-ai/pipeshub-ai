@@ -103,6 +103,7 @@ from app.connectors.core.base.error.stream_errors import (
     to_stream_error,
 )
 from app.services.notification.types import NotificationSeverity, NotificationType
+from app.utils.error_class import log_skipped_part
 from app.utils.streaming import create_stream_record_response, stream_content
 from app.utils.time_conversion import datetime_to_epoch_ms, get_epoch_timestamp_in_ms
 from fastapi import HTTPException
@@ -1185,7 +1186,7 @@ class AzureBlobConnector(BaseConnector):
                 # The processor returns no record for a real name only on an error.
                 failed = bool(blob_name.lstrip("/"))
             except Exception as e:
-                self.logger.error(f"Error giving {blob_name} the record of its content: {e}", exc_info=True)
+                log_skipped_part(self.logger, e, f"Error giving {blob_name} the record of its content: {e}")
                 failed = True
             if failed:
                 self._failed_blob_count += 1

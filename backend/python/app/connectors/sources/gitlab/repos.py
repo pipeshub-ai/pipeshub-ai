@@ -92,6 +92,7 @@ from app.modules.parsers.code_parser.path_policy import (
     exclude_meaning_stale,
 )
 from app.services.graph_db.common.record_visibility import is_live_record
+from app.utils.error_class import log_skipped_part
 from app.utils.user_errors import unsupported_file_type
 
 from .code_scheme import (
@@ -360,7 +361,7 @@ class ReposSync:
         try:
             target = await self.pins.resolve(project_id, project_path, default_branch, entry, verified=verified)
         except PinError as why:
-            self.logger.error("Pin %r of %s not applied, existing records kept: %s", entry.revision, project_path, why)
+            log_skipped_part(self.logger, why, "Pin %r of %s not applied, existing records kept: %s", entry.revision, project_path, why)
             c.note_sync_problem(f"code of project {project_path}: pin {entry.revision!r} not applied ({why}); existing records kept")
             # The proof of an earlier run is no longer one (the commit may have been force-pushed off its ref).
             try:
@@ -726,7 +727,7 @@ class ReposSync:
                     "Default branch %s of project %s (%s) not found", branch, project_id, project_path,
                 )
             else:
-                self.logger.error(
+                self.logger.warning(
                     "Failed to fetch branch %s for project %s (%s): %s",
                     branch, project_id, project_path, branch_res.error,
                 )
@@ -1909,7 +1910,7 @@ class ReposSync:
                     raise_on_error=True,
                 )
         except Exception as e:
-            self.logger.error("Could not read the stored code of project %s to keep it: %s", project_id, e)
+            log_skipped_part(self.logger, e, "Could not read the stored code of project %s to keep it: %s", project_id, e)
             c.note_sync_problem(f"code of project {project_path}: stored code could not be kept: {e}")
             return
         record_ids = [rid for n in nodes if (only is None or n.get("externalRecordId") in only) and (rid := n.get("id") or n.get("_key"))]

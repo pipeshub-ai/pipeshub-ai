@@ -169,6 +169,7 @@ from app.sources.client.linear.upload_urls import (
 )
 from app.sources.external.linear.linear import LinearDataSource
 from app.utils import error_class
+from app.utils.error_class import log_skipped_part
 from app.utils.logging_fields import log_event
 from app.utils.time_conversion import get_epoch_timestamp_in_ms
 
@@ -1086,7 +1087,7 @@ class LinearConnector(LinearPermissionsMixin, BaseConnector):
             if self._stops_the_sync(e):
                 raise
             self._read_everything = False
-            self.logger.error(f"❌ Linear sync step '{name}' failed: {e}", exc_info=True)
+            log_skipped_part(self.logger, e, f"❌ Linear sync step '{name}' failed: {e}")
             await self.notify(
                 type=NotificationType.CONNECTOR_WARNING,
                 severity=NotificationSeverity.WARNING,
@@ -1472,7 +1473,7 @@ class LinearConnector(LinearPermissionsMixin, BaseConnector):
                     raise
                 self._read_everything = False
                 team_name = team_record_group.name or team_record_group.short_name or "unknown"
-                self.logger.error(f"❌ Error syncing issues for team {team_name}: {e}", exc_info=True)
+                log_skipped_part(self.logger, e, f"❌ Error syncing issues for team {team_name}: {e}")
                 failed_team_keys.append(team_name)
                 continue
 
@@ -2271,7 +2272,7 @@ class LinearConnector(LinearPermissionsMixin, BaseConnector):
             if self._stops_the_sync(e):
                 raise
             self._read_everything = False
-            self.logger.error(f"❌ Error syncing attachments: {e}", exc_info=True)
+            log_skipped_part(self.logger, e, f"❌ Error syncing attachments: {e}")
             await self.notify(
                 type=NotificationType.CONNECTOR_WARNING,
                 severity=NotificationSeverity.WARNING,
@@ -2404,7 +2405,7 @@ class LinearConnector(LinearPermissionsMixin, BaseConnector):
             if self._stops_the_sync(e):
                 raise
             self._read_everything = False
-            self.logger.error(f"❌ Error syncing documents: {e}", exc_info=True)
+            log_skipped_part(self.logger, e, f"❌ Error syncing documents: {e}")
             await self.notify(
                 type=NotificationType.CONNECTOR_WARNING,
                 severity=NotificationSeverity.WARNING,
@@ -2483,7 +2484,7 @@ class LinearConnector(LinearPermissionsMixin, BaseConnector):
             if self._stops_the_sync(e):
                 raise
             self._read_everything = False
-            self.logger.error(f"❌ Error syncing projects: {e}", exc_info=True)
+            log_skipped_part(self.logger, e, f"❌ Error syncing projects: {e}")
             await self.notify(
                 type=NotificationType.CONNECTOR_SYNC_ERROR,
                 severity=NotificationSeverity.ERROR,
@@ -3389,7 +3390,7 @@ class LinearConnector(LinearPermissionsMixin, BaseConnector):
                 file_records.append((file_record, []))
 
             except Exception as e:
-                self.logger.error(f"❌ Error processing file {file_info.get('url', 'unknown')}: {e}", exc_info=True)
+                log_skipped_part(self.logger, e, f"❌ Error processing file {file_info.get('url', 'unknown')}: {e}")
                 self._read_everything = False
                 continue
 
@@ -3646,7 +3647,7 @@ class LinearConnector(LinearPermissionsMixin, BaseConnector):
 
         # Ensure team_id is not None or empty
         if not team_id:
-            self.logger.error(f"Issue {issue_id} has no team_id, cannot create record without team association")
+            self.logger.debug(f"Issue {issue_id} has no team_id, cannot create record without team association")
             raise ValueError(f"team_id is required but was {team_id}")
 
         # Priority mapping
@@ -4423,7 +4424,7 @@ class LinearConnector(LinearPermissionsMixin, BaseConnector):
         except Exception as e:
             if self._stops_the_sync(e):
                 raise
-            self.logger.error(f"❌ Error syncing deleted issues: {e}", exc_info=True)
+            log_skipped_part(self.logger, e, f"❌ Error syncing deleted issues: {e}")
             await self.notify(
                 type=NotificationType.CONNECTOR_WARNING,
                 severity=NotificationSeverity.WARNING,

@@ -164,6 +164,7 @@ from app.models.permission import EntityType, Permission, PermissionType
 from app.services.notification.types import NotificationSeverity, NotificationType
 from app.sources.client.slack.slack import SlackClient
 from app.sources.external.slack.slack import SlackDataSource
+from app.utils.error_class import log_skipped_part
 from app.utils.streaming import create_stream_record_response
 from app.utils.time_conversion import get_epoch_timestamp_in_ms
 
@@ -925,10 +926,9 @@ class SlackConnector(SlackWorkspacePermissionsMixin, SlackFullSyncKeepMixin, Sla
                         raise
                     except Exception as exc:
                         self._full_sync_read_failed = True
-                        self.logger.error(
-                            f"Channel message sync failed for "
+                        log_skipped_part(
+                            self.logger, exc, f"Channel message sync failed for "
                             f"{rg.external_group_id}: {exc}",
-                            exc_info=True,
                         )
 
             # Channels already reading finish before a refused token is raised, so
@@ -1322,8 +1322,8 @@ class SlackConnector(SlackWorkspacePermissionsMixin, SlackFullSyncKeepMixin, Sla
                     page_items.append((rg, cd))
                 except Exception as exc:
                     self._full_sync_read_failed = True
-                    self.logger.error(
-                        f"❌ Failed to build RecordGroup for {cd.get('name')}: {exc}"
+                    log_skipped_part(
+                        self.logger, exc, f"❌ Failed to build RecordGroup for {cd.get('name')}: {exc}"
                     )
 
             perm_sem = asyncio.Semaphore(MAX_CONCURRENT_CHANNEL_MEMBERS)
@@ -2162,7 +2162,7 @@ class SlackConnector(SlackWorkspacePermissionsMixin, SlackFullSyncKeepMixin, Sla
         try:
             await self.data_entities_processor.on_new_record_groups([(thread_rg, [])])
         except Exception as exc:
-            self.logger.error(
+            self.logger.debug(
                 f"[ThreadProcess] on_new_record_groups FAILED for thread ts={ts}, "
                 f"channel={ctx.channel_id}, ext_id={thread_rg.external_group_id}: {exc}",
                 exc_info=True,

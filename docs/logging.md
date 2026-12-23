@@ -407,6 +407,8 @@ A run that went on past parts of the source it could not read fails with the cla
 when the call site passes it, and is `unavailable` when the call site says the source's answer failed or came back cut),
 or `internal` once a part failed in our own code or was given a reason with neither. Only
 `internal` is an ERROR. SharePoint's `SyncHealth` does this.
+The line for one skipped part (a folder, a user, an item) is written with `log_skipped_part`: a WARNING, or an ERROR with
+its stack when the cause is a bug in our own code. The run's `sync_run.end` decides whether the run alerts.
 A connector's own "incomplete" error (a type whose name contains `Incomplete`, such as `IncompleteSyncError`), when it
 did not stamp a class and its class would otherwise be an ERROR, is a WARNING until the third failed run in a row
 (`MAIL_AFTER_FAILED_SYNCS`, when the owner is mailed), then an ERROR. If the count cannot be read, it is an ERROR. One

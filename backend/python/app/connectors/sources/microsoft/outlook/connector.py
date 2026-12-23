@@ -170,7 +170,7 @@ from app.sources.external.microsoft.users_groups.users_groups import (
     UsersGroupsDataSource,
     UsersGroupsResponse,
 )
-from app.utils.error_class import mark_error
+from app.utils.error_class import log_skipped_part, mark_error
 from app.utils.streaming import create_stream_record_response
 from app.utils.time_conversion import (
     datetime_to_epoch_ms,
@@ -654,7 +654,7 @@ class OutlookConnector(OutlookPermissionsMixin, OutlookFolderInventoryMixin, Bas
                     self._skipped["groups"] += 1
                     self._full_sync_incomplete = True
             except Exception as e:
-                self.logger.error(f"Microsoft 365 groups sync failed; syncing mailboxes anyway: {e}")
+                log_skipped_part(self.logger, e, f"Microsoft 365 groups sync failed; syncing mailboxes anyway: {e}")
                 self._skipped["groups"] += 1
                 self._full_sync_incomplete = True
 
@@ -697,7 +697,7 @@ class OutlookConnector(OutlookPermissionsMixin, OutlookFolderInventoryMixin, Bas
             self._exchange_access = True
             mailboxes = await exchange.shared_mailboxes()
         except Exception as e:
-            self.logger.error(f"Could not list shared mailboxes; none are synced this run: {e}", exc_info=True)
+            log_skipped_part(self.logger, e, f"Could not list shared mailboxes; none are synced this run: {e}")
             self._skipped["shared mailboxes"] += 1
             self._full_sync_incomplete = True
             # Exchange may still be granted: every mailbox keeps its stored access rather than dropping to its owner.
@@ -708,7 +708,7 @@ class OutlookConnector(OutlookPermissionsMixin, OutlookFolderInventoryMixin, Bas
             self._user_mailbox_ids = await exchange.user_mailbox_ids()
         except Exception as e:
             # Unknown who has a mailbox: every mailbox keeps its stored access this run.
-            self.logger.error(f"Could not list user mailboxes; mailboxes keep their stored access this run: {e}")
+            log_skipped_part(self.logger, e, f"Could not list user mailboxes; mailboxes keep their stored access this run: {e}")
             self._user_mailbox_ids = None
             self._full_sync_incomplete = True
         return mailboxes
@@ -769,7 +769,7 @@ class OutlookConnector(OutlookPermissionsMixin, OutlookFolderInventoryMixin, Bas
                 result = await self._process_user_emails(org_id, owner, grants=grants, denied=denied)
                 self.logger.info(f"Shared mailbox {i+1}/{len(mailboxes)} ({mailbox.object_id}): {result}")
             except Exception as e:
-                self.logger.error(f"Shared mailbox {mailbox.object_id} was not synced: {e}", exc_info=True)
+                log_skipped_part(self.logger, e, f"Shared mailbox {mailbox.object_id} was not synced: {e}")
                 self._skipped["shared mailboxes"] += 1
                 self._full_sync_incomplete = True
 
@@ -957,7 +957,7 @@ class OutlookConnector(OutlookPermissionsMixin, OutlookFolderInventoryMixin, Bas
         except Exception as e:
             # Propagate instead of returning [] — a swallowed failure here makes a dead
             # transport or auth error look like a legitimately empty tenant.
-            self.logger.error(f"Error getting users from external API: {e}")
+            self.logger.debug(f"Error getting users from external API: {e}")
             raise
 
     async def _sync_user_groups(self) -> list[AppUserGroup]:
@@ -1065,10 +1065,10 @@ class OutlookConnector(OutlookPermissionsMixin, OutlookFolderInventoryMixin, Bas
                         self._full_sync_incomplete = True
                         self._skipped["groups"] += 1
                         if await grace.refused(group_id, e):
-                            self.logger.error(f"Withdrawing the stored members of group {group_id}: {e}")
+                            log_skipped_part(self.logger, e, f"Withdrawing the stored members of group {group_id}: {e}")
                             members = []
                         else:
-                            self.logger.error(f"Keeping stored members of group {group_id}: {e}")
+                            log_skipped_part(self.logger, e, f"Keeping stored members of group {group_id}: {e}")
                             await self.data_entities_processor.note_kept_user_group(self.connector_id, group_id)
                             members = None
 
@@ -1116,7 +1116,7 @@ class OutlookConnector(OutlookPermissionsMixin, OutlookFolderInventoryMixin, Bas
 
                 except Exception as e:
                     group_name = group.display_name or 'unknown'
-                    self.logger.error(f"Error processing group {group_name}: {e}")
+                    log_skipped_part(self.logger, e, f"Error processing group {group_name}: {e}")
                     self._full_sync_incomplete = True
                     self._skipped["groups"] += 1
                     # Unknown is not empty: keep the stored members of this group.
@@ -1144,7 +1144,7 @@ class OutlookConnector(OutlookPermissionsMixin, OutlookFolderInventoryMixin, Bas
             return all_synced_user_groups
 
         except Exception as e:
-            self.logger.error(f"Error syncing user groups: {e}", exc_info=True)
+            self.logger.debug(f"Error syncing user groups: {e}", exc_info=True)
             raise
 
     async def _drop_missing_groups(self, current_group_ids: set[str]) -> None:
@@ -1233,7 +1233,7 @@ class OutlookConnector(OutlookPermissionsMixin, OutlookFolderInventoryMixin, Bas
             return microsoft_365_groups
 
         except Exception as e:
-            self.logger.error(f"Error getting Microsoft 365 groups: {e}", exc_info=True)
+            self.logger.debug(f"Error getting Microsoft 365 groups: {e}", exc_info=True)
             raise
 
     def _transform_group_to_record_group(self, group: Group) -> RecordGroup | None:
@@ -1317,7 +1317,7 @@ class OutlookConnector(OutlookPermissionsMixin, OutlookFolderInventoryMixin, Bas
             self.logger.info(f"✅ Synced {total_conversations} group conversation posts across {len(user_groups)} groups")
 
         except Exception as e:
-            self.logger.error(f"Error syncing group conversations: {e}", exc_info=True)
+            self.logger.debug(f"Error syncing group conversations: {e}", exc_info=True)
             raise
 
     async def _sync_single_group_conversations(self, group: AppUserGroup) -> int:
@@ -1372,7 +1372,7 @@ class OutlookConnector(OutlookPermissionsMixin, OutlookFolderInventoryMixin, Bas
                 except Exception as e:
                     # threads are Pydantic ConversationThread objects from _get_group_threads
                     thread_id = thread.id if hasattr(thread, 'id') else 'unknown'
-                    self.logger.error(f"Error processing thread {thread_id}: {e}")
+                    log_skipped_part(self.logger, e, f"Error processing thread {thread_id}: {e}")
                     failed_threads += 1
 
             if failed_threads:
@@ -1404,7 +1404,7 @@ class OutlookConnector(OutlookPermissionsMixin, OutlookFolderInventoryMixin, Bas
             return total_posts
 
         except Exception as e:
-            self.logger.error(f"Error syncing conversations for group {group.name}: {e}")
+            log_skipped_part(self.logger, e, f"Error syncing conversations for group {group.name}: {e}")
             self._full_sync_incomplete = True
             self._skipped["groups"] += 1
             return 0
@@ -1541,7 +1541,7 @@ class OutlookConnector(OutlookPermissionsMixin, OutlookFolderInventoryMixin, Bas
                                 batch_records.extend(attachment_updates)
                 except Exception as e:
                     post_id = post.id if hasattr(post, 'id') else 'unknown'
-                    self.logger.error(f"Error processing post {post_id}: {e}")
+                    self.logger.debug(f"Error processing post {post_id}: {e}")
                     raise
 
             # Save batch
@@ -1553,7 +1553,7 @@ class OutlookConnector(OutlookPermissionsMixin, OutlookFolderInventoryMixin, Bas
             return len(batch_records)
 
         except Exception as e:
-            self.logger.error(f"Error processing thread: {e}")
+            self.logger.debug(f"Error processing thread: {e}")
             raise
 
     async def _get_thread_posts(self, group_id: str, thread_id: str) -> list[Post]:
@@ -1676,7 +1676,7 @@ class OutlookConnector(OutlookPermissionsMixin, OutlookFolderInventoryMixin, Bas
 
         except Exception as e:
             # Raise, not None: a skipped post would let its thread count as synced.
-            self.logger.error(f"Error processing group post: {e}")
+            self.logger.debug(f"Error processing group post: {e}")
             raise
 
     async def _process_group_post_attachments(
@@ -1775,7 +1775,7 @@ class OutlookConnector(OutlookPermissionsMixin, OutlookFolderInventoryMixin, Bas
 
                 except Exception as e:
                     # Raise, not skip: the post is not read again once the cursor moves past it.
-                    self.logger.error(f"Error processing group post attachment: {e}")
+                    self.logger.debug(f"Error processing group post attachment: {e}")
                     raise
 
             return attachment_records
@@ -1783,7 +1783,7 @@ class OutlookConnector(OutlookPermissionsMixin, OutlookFolderInventoryMixin, Bas
         except Exception as e:
             # Raise so the thread counts as failed and the group cursor stays put; returning []
             # saved the post and lost its attachments for good.
-            self.logger.error(f"Error processing attachments for post: {e}")
+            self.logger.debug(f"Error processing attachments for post: {e}")
             raise
 
     async def _get_group_post_attachments(self, group_id: str, thread_id: str, post_id: str) -> list[Attachment]:
@@ -1876,7 +1876,7 @@ class OutlookConnector(OutlookPermissionsMixin, OutlookFolderInventoryMixin, Bas
                 )
                 yield f"User {i+1}/{len(users)}: {email_result}"
             except Exception as e:
-                self.logger.error(f"Error processing user {user.email}: {e}")
+                log_skipped_part(self.logger, e, f"Error processing user {user.email}: {e}")
                 self._full_sync_incomplete = True
                 self._skipped["mailboxes"] += 1
                 yield f"User {i+1}/{len(users)}: Failed - {str(e)}"
@@ -1900,8 +1900,8 @@ class OutlookConnector(OutlookPermissionsMixin, OutlookFolderInventoryMixin, Bas
         try:
             return await self._user_mailbox_grants(exchange, user.source_user_id, user.email)
         except Exception as e:
-            self.logger.error(
-                f"Could not read who else may open mailbox {user.source_user_id}; it keeps its stored access: {e}"
+            log_skipped_part(
+                self.logger, e, f"Could not read who else may open mailbox {user.source_user_id}; it keeps its stored access: {e}"
             )
             self._full_sync_incomplete = True
             return None, None
@@ -1939,7 +1939,7 @@ class OutlookConnector(OutlookPermissionsMixin, OutlookFolderInventoryMixin, Bas
                     total_processed += result
                     all_mail_records.extend(folder_mail_records)  # Collect mail records
                 except Exception as e:
-                    self.logger.error(f"Error processing folder {folder_name}: {e}")
+                    log_skipped_part(self.logger, e, f"Error processing folder {folder_name}: {e}")
                     folder_results.append(f"{folder_name}: Failed")
                     failed_folders += 1
 
@@ -1960,7 +1960,7 @@ class OutlookConnector(OutlookPermissionsMixin, OutlookFolderInventoryMixin, Bas
             return f"Processed {total_processed} items across {len(folders)} folders: {'; '.join(folder_results)}"
 
         except Exception as e:
-            self.logger.error(f"Error processing all folders for user {user.email}: {e}")
+            self.logger.debug(f"Error processing all folders for user {user.email}: {e}")
             raise
 
     async def _find_parent_by_conversation_index_from_db(
@@ -2337,7 +2337,7 @@ class OutlookConnector(OutlookPermissionsMixin, OutlookFolderInventoryMixin, Bas
             return all_folders, top_level_folder_ids
 
         except Exception as e:
-            self.logger.error(f"Error getting folders for user {user_id}: {e}")
+            self.logger.debug(f"Error getting folders for user {user_id}: {e}")
             raise
 
     async def _folders_listed_before_upgrade(self, user: AppUser, listed: list[MailFolder]) -> set[str]:
@@ -2542,7 +2542,7 @@ class OutlookConnector(OutlookPermissionsMixin, OutlookFolderInventoryMixin, Bas
             return folders
 
         except Exception as e:
-            self.logger.error(f"Error syncing folders for user {user.email}: {e}")
+            self.logger.debug(f"Error syncing folders for user {user.email}: {e}")
             raise
 
     async def _stored_shown_alone(self, folder_id: str | None, user: AppUser) -> bool:
@@ -2569,8 +2569,8 @@ class OutlookConnector(OutlookPermissionsMixin, OutlookFolderInventoryMixin, Bas
                 self._exchange, user.source_user_id, [f.id for f in folders if f.id], denied,
             )
         except Exception as e:
-            self.logger.error(
-                f"Could not read the folder permissions of mailbox {user.source_user_id}; its folders keep their "
+            log_skipped_part(
+                self.logger, e, f"Could not read the folder permissions of mailbox {user.source_user_id}; its folders keep their "
                 f"stored access: {e}"
             )
             self._full_sync_incomplete = True
@@ -2684,7 +2684,7 @@ class OutlookConnector(OutlookPermissionsMixin, OutlookFolderInventoryMixin, Bas
             return processed_count, mail_records
 
         except Exception as e:
-            self.logger.error(f"Error processing messages in folder '{folder_name}' for user {user.email}: {e}")
+            self.logger.debug(f"Error processing messages in folder '{folder_name}' for user {user.email}: {e}")
             raise
 
     async def _get_all_messages_delta_external(
@@ -2786,7 +2786,7 @@ class OutlookConnector(OutlookPermissionsMixin, OutlookFolderInventoryMixin, Bas
 
         except Exception as e:
             # Raise, not an empty result: the folder counts as failed and keeps its link.
-            self.logger.error(f"Error getting messages delta for folder {folder_id}: {e}", exc_info=True)
+            self.logger.debug(f"Error getting messages delta for folder {folder_id}: {e}", exc_info=True)
             raise
 
     async def _process_single_message(
@@ -2954,7 +2954,7 @@ class OutlookConnector(OutlookPermissionsMixin, OutlookFolderInventoryMixin, Bas
             )
 
         except Exception as e:
-            self.logger.error(f"Error processing email {message.id if hasattr(message, 'id') else 'unknown'}: {str(e)}")
+            self.logger.debug(f"Error processing email {message.id if hasattr(message, 'id') else 'unknown'}: {str(e)}")
             raise
 
     async def _drop_removed_attachments(self, message_id: str, current_attachment_ids: set[str]) -> None:
@@ -3157,7 +3157,7 @@ class OutlookConnector(OutlookPermissionsMixin, OutlookFolderInventoryMixin, Bas
             return attachment_updates
 
         except Exception as e:
-            self.logger.error(f"Error processing attachments for email {message.id if hasattr(message, 'id') else 'unknown'}: {e}")
+            self.logger.debug(f"Error processing attachments for email {message.id if hasattr(message, 'id') else 'unknown'}: {e}")
             raise
 
     async def _get_message_attachments_external(self, user_id: str, message_id: str) -> list[Attachment]:
@@ -3198,7 +3198,7 @@ class OutlookConnector(OutlookPermissionsMixin, OutlookFolderInventoryMixin, Bas
             raise
         except Exception as e:
             # Raise, not []: an empty list here would delete the mail's attachment records.
-            self.logger.error(f"Error getting attachments for message {message_id}: {e}")
+            self.logger.debug(f"Error getting attachments for message {message_id}: {e}")
             raise AttachmentListingError(str(e)) from e
 
     async def _group_post_thread_id(self, post_record: Record) -> str | None:

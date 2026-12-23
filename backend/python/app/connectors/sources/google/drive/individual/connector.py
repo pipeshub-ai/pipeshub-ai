@@ -167,6 +167,7 @@ from app.connectors.core.base.error.stream_errors import (
     not_downloadable,
     to_stream_error,
 )
+from app.utils.error_class import log_skipped_part
 from app.utils.pdf_stream_conversion import libreoffice_to_pdf, safe_conversion_input
 from app.utils.temp_sweep import CONVERSION_PREFIX, owned_mkdtemp, remove_owned
 from app.utils.streaming import create_stream_record_response
@@ -666,7 +667,7 @@ class GoogleDriveIndividualConnector(BaseConnector):
             )
 
         except Exception as ex:
-            self.logger.error(f"Error processing Google Drive file {metadata.get('id', 'unknown')}: {ex}", exc_info=True)
+            log_skipped_part(self.logger, ex, f"Error processing Google Drive file {metadata.get('id', 'unknown')}: {ex}")
             self._sync_ledger.fail_item(metadata.get("id"))
             return None
 
@@ -849,7 +850,7 @@ class GoogleDriveIndividualConnector(BaseConnector):
                     await self.data_entities_processor.on_record_content_update(record_update.record)
 
         except Exception as e:
-            self.logger.error(f"Error handling record updates: {e}", exc_info=True)
+            self.logger.debug(f"Error handling record updates: {e}", exc_info=True)
             raise
 
     async def _apply_folder_scope_to_change(
@@ -977,8 +978,8 @@ class GoogleDriveIndividualConnector(BaseConnector):
                         )
                         retry_error = retry_error or e
                         continue
-                    self.logger.error(
-                        f"📁 Leaving selected folder {folder_id} out of this sync: Google Drive has "
+                    log_skipped_part(
+                        self.logger, e, f"📁 Leaving selected folder {folder_id} out of this sync: Google Drive has "
                         "refused it with no reason this connector recognises (HTTP 403) on "
                         f"{MAX_UNRECOGNISED_403_RUNS} runs in a row, so the rest of the drive syncs "
                         "without it. Check that this account can still open the folder in Google "

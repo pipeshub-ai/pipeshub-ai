@@ -21,6 +21,7 @@ from app.connectors.core.registry.filters import FilterOperator, SyncFilterKey
 from app.ee.permission_sync.gitlab import GitLabProjectsPermissionsMixin
 from app.models.entities import RecordGroup, RecordGroupType
 from app.utils import error_class
+from app.utils.error_class import log_skipped_part
 
 from .features import ISSUES, MERGE_REQUESTS, REPOSITORY, ProjectFeatures
 
@@ -126,9 +127,9 @@ class ProjectsSync(GitLabProjectsPermissionsMixin):
                 except ReconnectRequiredError:
                     raise
                 except Exception as e:
-                    self.logger.error(
-                        "Unhandled error syncing %s for project %s (%s); continuing: %s",
-                        step_name, project_id, project_path, e, exc_info=True,
+                    log_skipped_part(
+                        self.logger, e, "Unhandled error syncing %s for project %s (%s); continuing: %s",
+                        step_name, project_id, project_path, e,
                     )
                     self.c.note_sync_problem(f"{step_name} of project {project_path}: {e}")
             if len(self.c.sync_problems) > problems_before:

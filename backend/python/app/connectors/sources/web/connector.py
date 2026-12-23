@@ -783,13 +783,13 @@ class WebConnector(BaseConnector):
 
             # No saved config at all is a connector nobody has given a URL yet.
             if config is not None and not isinstance(config, dict):
-                self.logger.error("❌ WebPage config not found")
+                self.logger.debug("❌ WebPage config not found")
                 raise ValueError("Web connector configuration not found")
 
             sync_config = (config or {}).get("sync") or {}
             url = sync_config.get("url")
             if not url:
-                self.logger.error("❌ WebPage url not found")
+                self.logger.debug("❌ WebPage url not found")
                 raise ConnectorInitError(
                     "This web connector has no URL configured. Add a Start URL in its settings, then turn it on."
                 )
@@ -884,7 +884,7 @@ class WebConnector(BaseConnector):
                 "run_limits": run_limits(sync_config, os.environ),
             }
         except Exception as e:
-            self.logger.error(f"❌ Failed to fetch and parse config: {e}")
+            self.logger.debug(f"❌ Failed to fetch and parse config: {e}")
             raise
 
     async def test_connection_and_access(self) -> bool:  # type: ignore[override]
@@ -4905,7 +4905,7 @@ class WebConnector(BaseConnector):
 
 
         except Exception as e:
-            self.logger.error(f"⚠️ Failed to parse/clean HTML: {e}")
+            self.logger.debug(f"⚠️ Failed to parse/clean HTML: {e}")
             raise
 
     # ==================== Storage Helpers ====================

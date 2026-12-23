@@ -109,6 +109,7 @@ from app.sources.client.confluence.confluence import (
 from app.sources.client.http.http_retry import call_with_retry
 from app.sources.external.confluence.confluence import ConfluenceDataSource
 from app.utils.api_call import ApiCallError
+from app.utils.error_class import log_skipped_part
 from app.utils.streaming import create_stream_record_response
 
 # How far back each incremental sync re-reads before its checkpoint. CQL reads dates
@@ -658,7 +659,7 @@ class ConfluenceDataCenterPersonalConnector(ConfluenceDataCenterRemovalMixin, Ba
 
                     except Exception as space_error:
                         skipped_a_space = True
-                        self.logger.error(f"❌ Failed to process space {space_data.get('name')}: {space_error}")
+                        log_skipped_part(self.logger, space_error, f"❌ Failed to process space {space_data.get('name')}: {space_error}")
                         continue
 
                 # Save batch to database
@@ -787,12 +788,11 @@ class ConfluenceDataCenterPersonalConnector(ConfluenceDataCenterRemovalMixin, Ba
             )
             return 1
         except Exception as e:
-            self.logger.error(
-                "Failed to backfill homepage %s for space %s: %s",
+            log_skipped_part(
+                self.logger, e, "Failed to backfill homepage %s for space %s: %s",
                 space_homepage_id,
                 space_key,
                 e,
-                exc_info=True,
             )
             await self._note_homepage_unread(space_homepage_id)
             return 0
@@ -1173,7 +1173,7 @@ class ConfluenceDataCenterPersonalConnector(ConfluenceDataCenterRemovalMixin, Ba
                             total_comments_synced += comment_count
 
                     except Exception as item_error:
-                        self.logger.error(f"❌ Failed to process {content_type} {item_data.get('title')}: {item_error}")
+                        log_skipped_part(self.logger, item_error, f"❌ Failed to process {content_type} {item_data.get('title')}: {item_error}")
                         failed_items.append((
                             str(item_data.get("id")),
                             str(item_data.get("title")),
@@ -1344,7 +1344,7 @@ class ConfluenceDataCenterPersonalConnector(ConfluenceDataCenterRemovalMixin, Ba
             raise
         except Exception as e:
             # One it could not save would read as gone to a full sync, and no later sync would read it again.
-            self.logger.error(f"❌ Failed to fetch attachment file records for comment {comment_id}: {e}")
+            self.logger.debug(f"❌ Failed to fetch attachment file records for comment {comment_id}: {e}")
             self._sync_read_incomplete = True
             raise ChildrenUnreadable(f"the attachments of comment {comment_id} could not be processed") from e
 
@@ -1527,7 +1527,7 @@ class ConfluenceDataCenterPersonalConnector(ConfluenceDataCenterRemovalMixin, Ba
                     raise
                 except Exception as comment_error:
                     # Dropping it would save the rest as the whole list: the page is synced again by id instead.
-                    self.logger.error(f"❌ Failed to process comment {comment_data.get('id')}: {comment_error}")
+                    self.logger.debug(f"❌ Failed to process comment {comment_data.get('id')}: {comment_error}")
                     self._sync_read_incomplete = True
                     raise ChildrenUnreadable(f"comment {comment_data.get('id')} could not be processed") from comment_error
 
@@ -1538,7 +1538,7 @@ class ConfluenceDataCenterPersonalConnector(ConfluenceDataCenterRemovalMixin, Ba
         except ChildrenUnreadable:
             raise
         except Exception as e:
-            self.logger.error(f"❌ Failed to fetch {comment_type} comments for page {page_title}: {e}")
+            self.logger.debug(f"❌ Failed to fetch {comment_type} comments for page {page_title}: {e}")
             self._sync_read_incomplete = True
             raise ChildrenUnreadable(f"the {comment_type} comments of {page_title} could not be read") from e
 
@@ -1707,7 +1707,7 @@ class ConfluenceDataCenterPersonalConnector(ConfluenceDataCenterRemovalMixin, Ba
                     raise
                 except Exception as child_error:
                     # Dropping it would save the rest as the whole list: the page is synced again by id instead.
-                    self.logger.error(f"❌ Failed to process child comment {child_data.get('id')}: {child_error}")
+                    self.logger.debug(f"❌ Failed to process child comment {child_data.get('id')}: {child_error}")
                     self._sync_read_incomplete = True
                     raise ChildrenUnreadable(f"reply {child_data.get('id')} could not be processed") from child_error
 
@@ -1717,7 +1717,7 @@ class ConfluenceDataCenterPersonalConnector(ConfluenceDataCenterRemovalMixin, Ba
         except ChildrenUnreadable:
             raise
         except Exception as e:
-            self.logger.error(f"❌ Failed to fetch children for comment {comment_id}: {e}")
+            self.logger.debug(f"❌ Failed to fetch children for comment {comment_id}: {e}")
             self._sync_read_incomplete = True
             raise ChildrenUnreadable(f"the replies to comment {comment_id} could not be read") from e
 

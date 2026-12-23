@@ -74,6 +74,7 @@ from app.models.entities import (
 )
 from app.models.permission import Permission
 from app.services.notification.types import NotificationSeverity, NotificationType
+from app.utils.error_class import log_skipped_part
 from app.utils.streaming import create_stream_record_response
 from app.utils.time_conversion import get_epoch_timestamp_in_ms
 from app.utils.url_redaction import redact_url, redact_urls_in_text
@@ -370,7 +371,7 @@ class RSSConnector(BaseConnector):
             )
 
         except Exception as e:
-            self.logger.error(
+            self.logger.debug(
                 f"❌ Failed to create record group for {redact_url(feed_url)}: {e}", exc_info=True
             )
             raise
@@ -427,8 +428,8 @@ class RSSConnector(BaseConnector):
                 self.logger.warning(f"⚠️ Skipping feed {redact_url(feed_url)}: {e}")
                 failed_feeds[feed_url] = str(e)
             except Exception as e:
-                self.logger.error(
-                    f"❌ Error processing feed {redact_url(feed_url)}: {e}", exc_info=True
+                log_skipped_part(
+                    self.logger, e, f"❌ Error processing feed {redact_url(feed_url)}: {e}"
                 )
                 failed_feeds[feed_url] = "it could not be saved"
 
@@ -653,7 +654,7 @@ class RSSConnector(BaseConnector):
             return None
         except Exception as e:
             reason = redact_urls_in_text(str(e))[:200]
-            self.logger.error(f"❌ Error fetching feed {redact_url(feed_url)}: {reason}", exc_info=True)
+            log_skipped_part(self.logger, e, f"❌ Error fetching feed {redact_url(feed_url)}: {reason}")
             note(f"request failed: {reason}")
             if raise_on_error:
                 raise to_stream_error(e, connector=self.display_name) from e

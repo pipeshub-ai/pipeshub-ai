@@ -126,6 +126,7 @@ from app.sources.client.google.google import GOOGLE_HTTP_NUM_RETRIES, GoogleClie
 from app.sources.external.google.admin.admin import GoogleAdminDataSource
 from app.sources.external.google.drive.drive import GoogleDriveDataSource
 from app.sources.external.google.gmail.gmail import GoogleGmailDataSource
+from app.utils.error_class import log_skipped_part
 from app.utils.filename_utils import temp_path_for
 from app.utils.pdf_stream_conversion import libreoffice_to_pdf
 from app.utils.streaming import create_stream_record_response
@@ -1311,7 +1312,7 @@ class GoogleGmailTeamConnector(GmailWorkspacePermissionsMixin, BaseConnector):
             return user_gmail_data_source
 
         except Exception as e:
-            self.logger.error(f"Error creating Gmail client for user {user_email}: {e}")
+            self.logger.debug(f"Error creating Gmail client for user {user_email}: {e}")
             raise
 
     async def _get_gmail_client_for_user(self, user_email: Optional[str] = None) -> GoogleGmailDataSource:
@@ -1624,7 +1625,7 @@ class GoogleGmailTeamConnector(GmailWorkspacePermissionsMixin, BaseConnector):
                             all_users.append(app_user)
 
                         except Exception as e:
-                            self.logger.error(f"Error processing user {user.get('id', 'unknown')}: {e}", exc_info=True)
+                            log_skipped_part(self.logger, e, f"Error processing user {user.get('id', 'unknown')}: {e}")
                             # The creator's own row may be the one lost, which would make them look unlisted.
                             listing.row_failed(str(e))
                             continue

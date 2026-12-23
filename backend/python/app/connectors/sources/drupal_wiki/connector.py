@@ -132,6 +132,7 @@ from app.sources.external.drupal_wiki.graphql import (
     DrupalWikiGraphQLRefusedError,
 )
 from app.utils.api_call import ApiCallError
+from app.utils.error_class import log_skipped_part
 from app.utils.streaming import create_stream_record_response
 from app.utils.time_conversion import get_epoch_timestamp_in_ms
 
@@ -727,8 +728,8 @@ class DrupalWikiConnector(DrupalWikiPermissionsMixin, BaseConnector):
             # Logged here with the traceback; recorded without logging a second time.
             # A DrupalWikiSyncError already names what it was reading, so it stands on
             # its own; any other exception needs the phase spelled out.
-            self.logger.error(
-                "Drupal Wiki: could not sync %s: %s", name, describe_exception(e), exc_info=True
+            log_skipped_part(
+                self.logger, e, "Drupal Wiki: could not sync %s: %s", name, describe_exception(e)
             )
             self._failures.append(
                 str(e) if isinstance(e, DrupalWikiSyncError)
@@ -1098,9 +1099,9 @@ class DrupalWikiConnector(DrupalWikiPermissionsMixin, BaseConnector):
                 if isinstance(e, DrupalWikiSyncError):
                     self._fail(str(e))
                     continue
-                self.logger.error(
-                    "Drupal Wiki: could not sync the pages of space %s: %s",
-                    space_id, describe_exception(e), exc_info=True,
+                log_skipped_part(
+                    self.logger, e, "Drupal Wiki: could not sync the pages of space %s: %s",
+                    space_id, describe_exception(e),
                 )
                 self._failures.append(
                     f"Could not sync the pages of the Drupal Wiki space "
@@ -1133,9 +1134,9 @@ class DrupalWikiConnector(DrupalWikiPermissionsMixin, BaseConnector):
                     # The rest of the space still syncs, but its checkpoint stays put so
                     # the next run retries this page. Nothing else would: there is no
                     # second pass to backfill it.
-                    self.logger.error(
-                        "Drupal Wiki: could not read page %s in space %s: %s",
-                        page.get("id"), space_id, describe_exception(e), exc_info=True,
+                    log_skipped_part(
+                        self.logger, e, "Drupal Wiki: could not read page %s in space %s: %s",
+                        page.get("id"), space_id, describe_exception(e),
                     )
                     self._failures.append(
                         f"Could not read the Drupal Wiki page "

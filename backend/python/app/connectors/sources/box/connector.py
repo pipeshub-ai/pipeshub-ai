@@ -191,6 +191,7 @@ from app.sources.client.box.box import (
 from app.sources.external.box.box import BoxDataSource
 from app.utils import error_class
 from app.utils.api_call import ApiCallError
+from app.utils.error_class import log_skipped_part
 from app.utils.log_redaction import redact_error_for_log
 from app.utils.streaming import create_stream_record_response, stream_content
 from app.utils.time_conversion import get_epoch_timestamp_in_ms
@@ -1410,7 +1411,7 @@ class BoxConnector(BoxPermissionsMixin, FolderIdScoped, BaseConnector):
                 )
 
         except Exception as e:
-            self.logger.error(f"Error processing Box entry {entry.get('id')}: {e}", exc_info=True)
+            log_skipped_part(self.logger, e, f"Error processing Box entry {entry.get('id')}: {e}")
             self._mark_read_incomplete(e)
             return None
 
@@ -1628,7 +1629,7 @@ class BoxConnector(BoxPermissionsMixin, FolderIdScoped, BaseConnector):
                 ])
 
         except Exception as e:
-            self.logger.error(f"Error handling record update: {e}", exc_info=True)
+            log_skipped_part(self.logger, e, f"Error handling record update: {e}")
             self._mark_read_incomplete(e)
 
     async def _sync_users(self, *, full_sync: bool = False) -> List[AppUser]:
@@ -1887,7 +1888,7 @@ class BoxConnector(BoxPermissionsMixin, FolderIdScoped, BaseConnector):
             self.logger.info("Box record groups sync completed")
 
         except Exception as e:
-            self.logger.error(f"Error syncing Box record groups: {e}", exc_info=True)
+            log_skipped_part(self.logger, e, f"Error syncing Box record groups: {e}")
             self._mark_read_incomplete(e)
         return unwalked
 
@@ -3959,7 +3960,7 @@ class BoxConnector(BoxPermissionsMixin, FolderIdScoped, BaseConnector):
             )
 
         except Exception as e:
-            self.logger.error(f"Failed to create virtual groups: {e}")
+            log_skipped_part(self.logger, e, f"Failed to create virtual groups: {e}")
             self._mark_read_incomplete(e)
 
     async def run_sync(self) -> None:
@@ -5076,7 +5077,7 @@ class BoxConnector(BoxPermissionsMixin, FolderIdScoped, BaseConnector):
                     self.logger.info(f"✅ Created parent folder {folder_id} in database")
 
             except Exception as e:
-                self.logger.error(f"Error ensuring parent folder {folder_id} exists: {e}", exc_info=True)
+                log_skipped_part(self.logger, e, f"Error ensuring parent folder {folder_id} exists: {e}")
                 self._mark_read_incomplete(e)
 
     async def _fetch_and_sync_folders_for_owner(self, owner_id: str, folder_ids: List[str]) -> None:
@@ -5135,7 +5136,7 @@ class BoxConnector(BoxPermissionsMixin, FolderIdScoped, BaseConnector):
                     )
 
                 except Exception as e:
-                    self.logger.error(f"Error processing folder {folder_id}: {e}", exc_info=True)
+                    log_skipped_part(self.logger, e, f"Error processing folder {folder_id}: {e}")
                     self._mark_read_incomplete(e)
 
             # 5. Commit any remaining records
@@ -5144,7 +5145,7 @@ class BoxConnector(BoxPermissionsMixin, FolderIdScoped, BaseConnector):
                 await self.data_entities_processor.on_new_records(batch_records)
 
         except Exception as e:
-            self.logger.error(f"Error syncing folders for owner {owner_id}: {e}", exc_info=True)
+            log_skipped_part(self.logger, e, f"Error syncing folders for owner {owner_id}: {e}")
             self._mark_read_incomplete(e)
 
     async def _sync_folder_contents_recursively(
@@ -5218,7 +5219,7 @@ class BoxConnector(BoxPermissionsMixin, FolderIdScoped, BaseConnector):
                             await asyncio.sleep(0.1)
 
                     except Exception as e:
-                        self.logger.error(f"Error processing item in folder {folder_id}: {e}", exc_info=True)
+                        log_skipped_part(self.logger, e, f"Error processing item in folder {folder_id}: {e}")
                         self._mark_read_incomplete(e)
 
                 marker = data.get('next_marker') or None
@@ -5231,7 +5232,7 @@ class BoxConnector(BoxPermissionsMixin, FolderIdScoped, BaseConnector):
                 seen_markers.add(marker)
 
             except Exception as e:
-                self.logger.error(f"Error in _sync_folder_contents_recursively for folder {folder_id}: {e}", exc_info=True)
+                log_skipped_part(self.logger, e, f"Error in _sync_folder_contents_recursively for folder {folder_id}: {e}")
                 self._mark_read_incomplete(e)
                 break
 
@@ -5279,7 +5280,7 @@ class BoxConnector(BoxPermissionsMixin, FolderIdScoped, BaseConnector):
                     continue
                 self.logger.info(f"🗑️ Removed Box folder {external_id} and its contents, deleted or moved to trash in Box")
             except Exception as e:
-                self.logger.error(f"❌ Failed to remove deleted Box item {external_id}: {e}", exc_info=True)
+                log_skipped_part(self.logger, e, f"❌ Failed to remove deleted Box item {external_id}: {e}")
                 self._mark_read_incomplete(e)
 
     async def get_signed_url(self, record: Record) -> Optional[str]:

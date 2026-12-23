@@ -48,11 +48,12 @@ async def test_the_failed_read_is_logged_with_its_cause(caplog, cause: Exception
 
 
 @pytest.mark.asyncio
-@pytest.mark.parametrize(("status", "error_class"), [(403, "forbidden"), (503, "upstream_unavailable")])
+@pytest.mark.parametrize(("status", "error_class"), [(403, "forbidden"), (503, "unavailable")])
 async def test_a_block_listing_notion_refuses_is_a_warning_with_its_status(caplog, status: int, error_class: str) -> None:
     ds = MagicMock()
     ds.retrieve_block_children = AsyncMock(return_value=NotionResponse(success=False, error="refused", status_code=status))
     conn = _connector_with(ds)
+    del conn._fetch_page_attachments_and_comments  # the real read, which meets the refusal
     conn.logger = logging.getLogger("test.notion.page_files")
     conn.data_entities_processor.get_record_by_external_id = AsyncMock(return_value=_stored("p1"))
     caplog.set_level(logging.DEBUG, logger=conn.logger.name)

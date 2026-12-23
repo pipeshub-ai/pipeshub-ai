@@ -123,6 +123,7 @@ from app.sources.external.azure.azure_files import (
     describe_error,
     error_code_of,
 )
+from app.utils.error_class import log_skipped_part
 from app.utils.streaming import create_stream_record_response
 from app.utils.time_conversion import datetime_to_epoch_ms, get_epoch_timestamp_in_ms
 from app.utils.url_fetcher import FetchError, validate_public_http_url
@@ -737,8 +738,8 @@ class AzureFilesConnector(BaseConnector):
                 except Exception as e:
                     share_seen, share_complete = set(), False
                     self._unread_shares.add(share_name)
-                    self.logger.error(
-                        f"Error syncing share {share_name}: {e}", exc_info=True
+                    log_skipped_part(
+                        self.logger, e, f"Error syncing share {share_name}: {e}"
                     )
                 if share_complete:
                     stale.extend(await self._records_not_seen(share_name, share_seen))

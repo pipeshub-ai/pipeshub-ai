@@ -162,6 +162,7 @@ from app.sources.external.microsoft.outlook.outlook import (
 )
 from app.utils.credential_refresh_log import EVENT_CHECK_FAILED, log_refresh_failure
 from app.utils.encryption.encryption_service import SecretUnavailable
+from app.utils.error_class import log_skipped_part
 from app.utils.streaming import create_stream_record_response
 from app.utils.time_conversion import (
     datetime_to_epoch_ms,
@@ -730,7 +731,7 @@ class OutlookIndividualConnector(OutlookFolderInventoryMixin, BaseConnector):
                 self.logger.warning(f"A picked shared mailbox is not synced: no access to it, it does not exist, or the "
                                     f"connector was signed in without Mail.Read.Shared (sign in again on its Authorize tab): {e}")
             else:
-                self.logger.error(f"A picked shared mailbox was not synced: {e}")
+                log_skipped_part(self.logger, e, f"A picked shared mailbox was not synced: {e}")
                 self._full_sync_incomplete = True
         finally:
             _shared_mailbox.reset(token)
@@ -814,7 +815,7 @@ class OutlookIndividualConnector(OutlookFolderInventoryMixin, BaseConnector):
                         self.logger.warning(f"Folder {folder_name} is not readable by the user; skipped")
                         folder_results.append(f"{folder_name}: not readable")
                         continue
-                    self.logger.error(f"Error processing folder {folder_name}: {e}")
+                    log_skipped_part(self.logger, e, f"Error processing folder {folder_name}: {e}")
                     folder_results.append(f"{folder_name}: Failed")
                     failed_folders += 1
 
@@ -1753,7 +1754,7 @@ class OutlookIndividualConnector(OutlookFolderInventoryMixin, BaseConnector):
             )
 
         except Exception as e:
-            self.logger.error(f"Error processing email {message.id if message else 'unknown'}: {str(e)}")
+            self.logger.debug(f"Error processing email {message.id if message else 'unknown'}: {str(e)}")
             raise
 
     async def _drop_removed_attachments(self, message_id: str, current_attachment_ids: set[str]) -> None:
@@ -1951,7 +1952,7 @@ class OutlookIndividualConnector(OutlookFolderInventoryMixin, BaseConnector):
         except Exception as e:
             # Raise, not []: the mail would be saved without its attachments and the folder's
             # delta link would move past it.
-            self.logger.error(f"Error processing attachments for email {message.id if message else 'unknown'}: {e}")
+            self.logger.debug(f"Error processing attachments for email {message.id if message else 'unknown'}: {e}")
             raise
 
     async def _get_message_attachments_external(self, message_id: str) -> list[Attachment]:

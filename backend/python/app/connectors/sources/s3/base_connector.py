@@ -94,7 +94,7 @@ from app.services.notification.types import (
     NotificationType,
 )
 from app.sources.client.s3.s3 import S3Response
-from app.utils.error_class import log_failure
+from app.utils.error_class import log_failure, log_skipped_part, skipped_part_level
 from app.utils.logging_fields import log_event
 from app.utils.streaming import create_stream_record_response, stream_content
 from app.utils.time_conversion import datetime_to_epoch_ms, get_epoch_timestamp_in_ms
@@ -1296,9 +1296,8 @@ class S3CompatibleBaseConnector(BaseConnector):
                                 # The processor returns no record for a real key only on an error.
                                 failed.add(cutoff_ts)
                         except Exception as e:
-                            self.logger.error(
-                                f"Error processing object {obj.get('Key', 'unknown')}: {e}",
-                                exc_info=True,
+                            log_skipped_part(
+                                self.logger, e, f"Error processing object {obj.get('Key', 'unknown')}: {e}",
                             )
                             failed.add(cutoff_ts)
                             # An object that errored before it was judged may still be kept.
@@ -1336,7 +1335,7 @@ class S3CompatibleBaseConnector(BaseConnector):
                     # fails, and the run fails once the other buckets are synced.
                     raise
                 log_failure(
-                    self.logger, "connector.bucket_list_failed", e, include_error_text=False,
+                    self.logger, "connector.bucket_list_failed", e, level=skipped_part_level(e), include_error_text=False,
                     connector_id=self.connector_id, bucket=bucket_name,
                 )
                 self._prefix_problems.setdefault((bucket_name, prefix), ("not_listed", _error_code(type(e).__name__)))

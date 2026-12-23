@@ -93,6 +93,7 @@ from app.sources.client.nextcloud.nextcloud import (
 )
 from app.sources.external.nextcloud.nextcloud import NextcloudDataSource
 from app.utils.encryption.encryption_service import SecretUnavailable
+from app.utils.error_class import log_skipped_part
 from app.utils.streaming import create_stream_record_response
 from app.utils.time_conversion import get_epoch_timestamp_in_ms
 from app.utils.url_redaction import redact_urls_in_text
@@ -760,7 +761,7 @@ class NextcloudConnector(BaseConnector):
         raise NextcloudAppPasswordRejectedError(APP_PASSWORD_REJECTED_MESSAGE)
 
     async def _raise_no_filesystem_access(self) -> NoReturn:
-        self.logger.error("❌ Nextcloud answered file id -1 for the home folder: the app password has no filesystem access")
+        self.logger.debug("❌ Nextcloud answered file id -1 for the home folder: the app password has no filesystem access")
         await self.notify(
             type=NotificationType.CONNECTOR_AUTH_ERROR,
             severity=NotificationSeverity.ERROR,
@@ -2313,7 +2314,7 @@ class NextcloudConnector(BaseConnector):
                     self.logger.info(f"🗑️ Removed folder {file_id} and everything in it")
 
                 except Exception as e:
-                    self.logger.error(f"Error deleting record {file_id}: {e}", exc_info=True)
+                    log_skipped_part(self.logger, e, f"Error deleting record {file_id}: {e}")
                     failed[str(file_id)] = str(e) or type(e).__name__
 
         except Exception as e:
@@ -2447,7 +2448,7 @@ class NextcloudConnector(BaseConnector):
                             failed[path] = reason
 
                 except Exception as e:
-                    self.logger.error(f"Error processing modified file {path}: {e}", exc_info=True)
+                    log_skipped_part(self.logger, e, f"Error processing modified file {path}: {e}")
                     failed[path] = str(e) or type(e).__name__
 
             return failed

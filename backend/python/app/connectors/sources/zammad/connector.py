@@ -23,6 +23,7 @@ from uuid import uuid4
 from bs4 import BeautifulSoup  # pyright: ignore[reportMissingModuleSource]
 from fastapi import HTTPException
 from fastapi.responses import StreamingResponse
+from app.utils.error_class import log_skipped_part
 from app.utils.html_markdown import html_to_markdown_async
 
 from app.config.configuration_service import ConfigurationService
@@ -960,7 +961,7 @@ class ZammadConnector(ZammadPermissionsMixin, BaseConnector):
         try:
             links = await self.data_entities_processor.get_app_user_links(self.connector_id)
         except Exception as e:
-            self.logger.error(f"Could not read the linked Zammad accounts; nobody loses access this sync: {e}")
+            log_skipped_part(self.logger, e, f"Could not read the linked Zammad accounts; nobody loses access this sync: {e}")
             self._incomplete.append("the linked accounts")
             return
         candidates = [link for link in links if link.source_user_id not in written]
@@ -992,7 +993,7 @@ class ZammadConnector(ZammadPermissionsMixin, BaseConnector):
         try:
             await self.data_entities_processor.withdraw_app_user_access(self.connector_id, gone, drop_grants=True)
         except Exception as e:
-            self.logger.error(f"Withdrawing Zammad access from accounts that left failed; the next sync retries: {e}")
+            log_skipped_part(self.logger, e, f"Withdrawing Zammad access from accounts that left failed; the next sync retries: {e}")
             self._incomplete.append("the withdrawal of accounts that left Zammad")
 
     async def _fetch_groups(
@@ -1274,7 +1275,7 @@ class ZammadConnector(ZammadPermissionsMixin, BaseConnector):
 
             except Exception as e:
                 self._incomplete.append(f"the tickets of group '{group_record_group.name}'")
-                self.logger.error(f"❌ Error syncing tickets for group {group_record_group.name}: {e}", exc_info=True)
+                log_skipped_part(self.logger, e, f"❌ Error syncing tickets for group {group_record_group.name}: {e}")
                 continue  # Continue with next group even if one fails
 
         if total_attachments_all_groups > 0:

@@ -213,6 +213,7 @@ from app.sources.external.common.atlassian import (
 )
 from app.sources.external.jira.jira import JiraDataSource
 from app.utils.api_call import ApiCallError
+from app.utils.error_class import log_skipped_part
 from app.utils.filename_utils import sanitize_filename_for_content_disposition
 from app.utils.logging_fields import log_event
 from app.utils.streaming import create_stream_record_response
@@ -3025,7 +3026,7 @@ class JiraConnector(JiraCloudPermissionsMixin, BaseConnector):
             self.logger.info(f"🔐 Fetched {len(mapping)} application roles with group mappings")
 
         except Exception as e:
-            self.logger.error(f"❌ Error fetching application roles: {e}", exc_info=True)
+            log_skipped_part(self.logger, e, f"❌ Error fetching application roles: {e}")
             # A network error or an unparseable body: the mapping is unknown, not empty.
             self._app_roles_unread = True
             return {}
@@ -3320,7 +3321,7 @@ class JiraConnector(JiraCloudPermissionsMixin, BaseConnector):
                 start_at += len(batch_members)
 
             except Exception as e:
-                self.logger.error(f"❌ Error fetching members for group {group_name}: {e}")
+                log_skipped_part(self.logger, e, f"❌ Error fetching members for group {group_name}: {e}")
                 if note:
                     self._note_unread(None)
                 ok = False
@@ -3709,7 +3710,7 @@ class JiraConnector(JiraCloudPermissionsMixin, BaseConnector):
                 # success, so the next sync resumes it. run_sync notifies with the keys.
                 failed_project_keys.append(project.short_name)
                 failed_project_statuses[project.short_name] = getattr(e, "status", None)
-                self.logger.error(f"❌ Error processing issues for project {project.short_name}: {e}", exc_info=True)
+                log_skipped_part(self.logger, e, f"❌ Error processing issues for project {project.short_name}: {e}")
             await self._sync_project_work_periods(project)
 
         await self._warn_unreadable_security()
@@ -4432,7 +4433,7 @@ class JiraConnector(JiraCloudPermissionsMixin, BaseConnector):
                     raise Exception(f"Failed to parse issues response for project {project_key}")
 
             except Exception as e:
-                self.logger.error(f"❌ Failed to fetch issues for project {project_key}: {e}")
+                self.logger.debug(f"❌ Failed to fetch issues for project {project_key}: {e}")
                 raise
 
             if isinstance(issues_batch_response.get("warnings"), list) and issues_batch_response["warnings"]:
@@ -5120,9 +5121,8 @@ class JiraConnector(JiraCloudPermissionsMixin, BaseConnector):
                     stored_only=stored_only,
                 )
             except Exception as e:
-                self.logger.error(
-                    f"❌ Skipping issue {issue.get('key') or issue.get('id')} — failed to build record: {e}",
-                    exc_info=True,
+                log_skipped_part(
+                    self.logger, e, f"❌ Skipping issue {issue.get('key') or issue.get('id')} — failed to build record: {e}",
                 )
                 self._issue_build_failures += 1
                 if str(issue.get("id") or "").isdigit():      # the cursor moves past it: the next sync reads it first
@@ -5758,9 +5758,8 @@ class JiraConnector(JiraCloudPermissionsMixin, BaseConnector):
                         (attachment_record, attachment_permissions, content_changed)
                     )
                 except Exception as e:
-                    self.logger.error(
-                        f"❌ Skipping attachment {attachment_id} on issue {issue_key} — failed to build record: {e}",
-                        exc_info=True,
+                    log_skipped_part(
+                        self.logger, e, f"❌ Skipping attachment {attachment_id} on issue {issue_key} — failed to build record: {e}",
                     )
                     if failed is not None:
                         failed.append(str(attachment_id))
@@ -5770,7 +5769,7 @@ class JiraConnector(JiraCloudPermissionsMixin, BaseConnector):
             return attachment_records
 
         except Exception as e:
-            self.logger.error(f"Failed to fetch attachments for issue {issue_key}: {e}", exc_info=True)
+            self.logger.debug(f"Failed to fetch attachments for issue {issue_key}: {e}", exc_info=True)
             raise
 
     def _extract_attachment_filenames_from_wiki(self, text: str) -> set[str]:

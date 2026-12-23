@@ -195,6 +195,7 @@ from app.sources.external.common.atlassian import AtlassianMultiSiteError
 from app.sources.external.confluence.confluence import ConfluenceDataSource
 from app.utils.api_call import ApiCallError
 from app.utils.encryption.encryption_service import SecretUnavailable
+from app.utils.error_class import log_skipped_part
 from app.utils.streaming import create_stream_record_response
 from app.utils.url_redaction import redact_urls_in_text
 
@@ -1490,9 +1491,8 @@ class ConfluenceConnector(ConfluenceCloudPermissionsMixin, BaseConnector):
                     # A Jira account can only be trusted as a Confluence user when Confluence's list confirms it.
                     self.logger.warning("Not matching users who hide their email through Jira: Confluence's user list is incomplete")
             except Exception as link_err:
-                self.logger.error(
-                    f"Jira user linking fallback failed (user sync still complete): {link_err}",
-                    exc_info=True,
+                log_skipped_part(
+                    self.logger, link_err, f"Jira user linking fallback failed (user sync still complete): {link_err}",
                 )
                 self._note_problem(
                     f"Couldn't match users who hide their email through Jira: {str(link_err)[:200]}", unread=False
@@ -1744,7 +1744,7 @@ class ConfluenceConnector(ConfluenceCloudPermissionsMixin, BaseConnector):
                         self.logger.info(f"Linked platform user {email} via Jira (accountId={account_id})")
                 
                 except Exception as save_err:
-                    self.logger.error(f"Failed to save batch of linked users: {save_err}")
+                    log_skipped_part(self.logger, save_err, f"Failed to save batch of linked users: {save_err}")
                     failed_count += len(batch_app_users)
 
         self.logger.info(
@@ -1910,7 +1910,7 @@ class ConfluenceConnector(ConfluenceCloudPermissionsMixin, BaseConnector):
                     except AtlassianQuotaExhausted:
                         raise
                     except Exception as space_error:
-                        self.logger.error(f"❌ Failed to process space {space_data.get('name')}: {space_error}")
+                        log_skipped_part(self.logger, space_error, f"❌ Failed to process space {space_data.get('name')}: {space_error}")
                         self._note_problem(f"Couldn't sync space {space_data.get('name')}: {str(space_error)[:200]}")
                         listing_complete = False
                         continue
@@ -2101,7 +2101,7 @@ class ConfluenceConnector(ConfluenceCloudPermissionsMixin, BaseConnector):
                     except AtlassianQuotaExhausted:
                         raise
                     except Exception as item_error:
-                        self.logger.error(f"❌ Failed to process folder {item_data.get('title')}: {item_error}")
+                        log_skipped_part(self.logger, item_error, f"❌ Failed to process folder {item_data.get('title')}: {item_error}")
                         self._note_skipped(space_key, "folders that failed to sync")
                         listing_complete = False
                         continue
@@ -2148,7 +2148,7 @@ class ConfluenceConnector(ConfluenceCloudPermissionsMixin, BaseConnector):
             return saved
 
         except Exception as e:
-            self.logger.error(f"❌ Folder sync failed: {e}", exc_info=True)
+            self.logger.debug(f"❌ Folder sync failed: {e}", exc_info=True)
             raise
 
     async def _sync_content(
@@ -2627,7 +2627,7 @@ class ConfluenceConnector(ConfluenceCloudPermissionsMixin, BaseConnector):
                                 except AtlassianQuotaExhausted:
                                     raise
                                 except Exception as att_error:
-                                    self.logger.error(f"Failed to process attachment: {att_error}")
+                                    log_skipped_part(self.logger, att_error, f"Failed to process attachment: {att_error}")
                                     self._note_skipped(space_key, "attachments that failed to sync")
                                     listing_complete = False
                                     continue
@@ -2640,7 +2640,7 @@ class ConfluenceConnector(ConfluenceCloudPermissionsMixin, BaseConnector):
                     except AtlassianQuotaExhausted:
                         raise
                     except Exception as item_error:
-                        self.logger.error(f"Failed to process {content_type} {item_data.get('title')}: {item_error}")
+                        log_skipped_part(self.logger, item_error, f"Failed to process {content_type} {item_data.get('title')}: {item_error}")
                         self._note_skipped(space_key, f"{content_type}s that failed to sync")
                         listing_complete = False
                         continue
@@ -2698,7 +2698,7 @@ class ConfluenceConnector(ConfluenceCloudPermissionsMixin, BaseConnector):
             )
 
         except Exception as e:
-            self.logger.error(f"❌ {content_type.capitalize()} sync failed: {e}", exc_info=True)
+            self.logger.debug(f"❌ {content_type.capitalize()} sync failed: {e}", exc_info=True)
             raise
 
     # A comment changed this long before the last checkpoint is still looked at: the checkpoint
@@ -2895,7 +2895,7 @@ class ConfluenceConnector(ConfluenceCloudPermissionsMixin, BaseConnector):
             except AtlassianQuotaExhausted:
                 raise
             except Exception as e:
-                self.logger.error(f"Could not sync space {space.short_name}: {e}", exc_info=True)
+                log_skipped_part(self.logger, e, f"Could not sync space {space.short_name}: {e}")
                 self._note_problem(f"Space {space.short_name}: sync failed ({str(e)[:200]}); the next sync tries again")
 
     async def _sync_space_content(self, space: RecordGroup) -> None:
@@ -6856,7 +6856,7 @@ class ConfluenceConnector(ConfluenceCloudPermissionsMixin, BaseConnector):
             # Not a failure: the quota resets, and every record of the connector waits for it.
             raise self._quota_http_error(e) from e
         except Exception as e:
-            self.logger.error(f"Failed to fetch comment {record.external_record_id}: {e}")
+            self.logger.debug(f"Failed to fetch comment {record.external_record_id}: {e}")
             raise to_stream_error(e, connector=self.display_name) from e
 
     async def _batch_fetch_user_display_names(

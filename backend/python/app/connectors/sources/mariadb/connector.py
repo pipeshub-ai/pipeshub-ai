@@ -1098,7 +1098,7 @@ class MariaDBConnector(SqlSyncLifecycleMixin, BaseConnector):
         """
         table_info_response = await self.data_source.get_table_info(table, database)
         if not table_info_response.success:
-            self.logger.error(f"❌ Failed to get table info for {database}.{table}: {table_info_response.error}")
+            self.logger.debug(f"❌ Failed to get table info for {database}.{table}: {table_info_response.error}")
             raise to_sql_response_error(
                 table_info_response.error, connector=self.display_name
             )
@@ -1111,7 +1111,7 @@ class MariaDBConnector(SqlSyncLifecycleMixin, BaseConnector):
         # would stream a table whose keys were refused, not absent.
         fks_response = await self.data_source.get_foreign_keys(table, database)
         if not fks_response.success:
-            self.logger.error(f"❌ Failed to get foreign keys for {database}.{table}: {fks_response.error}")
+            self.logger.debug(f"❌ Failed to get foreign keys for {database}.{table}: {fks_response.error}")
             raise to_sql_response_error(
                 fks_response.error, connector=self.display_name
             )
@@ -1121,7 +1121,7 @@ class MariaDBConnector(SqlSyncLifecycleMixin, BaseConnector):
 
         pks_response = await self.data_source.get_primary_keys(table, database)
         if not pks_response.success:
-            self.logger.error(f"❌ Failed to get primary keys for {database}.{table}: {pks_response.error}")
+            self.logger.debug(f"❌ Failed to get primary keys for {database}.{table}: {pks_response.error}")
             raise to_sql_response_error(
                 pks_response.error, connector=self.display_name
             )
@@ -1144,12 +1144,12 @@ class MariaDBConnector(SqlSyncLifecycleMixin, BaseConnector):
             )
             rows = decode_rows(rows, columns)
         except Exception as e:
-            self.logger.error(f"❌ Failed to read rows for {database}.{table}: {e}")
+            self.logger.debug(f"❌ Failed to read rows for {database}.{table}: {e}")
             raise to_sql_stream_error(e, connector=self.display_name) from e
 
         ddl_response = await self.data_source.get_table_ddl(table, database)
         if not ddl_response.success:
-            self.logger.error(f"❌ Failed to get DDL for {database}.{table}: {ddl_response.error}")
+            self.logger.debug(f"❌ Failed to get DDL for {database}.{table}: {ddl_response.error}")
             raise to_sql_response_error(
                 ddl_response.error, connector=self.display_name
             )

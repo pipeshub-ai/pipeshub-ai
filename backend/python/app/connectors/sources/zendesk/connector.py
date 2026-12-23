@@ -142,6 +142,7 @@ from app.utils import error_class
 from app.utils.api_call import ApiCallError
 from app.utils.credential_refresh_log import EVENT_CHECK_FAILED, log_refresh_failure
 from app.utils.encryption.encryption_service import SecretUnavailable
+from app.utils.error_class import log_skipped_part
 from app.utils.html_markdown import html_to_markdown_async
 from app.utils.logging_fields import log_event
 from app.utils.streaming import create_stream_record_response
@@ -1186,8 +1187,8 @@ class ZendeskConnector(ZendeskPermissionsMixin, BaseConnector):
                 try:
                     comments = await self._fetch_public_comments(str(ticket_id))
                 except Exception as e:
-                    self.logger.error(
-                        "Zendesk: setting ticket %s aside until its comments can be read: %s",
+                    log_skipped_part(
+                        self.logger, e, "Zendesk: setting ticket %s aside until its comments can be read: %s",
                         ticket_id, e,
                     )
                     failed_ids.append(str(ticket_id))
@@ -1208,9 +1209,9 @@ class ZendeskConnector(ZendeskPermissionsMixin, BaseConnector):
                     include_unchanged=True,
                     comments=public_comments_by_ticket.get(str(ticket_id)),
                 )
-            except Exception:
+            except Exception as e:
                 # Raised, it would fail the page every run and pin the cursor behind it.
-                self.logger.exception("Zendesk: setting ticket %s aside", ticket_id)
+                log_skipped_part(self.logger, e, "Zendesk: setting ticket %s aside", ticket_id)
                 failed_ids.append(str(ticket_id))
                 continue
             if record_tuple:
@@ -1254,8 +1255,8 @@ class ZendeskConnector(ZendeskPermissionsMixin, BaseConnector):
                         permissions,
                         comments=public_comments_by_ticket.get(record.external_record_id, []),
                     )
-                except Exception:
-                    self.logger.exception(
+                except Exception as e:
+                    log_skipped_part(self.logger, e,
                         "Zendesk: attachments of ticket %s failed; retrying next sync",
                         record.external_record_id,
                     )
@@ -1842,8 +1843,8 @@ class ZendeskConnector(ZendeskPermissionsMixin, BaseConnector):
                 record_tuple = await self._article_to_record(
                     article_data, include_unchanged=True
                 )
-            except Exception:
-                self.logger.exception(
+            except Exception as e:
+                log_skipped_part(self.logger, e,
                     "Zendesk: skipping article %s this sync", article_data.get("id")
                 )
                 article_failed = True
@@ -1870,8 +1871,8 @@ class ZendeskConnector(ZendeskPermissionsMixin, BaseConnector):
                 )
             except ZendeskAuthError:
                 raise
-            except Exception:
-                self.logger.exception(
+            except Exception as e:
+                log_skipped_part(self.logger, e,
                     "Zendesk: attachments of %s failed this sync", record.external_record_id
                 )
                 article_failed = True

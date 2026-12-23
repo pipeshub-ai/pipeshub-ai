@@ -157,6 +157,7 @@ from app.utils.api_call import ApiCallError
 from app.utils.concurrency import gather_with_concurrency
 from app.utils.credential_refresh_log import EVENT_CHECK_FAILED, log_refresh_failure
 from app.utils.encryption.encryption_service import SecretUnavailable
+from app.utils.error_class import log_skipped_part
 from app.utils.image_utils import get_extension_from_mimetype
 from app.utils.public_http import (
     PublicFetchError,
@@ -893,13 +894,13 @@ class NotionConnector(NotionPerUserPermissionsMixin, BaseConnector):
             await self._reconcile_with_source()
         except Exception as e:
             self._sync_incomplete = True
-            self.logger.error(f"Reconciliation with Notion failed: {e}", exc_info=True)
+            log_skipped_part(self.logger, e, f"Reconciliation with Notion failed: {e}")
 
         try:
             await self._refresh_touched_data_sources()
         except Exception as e:
             self._sync_incomplete = True
-            self.logger.error(f"Re-saving data sources whose rows changed failed: {e}", exc_info=True)
+            log_skipped_part(self.logger, e, f"Re-saving data sources whose rows changed failed: {e}")
 
         # Reconcile parent stubs the passes above left behind.
         try:
@@ -1068,7 +1069,7 @@ class NotionConnector(NotionPerUserPermissionsMixin, BaseConnector):
                     connected.append((connection, user))
             except Exception as e:
                 # One user's failure must not stop everyone else's sync; this run is not complete.
-                self.logger.error("Notion per-user sync: could not update user %s: %s", connection.user_id, e, exc_info=True)
+                log_skipped_part(self.logger, e, "Notion per-user sync: could not update user %s: %s", connection.user_id, e)
                 self._sync_incomplete = True
 
         await self._link_connected_users(connected)
@@ -1955,8 +1956,8 @@ class NotionConnector(NotionPerUserPermissionsMixin, BaseConnector):
                 self.connector_id, RecordType.DATABASE
             )
         except Exception as e:
-            self.logger.error(
-                "Could not load leftover Notion database containers: %s", e, exc_info=True
+            log_skipped_part(
+                self.logger, e, "Could not load leftover Notion database containers: %s", e
             )
             # The stored containers are unknown, so they cannot be noted kept.
             self._sync_incomplete = True
@@ -3876,13 +3877,17 @@ class NotionConnector(NotionPerUserPermissionsMixin, BaseConnector):
                             block_id, response.status_code,
                         )
                         break
-                    raise_for_stream_fetch(
-                        success=False,
-                        has_payload=False,
-                        connector=self.display_name,
-                        status=response.status_code,
-                        message=response.error,
-                    )
+                    try:
+                        raise_for_stream_fetch(
+                            success=False,
+                            has_payload=False,
+                            connector=self.display_name,
+                            status=response.status_code,
+                            message=response.error,
+                        )
+                    except HTTPException as refused:
+                        # The mapped error is for the reader; the status it came from decides the log level of a skipped page.
+                        raise refused from ApiCallError(f"Notion refused the comments of block {block_id}", response.status_code)
 
                 # Only try to parse JSON if response is successful
                 data = {}

@@ -40,6 +40,7 @@ from app.services.graph_db.common.record_visibility import RecordVisibility
 from app.services.notification.types import NotificationSeverity, NotificationType
 from app.sources.client.microsoft.microsoft import MSGraphClient
 from app.sources.client.resilience import ResiliencePolicy
+from app.utils.error_class import log_skipped_part
 from app.utils.time_conversion import datetime_to_epoch_ms
 
 IMMUTABLE_ID_TYPE = "ImmutableId"
@@ -599,7 +600,7 @@ class OutlookFolderInventoryMixin:
                 await self._delete_removed_mail(folder_id, removed_ids)
             except Exception as e:
                 # The old link stays, so delta reports these removals again next run.
-                self.logger.error(f"Deleting mail removed from folder {folder_id} failed; keeping its delta link: {e}")
+                log_skipped_part(self.logger, e, f"Deleting mail removed from folder {folder_id} failed; keeping its delta link: {e}")
                 self._full_sync_incomplete = True
                 continue
             await save()
@@ -608,7 +609,7 @@ class OutlookFolderInventoryMixin:
             try:
                 await self._delete_unseen_mail(folder_id, seen_ids)
             except Exception as e:
-                self.logger.error(f"Deleting mail no longer in folder {folder_id} failed: {e}")
+                log_skipped_part(self.logger, e, f"Deleting mail no longer in folder {folder_id} failed: {e}")
                 self._full_sync_incomplete = True
 
     async def _delete_removed_mail(self, folder_id: str, removed_ids: list[str]) -> None:

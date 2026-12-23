@@ -115,6 +115,7 @@ from app.models.permission import EntityType, Permission, PermissionType
 from app.sources.client.microsoft.send_safe_middleware import credential_graph_adapter
 from app.services.graph_db.common.record_visibility import RecordVisibility
 from app.services.notification.types import NotificationOutcome, NotificationSeverity, NotificationType
+from app.utils.error_class import log_skipped_part
 from app.utils.streaming import create_stream_record_response, stream_content
 from app.utils.time_conversion import get_epoch_timestamp_in_ms
 from app.connectors.core.base.error.stream_errors import (
@@ -1397,7 +1398,7 @@ class OneDriveConnector(OneDrivePermissionsMixin, BaseConnector):
             self.logger.info(f"Completed delta sync for user {user_id}")
 
         except Exception as ex:
-            self.logger.error(f"❌ Error in delta sync for user {user_id}: {ex}")
+            self.logger.debug(f"❌ Error in delta sync for user {user_id}: {ex}")
             raise
 
     async def _sync_delta_pages(
@@ -1720,7 +1721,7 @@ class OneDriveConnector(OneDrivePermissionsMixin, BaseConnector):
                 try:
                     onedrive_status = await self._user_has_onedrive(user.source_user_id)
                 except Exception as e:
-                    self.logger.error(f"❌ Error checking OneDrive for user {user.email}, skipping: {e}", exc_info=True)
+                    log_skipped_part(self.logger, e, f"❌ Error checking OneDrive for user {user.email}, skipping: {e}")
                     failed_users.append((user.email, OneDriveUserStatus.UNKNOWN_ERROR))
                     self._unsynced_drive_owners.add(user.source_user_id)
                     continue
@@ -1941,7 +1942,7 @@ class OneDriveConnector(OneDrivePermissionsMixin, BaseConnector):
                 return OneDriveUserStatus.LOCKED
             raise
         except Exception as e:
-            self.logger.error("❌ Error checking if user has OneDrive: %s", e)
+            self.logger.debug("❌ Error checking if user has OneDrive: %s", e)
             raise
     
     def _cached_drive_owner(self, drive_id: str) -> str:
@@ -2307,7 +2308,7 @@ class OneDriveConnector(OneDrivePermissionsMixin, BaseConnector):
             # Pre-initialize to establish HTTP session
             await self.credential.get_token("https://graph.microsoft.com/.default")
         except Exception as reinit_error:
-            self.logger.error(f"❌ Failed to reinitialize OneDrive credential: {reinit_error}")
+            self.logger.debug(f"❌ Failed to reinitialize OneDrive credential: {reinit_error}")
             await self.notify(
                 type=NotificationType.CONNECTOR_AUTH_ERROR,
                 severity=NotificationSeverity.ERROR,

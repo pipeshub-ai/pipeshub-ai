@@ -186,6 +186,7 @@ from app.sources.external.servicenow.models import (
 from app.sources.external.servicenow.servicenow import ServiceNowDataSource
 from app.utils.credential_refresh_log import EVENT_CHECK_FAILED, log_refresh_failure
 from app.utils.encryption.encryption_service import SecretUnavailable
+from app.utils.error_class import log_skipped_part
 from app.utils.html_markdown import html_to_markdown_async
 from app.utils.streaming import create_stream_record_response
 from app.utils.time_conversion import datetime_to_epoch_ms
@@ -2259,8 +2260,7 @@ class ServiceNowConnector(ServiceNowPermissionsMixin, BaseConnector):
                     await self.data_entities_processor.withdraw_app_user_access(self.connector_id, stored)
             except Exception as e:
                 withdrawal_failed = True
-                self.logger.error(f"Withdrawing inactive or locked-out users failed; tried again next sync: {e}",
-                                  exc_info=True)
+                log_skipped_part(self.logger, e, f"Withdrawing inactive or locked-out users failed; tried again next sync: {e}")
             if reconcile and not withdrawal_failed:
                 await self.user_sync_point.update_sync_point(
                     ServiceNowSyncPointKeys.USERS_RECONCILE,
@@ -2438,7 +2438,7 @@ class ServiceNowConnector(ServiceNowPermissionsMixin, BaseConnector):
                     except (_CriteriaUnreadable, ServiceNowAPIError) as e:
                         _raise_if_run_stop(e)
                         # Unknown is not empty: write no grants for this KB, keep what is stored.
-                        self.logger.error(f"Skipping knowledge base {kb_sys_id}, its user criteria were not read in full: {e}")
+                        log_skipped_part(self.logger, e, f"Skipping knowledge base {kb_sys_id}, its user criteria were not read in full: {e}")
                         self._kbs_unread.append(str(kb_data.title or kb_sys_id))
                         await self.data_entities_processor.note_kept_record_group(self.connector_id, kb_sys_id)
                         self._sync_read_incomplete = True
@@ -2642,7 +2642,7 @@ class ServiceNowConnector(ServiceNowPermissionsMixin, BaseConnector):
                     gone.add(group_id)
             except Exception as e:
                 _raise_if_run_stop(e)
-                self.logger.error(f"Could not remove {group_id}, which is out of scope now; retrying next sync: {e}")
+                log_skipped_part(self.logger, e, f"Could not remove {group_id}, which is out of scope now; retrying next sync: {e}")
                 self._note_problem(_CLEANUP_FAILED)
                 removed_all = False
         if removed_all:
@@ -2826,7 +2826,7 @@ class ServiceNowConnector(ServiceNowPermissionsMixin, BaseConnector):
                         await self._delete_articles(gone)
                     except Exception as e:
                         _raise_if_run_stop(e)
-                        self.logger.error(f"❌ Failed to delete {len(gone)} articles with no current version: {e}")
+                        log_skipped_part(self.logger, e, f"❌ Failed to delete {len(gone)} articles with no current version: {e}")
                         for row in rows:
                             if row.number in gone:
                                 note_failed(row, moves_checkpoint=moves_checkpoint, what="Articles with no current version that could not be removed, retried on the next sync: {n}")
@@ -2865,8 +2865,8 @@ class ServiceNowConnector(ServiceNowPermissionsMixin, BaseConnector):
                         )
                 except Exception as e:
                     _raise_if_run_stop(e)
-                    self.logger.error(
-                        f"❌ Failed to list the attachments or feedback of {len(articles_data)} articles: {e}"
+                    log_skipped_part(
+                        self.logger, e, f"❌ Failed to list the attachments or feedback of {len(articles_data)} articles: {e}"
                     )
                     for article_data in articles_data:
                         note_failed(article_data, moves_checkpoint=moves_checkpoint, what="Articles whose attachments or feedback could not be listed, retried on the next sync: {n}")
@@ -2893,14 +2893,13 @@ class ServiceNowConnector(ServiceNowPermissionsMixin, BaseConnector):
                     except _CriteriaHidden as e:
                         # Its stored grants stay. A criterion that stays hidden does not hold the
                         # checkpoint: the re-read pass lists the articles with criteria.
-                        self.logger.error(f"❌ Skipping article {article_data.sys_id}, its user criteria were not read in full: {e}")
+                        log_skipped_part(self.logger, e, f"❌ Skipping article {article_data.sys_id}, its user criteria were not read in full: {e}")
                         note_failed(article_data, moves_checkpoint=False, what="Articles whose user criteria could not be read in full, kept as they were: {n}", retry=False)
                         continue
                     except Exception as e:
                         _raise_if_run_stop(e)
-                        self.logger.error(
-                            f"❌ Failed to process article {getattr(article_data, 'sys_id', 'unknown')}: {e}",
-                            exc_info=True,
+                        log_skipped_part(
+                            self.logger, e, f"❌ Failed to process article {getattr(article_data, 'sys_id', 'unknown')}: {e}",
                         )
                         note_failed(article_data, moves_checkpoint=moves_checkpoint, what="Articles that could not be synced, retried on the next sync: {n}")
                         continue
@@ -2925,7 +2924,7 @@ class ServiceNowConnector(ServiceNowPermissionsMixin, BaseConnector):
                         )
                     except Exception as e:
                         _raise_if_run_stop(e)
-                        self.logger.error(f"❌ Failed to remove the deleted attachments of {article_data.sys_id}: {e}")
+                        log_skipped_part(self.logger, e, f"❌ Failed to remove the deleted attachments of {article_data.sys_id}: {e}")
                         note_failed(article_data, moves_checkpoint=moves_checkpoint, what="Articles whose deleted attachments could not be removed, retried on the next sync: {n}")
                 if full_read and not retry_ids:
                     # Never past a row that failed: a run that stops later continues before it.
@@ -2974,7 +2973,7 @@ class ServiceNowConnector(ServiceNowPermissionsMixin, BaseConnector):
                 await removal()
             except Exception as e:
                 _raise_if_run_stop(e)
-                self.logger.error(f"❌ {removal.__name__} failed; it runs again next sync: {e}")
+                log_skipped_part(self.logger, e, f"❌ {removal.__name__} failed; it runs again next sync: {e}")
                 self._note_problem(_CLEANUP_FAILED)
         if not migrated and not retry_ids:
             # This full read wrote every article's files under their key and removed the ones
@@ -3200,7 +3199,7 @@ class ServiceNowConnector(ServiceNowPermissionsMixin, BaseConnector):
                 await self.data_entities_processor.delete_record_by_external_id(self.connector_id, key)
         except Exception as e:
             _raise_if_run_stop(e)
-            self.logger.error(f"❌ Could not reconcile the stored articles; trying again next sync: {e}")
+            log_skipped_part(self.logger, e, f"❌ Could not reconcile the stored articles; trying again next sync: {e}")
             self._note_problem(_CLEANUP_FAILED)
             return False
         await self.article_sync_point.update_sync_point(
@@ -3437,7 +3436,7 @@ class ServiceNowConnector(ServiceNowPermissionsMixin, BaseConnector):
             return app_user
 
         except Exception as e:
-            self.logger.error(f"Error transforming user {getattr(user_data, 'sys_id', 'unknown')}: {e}", exc_info=True)
+            log_skipped_part(self.logger, e, f"Error transforming user {getattr(user_data, 'sys_id', 'unknown')}: {e}")
             self._sync_read_incomplete = True  # not written, so a full sync must not unlink it
             return None
 
@@ -3496,7 +3495,7 @@ class ServiceNowConnector(ServiceNowPermissionsMixin, BaseConnector):
             return kb_record_group
 
         except Exception as e:
-            self.logger.error(f"Error transforming KB {getattr(kb_data, 'sys_id', 'unknown')}: {e}", exc_info=True)
+            log_skipped_part(self.logger, e, f"Error transforming KB {getattr(kb_data, 'sys_id', 'unknown')}: {e}")
             self._sync_read_incomplete = True
             return None
 
@@ -3558,7 +3557,7 @@ class ServiceNowConnector(ServiceNowPermissionsMixin, BaseConnector):
             return category_record_group
 
         except Exception as e:
-            self.logger.error(f"Error transforming category {getattr(category_data, 'sys_id', 'unknown')}: {e}", exc_info=True)
+            log_skipped_part(self.logger, e, f"Error transforming category {getattr(category_data, 'sys_id', 'unknown')}: {e}")
             self._sync_read_incomplete = True
             return None
 

@@ -155,6 +155,7 @@ from app.sources.external.snowflake.snowflake_ import SnowflakeDataSource
 from app.sources.external.snowflake.statements import SnowflakeStatementRunner
 from app.utils.api_call import ApiCallError
 from app.utils.encryption.encryption_service import SecretUnavailable
+from app.utils.error_class import log_skipped_part
 from app.utils.streaming import create_stream_record_response, stream_content
 from app.utils.time_conversion import get_epoch_timestamp_in_ms
 
@@ -1132,7 +1133,7 @@ class SnowflakeConnector(SyncLifecycleMixin, BaseConnector):
             except Exception as e:
                 self.sync_stats.errors += 1
                 self._skipped_part = True
-                self.logger.error(f"Error processing table {table.name}: {e}", exc_info=True)
+                log_skipped_part(self.logger, e, f"Error processing table {table.name}: {e}")
                 continue
 
     async def _column_records(
@@ -1334,7 +1335,7 @@ class SnowflakeConnector(SyncLifecycleMixin, BaseConnector):
             except Exception as e:
                 self.sync_stats.errors += 1
                 self._skipped_part = True
-                self.logger.error(f"Error processing view {view.name}: {e}", exc_info=True)
+                log_skipped_part(self.logger, e, f"Error processing view {view.name}: {e}")
                 continue
 
     async def _process_stage_files_generator(
@@ -1385,7 +1386,7 @@ class SnowflakeConnector(SyncLifecycleMixin, BaseConnector):
             except Exception as e:
                 self.sync_stats.errors += 1
                 self._skipped_part = True
-                self.logger.error(f"Error processing file {file.relative_path}: {e}", exc_info=True)
+                log_skipped_part(self.logger, e, f"Error processing file {file.relative_path}: {e}")
                 continue
 
     async def _sync_databases(self, databases: list[SnowflakeDatabase]) -> None:
