@@ -49,7 +49,10 @@ from app.connectors.core.base.sync_point.sync_point import (
     SyncDataPointType,
     SyncPoint,
 )
-from app.connectors.core.constants import IconPaths
+from app.connectors.core.constants import (
+    CONNECTOR_NEXTCLOUD_TEAM_ACCESS_INFO,
+    IconPaths,
+)
 from app.connectors.core.registry.auth_builder import (
     AuthBuilder,
     AuthType,
@@ -165,10 +168,12 @@ CHANGES_PARKED_MESSAGE = (
     "every sync until they apply; until then those files may be missing or out of date."
 )
 NEXTCLOUD_INFO = (
-    "Syncs the files of one Nextcloud account, using an app password. Only you, the person who "
-    "creates this connector, can search what it syncs. Create a dedicated app password in "
-    "Nextcloud (Personal settings > Security > Devices & sessions) and use it here; never use "
-    "your Nextcloud login password. The server URL must use https."
+    "Syncs the files of one Nextcloud account, using an app password. Create a dedicated app "
+    "password in Nextcloud (Personal settings > Security > Devices & sessions) and use it here; "
+    "never use your Nextcloud login password. The server URL must use https. A personal connector "
+    "reaches only a Nextcloud with a public address; one on a private network needs a team "
+    "connector, which an admin sets up."
+    "\n\n" + CONNECTOR_NEXTCLOUD_TEAM_ACCESS_INFO
 )
 
 
@@ -525,7 +530,7 @@ def nextcloud_reason(response: object) -> str:
 
 @ConnectorBuilder("Nextcloud")\
     .in_group("Cloud Storage")\
-    .with_description("Sync files and folders from your personal Nextcloud account")\
+    .with_description("Sync files and folders from a Nextcloud account")\
     .with_categories(["Storage", "Collaboration"])\
     .with_resilience_config(
         rate_limit=50,       # Nextcloud publishes no API budget; matches the connector's own listing limiter
@@ -533,7 +538,7 @@ def nextcloud_reason(response: object) -> str:
         base_delay=1.0,
         max_delay=60.0,
     )\
-    .with_scopes([ConnectorScope.PERSONAL])\
+    .with_scopes([ConnectorScope.PERSONAL.value, ConnectorScope.TEAM.value])\
     .with_permission_model(PermissionModel.APP_LEVEL)\
     .with_auth([
         AuthBuilder.type(AuthType.BASIC_AUTH).fields([
@@ -615,7 +620,7 @@ class NextcloudConnector(BaseConnector):
         self.connector_name = Connectors.NEXTCLOUD
         self.connector_id = connector_id
 
-        # Initialize sync point for records only (personal connector)
+        # Initialize sync point for records only
         self.activity_sync_point = SyncPoint(
             connector_id=self.connector_id,
             org_id=self.data_entities_processor.org_id,
@@ -623,7 +628,7 @@ class NextcloudConnector(BaseConnector):
             data_store_provider=self.data_store_provider
         )
 
-        # Store current user info for personal account
+        # The Nextcloud account the app password signs in as
         self.current_user_id: Optional[str] = None
         self.current_user_email: Optional[str] = None
         self.base_url: Optional[str] = None
@@ -645,7 +650,7 @@ class NextcloudConnector(BaseConnector):
         self._cached_date_filters: Tuple[Optional[datetime], Optional[datetime]] = (None, None)
 
     async def init(self) -> bool:
-        """Initialize the Nextcloud client for personal account."""
+        """Initialize the Nextcloud client for the connected account."""
         try:
             # Get current user info from config
             config = await self.config_service.get_config(
@@ -1707,13 +1712,18 @@ class NextcloudConnector(BaseConnector):
         if not self.current_user_id:
             raise NextcloudSyncError("The Nextcloud user is not known")
 
-        await self._link_creator_to_app()
+        is_team = self.scope == ConnectorScope.TEAM.value
+        if is_team:
+            await self.data_entities_processor.ensure_team_app_edge(self.connector_id)
+        else:
+            # Any other scope, a missing one included, never opens the app to the organization.
+            await self._link_creator_to_app()
 
-        # Create a record group for the personal drive
+        # Create a record group for the account's drive
         record_group = RecordGroup(
             name=f"{self.current_user_id}'s Files",
             org_id=self.data_entities_processor.org_id,
-            description="Personal Nextcloud Folder",
+            description="Team Nextcloud Folder" if is_team else "Personal Nextcloud Folder",
             external_group_id=self.current_user_id,
             connector_name=Connectors.NEXTCLOUD,
             connector_id=self.connector_id,

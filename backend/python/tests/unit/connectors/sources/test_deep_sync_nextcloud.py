@@ -82,7 +82,7 @@ def connector():
             data_store_provider=ds_provider,
             config_service=config_service,
             connector_id="nc-1",
-            scope="team",
+            scope="personal",
             created_by="test-user",
         )
         conn.sync_filters = FilterCollection()

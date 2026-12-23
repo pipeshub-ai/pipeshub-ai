@@ -16,7 +16,7 @@ folder, full sync first).
   TC-MANUAL-INDEXING    — with manual indexing on, new files sync but are not indexed
   TC-REENABLE           — what changed while the connector was off syncs once it is on again
   TC-BROWSE             — the Knowledge Hub tree matches the drive
-  TC-REGISTRY           — the connector is listed with its auth fields and filters
+  TC-REGISTRY           — the connector is listed with its auth fields and filters, as a personal and a team connector
   TC-BAD-PASSWORD       — a revoked app password removes nothing, is reported, and preview does not sign the user out
   TC-DELETE-DURING-SYNC — deleting the connector while it syncs leaves nothing behind
 
@@ -416,6 +416,14 @@ class TestNextcloudChecklist:
         text = resp.text
         for field in ("baseUrl", "username", "password", "file_extensions", "modified", "enable_manual_sync"):
             assert field in text, f"TC-REGISTRY: the schema has no {field}"
+        for scope in ("personal", "team"):
+            resp = pipeshub_client.request(
+                "GET", "/api/v1/connectors/registry", params={"scope": scope, "search": "Nextcloud"},
+            )
+            assert resp.status_code == 200, f"TC-REGISTRY: HTTP {resp.status_code}: {resp.text[:300]}"
+            assert "Nextcloud" in {c.get("type") for c in resp.json()["connectors"]}, (
+                f"TC-REGISTRY: Nextcloud is not offered as a {scope} connector"
+            )
 
     @pytest.mark.order(11)
     async def test_tc_bad_password_removes_nothing(
