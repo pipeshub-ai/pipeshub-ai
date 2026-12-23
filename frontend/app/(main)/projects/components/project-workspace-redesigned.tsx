@@ -2,11 +2,10 @@
 
 import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { useRouter, usePathname } from 'next/navigation';
-import { Box, Button, Callout, DropdownMenu, Flex, Text } from '@radix-ui/themes';
+import { Box, Button, Callout, DropdownMenu, Flex, IconButton, Text } from '@radix-ui/themes';
 import { useTranslation } from 'react-i18next';
 import { MaterialIcon } from '@/app/components/ui/MaterialIcon';
 import { IconMenuItem } from '@/app/components/ui/icon-menu-item';
-import { LottieLoader } from '@/app/components/ui/lottie-loader';
 import { LoadingButton } from '@/app/components/ui/loading-button';
 import { UserAvatar } from '@/app/components/ui/user-avatar';
 import { ShareSidebar } from '@/app/components/share';
@@ -44,6 +43,7 @@ import { AboutCard } from './about-card';
 import { ProjectSharingSettings } from './project-sharing-settings';
 import { createSerialSaver } from '../utils/serial-saver';
 import { hasDirectMembership } from '../utils/membership';
+import { SettingsPageSkeleton } from '@/app/components/data-display/page-skeletons';
 
 interface ProjectWorkspaceRedesignedProps {
   projectId: string;
@@ -54,11 +54,10 @@ type SuggestionKey = 'summarise' | 'plan' | 'instructions';
 function SuggestionPill({ icon, label, onClick }: { icon: string; label: string; onClick: () => void }) {
   return (
     <Button
-      variant="soft"
+      variant="surface"
       color="gray"
       size="2"
       onClick={onClick}
-      style={{ border: '1px solid var(--olive-3)', borderRadius: 'var(--radius-2)', background: 'var(--olive-2)' }}
     >
       <Flex align="center" gap="2">
         <MaterialIcon name={icon} size={14} color="var(--slate-11)" />
@@ -513,9 +512,7 @@ export function ProjectWorkspaceRedesigned({ projectId }: ProjectWorkspaceRedesi
 
   if (isLoading) {
     return (
-      <Flex align="center" justify="center" style={{ width: '100%', padding: 'var(--space-8) 0' }}>
-        <LottieLoader autoplay loop style={{ width: 48, height: 48 }} />
-      </Flex>
+      <SettingsPageSkeleton />
     );
   }
 
@@ -539,7 +536,7 @@ export function ProjectWorkspaceRedesigned({ projectId }: ProjectWorkspaceRedesi
   if (loadError || !project) {
     return (
       <Flex direction="column" align="center" style={{ width: '100%', padding: 'var(--space-6) 0' }}>
-        <Text size="2" style={{ color: '#ef4444' }}>
+        <Text size="2" style={{ color: 'var(--red-11)' }}>
           {t('chat.projects.workspace.failedToLoad')}
         </Text>
       </Flex>
@@ -594,25 +591,17 @@ export function ProjectWorkspaceRedesigned({ projectId }: ProjectWorkspaceRedesi
           )}
           <DropdownMenu.Root>
             <DropdownMenu.Trigger>
-              <button
+              <IconButton
                 type="button"
                 className="touch-hit"
+                variant="ghost"
+                color="gray"
+                size="2"
                 aria-label={t('projects.actionsLabel')}
-                style={{
-                  appearance: 'none',
-                  border: 'none',
-                  background: 'transparent',
-                  borderRadius: 'var(--radius-1)',
-                  padding: 4,
-                  cursor: 'pointer',
-                  display: 'flex',
-                  alignItems: 'center',
-                  justifyContent: 'center',
-                  ...touchTarget(!canHover),
-                }}
+                style={{ margin: 0, ...touchTarget(!canHover) }}
               >
                 <MaterialIcon name="more_horiz" size={20} color="var(--slate-11)" />
-              </button>
+              </IconButton>
             </DropdownMenu.Trigger>
             <DropdownMenu.Content align="end">
               {isOwner && isMobile && (
@@ -649,7 +638,7 @@ export function ProjectWorkspaceRedesigned({ projectId }: ProjectWorkspaceRedesi
               )}
             </DropdownMenu.Content>
           </DropdownMenu.Root>
-          <Link href="/workspace/profile/" aria-label={t('workspace.sidebar.nav.profile')} style={{ lineHeight: 0 }}>
+          <Link href="/workspace/profile/" aria-label={t('workspace.sidebar.nav.profile')} style={{ lineHeight: 0, textDecoration: 'none' }}>
             <UserAvatar
               fullName={profile?.fullName}
               firstName={profile?.firstName}
@@ -717,7 +706,7 @@ export function ProjectWorkspaceRedesigned({ projectId }: ProjectWorkspaceRedesi
               </Callout.Root>
             )}
             <Flex direction="column" gap="1" style={{ marginBottom: 'var(--space-5)' }}>
-              <Text size="6" weight="bold" style={{ color: 'var(--slate-12)' }}>
+              <Text as="p" size="6" weight="medium" style={{ color: 'var(--slate-12)' }}>
                 {t('chat.projects.workspace.heroTitle', { defaultValue: 'What should we work on?' })}
               </Text>
               <Text size="2" style={{ color: 'var(--slate-11)' }}>
@@ -745,7 +734,8 @@ export function ProjectWorkspaceRedesigned({ projectId }: ProjectWorkspaceRedesi
                     variant="ghost"
                     color="gray"
                     onClick={() => setEditOpen(true)}
-                    style={{ alignSelf: 'flex-start', margin: 'var(--space-2) 0 0' }}
+                    // Pulled out by its padding, so the icon starts under the heading's first letter
+                    style={{ alignSelf: 'flex-start', margin: 'var(--space-2) 0 0 calc(var(--space-2) * -1)' }}
                   >
                     <MaterialIcon name="add" size={14} />
                     {t('chat.projects.workspace.addDescription')}

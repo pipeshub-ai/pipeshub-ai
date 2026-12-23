@@ -788,7 +788,7 @@ class BoxPersonalConnector(FolderIdScoped, BaseConnector):
                 # No later call of this run can succeed.
                 raise
             except Exception as e:
-                error_class.log_failure(self.logger, "box_personal.item.settle_failed", e, include_error_text=False,
+                error_class.log_skipped_failure(self.logger, "box_personal.item.settle_failed", e, include_error_text=False,
                                         item_id=item_id)
                 self._note("Some Box items could not be read; the next sync tries again")
                 done = False

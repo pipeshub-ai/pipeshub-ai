@@ -86,8 +86,8 @@ SUBTREE = """/* pipeshub:graph.stats_subtree */ WITH RECURSIVE g(id, depth) AS (
       SELECT x, 1 FROM unnest($2::text[]) x
       UNION SELECT e.from_id, 1 FROM unnest($3::text[]) a JOIN graph.edges e ON e.org_id = $1 AND e.coll = 'belongsTo' AND e.from_coll = 'recordGroups' AND e.to_coll = 'apps'
         AND e.to_id = a
-      UNION SELECT e.from_id, g.depth + 1 FROM g JOIN graph.edges e ON e.org_id = $1 AND e.coll = 'belongsTo' AND e.from_coll = 'recordGroups' AND e.to_coll = 'recordGroups'
-        AND e.to_id = g.id WHERE g.depth < 10)
+      UNION SELECT e.from_id, g.depth + 1 FROM g CROSS JOIN LATERAL (SELECT e.from_id FROM graph.edges e WHERE e.org_id = $1 AND e.coll = 'belongsTo'
+        AND e.from_coll = 'recordGroups' AND e.to_coll = 'recordGroups' AND e.to_id = g.id OFFSET 0) e WHERE g.depth < 10)
     SELECT e.from_id AS id FROM (SELECT DISTINCT id FROM g) g CROSS JOIN LATERAL (SELECT e.from_id FROM graph.edges e WHERE e.org_id = $1 AND e.coll = 'belongsTo'
         AND e.from_coll = 'records' AND e.to_coll = 'recordGroups' AND e.to_id = g.id OFFSET 0) e
     UNION SELECT e.from_id FROM unnest($3::text[]) a JOIN graph.edges e ON e.org_id = $1 AND e.coll = 'belongsTo' AND e.from_coll = 'records' AND e.to_coll = 'apps' AND e.to_id = a"""

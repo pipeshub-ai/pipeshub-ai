@@ -33,6 +33,7 @@ import { emptyCitationMaps, useCitationActions, isCitationPopoverKeyStillValid }
 import { useInlineCitationPopoverStore } from './response-tabs/citations/citation-popover-store';
 import { InlineCitationPopoverHost } from './response-tabs/citations/inline-citation-popover-host';
 import { LottieLoader } from '@/app/components/ui/lottie-loader';
+import { ConversationSkeleton } from './conversation-skeleton';
 import { ProgressiveBlur } from '@/app/components/ui/progressive-blur';
 import { loadOlderMessagesForSlot } from '../../streaming';
 import { buildMessagePairs, keepUnchangedPairs, retryTurnMessage } from './message-pairs';
@@ -1894,11 +1895,7 @@ export function MessageList({
               </Flex>
             )}
 
-            {isLoadingConversation && (
-              <Flex align="center" justify="center" style={{ padding: 'var(--space-6)' }}>
-                <LottieLoader variant="loader" size={48} showLabel />
-              </Flex>
-            )}
+            {isLoadingConversation && <ConversationSkeleton />}
 
           <RowRenderKeyContext.Provider value={renderKeyOf}>
             <BeforeCommit read={readBeforeCommit}>

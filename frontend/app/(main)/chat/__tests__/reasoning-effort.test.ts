@@ -555,27 +555,25 @@ describe('reasoning effort picker', () => {
     expect(screen.getByText('Defaults to High when not set.')).toBeTruthy();
   });
 
-  it('is one radio group with one Tab stop; arrow keys move focus without picking', async () => {
+  it('is one radio group with one Tab stop; an arrow key picks the next effort and moves focus to it', () => {
     const onSelect = renderPicker({ value: null });
-    const group = screen.getByRole('radiogroup', { name: 'Reasoning effort' });
+    expect(screen.getByRole('radiogroup', { name: 'Reasoning effort' })).toBeTruthy();
     const radios = screen.getAllByRole('radio');
     expect(radios.map((r) => r.textContent)).toEqual(['Low', 'Medium', 'High', 'Max']);
-    expect(radios.every((r) => r.getAttribute('tabindex') === '-1')).toBe(true);
-    expect(group.getAttribute('tabindex')).toBe('0');
-    group.focus();
     const high = screen.getByRole('radio', { name: 'High' });
-    expect(document.activeElement).toBe(high);
+    expect(radios.filter((r) => r.getAttribute('tabindex') === '0')).toEqual([high]);
+    high.focus();
     fireEvent.keyDown(high, { key: 'ArrowRight' });
-    await waitFor(() => expect(document.activeElement).toBe(screen.getByRole('radio', { name: 'Max' })));
-    expect(onSelect).not.toHaveBeenCalled();
+    expect(onSelect).toHaveBeenCalledWith('max');
+    expect(document.activeElement).toBe(screen.getByRole('radio', { name: 'Max' }));
   });
 
-  it('is pills, not a slider', () => {
+  it('is a segmented control, not a slider', () => {
     renderPicker({ value: null });
     expect(screen.queryByRole('slider')).toBeNull();
     for (const radio of screen.getAllByRole('radio')) {
       expect(radio.tagName).toBe('BUTTON');
-      expect(radio.className).toContain('rt-r-size-1');
+      expect(radio.className).toContain('segmented-tab');
     }
   });
 });

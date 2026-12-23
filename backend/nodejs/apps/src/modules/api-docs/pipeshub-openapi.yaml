@@ -16,7 +16,7 @@ info:
     ## Behaviour common to every route
     App-level middleware runs before any router, so the following applies to every operation below, before authentication, unless an exception is named.
 
-    **Markup filter.** A query value, or any string in a JSON or form-encoded body, that looks like markup is refused with `400 HTTP_BAD_REQUEST`. The message names where the value was, for example `HTML tags, scripts, and XSS content are not allowed in the field "name".` or `... in the query parameter "search".` (a field name that is not a plain identifier path reads `the request`), and says what counted: text in angle brackets such as `<id>` counts as an HTML tag, an encoded script tag counts, or script content such as `onclick=`, `javascript:` or `data:text/html` counts. A string over 100,000 characters is refused as too long instead: `The value of the field "name" is too long: it has more than 100,000 characters, the most a value may have. Please shorten it and try again.` It looks for an HTML tag, a script tag, `<iframe`, `<object`, `<embed` or `<svg` tag, a word starting with `on` followed by `=` (meant for inline event handlers such as `onerror=`, it also catches plain text such as `one=1`), a `javascript:` or `data:text/html` URL, an encoded script tag (`&lt;script`, `%3cscript`), and any string longer than 100,000 characters. A string the filter lets through is rewritten before the route sees it: the filter trims surrounding whitespace, drops a lone `<` together with everything after it (`a < b` arrives as `a`), and escapes `>` as `&gt;`. POST and PUT under `/agents/`, `/conversations/`, `/connectors` and `/api-toolsets`, and POST, PUT and PATCH under `/skills`, skip the filter. So does the question of a search: the `query` string of a JSON body sent to `POST /search` or `POST /retrieve` is neither checked nor rewritten, unless it is longer than 100,000 characters. On `POST /mcp`, the same holds for the free-text argument of a chat or search tool call and for each `citations[].quote` of a `pipeshub_show_citations` call, which is text copied from a record (a Slack message's `<!here>` included).
+    **Markup filter.** A query value, or any string in a JSON or form-encoded body, that looks like markup is refused with `400 HTTP_BAD_REQUEST`. The message names where the value was, for example `HTML tags, scripts, and XSS content are not allowed in the field "name".` or `... in the query parameter "search".` (a field name that is not a plain identifier path reads `the request`), and says what counted: text in angle brackets such as `<id>` counts as an HTML tag, an encoded script tag counts, or script content such as `onclick=`, `javascript:` or `data:text/html` counts. A string over 100,000 characters is refused as too long instead: `The value of the field "name" is too long: it has more than 100,000 characters, the most a value may have. Please shorten it and try again.` It looks for an HTML tag, a script tag, `<iframe`, `<object`, `<embed` or `<svg` tag, a word starting with `on` followed by `=` (meant for inline event handlers such as `onerror=`, it also catches plain text such as `one=1`), a `javascript:` or `data:text/html` URL, an encoded script tag (`&lt;script`, `%3cscript`), and any string longer than 100,000 characters. A string the filter lets through is rewritten before the route sees it: the filter trims surrounding whitespace, drops a lone `<` together with everything after it (`a < b` arrives as `a`), and escapes `>` as `&gt;`. POST and PUT under `/agents/`, `/conversations/`, `/connectors` and `/api-toolsets`, and POST, PUT and PATCH under `/skills`, skip the filter. So does the question of a search: the `query` string of a JSON body sent to `POST /search` or `POST /retrieve` is neither checked nor rewritten, unless it is longer than 100,000 characters. Nor is the `search` of `GET /agents`, which is only compared with names, descriptions and tags. On `POST /mcp`, the same holds for the free-text argument of a chat or search tool call and for each `citations[].quote` of a `pipeshub_show_citations` call, which is text copied from a record (a Slack message's `<!here>` included).
 
     **Body parsers.** `application/json` bodies (up to 10 MB, 5 MB on `/mcp`) and `application/x-www-form-urlencoded` bodies (up to 100 KB and 1000 fields) are parsed for every method. A JSON body that does not parse or whose top level is not an object or an array (a bare string, number, `true`, `false` or `null`), or a body shorter or longer than its `Content-Length`, is answered `400 HTTP_BAD_REQUEST` (`The request body is not valid JSON.`, `The request body does not match its Content-Length.`), a body past these limits `413 HTTP_PAYLOAD_TOO_LARGE`, and an unsupported content encoding or character set `415 HTTP_UNSUPPORTED_MEDIA_TYPE`; a JSON body over 5 MB on `/mcp` gets its `413` as a JSON-RPC error (see `POST /mcp`). Form values arrive as text and the request validators do not convert them, so a number, a boolean or a free-form object sent form-encoded is refused (`400 VALIDATION_ERROR`) or read as a string. A list sent form-encoded is read as a list only when its key repeats, so a single value or an empty list cannot be sent. The form media type is therefore listed only on operations whose body is a flat object of text fields: every value a string (string enums included), with no lists or nested objects.
 
@@ -32,7 +32,7 @@ info:
 
     **Relayed failures.** A route that calls another PipesHub service answers that service's failure with the service's status. A `4xx` keeps its status, the service's own message and, when the service sent one, `error.reasonCode`; a `4xx` about the gateway's own request or its hop to the service (`405`, `406`, `407`, `411`, `414`, `417`, `421`, `426`, `431`) is a `500`, and a `408` (the gateway's call timed out) is a `504`. A `5xx` is a `502 HTTP_BAD_GATEWAY` with a generic sentence, while the service's own words stay in its log under the same request id. A `501 HTTP_NOT_IMPLEMENTED` stays `501`, and a `503` or `504` (a `408` included) is transient and keeps the service's `Retry-After`. Of the `5xx` answered `502`, only a `502` from the service carries `error.reasonCode`; a `503` or `504` (and a `408`) carry it too. An error answer that is not JSON (a proxy's HTML page, a plain-text error) goes through the same status mapping; where the mapping keeps the service's words, the message is the status text, or the standard reason phrase. The local-repositories routes (`/local-repos`) are the exception: a `4xx` whose body is a JSON object is passed on with its status and body unchanged, so quota details reach the client. An operation lists these codes only where it is known to answer them (see `UpstreamFailure`). A service that does not answer at all is a `503 HTTP_SERVICE_UNAVAILABLE` when it could not be reached (connection refused or reset, host not found) and a `504 HTTP_GATEWAY_TIMEOUT` when the call timed out, on any route that calls one, whether or not the operation lists them. Nothing is wrong with the request; after a write, check whether it took effect before sending it again.
 
-    **Rate limits.** Every route except `/mcp` (which counts per account, see `POST /mcp`) and calls between PipesHub services is counted by the app-wide limiter: `MAX_REQUESTS_PER_MINUTE` a minute per address, since it runs before authentication. Past it, any operation answers `429` with a `Retry-After` header and the `RateLimitErrorResponse` body (`error.code` `HTTP_TOO_MANY_REQUESTS`, `error.retryAfter` in seconds), whether or not the operation lists a `429` (see `RateLimited`). A route's own stricter limiter answers the same body. An operation that can also refuse with a `429` of its own, such as a quota or a limit another service or source reported, lists both bodies: that refusal is an `ErrorResponse`.
+    **Rate limits.** Every route except `/mcp` (which counts per account, see `POST /mcp`) and calls between PipesHub services is counted by the app-wide limiter: `MAX_REQUESTS_PER_MINUTE` a minute for each account a genuine access token names, and per address for a request without one. Past it, any operation answers `429` with a `Retry-After` header and the `RateLimitErrorResponse` body (`error.code` `HTTP_TOO_MANY_REQUESTS`, `error.retryAfter` in seconds), whether or not the operation lists a `429` (see `RateLimited`). A route's own stricter limiter answers the same body. An operation that can also refuse with a `429` of its own, such as a quota or a limit another service or source reported, lists both bodies: that refusal is an `ErrorResponse`.
 
     ## Base URLs
     All endpoints use the `/api/v1` prefix unless otherwise noted.
@@ -216,8 +216,8 @@ tags:
       and the `/mcp` path are the same machinery personal access tokens use.
       What differs is the policy around it: an administrator mints it *for* a
       service account rather than for themselves, scopes must be chosen
-      explicitly, `agent:execute` is refused so version one is read-only, and
-      it always expires.
+      explicitly, scopes that change something are refused so version one is
+      read-only, and it always expires.
 
       The raw token is shown once, in the create response, and never again.
       Only its hash is stored. Service tokens carry a `phsvc_` prefix rather
@@ -341,13 +341,13 @@ tags:
   - name: OAuth Configuration
     description: Admin management of OAuth credentials for connector types
   - name: Toolset Registry
-    description: Browse available toolsets and their configuration schemas for agent integrations
+    description: Browse available toolsets and their configuration schemas for agent integrations (every route answers 403 while the `ENABLE_ACTIONS` Labs flag is off)
   - name: Toolset Instances
-    description: Create, manage, and configure toolset instances for your organization
+    description: Create, manage, and configure toolset instances for your organization (every route answers 403 while the `ENABLE_ACTIONS` Labs flag is off)
   - name: Toolset Configuration
-    description: Configure authentication and settings for toolset instances
+    description: Configure authentication and settings for toolset instances (every route answers 403 while the `ENABLE_ACTIONS` Labs flag is off)
   - name: Toolset OAuth
-    description: OAuth 2.0 authorization flow for toolsets requiring user consent
+    description: OAuth 2.0 authorization flow for toolsets requiring user consent (every route answers 403 while the `ENABLE_ACTIONS` Labs flag is off)
   - name: MCP Server Catalog
     description: Well-known MCP (Model Context Protocol) servers that instances can be created from
   - name: MCP Server Instances
@@ -938,6 +938,8 @@ components:
             skill:write: Create and manage custom agent skills
             prompt:read: Read saved and published prompts
             prompt:write: Create and manage saved prompts
+            notification:read: Read your notifications
+            notification:write: Mark your notifications as read, archive and remove them
             mcp:read: Read MCP servers and their tools
             mcp:write: Add, configure and authenticate MCP servers
             mcp:delete: Remove MCP servers and their credentials
@@ -992,6 +994,8 @@ components:
             skill:write: Create and manage custom agent skills
             prompt:read: Read saved and published prompts
             prompt:write: Create and manage saved prompts
+            notification:read: Read your notifications
+            notification:write: Mark your notifications as read, archive and remove them
             mcp:read: Read MCP servers and their tools
             mcp:write: Add, configure and authenticate MCP servers
             mcp:delete: Remove MCP servers and their credentials
@@ -5507,8 +5511,9 @@ components:
             - `samlSso`: SAML single sign-on, offered only while the install's license key covers
               SSO. It signs in through `/saml/signIn`, never `/userAccount/authenticate`, and must
               be a one-step sign-in
-            - `github`: accepted and stored, but no sign-in flow implements it:
-              `/userAccount/initAuth` never lists it and `/userAccount/authenticate` answers `400`
+            - `github`: no sign-in flow implements it, so `/orgAuthConfig/updateAuthMethod` refuses
+              it. A policy saved before that may still name it: `/userAccount/initAuth` never lists
+              it and `/userAccount/authenticate` answers `400`
 
             `oauth` (removed in 1.0) and `azureAd` (now `microsoft`) are refused when a policy is
             saved. A stored policy that still names one is read without it (`azureAd` reads as
@@ -5865,10 +5870,10 @@ components:
             - At least 1 uppercase letter
             - At least 1 lowercase letter
             - At least 1 number
-            - At least 1 special character (#?!@$%^&*-)
+            - At least 1 symbol: any character that is not a letter A-Z, a digit or a space
             - At most 72 bytes (bcrypt ignores anything past that)
           minLength: 8
-          pattern: '^(?=.*[a-z])(?=.*[A-Z])(?=.*\d)(?=.*[#?!@$%^&*-]).{8,}$'
+          pattern: '^(?=.*[a-z])(?=.*[A-Z])(?=.*\d)(?=.*[^A-Za-z0-9\s]).{8,}$'
         cf-turnstile-response:
           type: string
           description: Cloudflare Turnstile CAPTCHA token (optional)
@@ -7622,10 +7627,6 @@ components:
         email_verified:
           type: boolean
           description: Whether email has been verified
-        picture:
-          type: string
-          format: uri
-          description: Profile picture URL
         updated_at:
           type: integer
           description: Last profile update timestamp (Unix epoch)
@@ -7780,14 +7781,16 @@ components:
           type: array
           items:
             type: string
-          description: The one algorithm this instance signs tokens with (`HS256` or `RS256`)
+          description: |
+            The one algorithm this instance signs tokens with (`HS256` or `RS256`). Discovery clients
+            require the field; no ID token is issued.
           example: ["HS256"]
         claims_supported:
           type: array
           items:
             type: string
-          description: Supported claims in ID tokens/UserInfo
-          example: ["sub", "user_id", "iss", "aud", "exp", "iat", "email", "name"]
+          description: The claims `GET /oauth2/userinfo` can return
+          example: ["sub", "user_id", "name", "given_name", "family_name", "updated_at", "email", "email_verified"]
         code_challenge_methods_supported:
           type: array
           items:
@@ -7924,22 +7927,19 @@ components:
           items:
             type: string
             format: uri
-            pattern: '^(?:cursor://anysphere\.cursor-mcp/oauth/callback|[\x00-\x20]*(?:[Hh][Tt][Tt][Pp][Ss]:[/\\]*[^/\\?#\x00-\x20][^#]*#?|(?!(?:[Jj][Aa][Vv][Aa][Ss][Cc][Rr][Ii][Pp][Tt]|[Dd][Aa][Tt][Aa]|[Ff][Ii][Ll][Ee]|[Vv][Bb][Ss][Cc][Rr][Ii][Pp][Tt]|[Bb][Ll][Oo][Bb]|[Aa][Bb][Oo][Uu][Tt]|[Ff][Ii][Ll][Ee][Ss][Yy][Ss][Tt][Ee][Mm]|[Ff][Tt][Pp]|[Ww][Ss][Ss]?)://)[A-Za-z][A-Za-z0-9+.-]*://(?:[^/?#@]*@)?(?:[Ll][Oo][Cc][Aa][Ll][Hh][Oo][Ss][Tt]|127\.0\.0\.1|\[::1\])(?::[0-9]*)?(?:[/?][^#]*)?#?)[\x00-\x20]*)$'
+            pattern: '^(?:cursor://anysphere\.cursor-mcp/oauth/callback|(?:[Hh][Tt][Tt][Pp][Ss]://[/\\]*[^/\\?#@*\x00-\x20]+(?:[/\\?][^#*\x00-\x20]*)?|(?!(?:[Jj][Aa][Vv][Aa][Ss][Cc][Rr][Ii][Pp][Tt]|[Dd][Aa][Tt][Aa]|[Ff][Ii][Ll][Ee]|[Vv][Bb][Ss][Cc][Rr][Ii][Pp][Tt]|[Bb][Ll][Oo][Bb]|[Aa][Bb][Oo][Uu][Tt]|[Ff][Ii][Ll][Ee][Ss][Yy][Ss][Tt][Ee][Mm]|[Ff][Tt][Pp]|[Ww][Ss][Ss]?)://)[A-Za-z][A-Za-z0-9+.-]*://(?:[Ll][Oo][Cc][Aa][Ll][Hh][Oo][Ss][Tt]|127\.0\.0\.1|\[::1\])(?::[0-9]*)?(?:[/?][^#*\x00-\x20]*)?))$'
           description: |
             Allowed redirect URIs (max 10). Required when an effective grant list includes `authorization_code`
             (including the default when `allowedGrantTypes` is omitted).
             Each URI must parse as a URL (`VALIDATION_ERROR` otherwise), and the service then refuses with
             `400 OAUTH_INVALID_REDIRECT_URI` any URI that is not `https:` and whose host is not `localhost`,
-            `127.0.0.1` or `[::1]`, or that carries a fragment. On those loopback hosts `http:` and an app's own
+            `127.0.0.1` or `[::1]`, or that carries a fragment (a lone `#` too), a user name or password, a `*`,
+            whitespace, or `https:` without its `//`. On those loopback hosts `http:` and an app's own
             scheme are accepted, but never `javascript:`, `data:`, `file:`, `vbscript:`, `blob:`, `about:`,
             `filesystem:`, `ftp:`, `ws:` or `wss:`.
             The one exception is the literal `cursor://anysphere.cursor-mcp/oauth/callback`.
-            Both checks use WHATWG `new URL()`, so the scheme and a `localhost` host match in any case,
-            `https:` may be followed by any number of `/` or `\` (or none), and surrounding whitespace is
-            allowed and trimmed before the URI is stored; the URI is otherwise stored as sent. `https://`
-            with no host does not parse. The pattern approximates these rules. It does not see a tab or
-            newline inside the scheme, which `new URL()` removes (`java<TAB>script://localhost/x` matches
-            the pattern and is still refused by the service).
+            Both checks use WHATWG `new URL()`, so the scheme and a `localhost` host match in any case. The
+            URI is stored as sent. `https://` with no host does not parse. The pattern approximates these rules.
           maxItems: 10
           example: ["https://myapp.com/callback", "http://localhost:3000/callback"]
         allowedGrantTypes:
@@ -8023,13 +8023,14 @@ components:
           items:
             type: string
             format: uri
-            pattern: '^(?:cursor://anysphere\.cursor-mcp/oauth/callback|[\x00-\x20]*(?:[Hh][Tt][Tt][Pp][Ss]:[/\\]*[^/\\?#\x00-\x20][^#]*#?|(?!(?:[Jj][Aa][Vv][Aa][Ss][Cc][Rr][Ii][Pp][Tt]|[Dd][Aa][Tt][Aa]|[Ff][Ii][Ll][Ee]|[Vv][Bb][Ss][Cc][Rr][Ii][Pp][Tt]|[Bb][Ll][Oo][Bb]|[Aa][Bb][Oo][Uu][Tt]|[Ff][Ii][Ll][Ee][Ss][Yy][Ss][Tt][Ee][Mm]|[Ff][Tt][Pp]|[Ww][Ss][Ss]?)://)[A-Za-z][A-Za-z0-9+.-]*://(?:[^/?#@]*@)?(?:[Ll][Oo][Cc][Aa][Ll][Hh][Oo][Ss][Tt]|127\.0\.0\.1|\[::1\])(?::[0-9]*)?(?:[/?][^#]*)?#?)[\x00-\x20]*)$'
+            pattern: '^(?:cursor://anysphere\.cursor-mcp/oauth/callback|(?:[Hh][Tt][Tt][Pp][Ss]://[/\\]*[^/\\?#@*\x00-\x20]+(?:[/\\?][^#*\x00-\x20]*)?|(?!(?:[Jj][Aa][Vv][Aa][Ss][Cc][Rr][Ii][Pp][Tt]|[Dd][Aa][Tt][Aa]|[Ff][Ii][Ll][Ee]|[Vv][Bb][Ss][Cc][Rr][Ii][Pp][Tt]|[Bb][Ll][Oo][Bb]|[Aa][Bb][Oo][Uu][Tt]|[Ff][Ii][Ll][Ee][Ss][Yy][Ss][Tt][Ee][Mm]|[Ff][Tt][Pp]|[Ww][Ss][Ss]?)://)[A-Za-z][A-Za-z0-9+.-]*://(?:[Ll][Oo][Cc][Aa][Ll][Hh][Oo][Ss][Tt]|127\.0\.0\.1|\[::1\])(?::[0-9]*)?(?:[/?][^#*\x00-\x20]*)?))$'
           description: |
             Allowed redirect URIs (up to 10). Required when `authorization_code` grant type is enabled.
             Preserved in the database even if `authorization_code` is removed from grant types.
             Each URI must parse as a URL (`VALIDATION_ERROR` otherwise), and the service then refuses with
             `400 OAUTH_INVALID_REDIRECT_URI` any URI that is not `https:` and whose host is not `localhost`,
-            `127.0.0.1` or `[::1]`, or that carries a fragment. On those loopback hosts `http:` and an app's own
+            `127.0.0.1` or `[::1]`, or that carries a fragment (a lone `#` too), a user name or password, a `*`,
+            whitespace, or `https:` without its `//`. On those loopback hosts `http:` and an app's own
             scheme are accepted, but never `javascript:`, `data:`, `file:`, `vbscript:`, `blob:`, `about:`,
             `filesystem:`, `ftp:`, `ws:` or `wss:`.
             The one exception is the literal `cursor://anysphere.cursor-mcp/oauth/callback`.
@@ -8038,12 +8039,8 @@ components:
             that can run script (`javascript:`, `data:`, `file:`, `vbscript:`, `blob:`, `about:`,
             `filesystem:`) or it does not parse. The authorize endpoint also refuses a `redirect_uri` with such
             a scheme, or one that does not parse, even when it is stored (`redirect_uri scheme is not allowed`).
-            Both checks use WHATWG `new URL()`, so the scheme and a `localhost` host match in any case,
-            `https:` may be followed by any number of `/` or `\` (or none), and surrounding whitespace is
-            allowed and trimmed before the URI is stored; the URI is otherwise stored as sent. `https://`
-            with no host does not parse. The pattern approximates these rules. It does not see a tab or
-            newline inside the scheme, which `new URL()` removes (`java<TAB>script://localhost/x` matches
-            the pattern and is still refused by the service).
+            Both checks use WHATWG `new URL()`, so the scheme and a `localhost` host match in any case. The
+            URI is stored as sent. `https://` with no host does not parse. The pattern approximates these rules.
           maxItems: 10
         allowedGrantTypes:
           type: array
@@ -9534,7 +9531,10 @@ components:
             Required, and required to be non-empty. Unlike a personal access
             token, omitting scopes is not a shorthand for granting all of them:
             a credential that runs unattended should hold the access someone
-            chose for it. `agent:execute` is refused. Duplicates are collapsed.
+            chose for it. Service tokens are read-only, so a scope that changes
+            something (`kb:write`, `connector:sync`, `agent:execute` and the like)
+            is refused. `semantic:write` (search) and `conversation:chat` (asking
+            questions) are allowed. Duplicates are collapsed.
         expiryDays:
           type: integer
           minimum: 1
@@ -11166,6 +11166,8 @@ components:
               type: string
               nullable: true
             hideWeburl:
+              description: >-
+                True when the record's link in its source system must not be shown or opened (for example a storage console link or a local path). The response still carries webUrl; a client that honours this flag shows no external link for the record (where PipesHub can show the record itself, the client may offer that instead). Absent or false: the link may be shown.
               type: boolean
               nullable: true
             isInternal:
@@ -13965,6 +13967,10 @@ components:
         mentioned:
           type: boolean
           description: True when the node was picked with an @ mention in the message
+        deleted:
+          type: boolean
+          readOnly: true
+          description: True on the asker's own question when the source was deleted since. Ignored in a request.
     AppliedFilters:
       type: object
       additionalProperties: false
@@ -14331,6 +14337,7 @@ components:
           example: "2026-04-12T16:00:00+05:30"
         tools:
           type: array
+          maxItems: 1024
           items:
             type: string
             minLength: 1
@@ -14417,7 +14424,10 @@ components:
             the turn the server names the run itself (the `runId` in the
             stream's `conversation_created` and `RUN_STARTED` frames), and
             either id stops it. The same request sent again with the same
-            `runId` is the same turn, not a second one. It is scoped to the
+            `runId` is the same turn, not a second one: for an hour it is
+            refused with `409`, unless the durable harness
+            serves the turn. A request that was itself refused leaves its
+            `runId` free. It is scoped to the
             caller: another user or org sending the same value gets a turn of
             its own and can stop nothing of yours.
         reasoningEffort:
@@ -14824,6 +14834,7 @@ components:
             offset). Sent alongside `timezone` for time-aware answers.
         tools:
           type: array
+          maxItems: 1024
           items:
             type: string
             minLength: 1
@@ -14903,7 +14914,10 @@ components:
             the turn the server names the run itself (the `runId` in the
             stream's `conversation_created` and `RUN_STARTED` frames), and
             either id stops it. The same request sent again with the same
-            `runId` is the same turn, not a second one. It is scoped to the
+            `runId` is the same turn, not a second one: for an hour it is
+            refused with `409`, unless the durable harness
+            serves the turn. A request that was itself refused leaves its
+            `runId` free. It is scoped to the
             caller: another user or org sending the same value gets a turn of
             its own and can stop nothing of yours.
         reasoningEffort:
@@ -15091,6 +15105,7 @@ components:
           example: "2026-05-11T15:43:21+05:30"
         tools:
           type: array
+          maxItems: 1024
           items:
             type: string
             minLength: 1
@@ -15134,7 +15149,10 @@ components:
             the turn the server names the run itself (the `runId` in the
             stream's `conversation_created` and `RUN_STARTED` frames), and
             either id stops it. The same request sent again with the same
-            `runId` is the same turn, not a second one. It is scoped to the
+            `runId` is the same turn, not a second one: for an hour it is
+            refused with `409`, unless the durable harness
+            serves the turn. A request that was itself refused leaves its
+            `runId` free. It is scoped to the
             caller: another user or org sending the same value gets a turn of
             its own and can stop nothing of yours.
 
@@ -15284,6 +15302,7 @@ components:
           example: "2026-04-12T16:00:00+05:30"
         tools:
           type: array
+          maxItems: 1024
           items:
             type: string
             minLength: 1
@@ -15363,7 +15382,10 @@ components:
             the turn the server names the run itself (the `runId` in the
             stream's `conversation_created` and `RUN_STARTED` frames), and
             either id stops it. The same request sent again with the same
-            `runId` is the same turn, not a second one. It is scoped to the
+            `runId` is the same turn, not a second one: for an hour it is
+            refused with `409`, unless the durable harness
+            serves the turn. A request that was itself refused leaves its
+            `runId` free. It is scoped to the
             caller: another user or org sending the same value gets a turn of
             its own and can stop nothing of yours.
 
@@ -15580,6 +15602,7 @@ components:
             offset). Sent alongside `timezone` for time-aware answers.
         tools:
           type: array
+          maxItems: 1024
           items:
             type: string
             minLength: 1
@@ -15659,7 +15682,10 @@ components:
             the turn the server names the run itself (the `runId` in the
             stream's `conversation_created` and `RUN_STARTED` frames), and
             either id stops it. The same request sent again with the same
-            `runId` is the same turn, not a second one. It is scoped to the
+            `runId` is the same turn, not a second one: for an hour it is
+            refused with `409`, unless the durable harness
+            serves the turn. A request that was itself refused leaves its
+            `runId` free. It is scoped to the
             caller: another user or org sending the same value gets a turn of
             its own and can stop nothing of yours.
         reasoningEffort:
@@ -15734,9 +15760,25 @@ components:
       properties:
         type:
           type: string
-          enum: [text, reasoning, tool_call, sub_agent]
+          enum: [text, reasoning, tool_call, sub_agent, notice]
         content:
           type: string
+        code:
+          type: string
+          description: |
+            On a `notice` part: what the run tells the person beside its steps. `mcp_unavailable`
+            says that the answer was written without the MCP server named in `item`.
+        item:
+          type: string
+          description: "On a `notice` part: the name of what the notice is about"
+        reason:
+          type: string
+          description: |
+            On an `mcp_unavailable` notice: `sign_in` (the server refused the person's sign-in),
+            `unreachable`, `not_approved`, `no_tools` or `flagged`.
+        instance:
+          type: string
+          description: "On an `mcp_unavailable` notice: the MCP server instance to sign in to, or to approve"
         toolCallId:
           type: string
         toolName:
@@ -15966,9 +16008,11 @@ components:
         runId:
           type: string
           description: |
-            The durable run that wrote this answer (UX5), so the activity panel
-            finds the run after a reload. Always a run of this conversation;
-            absent on messages of other paths and on copied messages.
+            The run that wrote this answer (UX5), so the activity panel finds
+            the run after a reload; on a question, the run that answers it, so
+            its asker can still stop it after a reload. Always a run of this
+            conversation; absent on copied messages and, in a shared chat, on
+            another person's messages.
         truncatedBy:
           type: string
           enum: [budget, turns, time, stall, provider, engine_error, secret_blocked]
@@ -16029,7 +16073,8 @@ components:
             Present only on a `bot_response` that used a record since deleted (it cited or read it): the answer
             was removed whole. Its `content`, text parts, reasoning, follow-up questions and references are
             empty, and any citation left names only the deleted record. The question it answered is unchanged;
-            ask it again to answer from the sources there are now.
+            ask it again to answer from the sources there are now. Where the answer is also withheld from the
+            reader, it comes with `answerHidden` (reason `deleted`) and `content` is that notice.
         followUpQuestions:
           type: array
           items:
@@ -16155,6 +16200,10 @@ components:
         reasoning, tools and parts are empty. The user's own question is kept.
         Ask the question again to get an answer built from what the reader can
         read now.
+
+        A token limited to some knowledge is held closer: an answer it did not
+        ask for with that same limit is judged by every record its run read,
+        cited or not, and one that names no source is withheld.
       required:
         - redacted
         - reason
@@ -17930,7 +17979,8 @@ components:
           minLength: 1
           description: |
             Natural language search query. The system understands
-            semantic meaning, not just keywords. A query containing HTML
+            semantic meaning, not just keywords. Surrounding whitespace is
+            trimmed; a blank query is refused with `400`. A query containing HTML
             markup or a printf-style format specifier (`%s`, `%x`, `%n`) is
             refused with `400` `HTTP_BAD_REQUEST`.
           example: "employee onboarding procedures"
@@ -18153,6 +18203,10 @@ components:
         sheetNum:
           type: integer
           nullable: true
+        slideNumber:
+          type: integer
+          nullable: true
+          description: 1-based slide of a presentation.
         webUrl:
           type: string
           nullable: true
@@ -18160,6 +18214,8 @@ components:
           type: boolean
           nullable: true
         hideWeburl:
+          description: >-
+            True when the record's link in its source system must not be shown or opened (for example a storage console link or a local path). The response still carries webUrl; a client that honours this flag shows no external link for the record (where PipesHub can show the record itself, the client may offer that instead). Absent or false: the link may be shown.
           type: boolean
           nullable: true
         updatedAt:
@@ -18538,6 +18594,8 @@ components:
           type: string
           nullable: true
         hideWeburl:
+          description: >-
+            True when the record's link in its source system must not be shown or opened (for example a storage console link or a local path). The response still carries webUrl; a client that honours this flag shows no external link for the record (where PipesHub can show the record itself, the client may offer that instead). Absent or false: the link may be shown.
           type: boolean
           nullable: true
         isInternal:
@@ -18972,6 +19030,8 @@ components:
           type: boolean
           nullable: true
         hideWeburl:
+          description: >-
+            True when the record's link in its source system must not be shown or opened (for example a storage console link or a local path). The response still carries webUrl; a client that honours this flag shows no external link for the record (where PipesHub can show the record itself, the client may offer that instead). Absent or false: the link may be shown.
           type: boolean
           nullable: true
         recordDeleted:
@@ -19013,6 +19073,10 @@ components:
         sheetNum:
           type: number
           nullable: true
+        slideNumber:
+          type: number
+          nullable: true
+          description: 1-based slide of a presentation.
         sheetName:
           type: string
           nullable: true
@@ -22176,7 +22240,8 @@ components:
             Present only on a `bot_response` that used a record since deleted (it cited or read it): the answer
             was removed whole. Its `content`, text parts, reasoning, follow-up questions and references are
             empty, and any citation left names only the deleted record. The question it answered is unchanged;
-            ask it again to answer from the sources there are now.
+            ask it again to answer from the sources there are now. Where the answer is also withheld from the
+            reader, it comes with `answerHidden` (reason `deleted`) and `content` is that notice.
         followUpQuestions:
           type: array
           items:
@@ -23320,8 +23385,10 @@ components:
         lastSyncOutcome:
           type: string
           nullable: true
-          enum: [succeeded, failed, stopped, skipped]
-          description: How the last sync run ended
+          enum: [succeeded, partial, failed, stopped, skipped]
+          description: >-
+            How the last sync run ended. `partial`: a full sync ran to the end, but could not read all of the source or
+            could not remove what is gone there.
         lastSyncSummary:
           type: object
           nullable: true
@@ -24044,12 +24111,12 @@ components:
             accepted, and the stored host is kept.
           example: smtp.gmail.com
         port:
-          type: number
+          type: integer
           minimum: 1
+          maximum: 65535
           description: |
             SMTP server port. Common ports are 25 (unencrypted), 465 (SSL), 587 (TLS/STARTTLS).
-            Only "a number of at least 1" is checked: neither the 65535 upper bound nor whole
-            numbers are enforced, so `70000` or `587.5` is stored and echoed as sent.
+            Anything but a whole number from 1 to 65535 is refused with `400` on `body.port`.
           example: 587
         username:
           type: string
@@ -24069,7 +24136,9 @@ components:
           pattern: '\S'
           description: |
             Default sender email address that appears in the "From" field of outgoing emails.
-            The format is not checked: any non-blank string is stored as sent.
+            An address (`name@host`) or a display name with one (`PipesHub <name@host>`); anything
+            else is refused with `400` on `body.fromEmail`. On a write, the masked placeholder
+            `****************` keeps the stored sender.
           example: noreply@yourcompany.com
         enabled:
           type: boolean
@@ -24716,7 +24785,7 @@ components:
           example: "12345678-1234-1234-1234-123456789abc"
         tenantId:
           type: string
-          description: Microsoft tenant ID. May be left out; an explicit `null` is rejected.
+          description: Microsoft tenant ID. Left out or blank, `common` is saved; an explicit `null` is rejected.
           default: "common"
         enableJit:
           type: boolean
@@ -24875,10 +24944,10 @@ components:
         url:
           type: string
           format: uri
-          pattern: '^[A-Za-z][A-Za-z0-9+.-]*:'
+          pattern: '^[Hh][Tt][Tt][Pp][Ss]?:'
           description: |
-            Public URL. An absolute URL: anything the WHATWG `URL` parser accepts, so it must
-            start with a scheme.
+            Public URL. An absolute web address that starts with `http://` or `https://`; any other
+            scheme is refused with `400` on `body.url`.
           example: "https://app.example.com"
 
     # Web Search Schemas
@@ -25089,6 +25158,12 @@ components:
           description: |
             When true, Labs marks the flag Beta: a feature still in beta, whether or not it is the
             agent harness's (Scheduled runs is Beta and listed on every install, ADR-SCH-02).
+        unavailableReason:
+          type: string
+          description: |
+            Present when this install cannot serve the feature, and says why. The flag is off then, and
+            turning it on answers 400 with the same text.
+          example: "Not available yet when PipesHub stores its data in PostgreSQL."
 
     # -------------------- Skills Schemas --------------------
       additionalProperties: false
@@ -25893,6 +25968,7 @@ components:
           example: "gpt-5.6-luna"
         modelFriendlyName:
           type: string
+          maxLength: 100
           description: |
             Display name for the model. Only allowed when `model` is a single name
             (not comma-separated).
@@ -26120,8 +26196,8 @@ components:
     UpdateAIModelProviderRequest:
       type: object
       description: |
-        Request to update an existing AI model provider. `isMultimodal`, `isReasoning` and
-        `isDefault` left out are saved as `false`. Top-level fields other than the ones below
+        Request to update an existing AI model provider. `isMultimodal`, `isReasoning`,
+        `isDefault` and `contextLength` left out keep their stored value. Top-level fields other than the ones below
         are dropped by the validator; keys inside `configuration` that are not listed are passed
         on to the health check and stored.
       required:
@@ -26150,15 +26226,12 @@ components:
         isMultimodal:
           type: boolean
           description: Whether the model supports multimodal inputs
-          default: false
         isReasoning:
           type: boolean
           description: Whether this is a reasoning model
-          default: false
         isDefault:
           type: boolean
           description: Set as default model for this type
-          default: false
         contextLength:
           type: number
           nullable: true
@@ -26167,8 +26240,8 @@ components:
           description: |
             Maximum context length (tokens). Any JSON number passes the gateway validator,
             fractions included; the health check then refuses a value outside 1,024 to
-            20,000,000 with 400 (`Context length N is not a usable window`). `null` or leaving
-            it out means unknown (the platform assumes 128,000).
+            20,000,000 with 400 (`Context length N is not a usable window`). `null` means unknown
+            (the platform assumes 128,000); left out, the stored value stays.
         locality:
           type: string
           # OAS 3.0: nullable does not widen an enum, so null is listed.
@@ -28022,8 +28095,9 @@ components:
             minLength: 1
           description: |
             Redirect URIs. At least one is required when `authorization_code` is among the grant
-            types (which it is by default). Each must be an absolute URI without a fragment:
-            `https`, a private-use scheme, or `http` on a loopback host only.
+            types (which it is by default). Each must be an absolute URI without a fragment, a user
+            name or password, a `*` or whitespace: `https`, a private-use scheme, or `http` on a
+            loopback host only.
         token_endpoint_auth_method:
           type: string
           enum: [none, client_secret_basic, client_secret_post]
@@ -31465,7 +31539,7 @@ components:
           example: "12345678-1234-1234-1234-123456789abc"
         tenantId:
           type: string
-          description: Tenant ID; `common` when the request left it out
+          description: Tenant ID; `common` when the request left it out or blank
           example: "common"
         authority:
           type: string
@@ -31518,20 +31592,21 @@ components:
           pattern: '\S'
           description: |
             Slack bot token. On PUT, the masked placeholder `****************` keeps the
-            stored token.
+            stored token. On POST the placeholder is refused with `400`.
         signingSecret:
           type: string
           minLength: 1
           pattern: '\S'
           description: |
             Slack signing secret. On PUT, the masked placeholder `****************` keeps the
-            stored secret.
+            stored secret. On POST the placeholder is refused with `400`.
         agentId:
           type: string
           description: |
-            Agent to link. It is stored as given (trimmed) and never looked up. An empty or
-            whitespace-only value links no agent. `null` is refused. One agent can be linked to
-            only one config: a second link answers `400 HTTP_BAD_REQUEST`.
+            Agent to link. An agent that does not exist, or that the caller cannot open, is
+            refused with `400` on `body.agentId`; a PUT that keeps the agent already linked is not
+            checked again. An empty or whitespace-only value links no agent. `null` is refused.
+            One agent can be linked to only one config: a second link answers `409 HTTP_CONFLICT`.
     SlackBotConfig:
       type: object
       description: A Slack bot configuration as admins see it. Credentials are always masked.
@@ -32926,7 +33001,7 @@ components:
     RateLimited:
       description: >-
         Too many requests in the current window (`HTTP_TOO_MANY_REQUESTS`): the app-wide limiter
-        (`MAX_REQUESTS_PER_MINUTE`, counted per address because it runs before authentication) or the route's own
+        (`MAX_REQUESTS_PER_MINUTE`, counted for the account a genuine access token names, else per address) or the route's own
         stricter limiter, where it has one (counted per signed-in user, else per address). Nothing was done. Retry
         after `Retry-After` seconds, also sent as `error.retryAfter`. See Rate limits in the introduction.
       headers:
@@ -34352,6 +34427,7 @@ paths:
       summary: Upload a file (OpenAI-compatible)
       description: 'OpenAI `POST /v1/files` (multipart, `file` and `purpose`). The file is stored as a record
         in the caller''s "OpenAI API files" collection, created on first upload, and indexed like any upload.
+        Each file has a folder of its own there, so several files can have the same name.
         The returned `purpose` echoes the request. The platform upload size limit applies.
 
 
@@ -34888,9 +34964,13 @@ paths:
       summary: Add a file to a vector store (OpenAI-compatible)
       description: OpenAI `POST /v1/vector_stores/{vector_store_id}/files`. A record belongs to one collection,
         so a file from another collection (the files collection, another store) is copied in and indexed
-        there. Adding a file the store already holds (same id, or a copy with the same name and size) changes
-        nothing. The returned object keeps the requested `file_id`, and `GET .../files/{file_id}` finds
-        the copy by it. `attributes` and `chunking_strategy` are ignored.
+        there, in a folder named after its `file_id`. Two files with the same name, size or content get
+        a copy each. Adding a file the store already holds changes nothing. A file kept outside such a
+        folder (a copy made by an earlier version, or a file uploaded to the collection) does not record
+        a file id; when it has the same name and content as the file being added, it is returned and no
+        copy is made. The content is compared before a file is returned as the copy; one that takes the
+        place of the copy but has other content is a 409. The returned object keeps the requested `file_id`, and `GET .../files/{file_id}`
+        finds the copy by it. `attributes` and `chunking_strategy` are ignored.
       operationId: createVectorStoreFileOpenAI
       security:
       - bearerAuth: []
@@ -34947,13 +35027,23 @@ paths:
             application/json:
               schema:
                 $ref: '#/components/schemas/OpenAIModelError'
+        '409':
+          description: Another request is adding the same file (try again in a few seconds), or the store has
+            a file with other content in the place of the copy; the message names it (`conflict`).
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/OpenAIModelError'
   /openai/vector_stores/{vectorStoreId}/files/{fileId}:
     get:
       tags:
       - AI Models Providers
       summary: Retrieve a vector store file (OpenAI-compatible)
       description: OpenAI `GET /v1/vector_stores/{vector_store_id}/files/{file_id}`, by the file's own id
-        or the id it was added with.
+        or the id it was added with. By the id it was added with, a file is found by its folder and name,
+        or by name and size for a copy of an earlier version, and its content is not compared. When the
+        original file is gone or cannot be read by the caller, its folder alone decides. So the answer can be a file that someone put in the place
+        of the copy, or one with the same name and size as a copy made by an earlier version.
       operationId: retrieveVectorStoreFileOpenAI
       security:
       - bearerAuth: []
@@ -35003,7 +35093,15 @@ paths:
       - AI Models Providers
       summary: Remove a file from a vector store (OpenAI-compatible)
       description: 'OpenAI `DELETE /v1/vector_stores/{vector_store_id}/files/{file_id}`: deletes the record
-        that holds it in the collection (the copy, for a copied file). Needs `kb:delete`.'
+        that holds it in the collection (the copy, for a copied file). OpenAI only removes the file from the
+        store; here a file that lives in the collection itself is deleted, however it was added. Needs `kb:delete`. By the id it was
+        added with, a copy is deleted only when its content is the same as the original file''s. When it is
+        not certain that a file is the copy made for this id, nothing is deleted and the answer is 409:
+        delete it by its id from `GET .../files`. This is so for a copy made by an earlier version, a
+        renamed copy, a copy whose original file was changed, renamed or deleted or cannot be read by the
+        caller, a file whose content could not be compared or changed meanwhile, and a file from a
+        connected source that is converted anew on each download. A copy of an earlier version whose
+        original is gone cannot be linked to this id at all, so it answers 404.'
       operationId: deleteVectorStoreFileOpenAI
       security:
       - bearerAuth: []
@@ -35045,6 +35143,12 @@ paths:
                 $ref: '#/components/schemas/OpenAIModelError'
         '404':
           description: No such object, or not one the caller can see (`not_found`).
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/OpenAIModelError'
+        '409':
+          description: It is not certain which file is the copy made for this id; nothing is deleted (`conflict`).
           content:
             application/json:
               schema:
@@ -35113,6 +35217,13 @@ paths:
                 $ref: '#/components/schemas/OpenAIModelError'
         '400':
           description: '`file_ids` is empty, too long, or holds a non-file id (`invalid_request`).'
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/OpenAIModelError'
+        '409':
+          description: Another request is adding the same file (try again in a few seconds), or the store has
+            a file with other content in the place of the copy; the message names it (`conflict`).
           content:
             application/json:
               schema:
@@ -35422,9 +35533,14 @@ paths:
 
         An OAuth token or personal access token without `conversation:read` gets no chat notifications
         (types starting with `chat.`), and the other notification routes treat them as not found for it.
+        Any other notification that leads to a chat, such as "a chat was shared with you" or "a run finished",
+        is returned to it without `message`, `redirectLink`, `dedupeKey` and the `payload` fields that name the
+        chat, and without `title` where that is the chat's own title. The routes that mark
+        one read or unread, or archive or unarchive it, answer with it in the same form.
       operationId: listInAppNotifications
       security:
         - bearerAuth: []
+        - oauth2: [notification:read]
       parameters:
         - name: status
           in: query
@@ -35506,6 +35622,8 @@ paths:
                 oneOf:
                   - $ref: '#/components/schemas/ErrorResponse'
                   - $ref: '#/components/schemas/NotificationMessageResponse'
+        '403':
+          $ref: '#/components/responses/InsufficientScope'
         '429':
           $ref: '#/components/responses/RateLimited'
         '500':
@@ -35530,6 +35648,7 @@ paths:
       operationId: getNotificationStats
       security:
         - bearerAuth: []
+        - oauth2: [notification:read]
       responses:
         '200':
           description: Counts retrieved successfully
@@ -35564,6 +35683,8 @@ paths:
                 oneOf:
                   - $ref: '#/components/schemas/ErrorResponse'
                   - $ref: '#/components/schemas/NotificationMessageResponse'
+        '403':
+          $ref: '#/components/responses/InsufficientScope'
         '429':
           $ref: '#/components/responses/RateLimited'
         '500':
@@ -35587,6 +35708,7 @@ paths:
       operationId: markAllInAppNotificationsRead
       security:
         - bearerAuth: []
+        - oauth2: [notification:write]
       responses:
         '200':
           description: Notifications updated
@@ -35617,6 +35739,8 @@ paths:
                 oneOf:
                   - $ref: '#/components/schemas/ErrorResponse'
                   - $ref: '#/components/schemas/NotificationMessageResponse'
+        '403':
+          $ref: '#/components/responses/InsufficientScope'
         '429':
           $ref: '#/components/responses/RateLimited'
         '500':
@@ -35639,6 +35763,7 @@ paths:
       operationId: markInAppNotificationRead
       security:
         - bearerAuth: []
+        - oauth2: [notification:write]
       parameters:
         - name: id
           in: path
@@ -35679,6 +35804,8 @@ paths:
                 oneOf:
                   - $ref: '#/components/schemas/ErrorResponse'
                   - $ref: '#/components/schemas/NotificationMessageResponse'
+        '403':
+          $ref: '#/components/responses/InsufficientScope'
         '404':
           description: No notification with this id is visible to the caller — unknown id, another user's, deleted, older than 30 days, or archived
           content:
@@ -35707,6 +35834,7 @@ paths:
       operationId: markInAppNotificationUnread
       security:
         - bearerAuth: []
+        - oauth2: [notification:write]
       parameters:
         - name: id
           in: path
@@ -35747,6 +35875,8 @@ paths:
                 oneOf:
                   - $ref: '#/components/schemas/ErrorResponse'
                   - $ref: '#/components/schemas/NotificationMessageResponse'
+        '403':
+          $ref: '#/components/responses/InsufficientScope'
         '404':
           description: No notification with this id is visible to the caller — unknown id, another user's, deleted, older than 30 days, or archived
           content:
@@ -35777,6 +35907,7 @@ paths:
       operationId: archiveInAppNotification
       security:
         - bearerAuth: []
+        - oauth2: [notification:write]
       parameters:
         - name: id
           in: path
@@ -35817,6 +35948,8 @@ paths:
                 oneOf:
                   - $ref: '#/components/schemas/ErrorResponse'
                   - $ref: '#/components/schemas/NotificationMessageResponse'
+        '403':
+          $ref: '#/components/responses/InsufficientScope'
         '404':
           description: No notification with this id is visible to the caller — unknown id, another user's, deleted, older than 30 days, or already archived
           content:
@@ -35847,6 +35980,7 @@ paths:
       operationId: unarchiveInAppNotification
       security:
         - bearerAuth: []
+        - oauth2: [notification:write]
       parameters:
         - name: id
           in: path
@@ -35887,6 +36021,8 @@ paths:
                 oneOf:
                   - $ref: '#/components/schemas/ErrorResponse'
                   - $ref: '#/components/schemas/NotificationMessageResponse'
+        '403':
+          $ref: '#/components/responses/InsufficientScope'
         '404':
           description: No archived notification with this id is visible to the caller — unknown id, another user's, deleted, older than 30 days, or not archived
           content:
@@ -35916,6 +36052,7 @@ paths:
       operationId: dismissInAppNotification
       security:
         - bearerAuth: []
+        - oauth2: [notification:write]
       parameters:
         - name: id
           in: path
@@ -35957,6 +36094,8 @@ paths:
                 oneOf:
                   - $ref: '#/components/schemas/ErrorResponse'
                   - $ref: '#/components/schemas/NotificationMessageResponse'
+        '403':
+          $ref: '#/components/responses/InsufficientScope'
         '404':
           description: No notification with this id is visible to the caller — unknown id, another user's, already deleted, or older than 30 days
           content:
@@ -36073,7 +36212,7 @@ paths:
           required: false
           schema:
             type: string
-          description: Accepted and not used
+          description: Accepted and not used, since no ID token is issued
         - name: resource
           in: query
           required: false
@@ -37148,6 +37287,9 @@ paths:
 
         Returns metadata about the OAuth/OIDC authorization server including
         endpoint URLs, supported features, and capabilities.
+
+        This server is OAuth 2.0 with a userinfo endpoint. It issues no ID token: ask
+        `GET /oauth2/userinfo` who signed in.
 
         **Use Cases:**
 
@@ -38858,6 +39000,14 @@ paths:
             application/json:
               schema:
                 $ref: '#/components/schemas/ErrorResponse'
+        '503':
+          description: |
+            The store that holds sign-in sessions is briefly unavailable. Safe to retry after the
+            number of seconds in the `Retry-After` header.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorResponse'
   /userAccount/authenticate:
     post:
       tags:
@@ -38987,7 +39137,9 @@ paths:
         '503':
           description: |
             The identity provider could not be reached: the connection to Google's
-            signing-key endpoint, or to Microsoft's, was refused or dropped. Safe to retry.
+            signing-key endpoint, or to Microsoft's, was refused or dropped. Also returned, with a
+            `Retry-After` header, while the store that holds sign-in sessions is briefly unavailable.
+            Safe to retry.
           content:
             application/json:
               schema:
@@ -39161,7 +39313,7 @@ paths:
         - At least 1 uppercase letter
         - At least 1 lowercase letter
         - At least 1 number
-        - At least 1 special character (#?!@$%^&*-)
+        - At least 1 symbol: any character that is not a letter A-Z, a digit or a space
 
         **Security Notes:**
 
@@ -39621,8 +39773,8 @@ paths:
         - The app-wide body parsers refuse a body that is not valid JSON (`400`), a body past
           the size limits (`413`), and an unsupported content encoding or character set (`415`).
         - The markup filter refuses a body field or query value that looks like markup (`400`).
-        - The global rate limiter, which counts per IP at this point, answers `429` once its
-          limit is exceeded.
+        - The global rate limiter, which counts for the account a genuine access token names and
+          else per IP, answers `429` once its limit is exceeded.
         - The query guard refuses a query parameter whose name starts with `$` or contains `.`,
           such as `?a.b=1` (`400`, `VALIDATION_ERROR`).
 
@@ -39660,7 +39812,7 @@ paths:
                   minLength: 1
                   description: |
                     The new password: at least 8 characters with an uppercase letter, a
-                    lowercase letter, a digit and one of `#?!@$%^&*-`, at most 72 bytes, and
+                    lowercase letter, a digit and a symbol (not a letter A-Z, digit or space), at most 72 bytes, and
                     different from the current one. A value that breaks these rules is
                     refused by the handler with `400`.
                 cf-turnstile-response:
@@ -39685,7 +39837,7 @@ paths:
                   minLength: 1
                   description: |
                     The new password: at least 8 characters with an uppercase letter, a
-                    lowercase letter, a digit and one of `#?!@$%^&*-`, at most 72 bytes, and
+                    lowercase letter, a digit and a symbol (not a letter A-Z, digit or space), at most 72 bytes, and
                     different from the current one. A value that breaks these rules is
                     refused by the handler with `400`.
                 cf-turnstile-response:
@@ -39707,7 +39859,8 @@ paths:
             - New password does not meet strength requirements (min 8 chars, uppercase, lowercase, number, special character, at most 72 bytes)
             - Old and new password are the same (hash comparison against stored password)
             - Account is blocked due to too many incorrect login attempts
-            - Current password is incorrect ("Current password is incorrect.")
+            - Current password is incorrect ("Current password is incorrect."). It counts as a wrong sign-in attempt: the tenth
+              in a row blocks the account for 24 hours and ends its sessions
             - Invalid CAPTCHA verification, when Turnstile is configured ("Invalid CAPTCHA verification. Please try again.")
 
             Also returned, before authentication, when a query value, or any string in a JSON or form-encoded body, looks like markup to the app-wide XSS filter: an HTML tag, a script tag, `<iframe`, `<object`, `<embed` or `<svg` tag, a word starting with `on` followed by `=` (meant for inline event handlers such as `onerror=`, it also catches plain text such as `one=1`), a `javascript:` or `data:text/html` URL, an encoded script tag (`&lt;script`, `%3cscript`), or any string longer than 100,000 characters (`HTTP_BAD_REQUEST`, "HTML tags, scripts, and XSS content are not allowed in ...", naming the field or query parameter; a string over 100,000 characters is refused as too long instead). A JSON body that does not parse is refused the same way, also before authentication (`HTTP_BAD_REQUEST`, "The request body is not valid JSON.").
@@ -39744,8 +39897,8 @@ paths:
                 $ref: '#/components/schemas/ErrorResponse'
         '429':
           description: |
-            Rate limit exceeded — the global rate limiter (MAX_REQUESTS_PER_MINUTE, counted per IP
-            before authentication), or the auth limiter (MAX_AUTH_REQUESTS_PER_MINUTE per
+            Rate limit exceeded — the global rate limiter (MAX_REQUESTS_PER_MINUTE, counted for the
+            account a genuine access token names, else per IP), or the auth limiter (MAX_AUTH_REQUESTS_PER_MINUTE per
             signed-in user) after it.
           content:
             application/json:
@@ -40251,6 +40404,10 @@ paths:
         - No method can appear in multiple steps
         - Each step must have at least one allowed method
         - `oauth` was removed in 1.0 and is refused; use `microsoft` in place of `azureAd`
+        - `github` is refused: no sign-in flow implements it
+        - Each step must have at least one method that is ready to use, or nobody could sign in:
+          `password` always is; `otp` when email is set up and turned on; `google` and
+          `microsoft` when their client ID is saved; `samlSso` when its entry point is saved
         - `samlSso` is accepted only while the install's license key covers SSO (`403`
           otherwise), and only in a policy of one step
         - While the license does not cover SSO, a saved `samlSso` is kept where it was: a save
@@ -40336,6 +40493,9 @@ paths:
               (`VALIDATION_ERROR`): `"oauth" sign-in was removed in PipesHub 1.0. Use password,
               email OTP, Google or Microsoft sign-in instead.` or `"azureAd" sign-in is now
               "microsoft". Use "microsoft" instead.`
+            - `github`, which no sign-in flow implements (`VALIDATION_ERROR`)
+            - A step with no method that is ready to use (`HTTP_BAD_REQUEST`, `Nobody could sign in
+              with these settings: ...`)
             - `samlSso` in a policy of more than one step (`VALIDATION_ERROR`)
             - A save while a saved `samlSso` is held back, when the saved policy or the new one
               has more than one step, since `samlSso` could not be kept where it was
@@ -40570,7 +40730,17 @@ paths:
         - name: isBlocked
           in: query
           required: false
-          description: Filter by blocked status (`true` or `false`).
+          description: |
+            Filter by blocked status (`true` or `false`). With `true`, users who match
+            `hasLoggedIn` are returned as well.
+          schema:
+            type: boolean
+        - name: isDisabled
+          in: query
+          required: false
+          description: |
+            `false` leaves out deactivated users. `true` returns deactivated users and, when
+            `hasLoggedIn` or `isBlocked` is given, the users who match those as well.
           schema:
             type: boolean
         - name: groupIds
@@ -40600,14 +40770,14 @@ paths:
         - name: lastActiveFrom
           in: query
           required: false
-          description: Only users last active (last updated) at or after this time, in epoch milliseconds (inclusive).
+          description: Only users whose newest sign-in or session renewal is at or after this time, in epoch milliseconds (inclusive).
           schema:
             type: string
             pattern: '^-?\d{1,15}$'
         - name: lastActiveTo
           in: query
           required: false
-          description: Only users last active (last updated) before this time, in epoch milliseconds (exclusive).
+          description: Only users whose newest sign-in or session renewal is before this time, in epoch milliseconds (exclusive). Users who never signed in are not included.
           schema:
             type: string
             pattern: '^-?\d{1,15}$'
@@ -40699,6 +40869,9 @@ paths:
                         updatedAtTimestamp:
                           type: integer
                           description: "Epoch milliseconds of `updatedAt` (absent if field is null)"
+                        lastActiveTimestamp:
+                          type: integer
+                          description: "Epoch milliseconds of the newest sign-in or session renewal (absent for a user who never signed in)"
                         profilePicture:
                           type: string
                           description: "Base64 data URI (`data:image/jpeg;base64,...`). Absent when no picture uploaded."
@@ -40842,12 +41015,12 @@ paths:
                   type: string
                   minLength: 8
                   maxLength: 72
-                  pattern: '^(?=.*?[A-Z])(?=.*?[a-z])(?=.*?[0-9])(?=.*?[#?!@$%^&*-]).{8,}$'
+                  pattern: '^(?=.*?[A-Z])(?=.*?[a-z])(?=.*?[0-9])(?=.*?[^A-Za-z0-9\s]).{8,}$'
                   description: |
                     Starting password for a bundled demo persona. Only accepted when
                     `email` ends in `@acme-demo.example` (any letter case). At least 8
                     characters with an uppercase letter, a lowercase letter, a number and
-                    one of `#?!@$%^&*-`, and at most 72 bytes (`maxLength` here counts
+                    a symbol (not a letter A-Z, digit or space), and at most 72 bytes (`maxLength` here counts
                     characters; non-ASCII characters count more than one byte). Both rules
                     are checked by the handler, not the validator, and refused with `400`.
               anyOf:
@@ -40897,12 +41070,12 @@ paths:
                   type: string
                   minLength: 8
                   maxLength: 72
-                  pattern: '^(?=.*?[A-Z])(?=.*?[a-z])(?=.*?[0-9])(?=.*?[#?!@$%^&*-]).{8,}$'
+                  pattern: '^(?=.*?[A-Z])(?=.*?[a-z])(?=.*?[0-9])(?=.*?[^A-Za-z0-9\s]).{8,}$'
                   description: |
                     Starting password for a bundled demo persona. Only accepted when
                     `email` ends in `@acme-demo.example` (any letter case). At least 8
                     characters with an uppercase letter, a lowercase letter, a number and
-                    one of `#?!@$%^&*-`, and at most 72 bytes (`maxLength` here counts
+                    a symbol (not a letter A-Z, digit or space), and at most 72 bytes (`maxLength` here counts
                     characters; non-ASCII characters count more than one byte). Both rules
                     are checked by the handler, not the validator, and refused with `400`.
               anyOf:
@@ -41139,18 +41312,26 @@ paths:
               properties:
                 fullName:
                   type: string
-                  description: Full display name. May be empty; an empty or whitespace-only value is stored as `""`.
+                  minLength: 1
+                  maxLength: 100
+                  pattern: '\S'
+                  description: |
+                    Full display name. Surrounding whitespace is trimmed first; an empty or whitespace-only value, or
+                    more than 100 characters, is refused (`VALIDATION_ERROR`).
                   example: "John Smith"
                 firstName:
                   type: string
+                  maxLength: 100
                   description: First name only
                   example: "John"
                 lastName:
                   type: string
+                  maxLength: 100
                   description: Last name only
                   example: "Smith"
                 middleName:
                   type: string
+                  maxLength: 100
                   description: Middle name
                   example: "Alan"
                 email:
@@ -41352,6 +41533,20 @@ paths:
             application/json:
               schema:
                 $ref: '#/components/schemas/ErrorResponse'
+        '429':
+          description: |
+            Too many address changes to this new address were requested in the current minute
+            (`ADDRESS_RATE_LIMIT_PER_MINUTE`, default 60, across all clients). No mail was sent and nothing was
+            changed. Try again after `Retry-After` seconds.
+          headers:
+            Retry-After:
+              description: Seconds until the current minute ends.
+              schema:
+                type: integer
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/RateLimitErrorResponse'
         '500':
           description: |
             Internal server error (DB save or event publish failure, including an `address.country` outside the accepted list, which the database refuses).
@@ -41716,6 +41911,20 @@ paths:
             application/json:
               schema:
                 $ref: '#/components/schemas/ErrorResponse'
+        '429':
+          description: |
+            Too many address changes to this new address were requested in the current minute
+            (`ADDRESS_RATE_LIMIT_PER_MINUTE`, default 60, across all clients). No mail was sent and nothing was
+            changed. Try again after `Retry-After` seconds.
+          headers:
+            Retry-After:
+              description: Seconds until the current minute ends.
+              schema:
+                type: integer
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/RateLimitErrorResponse'
         '502':
           description: |
             The verification email was not sent because the mail (SMTP) server or the mail service
@@ -41812,6 +42021,7 @@ paths:
             - A multipart form with no file part (`File upload required but no files were received`)
             - Declared file type not allowed (`Invalid file type. Allowed types: ...`)
             - File bytes are not a PNG, JPEG, WebP or GIF image (`Profile photo must be a PNG, JPEG, WebP or GIF image`)
+            - The image is damaged or incomplete (`This image can't be read. ...`)
             - The file is sent under a field name other than `file`
               (`The files weren't sent the way this page expects...`)
 
@@ -42097,6 +42307,7 @@ paths:
                   items:
                     type: string
                   minItems: 1
+                  maxItems: 1000
                   description: |
                     Array of email addresses to invite. The validator only checks for strings, so
                     the schema sets no `format` or length on the raw value. Surrounding whitespace
@@ -42113,8 +42324,7 @@ paths:
                     type: string
                     pattern: '^[a-fA-F0-9]{24}$'
                   description: |
-                    Optional group IDs to add invited users to. Not checked as ObjectIds: a value that is not
-                    one fails inside the handler with `500`.
+                    Optional group IDs to add invited users to. IDs of groups that do not exist are ignored.
                   example: ["507f1f77bcf86cd799439011"]
                 role:
                   type: string
@@ -42173,8 +42383,8 @@ paths:
           description: |
             Invalid request. Possible reasons:
 
-            - Missing or empty `emails`, a non-string item, a `role` other than `admin`/`member`, or a
-              `groupIds` that is not an array of strings (`VALIDATION_ERROR`)
+            - Missing or empty `emails`, more than 1000 of them, a non-string item, a `role` other than
+              `admin`/`member`, or a `groupIds` that is not an array of group IDs (`VALIDATION_ERROR`)
             - An address that fails the handler's check (`Invalid emails are found`)
             - An address reserved for service accounts (`Addresses reserved for service accounts cannot be invited.`)
             - Organization is an individual account (`accountTypeCheck`)
@@ -42226,7 +42436,6 @@ paths:
             - Queueing an invitation failed; the accounts were created
             - Auth methods fetch failed
             - User ID missing during invite processing
-            - A `groupIds` entry that is not an ObjectId (the group update fails)
 
             A JSON body larger than 10 MB, or a form-encoded body larger than 100 KB or with more than 1000 fields, is answered `413` by the app-wide body parsers instead, also before authentication.
           content:
@@ -42499,7 +42708,9 @@ paths:
         - Throws `400` if `id` param is missing.
         - Throws `404` if `req.user` is missing.
         - Throws `404` ("User not found") if the target user is not in the caller's organization.
-        - Throws `400` if the user has already logged in (`hasLoggedIn: true`).
+        - Throws `400` if the user has already logged in (`hasLoggedIn: true`), is deactivated, or is a
+          service account.
+        - The email names the caller as the person who sent the invitation.
         - Throws `500` if auth methods fetch fails; a failed send answers `500`, or the mail
           service's `502`, `503` or `504`.
 
@@ -42536,7 +42747,7 @@ paths:
             Invalid request. Possible reasons:
 
             - Invalid user ID format (Zod)
-            - User has already logged in (`hasLoggedIn: true`)
+            - User has already logged in (`hasLoggedIn: true`), is deactivated, or is a service account
             - Organization is an individual account (`accountTypeCheck`)
             - Email is not set up (`reasonCode: smtp_not_configured`, "Email is not set up for this organization. An admin can set it up in Mail settings.") or an admin turned it off (`reasonCode: email_turned_off`) (`smtpConfigCheck`)
 
@@ -43306,6 +43517,7 @@ paths:
                 fullName:
                   type: string
                   minLength: 1
+                  maxLength: 100
                   pattern: '\S'
                   description: |
                     The new full name. Leading and trailing whitespace is trimmed before validation, so a
@@ -43322,6 +43534,7 @@ paths:
                 fullName:
                   type: string
                   minLength: 1
+                  maxLength: 100
                   pattern: '\S'
                   description: |
                     The new full name. Leading and trailing whitespace is trimmed before validation, so a
@@ -43428,6 +43641,7 @@ paths:
                 firstName:
                   type: string
                   minLength: 1
+                  maxLength: 100
                   pattern: '\S'
                   description: |
                     The new first name. Leading and trailing whitespace is trimmed before validation, so a
@@ -43444,6 +43658,7 @@ paths:
                 firstName:
                   type: string
                   minLength: 1
+                  maxLength: 100
                   pattern: '\S'
                   description: |
                     The new first name. Leading and trailing whitespace is trimmed before validation, so a
@@ -43548,6 +43763,7 @@ paths:
                 lastName:
                   type: string
                   minLength: 1
+                  maxLength: 100
                   pattern: '\S'
                   description: |
                     The new last name. Leading and trailing whitespace is trimmed before validation, so a
@@ -43564,6 +43780,7 @@ paths:
                 lastName:
                   type: string
                   minLength: 1
+                  maxLength: 100
                   pattern: '\S'
                   description: |
                     The new last name. Leading and trailing whitespace is trimmed before validation, so a
@@ -44276,7 +44493,8 @@ paths:
 
         Its conversations shared with nobody are erased; the ones shared with
         others move to the organization's earliest active admin, recorded in the
-        audit chain. Its model accounts, memories and control-plane installations,
+        audit chain. Its knowledge bases, agents, skills and projects go to the
+        admin who deletes it. Its model accounts, memories and control-plane installations,
         connections and grant are deleted, so a restored record starts empty.
       operationId: deleteServiceAccount
       security:
@@ -44436,8 +44654,8 @@ paths:
             `serviceAccountId` not a 24-character hex id, `name` blank or over
             100 characters after trimming, `scopes` not a non-empty list,
             `expiryDays` not a whole number from 1 to 365), or refused by the
-            service with `HTTP_BAD_REQUEST`: `agent:execute` (service tokens are
-            read-only), a scope this instance does not allow ("Not available on
+            service with `HTTP_BAD_REQUEST`: a scope that changes something
+            ("Service tokens are read-only and cannot hold: <scopes>"), a scope this instance does not allow ("Not available on
             this instance"), a disabled service account, or an account that
             already holds 50 active tokens (the new token is revoked again).
 
@@ -44483,13 +44701,12 @@ paths:
       summary: Scopes a service token may be given
       description: |
         The scopes this instance allows for MCP, less the ones version one
-        refuses. Only `agent:execute` is removed: it is the write surface, in
-        that an agent run can reach connector tools that create Jira issues and
-        send Slack messages.
+        refuses: service tokens are read-only, so every scope that changes
+        something is left out.
 
-        `semantic:write` remains, despite its name. It is what running a search
-        requires, so removing scopes by the word in their name would take
-        reading away and leave writing alone.
+        `semantic:write` remains, despite its name: it is what running a search
+        requires. `conversation:chat` remains too: it is what asking a question
+        requires.
 
         Each scope is returned with the description and category held in the
         shared scope catalogue, the same shape
@@ -46530,10 +46747,10 @@ paths:
                   format: password
                   minLength: 8
                   maxLength: 72
-                  pattern: '^(?=.*[a-z])(?=.*[A-Z])(?=.*\d)(?=.*[#?!@$%^&*-]).{8,}$'
+                  pattern: '^(?=.*[a-z])(?=.*[A-Z])(?=.*\d)(?=.*[^A-Za-z0-9\s]).{8,}$'
                   description: |
                     Password for the admin account: at least 8 characters with an uppercase letter, a
-                    lowercase letter, a digit and one of `#?!@$%^&*-`, and at most 72 bytes in UTF-8
+                    lowercase letter, a digit and a symbol (not a letter A-Z, digit or space), and at most 72 bytes in UTF-8
                     (bcrypt ignores anything past that).
                   example: "SecurePassword123!"
                 ref:
@@ -46832,6 +47049,12 @@ paths:
         leaves it undeleted, so the delete can be asked again. The rest of the
         platform is then told it is gone. This cannot be undone.
 
+        The rest of its data (documents, search index, chats, files, accounts)
+        stays until the `orgPurge` background task erases it, once
+        `softDeleteGraceDays` (30 by default) have passed. That task only logs
+        what it would delete unless its dry run is turned off
+        (`JANITOR_ORG_PURGE_DRY_RUN=false`).
+
         **Requirements:**
 
         - Must be authenticated
@@ -46986,8 +47209,12 @@ paths:
                     example: "Logo updated successfully"
                   mimeType:
                     type: string
+                    description: |
+                      `image/webp` for a PNG, WebP or GIF that can be see-through, which it stays; `image/jpeg` for any other
+                      raster image.
                     enum:
                       - image/jpeg
+                      - image/webp
                       - image/svg+xml
         '400':
           description: |
@@ -46997,6 +47224,7 @@ paths:
             - The file is sent under a field other than `file`
             - File type not allowed (must be PNG, JPEG, WebP, GIF, or SVG)
             - File bytes are not a PNG, JPEG, WebP, GIF, or SVG image (`Organisation logo must be a PNG, JPEG, WebP, GIF or SVG image`)
+            - A PNG, JPEG, WebP or GIF that is damaged or incomplete (`This image can't be read. ...`)
             - SVG contains dangerous content. The file is read as XML: comments and CDATA as a browser reads them, and
               only real tags. It is refused for a script element in any namespace (svg:script, xhtml:script), an event
               handler attribute, an iframe, object, embed or foreignObject element, or a processing instruction other
@@ -47058,7 +47286,7 @@ paths:
         Retrieve the organization's logo as a raw binary image.
 
         Returns the image buffer directly with the appropriate `Content-Type` header
-        (`image/jpeg` or `image/svg+xml`). If no logo has been uploaded, responds with
+        (`image/jpeg`, `image/webp` or `image/svg+xml`). If no logo has been uploaded, responds with
         `204 No Content`.
       operationId: getOrganizationLogo
       security:
@@ -47069,6 +47297,10 @@ paths:
           description: Logo image returned as binary data
           content:
             image/jpeg:
+              schema:
+                type: string
+                format: binary
+            image/webp:
               schema:
                 type: string
                 format: binary
@@ -48464,6 +48696,17 @@ paths:
       operationId: internalUploadDocument
       security:
         - scopedToken: []
+      parameters:
+        - name: content
+          in: query
+          required: false
+          description: |
+            `own` for content PipesHub makes itself, such as a record's indexed content. It is taken up to
+            100 MiB, or up to the platform's upload limit where that is larger. Without it the file is a
+            person's upload and the platform's upload limit applies.
+          schema:
+            type: string
+            enum: [own]
       requestBody:
         description: The file to store.
         required: true
@@ -50909,7 +51152,7 @@ paths:
         - Internal Storage
       summary: Add a new version of a document (service-to-service)
       description: |
-        Uploads the next version.
+        Uploads the next version, up to 100 MiB or the platform's upload limit, whichever is larger.
         Moves the document's `storageFingerprint`: the write runs inside a writer window, so a verified read is not trusted until it ends.
       operationId: internalUploadNextVersion
       security:
@@ -52593,7 +52836,9 @@ paths:
 
         **Renaming:**
 
-        Send `recordName` as a multipart field or in a JSON body. There is no length limit.
+        Send `recordName` as a multipart field or in a JSON body, at most 255 characters. When the
+        record is a folder, the name follows the rules of the folder routes: no `/` or `\`, not
+        `.` or `..`, and not the name of another folder in the same place (`409`).
         A request with no body, an empty JSON object or an empty `recordName` changes nothing
         and still answers `200`. In a JSON body the name is trimmed first (so a blank name is
         read as empty and changes nothing); in a multipart form it is not, and a blank name
@@ -52603,9 +52848,9 @@ paths:
 
         Include a new file in a multipart request to replace the existing content. The file
         extension must match the original: a file with another extension is answered `400`
-        with storage's sentence. When a file is sent, `recordName` is ignored and the record
-        is named after the file (without its extension). When storage refuses the new file,
-        the record is left as it was. A file within this route's limit but over storage's own is
+        with storage's sentence. The record keeps the `recordName` sent with the file; without
+        one it is named after the file (without its extension). When the name is taken or
+        storage refuses the new file, the record and its file are left as they were. A file within this route's limit but over storage's own is
         answered `413` by storage after the handler runs, with storage's sentence.
 
         A file whose leading bytes do not match its own type, or the type the record is
@@ -52654,8 +52899,9 @@ paths:
               properties:
                 recordName:
                   type: string
+                  maxLength: 255
                   description: |
-                    New name for the record. Ignored when `file` is sent. Must not contain
+                    New name for the record. Without it, a new `file` names the record. Must not contain
                     HTML, an inline event handler or a printf-style format specifier.
                 file:
                   type: string
@@ -52667,6 +52913,7 @@ paths:
               properties:
                 recordName:
                   type: string
+                  maxLength: 255
                   description: New name for the record (rename only; a file needs the multipart form).
           application/x-www-form-urlencoded:
             schema:
@@ -52674,6 +52921,7 @@ paths:
               properties:
                 recordName:
                   type: string
+                  maxLength: 255
                   description: New name for the record (rename only; a file needs the multipart form).
       responses:
         '200':
@@ -52685,6 +52933,7 @@ paths:
         '400':
           description: |
             - JSON body: `recordName` is not a string, or the body is not an object (`VALIDATION_ERROR`)
+            - `recordName` is longer than 255 characters, or is not allowed as a folder name when the record is a folder
             - `recordName` contains HTML, an inline event handler or a format specifier such as `%s`
             - Multipart `recordName` is only whitespace (`Record name cannot be empty`)
             - A file sent under a field name other than `file`
@@ -54743,10 +54992,7 @@ paths:
                 $ref: '#/components/schemas/ErrorResponse'
         '403':
           description: |
-            - OAuth token is missing the required kb:write scope
-            - The caller holds no role on the record's knowledge base:
-              `Insufficient KB permissions. Required: OWNER, WRITER, READER` (for a connector
-              record: `Insufficient permissions. Required: OWNER, WRITER, READER`)
+            OAuth token is missing the required kb:write scope
           content:
             application/json:
               schema:
@@ -54754,7 +55000,7 @@ paths:
         '404':
           description: |
             `Record not found: <recordId>`: no record has this id (a knowledge base id is not a
-            record id). Also `Knowledge base context not found for record <recordId>`.
+            record id), or the caller cannot see the record. Both give the same answer.
           content:
             application/json:
               schema:
@@ -54782,7 +55028,9 @@ paths:
               schema:
                 $ref: '#/components/schemas/ErrorResponse'
         '503':
-          description: Connector service unavailable or connection refused
+          description: |
+            Connector service unavailable or connection refused, or the indexing queue refused the request. Nothing
+            was started; try again.
           content:
             application/json:
               schema:
@@ -55694,9 +55942,9 @@ paths:
 
         **Request checking**
 
-        This route has no request validator of its own; the query is passed on and
-        checked by the connector service. Query parameters not listed here are
-        ignored. A wrong type for `page`, `limit`, `onlyContainers` or `flattened`
+        The query is passed on and checked by the connector service. `kbIds` is
+        refused with `400`: send collection ids in `connectorIds`. Other query
+        parameters not listed here are ignored. A wrong type for `page`, `limit`, `onlyContainers` or `flattened`
         (or `page` below 1 or `limit` outside 1-200, or either sent more than once) is answered
         `422`; a refused filter value is answered `400`.
       operationId: getKnowledgeHubRootNodes
@@ -55754,6 +56002,7 @@ paths:
           required: false
           description: |
             Field to sort results by. Omitted → default `updatedAt`.
+            `type` and `origin` list by name where the graph store keeps no such order.
             Any other value is answered `400` ("Invalid sort_by: ...").
           schema:
             type: string
@@ -55785,6 +56034,8 @@ paths:
             (inclusive) after surrounding whitespace is removed, otherwise `400`.
             When provided, the endpoint searches across the entire
             node tree regardless of the current browse level.
+            A query that ends in a file ending also finds the file of that whole name (`report.pdf`).
+            Length counts UTF-16 units, so one emoji is two characters.
             A repeated `q` is joined with commas into one query, and a `q` sent as an object
             (`q[a]=b`) is refused with `400` ("Search query must be text").
           schema:
@@ -55889,8 +56140,8 @@ paths:
             Both bounds are optional (you may send just `gte:...` or just
             `lte:...`). Timestamps must be in the range 0 to 9999999999999 and
             `gte` must be less than or equal to `lte` when both are present;
-            a bound that is not a whole number, is out of range, or an inverted
-            range is answered `400`. A value with no `gte:`/`lte:` part is ignored.
+            a bound that is not a whole number, is out of range, an inverted
+            range, or a part without `gte:` or `lte:` is answered `400`.
           schema:
             type: string
           example: gte:1700000000000,lte:1710000000000
@@ -55909,7 +56160,8 @@ paths:
             File-size range filter in bytes. Format: `gte:<bytes>,lte:<bytes>`.
             Both bounds are optional. Values must be non-negative and at most
             1099511627776 (1 TB). `gte` must be less than or equal to `lte`
-            when both are present.
+            when both are present. Anything else, also a part without `gte:`
+            or `lte:`, is answered `400`.
           schema:
             type: string
           example: gte:0,lte:10485760
@@ -56260,9 +56512,9 @@ paths:
 
         **Request checking**
 
-        This route has no request validator of its own; the path values and the query
-        are checked by the connector service. Query parameters not listed here are
-        ignored. A wrong type for `page`, `limit`, `onlyContainers` or `flattened`
+        The path values and the query are checked by the connector service. `kbIds`
+        is refused with `400`: send collection ids in `connectorIds`. Other query
+        parameters not listed here are ignored. A wrong type for `page`, `limit`, `onlyContainers` or `flattened`
         (or `page` below 1 or `limit` outside 1-200) is answered `422`; other refusals,
         `page` above 50 and an unusable `cursor` included, are `400`.
       operationId: getKnowledgeHubChildNodes
@@ -56341,6 +56593,7 @@ paths:
           required: false
           description: |
             Field to sort results by. Omitted → default `updatedAt`.
+            `type` and `origin` list by name where the graph store keeps no such order.
             Any other value is answered `400` ("Invalid sort_by: ...").
           schema:
             type: string
@@ -56364,6 +56617,8 @@ paths:
             (inclusive) after surrounding whitespace is removed, otherwise `400`.
             When provided, the endpoint searches across all
             descendants of the parent node.
+            A query that ends in a file ending also finds the file of that whole name (`report.pdf`).
+            Length counts UTF-16 units, so one emoji is two characters.
             A repeated `q` is joined with commas into one query, and a `q` sent as an object
             (`q[a]=b`) is refused with `400` ("Search query must be text").
           schema:
@@ -56468,6 +56723,7 @@ paths:
             Both bounds are optional (you may send just `gte:...` or just
             `lte:...`). Timestamps must be in the range 0 to 9999999999999 and
             `gte` must be less than or equal to `lte` when both are present.
+            Anything else, also a part without `gte:` or `lte:`, is answered `400`.
           schema:
             type: string
           example: "gte:1700000000000,lte:1710000000000"
@@ -56486,7 +56742,8 @@ paths:
             File-size range filter in bytes. Format: `gte:<bytes>,lte:<bytes>`.
             Both bounds are optional. Values must be non-negative and at most
             1099511627776 (1 TB). `gte` must be less than or equal to `lte`
-            when both are present.
+            when both are present. Anything else, also a part without `gte:`
+            or `lte:`, is answered `400`.
           schema:
             type: string
           example: "gte:0,lte:10485760"
@@ -56918,6 +57175,7 @@ paths:
             Also a run that ended on the error answer `needs_reconciliation` (a tool action
             must be reconciled by an admin before the run can go on); that answer is saved
             with status `Failed` and the response carries `X-Conversation-Id`.
+            Also when this `runId` was already sent (`HTTP_CONFLICT`); send a new one.
           content:
             application/json:
               schema:
@@ -57186,7 +57444,9 @@ paths:
               schema:
                 $ref: '#/components/schemas/ErrorResponse'
         '409':
-          description: The `projectId` names an archived project (`HTTP_CONFLICT`); unarchive it to start chats in it. Returned before the SSE stream opens.
+          description: |
+            The `projectId` names an archived project (`HTTP_CONFLICT`); unarchive it to start chats in it. Returned before the SSE stream opens.
+            Also when this `runId` was already sent (`HTTP_CONFLICT`); send a new one.
           content:
             application/json:
               schema:
@@ -57600,11 +57860,11 @@ paths:
         (`isShared` and your user appears in `sharedWith`), without the owner-only branch.
         Defaults to `owned` when omitted. Each call returns one list; call twice if you need both.
 
-        With `source=shared` and neither `search` nor `projectId`, no chat that is in a project is
-        returned, including one shared with you by name (`conversationId` alone does not bring it back).
-        Those are listed by `GET /projects/{projectId}/conversations`, which needs access to the
-        project; without that access, find such a chat with `search` or `projectId`, or open it by id.
-        With `search` or `projectId`, the list also includes chats shared to a project you can open.
+        With `source=shared` and neither `search` nor `projectId`, chats in a project you can open are
+        left out, including one shared with you by name (`conversationId` alone does not bring it back):
+        `GET /projects/{projectId}/conversations` lists those. A chat shared with you by name in a
+        project you cannot open is listed here. With `search` or `projectId`, or while Projects is
+        turned off, nothing is left out and the list also includes chats shared to a project you can open.
 
         **Filtering:**
 
@@ -59098,9 +59358,11 @@ paths:
                             runId:
                               type: string
                               description: |
-                                The durable run that wrote this answer (UX5), so the activity panel
-                                finds the run after a reload. Always a run of this conversation;
-                                absent on messages of other paths and on copied messages.
+                                The run that wrote this answer (UX5), so the activity panel finds
+                                the run after a reload; on a question, the run that answers it, so
+                                its asker can still stop it after a reload. Always a run of this
+                                conversation; absent on copied messages and, in a shared chat, on
+                                another person's messages.
                             errorCode:
                               type: string
                               description: |
@@ -59804,6 +60066,7 @@ paths:
             A tool action must be reconciled by an admin before the run can
             go on: the run ended on that error answer (`needs_reconciliation`),
             which is saved as the conversation's last message with status `Failed`.
+            Also when this `runId` was already sent (`HTTP_CONFLICT`); send a new one.
           headers:
             X-Conversation-Id:
               $ref: '#/components/headers/X-Conversation-Id'
@@ -60065,6 +60328,12 @@ paths:
             Answered before the stream opens when the conversation does not
             exist, is deleted, belongs to another user or is an agent
             conversation (`HTTP_NOT_FOUND`, "Conversation not found").
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorResponse'
+        '409':
+          description: Returned before the SSE stream opens when this `runId` was already sent (`HTTP_CONFLICT`); send a new one.
           content:
             application/json:
               schema:
@@ -61359,6 +61628,7 @@ paths:
             byte (`error.code`): `HTTP_AGENT_HARNESS_REGENERATE_NOT_LAST`
             (not the conversation's last answer) or
             `HTTP_AGENT_HARNESS_RUN_ACTIVE` (a turn is still running).
+            Also when this `runId` was already sent (`HTTP_CONFLICT`); send a new one.
           content:
             application/json:
               schema:
@@ -64293,6 +64563,10 @@ paths:
         `pagination.totalCount` (and with it `totalPages` and `hasNextPage`)
         counts the searches the listing itself holds: the caller's own and those
         shared with them in their organization.
+
+        For a token limited to some knowledge, `query` is a short notice in
+        place of the search text, unless the search found something and the
+        token can reach all of it. `GET /search/{searchId}` does the same.
       operationId: searchHistory
       x-pipeshub-sdk: true
       security:
@@ -64570,12 +64844,10 @@ paths:
         The action cannot be undone. Searches other users shared with the
         caller are left alone.
 
-        Scoped to the caller's org and limited to rows where
-        `isArchived: false`. The optional `shared`, `startDate` and
-        `endDate` query filters narrow what is deleted; `search` is
-        validated but has no effect. If nothing matches (including the case
-        where every row is already archived), the endpoint returns `404`
-        rather than a successful no-op.
+        Scoped to the caller's org; archived searches are deleted too. The
+        optional `shared`, `startDate` and `endDate` query filters narrow
+        what is deleted; `search` is validated but has no effect. If nothing
+        matches, the endpoint returns `404` rather than a successful no-op.
       operationId: deleteSearchHistory
       x-pipeshub-sdk: true
       security:
@@ -64655,7 +64927,7 @@ paths:
         '404':
           description: |
             No matching rows (`HTTP_NOT_FOUND`, "Search history not found"). Returned when the
-            caller has no owned, unarchived searches that satisfy the filters.
+            caller has no owned searches that satisfy the filters.
           content:
             application/json:
               schema:
@@ -64784,8 +65056,8 @@ paths:
         citation row referenced by its `citationIds`. Only the owner can
         delete it; a user the search was shared with gets `404`.
 
-        Scoped to the caller's org and limited to rows where
-        `isArchived: false`; an archived or already-deleted row is `404`.
+        Scoped to the caller's org. An archived search is deleted too; an
+        already-deleted one is `404`.
         The optional `shared`, `startDate` and `endDate` query filters must
         also match, otherwise `404`; `search` is validated but has no effect.
 
@@ -64882,8 +65154,8 @@ paths:
         '404':
           description: |
             No search matched (`HTTP_NOT_FOUND`, "Search Id not found"). Returned when the id
-            does not exist for this caller, the caller does not own it, the row is archived or
-            already deleted, or a query filter does not match it.
+            does not exist for this caller, the caller does not own it, the row is already
+            deleted, or a query filter does not match it.
           content:
             application/json:
               schema:
@@ -64905,7 +65177,8 @@ paths:
       description: |
         Archive a specific search result. Archived searches are hidden
         from the search history and from `GET /search/{searchId}`, and
-        cannot be shared, unshared or deleted until they are unarchived.
+        cannot be shared or unshared until they are unarchived. They can
+        still be deleted.
 
         Only the owner can archive it; a user the search was shared with
         gets `404`.
@@ -65283,13 +65556,12 @@ paths:
             type: string
             minLength: 1
             maxLength: 1000
-            pattern: '^(?![\s\S]*?(?:(?<!\w)%(?:\d{1,10}\$)?[#0\-+ ]{0,10}(?:\d{1,10})?(?:\.\d{1,10})?(?:h{1,2}|l{1,2}|L|z|j|t)?[nsxXp]|<[^>]{0,10000}>))[\s\S]*?\S'
+            pattern: '\S'
           description: |
             Case-insensitive search across agent name, description, and tags.
             Leading/trailing whitespace is trimmed; a blank value is refused with
-            `VALIDATION_ERROR`, and so is a printf-style format specifier (`%s`,
-            `%x`, ...). Markup (HTML tags, `javascript:`, event handlers) is
-            refused with `HTTP_BAD_REQUEST` by the sanitizer every route runs.
+            `VALIDATION_ERROR`. Any other text is taken as it is, `<b>` or `50 %x`
+            included.
         - in: query
           name: sort_by
           required: false
@@ -65358,11 +65630,11 @@ paths:
                       hasPrev: false
         '400':
           description: |
-            Validation failed for one or more query params (`VALIDATION_ERROR`), or
-            `search` carries markup (`HTTP_BAD_REQUEST`). A `400` from the query service
+            Validation failed for one or more query params (`VALIDATION_ERROR`).
+            A `400` from the query service
             (for example "User email is missing") keeps its status and its words.
 
-            Also returned, before authentication, when a query value, or any string in a JSON or form-encoded body, looks like markup to the app-wide XSS filter: an HTML tag, a script tag, `<iframe`, `<object`, `<embed` or `<svg` tag, a word starting with `on` followed by `=` (meant for inline event handlers such as `onerror=`, it also catches plain text such as `one=1`), a `javascript:` or `data:text/html` URL, an encoded script tag (`&lt;script`, `%3cscript`), or any string longer than 100,000 characters (`HTTP_BAD_REQUEST`, "HTML tags, scripts, and XSS content are not allowed in ...", naming the field or query parameter; a string over 100,000 characters is refused as too long instead). A JSON body that does not parse is refused the same way, also before authentication (`HTTP_BAD_REQUEST`, "The request body is not valid JSON.").
+            Also returned, before authentication, when a query value other than `search`, or any string in a JSON or form-encoded body, looks like markup to the app-wide XSS filter: an HTML tag, a script tag, `<iframe`, `<object`, `<embed` or `<svg` tag, a word starting with `on` followed by `=` (meant for inline event handlers such as `onerror=`, it also catches plain text such as `one=1`), a `javascript:` or `data:text/html` URL, an encoded script tag (`&lt;script`, `%3cscript`), or any string longer than 100,000 characters (`HTTP_BAD_REQUEST`, "HTML tags, scripts, and XSS content are not allowed in ...", naming the field or query parameter; a string over 100,000 characters is refused as too long instead). A JSON body that does not parse is refused the same way, also before authentication (`HTTP_BAD_REQUEST`, "The request body is not valid JSON.").
           content:
             application/json:
               schema:
@@ -67209,6 +67481,12 @@ paths:
             application/json:
               schema:
                 $ref: '#/components/schemas/ErrorResponse'
+        '409':
+          description: This `runId` was already sent (`HTTP_CONFLICT`); send a new one. Returned before the SSE stream opens.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorResponse'
         '424':
           $ref: '#/components/responses/SetupRequired'
         '503':
@@ -67362,6 +67640,12 @@ paths:
             (`HTTP_NOT_FOUND`, "Conversation not found"); where the agent harness
             serves the chat, also when no agent with this key is one the caller
             may use (`HTTP_NOT_FOUND`, "Agent not found").
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorResponse'
+        '409':
+          description: Returned before the SSE stream opens when this `runId` was already sent (`HTTP_CONFLICT`); send a new one.
           content:
             application/json:
               schema:
@@ -67597,6 +67881,7 @@ paths:
             byte (`error.code`): `HTTP_AGENT_HARNESS_REGENERATE_NOT_LAST`
             (not the conversation's last answer) or
             `HTTP_AGENT_HARNESS_RUN_ACTIVE` (a turn is still running).
+            Also when this `runId` was already sent (`HTTP_CONFLICT`); send a new one.
           content:
             application/json:
               schema:
@@ -68083,6 +68368,7 @@ paths:
             A tool action must be reconciled by an admin before the run can
             go on: the run ended on that error answer (`needs_reconciliation`),
             which is saved as the conversation's last message with status `Failed`.
+            Also when this `runId` was already sent (`HTTP_CONFLICT`); send a new one.
           headers:
             X-Conversation-Id:
               $ref: '#/components/headers/X-Conversation-Id'
@@ -69087,6 +69373,9 @@ paths:
 
         - `page`: Page number (default: 1)
         - `limit`: Messages per page (default: 20, max: 100)
+
+        The messages are not filtered: `startDate`, `endDate` and
+        `messageType` are accepted and have no effect.
       operationId: getAgentConversationById
       x-pipeshub-sdk: true
       security:
@@ -69136,8 +69425,9 @@ paths:
             default: desc
         - name: startDate
           in: query
+          deprecated: true
           description: |
-            Filter messages created on or after this date, as an ISO 8601 date
+            Has no effect: every message of the page is returned. An ISO 8601 date
             or date-time. The validator accepts any string JavaScript `Date` can
             parse (so also forms like `May 1 2020` or `2999/01/01`); one it
             cannot parse returns HTTP 400. An empty value is read as not sent.
@@ -69146,8 +69436,9 @@ paths:
             pattern: '^$|^\d{4}-\d{2}-\d{2}([T ]\d{2}:\d{2}(:\d{2}(\.\d+)?)?(Z|[+-]\d{2}:?\d{2})?)?$'
         - name: endDate
           in: query
+          deprecated: true
           description: |
-            Filter messages created on or before this date, as an ISO 8601 date
+            Has no effect: every message of the page is returned. An ISO 8601 date
             or date-time. The validator accepts any string JavaScript `Date` can
             parse (so also forms like `May 1 2020` or `2999/01/01`); one it
             cannot parse returns HTTP 400. An empty value is read as not sent.
@@ -69156,7 +69447,8 @@ paths:
             pattern: '^$|^\d{4}-\d{2}-\d{2}([T ]\d{2}:\d{2}(:\d{2}(\.\d+)?)?(Z|[+-]\d{2}:?\d{2})?)?$'
         - name: messageType
           in: query
-          description: Filter messages by type. An empty value is read as not sent.
+          deprecated: true
+          description: "Has no effect: every message of the page is returned. An empty value is read as not sent."
           schema:
             type: string
             enum: ['', user_query, bot_response, error, feedback, system]
@@ -69487,6 +69779,7 @@ paths:
             A run that ended on the error answer `needs_reconciliation` (a tool action
             must be reconciled by an admin before the run can go on); that answer is saved
             with status `Failed` and the response carries `X-Conversation-Id`.
+            Also when this `runId` was already sent (`HTTP_CONFLICT`); send a new one.
           content:
             application/json:
               schema:
@@ -71303,7 +71596,7 @@ paths:
                         nullable: true
                       outcome:
                         type: string
-                        description: '`running`, `never`, or how the last run ended (`succeeded`, `failed`, `stopped`, `skipped`).'
+                        description: '`running`, `never`, or how the last run ended (`succeeded`, `partial`, `failed`, `stopped`, `skipped`).'
                   pending:
                     type: object
                     required: [roots, unreadable, oldestChangesAgo]
@@ -73982,7 +74275,7 @@ paths:
                   - success
         '400':
           description: 'Invalid body, or the connector cannot be turned on yet: OAuth sign-in is not complete,
-            it is not configured, or its connection test failed'
+            it is not configured, its connection test failed, or its source could not be reached'
           content:
             application/json:
               schema:
@@ -77182,7 +77475,8 @@ paths:
                     or create one when none is linked, and sign every user who stored a record for the
                     instance (a started OAuth flow counts) out of it. On other auth types (except `NONE`)
                     they replace, not merge, the credentials stored on the instance; a value echoed back
-                    masked keeps the stored one, and `null` is read as `{}` and clears them. On a personal
+                    masked keeps the stored one, and `null` is read as `{}` and clears them. A changed server
+                    address also signs every user of the instance out. On a personal
                     instance they replace its stored settings the same way, limited to the setup fields its
                     toolset declares; an OAuth one must keep a client ID and secret.
                   additionalProperties: true
@@ -77218,7 +77512,7 @@ paths:
                       a personal instance was.
                   deauthenticatedUserCount:
                     type: integer
-                    description: Users whose saved authentication was cleared because the OAuth configuration changed.
+                    description: Users whose saved authentication was cleared because the OAuth configuration or the server address changed.
         '400':
           description: |
             The body is not a JSON object (`The request body must be a JSON object.`), or `authConfig` is
@@ -88858,6 +89152,7 @@ paths:
                         minLength: 1
                       modelFriendlyName:
                         type: string
+                        maxLength: 100
                       isMultimodal:
                         type: boolean
                       isReasoning:
@@ -89043,7 +89338,7 @@ paths:
       summary: Set identity forwarding for every model in a connection
       description: |
         Writes the same forwarding settings to every entry of the connection in one compare-and-set, so its models never disagree. Credentials, endpoint and model id are left as stored. serviceApiKey is never returned; a read lists it under configuredFields.
-        A save carrying a new secret (a non-empty `serviceApiKey`, or a typed value for a credential header such as `Authorization`) is refused with 400 `credential_reentry_required` when the connection's models do not all share one endpoint and baseUrl; nothing is stored. A save without a new secret applies to every entry whatever its endpoint.
+        A save carrying a new secret (a non-empty `serviceApiKey`, or a typed value for a credential header such as `Ocp-Apim-Subscription-Key`) is refused with 400 `credential_reentry_required` when the connection's models do not all share one endpoint and baseUrl; nothing is stored. A save without a new secret applies to every entry whatever its endpoint.
       operationId: setConnectionIdentityForwarding
       security:
         - bearerAuth: []
@@ -89079,7 +89374,10 @@ paths:
                   additionalProperties:
                     type: string
                     maxLength: 512
-                  description: 'Header name to template, for example the value {{subject}}. Used with mode template. A value of `****************` keeps the stored template for that header.'
+                  description: |
+                    Header name to template, for example the value `{{SUBJECT}}`. Used with mode template. The placeholders are `{{SUBJECT}}`, `{{EMAIL}}`, `{{GROUP_IDS}}`, `{{ORG_ID}}`, `{{WORKLOAD}}`, `{{REQUEST_ID}}`, `{{CONVERSATION_ID}}` and `{{AGENT_ID}}`.
+                    With that mode, refused with 400, naming the header: any other placeholder, a line break or control character, and a reserved header (such as `Authorization`, `Host`, `Content-Type`, `Cookie` or `X-Api-Key`).
+                    A value of `****************` keeps the stored template for that header.
                 jwtAudience:
                   type: string
                   maxLength: 256
@@ -89367,8 +89665,8 @@ paths:
         Credential keys omitted from `configuration` retain their stored value,
         which is how a client that never received them can save other edits. The
         health check runs against the merged configuration. Send an empty string
-        to clear a credential. `isMultimodal`, `isReasoning` and `isDefault` are replaced
-        (left out: `false`), and `contextLength` left out or `null` is saved as `null`.
+        to clear a credential. `isMultimodal`, `isReasoning`, `isDefault` and
+        `contextLength` left out keep their stored value; `contextLength` `null` clears it.
       operationId: updateAIModelProvider
       security:
         - bearerAuth: []
@@ -89870,9 +90168,8 @@ paths:
         Server-Sent Events stream that polls the embedding server's download
         status internally (every ~3s) and forwards each snapshot to the
         client as a `progress` event, until `status` reaches `ready` or
-        `failed`, at which point the stream closes. For a model the embedding
-        server does not track, `status` stays `not_found` and the stream stays
-        open until the client disconnects.
+        `failed`, or is `not_found` (a model the embedding server does not
+        track), at which point the stream closes.
 
         Pair this with `POST .../prepare-model`: call that first to kick off
         the load/download, then open this stream with the same `model` to
@@ -90622,7 +90919,7 @@ paths:
         '400':
           description: |
             `VALIDATION_ERROR`: `url` is missing, is not a string, or is not an absolute URL
-            (it needs a scheme). The handler's own `Invalid URL` checks run after the validator
+            that starts with `http://` or `https://`. The handler's own `Invalid URL` checks run after the validator
             and cannot be reached by a URL the validator accepts.
 
             Also returned, before authentication, when a query value, or any string in a JSON or form-encoded body, looks like markup to the app-wide XSS filter: an HTML tag, a script tag, `<iframe`, `<object`, `<embed` or `<svg` tag, a word starting with `on` followed by `=` (meant for inline event handlers such as `onerror=`, it also catches plain text such as `one=1`), a `javascript:` or `data:text/html` URL, an encoded script tag (`&lt;script`, `%3cscript`), or any string longer than 100,000 characters (`HTTP_BAD_REQUEST`, "HTML tags, scripts, and XSS content are not allowed in ...", naming the field or query parameter; a string over 100,000 characters is refused as too long instead). A JSON body that does not parse is refused the same way, also before authentication (`HTTP_BAD_REQUEST`, "The request body is not valid JSON.").
@@ -90827,7 +91124,7 @@ paths:
         '400':
           description: |
             `VALIDATION_ERROR`: `url` is missing, is not a string, or is not an absolute URL
-            (it needs a scheme). The handler's own `Invalid URL` checks run after the validator
+            that starts with `http://` or `https://`. The handler's own `Invalid URL` checks run after the validator
             and cannot be reached by a URL the validator accepts.
 
             Also returned, before authentication, when a query value, or any string in a JSON or form-encoded body, looks like markup to the app-wide XSS filter: an HTML tag, a script tag, `<iframe`, `<object`, `<embed` or `<svg` tag, a word starting with `on` followed by `=` (meant for inline event handlers such as `onerror=`, it also catches plain text such as `one=1`), a `javascript:` or `data:text/html` URL, an encoded script tag (`&lt;script`, `%3cscript`), or any string longer than 100,000 characters (`HTTP_BAD_REQUEST`, "HTML tags, scripts, and XSS content are not allowed in ...", naming the field or query parameter; a string over 100,000 characters is refused as too long instead). A JSON body that does not parse is refused the same way, also before authentication (`HTTP_BAD_REQUEST`, "The request body is not valid JSON.").
@@ -91855,7 +92152,8 @@ paths:
                     $ref: '#/components/schemas/SlackBotConfig'
         '400':
           description: |
-            Invalid configuration: `VALIDATION_ERROR` for a missing, empty or wrongly typed field.
+            Invalid configuration: `VALIDATION_ERROR` for a missing, empty or wrongly typed field,
+            for the masked placeholder sent as a secret, or for an agent the caller cannot open.
             Nothing is stored.
 
             Every string is trimmed before validation, so text of only whitespace counts as
@@ -92207,6 +92505,7 @@ paths:
       operationId: listSlackIdentityLinks
       security:
         - bearerAuth: []
+        - oauth2: [config:read]
       responses:
         '200':
           description: The links
@@ -92247,7 +92546,7 @@ paths:
               schema:
                 $ref: '#/components/schemas/ErrorResponse'
         '403':
-          description: Forbidden - Admin access required; or this edition serves one organization and the deployment has several ("Slack access is limited to single-organization deployments on this edition")
+          description: Forbidden - Admin access required; or a token without `config:read`; or this edition serves one organization and the deployment has several ("Slack access is limited to single-organization deployments on this edition")
           content:
             application/json:
               schema:
@@ -92359,8 +92658,8 @@ paths:
                     $ref: '#/components/schemas/SlackBotConfig'
         '400':
           description: |
-            Invalid configuration: `VALIDATION_ERROR` for a missing, empty or wrongly typed field.
-            Nothing changes.
+            Invalid configuration: `VALIDATION_ERROR` for a missing, empty or wrongly typed field,
+            or for a newly linked agent the caller cannot open. Nothing changes.
 
             Every string is trimmed before validation, so text of only whitespace counts as
             empty.
@@ -103385,8 +103684,8 @@ paths:
         account behind an email address before a session exists.
 
         Returns the non-deleted users whose `email` equals the address, as a bare JSON array
-        holding only `_id`, `orgId`, `email`, `fullName`, `role` and `hasLoggedIn` of each. The
-        array is empty when no account matches. When the token names an organization
+        holding only `_id`, `orgId`, `email`, `fullName`, `role`, `hasLoggedIn` and `isDisabled`
+        of each. The array is empty when no account matches. When the token names an organization
         (`orgId`), only that organization's accounts are returned.
 
         **Note:** the address is read from the JSON **request body** of this `GET`
@@ -103463,6 +103762,9 @@ paths:
                       enum: [admin, member]
                     hasLoggedIn:
                       type: boolean
+                    isDisabled:
+                      type: boolean
+                      description: The account was turned off by an admin, so nobody can sign in with it.
         '400':
           description: |
             Validation error - `email` is missing from the body or is not a valid email address
@@ -106346,7 +106648,8 @@ paths:
       description: |
         Whether this instance can send email (SMTP is set up and turned on), the address requests
         go to (`SUPPORT_EMAIL`, else the product's support address), the workspace name, and the
-        details the form lists as sent with every request. Returns no secrets.
+        details the form lists as sent with every request. Returns no secrets. Only an interactive
+        user session can read it, not an OAuth or personal access token.
       operationId: getSupportContext
       security:
         - bearerAuth: []
@@ -106387,6 +106690,12 @@ paths:
                           example: Ada Lovelace (ada@example.com)
         '401':
           description: Missing or invalid token
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorResponse'
+        '403':
+          description: Called with an OAuth or personal access token
           content:
             application/json:
               schema:
