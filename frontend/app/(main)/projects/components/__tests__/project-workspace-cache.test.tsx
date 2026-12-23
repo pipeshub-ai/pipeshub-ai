@@ -30,8 +30,40 @@ vi.mock('@/lib/hooks/use-is-mobile', () => ({ useIsMobile: () => false, useIsBel
 vi.mock('@/lib/hooks/use-can-hover', () => ({ useCanHover: () => true }));
 vi.mock('../settings-panel', () => ({
   // Stands in for the Tools card: toggles one tool the way the real card does.
-  ProjectSettingsPanel: ({ onToolsChange }: { onToolsChange: (update: (tools: string[]) => string[]) => void }) => (
-    <button type="button" onClick={() => onToolsChange((tools) => [...tools, 'jira.search'])}>Add Jira</button>
+  ProjectSettingsPanel: ({ onToolsChange, onConnectorsChange }: {
+    onToolsChange: (update: (tools: string[]) => string[]) => void;
+    onConnectorsChange: (patch: object) => void;
+  }) => (
+    <>
+      <button type="button" onClick={() => onToolsChange((tools) => [...tools, 'jira.search'])}>Add Jira</button>
+      <button type="button" onClick={() => onToolsChange((tools) => tools.filter((tool) => tool !== 'hidden-1'))}>Untick a tool</button>
+      <button
+        type="button"
+        onClick={() =>
+          onConnectorsChange({
+            knowledgeScope: { apps: ['app-1'], kb: [], records: ['hidden-b'] },
+            appliedFilters: { apps: [], kb: [], records: [{ id: 'hidden-b', name: '', nodeType: 'hidden', connector: '' }] },
+          })
+        }
+      >
+        Untick a source
+      </button>
+      <button
+        type="button"
+        onClick={() =>
+          onConnectorsChange({
+            knowledgeScope: { apps: ['app-1', 'app-2'], kb: [], records: ['hidden-a', 'hidden-b'] },
+            appliedFilters: {
+              apps: [],
+              kb: [],
+              records: ['hidden-a', 'hidden-b'].map((id) => ({ id, name: '', nodeType: 'hidden', connector: '' })),
+            },
+          })
+        }
+      >
+        Tick a connector
+      </button>
+    </>
   ),
 }));
 vi.mock('../chat-defaults-card', () => ({ ChatDefaultsCard: () => null }));
@@ -109,7 +141,95 @@ describe('project workspace and the shared project cache', () => {
   });
 });
 
+describe('a source the person cannot open', () => {
+  it('is named for removal when it was unticked, and only that one', async () => {
+    const node = (id: string) => ({ id, name: '', nodeType: 'hidden', connector: '', unavailable: true });
+    h.get.mockResolvedValue({
+      ...PROJECT,
+      knowledgeScope: { apps: ['app-1'], kb: [], records: ['hidden-a', 'hidden-b'] },
+      appliedFilters: { apps: [], kb: [], records: [node('hidden-a'), node('hidden-b')] },
+    });
+    h.update.mockResolvedValue(PROJECT);
+    await renderWorkspace();
+
+    fireEvent.click(screen.getByRole('button', { name: 'Untick a source' }));
+
+    await waitFor(() => expect(h.update).toHaveBeenCalledTimes(1));
+    expect(h.update.mock.calls[0][1].removeSources).toEqual(['hidden-a']);
+  });
+
+  describe('two quick edits, with a source somebody else added in the answer to the first', () => {
+    const node = (id: string) => ({ id, name: '', nodeType: 'hidden', connector: '', unavailable: true });
+    const holding = (...ids: string[]) => ({
+      ...PROJECT,
+      knowledgeScope: { apps: ['app-1'], kb: [], records: ids },
+      appliedFilters: { apps: [], kb: [], records: ids.map(node) },
+    });
+
+    const edit = async (first: string, second: string, answered: object) => {
+      h.get.mockResolvedValue(holding('hidden-a', 'hidden-b'));
+      let answer = (_: object) => {};
+      h.update.mockImplementationOnce(() => new Promise((resolve) => { answer = resolve; })).mockResolvedValue(answered);
+      await renderWorkspace();
+      fireEvent.click(screen.getByRole('button', { name: first }));
+      await waitFor(() => expect(h.update).toHaveBeenCalledTimes(1));
+      fireEvent.click(screen.getByRole('button', { name: second }));
+      await act(async () => answer(answered));
+      await waitFor(() => expect(h.update).toHaveBeenCalledTimes(2));
+      return h.update.mock.calls.map((call) => call[1].removeSources);
+    };
+
+    it('removes only the one that was unticked', async () => {
+      const sent = await edit('Tick a connector', 'Untick a source', holding('hidden-a', 'hidden-b', 'hidden-new'));
+      expect(sent).toEqual([undefined, ['hidden-a']]);
+    });
+
+    it('removes nothing when nothing was unticked', async () => {
+      const sent = await edit('Tick a connector', 'Tick a connector', holding('hidden-a', 'hidden-b', 'hidden-new'));
+      expect(sent).toEqual([undefined, undefined]);
+    });
+  });
+});
+
+describe("a tool that is not the person's own", () => {
+  it('is named for removal when it was unticked, and only that one', async () => {
+    h.get.mockResolvedValue({ ...PROJECT, tools: ['hidden-1', 'hidden-2'] });
+    h.update.mockResolvedValue({ ...PROJECT, tools: ['hidden-2'] });
+    await renderWorkspace();
+
+    fireEvent.click(screen.getByRole('button', { name: 'Untick a tool' }));
+
+    await waitFor(() => expect(h.update).toHaveBeenCalledWith('p1', { tools: ['hidden-2'], removeTools: ['hidden-1'] }));
+  });
+});
+
 describe('a refused project change', () => {
+  it('shows what is saved now when someone else saved first', async () => {
+    h.update.mockRejectedValue({ type: 'CONFLICT', statusCode: 409, message: 'The project was changed while you were saving.' });
+    const reader = readCache();
+    await renderWorkspace();
+    h.get.mockResolvedValue({ ...PROJECT, tools: ['slack.send'] });
+
+    fireEvent.click(screen.getByRole('button', { name: 'Add Jira' }));
+
+    await waitFor(() => expect(reader.result.current?.tools).toEqual(['slack.send']));
+  });
+
+  it('reloads when the tools could not be checked, so the next change is sent with what the server can place', async () => {
+    h.get.mockResolvedValue({ ...PROJECT, tools: ['mcp_git_list'] });
+    h.update.mockRejectedValueOnce({ type: 'SERVER_ERROR', statusCode: 503, message: "Tools can't be checked right now." });
+    h.update.mockResolvedValue({ ...PROJECT, tools: ['hidden-1', 'jira.search'] });
+    const reader = readCache();
+    await renderWorkspace();
+    h.get.mockResolvedValue({ ...PROJECT, tools: ['hidden-1'] });
+
+    fireEvent.click(screen.getByRole('button', { name: 'Add Jira' }));
+    await waitFor(() => expect(reader.result.current?.tools).toEqual(['hidden-1']));
+    fireEvent.click(screen.getByRole('button', { name: 'Add Jira' }));
+
+    await waitFor(() => expect(h.update).toHaveBeenLastCalledWith('p1', { tools: ['hidden-1', 'jira.search'] }));
+  });
+
   it("says what failed and why, keeping the server's reason and reference", async () => {
     useToastStore.getState().clearAll();
     h.update.mockRejectedValue({

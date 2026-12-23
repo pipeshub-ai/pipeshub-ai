@@ -62,13 +62,12 @@ class TestCreate:
         assert f"Personal sources ({source} name)" in response.json()["detail"]
         assert not graph.calls_to("begin_transaction")
 
-    def test_someone_elses_source_is_not_named(self, client) -> None:
+    def test_someone_elses_source_is_answered_as_one_that_does_not_exist(self, client) -> None:
         response = client.post("/api/v1/agent/create", headers=as_user("alice"), json={
             "name": "Helpdesk", "isServiceAccount": True, "knowledge": _knowledge("drive-bob"),
         })
         assert response.status_code == 400
-        assert "Personal sources (one that someone else owns)" in response.json()["detail"]
-        assert "drive-bob" not in response.json()["detail"]
+        assert response.json()["detail"] == "Invalid request: Knowledge source(s) not found: drive-bob."
 
     def test_a_collection_is_refused_without_a_binding(self, client) -> None:
         response = client.post("/api/v1/agent/create", headers=as_user("alice"), json={
@@ -105,8 +104,7 @@ class TestCreate:
             "name": "Helpdesk", "isServiceAccount": True, "knowledge": _knowledge("drive-team", source),
         })
         assert response.status_code == 400
-        assert "1 knowledge source(s) of this agent were not found in your organization" in response.json()["detail"]
-        assert source not in response.json()["detail"]
+        assert response.json()["detail"] == f"Invalid request: Knowledge source(s) not found: {source}."
         assert not graph.calls_to("begin_transaction")
 
 
@@ -202,7 +200,7 @@ class TestUpdate:
     def test_a_bound_agent_may_not_be_given_another_organizations_collection(self, client, graph) -> None:
         response = client.put("/api/v1/agent/sa-bound", headers=as_user("alice"), json={"knowledge": _knowledge("kb-org2")})
         assert response.status_code == 400
-        assert "not found in your organization" in response.json()["detail"]
+        assert "Knowledge source(s) not found: kb-org2." in response.json()["detail"]
         assert not graph.calls_to("update_agent")
 
     def test_turning_an_agent_with_personal_sources_into_a_service_agent_is_refused(self, client, graph) -> None:

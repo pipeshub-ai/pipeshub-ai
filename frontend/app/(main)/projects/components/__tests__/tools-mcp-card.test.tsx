@@ -73,6 +73,23 @@ describe('ToolsMcpCard', () => {
     expect(screen.getByText('List issues')).toBeTruthy();
   });
 
+  it("lists a tool that is not the person's own without naming it, and removes only that one", async () => {
+    for (const groups of [mcpGroups, []]) {
+      loaded({ toolGroups: [], mcpGroups: groups });
+      const onChange = vi.fn();
+      render(
+        <Theme>
+          <ToolsMcpCard selectedTools={['hidden-1', 'hidden-2']} canEdit onChange={onChange} />
+        </Theme>,
+      );
+      expect(document.body.innerHTML).not.toContain('hidden-1');
+      fireEvent.click(screen.getAllByRole('checkbox', { name: "A tool you can't use" })[0]!);
+      const update = onChange.mock.calls[0]![0] as (previous: string[]) => string[];
+      expect(update(['slack.send', 'hidden-1', 'hidden-2'])).toEqual(['slack.send', 'hidden-2']);
+      cleanup();
+    }
+  });
+
   it('groups tools by what they do, shows descriptions, and marks destructive ones as needing approval', async () => {
     loaded({ toolGroups: [], mcpGroups });
     render(

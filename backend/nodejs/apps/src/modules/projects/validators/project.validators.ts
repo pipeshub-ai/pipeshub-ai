@@ -7,6 +7,7 @@ import {
   PROJECT_MEMBERS_BATCH_MAX,
   PROJECT_NAME_MAX_LENGTH,
   PROJECT_PRINCIPAL_TYPE_VALUES,
+  PROJECT_SCOPE_MAX_IDS,
   PROJECT_VISIBILITY_VALUES,
 } from '../constants/constants';
 
@@ -84,9 +85,6 @@ const COLOR_REGEX =
 
 const appOrKbIdSchema = z.string().min(1).max(200);
 
-/** Most ids a project may list, across every key: what one chat request may carry. */
-const PROJECT_SCOPE_MAX_IDS = 200;
-
 /**
  * What a project may search: whole apps and collections (`apps`, `kb`), and
  * record groups, folders or records with everything under them.
@@ -136,9 +134,9 @@ const appliedFiltersSchema = z
   .optional();
 
 /**
- * An edit sends back the sources it was given. A source the editor can't open came without its name, so an empty
- * name is accepted here; the save keeps the name already saved for that id, and refuses a new source without one
- * (`keepSavedSourceNames`).
+ * An edit sends back the sources it was given. A source the editor can't open came as a stand-in without a name, so an
+ * empty name is accepted here; the save keeps what is stored (`sourcesToSave`), and refuses a new source without a
+ * name (`keepSavedSourceNames`).
  */
 const updatedAppliedFilterNodeSchema = appliedFilterNodeSchema.extend({
   name: z.string(),
@@ -212,6 +210,11 @@ export const updateProjectSchema = z.object({
     .object({
       ...projectBodyFieldsSchema,
       appliedFilters: updatedAppliedFiltersSchema,
+      removeSources: z
+        .array(appOrKbIdSchema)
+        .max(PROJECT_SCOPE_MAX_IDS)
+        .optional(),
+      removeTools: toolsSchema,
       visibility: z.enum(PROJECT_VISIBILITY_VALUES).optional(),
       chatSharing: z.enum(PROJECT_CHAT_SHARING_VALUES).optional(),
     })

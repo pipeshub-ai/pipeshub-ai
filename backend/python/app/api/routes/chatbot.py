@@ -1882,6 +1882,8 @@ class RecordAccessRequest(BaseModel):
     # With "provenance": answer within this many ms of receipt (the caller's deadline less a margin), without
     # provenance when that is all the time allows. Without it provenance gets PROVENANCE_DEFAULT_SECONDS at most.
     answerWithinMs: int | None = Field(default=None, ge=0, le=int(RECORD_ACCESS_BUDGET_SECONDS * 1000))
+    # Count a placeholder folder the viewer may browse as readable: a source picker offers those too.
+    includePlaceholders: bool = False
 
 
 class InactiveReaderError(Exception):
@@ -1901,13 +1903,15 @@ async def readable_for_reader(
     org_id: str,
     *,
     timeout: float | None = None,
+    include_placeholders: bool = False,
 ) -> dict[str, str]:
     """The nodes among ``node_ids`` (records, record groups, apps) the reader may open, each with its
     current name, by the same ``check_access`` as search. The reader and their grants are read once;
     the ids are then checked ``_RECORD_ACCESS_CHUNK`` at a time, ``_RECORD_ACCESS_PARALLEL`` at once,
     each statement under ``timeout``. A chunk that cannot be checked fails the whole answer
     (``PermissionVerificationUnavailableError``), never a part of it; a removed or switched-off
-    account raises ``InactiveReaderError``. A placeholder is not a record to read."""
+    account raises ``InactiveReaderError``. A placeholder is not a record to read, unless
+    ``include_placeholders`` asks for what the reader may browse."""
     if not node_ids or not user_id or not org_id:
         return {}
     from app.edition_config import user_lookup_scope
@@ -1934,7 +1938,8 @@ async def readable_for_reader(
     async def one(chunk: list[str]) -> dict[str, str]:
         async with gate:
             found = await graph_provider.check_access(user_key, org_id, node_ids=chunk, access=access, **limit)
-        return {node_id: found.names.get(node_id, "") for node_id in found.node_ids - found.placeholder_ids}
+        shown = found.node_ids if include_placeholders else found.node_ids - found.placeholder_ids
+        return {node_id: found.names.get(node_id, "") for node_id in shown}
 
     readable: dict[str, str] = {}
     for part in await asyncio.gather(
@@ -2092,6 +2097,7 @@ async def check_viewer_record_access(
             readable = await readable_for_reader(
                 graph_provider, set(ids) | {r for rs in by_url.values() for r in rs}, viewer_id, org_id,
                 timeout=ACCESS_CHECK_READ_TIMEOUT_SECONDS,
+                **({"include_placeholders": True} if payload.includePlaceholders else {}),
             )
             if payload.knowledgeLimit is not None and readable:
                 limit = payload.knowledgeLimit.model_dump()

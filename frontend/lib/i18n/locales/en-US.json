@@ -1650,6 +1650,7 @@
         "visibilityPrivateOwner": "Private to the owner",
         "toolsStatusNone": "None enabled",
         "toolsSubtitle": "Chats in this project can use only the tools you tick here.",
+        "toolUnavailable": "A tool you can't use",
         "toolKind": {
           "read": "Reads data",
           "write": "Makes changes",

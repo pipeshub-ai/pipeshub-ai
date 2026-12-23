@@ -1,5 +1,12 @@
+import { createHmac } from 'crypto';
 import { requestHasKnowledgeLimit } from '../../../libs/context/request-context';
+import {
+  BadRequestError,
+  ForbiddenError,
+  ServiceUnavailableError,
+} from '../../../libs/errors/http.errors';
 import { AuthenticatedUserRequest } from '../../../libs/middlewares/types';
+import { idOf } from '../../../libs/repositories/ids';
 import { AppConfig } from '../../tokens_manager/config/config';
 import {
   connectionLimitOf,
@@ -7,8 +14,16 @@ import {
   viewerOf,
 } from '../../enterprise_search/utils/viewer-redaction';
 import type { IAppliedFilterNode } from '../../enterprise_search/types/conversation.interfaces';
-import type { IProjectAppliedFilters } from '../types/project.interfaces';
-import { PROJECT_SOURCE_KEYS } from './saved-source-names';
+import { PROJECT_SCOPE_MAX_IDS } from '../constants/constants';
+import type {
+  IProjectAppliedFilters,
+  IProjectKnowledgeScope,
+} from '../types/project.interfaces';
+import {
+  isSourceHandle,
+  PROJECT_SOURCE_KEYS,
+  SOURCE_HANDLE_PREFIX,
+} from './saved-source-names';
 
 /**
  * How long a project answer waits for the access check. Past it every name is left out (the client then looks the
@@ -17,12 +32,46 @@ import { PROJECT_SOURCE_KEYS } from './saved-source-names';
 export const SOURCE_NAMES_TIMEOUT_MS = 3000;
 
 /**
- * A project source as the caller is sent it. `unavailable`: the caller can't open it (no access, or it is gone); its
- * name is then empty. An empty name without the flag means the check could not answer: nothing is known either way.
+ * A project source as the caller is sent it. One they can't open is a stand-in (`sourceHandle`) with an empty name;
+ * `unavailable` says the check answered that it is closed or gone, its absence that the check could not answer.
  */
 export type ShownSourceNode = IAppliedFilterNode & { unavailable?: true };
 
-type WithSources = { appliedFilters?: IProjectAppliedFilters };
+type WithSources = {
+  _id: unknown;
+  knowledgeScope?: IProjectKnowledgeScope;
+  appliedFilters?: IProjectAppliedFilters;
+};
+
+type SourceKey = (typeof PROJECT_SOURCE_KEYS)[number];
+
+/** Node type of a stand-in: what the source is stays unsaid. */
+const HIDDEN_NODE_TYPE = 'hidden';
+
+/**
+ * What stands for a source the caller can't open: the same on every read of this project, so it can be sent back or
+ * removed, and keyed, so an id someone guesses can't be compared with it.
+ */
+export function sourceHandle(
+  appConfig: AppConfig,
+  projectId: unknown,
+  sourceId: string,
+): string {
+  const digest = createHmac('sha256', appConfig.scopedJwtSecret)
+    .update(`project-source\u0000${idOf(projectId)}\u0000${sourceId}`)
+    .digest('hex');
+  return `${SOURCE_HANDLE_PREFIX}${digest.slice(0, 32)}`;
+}
+
+function sourceIdsOf(project: Omit<WithSources, '_id'>): Set<string> {
+  const ids = new Set<string>();
+  for (const key of PROJECT_SOURCE_KEYS) {
+    for (const id of project.knowledgeScope?.[key] ?? []) if (id) ids.add(id);
+    for (const node of project.appliedFilters?.[key] ?? [])
+      if (node.id) ids.add(node.id);
+  }
+  return ids;
+}
 
 /** Verdicts of earlier checks for one reader, relied on until `until` (the access answer's own `validUntil`). */
 type SeenVerdicts = { until: number; open: Set<string>; closed: Set<string> };
@@ -80,35 +129,26 @@ function remember(
 }
 
 /**
- * The projects as the caller may see them: a source's saved name only when the caller can open that source now,
- * by the same access check as search (one request for every source of every project given). A source they can't
- * open keeps its id, type and connector, so it still shows (and an editor can remove it), named by nothing. When the
- * check can't answer, no name is sent at all: fail closed.
- *
- * The owner gets no exception: a source the owner can no longer open is as closed to them as to anyone.
+ * Which of these sources the caller can open now, by the same access check as search. An id in neither set got no
+ * answer.
  *
  * A reader's verdicts are kept for as long as the access answer says it holds, and only the sources not yet
  * answered for them are asked about; a check that failed, and a token limited to some sources, leave nothing kept.
+ * With `fresh` every id is asked, so how long the answer takes does not tell which ids were asked before.
  */
-export async function withOpenableSourceNames<P extends WithSources>(
+async function sourceVerdicts(
   appConfig: AppConfig,
   req: AuthenticatedUserRequest,
   orgId: string,
-  projects: P[],
-): Promise<P[]> {
-  const ids = new Set<string>();
-  for (const project of projects) {
-    for (const key of PROJECT_SOURCE_KEYS) {
-      for (const node of project.appliedFilters?.[key] ?? []) {
-        if (node.id) ids.add(node.id);
-      }
-    }
-  }
-  if (ids.size === 0) return projects;
+  ids: Set<string>,
+  fresh = false,
+): Promise<{ open: Set<string>; closed: Set<string> }> {
+  if (ids.size === 0) return { open: new Set(), closed: new Set() };
   const userId: unknown = req.user?.userId;
   const connectionLimit = connectionLimitOf(req.user);
   // A token limited to some sources is answered for that token alone, so its verdicts are not kept for the reader.
   const key =
+    !fresh &&
     typeof userId === 'string' &&
     userId !== '' &&
     orgId !== '' &&
@@ -133,6 +173,7 @@ export async function withOpenableSourceNames<P extends WithSources>(
       [],
       undefined,
       SOURCE_NAMES_TIMEOUT_MS,
+      { placeholders: true },
     );
     const answer = { open: [] as string[], closed: [] as string[] };
     for (const id of ask) {
@@ -149,33 +190,184 @@ export async function withOpenableSourceNames<P extends WithSources>(
       });
     }
   }
-  const shown = (node: IAppliedFilterNode): ShownSourceNode => {
-    if (open.has(node.id)) return node;
-    return closed.has(node.id)
-      ? { ...node, name: '', unavailable: true }
-      : { ...node, name: '' };
-  };
-  return projects.map((project) => {
-    const applied = project.appliedFilters;
-    if (!applied) return project;
-    const next: IProjectAppliedFilters = { ...applied };
-    for (const key of PROJECT_SOURCE_KEYS) {
-      const nodes = applied[key];
-      if (nodes) next[key] = nodes.map(shown);
-    }
-    return { ...project, appliedFilters: next };
-  });
+  return { open, closed };
 }
 
-/** One project as the caller may see it; see `withOpenableSourceNames`. */
-export async function withOpenableSourceNamesOne<P extends WithSources>(
+/**
+ * The projects as the caller may see them: a source only when the caller can open it now (one request for every source
+ * of every project given). One they can't open is sent as a stand-in, last in `records` whatever list it is stored in:
+ * it still shows, and an editor can remove it, but nothing says its id, name, type or connector. When the check can't
+ * answer, every source is sent that way: fail closed, and a list sent back loses nothing (`sourcesToSave`).
+ *
+ * The owner gets no exception: a source the owner can no longer open is as closed to them as to anyone.
+ */
+export async function withOpenableSourceNames<P extends WithSources>(
   appConfig: AppConfig,
   req: AuthenticatedUserRequest,
   orgId: string,
-  project: P,
-): Promise<P> {
-  const [shown] = await withOpenableSourceNames(appConfig, req, orgId, [
-    project,
-  ]);
-  return shown as P;
+  projects: P[],
+): Promise<P[]> {
+  const idsOf = projects.map(sourceIdsOf);
+  const { open, closed } = await sourceVerdicts(
+    appConfig,
+    req,
+    orgId,
+    new Set(idsOf.flatMap((ids) => [...ids])),
+  );
+  return projects.map((project, i) => {
+    const hidden: ShownSourceNode[] = [...(idsOf[i] ?? [])]
+      .filter((id) => !open.has(id))
+      .map((id) => ({
+        id: sourceHandle(appConfig, project._id, id),
+        name: '',
+        nodeType: HIDDEN_NODE_TYPE,
+        connector: '',
+        ...(closed.has(id) && { unavailable: true as const }),
+      }))
+      // By stand-in, so the order does not tell which list each one is stored in.
+      .sort((a, b) => (a.id < b.id ? -1 : 1));
+    if (hidden.length === 0) return project;
+    const scope: IProjectKnowledgeScope = { ...project.knowledgeScope };
+    const applied: IProjectAppliedFilters = { ...project.appliedFilters };
+    for (const key of PROJECT_SOURCE_KEYS) {
+      const ids = scope[key];
+      if (ids) scope[key] = ids.filter((id) => open.has(id));
+      const nodes = applied[key];
+      if (nodes) applied[key] = nodes.filter((node) => open.has(node.id));
+    }
+    scope.records = [...(scope.records ?? []), ...hidden.map((n) => n.id)];
+    applied.records = [...(applied.records ?? []), ...hidden];
+    return { ...project, knowledgeScope: scope, appliedFilters: applied };
+  });
+}
+
+/** The source lists of a save, as the caller sent them. */
+export interface SentSources {
+  knowledgeScope?: IProjectKnowledgeScope;
+  appliedFilters?: IProjectAppliedFilters;
+  /** Stand-ins of the sources to remove. */
+  removeSources?: string[];
+}
+
+const CHECK_UNAVAILABLE_MESSAGE =
+  "Sources can't be checked right now. Try again in a moment.";
+
+/**
+ * The lists to store for a save, and the ids sent that were left out of it.
+ *
+ * The lists sent replace only what the caller can open. A stored source they can't open stays, sent or not, until its
+ * stand-in is named in `removeSources`; one whose stand-in is sent stays too, also when it has opened since. An id the
+ * caller can't open changes nothing and is answered in `ignored`, the same whether the project holds it, it exists
+ * elsewhere or it was made up: so a list seen earlier can be sent back, and a guessed id is told nothing about.
+ */
+export async function sourcesToSave(
+  appConfig: AppConfig,
+  req: AuthenticatedUserRequest,
+  orgId: string,
+  project: WithSources,
+  sent: SentSources,
+): Promise<{
+  changes: Pick<SentSources, 'knowledgeScope' | 'appliedFilters'>;
+  ignored: string[];
+}> {
+  const removed = new Set(sent.removeSources ?? []);
+  // To such a token every source outside its limit is closed, also those the person can open.
+  if (
+    removed.size > 0 &&
+    (requestHasKnowledgeLimit() || connectionLimitOf(req.user) !== null)
+  ) {
+    throw new ForbiddenError(
+      "A token limited to some sources can't remove a source it can't open.",
+    );
+  }
+  const sentIds = [...sourceIdsOf(sent)];
+  const handles = new Set(sentIds.filter(isSourceHandle));
+  const ids = new Set(sentIds.filter((id) => !isSourceHandle(id)));
+  const asked =
+    sent.knowledgeScope || sent.appliedFilters
+      ? new Set([...ids, ...sourceIdsOf(project)])
+      : new Set<string>();
+  const { open, closed } = await sourceVerdicts(
+    appConfig,
+    req,
+    orgId,
+    asked,
+    true,
+  );
+  if (open.size + closed.size < asked.size) {
+    throw new ServiceUnavailableError(CHECK_UNAVAILABLE_MESSAGE);
+  }
+
+  const merged = <T>(
+    given: Partial<Record<SourceKey, T[]>> | undefined,
+    stored: Partial<Record<SourceKey, T[]>> | undefined,
+    id: (entry: T) => string,
+  ): Partial<Record<SourceKey, T[]>> | undefined => {
+    if (!given && removed.size === 0) return undefined;
+    const out: Partial<Record<SourceKey, T[]>> = {};
+    const taken = new Set<string>();
+    for (const key of PROJECT_SOURCE_KEYS) {
+      const list = given?.[key]?.filter((entry) => open.has(id(entry)));
+      if (list) out[key] = list;
+      for (const entry of list ?? []) taken.add(id(entry));
+    }
+    for (const key of PROJECT_SOURCE_KEYS) {
+      const kept = (stored?.[key] ?? []).filter((entry) => {
+        const handle = sourceHandle(appConfig, project._id, id(entry));
+        if (removed.has(handle) || taken.has(id(entry))) return false;
+        return !given || !open.has(id(entry)) || handles.has(handle);
+      });
+      if (kept.length > 0) out[key] = [...(out[key] ?? []), ...kept];
+    }
+    return out;
+  };
+  const knowledgeScope = merged<string>(
+    sent.knowledgeScope,
+    project.knowledgeScope,
+    (id) => id,
+  );
+  const appliedFilters = merged<IAppliedFilterNode>(
+    sent.appliedFilters,
+    project.appliedFilters,
+    (node) => node.id,
+  );
+  const total = PROJECT_SOURCE_KEYS.reduce(
+    (count, key) => count + (knowledgeScope?.[key]?.length ?? 0),
+    0,
+  );
+  if (total > PROJECT_SCOPE_MAX_IDS) {
+    throw new BadRequestError(
+      `A project may list at most ${String(PROJECT_SCOPE_MAX_IDS)} sources`,
+    );
+  }
+  return {
+    changes: {
+      ...(knowledgeScope && { knowledgeScope }),
+      ...(appliedFilters && { appliedFilters }),
+    },
+    ignored: [...ids].filter((id) => !open.has(id)),
+  };
+}
+
+/** Refuses a new project's sources the caller can't open: missing or closed, the answer is the same. */
+export async function assertSourcesOpen(
+  appConfig: AppConfig,
+  req: AuthenticatedUserRequest,
+  orgId: string,
+  sent: SentSources,
+): Promise<void> {
+  const ids = sourceIdsOf(sent);
+  const { open, closed } = await sourceVerdicts(
+    appConfig,
+    req,
+    orgId,
+    ids,
+    true,
+  );
+  if (open.size + closed.size < ids.size) {
+    throw new ServiceUnavailableError(CHECK_UNAVAILABLE_MESSAGE);
+  }
+  if (closed.size > 0) {
+    throw new BadRequestError(`Source(s) not found: ${[...closed].join(', ')}`);
+  }
 }

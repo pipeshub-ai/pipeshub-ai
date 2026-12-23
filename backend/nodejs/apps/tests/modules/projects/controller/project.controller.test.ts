@@ -117,7 +117,7 @@ describe('project.controller', () => {
       const res = createMockResponse()
       const next = createMockNext()
 
-      await createProject(req, res, next)
+      await createProject(createMockAppConfig())(req, res, next)
 
       expect(next.called).to.be.false
       expect(res.status.calledWith(201)).to.be.true
@@ -133,7 +133,7 @@ describe('project.controller', () => {
       const res = createMockResponse()
       const next = createMockNext()
 
-      await createProject(req, res, next)
+      await createProject(createMockAppConfig())(req, res, next)
 
       expect(next.calledWith(error)).to.be.true
       expect(res.status.called).to.be.false

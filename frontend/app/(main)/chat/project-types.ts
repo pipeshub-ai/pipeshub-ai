@@ -12,6 +12,15 @@ export type ProjectChatVisibility = 'private' | 'project';
 /** Sentinel accepted by `?projectId=` on conversation-list endpoints to mean "no project". */
 export const PROJECT_ID_UNASSIGNED = 'unassigned';
 
+/**
+ * Node type of a source the person can't open: the server sends a stand-in for it, always in `records`, that says
+ * nothing about what it is.
+ */
+export const HIDDEN_NODE_TYPE = 'hidden';
+
+/** Whether a project's tool is a stand-in: one that is not among the person's own, sent without its name. */
+export const isHiddenTool = (tool: string): boolean => tool.startsWith('hidden-');
+
 export interface ProjectKnowledgeScope {
   apps?: string[];
   kb?: string[];
@@ -84,6 +93,10 @@ export interface UpdateProjectInput {
   knowledgeScope?: ProjectKnowledgeScope;
   appliedFilters?: AppliedFilters;
   tools?: string[];
+  /** Stand-ins of the sources to remove that the person can't open: leaving one out of the lists keeps it. */
+  removeSources?: string[];
+  /** Stand-ins of the tools to remove that are not the person's own. */
+  removeTools?: string[];
   /** Owner-only. */
   visibility?: ProjectVisibility;
   /** Owner-only. */

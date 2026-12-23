@@ -2119,6 +2119,24 @@
     {}
    ],
    [
+    "check_access",
+    [
+     "k-alice",
+     "org-1",
+     [
+      "g1"
+     ]
+    ],
+    {}
+   ],
+   [
+    "get_org_apps",
+    [
+     "org-1"
+    ],
+    {}
+   ],
+   [
     "begin_transaction",
     [
      "<collections>"
@@ -3060,6 +3078,13 @@
     "get_user_by_user_id",
     [
      "u-bob"
+    ],
+    {}
+   ],
+   [
+    "get_org_apps",
+    [
+     "org-1"
     ],
     {}
    ],
@@ -4440,6 +4465,13 @@
     {}
    ],
    [
+    "get_org_apps",
+    [
+     "org-1"
+    ],
+    {}
+   ],
+   [
     "begin_transaction",
     [
      "<collections>"
@@ -4837,6 +4869,13 @@
     {}
    ],
    [
+    "get_org_apps",
+    [
+     "org-1"
+    ],
+    {}
+   ],
+   [
     "begin_transaction",
     [
      "<collections>"
@@ -5086,6 +5125,13 @@
     "get_user_by_user_id",
     [
      "u-alice"
+    ],
+    {}
+   ],
+   [
+    "get_org_apps",
+    [
+     "org-1"
     ],
     {}
    ],
@@ -7999,6 +8045,13 @@
     {}
    ],
    [
+    "get_org_apps",
+    [
+     "org-1"
+    ],
+    {}
+   ],
+   [
     "batch_create_edges",
     [
      [
@@ -9373,6 +9426,13 @@
     {}
    ],
    [
+    "get_org_apps",
+    [
+     "org-1"
+    ],
+    {}
+   ],
+   [
     "update_agent",
     [
      "private",
@@ -9650,6 +9710,13 @@
     "get_agent",
     [
      "private",
+     "org-1"
+    ],
+    {}
+   ],
+   [
+    "get_org_apps",
+    [
      "org-1"
     ],
     {}
@@ -9973,6 +10040,13 @@
     "get_agent",
     [
      "private",
+     "org-1"
+    ],
+    {}
+   ],
+   [
+    "get_org_apps",
+    [
      "org-1"
     ],
     {}

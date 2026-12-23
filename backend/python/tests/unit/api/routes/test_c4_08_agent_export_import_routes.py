@@ -46,6 +46,7 @@ def graph(request: pytest.FixtureRequest) -> InMemoryGraph:
     ):
         g.add_node("apps", {"_key": key, "orgId": org, "name": name, "type": kind, "scope": "team"})
     g.add_node("agentSkills", {"_key": "org-1_mine", "orgId": "org-1", "createdBy": user_key("alice")})
+    g.let_open("alice", "rg-secret-1")
     return g
 
 

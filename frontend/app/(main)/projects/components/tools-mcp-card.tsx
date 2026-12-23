@@ -7,6 +7,7 @@ import { MaterialIcon } from '@/app/components/ui/MaterialIcon';
 import { ConnectorIcon, resolveConnectorType } from '@/app/components/ui/ConnectorIcon';
 import { McpServerIcon } from '@/app/(main)/workspace/mcp-servers/components';
 import { useToolCatalog } from '@/chat/hooks/use-project-scope-hydration';
+import { isHiddenTool } from '@/chat/project-types';
 import { bareToolFullName, type CatalogToolGroupRow } from '@/chat/tool-groups';
 import { toolDisplayName } from '@/app/(main)/workspace/mcp-servers/tool-rules';
 import { useFeatureFlagsStore, selectMcpEnabled } from '@/lib/store/feature-flags-store';
@@ -96,6 +97,9 @@ export function ToolsMcpCard({ selectedTools, canEdit, onChange }: ToolsMcpCardP
   // Tolerate legacy `instanceId:`-prefixed entries already persisted on a project.
   const selectedSet = useMemo(() => new Set(selectedTools.map(bareToolFullName)), [selectedTools]);
 
+  // Not the person's own, so nothing here can name them: listed so an editor can see and remove them.
+  const hiddenTools = useMemo(() => selectedTools.filter(isHiddenTool), [selectedTools]);
+
   const groupCheckState = useCallback(
     (fullNames: string[]): boolean | 'indeterminate' => {
       const on = fullNames.filter((fn) => selectedSet.has(fn)).length;
@@ -143,7 +147,7 @@ export function ToolsMcpCard({ selectedTools, canEdit, onChange }: ToolsMcpCardP
       </Text>
     );
   }
-  if (groups.length === 0) {
+  if (groups.length === 0 && hiddenTools.length === 0) {
     return (
       <Text size="2" style={{ color: 'var(--slate-11)' }}>
         {t('chat.projects.workspace.noToolsAvailable', {
@@ -289,6 +293,14 @@ export function ToolsMcpCard({ selectedTools, canEdit, onChange }: ToolsMcpCardP
           </Flex>
         );
       })}
+      {hiddenTools.map((tool) => (
+        <Text key={tool} as="label" size="2" style={{ color: 'var(--slate-11)', padding: 'var(--space-2)' }}>
+          <Flex align="center" gap="2">
+            <Checkbox size="1" checked disabled={!canEdit} onCheckedChange={() => toggleTool(tool)} />
+            {t('chat.projects.workspace.toolUnavailable')}
+          </Flex>
+        </Text>
+      ))}
     </Flex>
   );
 }

@@ -4,6 +4,7 @@ import sinon from 'sinon'
 import jwt from 'jsonwebtoken'
 import {
   archiveProject,
+  createProject,
   getProjectById,
   listProjects,
   pinProject,
@@ -11,16 +12,19 @@ import {
   unpinProject,
   updateProject,
 } from '../../../../src/modules/projects/controller/project.controller'
+import { ConflictError } from '../../../../src/libs/errors/http.errors'
+import { getProjectRepository } from '../../../../src/libs/repositories/project'
 import { ProjectService } from '../../../../src/modules/projects/services/project.service'
+import { ProjectKnowledgeBaseService } from '../../../../src/modules/projects/services/project-kb.service'
 import { AIServiceCommand } from '../../../../src/libs/commands/ai_service/ai.service.command'
 import { setConversationContext } from '../../../../src/modules/enterprise_search/services/conversation/http/conversation-context'
 import { accessCheckBreakers } from '../../../../src/modules/enterprise_search/utils/access-check-breaker'
 import { keepSavedSourceNames } from '../../../../src/modules/projects/utils/saved-source-names'
-import { forgetSourceVerdicts } from '../../../../src/modules/projects/utils/source-names'
+import { forgetSourceVerdicts, sourceHandle } from '../../../../src/modules/projects/utils/source-names'
 import { updateProjectSchema, createProjectSchema } from '../../../../src/modules/projects/validators/project.validators'
 
 /**
- * A project member is sent the name of a project source only when they can open it. "Q4 Launch" lists two
+ * A project member is sent a project source only when they can open it, and a stand-in that says nothing otherwise. "Q4 Launch" lists two
  * collections, Launch Notes (everyone can open it) and Board Only (only Ben, the owner, and Asha, an editor, can),
  * plus a team-shared record group and a record shared with the whole org. Chen is a reader who can open neither
  * Board Only nor the team's group. The access check is the query service's (`/api/v1/chat/records/access`), faked
@@ -40,6 +44,9 @@ const appConfig: any = {
   jwtSecret: 'test-jwt-secret',
   scopedJwtSecret: 'test-scoped-secret',
 }
+
+/** What the project's answers send for a source the caller can't open. */
+const standIn = (id: string): string => sourceHandle(appConfig, PROJECT_ID, id)
 
 /** Who opens what: the graph's answer, through their own grants, their team's or the org's. */
 const OPENS: Record<string, string[]> = {
@@ -156,7 +163,7 @@ describe('project answers name only the sources the caller can open', () => {
     forgetSourceVerdicts()
   })
 
-  it("a reader who can't open a source gets its id and that it is closed to them, never its name", async () => {
+  it("a reader who can't open a source gets a stand-in and that it is closed to them, never what it is", async () => {
     const calls = fakeServices()
     sinon.stub(ProjectService, 'assertAccess').resolves({ role: 'viewer', project: makeProject() })
     const r = res()
@@ -164,8 +171,8 @@ describe('project answers name only the sources the caller can open', () => {
 
     const project = r.json.firstCall.args[0].project
     const byId = sources(project)
-    expect(byId['kb-board']).to.deep.equal({ id: 'kb-board', name: '', nodeType: 'app', connector: 'KB', unavailable: true })
-    expect(byId['rg-team']).to.deep.equal({ id: 'rg-team', name: '', nodeType: 'recordGroup', connector: 'DRIVE', unavailable: true })
+    expect(byId[standIn('kb-board')]).to.deep.equal({ id: standIn('kb-board'), name: '', nodeType: 'hidden', connector: '', unavailable: true })
+    expect(byId[standIn('rg-team')]).to.deep.equal({ id: standIn('rg-team'), name: '', nodeType: 'hidden', connector: '', unavailable: true })
     expect(byId['kb-notes']).to.deep.equal({ id: 'kb-notes', name: 'Launch Notes', nodeType: 'app', connector: 'KB' })
     // Shared with the whole org: Chen opens it, so it keeps its name.
     expect(byId['rec-org'].name).to.equal('Holiday calendar')
@@ -173,8 +180,14 @@ describe('project answers name only the sources the caller can open', () => {
     const body = JSON.stringify(r.json.firstCall.args[0])
     expect(body).to.not.include('Board Only')
     expect(body).to.not.include('Field Ops plans')
-    // The ids stay, so the source still shows (and can be removed).
-    expect(project.knowledgeScope.kb).to.deep.equal(['kb-notes', 'kb-board'])
+    expect(body).to.not.include('kb-board')
+    expect(body).to.not.include('rg-team')
+    // Both still show (and can be removed), in one list whatever list they are stored in.
+    expect(project.knowledgeScope).to.deep.equal({
+      kb: ['kb-notes'],
+      recordGroups: [],
+      records: ['rec-org', ...[standIn('kb-board'), standIn('rg-team')].sort()],
+    })
     // One check for every source, as Chen, in his org.
     expect(calls).to.have.length(1)
     expect(calls[0]!.userId).to.equal(CHEN)
@@ -206,7 +219,7 @@ describe('project answers name only the sources the caller can open', () => {
     await getProjectById(appConfig)(req(DANA), r, sinon.stub() as never)
     const byId = sources(r.json.firstCall.args[0].project)
     expect(byId['rg-team'].name).to.equal('Field Ops plans')
-    expect(byId['kb-board']).to.include({ name: '', unavailable: true })
+    expect(byId[standIn('kb-board')]).to.include({ name: '', unavailable: true })
   })
 
   it('the owner who lost access to a source they added is not sent its name either', async () => {
@@ -236,9 +249,19 @@ describe('project answers name only the sources the caller can open', () => {
     })
   }
 
-  it('a project with no named source asks nothing', async () => {
-    const calls = fakeServices()
+  it('a source listed only by id is checked and hidden too', async () => {
+    fakeServices()
     sinon.stub(ProjectService, 'assertAccess').resolves({ role: 'viewer', project: makeProject({ appliedFilters: undefined }) })
+    const r = res()
+    await getProjectById(appConfig)(req(CHEN), r, sinon.stub() as never)
+    const { project } = r.json.firstCall.args[0]
+    expect(project.knowledgeScope.kb).to.deep.equal(['kb-notes'])
+    expect(project.appliedFilters.records.map((n: any) => n.id)).to.have.members([standIn('kb-board'), standIn('rg-team')])
+  })
+
+  it('a project with no source asks nothing', async () => {
+    const calls = fakeServices()
+    sinon.stub(ProjectService, 'assertAccess').resolves({ role: 'viewer', project: makeProject({ appliedFilters: undefined, knowledgeScope: undefined }) })
     const r = res()
     await getProjectById(appConfig)(req(CHEN), r, sinon.stub() as never)
     expect(calls).to.have.length(0)
@@ -287,7 +310,7 @@ describe('project answers name only the sources the caller can open', () => {
       await handler(req(CHEN, { body: { name: 'Q4 Launch' } }), r, next)
       expect(next.called, String(next.firstCall?.args[0])).to.equal(false)
       expect(JSON.stringify(r.json.firstCall.args[0])).to.not.include('Board Only')
-      expect(sources(r.json.firstCall.args[0].project)['kb-board']).to.include({ unavailable: true })
+      expect(sources(r.json.firstCall.args[0].project)[standIn('kb-board')]).to.include({ unavailable: true })
     }
   })
 })
@@ -317,7 +340,7 @@ describe("a reader's verdicts stand while the access answer holds", () => {
     await read(CHEN)
     const again = await read(CHEN)
     expect(calls).to.have.length(1)
-    expect(again['kb-board']).to.deep.include({ name: '', unavailable: true })
+    expect(again[standIn('kb-board')]).to.deep.include({ name: '', unavailable: true })
     expect(again['kb-notes'].name).to.equal('Launch Notes')
   })
 
@@ -344,8 +367,8 @@ describe("a reader's verdicts stand while the access answer holds", () => {
     await read(CHEN)
     const byId = await read(CHEN)
     expect(calls.map((c) => c.recordIds)).to.deep.equal([calls[0]!.recordIds, ['rec-new']])
-    expect(byId['rec-new']).to.deep.include({ name: '', unavailable: true })
-    expect(byId['kb-board']).to.deep.include({ name: '', unavailable: true })
+    expect(byId[standIn('rec-new')]).to.deep.include({ name: '', unavailable: true })
+    expect(byId[standIn('kb-board')]).to.deep.include({ name: '', unavailable: true })
   })
 
   it("another reader is never answered from Chen's verdicts", async () => {
@@ -387,7 +410,7 @@ describe("a reader's verdicts stand while the access answer holds", () => {
       clock.tick(10_500)
       const after = await read(CHEN)
       expect(calls).to.have.length(3)
-      expect(after['kb-notes']).to.deep.include({ name: '', unavailable: true })
+      expect(after[standIn('kb-notes')]).to.deep.include({ name: '', unavailable: true })
     } finally {
       OPENS[CHEN] = had
     }
@@ -411,7 +434,7 @@ describe("a reader's verdicts stand while the access answer holds", () => {
     accessCheckBreakers.reset()
     const second = await read(CHEN)
     expect(asked).to.equal(2)
-    expect(second['kb-board']).to.deep.include({ name: '', unavailable: true })
+    expect(second[standIn('kb-board')]).to.deep.include({ name: '', unavailable: true })
   })
 
   it('a token limited to some sources is asked every time, and its answer is not kept for the reader', async () => {
@@ -422,6 +445,202 @@ describe("a reader's verdicts stand while the access answer holds", () => {
     await read(CHEN, limited)
     await read(CHEN)
     expect(calls).to.have.length(3)
+  })
+})
+
+describe('a save by someone who cannot open every source', () => {
+  beforeEach(() => {
+    accessCheckBreakers.reset()
+    forgetSourceVerdicts()
+  })
+  afterEach(() => {
+    sinon.restore()
+    accessCheckBreakers.reset()
+    forgetSourceVerdicts()
+  })
+
+  const node = (id: string) => ({ id, name: NAMES[id] ?? id, nodeType: 'app', connector: 'KB' })
+  const hiddenNode = (id: string) => ({ id: standIn(id), name: '', nodeType: 'hidden', connector: '' })
+
+  /** Saves as this person; what was stored (`patch`, with what it was compared to), the answer, and the error. */
+  async function save(userId: string, body: Record<string, unknown>, extra: Record<string, unknown> = {}, stored = makeProject()) {
+    sinon.stub(ProjectService, 'assertAccess').resolves({ role: 'editor', project: stored })
+    sinon.stub(ProjectService, 'computeRole').returns('editor')
+    const update = sinon.stub(ProjectService, 'update').callsFake(async (_o, _u, _p, patch) => ({ ...stored, ...patch }) as any)
+    const r = res()
+    const next = sinon.stub()
+    await updateProject(appConfig)(req(userId, { body, ...extra }), r, next)
+    return {
+      patch: update.firstCall?.args[3] as any,
+      expected: update.firstCall?.args[6] as any,
+      answer: r.json.firstCall?.args[0],
+      error: next.firstCall?.args[0],
+    }
+  }
+
+  it('what they were sent can be sent back: everything stored stays, where it was', async () => {
+    fakeServices()
+    const { patch, answer } = await save(CHEN, {
+      knowledgeScope: { kb: ['kb-notes'], recordGroups: [], records: ['rec-org', standIn('kb-board'), standIn('rg-team')] },
+      appliedFilters: { kb: [node('kb-notes')], records: [node('rec-org'), hiddenNode('kb-board'), hiddenNode('rg-team')] },
+    })
+    expect(patch.knowledgeScope).to.deep.equal({ kb: ['kb-notes', 'kb-board'], recordGroups: ['rg-team'], records: ['rec-org'] })
+    expect(patch.appliedFilters.kb[1]).to.deep.equal({ id: 'kb-board', name: 'Board Only', nodeType: 'app', connector: 'KB' })
+    expect(patch.appliedFilters.recordGroups[0].name).to.equal('Field Ops plans')
+    expect(answer).to.not.have.property('ignoredSources')
+  })
+
+  it('a list without the closed sources removes only what they can open', async () => {
+    fakeServices()
+    const { patch } = await save(CHEN, { knowledgeScope: { kb: [], records: [] }, appliedFilters: { kb: [], records: [] } })
+    expect(patch.knowledgeScope).to.deep.equal({ kb: ['kb-board'], records: [], recordGroups: ['rg-team'] })
+  })
+
+  it('an id they can\'t open is answered the same whether the project holds it, it exists or it is made up', async () => {
+    const answers = []
+    for (const guess of ['kb-board', 'kb-elsewhere']) {
+      fakeServices()
+      const { patch, answer, error } = await save(CHEN, {
+        knowledgeScope: { kb: ['kb-notes', guess], records: ['rec-org'] },
+        appliedFilters: { kb: [node('kb-notes'), { ...node('kb-notes'), id: guess, name: '' }], records: [node('rec-org')] },
+      })
+      expect(error).to.equal(undefined)
+      expect(patch.knowledgeScope.kb).to.deep.equal(['kb-notes', 'kb-board'])
+      expect(answer.ignoredSources).to.deep.equal([guess])
+      answers.push(JSON.stringify(answer).split(guess).join('GUESS'))
+      sinon.restore()
+      forgetSourceVerdicts()
+    }
+    expect(answers[0]).to.equal(answers[1])
+  })
+
+  it('every id of a save is asked, also one answered a moment ago', async () => {
+    const calls = fakeServices({ validForMs: 30_000 })
+    await save(CHEN, { knowledgeScope: { kb: ['kb-notes'] } })
+    sinon.restore()
+    const again = fakeServices({ validForMs: 30_000 })
+    await save(CHEN, { knowledgeScope: { kb: ['kb-notes', 'kb-board'] } })
+    expect(calls[0]!.recordIds).to.have.members(['kb-notes', 'kb-board', 'rg-team', 'rec-org'])
+    expect(again[0]!.recordIds).to.have.members(['kb-notes', 'kb-board', 'rg-team', 'rec-org'])
+  })
+
+  it('a source that opened since the page was read is kept by its stand-in', async () => {
+    fakeServices()
+    // Asha can open everything now; her page is from before.
+    const { patch } = await save(ASHA, {
+      knowledgeScope: { kb: ['kb-notes'], records: ['rec-org', standIn('kb-board'), standIn('rg-team')] },
+    })
+    expect(patch.knowledgeScope).to.deep.equal({ kb: ['kb-notes', 'kb-board'], recordGroups: ['rg-team'], records: ['rec-org'] })
+  })
+
+  it('removes only the closed source that was named', async () => {
+    fakeServices()
+    const { patch } = await save(CHEN, { removeSources: [standIn('kb-board')] })
+    expect(patch.knowledgeScope).to.deep.equal({ kb: ['kb-notes'], recordGroups: ['rg-team'], records: ['rec-org'] })
+    expect(patch.appliedFilters.kb.map((n: any) => n.id)).to.deep.equal(['kb-notes'])
+    expect(patch).to.not.have.property('removeSources')
+  })
+
+  it('a token limited to some sources removes none, and loses none it does not reach', async () => {
+    fakeServices()
+    const limited = { user: { userId: BEN, orgId: ORG, knowledgeLimit: { apps: [], recordGroups: [], records: ['rec-org'] } } }
+    const refused = await save(BEN, { removeSources: [standIn('kb-board')] }, limited)
+    expect(refused.error).to.have.property('statusCode', 403)
+    expect(refused.patch).to.equal(undefined)
+  })
+
+  it('stores nothing when access could not be checked', async () => {
+    fakeServices({ access: 'fails' })
+    const { error, patch } = await save(BEN, { knowledgeScope: { kb: [] }, appliedFilters: { kb: [] } })
+    expect(error).to.have.property('statusCode', 503)
+    expect(patch).to.equal(undefined)
+  })
+
+  it('a save of tools while the MCP servers cannot be listed is refused before anything is changed', async () => {
+    fakeServices()
+    const revoke = sinon.stub(ProjectKnowledgeBaseService, 'revokeOrgVisibility').resolves()
+    const stored = makeProject({ tools: ['mcp_github_list'], linkedKnowledgeBaseId: 'kb-files' })
+    const { patch, error } = await save(BEN, { visibility: 'private', tools: ['slack.send'] }, {}, stored)
+    expect(error.statusCode).to.equal(503)
+    expect(patch).to.equal(undefined)
+    expect(revoke.called).to.equal(false)
+  })
+
+  it("a new project stores a tool of the creator's personal server with that server's id, and none that is not theirs", async () => {
+    sinon.stub(AIServiceCommand.prototype, 'execute').resolves({
+      statusCode: 200,
+      data: { instances: [{ _id: 'srv-mine', scope: 'personal', tools: [{ namespacedName: 'mcp_mine_list' }] }] },
+    } as never)
+    const create = sinon.stub(ProjectService, 'create').resolves(makeProject())
+    const body = { name: 'P', tools: ['slack.send', 'mcp_mine_list', 'mcp_other_list'] }
+    await createProject(appConfig)(req(CHEN, { body }), res(), sinon.stub())
+    expect(create.firstCall.args[2]).to.deep.equal({ name: 'P', tools: ['slack.send', 'srv-mine:mcp_mine_list'] })
+  })
+
+  it('a new project with MCP tools is refused while the servers cannot be listed', async () => {
+    fakeServices()
+    const create = sinon.stub(ProjectService, 'create').resolves(makeProject())
+    const next = sinon.stub()
+    await createProject(appConfig)(req(CHEN, { body: { name: 'P', tools: ['mcp_mine_list'] } }), res(), next)
+    expect(next.firstCall.args[0].statusCode).to.equal(503)
+    expect(create.called).to.equal(false)
+  })
+
+  it('removes a tool named by its stand-in, and nothing else', async () => {
+    fakeServices()
+    const stored = makeProject({ tools: ['slack.send', 'mcp_github_list'] })
+    const { patch, expected } = await save(CHEN, { removeTools: [standIn('mcp_github_list')] }, {}, stored)
+    expect(patch).to.deep.equal({ tools: ['slack.send'] })
+    expect(expected).to.deep.equal({ tools: ['slack.send', 'mcp_github_list'] })
+  })
+
+  it('hands the store what it read, for the lists it writes only', async () => {
+    fakeServices()
+    const stored = makeProject()
+    const { expected } = await save(BEN, { knowledgeScope: { kb: ['kb-notes'] } }, {}, stored)
+    expect(expected).to.deep.equal({ knowledgeScope: stored.knowledgeScope })
+  })
+
+  it('passes on that another save came first', async () => {
+    fakeServices()
+    const stored = makeProject()
+    sinon.stub(ProjectService, 'assertAccess').resolves({ role: 'editor', project: stored })
+    const conflict = new ConflictError('changed')
+    const write = sinon.stub(getProjectRepository(), 'update').rejects(conflict)
+    const next = sinon.stub()
+    await updateProject(appConfig)(req(BEN, { body: { knowledgeScope: { kb: [] } } }), res(), next)
+    expect(next.firstCall.args[0]).to.equal(conflict)
+    expect(write.firstCall.args[2]).to.deep.equal({ knowledgeScope: stored.knowledgeScope })
+  })
+
+  it('a new project asks about every source, also one answered a moment ago', async () => {
+    fakeServices({ validForMs: 30_000 })
+    sinon.stub(ProjectService, 'assertAccess').resolves({ role: 'viewer', project: makeProject() })
+    await getProjectById(appConfig)(req(CHEN), res(), sinon.stub())
+    sinon.restore()
+    const calls = fakeServices({ validForMs: 30_000 })
+    const next = sinon.stub()
+    await createProject(appConfig)(req(CHEN, { body: { name: 'Mine', knowledgeScope: { kb: ['kb-board'] } } }), res(), next)
+    expect(calls.map((call) => call.recordIds)).to.deep.equal([['kb-board']])
+    expect(next.firstCall.args[0].message).to.equal('Source(s) not found: kb-board')
+  })
+
+  it('a new project takes only sources its creator can open, and says missing for any other', async () => {
+    fakeServices()
+    const create = sinon.stub(ProjectService, 'create').resolves(makeProject())
+    const refused = []
+    for (const id of ['kb-board', 'kb-made-up']) {
+      const next = sinon.stub()
+      await createProject(appConfig)(req(CHEN, { body: { name: 'P', knowledgeScope: { kb: ['kb-notes', id] } } }), res(), next)
+      const error = next.firstCall.args[0]
+      refused.push([error.statusCode, String(error.message).replace(id, 'ID')])
+    }
+    expect(refused[0]).to.deep.equal([400, 'Source(s) not found: ID'])
+    expect(refused[1]).to.deep.equal(refused[0])
+    expect(create.called).to.equal(false)
+    const r = res()
+    await createProject(appConfig)(req(CHEN, { body: { name: 'P', knowledgeScope: { kb: ['kb-notes'] } } }), r, sinon.stub())
+    expect(r.status.calledWith(201)).to.equal(true)
   })
 })
 

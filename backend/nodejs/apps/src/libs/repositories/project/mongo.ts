@@ -6,6 +6,7 @@ import {
 import { ambientOrgId, sessionOf } from '../mongo';
 import { toPlain } from '../plain';
 import type { Tx } from '../uow';
+import { assertExpected, projectChangedError } from './expected';
 import type {
   NewProject,
   ProjectDto,
@@ -150,15 +151,32 @@ export class MongoProjectRepository implements ProjectRepository {
     return { rows: rows.map(dto), total };
   }
 
-  async update(id: string, patch: ProjectPatch): Promise<ProjectDto | null> {
+  async update(
+    id: string,
+    patch: ProjectPatch,
+    expected?: ProjectPatch,
+  ): Promise<ProjectDto | null> {
     const project = await Project.findOne({
       _id: id,
       orgId: ambientOrgId(),
       isDeleted: false,
     });
     if (!project) return null;
+    if (!expected) {
+      Object.assign(project, patch);
+      return dto(await project.save());
+    }
+    assertExpected(dto(project), expected);
     Object.assign(project, patch);
-    return dto(await project.save());
+    // Saves only at the version just read, and moves it on.
+    project.increment();
+    try {
+      return dto(await project.save());
+    } catch (error) {
+      if (error instanceof mongoose.Error.VersionError)
+        throw projectChangedError();
+      throw error;
+    }
   }
 
   async setPinned(

@@ -308,6 +308,29 @@ export function describeRemainingContract(
       expect(await projects.update(fx.newId(), { name: 'x' })).to.equal(null);
     });
 
+    it('writes only while the fields it was read with still stand', async () => {
+      const owner = fx.newId();
+      const node = { id: 'kb-1', name: 'One', nodeType: 'app', connector: 'KB' };
+      const p = await projects.create(fx.newId(), owner, {
+        ...base, name: 'C', knowledgeScope: { kb: ['kb-1'] }, appliedFilters: { kb: [node] },
+      });
+      const read = (await projects.getLive(p._id))!;
+      const expected = { knowledgeScope: read.knowledgeScope, appliedFilters: read.appliedFilters };
+      const add = (id: string) =>
+        projects.update(p._id, { knowledgeScope: { kb: ['kb-1', id] }, appliedFilters: { kb: [node, { ...node, id }] } }, expected);
+      // A change to another field is no conflict.
+      await projects.update(p._id, { name: 'C2' });
+      const results = await Promise.allSettled([add('kb-2'), add('kb-3')]);
+      expect(results.map((r) => r.status).sort()).to.deep.equal(['fulfilled', 'rejected']);
+      const lost = results.find((r) => r.status === 'rejected') as PromiseRejectedResult;
+      expect(lost.reason).to.have.property('statusCode', 409);
+      const won = results[0]!.status === 'fulfilled' ? 'kb-2' : 'kb-3';
+      expect((await projects.getLive(p._id))?.knowledgeScope?.kb).to.deep.equal(['kb-1', won]);
+      const later = await add('kb-4').catch((e: unknown) => e);
+      expect(later).to.have.property('statusCode', 409);
+      expect(await projects.update(fx.newId(), { tools: [] }, { tools: [] })).to.equal(null);
+    });
+
     it('deletes softly and then is only found as deleted', async () => {
       const owner = fx.newId();
       const p = await projects.create(fx.newId(), owner, { ...base, name: 'D' });

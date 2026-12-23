@@ -8,6 +8,7 @@ from fastapi import HTTPException
 
 from app.api.routes.chatbot import check_viewer_record_access
 from app.exceptions.graph_db_exceptions import PermissionVerificationUnavailableError
+from app.services.graph_db.interface.graph_db_provider import AccessCheck
 
 VIEWER = {"orgId": "org-1", "userId": "viewer"}
 
@@ -31,6 +32,20 @@ async def test_returns_only_records_the_token_viewer_may_read() -> None:
         out = await check_viewer_record_access(_request({"recordIds": ["a", "b", "a"]}), graph, VIEWER)
     check.assert_awaited_once_with(graph, {"a", "b"}, "viewer", "org-1", timeout=2.0)
     assert _without_time(out) == {"accessible": ["a"], "names": {"a": "Plans"}, "accessibleUrls": [], "unmatchedUrls": [], "deleted": []}
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(("asked", "readable"), [({}, ["file"]), ({"includePlaceholders": True}, ["file", "stub"])])
+async def test_a_placeholder_folder_counts_only_when_asked(asked: dict, readable: list[str]) -> None:
+    graph = AsyncMock()
+    graph.get_nodes_by_field_in = AsyncMock(return_value=[])
+    graph.check_access = AsyncMock(return_value=AccessCheck(
+        node_ids=frozenset({"file", "stub"}), placeholder_ids=frozenset({"stub"}), names={"file": "File", "stub": "Folder"},
+    ))
+    with patch("app.api.routes.chatbot.get_caller_user", AsyncMock(return_value={"id": "k-viewer", "isActive": True})):
+        out = await check_viewer_record_access(_request({"recordIds": ["file", "stub", "shut"], **asked}), graph, VIEWER)
+    assert sorted(out["accessible"]) == readable
+    assert sorted(out["names"]) == readable
 
 
 @pytest.mark.asyncio

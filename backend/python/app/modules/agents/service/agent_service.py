@@ -103,6 +103,15 @@ class AgentWriteHooks:
     # `keep_hidden_titles(incoming, stored_knowledge)` keeps, on an update, the stored titles of the sources the
     # editor was shown without them (a connector whose access limit does not admit them).
     keep_hidden_titles: Callable[[dict[str, dict[str, Any]], list[Any]], Awaitable[None]] | None = None
+    # `check_sources(incoming, stored_knowledge)` refuses the sources, folders and records a save adds that the caller
+    # cannot open, in the words of one that does not exist. It runs before every other check of the sources, so none
+    # of those can answer the two differently.
+    check_sources: Callable[[dict[str, dict[str, Any]], list[Any]], Awaitable[None]] | None = None
+    # `closed_sources(source_ids)`: those the caller cannot open or that do not exist, never told apart.
+    closed_sources: Callable[[list[str]], Awaitable[list[str]]] | None = None
+    # A save that writes a stored version back: each of its sources counts as one already on the agent, so it is kept
+    # whether it is closed to the caller or has gone since.
+    keep_missing_sources: bool = False
 
 
 class AgentService:
@@ -135,6 +144,24 @@ class AgentService:
     async def _check_mcp_tools(self, mcp_servers_with_tools: dict[str, dict[str, Any]]) -> None:
         if self._hooks.check_mcp_tools is not None:
             await self._hooks.check_mcp_tools(mcp_servers_with_tools)
+
+    async def _check_sources(self, incoming: dict[str, dict[str, Any]], stored_knowledge: list[Any]) -> None:
+        if self._hooks.check_sources is not None:
+            await self._hooks.check_sources(incoming, stored_knowledge)
+
+    async def _settled_sources(self, source_ids: list[str], *, keep_closed: bool) -> list[str]:
+        """The sources of a service agent for its own rule to check: those the caller can open. The rule words a source
+        by what it is, so one they cannot open, or that is gone, gets one answer here: kept as it is (a run leaves out what
+        the rule does not allow), or, on a save that makes the rule apply anew, refused."""
+        if self._hooks.closed_sources is None or not source_ids:
+            return source_ids
+        closed = set(await self._hooks.closed_sources(source_ids))
+        if closed and not keep_closed:
+            raise InvalidRequestError(
+                "This agent has a source that is gone or that you can't open, so what it searches as can't be changed. "
+                "Remove that source and try again."
+            )
+        return [cid for cid in source_ids if cid not in closed]
 
     async def _document_fields(
         self, org_id: str, agent_key: str, stored: dict[str, Any] | None,
@@ -224,6 +251,7 @@ class AgentService:
         mcp_servers_with_tools = _bind_mcp_attachments_to_instances(mcp_servers_with_tools, attached_mcp_instances)
         await self._check_mcp_tools(mcp_servers_with_tools)
         knowledge_sources = _parse_knowledge_sources(spec.knowledge)
+        await self._check_sources(knowledge_sources, [])
         await _refuse_limit_over_the_cap(knowledge_sources, graph_provider, org_key, logger)
         skill_names = _parse_skills(spec.skills)
         web_search_attachment = _parse_web_search(spec.web_search)
@@ -669,6 +697,9 @@ class AgentService:
                 ),
             )
 
+        if "knowledge" in body:
+            await self._check_sources(_parse_knowledge_sources(body.get("knowledge", [])), agent.get("knowledge") or [])
+
         if "serviceAccountUserId" in body:
             body["serviceAccountUserId"] = await _checked_service_account_binding(
                 body["serviceAccountUserId"],
@@ -731,18 +762,24 @@ class AgentService:
                 k for k in agent.get("knowledge") or [] if isinstance(k, dict)  # pyright: ignore[reportUnknownVariableType, reportUnknownMemberType]
             ]
             on_agent = {str(k.get("connectorId") or "").strip() for k in stored_knowledge}
+            if self._hooks.keep_missing_sources:
+                on_agent.update(_parse_knowledge_sources(body.get("knowledge", [])))
             await _assert_knowledge_sources_exist(
                 [cid for cid in _parse_knowledge_sources(body.get("knowledge", [])) if cid not in on_agent],
                 graph_provider, org_key,
             )
         if final_service_account and ("knowledge" in body or converting or "serviceAccountUserId" in body):
+            bound = bool(body.get("serviceAccountUserId", agent.get("serviceAccountUserId")))
             await _assert_service_account_knowledge(
-                _parse_knowledge_sources(body.get("knowledge")) if "knowledge" in body
-                else [k.get("connectorId") for k in agent.get("knowledge") or [] if k.get("connectorId")],
+                await self._settled_sources(
+                    list(_parse_knowledge_sources(body.get("knowledge"))) if "knowledge" in body
+                    else [str(k["connectorId"]).strip() for k in agent.get("knowledge") or [] if k.get("connectorId")],
+                    keep_closed=not converting and bound == bool(agent.get("serviceAccountUserId")),
+                ),
                 graph_provider,
                 org_key,
                 user_context["userId"],
-                bound=bool(body.get("serviceAccountUserId", agent.get("serviceAccountUserId"))),
+                bound=bound,
                 licensed=lambda: permission_sync_licensed(self._config),
             )
         # A service agent that keeps its own access takes only API actions with a shared credential.

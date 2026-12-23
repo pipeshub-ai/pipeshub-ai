@@ -18,7 +18,7 @@ import { noteDetailWrite } from '@/chat/project-detail-writes';
 import { writeSwrKey } from '@/lib/api/swr-cache';
 import type { ComposerSendExtra } from '@/chat/chat-extension';
 import type { MentionNode } from '@/chat/utils/node-mentions';
-import type { ProjectDetail, ProjectKnowledgeScope } from '@/chat/project-types';
+import { HIDDEN_NODE_TYPE, isHiddenTool, type ProjectDetail, type ProjectKnowledgeScope } from '@/chat/project-types';
 import { createProjectShareAdapter } from '@/chat/share-adapter';
 import { useChatStore, ASSISTANT_CTX } from '@/chat/store';
 import { fetchModelsForContext } from '@/chat/utils/fetch-models-for-context';
@@ -30,7 +30,7 @@ import { usePendingChatStore } from '@/lib/store/pending-chat-store';
 import { chatSlots } from '@/config';
 import { toast } from '@/lib/store/toast-store';
 import { toastApiFailure } from '@/lib/api/error-toast';
-import { isGoneError } from '@/lib/api/api-error';
+import { isGoneError, isProcessedError } from '@/lib/api/api-error';
 import { DeleteProjectDialog, EditProjectDialog, LeaveProjectDialog } from '@/chat/sidebar/dialogs';
 import { useIsMobile, useIsBelowDesktop } from '@/lib/hooks/use-is-mobile';
 import { useCanHover } from '@/lib/hooks/use-can-hover';
@@ -141,6 +141,38 @@ export function ProjectWorkspaceRedesigned({ projectId }: ProjectWorkspaceRedesi
   }
   const scopeRef = useRef<ScopePatch | null>(null);
   const confirmedScopeRef = useRef<ScopePatch | null>(null);
+  // Sources the person can't open that they unticked, until a save has removed them. Kept as they untick, not worked
+  // out when sending: the list may since have gained one somebody else added, which they never saw.
+  const removedSourcesRef = useRef(new Set<string>());
+  /** The same for tools that are not the person's own. */
+  const removedToolsRef = useRef(new Set<string>());
+
+  const showDetail = useCallback(
+    (detail: ProjectDetail) => {
+      toolsRef.current = detail.tools ?? [];
+      confirmedToolsRef.current = detail.tools ?? [];
+      const scope: ScopePatch = {
+        knowledgeScope: detail.knowledgeScope ?? { apps: [], kb: [] },
+        appliedFilters: detail.appliedFilters ?? { apps: [], kb: [] },
+      };
+      scopeRef.current = scope;
+      confirmedScopeRef.current = scope;
+      removedSourcesRef.current.clear();
+      removedToolsRef.current.clear();
+      setProject(detail);
+    },
+    [setProject],
+  );
+
+  /** After a save the server refused because what this page shows is out of date: show what is saved now. */
+  const reloadIfChanged = useCallback(
+    async (error: unknown, statusCodes = [409]) => {
+      if (!isProcessedError(error) || !statusCodes.includes(error.statusCode ?? 0)) return;
+      const detail = await ProjectApi.get(projectId, { suppressErrorToast: true }).catch(() => null);
+      if (detail) showDetail(detail);
+    },
+    [projectId, showDetail],
+  );
 
   const load = useCallback(async () => {
     setIsLoading(true);
@@ -154,15 +186,7 @@ export function ProjectWorkspaceRedesigned({ projectId }: ProjectWorkspaceRedesi
         ProjectApi.get(projectId, { suppressErrorToast: isGoneError }),
         ProjectApi.listConversations(projectId, { page: 1, limit: 1 }, { suppressErrorToast: isGoneError }),
       ]);
-      toolsRef.current = detail.tools ?? [];
-      confirmedToolsRef.current = detail.tools ?? [];
-      const initialScope: ScopePatch = {
-        knowledgeScope: detail.knowledgeScope ?? { apps: [], kb: [] },
-        appliedFilters: detail.appliedFilters ?? { apps: [], kb: [] },
-      };
-      scopeRef.current = initialScope;
-      confirmedScopeRef.current = initialScope;
-      setProject(detail);
+      showDetail(detail);
       setInstructionsDraft(detail.instructions ?? '');
       setConversationTotal(conv.pagination.totalCount);
     } catch (error) {
@@ -171,7 +195,7 @@ export function ProjectWorkspaceRedesigned({ projectId }: ProjectWorkspaceRedesi
     } finally {
       setIsLoading(false);
     }
-  }, [projectId]);
+  }, [projectId, showDetail, setProject]);
 
   useEffect(() => {
     load();
@@ -250,7 +274,12 @@ export function ProjectWorkspaceRedesigned({ projectId }: ProjectWorkspaceRedesi
     () =>
       createSerialSaver<ScopePatch, ProjectDetail>({
         save: async (patch) => {
-          const updated = await ProjectApi.update(projectId, patch);
+          const removeSources = [...removedSourcesRef.current];
+          const updated = await ProjectApi.update(projectId, {
+            ...patch,
+            ...(removeSources.length > 0 && { removeSources }),
+          });
+          for (const id of removeSources) removedSourcesRef.current.delete(id);
           confirmedScopeRef.current = {
             knowledgeScope: updated.knowledgeScope ?? { apps: [], kb: [] },
             appliedFilters: updated.appliedFilters ?? { apps: [], kb: [] },
@@ -277,6 +306,7 @@ export function ProjectWorkspaceRedesigned({ projectId }: ProjectWorkspaceRedesi
         onError: (error, value) => {
           const fallback = confirmedScopeRef.current;
           scopeRef.current = fallback;
+          removedSourcesRef.current.clear();
           setProject((prev) =>
             prev && fallback
               ? {
@@ -297,13 +327,19 @@ export function ProjectWorkspaceRedesigned({ projectId }: ProjectWorkspaceRedesi
                   defaultValue: 'Failed to update collections',
                 }),
           );
+          void reloadIfChanged(error);
         },
       }),
-    [projectId, setProject, t],
+    [projectId, setProject, reloadIfChanged, t],
   );
 
   const handleScopeChange = useCallback(
     (patch: ScopePatch) => {
+      const kept = new Set(patch.knowledgeScope.records);
+      for (const id of kept) removedSourcesRef.current.delete(id);
+      for (const node of scopeRef.current?.appliedFilters.records ?? []) {
+        if (node.nodeType === HIDDEN_NODE_TYPE && !kept.has(node.id)) removedSourcesRef.current.add(node.id);
+      }
       scopeRef.current = patch;
       setProject((prev) =>
         prev
@@ -326,7 +362,12 @@ export function ProjectWorkspaceRedesigned({ projectId }: ProjectWorkspaceRedesi
     () =>
       createSerialSaver<string[], ProjectDetail>({
         save: async (tools) => {
-          const updated = await ProjectApi.update(projectId, { tools });
+          const removeTools = [...removedToolsRef.current];
+          const updated = await ProjectApi.update(projectId, {
+            tools,
+            ...(removeTools.length > 0 && { removeTools }),
+          });
+          for (const tool of removeTools) removedToolsRef.current.delete(tool);
           confirmedToolsRef.current = updated.tools ?? [];
           return updated;
         },
@@ -337,16 +378,22 @@ export function ProjectWorkspaceRedesigned({ projectId }: ProjectWorkspaceRedesi
         },
         onError: (error) => {
           toolsRef.current = confirmedToolsRef.current;
+          removedToolsRef.current.clear();
           setProject((prev) => (prev ? { ...prev, tools: confirmedToolsRef.current } : prev));
           toastApiFailure(error, t('chat.projects.workspace.updateToolsFailed'));
+          // 503: a tool shown here may be of a server that stopped answering, and every save that names it is refused.
+          void reloadIfChanged(error, [409, 503]);
         },
       }),
-    [projectId, setProject, applyServerProject, t],
+    [projectId, setProject, applyServerProject, reloadIfChanged, t],
   );
 
   const handleToolsChange = useCallback(
     (update: (previous: string[]) => string[]) => {
       const next = update(toolsRef.current);
+      for (const tool of toolsRef.current) {
+        if (isHiddenTool(tool) && !next.includes(tool)) removedToolsRef.current.add(tool);
+      }
       toolsRef.current = next;
       setProject((prev) => (prev ? { ...prev, tools: next } : prev));
       void toolsSaver.push(next);
