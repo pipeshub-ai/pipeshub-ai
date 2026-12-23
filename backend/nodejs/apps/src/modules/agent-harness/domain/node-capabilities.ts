@@ -162,6 +162,12 @@ export const APPROVAL_NOT_APPROVABLE_FEATURE = 'approval_not_approvable';
  */
 export const RESOLVED_NOTES_NODE_FEATURE = 'resolved_notes';
 
+/**
+ * `POST …/internal/runs/{runId}/live`: the worker's live frames. Never in `NODE_CAPABILITIES`: only a Node without a
+ * Redis server serves the route and names it (`nodeCapabilitiesOf`), and a worker posts to no other.
+ */
+export const LIVE_FRAMES_FEATURE = 'live_frames';
+
 export const NODE_CAPABILITIES: Readonly<NodeCapabilities> = Object.freeze({
   harnessMajor: 2 as const,
   features: [

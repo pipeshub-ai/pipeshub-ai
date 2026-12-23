@@ -15,6 +15,13 @@ import * as redisProviders from '../../../../src/libs/services/redis/connectionP
 import * as messageBroker from '../../../../src/libs/services/message-broker.factory';
 import { TokenScopes } from '../../../../src/libs/enums/token-scopes.enum';
 import jwt from 'jsonwebtoken';
+import { InMemoryLiveBus } from '../../../../src/modules/agent-harness/adapters/in-memory-live-bus';
+import { RedisLiveBus } from '../../../../src/modules/agent-harness/adapters/redis/redis-live-bus';
+import { AGENT_HARNESS_LIVE_FRAMES } from '../../../../src/modules/agent-harness/binders/tokens';
+import { LIVE_FRAMES_FEATURE } from '../../../../src/modules/agent-harness/domain/node-capabilities';
+import { ActivityFrame } from '../../../../src/modules/agent-harness/projection/activity';
+import { LiveDelta } from '../../../../src/modules/agent-harness/projection/frames';
+import { nodeCapabilitiesOf } from '../../../../src/modules/agent-harness/transport/internal-routes';
 import { InMemoryErasureJobStore } from '../../../../src/modules/agent-harness/adapters/in-memory-session-erasure';
 import { ImmediateOrgErasureSteps } from '../../../../src/modules/agent-harness/application/org-erasure-steps';
 import {
@@ -218,9 +225,13 @@ describe('EnterpriseSearchAgentContainer with the agent harness', () => {
   });
 });
 
-describe('EnterpriseSearchAgentContainer: what erasure asks Redis for', () => {
+describe('EnterpriseSearchAgentContainer: live streams and erasure, with and without a Redis server', () => {
   const NOW = 1_900_000_000_000;
   const FAILURES = 6;
+  const attempt = { orgId: 'org-1', runId: 'run-1' };
+  const numbered = { runId: 'run-1', fence: 1, n: 1 };
+  const chatFrame: LiveDelta = { ...numbered, modelAttempt: 1, kind: 'text_delta', data: { text: 'hello' } };
+  const activityFrame: ActivityFrame = { ...numbered, modelAttempt: 0, kind: 'command_started', data: { commandId: 'c1' } };
   let env: NodeJS.ProcessEnv;
 
   beforeEach(() => {
@@ -353,12 +364,31 @@ describe('EnterpriseSearchAgentContainer: what erasure asks Redis for', () => {
         env.REDIS_MODE = mode;
       });
 
-      it('hands erasure no Redis eraser, and leaves the live streams as they were', async () => {
+      it('streams from memory what workers post, takes their posts and says so on a claim', async () => {
         const deps = await wired();
-        expect(deps.erasure!.liveBus).to.equal(null);
-        expect(deps.erasure!.orgRedis).to.equal(undefined);
-        expect(deps.liveBus).to.not.equal(null);
+        expect(deps.liveBus).to.be.instanceOf(InMemoryLiveBus);
+        expect(deps.activity!.bus).to.be.instanceOf(InMemoryLiveBus);
         expect(deps.wakeup).to.not.equal(null);
+        const container = EnterpriseSearchAgentContainer.getInstance();
+        expect(container.get(AGENT_HARNESS_LIVE_FRAMES)).to.equal(deps.liveFrames);
+        expect(nodeCapabilitiesOf(container).features).to.include(LIVE_FRAMES_FEATURE);
+
+        deps.liveFrames!.publish(attempt, { channel: 'live', frames: [chatFrame] });
+        deps.liveFrames!.publish(attempt, { channel: 'activity', frames: [activityFrame] });
+        expect((await deps.liveBus!.read('run-1')).deltas).to.deep.equal([chatFrame]);
+        expect((await deps.activity!.bus!.read('run-1')).deltas).to.deep.equal([activityFrame]);
+      });
+
+      it('erasure clears the chat text and the command output held in memory, and asks no Redis', async () => {
+        const deps = await wired();
+        expect(deps.erasure!.orgRedis).to.equal(undefined);
+        deps.liveFrames!.publish(attempt, { channel: 'live', frames: [chatFrame] });
+        deps.liveFrames!.publish(attempt, { channel: 'activity', frames: [activityFrame] });
+        const job = await stuckSessionJob(deps);
+        expect(await job.worker.tick()).to.equal(1);
+        expect(await job.find()).to.deep.include({ status: 'completed', counts: { liveStreams: 2 } });
+        expect((await deps.liveBus!.read('run-1')).deltas).to.deep.equal([]);
+        expect((await deps.activity!.bus!.read('run-1')).deltas).to.deep.equal([]);
       });
 
       it('a chat erasure that already failed several times at live_bus completes at its next attempt', async () => {
@@ -380,6 +410,17 @@ describe('EnterpriseSearchAgentContainer: what erasure asks Redis for', () => {
       });
     });
   }
+
+  it('with a Redis configured, streams read Redis, and no worker posts its frames here', async () => {
+    unreachableRedis();
+    const deps = await wired();
+    expect(deps.liveBus).to.be.instanceOf(RedisLiveBus);
+    expect(deps.activity!.bus).to.be.instanceOf(RedisLiveBus);
+    expect(deps.liveFrames).to.equal(null);
+    const container = EnterpriseSearchAgentContainer.getInstance();
+    expect(container.isBound(AGENT_HARNESS_LIVE_FRAMES)).to.equal(false);
+    expect(nodeCapabilitiesOf(container).features).to.not.include(LIVE_FRAMES_FEATURE);
+  });
 
   it('a configured Redis that cannot be reached keeps the chat erasure at live_bus, to be retried', async () => {
     unreachableRedis();

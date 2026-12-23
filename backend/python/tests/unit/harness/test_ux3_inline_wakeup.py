@@ -12,6 +12,7 @@ from typing import Any
 import pytest
 
 import app.harness.inline as inline_module
+from app.harness.livebus_node import NodeLiveBus
 
 
 class _Journal:
@@ -91,4 +92,43 @@ async def test_st6_the_inline_driver_is_built_with_the_cancel_wakeup(
     assert built["interactions"] is (_Live.wakeup if live is not None else None)
     assert claimed["ready"] is (_Live.ready if live is not None else None)
     inline._ready = None  # the fake signal has no connection to close
+    await inline.aclose()
+
+
+class _IdleClaimer:
+    def __init__(self, **_: object) -> None:
+        pass
+
+    def start(self) -> None:
+        return None
+
+    async def claim_run(self, _org_id: str, _run_id: str) -> bool:
+        return False
+
+    async def stop(self) -> None:
+        return None
+
+
+async def test_without_a_redis_server_an_inline_run_publishes_to_node(monkeypatch: pytest.MonkeyPatch) -> None:
+    """The live bus this process could write is one no reader sees; its wake-ups stay as they are."""
+    built: dict[str, Any] = {}
+    live = _Live()
+
+    async def create(_config: object) -> _Live:
+        return live
+
+    def driver(**kwargs: Any) -> object:  # noqa: ANN401
+        built.update(kwargs)
+        return object()
+
+    monkeypatch.setenv("REDIS_MODE", "postgres")
+    monkeypatch.setattr(inline_module, "NodeJournal", _Journal)
+    monkeypatch.setattr(inline_module.RedisLiveBus, "create", staticmethod(create))
+    monkeypatch.setattr(inline_module, "RunDriver", driver)
+    monkeypatch.setattr(inline_module, "RunClaimer", _IdleClaimer)
+    inline = inline_module.InlineClaimer(_Container())
+    assert await inline.hint("org-1", "run-1") is False
+    assert isinstance(built["live"], NodeLiveBus)
+    assert built["cancel_wakeup"] is _Live.wakeup
+    inline._ready = None
     await inline.aclose()

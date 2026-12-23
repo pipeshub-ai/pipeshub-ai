@@ -740,6 +740,7 @@ Globs in the component map that match nothing. A test glob here names a planned 
 - `backend/nodejs/apps/tests/modules/agent-harness/in-memory-live-bus.test.ts` unit
 - `backend/nodejs/apps/tests/modules/agent-harness/live-bus.contract.test.ts` contract
 - `backend/nodejs/apps/tests/modules/agent-harness/live-bus.redis.itest.ts` integration
+- `backend/nodejs/apps/tests/modules/agent-harness/live-frames.http.test.ts` component
 - `backend/nodejs/apps/tests/modules/agent-harness/projection/active-run.test.ts` unit
 - `backend/nodejs/apps/tests/modules/agent-harness/projection/actresults-activity-results.test.ts` unit
 - `backend/nodejs/apps/tests/modules/agent-harness/projection/artifact-access.test.ts` unit
@@ -826,6 +827,7 @@ Globs in the component map that match nothing. A test glob here names a planned 
 - `backend/python/tests/unit/harness/test_errux_presentation.py` unit
 - `backend/python/tests/unit/harness/test_live_citations.py` unit
 - `backend/python/tests/unit/harness/test_livebus.py` integration `integration`
+- `backend/python/tests/unit/harness/test_livebus_node.py` unit
 - `backend/python/tests/unit/harness/test_presentation.py` unit
 - `backend/python/tests/unit/harness/test_presentation_stages.py` unit
 - `backend/python/tests/unit/harness/test_presentation_sync2_f1_telemetry.py` unit

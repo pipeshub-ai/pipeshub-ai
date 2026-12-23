@@ -3258,6 +3258,11 @@
      "markers": []
     },
     {
+     "path": "backend/nodejs/apps/tests/modules/agent-harness/live-frames.http.test.ts",
+     "level": "component",
+     "markers": []
+    },
+    {
      "path": "backend/nodejs/apps/tests/modules/agent-harness/projection/active-run.test.ts",
      "level": "unit",
      "markers": []
@@ -3688,6 +3693,11 @@
      "markers": [
       "integration"
      ]
+    },
+    {
+     "path": "backend/python/tests/unit/harness/test_livebus_node.py",
+     "level": "unit",
+     "markers": []
     },
     {
      "path": "backend/python/tests/unit/harness/test_presentation.py",
