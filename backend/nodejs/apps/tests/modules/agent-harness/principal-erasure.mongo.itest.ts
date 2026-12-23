@@ -18,7 +18,7 @@ import { FolderSandboxBroker } from './support/folder-sandbox-broker';
 import { composedWorker, drain, expectErasedByCensus, Rig, seeded } from './support/erasure-census-rig';
 import { MemoryKv, platformCipher, KEYS } from './support/model-accounts';
 import { aSchedule } from './support/schedules';
-import { expectProjectChatsPassOn } from './support/project-chats-hand-over';
+import { expectProjectChatsPassOn, expectUnknownProjectChatsStay, purgeAccount, type HandOverWorld } from './support/project-chats-hand-over';
 import { describePrincipalErasureJobsContract } from './support/principal-erasure-jobs-contract';
 import { MongoPrincipalErasureJobs } from '../../../src/libs/repositories/agent-harness/principal-erasure/mongo';
 import { AgentPrincipalErasureModel } from '../../../src/libs/repositories/agent-harness/principal-erasure/schema/principal-erasure.schema';
@@ -164,9 +164,9 @@ describe('CLEANUP-G2: user deletion on a MongoDB replica set', function () {
     expect(await o.vault.list(o.orgId, { kind: 'user', userId: o.memberId })).to.deep.equal([]);
   });
 
-  it('a conversation open to a project passes to whoever holds the project, and its files stay open to its people', async () => {
+  const projectWorld = (): Omit<HandOverWorld, 'remove'> => {
     let age = 0;
-    await expectProjectChatsPassOn({
+    return {
       org: new Types.ObjectId().toHexString(),
       otherOrg: new Types.ObjectId().toHexString(),
       inOrg: (_org, work) => work(),
@@ -178,6 +178,12 @@ describe('CLEANUP-G2: user deletion on a MongoDB replica set', function () {
         } as never);
         return id;
       },
+    };
+  };
+
+  it('a conversation open to a project passes to whoever holds the project, and its files stay open to its people', async () => {
+    await expectProjectChatsPassOn({
+      ...projectWorld(),
       remove: async (org, userId, by) => {
         const handed = await new PrincipalDeletionService().handOverUser(org, userId, by);
         const erased = await ChatSession.find({ orgId: new Types.ObjectId(org), isDeleted: true }).lean();
@@ -187,6 +193,15 @@ describe('CLEANUP-G2: user deletion on a MongoDB replica set', function () {
         return handed;
       },
     });
+  });
+
+  it('where the removal handed nothing over, the purge of the account does it before it erases anything', async () => {
+    const w = projectWorld();
+    await expectProjectChatsPassOn({ ...w, remove: (org, userId, by) => purgeAccount(w, org, userId, by) });
+  });
+
+  it('at the purge, a conversation in a project only its new owner can open is neither handed over nor erased', async () => {
+    await expectUnknownProjectChatsStay(projectWorld());
   });
 });
 

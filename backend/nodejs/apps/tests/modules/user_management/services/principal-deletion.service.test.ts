@@ -12,9 +12,11 @@ import {
   NO_ADMIN_FOR_HANDOVER,
   NoAdminForHandoverError,
   PrincipalDeletionService,
+  passOnConversations,
 } from '../../../../src/modules/user_management/services/principal-deletion.service';
 import { Users } from '../../../../src/modules/user_management/schema/users.schema';
 import { ChatSession } from '../../../../src/modules/enterprise_search/schema/chat.session.schema';
+import { setConversationRepository } from '../../../../src/libs/repositories/conversation';
 import { setProjectRepository } from '../../../../src/libs/repositories/project';
 import { setUserRepository } from '../../../../src/libs/repositories/user';
 import type { PrincipalErasureJob } from '../../../../src/modules/agent-harness/domain/principal-erasure';
@@ -65,6 +67,7 @@ describe('CLEANUP-G2 PrincipalDeletionService', () => {
     sinon.restore();
     setProjectRepository();
     setUserRepository();
+    setConversationRepository();
   });
 
   describe('handOverUser', () => {
@@ -196,6 +199,21 @@ describe('CLEANUP-G2 PrincipalDeletionService', () => {
         expect(await outcome({ userId: USER }, { check: true, admin: false })).to.equal('possible');
         expect(await outcome({ userId: OWNER }, { check: true, owner: null })).to.equal('possible');
         expect(await outcome({ userId: USER, members: [] }, { check: true, shared: true, admin: false })).to.equal(NoAdminForHandoverError);
+      });
+
+      it('long after the removal, a project only its owner can open names nobody: the conversation is left', async () => {
+        const moves = async (members: unknown[]) => {
+          const moved: unknown[][] = [];
+          setConversationRepository({
+            listOwnedForHandover: async () => [{ sessionId: 's1', shared: false, projectId: PROJECT }],
+            transferOwners: async (...args: unknown[]) => { moved.push(args); return 1; },
+          } as never);
+          setProjectRepository({ getLive: async () => ({ _id: PROJECT, orgId: ORG, userId: HEIR, visibility: 'private', members }) } as never);
+          setUserRepository({ getAny: async () => ({ isDeleted: false }) } as never);
+          return { left: await passOnConversations(ORG, USER), moved };
+        };
+        expect(await moves([])).to.deep.equal({ left: ['s1'], moved: [] });
+        expect(await moves([reader])).to.deep.equal({ left: [], moved: [[ORG, ['s1'], USER, HEIR]] });
       });
 
       it('a read that gives no answer changes nothing', async () => {

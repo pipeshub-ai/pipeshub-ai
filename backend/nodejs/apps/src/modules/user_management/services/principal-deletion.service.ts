@@ -12,6 +12,7 @@ import {
 } from '../../../libs/repositories/agent-harness/org-deletion';
 import { createPrincipalErasureJobs } from '../../../libs/repositories/agent-harness/principal-erasure';
 import { createErasureJobStore } from '../../../libs/repositories/agent-harness/session-erasure';
+import { getConversationRepository } from '../../../libs/repositories/conversation';
 import { getProjectRepository } from '../../../libs/repositories/project';
 import { getUserRepository } from '../../../libs/repositories/user';
 import { Logger } from '../../../libs/services/logger.service';
@@ -37,32 +38,40 @@ export class NoAdminForHandoverError extends BadRequestError {
   }
 }
 
+/** `owner`: null while it is in the name of the removed person or of a removed account. `ownerOnly`: nobody else can open it. */
+interface ProjectOfOthers {
+  owner: string | null;
+  ownerOnly: boolean;
+}
+
 /**
  * Whether others than `userId` can open the project (null: nobody can), and whose it is: a deactivated owner's too, as
- * the account may come back. `owner` is null while it is in the name of `userId` or of a removed account.
+ * the account may come back.
  */
 async function projectOfOthers(
   orgId: string,
   userId: string,
   projectId: string,
-): Promise<{ owner: string | null } | null> {
+): Promise<ProjectOfOthers | null> {
   const project = await getProjectRepository().getLive(projectId);
   if (!project || project.orgId !== orgId) return null;
+  const ownerOnly = !isSharedProject(project);
   if (project.userId === userId)
-    return isSharedProject(project) ? { owner: null } : null;
+    return ownerOnly ? null : { owner: null, ownerOnly };
   const owner = await getUserRepository().getAny(orgId, project.userId);
-  return { owner: owner && !owner.isDeleted ? project.userId : null };
+  return {
+    owner: owner && !owner.isDeleted ? project.userId : null,
+    ownerOnly,
+  };
 }
 
 /** `userId`'s own conversations, each with the project others can open it through, if any. */
 async function withProjects(
   orgId: string,
   userId: string,
-): Promise<
-  Array<OwnedForHandover & { project: { owner: string | null } | null }>
-> {
+): Promise<Array<OwnedForHandover & { project: ProjectOfOthers | null }>> {
   const owned = await ownedConversations(orgId, userId);
-  const projects = new Map<string, { owner: string | null } | null>();
+  const projects = new Map<string, ProjectOfOthers | null>();
   for (const { projectId } of owned) {
     if (projectId && !projects.has(projectId))
       projects.set(projectId, await projectOfOthers(orgId, userId, projectId));
@@ -74,16 +83,59 @@ async function withProjects(
 }
 
 /**
- * The conversations of a removed person that are still theirs and open to others through a project, which had no owner
- * to take them: the erasure of the account leaves them and their files.
+ * Who takes over each of the user's own conversations. One open to a project goes to the project's owner, who can open
+ * it already; while the project has none it is `left` as it is, for no admin to get into a project they were not in.
+ * One shared only with named people goes to the org's earliest active admin. The rest nobody else can open.
+ * `later`: long after the removal. A project only its owner can open may have been the person's alone, handed over before
+ * `transferProjects` made its chats private, so its chats are left too.
  */
-export async function conversationsLeftBehind(
+async function receiversOf(
+  orgId: string,
+  userId: string,
+  { later = false } = {},
+): Promise<{
+  owned: OwnedForHandover[];
+  to: Map<string, string>;
+  left: Set<string>;
+}> {
+  const owned = await withProjects(orgId, userId);
+  const toAdmin = owned.filter((s) => s.project === null && s.shared);
+  const admin =
+    toAdmin.length > 0 ? await earliestActiveAdmin(orgId, userId) : null;
+  if (toAdmin.length > 0 && admin === null) throw new NoAdminForHandoverError();
+  const to = new Map<string, string>();
+  const left = new Set<string>();
+  for (const { sessionId, shared, project } of owned) {
+    const holder = later && project?.ownerOnly ? null : project?.owner;
+    const receiver = project ? holder : shared ? admin : null;
+    if (receiver) to.set(sessionId, receiver);
+    else if (project) left.add(sessionId);
+  }
+  return { owned, to, left };
+}
+
+const HAND_OVER_CHUNK = 1_000;
+
+/**
+ * Hands over what a removed person still owns and others can open, by the rule of the removal, which hands nothing over
+ * where a delete doesn't erase; returns the ones left as they are. It needs no transaction: a repeat finds the rest.
+ */
+export async function passOnConversations(
   orgId: string,
   userId: string,
 ): Promise<string[]> {
-  return (await withProjects(orgId, userId))
-    .filter((session) => session.project !== null)
-    .map((session) => session.sessionId);
+  const { to, left } = await receiversOf(orgId, userId, { later: true });
+  for (const receiver of new Set(to.values())) {
+    const ids = [...to.keys()].filter((id) => to.get(id) === receiver);
+    for (let at = 0; at < ids.length; at += HAND_OVER_CHUNK)
+      await getConversationRepository().transferOwners(
+        orgId,
+        ids.slice(at, at + HAND_OVER_CHUNK),
+        userId,
+        receiver,
+      );
+  }
+  return [...left];
 }
 
 /**
@@ -103,42 +155,13 @@ export class PrincipalDeletionService {
   /** Throws as ``handOverUser`` would when nobody can take a conversation over, writing nothing: a delete checks this before
    * the steps that can hang, and hands over only after them, so a hung step leaves the person's conversations as they were. */
   async assertHandOverPossible(orgId: string, userId: string): Promise<void> {
-    await this.receivers(orgId, userId);
-  }
-
-  /**
-   * Who takes over each of the user's own conversations. One open to a project goes to the project's owner, who can open
-   * it already; while the project has none it is `left` as it is, for no admin to get into a project they were not in.
-   * One shared only with named people goes to the org's earliest active admin. The rest nobody else can open.
-   */
-  private async receivers(
-    orgId: string,
-    userId: string,
-  ): Promise<{
-    owned: OwnedForHandover[];
-    to: Map<string, string>;
-    left: Set<string>;
-  }> {
-    const owned = await withProjects(orgId, userId);
-    const toAdmin = owned.filter((s) => s.project === null && s.shared);
-    const admin =
-      toAdmin.length > 0 ? await earliestActiveAdmin(orgId, userId) : null;
-    if (toAdmin.length > 0 && admin === null)
-      throw new NoAdminForHandoverError();
-    const to = new Map<string, string>();
-    const left = new Set<string>();
-    for (const { sessionId, shared, project } of owned) {
-      const receiver = project ? project.owner : shared ? admin : null;
-      if (receiver) to.set(sessionId, receiver);
-      else if (project) left.add(sessionId);
-    }
-    return { owned, to, left };
+    await receiversOf(orgId, userId);
   }
 
   /**
    * A user's own conversations when the user is deleted (CLEANUP-G2), once
    * their projects are handed over: the ones others can open pass on
-   * or stay (`receivers`), so nobody loses them; the others are marked deleted and
+   * or stay (`receiversOf`), so nobody loses them; the others are marked deleted and
    * their erasure enqueued. The job journals each move and erases the uploads
    * the user never sent.
    */
@@ -147,7 +170,7 @@ export class PrincipalDeletionService {
     userId: string,
     byUserId: string,
   ): Promise<{ erased: number; transferred: number }> {
-    const { owned, to, left } = await this.receivers(orgId, userId);
+    const { owned, to, left } = await receiversOf(orgId, userId);
     const now = await this.jobs.now();
     const by = principalRefFor(byUserId);
     const erased = owned

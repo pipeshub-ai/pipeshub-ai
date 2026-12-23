@@ -53,7 +53,7 @@ function world(user: Partial<UserDto> = {}, { atomic = true }: { atomic?: boolea
   const calls: string[] = [];
   const published: Event[] = [];
   /** Steps a test hooks into, run as the step starts; the transaction each write was given. */
-  const on: Partial<Record<'heirOf' | 'unit' | 'request' | 'publish' | 'hardDelete' | 'erase', () => void>> = {};
+  const on: Partial<Record<'heirOf' | 'unit' | 'request' | 'publish' | 'hardDelete' | 'erase' | 'settle', () => void>> = {};
   const txOf: Record<string, Tx | undefined> = {};
   let row: UserDto | null = {
     _id: U1,
@@ -134,7 +134,10 @@ function world(user: Partial<UserDto> = {}, { atomic = true }: { atomic?: boolea
         return heirs.heir;
       },
       users: () => users,
-      chatsThatStay: async (org, user, limit) => (org === ORG && user === U1 ? taken.chats.slice(0, limit) : []),
+      settleChats: async (org, user, limit) => {
+        on.settle?.();
+        return org === ORG && user === U1 ? taken.chats.slice(0, limit) : [];
+      },
       eraseDocs: async () => {
         on.erase?.();
         calls.push('docs');
@@ -251,6 +254,19 @@ describe('userPurge janitor task', () => {
     expect(await asked(['c-1'], true), 'a dry run changes nothing').to.not.have.property('passedOnChats');
   });
 
+  it('chats that cannot be handed over stop the request: nothing is asked for or erased, and the next run tries again', async () => {
+    const w = world();
+    w.on.settle = () => { throw new Error('no answer'); };
+    const failed = await w.task.runBatch(ctx());
+    expect(failed.failed).to.equal(1);
+    expect(w.published).to.deep.equal([]);
+    expect(w.calls).to.deep.equal(['stamp']);
+    expect(w.row?.purge?.requestedAt).to.equal(undefined);
+    delete w.on.settle;
+    await w.task.runBatch(ctx());
+    expect(w.published).to.have.length(1);
+  });
+
   it('a busy answer hands its deleting connectors back, and a failed connector delete is recorded and asked again at once', async () => {
     const w = world({ purge: { heirUserId: HEIR, requestedAt: NOW.getTime() - 3 * 3600_000, attempts: 1 } });
     // Stamped with `at`, as the connectors service writes every answer.
@@ -309,7 +325,7 @@ describe('userPurge janitor task', () => {
     const task = createUserPurgeTask(
       { get: async () => null, delete: async () => undefined },
       {
-        chatsThatStay: async () => [],
+        settleChats: async () => [],
         orgs: async () => [ORG],
         appendEvent: async (e) => {
           published.push(e);
@@ -452,7 +468,7 @@ describe('userPurge: a stuck page does not starve the rest of the organisation',
     const task = createUserPurgeTask(
       { get: async () => null, delete: async () => undefined },
       {
-        chatsThatStay: async () => [],
+        settleChats: async () => [],
         orgs: async () => [ORG],
         appendEvent: async (e) => void published.push(e),
         heirOf: async () => HEIR,
@@ -505,7 +521,7 @@ describe('userPurge: an eligibility hook that fails', () => {
     const task = createUserPurgeTask(
       { get: async () => null, delete: async () => undefined },
       {
-        chatsThatStay: async () => [],
+        settleChats: async () => [],
         orgs: async () => [ORG],
         appendEvent: async (e) => void published.push((e.payload as { userId: string }).userId),
         heirOf: async () => HEIR,
@@ -585,7 +601,7 @@ describe('userPurge: an eligibility hook that fails', () => {
     const task = createUserPurgeTask(
       { get: async <T>() => JSON.stringify({ state: 'done', counts: {} }) as T, delete: async () => undefined },
       {
-        chatsThatStay: async () => [],
+        settleChats: async () => [],
         orgs: async () => [ORG],
         appendEvent: async () => undefined,
         heirOf: async () => HEIR,
@@ -707,7 +723,7 @@ describe('userPurge: a batch the runner gives up on', () => {
     const task = createUserPurgeTask(
       { get: async () => null, delete: async () => undefined },
       {
-        chatsThatStay: async () => [],
+        settleChats: async () => [],
         orgs: async () => {
           controller.abort(stopped());
           return [ORG];
@@ -734,7 +750,7 @@ describe('userPurge: an eligibility check that outruns the batch', () => {
     const task = createUserPurgeTask(
       { get: async () => null, delete: async () => undefined },
       {
-        chatsThatStay: async () => [],
+        settleChats: async () => [],
         orgs: async () => [ORG],
         appendEvent: async () => undefined,
         heirOf: async () => HEIR,
@@ -1022,6 +1038,17 @@ describe('userPurge: erasing the documents of a batch the runner gave up on', ()
     expect(calls).to.deep.equal(['chats']);
   });
 
+  it('erases no chat when it cannot tell which ones others can open', async () => {
+    const calls: string[] = [];
+    setConversationRepository({
+      listOwnedForHandover: async () => { throw new Error('no answer'); },
+      softDeleteByOwner: async () => void calls.push('chats'),
+    } as never);
+    const failed = await eraseUserDocs({ _id: U1, orgId: ORG, email: 'u1@test.local' } as UserDto, DELETED).catch((e: Error) => e.message);
+    expect(failed).to.equal('no answer');
+    expect(calls).to.deep.equal([]);
+  });
+
   it('hands its signal to the settlement of the projects', async () => {
     const controller = new AbortController();
     const settle = sinon.stub(lifecycle, 'settleProjectsForDataDelete').callsFake(async () => {
@@ -1055,7 +1082,7 @@ describe('userPurge: erasing the documents of a batch the runner gave up on', ()
     const task = createUserPurgeTask(
       { get: async <T>() => w.kv.get(key) as T, delete: async () => undefined },
       {
-        chatsThatStay: async () => [],
+        settleChats: async () => [],
         orgs: async () => [ORG],
         heirOf: async () => HEIR,
         users: () => ({

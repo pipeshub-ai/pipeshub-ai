@@ -28,7 +28,7 @@ import {
 } from '../../../src/libs/repositories/agent-harness/principal-erasure/pg';
 import { PgErasureJobStore } from '../../../src/libs/repositories/agent-harness/session-erasure/pg';
 import { PrincipalDeletionService } from '../../../src/modules/user_management/services/principal-deletion.service';
-import { expectProjectChatsPassOn } from './support/project-chats-hand-over';
+import { expectProjectChatsPassOn, expectUnknownProjectChatsStay, purgeAccount, type HandOverWorld } from './support/project-chats-hand-over';
 import { describeOrgDeletionDataContract, SeedUser } from './support/org-deletion-data-contract';
 import { usePgIdentityRepositories } from './support/harness-pg-identity';
 import { PgStack, boundStore, inOrg, pgBins, pgSuite, resetHarnessPg, startHarnessPg, transactAs } from './support/harness-pg';
@@ -159,14 +159,27 @@ for (const bin of pgBins()) {
         expect(job).to.deep.include({ kind: 'user', userId: leaving, transfers: [{ sessionId: shared, to: admin }] });
       });
 
+      const projectWorld = async (): Promise<Omit<HandOverWorld, 'remove'>> => ({
+        org: await seedOrg(),
+        otherOrg: await seedOrg(),
+        inOrg,
+        user: (org, role) => seedUser(org, { role }),
+      });
+
       it('a conversation open to a project passes to whoever holds the project, and its files stay open to its people', async () => {
         await expectProjectChatsPassOn({
-          org: await seedOrg(),
-          otherOrg: await seedOrg(),
-          inOrg,
-          user: (org, role) => seedUser(org, { role }),
+          ...(await projectWorld()),
           remove: (org, userId, by) => inOrg(org, () => service().handOverUser(org, userId, by)),
         });
+      });
+
+      it('where the removal handed nothing over, the purge of the account does it before it erases anything', async () => {
+        const w = await projectWorld();
+        await expectProjectChatsPassOn({ ...w, remove: (org, userId, by) => purgeAccount(w, org, userId, by) });
+      });
+
+      it('at the purge, a conversation in a project only its new owner can open is neither handed over nor erased', async () => {
+        await expectUnknownProjectChatsStay(await projectWorld());
       });
     });
 

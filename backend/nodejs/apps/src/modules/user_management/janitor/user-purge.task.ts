@@ -34,7 +34,7 @@ import {
   EventType,
   type Event,
 } from '../services/entity_events.service';
-import { conversationsLeftBehind } from '../services/principal-deletion.service';
+import { passOnConversations } from '../services/principal-deletion.service';
 import {
   pickHeir,
   settleProjectsForDataDelete,
@@ -120,8 +120,11 @@ export interface UserPurgeDeps {
     deletedAt: Date,
     signal?: AbortSignal,
   ) => Promise<void>;
-  /** The person's live chats that outlive them, someone else's now (up to `limit`) or left as they are. */
-  chatsThatStay: (
+  /**
+   * Hands over the person's chats that others can open, where the removal did not, and names the live ones that outlive
+   * them: someone else's now (up to `limit`) or left as they are. Can run again.
+   */
+  settleChats: (
     orgId: string,
     userId: string,
     limit: number,
@@ -131,6 +134,21 @@ export interface UserPurgeDeps {
 
 /** More chats than this are not named in an event: without the list the made files of every chat stay. */
 export const PASSED_ON_CHATS_MAX = 20_000;
+
+/** The person's chats nobody else can open go to their own purge. Again a hand-over first, for a request sent before it. */
+export async function eraseOwnChats(
+  orgId: string,
+  userId: string,
+  deletedAt: Date,
+): Promise<void> {
+  const left = await passOnConversations(orgId, userId);
+  await getConversationRepository().softDeleteByOwner(
+    orgId,
+    userId,
+    deletedAt.getTime(),
+    left,
+  );
+}
 
 /** Chats and search history go to their own purge (but for chats a project's people still open), then activities, the calls made with their tokens, used reset links,
  * sign-ins (refresh-token families), picture and Slack links. */
@@ -154,12 +172,7 @@ export async function eraseUserDocs(
     );
   }
   stillOurs();
-  await getConversationRepository().softDeleteByOwner(
-    orgId,
-    userId,
-    deletedAt.getTime(),
-    await conversationsLeftBehind(orgId, userId),
-  );
+  await eraseOwnChats(orgId, userId, deletedAt);
   stillOurs();
   await getSemanticSearchRepository().deleteVisible(orgId, userId, {
     owned: true,
@@ -190,8 +203,8 @@ const defaultDeps = (
   heirOf: (orgId, userId, stored) => pickHeir(orgId, userId, stored),
   users: getUserRepository,
   eraseDocs: eraseUserDocs,
-  chatsThatStay: async (orgId, userId, limit) => [
-    ...(await conversationsLeftBehind(orgId, userId)),
+  settleChats: async (orgId, userId, limit) => [
+    ...(await passOnConversations(orgId, userId)),
     ...(await getConversationRepository().listTakenFrom(orgId, userId, limit)),
   ],
   hooks: installed,
@@ -256,7 +269,7 @@ export function createUserPurgeTask(
   ): Promise<Event> => {
     const passedOnChats = dryRun
       ? undefined
-      : await deps.chatsThatStay(user.orgId, user._id, PASSED_ON_CHATS_MAX + 1);
+      : await deps.settleChats(user.orgId, user._id, PASSED_ON_CHATS_MAX + 1);
     return {
       eventType: EventType.PurgeUserEvent,
       timestamp: Date.now(),
