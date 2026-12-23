@@ -576,7 +576,7 @@ class ReposSync:
         if last_sha is not None:
             await self._clean_skipped_folders(project_id, project_path, rules_known=rules_known)
         if last_sha is None:
-            self.logger.info("No code-repo checkpoint for project %s; running full sync", project_id)
+            self.logger.debug("No code-repo checkpoint for project %s; running full sync", project_id)
             if marker_needed and not await self._mark_applying(project_id):
                 c.note_sync_problem(f"code of project {project_path}: the sync could not be marked as started; existing records kept")
                 await self._keep_stored_code(project_id, project_path)
@@ -713,7 +713,7 @@ class ReposSync:
             # A project whose payload carries a null default branch has no commits to read. A repository
             # that is turned off never gets here: the project's feature check removes its code first and
             # skips this step, and a payload with no default branch key at all is kept as stored.
-            self.logger.info("Project %s (%s) has an empty repository; no code to sync", project_id, project_path)
+            self.logger.debug("Project %s (%s) has an empty repository; no code to sync", project_id, project_path)
             return None
         branch_res = await c.runtime.ds_call(
             c.data_source.get_branch, project_id=project_id, branch=branch,
@@ -1828,7 +1828,7 @@ class ReposSync:
             if listing is not None:
                 # Git proves an empty branch only when the head's tree is the empty tree: any other empty answer keeps everything.
                 if listing.proved_empty:
-                    self.logger.info("The branch of project %s is empty (empty tree)", project_id)
+                    self.logger.debug("The branch of project %s is empty (empty tree)", project_id)
                     return WalkOutcome.COMPLETE if await self._remove_unwalked(project_id, set()) else WalkOutcome.FAILED
                 await self._keep_stored_code(project_id, project_path)
                 c.note_sync_problem(
@@ -1844,7 +1844,7 @@ class ReposSync:
                     "files (or it could not be checked); existing records kept"
                 )
                 return WalkOutcome.FAILED_NOTED
-            self.logger.info("No repository entries found for project %s", project_id)
+            self.logger.debug("No repository entries found for project %s", project_id)
             return WalkOutcome.COMPLETE if await self._remove_unwalked(project_id, set()) else WalkOutcome.FAILED
 
         all_ok = await self._replay_deferred_moves(deferred, claimed) and all_ok

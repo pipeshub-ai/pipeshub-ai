@@ -2128,16 +2128,16 @@ class OutlookConnector(OutlookPermissionsMixin, OutlookFolderInventoryMixin, Bas
             # No folders selected - behavior depends on sync_custom_folders
             if sync_custom_folders:
                 # Scenario 1: Sync everything but Deleted Items (default behavior)
-                self.logger.info("No folders selected, custom enabled - syncing all folders but Deleted Items")
+                self.logger.debug("No folders selected, custom enabled - syncing all folders but Deleted Items")
                 return list(OutlookFolders.DEFAULT_EXCLUDED), "exclude"
             else:
                 # Scenario 2: Sync only standard folders
-                self.logger.info("No folders selected, custom disabled - syncing only standard folders")
+                self.logger.debug("No folders selected, custom disabled - syncing only standard folders")
                 return [f for f in OutlookFolders.STANDARD_FOLDERS if f not in OutlookFolders.DEFAULT_EXCLUDED], "include"
 
         if not sync_custom_folders:
             # Scenario 3: Only selected standard folders
-            self.logger.info(f"Syncing only selected standard folders: {selected_folders}")
+            self.logger.debug(f"Syncing only selected standard folders: {selected_folders}")
             return selected_folders, "include"
 
         # Custom folders are enabled and some standard folders are selected
@@ -2145,13 +2145,13 @@ class OutlookConnector(OutlookPermissionsMixin, OutlookFolderInventoryMixin, Bas
 
         if all_standard_selected:
             # Scenario 4: All standard folders + custom = everything
-            self.logger.info("All standard folders selected + custom enabled - syncing all folders")
+            self.logger.debug("All standard folders selected + custom enabled - syncing all folders")
             return None, None
 
         # Scenario 5: Selected standard + all custom folders
         # Strategy: Exclude the non-selected standard folders
         non_selected = [f for f in OutlookFolders.STANDARD_FOLDERS if f not in selected_folders]
-        self.logger.info(
+        self.logger.debug(
             f"Syncing selected standard folders {selected_folders} + all custom folders "
             f"(excluding non-selected standard: {non_selected})"
         )
@@ -2283,7 +2283,7 @@ class OutlookConnector(OutlookPermissionsMixin, OutlookFolderInventoryMixin, Bas
                     if page_num == 1 and await self._has_no_mailbox(user_id, response.error):
                         # An unlicensed user: an empty mailbox, not a failed one that keeps
                         # every run incomplete.
-                        self.logger.info(f"User {user_id} has no Exchange Online mailbox; nothing to sync")
+                        self.logger.debug(f"User {user_id} has no Exchange Online mailbox; nothing to sync")
                         self._no_mailbox = True
                         return [], set()
                     # Fail the whole listing: a partial one makes the rest look deleted.

@@ -1192,9 +1192,9 @@ class ZammadConnector(ZammadPermissionsMixin, BaseConnector):
                 failures = TicketReadFailures(earlier=await self._get_read_failures(group_name))
 
                 if last_sync_time:
-                    self.logger.info(f"🔄 Incremental sync for group {group_name} from {last_sync_time}")
+                    self.logger.debug(f"🔄 Incremental sync for group {group_name} from {last_sync_time}")
                 else:
-                    self.logger.info(f"🔄 Full sync for group {group_name} (first time)")
+                    self.logger.debug(f"🔄 Full sync for group {group_name} (first time)")
 
                 # Fetch and process tickets for this group only
                 total_tickets = 0

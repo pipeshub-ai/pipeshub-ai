@@ -1412,7 +1412,7 @@ class LinearConnector(LinearPermissionsMixin, BaseConnector):
                 if run.is_full:
                     full_sync_team_ids.add(team_id)
                 else:
-                    self.logger.info(f"🔄 Incremental sync for team {team_key} from {run.since}")
+                    self.logger.debug(f"🔄 Incremental sync for team {team_key} from {run.since}")
 
                 # The issue query is expensive in Linear's complexity points even when it
                 # returns nothing. An incremental run first asks, for a few points,

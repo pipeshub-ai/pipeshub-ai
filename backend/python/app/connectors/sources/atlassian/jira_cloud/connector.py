@@ -2038,7 +2038,7 @@ class JiraConnector(JiraCloudPermissionsMixin, BaseConnector):
             if len(page) < RECORD_SCAN_PAGE_SIZE:
                 break
             after_key = page[-1].id
-        self.logger.info(
+        self.logger.debug(
             "Removing project %s and its %d record(s): this sync no longer covers it", project_key, len(record_ids)
         )
         deleted: set[str] = set()
@@ -4426,7 +4426,7 @@ class JiraConnector(JiraCloudPermissionsMixin, BaseConnector):
             # Use checkpoint timestamp (works for both resume and incremental sync), reading a
             # little before it for issues the search index returned late (INCREMENTAL_OVERLAP_MS).
             modified_after = max(resume_from_timestamp - INCREMENTAL_OVERLAP_MS, 1)
-            self.logger.info(f"🔄 Starting from timestamp: {resume_from_timestamp}")
+            self.logger.debug(f"🔄 Starting from timestamp: {resume_from_timestamp}")
         elif modified_after:
             if last_sync_time:
                 modified_after = max(modified_after, last_sync_time)
@@ -4456,7 +4456,7 @@ class JiraConnector(JiraCloudPermissionsMixin, BaseConnector):
         # Build final JQL (ORDER BY required for consistent pagination)
         # Add id ASC as secondary sort for stable ordering when timestamps are equal
         jql = " AND ".join(jql_conditions) + " ORDER BY updated ASC, id ASC"
-        self.logger.info("JQL query for %s: %d characters", project_key, len(jql))
+        self.logger.debug("JQL query for %s: %d characters", project_key, len(jql))
 
         page_count = 0
         next_page_token = None

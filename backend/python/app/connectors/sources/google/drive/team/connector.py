@@ -5364,7 +5364,7 @@ class GoogleDriveTeamConnector(GoogleDriveWorkspacePermissionsMixin, BaseConnect
             elif reseeded:
                 await self.drive_delta_sync_point.update_sync_point(sync_point_key, reseeded)
             else:
-                self.logger.info("Sync point not updated (token unchanged)")
+                self.logger.debug("Sync point not updated (token unchanged)")
             await self._trim_feed_queue(user, rest)
 
     async def _process_shared_with_me_items(

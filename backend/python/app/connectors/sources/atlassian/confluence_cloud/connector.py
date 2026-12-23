@@ -3899,7 +3899,7 @@ class ConfluenceConnector(ConfluenceCloudPermissionsMixin, BaseConnector):
 
     async def _remove_space(self, space_id: str, records: list[Record]) -> bool:
         """Delete one space's records, clear its checkpoints, then drop the space; True if all of it worked."""
-        self.logger.info(f"Removing space {space_id} and its {len(records)} records: this sync no longer lists it")
+        self.logger.debug(f"Removing space {space_id} and its {len(records)} records: this sync no longer lists it")
         try:
             group = await self.data_entities_processor.get_record_group_by_external_id(self.connector_id, space_id)
         except Exception as e:

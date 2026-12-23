@@ -1482,7 +1482,7 @@ class SlackIndividualConnector(SlackFullSyncKeepMixin, SlackRegroupMixin, BaseCo
         if not last_ts:
             last_ts = self._compute_sync_window_oldest()
 
-        self.logger.info(
+        self.logger.debug(
             f"  {'Incremental from ts=' + last_ts if last_ts else 'Full sync (no window limit)'}"
         )
 

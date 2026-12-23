@@ -1571,9 +1571,9 @@ class SlackConnector(SlackWorkspacePermissionsMixin, SlackFullSyncKeepMixin, Sla
         # On first sync (no checkpoint), apply the sync_window filter
         if not last_ts:
             last_ts = self._compute_sync_window_oldest()
-            self.logger.info(f"[MsgSync] no checkpoint, sync-window oldest = {last_ts!r}")
+            self.logger.debug(f"[MsgSync] no checkpoint, sync-window oldest = {last_ts!r}")
 
-        self.logger.info(
+        self.logger.debug(
             f"  {'Incremental from ts=' + last_ts if last_ts else 'Full sync (no window limit)'}"
         )
 

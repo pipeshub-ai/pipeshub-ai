@@ -402,7 +402,7 @@ class ReposSync:
             elif branch_res.status_code == HttpStatusCode.NOT_FOUND.value and await self._is_empty(repo):
                 # GitHub names "main" as the default of a repository with no commit, yet
                 # answers 404 for it. There is nothing to sync, and nothing to prune.
-                self.logger.info("Repo %s has no commits; skipping code sync", repo.full_name)
+                self.logger.debug("Repo %s has no commits; skipping code sync", repo.full_name)
                 raise _EmptyRepository
             else:
                 self.logger.warning(
@@ -507,7 +507,7 @@ class ReposSync:
             if dirty:
                 self.logger.warning("Code sync of %s was interrupted before; syncing it in full at %s", repo.full_name, current_sha[:8])
             else:
-                self.logger.info("No code checkpoint for %s; running full sync", repo.full_name)
+                self.logger.debug("No code checkpoint for %s; running full sync", repo.full_name)
             if checkpoint:
                 # A full listing writes records against a checkpoint that names another commit: a failure part-way must leave the marker, or restoring
                 # that commit would read the partial writes as a clean index.
