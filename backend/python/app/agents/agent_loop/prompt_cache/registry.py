@@ -26,7 +26,11 @@ from app.agents.agent_loop.prompt_cache.strategies import (
     NoCacheStrategy,
     OpenAICacheStrategy,
 )
-from app.ai_mode.cache_params import SaltSecretMissing, cache_scope_line, random_cache_scope_line
+from app.ai_mode.cache_params import (
+    SaltSecretMissing,
+    cache_scope_line,
+    random_cache_scope_line,
+)
 from harness_core.security.derived_keys import SecretKeyRingError
 
 if TYPE_CHECKING:
