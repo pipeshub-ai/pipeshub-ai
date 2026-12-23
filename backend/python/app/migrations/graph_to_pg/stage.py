@@ -12,10 +12,10 @@ import hashlib
 from dataclasses import asdict, dataclass
 from typing import TYPE_CHECKING, Any
 
-from app.core.org_context import system
+from app.core.org_context import for_org, system
 from app.migrations.graph_to_pg import oracle
 from app.migrations.graph_to_pg.model import EDGE, NODE
-from app.migrations.graph_to_pg.pg import PgGraphReader, PgGraphWriter
+from app.migrations.graph_to_pg.pg import JOB, PgGraphReader, PgGraphWriter
 from app.migrations.graph_to_pg.ports import Problem
 
 if TYPE_CHECKING:
@@ -31,6 +31,7 @@ OK, ERROR, USAGE, RED = 0, 1, 2, 3
 PAGE = {NODE: 1000, EDGE: 5000}
 REFUSED_KEPT = 50          # refused rows named in the job state; the count is exact
 ACCESS_NODES = 500         # records per user in the access sample
+BACKFILL = 5000            # rows per pass of the derived-field backfill
 
 
 class StoppedForTest(Exception):
@@ -117,6 +118,11 @@ class GraphStage:
             if stopped is None or other is not None:
                 raise
             return ERROR, {"ok": False, "stopped_after": pages[0]}
+        # Streams land in any order, so a field one collection keeps in step with another (the code files' scope, the groups' repoKey)
+        # is filled here, after all of them, where the source lacks it; the copy itself derives nothing.
+        with for_org(org, job=JOB):
+            while await self.s.target.backfill_code_path_scope(BACKFILL, org_id=org):
+                pass
         await jobs.analyze()
         progress["phase"] = "copied"
         await jobs.save(progress)
