@@ -55,6 +55,25 @@ class Store:
     async def deactivate(self, world: World, user: str) -> None:
         await cases.deactivate(self.provider, with_org_ids(world, self.org_ids), user, org_scope=self.org_ctx)
 
+    async def remove_node_only(self, org: str, key: str, collection: str) -> None:
+        """Remove one document and leave its edges: no foreign key ties an edge to its ends."""
+        with self.org_ctx(org):
+            await self.provider._q(lambda tx: tx.execute(
+                "DELETE FROM graph.nodes WHERE org_id = $1 AND coll = $2 AND id = $3", org, collection, key), None, write=True)
+
+    async def add_user_node(self, org: str, key: str, email: str, name: str) -> None:
+        first, _, last = name.partition(" ")
+        doc = {"id": key, "orgId": org, "email": email, "fullName": name, "firstName": first, "lastName": last}
+        with self.org_ctx(org):
+            await self.provider.batch_upsert_nodes([{"_key": key, **{k: v for k, v in doc.items() if k != "id"}}], "users")
+
+    async def add_stray_membership(self, org: str, user: str) -> None:
+        """An edge of this org from a user whose node is another org's (the store matches no ends, so write it raw)."""
+        with self.org_ctx(org):
+            await self.provider._q(lambda tx: tx.execute(
+                """INSERT INTO graph.edges (org_id, coll, from_coll, from_id, to_coll, to_id, doc)
+                   VALUES ($1, 'belongsTo', 'users', $2, 'organizations', $1, '{"entityType": "ORGANIZATION"}'::jsonb)""", org, user), None, write=True)
+
     def org(self, org: str) -> str:
         return self.org_ids[org]
 
@@ -167,3 +186,19 @@ async def test_empty_name_lists_the_caller_alone(store: Store) -> None:
     assert await lookup_recent_people(
         store.provider, context, roles=("author",), limit=20, caller_nodes=[("users", "u1")], caller=caller,
     ) == [caller]
+
+
+async def test_member_whose_node_is_gone(store: Store) -> None:
+    await cases.check_member_whose_node_is_gone(store)
+
+
+async def test_other_orgs_dangling_member(store: Store) -> None:
+    await cases.check_other_orgs_dangling_member(store)
+
+
+async def test_reused_key_of_a_dangling_member(store: Store) -> None:
+    await cases.check_reused_key_of_a_dangling_member(store)
+
+
+async def test_stray_membership_edge_from_another_org(store: Store) -> None:
+    await cases.check_stray_membership_edge_from_another_org(store)

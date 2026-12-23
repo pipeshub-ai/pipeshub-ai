@@ -95,6 +95,12 @@ class Store(Protocol):
 
     async def load_more(self, world: World) -> None: ...
 
+    async def remove_node_only(self, org: str, key: str, collection: str) -> None: ...
+
+    async def add_user_node(self, org: str, key: str, email: str, name: str) -> None: ...
+
+    async def add_stray_membership(self, org: str, user: str) -> None: ...
+
 
 _LOG = logging.getLogger("people-lookup-it")
 
@@ -247,6 +253,48 @@ async def check_members_listed_after_linked_people(store: Store) -> None:
     assert got == [{"id": PRIYANKA, "name": "Priyanka Das", "isCurrentUser": False, "linked": False}], got
     got = await lookup(store, world, ORG_A, ARJUN, "pri", AUTHOR, members=True)
     assert [(p["id"], p["linked"]) for p in got] == [(PRIYA, True), (PRITAM, False), (PRIYANKA, False)], got
+
+
+async def check_member_whose_node_is_gone(store: Store) -> None:
+    """A membership edge that outlives its user node (ArangoDB keeps the edge when only the document is removed) is no
+    member: the picker still lists the others instead of failing with a 503."""
+    world = lookup_world()
+    await _load(store, world)
+    await store.remove_node_only(store.org(ORG_A), PRIYANKA, "users")
+    got = await lookup(store, world, ORG_A, ARJUN, "pri", AUTHOR, members=True)
+    assert [(p["id"], p["linked"]) for p in got] == [(PRIYA, True), (PRITAM, False)], got
+
+
+async def check_other_orgs_dangling_member(store: Store) -> None:
+    """Another org's member whose node is gone: that org's lookup answers (no 503) and this org's list is unchanged."""
+    bob = "u-bob-globex"
+    world = lookup_world()
+    world.users[bob] = {**_user(bob, ORG_B, "bob@globex.test"), "name": "Bob Brown"}
+    await _load(store, world)
+    await store.remove_node_only(store.org(ORG_B), bob, "users")
+    assert await lookup(store, world, ORG_B, SAM, "bo", AUTHOR, members=True) == []
+    got = await lookup(store, world, ORG_A, ARJUN, "pri", AUTHOR, members=True)
+    assert [(p["id"], p["linked"]) for p in got] == [(PRIYA, True), (PRITAM, False), (PRIYANKA, False)], got
+
+
+async def check_reused_key_of_a_dangling_member(store: Store) -> None:
+    """A removed member's edge into this org stays, and another org writes a user under the same key: this org lists
+    nobody for it, the other org's user is not its member."""
+    world = lookup_world()
+    await _load(store, world)
+    await store.remove_node_only(store.org(ORG_A), PRIYANKA, "users")
+    await store.add_user_node(store.org(ORG_B), PRIYANKA, "priyanka@globex.test", "Priyanka Das")
+    got = await lookup(store, world, ORG_A, ARJUN, "pri", AUTHOR, members=True)
+    assert [(p["id"], p["linked"]) for p in got] == [(PRIYA, True), (PRITAM, False)], got
+
+
+async def check_stray_membership_edge_from_another_org(store: Store) -> None:
+    """Another org's user with a membership edge into this org is not listed by this org."""
+    world = lookup_world()
+    await _load(store, world)
+    await store.add_stray_membership(store.org(ORG_A), SAM)
+    got = await lookup(store, world, ORG_A, ARJUN, "sam", AUTHOR, members=True)
+    assert got == [], got
 
 
 async def check_outsider_only_for_readers_of_p2(store: Store) -> None:
