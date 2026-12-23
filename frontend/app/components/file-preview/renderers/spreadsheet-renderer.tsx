@@ -26,8 +26,10 @@ const XLSX_READ_OPTIONS = {
   cellFormula: false,
   cellHTML: false,
   cellStyles: false,
-  cellText: false,
+  cellText: true,
   cellDates: true,
+  // The short date follows the reader's region in Excel; without one, write it so day and month cannot be mixed up.
+  dateNF: 'yyyy-mm-dd',
   cellNF: false,
   sheetStubs: false,
   WTF: false,

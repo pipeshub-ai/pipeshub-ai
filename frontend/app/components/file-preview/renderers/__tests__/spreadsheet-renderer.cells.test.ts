@@ -31,8 +31,7 @@ describe('spreadsheet preview cell text', () => {
     XLSX.utils.book_append_sheet(wb, ws, 'Stock');
     const out = XLSX.write(wb, { type: 'array', bookType: 'xlsx' }) as ArrayBuffer;
     const [, due] = firstDataRow(readSpreadsheet(out, false));
-    expect(due).toBe(new Date(nov3).toLocaleDateString(undefined, { timeZone: 'UTC' }));
-    expect(due).not.toMatch(/GMT|:/);
+    expect(due).toBe('2026-11-03');
   });
 
   it('shows a date with a time as a date and time', () => {
