@@ -1,6 +1,7 @@
 """Unit tests for the shared embedding retry policy and the embedding server client."""
 
 import logging
+import ssl
 from collections.abc import Callable, Iterator
 from unittest.mock import ANY, AsyncMock, MagicMock, patch
 
@@ -15,6 +16,7 @@ from app.config.constants.ai_models import (
     EMBEDDING_SERVER_REQUEST_TIMEOUT_SECONDS,
 )
 from app.services.messaging.backpressure import BackpressureCoordinator
+from app.utils import embedding_server_client
 from app.utils.embedding_retry import (
     await_with_retry,
     call_with_retry,
@@ -753,6 +755,36 @@ class TestReadPrecision:
         with caplog.at_level(logging.WARNING):
             assert await EmbeddingServerEmbeddings(model="m").read_precision() is None
         assert "weight precision" in caplog.text
+
+
+class TestListingLoadsTheCaBundleOnce:
+    """Each listing opens and closes its own client; the certificates behind it are loaded once per process."""
+
+    @pytest.fixture(autouse=True)
+    def _fresh_context(self) -> Iterator[None]:
+        embedding_server_client._listing_ssl_context.cache_clear()
+        yield
+        embedding_server_client._listing_ssl_context.cache_clear()
+
+    @pytest.mark.asyncio
+    async def test_repeated_polls_share_one_context(self, embedding_server) -> None:
+        server = embedding_server([_model("m", 512)])
+        with patch("ssl.create_default_context", wraps=ssl.create_default_context) as load:
+            for _ in range(3):
+                assert [item.id for item in await embedding_server_client.list_embedding_server_models()] == ["m"]
+        assert load.call_count == 1
+        assert [request[:2] for request in server.requests] == [("GET", "/v1/models")] * 3
+        assert server.requests[0][2]["auth"] == f"Bearer {deployment_embedding_server_key()}"
+
+    @pytest.mark.asyncio
+    async def test_the_clients_own_listings_share_it_too(self, embedding_server) -> None:
+        embedding_server([{**_model("m", 512), "precision": "fp32"}])
+        client = EmbeddingServerEmbeddings(model="m")
+        with patch("ssl.create_default_context", wraps=ssl.create_default_context) as load:
+            assert await client.read_precision() == "fp32"
+            assert await client.max_input_tokens() == 512
+            assert client._listed_model_sync().id == "m"
+        assert load.call_count == 1
 
 
 class TestPrecisionAfterReconnect:
