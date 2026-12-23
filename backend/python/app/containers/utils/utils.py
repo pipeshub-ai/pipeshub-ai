@@ -16,6 +16,7 @@ from app.services.featureflag.provider.etcd import EtcdProvider
 from app.services.graph_db.graph_db_provider_factory import GraphDBProviderFactory
 from app.services.vector_db.traffic import VectorLane
 from app.services.vector_db.vector_db_provider_factory import VectorDBProviderFactory
+from app.utils.error_class import error_text
 from app.utils.logger import create_logger
 
 if TYPE_CHECKING:
@@ -186,8 +187,16 @@ class ContainerUtils:
     async def create_entity_vector_store(
         self, logger, config_service, vector_db_service, collection_name: str,
         recreate_on_dimension_mismatch: bool = False,
+        collection_registry: CollectionRegistry | None = None,
     ) -> EntityVectorStore:
-        """Async factory for EntityVectorStore"""
+        """Async factory for EntityVectorStore.
+
+        ``collection_registry`` is the process's registry. The harness worker
+        passes it because it builds through whichever ``ContainerUtils``
+        ``app.edition.container_utils`` supplies, and a subclass may name the
+        entities collection through the registry; this factory names it from
+        ``collection_name``.
+        """
         from app.modules.transformers.entity_vectorstore import EntityVectorStore
 
         return EntityVectorStore(
@@ -480,7 +489,7 @@ class ContainerUtils:
             try:
                 await provider.refresh()
             except Exception as e:
-                self.logger.debug(f"Feature flag provider refresh failed: {e}")
+                self.logger.debug(f"Feature flag provider refresh failed: {error_text(e)}")
             return await FeatureFlagService.init_with_etcd_provider(provider, self.logger)
         else:
             self.logger.debug("Creating EnvFileProvider")

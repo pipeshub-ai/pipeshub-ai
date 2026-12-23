@@ -122,6 +122,28 @@ describe('identity forwarding', () => {
     expect(api.previewIdentity.mock.calls[0][0]).toMatchObject({ connectionId: 'conn-1', workload: 'chat' });
   });
 
+  it('names the placeholders the server knows, and says when a preview carries no header', async () => {
+    api.previewIdentity.mockResolvedValue({
+      success: true,
+      identity: { subject: 'u1', subjectKind: 'user', groups: [], groupsSource: 'none', groupsComplete: true },
+      headers: {},
+      notes: [],
+    });
+    render(
+      withTheme(
+        <IdentityForwardingDialog
+          model={model({ identityForwardingEnabled: true, identityForwardingMode: 'template', identityForwardingPreset: 'custom' })}
+          onClose={vi.fn()}
+          onSaved={vi.fn()}
+        />,
+      ),
+    );
+    for (const name of ['SUBJECT', 'EMAIL', 'GROUP_IDS', 'ORG_ID', 'WORKLOAD', 'REQUEST_ID', 'CONVERSATION_ID', 'AGENT_ID'])
+      expect(document.body.textContent).toContain(`{{${name}}}`);
+    fireEvent.click(screen.getByRole('button', { name: 'Preview' }));
+    expect(await screen.findByText('Nothing is sent.')).toBeTruthy();
+  });
+
   it("says why a policy save was refused (a ProcessedError is not an Error)", async () => {
     api.getIdentityPolicy.mockResolvedValue({ policy, damaged: false });
     api.putIdentityPolicy.mockRejectedValue(refusal(400, 'The group list may hold at most 50 groups'));

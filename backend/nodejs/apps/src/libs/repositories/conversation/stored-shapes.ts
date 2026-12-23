@@ -27,6 +27,7 @@ const CITATION_METADATA = [
   'blockNum',
   'pageNum',
   'sheetNum',
+  'slideNumber',
   'sheetName',
   'subcategoryLevel1',
   'subcategoryLevel2',

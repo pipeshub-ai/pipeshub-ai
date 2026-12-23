@@ -32,8 +32,10 @@ import {
   useFeatureFlagsStore,
   selectAgentHarnessOn,
 } from '@/lib/store/feature-flags-store';
+import { LoadFailed } from '@/app/(main)/workspace/components/load-failed';
 import { SettingsPageContainer } from '@/app/(main)/workspace/components/settings-page-container';
 import { GeneralPageExtras, WorkspaceEditionSection, useGeneralPageSettings } from '@/config';
+import { WorkspaceVersionSection } from './version/version-section';
 
 // ========================================
 // Read-only view for non-admin users
@@ -135,6 +137,7 @@ export default function GeneralPage() {
   const hasServerLogo = Boolean(savedLogoUrl);
   // Until the form holds the server's values, Save stays hidden: it would send blanks over them.
   const [formSeeded, setFormSeeded] = useState(false);
+  const [loadFailed, setLoadFailed] = useState(false);
   const router = useRouter();
   // Where a link in the form was headed when the discard dialog opened for it.
   const leavingHrefRef = useRef<string | null>(null);
@@ -174,6 +177,7 @@ export default function GeneralPage() {
     if (!isProfileInitialized || formSeeded) return;
     if (org && !logoLoading && editionSettings.ready) {
       setFormSeeded(true);
+      setLoadFailed(false);
       setForm(toGeneralForm(org));
       setLoading(false);
       return;
@@ -197,6 +201,7 @@ export default function GeneralPage() {
         description: t('workspace.general.toasts.loadErrorDescription'),
       });
     }
+    setLoadFailed(true);
     setLoading(false);
   }, [isProfileInitialized, formSeeded, org, logoLoading, orgError, orgValidating, editionSettings.ready,
     editionSettings.failed, editionSettings.retry, rereadOrg, addToast, setForm, setLoading]);
@@ -354,6 +359,27 @@ export default function GeneralPage() {
     );
   }
 
+  // Blank fields would say the organization has no name; both reads are asked again, and the form fills when they answer.
+  if (loadFailed) {
+    return (
+      <Box style={{ height: '100%', overflowY: 'auto' }}>
+        <SettingsPageContainer>
+          <Heading size="5" weight="medium" style={{ color: 'var(--slate-12)' }}>
+            {t('workspace.sidebar.nav.general')}
+          </Heading>
+          <LoadFailed
+            onRetry={() => {
+              setLoadFailed(false);
+              setLoading(true);
+              if (!org) void rereadOrg();
+              if (editionSettings.failed) editionSettings.retry();
+            }}
+          />
+        </SettingsPageContainer>
+      </Box>
+    );
+  }
+
   if (!isAdmin) {
     return <ReadOnlyGeneralPage form={form} logoUrl={logoUrl} />;
   }
@@ -507,6 +533,7 @@ export default function GeneralPage() {
 
         <Box onClickCapture={confirmLeavingWithEdits}>
           <WorkspaceEditionSection />
+          <WorkspaceVersionSection />
         </Box>
 
         <GeneralPageExtras />

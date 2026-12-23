@@ -1,6 +1,7 @@
 """Tests for app.connectors.core.base.token_service.token_refresh_service"""
 
 import asyncio
+import logging
 from unittest.mock import AsyncMock, MagicMock, patch
 
 import pytest
@@ -16,6 +17,7 @@ from app.connectors.core.base.token_service.token_refresh_service import (
     MAX_REFRESH_TOKEN_INVALID_FAILURES,
     TokenRefreshService,
 )
+from tests.support.config_double import bridge_cas
 from tests.support.slack_oauth import TOKEN_URL as SLACK_TOKEN_URL
 from tests.support.slack_oauth import FakeSlackOAuth
 
@@ -42,6 +44,7 @@ def mock_config_service() -> MagicMock:
     svc.set_config = AsyncMock()
     svc.create_config_if_absent = AsyncMock(return_value=True)  # the shared refresh lock, free
     svc.delete_config = AsyncMock(return_value=True)
+    bridge_cas(svc)
     return svc
 
 
@@ -266,6 +269,7 @@ class TestRotatingRefreshTokenSafety:
 
         mock_config_service.get_config = AsyncMock(side_effect=get_config)
         mock_config_service.set_config = AsyncMock(side_effect=set_config)
+        bridge_cas(mock_config_service)
 
         async def fake_refresh(refresh_token: str, **_: object):
             sent.append(refresh_token)
@@ -322,11 +326,12 @@ class TestRotatingRefreshTokenSafety:
             return reads.pop(0) if reads else {
                 "auth": _connector_config()["auth"],
                 "filters": {"sync": "new"},
-                "credentials": {"access_token": "new-access", "refresh_token": "rt-new"},
+                "credentials": {"access_token": "old-access", "refresh_token": "rt-old"},  # still the token that was used
             }
 
         mock_config_service.get_config = AsyncMock(side_effect=get_config)
         mock_config_service.set_config = AsyncMock()
+        bridge_cas(mock_config_service)
         new_token = OAuthToken(access_token="new-access", refresh_token="rt-new", expires_in=3600)
 
         with (
@@ -363,6 +368,7 @@ class TestRotatingRefreshTokenSafety:
 
         mock_config_service.get_config = AsyncMock(side_effect=get_config)
         mock_config_service.set_config = AsyncMock(side_effect=set_config)
+        bridge_cas(mock_config_service)
         new_token = OAuthToken(access_token="new-access", refresh_token="rt-new", expires_in=3600)
 
         with (
@@ -374,6 +380,84 @@ class TestRotatingRefreshTokenSafety:
         assert mock_config_service.set_config.await_count == 3
         assert store["credentials"]["access_token"] == "new-access"
         assert store["credentials"]["refresh_token"] == "rt-new"
+
+    @pytest.mark.asyncio
+    async def test_a_save_that_raises_a_store_failure_is_retried_too(
+        self, service: TokenRefreshService, mock_config_service: MagicMock, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        """update_config raises a failed store write (ConnectionError) where set_config answered False: still a retry."""
+        monkeypatch.setattr(
+            "app.connectors.core.base.token_service.token_refresh_service.CREDENTIAL_SAVE_RETRY_DELAY_SECONDS",
+            0,
+            raising=False,
+        )
+        store = {"auth": _connector_config()["auth"], "credentials": {"access_token": "old-access", "refresh_token": "rt-old"}}
+        answers = [False, True]
+
+        async def get_config(_key: str, **_kw: object) -> dict:
+            return dict(store)
+
+        async def set_config(_key: str, value: dict) -> bool:
+            ok = answers.pop(0)
+            if ok:
+                store.update(value)
+            return ok
+
+        mock_config_service.get_config = AsyncMock(side_effect=get_config)
+        mock_config_service.set_config = AsyncMock(side_effect=set_config)
+        bridge_cas(mock_config_service, raise_on_failure=True)
+        new_token = OAuthToken(access_token="new-access", refresh_token="rt-new", expires_in=3600)
+
+        with (
+            patch.object(OAuthProvider, "refresh_access_token", AsyncMock(return_value=new_token)),
+            patch.object(OAuthProvider, "close", AsyncMock()),
+        ):
+            await service.refresh_now(CONNECTOR_ID, "slack", "rt-old")
+
+        assert mock_config_service.set_config.await_count == 2
+        assert store["credentials"]["refresh_token"] == "rt-new"
+
+    @pytest.mark.asyncio
+    async def test_a_store_blip_on_the_first_save_keeps_the_rotated_token_for_the_retry(
+        self, service: TokenRefreshService, mock_config_service: MagicMock, monkeypatch: pytest.MonkeyPatch,
+        caplog: pytest.LogCaptureFixture,
+    ) -> None:
+        """The first save hits a store blip; the retry still stores the rotated refresh token, so the one the
+        provider already spent is not the only one left."""
+        monkeypatch.setattr(
+            "app.connectors.core.base.token_service.token_refresh_service.CREDENTIAL_SAVE_RETRY_DELAY_SECONDS",
+            0,
+            raising=False,
+        )
+        store = {"auth": _connector_config()["auth"], "credentials": {"access_token": "old-access", "refresh_token": "rt-old"}}
+        answers = [False, True]  # the first save fails (ConnectionError), the retry lands
+
+        async def get_config(_key: str, **_kw: object) -> dict:
+            return dict(store)
+
+        async def set_config(_key: str, value: dict) -> bool:
+            ok = answers.pop(0)
+            if ok:
+                store.update(value)
+            return ok
+
+        mock_config_service.get_config = AsyncMock(side_effect=get_config)
+        mock_config_service.set_config = AsyncMock(side_effect=set_config)
+        bridge_cas(mock_config_service, raise_on_failure=True)
+        rotated = {"access_token": "new-access", "refresh_token": "rt-rotated", "expires_in": 3600, "token_type": "Bearer"}
+
+        with (
+            patch.object(OAuthProvider, "_make_token_request", AsyncMock(return_value=rotated)),
+            patch.object(OAuthProvider, "close", AsyncMock()),
+            caplog.at_level(logging.WARNING),
+        ):
+            token = await service.refresh_now(CONNECTOR_ID, "slack", "rt-old")
+
+        assert token.refresh_token == "rt-rotated"
+        assert store["credentials"]["refresh_token"] == "rt-rotated"
+        assert mock_config_service.set_config.await_count == 2
+        [blip] = [r for r in caplog.records if r.getMessage().startswith("Saving the refreshed credentials failed")]
+        assert blip.levelno == logging.WARNING and "rt-rotated" not in caplog.text and "new-access" not in caplog.text
 
     @pytest.mark.asyncio
     async def test_a_refresh_that_could_not_be_saved_fails_and_leaves_the_cache_alone(
@@ -394,6 +478,7 @@ class TestRotatingRefreshTokenSafety:
         # Like ConfigurationService, every read hands back the one cached dict.
         mock_config_service.get_config = AsyncMock(return_value=cached)
         mock_config_service.set_config = AsyncMock(return_value=False)
+        bridge_cas(mock_config_service)
         service._invalid_refresh_failures[CONNECTOR_ID] = 1
 
         with pytest.raises(Exception, match="Could not save refreshed credentials"):

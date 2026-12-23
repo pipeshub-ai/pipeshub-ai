@@ -115,6 +115,26 @@ class TestCheckoutPaths:
         assert "error" in await _read(FakeGraphProvider(), file_path="b.py", qualified_name="function:target")
 
 
+class TestSourceLink:
+    """A code file whose record hides its source link (a local folder's path) is read without one."""
+
+    @staticmethod
+    def _graph(**record: object) -> FakeGraphProvider:
+        graph = FakeGraphProvider()
+        graph.records["rec-b"].update(record)
+        return graph
+
+    async def test_a_shown_link_points_at_the_lines_read(self) -> None:
+        result = await _read(self._graph(webUrl="https://git.example.com/acme/shop/blob/main/src/b.py"), qualified_name="function:target")
+        assert result["web_url"].startswith("https://git.example.com/acme/shop/blob/main/src/b.py")
+
+    @pytest.mark.parametrize("hidden", [True, "yes"])
+    async def test_a_hidden_link_is_left_out_of_a_symbol_and_a_file_read(self, hidden: object) -> None:
+        graph = self._graph(webUrl="file:///home/someone/src/b.py", hideWeburl=hidden)
+        assert "web_url" not in await _read(graph, qualified_name="function:target")
+        assert "web_url" not in await _read(graph)
+
+
 class TestTestFiles:
     async def test_read_code_reads_a_test_file_the_caller_names(self) -> None:
         tool = cg.CodeGraph({"org_id": ORG, "user_id": USER, "blob_store": _blob(),

@@ -1146,7 +1146,9 @@ async def _note_full_sync_unlinked(connector: "BaseConnector", logger: logging.L
         error_class.log_failure(logger, "sync_step.failed", e, level=logging.WARNING, step="full_sync_unlinked")
 
 
-def _run_outcome(*, stopped: bool, failed: bool, skipped: bool, finished: bool, lost: bool) -> SyncRunOutcome:
+def _run_outcome(
+    *, stopped: bool, failed: bool, skipped: bool, finished: bool, lost: bool, partial: bool
+) -> SyncRunOutcome:
     # A lost lease ends _run_until_aborted without raising, so `finished` is set: the run was still cut short.
     if stopped or lost:
         return SyncRunOutcome.STOPPED
@@ -1155,7 +1157,9 @@ def _run_outcome(*, stopped: bool, failed: bool, skipped: bool, finished: bool, 
     if skipped:
         return SyncRunOutcome.SKIPPED
     # Only a BaseException other than CancelledError (SystemExit) leaves every flag unset.
-    return SyncRunOutcome.SUCCEEDED if finished else SyncRunOutcome.STOPPED
+    if not finished:
+        return SyncRunOutcome.STOPPED
+    return SyncRunOutcome.PARTIAL if partial else SyncRunOutcome.SUCCEEDED
 
 
 def _stop_cause(lease: SyncLease | None, coordinator: SyncCoordinator | None, *, lost: bool) -> str:
@@ -1174,7 +1178,7 @@ _START_STATUS_TRIES = 3
 
 def _announce_sync_end(
     connector: "BaseConnector", connector_id: str, sync_type: str, outcome: SyncRunOutcome, *,
-    cut_short: bool, seconds: float, stats: SyncRunStats, error: BaseException | None,
+    seconds: float, stats: SyncRunStats, error: BaseException | None,
 ) -> None:
     """Announce how a sync run ended; a run the connector declined to start is not one."""
     if outcome is SyncRunOutcome.SKIPPED or not platform_events.has_listeners("connector.sync.completed"):
@@ -1187,7 +1191,7 @@ def _announce_sync_end(
         connector=name if isinstance(name, str) else "unknown",
         connector_id=connector_id,
         sync_kind=sync_type,
-        outcome="failure" if failed else "partial" if cut_short else "success",
+        outcome="failure" if failed else "partial" if outcome is SyncRunOutcome.PARTIAL else "success",
         duration_seconds=seconds,
         records_created=stats.records[RecordOutcome.NEW],
         records_updated=stats.records[RecordOutcome.UPDATED],
@@ -1218,6 +1222,7 @@ async def run_sync_task(
     failed = False
     finished = False
     unlink_failed = False
+    source_read_in_part = False
     skipped_code: str | None = None
     full_sync = start_status == AppStatus.FULL_SYNCING.value
     processor, seen = None, None
@@ -1359,6 +1364,8 @@ async def run_sync_task(
                 logger.warning(
                     "Full sync could not reset the connector's sync points; nothing it did not see is unlinked, and a full sync is owed"
                 )
+            # Also when no full sync is owed for it: on a retry that skipped the same part again, or when every bucket was refused.
+            source_read_in_part = not _full_sync_coverage(connector, seen).complete
         if incomplete is not None:
             raise incomplete
     except asyncio.CancelledError:
@@ -1391,15 +1398,16 @@ async def run_sync_task(
         if lease is not None and lease.stop_requested.is_set():
             stopped = True
         lease_lost = superseded or (lease is not None and lease.lost.is_set())
-        outcome = _run_outcome(
-            stopped=stopped, failed=failed, skipped=skipped_code is not None, finished=finished, lost=lease_lost
-        )
         # A stop or a lost lease returns from _run_until_aborted without
         # raising, so `finished` alone would call that run complete.
         # A failed unlink owes one too: what the sync did not see is
         # still linked, revoked access included.
         full_sync_cut_short = full_sync and (
             not finished or stopped or unlink_failed or lease_lost or not sync_points_reset
+        )
+        outcome = _run_outcome(
+            stopped=stopped, failed=failed, skipped=skipped_code is not None, finished=finished, lost=lease_lost,
+            partial=full_sync_cut_short or source_read_in_part,
         )
         stop_cause = _stop_cause(lease, coordinator, lost=lease_lost) if outcome is SyncRunOutcome.STOPPED else None
         end_fields: dict[str, Any] = {
@@ -1410,7 +1418,7 @@ async def run_sync_task(
             **run_stats.end_fields(),
         }
         _announce_sync_end(
-            connector, connector_id, sync_type, outcome, cut_short=full_sync_cut_short,
+            connector, connector_id, sync_type, outcome,
             seconds=time.monotonic() - start, stats=run_stats, error=error,
         )
         # The run's one failure line; the task manager then logs the same exception at DEBUG.
@@ -1424,9 +1432,10 @@ async def run_sync_task(
         elif outcome is SyncRunOutcome.SKIPPED:
             log_event(logger, "sync_run.end", outcome="skipped", reason=skipped_code, **end_fields)
         else:
+            partial = outcome is SyncRunOutcome.PARTIAL
             log_event(
                 logger, "sync_run.end", level=logging.WARNING if full_sync_cut_short else logging.INFO,
-                outcome="partial" if full_sync_cut_short else "success", **end_fields,
+                outcome="partial" if partial else "success", **end_fields,
             )
         # Run the finalizer as its own task: a second cancel (another stop
         # request, appDisabled, shutdown) aimed at this task must not be able to
@@ -1435,6 +1444,7 @@ async def run_sync_task(
         # From the outcome, as the end line and the finalizer read it: a lost lease ends the run without raising.
         failure_reason = {
             SyncRunOutcome.SUCCEEDED: None,
+            SyncRunOutcome.PARTIAL: None,
             SyncRunOutcome.SKIPPED: skipped_code,
             SyncRunOutcome.FAILED: "sync failed",
         }.get(outcome, stop_cause)

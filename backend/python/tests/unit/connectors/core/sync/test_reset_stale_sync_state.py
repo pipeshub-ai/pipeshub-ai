@@ -231,11 +231,11 @@ class TestOrgByOrg:
     async def test_one_orgs_failure_is_an_error_naming_it_and_the_next_org_is_still_reset(self, graph_cls, caplog) -> None:
         graph = _two_orgs(graph_cls, raising_orgs=frozenset({"a"}))
         await _detached_sweep(graph)
-        assert _errors(caplog) == ["Startup sweep for stale sync state failed org=a: unexpected"]
+        assert _errors(caplog) == ["Startup sweep for stale sync state failed org=a: RuntimeError: unexpected"]
         assert _reset(graph) == [("b", "full-b"), ("b", "syncing-b")]
 
     @pytest.mark.parametrize(("graph_cls", "expected"), [
-        (PgLikeGraph, "Startup sweep for stale sync state failed: db down"),
+        (PgLikeGraph, "Startup sweep for stale sync state failed: RuntimeError: db down"),
         (ArangoLikeGraph, "Get all orgs failed: db down"),
     ])
     async def test_an_org_list_failure_is_one_error_and_nothing_is_written(self, graph_cls, expected, caplog) -> None:
@@ -287,7 +287,7 @@ class TestOrgByOrg:
             return set()
         manager.peek_many = AsyncMock(side_effect=peek)
         await _detached_sweep(graph, manager)
-        assert _errors(caplog) == ["Startup sweep could not read sync leases: redis down"]
+        assert _errors(caplog) == ["Startup sweep could not read sync leases: RuntimeError: redis down"]
         assert _reset(graph) == [("b", "full-b"), ("b", "syncing-b")]
 
     async def test_no_org_is_left_bound_after_the_sweep(self) -> None:
