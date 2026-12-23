@@ -4,11 +4,15 @@ import math
 import os
 import re
 from enum import Enum
+from typing import TYPE_CHECKING
 from urllib.parse import unquote, urlparse
 
 from app.config import file_types
 from app.utils.error_class import error_text
 from app.utils.logger import create_logger
+
+if TYPE_CHECKING:
+    from PIL.Image import Image as PILImage
 
 logger = create_logger(__name__)
 
@@ -275,6 +279,51 @@ def is_decorative_image(width: int | None, height: int | None) -> bool:
     return is_below_content_size(width, height) or is_extreme_aspect_ratio(width, height)
 
 
+def on_white(image: "PILImage") -> "PILImage":
+    """*image* as RGB with its see-through parts white: dropping the alpha instead shows the colour stored under
+    each transparent pixel, usually black."""
+    from PIL import Image
+
+    rgba = image.convert("RGBA")
+    flat = Image.new("RGB", rgba.size, (255, 255, 255))
+    flat.paste(rgba, mask=rgba.getchannel("A"))
+    return flat
+
+
+def _has_alpha(image: "PILImage") -> bool:
+    return image.mode in ("RGBA", "LA", "PA") or "transparency" in image.info
+
+
+# On white, a picture with nothing darker than this (white text made for a dark page) cannot be read.
+_FAINT_ON_WHITE = 215
+
+
+def see_through_to_white_png(content: bytes) -> bytes | None:
+    """A PNG of *content* on a white background, or None to keep the file as it is.
+
+    A model reads the see-through part of a picture as black, so black text on it is lost. None for a picture
+    without a see-through pixel, one that only shows on a dark background, one too large to decode here and one that
+    cannot be decoded. CPU-bound: run it off the event loop.
+    """
+    from PIL import Image
+
+    try:
+        with Image.open(io.BytesIO(content)) as image:
+            if not _has_alpha(image) or image.width * image.height > MAX_DECODED_PIXELS:
+                return None
+            if image.convert("RGBA").getchannel("A").getextrema()[0] == 255:  # noqa: PLR2004 - fully opaque
+                return None
+            flat = on_white(image)
+        if flat.convert("L").getextrema()[0] > _FAINT_ON_WHITE:
+            return None
+        buffer = io.BytesIO()
+        flat.save(buffer, format="PNG")
+        return buffer.getvalue()
+    except Exception:
+        logger.debug("Could not put a see-through picture on white; keeping it unchanged", exc_info=True)
+        return None
+
+
 def downscale_to_limits(
     image_uri: str,
     *,
@@ -316,12 +365,8 @@ def downscale_to_limits(
             ratio = max_long_edge_px / max(source.size)
             if ratio < 1:
                 source.draft(source.mode, (math.ceil(source.width * ratio), math.ceil(source.height * ratio)))
-            if source.mode in ("RGBA", "LA", "PA") or "transparency" in source.info:
-                # JPEG has no alpha, and dropping it shows the colour stored
-                # under each transparent pixel, usually black: lay it on white.
-                rgba = source.convert("RGBA")
-                image = Image.new("RGB", rgba.size, (255, 255, 255))
-                image.paste(rgba, mask=rgba.getchannel("A"))
+            if _has_alpha(source):
+                image = on_white(source)  # JPEG has no alpha
             else:
                 image = source.convert("RGB") if source.mode not in ("RGB", "L") else source.copy()
         if max(image.size) > max_long_edge_px:
