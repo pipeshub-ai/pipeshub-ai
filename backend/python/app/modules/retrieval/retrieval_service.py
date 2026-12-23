@@ -2712,7 +2712,7 @@ class RetrievalService:
                     Status.VECTOR_DB_EMPTY,
                 )
         except ValueError as e:
-            self.logger.error("Filtered search failed with a ValueError: %s", error_text(e), exc_info=True)
+            self.logger.error("Filtered search failed with a ValueError: %s", e, exc_info=True)
             return self._create_empty_response("Unexpected server error during search.", Status.ERROR)
         except QueryEmbeddingRateLimitedError as e:
             log_failure(self.logger, "search.failed", e, include_error_text=False)

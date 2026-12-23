@@ -5,7 +5,7 @@
    "✅ Synced {n}" becomes "Synced {n}". The rest of the text stays as it was.
 2. A caught exception in a log call's text, ``{e}``, ``{str(e)}``, ``str(e)`` or a ``%s`` argument ``e`` where ``e`` is
    what the enclosing ``except ... as e`` bound, becomes ``error_text(e)`` (app.utils.error_class): ``str()`` of a
-   timeout is "", which left a line ending in a colon. A call that already writes ``type(e)`` is left alone.
+   timeout is "", which left a line ending in a colon. A call that already writes ``type(e)`` or names an exception class is left alone.
 
 Only the direct arguments of a log call change, never a ``raise``'s message or a keyword such as ``exc_info=e``.
 ``from app.utils.error_class import error_text`` is added after the file's imports; run
@@ -29,6 +29,7 @@ HELPER = "error_text"
 IMPORT = f"from app.utils.error_class import {HELPER}\n"
 HELPER_MODULE = "app.utils.error_class"
 PYTHON_ROOT = os.path.join("backend", "python")
+_NAMES_A_TYPE = re.compile(r"\b[A-Z][a-z]\w*(?:Error|Exception)\b")  # "failed with a ValueError: %s" already says what
 _RUN = re.compile(f"( ?)((?:{EMOJI.pattern}[\\u200d\\ufe0f]*)+)( *)")
 
 
@@ -108,6 +109,14 @@ def _caught(node: ast.expr, names: frozenset[str]) -> str | None:
     return None
 
 
+def _literals(node: ast.expr):
+    for part in _text_nodes(node):
+        if isinstance(part, ast.Constant):
+            yield part.value
+        else:
+            yield from (v.value for v in part.values if isinstance(v, ast.Constant))
+
+
 def _names_type(call: ast.Call, names: frozenset[str]) -> bool:
     for n in ast.walk(call):
         if isinstance(n, ast.Attribute) and n.attr == "__class__":
@@ -129,7 +138,7 @@ def _error_edits(call: ast.Call, names: frozenset[str], src: _Source) -> list[tu
             edits.append((start, end, f"{HELPER}({name})"))
 
     args = call.args[1 if call.func.attr == "log" else 0:]
-    if not args:
+    if not args or any(_NAMES_A_TYPE.search(t) for t in _literals(args[0])):
         return []
     for part in _operands(args[0]):
         if isinstance(part, ast.JoinedStr):

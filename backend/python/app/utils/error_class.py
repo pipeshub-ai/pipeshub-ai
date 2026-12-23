@@ -420,13 +420,14 @@ def _chain_text(exc: BaseException) -> str:
 
 
 def error_text(exc: BaseException) -> str:
-    """``exc`` for a log message, never blank: ``Type: message`` for it and each cause, ``Type`` alone where the message is
-    empty (a timeout's ``str()`` is ``""``), masked and capped like ``error_message``. A chain :func:`mark_error` stamped with
-    ``hide_text`` gives the types only. A failure line uses :func:`log_failure` instead. Never raises."""
+    """``exc`` for a hand-built log message, never blank: ``Type: message``, or ``Type`` alone where the message is empty
+    (a timeout's ``str()`` is ``""``), masked and capped like ``error_message``. Its causes are left out, so it logs no
+    text that ``{exc}`` did not; one :func:`mark_error` stamped with ``hide_text`` gives its type only. A failure line uses
+    :func:`log_failure` instead. Never raises."""
     try:
-        if _hides_text(exc):
-            return "; caused by ".join(type(link).__name__ for link in _chain(exc))
-        return redact_error_for_log(_chain_text(exc), max_len=_MAX_ERROR_MESSAGE)
+        if getattr(exc, "log_hide_text", False) is True:
+            return type(exc).__name__
+        return redact_error_for_log(_link_text(exc), max_len=_MAX_ERROR_MESSAGE)
     except Exception:  # an exception's own __str__ can raise
         return type(exc).__name__
 
@@ -581,7 +582,7 @@ def log_failure(
             "error_class": cls,
             "error_type": type(exc).__name__,
             "error_message": (
-                error_text(exc) if include_error_text else None
+                redact_error_for_log(_chain_text(exc), max_len=_MAX_ERROR_MESSAGE) if include_error_text else None
             ),
         })
         filename, lineno, func, _ = logger.findCaller(stacklevel=1 + stacklevel)

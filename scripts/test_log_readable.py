@@ -31,6 +31,7 @@ BEFORE = textwrap.dedent('''\
             logger.error("Failed: " + str(e))
             logger.error(f"Failed {type(e).__name__}: {e}")
             logger.error("Failed: %r", e)
+            logger.error("Failed with a ValueError: %s", e)
             raise ValueError(f"\u2705 bad {e}")
 ''')
 
@@ -54,6 +55,7 @@ AFTER = textwrap.dedent('''\
             logger.error("Failed: " + error_text(e))
             logger.error(f"Failed {type(e).__name__}: {e}")
             logger.error("Failed: %r", e)
+            logger.error("Failed with a ValueError: %s", e)
             raise ValueError(f"\u2705 bad {e}")
 ''')
 
