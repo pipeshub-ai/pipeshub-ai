@@ -368,7 +368,7 @@ def _domain_overview(agent: "Agent") -> str:
     lines = [
         "## Available Domains\n"
         "Use these names in your plan's `tool_names` field. For domain agents, "
-        "pass a single name (e.g. `tool_names: [\"coding_agent\"]`). For "
+        "pass a single name from their list. For "
         "residual tool groups, you can pass the group name (e.g. "
         "`tool_names: [\"jira\"]`) and the runtime will expand it to all "
         "tools in that group, OR pass individual tool names."
