@@ -36,8 +36,8 @@ export interface ListScopeOptions {
   includeShared?: PerRequest;
   /** Whether chats shared to the caller's projects are listed. */
   includeProjects?: PerRequest;
-  /** `'extendedOnly'` lists `sharedWith` rows only under an extended policy; `'never'` lists owned and project chats only. */
-  shareRows?: 'always' | 'extendedOnly' | 'never';
+  /** `'never'` lists owned and project chats only. */
+  shareRows?: 'always' | 'never';
   /** Per-user archive scope; the default policy archives conversation-wide (`isArchived`) and ignores it. */
   archived?: ArchiveScope;
   /** Also builds `sharedListFilter`: chats shared to the caller by `sharedWith` rows only. */
@@ -78,4 +78,34 @@ export interface IConversationGuards {
   listScope(kind: ListKind, options?: ListScopeOptions): RequestHandler;
   /** A route that creates a conversation: stores the caller. */
   caller(): RequestHandler;
+  /**
+   * Of `userIds`, those who may read the stored chat now, decided as its read routes decide it, for all of them in
+   * one pass: what is sent about the chat with no request to authorize (a notice, a socket event) goes to these only.
+   * Absent, nobody but the owner is told.
+   */
+  readersAmong?(
+    chat: StoredChatRef,
+    userIds: readonly string[],
+  ): Promise<string[]>;
+  /**
+   * Of `userIds`, people a share of `chat` was just saved for, those the share alone admits, with nothing to read:
+   * who is still told of it when `readersAmong` fails. Absent, nobody is.
+   */
+  admittedByShare?(
+    chat: ShareAdmittedChat,
+    userIds: readonly string[],
+  ): readonly string[];
+}
+
+/** What of a shared chat says whether its share rows give access. */
+export interface ShareAdmittedChat {
+  agentKey?: unknown;
+  isArchived?: unknown;
+}
+
+/** A stored chat named for a read check with no request: an agent's chat by its agent. */
+export interface StoredChatRef {
+  orgId: string;
+  conversationId: string;
+  agentKey?: string;
 }

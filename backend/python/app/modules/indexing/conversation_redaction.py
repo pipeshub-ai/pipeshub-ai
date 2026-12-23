@@ -26,6 +26,8 @@ if TYPE_CHECKING:
     from app.services.graph_db.interface.graph_db_provider import IGraphDBProvider
 
 REDACT_PATH = "/api/v1/conversations/internal/records/redact"
+# Marks the records of a redaction whose expired approvals this caller settled finished (`finish` in its answer).
+FINISH_PATH = "/api/v1/conversations/internal/records/finish"
 # The most record ids the route takes in one call (`REDACT_RECORDS_MAX` in Node).
 MAX_RECORD_IDS_PER_CALL = 200
 # Record ids read back from the graph in one call.
@@ -61,6 +63,30 @@ async def redact_record_text(
             ) from exc
         if isinstance(answer, dict) and isinstance(answer.get("citations"), int):
             changed += answer["citations"]
+        # Saved calls whose cards Node cleared as expired: no later answer may run them. Node leaves the records
+        # unfinished (`finish`) until they are settled here, so a failure before the finish below is redacted again by
+        # a redelivery or the sweep, which names the same calls again.
+        settled = answer.get("approvals") if isinstance(answer, dict) else None
+        request = answer.get("finish") if isinstance(answer, dict) else None
+        approval_ids = [
+            a["approvalId"] for a in (settled if isinstance(settled, list) else [])
+            if isinstance(a, dict) and isinstance(a.get("approvalId"), str) and a["approvalId"]
+        ]
+        if approval_ids:
+            from app.agents.agent_loop.tool_approvals import expire_claims
+
+            await expire_claims(config_service, approval_ids)
+        if isinstance(request, str) and request:
+            try:
+                await post_to_node(
+                    config_service, org_id, TokenScopes.CONVERSATION_PURGE, FINISH_PATH,
+                    {"recordIds": ids[i:i + MAX_RECORD_IDS_PER_CALL], "request": request}, transport,
+                )
+            except Exception as exc:
+                raise IndexingError(
+                    "The conversation text of deleted records was not marked removed",
+                    details={"org_id": org_id, "records": len(ids), "error_type": type(exc).__name__},
+                ) from exc
     return changed
 
 

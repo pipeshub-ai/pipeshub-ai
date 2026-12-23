@@ -167,6 +167,7 @@ def _request_org(org_id: str | None) -> Iterator[None]:
     # A new RequestContext, never a mutation: the outer one keeps its org when the block ends.
     token = bind_context(RequestContext(
         root_id=rc.root_id if rc else new_system_root(), org_id=org, detached=rc.detached if rc else False,
+        channel=rc.channel if rc else None,
     ))
     try:
         yield
@@ -227,11 +228,14 @@ def system(reason: str) -> Iterator[OrgContext]:
         yield ctx
 
 
-def spawn_detached(coro: Coroutine[Any, Any, Any], *, name: str | None = None) -> asyncio.Task:
+def spawn_detached(
+    coro: Coroutine[Any, Any, Any], *, name: str | None = None, root_id: str | None = None,
+) -> asyncio.Task:
     """Start long-lived work with an empty context (loops, consumers, lazily created clients),
-    except for a fresh ``sys-[<name>-]`` root, so its lines are not anonymous."""
+    except for a fresh ``sys-[<name>-]`` root, so its lines are not anonymous. ``root_id``: the root of
+    the request that caused this work, kept instead (work it started, detached only from its lifetime)."""
     context = contextvars.Context()
-    context.run(bind_context, RequestContext(root_id=new_system_root(name), detached=True))
+    context.run(bind_context, RequestContext(root_id=root_id or new_system_root(name), detached=True))
     return asyncio.get_running_loop().create_task(coro, name=name, context=context)
 
 

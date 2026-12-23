@@ -17,6 +17,12 @@ export const userActivitiesType = {
   ACCOUNT_ENABLED: 'ACCOUNT ENABLED',
 } as const;
 
+/** What a person's "last active" time is the newest of: a sign-in, or the app carrying one on. */
+export const LAST_ACTIVE_ACTIVITIES: readonly string[] = [
+  userActivitiesType.LOGIN,
+  userActivitiesType.REFRESH_TOKEN,
+];
+
 export type UserActivityType =
   (typeof userActivitiesType)[keyof typeof userActivitiesType];
 

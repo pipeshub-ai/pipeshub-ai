@@ -1,6 +1,7 @@
 'use client';
 
 import { useState, useEffect } from 'react';
+import { PreviewLoader } from '../preview-loader';
 import { Box, Flex, Text } from '@radix-ui/themes';
 import type { PreviewCitation } from '../types';
 import { sanitizePreviewHtml } from '../sandboxed-html';
@@ -215,7 +216,7 @@ export function DocxRenderer({ fileUrl, fileName, fileBlob, citations, activeCit
       )}
       {isLoading && (
         <Flex
-          align="center"
+          align="start"
           justify="center"
           style={{
             position: 'absolute',
@@ -225,7 +226,7 @@ export function DocxRenderer({ fileUrl, fileName, fileBlob, citations, activeCit
             padding: 'var(--space-6)',
           }}
         >
-          <Text size="2" color="gray">Loading document...</Text>
+          <PreviewLoader label="Loading document…" />
         </Flex>
       )}
 

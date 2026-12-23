@@ -38,6 +38,7 @@ describe('OAuthAuthMiddleware', () => {
     mockLogger = { info: sinon.stub(), warn: sinon.stub(), error: sinon.stub(), debug: sinon.stub() }
     mockOAuthTokenService = {
       verifyAccessToken: sinon.stub(),
+      mcpResource: 'https://example.test/mcp',
     }
     mockScopeValidatorService = {
       hasAllScopes: sinon.stub(),
@@ -187,35 +188,59 @@ describe('OAuthAuthMiddleware', () => {
       )
     })
 
-    it('refuses a token bound to the /mcp audience, and runs nothing after it', async () => {
-      mockOAuthTokenService.verifyAccessToken.resolves({
-        client_id: 'cid',
+    it('accepts a token bound to /mcp that carries openid, as ChatGPT sends to read who signed in', async () => {
+      const payload = {
+        client_id: 'https://chatgpt.com/oauth/abc/client.json',
         userId: 'user-1',
         orgId: 'org-1',
-        scope: 'openid profile email',
+        scope: 'openid email offline_access kb:read',
         aud: 'https://example.test/mcp',
-      })
+      }
+      mockOAuthTokenService.verifyAccessToken.resolves(payload)
       const req = { headers: { authorization: 'Bearer mcp-token' } } as any
 
       await middleware.authenticate(req, mockRes, mockNext)
 
-      expect(mockNext.called).to.be.false
-      expect(req.oauth).to.be.undefined
-      expect(mockRes.status.calledWith(401)).to.be.true
-      expect(mockRes.json.firstCall.args[0]).to.deep.equal({
-        error: 'invalid_token',
-        error_description: 'This token is only valid at /mcp',
-      })
-      expect(mockRes.setHeader.calledWith(
-        'WWW-Authenticate',
-        sinon.match('error="invalid_token"'),
-      )).to.be.true
-      expect(mockLogger.debug.calledOnceWithExactly(
-        'oauth.request.refused',
-        { code: 'invalid_token' },
-      )).to.be.true
-      expect(mockLogger.error.called).to.be.false
+      expect(mockRes.status.called).to.be.false
+      expect(mockNext.calledOnce).to.be.true
+      expect(req.oauth.userId).to.equal('user-1')
+      expect(req.oauth.scopes).to.include('openid')
     })
+
+    for (const [what, scope, aud] of [
+      ['a token bound to /mcp without openid', 'email offline_access kb:read', 'https://example.test/mcp'],
+      ['a token bound to another audience, even with openid', 'openid profile email', 'https://example.test/other'],
+    ] as const) {
+      it(`refuses ${what}, and runs nothing after it`, async () => {
+        mockOAuthTokenService.verifyAccessToken.resolves({
+          client_id: 'cid',
+          userId: 'user-1',
+          orgId: 'org-1',
+          scope,
+          aud,
+        })
+        const req = { headers: { authorization: 'Bearer mcp-token' } } as any
+
+        await middleware.authenticate(req, mockRes, mockNext)
+
+        expect(mockNext.called).to.be.false
+        expect(req.oauth).to.be.undefined
+        expect(mockRes.status.calledWith(401)).to.be.true
+        expect(mockRes.json.firstCall.args[0]).to.deep.equal({
+          error: 'invalid_token',
+          error_description: 'This token is only valid at /mcp',
+        })
+        expect(mockRes.setHeader.calledWith(
+          'WWW-Authenticate',
+          sinon.match('error="invalid_token"'),
+        )).to.be.true
+        expect(mockLogger.debug.calledOnceWithExactly(
+          'oauth.request.refused',
+          { code: 'invalid_token' },
+        )).to.be.true
+        expect(mockLogger.error.called).to.be.false
+      })
+    }
 
     it('should return 401 for expired token', async () => {
       mockOAuthTokenService.verifyAccessToken.rejects(new ExpiredTokenError('expired'))
