@@ -127,6 +127,7 @@ from app.core.org_context import (
 )
 from app.edition import extra_node_collections
 from app.exceptions.graph_db_exceptions import (
+    MEMORY_LIMIT_CODES,
     GraphIndexNotReady,
     GraphLockUnavailableError,
     GraphMemoryLimitError,
@@ -476,6 +477,10 @@ EDGE_DELETE_BATCH_SIZE = 2000  # Batch size for edge deletion to avoid huge sing
 # DETACH DELETE holds every touched node/rel in txn state; a mid-size code repo
 # is 100k+ blocks and blows dbms.memory.transaction.total.max (~70% of heap).
 BLOCK_DELETE_BATCH_SIZE = 500
+# The same limit for the nodes a cascade deletes by id: a record takes its permission, hierarchy and entity edges with it.
+NODE_DELETE_BATCH_SIZE = 500
+# A delete the server refused with one of these is split and sent again, so the refusal is not logged as a failed query.
+_DELETE_REFUSED_FOR_MEMORY = (*MEMORY_LIMIT_CODES, "Neo.TransientError.General.TransactionOutOfMemoryError")
 _BLOCK_FULLTEXT_INDEX = "block_text_org"
 
 # One node per stored taxonomy alias, so alias matches seek an index instead
@@ -14638,25 +14643,26 @@ class Neo4jProvider(Neo4jExplorerMixin, NamedEntityGraphMixin, IGraphDBProvider)
             return ([], False)
 
     async def _delete_type_docs_matching_record_keys(
-        self, transaction: str | None, keys: list[str]
+        self, transaction: str | None, keys: list[str], batch_size: int = 5000
     ) -> int:
         """Remove type nodes whose id matches a record id (edge optional)."""
         if not keys or not self.client:
             return 0
         deleted = 0
         for label in self._record_type_labels():
-            results = await self.client.execute_query(
-                f"""
-                UNWIND $keys AS rid
-                OPTIONAL MATCH (t:`{label}` {{id: rid}})
-                WITH t, rid WHERE t IS NOT NULL
-                DETACH DELETE t
-                RETURN rid
-                """,
-                parameters={"keys": keys},
-                txn_id=transaction,
-            )
-            deleted += len(results or [])
+            for i in range(0, len(keys), batch_size):
+                results = await self.client.execute_query(
+                    f"""
+                    UNWIND $keys AS rid
+                    OPTIONAL MATCH (t:`{label}` {{id: rid}})
+                    WITH t, rid WHERE t IS NOT NULL
+                    DETACH DELETE t
+                    RETURN rid
+                    """,
+                    parameters={"keys": keys[i:i + batch_size]},
+                    txn_id=transaction,
+                )
+                deleted += len(results or [])
         return deleted
 
     async def _sweep_orphan_type_docs_for_org(
@@ -14800,7 +14806,7 @@ class Neo4jProvider(Neo4jExplorerMixin, NamedEntityGraphMixin, IGraphDBProvider)
         transaction: str,
         keys: list[str],
         collection: str,
-        batch_size: int = 5000,
+        batch_size: int = NODE_DELETE_BATCH_SIZE,
         *,
         retry_conflicts: bool = False,
         stats: dict[str, int] | None = None,
@@ -14809,7 +14815,10 @@ class Neo4jProvider(Neo4jExplorerMixin, NamedEntityGraphMixin, IGraphDBProvider)
         """Delete documents by their ID values using batching.
 
         With ``retry_conflicts`` (auto-committed batches only) a batch that lost to a
-        concurrent writer's lock (a deadlock) is run again: it rolled back whole.
+        concurrent writer's lock (a deadlock) is run again: it rolled back whole. One the
+        server refused for memory is split in two, down to a single node; a batch whose
+        single node is refused counts as failed and the rest of it is left for a retry.
+        Inside an explicit transaction a refusal ends the transaction, so nothing is split.
         ``backoff_base`` sets the wait before each retry (the cascade's 50 ms by default);
         a connector delete passes ``CONNECTOR_DELETE_BASE_SECONDS``, since indexing jobs
         still in flight keep writing its records for seconds.
@@ -14825,11 +14834,14 @@ class Neo4jProvider(Neo4jExplorerMixin, NamedEntityGraphMixin, IGraphDBProvider)
 
         total_deleted = 0
         failed_batches = 0
+        splits = 0
         total_batches = (len(keys) + batch_size - 1) // batch_size
 
         for i in range(0, len(keys), batch_size):
             batch_keys = keys[i:i + batch_size]
             batch_num = (i // batch_size) + 1
+            deleted_in_batch = 0
+            pending = [batch_keys]
 
             query = f"""
             MATCH (n:{label})
@@ -14839,26 +14851,35 @@ class Neo4jProvider(Neo4jExplorerMixin, NamedEntityGraphMixin, IGraphDBProvider)
             """
 
             try:
-                for attempt in range(CASCADE_ATTEMPTS):
-                    try:
-                        results = await self.client.execute_query(
-                            query,
-                            parameters={"keys": batch_keys},
-                            txn_id=transaction
-                        )
-                        break
-                    except Exception as batch_error:
-                        if not (retry_conflicts and attempt + 1 < CASCADE_ATTEMPTS and self.is_write_conflict(batch_error)):
-                            raise
-                        if stats is not None:
-                            stats["retries"] = stats.get("retries", 0) + 1
-                        if backoff_base is None:
-                            await cascade_backoff(attempt)
-                        else:
-                            await cascade_backoff(attempt, base=backoff_base)
-
-                deleted_in_batch = results[0]["deleted_count"] if results else 0
-                total_deleted += deleted_in_batch
+                while pending:
+                    part = pending.pop()
+                    can_split = retry_conflicts and len(part) > 1
+                    for attempt in range(CASCADE_ATTEMPTS):
+                        try:
+                            with expecting(*_DELETE_REFUSED_FOR_MEMORY) if can_split else contextlib.nullcontext():
+                                results = await self.client.execute_query(
+                                    query,
+                                    parameters={"keys": part},
+                                    txn_id=transaction
+                                )
+                            deleted_in_part = results[0]["deleted_count"] if results else 0
+                            deleted_in_batch += deleted_in_part
+                            total_deleted += deleted_in_part
+                            break
+                        except Exception as batch_error:
+                            if can_split and getattr(batch_error, "code", None) in _DELETE_REFUSED_FOR_MEMORY:
+                                half = len(part) // 2
+                                pending += [part[half:], part[:half]]
+                                splits += 1
+                                break
+                            if not (retry_conflicts and attempt + 1 < CASCADE_ATTEMPTS and self.is_write_conflict(batch_error)):
+                                raise
+                            if stats is not None:
+                                stats["retries"] = stats.get("retries", 0) + 1
+                            if backoff_base is None:
+                                await cascade_backoff(attempt)
+                            else:
+                                await cascade_backoff(attempt, base=backoff_base)
 
                 if deleted_in_batch < len(batch_keys):
                     self.logger.warning(
@@ -14870,6 +14891,10 @@ class Neo4jProvider(Neo4jExplorerMixin, NamedEntityGraphMixin, IGraphDBProvider)
                                         op="_delete_nodes_by_keys", step="batch_delete", collection=collection)
                 failed_batches += 1
 
+        if splits:
+            self.logger.warning(
+                f"Neo4j refused {splits} delete(s) from {collection} for transaction memory; each was split into smaller ones"
+            )
         if failed_batches == 0:
             self.logger.info(f"Deleted {total_deleted} nodes from {collection} in {total_batches} batch(es)")
         else:
