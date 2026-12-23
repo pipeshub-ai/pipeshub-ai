@@ -12454,6 +12454,17 @@ components:
           minimum: 1
           example: 31457280
           description: Maximum file size in bytes (default 30MB when platform settings unavailable)
+    UploadReadinessResponseSchema:
+      type: object
+      additionalProperties: false
+      description: Response returned by GET /knowledgeBase/upload-readiness when the upload would be accepted.
+      required:
+        - ready
+      properties:
+        ready:
+          type: boolean
+          enum:
+            - true
     FileRejectionReason:
       type: string
       description: |
@@ -18994,13 +19005,35 @@ components:
         Citation metadata as persisted in MongoDB. Required fields mirror the
         Mongoose schema's `required: true` flags; the rest are optional and
         may come through as `null` because the AI retrieval service emits
-        explicit nulls for absent fields.
+        explicit nulls for absent fields. `recordName` is required except on a
+        `chat` citation, which names no record and holds no text.
       required:
         - orgId
         - mimeType
         - recordId
-        - recordName
         - origin
+      anyOf:
+        - required:
+            - recordName
+          properties:
+            sourceKind:
+              not:
+                enum:
+                  - chat
+        - required:
+            - sourceKind
+          properties:
+            sourceKind:
+              enum:
+                - chat
+          not:
+            anyOf:
+              - required:
+                  - quote
+              - required:
+                  - blockText
+              - required:
+                  - recordName
       properties:
         orgId:
           type: string
@@ -19010,6 +19043,7 @@ components:
           type: string
         recordName:
           type: string
+          description: The cited record's name; empty when the record was deleted, absent on a `chat` citation.
         origin:
           type: string
         recordVersion:
@@ -19109,6 +19143,96 @@ components:
           format: date-time
           nullable: true
           description: When the cited record was last updated at its source.
+        subcategoryLevel1:
+          type: string
+          nullable: true
+        subcategoryLevel2:
+          type: string
+          nullable: true
+        subcategoryLevel3:
+          type: string
+          nullable: true
+        categories:
+          type: string
+          nullable: true
+        _id:
+          type: string
+          nullable: true
+        score:
+          type: number
+          nullable: true
+        sourceKind:
+          type: string
+          nullable: true
+          description: |
+            Where the cited content came from: `indexed` (absent on older citations), `attachment`, `generated`,
+            `live` (a file a tool read straight from a connector), `web`, or `chat` (a message of a conversation).
+            Readers treat a kind they do not know as an ordinary citation.
+        externalRecordId:
+          type: string
+          nullable: true
+          description: The item's id in its source system; set on a `live` citation.
+        externalRevisionId:
+          type: string
+          description: |
+            The source's own revision token (ETag, rev, change key) when the content was read; for a `chat`
+            citation, the message's content revision. Absent when the source gives none. Not yet written.
+        blockId:
+          type: string
+          description: Stable identity of the cited block; for a `chat` citation, the message part version. Not yet written.
+        span:
+          type: object
+          additionalProperties: false
+          description: Offsets in the block's normalised text, end excluded, when narrower than the block. Not yet written.
+          required:
+            - start
+            - end
+          properties:
+            start:
+              type: integer
+              minimum: 0
+            end:
+              type: integer
+              minimum: 0
+        quote:
+          type: object
+          additionalProperties: false
+          description: |
+            The verbatim text the citation rests on, with context to find it again (W3C TextQuoteSelector).
+            A `chat` citation on an answer never holds one. Removed when the record is deleted. Not yet written.
+          required:
+            - exact
+          properties:
+            exact:
+              type: string
+              minLength: 1
+              maxLength: 8192
+            prefix:
+              type: string
+              maxLength: 1024
+            suffix:
+              type: string
+              maxLength: 1024
+        blockHash:
+          type: string
+          pattern: '^[a-z0-9]+-[A-Za-z0-9+/=_-]+$'
+          description: The block's reconciliation hash as `<alg>-<digest>` (for example `sha256-…`). Not yet written.
+        quoteHash:
+          type: string
+          pattern: '^[a-z0-9]+-[A-Za-z0-9+/=_-]+$'
+          description: Hash of the normalised quote as `<alg>-<digest>`. Not yet written.
+        recordHash:
+          type: string
+          pattern: '^[a-z0-9]+-[A-Za-z0-9+/=_-]+$'
+          description: Hash of the whole item as `<alg>-<digest>`, when the source gives one. Not yet written.
+        fetchedAt:
+          type: string
+          format: date-time
+          description: When PipesHub read the content this citation quotes. Not yet written.
+        indexedAt:
+          type: string
+          format: date-time
+          description: When that content was last synced from its source, for an indexed record. Not yet written.
         sourceCreatedAtTimestamp:
           type: integer
           format: int64
@@ -24185,7 +24309,7 @@ components:
             - ENABLE_ARTIFACT_READ_SHADOW (advanced): Also read those files when a record is read and compare them with the stored record; answers still come from the stored record (default: false)
             - ENABLE_ARTIFACT_READ (advanced): Read those files instead of the stored record, falling back to the stored record (default: false)
             - ENABLE_KH_SCOPE_LISTING (Labs: All Records Cache): Build the All Records listing from per-connector visibility stored after each sync (Neo4j only; default: false)
-            - ENABLE_KNOWLEDGE_GRAPH_VIEW (Labs: Knowledge Graph): Show the permission-aware knowledge graph beside the code graph (default: false)
+            - ENABLE_KNOWLEDGE_GRAPH_VIEW (Labs: Knowledge Graph): Show the graph page, the code graph and the permission-aware knowledge graph; while off, the /graph routes refuse both (default: false)
           example:
             ENABLE_BETA_CONNECTORS: false
             ENABLE_SKILLS: true
@@ -33151,8 +33275,9 @@ components:
             $ref: '#/components/schemas/ErrorResponse'
     GraphForbidden:
       description: >-
-        The bearer token is an OAuth access token without the scope the `source` requires, or `source` is
-        `knowledge` and the Knowledge Graph is turned off in Labs (`ENABLE_KNOWLEDGE_GRAPH_VIEW`).
+        The bearer token is an OAuth access token without the scope the `source` requires, or the Knowledge
+        Graph is turned off in Labs (`ENABLE_KNOWLEDGE_GRAPH_VIEW`), which turns off both the `code` and the
+        `knowledge` source.
       content:
         application/json:
           schema:
@@ -54727,6 +54852,75 @@ paths:
             application/json:
               schema:
                 $ref: '#/components/schemas/ErrorResponse'
+  /knowledgeBase/upload-readiness:
+    get:
+      tags:
+        - Knowledge Base
+      summary: Check that files can be uploaded
+      description: |
+        Ask whether an upload would be accepted, before any file is sent. It runs the same checks the
+        upload routes run after the files arrive, so a client can show the setup card first and the
+        person never waits on an upload that is then refused.
+
+        **Query:** `kind` is `files` (default; a knowledge base upload: embedding model and file storage chosen,
+        and a chat model when a named file is a spreadsheet or an image, or when no `name` is given, since the
+        file may then be either) or `attachment` (a chat attachment: file storage chosen). `name` may repeat,
+        one per file already chosen; it is read only for its extension.
+
+        **Answer:** `200` with `ready: true` when the upload would pass. Otherwise `424` `SETUP_REQUIRED`
+        naming everything that is missing at once. A setting that cannot be read counts as ready, as it
+        does on the upload routes. Nothing is stored. Any signed-in member may ask.
+      operationId: getUploadReadiness
+      x-pipeshub-sdk: true
+      security:
+        - bearerAuth: []
+        - oauth2: [kb:read]
+      parameters:
+        - name: kind
+          in: query
+          required: false
+          schema:
+            type: string
+            enum:
+              - files
+              - attachment
+        - name: name
+          in: query
+          required: false
+          description: A file name already chosen. Repeat it for each file; at most 1000 are read.
+          schema:
+            type: array
+            items:
+              type: string
+          style: form
+          explode: true
+      responses:
+        '200':
+          description: The upload would be accepted
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/UploadReadinessResponseSchema'
+        '401':
+          description: Unauthorized - Valid bearer token required
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorResponse'
+        '403':
+          description: Forbidden - the OAuth token lacks the `kb:read` scope
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorResponse'
+        '424':
+          $ref: '#/components/responses/SetupRequired'
+        '500':
+          description: Internal server error
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorResponse'
   /knowledgeBase/demo-data/status:
     get:
       tags:
@@ -64382,6 +64576,7 @@ paths:
         '200':
           description: |
             Search ID plus retrieval payload (`searchResponse`) from the AI search service.
+            Records whose name is the query (with or without its file extension) come first.
             `searchResponse.unindexedMatches` lists records found by name whose content is not
             indexed yet.
           content:
@@ -91360,7 +91555,7 @@ paths:
         - KNOWLEDGE_GRAPH_PEOPLE_AND_COMPANIES: Those tools also find colleagues, companies and extracted named entities (default: true)
         - KNOWLEDGE_GRAPH_RECORD_QUERY: With KNOWLEDGE_GRAPH_TOOLS on, agents get find_records, which filters, counts, totals and groups the records the user may open, and marks a total approximate when a query reaches its scan limit; not on the PostgreSQL graph store (default: false)
         - ENABLE_KH_SCOPE_LISTING (Labs: All Records Cache): Build the All Records listing from per-connector visibility stored after each sync (Neo4j only; default: false)
-        - ENABLE_KNOWLEDGE_GRAPH_VIEW (Labs: Knowledge Graph): Show the permission-aware knowledge graph beside the code graph (default: false)
+        - ENABLE_KNOWLEDGE_GRAPH_VIEW (Labs: Knowledge Graph): Show the graph page, the code graph and the permission-aware knowledge graph; while off, the /graph routes refuse both (default: false)
 
         `agentHarness` is optional; when omitted the stored value is kept.
 
@@ -99193,7 +99388,7 @@ paths:
                 $ref: '#/components/schemas/MemoryChoice'
         '401': { description: Not authenticated }
         '403': { description: The token lacks user:read }
-        '503': { description: Memory is not configured on this deployment }
+        '503': { description: "Memory is not configured on this deployment, or the switch cannot be read right now" }
     put:
       tags: [Agent Harness Memory]
       summary: Turn the caller's own memory on or off

@@ -480,7 +480,8 @@
       "shared": "Condivisi"
     },
     "share": {
-      "title": "Condividi artefatto"
+      "title": "Condividi artefatto",
+      "sharedHint": "Potranno aprirlo solo se possiamo confermare che hanno accesso a tutto ciò da cui è stato creato."
     },
     "emptyShared": "Ancora nulla condiviso con te",
     "emptySharedHint": "Gli artefatti che i tuoi colleghi condividono con te compariranno qui.",
@@ -3144,6 +3145,9 @@
         "deleteTypedConfirmBodyLine1": "Vuoi davvero eliminare {{name}}? L'operazione non può essere annullata.",
         "deleteTypedConfirmBodyLine2": "Tutti i dati associati a questa applicazione verranno rimossi definitivamente.",
         "deleteTypedConfirmBodyLine3": "Sono incluse le credenziali client, i token e tutti i record di autorizzazione.",
+        "regenerateTypedConfirmBodyLine1": "Vuoi davvero generare un nuovo client secret per {{name}}? L'operazione non può essere annullata.",
+        "regenerateTypedConfirmBodyLine2": "Il secret attuale e tutti i token di accesso e di aggiornamento emessi per questa applicazione smetteranno subito di funzionare. Aggiorna la tua applicazione con il nuovo secret. Gli utenti potrebbero doverla autorizzare di nuovo.",
+        "regenerateConfirmAction": "Genera nuovo secret",
         "revokeTypedConfirmTitle": "Revoca tutti i token",
         "revokeTypedConfirmBodyLine1": "Vuoi davvero revocare tutti i token per {{name}}? L'operazione non può essere annullata.",
         "revokeTypedConfirmBodyLine2": "Tutti i token di accesso e di aggiornamento emessi per questa applicazione verranno invalidati immediatamente. Gli utenti dovranno autorizzare di nuovo per ottenere nuovi token.",
@@ -9549,6 +9553,7 @@
       "title": "Ricorda informazioni su di me",
       "description": "Attivo: gli agenti usano le tue memorie nelle tue chat e ne salvano di nuove. Disattivo: non fanno né l'una né l'altra cosa. Le memorie qui sotto restano finché non le elimini.",
       "unavailable": "Al momento non è possibile leggere la tua impostazione della memoria. Riprova tra poco.",
+      "unknownState": "Impossibile verificare ora",
       "failed": "La tua impostazione della memoria non è stata salvata. Riprova tra poco."
     },
     "filterLabel": "Mostra",
@@ -10079,6 +10084,7 @@
       "credentialMissingMcp": "{{item}} non è collegato al tuo account, quindi questa risposta non ha potuto usarlo. Collegalo in Server MCP, poi chiedi di nuovo.",
       "connectItem": "Collega {{item}}",
       "signinUnavailable": "Il tuo account Claude non può ancora essere usato su questo server, quindi questa attività è stata eseguita con l'account della tua organizzazione.",
+      "memoryUnavailable": "Non è stato possibile verificare la tua memoria all'inizio di questa risposta, quindi potrebbe non tenere conto di ciò che le hai detto in precedenza.",
       "resumed": "Questa attività è stata interrotta (un server si è riavviato) ed è ripresa da dove si era fermata.",
       "dryRun": "Era una prova: nulla in questa risposta è stato effettivamente modificato, inviato o eliminato.",
       "verified": "Verificata: questa risposta ha superato i controlli.",
@@ -12444,7 +12450,8 @@
       "createCollectionFirst": "Crea prima una raccolta con +, poi caricaci i file.",
       "createSchedule": "Fai clic su Nuova pianificazione per crearne una.",
       "runSchedule": "Fai clic su Esegui ora per provare questa pianificazione.",
-      "createScheduleFirst": "Crea prima una pianificazione con Nuova pianificazione."
+      "createScheduleFirst": "Crea prima una pianificazione con Nuova pianificazione.",
+      "connectorPanel": "Compila quanto richiesto, poi premi questo pulsante per continuare."
     },
     "back": "Indietro",
     "goals": {
