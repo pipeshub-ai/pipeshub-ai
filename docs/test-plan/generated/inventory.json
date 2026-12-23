@@ -3179,7 +3179,9 @@
    "id": "PRJ",
    "name": "Projection, live bus and streaming",
    "status": "built",
-   "unmatchedTestGlobs": [],
+   "unmatchedTestGlobs": [
+    "backend/nodejs/apps/tests/modules/agent-harness/support/live-frames-http.ts"
+   ],
    "unmatchedSourceGlobs": [],
    "testFiles": [
     {
