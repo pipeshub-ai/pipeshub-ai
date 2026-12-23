@@ -3467,6 +3467,8 @@ class BlobStorage(Transformer):
 
         None means the caller re-raises the original error: an S3 403 can also be
         an expired or skewed signature, and a 404 on the mapped document is real.
+        A lookup that failed after a 404 raises StorageLookupUnavailableError: the
+        document may have been replaced, so the 404 does not show it is gone.
         """
         try:
             fresh = await self.get_document_id_by_virtual_record_id(virtual_record_id)
@@ -3476,6 +3478,9 @@ class BlobStorage(Transformer):
                 virtual_record_id, _error_text(e),
             )
             platform_events.emit("record.reader.relooked_up", outcome="lookup_failed", trigger=trigger)
+            if trigger == "not_found":
+                # Every caller reads StorageDocumentNotFoundError as "no content"; an outage must not pass for that.
+                raise StorageLookupUnavailableError("the record's document mapping could not be re-read after a 404") from e
             return None
         fresh_id = (fresh or {}).get("record_doc_id")
         if not fresh_id:
