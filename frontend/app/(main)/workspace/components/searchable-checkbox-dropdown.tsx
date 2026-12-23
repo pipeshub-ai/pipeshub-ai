@@ -1,7 +1,7 @@
 'use client';
 
 import React, { useState, useRef, useEffect, useCallback, useMemo } from 'react';
-import { Avatar, Badge, Box, Flex, Text } from '@radix-ui/themes';
+import { Avatar, Badge, Box, Flex, IconButton, Text } from '@radix-ui/themes';
 import { useTranslation } from 'react-i18next';
 import { getInitials } from '@/app/components/ui/user-avatar';
 import { pressable } from '@/app/components/ui/pressable';
@@ -76,6 +76,7 @@ export function SearchableCheckboxDropdown({
   const [searchQuery, setSearchQuery] = useState('');
   const [openDirection, setOpenDirection] = useState<'down' | 'up'>('down');
   const dropdownRef = useRef<HTMLDivElement>(null);
+  const chevronRef = useRef<HTMLButtonElement>(null);
   const inputRef = useRef<HTMLInputElement>(null);
   const chipsContainerRef = useRef<HTMLDivElement>(null);
   const listRef = useRef<HTMLDivElement>(null);
@@ -113,6 +114,8 @@ export function SearchableCheckboxDropdown({
       if (!inList && !nowhere) return;
       e.preventDefault();
       setIsOpen(false);
+      // The field or row that held the focus goes away with the list.
+      if (inList) chevronRef.current?.focus();
     };
     window.addEventListener('keydown', handleEscape, true);
     return () => window.removeEventListener('keydown', handleEscape, true);
@@ -383,21 +386,29 @@ export function SearchableCheckboxDropdown({
           )}
         </Flex>
 
-        {/* Chevron */}
-        <Box
-          style={{
-            display: 'flex',
-            alignItems: 'center',
-            flexShrink: 0,
-            height: 24,
+        {/* Chevron: the way in and out of the list for the keyboard */}
+        <IconButton
+          ref={chevronRef}
+          type="button"
+          variant="ghost"
+          color="gray"
+          size="1"
+          disabled={disabled}
+          onClick={(e) => {
+            e.stopPropagation();
+            if (isOpen) setIsOpen(false);
+            else handleTriggerClick();
           }}
+          aria-label={placeholder}
+          aria-expanded={isOpen}
+          style={{ flexShrink: 0, width: 16, height: 24, padding: 0, margin: 0 }}
         >
           <MaterialIcon
             name={isOpen ? 'expand_less' : 'expand_more'}
             size={16}
             color="var(--slate-11)"
           />
-        </Box>
+        </IconButton>
       </Box>
 
       {/* Dropdown list */}
