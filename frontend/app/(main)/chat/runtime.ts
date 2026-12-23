@@ -79,6 +79,7 @@ import type { HistoryLoadOptions, RowCustom } from './chat-extension';
 import { parseUnavailableTools } from './unavailable-tools';
 import { ANSWER_FAILED } from './stream-error';
 import { resendScope } from './utils/restore-applied-filters';
+import { getCurrentUserId } from './utils/current-user-id';
 
 /** Non-empty query required by the chat API when the user sends attachments only (matches Slack bot). */
 export const ATTACHMENT_ONLY_STREAM_QUERY = 'See below attached file(s).';
@@ -451,7 +452,11 @@ export function buildStreamChatRequestForSlot(
     // Only meaningful for a brand-new conversation — once `convId` exists the
     // session row is the source of truth and this is ignored server-side.
     ...(!currentSlot.convId && currentSlot.projectId
-      ? { projectId: currentSlot.projectId }
+      ? {
+          projectId: currentSlot.projectId,
+          // Only "Only you" is taken from the slot: it can but narrow who reads the chat.
+          ...(currentSlot.projectVisibility === 'private' ? { projectVisibility: 'private' as const } : {}),
+        }
       : {}),
     ...chatHarnessField(turnHarnessChoice(currentSlot, currentState.settings.queryMode, isAgent)),
     ...newChatEngineField(currentSlot.convId, effectiveAgentId ?? null),
@@ -1000,8 +1005,10 @@ export function loadHistoricalMessages(
         lastUnansweredCard = askCard;
       }
 
-      // Each rating is appended to `feedback`, so the last entry is the one the user chose.
-      const feedbackHistory = (msg.feedback as Array<{ isHelpful?: boolean }> | undefined) ?? [];
+      // Each rating is appended to `feedback`, so the last entry is the one the user chose. Everyone who can read a
+      // shared chat may rate its answers: only this person's own rating counts (an entry without a name is theirs).
+      const feedbackHistory = ((msg.feedback as Array<{ isHelpful?: boolean; feedbackProvider?: string }> | undefined) ?? [])
+        .filter((entry) => !entry.feedbackProvider || entry.feedbackProvider === getCurrentUserId());
       const feedbackEntry = feedbackHistory[feedbackHistory.length - 1];
       const feedbackInfo = feedbackEntry?.isHelpful === true
         ? { value: 'like' as const }

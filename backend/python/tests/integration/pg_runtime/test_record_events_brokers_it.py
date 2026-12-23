@@ -33,6 +33,7 @@ pytestmark = pytest.mark.timeout(600)  # the poison-event and lease tests wait o
 
 C = ProgressStatus.COMPLETED.value
 BROKERS = ["postgres", "redis", *(["kafka"] if os.environ.get("KAFKA_IT_BOOTSTRAP") else [])]
+STREAM_BROKERS = pytest.mark.parametrize("rig", BROKERS[1:], indirect=True)  # not PostgreSQL: the test says why
 
 
 @pytest.fixture
@@ -295,9 +296,9 @@ async def test_7_poison_event_does_not_block_its_connectors_other_records(rig, w
     await until_async(rig.drained_or_dead, 60, "broker drained (dead letters allowed)")
 
 
+@STREAM_BROKERS
 async def test_8_events_without_org_or_connector_are_delivered(rig, w: World) -> None:
-    if rig.kind == "postgres":  # same on the baseline: the handler builds its JWT from payload["orgId"] -> KeyError, dead-lettered after 3 attempts
-        pytest.xfail("PG: an index event without orgId is dead-lettered (record.py KeyError 'orgId'); pre-existing, not a fairness regression")
+    """PostgreSQL dead-letters an index event without orgId after 3 attempts (record.py KeyError 'orgId'); not a fairness regression."""
     await rig.start(w)
     r1, r2 = "recev-r1", "recev-r2"
     w.put(r1, "v1")
@@ -316,14 +317,14 @@ async def test_8_events_without_org_or_connector_are_delivered(rig, w: World) ->
     assert w.status(r1) == C and w.status(r2) == C
 
 
+@STREAM_BROKERS
 @pytest.mark.parametrize("stubborn", [False, True], ids=["cancellable", "stubborn"])
 async def test_4_run_stalls_past_its_lease_then_fails_while_run_2_completes(rig, w: World, stubborn: bool) -> None:
     """Run 1 (update A, forced) stalls and its record lease is lost at the next renewal; update B takes the lease and completes the
-    record; then run 1 fails. The record must end COMPLETED and indexed at B, never FAILED."""
+    record; then run 1 fails. The record must end COMPLETED and indexed at B, never FAILED.
+    PostgreSQL: the record lease is a second line behind the key-ordered claim and renews on the claim visibility (minutes); not simulated."""
     from app.exceptions.indexing_exceptions import IndexingError
 
-    if rig.kind == "postgres":
-        pytest.skip("PG: the record lease is a second line behind the key-ordered claim and renews on the claim visibility (minutes); not simulated")
     await rig.start(w, replicas=2)
     r = "recev-r1"
     w.put(r, "A")

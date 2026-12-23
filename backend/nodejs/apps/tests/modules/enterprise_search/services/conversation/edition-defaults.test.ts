@@ -37,6 +37,8 @@ describe('conversation edition defaults', () => {
     expect(ext.archives.decide({} as never, { isArchived: true } as never, 'u', 'unarchive')).to.deep.equal({ archived: true })
     expect(ext.views.displayTitle('t')).to.equal('t')
     expect(await ext.lifecycle.userDeleted('o', 'u', {} as never)).to.deep.equal({})
+    // Nothing reacts to the chats a project delete took.
+    expect(await ext.events.chatsDeletedWithProject({ orgId: 'o', projectId: 'p', projectName: 'P', deletedBy: 'u', chatIds: ['c'], access: { userId: 'u', members: [], visibility: 'private' } })).to.equal(undefined)
   })
 
   it('the default turn extension answers with the target and adds nothing to the payload', async () => {
