@@ -568,7 +568,7 @@
     "authors": "作者",
     "authorYou": "{{name}}（你）",
     "authorUnlisted": "不在此清單中的人員",
-    "authorsMinChars": "至少輸入 2 個字元來尋找人員。",
+    "authorsMinChars": "至少輸入 3 個字元來尋找人員。",
     "authorsNone": "沒有符合的作者。請輸入更多姓名。",
     "authorsError": "無法載入人員。請再試一次。",
     "authorsLimit": "最多可依 {{max}} 位作者篩選，僅使用前 {{max}} 位。",
@@ -658,10 +658,13 @@
     "bulkDeleteTitle_other": "刪除 {{count}} 個項目？",
     "bulkDeleteBody": "此操作無法復原。所有選取的項目都將被永久刪除。",
     "bulkDeleteConfirm_other": "刪除 {{count}} 個項目",
-    "replaceFileSupports": "支援：僅 {{fileType}}",
+    "replaceFileLimits": "僅支援 .{{extension}} 檔案，上限 {{maxMb}} MB",
+    "currentFile": "目前檔案",
+    "newFile": "新檔案",
     "folderDetails": "資料夾詳細資訊"
   },
   "table": {
+    "clearSelection": "清除選取",
     "fileName": "檔案名稱",
     "resizeColumn": "調整「{{column}}」欄寬",
     "name": "名稱",
@@ -750,7 +753,6 @@
     "language": "語言",
     "english": "英文",
     "german": "德文",
-    "rotateLandscape": "旋轉您的裝置以獲得最佳體驗",
     "errorOccurred": "發生錯誤。請重試。",
     "beta": {
       "label": "測試版",
@@ -799,7 +801,8 @@
     "discard": "捨棄",
     "showDetails": "查看詳細資料",
     "clearAll": "全部清除",
-    "discardChanges": "捨棄變更"
+    "discardChanges": "捨棄變更",
+    "loadFailed": "無法載入此內容"
   },
   "units": {
     "bytes": "位元組",
@@ -1063,7 +1066,8 @@
     "askAboutPaste": "針對貼上的內容提問...",
     "hints": {
       "sources": "輸入 @ 搜尋集合或應用程式",
-      "commands": "輸入 / 查看指令"
+      "commands": "輸入 / 查看指令",
+      "sourcesAndCommands": "輸入 @ 搜尋集合或應用程式，輸入 / 查看指令"
     },
     "sendMessage": "傳送訊息",
     "quick": "快速",
@@ -1112,7 +1116,8 @@
       "notConnected": "未連線",
       "connect": "連線",
       "actionConnected": "{{name}} 已連線",
-      "limitedToCount": "· 限定為 {{count}} 項"
+      "limitedToCount": "· 限定為 {{count}} 項",
+      "allTabsOff": "內部搜尋和動作皆已關閉。請在 + 選單中開啟其中一項，以選擇此聊天使用的內容。"
     },
     "projectResources": {
       "noConnectors": "此專案未啟用任何連接器。",
@@ -1233,6 +1238,7 @@
     "agentNameLoading": "載入中…",
     "sharedAgentChat": "共享的智能體聊天",
     "sharedAgentChatNotice": "你分享此聊天的對象可以閱讀聊天內容，但除非你也與他們共享該智能體，否則無法開啟該智能體。",
+    "sharedChatNotice": "只有能開啟回答所用全部來源的人，才能看到該回答。",
     "moreAgents": "更多代理",
     "agentHeaderMenuAria": "代理選項",
     "agentMenuNewChat": "新對話",
@@ -1245,7 +1251,7 @@
     "deleteAgent": "刪除代理",
     "deleteAgentConfirm": "要刪除此代理嗎？",
     "deleteAgentDescription": "名稱為",
-    "deleteAgentWarning": "的代理將從 Pipeshub 永久移除。使用此代理的對話可能無法如預期運作。",
+    "deleteAgentWarning": "的代理將從 PipesHub 永久移除。與它的所有對話也會一併刪除，包括其他人的對話。",
     "failedToDeleteAgent": "無法刪除代理",
     "rename": "重新命名",
     "archive": "封存",
@@ -1538,6 +1544,7 @@
         "noDescription": "無描述",
         "filesTitle": "檔案",
         "filesSubtitle": "此處的檔案僅在此專案內被搜尋。",
+        "filesTeamEditorOnly": "你的編輯者身分來自團隊，因此只能檢視檔案。若要新增或移除檔案，請讓專案擁有者直接將你新增為編輯者。",
         "uploadFiles": "上傳檔案",
         "uploading": "上傳中…",
         "noFiles": "尚無檔案",
@@ -1854,7 +1861,9 @@
       "newHarnessAgentNeeds": "此代理程式需要新版代理程式執行框架",
       "newHarnessNewChats": "適用於新聊天",
       "newHarnessPaused": "你的組織已暫停新的 agent harness 執行。恢復之前，聊天使用經典聊天。",
-      "newHarnessPausedHint": "暫時暫停：聊天使用經典聊天"
+      "newHarnessPausedHint": "暫時暫停：聊天使用經典聊天",
+      "actions": "動作",
+      "actionsTooltip": "動作：允許代理程式使用其已連結的應用程式和 MCP 伺服器"
     },
     "resizePanels": "調整對話與預覽面板大小",
     "steering": {
@@ -2328,7 +2337,7 @@
       "you": "{{name}}（你）",
       "people_other": "{{count}} 人",
       "setCount_other": "已設定 {{count}} 項",
-      "peopleMinChars": "至少輸入 2 個字元來尋找人員。",
+      "peopleMinChars": "至少輸入 3 個字元來尋找人員。",
       "peopleNone": "沒有相符的人員。請輸入更多姓名。",
       "peopleTypeMore": "沒有相符的人員。輸入至少 3 個字元可搜尋姓名的一部分。",
       "peopleError": "無法載入人員。",
@@ -2378,7 +2387,8 @@
       "remove": "移除從 {{name}} 選擇的工具",
       "unknown": "工具"
     },
-    "copyFailed": "無法複製。請選取文字後手動複製。"
+    "copyFailed": "無法複製。請選取文字後手動複製。",
+    "shareChat": "分享聊天"
   },
   "workspaceMenu": {
     "appearance": "外觀",
@@ -2446,14 +2456,14 @@
         "reactivate": "重新啟用",
         "deactivateTitle": "停用 {{name}}？",
         "deactivateStopsWork": "此使用者將無法登入，代理程式正在為其進行的工作會立即停止。",
-        "deactivatePausesSchedules": "其排程和觸發條件將暫停。",
+        "deactivatePausesSchedules": "其排程和觸發條件將暫停，個人連接器將關閉。",
         "deactivateRevokesTokens": "其存取權杖將被撤銷。其聊天和檔案會保留。",
         "deactivateButton": "停用",
         "deactivateSuccess": "已停用使用者",
         "deactivateSuccessDescription": "{{name}} 已無法登入，其工作已停止",
         "deactivateError": "停用使用者失敗",
         "reactivateTitle": "重新啟用 {{name}}？",
-        "reactivateNothingRestarts": "此使用者可以再次登入。已停止的內容不會重新開始：其排程會保持暫停，直到其本人恢復。",
+        "reactivateNothingRestarts": "此使用者可以再次登入。已停止的內容不會重新開始：其排程會保持暫停，個人連接器會保持關閉，直到其本人重新開啟。",
         "reactivateNewTokens": "此使用者需要建立新的存取權杖。",
         "reactivateButton": "重新啟用",
         "reactivateSuccess": "已重新啟用使用者",
@@ -2494,13 +2504,12 @@
         "name": "姓名",
         "email": "電子郵件",
         "role": "角色",
-        "companyDesignation": "公司職稱",
         "groupsCount": "所屬群組數",
-        "teamsCount": "所屬團隊數",
         "status": "狀態",
         "lastActive": "上次活動",
         "dateJoined": "加入日期",
-        "invitedBy": "邀請人"
+        "notFound": "找不到此人",
+        "notFoundDescription": "此人可能已被移除。可在清單中搜尋其他人。"
       },
       "roles": {
         "admin": "管理員",
@@ -2580,7 +2589,11 @@
         "resendPartialError_other": "向 {{count}} 位使用者重新傳送邀請失敗",
         "cancelSuccess_other": "已取消 {{count}} 個邀請",
         "cancelPartialError_other": "取消 {{count}} 個邀請失敗",
-        "andMore_other": "等另外 {{count}} 人"
+        "andMore_other": "等另外 {{count}} 人",
+        "removeConfirmTitle_other": "要移除 {{count}} 位使用者嗎？",
+        "removeConfirmErases": "所選人員的私人聊天、上傳的檔案、工作區、程式碼沙箱和引擎登入將被清除，且無法復原。",
+        "cancelConfirmTitle_other": "要取消 {{count}} 個邀請嗎？",
+        "cancelConfirmMessage": "所選人員將無法再透過收到的邀請加入。"
       },
       "inviteDisabledSmtp": "尚未設定 SMTP。邀請使用者前請先完成電子郵件設定。",
       "bulkLabel": "使用者"
@@ -3039,7 +3052,7 @@
         "revokeTypedConfirmBodyLine2": "為此應用程式核發的所有存取與重新整理 token 將立即失效。使用者需要重新授權才能取得新的 token。",
         "suspendTypedConfirmTitle": "停權應用程式",
         "suspendTypedConfirmBodyLine1": "確定要停權 {{name}} 嗎？在您重新啟用此應用程式之前，新的 token 與使用可能會被封鎖。",
-        "suspendTypedConfirmBodyLine2": "現有的 token 在到期或被撤銷之前可能仍可繼續使用。",
+        "suspendTypedConfirmBodyLine2": "現有的 token 會立即失效。重新啟用後，使用者需要重新登入。",
         "suspendTypedConfirmAction": "停權應用程式",
         "suspendTypedConfirmSuspending": "停權中…",
         "suspendSuccessTitle": "應用程式已停權",
@@ -4195,7 +4208,7 @@
         }
       },
       "appliesNote": "變更會在幾秒內套用到新的 MCP 請求。",
-      "loadError": "無法載入 MCP 存取設定。請重新載入頁面後再試一次。",
+      "loadError": "無法載入 MCP 存取設定",
       "toasts": {
         "saveSuccess": "MCP 存取設定已儲存",
         "saveError": "無法儲存 MCP 存取設定"
@@ -4256,13 +4269,10 @@
         "description": "聊天和全域智慧代理會使用此語言回答。在 Agent Builder 中建立的智慧代理仍使用各自的指令。",
         "default": "與提問語言一致（預設）"
       },
-      "fileUploadLimitPlaceholder": "最大 1000",
+      "fileUploadLimitPlaceholder": "最大 1024",
       "callout": "變更會立即套用於所有檔案上傳，包括 Knowledge Hub 及其他由後端強制執行的上傳",
       "toasts": {
-        "saveSuccess": "已儲存檔案上傳限制",
-        "saveSuccessDescription": "您日後仍可變更此限制",
-        "languageSaveSuccess": "回覆語言已儲存",
-        "languageSaveSuccessDescription": "從下一則訊息起，新的回答將使用該語言",
+        "saveSuccess": "實驗室設定已儲存",
         "saveWarning": "已儲存，但有一則警告",
         "saveError": "更新實驗室設定失敗",
         "discardSuccess": "已捨棄編輯",
@@ -4270,8 +4280,9 @@
       },
       "errors": {
         "fileSizeRequired": "請輸入檔案大小限制",
-        "fileSizeMax": "檔案大小不得超過 1000 MB",
-        "fileSizeMin": "檔案大小限制必須大於 0"
+        "fileSizeMax": "檔案大小不得超過 1024 MB",
+        "fileSizeMin": "檔案大小限制必須大於 0",
+        "fileSizeWhole": "請輸入整數（MB）"
       },
       "discardDialog": {
         "title": "要捨棄變更嗎？",
@@ -4324,7 +4335,9 @@
       "methodsSubtitle": "啟用一種或多種驗證方式。使用者可使用任何已啟用的方式登入。",
       "policyHeading": "驗證方式原則",
       "policyDescription": "可同時啟用多種方式。使用者登入時可選擇任何已啟用的方式。",
-      "smtpWarning": "⚠ 尚未設定 SMTP。一次性密碼驗證需要 SMTP。請前往「工作區 → 郵件」進行設定。",
+      "smtpWarning": "⚠ 郵件尚未設定或已關閉。一次性密碼驗證需要郵件。請前往「工作區 → 郵件」進行設定或將其開啟。",
+      "loadError": "無法載入驗證設定。請重試。",
+      "multiStepNotice": "此處的登入包含多個步驟。此頁面只能變更單步登入，因此已關閉編輯。請使用 API 變更這些步驟。",
       "loadingConfig": "正在載入設定…",
       "toasts": {
         "configureSuccess": "{{label}} 驗證設定成功！",
@@ -4334,7 +4347,7 @@
         "saveError": "無法儲存驗證設定"
       },
       "disabledReasons": {
-        "requiresSmtp": "需要 SMTP 設定。請先在「郵件」設定中設定 SMTP。",
+        "requiresSmtp": "需要郵件。請先在「郵件」設定中設定或開啟郵件。",
         "notConfigured": "請先設定此方式後再啟用。"
       },
       "badges": {
@@ -4502,13 +4515,13 @@
         "title": "連接器目前已啟用",
         "message": "{{name}} 目前已啟用。若要{{action}}，系統會先自動將其停用。要繼續嗎？",
         "messageNoName": "此連接器目前已啟用。若要{{action}}，系統會先自動將其停用。要繼續嗎？",
+        "removeMessage": "{{name}} 將被停用，並連同其所有記錄一起刪除。此操作無法復原。",
         "proceed": "停用並繼續",
         "proceeding": "正在停用...",
         "cancel": "取消",
         "errorTitle": "無法停用連接器",
         "errorFallback": "無法停用連接器。請再試一次。",
         "actions": {
-          "removeInstance": "移除此連接器執行個體",
           "saveConfig": "儲存設定變更",
           "saveAuth": "儲存新的認證資訊"
         }
@@ -4697,7 +4710,8 @@
             "succeeded": "已完成",
             "failed": "失敗",
             "stopped": "已停止",
-            "skipped": "已略過"
+            "skipped": "已略過",
+            "partial": "未完整"
           },
           "stopReason": {
             "max_pages": "已達到最大頁數限制",
@@ -4766,6 +4780,8 @@
           "needsAuthTooltip": "設定已儲存，但此執行個體仍需要驗證。",
           "ready": "已完成",
           "readyTooltip": "設定已完成並通過驗證。啟用後即可執行同步。",
+          "notTried": "已儲存，尚未使用",
+          "notTriedTooltip": "設定已儲存，但尚未有同步使用過。請開啟同步以進行檢查。",
           "desktopOffline": "桌面端離線",
           "desktopOfflineTooltip": "擁有此資料夾的桌面應用程式未連線。請在該電腦上開啟它以進行同步。",
           "actionNeeded": "需要處理",
@@ -5178,7 +5194,7 @@
         "refresh": {
           "label": "權限",
           "succeeded": "上次重新整理：{{when}}。",
-          "failed": "上次權限重新整理失敗，因此來源中的最新變更可能尚未生效。請選擇「立即同步權限」重試。",
+          "failed": "上次權限重新整理失敗，因此來源中的最新變更可能尚未生效。請選擇「Sync now」重試。",
           "never": "權限尚未重新整理。在首次同步完成之前，此連接器的內容將保持隱藏。",
           "running": "正在重新整理權限。",
           "incomplete": "上一次權限重新整理沒有執行到結束。"
@@ -5194,7 +5210,7 @@
           "label": "需要處理（{{count}}）",
           "none": "沒有需要處理的事項。",
           "warning": "{{container}} 中有 {{items}} 個項目被隱藏。同步帳戶無法讀取此容器的權限。",
-          "fix": "解決方式：在 {{vendor}} 中為同步帳戶授予 {{permission}} 權限，然後選擇「立即同步權限」。",
+          "fix": "解決方式：在 {{vendor}} 中為同步帳戶授予 {{permission}} 權限，然後選擇「Sync now」。",
           "showAll": "再顯示 {{count}} 項",
           "warningNoContainer": "同步帳戶無法讀取部分項目的權限，因此這些項目被隱藏。",
           "rebuild": "此連接器的權限索引需要完整重建。在此之前，搜尋會逐筆檢查結果，因此不會因此隱藏任何內容。",
@@ -5834,6 +5850,7 @@
         "createTitle": "新增技能",
         "reviewTitle": "審核並編輯候選項目",
         "bodyHint": "撰寫代理程式使用此技能時要遵循的指示。可使用 Markdown 標題、清單與程式碼區塊。",
+        "metadataHint": "此分頁中的所有欄位皆為選填。",
         "bodySourceMode": "以 Markdown 原始碼顯示：此文字包含編輯器會變更的格式（例如表格、圖片、工作清單或 HTML）。將依原樣儲存。",
         "uploading": "正在上傳 {{percent}}%",
         "creating": "正在建立…",
@@ -6275,7 +6292,6 @@
       "passwordSecurity": {
         "title": "密碼與安全性",
         "accountPassword": "帳戶密碼",
-        "followEmailDescription": "請依照電子郵件中的指示完成密碼設定",
         "changePassword": "變更密碼",
         "setPassword": "設定密碼",
         "setPasswordDescription": "您尚未設定密碼。我們會以電子郵件寄送設定密碼的連結；若工作區允許，設定後也可以使用電子郵件和密碼登入。",
@@ -6600,26 +6616,18 @@
         "connectors": "連接器",
         "toolsets": "動作"
       },
-      "typeSelector": {
-        "connectorLabel": "連接器類型",
-        "toolsetLabel": "動作類型",
-        "loading": "正在載入…"
-      },
       "scope": {
         "team": "團隊",
         "personal": "個人"
       },
       "loading": "正在載入…",
       "search": {
-        "placeholder": "搜尋應用程式…"
+        "placeholder": "搜尋應用程式或服務…"
       },
       "empty": {
-        "title": "{{typeLabel}} 沒有 OAuth 應用程式",
-        "connectorDescription": "新增 OAuth 應用程式，讓此類型的連接器可使用您的憑證進行驗證。",
-        "connectorDescriptionPersonal": "新增 OAuth 應用程式，讓此連接器類型能以您的身分進行驗證。",
-        "toolsetDescription": "新增 OAuth 應用程式，讓此類型的動作可使用您的憑證進行驗證。",
-        "noSearchResults": "沒有符合搜尋條件的 OAuth 應用程式。",
-        "addButton": "新增 OAuth 應用程式"
+        "title": "尚無 OAuth 應用程式",
+        "description": "新增一個，讓連接器和動作使用您自己的憑證登入。",
+        "noSearchResults": "沒有符合搜尋條件的 OAuth 應用程式。"
       },
       "form": {
         "titleCreate": "為 {{typeName}} 新增 OAuth 應用程式",
@@ -6648,8 +6656,8 @@
       "card": {
         "default": "預設",
         "locked": "已鎖定",
-        "edit": "編輯",
-        "delete": "刪除"
+        "inheritedStatus": "唯讀",
+        "managedByParent": "由平台管理員設定，只有平台管理員可以變更。"
       },
       "delete": {
         "title": "要刪除「{{name}}」嗎？",
@@ -6662,10 +6670,21 @@
         "successMessage": "OAuth 應用程式「{{name}}」已刪除。"
       },
       "errors": {
+        "load": "無法載入 OAuth 應用程式。",
         "loadTypes": "無法載入可用的 OAuth 應用程式類型。",
-        "loadConnectors": "無法載入連接器的 OAuth 應用程式。",
-        "loadToolsets": "無法載入動作的 OAuth 應用程式。",
         "deleteGeneric": "無法刪除 OAuth 應用程式。"
+      },
+      "usedFor": "用途",
+      "kind": {
+        "connector": "連接器",
+        "action": "動作"
+      },
+      "appCount_one": "{{count}} 個應用程式",
+      "appCount_other": "{{count}} 個應用程式",
+      "picker": {
+        "description": "選擇此應用程式要登入的服務。",
+        "search": "搜尋服務…",
+        "none": "沒有符合搜尋條件的服務。"
       }
     },
     "serviceAccounts": {
@@ -6958,7 +6977,7 @@
     "license": {
       "title": "授權",
       "subtitle": "為此安裝安裝 Business 授權金鑰，並查看其涵蓋的內容。",
-      "loadFailed": "無法載入授權狀態。請重新整理頁面再試一次。",
+      "loadFailed": "無法載入授權狀態。",
       "upgradeGrace": "此安裝執行個體會從資料來源複製存取權限，這需要授權金鑰。權限同步將維持開啟至 {{date}}。請安裝包含權限同步、且在該日期仍然有效的金鑰以維持開啟。",
       "permissionSyncOff": "權限同步已關閉。從資料來源複製存取權限的全公司連接器現在僅限其建立者使用。沒有刪除任何內容：安裝包含權限同步的金鑰後，當某次完整同步讀完連接器的全部資料來源時，其存取權限就會恢復。",
       "statusTitle": "狀態",
@@ -7111,6 +7130,7 @@
     "resizePreview": "調整檔案預覽面板大小",
     "viewCitations": "檢視引用",
     "preview": "預覽",
+    "tooLarge": "此檔案過大，無法預覽。請下載後開啟。",
     "fileDetails": "檔案詳細資料",
     "recordDetails": "記錄詳細資料",
     "openNamedInSource": "在來源中開啟 {{name}}"
@@ -7167,7 +7187,7 @@
     "remove": "移除",
     "palette": "元件面板",
     "addToCanvas": "新增至畫布",
-    "paletteDragHint": "將區塊拖曳到畫布",
+    "paletteDragHint": "將區塊拖曳到畫布，或將指標移到區塊上並點按 +",
     "paletteTapHint": "點按 + 將區塊新增到畫布",
     "loadingAgent": "正在載入代理程式…",
     "agentLoadFailedTitle": "無法載入此代理程式",
@@ -7244,6 +7264,7 @@
     "dropOnlyOneToolGroup": "只允許一個 {{type}} 工具群組。請先移除現有的節點。",
     "dropDuplicateConnector": "{{name}} 已加入此代理",
     "dropDuplicateKB": "{{name}} 已加入此代理",
+    "dropDuplicateModel": "{{name}} 已加入此代理",
     "dropDuplicateSkill": "{{name}} 已加入此代理",
     "coreNodeTitle": "代理",
     "coreNodeBadge": "核心",
@@ -7432,8 +7453,6 @@
     "toolsetStatusAuthenticated": "已驗證並可使用",
     "toolsetStatusNeedsAuth": "已設定 — 請登入以完成驗證",
     "toolsetStatusRegistry": "登錄清單項目 — 尚未為您的工作區設定",
-    "sidebarCollapseTools": "收合工具",
-    "sidebarExpandTools": "展開工具",
     "configureShort": "設定",
     "authenticateShort": "驗證",
     "coreNodeTemplateDescription": "協調工具、知識與模型",
@@ -7778,7 +7797,8 @@
       }
     },
     "previewConversionFailed": "預覽轉換失敗。您仍然可以下載該檔案。",
-    "missingRecordId": "缺少記錄 ID"
+    "missingRecordId": "缺少記錄 ID",
+    "deleteFailed": "無法刪除此記錄"
   },
   "oauthConsent": {
     "workspace": "工作區：{{name}}",
@@ -7896,6 +7916,9 @@
       "emailVerifiedDescription": "您的電子郵件地址已更新。請使用新的電子郵件登入。",
       "emailVerifyFailedTitle": "電子郵件驗證失敗",
       "emailVerifyFailedDescription": "連結可能無效或已過期。",
+      "emailVerifyMissingToken": "此連結不完整。請開啟郵件中的完整連結。",
+      "emailVerifyLinkExpired": "此連結已被使用或已過期。請登入，如果您的電子郵件地址沒有變更，請在個人資料中重新申請變更。",
+      "emailVerifyEmailInUse": "其他帳戶已在使用此電子郵件地址。請使用目前的地址登入，然後選擇其他地址。",
       "samlErrorTitle": "使用 SAML 登入時發生錯誤",
       "samlSignInFailedTitle": "登入失敗",
       "samlSignInFailedDescription": "SAML SSO 無法完成。請再試一次。",
@@ -7909,7 +7932,9 @@
       "loadFailedDescription": "PipesHub 無法連線至伺服器以載入登入選項。請檢查網路連線或伺服器位址，然後再試一次。",
       "retry": "重試",
       "tabPassword": "密碼",
-      "tabEmailOtp": "電子郵件驗證碼"
+      "tabEmailOtp": "電子郵件驗證碼",
+      "notCompletedTitle": "登入未完成",
+      "notCompletedDescription": "此頁面僅在登入過程中有效。請返回登入頁面並重試。"
     },
     "common": {
       "signIn": "登入",
@@ -8318,6 +8343,7 @@
       "uppercase": "密碼必須包含一個大寫字母。",
       "number": "密碼必須包含一個數字。",
       "symbol": "密碼必須包含一個符號。",
+      "tooLong": "密碼過長。最多使用 72 個字元。中文、帶重音的字母和表情符號會以多個字元計算。",
       "mismatch": "兩次輸入的密碼不一致。"
     }
   },
@@ -8561,7 +8587,7 @@
       "emptyPrompt": "在上方搜尋函式、方法或類別，查看誰呼叫它以及它呼叫了誰。",
       "disclosure": "僅顯示你有權存取的內容。",
       "legendInferred": "虛線：推斷的連結",
-      "disabled": "程式碼圖譜未啟用。",
+      "disabled": "知識圖譜已關閉。管理員可以在實驗室中開啟。",
       "search": {
         "repo": "儲存庫",
         "repoPlaceholder": "選擇儲存庫",
@@ -9132,7 +9158,6 @@
         "noSyscallFilter": "程式碼引擎在 gVisor 上執行，但未啟用其自身的系統呼叫過濾器——少了一層防護。",
         "syscallFilterGuide": "如何開啟"
       },
-      "orgDescription": "成員未選擇其他引擎時，代理模式聊天將程式碼與檔案工作交給的引擎。",
       "setup": {
         "title": "引擎設定",
         "count": "{{total}} 項中 {{ok}} 項就緒",
@@ -10193,6 +10218,7 @@
         "reason": {
           "noEngine": "需要編碼引擎。請先選擇一個。",
           "orgOff": "你的組織尚未啟用編碼引擎。",
+          "actionsOff": "你的組織已關閉動作。",
           "hasRepository": "此聊天已在處理 {{repo}}。如需其他儲存庫，請開始新的聊天。"
         }
       }
@@ -10671,7 +10697,7 @@
       "title": "刪除組織",
       "deleteLabel": "刪除 {{org}}",
       "deleteButton": "刪除組織…",
-      "descriptionNow": "立即為所有人刪除 {{org}} 及其資料。此操作無法復原。",
+      "descriptionNow": "立即終止所有人對 {{org}} 的存取。此操作無法復原。其資料會在之後清除，且僅當此伺服器已開啟資料清除時才會清除。",
       "deleteNow": "所有人會立即登出，且任何人都無法取消。"
     },
     "dialog": {
@@ -10683,7 +10709,7 @@
       "failed": "無法刪除組織",
       "nameMismatch": "你輸入的名稱不符。沒有刪除任何內容。",
       "typedMismatch": "與組織名稱不相符",
-      "deletedNow": "確認後，所有人都會立即登出且無法再登入，包括你，{{org}} 及其資料會立即刪除。此操作無法復原。"
+      "deletedNow": "確認後，所有人都會立即登出且無法再登入，包括你。此操作無法復原。{{org}} 已儲存的資料會在之後清除：需經過等待期（預設 30 天），且僅當此伺服器已開啟資料清除時才會清除。"
     }
   },
   "agentTransfer": {

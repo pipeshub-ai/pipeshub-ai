@@ -137,9 +137,10 @@ def pytest_configure(config: pytest.Config) -> None:
     if _network_guard is not None:
         _network_guard.register(config)
     if config.pluginmanager.hasplugin("timeout"):
-        from tests.support.timeout_backstop import TimeoutBackstop
+        from tests.support.timeout_backstop import FixtureDeadline, TimeoutBackstop
 
         config.pluginmanager.register(TimeoutBackstop(), "pxh-timeout-backstop")
+        config.pluginmanager.register(FixtureDeadline(), "pxh-fixture-deadline")
     _own_sandbox_objects()
 
 

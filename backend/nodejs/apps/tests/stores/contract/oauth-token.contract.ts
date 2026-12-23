@@ -372,6 +372,29 @@ export function describeOAuthTokenContract(fx: OAuthTokenFixture): void {
       expect(await lookup.resolveToken(otherUser.tokenHash)).to.not.equal(null);
     });
 
+    it('revokeSignInBecause ends the tokens of one sign-in and leaves the same user\'s other sign-in with that client', async () => {
+      const user = fx.newId();
+      const client = uniq('app');
+      const pair = async (signInId: string) => {
+        const a = access({ userId: user, clientId: client, signInId });
+        const r = { tokenHash: sha(uniq('rt')), clientId: client, userId: user, orgId: ORG, scopes: ['a'], expiresAt: future(), signInId };
+        await tokens.issueAccess(a);
+        await tokens.issueRefresh(r);
+        return { a, r };
+      };
+      const [first, second] = [fx.newId(), fx.newId()];
+      const ended = await pair(first);
+      const kept = await pair(second);
+      expect((await tokens.findRefreshByHash(kept.r.tokenHash))?.previousTokenHash).to.equal(second);
+
+      await tokens.revokeSignInBecause(client, user, first, 'refresh_reuse_detected');
+
+      expect((await tokens.findAccessByHash(ended.a.tokenHash))?.revokedReason).to.equal('refresh_reuse_detected');
+      expect((await tokens.findRefreshByHash(ended.r.tokenHash))?.isRevoked).to.equal(true);
+      expect((await tokens.findAccessByHash(kept.a.tokenHash))?.isRevoked).to.equal(false);
+      expect((await tokens.findRefreshByHash(kept.r.tokenHash))?.isRevoked).to.equal(false);
+    });
+
     it('revokeDelegatedForActor revokes live delegated tokens and reports how many; records who and why', async () => {
       const actor = fx.newId();
       const by = fx.newId();

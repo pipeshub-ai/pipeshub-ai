@@ -17,6 +17,7 @@ import { MOBILE_PAGE_PADDING_TOP, PAGE_PADDING_TOP } from '@/app/(main)/workspac
 import { SegmentedTabs } from '@/app/components/ui/segmented-tabs';
 import { StoredSettingsBanner } from '@/app/components/stored-settings-banner';
 import type { StoredSettingsErrorKind } from '@/lib/api/stored-settings-error';
+import { InstanceCardsSkeleton } from '@/app/components/data-display/page-skeletons';
 
 export type ActionInstanceAuthTab = 'all' | 'authenticated' | 'not_authenticated';
 
@@ -141,7 +142,6 @@ export function ActionTypeDetailsLayout({
             margin: 0,
             padding: 0,
             border: 'none',
-            outline: 'none',
             background: 'none',
             cursor: 'pointer',
             display: 'flex',
@@ -299,12 +299,7 @@ export function ActionTypeDetailsLayout({
       {storedSettingsError ? (
         <StoredSettingsBanner kind={storedSettingsError} onReplace={onReplaceStoredSettings} />
       ) : isLoading && instances.length === 0 ? (
-        <Flex align="center" justify="center" gap="3" style={{ paddingTop: 80 }}>
-          <Spinner size="2" style={{ color: 'var(--gray-11)' }} />
-          <Text size="2" style={{ color: 'var(--gray-11)' }}>
-            {t('workspace.actions.loading')}
-          </Text>
-        </Flex>
+        <InstanceCardsSkeleton count={2} label={t('workspace.actions.loading')} />
       ) : !isLoading && instances.length === 0 ? (
         <Flex direction="column" align="center" justify="center" gap="2" style={{ paddingTop: 80 }}>
           <MaterialIcon name="extension" size={48} color="var(--gray-11)" />

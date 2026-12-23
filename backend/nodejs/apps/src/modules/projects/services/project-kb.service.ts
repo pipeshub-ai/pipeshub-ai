@@ -9,9 +9,12 @@ import {
   handleBackendError,
 } from '../../tokens_manager/utils/connector.utils';
 import { AppConfig } from '../../tokens_manager/config/config';
+import { Logger } from '../../../libs/services/logger.service';
 import { getProjectRepository } from '../../../libs/repositories/project';
 import { getUserRepository } from '../../../libs/repositories/user';
 import { ProjectDto } from '../types/project.interfaces';
+
+const logger = Logger.getInstance({ service: 'ProjectKnowledgeBaseService' });
 
 type KbRole = 'OWNER' | 'WRITER' | 'READER';
 
@@ -27,10 +30,7 @@ function allOrgTeamId(orgId: string): string {
 }
 
 /** Hidden-collection grants. The project owner is skipped — they stay KB OWNER. */
-function memberGrantBuckets(
-  project: ProjectDto,
-  asEditorUserIds: readonly string[] = [],
-): {
+function memberGrantBuckets(project: ProjectDto): {
   editorUserIds: string[];
   viewerUserIds: string[];
   teamIds: string[];
@@ -46,9 +46,7 @@ function memberGrantBuckets(
     if (member.principalId === project.userId) {
       continue;
     }
-    const asEditor =
-      member.role === 'editor' || asEditorUserIds.includes(member.principalId);
-    const bucket = asEditor ? editorUserIds : viewerUserIds;
+    const bucket = member.role === 'editor' ? editorUserIds : viewerUserIds;
     bucket.push(member.principalId);
   }
   return { editorUserIds, viewerUserIds, teamIds };
@@ -58,16 +56,10 @@ function memberGrantBuckets(
 function hiddenKbCreateBody(
   project: ProjectDto,
   projectId: string,
-  callerUserId?: string,
 ): Record<string, unknown> {
-  // ensureLinkedKb is editor-or-above. A direct viewer who is an editor
-  // through a team must stay WRITER — their member row alone says viewer.
-  const asEditorUserIds =
-    callerUserId && callerUserId !== project.userId ? [callerUserId] : [];
-  const { editorUserIds, viewerUserIds, teamIds } = memberGrantBuckets(
-    project,
-    asEditorUserIds,
-  );
+  // Own grants follow the member rows only. A role that comes from a team must
+  // not become an own grant: it would outlive the team's access.
+  const { editorUserIds, viewerUserIds, teamIds } = memberGrantBuckets(project);
   const teams =
     project.visibility === 'org'
       ? [...teamIds, allOrgTeamId(project.orgId)]
@@ -169,7 +161,6 @@ export class ProjectKnowledgeBaseService {
     headers: Record<string, string>,
     orgId: string,
     projectId: string,
-    callerUserId?: string,
   ): Promise<string> {
     const project = await getProjectRepository().getLive(projectId);
     // Tenant isolation defense-in-depth — callers normally reach this only
@@ -197,6 +188,7 @@ export class ProjectKnowledgeBaseService {
           await this.syncMemberPermissions(appConfig, headers, project).catch(
             () => undefined,
           );
+          await this.reconcileUserGrants(appConfig, headers, project);
         }
         return previousKbId;
       }
@@ -212,7 +204,7 @@ export class ProjectKnowledgeBaseService {
       `${appConfig.connectorBackend}/api/v1/kb/`,
       HttpMethod.POST,
       headers,
-      hiddenKbCreateBody(project, projectId, callerUserId),
+      hiddenKbCreateBody(project, projectId),
     );
     if (
       createResponse.statusCode !== 200 &&
@@ -307,6 +299,141 @@ export class ProjectKnowledgeBaseService {
 
   /** How long a permission revoke may wait on the connectors service. */
   static readonly REVOKE_TIMEOUT_MS = 30_000;
+
+  /**
+   * Revokes the collection grants of people who are neither the project owner
+   * nor a direct member, and lowers a direct viewer who still holds more.
+   * Collections opened first by someone who was in the project only through a
+   * team gave that person a grant of their own, which outlives the team's
+   * access. Needs the headers of a collection owner. Never throws: an
+   * unreadable list changes nothing, and the next call tries again. Answers
+   * whether the grants were checked.
+   */
+  static async reconcileUserGrants(
+    appConfig: AppConfig,
+    headers: Record<string, string>,
+    project: Pick<ProjectDto, '_id' | 'userId' | 'linkedKnowledgeBaseId'>,
+  ): Promise<boolean> {
+    const kbId = project.linkedKnowledgeBaseId;
+    if (!kbId) return true;
+    const url = `${appConfig.connectorBackend}/api/v1/kb/${encodeURIComponent(kbId)}/permissions`;
+    const options = {
+      timeoutMs: ProjectKnowledgeBaseService.REVOKE_TIMEOUT_MS,
+    };
+    try {
+      const listed = await executeConnectorCommand<{
+        permissions?: Array<{ type?: string; userId?: string; role?: string }>;
+      }>(url, HttpMethod.GET, headers, undefined, options);
+      const grants = (listed.data?.permissions ?? []).filter(
+        (grant) => grant.type === 'USER' && grant.userId,
+      );
+      // The owner always holds a grant, and a failed read upstream answers an
+      // empty list: without the owner in it, the list was not read.
+      if (
+        listed.statusCode !== 200 ||
+        !grants.some((grant) => grant.userId === project.userId)
+      ) {
+        logger.warn(
+          'Project collection grants could not be read; none revoked',
+          { projectId: project._id, kbId, statusCode: listed.statusCode },
+        );
+        // A refusal stays one until the project's collection is opened again; an outage passes.
+        return listed.statusCode >= 400 && listed.statusCode < 500;
+      }
+      // Read after the grants: a member is saved before their grant is written,
+      // so everyone just added is in here.
+      const current = await getProjectRepository().getLive(project._id);
+      if (current?.linkedKnowledgeBaseId !== kbId) return true;
+      const { editorUserIds, viewerUserIds } = memberGrantBuckets(current);
+      const expected = new Set([
+        current.userId,
+        ...editorUserIds,
+        ...viewerUserIds,
+      ]);
+      const strays = grants
+        .map((grant) => grant.userId as string)
+        .filter((id) => !expected.has(id));
+      if (strays.length > 0) {
+        const revoked = await executeConnectorCommand(
+          url,
+          HttpMethod.DELETE,
+          headers,
+          { userIds: strays, teamIds: [] },
+          options,
+        );
+        if (revoked.statusCode !== 200 && revoked.statusCode !== 404) {
+          throw handleBackendError(
+            revoked,
+            'revoke stray project knowledge base permissions',
+          );
+        }
+      }
+      await this.grantUsers(
+        appConfig,
+        headers,
+        kbId,
+        grants
+          .filter((grant) => grant.role !== KB_ROLE_BY_PROJECT_ROLE.viewer)
+          .map((grant) => grant.userId as string)
+          .filter((id) => viewerUserIds.includes(id)),
+        KB_ROLE_BY_PROJECT_ROLE.viewer,
+      );
+      return true;
+    } catch (error) {
+      logger.error('Failed to reconcile project collection grants', {
+        projectId: project._id,
+        kbId,
+        error: error instanceof Error ? error.message : String(error),
+      });
+      return false;
+    }
+  }
+
+  /** Owners whose projects' grants were checked since this server started. */
+  private static readonly reconciledOwners = new Set<string>();
+
+  /**
+   * Checks the grants of all projects of the caller, archived ones too, once
+   * per server start. A grant left by an earlier release would otherwise stay
+   * until the owner opens that project.
+   */
+  static async reconcileOwnedOnce(
+    appConfig: AppConfig,
+    headers: Record<string, string>,
+    orgId: string,
+    ownerId: string,
+  ): Promise<void> {
+    const owner = `${orgId}:${ownerId}`;
+    if (this.reconciledOwners.has(owner)) return;
+    this.reconciledOwners.add(owner);
+    let checked = true;
+    try {
+      const limit = 100;
+      for (let skip = 0, total = 1; skip < total; skip += limit) {
+        const page = await getProjectRepository().list(orgId, ownerId, {
+          scope: 'mine',
+          includeArchived: true,
+          teamIds: [],
+          skip,
+          limit,
+        });
+        total = page.total;
+        for (const project of page.rows) {
+          if (!project.linkedKnowledgeBaseId) continue;
+          checked =
+            (await this.reconcileUserGrants(appConfig, headers, project)) &&
+            checked;
+        }
+      }
+    } catch (error) {
+      checked = false;
+      logger.warn('Could not list the projects whose grants to check', {
+        error: error instanceof Error ? error.message : String(error),
+      });
+    }
+    // An outage: the next list of projects tries again.
+    if (!checked) this.reconciledOwners.delete(owner);
+  }
 
   /** Revokes one principal's KB permission — pair with every `ProjectService.removeMember` call so a removed member doesn't keep a stale READER/WRITER edge. No-op if the project has no linked KB yet, or if the principal never had a KB-level permission (upstream 404). */
   static async revokePrincipalPermission(

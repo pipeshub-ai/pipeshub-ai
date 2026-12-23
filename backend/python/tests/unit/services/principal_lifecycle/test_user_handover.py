@@ -45,8 +45,11 @@ def _with_skill(g: FakeGraph) -> FakeGraph:
 
 async def test_restore_gives_back_everything_the_heir_left_alone() -> None:
     g, kv = _with_skill(_world()), FakeKv({})
+    g.link("userAppRelation", "users", "uk", "apps", "kb-1")
     await _delete(g, kv)
     assert {i["id"] for i in kv.keys[KEY]["items"]} == {"kb-1", "kb-private", "ag-1", "ag-svc", "ag-bound", "tp-1", "org-1_mine"}
+    assert g.edge("userAppRelation", "users", "uk", "apps", "kb-1") is None  # restored or not, no way in is left
+    g.docs["apps"]["kb-1"]["updatedAtTimestamp"] += 1  # a sync ran
     held = g.docs["agentSkills"]["org-1_mine"]["updatedAtTimestamp"]
     assert held > 5  # the move to the heir was a new save
 
@@ -542,7 +545,7 @@ async def test_a_project_opened_first_by_the_heir_comes_back_with_the_event_of_t
     container = MagicMock()
     container.config_service.return_value = kv
     svc = entity.EntityEventService(logger=MagicMock(), graph_provider=g, app_container=container)  # type: ignore[arg-type]
-    for step in ("_relink_source_accounts", "_adopt_existing_person", "_get_or_create_knowledge_base", "_get_or_create_all_team_and_add_user"):
+    for step in ("_allow_answers", "_relink_source_accounts", "_adopt_existing_person", "_get_or_create_knowledge_base", "_get_or_create_all_team_and_add_user"):
         monkeypatch.setattr(svc, step, AsyncMock())
     monkeypatch.setattr(svc, "_schedule_connector_link", MagicMock())
     event = {
@@ -667,3 +670,48 @@ async def test_a_collection_passed_on_twice_leaves_no_access_with_the_last_heir(
     assert not _member(g, "jk") and _role(g, "jk", "kb-1") is None
     owner = g.docs["apps"]["kb-1"]["createdBy"]
     assert _role(g, {"u1": "uk", "admin1": "hk"}[owner], "kb-1") == "OWNER"
+
+
+async def test_the_heir_keeps_only_the_access_they_had_before() -> None:
+    g, kv = _with_skill(_world()), FakeKv({})
+    g.link("permission", "users", "hk", "apps", "kb-1", role="READER")
+    g.link("permission", "users", "hk", "agentInstances", "ag-1", role="WRITER")
+    g.link("userAppRelation", "users", "hk", "apps", "kb-1", isExternalUser=True)  # a record in it was shared with them
+    await _delete(g, kv)
+    assert g.edge("permission", "users", "hk", "apps", "kb-1")["role"] == "OWNER"
+    # A crash after the record redelivers the event: the heir is an owner by now, which must not become their old role.
+    first = [{k: v for k, v in i.items() if k != "heirRole"} for i in kv.keys[KEY]["items"]]
+    await record_handover(g, kv, ORG, "u1", heir_user_id="admin1", heir_key="hk", items=first)
+
+    assert await give_back_handover(g, kv, ORG, "u1", "uk") == 7
+
+    left = {(coll, tk): props for (coll, _fc, fk, _tc, tk), props in g.edges.items() if fk == "hk"}
+    assert left.keys() == {("permission", "kb-1"), ("permission", "ag-1"), ("userAppRelation", "kb-1")}
+    assert (left["permission", "kb-1"]["role"], left["permission", "ag-1"]["role"]) == ("READER", "WRITER")
+    assert g.edge("userAppRelation", "users", "uk", "apps", "kb-private") is not None
+
+
+@pytest.mark.parametrize("before", [None, "READER", "WRITER"])
+async def test_a_record_written_by_the_version_before_is_given_back_the_same(before: str | None) -> None:
+    """That version recorded the heir's role with every item, None for none, and the name with a collection only."""
+    items = {"apps": "kb-1", "agentInstances": "ag-1", "agentTemplates": "tp-1", "agentSkills": "org-1_mine"}
+    g, kv = _with_skill(_world()), FakeKv({})
+    for coll, key in items.items():
+        if before:
+            g.link("permission", "users", "hk", coll, key, role=before)
+    await _delete(g, kv)
+    moved = {(i["c"], i["id"]): i for i in kv.keys[KEY]["items"]}
+    kv.keys[KEY] = {"heirUserId": "admin1", "heirKey": "hk", "items": [
+        {
+            "c": coll, "id": key, "at": moved[coll, key]["at"], "heirRole": before, "set": moved[coll, key]["set"],
+            **({"name": g.docs[coll][key]["name"]} if coll == "apps" else {}),
+        } for coll, key in items.items()
+    ]}
+
+    assert await give_back_handover(g, kv, ORG, "u1", "uk") == 4
+
+    for coll, key in items.items():
+        assert g.docs[coll][key]["createdBy"] == ("u1" if coll == "apps" else "uk")
+        assert (g.edge("permission", "users", "uk", coll, key) or {}).get("role") == "OWNER"
+        assert (g.edge("permission", "users", "hk", coll, key) or {}).get("role") == before
+    assert not _member(g, "hk") and KEY not in kv.keys

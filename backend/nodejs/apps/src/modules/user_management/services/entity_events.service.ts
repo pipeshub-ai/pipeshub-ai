@@ -113,7 +113,7 @@ export interface UserDeletedEvent {
   orgId: string;
   userId: string;
   email: string;
-  /** Absent (older publishers, service accounts): only the graph user is switched off, as before. */
+  /** Absent (older publishers): only the graph user is switched off, as before. */
   reason?: 'delete' | 'suspend' | 'orgDeleted';
   /** The admin who took over what the person owned (`delete` only). */
   heirUserId?: string | null;

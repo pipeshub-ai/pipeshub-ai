@@ -7,6 +7,7 @@ from __future__ import annotations
 
 import asyncio
 import contextvars
+import copy
 import logging
 import uuid
 from typing import TYPE_CHECKING, Any
@@ -38,6 +39,7 @@ from app.modules.code_graph.edge_build_reconciler import (
     reconcile_once,
     request_due_full_rebuilds,
 )
+from tests.support.config_double import bridge_cas_class
 
 if TYPE_CHECKING:
     from collections.abc import AsyncIterator, Coroutine
@@ -52,6 +54,7 @@ def _org() -> str | None:
     return ctx.org_id if ctx else None
 
 
+@bridge_cas_class  # update_config and the compare-and-set reads, over get_config / set_config
 class _Config:
     """A config store that records the org bound at each write."""
 
@@ -59,7 +62,8 @@ class _Config:
         self.values, self.writes = dict(values or {}), []
 
     async def get_config(self, key: str, *args: object, **kwargs: object) -> Any:  # noqa: ANN401
-        return self.values.get(key)
+        # A copy, as a real store decodes one: a caller that edits what it read must not edit what is stored.
+        return copy.deepcopy(self.values.get(key))
 
     async def set_config(self, key: str, value: Any) -> bool:  # noqa: ANN401
         self.values[key] = value

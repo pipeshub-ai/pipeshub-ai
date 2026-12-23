@@ -19,6 +19,8 @@ def steps(monkeypatch: pytest.MonkeyPatch) -> dict[str, AsyncMock]:
         "transfer_user_ownership": AsyncMock(return_value=TransferResult(heir_key="hk", kbs=1)),
         "transfer_skill_author": AsyncMock(return_value=(1, 0)),
         "erase_skill_author": AsyncMock(return_value=(0, 0)),
+        "stop_user_runs": AsyncMock(),
+        "allow_user_runs": AsyncMock(),
     }
     for name, mock in mocks.items():
         monkeypatch.setattr(entity, name, mock)
@@ -57,6 +59,32 @@ async def test_suspend_disables_connectors_without_transfer(steps: dict[str, Asy
     for name in ("delete_user_everywhere", "transfer_user_ownership", "erase_skill_author"):
         steps[name].assert_not_called()
     svc._remove_personal_toolsets.assert_awaited_once()
+
+
+async def test_a_deactivated_account_stops_its_answers_and_personal_connectors(steps: dict[str, AsyncMock]) -> None:
+    svc = _service()
+    # A profile change says nothing about the account, and switching it on again turns nothing on.
+    for quiet in ({}, {"isDisabled": False}):
+        steps["allow_user_runs"].assert_not_called()
+        assert await svc._handle_user_updated(_event(**quiet)) is True
+    # Switched on again within the seconds the stop lasts, the next answer is not stopped by it.
+    steps["allow_user_runs"].assert_awaited_once_with("org-1", "u1")
+    steps["stop_user_runs"].assert_not_called()
+    steps["disable_personal_connectors"].assert_not_called()
+    # The store for the answers being away does not keep the connectors running.
+    steps["stop_user_runs"].side_effect = ConnectionError("store unreachable")
+    assert await svc._handle_user_updated(_event(isDisabled=True)) is True
+    steps["stop_user_runs"].assert_awaited_once_with("org-1", "u1")
+    assert steps["disable_personal_connectors"].await_args.args[2:] == ("org-1", "u1")
+    # A connector that could not be told is tried again with the event.
+    steps["disable_personal_connectors"].side_effect = RuntimeError("not sent")
+    with pytest.raises(RuntimeError):
+        await svc._handle_user_updated(_event(isDisabled=True))
+
+
+async def test_a_removed_person_has_their_answers_stopped(steps: dict[str, AsyncMock]) -> None:
+    assert await _service()._handle_user_deleted(_event(reason="delete")) is True
+    steps["stop_user_runs"].assert_awaited_once_with("org-1", "u1")
 
 
 async def test_org_deleted_reason_skips_all_new_steps(steps: dict[str, AsyncMock]) -> None:
@@ -110,6 +138,18 @@ async def test_a_restored_user_gets_the_hand_over_back_before_a_default_is_looke
     assert give_back.await_args.kwargs == {"heir_user_id": "admin1", "returned": {"kb-1": "WRITER", "kb-2": None}, "projects_to_follow": False}
     assert await svc._handle_user_added(_event(restored=True, projectsToFollow=True)) is True
     assert give_back.await_args.kwargs == {"heir_user_id": None, "returned": {}, "projects_to_follow": True}
+
+
+@pytest.mark.parametrize(("kind", "deletes"), [("service", 1), ("human", 0)])
+async def test_nothing_shared_with_a_deleted_service_account_waits_for_the_next_of_its_name(
+    steps: dict[str, AsyncMock], kind: str, deletes: int,
+) -> None:
+    svc = _service()
+    svc.graph_provider.get_document = AsyncMock(return_value={"_key": "uk", "kind": kind})
+    await svc._handle_user_deleted(_event(reason="delete", heirUserId="admin1"))
+    shares = [c for c in svc.graph_provider.delete_edges_from.await_args_list if c.args[:3] == ("uk", "users", "permission")]
+    assert len(shares) == deletes
+    steps["transfer_user_ownership"].assert_awaited_once()      # what it owned is the heir's before its edges go
 
 
 async def test_delete_without_heir_erases_skills(steps: dict[str, AsyncMock]) -> None:

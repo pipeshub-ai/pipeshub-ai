@@ -390,7 +390,7 @@ describe('user lifecycle service', () => {
       const removal = await deactivateUser(ORG, U, { actorUserId: A1, reason: 'delete' });
       expect(removal).to.deep.equal({ heirUserId: A1, handedOverProjects: ['p1'], heirProjectRoles: [] });
 
-      await ProjectKnowledgeBaseService.ensureLinkedKb({ connectorBackend: 'http://kb' } as never, {}, ORG, 'p1', A1);
+      await ProjectKnowledgeBaseService.ensureLinkedKb({ connectorBackend: 'http://kb' } as never, {}, ORG, 'p1');
       expect(exec.args.map((a) => a[3])).to.deep.equal([{ name: 'project:p1', isHidden: true, ownerUserId: A1 }]);
 
       const returned = await giveBackProjects(ORG, U, { ...removal, heirUserId: A1, restoredAt: 7 });

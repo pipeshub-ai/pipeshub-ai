@@ -49,6 +49,11 @@ describe('enterprise_search/schema/citation.schema', () => {
   })
 
   describe('metadata sub-schema', () => {
+    it('keeps the slide a presentation is cited by', () => {
+      const cited = new Citation({ metadata: { slideNumber: 5, pageNum: [5] } })
+      expect(cited.metadata.slideNumber).to.equal(5)
+    })
+
     it('should have orgId as required', () => {
       const metadataSchema = Citation.schema.path('metadata').schema
       expect(metadataSchema!.path('orgId')).to.exist
