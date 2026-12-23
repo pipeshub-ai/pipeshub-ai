@@ -6,6 +6,8 @@ from __future__ import annotations
 
 import copy
 
+import pytest
+
 from app.agents.agent_loop.hooks.citations import CitationCollector
 from app.agents.agent_loop.protocol.formatter import AGUIFormatter, LegacyFormatter
 from app.agents.agent_loop.respond import AnswerFinalizer
@@ -94,6 +96,19 @@ class TestTheAnswerCarriesIt:
             agent_success=True, agent_error=None, agent_output="Done.", streamed_answer="Done.", event_sink=_Sink(),
         )
         assert result["sourcesRead"] == {"recordIds": [_PRIVATE], "complete": True, "namesAll": True}
+
+    @pytest.mark.parametrize(("label", "says"), [({"complete": False, "sources": []}, True), ({"complete": True, "sources": []}, False)])
+    async def test_it_is_left_unsaid_where_the_answer_s_label_says_it(
+        self, monkeypatch: pytest.MonkeyPatch, label: dict, says: bool,
+    ) -> None:
+        monkeypatch.setattr("app.agents.agent_loop.respond.request_label", lambda _context: label)
+        context = make_context()
+        context.tool_state["final_results"] = [_BLOCK]
+        context.tool_state["all_tool_results"] = [{"tool_name": "run_code", "status": "success"}]
+        result = await AnswerFinalizer(context, CitationCollector(context)).run(
+            agent_success=True, agent_error=None, agent_output="Done.", streamed_answer="Done.", event_sink=_Sink(),
+        )
+        assert ("namesAll" in result["sourcesRead"], result["label"]) == (says, label)
 
     async def test_a_stopped_answer_carries_it_too(self) -> None:
         context = make_context()

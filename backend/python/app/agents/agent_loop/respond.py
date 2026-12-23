@@ -146,7 +146,10 @@ class AnswerFinalizer:
         without the list is one nobody can say it of. Nothing here reaches the model."""
         read = sources_read_of_state(self._context.tool_state)
         read = read if read is not None else {"recordIds": [], "complete": True}
-        return {"sourcesRead": {**read, "namesAll": True} if answer_names_all(self._context.tool_state, read) else read}
+        # A complete label says it already.
+        if (request_label(self._context) or {}).get("complete") is not True and answer_names_all(self._context.tool_state, read):
+            read = {**read, "namesAll": True}
+        return {"sourcesRead": read}
 
     def _attach_parts(self, completion_data: dict[str, Any], *, final_text: str | None = None, append: bool = False) -> None:
         """Fills `completion_data["parts"]` from `context.transcript_
