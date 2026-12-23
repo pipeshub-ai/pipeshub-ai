@@ -378,7 +378,7 @@ async def lifespan(app: FastAPI) -> AsyncGenerator[None, None]:
     fleet_registry = await bind_service_fleet(config_service, app_logger)
 
     app_logger.info(
-        "✅ Parsing Service started — %d formats registered | "
+        "Parsing Service started — %d formats registered | "
         "heavy_parse_ceiling=%d light_parse_ceiling=%d (worker_count=%d) | thread_pool_size=%d | "
         "LOCAL_DOCLING_PARSE_WORKERS=%s | PDF_RASTER_WORKERS=%s | PARSING_UVICORN_WORKERS=%s",
         len(app.state.parser_registry.list_all_formats()),
@@ -393,7 +393,7 @@ async def lifespan(app: FastAPI) -> AsyncGenerator[None, None]:
 
     yield
 
-    app_logger.info("🔄 Parsing Service shutting down")
+    app_logger.info("Parsing Service shutting down")
     # A parse cut at the drain deadline may still be flushing its manifest through the stores closed below.
     await join_unwinding_parses(UNWIND_JOIN_SECONDS)
     bind_fleet_redis(None)
@@ -658,7 +658,7 @@ def run(host: str | None = None, port: int | None = None, workers: int | None = 
     # files; log it ourselves so it shows up wherever parsing_main's logger
     # is configured to write (see app/utils/logger.py).
     logger.info(
-        "🚀 Parsing Service listening on %s:%d (workers=%d, reload=%s)",
+        "Parsing Service listening on %s:%d (workers=%d, reload=%s)",
         host, port, workers, reload,
     )
     uvicorn.run(

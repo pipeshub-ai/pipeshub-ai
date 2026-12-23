@@ -193,8 +193,9 @@ cd ~/pipeshub
 ./rollback.sh --dry-run   # show what would happen
 ```
 
-Rollback verifies the target image exists before touching anything, keeps a copy
-of `.env`, and restores it if the downgrade fails.
+Rollback verifies the target image exists before touching anything and keeps a copy
+of `.env`. If the older version does not become healthy, it says that the rollback
+failed, restores `.env` and starts the version that ran before again.
 
 **A rollback undoes code, not data.** If the release you are undoing migrated
 data, the older image may not understand it and the correct recovery is

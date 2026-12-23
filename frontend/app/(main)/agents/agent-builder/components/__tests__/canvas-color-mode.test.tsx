@@ -37,13 +37,13 @@ function renderCanvas() {
       onNodesChange={noop}
       onEdgesChange={noop}
       onConnect={noop}
-      onEdgeClick={noop}
+      onEdgeDelete={noop}
       setNodes={noop}
       setEdges={noop}
       nodeTemplates={[]}
       configuredConnectors={[]}
       activeAgentConnectors={[]}
-      onNodeDelete={noop}
+      onNodesDelete={noop}
     />,
   );
 }

@@ -357,7 +357,7 @@ describe('the New skill form', () => {
     await waitFor(() => expect(useSkillsStore.getState().editorOpen).toBe(false));
   });
 
-  it('says a required field is empty only once the author has left it', () => {
+  it('says a required field is empty only once the author has typed in it and cleared it', () => {
     act(() => {
       useSkillsStore.setState({ editorOpen: true, editingSkillName: null, editorTab: 'content', editorPrefill: null });
     });
@@ -366,9 +366,18 @@ describe('the New skill form', () => {
     expect(screen.queryByText(/^Required:/)).toBeNull();
     expect(createButton().hasAttribute('disabled')).toBe(true);
 
+    // Clicking past the fields, as to a tab, says nothing.
     fireEvent.blur(screen.getByPlaceholderText('e.g. pdf-table-extractor'));
-    expect(screen.getAllByText('This field is required')).toHaveLength(1);
     fireEvent.blur(screen.getByPlaceholderText(/^What this skill does/));
+    expect(screen.queryByText('This field is required')).toBeNull();
+
+    const nameField = screen.getByPlaceholderText('e.g. pdf-table-extractor');
+    fireEvent.change(nameField, { target: { value: 'x' } });
+    fireEvent.change(nameField, { target: { value: '' } });
+    expect(screen.getAllByText('This field is required')).toHaveLength(1);
+    const description = screen.getByPlaceholderText(/^What this skill does/);
+    fireEvent.change(description, { target: { value: 'x' } });
+    fireEvent.change(description, { target: { value: '' } });
     expect(screen.getAllByText('This field is required')).toHaveLength(2);
   });
 });

@@ -11,6 +11,7 @@ import { Container } from 'inversify'
 import { createStorageRouter } from '../../../../src/modules/storage/routes/storage.routes'
 import { StorageController } from '../../../../src/modules/storage/controllers/storage.controller'
 import { DocumentModel } from '../../../../src/modules/storage/schema/document.schema'
+import { recordOrgHarnessReader } from '../../../../src/modules/agent-harness/config'
 import {
   endpoint as ENDPOINTS_KEY,
   STORAGE_WRITE_FAILED_MESSAGE,
@@ -47,13 +48,14 @@ describe('Storage internal upload over HTTP: the local disk path', () => {
   const upload = async (
     name = 'report.pdf',
     userId: string = USER_ID,
+    route = '/internal/upload',
   ): Promise<{ status: number; body: Record<string, unknown> }> => {
     const form = new FormData()
     form.append('file', new Blob(['%PDF-1.4 tiny'], { type: 'application/pdf' }), name)
     form.append('documentPath', `PipesHub/KnowledgeBase/private/${USER_ID}`)
     form.append('isVersionedFile', 'true')
     form.append('documentName', path.parse(name).name)
-    const res = await fetch(`${baseUrl}/internal/upload`, {
+    const res = await fetch(`${baseUrl}${route}`, {
       method: 'POST',
       headers: { authorization: `Bearer ${scopedStorageServiceJwtGenerator(ORG_ID, SCOPED_JWT_SECRET, userId)}` },
       body: form,
@@ -152,6 +154,21 @@ describe('Storage internal upload over HTTP: the local disk path', () => {
     expect((r.body.local as { url: string }).url).to.equal(`${backend.url.replace('127.0.0.1', 'localhost')}/api/v1/document/${id}/download`)
     expect(filesOnDisk().every((f) => f.includes(id))).to.equal(true)
     expect(filesOnDisk()).to.have.length(2)
+  })
+
+  it("holds a person's upload to the admin's limit, and PipesHub's own content and versions to a fixed one", async () => {
+    // Without the agent harness, whose own input cap would lift the route's. The file is 13 bytes.
+    recordOrgHarnessReader(null)
+    sinon.stub(StorageController.prototype, 'uploadSizeLimitBytes').resolves(10)
+
+    expect((await upload()).status).to.equal(413)
+    expect((await upload('report.pdf', USER_ID, '/internal/upload?content=other')).status).to.equal(413)
+    expect(documents.size).to.equal(0)
+
+    const own = await upload('report.pdf', USER_ID, '/internal/upload?content=own')
+    expect(own.status).to.equal(200)
+    const next = await upload('report.pdf', USER_ID, `/internal/${String(own.body._id)}/uploadNextVersion`)
+    expect(next.status).to.equal(200)
   })
 
   it('builds the download link from the configured default when the endpoints have no storage entry', async () => {

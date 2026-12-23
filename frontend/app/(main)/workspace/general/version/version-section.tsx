@@ -50,7 +50,7 @@ export function WorkspaceVersionSection() {
           label={t(`workspace.general.version.product.${info.edition}`)}
           description={t('workspace.general.version.description')}
         >
-          <Flex align="center" gap="3">
+          <Flex align="center" justify="end" gap="3">
             <Flex direction="column" gap="1" align="end">
               <Text size="2">
                 <Text color="gray">{t('workspace.general.version.version')}</Text>{' '}
