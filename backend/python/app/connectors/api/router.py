@@ -3888,7 +3888,18 @@ async def reindex_single_record(
                             ProgressStatus.QUEUED.value,
                         )
                 except Exception as e:
-                    logger.error(f"❌ Failed to publish event: {str(e)}")
+                    if not event_published:
+                        log_failure(
+                            logger, "reindex.publish_failed", e, include_error_text=False, record_id=record_id,
+                        )
+                        raise HTTPException(
+                            status_code=HttpStatusCode.SERVICE_UNAVAILABLE.value,
+                            detail=action_failed("start reindexing this file"),
+                        ) from e
+                    # Published: indexing sets the status itself, so the file only shows Not started until then.
+                    log_failure(
+                        logger, "reindex.mark_queued_failed", e, include_error_text=False, record_id=record_id,
+                    )
 
             logger.info(f"✅ Successfully initiated reindex for record {record_id} with depth {depth}")
             return {
