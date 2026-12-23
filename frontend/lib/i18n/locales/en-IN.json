@@ -8475,6 +8475,7 @@
       "uppercase": "Password must contain an uppercase letter.",
       "number": "Password must contain a number.",
       "symbol": "Password must contain a symbol.",
+      "tooLong": "Password is too long. Use at most 72 characters. Accented letters, other scripts and emoji count as more than one.",
       "mismatch": "Passwords do not match."
     }
   },

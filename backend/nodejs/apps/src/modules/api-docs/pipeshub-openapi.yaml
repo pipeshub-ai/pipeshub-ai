@@ -5866,10 +5866,10 @@ components:
             - At least 1 uppercase letter
             - At least 1 lowercase letter
             - At least 1 number
-            - At least 1 special character (#?!@$%^&*-)
+            - At least 1 symbol: any character that is not a letter A-Z, a digit or a space
             - At most 72 bytes (bcrypt ignores anything past that)
           minLength: 8
-          pattern: '^(?=.*[a-z])(?=.*[A-Z])(?=.*\d)(?=.*[#?!@$%^&*-]).{8,}$'
+          pattern: '^(?=.*[a-z])(?=.*[A-Z])(?=.*\d)(?=.*[^A-Za-z0-9\s]).{8,}$'
         cf-turnstile-response:
           type: string
           description: Cloudflare Turnstile CAPTCHA token (optional)
@@ -39159,7 +39159,7 @@ paths:
         - At least 1 uppercase letter
         - At least 1 lowercase letter
         - At least 1 number
-        - At least 1 special character (#?!@$%^&*-)
+        - At least 1 symbol: any character that is not a letter A-Z, a digit or a space
 
         **Security Notes:**
 
@@ -39658,7 +39658,7 @@ paths:
                   minLength: 1
                   description: |
                     The new password: at least 8 characters with an uppercase letter, a
-                    lowercase letter, a digit and one of `#?!@$%^&*-`, at most 72 bytes, and
+                    lowercase letter, a digit and a symbol (not a letter A-Z, digit or space), at most 72 bytes, and
                     different from the current one. A value that breaks these rules is
                     refused by the handler with `400`.
                 cf-turnstile-response:
@@ -39683,7 +39683,7 @@ paths:
                   minLength: 1
                   description: |
                     The new password: at least 8 characters with an uppercase letter, a
-                    lowercase letter, a digit and one of `#?!@$%^&*-`, at most 72 bytes, and
+                    lowercase letter, a digit and a symbol (not a letter A-Z, digit or space), at most 72 bytes, and
                     different from the current one. A value that breaks these rules is
                     refused by the handler with `400`.
                 cf-turnstile-response:
@@ -40848,12 +40848,12 @@ paths:
                   type: string
                   minLength: 8
                   maxLength: 72
-                  pattern: '^(?=.*?[A-Z])(?=.*?[a-z])(?=.*?[0-9])(?=.*?[#?!@$%^&*-]).{8,}$'
+                  pattern: '^(?=.*?[A-Z])(?=.*?[a-z])(?=.*?[0-9])(?=.*?[^A-Za-z0-9\s]).{8,}$'
                   description: |
                     Starting password for a bundled demo persona. Only accepted when
                     `email` ends in `@acme-demo.example` (any letter case). At least 8
                     characters with an uppercase letter, a lowercase letter, a number and
-                    one of `#?!@$%^&*-`, and at most 72 bytes (`maxLength` here counts
+                    a symbol (not a letter A-Z, digit or space), and at most 72 bytes (`maxLength` here counts
                     characters; non-ASCII characters count more than one byte). Both rules
                     are checked by the handler, not the validator, and refused with `400`.
               anyOf:
@@ -40903,12 +40903,12 @@ paths:
                   type: string
                   minLength: 8
                   maxLength: 72
-                  pattern: '^(?=.*?[A-Z])(?=.*?[a-z])(?=.*?[0-9])(?=.*?[#?!@$%^&*-]).{8,}$'
+                  pattern: '^(?=.*?[A-Z])(?=.*?[a-z])(?=.*?[0-9])(?=.*?[^A-Za-z0-9\s]).{8,}$'
                   description: |
                     Starting password for a bundled demo persona. Only accepted when
                     `email` ends in `@acme-demo.example` (any letter case). At least 8
                     characters with an uppercase letter, a lowercase letter, a number and
-                    one of `#?!@$%^&*-`, and at most 72 bytes (`maxLength` here counts
+                    a symbol (not a letter A-Z, digit or space), and at most 72 bytes (`maxLength` here counts
                     characters; non-ASCII characters count more than one byte). Both rules
                     are checked by the handler, not the validator, and refused with `400`.
               anyOf:
@@ -46536,10 +46536,10 @@ paths:
                   format: password
                   minLength: 8
                   maxLength: 72
-                  pattern: '^(?=.*[a-z])(?=.*[A-Z])(?=.*\d)(?=.*[#?!@$%^&*-]).{8,}$'
+                  pattern: '^(?=.*[a-z])(?=.*[A-Z])(?=.*\d)(?=.*[^A-Za-z0-9\s]).{8,}$'
                   description: |
                     Password for the admin account: at least 8 characters with an uppercase letter, a
-                    lowercase letter, a digit and one of `#?!@$%^&*-`, and at most 72 bytes in UTF-8
+                    lowercase letter, a digit and a symbol (not a letter A-Z, digit or space), and at most 72 bytes in UTF-8
                     (bcrypt ignores anything past that).
                   example: "SecurePassword123!"
                 ref:
