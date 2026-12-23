@@ -148,6 +148,20 @@ describe('scripts/remove-plugin-deps.mjs', () => {
     });
   });
 
+  it('an optional peer does not keep a removed package in the lockfile; a required one does', () => {
+    plugin('other');
+    const removedWithPeer = (optional: boolean): string[] => {
+      const lock = json('package-lock.json');
+      const express = lock.packages['node_modules/express'];
+      express.peerDependencies = { 'meter-lib': '^1' };
+      express.peerDependenciesMeta = { 'meter-lib': { optional } };
+      writeFileSync(file('package-lock.json'), `${JSON.stringify(lock, null, 2)}\n`);
+      return run('--dry-run').removedFromLock;
+    };
+    expect(removedWithPeer(true)).to.include('node_modules/meter-lib');
+    expect(removedWithPeer(false)).to.not.include('node_modules/meter-lib');
+  });
+
   it('removes a shared package once every plug-in that lists it is gone', () => {
     const result = run();
     expect(result.removedPlugins).to.deep.equal(['meter', 'other']);
