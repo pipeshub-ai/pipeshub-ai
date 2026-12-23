@@ -53,7 +53,7 @@ const slackBotConfigBodySchema = z.object({
 });
 
 /** The placeholder stands for a stored secret: a new bot has none, so its secrets are given. */
-const newBotSecret = (required: string) =>
+const newBotSecret = (required: string): z.ZodType<string, string> =>
   z
     .string()
     .trim()
@@ -191,9 +191,7 @@ export const smtpConfigSchema = z.object({
         .min(1, 'SMTP from is required')
         .refine(
           (from) =>
-            from === '' ||
-            from === CONFIG_SECRET_PLACEHOLDER ||
-            isSender(from),
+            from === '' || from === CONFIG_SECRET_PLACEHOLDER || isSender(from),
           'SMTP from must be an email address',
         ),
     })

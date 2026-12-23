@@ -2179,30 +2179,28 @@ class KnowledgeBaseService:
                     if conflict:
                         return conflict
 
-                if file_doc and file_doc.get("isFile"):
-                    # This is a file - check for duplicate file names
-                    # Skip check if name unchanged
-                    if current_name.lower() != new_name.lower():
-                        # Resolve parent
-                        parent_info = await self.graph_provider.get_record_parent_info(record_id)
-                        parent_folder_id = parent_info.get("id") if parent_info and parent_info.get("type") == "record" else None
-                        
-                        mime_type = self._file_mime_type(current_record, file_doc)
-                        existing_file = await self.graph_provider.find_file_by_name_in_parent(
-                            kb_id=kb_context.get("kb_id"),
-                            file_name=new_name,
-                            mime_type=mime_type,
-                            parent_folder_id=parent_folder_id,
-                            exclude_record_id=record_id,
-                        )
-                        
-                        if existing_file:
-                            location = "this folder" if parent_folder_id else "this location"
-                            return {
-                                "success": False,
-                                "code": 409,
-                                "reason": f"A file named '{new_name}' already exists in {location}",
-                            }
+                # A file whose name changed: check for duplicate file names
+                if file_doc and file_doc.get("isFile") and current_name.lower() != new_name.lower():
+                    # Resolve parent
+                    parent_info = await self.graph_provider.get_record_parent_info(record_id)
+                    parent_folder_id = parent_info.get("id") if parent_info and parent_info.get("type") == "record" else None
+
+                    mime_type = self._file_mime_type(current_record, file_doc)
+                    existing_file = await self.graph_provider.find_file_by_name_in_parent(
+                        kb_id=kb_context.get("kb_id"),
+                        file_name=new_name,
+                        mime_type=mime_type,
+                        parent_folder_id=parent_folder_id,
+                        exclude_record_id=record_id,
+                    )
+
+                    if existing_file:
+                        location = "this folder" if parent_folder_id else "this location"
+                        return {
+                            "success": False,
+                            "code": 409,
+                            "reason": f"A file named '{new_name}' already exists in {location}",
+                        }
 
             if check_only:
                 return {"success": True}

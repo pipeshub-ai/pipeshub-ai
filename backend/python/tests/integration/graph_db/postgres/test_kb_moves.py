@@ -10,10 +10,14 @@ from unittest.mock import AsyncMock, MagicMock
 
 import pytest
 
-from app.connectors.core.base.data_processor.data_source_entities_processor import DataSourceEntitiesProcessor
+from app.connectors.core.base.data_processor.data_source_entities_processor import (
+    DataSourceEntitiesProcessor,
+)
 from app.connectors.core.base.data_store.graph_data_store import GraphDataStore
 from app.connectors.sources.localKB.handlers.kb_service import KnowledgeBaseService
-from tests.integration.graph_db.test_partial_write_failures_real_backends import move_into_each_other
+from tests.integration.graph_db.test_partial_write_failures_real_backends import (
+    move_into_each_other,
+)
 from tests.support.in_memory_config import InMemoryConfigService
 
 pytestmark = [pytest.mark.integration, pytest.mark.timeout(300)]
