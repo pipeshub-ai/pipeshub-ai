@@ -1,0 +1,230 @@
+"""Regressions found by an independent review of the chart and SmartArt reader (``chart_smartart``).
+
+- A line break inside a SmartArt node must not glue its words together.
+- Charts python-pptx has no plot class for (3-D, bar-of-pie, stock, surface) must still become text. So must one
+  Docling cannot classify or tabulate, without failing the deck.
+- One oversize node must not drop the rest of its diagram.
+- A declared point count far past the row cap must build no rows for it.
+- Entity expansion and external entities must never reach the text.
+"""
+from __future__ import annotations
+
+import io
+import os
+import tracemalloc
+from typing import Any
+
+import pytest
+from lxml import etree
+
+pytestmark = [pytest.mark.real_docling, pytest.mark.timeout(180)]
+
+_C = "http://schemas.openxmlformats.org/drawingml/2006/chart"
+_DGM = "http://schemas.openxmlformats.org/drawingml/2006/diagram"
+_A = "http://schemas.openxmlformats.org/drawingml/2006/main"
+_P = "http://schemas.openxmlformats.org/presentationml/2006/main"
+_R = "http://schemas.openxmlformats.org/officeDocument/2006/relationships"
+
+
+def _deck() -> tuple[Any, Any]:
+    from pptx import Presentation
+
+    prs = Presentation()
+    return prs, prs.slides.add_slide(prs.slide_layouts[6])
+
+
+def _texts(prs) -> list[str]:
+    from docling.datamodel.base_models import DocumentStream
+
+    from app.modules.parsers.pdf import docling_processor
+
+    out = io.BytesIO()
+    prs.save(out)
+    doc = docling_processor._build_converter().convert(DocumentStream(name="d.pptx", stream=io.BytesIO(out.getvalue()))).document
+    return [t.text for t in doc.texts]
+
+
+def _diagram(slide, data_xml: bytes) -> None:
+    from pptx.opc.constants import RELATIONSHIP_TYPE as RT
+    from pptx.opc.package import Part
+    from pptx.opc.packuri import PackURI
+
+    part = Part(PackURI("/ppt/diagrams/data1.xml"),
+                "application/vnd.openxmlformats-officedocument.drawingml.diagramData+xml", slide.part.package, data_xml)
+    rid = slide.part.relate_to(part, RT.DIAGRAM_DATA)
+    slide.shapes._spTree.append(etree.fromstring(
+        f'<p:graphicFrame xmlns:p="{_P}" xmlns:a="{_A}" xmlns:r="{_R}"><p:nvGraphicFramePr><p:cNvPr id="90" name="D"/>'
+        f'<p:cNvGraphicFramePr/><p:nvPr/></p:nvGraphicFramePr><p:xfrm><a:off x="0" y="0"/><a:ext cx="100" cy="100"/></p:xfrm>'
+        f'<a:graphic><a:graphicData uri="{_DGM}"><dgm:relIds xmlns:dgm="{_DGM}" r:dm="{rid}" r:lo="" r:qs="" r:cs=""/>'
+        f'</a:graphicData></a:graphic></p:graphicFrame>'))
+
+
+def _data(nodes: list[str], prolog: str = "") -> bytes:
+    pts = "".join(f'<dgm:pt modelId="n{i}"><dgm:t><a:p>{n}</a:p></dgm:t></dgm:pt>' for i, n in enumerate(nodes))
+    cxns = "".join(f'<dgm:cxn modelId="c{i}" srcId="doc" destId="n{i}" srcOrd="{i}"/>' for i in range(len(nodes)))
+    return (prolog + f'<dgm:dataModel xmlns:dgm="{_DGM}" xmlns:a="{_A}"><dgm:ptLst><dgm:pt modelId="doc" type="doc"/>{pts}'
+            f'</dgm:ptLst><dgm:cxnLst>{cxns}</dgm:cxnLst></dgm:dataModel>').encode()
+
+
+def _chart(slide: Any, values: tuple[int, ...] = (3, 4)) -> Any:  # noqa: ANN401
+    from pptx.chart.data import CategoryChartData
+    from pptx.enum.chart import XL_CHART_TYPE
+
+    data = CategoryChartData(number_format="0")
+    data.categories = [f"c{i}" for i in range(len(values))]
+    data.add_series("Ships qz3d", values)
+    return slide.shapes.add_chart(XL_CHART_TYPE.COLUMN_CLUSTERED, 0, 0, 3000000, 2000000, data).chart
+
+
+def test_a_line_break_inside_a_smartart_node_keeps_the_words_apart() -> None:
+    prs, slide = _deck()
+    _diagram(slide, _data(["<a:r><a:t>Cut</a:t></a:r><a:br/><a:r><a:t>once</a:t></a:r>"]))
+    assert "- Cut once" in _texts(prs)
+
+
+# Plot elements python-pptx has no class for: read only through the chart XML, named by their element.
+UNCLASSED = ["bar3DChart", "line3DChart", "pie3DChart", "ofPieChart", "stockChart", "surfaceChart", "surface3DChart"]
+
+
+@pytest.mark.parametrize("tag", [*UNCLASSED, "area3DChart"])
+def test_a_chart_python_pptx_has_no_plot_class_for_still_becomes_text(tag: str) -> None:
+    prs, slide = _deck()
+    chart = _chart(slide)
+    plot = chart._chartSpace.chart.plotArea.xpath("./c:barChart")[0]
+    plot.tag = f"{{{_C}}}{tag}"
+    for grouping in plot.xpath("./c:grouping"):
+        grouping.set("val", "standard")  # "clustered" is a bar grouping; python-pptx (and Docling) reject it elsewhere
+    texts = "\n".join(_texts(prs))
+    assert "| Category | Ships qz3d |" in texts and "| c0 | 3 |" in texts
+    if tag in UNCLASSED:  # the fallback ran: no python-pptx plot, so the type is the element's name
+        assert f"Chart ({tag.removesuffix('Chart')})" in texts
+
+
+def test_a_chart_docling_cannot_classify_still_becomes_text_and_the_deck_converts() -> None:
+    prs, slide = _deck()
+    chart = _chart(slide)
+    plot = chart._chartSpace.chart.plotArea.xpath("./c:barChart")[0]
+    plot.tag = f"{{{_C}}}areaChart"
+    for grouping in plot.xpath("./c:grouping"):
+        grouping.set("val", "not-a-grouping")  # python-pptx's type inspector raises KeyError inside Docling
+    slide.shapes.add_textbox(0, 0, 10, 10).text_frame.text = "AFTER qzafterchart"
+    texts = "\n".join(_texts(prs))
+    assert "AFTER qzafterchart" in texts
+    assert "| c0 | 3 |" in texts
+
+
+def test_one_oversize_smartart_node_does_not_drop_the_rest_of_the_diagram() -> None:
+    prs, slide = _deck()
+    _diagram(slide, _data([f"<a:r><a:t>HUGE {'y' * 25_000}</a:t></a:r>", "<a:r><a:t>After qzafter</a:t></a:r>"]))
+    assert any("After qzafter" in t for t in _texts(prs))
+
+
+def test_a_declared_point_count_far_past_the_cap_builds_no_rows_for_it() -> None:
+    from pptx import Presentation
+
+    from app.modules.parsers.pptx.chart_smartart import chart_text
+
+    prs, slide = _deck()
+    chart = _chart(slide)
+    chart._chartSpace.xpath("//c:val//c:ptCount")[0].set("val", "500000")
+    out = io.BytesIO()
+    prs.save(out)
+    chart = next(s for s in Presentation(io.BytesIO(out.getvalue())).slides[0].shapes if s.has_chart).chart
+    tracemalloc.start()
+    chart_text(chart, 1)
+    peak = tracemalloc.get_traced_memory()[1]
+    tracemalloc.stop()
+    assert peak < 20_000_000, f"chart_text peaked at {peak} bytes for 2 cached points"
+
+
+def test_entity_expansion_and_external_entities_never_reach_the_text(tmp_path) -> None:
+    secret = tmp_path / "secret.txt"
+    secret.write_text("TOPSECRETqz")
+    lol = "".join(f'<!ENTITY l{i} "{("&l%d;" % (i - 1)) * 10 if i else "lolqz"}">' for i in range(10))
+    for prolog, ref in ((f"<!DOCTYPE x [{lol}]>", "&l9;"), (f'<!DOCTYPE x [<!ENTITY x SYSTEM "file://{secret}">]>', "&x;")):
+        prs, slide = _deck()
+        tb = slide.shapes.add_textbox(0, 0, 10, 10)
+        tb.text_frame.text = "SURVIVOR qzsurv"
+        _diagram(slide, _data([f"<a:r><a:t>{ref}</a:t></a:r>"], prolog))
+        texts = "\n".join(_texts(prs))
+        assert "SURVIVOR qzsurv" in texts
+        assert "TOPSECRETqz" not in texts and "lolqzlolqz" not in texts
+    assert os.path.exists(secret)
+
+
+def test_a_huge_title_axis_title_or_series_name_is_cut_so_every_block_still_fits() -> None:
+    from pptx.chart.data import CategoryChartData
+    from pptx.enum.chart import XL_CHART_TYPE
+
+    from app.modules.parsers.pptx.chart_smartart import (
+        CHART_BLOCK_CHARS,
+        MAX_CHART_LABEL_CHARS,
+        chart_text,
+    )
+
+    prs, slide = _deck()
+    data = CategoryChartData(number_format="0")
+    data.categories = [f"c{i}" for i in range(300)]
+    data.add_series("SER" + "s" * 20_000, range(300))
+    data.add_series("Second", range(300))
+    chart = slide.shapes.add_chart(XL_CHART_TYPE.COLUMN_CLUSTERED, 0, 0, 3000000, 2000000, data).chart
+    chart.has_title = True
+    chart.chart_title.text_frame.text = "TITLE" + "t" * 20_000
+    chart.category_axis.axis_title.text_frame.text = "CAT" + "a" * 21_000
+    chart.value_axis.axis_title.text_frame.text = "VAL" + "v" * 21_000
+    blocks = chart_text(chart, 1)
+    row = max(len(line) for block in blocks for line in block.split("\n") if line.startswith("| c"))
+    assert all(len(block) <= CHART_BLOCK_CHARS + row for block in blocks), max(map(len, blocks))
+    head = blocks[0].split("\n")
+    assert head[0] == f"Chart: TITLE{'t' * (MAX_CHART_LABEL_CHARS - 6)}… (column clustered)"
+    assert f"| CAT{'a' * (MAX_CHART_LABEL_CHARS - 4)}… | SER{'s' * (MAX_CHART_LABEL_CHARS - 4)}… | Second |" in head
+    assert len(blocks) < 300  # several rows to a block, not one block a row
+
+
+def _multilevel_chart(leaves: int, duplicates: int) -> Any:  # noqa: ANN401
+    """A two-level category chart whose parent level also holds *duplicates* points all at idx 0."""
+    from pptx.chart.data import CategoryChartData
+    from pptx.enum.chart import XL_CHART_TYPE
+
+    prs, slide = _deck()
+    data = CategoryChartData(number_format="0")
+    for g in range(2):
+        group = data.add_category(f"G{g}")
+        for i in range(leaves // 2):
+            group.add_sub_category(f"L{g}-{i}")
+    data.add_series("S", range(leaves))
+    chart = slide.shapes.add_chart(XL_CHART_TYPE.COLUMN_CLUSTERED, 0, 0, 3000000, 2000000, data).chart
+    parent = chart._chartSpace.xpath("//c:multiLvlStrCache/c:lvl")[-1]
+    parent.extend(etree.fromstring(f'<c:pt xmlns:c="{_C}" idx="0"><c:v>DUP</c:v></c:pt>') for _ in range(duplicates))
+    return chart
+
+
+def test_duplicate_parent_level_indexes_cost_one_lookup_per_leaf_not_a_scan() -> None:
+    import time
+
+    from app.modules.parsers.pptx.chart_smartart import chart_text
+
+    chart = _multilevel_chart(2_000, 200_000)
+    started = time.perf_counter()
+    blocks = chart_text(chart, 1)
+    elapsed = time.perf_counter() - started
+    rows = [line for block in blocks for line in block.split("\n") if line.startswith("| ")][2:]
+    assert "| G1 / L1-0 | 1000 |" in rows and "| G0 / L0-1 | 1 |" in rows
+    assert elapsed < 5, f"chart_text took {elapsed:.1f}s on 200,000 duplicate indexes"  # a scan per leaf takes > 10 s
+
+
+@pytest.mark.parametrize("reader", ["chart_text", "diagram_lines"])
+def test_running_out_of_memory_in_a_reader_fails_the_deck_instead_of_skipping_the_chart(
+    reader: str, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    from app.modules.parsers.pptx import chart_smartart
+
+    def out_of_memory(*_args: object) -> None:
+        raise MemoryError
+
+    monkeypatch.setattr(chart_smartart, reader, out_of_memory)
+    prs, slide = _deck()
+    _chart(slide)
+    _diagram(slide, _data(["<a:r><a:t>Node</a:t></a:r>"]))
+    with pytest.raises(Exception, match="(?i)memory|failed"):
+        _texts(prs)

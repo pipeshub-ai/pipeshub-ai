@@ -67,6 +67,22 @@ def test_default_keeps_sentence_points_and_the_payload(monkeypatch: pytest.Monke
     assert vs._row_group_meta(1) == {}
 
 
+TABLE_TEXT = "Chart: Sales by region (bar)\nCategory axis: Region.\n| Region | Q1 | Q2 |\n| --- | --- | --- |\n" + "\n".join(
+    f"| Acme Inc. East {i} | {i}.5 | {i}.25 |" for i in range(30)
+)
+
+
+def test_a_markdown_table_block_is_one_point_not_a_sentence_point_per_row(monkeypatch: pytest.MonkeyPatch) -> None:
+    assert vs._word_count(TABLE_TEXT) > vs._min_words_for_sentence_embeddings()
+    docs = _points(None, monkeypatch, TABLE_TEXT)
+    assert [(d.page_content, d.metadata["isBlock"]) for d in docs] == [(TABLE_TEXT, True)]
+
+
+def test_prose_after_a_table_keeps_its_sentence_points(monkeypatch: pytest.MonkeyPatch) -> None:
+    docs = _points(None, monkeypatch, TABLE_TEXT + "\n" + LONG)
+    assert len(docs) > 1 and docs[-1].metadata["isBlock"]
+
+
 @pytest.mark.parametrize("raw", ["", "x", "D"])
 def test_unknown_policy_falls_back_to_a(monkeypatch: pytest.MonkeyPatch, raw: str) -> None:
     monkeypatch.setenv("EMBED_POINT_POLICY", raw)

@@ -1,0 +1,56 @@
+"""A chart value reads as the slide shows it: the value cached in the chart, under the chart's number format."""
+
+from __future__ import annotations
+
+import pytest
+
+from app.modules.parsers.pptx.number_format import format_number
+
+
+@pytest.mark.parametrize(
+    ("raw", "code", "shown"),
+    [
+        ("0.125", "0.0%", "12.5%"),
+        ("0.125", "0.0 %", "12.5 %"),
+        ("0.125", "0%", "13%"),  # rounded half up, as the slide shows it
+        ("1234.5", "#,##0.0", "1,234.5"),
+        ("77.25", "#,##0.0", "77.3"),
+        ("1", "0.00", "1.00"),
+        ("5", "000", "005"),
+        ("0.5", "#.00", ".50"),
+        ("3", "#.##", "3"),
+        ("41.5", "General", "41.5"),
+        ("41.5", None, "41.5"),
+        ("2.0", "General", "2"),
+        ("0.30000000000000004", "General", "0.3"),
+        ("1234567", '#,##0,"K"', "1,235K"),
+        ("-5", "#,##0;(#,##0)", "(5)"),
+        ("-5", "0.0", "-5.0"),
+        ("0", '0.0;-0.0;"zero"', "zero"),
+        ("12.5", '"$"#,##0.00', "$12.50"),
+        ("12.5", "[$€-407] #,##0.00", "€ 12.50"),
+        ("5", "_($* #,##0_)", "$5"),
+        ("7", '0 "units"', "7 units"),
+        ("12345.678", "0.00E+00", "1.23E+04"),
+        ("0.5", "[Red]0.0", "0.5"),
+        ("45000", "yyyy-mm-dd", "2023-03-15"),
+        # Formats this reader does not render show the value as stored, never a wrong figure.
+        ("5", "[>100]0;0", "5"),
+        ("0.5", "# ?/?", "0.5"),
+        ("12", "0 0", "12"),
+        ("abc", "0.0", "abc"),
+        ("NaN", "0.0", "NaN"),
+        ("", "0.0", ""),
+    ],
+)
+def test_a_value_is_shown_under_its_number_format(raw: str, code: str | None, shown: str) -> None:
+    assert format_number(raw, code) == shown
+
+
+def test_a_1904_workbook_counts_dates_from_1904() -> None:
+    assert format_number("43538", "yyyy-mm-dd", date1904=True) == "2023-03-15"
+
+
+def test_a_huge_value_or_format_never_raises() -> None:
+    assert format_number("1e400", "0.00") == "1e400"
+    assert format_number("1.5", "0" * 10_000 + ".0") == "1.5"

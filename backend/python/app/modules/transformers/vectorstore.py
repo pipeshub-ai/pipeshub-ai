@@ -24,6 +24,7 @@ import json
 import logging
 import math
 import os
+import re
 import time
 import unicodedata
 import uuid
@@ -1308,7 +1309,7 @@ def _build_text_documents(
             )
             continue
 
-        if _word_count(block_text) > _min_words_for_sentence_embeddings():
+        if _word_count(block_text) > _min_words_for_sentence_embeddings() and not _is_table_text(block_text):
             sentences = split_into_sentences(block_text, language=language)
             cap = _sentence_points_per_block() if policy == "W" else _sentence_points_cap()
             if len(sentences) > cap:
@@ -1332,6 +1333,16 @@ def _build_text_documents(
             )
         )
     return documents
+
+
+_TABLE_SEPARATOR = re.compile(r"^\|(?:\s*:?-{3,}:?\s*\|)+$", re.MULTILINE)
+
+
+def _is_table_text(text: str) -> bool:
+    """Text that ends in a markdown table, as a slide chart's blocks do. Its rows are not sentences: a sentence point
+    per row would carry no header, so the block stays one point."""
+    separator = _TABLE_SEPARATOR.search(text)
+    return separator is not None and all(line.startswith("|") for line in text[separator.end():].split("\n") if line.strip())
 
 
 def _is_code_text(block: object) -> bool:
