@@ -1544,6 +1544,7 @@
         "noDescription": "Sin descripción",
         "filesTitle": "Archivos",
         "filesSubtitle": "Los archivos aquí solo se buscan dentro de este proyecto.",
+        "filesTeamEditorOnly": "Eres editor a través de un equipo, por lo que solo puedes ver los archivos. Para añadir o quitar archivos, pide al propietario del proyecto que te añada directamente como editor.",
         "uploadFiles": "Subir archivos",
         "uploading": "Subiendo…",
         "noFiles": "Aún no hay archivos",

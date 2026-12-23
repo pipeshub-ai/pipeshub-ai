@@ -1584,6 +1584,7 @@
         "noDescription": "No description",
         "filesTitle": "Files",
         "filesSubtitle": "Files here are searched only within this project.",
+        "filesTeamEditorOnly": "You are an editor through a team, so you can only view files. To add or remove files, ask the project owner to add you directly as an editor.",
         "uploadFiles": "Upload files",
         "uploading": "Uploading…",
         "noFiles": "No files yet",

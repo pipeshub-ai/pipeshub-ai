@@ -1544,6 +1544,7 @@
         "noDescription": "설명 없음",
         "filesTitle": "파일",
         "filesSubtitle": "여기 있는 파일은 이 프로젝트 내에서만 검색됩니다.",
+        "filesTeamEditorOnly": "팀을 통해 편집자 권한을 받았기 때문에 파일을 볼 수만 있습니다. 파일을 추가하거나 제거하려면 프로젝트 소유자에게 편집자로 직접 추가해 달라고 요청하세요.",
         "uploadFiles": "파일 업로드",
         "uploading": "업로드 중…",
         "noFiles": "아직 파일이 없습니다",

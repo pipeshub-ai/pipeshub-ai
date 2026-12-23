@@ -1544,6 +1544,7 @@
         "noDescription": "无描述",
         "filesTitle": "文件",
         "filesSubtitle": "此处的文件仅在此项目内被搜索。",
+        "filesTeamEditorOnly": "你的编辑者身份来自团队，因此只能查看文件。若要添加或移除文件，请让项目所有者直接将你添加为编辑者。",
         "uploadFiles": "上传文件",
         "uploading": "上传中…",
         "noFiles": "暂无文件",

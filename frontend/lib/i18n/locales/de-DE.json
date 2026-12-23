@@ -1523,6 +1523,7 @@
         "noDescription": "Keine Beschreibung",
         "filesTitle": "Dateien",
         "filesSubtitle": "Dateien hier werden nur innerhalb dieses Projekts durchsucht.",
+        "filesTeamEditorOnly": "Sie sind über ein Team Bearbeiter und können Dateien deshalb nur ansehen. Um Dateien hinzuzufügen oder zu entfernen, bitten Sie den Projekteigentümer, Sie direkt als Bearbeiter hinzuzufügen.",
         "uploadFiles": "Dateien hochladen",
         "uploading": "Wird hochgeladen…",
         "noFiles": "Noch keine Dateien",
