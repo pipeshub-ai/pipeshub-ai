@@ -18,8 +18,8 @@ asks, for every person and every record, whether PipesHub's own permission query
                      reads only the issues of the teams they belong to [E]
   TC-LNSIM-SYNC-006  A listing that spans several pages (the page limit lowered to 2) is read in full [H]
   TC-LNSIM-SYNC-007  130 issues in one team (three pages at the connector's page size) and a second team: equals the oracle [H]
-  TC-LNSIM-SYNC-008  The sync reads the operations the fault matrix lists, and no others (a new call must be added to the
-                     fault cases) [I, O]
+  TC-LNSIM-SYNC-008  The sync and the indexing of what it stored send the operations the fault matrix lists, and no others
+                     (a new call must be added to the fault cases) [I, O]
   TC-LNSIM-SYNC-009  A workspace with no issues at all: the sync succeeds, holds the teams and nothing else [B]
   TC-LNSIM-SYNC-010  Names a person could use to inject markup or a path (angle brackets, quotes, slashes, dots) are stored
                      as plain text and never change the record's place [N]
@@ -32,8 +32,8 @@ import pytest
 from connectors.linear.sim_instances import OUTSIDER, email_of, small, workspace
 from connectors.linear.sim_world import LinearWorld, succeeded
 
-# The GraphQL operations a first sync of the workspace sends (the simulator names each by the operation the connector
-# sends). Every one has a transient and a lasting fault case in linear_sim_failure_test.py.
+# The GraphQL operations a first sync of the workspace and the indexing of its records send (the simulator names each by the
+# operation the connector sends). Every one has a transient and a lasting fault case in linear_sim_failure_test.py.
 SYNC_OPERATIONS = {
     "organization", "viewer", "users", "teams", "issues", "issue", "document", "Attachments", "Documents", "Projects",
     "Project", "TrashedIssues", "projectIds", "issueIds", "attachmentIds", "documentIds", "teamCycles",
@@ -135,6 +135,7 @@ class TestLinearSimSync:
     async def test_tc_lnsim_sync_008_the_operations_a_sync_sends(self, linear_world: LinearWorld) -> None:
         w = linear_world
         assert succeeded(await w.start(workspace()))
+        await w.wait_indexed()  # indexing alone reads a document's text (``document``)
         sent = set(w.sim.operations())
         assert sent == SYNC_OPERATIONS, f"unlisted: {sorted(sent - SYNC_OPERATIONS)}, never sent: {sorted(SYNC_OPERATIONS - sent)}"
 
