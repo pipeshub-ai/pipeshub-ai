@@ -8206,6 +8206,16 @@
    "unmatchedSourceGlobs": [],
    "testFiles": [
     {
+     "path": "backend/nodejs/apps/tests/modules/agent-harness/chat-records.boundary.test.ts",
+     "level": "unit",
+     "markers": []
+    },
+    {
+     "path": "backend/nodejs/apps/tests/modules/agent-harness/chat-records.test.ts",
+     "level": "unit",
+     "markers": []
+    },
+    {
      "path": "backend/nodejs/apps/tests/modules/agent-harness/mem04-forget-route-limits.test.ts",
      "level": "unit",
      "markers": []
