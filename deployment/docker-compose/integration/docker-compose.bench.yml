@@ -53,6 +53,7 @@ services:
 
   redis:
     ports: !reset []
+    deploy: !reset null
     cpus: ${BENCH_REDIS_CPUS:?set BENCH_REDIS_CPUS}
     cpuset: ${BENCH_REDIS_CPUSET:?set BENCH_REDIS_CPUSET}
     mem_limit: 1g
@@ -61,6 +62,7 @@ services:
 
   mongodb:
     ports: !reset []
+    deploy: !reset null
     cpus: ${BENCH_MONGO_CPUS:?set BENCH_MONGO_CPUS}
     cpuset: ${BENCH_MONGO_CPUSET:?set BENCH_MONGO_CPUSET}
     mem_limit: 2g
