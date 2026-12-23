@@ -445,7 +445,10 @@ describe('copySessionUpToMessage', () => {
         String(orgId),
         { sessionType: 'chat' },
       )
-      return store.messagesOf(result.conversation._id)[0] as any
+      const copies = store.messagesOf(result.conversation._id) as any[]
+      // Who said the turn goes with it, for the memory parts registry, whoever copies it.
+      expect(copies.map((m) => m.metadata?.partAuthorId)).to.deep.equal([String(owner), String(owner)])
+      return copies[0]
     }
 
     it('the asker forks and keeps their people and place chips', async () => {
@@ -457,6 +460,7 @@ describe('copySessionUpToMessage', () => {
     it('someone who did not ask forks and gets no people, but keeps the place chips', async () => {
       const copy = await forkOf('other')
       expect(copy.appliedFilters).to.not.have.property('people')
+      expect(copy.authorUserId, 'names nobody as its author to a reader').to.equal(undefined)
       expect(JSON.stringify(copy)).to.not.contain('Priya Shah')
       expect(copy.appliedFilters.apps).to.deep.equal(applied().apps)
     })

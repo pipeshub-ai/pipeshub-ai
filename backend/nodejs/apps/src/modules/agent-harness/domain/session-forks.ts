@@ -109,9 +109,8 @@ function withPeopleOfSenderOnly(
 }
 
 /**
- * Another member's turn copied because it passed for the forker keeps who said it for the parts registry only
- * (`metadata.partAuthorId`): the copy is the same part as the original, the fork owner's memory never takes it as
- * theirs, and erasing that member reaches it. The fields a reader is judged by (`senderId`, `authorUserId`,
+ * A copied turn keeps who said it for the parts registry only (`metadata.partAuthorId`): the copy is the same part as
+ * the original, the fork owner's memory never takes another member's as theirs, and erasing that member reaches it. The fields a reader is judged by (`senderId`, `authorUserId`,
  * `requestedBy`) stay unset, so the forker still reads the copy as a turn of their own conversation.
  */
 const recordedAuthor = (fields: ForkedMessageFields): string | undefined => {
@@ -157,12 +156,10 @@ export function forkTranscript(
       messageType: message.messageType as ForkMessageType,
       content: message.content,
       citations: message.citations,
-      fields: own(message)
-        ? withPeopleOfSenderOnly(message, forkerId, ownerId)
-        : withPartAuthor(
-            withPeopleOfSenderOnly(message, forkerId, ownerId),
-            message.senderId ?? ownerId,
-          ),
+      fields: withPartAuthor(
+        withPeopleOfSenderOnly(message, forkerId, ownerId),
+        message.senderId ?? ownerId,
+      ),
       foreignTurn: false,
       ...(own(message) ? {} : { passed: true }),
     }),

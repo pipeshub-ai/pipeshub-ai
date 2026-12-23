@@ -940,6 +940,7 @@ export interface PartVersionDto {
   authorUserId?: string;
   requestedBy?: string;
   foreignTurn?: boolean;
+  copied?: boolean;
   metadata?: Record<string, unknown>;
   /** Retired: the row stays only as an emptied marker. */
   removed: boolean;

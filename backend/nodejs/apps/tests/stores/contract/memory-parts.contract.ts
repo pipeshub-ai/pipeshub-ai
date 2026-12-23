@@ -172,6 +172,76 @@ export function describeMemoryPartsContract(fx: MemoryPartsFixture): void {
       });
     });
 
+    describe('the author of a copied turn', () => {
+      /** A fork of `session` by `user`, through the route's own copy. */
+      const forkOf = async (w: World, session: string, user: string): Promise<string> => {
+        const source = (await repo.findHarnessSession(session, w.org))!.session;
+        const last = (await messagesOf(w, session)).at(-1)!;
+        setConversationRepository(repo);
+        const priorStore = process.env.DOC_STORE;
+        process.env.DOC_STORE = fx.docStore;
+        try {
+          return String((await copySessionUpToMessage(source as never, last._id, user, w.org, { sessionType: 'chat' })).conversation._id);
+        } finally {
+          setConversationRepository();
+          if (priorStore === undefined) delete process.env.DOC_STORE;
+          else process.env.DOC_STORE = priorStore;
+        }
+      };
+      const authorsOf = async (w: World, session: string) =>
+        (await registry.holdersOfSession(w.org, session)).map((h) => h.authorId);
+
+      it("a fork of a chat taken over keeps its former owner's words theirs, also in a fork of the fork", async () => {
+        const w = world();
+        const next = fx.newId();
+        await w.as(async () => {
+          const s = await open(w);
+          await sync(w, s);
+          const keys = await keysOf(w, s);
+          await repo.transferOwners(w.org, [s], w.user, next);
+          const fork = await forkOf(w, s, next);
+          const again = await forkOf(w, fork, next);
+          for (const copy of [fork, again]) {
+            await sync(w, copy);
+            expect(await authorsOf(w, copy)).to.deep.equal([w.user, w.user]);
+            expect(await keysOf(w, copy)).to.deep.equal(keys);
+          }
+        });
+      });
+
+      it('a copy made before copies said whose they are is not registered, and an entry it had goes', async () => {
+        const w = world();
+        await w.as(async () => {
+          const s = await open(w);
+          await sync(w, s);
+          const [question, answer] = await messagesOf(w, s);
+          const old = await repo.createSession({
+            orgId: w.org, userId: w.user, initiator: w.user, title: 'old fork', lastActivityAt: 1, status: 'Complete',
+            sessionType: 'chat', harnessVersion: 'durable-v1',
+          });
+          await repo.appendMessages(old._id, w.org, [
+            { ...q('where do I live?'), createdAt: question!.createdAt, copied: true } as NewMessage,
+            { ...a('In Pune.'), createdAt: answer!.createdAt, copied: true } as NewMessage,
+            { ...q('my own words'), authorUserId: w.user, copied: true } as NewMessage,
+          ]);
+          const [first] = await messagesOf(w, old._id);
+          // As the version before registered it: under the owner of the copy.
+          const held = (await registry.holdersOfSession(w.org, s)).find((h) => h.messageId === question!._id)!;
+          const { contentKey, registeredAt: _at, ...holder } = held as typeof held & { registeredAt?: unknown };
+          await registry.putHolders(w.org, [
+            {
+              part: { contentKey, authorId: w.user, partitionKey: `person:${w.user}`, speaker: 'user', saidAt: new Date(question!.createdAt!).getTime(), zone: null, origins: [] },
+              holder: { ...holder, sessionId: old._id, messageId: first!._id },
+            },
+          ] as never);
+          expect(await authorsOf(w, old._id)).to.have.length(1);
+          await sync(w, old._id);
+          const rows = await messagesOf(w, old._id);
+          expect((await registry.holdersOfSession(w.org, old._id)).map((h) => h.messageId)).to.deep.equal([rows[2]!._id]);
+        });
+      });
+    });
+
     describe('T-3: versions follow the store', () => {
       it('a regenerate retires the old answer version and registers the new one; a removed question leaves', async () => {
         const w = world();

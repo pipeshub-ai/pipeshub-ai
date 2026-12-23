@@ -38,6 +38,10 @@ import { detachCopiedRuns } from './copied-runs';
 import { messageActor, withoutOthersSteps } from './viewer-redaction';
 import { appliedFiltersFor } from '../../../libs/utils/applied-filters';
 import {
+  PART_AUTHOR_FIELD,
+  PART_MESSAGE_TYPES,
+} from '../../agent-harness/domain/memory-parts';
+import {
   harnessVersionOf,
   pinForkExecutor,
 } from '../../../libs/repositories/agent-harness/session-fields';
@@ -260,9 +264,32 @@ function withOwnAuthor(
             message.sourcesRead,
           ) as IMessage['sourcesRead'],
         };
-  return WRITTEN_ROWS.has(message.messageType)
+  // A former owner's question reads as the owner's without an author too, and naming one would claim its words.
+  const formerOwner = message.metadata?.partAuthorId;
+  return WRITTEN_ROWS.has(message.messageType) &&
+    (formerOwner == null || formerOwner === authorId || answersACard(message))
     ? { ...message, authorUserId: authorId }
     : message;
+}
+
+/**
+ * The copy of a turn keeps who said it, for the memory parts registry only (`metadata.partAuthorId`): the fields a
+ * reader is judged by name the copier or nobody. An author already recorded (a hand-over, a copy of a copy) stays.
+ */
+function withPartAuthor(
+  message: IMessage,
+  saidBy: string | undefined,
+): IMessage {
+  if (
+    saidBy === undefined ||
+    message.metadata?.partAuthorId != null ||
+    !PART_MESSAGE_TYPES.includes(message.messageType)
+  )
+    return message;
+  return {
+    ...message,
+    metadata: { ...message.metadata, [PART_AUTHOR_FIELD]: saidBy },
+  };
 }
 
 /** The forker's own row: theirs by its author or asker, and, for a turn named only by `senderId`, by its sender. */
@@ -671,15 +698,18 @@ export async function copySessionUpToMessage(
         withExpiredApprovals(
           withPeopleOfSenderOnly(
             stubCollaboratorTurn(
-              withOwnAuthor(
-                detachCopiedRuns(
-                  stripMessageForCopy(
-                    row as unknown as Record<string, unknown>,
+              withPartAuthor(
+                withOwnAuthor(
+                  detachCopiedRuns(
+                    stripMessageForCopy(
+                      row as unknown as Record<string, unknown>,
+                    ),
                   ),
+                  isForkersOwn(row as ReaderRow, ownerId, userId)
+                    ? userId
+                    : undefined,
                 ),
-                isForkersOwn(row as ReaderRow, ownerId, userId)
-                  ? userId
-                  : undefined,
+                rowAuthorOf(row as ReaderRow, ownerId || undefined),
               ),
               userId,
             ),
@@ -983,13 +1013,20 @@ class QuestionsWithAnswers {
 const opensTurn = (row: ReaderRow): boolean =>
   row.messageType === 'user_query' && !answersACard(row);
 
-/** `authorId`: the person the row is the own of, who stays its author in the copy (`withOwnAuthor`). */
-const copyOf = (row: MessageRow, authorId?: string): NewMessage =>
-  withOwnAuthor(
-    withExpiredApprovals(
-      stripMessageForCopy(row.dto as unknown as Record<string, unknown>),
+/** `authorId`: the person the row is the own of, who stays its author in the copy (`withOwnAuthor`); `saidBy`: whose it is. */
+const copyOf = (
+  row: MessageRow,
+  authorId: string | undefined,
+  saidBy: string | undefined,
+): NewMessage =>
+  withPartAuthor(
+    withOwnAuthor(
+      withExpiredApprovals(
+        stripMessageForCopy(row.dto as unknown as Record<string, unknown>),
+      ),
+      authorId,
     ),
-    authorId,
+    saidBy,
   ) as unknown as NewMessage;
 
 /**
@@ -1028,6 +1065,7 @@ const compareCopyOf =
         ) as unknown as typeof shown.dto,
       },
       theirs ? undefined : userId,
+      asker,
     );
   };
 
@@ -1295,6 +1333,7 @@ export async function replaceTurnWithBranch(
               copyOf(
                 r,
                 isOwnersRow(r.dto, branch.userId) ? branch.userId : undefined,
+                rowAuthorOf(r.dto as unknown as ReaderRow, branch.userId),
               ) as unknown as IMessage,
               copies,
             ) as unknown as NewMessage,

@@ -3277,6 +3277,7 @@ export class MongoConversationRepository implements ConversationRepository {
         authorUserId: 1,
         requestedBy: 1,
         foreignTurn: 1,
+        copied: 1,
         metadata: 1,
       },
     )
@@ -3295,6 +3296,7 @@ export class MongoConversationRepository implements ConversationRepository {
           authorUserId?: mongoose.Types.ObjectId | string | null;
           requestedBy?: mongoose.Types.ObjectId | string | null;
           foreignTurn?: boolean;
+          copied?: boolean;
           metadata?: Record<string, unknown> | null;
         }>
       >();
@@ -3365,6 +3367,7 @@ export class MongoConversationRepository implements ConversationRepository {
             ? { requestedBy: String(row.requestedBy) }
             : {}),
           ...(row.foreignTurn === true ? { foreignTurn: true } : {}),
+          ...(row.copied === true ? { copied: true } : {}),
           ...(row.metadata != null ? { metadata: row.metadata } : {}),
           ...(row.parts !== undefined && row.parts !== null
             ? { parts: row.parts }

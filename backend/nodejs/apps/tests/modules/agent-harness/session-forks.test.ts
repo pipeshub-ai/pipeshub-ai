@@ -71,7 +71,7 @@ describe('SS3 fork transcript (FK-1) and artifact markers (FK-2)', () => {
       ['user_query', FOREIGN_TURN_STUB, true],
       ['bot_response', FOREIGN_TURN_STUB, true],
     ]);
-    expect(projected[3]!.fields).to.deep.equal({ confidence: 'High' });
+    expect(projected[3]!.fields).to.deep.equal({ confidence: 'High', metadata: { [PART_AUTHOR_FIELD]: BOB } });
     expect(projected[0]!.fields).to.deep.equal({});
   });
 
@@ -106,9 +106,9 @@ describe('SS3 fork transcript (FK-1) and artifact markers (FK-2)', () => {
     ];
     for (const m of forkTranscript(handedOver, BOB, OWNER, new Set(['1'])))
       expect(m.fields.metadata?.[PART_AUTHOR_FIELD]).to.equal(CAROL);
-    // The forker's own turn needs no author: the fork's owner is its author.
+    // The forker's own turn says so too: a copy that names nobody is one made before copies kept who said them.
     const own = forkTranscript([message('user_query', BOB, 'mine'), message('bot_response', BOB, 'ok')], BOB, OWNER);
-    for (const m of own) expect(m.fields).to.deep.equal({ confidence: 'High' });
+    for (const m of own) expect(m.fields).to.deep.equal({ confidence: 'High', metadata: { [PART_AUTHOR_FIELD]: BOB } });
   });
 
   describe('the people a turn was filtered to', () => {
