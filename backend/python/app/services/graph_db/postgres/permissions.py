@@ -41,6 +41,7 @@ from app.services.graph_db.postgres.kh_listing import (
     KhGrants,
     class_sets,
 )
+from app.services.graph_db.postgres.permission_stamps import PostgresStampGraph
 from app.services.graph_db.taxonomy import own_record_labels
 from app.utils import error_class
 from app.utils.time_conversion import get_epoch_timestamp_in_ms
@@ -232,6 +233,9 @@ def _best_role(rows: Any, coll: str, node_id: str, ranks: dict[str, int]) -> tup
 
 
 class PermissionsMixin(PgBase):
+    def permission_stamp_graph(self) -> PostgresStampGraph:
+        return PostgresStampGraph(lambda fn: self._q(fn, None))
+
     async def get_user_kb_permission(self, kb_id: str, user_id: str, transaction: str | None = None, *, org_id: str | None = None) -> str | None:
         """The user's effective role on a collection: the highest of the direct grant and what each team the collection is shared with gives its members.
         A team's grant gives the role on its own edge, else the member's role in the team, and never more than ``TEAM_GRANT_ROLE_CAP``: a team owner
