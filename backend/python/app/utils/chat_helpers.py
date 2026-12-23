@@ -5284,6 +5284,17 @@ def _fk_lines_text(record: dict[str, Any]) -> str:
     return "\n".join(fk_lines) + "\n"
 
 
+def _slide_line(slide: object, last: object) -> str:
+    """The line that says where a deck's next slide starts: its blocks carry the slide as metadata only, so without
+    it the model cannot tell one slide's text, table or notes from the next one's."""
+    return f"Slide {slide}:\n" if slide and slide != last else ""
+
+
+def _slide_of(block: dict[str, Any]) -> int | None:
+    meta = block.get("citation_metadata")
+    return meta.get("slide_number") if isinstance(meta, dict) else None
+
+
 def record_to_message_content(
     record: dict[str, Any],
     ref_mapper: CitationRefMapper | None = None,
@@ -5422,22 +5433,26 @@ def record_to_message_content(
         # Index order, not list order: the walk compares `block.index` against
         # the window, and nothing guarantees the stored list is sorted.
         # `blocks` itself stays untouched — group expansion indexes into it.
-        pending_gap: tuple[int, int] | None = None
+        # What introduces a block (the gap before it, the slide it starts):
+        # its place, its size, whether it is a gap, and the slide it names.
+        pending_marker: tuple[int, int, bool, int | None] | None = None
+        shown_slide: int | None = None
 
-        def _settle_gap() -> None:
-            nonlocal pending_gap, gaps_emitted
-            if pending_gap is None:
+        def _settle_marker() -> None:
+            nonlocal pending_marker, gaps_emitted, shown_slide
+            if pending_marker is None:
                 return
-            position, chars = pending_gap
+            position, chars, is_gap, slide = pending_marker
             if len(content) - 1 == position:
                 content.pop()
                 render_budget.refund_framing_chars(chars)
             else:
-                gaps_emitted = True
-            pending_gap = None
+                gaps_emitted = gaps_emitted or is_gap
+                shown_slide = slide or shown_slide
+            pending_marker = None
 
         for block in sorted(blocks, key=lambda b: b.get("index", 0)):
-            _settle_gap()
+            _settle_marker()
             block_index = block.get("index", 0)
             block_type = block.get("type")
 
@@ -5476,17 +5491,31 @@ def record_to_message_content(
                 )
                 break
 
-            if block_index in gap_markers:
-                # Printed tentatively: taken back below if the block it
-                # introduces prints nothing, so no gap ever dangles.
-                if not render_budget.can_afford(gap_markers[block_index]):
-                    if _truncated_at is None:
-                        _truncated_at = block_index
-                    render_budget.stop_at(block_index)
-                    break
-                render_budget.charge_framing(gap_markers[block_index])
-                content.append({"type": "text", "text": gap_markers[block_index]})
-                pending_gap = (len(content) - 1, len(gap_markers[block_index]))
+            # Printed tentatively: taken back below if the block it
+            # introduces prints nothing, so no gap ever dangles.
+            if block_index in gap_markers and not render_budget.can_afford(gap_markers[block_index]):
+                if _truncated_at is None:
+                    _truncated_at = block_index
+                render_budget.stop_at(block_index)
+                break
+            marker = gap_markers.get(block_index, "")
+            slide = _slide_of(block)
+            slide_line = _slide_line(slide, shown_slide)
+            if slide_line and render_budget.can_afford_chars(len(marker) + len(slide_line) + _MIN_PROGRESS_CHARS):
+                marker += slide_line
+            elif slide_line and _renderable_rendered:
+                # Without its line the block would read as part of the slide
+                # before it; the next read starts here and names it.
+                if _truncated_at is None:
+                    _truncated_at = block_index
+                render_budget.stop_at(block_index)
+                break
+            else:
+                slide = None
+            if marker:
+                render_budget.charge_framing(marker)
+                content.append({"type": "text", "text": marker})
+                pending_marker = (len(content) - 1, len(marker), block_index in gap_markers, slide)
 
             block_web_url = build_block_web_url(rec_frontend_url, rec_record_id, block_index)
             # Minted only once the block is printed: a ref for a block that is
@@ -5901,7 +5930,7 @@ def record_to_message_content(
             else:
                 continue
 
-        _settle_gap()
+        _settle_marker()
         if pending_images:
             content = _resolve_pending_images(
                 content, pending_images, admission, collected_images, record_vrid,
@@ -5995,8 +6024,15 @@ def record_to_text(record: dict[str, Any]) -> str:
         fragment_map = _build_fragment_map(blocks)
 
         seen_block_groups = set()
+        shown_slide = slide = None
+
+        def show(text: str) -> None:
+            nonlocal shown_slide
+            content.append(f"{_slide_line(slide, shown_slide)}{text}")
+            shown_slide = slide
 
         for block in blocks:
+            slide = _slide_of(block)
             block_type = block.get("type")
 
             # Skip fragment blocks — they are rendered via their container's group expansion.
@@ -6008,13 +6044,13 @@ def record_to_text(record: dict[str, Any]) -> str:
             if block_type == BlockType.IMAGE.value:
                 continue
             elif block_type == BlockType.TEXT.value and block.get("parent_index") is None:
-                content.append(f"* Block Type: {block_type}\n* Block Content: {data}\n\n")
+                show(f"* Block Type: {block_type}\n* Block Content: {data}\n\n")
             elif block_type == BlockType.CODE.value and block.get("parent_index") is None:
                 locator = format_code_locator(
                     record.get("file_path", "") or "", block_qualified_name(block)
                 )
                 header = f"* Symbol: {locator}\n" if locator else ""
-                content.append(
+                show(
                     f"* Block Type: {block_type}\n{header}"
                     f"* Block Content: {_safe_stringify_content(data)}\n\n"
                 )
@@ -6073,7 +6109,7 @@ def record_to_text(record: dict[str, Any]) -> str:
                                 label=GroupType.TABLE.value,
                                 blocks=child_results,
                             )
-                            content.append(f"{rendered_form}\n\n")
+                            show(f"{rendered_form}\n\n")
             elif(block.get("parent_index") is not None):
                 parent_index = block.get("parent_index")
                 block_group_id = f"{record.get('virtual_record_id', '')}-{parent_index}"
@@ -6100,7 +6136,7 @@ def record_to_text(record: dict[str, Any]) -> str:
                     blocks=group_blocks,
                     file_path=record.get("file_path", "") or "",
                 )
-                content.append(f"{rendered_form}\n\n")
+                show(f"{rendered_form}\n\n")
             else:
                 continue
 
@@ -6245,6 +6281,8 @@ def build_message_content_array(
     # True so the first record's blocks get "Record blocks (sorted):"; later records reopen
     # pending when the previous record is closed, before the next record's metadata.
     pending_record_blocks_sorted_header = True
+    shown_slide = None
+    result_slide = None
     record_page_url_for_summary: str | None = None
     summary_citation_insert_index: int | None = None
     current_record_has_blocks = False
@@ -6274,7 +6312,9 @@ def build_message_content_array(
         current_record_has_blocks = False
 
     def prepend_record_blocks_sorted_header(text: str) -> str:
-        nonlocal pending_record_blocks_sorted_header
+        nonlocal pending_record_blocks_sorted_header, shown_slide
+        text = f"{_slide_line(result_slide, shown_slide)}{text}"
+        shown_slide = result_slide
         if pending_record_blocks_sorted_header:
             pending_record_blocks_sorted_header = False
             return f"Record blocks (sorted):\n{text}"
@@ -6302,6 +6342,7 @@ def build_message_content_array(
                 all_contents.append(content)
                 content = []
             seen_virtual_record_ids.add(virtual_record_id)
+            shown_slide = None
 
             current_frontend_url = record.get("frontend_url", "")
             current_record_id = record.get("id", "")
@@ -6338,6 +6379,7 @@ def build_message_content_array(
             seen_blocks.add(result_id)
             block_type = result.get("block_type")
             block_index = result.get("block_index")
+            result_slide = (result.get("metadata") or {}).get("slideNumber")
             block_web_url = build_block_web_url(current_frontend_url, current_record_id, block_index)
             result["block_web_url"] = block_web_url
             ref = ref_mapper.get_or_create_ref(block_web_url)

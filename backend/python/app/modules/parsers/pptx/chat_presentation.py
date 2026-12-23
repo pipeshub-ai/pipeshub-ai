@@ -5,9 +5,9 @@ the deck asks for, and the service's event loop must keep turning for everyone e
 lxml, Pillow) happen inside :func:`presentation_to_blocks`, so unpickling the function in a worker costs little.
 
 This is python-pptx, not Docling. Docling's PowerPoint backend is a python-pptx walk too, but importing it loads torch
-(10 to 20 s on a cold worker, about 1 GB resident), and on the same deck it drops chart data and SmartArt text that
-this reader keeps. The drift test (``test_chat_presentation_fidelity.py``) pins that this reader keeps every piece of
-text the indexing path keeps.
+(10 to 20 s on a cold worker, about 1 GB resident), and on the same deck it drops SmartArt text that this reader keeps.
+Indexing borrows this reader's rows for scatter and bubble charts (``pptx_parser.powerpoint_format``). The drift test
+(``test_chat_presentation_fidelity.py``) pins that this reader keeps every piece of text the indexing path keeps.
 
 Every refusal is a :class:`PresentationRefused` with a reason the route turns into a message. Nothing here names the
 file or logs its content.
@@ -37,6 +37,8 @@ _XML_CHUNK_BYTES = 64 * 1024
 # zipfile parses the whole central directory before anything can be counted (as in ``ooxml_repair``).
 _MAX_DIRECTORY_BYTES = 4 * 1024 * 1024
 _DIAGRAM_URI = "http://schemas.openxmlformats.org/drawingml/2006/diagram"
+# What tells a slide's notes from its own text; indexing writes the same words (``docling_doc_to_blocks``).
+SPEAKER_NOTES_PREFIX = "Speaker notes: "
 _DRAWING_NS = "http://schemas.openxmlformats.org/drawingml/2006/main"
 _REL_NS = "http://schemas.openxmlformats.org/officeDocument/2006/relationships"
 # What the read imports; ``_read`` loads them before it sets the memory limit.
@@ -477,7 +479,7 @@ def _chart(builder: _Builder, slide: int, chart: Any) -> None:  # noqa: ANN401
         builder.text(slide, f"[chart on slide {slide}]")
         return
     if any(isinstance(s, XySeries) for s in series):
-        _xy_chart(builder, slide, series)
+        builder.table(slide, xy_chart_rows(series))
         return
     names = [str(s.name or f"Series {i + 1}") for i, s in enumerate(series)]
     values = [_cached_points(s, "c:val") for s in series]
@@ -493,9 +495,9 @@ def _chart(builder: _Builder, slide: int, chart: Any) -> None:  # noqa: ANN401
     builder.table(slide, rows)
 
 
-def _xy_chart(builder: _Builder, slide: int, series: list[Any]) -> None:
-    """One row per point: its series, X and Y, and a bubble's size. X values are not categories, so python-pptx has
-    no reader for them: they come from the series' cached points."""
+def xy_chart_rows(series: list[Any]) -> list[list[str]]:
+    """A header, then one row per point: its series, X and Y, and a bubble's size. X values are not categories, so
+    python-pptx has no reader for them: they come from the series' cached points."""
     from pptx.chart.series import BubbleSeries
 
     sized = any(isinstance(s, BubbleSeries) for s in series)
@@ -508,7 +510,7 @@ def _xy_chart(builder: _Builder, slide: int, series: list[Any]) -> None:
             [name, xs.get(index, ""), ys.get(index, ""), *([sizes.get(index, "")] if sized else [])]
             for index in range(_point_count(each, "c:yVal", ys))
         )
-    builder.table(slide, rows)
+    return rows
 
 
 def _cached_points(series: Any, tag: str) -> dict[int, str]:  # noqa: ANN401 - a python-pptx series
@@ -603,7 +605,7 @@ def _slide(builder: _Builder, slide: Any, number: int) -> None:  # noqa: ANN401
         notes = slide.notes_slide.notes_text_frame
         text = notes.text.strip() if notes is not None else ""
         if text:
-            builder.text(number, f"Speaker notes: {text}")
+            builder.text(number, f"{SPEAKER_NOTES_PREFIX}{text}")
 
 
 def presentation_to_blocks(content: bytes, caps: PresentationCaps) -> BlocksContainer:

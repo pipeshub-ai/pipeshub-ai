@@ -63,7 +63,11 @@ def test_the_chat_blocks_hold_every_word_of_the_indexing_blocks() -> None:
         missing = _words(text) - chat_words
         assert not missing, f"indexing keeps {sorted(missing)} ({kind} on slide {page}); the chat reader does not"
 
-    for sentinel in (*decks.CHART_SENTINELS, *decks.SMARTART_SENTINELS):
+    indexing_words = set().union(*(_words(text) for _, _, text in _indexing_blocks(deck)))
+    for sentinel in decks.CHART_SENTINELS:
+        assert sentinel in chat_words
+        assert sentinel in indexing_words
+    for sentinel in decks.SMARTART_SENTINELS:
         assert sentinel in chat_words  # what the chat reader keeps and indexing drops
 
 
@@ -73,25 +77,27 @@ def test_the_chat_blocks_hold_as_many_pictures_as_the_indexing_blocks() -> None:
                    if b.type == BlockType.IMAGE]
     indexing_images = [page for kind, page, _ in _indexing_blocks(deck) if kind == "image"]
 
-    # Indexing also stores a chart as an empty image; the chat reader stores its data as a table instead.
+    # Both store a chart's data as a table, not as a picture.
     assert chat_images == [2]
-    assert indexing_images == [2, 3]
+    assert indexing_images == [2]
 
 
 def test_indexing_reads_the_deck_as_it_did_before_chat_could() -> None:
-    """A golden copy of indexing's blocks for the deck: chat's slide labels and notes prefix must stay out of them."""
+    """A golden copy of indexing's blocks for the deck: chat's slide labels must stay out of them (the slide is on each
+    block, and the text a model reads is given it there). Notes say what they are, as in chat."""
     assert _indexing_blocks(decks.fidelity_deck()) == [
         ("text", 1, "Quarterly review TITLE-ONE"),
         ("text", 1, "Revenue grew BULLET-A"),
         ("text", 1, "Costs fell BULLET-B"),
-        ("text", 1, f"Mention the {decks.NOTE_SENTINEL} to the board"),
+        ("text", 1, f"Speaker notes: Mention the {decks.NOTE_SENTINEL} to the board"),
         ("text", 2, "Numbers TITLE-TWO"),
         ("table_row", 2, "Column_1: CELL-R0C0, Column_2: CELL-R0C1"),
         ("table_row", 2, "Column_1: CELL-R1C0, Column_2: CELL-R1C1"),
         ("image", 2, ""),
         ("text", 3, "Chart TITLE-THREE"),
         ("text", 3, "CHART-TITLE-Sales"),
-        ("image", 3, ""),
+        ("table_row", 3, "Category: CAT-East, SERIES-Sales: 1.5, SERIES-Costs: 0.5"),
+        ("table_row", 3, "Category: CAT-West, SERIES-Sales: 2.5, SERIES-Costs: 0.7"),
         ("text", 4, "Group TITLE-FOUR"),
         ("text", 4, "GROUPED-TEXT-1"),
         ("text", 4, "NESTED-GROUP-TEXT"),
