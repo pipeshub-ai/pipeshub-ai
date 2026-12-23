@@ -131,6 +131,7 @@ from app.models.entities import (
     User,
 )
 from app.models.permission import EntityType, Permission, PermissionType
+from app.services.graph_db.common.record_visibility import in_connector_trash
 from app.sources.client.dropbox.dropbox_ import (
     DropboxClient,
     DropboxResponse,
@@ -585,7 +586,8 @@ class DropboxConnector(DropboxPermissionsMixin, BaseConnector):
 
             return RecordUpdate(
                 record=file_record,
-                is_new=existing_record is None,
+                # One restored in Dropbox is written as new: with no grants of its own while its members can't be read.
+                is_new=existing_record is None or in_connector_trash(existing_record),
                 is_updated=existing_record is not None,
                 is_deleted=False,
                 metadata_changed=metadata_changed,
