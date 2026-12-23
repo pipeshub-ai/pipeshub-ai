@@ -44,6 +44,8 @@ import {
   markGuard,
   resolveOption,
   RunLeaseOptions,
+  ShareAdmittedChat,
+  StoredChatRef,
 } from './conversation-guards';
 
 const OBJECT_ID_HEX = /^[0-9a-f]{24}$/i;
@@ -167,8 +169,16 @@ export class DefaultConversationGuards implements IConversationGuards {
         const base = this.identityOf(req);
         const includeOwned = resolveOption(options.includeOwned, req, false);
         const includeShared = resolveOption(options.includeShared, req, false);
+        // The sidebar's shared list (shared only, no search, no project asked for) leaves a project's chats to that
+        // project's own list: listed there too, a row would open the chat inside its project from outside it.
+        const query = req.query as
+          { search?: unknown; projectId?: unknown } | undefined;
+        const asked = Boolean(query?.search) || Boolean(query?.projectId);
+        const noProjectChats = includeShared && !includeOwned && !asked;
         const needsProjects =
-          includeShared && resolveOption(options.includeProjects, req, false);
+          !noProjectChats &&
+          includeShared &&
+          resolveOption(options.includeProjects, req, false);
         // A team member of a project reaches the chats shared to it, as a direct member does.
         const accessibleProjectIds = needsProjects
           ? await this.deps.projects.accessibleProjectIds({
@@ -181,11 +191,9 @@ export class DefaultConversationGuards implements IConversationGuards {
         const listAccess: ListAccess = {
           ...target,
           owned: includeOwned,
-          shareRows:
-            includeShared &&
-            options.shareRows !== 'never' &&
-            options.shareRows !== 'extendedOnly',
+          shareRows: includeShared && options.shareRows !== 'never',
           projectIds: includeShared ? accessibleProjectIds : [],
+          ...(noProjectChats && { noProjectChats: true }),
         };
         const sharedListAccess: ListAccess | undefined =
           options.sharedWithMeList
@@ -212,6 +220,22 @@ export class DefaultConversationGuards implements IConversationGuards {
       }),
       { caller: true },
     );
+  }
+
+  readersAmong(
+    chat: StoredChatRef,
+    userIds: readonly string[],
+  ): Promise<string[]> {
+    return readersByDefaultRule(chat, userIds, (session) =>
+      this.projectOf(session),
+    );
+  }
+
+  admittedByShare(
+    chat: ShareAdmittedChat,
+    userIds: readonly string[],
+  ): readonly string[] {
+    return admittedByDefaultShare(chat, userIds);
   }
 
   private guard(
@@ -326,6 +350,53 @@ export class DefaultConversationGuards implements IConversationGuards {
     }
     return { userId, orgId };
   }
+}
+
+/** Under the default rule a share row admits, except on an agent chat its owner archived. */
+export function admittedByDefaultShare(
+  chat: ShareAdmittedChat,
+  userIds: readonly string[],
+): readonly string[] {
+  const agentChat = chat.agentKey !== undefined && chat.agentKey !== null;
+  return agentChat && chat.isArchived === true ? [] : userIds;
+}
+
+/**
+ * Of `userIds`, those the read routes of this policy let read the stored chat now: one read of the chat and at most
+ * one of its project for all of them, through `projectOf` (none given, the project is not read). Teams are not
+ * resolved here, so someone who reaches a project-readable chat only through a team or its project is left out: they
+ * hear of it on their next list read, which is the safe side.
+ */
+export async function readersByDefaultRule(
+  chat: StoredChatRef,
+  userIds: readonly string[],
+  projectOf?: (session: ScopedSession) => Promise<ProjectFacts | null>,
+): Promise<string[]> {
+  const wanted = [...new Set(userIds)].filter((id) => OBJECT_ID_HEX.test(id));
+  const agentKey = chat.agentKey ?? '';
+  if (wanted.length === 0 || !OBJECT_ID_HEX.test(chat.conversationId)) {
+    return [];
+  }
+  const kind: GuardKind = agentKey === '' ? 'chat' : 'agent';
+  const row = await getConversationRepository().findLive(
+    kind === 'chat' ? { kind: 'chat' } : { kind: 'agent', agentKey },
+    chat.conversationId,
+    chat.orgId,
+  );
+  if (!row) return [];
+  const session = scopedSessionOf(row);
+  // Only a project-readable chat is read through its project.
+  const project =
+    session.projectVisibility === 'project' && projectOf
+      ? await projectOf(session)
+      : null;
+  return wanted.filter((userId) =>
+    legacyAllows(
+      kind,
+      'read',
+      accessPaths(session, project, { userId, orgId: chat.orgId, teamIds: [] }),
+    ),
+  );
 }
 
 const grantedRole = (role: CanonicalRole): GrantedRole =>

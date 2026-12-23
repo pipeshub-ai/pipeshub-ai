@@ -77,6 +77,8 @@ interface TimeGroupProps {
   pendingConversations?: PendingConversation[];
   /** Agent sidebar: use agent delete API and hide rename/archive on rows */
   agentId?: string;
+  /** A project's chats: each row goes with its own agent or project (`ChatListRow`'s `scoped`). */
+  scopedRows?: boolean;
 }
 
 /**
@@ -91,6 +93,7 @@ export function TimeGroup({
   onSelectConversation,
   pendingConversations = [],
   agentId,
+  scopedRows = false,
 }: TimeGroupProps) {
   const { t } = useTranslation();
   const select = useRowSelect(onSelectConversation);
@@ -123,6 +126,7 @@ export function TimeGroup({
             conversation={conv}
             isActive={currentConversationId === conv.id}
             agentId={agentId}
+            scoped={scopedRows}
             select={select}
           />
         ))}

@@ -49,9 +49,14 @@ const renderActions = () =>
     </Theme>,
   );
 
-const hasFeedbackButtons = () =>
-  document.querySelector('[data-icon="thumb_up_off_alt"]') !== null &&
-  document.querySelector('[data-icon="thumb_down_off_alt"]') !== null;
+/** What ⋯ offers, by name: none when the row has no ⋯. */
+const moreItems = () => {
+  const more = screen.queryByTestId('answer-more');
+  if (!more) return [];
+  fireEvent.keyDown(more, { key: 'Enter' });
+  return screen.getAllByRole('menuitem').map((m) => m.textContent);
+};
+const offersRating = (items: Array<string | null>) => items.includes('chat.like') && items.includes('chat.dislike');
 
 afterEach(cleanup);
 
@@ -65,16 +70,18 @@ describe('message actions on a shared agent chat (read-only for recipients)', ()
   it('offers the owner rating and regenerate on their agent chat', () => {
     h.slot.threadAgentId = 'agent-7';
     renderActions();
-    expect(hasFeedbackButtons()).toBe(true);
-    expect(screen.getByLabelText('chat.regenerate')).toBeTruthy();
+    const items = moreItems();
+    expect(offersRating(items)).toBe(true);
+    expect(items).toContain('chat.regenerate');
   });
 
   it('offers neither rating nor regenerate to a recipient of an agent chat', () => {
     h.slot.threadAgentId = 'agent-7';
     h.slot.isOwner = false;
     renderActions();
-    expect(hasFeedbackButtons()).toBe(false);
-    expect(screen.queryByLabelText('chat.regenerate')).toBeNull();
+    const items = moreItems();
+    expect(offersRating(items)).toBe(false);
+    expect(items).not.toContain('chat.regenerate');
     expect(screen.queryByLabelText('chat.fork')).toBeNull();
   });
 
@@ -91,15 +98,17 @@ describe('message actions on a shared agent chat (read-only for recipients)', ()
     h.slot.threadAgentId = 'agent-7';
     h.slot.isOwner = null;
     renderActions();
-    expect(hasFeedbackButtons()).toBe(true);
-    expect(screen.getByLabelText('chat.regenerate')).toBeTruthy();
+    const items = moreItems();
+    expect(offersRating(items)).toBe(true);
+    expect(items).toContain('chat.regenerate');
   });
 
   it('keeps rating for a recipient of a plain chat, which the server allows, but hides regenerate, which it refuses', () => {
     h.slot.isOwner = false;
     renderActions();
-    expect(hasFeedbackButtons()).toBe(true);
-    expect(screen.queryByLabelText('chat.regenerate')).toBeNull();
+    const items = moreItems();
+    expect(offersRating(items)).toBe(true);
+    expect(items).not.toContain('chat.regenerate');
   });
 });
 
