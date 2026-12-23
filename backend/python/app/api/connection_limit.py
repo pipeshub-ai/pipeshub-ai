@@ -1,7 +1,7 @@
 """Keeps a connected app (an OAuth app or a personal access token) to what its
 user let it see, on the routes that reach a node by id or list nodes."""
 
-from collections.abc import Awaitable, Iterable, Sequence
+from collections.abc import Awaitable, Callable, Iterable, Sequence
 from typing import Any, TypeVar
 
 from fastapi import HTTPException, Request
@@ -22,6 +22,7 @@ from app.modules.retrieval.selection_scope import (
     outside_connection,
 )
 from app.services.graph_db.interface.graph_db_provider import IGraphDBProvider
+from app.utils.user_messages import not_found
 
 _T = TypeVar("_T")
 
@@ -142,6 +143,77 @@ async def refuse_any_connection_limit(request: Request) -> None:
     can bound: a connected app that is limited to some connections is refused."""
     if connection_limit(request.state.user) is not None:
         raise HTTPException(status_code=HttpStatusCode.FORBIDDEN.value, detail=CONNECTION_OUTSIDE_MESSAGE)
+
+
+def connector_outside_connection(request: Request, connector_id: str) -> bool:
+    """Whether the calling app's limit leaves out the connector or collection as
+    a whole. Its settings, counts and syncs cover everything in it, so a limit
+    that names only folders or files in it does not reach it. Whether the user
+    may open it is the route's own check, and nothing is asked of the graph."""
+    limit = connection_limit(request.state.user)
+    return limit is not None and connector_id not in (limit.get("apps") or ())
+
+
+async def keep_connector_inside_connection(connector_id: str, request: Request) -> None:
+    """Route dependency for every route that takes a ``connector_id``, in the
+    path or the query: a connector outside the calling app's limit answers as
+    one that does not exist. Declare it before any dependency that reads the
+    connector, whose answer would tell the two apart."""
+    if connector_outside_connection(request, connector_id):
+        raise HTTPException(status_code=HttpStatusCode.NOT_FOUND.value, detail=not_found("This connector"))
+
+
+def connectors_inside_connection(request: Request, connectors: Iterable[dict[str, Any]]) -> list[dict[str, Any]]:
+    """The connector instances of a listing that the calling app's limit names; all of them without a limit."""
+    return [c for c in connectors if not connector_outside_connection(request, str(c.get("_key") or c.get("id") or ""))]
+
+
+_LISTING_BATCH = 100
+
+
+async def page_inside_connection(
+    request: Request,
+    read: Callable[..., Awaitable[dict[str, Any]]],
+    keep: Callable[[list[dict[str, Any]]], Awaitable[list[dict[str, Any]]]],
+    *,
+    key: str,
+    page: int,
+    limit: int,
+) -> dict[str, Any]:
+    """One page of a listing whose rows are under ``key`` of what ``read(page=,
+    limit=)`` answers. For a calling app with a limit the page and the totals
+    cover only the rows ``keep`` returns, so the whole listing is read and paged
+    here; without a limit it is the read itself."""
+    if connection_limit(request.state.user) is None:
+        return await read(page=page, limit=limit)
+    kept: list[dict[str, Any]] = []
+    batch, more = 1, True
+    while more:
+        result = await read(page=batch, limit=_LISTING_BATCH)
+        if key not in result:
+            return result  # the read's own refusal
+        kept += await keep(result[key])
+        more = bool(result["pagination"].get("hasNext"))
+        batch += 1
+    end = page * limit
+    has_prev, has_next = page > 1, end < len(kept)
+    paging = {
+        **result["pagination"], "page": page, "limit": limit, "totalCount": len(kept),
+        "totalPages": (len(kept) + limit - 1) // limit, "hasPrev": has_prev, "hasNext": has_next,
+    }
+    if "nextPage" in paging:
+        paging |= {"prevPage": page - 1 if has_prev else None, "nextPage": page + 1 if has_next else None}
+    return {**result, key: kept[end - limit:end], "pagination": paging}
+
+
+async def connector_page_inside_connection(
+    request: Request, read: Callable[..., Awaitable[dict[str, Any]]], *, page: int, limit: int,
+) -> dict[str, Any]:
+    """``page_inside_connection`` for a listing of connector instances."""
+    async def keep(rows: list[dict[str, Any]]) -> list[dict[str, Any]]:
+        return connectors_inside_connection(request, rows)
+
+    return await page_inside_connection(request, read, keep, key="connectors", page=page, limit=limit)
 
 
 #: Path parameters that name a knowledge base, record group, folder or record.

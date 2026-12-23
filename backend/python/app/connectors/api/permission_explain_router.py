@@ -8,6 +8,7 @@ from __future__ import annotations
 
 from fastapi import APIRouter, Depends, HTTPException, Query, Request
 
+from app.api.connection_limit import keep_connector_inside_connection
 from app.api.middlewares.auth import is_request_admin, require_scopes
 from app.config.constants.http_status_code import HttpStatusCode
 from app.config.constants.service import OAuthScopes
@@ -38,7 +39,7 @@ def _service(request: Request, provider: IGraphDBProvider) -> ExplainService:
 
 @permission_explain_router.get(
     "/api/v1/connectors/{connector_id}/permissions/explain",
-    dependencies=[Depends(require_scopes(OAuthScopes.CONNECTOR_READ))],
+    dependencies=[Depends(require_scopes(OAuthScopes.CONNECTOR_READ)), Depends(keep_connector_inside_connection)],
 )
 async def explain_permission(
     connector_id: str,

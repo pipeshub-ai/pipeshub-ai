@@ -2,6 +2,7 @@
 import asyncio
 import logging
 from collections.abc import Awaitable, Callable
+from functools import partial
 from typing import Any, Dict, List, NoReturn, Optional, Union
 
 from dependency_injector.wiring import inject
@@ -17,6 +18,7 @@ from app.api.connection_limit import (
     ids_outside_connection,
     ids_outside_connection_on_restore,
     keep_path_inside_connection,
+    page_inside_connection,
     refuse_outside_connection,
 )
 from app.api.middlewares.auth import connection_limit, require_scopes
@@ -313,30 +315,23 @@ async def list_user_knowledge_bases(
         user_id = request.state.user.get("userId")
         org_id = request.state.user.get("orgId")
 
-        result = await kb_service.list_user_knowledge_bases(
+        async def inside_limit(kbs: list[dict[str, Any]]) -> list[dict[str, Any]]:
+            outside = await ids_outside_connection(
+                request, request.app.state.graph_provider, org_id, user_id, [kb["id"] for kb in kbs],
+            )
+            return [kb for kb in kbs if kb["id"] not in outside]
+
+        result = await page_inside_connection(request, partial(
+            kb_service.list_user_knowledge_bases,
             user_id=user_id,
             org_id=org_id,
-            page=page,
-            limit=limit,
             search=search,
             permissions=parsed_permissions,
             sort_by=sort_by,
-            sort_order=sort_order
-        )
+            sort_order=sort_order,
+        ), inside_limit, key="knowledgeBases", page=page, limit=limit)
         if isinstance(result, dict) and result.get("success") is False:
             _raise_refusal(result)
-
-        if isinstance(result, dict) and result.get("knowledgeBases"):
-            # shortcut: hiding after paging can leave a page short and the totals
-            # high; filter in the listing query if that matters to a client.
-            outside = await ids_outside_connection(
-                request, request.app.state.graph_provider, org_id, user_id,
-                [kb.get("id") for kb in result["knowledgeBases"] if isinstance(kb, dict)],
-            )
-            if outside:
-                result["knowledgeBases"] = [
-                    kb for kb in result["knowledgeBases"] if not (isinstance(kb, dict) and kb.get("id") in outside)
-                ]
 
         return result
 

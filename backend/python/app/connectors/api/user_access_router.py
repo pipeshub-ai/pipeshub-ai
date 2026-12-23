@@ -29,6 +29,10 @@ from urllib.parse import parse_qs, urlencode, urlparse, urlunparse
 from fastapi import APIRouter, Body, Depends, HTTPException, Query, Request
 
 from app import platform_events
+from app.api.connection_limit import (
+    connector_outside_connection,
+    keep_connector_inside_connection,
+)
 from app.api.middlewares.auth import is_request_admin, require_scopes
 from app.config.configuration_service import NO_CHANGE, delete_config_confirmed
 from app.config.constants.arangodb import CollectionNames
@@ -240,7 +244,7 @@ async def list_my_per_user_connectors(
         ))
         for app in documents:
             connector_id = str(app.get("_key") or app.get("id") or "")
-            if not connector_id or app.get("type") != connector_type:
+            if not connector_id or app.get("type") != connector_type or connector_outside_connection(request, connector_id):
                 continue
             config = await config_service.get_config(f"/services/connectors/{connector_id}/config", raise_on_error=True)
             if not is_per_user(config if isinstance(config, dict) else None):
@@ -257,7 +261,7 @@ async def list_my_per_user_connectors(
 
 @user_access_router.get(
     "/api/v1/connectors/{connector_id}/user-access",
-    dependencies=[Depends(require_scopes(OAuthScopes.CONNECTOR_READ))],
+    dependencies=[Depends(require_scopes(OAuthScopes.CONNECTOR_READ)), Depends(keep_connector_inside_connection)],
 )
 async def get_my_connection(
     connector_id: str, request: Request, graph_provider: IGraphDBProvider = Depends(get_graph_provider)
@@ -269,7 +273,7 @@ async def get_my_connection(
 
 @user_access_router.post(
     "/api/v1/connectors/{connector_id}/user-access",
-    dependencies=[Depends(require_scopes(OAuthScopes.CONNECTOR_WRITE))],
+    dependencies=[Depends(require_scopes(OAuthScopes.CONNECTOR_WRITE)), Depends(keep_connector_inside_connection)],
 )
 async def connect_my_account(
     connector_id: str,
@@ -381,7 +385,7 @@ async def _drop_links(config_service: Any, connector_id: str, user_id: str) -> N
 
 @user_access_router.get(
     "/api/v1/connectors/{connector_id}/user-access/oauth/authorize",
-    dependencies=[Depends(require_scopes(OAuthScopes.CONNECTOR_WRITE))],
+    dependencies=[Depends(require_scopes(OAuthScopes.CONNECTOR_WRITE)), Depends(keep_connector_inside_connection)],
 )
 async def start_my_sign_in(
     connector_id: str, request: Request, graph_provider: IGraphDBProvider = Depends(get_graph_provider)
@@ -536,7 +540,7 @@ async def _complete_user_sign_in(
 
 @user_access_router.delete(
     "/api/v1/connectors/{connector_id}/user-access",
-    dependencies=[Depends(require_scopes(OAuthScopes.CONNECTOR_WRITE))],
+    dependencies=[Depends(require_scopes(OAuthScopes.CONNECTOR_WRITE)), Depends(keep_connector_inside_connection)],
 )
 async def disconnect_my_account(
     connector_id: str, request: Request, graph_provider: IGraphDBProvider = Depends(get_graph_provider)
@@ -549,7 +553,7 @@ async def disconnect_my_account(
 
 @user_access_router.get(
     "/api/v1/connectors/{connector_id}/user-access/users",
-    dependencies=[Depends(require_scopes(OAuthScopes.CONNECTOR_READ))],
+    dependencies=[Depends(require_scopes(OAuthScopes.CONNECTOR_READ)), Depends(keep_connector_inside_connection)],
 )
 async def list_connected_users(
     connector_id: str, request: Request, graph_provider: IGraphDBProvider = Depends(get_graph_provider)
@@ -563,7 +567,7 @@ async def list_connected_users(
 
 @user_access_router.delete(
     "/api/v1/connectors/{connector_id}/user-access/users/{user_id}",
-    dependencies=[Depends(require_scopes(OAuthScopes.CONNECTOR_WRITE))],
+    dependencies=[Depends(require_scopes(OAuthScopes.CONNECTOR_WRITE)), Depends(keep_connector_inside_connection)],
 )
 async def remove_connected_user(
     connector_id: str, user_id: str, request: Request, graph_provider: IGraphDBProvider = Depends(get_graph_provider)
@@ -754,7 +758,7 @@ async def _roster(request: Request, graph_provider: IGraphDBProvider, connector_
 
 @user_access_router.get(
     "/api/v1/connectors/{connector_id}/user-access/roster",
-    dependencies=[Depends(require_scopes(OAuthScopes.CONNECTOR_READ))],
+    dependencies=[Depends(require_scopes(OAuthScopes.CONNECTOR_READ)), Depends(keep_connector_inside_connection)],
 )
 async def get_roster(
     connector_id: str,
@@ -780,7 +784,7 @@ async def get_roster(
 
 @user_access_router.post(
     "/api/v1/connectors/{connector_id}/user-access/invites",
-    dependencies=[Depends(require_scopes(OAuthScopes.CONNECTOR_WRITE))],
+    dependencies=[Depends(require_scopes(OAuthScopes.CONNECTOR_WRITE)), Depends(keep_connector_inside_connection)],
 )
 async def send_invites(
     connector_id: str,
@@ -902,7 +906,7 @@ def _notification_service(request: Request) -> Any:  # noqa: ANN401 - the contai
 
 @user_access_router.post(
     "/api/v1/connectors/{connector_id}/user-access/reminders",
-    dependencies=[Depends(require_scopes(OAuthScopes.CONNECTOR_WRITE))],
+    dependencies=[Depends(require_scopes(OAuthScopes.CONNECTOR_WRITE)), Depends(keep_connector_inside_connection)],
 )
 async def set_my_reminders(
     connector_id: str,

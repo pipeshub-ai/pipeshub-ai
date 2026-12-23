@@ -16,6 +16,7 @@ import {
   fetchConnectorInstanceSummary,
 } from '../../tokens_manager/utils/connector.utils';
 import { AppConfig } from '../../tokens_manager/config/config';
+import { connectionLimitOf } from '../../enterprise_search/utils/viewer-redaction';
 
 const validateConnectorAccess = async (
   req: AuthenticatedUserRequest,
@@ -155,7 +156,11 @@ export const getAllCrawlingJobStatus =
     const { orgId } = req.user as { orgId: string };
 
     try {
-      const jobStatuses = await crawlingService.getAllJobs(orgId);
+      const limit = connectionLimitOf(req.user);
+      const jobStatuses = (await crawlingService.getAllJobs(orgId)).filter(
+        // A token with a knowledge limit lists only the connectors it names.
+        (job) => !limit || limit.apps.includes(job.data.connectorId),
+      );
 
       res.status(HTTP_STATUS.OK).json({
         success: true,

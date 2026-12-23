@@ -70047,7 +70047,8 @@ paths:
         Returns instances created by users, filtered by scope and permissions.
         Team-scope connectors are visible to all org users. Personal connectors
         are only visible to their creators, not even to admins. Knowledge bases
-        (instances of type `KB`) are not listed here.
+        (instances of type `KB`) are not listed here. A connected app with a knowledge
+        limit gets only the instances its limit names, and the totals count only those.
 
         **Instance States:**
 
@@ -70366,7 +70367,8 @@ paths:
         Returns only instances where `isActive: true`: the team
         instances of the organization and the caller's own personal ones.
         Knowledge bases (instances of type `KB`), which are always
-        active, are included. The list is not paginated and takes no query
+        active, are included. A connected app with a knowledge limit gets only
+        the instances its limit names. The list is not paginated and takes no query
         parameters; any that are sent are ignored.
       operationId: listActiveConnectors
       security:
@@ -71059,7 +71061,8 @@ paths:
             No connector instance or knowledge base has this ID, or the caller
             cannot open it (not the creator, and not an admin of a team
             instance; another user's personal instance is not found for admins
-            either; a knowledge base the caller has no role on).
+            either; a knowledge base the caller has no role on), or the caller is a
+            connected app whose knowledge limit does not name it whole.
           content:
             application/json:
               schema:
@@ -73063,8 +73066,9 @@ paths:
         '404':
           description: |
             No connector instance with this ID is visible to the caller: it does
-            not exist, it is another user's team or personal connector, or it is
-            a knowledge base on which the caller holds no role.
+            not exist, it is another user's team or personal connector, it is
+            a knowledge base on which the caller holds no role, or the caller is a
+            connected app whose knowledge limit does not name it whole.
           content:
             application/json:
               schema:
@@ -93610,6 +93614,7 @@ paths:
         Retrieve the status of all scheduled crawling jobs across the organization,
         including org-wide connectors and other members' personal connectors.
         Only an organization admin may call this; a member is refused with 403.
+        A connected app with a knowledge limit gets only the jobs of the connectors its limit names.
         The listing takes no parameters: query parameters are ignored, and nothing filters or pages it.
       operationId: getAllCrawlingJobStatus
       security:
@@ -104925,7 +104930,8 @@ paths:
         '403':
           description: |
             The caller is not an organization admin, the OAuth token is missing
-            the `connector:sync` scope, or vector-store rebuild is unavailable
+            the `connector:sync` scope, the caller is a connected app with a
+            knowledge limit, or vector-store rebuild is unavailable
             or disabled on this deployment
           content:
             application/json:
@@ -105001,7 +105007,8 @@ paths:
         '403':
           description: |
             The caller is not an organization admin, the OAuth token is missing
-            the `connector:sync` scope, or vector-store rebuild is unavailable
+            the `connector:sync` scope, the caller is a connected app with a
+            knowledge limit, or vector-store rebuild is unavailable
             or disabled on this deployment
           content:
             application/json:
