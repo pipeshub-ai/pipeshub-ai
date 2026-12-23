@@ -108,7 +108,7 @@ const recordIdsOf = (attachments: unknown): string[] =>
     ? (attachments as Array<{ recordId: string }>).map((a) => a.recordId)
     : [];
 
-/** Who put each file on a question there: as noted when it was put, else the question's writer. */
+/** Who put each file on a question there: as noted when it was put, else the question's writer, marked `assumed`. */
 export function whoPutFiles(
   question: RowAuthorship & {
     seq: number;
@@ -118,13 +118,13 @@ export function whoPutFiles(
   chat: Pick<FileChat, 'ownerId' | 'handedOver'>,
 ): FilePutBy[] {
   const noted = new Map(
-    putByOf(question.filesPutBy).map((f) => [f.recordId, f.userId]),
+    putByOf(question.filesPutBy).map((f) => [f.recordId, f]),
   );
   const writer = writerOf(question) ?? ownerAt(chat, question.seq);
-  return [...new Set(recordIdsOf(question.attachments))].map((recordId) => ({
-    recordId,
-    userId: noted.get(recordId) ?? writer,
-  }));
+  return [...new Set(recordIdsOf(question.attachments))].map(
+    (recordId) =>
+      noted.get(recordId) ?? { recordId, userId: writer, assumed: true },
+  );
 }
 
 /**
@@ -137,12 +137,12 @@ export function filesPutByAfterEdit(
   editorId: string,
 ): FilePutBy[] {
   const had = new Set(recordIdsOf(before.attachments));
-  const noted = new Map(
-    putByOf(before.filesPutBy).map((f) => [f.recordId, f.userId]),
-  );
+  const noted = new Map(putByOf(before.filesPutBy).map((f) => [f.recordId, f]));
   return [...new Set(recordIdsOf(next))].flatMap((recordId) => {
-    const userId = had.has(recordId) ? noted.get(recordId) : editorId;
-    return userId === undefined ? [] : [{ recordId, userId }];
+    const entry = had.has(recordId)
+      ? noted.get(recordId)
+      : { recordId, userId: editorId };
+    return entry === undefined ? [] : [entry];
   });
 }
 
