@@ -360,6 +360,8 @@ def _nav_state(turn: dict | None = None) -> dict:
     gp.get_selection_nodes = AsyncMock(return_value={"groups": [], "records": []})
     gp.get_user_by_user_id = AsyncMock(return_value={"_key": "user-key-1"})
     gp.get_knowledge_hub_node_access = AsyncMock(return_value={"nodeType": "recordGroup", "name": "Space"})
+    # The nodes these listings open (the space, its apps) are org-1's record groups: the date gate keeps them.
+    gp.org_node_kinds = AsyncMock(side_effect=lambda org, ids: dict.fromkeys(ids, "recordGroups") if org == "org-1" else {})
     state = {"org_id": "org-1", "user_id": "user-1", "graph_provider": gp, "logger": MagicMock(),
              "agent_knowledge": [{"connectorId": "conn-jira", "type": "JIRA"}]}
     if turn is not None:

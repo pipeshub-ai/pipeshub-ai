@@ -2951,6 +2951,9 @@ class NextcloudConnector(BaseConnector):
                 )
 
                 if record_update and record_update.record:
+                    if record_update.record.indexing_status == ProgressStatus.AUTO_INDEX_OFF.value:
+                        # Manual indexing only stops the sync from indexing; this file was asked for.
+                        record_update.record.indexing_status = ProgressStatus.QUEUED.value
                     await self.data_entities_processor.on_record_content_update(
                         record_update.record
                     )

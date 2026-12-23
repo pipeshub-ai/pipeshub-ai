@@ -1,10 +1,10 @@
 import { Router, type Request, type RequestHandler } from 'express';
-import jwt from 'jsonwebtoken';
 import { withCause } from '../../../libs/errors/base.error';
 import {
   NotFoundError,
   ServiceUnavailableError,
 } from '../../../libs/errors/http.errors';
+import { unverifiedClaims } from '../../../libs/services/authtoken.service';
 import { stripTokenDisplayPrefix } from '../../oauth_provider/constants/constants';
 import {
   agentHarnessSwitchedOn,
@@ -46,9 +46,7 @@ export function claimedOrgId(req: Request): string | null {
   if (typeof header !== 'string') return null;
   const [scheme, token] = header.split(' ');
   if (scheme !== 'Bearer' || !token) return null;
-  const claims = jwt.decode(stripTokenDisplayPrefix(token));
-  if (claims === null || typeof claims !== 'object') return null;
-  const orgId = (claims as Record<string, unknown>)['orgId'];
+  const orgId = unverifiedClaims(stripTokenDisplayPrefix(token))?.['orgId'];
   return typeof orgId === 'string' && orgId !== '' ? orgId : null;
 }
 

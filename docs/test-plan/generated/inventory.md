@@ -1714,6 +1714,7 @@ Globs in the component map that match nothing. A test glob here names a planned 
 - `frontend/app/(main)/workspace/skills/personal/components/__tests__/skill-import-trust.test.tsx` unit
 - `frontend/app/(main)/workspace/skills/personal/components/__tests__/skill-page-layout.test.tsx` unit
 - `frontend/app/(main)/workspace/skills/personal/components/__tests__/skill-resources-tab.test.tsx` unit
+- `frontend/app/(main)/workspace/skills/personal/components/__tests__/version-when.test.ts` unit
 
 ### MEM Governed memory
 
@@ -3213,6 +3214,7 @@ Globs in the component map that match nothing. A test glob here names a planned 
 - `backend/python/tests/unit/agent_loop_lib/transport/test_ollama_done_reason.py` unit
 - `backend/python/tests/unit/agent_loop_lib/transport/test_openai_coverage.py` unit
 - `backend/python/tests/unit/agent_loop_lib/transport/test_openai_prompt_cache.py` unit
+- `backend/python/tests/unit/agent_loop_lib/transport/test_openai_raw_chat_stream.py` unit
 - `backend/python/tests/unit/agent_loop_lib/transport/test_openai_responses.py` unit
 - `backend/python/tests/unit/agent_loop_lib/transport/test_opik_error_text.py` unit
 - `backend/python/tests/unit/agent_loop_lib/transport/test_opik_tracing.py` unit
@@ -3342,6 +3344,7 @@ Globs in the component map that match nothing. A test glob here names a planned 
 - `backend/python/tests/unit/agents/actions/knowledge_graph/test_search_context.py` unit
 - `backend/python/tests/unit/agents/actions/knowledge_graph/test_search_entities_declared_kinds.py` unit
 - `backend/python/tests/unit/agents/actions/knowledge_graph/test_search_results.py` unit
+- `backend/python/tests/unit/agents/actions/knowledge_graph/test_search_schema_session_pin.py` unit
 - `backend/python/tests/unit/agents/actions/knowledge_graph/test_search_scope.py` unit
 - `backend/python/tests/unit/agents/actions/knowledge_graph/test_search_time_range.py` unit
 - `backend/python/tests/unit/agents/actions/knowledge_graph/test_search_title_hits.py` unit
@@ -3353,6 +3356,7 @@ Globs in the component map that match nothing. A test glob here names a planned 
 - `backend/python/tests/unit/agents/actions/knowledge_graph/test_timeline.py` unit
 - `backend/python/tests/unit/agents/actions/knowledge_graph/test_tool_people_param.py` unit
 - `backend/python/tests/unit/agents/actions/knowledge_graph/test_turn_filters_by_id.py` unit
+- `backend/python/tests/unit/agents/actions/knowledge_graph/test_turn_people_gate_probes.py` unit
 - `backend/python/tests/unit/agents/actions/knowledge_graph/test_turn_people_tools.py` unit
 - `backend/python/tests/unit/agents/actions/knowledge_graph/test_user_read_unavailable.py` unit
 - `backend/python/tests/unit/agents/actions/knowledge_graph/test_value_visibility.py` unit
@@ -3539,6 +3543,7 @@ Globs in the component map that match nothing. A test glob here names a planned 
 - `backend/python/tests/unit/agents/adapter/test_skills_sandbox_e2e.py` unit
 - `backend/python/tests/unit/agents/adapter/test_skills_wiring_gate.py` unit
 - `backend/python/tests/unit/agents/adapter/test_solo_parity_golden.py` unit
+- `backend/python/tests/unit/agents/adapter/test_spend_callbacks_transport.py` unit
 - `backend/python/tests/unit/agents/adapter/test_sse_bridge.py` unit
 - `backend/python/tests/unit/agents/adapter/test_stream_drop_retry.py` unit
 - `backend/python/tests/unit/agents/adapter/test_structured_tool_short_description.py` unit
@@ -3756,6 +3761,7 @@ Globs in the component map that match nothing. A test glob here names a planned 
 - `backend/python/tests/unit/api/middlewares/test_request_url_integrity.py` unit
 - `backend/python/tests/unit/api/middlewares/test_session_only.py` unit
 - `backend/python/tests/unit/api/middlewares/test_token_policy.py` unit
+- `backend/python/tests/unit/api/middlewares/test_turn_gate.py` unit
 - `backend/python/tests/unit/api/middlewares/test_websocket_auth.py` unit
 - `backend/python/tests/unit/api/routes/test_agent.py` unit
 - `backend/python/tests/unit/api/routes/test_agent_acts_as_caller.py` unit
@@ -4471,6 +4477,7 @@ Globs in the component map that match nothing. A test glob here names a planned 
 - `frontend/app/(main)/chat/components/message-area/__tests__/table-fullscreen-wrapper.test.tsx` unit
 - `frontend/app/(main)/chat/components/message-area/__tests__/tool-approval-card.test.tsx` unit
 - `frontend/app/(main)/chat/components/message-area/__tests__/use-frame-paced-text.test.tsx` unit
+- `frontend/app/(main)/chat/components/message-area/__tests__/use-stream-fade.test.ts` unit
 - `frontend/app/(main)/chat/components/message-area/__tests__/ux1-approval-card.test.tsx` unit
 - `frontend/app/(main)/chat/components/message-area/__tests__/ux2-engine-approval-card.test.tsx` unit
 - `frontend/app/(main)/chat/components/message-area/__tests__/ux3-unknown-effect-card.test.tsx` unit
@@ -4511,6 +4518,7 @@ Globs in the component map that match nothing. A test glob here names a planned 
 - `frontend/app/(main)/chat/components/message-area/response-tabs/citations/__tests__/citation-popover-header.test.tsx` unit
 - `frontend/app/(main)/chat/components/message-area/response-tabs/citations/__tests__/citation-popover-link-scheme.test.tsx` unit
 - `frontend/app/(main)/chat/components/message-area/response-tabs/citations/__tests__/citation-position.test.ts` unit
+- `frontend/app/(main)/chat/components/message-area/response-tabs/citations/__tests__/citation-source-icon.test.tsx` unit
 - `frontend/app/(main)/chat/components/message-area/response-tabs/citations/__tests__/citation-source-kind.test.tsx` unit
 - `frontend/app/(main)/chat/components/message-area/response-tabs/citations/__tests__/citation-source-label.test.ts` unit
 - `frontend/app/(main)/chat/components/message-area/response-tabs/citations/__tests__/citation-unavailable.test.tsx` unit
@@ -4698,6 +4706,7 @@ Globs in the component map that match nothing. A test glob here names a planned 
 - `frontend/lib/hooks/__tests__/use-lingering-value.test.ts` unit
 - `frontend/lib/hooks/__tests__/use-local-day.test.ts` unit
 - `frontend/lib/hooks/__tests__/use-newest-request.test.ts` unit
+- `frontend/lib/hooks/__tests__/use-poll-while.test.ts` unit
 - `frontend/lib/hooks/__tests__/use-reveal-scope.test.ts` unit
 - `frontend/lib/hooks/__tests__/use-scroll-edges.test.tsx` unit
 - `frontend/lib/hooks/__tests__/use-server-speech-refusal.test.ts` unit
@@ -4857,12 +4866,14 @@ Globs in the component map that match nothing. A test glob here names a planned 
 - `frontend/app/(main)/agents/agent-builder/__tests__/agent-builder.test.tsx` unit
 - `frontend/app/(main)/agents/agent-builder/__tests__/api-toolset-attachments.test.tsx` unit
 - `frontend/app/(main)/agents/agent-builder/__tests__/connection-rules.test.ts` unit
+- `frontend/app/(main)/agents/agent-builder/__tests__/drop-position.test.ts` unit
 - `frontend/app/(main)/agents/agent-builder/__tests__/flow-layout.test.ts` unit
 - `frontend/app/(main)/agents/agent-builder/__tests__/instance-toolsets.test.ts` unit
 - `frontend/app/(main)/agents/agent-builder/__tests__/ma1-role-models.test.tsx` unit
 - `frontend/app/(main)/agents/agent-builder/__tests__/mcp-live-servers.test.ts` unit
 - `frontend/app/(main)/agents/agent-builder/__tests__/mcp-tool-selection.test.tsx` unit
 - `frontend/app/(main)/agents/agent-builder/__tests__/model-display-name.test.ts` unit
+- `frontend/app/(main)/agents/agent-builder/__tests__/palette-resize.test.tsx` unit
 - `frontend/app/(main)/agents/agent-builder/__tests__/palette-search.test.tsx` unit
 - `frontend/app/(main)/agents/agent-builder/__tests__/personal-toolsets-palette.test.tsx` unit
 - `frontend/app/(main)/agents/agent-builder/__tests__/service-agent-identity.test.tsx` unit
@@ -5022,6 +5033,7 @@ Globs in the component map that match nothing. A test glob here names a planned 
 - `frontend/app/(main)/workspace/connectors/components/__tests__/instance-limited-badge.test.tsx` unit
 - `frontend/app/(main)/workspace/connectors/components/__tests__/schema-form-field.test.tsx` unit
 - `frontend/app/(main)/workspace/connectors/components/__tests__/settings-tab-creator.test.tsx` unit
+- `frontend/app/(main)/workspace/connectors/components/__tests__/setup-form-skeletons.test.tsx` unit
 - `frontend/app/(main)/workspace/connectors/components/__tests__/vector-store-actions.test.tsx` unit
 - `frontend/app/(main)/workspace/connectors/components/authenticate-tab/__tests__/authenticate-tab.test.tsx` unit
 - `frontend/app/(main)/workspace/connectors/components/authenticate-tab/__tests__/oauth-app-selector-pick.test.tsx` unit
@@ -5059,6 +5071,7 @@ Globs in the component map that match nothing. A test glob here names a planned 
 - `frontend/app/(main)/workspace/connectors/utils/__tests__/config-merge.test.ts` unit
 - `frontend/app/(main)/workspace/connectors/utils/__tests__/connector-presets.test.ts` unit
 - `frontend/app/(main)/workspace/connectors/utils/__tests__/connector-sync-actions.test.ts` unit
+- `frontend/app/(main)/workspace/connectors/utils/__tests__/fetch-all-active-connectors.test.ts` unit
 - `frontend/app/(main)/workspace/connectors/utils/__tests__/folder-path-rules.test.ts` unit
 - `frontend/app/(main)/workspace/connectors/utils/__tests__/key-pair-auth-type.test.ts` unit
 - `frontend/app/(main)/workspace/connectors/utils/__tests__/load-instance-configs.test.ts` unit
@@ -5068,6 +5081,7 @@ Globs in the component map that match nothing. A test glob here names a planned 
 - `frontend/app/(main)/workspace/connectors/utils/__tests__/resolve-connector-type-param.test.ts` unit
 - `frontend/app/(main)/workspace/connectors/utils/__tests__/sync-custom-fields-validation.test.ts` unit
 - `frontend/app/(main)/workspace/connectors/utils/__tests__/sync-toggle-feedback.test.ts` unit
+- `frontend/app/(main)/workspace/connectors/utils/__tests__/team-visibility-warning.test.ts` unit
 - `frontend/app/(main)/workspace/connectors/utils/__tests__/url-field.test.ts` unit
 - `frontend/app/(main)/workspace/connectors/utils/__tests__/use-ensure-local-watcher.test.ts` unit
 - `frontend/app/(main)/workspace/connectors/utils/__tests__/use-poll-instance-while-syncing.test.ts` unit
@@ -5156,6 +5170,7 @@ Globs in the component map that match nothing. A test glob here names a planned 
 - `frontend/app/(main)/workspace/mcp-servers/team/components/__tests__/mcp-tools-approvals-tab.test.tsx` unit
 - `frontend/app/(main)/workspace/memories/__tests__/memories.test.tsx` unit
 - `frontend/app/(main)/workspace/profile/__tests__/profile-api.test.ts` unit
+- `frontend/app/(main)/workspace/profile/components/__tests__/password-security-section.test.tsx` unit
 - `frontend/app/(main)/workspace/profile/components/__tests__/profile-extra-sections.test.tsx` unit
 - `frontend/app/(main)/workspace/profile/hooks/__tests__/use-change-credentials.test.ts` unit
 - `frontend/app/(main)/workspace/profile/hooks/__tests__/use-profile-page.test.ts` unit
@@ -5216,6 +5231,7 @@ Globs in the component map that match nothing. A test glob here names a planned 
 - `frontend/app/(main)/workspace/skills/personal/components/__tests__/skill-import-trust.test.tsx` unit
 - `frontend/app/(main)/workspace/skills/personal/components/__tests__/skill-page-layout.test.tsx` unit
 - `frontend/app/(main)/workspace/skills/personal/components/__tests__/skill-resources-tab.test.tsx` unit
+- `frontend/app/(main)/workspace/skills/personal/components/__tests__/version-when.test.ts` unit
 - `frontend/app/(main)/workspace/teams/__tests__/api.test.ts` unit
 - `frontend/app/(main)/workspace/teams/__tests__/page-delete-confirm.test.tsx` unit
 - `frontend/app/(main)/workspace/teams/__tests__/page-search-race.test.tsx` unit
@@ -5458,6 +5474,7 @@ Globs in the component map that match nothing. A test glob here names a planned 
 - `frontend/app/(main)/chat/components/message-area/response-tabs/citations/__tests__/citation-popover-header.test.tsx` unit
 - `frontend/app/(main)/chat/components/message-area/response-tabs/citations/__tests__/citation-popover-link-scheme.test.tsx` unit
 - `frontend/app/(main)/chat/components/message-area/response-tabs/citations/__tests__/citation-position.test.ts` unit
+- `frontend/app/(main)/chat/components/message-area/response-tabs/citations/__tests__/citation-source-icon.test.tsx` unit
 - `frontend/app/(main)/chat/components/message-area/response-tabs/citations/__tests__/citation-source-kind.test.tsx` unit
 - `frontend/app/(main)/chat/components/message-area/response-tabs/citations/__tests__/citation-source-label.test.ts` unit
 - `frontend/app/(main)/chat/components/message-area/response-tabs/citations/__tests__/citation-unavailable.test.tsx` unit
@@ -5500,6 +5517,7 @@ Globs in the component map that match nothing. A test glob here names a planned 
 - `backend/python/tests/unit/harness/test_r44mcp2_journeys.py` unit
 - `backend/python/tests/unit/harness/test_sbxleak_exit_paths.py` unit
 - `backend/python/tests/unit/harness/test_testinfra_hang_guards.py` unit
+- `backend/python/tests/unit/harness/test_testinfra_setup_timeout.py` unit
 - `backend/python/tests/unit/harness/test_testing_adapters.py` unit
 - `backend/python/tests/unit/harness/test_wp26_fake_github.py` unit
 - `backend/python/tests/unit/harness/testinfra/test_g49_seeded_tenant.py` unit
