@@ -58,6 +58,16 @@ describe('sourcesRead: what a durable run read', () => {
       expect(sourcesReadOfRun(events, 'r')).to.deep.equal({ recordIds: ['rec-a', 'rec-b'], complete: false });
     });
 
+    it('says the run read as the agent only when every record was: one read as the person counts for them', () => {
+      const asAgent = recorded('r', { records: { v1: { id: 'a' } }, asAgent: true });
+      expect(sourcesReadOfRun([asAgent], 'r')).to.deep.equal({ recordIds: ['a'], complete: true, asAgent: true });
+      expect(sourcesReadOfRun([asAgent, recorded('r', { knownRecordIds: ['b'] })], 'r')).to.deep.equal({ recordIds: ['a', 'b'], complete: true });
+      expect(sourcesReadOfRun([asAgent], 'r', [{ recordIds: ['c'], complete: true }])).to.deep.equal({ recordIds: ['a', 'c'], complete: true });
+      const stored = { recordIds: ['a'], complete: true, asAgent: true };
+      expect(parseSourcesRead(stored)).to.deep.equal(stored);
+      expect(parseSourcesRead({ ...stored, asAgent: 'yes' })).to.deep.equal({ recordIds: ['a'], complete: true });
+    });
+
     it('reads a stored one back; a malformed one is never read as complete', () => {
       expect(parseSourcesRead({ recordIds: ['a'], complete: true })).to.deep.equal({ recordIds: ['a'], complete: true });
       expect(parseSourcesRead({ recordIds: ['a', 3], complete: true })).to.deep.equal({ recordIds: ['a'], complete: false });

@@ -385,7 +385,7 @@ export function ServiceAccountConfirmDialog({
           }}
         >
           <Flex gap="2" justify="end" wrap="wrap">
-            <Button type="button" variant="soft" color="gray" size="2" onClick={onClose} disabled={creating}>
+            <Button type="button" variant="outline" color="gray" size="2" onClick={onClose} disabled={creating}>
               {t('action.cancel')}
             </Button>
             <LoadingButton

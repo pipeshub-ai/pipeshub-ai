@@ -1792,11 +1792,10 @@ def test_a_comma_file_written_with_another_separator_is_read_with_it(first_line:
     assert comma_or_other(first_line) == separator
 
 
-def test_a_semicolon_csv_reads_as_columns_in_a_private_mode_only(parser: CSVParser) -> None:
-    text = "Name;City;Amount\nAsha;Pune;1200,50\n"
-    assert parser.read_raw_rows(io.StringIO(text), sniff=True) == [["Name", "City", "Amount"], ["Asha", "Pune", "1200,50"]]
-    # the cloud reads a comma file with commas, as before
-    assert parser.read_raw_rows(io.StringIO(text)) == [["Name;City;Amount"], ["Asha;Pune;1200", "50"]]
+def test_a_semicolon_csv_reads_as_columns(parser: CSVParser) -> None:
+    text = 'Name;City;Amount\r\nAsha;Pune;1200,50\r\n"Rao\r\nK";Goa;0,58\r\n'
+    expected = [["Name", "City", "Amount"], ["Asha", "Pune", "1200,50"], ["Rao\r\nK", "Goa", "0,58"]]
+    assert parser.read_raw_rows(io.StringIO(text)) == expected
 
 
 @pytest.mark.parametrize(
@@ -1805,11 +1804,17 @@ def test_a_semicolon_csv_reads_as_columns_in_a_private_mode_only(parser: CSVPars
         ('"Address; line"\n12 Main St; Pune\n"4 Hill Rd; Delhi"\nPlain value\n', ["Address; line"]),
         ('"Name; full","City; state",Amount\n"Rao; Asha",Pune,12\n', ["Name; full", "City; state", "Amount"]),
         ('"Name, full";City;Amount\nAsha;Pune;1\n', ["Name, full", "City", "Amount"]),
+        ("Report; 2024\nName,City\nAsha,Pune\nRao,Goa\n", ["Report; 2024"]),
+        ("Notes; all\nfirst\nsecond\nthird\n", ["Notes; all"]),
+        ('Name,Note\nAsha,"a;b\tc|d"\nRao,"e;f\tg|h"\n', ["Name", "Note"]),
     ],
-    ids=["one-quoted-column", "comma-with-quoted-semicolons", "semicolon-with-quoted-comma"],
+    ids=[
+        "one-quoted-column", "comma-with-quoted-semicolons", "semicolon-with-quoted-comma",
+        "comma-file-with-a-title-line", "one-column-with-a-semicolon-title", "separators-inside-quoted-cells",
+    ],
 )
 def test_a_separator_inside_quotes_does_not_pick_the_separator(parser: CSVParser, text: str, first: list[str]) -> None:
-    assert parser.read_raw_rows(io.StringIO(text), sniff=True)[0] == first
+    assert parser.read_raw_rows(io.StringIO(text))[0] == first
 
 
 async def test_a_one_column_csv_with_a_quoted_semicolon_keeps_its_header(parser: CSVParser) -> None:

@@ -51,7 +51,8 @@ export const ACCOUNT_EVENTS: readonly NotificationEventDefinition<AccountEventDa
     event(
       USER_ROLE_CHANGED_ADMINS,
       'A user role changed',
-      (d) => `A user's role changed from ${d.previousRole} to ${d.role}.`,
+      (d) =>
+        `${d.name ? `${d.name}'s` : "A user's"} role changed from ${d.previousRole} to ${d.role}.`,
       false,
     ),
     event(

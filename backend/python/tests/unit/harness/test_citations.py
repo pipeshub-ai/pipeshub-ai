@@ -68,6 +68,19 @@ def test_ct1_containers_a_listing_named_ride_the_surfaced_ids_once() -> None:
     assert journal.delta("c3") is None
 
 
+def test_a_delta_says_its_records_were_read_as_a_service_agent() -> None:
+    def delta(state: dict[str, Any], *, names_reader: bool = True) -> dict[str, Any] | None:
+        journal = CitationJournal(_context({"known_record_ids": {"rec-1"}, "user_id": "asker", **state}), names_reader=names_reader)
+        return journal.delta("c1")
+
+    service = {"service_agent": True, "knowledge_user_id": "agent-account"}
+    assert delta(service) == {"callId": "c1", "knownRecordIds": ["rec-1"], "asAgent": True}
+    # A server that does not know the field, the person's own reads, and an agent that reads as the person asking.
+    assert "asAgent" not in (delta(service, names_reader=False) or {})
+    assert "asAgent" not in (delta({"knowledge_user_id": "agent-account"}) or {})
+    assert "asAgent" not in (delta({**service, "knowledge_user_id": "asker"}) or {})
+
+
 async def test_ct2_a_restore_keeps_numbers_short_ids_and_logs_the_rebuild(
     caplog: pytest.LogCaptureFixture,
 ) -> None:
@@ -127,7 +140,10 @@ async def test_ct4_a_resumed_attempt_counts_only_the_nudges_the_run_journaled() 
     """A continued turn is not a nudge: the gate's budget comes from the journaled nudge texts."""
     import hashlib
 
-    from app.agents.agent_loop.hooks.completion_gate import _EMPTY_RESPONSE_NUDGE
+    from app.agents.agent_loop.hooks.completion_gate import (
+        _EMPTY_RESPONSE_NUDGE,
+        _PROMISE_NUDGE,
+    )
 
     def message(seq: int, text: str) -> JournalEvent:
         digest = f"sha256:{hashlib.sha256(text.encode('utf-8')).hexdigest()}"
@@ -136,5 +152,7 @@ async def test_ct4_a_resumed_attempt_counts_only_the_nudges_the_run_journaled() 
         )
 
     context = SimpleNamespace(tool_state={}, root_agent_spec=None, completion_gate_nudges=0)
-    await CitationJournal(context).restore([message(3, _EMPTY_RESPONSE_NUDGE), message(4, "a deadline note")])
-    assert context.completion_gate_nudges == 1
+    await CitationJournal(context).restore(
+        [message(3, _EMPTY_RESPONSE_NUDGE), message(4, "a deadline note"), message(5, _PROMISE_NUDGE)]
+    )
+    assert context.completion_gate_nudges == 2

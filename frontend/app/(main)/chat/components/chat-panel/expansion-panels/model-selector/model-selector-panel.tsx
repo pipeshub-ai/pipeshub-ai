@@ -1,24 +1,21 @@
 'use client';
 
 import React, { useEffect, useState, useCallback } from 'react';
-import Image from 'next/image';
 import {
   Flex,
   Text,
   Badge,
-  Spinner,
   RadioGroup,
   Button,
   Checkbox,
 } from '@radix-ui/themes';
-import { ToggleGroup } from 'radix-ui';
 import { useTranslation } from 'react-i18next';
 import type { TFunction } from 'i18next';
 import { Link } from '@/lib/navigation';
 import { MaterialIcon } from '@/app/components/ui/MaterialIcon';
 import { ListSkeleton } from '@/app/components/ui/list-skeleton';
 import { useDeferredLoading } from '@/app/components/ui/use-deferred-loading';
-import { touchTarget } from '@/app/components/ui/responsive';
+import { SegmentedTabs } from '@/app/components/ui/segmented-tabs';
 import { useIsMobile } from '@/lib/hooks/use-is-mobile';
 import { useChatStore, ctxKeyFromAgent, ASSISTANT_CTX } from '@/chat/store';
 import { fetchModelsForContext, OrgModelsFetchError } from '@/chat/utils/fetch-models-for-context';
@@ -38,6 +35,7 @@ import {
   type ReasoningEffort,
 } from '@/chat/types';
 import { useUserStore, selectIsAdmin } from '@/lib/store/user-store';
+import { selectAgentHarnessOn, selectFeatureFlagsKnown, useFeatureFlagsStore } from '@/lib/store/feature-flags-store';
 import { ModelSelectorExtraOptions, modelUnavailableReasons } from '@/config';
 import { CompareToggle, useCompareAvailable } from '@/chat/compare/components/compare-picker-toggle';
 import { useCompareStore } from '@/chat/compare/compare-store';
@@ -151,7 +149,16 @@ export function ModelSelectorPanel({
   // G-41 and the edition's reasons: models the person may not pick here, shown as unavailable.
   const [unavailable, setUnavailable] = useState<UnavailableModels>(() => ({ group: new Set(), reasons: new Map() }));
 
+  // The server read its flags and has the harness off, on the install or for this org: its namespace guard answers
+  // 404 for which models are limited.
+  const limitsNotServed = useFeatureFlagsStore((s) => selectFeatureFlagsKnown(s) && !selectAgentHarnessOn(s));
   useEffect(() => {
+    if (limitsNotServed) {
+      // Turned off while the picker was open: the harness's own reasons go, but the classic route still refuses a
+      // model the person's groups do not allow (G-41), so what the earlier read said about groups stays.
+      setUnavailable((known) => (known.reasons.size === 0 ? known : { group: known.group, reasons: new Map() }));
+      return;
+    }
     let cancelled = false;
     void ChatApi.fetchUnavailableModels(modelUnavailableReasons).then((blocked) => {
       if (!cancelled) setUnavailable(blocked);
@@ -159,7 +166,7 @@ export function ModelSelectorPanel({
     return () => {
       cancelled = true;
     };
-  }, [ctxKey]);
+  }, [ctxKey, limitsNotServed]);
 
   const loading = useDeferredLoading(isLoading);
   // The skeleton shows only once the hook says so; the list waits until it has gone.
@@ -259,7 +266,7 @@ export function ModelSelectorPanel({
 
   const handleReasoningEffortSelect = useCallback(
     (value: ReasoningEffort) => {
-      // Pressing the pill that is already picked clears the pick, so the
+      // Pressing the level that is already picked clears the pick, so the
       // chat goes back to the default rather than staying stuck on it.
       setReasoningEffortForCtx(ctxKey, reasoningEffort === value ? null : value);
     },
@@ -355,7 +362,8 @@ export function ModelSelectorPanel({
           {models.map((model) => {
             const picked = comparePicked.some((m) => m.modelKey === model.modelKey && m.modelName === model.modelName);
             return (
-              <CompareModelItem
+              <ModelItem
+                multi
                 key={modelValue(model)}
                 model={model}
                 isSelected={picked}
@@ -441,9 +449,9 @@ interface ReasoningEffortSelectorProps {
 }
 
 /**
- * One pill per effort level. With nothing picked, the level that applies (the
+ * One segment per effort level. With nothing picked, the level that applies (the
  * agent's default, then the model's, then the product default) is highlighted.
- * Pressing the picked pill again goes back to the default.
+ * Pressing the picked level again goes back to the default.
  */
 export function ReasoningEffortSelector({
   value,
@@ -476,38 +484,25 @@ export function ReasoningEffortSelector({
         backgroundColor: 'var(--surface-raised)',
       }}
     >
-      <Text size="1" weight="medium" style={{ color: 'var(--text-primary)' }}>
-        {label}
-      </Text>
-      <ToggleGroup.Root
-        type="single"
-        role="radiogroup"
-        aria-label={label}
-        value={applied}
-        // A press on the pill that is already on sends an empty value: pass
-        // that level on, so the parent can clear the pick.
-        onValueChange={(next) => onSelect((next || applied) as ReasoningEffort)}
-        style={{ display: 'flex', flexWrap: 'wrap', alignItems: 'center', gap: 'var(--space-2)' }}
-      >
-        {REASONING_EFFORT_OPTIONS.map((option) => {
-          const isActive = option.value === applied;
-          return (
-            <ToggleGroup.Item key={option.value} value={option.value} asChild>
-              <Button
-                type="button"
-                size="1"
-                radius="full"
-                variant={isActive ? 'surface' : 'outline'}
-                color={isActive ? undefined : 'gray'}
-                // On phones: a 44px touch target that stays a pill (wider than tall).
-                style={isMobile ? { ...touchTarget(true), paddingInline: 'var(--space-3)' } : undefined}
-              >
-                {t(option.labelKey, option.defaultLabel)}
-              </Button>
-            </ToggleGroup.Item>
-          );
-        })}
-      </ToggleGroup.Root>
+      <Flex align="center" justify="between" gap="2" wrap="wrap">
+        <Text size="2" weight="medium" style={{ color: 'var(--text-primary)' }}>
+          {label}
+        </Text>
+        <SegmentedTabs<ReasoningEffort | ''>
+          size="1"
+          fill={isMobile}
+          aria-label={label}
+          value={applied}
+          // Also fires for the level that is already on, so the parent can clear the pick.
+          onValueChange={(next) => {
+            if (next) onSelect(next);
+          }}
+          items={REASONING_EFFORT_OPTIONS.map((option) => ({
+            value: option.value,
+            label: t(option.labelKey, option.defaultLabel),
+          }))}
+        />
+      </Flex>
       <Text size="1" style={{ color: 'var(--text-secondary)' }}>
         {value
           ? t('chat.reasoningEffort.overrideHint', 'Click again to use the default.')
@@ -547,9 +542,10 @@ interface ModelItemProps {
  * A card for one model. The whole card selects it; the radio inside is the
  * control keyboards and screen readers use.
  */
-function ModelItem({ model, isSelected, onSelect, unavailableReason = null }: ModelItemProps) {
+function ModelItem({ model, isSelected, onSelect, multi = false, disabled = false, unavailableReason = null }: ModelItemProps) {
   const { t } = useTranslation();
   const unavailable = unavailableReason !== null;
+  const off = unavailable || disabled;
   // Provider always comes through from the API. If we don't have a curated
   // friendly name for it in PROVIDER_FRIENDLY_NAMES, fall back to splitting
   // the raw camelCase provider key into words rather than a placeholder.
@@ -570,9 +566,9 @@ function ModelItem({ model, isSelected, onSelect, unavailableReason = null }: Mo
       gap="3"
       data-testid={unavailable ? 'chat-model-unavailable' : 'chat-model-option'}
       data-selected={isSelected || undefined}
-      aria-disabled={unavailable || undefined}
+      aria-disabled={off || undefined}
       onClick={() => {
-        if (!isSelected && !unavailable) onSelect(model);
+        if (!off && (multi || !isSelected)) onSelect(model);
       }}
       style={{
         flexShrink: 0,
@@ -580,15 +576,15 @@ function ModelItem({ model, isSelected, onSelect, unavailableReason = null }: Mo
         borderRadius: 'var(--radius-2)',
         border: `1px solid ${isSelected ? 'var(--accent-a7)' : 'var(--border-default)'}`,
         backgroundColor: isSelected ? 'var(--accent-a2)' : 'var(--surface-raised)',
-        cursor: unavailable ? 'not-allowed' : 'pointer',
-        opacity: unavailable ? 0.6 : 1,
+        cursor: off ? 'not-allowed' : 'pointer',
+        opacity: off ? 0.6 : 1,
       }}
     >
       <Flex align="center" justify="between" gap="3">
         <Flex direction="column" gap="2" style={{ flex: 1, minWidth: 0 }}>
           <Flex align="center" gap="2" wrap="wrap">
             <ModelLogo provider={model.provider} />
-            <Text size="2" weight="medium" style={{ color: 'var(--text-primary)' }}>
+            <Text size="2" weight="medium" truncate title={name} style={{ color: 'var(--text-primary)', minWidth: 0 }}>
               {name}
             </Text>
             {providerName && (
@@ -627,13 +623,12 @@ function ModelItem({ model, isSelected, onSelect, unavailableReason = null }: Mo
                 </Badge>
               )}
               {model.isReasoning && (
-                <Badge size="1" variant="soft" radius="small" color="indigo">
+                <Badge size="1" variant="soft" radius="small" color="gray">
                   {t('chat.modelTags.reasoning', 'Reasoning')}
                 </Badge>
               )}
               {model.isMultimodal && (
-                // Soft blue text is under 4.5:1 on a light card; high contrast lifts it.
-                <Badge size="1" variant="soft" radius="small" color="blue" highContrast>
+                <Badge size="1" variant="soft" radius="small" color="gray">
                   {t('chat.modelTags.multimodal', 'Multimodal')}
                 </Badge>
               )}
@@ -641,142 +636,19 @@ function ModelItem({ model, isSelected, onSelect, unavailableReason = null }: Mo
           )}
         </Flex>
 
-        <RadioGroup.Item value={modelValue(model)} aria-label={name} disabled={unavailable} />
-      </Flex>
-    </Flex>
-  );
-}
-
-/** A row of the Compare models list: a checkbox, since two models are picked. */
-function CompareModelItem({ model, isSelected, onSelect, disabled = false, unavailableReason = null }: ModelItemProps) {
-  const multi = true;
-  const unavailable = unavailableReason !== null;
-  const off = disabled || unavailable;
-  const [isHovered, setIsHovered] = useState(false);
-  // Provider always comes through from the API. If we don't have a curated
-  // friendly name for it in PROVIDER_FRIENDLY_NAMES, fall back to splitting
-  // the raw camelCase provider key into words rather than a placeholder.
-  const providerKey = Object.keys(PROVIDER_FRIENDLY_NAMES).find(
-    (k) => k.toLowerCase() === model.provider?.toLowerCase(),
-  );
-  const providerName = providerKey
-    ? PROVIDER_FRIENDLY_NAMES[providerKey]
-    : humanizeProviderKey(model.provider?.trim() || '');
-  // Description is optional — only render when we actually have one so we
-  // don't show placeholder text for models that aren't in the curated map.
-  const description = MODEL_DESCRIPTIONS[model.modelName];
-
-  return (
-    <Flex
-      align="center"
-      justify="between"
-      onClick={off ? undefined : () => onSelect(model)}
-      aria-disabled={off || undefined}
-      data-testid={unavailable ? 'chat-model-unavailable' : undefined}
-      {...(multi
-        ? {
-            role: 'checkbox',
-            'aria-checked': isSelected,
-            'aria-disabled': off,
-            tabIndex: off ? -1 : 0,
-            onKeyDown: (e: React.KeyboardEvent) => {
-              if (!off && (e.key === 'Enter' || e.key === ' ')) {
-                e.preventDefault();
-                onSelect(model);
-              }
-            },
-          }
-        : {})}
-      style={{
-        padding: 'var(--space-3) var(--space-4)',
-        borderRadius: 'var(--radius-1)',
-        border: '1px solid var(--olive-3)',
-        backgroundColor: 'var(--olive-2)',
-        cursor: off ? 'not-allowed' : 'pointer',
-        opacity: unavailable ? 0.6 : disabled ? 0.5 : 1,
-      }}
-    >
-      {/* Left: all content left-aligned */}
-      <Flex direction="column" gap="1" style={{ flex: 1, minWidth: 0 }}>
-        {/* Name row: logo + friendly name + dot + provider */}
-        <Flex align="center" gap="2">
-          <ModelLogo provider={model.provider} />
-          <Text size="2" weight="medium" style={{ color: 'var(--slate-12)' }}>
-            {model.modelFriendlyName || model.modelName}
-          </Text>
-          {providerName && (
-            <>
-              <Image
-                src="/icons/common/ellipse-1.svg"
-                alt=""
-                width={4}
-                height={4}
-                style={{ flexShrink: 0 }}
-              />
-              <Text size="1" style={{ color: 'var(--slate-11)' }}>
-                by {providerName}
-              </Text>
-            </>
-          )}
-        </Flex>
-
-        {/* Description — only rendered when we have a curated one-liner. */}
-        {description && (
-          <Text size="1" style={{ color: 'var(--slate-11)', lineHeight: '1.4' }}>
-            {description}
-          </Text>
+        {multi ? (
+          <Checkbox
+            checked={isSelected}
+            disabled={off}
+            aria-label={name}
+            // The card's own click would toggle it a second time.
+            onClick={(e) => e.stopPropagation()}
+            onCheckedChange={() => onSelect(model)}
+          />
+        ) : (
+          <RadioGroup.Item value={modelValue(model)} aria-label={name} disabled={unavailable} />
         )}
-
-        {unavailable && (
-          <Flex align="center" gap="1">
-            <MaterialIcon name="public_off" size={14} color="var(--slate-11)" />
-            <Text size="1" style={{ color: 'var(--slate-11)' }}>
-              {unavailableReason}
-            </Text>
-          </Flex>
-        )}
-
-        {/* Tags */}
-        <Flex align="center" gap="1" wrap="wrap" style={{ marginTop: 'var(--space-1)' }}>
-          {model.isDefault && (
-            <Badge size="1" variant="outline" color="jade">
-              Default
-            </Badge>
-          )}
-          {model.isReasoning && (
-            <Badge size="1" variant="outline" color="violet">
-              Reasoning
-            </Badge>
-          )}
-          {model.isMultimodal && (
-            <Badge size="1" variant="outline" color="blue">
-              Multimodal
-            </Badge>
-          )}
-        </Flex>
       </Flex>
-
-      {/* Right: Radio indicator — vertically centered */}
-      {multi ? (
-        <Checkbox
-          checked={isSelected}
-          tabIndex={-1}
-          aria-hidden="true"
-          style={{ flexShrink: 0, marginLeft: 'var(--space-3)', pointerEvents: 'none' }}
-        />
-      ) : (
-      <RadioGroup.Root
-        value={isSelected ? 'selected' : ''}
-        style={{
-          flexShrink: 0,
-          marginLeft: 'var(--space-3)',
-          pointerEvents: 'none',
-          '--accent-indicator': 'var(--accent-9)',
-        } as React.CSSProperties}
-      >
-        <RadioGroup.Item value="selected" />
-      </RadioGroup.Root>
-      )}
     </Flex>
   );
 }

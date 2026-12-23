@@ -39,6 +39,7 @@ from app.modules.code_graph import enabled as code_graph_switch
 from app.modules.code_graph.version import EMBED_UNITS_VERSION
 from app.services.messaging.precision_flip import PrecisionFlip
 from app.utils.env_utils import env_bool
+from app.utils.error_class import error_text
 
 if TYPE_CHECKING:
     from collections.abc import Awaitable, Callable
@@ -238,7 +239,7 @@ async def _backfill_org_records(org_id: str, records: dict[str, dict], vector_st
     try:  # one lookup for the page; without it each read resolves its own id
         lookups = await reader.lookup_many(pending) if pending else {}
     except Exception as exc:
-        logger.warning("Class units backfill: batched record lookup failed, reading one by one: %s", exc)
+        logger.warning("Class units backfill: batched record lookup failed, reading one by one: %s", error_text(exc))
         lookups = {}
     for vrid in pending:
         await held()  # a page can outlast the lease; the next record waits for it to be renewed
@@ -256,7 +257,7 @@ async def _backfill_org_records(org_id: str, records: dict[str, dict], vector_st
             raise _WaitingForPrecision from None
         except Exception as exc:  # one record must not stop the backfill; it is counted and logged
             counts.failed += 1
-            logger.warning("Class units backfill skipped record %s (%s): %s", records[vrid]["_key"], vrid, exc)
+            logger.warning("Class units backfill skipped record %s (%s): %s", records[vrid]["_key"], vrid, error_text(exc))
             continue
         if written:
             counts.embedded += 1
