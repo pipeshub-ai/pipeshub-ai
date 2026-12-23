@@ -539,7 +539,7 @@ class DocumentExtraction(Transformer):
             record.semantic_metadata = await self.process_document(
                 record.block_containers.blocks,
                 record.org_id,
-                record_name=record.record_name,
+                record_name=file_types.prompt_record_name(record.record_name, getattr(record, "md5_hash", "unknown")),
                 record_type=record.record_type.value,
                 block_groups=record.block_containers.block_groups,
                 allow_remote_image_uri=not record_is_push_origin(record),

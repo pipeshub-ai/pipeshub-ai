@@ -1375,6 +1375,30 @@ def _envelope_extension(extension: object, record_name: object) -> str | None:
     return normalize_extension(own) if wrapper is not None and wrapper.envelope else None
 
 
+def type_name(record_name: object) -> str:
+    """*record_name* reduced to what decides its file type: ``file`` with its extension, and with what a signed envelope
+    holds (``file.pdf.p7m``). A prompt for content a same-bytes copy shares sends this, so it names no record;
+    ``classifies`` reads it as it reads the name."""
+    name = record_name if isinstance(record_name, str) else ""
+    if "." not in name:
+        return "file"
+    extension = name.rsplit(".", 1)[-1]
+    held = inside_envelope(extension, name)
+    if held is not None and held[0] != "unknown":
+        return f"file.{held[0]}.{extension}"
+    return f"file.{extension}"
+
+
+def prompt_record_name(record_name: object, md5: object) -> str:
+    """The name a classification prompt sends: the record's own only when no copy can share its content (no md5).
+
+    A copy with the same content takes its twin's virtual record, summary point included, so that summary must not be
+    written from one copy's name; ``type_name`` keeps what decides the type.
+    """
+    name = record_name if isinstance(record_name, str) else ""
+    return name if md5 is None else type_name(name)
+
+
 def inside_envelope(extension: object, record_name: object) -> tuple[str, str] | None:
     """The ``(extension, mime)`` of the file a signed envelope holds, or None when the labels name no envelope.
 

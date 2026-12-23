@@ -90,9 +90,11 @@ class GraphClassifyIO(RecordStageIO):
         return indexing_model_identity(await load_ai_models(self._config_service))
 
     async def _record_header(self, job: StageJob) -> tuple[str, str]:
-        """The owner's name and type, which the prompt sends with the content."""
+        """The owner's name and type, which the prompt sends with the content; for content a copy can share (an md5),
+        only what decides the type (``file_types.prompt_record_name``)."""
         document = await self._document(job.record_ids[0]) or {}
-        return str(document.get("recordName") or ""), str(document.get("recordType") or "")
+        name = file_types.prompt_record_name(str(document.get("recordName") or ""), document.get("md5Checksum"))
+        return name, str(document.get("recordType") or "")
 
     async def classify_config(self, job: StageJob) -> dict[str, Any]:
         name, record_type = await self._record_header(job)
