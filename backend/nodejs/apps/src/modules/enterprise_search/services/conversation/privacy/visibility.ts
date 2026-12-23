@@ -6267,13 +6267,25 @@ const notTheirsReason = (
  * its own asker (`judgeRows`), and anyone else is told one class of reason (`NOT_THEIRS`): what they can't
  * open (`no_access`), its asker's own access (`personal`), an agent they can't use (`agent`), a deleted source
  * (`deleted`), or its asker's stop (`stopped`); a check that could not run says so, as it is worth trying again. A card
- * hides the same way. With no reader named, as lost.
+ * hides the same way. With no reader named, as lost. An answer whose own row says it was removed with a deleted source
+ * (`sourceRemoved`) is told as that first, whatever hid it: no access anyone could give brings it back.
  */
 export function hiddenRowFor(
   row: ReaderRow & Plain,
   verdict: Pick<RowVerdict, 'verdict' | 'reason'>,
   reader?: { userId: string; ownerId?: string },
 ): Record<string, unknown> {
+  if (
+    row.sourceRemoved === true &&
+    row.messageType !== 'tool_call' &&
+    !isCopy(row)
+  )
+    return {
+      ...hiddenView(row),
+      content: NOT_THEIRS.deleted,
+      sourceRemoved: true,
+      answerHidden: { ...REDACTED, reason: 'deleted' },
+    };
   const unchecked =
     verdict.verdict === 'unchecked' || verdict.reason === 'check_failed';
   // An asker's own answer never hides from them (`judgeRows`): "lost" is a copy's whose share ended, or no reader's.

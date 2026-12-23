@@ -16028,7 +16028,8 @@ components:
             Present only on a `bot_response` that used a record since deleted (it cited or read it): the answer
             was removed whole. Its `content`, text parts, reasoning, follow-up questions and references are
             empty, and any citation left names only the deleted record. The question it answered is unchanged;
-            ask it again to answer from the sources there are now.
+            ask it again to answer from the sources there are now. Where the answer is also withheld from the
+            reader, it comes with `answerHidden` (reason `deleted`) and `content` is that notice.
         followUpQuestions:
           type: array
           items:
@@ -22188,7 +22189,8 @@ components:
             Present only on a `bot_response` that used a record since deleted (it cited or read it): the answer
             was removed whole. Its `content`, text parts, reasoning, follow-up questions and references are
             empty, and any citation left names only the deleted record. The question it answered is unchanged;
-            ask it again to answer from the sources there are now.
+            ask it again to answer from the sources there are now. Where the answer is also withheld from the
+            reader, it comes with `answerHidden` (reason `deleted`) and `content` is that notice.
         followUpQuestions:
           type: array
           items:
