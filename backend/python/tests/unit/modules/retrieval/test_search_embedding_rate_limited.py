@@ -13,6 +13,8 @@ from pathlib import Path
 from typing import TYPE_CHECKING, Any
 from unittest.mock import AsyncMock, MagicMock, patch
 
+import httpx
+import openai
 import pytest
 
 from app.agents.chat_modes import prefetch
@@ -357,3 +359,13 @@ async def test_a_query_embedding_that_takes_too_long_answers_503_try_again(
     assert response.status_code == 503
     assert response.headers.get("retry-after") == "60"
     assert json.loads(response.body)["message"] == retrieval.EMBEDDING_TIMED_OUT_MESSAGE
+
+
+@pytest.mark.parametrize("error", [
+    openai.APITimeoutError(request=httpx.Request("POST", "http://embeddings.test")),
+    httpx.ConnectTimeout("x"),
+    VoyageAPIError("x", status_code=504),
+])
+def test_a_timeout_of_the_providers_own_client_counts_too(error: Exception) -> None:
+    with pytest.raises(retrieval.QueryEmbeddingTimedOutError), retrieval._naming_provider_failures():
+        raise error

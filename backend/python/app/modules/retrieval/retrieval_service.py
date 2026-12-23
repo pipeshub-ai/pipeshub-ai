@@ -192,7 +192,7 @@ from app.utils.chat_helpers import (
 from app.utils.concurrency import GRAPH_FANOUT_CONCURRENCY, gather_with_concurrency
 from app.utils.embedding_retry import await_with_retry, is_quota_exhausted
 from app.utils.encryption.encryption_service import SecretUnavailable
-from app.utils.error_class import error_text, log_failure
+from app.utils.error_class import classify_error, error_text, log_failure
 from app.utils.image_utils import get_extension_from_mimetype
 from app.utils.llm import (
     LLMUnavailableError,
@@ -840,13 +840,13 @@ def _naming_provider_failures() -> Iterator[None]:
     ``QueryEmbeddingRefusedError`` and a call that ran out of time as ``QueryEmbeddingTimedOutError``, anything else as it is."""
     try:
         yield
-    except TimeoutError as exc:
-        raise QueryEmbeddingTimedOutError from exc
     except Exception as exc:
         if EmbeddingGateway.retry_kind(exc) is RetryKind.THROTTLE:
             raise QueryEmbeddingRateLimitedError from exc
         if EmbeddingGateway.is_refusal(exc):
             raise QueryEmbeddingRefusedError from exc
+        if classify_error(exc) == "timeout":
+            raise QueryEmbeddingTimedOutError from exc
         raise
 
 
