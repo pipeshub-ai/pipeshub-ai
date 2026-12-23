@@ -17,6 +17,7 @@ from __future__ import annotations
 
 import asyncio
 import contextlib
+import http.client
 import io
 import json
 import posixpath
@@ -244,7 +245,7 @@ class DockerCapabilities:
     unsafe_runsc: tuple[str, ...] = ()
     # Runtimes the daemon has that the operator withheld from the broker (``SANDBOX_WITHHOLD_RUNTIMES``).
     withheld: frozenset[str] = frozenset()
-    # Whether the daemon's runsc entry carries ``--oci-seccomp`` (``runsc_oci_seccomp``).
+    # Whether runsc runs with ``--oci-seccomp``, by its flag or its release's default (``runsc_oci_seccomp``).
     runsc_oci_seccomp: bool = False
 
     @property
@@ -551,7 +552,7 @@ class DockerSandboxBroker:
             provider=provider,
             clock=clock,
             ids=ids,
-            capabilities=await probe(provider, withheld=withheld_runtimes),
+            capabilities=await probe(provider, withheld=withheld_runtimes, runsc_release=runsc_release),
             withheld_runtimes=withheld_runtimes,
             allowed_images=allowed_images,
             egress_network=egress_network,
@@ -661,7 +662,7 @@ class DockerSandboxBroker:
         return self._endpoint
 
     async def health(self) -> BrokerHealth:
-        caps = await probe(self._provider, withheld=self._withheld)
+        caps = await probe(self._provider, withheld=self._withheld, runsc_release=self._runsc_release)
         if caps != self._caps:
             self._log.info("broker.capabilities_changed", **caps.detail(), modes=sorted(caps.modes()))
             if caps.gvisor_without_syscall_filter != self._caps.gvisor_without_syscall_filter:
@@ -1920,9 +1921,11 @@ class DockerSandboxBroker:
             if entry is not None:
                 _ = self.ledger.record(entry.key, sandbox_id, LeaseRef(entry.holder, entry.fence))
                 self.ledger.keep_warm(sandbox_id, 0)
-            self._log.error(
-                "sandbox.copy_out_failed", exc=exc, sandboxId=sandbox_id, errorType=type(exc).__name__, kept=True
-            )
+            kind = type(exc).__name__
+            if reason == "warm_expired" and docker_unreachable(exc):
+                self._log.warning("sandbox.copy_out_failed", sandboxId=sandbox_id, errorType=kind, kept=True)
+            else:
+                self._log.error("sandbox.copy_out_failed", exc=exc, sandboxId=sandbox_id, errorType=kind, kept=True)
             raise SandboxReleaseIncomplete(
                 f"sandbox {sandbox_id} is kept: its persistent changes could not be copied out yet"
             ) from exc
@@ -1958,7 +1961,11 @@ class DockerSandboxBroker:
                 await self._remove_container(found)
             except Exception as exc:
                 if not _is_not_found(exc):
-                    self._log.error("sandbox.remove_failed", exc=exc, sandboxId=sandbox_id, errorType=type(exc).__name__)
+                    kind = type(exc).__name__
+                    if docker_unreachable(exc):
+                        self._log.warning("sandbox.remove_failed", sandboxId=sandbox_id, errorType=kind)
+                    else:
+                        self._log.error("sandbox.remove_failed", exc=exc, sandboxId=sandbox_id, errorType=kind)
                     raise
         if sandbox_id and self._egress is not None:
             await self._egress.detach(sandbox_id)
@@ -2506,8 +2513,11 @@ def _runtime_args(entry: object) -> object:
     return cast("dict[str, object]", entry).get("runtimeArgs") if isinstance(entry, dict) else None
 
 
-async def probe(provider: DockerClientProvider, *, withheld: frozenset[str] = frozenset()) -> DockerCapabilities:
-    """What this daemon offers, less the runtimes the operator ``withheld``; unreachable is a result, not an error."""
+async def probe(
+    provider: DockerClientProvider, *, withheld: frozenset[str] = frozenset(), runsc_release: str | None = None
+) -> DockerCapabilities:
+    """What this daemon offers, less the runtimes the operator ``withheld``; unreachable is a result, not an error.
+    ``runsc_release``, the release the installer recorded, is what tells runsc's default syscall filter."""
     try:
         client = provider.client
         version = await provider.run_blocking(client.version)
@@ -2524,7 +2534,7 @@ async def probe(provider: DockerClientProvider, *, withheld: frozenset[str] = fr
         exec_transport="unix" if endpoint.unix_path else "tcp",
         withheld=frozenset(runtimes) & withheld,
         unsafe_runsc=unsafe_runsc_args(_runtime_args(runtimes.get("runsc"))),
-        runsc_oci_seccomp=runsc_oci_seccomp(_runtime_args(runtimes.get("runsc"))),
+        runsc_oci_seccomp=runsc_oci_seccomp(_runtime_args(runtimes.get("runsc")), runsc_release),
         memory_mb=memory // (1024 * 1024) if isinstance(memory, int) else 0,
     )
 
@@ -2672,6 +2682,39 @@ def _is_removal_running(exc: Exception) -> bool:
     return _is_conflict(exc) and "already in progress" in str(exc)
 
 
+def docker_unreachable(exc: BaseException) -> bool:
+    """Whether ``exc`` is the Docker endpoint not answering (refused, unresolved, dropped or timed out), itself or as
+    the explicit cause: docker-py wraps it in a ``DockerException`` when the client is first built. An answer from the
+    daemon (a malformed one too), a TLS failure (the proxy's included) and a bug of ours are not.
+    ``error_class.retry_later`` is not used here: importing it loads the HTTP client stack the broker process stays
+    free of (R25OPS-FU-1)."""
+    import requests
+    import urllib3
+
+    link: BaseException | None = exc
+    while link is not None:
+        if isinstance(link, requests.exceptions.SSLError):
+            return False
+        # requests passes on urllib3's error as its argument and sets no cause.
+        failed = link.args[0] if link.args else None
+        if isinstance(link, requests.exceptions.ProxyError):
+            refused = getattr(failed, "reason", None)
+            return not isinstance(getattr(refused, "original_error", None), urllib3.exceptions.SSLError)
+        if isinstance(failed, urllib3.exceptions.ProtocolError):
+            # The answer was dropped or malformed: the second argument is what reading it met. With none, the body ended
+            # where a chunk size was due (urllib3 was handling the ValueError of parsing an empty line) or held a line
+            # longer than urllib3 reads (it was not).
+            if len(failed.args) == 1:
+                return isinstance(failed.__context__, ValueError)
+            met = failed.args[1]
+            malformed = isinstance(met, urllib3.exceptions.InvalidChunkLength)
+            return isinstance(met, (OSError, http.client.IncompleteRead)) and not malformed
+        if isinstance(link, (requests.exceptions.ConnectionError, requests.exceptions.Timeout)):
+            return True
+        link = link.__cause__
+    return False
+
+
 async def _both[A, B](first: Awaitable[A], second: Awaitable[B]) -> tuple[A, B]:
     """Both at once; neither is left running when the other fails, so a cleanup after finds whatever both made."""
     results = await asyncio.gather(first, second, return_exceptions=True)
@@ -2703,6 +2746,7 @@ __all__ = [
     "DockerProcess",
     "DockerSandboxBroker",
     "DockerSandboxHandle",
+    "docker_unreachable",
     "host_pids_limit",
     "probe",
 ]

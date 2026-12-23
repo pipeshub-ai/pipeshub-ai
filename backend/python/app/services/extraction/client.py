@@ -43,6 +43,7 @@ from app.services.model_identity.errors import (
     GatewayPolicyKind,
     note_remote_refusal,
 )
+from app.utils.encryption.encryption_service import SecretUnavailable
 from app.utils.llm import (
     LLMNotConfiguredError,
     LLMUnavailableError,
@@ -236,6 +237,8 @@ class ExtractionClient(BaseServiceClient):
             ai_models = await self._config_service.get_config(
                 config_node_constants.AI_MODELS.value, use_cache=False
             )
+        except SecretUnavailable:
+            raise
         except Exception:  # trimming is an optimisation; send every block
             return None
         if not isinstance(ai_models, dict):

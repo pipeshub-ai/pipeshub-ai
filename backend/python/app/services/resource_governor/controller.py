@@ -58,6 +58,7 @@ from app.services.resource_governor.models import (
     ResourceSnapshot,
     merge_cooldown_causes,
 )
+from app.services.resource_governor.pod_memory import ProbeMemoryView
 from app.services.resource_governor.policy import (
     CPU_BRAKE_PRESSURE_AVG10,
     CPU_BRAKE_THROTTLED_RATIO,
@@ -279,7 +280,7 @@ class ResourceGovernor:
         self._registry = LimitRegistry(self._start_limits)
         self._state = start_state(self._start_limits, warm_start_limits(self._ceilings))
         self._container = (
-            auto.link(container_fleet, self._ceilings, self._logger, initial_snapshot, self._policy_working_set()) if auto is not None and not remote_parse_slots else None
+            auto.link(container_fleet, self._ceilings, self._logger, initial_snapshot, self._policy_working_set(), self._resident_lane_workers) if auto is not None and not remote_parse_slots else None
         )
 
         # Adaptive record concurrency (``None`` sources: static limits, exactly what the policy alone sets). The tick raises the index
@@ -489,6 +490,15 @@ class ResourceGovernor:
                         plan_refresh=lambda: plan_for_governor(self, effective_cpu_count()),
                     )
             return self._lanes
+
+    def _resident_lane_workers(self) -> int:
+        """The parse workers resident in this memory domain (running or warm), for the memory baseline. Zero without lanes.
+
+        One try at each lane mutex: ``TimeoutError`` when another process holds one (the caller treats that as not known)."""
+        if parse_lanes_mode() != "on":
+            return 0
+        lanes = self.lanes
+        return 0 if lanes is None else lanes.held_count(0.0)[1]
 
     @property
     def fleet_ceilings(self) -> Ceilings:
@@ -793,11 +803,14 @@ class ResourceGovernor:
         )
 
     def _note_idle(self, snapshot: ResourceSnapshot) -> None:
-        used = snapshot.mem_working_set_raw_bytes
-        if used is None:
-            used = snapshot.mem_working_set_bytes
+        # Not the host's shortfall: a record refused against an idle figure that held it would be refused for good.
+        used = snapshot.mem_own_bytes
         if used is not None and (self._idle_bytes is None or used < self._idle_bytes):
             self._idle_bytes = used
+
+    def memory_view(self) -> ProbeMemoryView:
+        """The probe this governor samples, as the pod memory guard's view of the cgroup."""
+        return ProbeMemoryView(self._probe)
 
     def refusal_memory(self) -> tuple[int, int] | None:
         """``(limit, idle)`` in bytes for refusing a record no installation of this size can parse: the cgroup's

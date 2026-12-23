@@ -61,6 +61,7 @@ import type { EngineProfileCeilings } from '../../ports/engine-profiles';
 import type { SessionRoleLookup } from '../../ports/session-roles';
 import { elapsedMs, harnessLogMeta, HarnessLogger } from '../harness-log';
 import { codeOf, type AdmissionCodingEngine } from '../coding-engine-service';
+import { memoryPins } from '../../domain/memory';
 import type { MemoryService } from '../memory-service';
 import type { SessionRepositoryService } from '../session-repository-service';
 import type { ModelAccessService } from '../model-access-service';
@@ -365,6 +366,9 @@ export class AgentAuthorizer implements PolicyStep {
           ? { agentVersion: request.agentVersion }
           : {}),
         ...(mcpFirstUse ? { mcpFirstUse } : {}),
+        ...(request.input.agentCapabilities?.actions === false
+          ? { actionsOff: true }
+          : {}),
       });
     } catch {
       throw new HarnessUnavailableError('Agent access could not be verified');
@@ -1343,21 +1347,23 @@ export class MemoryStep implements PolicyStep {
       return;
     }
     try {
-      context.memory = await this.memory.admission({
-        orgId: request.orgId,
-        actorId: request.actorId,
-        ...(request.agentKey !== undefined
-          ? { agentKey: request.agentKey }
-          : {}),
-        ...(request.sessionId !== undefined
-          ? { sessionId: request.sessionId }
-          : {}),
-        ...(request.authorization !== undefined
-          ? { authorization: request.authorization }
-          : {}),
-        query: request.regenerate?.query ?? request.input.query,
-        ...(request.trigger !== undefined ? { unattended: true } : {}),
-      });
+      context.memory = memoryPins(
+        await this.memory.admission({
+          orgId: request.orgId,
+          actorId: request.actorId,
+          ...(request.agentKey !== undefined
+            ? { agentKey: request.agentKey }
+            : {}),
+          ...(request.sessionId !== undefined
+            ? { sessionId: request.sessionId }
+            : {}),
+          ...(request.authorization !== undefined
+            ? { authorization: request.authorization }
+            : {}),
+          query: request.regenerate?.query ?? request.input.query,
+          ...(request.trigger !== undefined ? { unattended: true } : {}),
+        }),
+      );
     } catch (error) {
       this.logger.warn(
         'memory.recall_failed',

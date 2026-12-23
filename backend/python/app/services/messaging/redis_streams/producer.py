@@ -1,15 +1,18 @@
 import asyncio
 import json
+import time
 from logging import Logger
 from typing import TYPE_CHECKING, override
 
 from pydantic import JsonValue
 
 from app.core.envelope import sign_message
+from app.services.messaging import broker_events
 from app.services.messaging.config import RedisStreamsConfig
 from app.services.messaging.interface.producer import IMessagingProducer
 from app.services.redis.config import ClientOptions, RedisConnectionConfig
 from app.services.redis.connection_provider_factory import get_redis_provider
+from app.utils.error_class import error_text
 from app.utils.loop_bridge import run_on_loop
 from app.utils.request_context import inject_envelope
 from app.utils.time_conversion import get_epoch_timestamp_in_ms
@@ -84,7 +87,7 @@ class RedisStreamsProducer(IMessagingProducer):
             except Exception as e:
                 self.redis = None
                 self._owner_loop = None
-                self.logger.error("Failed to initialize Redis Streams producer: %s", e)
+                self.logger.error("Failed to initialize Redis Streams producer: %s", error_text(e))
                 raise
 
     @override
@@ -97,7 +100,7 @@ class RedisStreamsProducer(IMessagingProducer):
                     self._owner_loop = None
                     self.logger.info("Redis Streams producer stopped successfully")
                 except Exception as e:
-                    self.logger.error("Error stopping Redis Streams producer: %s", e)
+                    self.logger.error("Error stopping Redis Streams producer: %s", error_text(e))
 
     @override
     async def start(self) -> None:
@@ -126,6 +129,7 @@ class RedisStreamsProducer(IMessagingProducer):
         message: dict[str, JsonValue],
         key: str | None,
     ) -> bool:
+        started = time.perf_counter()
         try:
             if self.redis is None:
                 await self.initialize()
@@ -143,10 +147,12 @@ class RedisStreamsProducer(IMessagingProducer):
             )
 
             self.logger.debug("Message successfully published to Redis stream %s", topic)
+            broker_events.published("redis", topic, message, ok=True, started=started)
             return True
 
         except Exception as e:
-            self.logger.error("Failed to send message to Redis stream: %s", e)
+            broker_events.published("redis", topic, message, ok=False, started=started)
+            self.logger.error("Failed to send message to Redis stream: %s", error_text(e))
             raise
 
     @override
@@ -168,7 +174,7 @@ class RedisStreamsProducer(IMessagingProducer):
             return await run_on_loop(self._owner_loop, self._send_messages(topic, stamped))
         except Exception as e:
             self.logger.error(
-                "Failed to publish %d message(s) to Redis stream %s: %s", len(messages), topic, e
+                "Failed to publish %d message(s) to Redis stream %s: %s", len(messages), topic, error_text(e)
             )
             return [False] * len(messages)
 
@@ -177,6 +183,7 @@ class RedisStreamsProducer(IMessagingProducer):
         topic: str,
         messages: list[tuple[str | None, dict[str, JsonValue]]],
     ) -> list[bool]:
+        started = time.perf_counter()
         try:
             if self.redis is None:
                 await self.initialize()
@@ -209,11 +216,15 @@ class RedisStreamsProducer(IMessagingProducer):
                 "the whole batch as unsent: %s",
                 len(messages),
                 topic,
-                e,
+                error_text(e),
             )
+            for _key, message in messages:
+                broker_events.published("redis", topic, message, ok=False, started=started)
             return [False] * len(messages)
 
         results = [not isinstance(outcome, Exception) for outcome in outcomes]
+        for (_key, message), ok in zip(messages, results, strict=True):
+            broker_events.published("redis", topic, message, ok=ok, started=started)
         failed = results.count(False)
         if failed:
             first_error = next(

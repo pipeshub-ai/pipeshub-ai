@@ -19,7 +19,6 @@ from typing import (
 from fastapi.responses import StreamingResponse
 
 from app.config.configuration_service import ConfigurationService
-from app.config.constants.http_status_code import HttpStatusCode
 from app.config.constants.arangodb import (
     CollectionNames,
     Connectors,
@@ -27,8 +26,11 @@ from app.config.constants.arangodb import (
     OriginTypes,
     ProgressStatus,
 )
-from app.connectors.core.constants import IconPaths
-from app.connectors.core.base.connector.connector_service import BaseConnector
+from app.config.constants.http_status_code import HttpStatusCode
+from app.connectors.core.base.connector.connector_service import (
+    BaseConnector,
+    ConnectorInitError,
+)
 from app.connectors.core.base.data_processor.data_source_entities_processor import (
     DataSourceEntitiesProcessor,
 )
@@ -43,6 +45,7 @@ from app.connectors.core.base.sync_point.sync_point import (
     SyncPoint,
     generate_record_sync_point_key,
 )
+from app.connectors.core.constants import CONNECTOR_EMAIL_IDENTITY_INFO, IconPaths
 from app.connectors.core.registry.auth_builder import (
     AuthBuilder,
     AuthType,
@@ -55,13 +58,12 @@ from app.connectors.core.registry.connector_builder import (
     DocumentationLink,
     SyncStrategy,
 )
-from app.connectors.core.constants import CONNECTOR_EMAIL_IDENTITY_INFO
 from app.connectors.core.registry.filters import (
     FilterCategory,
     FilterCollection,
     FilterField,
-    FilterOption,
     FilterOperatorType,
+    FilterOption,
     FilterOptionsResponse,
     FilterType,
     IndexingFilterKey,
@@ -72,7 +74,10 @@ from app.connectors.core.registry.filters import (
 from app.connectors.core.sync.full_sync_coverage import FullSyncCoverage
 from app.connectors.sources.bookstack.audit_log import AuditLogReader, entity_ref, named_id, restored_ref
 from app.connectors.sources.bookstack.common.apps import BookStackApp
-from app.connectors.sources.bookstack.notices import BookStackNotices
+from app.connectors.sources.bookstack.notices import (
+    PERMISSION_NAMES,
+    BookStackNotices,
+)
 from app.connectors.sources.bookstack.reads import (
     ReadOutcome,
     _answered,
@@ -99,9 +104,10 @@ from app.sources.client.bookstack.bookstack import (
     BookStackTokenConfig,
 )
 from app.sources.external.bookstack.bookstack import BookStackDataSource
+from app.utils.api_call import ApiCallError
+from app.utils.encryption.encryption_service import SecretUnavailable
 from app.utils.log_redaction import redact_error_for_log
 from app.utils.streaming import create_stream_record_response
-
 
 _AUDIT_LOG_PAGE_SIZE = 500
 _RECORD_SCAN_PAGE_SIZE = 1000
@@ -154,6 +160,22 @@ def _is_listing(body: object) -> bool:
         and isinstance(body.get("data"), list)
         and isinstance(body.get("total"), int)
     )
+
+
+_SETTINGS_MISSING = "BookStack settings are incomplete. Enter the base URL, token ID and token secret."
+
+
+def _refusal_message(health: BookStackSyncHealth, base_url: str, status: int | None) -> str:
+    """Why the connection check failed, as what to change."""
+    if health.token_refused:
+        return ("BookStack refused the API token. Check the token ID and token secret, that the token has not "
+                "expired, and that its user may access the API.")
+    if health.missing_permissions:
+        names = ", ".join(sorted(PERMISSION_NAMES.get(p, p) for p in health.missing_permissions))
+        return f"The BookStack token's user is missing a permission: {names}."
+    if status is None:
+        return f"Couldn't reach BookStack at {base_url}. Check the base URL and that it can be reached from PipesHub."
+    return f"No usable answer from BookStack at {base_url} (HTTP {status}). Check the base URL and that BookStack is running."
 
 
 # In the role sync point: a role was kept through a refusal, so the next sync reads
@@ -337,7 +359,10 @@ class BookStackConnector(BookStackPermissionsMixin, BaseConnector):
         Initializes the BookStack client using credentials from the config service.
 
         Returns:
-            True if initialization was successful, False otherwise
+            True if initialization was successful, False when it failed for a reason we can't name
+
+        Raises:
+            ConnectorInitError: with what the user can do about it
         """
         try:
             config = await self.config_service.get_config(
@@ -345,7 +370,7 @@ class BookStackConnector(BookStackPermissionsMixin, BaseConnector):
             )
             if not config:
                 self.logger.error("BookStack configuration not found.")
-                return False
+                raise ConnectorInitError(_SETTINGS_MISSING)
 
             credentials_config = config.get("auth", {})
 
@@ -358,7 +383,7 @@ class BookStackConnector(BookStackPermissionsMixin, BaseConnector):
                 self.logger.error(
                     "BookStack base_url, token_id, or token_secret not found in configuration."
                 )
-                return False
+                raise ConnectorInitError(_SETTINGS_MISSING)
 
             token_config = BookStackTokenConfig(
                 base_url=base_url,
@@ -375,12 +400,15 @@ class BookStackConnector(BookStackPermissionsMixin, BaseConnector):
                 health = BookStackSyncHealth()
                 health.note_status("the connection check", response.status_code, "users-manage", response.error)
                 await BookStackNotices(self.notify, self._notification_title).report(health)
-                return False
+                message = _refusal_message(health, base_url, response.status_code)
+                raise ConnectorInitError(message) from ApiCallError(message, status_code=response.status_code)
             self.data_source = data_source
 
             self.logger.info("BookStack client initialized successfully.")
             return True
 
+        except (SecretUnavailable, ConnectorInitError):
+            raise
         except Exception as e:
             self.logger.error(f"Failed to initialize BookStack client: {e}", exc_info=True)
             return False

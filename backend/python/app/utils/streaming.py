@@ -80,7 +80,12 @@ from app.utils.confidence_trailer import (
 from app.utils.confidence_trailer import (
     strip_partial_confidence_trailer as strip_partial_confidence_trailer,
 )
-from app.utils.error_class import log_failure
+from app.utils.error_class import (
+    classify_error,
+    error_text,
+    log_failure,
+    model_key_level,
+)
 from app.utils.filename_utils import sanitize_filename_for_content_disposition
 from app.utils.is_truncated import TruncatedReplyError, is_truncated
 from app.utils.llm import LLMUnavailableError
@@ -185,7 +190,7 @@ async def stream_content(
     # Validate that signed_url is actually a string, not a coroutine
     if not isinstance(signed_url, str):
         error_msg = f"Expected signed_url to be a string, but got {type(signed_url).__name__}"
-        logger.error(f"❌ {error_msg} | Record ID: {record_id}")
+        logger.error(f"{error_msg} | Record ID: {record_id}")
         raise TypeError(error_msg)
     MAX_FILE_NAME_LEN = 200
     # Extract file path from signed URL for logging (remove query parameters for security)
@@ -248,24 +253,24 @@ async def stream_content(
                     # Distinguish between different error types
                     if response.status == HttpStatusCode.BAD_REQUEST.value:
                         logger.error(
-                            f"❌ BAD REQUEST (400): The presigned URL may be malformed or the request is invalid. "
+                            f"BAD REQUEST (400): The presigned URL may be malformed or the request is invalid. "
                             f"This could be: URL encoding issue, malformed query parameters, or invalid signature. "
                             f"{log_prefix}{error_details}"
                         )
                     elif response.status == HttpStatusCode.FORBIDDEN.value:
                         logger.error(
-                            f"❌ ACCESS DENIED (403): Failed to fetch file content due to permissions issue. "
+                            f"ACCESS DENIED (403): Failed to fetch file content due to permissions issue. "
                             f"This could be: expired presigned URL, insufficient IAM permissions (s3:GetObject), "
                             f"or bucket policy restrictions. {log_prefix}{error_details}"
                         )
                     elif response.status == HttpStatusCode.NOT_FOUND.value:
                         logger.error(
-                            f"❌ FILE NOT FOUND (404): The file may not exist or the key may be incorrect "
+                            f"FILE NOT FOUND (404): The file may not exist or the key may be incorrect "
                             f"(possibly encoding issue with special characters). {log_prefix}{error_details}"
                         )
                     else:
                         logger.error(
-                            f"❌ HTTP {response.status}: Failed to fetch file content. {log_prefix}{error_details}"
+                            f"HTTP {response.status}: Failed to fetch file content. {log_prefix}{error_details}"
                         )
                     if response.headers.get("x-ms-error-code") == "BlobArchived":
                         raise not_downloadable(
@@ -285,14 +290,14 @@ async def stream_content(
                 async for chunk in response.content.iter_chunked(8192):
                     yield chunk
     except asyncio.TimeoutError as e:
-        logger.error(f"❌ TIMEOUT: Fetching file content timed out | {log_prefix}")
+        logger.error(f"TIMEOUT: Fetching file content timed out | {log_prefix}")
         raise map_source_status(
             HttpStatusCode.GATEWAY_TIMEOUT.value, connector=connector
         ) from e
     except aiohttp.ClientError as e:
         logger.error(
             # Only the type: the message of a redirect or URL error holds the whole signed URL.
-            f"❌ NETWORK ERROR: Failed to fetch file content from signed URL: {type(e).__name__} | {log_prefix}"
+            f"NETWORK ERROR: Failed to fetch file content from signed URL: {type(e).__name__} | {log_prefix}"
         )
         raise map_source_status(
             HttpStatusCode.BAD_GATEWAY.value, connector=connector
@@ -635,7 +640,7 @@ async def handle_simple_mode(
                 }
                 return
         except Exception as e:
-            logger.debug("handle_simple_mode: fast-path failed, falling back to LLM call: %s", str(e))
+            logger.debug("handle_simple_mode: fast-path failed, falling back to LLM call: %s", error_text(e))
 
         async for event in call_aiter_llm_stream_simple(
             llm, messages, final_results, records, target_words_per_chunk,
@@ -873,6 +878,7 @@ async def call_aiter_llm_stream_simple(
             ref_to_url=ref_to_url,
             virtual_record_id_to_result=virtual_record_id_to_result,
             web_records=web_records,
+            report_unresolved=True,
         )
         yield {
             "event": "complete",
@@ -1080,7 +1086,7 @@ def _apply_structured_output(llm: BaseChatModel, schema: type[BaseModel], *, inc
             logger.debug("Using structured output")
             return model_with_structure
         except Exception as e:
-            logger.warning("Failed to apply structured output, falling back to default. Error: %s", str(e))
+            logger.warning("Failed to apply structured output, falling back to default. Error: %s", error_text(e))
             logger.debug("Using non-structured LLM")
 
     logger.debug("Using non-structured LLM")
@@ -1296,6 +1302,11 @@ def _raise_oversized_number(message: BaseMessage) -> None:
         pass
 
 
+def _model_call_level(exc: BaseException) -> int | None:
+    """A refused key alerts once an hour per org (``model_key_level``); a reply that did not fit the schema keeps its class's level."""
+    return None if answer_error_class(exc) else model_key_level(classify_error(exc))
+
+
 def answer_error_class(exc: BaseException) -> str | None:
     """``bad_request`` for a model answer that did not fit the schema; None lets ``classify_error`` decide."""
     return "bad_request" if isinstance(exc, _ANSWER_PARSE_ERRORS) or _is_oversized_number(exc) else None
@@ -1476,7 +1487,7 @@ async def invoke_with_structured_output_and_reflection(
             raise
         log_failure(
             logger, "structured_llm.failed", e, include_error_text=False,
-            error_class=answer_error_class(e), schema=schema.__name__, attempt=0,
+            error_class=answer_error_class(e), level=_model_call_level(e), schema=schema.__name__, attempt=0,
         )
         return None
 
@@ -1535,8 +1546,11 @@ async def invoke_with_structured_output_and_reflection(
             if raise_oversized_number:
                 raise OversizedNumberError(f"the {schema.__name__} reply holds a number too long to read") from parse_error
             return None
-        # Attempt reflection: ask LLM to correct its response
-        logger.warning(f"Initial parse failed: {parse_error}. Attempting reflection...")
+        # Attempt reflection: ask LLM to correct its response. The type only: a parse error quotes the reply, which can
+        # quote the document.
+        logger.warning(
+            "The %s reply did not parse (%s); asking the model to correct it", schema.__name__, type(parse_error).__name__,
+        )
 
         reflection_messages = list(messages)  # Copy the original messages
 
@@ -1618,7 +1632,7 @@ Respond only with valid JSON that matches the schema."""
                     raise
                 log_failure(
                     logger, "structured_llm.failed", reflection_error, include_error_text=False,
-                    error_class=answer_error_class(reflection_error), schema=schema.__name__, attempt=attempt + 1,
+                    error_class=answer_error_class(reflection_error), level=_model_call_level(reflection_error), schema=schema.__name__, attempt=attempt + 1,
                 )
                 # A call that failed outright left no reply to correct, and
                 # the pending request already asks for valid JSON.
@@ -1626,5 +1640,6 @@ Respond only with valid JSON that matches the schema."""
                     reflection_messages.append(AIMessage(content=reflection_content))
                     reflection_messages.append(HumanMessage(content=f"Still incorrect. Error: {str(reflection_error)}. Please try again."))
 
-        logger.error("All reflection attempts failed")
+        # Each attempt's own line already alerted for a failure of ours; most callers fall back on None.
+        logger.warning("All %d reflection attempts for %s failed", max_retries, schema.__name__)
         return None

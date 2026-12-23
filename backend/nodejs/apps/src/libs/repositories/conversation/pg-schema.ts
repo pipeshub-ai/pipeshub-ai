@@ -3,6 +3,7 @@
  * defaults, and gave sub-documents of inline array schemas an id. The PostgreSQL columns hold the same shape, so an
  * answer built from a row has the same keys as one built from a document.
  */
+import { TURN_DATE_KEYS } from '../../validators/turn-dates';
 import { isObj, list, pick, type Obj } from './stored-shapes';
 
 export { pick };
@@ -50,6 +51,12 @@ export const shapeAppliedFilters = (v: unknown): Obj => ({
         })),
       }
     : {}),
+  // The date bounds the turn ran with, kept only when it had them (a replay must hold to them again).
+  ...Object.fromEntries(
+    TURN_DATE_KEYS.filter((k) => isObj(v) && typeof v[k] === 'string').map(
+      (k) => [k, (v as Obj)[k]],
+    ),
+  ),
 });
 
 export const shapeCitationRef = (c: unknown): Obj =>
@@ -87,6 +94,7 @@ export function shapeHarnessFields(m: unknown): Obj | null {
     'runOutcome',
     'notFound',
     'limits',
+    'sourceRemoved',
     'earlierResults',
     'sourcesRead',
   ]);

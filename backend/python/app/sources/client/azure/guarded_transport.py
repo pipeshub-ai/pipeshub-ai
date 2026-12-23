@@ -21,6 +21,7 @@ from app.connectors.sources.web.address_guard import (
     _check_proxied_hop,
     guarded_session_kwargs,
 )
+from app.utils.http_client_events import aiohttp_tracing
 from app.utils.url_fetcher import private_addresses_blocked
 from app.utils.web_fetch_proxy import env_proxy_hosts
 
@@ -45,8 +46,9 @@ def guarded_transport(*, public_only: bool) -> AioHttpTransport:
             functools.partial(_check_proxied_hop, public_only=False, guard=guard)
             for guard in kwargs["middlewares"]  # type: ignore[attr-defined]
         )
-    session = aiohttp.ClientSession(  # type: ignore[arg-type]
-        **kwargs,
+    session = aiohttp.ClientSession(
+        **aiohttp_tracing("connector_source"),
+        **kwargs,  # type: ignore[arg-type]
         # As azure-core's own transport: the SDK decodes a gzip body itself.
         auto_decompress=False,
     )

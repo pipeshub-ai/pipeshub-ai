@@ -17,7 +17,12 @@ replicaRange:
 rollingUpdate:
   maxSurge: 1
   maxUnavailable: 0
-terminationGracePeriodSeconds: 300
+# Time for the app's own drain (about 280 s: shutdownTaskTimeout 240 + the stop sequence) plus preStopSleepSeconds, which runs first
+# and counts in this period. Keep it at least 280 + preStopSleepSeconds.
+terminationGracePeriodSeconds: 330
+# Seconds the app pod keeps serving after it is told to stop, before SIGTERM, so the Service and the load balancer stop sending
+# to it first, cut to what terminationGracePeriodSeconds leaves after the drain (a pod removed by a node drain or an eviction would otherwise refuse the requests still routed to it). 0 turns it off.
+preStopSleepSeconds: 20
 
 # The security profile (ADR-OPS-07; PIPESHUB_HARDENED in the app). false (the default) keeps what a release of the
 # chart before the security programme rendered, so `helm upgrade` of an existing release changes no network policy,
@@ -214,12 +219,23 @@ telemetry:
   collection:
     enabled: ""
 
+# Update check (UPDATE_CHECK): once a day, when an admin opens the app, asks GitHub for the latest
+# release and tells admins when a newer one is out. It sends no data about the install. Empty keeps
+# it on; "off" turns it off (air-gapped clusters).
+updateCheck:
+  enabled: ""
+
 # Data explorer (DATA_EXPLORER_ENABLED): an org admin's read-only, time-boxed view of
 # the org's raw stored data at /data-explorer. Off by default; see docs/data-explorer.md.
 dataExplorer:
   enabled: false
   # Longest explorer session in minutes (DATA_EXPLORER_SESSION_MAX_MINUTES, at most 480).
   sessionMaxMinutes: 120
+
+# Collection file downloads straight from S3 or Azure Blob through a short-lived signed link
+# (KB_DIRECT_DOWNLOAD_ENABLED). Off by default: files stream through PipesHub.
+kbDirectDownload:
+  enabled: false
 
 # Express `trust proxy` (TRUST_PROXY): how many proxies in front of the app
 # may set X-Forwarded-For, or a comma-separated list of their CIDRs. Empty
@@ -230,7 +246,7 @@ trustProxy: ""
 
 # Per-account limit for login, OTP and password endpoints (per client IP and
 # email, or per signed-in user). One client IP may send six times this in total.
-# Each replica counts on its own, so N replicas allow up to N times this.
+# All replicas count together (shared through Redis; per replica when Redis does not answer).
 maxAuthRequestsPerMinute: 10
 
 # Limit on password-reset, sign-in-code and email-change requests about one email
@@ -468,6 +484,18 @@ persistence:
     - ReadWriteOnce
   size: 10Gi
 
+# The code graph's scratch tables, for a repository too large to build in the memory the host has free: an ephemeral volume
+# of its own (an emptyDir with a size limit), never the shared data volume, so the build's disk is accounted and a full one
+# defers the build (`deferred_disk`) instead of filling the claim that holds uploads.
+codeGraph:
+  scratch:
+    # Blocks of the largest repository whose code graph is built here (the Chromium tree has 4.5M): the limit is
+    # blocks x 3,250 bytes (the build's own estimate, 2,600 + 25 % headroom) rounded up to Gi: 500000 -> 2Gi, 4500000 -> 14Gi.
+    # 0 (the default) adds no volume: upgrading changes nothing.
+    maxBlocks: 0
+    # Or a size of your own, any Kubernetes quantity (20Gi, 500Mi, 1Ti, 10G). It wins over maxBlocks.
+    size: ""
+
 # Node logs to stdout; the kubelet keeps it and a log collector ships it.
 # enabled also writes Node's error.log and combined.log to an emptyDir at
 # path (writable through the pod's fsGroup), kept only as long as the pod.
@@ -665,8 +693,8 @@ config:
   codeEdgeFullRebuildIntervalSeconds: ""  # (604800)
   codeEdgeBuildMaxConcurrent: ""  # (2)
   codeEdgeBuildMaxPerOrg: ""  # (1)
-  codeEdgeBuildMaxBlocks: ""  # (3000000)
   codeEdgeBuildChunkFiles: ""  # (2000)
+  codeGraphScratchDir: ""  # (a folder under the service data directory)
   codeEdgeBuildMaxFailures: ""  # (6)
   codeGraphEnabled: "true"  # false: code indexed for search, no blocks or edges
   codeGraphBackfill: "false"  # true: re-index repos of an older code-graph version on start
@@ -691,7 +719,8 @@ config:
   embeddingServerMaxConcurrency: ""  # (derived) bundled embedding server encode slots
   embeddingServerQueryReservedSlots: ""  # (1) encode slots kept for search queries
   embeddingBatchConcurrency: ""  # (derived) embedding requests in flight per batch
-  maxConcurrentIndexingLlmCalls: ""  # (24) LLM calls in flight per LLM-calling service
+  indexingLlmMaxConcurrency: ""  # (4) indexing LLM calls in flight per LLM-calling service; leaves rate room for chat
+  maxConcurrentIndexingLlmCalls: ""  # older name of indexingLlmMaxConcurrency, read when that one is empty
   cpuBudget: ""  # CPUs the capacity plan may use, instead of the pod limit (inactive until capacityProfile is auto)
   memoryBudget: ""  # bytes the capacity plan may use, instead of the pod limit (inactive until capacityProfile is auto)
   capacityProfile: ""  # (legacy) legacy or auto: auto sizes every cap from the pod's CPU and memory
@@ -708,7 +737,7 @@ config:
   indexingConcurrencyRedisMaxConnections: 32
   # Indexing's drain on stop. The process monitor waits max(40, this + 20) s before it stops Node (up to 20 s more), so
   # keep max(40, shutdownTaskTimeout + 20) + 20, plus a margin for the rest of shutdown, within
-  # terminationGracePeriodSeconds (240: 280 of 300).
+  # terminationGracePeriodSeconds (240: 280 of the 330, less preStopSleepSeconds).
   shutdownTaskTimeout: 240
   staleIndexingRecoveryStartupGraceSeconds: 330
   staleIndexingRecoveryIntervalSeconds: 60
@@ -1350,6 +1379,8 @@ vectorDb:
   indexingConcurrency: ""  # VECTOR_INDEXING_CONCURRENCY
   searchConcurrency: ""    # VECTOR_SEARCH_CONCURRENCY
   slowCallSeconds: ""      # VECTOR_SLOW_CALL_SECONDS
+  slowSearchMs: ""         # VECTOR_SLOW_SEARCH_MS
+  slowWriteMs: ""          # VECTOR_SLOW_WRITE_MS
   qdrantOversampling: ""   # QDRANT_OVERSAMPLING
   # QDRANT_WAL_CAPACITY_MB: WAL segment size of each collection PipesHub creates (code default 32; entities takes
   # the smaller of this and 8). It replaces qdrant.env.QDRANT__STORAGE__WAL__WAL_CAPACITY_MB for those collections;
@@ -1425,7 +1456,7 @@ kafka:
     defaultReplicationFactor: "2"
     minInsyncReplicas: "1"
     groupInitialRebalanceDelayMs: "0"
-    logRetentionHours: "24"
+    logRetentionHours: "168"
     numNetworkThreads: "3"
     numIoThreads: "8"
   resources:
@@ -1646,6 +1677,13 @@ parsing:
   clientConcurrency: ""
   # Parse pods are CPU-bound (Docling layout analysis). The CPU request must
   # stay set: the pod's CPU use is measured against it.
+  # Memory: a parse pod holds the parsing service, the Docling service with its models and a parse-pool worker in one
+  # cgroup, 1.1 to 1.6 GiB at rest and up to 2.5 GiB while a PDF over 30 pages is parsed beside Docling's residue. The
+  # pod refuses a PDF it cannot hold now (429, retried) and answers a terminal 422 only when an idle pod could never
+  # hold the file. The limit must be at least the highest reading of any measured parse plus the headroom: 3 GiB for
+  # the measured corpus (docs/parse-memory-estimate.md, "Parse pod"); add about 1.1 to 1.7 GiB for every further PDF in
+  # flight. A parse that falls back from Docling to the pool is priced when the fallback starts (940 MiB plus 6.3 MiB per MiB of file, one measurement) and runs anyway when it is the only parse, or is answered 429 when another parse is running, if the pod cannot hold it.
+  # The request is the working set a warm pod holds.
   resources:
     requests:
       cpu: "1"

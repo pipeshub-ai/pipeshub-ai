@@ -1,4 +1,5 @@
 import axios from 'axios';
+import { injectRequestHeaders } from '../../../libs/context/request-context';
 import FormData from 'form-data';
 import { markdownToSlackMrkdwn, markdownToText } from './utils/md_to_mrkdwn';
 import { escapeSlackText, safeLinkLabel } from './utils/slack-escape';
@@ -539,10 +540,10 @@ export async function uploadSlackAttachments(
     uploadUrl,
     form,
     {
-      headers: {
+      headers: injectRequestHeaders({
         ...form.getHeaders(),
         Authorization: `Bearer ${accessToken}`,
-      },
+      }),
       maxBodyLength: Infinity,
       maxContentLength: Infinity,
       timeout: 120_000,
@@ -841,9 +842,59 @@ export function resolveSlackErrorMessage(error: unknown): string {
   return formatSlackErrorMessage(rawMessage);
 }
 
-export async function resolveSlackErrorMessageAsync(error: unknown): Promise<string> {
+// Storage has no settings page: the app's setup list opens its form, so the link goes to the app itself.
+const SETUP_PAGES: Partial<Record<string, string>> = {
+  llm: '/workspace/ai-models',
+  embedding: '/workspace/ai-models',
+  smtp: '/workspace/mail',
+};
+
+/** A bare URL, which both `text` and `markdown_text` turn into a link; empty unless an admin's setup is what's missing. */
+async function setupLink(error: unknown): Promise<string> {
+  if (!axios.isAxiosError(error) || error.response?.status !== 424) return '';
+  try {
+    const { response } = error;
+    // A stream body is read once: left as text for the message read that follows.
+    if (isReadableStreamLike(response.data)) {
+      try {
+        response.data = await readStreamToText(response.data);
+      } catch {
+        // A failed stream never settles another read.
+        response.data = '';
+        return '';
+      }
+    }
+    const body = (
+      typeof response.data === 'string'
+        ? JSON.parse(response.data)
+        : response.data
+    ) as
+      | {
+          error?: {
+            code?: unknown;
+            details?: { canFix?: unknown; missing?: string[] };
+          };
+        }
+      | undefined;
+    // Only someone who can change the settings gets a link to them.
+    if (
+      body?.error?.code !== 'SETUP_REQUIRED' ||
+      body.error.details?.canFix !== true
+    )
+      return '';
+    const page = SETUP_PAGES[body.error.details.missing?.[0] ?? ''] ?? '';
+    return `\nOpen PipesHub: ${getFrontendBaseUrl()}${page}`;
+  } catch {
+    return '';
+  }
+}
+
+export async function resolveSlackErrorMessageAsync(
+  error: unknown,
+): Promise<string> {
+  const link = await setupLink(error);
   const rawMessage = await extractSlackErrorMessageAsync(error);
-  return formatSlackErrorMessage(rawMessage);
+  return formatSlackErrorMessage(rawMessage) + link;
 }
 
 // ---------------------------------------------------------------------------

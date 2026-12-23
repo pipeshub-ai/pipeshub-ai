@@ -401,7 +401,7 @@ describe('ai gateway identity', () => {
       ['a service key', { serviceApiKey: 'sk-new' }],
       [
         'a typed credential header',
-        { headerTemplates: { Authorization: 'Bearer typed-new' } },
+        { headerTemplates: { 'Ocp-Apim-Subscription-Key': 'typed-new' } },
       ],
     ] as const) {
       it(`refuses ${label} when the first entry moved to another endpoint, and saves nothing`, async () => {
@@ -459,7 +459,7 @@ describe('ai gateway identity', () => {
     it('rejects a header template with a forbidden shape', () => {
       const bad = connectionIdentityForwardingSchema.safeParse({
         params: { connectionId: 'c' },
-        body: { ...forwarding, headerTemplates: { 'bad name': '{{subject}}' } },
+        body: { ...forwarding, headerTemplates: { 'bad name': '{{SUBJECT}}' } },
       });
       expect(bad.success).to.equal(false);
       const extra = connectionIdentityForwardingSchema.safeParse({
@@ -467,6 +467,42 @@ describe('ai gateway identity', () => {
         body: { ...forwarding, surprise: true },
       });
       expect(extra.success).to.equal(false);
+    });
+
+    it('refuses a template the gateway call would drop, naming its header', () => {
+      const parse = (headerTemplates: Record<string, string>) =>
+        connectionIdentityForwardingSchema.safeParse({
+          params: { connectionId: 'c' },
+          body: { ...forwarding, mode: 'template', headerTemplates },
+        });
+      for (const [name, template, reason] of [
+        ['x-user', '{{subject}}', 'not a known placeholder'],
+        ['x-user', '{{SUBJECT', 'not closed'],
+        ['x-user', 'a\nb', 'line breaks'],
+        ['Authorization', 'Bearer {{SUBJECT}}', 'reserved'],
+        ['X-Api-Key', 'abc', 'reserved'],
+      ] as const) {
+        const [issue, ...more] = parse({ [name]: template }).error?.issues ?? [];
+        expect(more, template).to.have.length(0);
+        expect(issue?.path, template).to.deep.equal(['body', 'headerTemplates', name]);
+        expect(issue?.message, template).to.include(reason).and.include(name);
+      }
+      expect(
+        parse({
+          'x-user': 'user:{{ SUBJECT }}/{{ORG_ID}}',
+          'x-run': '{{REQUEST_ID}} {{CONVERSATION_ID}} {{AGENT_ID}} {{WORKLOAD}}',
+          'x-who': '{{EMAIL}} {{GROUP_IDS}}',
+          // The mask of a stored template, sent back unchanged.
+          Authorization: '****************',
+        }).success,
+      ).to.equal(true);
+      // Only that mode sends them: one stored earlier does not block saving another.
+      expect(
+        connectionIdentityForwardingSchema.safeParse({
+          params: { connectionId: 'c' },
+          body: { ...forwarding, mode: 'headers', headerTemplates: { 'x-user': '{{subject}}' } },
+        }).success,
+      ).to.equal(true);
     });
 
     it('keeps a credential template value out of the public view', () => {

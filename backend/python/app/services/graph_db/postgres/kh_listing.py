@@ -29,8 +29,15 @@ from app.exceptions.graph_db_exceptions import (
     KnowledgeHubListingNotReady,
     KnowledgeHubListingTooLarge,
 )
+from app.models.entities import shown_weburl
 from app.models.permission import ORG_SHARE_PERMISSION_TYPES
-from app.services.graph_db.common.utils import kh_author_edges, kh_author_ids
+from app.services.graph_db.common.name_match import file_name_query
+from app.services.graph_db.common.utils import (
+    kh_author_edges,
+    kh_author_ids,
+    kh_modifier_edges,
+    kh_modifier_ids,
+)
 from app.services.graph_db.postgres import access as access_sql
 from app.services.graph_db.postgres.base import PgBase, _doc
 from app.services.graph_db.postgres.kg import counts as kg_counts
@@ -500,6 +507,9 @@ class KhListingMixin(PgBase):
         order = (sort_dir or "").strip().upper()
         if order not in ("ASC", "DESC"):
             raise ValueError(f"Unsupported sort order: {sort_dir!r}. Use 'asc' or 'desc'.")
+        if sort_field in ("nodeType", "origin"):
+            # The API offers both sorts, no index holds either, and one connector's rows share an origin: listed by name.
+            sort_field = "name"
         if sort_field not in kgl.SORTS:
             raise ValueError(f"Unsupported sort field: {sort_field!r}. Allowed: {sorted(kgl.SORTS)}")
         start_id = start_id or app_id
@@ -599,10 +609,11 @@ class KhListingMixin(PgBase):
             named = filters.get("search_query") if scope is None and sort_field != "name" else None
         if filtered_out(app_id, app_doc, filters):
             return self._kh_v3_empty_page(start_id, include_scope=include_scope, include_total=include_total, admitted=True)
-        if author_ids := kh_author_ids(filters):
+        authored = await self._kh_people_scope(org, app_sk, filters, hidden, admit, transaction)
+        if authored is not None:
             # Read and admitted before the page: every window, scan bound and count below then meets readable rows only, so none of them depends on a
-            # record the viewer cannot read.
-            authored = await self._kh_author_scope(org, app_sk, author_ids, hidden, admit, transaction)
+            # record the viewer cannot read. A record must be in the scope of every people facet sent: the facets are intersected in the read, and the bound
+            # on a view too wide applies to that intersection.
             scope = authored if scope is None else sorted(set(scope) & set(authored))
             named = None      # a scope is read by its keys: the search is a condition of that read, not a window mark (``bare`` carries no keys)
         base, where = where_of(org, app_sk, app_doc, {**filters, "search_query": None} if named else filters, hidden)
@@ -808,11 +819,27 @@ class KhListingMixin(PgBase):
             page["resume"] = resume
         return page
 
+    async def _kh_people_scope(self, org: str, app_sk: int, filters: dict[str, Any], hidden: int | None, admit: Callable[[list[str]], Awaitable[set[str]]],
+                               transaction: str | None) -> list[int] | None:
+        """The admitted rows meeting every people facet the request sent (Author, Last modified by), or None when it sent none."""
+        facets = [(ids, edges) for ids, edges in ((kh_author_ids(filters), kh_author_edges()), (kh_modifier_ids(filters), kh_modifier_edges())) if ids]
+        if not facets:
+            return None
+        return await self._kh_author_scope(org, app_sk, facets[0][0], hidden, admit, transaction, edges=facets[0][1], also=facets[1] if len(facets) > 1 else None)
+
     async def _kh_author_scope(self, org: str, app_sk: int, author_ids: list[str], hidden: int | None, admit: Callable[[list[str]], Awaitable[set[str]]],
-                               transaction: str | None) -> list[int]:
+                               transaction: str | None, *, edges: list[str] | None = None, also: tuple[list[str], list[str]] | None = None) -> list[int]:
         """The rows of the connector the Author filter keeps that the viewer may open: the candidates by the authors' edges (``kgl.AUTHOR_ROWS``), then the
-        access check. More than SCOPE_MAX of them is a view too wide, decided on the admitted rows only."""
-        rows = await self._kq(lambda tx: tx.fetch(kgl.AUTHOR_ROWS, org, app_sk, author_ids, kh_author_edges(), hidden), transaction)
+        access check. ``also`` is a second people facet (ids, edge types) the rows must meet too, intersected in the read (``kgl.AUTHOR_ROWS_AND``).
+        More than SCOPE_MAX of them is a view too wide, decided on the admitted rows only, of the facets together."""
+        # An empty edge list is a registry that lost a facet's roles: refuse it, never read another facet's edges in its place.
+        edges = kh_author_edges() if edges is None else edges
+        if not edges or (also is not None and not also[1]):
+            raise ValueError("a people facet needs at least one edge type")
+        if also is None:
+            rows = await self._kq(lambda tx: tx.fetch(kgl.AUTHOR_ROWS, org, app_sk, author_ids, edges, hidden), transaction)
+        else:
+            rows = await self._kq(lambda tx: tx.fetch(kgl.AUTHOR_ROWS_AND, org, app_sk, author_ids, edges, hidden, also[0], also[1]), transaction)
         allowed = await admit(sorted({r["id"] for r in rows})) if rows else set()
         authored = sorted({r["sk"] for r in rows if r["id"] in allowed})
         if len(authored) > SCOPE_MAX:
@@ -890,34 +917,46 @@ class KhListingMixin(PgBase):
         of the pattern whatever its limit. A sample of NAME_SAMPLE rows spread over the keys says how many rows the proof must read (none when at least a quarter of the
         probes land on rows already seen, or fewer than half of the rows are live and match), and the proof reads at most NAME_PROOF_MAX rows by key, live or not, and
         counts the live matches.
-        Either way the page lists the same rows."""
+        A search by a whole file name can also mean the rows named without the ending (``filters_sql``): that name is looked up as well.
+        Either way the page lists the same rows, but one:
+        shortcut: a file name whose part before the ending the index cannot narrow is looked for in the connector's first NAME_PROOF_MAX rows only; upgrade with the
+        ending stored in the row."""
+        file = file_name_query(filters.get("search_query") or "")
         pattern = kgl.name_pattern(filters.get("search_query"))
         if pattern is None or current_or_system().kind == "system" or not 0 < len(app_id) <= 200:      # the function's own argument check
             return None
 
-        async def common(tx: Any) -> bool:  # noqa: ANN401
+        async def common(tx: Any, query: str) -> bool:  # noqa: ANN401
             p = kgl.Params([org, app_sk, NAME_SAMPLE])
-            s = (await indexed_fetch(tx, kgl.name_sample_sql(filters["search_query"], p), *p.values))[0]
+            s = (await indexed_fetch(tx, kgl.name_sample_sql(query, p), *p.values))[0]
             if s["seen"] * 4 < NAME_SAMPLE * 3 or s["hits"] * 2 < s["seen"]:      # a quarter of the probes on rows already seen: keys too gapped to judge by
                 return False
             q = kgl.Params([org, app_sk, min(NAME_PROOF_MAX, 2 * NAME_HITS_MAX * s["seen"] // s["hits"])])
-            return (await indexed_fetch(tx, kgl.name_proof_sql(filters["search_query"], q), *q.values))[0]["hits"] > NAME_HITS_MAX
+            return (await indexed_fetch(tx, kgl.name_proof_sql(query, q), *q.values))[0]["hits"] > NAME_HITS_MAX
 
         async def read(tx: Any) -> list[int] | None:  # noqa: ANN401
-            if await common(tx):
+            if await common(tx, filters["search_query"]):
                 return None
             nodes = await tx.fetch(kgl.NAME_NODES, app_id, pattern, NAME_HITS_MAX + 1)
             if len(nodes) > NAME_HITS_MAX:
                 return None
+            rows: set[int] = set()
+            if file:
+                stem = kgl.name_pattern(file[0])
+                named = await tx.fetch(kgl.NAME_NODES, app_id, stem, NAME_HITS_MAX + 1) if stem and not await common(tx, file[0]) else None
+                if named is not None and len(named) <= NAME_HITS_MAX:
+                    nodes = [*nodes, *named]
+                else:
+                    rows = {r["sk"] for r in await indexed_fetch(tx, kgl.NAME_FILES, org, app_sk, file[0], NAME_PROOF_MAX)}
             keys = {(COLL_CODE[n["coll"]], n["node_id"]) for n in nodes}
             pending = [r["key"] for r in await tx.fetch(kgl.NAME_PENDING, org, app_id, NAME_HITS_MAX + 1)]
             if len(pending) > NAME_HITS_MAX or any(k is None or not PENDING_KEY.match(k) for k in pending):
                 return None
             keys |= {(int(k[0]), k[2:]) for k in pending if k[0] in "23"}
-            if not keys:
-                return []
-            colls, ids = zip(*sorted(keys), strict=True)
-            return [r["sk"] for r in await tx.fetch(kgl.NAME_ROWS, org, list(colls), list(ids))]
+            if keys:
+                colls, ids = zip(*sorted(keys), strict=True)
+                rows |= {r["sk"] for r in await tx.fetch(kgl.NAME_ROWS, org, list(colls), list(ids))}
+            return sorted(rows)
         return await self._kq(read, transaction)
 
     async def _kh_not_ready(self, org: str, start_id: str, *, at_app: bool, access: dict[str, Any], transaction: str | None, include_scope: bool, include_total: bool) -> dict[str, Any]:
@@ -1411,7 +1450,7 @@ class KhListingMixin(PgBase):
                 "id": c["id"], "name": d.get("name") or d.get("recordName") or d.get("groupName"), "nodeType": _node_type(coll, d), "parentId": None, "parentType": None,
                 "parentName": None, "parentIsInternal": False, "origin": "COLLECTION" if app_doc.get("type") == "KB" else "CONNECTOR", **flat_row_fields(d, app_id, app_doc, f), "recordType": d.get("recordType"), "recordGroupType": d.get("groupType"), "indexingStatus": d.get("indexingStatus"),
                 "reason": d.get("reason"), "uploadedBy": d.get("uploadedBy"), "embedDone": d.get("embedDone"), "embedTotal": d.get("embedTotal"), "createdAt": c["created_ms"], "updatedAt": c["updated_ms"],
-                "mimeType": d.get("mimeType"), "webUrl": d.get("webUrl"),
+                "mimeType": d.get("mimeType"), "webUrl": shown_weburl(d),
                 "isPlaceholder": bool(c["placeholder"]), "hasChildren": False, "userRole": None,
                 "sortKey": key, "nullRank": 1 if c[order_col] is None else 0, "parentOptions": options})
         return out, more

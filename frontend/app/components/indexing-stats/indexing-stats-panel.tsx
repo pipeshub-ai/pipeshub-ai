@@ -305,7 +305,7 @@ export function IndexingStatsPanel({
             <OverviewTypesBadgeShimmer />
           ) : (
             <Badge variant="soft" color="gray" size="1">
-              {byRecordType.length} Types
+              {byRecordType.length} {byRecordType.length === 1 ? 'Type' : 'Types'}
             </Badge>
           )}
         </Flex>
@@ -374,7 +374,6 @@ function StatusActionButton({
         appearance: 'none',
         margin: 0,
         font: 'inherit',
-        outline: 'none',
         display: 'flex',
         alignItems: 'center',
         gap: 4,

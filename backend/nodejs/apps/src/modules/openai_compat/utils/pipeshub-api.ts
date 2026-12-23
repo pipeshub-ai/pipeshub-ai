@@ -24,6 +24,7 @@ export interface ApiRequest {
   json?: unknown;
   form?: FormData;
   accept?: string;
+  headers?: Record<string, string>;
 }
 
 export async function callApi(
@@ -36,6 +37,7 @@ export async function callApi(
     if (value !== undefined) url.searchParams.set(key, String(value));
   }
   const headers: Record<string, string> = {
+    ...request.headers,
     Authorization: caller.authorization,
     Accept: request.accept ?? 'application/json',
   };

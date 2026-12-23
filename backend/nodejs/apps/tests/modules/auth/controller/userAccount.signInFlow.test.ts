@@ -21,8 +21,10 @@ import {
   WRONG_EMAIL_OR_PASSWORD,
   WRONG_SIGN_IN_CODE,
 } from '../../../../src/modules/auth/controller/userAccount.controller';
+import { onPlatformEvent } from '../../../../src/libs/platform-events';
 import { IamService } from '../../../../src/modules/auth/services/iam.service';
 import { DISABLED_ACCOUNT_SIGN_IN_MESSAGE } from '../../../../src/modules/auth/utils/generateAuthToken';
+import * as generateAuthTokenModule from '../../../../src/modules/auth/utils/generateAuthToken';
 import { SessionService } from '../../../../src/modules/auth/services/session.service';
 import type { Logger } from '../../../../src/libs/services/logger.service';
 import { OrgAuthConfig } from '../../../../src/modules/auth/schema/orgAuthConfiguration.schema';
@@ -51,8 +53,9 @@ import {
 } from '../../../../src/libs/org-lifecycle';
 import { useCommunitySignInLists } from '../../../helpers/sign-in-lists';
 import { samples, sampleValue } from '../../../helpers/metric-samples';
-import { AUTH_ATTEMPTS_METRIC } from '../../../../src/libs/services/telemetry/modules/auth-metrics';
+import { AUTH_ATTEMPTS_METRIC } from '../../../../src/plugins/telemetry/modules/auth-metrics';
 import { stubGoogleIdTokenCheck } from '../../../helpers/google-id-token';
+import { useTelemetryPlugin } from '../../../helpers/telemetry-plugin';
 
 // Drives the real controller and the real SessionService through whole
 // sign-ins, step after step, the way the /initAuth and /authenticate routes do.
@@ -157,6 +160,8 @@ type AzureClaims = Awaited<ReturnType<typeof azureAd.validateAzureAdUser>>;
 type AzureIdentity = ReturnType<typeof azureAd.microsoftAccountIdentity>;
 
 describe('UserAccountController sign-in flow', () => {
+  useTelemetryPlugin();
+
   useCommunitySignInLists();
 
   let controller: UserAccountController;
@@ -244,6 +249,8 @@ describe('UserAccountController sign-in flow', () => {
   }
 
   beforeEach(() => {
+    // Email is set up here; its own tests cover the refusal when it is not.
+    sinon.stub(UserAccountController.prototype as unknown as { assertSignInEmailReady: () => Promise<void> }, 'assertSignInEmailReady').resolves()
     redisStore = new Map();
     const redis = createMockRedisService();
     redis.set.callsFake(async (key: string, value: unknown) => {
@@ -736,6 +743,10 @@ describe('UserAccountController sign-in flow', () => {
     it('marks the account as having signed in once the last step passes', async () => {
       const newcomer = { ...alice, hasLoggedIn: false };
       directory[alice.email] = newcomer;
+      const setUp: unknown[] = [];
+      const stop = onPlatformEvent('user.account_setup.completed', (e) => {
+        setUp.push(e);
+      });
       try {
         await givePassword(alice);
         const token = await initAuth([['password']]);
@@ -753,7 +764,12 @@ describe('UserAccountController sign-in flow', () => {
           hasLoggedIn: true,
           email: alice.email,
         });
+        // Where the account's set-up completes: ids only, never the address.
+        expect(setUp).to.deep.equal([
+          { orgId: alice.orgId, userId: alice._id },
+        ]);
       } finally {
+        stop();
         directory[alice.email] = alice;
       }
     });
@@ -1011,6 +1027,30 @@ describe('UserAccountController sign-in flow', () => {
       expect(next.called, String(next.firstCall?.args[0])).to.be.false;
       const claims = jwt.decode(String(res.body?.accessToken)) as { sst?: number };
       expect(claims.sst).to.equal(issuedAt * 1000);
+    });
+
+    it('a refresh that fails while its access token is made leaves the refresh token in place, so it can be asked again', async () => {
+      stubLatestInvalidation(null);
+      iamService.getUserById.resolves({ statusCode: 200, data: { ...alice } });
+      credentialsByUser[alice._id] = credentialsDoc({ userId: alice._id, orgId });
+      const rotate = sinon.spy(
+        (controller as unknown as { sessions: { rotate: (...args: unknown[]) => Promise<unknown> } }).sessions,
+        'rotate',
+      );
+      const mint = sinon.stub(generateAuthTokenModule, 'generateAuthToken').rejects(new Error('store down'));
+      const req = refreshReq();
+      req.headers = { ...req.headers, 'x-pipeshub-refresh-rotation': '1' };
+      const failed = makeRes();
+      const next = sinon.stub();
+      await controller.getAccessTokenFromRefreshToken(req, fakeResponse(failed), next);
+      expect(next.firstCall.args[0].message).to.equal('store down');
+      expect(rotate.called).to.be.false;
+
+      mint.resolves('access');
+      const res = makeRes();
+      await controller.getAccessTokenFromRefreshToken(req, fakeResponse(res), sinon.stub());
+      expect(rotate.calledOnce).to.be.true;
+      expect(res.body?.accessToken).to.equal('access');
     });
 
     describe('when the account lookup is the real IAM client', () => {

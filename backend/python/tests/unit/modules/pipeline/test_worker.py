@@ -2240,3 +2240,169 @@ async def test_a_refusal_in_an_earlier_run_does_not_fail_the_next_one() -> None:
     h.stage.result = StageResult(outcome=StageOutcome.RETRY, reason="LLM returned nothing")
     with pytest.raises(StageRetry):
         await h.deliver(other)
+
+
+# --- a pause whose budget store cannot be written: the paid output is kept on the stage state ----------------------------
+
+
+def _save_refusals() -> dict[str, BaseException]:
+    """What each pause path of a classify save meets after the model call was paid for."""
+    import httpx
+    import openai
+
+    from app.exceptions.indexing_exceptions import (
+        EntityLookupStoreUnavailableError,
+        EntityLookupUnavailableError,
+    )
+    from app.services.llm_gateway.wire import SendAllowanceSpent
+
+    request = httpx.Request("POST", "http://gateway/v1/embeddings")
+    body = {"type": "budget_exceeded", "message": "budget exceeded: 1 >= 1 dollars"}
+    budget = openai.APIStatusError("Error code: 402", response=httpx.Response(402, json=body, request=request), body=body)
+    lookup = EntityLookupUnavailableError("Entity lookup 'candidates' could not run")
+    lookup.__cause__ = budget
+    allowance = openai.APIConnectionError(request=request)
+    allowance.__cause__ = SendAllowanceSpent("the sends are used")
+    return {
+        "store outage": EntityLookupStoreUnavailableError("Entity lookup 'candidates' could not run"),
+        "budget refusal of the lookup": lookup,
+        "budget refusal of the save": budget,
+        "send allowance used": allowance,
+    }
+
+
+def _break_pause_writes(monkeypatch: pytest.MonkeyPatch) -> None:
+    async def down(self, *args, **kwargs):  # noqa: ANN202
+        raise PauseStoreUnavailable("redis blinked")
+
+    monkeypatch.setattr(PauseStore, "apply", down)
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("path", sorted(_save_refusals()))
+async def test_a_paid_classification_survives_a_pause_the_budget_store_could_not_save(
+    path: str, fleet: FleetRedis, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    from app.modules.pipeline.stages.classify import ClassifyStage as RealClassifyStage
+    from tests.unit.modules.pipeline.test_classify_stage import _IO
+
+    h, job, real, io = _BudgetHarness(fleet), _job(), RealClassifyStage(), _IO()
+    h.seed(job)
+    h.stage.run = lambda job, _io: real.run(job, io)  # type: ignore[method-assign,assignment,return-value]
+    h.stage.resume_paused = lambda job, _io, output: real.resume_paused(job, io, output)  # type: ignore[attr-defined]
+    io.save_error = _save_refusals()[path]
+    with monkeypatch.context() as broken:
+        _break_pause_writes(broken)
+        with pytest.raises(StagePaused):
+            await h.deliver(job)
+    paused = h.state(job)
+    assert paused.status is ProgressStatus.PAUSED
+    assert paused.output is None, "a paused output is never the revision's finished output"
+
+    io.save_error = None
+    h.clock.advance(3_600_000)
+    await h.deliver(job)
+    assert io.classified == 1, "the classification already paid for is saved, not bought again"
+    assert len(io.saved) == 1
+    assert paused.paused_output
+    done = h.state(job)
+    assert done.status is ProgressStatus.COMPLETED and done.output
+    assert (done.paused_output, done.paused_fingerprint) == (None, None), "dropped once the run completes"
+
+
+async def _paused_on_the_state(h: _BudgetHarness, job: StageJob, monkeypatch: pytest.MonkeyPatch) -> AsyncMock:
+    h.seed(job)
+    h.stage.result = _store_pause()
+    with monkeypatch.context() as broken:
+        _break_pause_writes(broken)
+        with pytest.raises(StagePaused):
+            await h.deliver(job)
+    assert h.state(job).paused_output == "kept-classification"
+    resume = AsyncMock(return_value=StageResult(outcome=StageOutcome.COMPLETED, output="done"))
+    h.stage.resume_paused = resume  # type: ignore[attr-defined]
+    h.stage.result = StageResult(outcome=StageOutcome.COMPLETED)
+    h.clock.advance(3_600_000)
+    return resume
+
+
+@pytest.mark.asyncio
+async def test_an_output_kept_on_the_state_is_not_used_once_the_fingerprint_changed(
+    fleet: FleetRedis, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    h, job = _BudgetHarness(fleet), _job()
+    resume = await _paused_on_the_state(h, job, monkeypatch)
+    h.stage.config = "model-b"
+    await h.deliver(job)
+    assert h.stage.runs == 2 and resume.await_count == 0
+
+
+@pytest.mark.asyncio
+async def test_a_forced_run_drops_the_output_kept_on_the_state(fleet: FleetRedis, monkeypatch: pytest.MonkeyPatch) -> None:
+    h, job = _BudgetHarness(fleet), _job()
+    resume = await _paused_on_the_state(h, job, monkeypatch)
+    h.stage.result = StageResult(outcome=StageOutcome.RETRY, reason="busy")
+    with pytest.raises(StageRetry):
+        await h.deliver(job.model_copy(update={"force": True}))
+    assert h.stage.runs == 2 and h.state(job).paused_output is None, "a later unforced run must not pick it up"
+    h.stage.result = StageResult(outcome=StageOutcome.COMPLETED)
+    h.clock.advance(3_600_000)
+    await h.deliver(job)
+    assert h.stage.runs == 3 and resume.await_count == 0
+
+
+@pytest.mark.asyncio
+async def test_an_output_kept_on_the_state_is_not_used_for_another_record(
+    fleet: FleetRedis, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Identical content shares a pause budget; the state is one record revision's own."""
+    h, job = _BudgetHarness(fleet), _job()
+    resume = await _paused_on_the_state(h, job, monkeypatch)
+    twin = _job(virtual_record_id="vr-twin", text_digest=job.text_digest, blocks_digest=job.blocks_digest)
+    h.seed(twin)
+    await h.deliver(twin)
+    assert h.stage.runs == 2 and resume.await_count == 0
+    assert h.state(job).paused_output == "kept-classification"
+
+
+@pytest.mark.asyncio
+async def test_a_pause_the_budget_store_saves_keeps_nothing_on_the_state(
+    fleet: FleetRedis, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """The store is the usual place: once it can be written again, the copy an earlier pause left on the state goes."""
+    h, job = _BudgetHarness(fleet), _job()
+    resume = await _paused_on_the_state(h, job, monkeypatch)
+    resume.return_value = _store_pause()
+    with pytest.raises(StagePaused):
+        await h.deliver(job)
+    budget = await h.pause_state(job)
+    assert budget is not None and budget.kept_output == "kept-classification"
+    assert (h.state(job).paused_output, h.state(job).paused_fingerprint) == (None, None)
+
+
+@pytest.mark.asyncio
+async def test_a_retry_leaves_the_output_kept_on_the_state_for_the_next_run(
+    fleet: FleetRedis, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    h, job = _BudgetHarness(fleet), _job()
+    resume = await _paused_on_the_state(h, job, monkeypatch)
+    resume.return_value = StageResult(outcome=StageOutcome.RETRY, reason="the record is busy")
+    with pytest.raises(StageRetry):
+        await h.deliver(job)
+    resume.return_value = StageResult(outcome=StageOutcome.COMPLETED, output="done")
+    h.clock.advance(3_600_000)
+    await h.deliver(job)
+    assert h.stage.runs == 1 and resume.await_count == 2
+
+
+@pytest.mark.asyncio
+async def test_a_pause_with_no_output_leaves_the_one_on_the_state_while_the_store_is_down(
+    fleet: FleetRedis, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    h, job = _BudgetHarness(fleet), _job()
+    resume = await _paused_on_the_state(h, job, monkeypatch)
+    resume.return_value = _store_pause(output=None)
+    with monkeypatch.context() as broken:
+        _break_pause_writes(broken)
+        with pytest.raises(StagePaused):
+            await h.deliver(job)
+    assert h.state(job).paused_output == "kept-classification"

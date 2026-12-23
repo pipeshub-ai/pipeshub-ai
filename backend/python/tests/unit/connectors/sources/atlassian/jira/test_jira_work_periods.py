@@ -15,6 +15,7 @@ from unittest.mock import AsyncMock, MagicMock
 import pytest
 
 from app.config.constants.arangodb import ProgressStatus
+from app.connectors.core.registry.filters import IndexingFilterKey
 from app.connectors.core.work_periods import remembered_work_period_ids
 from app.connectors.sources.atlassian.jira.work_fields import WorkFieldIds
 from app.connectors.sources.atlassian.jira.work_periods import (
@@ -449,19 +450,26 @@ class TestConnectorWritesPeriods:
         assert stats["failed_project_keys"] == []
 
     @pytest.mark.parametrize("issues_indexed", [True, False])
-    async def test_periods_are_fields_only_whatever_the_indexing_filter(self, flavour: str, issues_indexed: bool) -> None:
-        # Indexing marks them done without parsing them (FIELDS_ONLY_RECORD_TYPES); the issues filter is not theirs.
+    async def test_periods_follow_the_issues_indexing_filter(self, flavour: str, issues_indexed: bool) -> None:
+        """With the issues left out (manual indexing), the sprints and versions are too: indexing marks
+        a fields-only record COMPLETED, which made them searchable while their issues were not."""
         store = Store()
         connector, _ = _build(flavour, store)
+        await _read_issues(connector, CLOUD_SPRINTS if flavour == "cloud" else DC_SPRINTS)
         connector.indexing_filters = MagicMock()
         connector.indexing_filters.is_enabled = MagicMock(return_value=issues_indexed)
 
         await connector._sync_project_work_periods(_project())
 
         periods = store.periods().values()
-        assert periods and {r.record_type.value for r in periods} <= FIELDS_ONLY_RECORD_TYPES
-        # Handed to indexing as any record is (the store's fake queues it), never parked as filtered out.
-        assert ProgressStatus.AUTO_INDEX_OFF.value not in {r.indexing_status for r in periods}
+        assert {r.record_type for r in periods} == {RecordType.RELEASE, RecordType.ITERATION}
+        assert {r.record_type.value for r in periods} <= FIELDS_ONLY_RECORD_TYPES
+        connector.indexing_filters.is_enabled.assert_called_with(IndexingFilterKey.ISSUES)
+        statuses = {r.indexing_status for r in periods}
+        if issues_indexed:
+            assert ProgressStatus.AUTO_INDEX_OFF.value not in statuses
+        else:
+            assert statuses == {ProgressStatus.AUTO_INDEX_OFF.value}
 
     async def test_a_period_streams_its_stored_fields_without_a_jira_call(self, flavour: str) -> None:
         store = Store()

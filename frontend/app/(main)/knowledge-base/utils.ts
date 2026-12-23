@@ -16,6 +16,27 @@ import { extraRequestParams } from './listing-extras';
 /** Must match backend `MIN_SEARCH_QUERY_LENGTH` in `knowledge_hub_router.py`. */
 export const KB_MIN_SEARCH_QUERY_LENGTH = 2;
 
+/** A page of a search with the collections of that name before its first row; the later pages only count them. */
+export function withCollectionsInFront(
+  page: KnowledgeHubApiResponse,
+  collections: KnowledgeHubApiResponse['items'],
+): KnowledgeHubApiResponse {
+  const n = collections.length;
+  if (n === 0) return page;
+  const { pagination } = page;
+  const first = !pagination.hasPrev;
+  return {
+    ...page,
+    items: first ? [...collections, ...page.items] : page.items,
+    pagination: {
+      ...pagination,
+      totalItems: pagination.totalItems + n,
+      startIndex: first ? 1 : (pagination.startIndex ?? 0) + n,
+      endIndex: (pagination.endIndex ?? page.items.length) + n,
+    },
+  };
+}
+
 /** Filters that require flattened/search mode on the knowledge-hub nodes API. */
 export function hasKnowledgeHubFlatteningFilters(
   filter: Pick<
@@ -23,6 +44,7 @@ export function hasKnowledgeHubFlatteningFilters(
     | 'recordTypes'
     | 'indexingStatus'
     | 'authorIds'
+    | 'modifierIds'
     | 'sizeRange'
     | 'createdAfter'
     | 'createdBefore'
@@ -36,6 +58,7 @@ export function hasKnowledgeHubFlatteningFilters(
   if (filter.recordTypes?.length) return true;
   if (filter.indexingStatus?.length) return true;
   if (filter.authorIds?.length) return true;
+  if (filter.modifierIds?.length) return true;
   if (filter.sizeRange) return true;
   if (filter.createdAfter || filter.createdBefore) return true;
   if (filter.updatedAfter || filter.updatedBefore) return true;
@@ -321,6 +344,10 @@ export function buildAllRecordsFilterParams(
 
   if (filter.authorIds?.length) {
     params.authorIds = filter.authorIds.join(',');
+  }
+
+  if (filter.modifierIds?.length) {
+    params.modifierIds = filter.modifierIds.join(',');
   }
 
   // Size range
