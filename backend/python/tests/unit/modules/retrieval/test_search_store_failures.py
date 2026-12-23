@@ -18,6 +18,7 @@ from app.exceptions.fastapi_responses import Status
 from app.modules.retrieval import degraded_notice
 from app.modules.retrieval.retrieval_service import (
     FILTER_TOO_LARGE_MESSAGE,
+    RECORD_SCOPE_TOO_LARGE_MESSAGE,
     SEARCH_INDEX_TIMEOUT_MESSAGE,
     SEARCH_INDEX_UNREACHABLE_MESSAGE,
     RetrievalService,
@@ -130,6 +131,7 @@ async def test_a_bad_request_is_not_retried_and_stays_a_server_error(service, mo
     assert mock_vector_db_service.query_nearest_points.await_count == 1
 
 
+@pytest.mark.usefixtures("container_filter_on")
 async def test_a_filter_too_large_for_the_store_is_a_422_that_says_to_narrow_it(service, mock_vector_db_service, caplog) -> None:
     mock_vector_db_service.query_nearest_points = AsyncMock(side_effect=FilterTooLarge("OpenSearch", 250_000, 200_000))
 
@@ -144,9 +146,29 @@ async def test_a_filter_too_large_for_the_store_is_a_422_that_says_to_narrow_it(
     assert (line.store, line.values, line.cap) == ("OpenSearch", 250_000, 200_000)
 
 
-async def test_a_filter_too_large_in_one_collection_refuses_the_search_rather_than_answering_without_it(
-    service, mock_vector_db_service,
+async def test_with_the_record_scoped_default_a_filter_too_large_says_so_and_names_the_switch(
+    service, mock_vector_db_service, caplog,
 ) -> None:
+    """The record-scoped path lists every record the user can open; a store that takes fewer values in one search
+    (OpenSearch: 200,000) refuses it. The answer says why and what an admin can do, not a generic invalid filter."""
+    mock_vector_db_service.query_nearest_points = AsyncMock(side_effect=FilterTooLarge("OpenSearch", 250_000, 200_000))
+
+    with caplog.at_level(logging.WARNING, logger="test"):
+        result = await _search(service)
+
+    assert (result["status"], result["status_code"]) == (Status.RECORD_SCOPE_TOO_LARGE.value, 422)
+    assert result["message"] == RECORD_SCOPE_TOO_LARGE_MESSAGE
+    assert "SEARCH_CONTAINER_FILTER=on" in result["message"]
+    assert result["searchResults"] == []
+    line = logged_line(caplog.records, logging.WARNING, "search.filter_too_large")
+    assert (line.store, line.values, line.cap) == ("OpenSearch", 250_000, 200_000)
+
+
+@pytest.mark.parametrize(("on", "status"), [(False, Status.RECORD_SCOPE_TOO_LARGE), (True, Status.INVALID_FILTER)])
+async def test_a_filter_too_large_in_one_collection_refuses_the_search_rather_than_answering_without_it(
+    service, mock_vector_db_service, monkeypatch, on, status,
+) -> None:
+    monkeypatch.setattr(mod, "SEARCH_CONTAINER_FILTER", on)
     service.collection_registry.resolve_for_query = AsyncMock(return_value=["records", "slack_records"])
 
     async def _query(collection_name: str, requests: list) -> list[list]:
@@ -158,7 +180,7 @@ async def test_a_filter_too_large_in_one_collection_refuses_the_search_rather_th
 
     result = await _search(service)
 
-    assert (result["status"], result["status_code"], result["searchResults"]) == (Status.INVALID_FILTER.value, 422, [])
+    assert (result["status"], result["status_code"], result["searchResults"]) == (status.value, 422, [])
 
 
 @pytest.mark.parametrize(("code", "message"), [
