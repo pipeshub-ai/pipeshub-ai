@@ -224,6 +224,16 @@ describe('userPurge janitor task', () => {
     expect(dry.published, 'the preview was read, not asked for again').to.have.length(0);
   });
 
+  it('a preview left from dry-run mode does not hold back the first live purge', async () => {
+    const w = world();
+    w.kv.set(key, JSON.stringify(JSON.stringify({ state: 'dryRun', counts: { connectors: 2 } })));
+    const r = await w.task.runBatch(ctx());
+    expect(r.deleted, 'nothing was erased yet').to.equal(0);
+    expect(w.calls).to.deep.equal(['stamp', 'request']);
+    expect(w.published[0]!.payload).to.include({ dryRun: false });
+    expect(w.kv.has(key)).to.equal(false);
+  });
+
   it('an answer that is not JSON counts as no answer', async () => {
     const w = world();
     await w.task.runBatch(ctx());

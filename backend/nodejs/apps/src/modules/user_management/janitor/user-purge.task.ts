@@ -371,7 +371,8 @@ export function createUserPurgeTask(
     stillOurs();
 
     if (purge.requestedAt === undefined) {
-      if (result?.state === 'dryRun') {
+      // A preview left from dry-run mode answers no live run: it is dropped below and the purge requested.
+      if (result?.state === 'dryRun' && ctx.task.dryRun) {
         ctx.logger.info('user purge (dry run)', {
           orgId,
           userId,
