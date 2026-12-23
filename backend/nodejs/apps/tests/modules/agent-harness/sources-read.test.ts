@@ -102,6 +102,7 @@ describe('sourcesRead: what a durable run read', () => {
     async function ending(
       extra: JournalEventInput[],
       failed?: JournalEventInput[],
+      errorType = 'kernel_error',
     ): Promise<RunTranscript> {
       const clock = contractClock();
       const backend = inMemoryBackend(clock);
@@ -133,7 +134,7 @@ describe('sourcesRead: what a durable run read', () => {
       const transition: RunTransition =
         failed === undefined
           ? { status: 'completed', outcome: 'answer' }
-          : { status: 'failed', errorType: 'kernel_error' };
+          : { status: 'failed', errorType };
       const journals = new JournalService(backend.payloads, testCipher());
       const queued = (failed ?? []).filter((event) => event.type === 'input.queued');
       if (queued.length > 0)
@@ -198,6 +199,16 @@ describe('sourcesRead: what a durable run read', () => {
         expect(transcript.sourcesRead?.complete).to.equal(false);
         expect(transcript.parts?.map((part) => part['type'])).to.deep.equal(['user_input', 'text']);
         expect(transcript.parts?.some((part) => part['keptAnswer'] === true)).to.equal(false);
+      });
+
+      it('at its deadline too keeps an earlier answer only when what it read is known in full', async () => {
+        const kept = async (event: JournalEventInput): Promise<unknown[]> => {
+          const transcript = await ending([event], upTo('input.consumed'), 'deadline_exceeded');
+          if (transcript.kind !== 'answer') throw new Error('expected the deadline answer');
+          return transcript.completion.parts.filter((part) => part['keptAnswer'] === true);
+        };
+        expect(await kept(read)).to.have.length(1);
+        expect(await kept({ ...read, data: { callId: 'call-search', finalResults: [{ content: 'text' }] } })).to.deep.equal([]);
       });
 
       it('carries none when it keeps no answer', async () => {
