@@ -19434,6 +19434,11 @@
      "markers": []
     },
     {
+     "path": "backend/python/tests/unit/api/routes/test_search_exact_name.py",
+     "level": "unit",
+     "markers": []
+    },
+    {
      "path": "backend/python/tests/unit/api/routes/test_search_llm_resolver.py",
      "level": "unit",
      "markers": []
@@ -19460,6 +19465,11 @@
     },
     {
      "path": "backend/python/tests/unit/api/routes/test_search_people_recent.py",
+     "level": "unit",
+     "markers": []
+    },
+    {
+     "path": "backend/python/tests/unit/api/routes/test_search_same_answer.py",
      "level": "unit",
      "markers": []
     },
