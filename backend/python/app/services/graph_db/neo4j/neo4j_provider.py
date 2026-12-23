@@ -32651,7 +32651,8 @@ class Neo4jProvider(Neo4jExplorerMixin, NamedEntityGraphMixin, IGraphDBProvider)
         Check if a connector is currently in use by any active agents.
 
         Finds AgentKnowledge nodes referencing the given connectorId and returns
-        the non-deleted agents linked to them via AGENT_HAS_KNOWLEDGE.
+        the names of non-deleted agents linked to them via AGENT_HAS_KNOWLEDGE.
+        With each name comes whom the agent searches as.
 
         Args:
             connector_id: Connector ID to check.

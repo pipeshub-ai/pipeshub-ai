@@ -32734,7 +32734,8 @@ class ArangoHTTPProvider(ArangoExplorerMixin, NamedEntityGraphMixin, IGraphDBPro
         Check if a connector is currently in use by any active agents.
 
         Finds agentKnowledge nodes referencing the given connectorId and returns
-        the non-deleted agents linked to them via agentHasKnowledge edges.
+        the names of non-deleted agents linked to them via agentHasKnowledge edges.
+        With each name comes whom the agent searches as.
 
         Args:
             connector_id: Connector ID to check.

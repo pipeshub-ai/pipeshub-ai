@@ -8156,8 +8156,9 @@ class IGraphDBProvider(ABC):
         Check if a connector is currently in use by any active agents.
 
         Finds all agentKnowledge nodes referencing the given connectorId and
-        returns the non-deleted agents linked to them via
+        returns the names of non-deleted agents linked to them via
         agentHasKnowledge edges.
+        With each name comes whom the agent searches as.
 
         Args:
             connector_id (str): Connector ID to check.
