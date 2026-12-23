@@ -20,6 +20,7 @@ import type {
   IProjectAppliedFilters,
   IProjectKnowledgeScope,
 } from '../../../modules/projects/types/project.interfaces';
+import { assertExpected } from './expected';
 import type {
   NewProject,
   ProjectDto,
