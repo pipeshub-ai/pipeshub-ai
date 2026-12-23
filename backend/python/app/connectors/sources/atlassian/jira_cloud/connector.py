@@ -7689,8 +7689,9 @@ class JiraConnector(JiraCloudPermissionsMixin, BaseConnector):
                 # Its `updated` and the level digests do not move, so only the project's retry list brings it back.
                 await self._retry_in_next_sync(project.get("key") or project_ref, str(issue_id))
             # A reindex writes no claims: storing this read's time would stamp the claims stale and let the next sync
-            # skip the issue, so it keeps the stored time and that sync reads it and writes them.
-            claims_wait = entities.writes_claims(self.connector_name) and issue_record.source_attributes is not None
+            # skip the issue, so it keeps the stored time and that sync reads it and writes them. Whatever the map holds:
+            # it is empty until the first claim write lands, and stays empty when that write fails.
+            claims_wait = entities.writes_claims(self.connector_name)
             if comments_wait or members_pending or claims_wait:
                 self.logger.info(
                     f"Issue {issue_id}: its access is written now and its restricted comments, level members or "
