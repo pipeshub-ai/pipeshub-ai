@@ -1181,7 +1181,7 @@ export function AgentBuilder({ agentKey }: { agentKey: string | null }) {
       collectionsNeedBinding={collectionsNeedBinding}
       catalogs={catalogs}
       onSearchCatalogs={searchCatalogs}
-      toolsets={toolsets}
+      toolsets={sidebarToolsets}
       activeToolsetTypeKeys={activeToolsetTypeKeys}
       toolsetMergeCheckNodes={nodes as ToolsetTypeKeyFlowNode[]}
       refreshToolsets={refreshToolsets}

@@ -7,6 +7,8 @@ import { useToastStore } from '@/lib/store/toast-store';
 import type { AgentFormPayload } from '../types';
 import type { KnowledgeHubAppNode } from '../../types';
 import { clearSessionCache } from '@/lib/api/session-cache';
+import { ApiToolsetsApi } from '../../../workspace/api-toolsets/api';
+import { toolset as apiToolset } from '../../../workspace/api-toolsets/__tests__/fixtures';
 import {
   OWNER_USER_ID,
   agentDetail,
@@ -376,6 +378,16 @@ describe('building a new agent', () => {
     expect(await screen.findByText('No connectors configured')).toBeTruthy();
     expect(screen.getByText('No collections available')).toBeTruthy();
     expect(screen.getByText('No toolsets available.')).toBeTruthy();
+  });
+
+  it('lists the API actions among the tools', async () => {
+    useFeatureFlagsStore.setState((s) => ({ flags: { ...s.flags, ENABLE_API_TOOLSETS: true } }));
+    const listed = vi.spyOn(ApiToolsetsApi, 'listInstances').mockResolvedValue([apiToolset({ name: 'Ticket desk' })]);
+    await renderNewAgent();
+    openPaletteSections();
+
+    expect(await screen.findByText('Ticket desk')).toBeTruthy();
+    listed.mockRestore();
   });
 
   it('keeps the palette in its loading state until the builder data arrives', async () => {
