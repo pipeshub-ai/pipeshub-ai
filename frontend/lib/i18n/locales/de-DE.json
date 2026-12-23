@@ -9371,6 +9371,7 @@
       "title": "Dinge über mich merken",
       "description": "An: Agenten nutzen Ihre Erinnerungen in Ihren Chats und merken sich neue. Aus: keines von beidem. Die Erinnerungen unten bleiben, bis Sie sie löschen.",
       "unavailable": "Ihre Gedächtnis-Einstellung kann gerade nicht gelesen werden. Versuchen Sie es gleich noch einmal.",
+      "unknownState": "Derzeit nicht prüfbar",
       "failed": "Ihre Gedächtnis-Einstellung wurde nicht gespeichert. Versuchen Sie es gleich noch einmal."
     },
     "filterLabel": "Anzeigen",
@@ -9891,6 +9892,7 @@
       "credentialMissingMcp": "{{item}} ist für Ihr Konto nicht verbunden, daher konnte diese Antwort es nicht nutzen. Verbinden Sie es unter MCP-Server und fragen Sie dann erneut.",
       "connectItem": "{{item}} verbinden",
       "signinUnavailable": "Ihr Claude-Konto kann auf diesem Server noch nicht genutzt werden, daher lief diese Aufgabe mit dem Konto Ihrer Organisation.",
+      "memoryUnavailable": "Ihr Gedächtnis konnte zu Beginn dieser Antwort nicht geprüft werden, daher fehlt ihr möglicherweise, was Sie zuvor gesagt haben.",
       "resumed": "Diese Aufgabe wurde unterbrochen (ein Server wurde neu gestartet) und dort fortgesetzt, wo sie stehen geblieben war.",
       "dryRun": "Dies war ein Testlauf: Nichts in dieser Antwort wurde tatsächlich geändert, gesendet oder gelöscht.",
       "verified": "Geprüft: Diese Antwort hat ihre Prüfungen bestanden.",
@@ -12226,7 +12228,8 @@
       "createCollectionFirst": "Legen Sie zuerst über + eine Sammlung an und laden Sie dann Dateien hinein.",
       "createSchedule": "Klicken Sie auf Neuer Zeitplan, um einen anzulegen.",
       "runSchedule": "Klicken Sie auf Jetzt ausführen, um diesen Zeitplan zu testen.",
-      "createScheduleFirst": "Legen Sie zuerst über Neuer Zeitplan einen Zeitplan an."
+      "createScheduleFirst": "Legen Sie zuerst über Neuer Zeitplan einen Zeitplan an.",
+      "connectorPanel": "Füllen Sie die Felder aus und gehen Sie mit dieser Schaltfläche weiter."
     },
     "back": "Zurück",
     "goals": {

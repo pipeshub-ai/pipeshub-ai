@@ -24,10 +24,9 @@ from pathlib import Path
 
 import pytest
 
-from db import bootstrap_roles
 from db.locations import extra_locations
 
-from .conftest import EXTENSIONS, VETTED, _drop_roles, run_migrate
+from .conftest import VETTED, fresh_database, run_migrate
 
 PYTHON = Path(__file__).resolve().parents[2] / "python"
 KEY = re.compile(r"^(/services/|/migrations/|state:)")
@@ -448,12 +447,7 @@ def test_every_reachable_key_is_classified_as_read_or_not_read(role):
 def matrix(cluster):
     """A database at the heads; yields may(role, key): may that role read the key in enforce."""
     name = "t_kv_access_map"
-    with cluster.admin() as a:
-        a.execute(f"DROP DATABASE IF EXISTS {name} WITH (FORCE)")
-        _drop_roles(a)
-        a.execute(f"CREATE DATABASE {name}")
-    with cluster.admin(name) as a:
-        bootstrap_roles.bootstrap(a, VETTED, extensions=EXTENSIONS)
+    fresh_database(cluster, name, VETTED)
     assert run_migrate(cluster.url(name, "pipeshub_migrate")).returncode == 0
     with cluster.admin(name) as a:
         def may(role: str, key: str, write: bool = False) -> bool:

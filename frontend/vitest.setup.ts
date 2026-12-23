@@ -1,5 +1,5 @@
 import { cleanup } from '@testing-library/react';
-import { afterEach } from 'vitest';
+import { afterEach, vi } from 'vitest';
 
 // With `globals: false` Testing Library cannot register its own cleanup, so a test that forgets
 // to unmount leaves components (and their timers) alive past jsdom teardown.
@@ -50,3 +50,8 @@ if (typeof globalThis.ResizeObserver === 'undefined') {
 
 // Radix Select brings the current item into view as its list opens; jsdom has no layout and no scrollIntoView.
 if (typeof Element !== 'undefined') Element.prototype.scrollIntoView ??= () => {};
+// The upload gates ask the server first; a test that is not about that answers "ready" at once, as a set-up install does.
+vi.mock('@/lib/api/upload-readiness', () => ({
+  checkUploadReady: vi.fn(async () => true),
+  uploadKnownReady: vi.fn(() => true),
+}));
