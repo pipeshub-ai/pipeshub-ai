@@ -1964,6 +1964,54 @@ describe('OAuthTokenService - branch coverage', () => {
         expect(refreshFamily.calledOnce).to.be.true
       })
 
+      it('ends only the sign-in a replayed refresh token belongs to', async () => {
+        const signIn = new Types.ObjectId().toString()
+        sinon.stub(OAuthRefreshToken, 'findOne').resolves({
+          ...storedRefreshToken('client-a'),
+          previousTokenHash: signIn,
+          isRevoked: true,
+          revokedReason: 'rotated',
+        } as any)
+        const access = sinon.stub(OAuthAccessToken, 'updateMany').resolves({ modifiedCount: 1 } as any)
+        const refresh = sinon.stub(OAuthRefreshToken, 'updateMany').resolves({ modifiedCount: 1 } as any)
+
+        let error: unknown
+        try {
+          await service.refreshTokens(app('client-a'), signRefreshToken('client-a'))
+        } catch (e) {
+          error = e
+        }
+        expect(error).to.be.instanceOf(InvalidGrantError)
+        expect(access.callCount + refresh.callCount).to.equal(2)
+        expect(String((access.firstCall.args[0] as any).parentRefreshTokenId)).to.equal(signIn)
+        expect((refresh.firstCall.args[0] as any).previousTokenHash).to.deep.equal({ $eq: signIn })
+      })
+
+      it('keeps the sign-in through a refresh, on both new tokens', async () => {
+        const signIn = new Types.ObjectId().toString()
+        sinon.stub(OAuthRefreshToken, 'findOne').resolves({ ...storedRefreshToken('client-a'), previousTokenHash: signIn } as any)
+        const accessCreate = sinon.stub(OAuthAccessToken, 'create').resolves({ _id: new Types.ObjectId() } as any)
+        const refreshCreate = sinon.stub(OAuthRefreshToken, 'create').resolves({} as any)
+
+        await service.refreshTokens(app('client-a'), signRefreshToken('client-a'))
+
+        expect(String((accessCreate.firstCall.args[0] as any).parentRefreshTokenId)).to.equal(signIn)
+        expect((refreshCreate.firstCall.args[0] as any).previousTokenHash).to.equal(signIn)
+      })
+
+      it('a refresh that asks for less still gives a new refresh token, with the scopes of the used one', async () => {
+        sinon.stub(OAuthRefreshToken, 'findOne').resolves(storedRefreshToken('client-a') as any)
+        const accessCreate = sinon.stub(OAuthAccessToken, 'create').resolves({ _id: new Types.ObjectId() } as any)
+        const refreshCreate = sinon.stub(OAuthRefreshToken, 'create').resolves({} as any)
+
+        const result = await service.refreshTokens(app('client-a'), signRefreshToken('client-a'), ['user:read'])
+
+        expect(result.scope).to.equal('user:read')
+        expect((accessCreate.firstCall.args[0] as any).scopes).to.deep.equal(['user:read'])
+        expect((jwt.decode(result.refreshToken as string) as any).scope).to.equal('user:read offline_access')
+        expect((refreshCreate.firstCall.args[0] as any).scopes).to.deep.equal(['user:read', 'offline_access'])
+      })
+
       it('does not family-revoke when a different client presents a rotated token', async () => {
         const stored = {
           ...storedRefreshToken('client-a'),

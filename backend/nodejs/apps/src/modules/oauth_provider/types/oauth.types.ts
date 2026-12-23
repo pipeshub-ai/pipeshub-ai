@@ -96,6 +96,10 @@ export interface GenerateTokensOptions {
   grantedKnowledgeLimit?: KnowledgeLimit | null;
   /** The resource (RFC 8707) the tokens are for; see `OAuthTokenService.audienceFor`. */
   audience?: string;
+  /** A refresh: what the new refresh token carries, when the access token was asked for with less (RFC 6749 §6). */
+  refreshScopes?: string[];
+  /** A refresh: the sign-in the tokens go on with; left out, a new refresh token starts one. */
+  signInId?: string;
 }
 
 // Token Response (RFC 6749 compliant)
