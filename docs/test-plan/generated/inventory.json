@@ -13974,6 +13974,7 @@
    "name": "Erasure and retention (E7, E7B)",
    "status": "built",
    "unmatchedTestGlobs": [
+    "backend/nodejs/apps/tests/modules/agent-harness/support/project-chats-hand-over.ts",
     "backend/nodejs/apps/tests/modules/agent-harness/support/erasure-census.ts",
     "backend/nodejs/apps/tests/modules/agent-harness/support/folder-sandbox-broker.ts",
     "backend/nodejs/apps/tests/modules/agent-harness/support/conversation-seeds.ts",
