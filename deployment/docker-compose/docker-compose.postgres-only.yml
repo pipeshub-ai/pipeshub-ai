@@ -125,6 +125,8 @@ services:
       - MESSAGE_BROKER=postgres
       - REDIS_MODE=postgres
       - CRAWL_SCHEDULER=postgres
+      # Empty: this project has no sandbox broker, so nothing waits for one.
+      - SANDBOX_BROKER_BACKEND=
       - PG_NODE_URL=postgresql://pipeshub_node_login:${PG_NODE_PASSWORD:?PG_NODE_PASSWORD is empty or unset in .env}@pgbouncer:6432/pipeshub
       - PG_JOBS_URL=postgresql://pipeshub_jobs:${PG_JOBS_PASSWORD:?PG_JOBS_PASSWORD is empty or unset in .env}@pgbouncer:6432/pipeshub
       # Creating a vector collection or an org's first embedding space is a jobs path.

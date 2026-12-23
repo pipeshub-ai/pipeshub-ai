@@ -2732,7 +2732,7 @@
     {
       "name": "SANDBOX_BROKER_BACKEND",
       "kind": "env",
-      "reason": "address: the sandbox broker for Node's run sweeper when /services/endpoints names none; its origin is where Node's GET /api/v1/agent-harness/internal/metrics scrapes the broker's /metrics (C9.04)"
+      "reason": "address: the sandbox broker for Node's run sweeper when /services/endpoints names none, set but empty means the deployment has no broker; its origin is where Node's GET /api/v1/agent-harness/internal/metrics scrapes the broker's /metrics (C9.04)"
     },
     {
       "name": "HARNESS_METRICS_CREDENTIAL_FILE",

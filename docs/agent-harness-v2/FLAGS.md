@@ -708,7 +708,7 @@ so C-16 can tell "not a flag" from "forgotten".
 | `SANDBOX_INSTALL_ID` | env | identity: the install's folder on the broker's shared data volume (E1) |
 | `SANDBOX_PROVIDER` | env | deployment: which sandbox provider the install runs (C2.14): unset or `docker` is the sandbox broker's Docker provider; `k8s`, `managed` and `microvm` are refused by name at the worker and the broker's start, and any other value is refused, never read as Docker |
 | `COMPOSE_PROJECT_NAME` | env | identity: the broker's install id when SANDBOX_INSTALL_ID is unset |
-| `SANDBOX_BROKER_BACKEND` | env | address: the sandbox broker for Node's run sweeper when /services/endpoints names none; its origin is where Node's GET /api/v1/agent-harness/internal/metrics scrapes the broker's /metrics (C9.04) |
+| `SANDBOX_BROKER_BACKEND` | env | address: the sandbox broker for Node's run sweeper when /services/endpoints names none, set but empty means the deployment has no broker; its origin is where Node's GET /api/v1/agent-harness/internal/metrics scrapes the broker's /metrics (C9.04) |
 | `HARNESS_METRICS_CREDENTIAL_FILE` | env | address: where Node writes the worker credential (mode 0600) for the deployment's own Prometheus to read the internal metrics route; unset (the default) writes nothing; set by docker-compose.monitoring.yml (C9.04) |
 | `HARNESS_METRICS_CREDENTIAL_OWNER` | env | identity: the uid that file is given when Node runs as root (default 65534, the Prometheus image's user) (C9.04) |
 | `/services/agentHarness/workerCredential` | config | key material: the worker credential Node provisions |

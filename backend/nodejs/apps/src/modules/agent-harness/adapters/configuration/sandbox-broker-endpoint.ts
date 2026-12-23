@@ -9,12 +9,16 @@ export interface EndpointsSource {
 /**
  * Where the sandbox broker answers: `/services/endpoints` `sandboxBroker.endpoint`
  * (what every Python process reads), else `SANDBOX_BROKER_BACKEND`; null when
- * neither names one. Read on every call, so a moved broker needs no restart.
+ * neither names one, or when the variable is set but empty: the deployment runs
+ * no broker, whatever address an earlier version stored. Read on every call, so
+ * a moved broker needs no restart.
  */
 export async function sandboxBrokerEndpoint(
   store: EndpointsSource,
   env: NodeJS.ProcessEnv = process.env,
 ): Promise<string | null> {
+  const fromEnv = env['SANDBOX_BROKER_BACKEND'];
+  if (fromEnv === '') return null;
   let configured: unknown;
   try {
     const raw = await store.get<string>(configPaths.endpoint);
@@ -30,6 +34,5 @@ export async function sandboxBrokerEndpoint(
       ? (configured as Record<string, unknown>)['endpoint']
       : undefined;
   if (typeof endpoint === 'string' && endpoint.length > 0) return endpoint;
-  const fromEnv = env['SANDBOX_BROKER_BACKEND'];
-  return fromEnv !== undefined && fromEnv.length > 0 ? fromEnv : null;
+  return fromEnv ?? null;
 }

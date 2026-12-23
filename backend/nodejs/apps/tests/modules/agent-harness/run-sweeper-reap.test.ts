@@ -242,6 +242,13 @@ describe('RunSweeper: sandboxes of expired engine runs are reaped (E1)', () => {
       }),
     ).to.equal('http://env:8095');
     expect(await sandboxBrokerEndpoint(store(null), {})).to.equal(null);
+    // Set but empty: no broker, though an earlier version stored an address.
+    expect(
+      await sandboxBrokerEndpoint(
+        store({ sandboxBroker: { endpoint: 'http://b:8095' } }),
+        { SANDBOX_BROKER_BACKEND: '' },
+      ),
+    ).to.equal(null);
     // An older Python writer stored the document as a JSON string of JSON (main #6363): read both forms.
     const doubled = { get: async () => JSON.stringify(JSON.stringify({ sandboxBroker: { endpoint: 'http://b2:8095' } })) } as never;
     expect(await sandboxBrokerEndpoint(doubled, {})).to.equal('http://b2:8095');

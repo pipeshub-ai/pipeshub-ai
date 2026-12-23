@@ -7,6 +7,7 @@ import {
   type PrincipalErasureJob,
 } from '../domain/principal-erasure';
 import { DAY_MS } from '../domain/session-retention';
+import { SandboxBrokerNotConfigured } from '../ports/sandbox-reaper';
 import type {
   OrgErasureParts,
   OrgErasureSteps,
@@ -149,12 +150,18 @@ export class ImmediateOrgErasureSteps<Tx> implements OrgErasureSteps {
 
   private async endSandboxes(job: PrincipalErasureJob): Promise<Outcome> {
     if (this.parts.reaper === null) return { kind: 'done' };
-    return {
-      kind: 'done',
-      counts: {
-        reapedSandboxes: await this.parts.reaper.reap({ orgId: job.orgId }),
-      },
-    };
+    try {
+      return {
+        kind: 'done',
+        counts: {
+          reapedSandboxes: await this.parts.reaper.reap({ orgId: job.orgId }),
+        },
+      };
+    } catch (error) {
+      // A deployment without a broker has no sandbox to end. One that cannot be reached is asked again.
+      if (error instanceof SandboxBrokerNotConfigured) return { kind: 'done' };
+      throw error;
+    }
   }
 
   private async enqueueSessions(
