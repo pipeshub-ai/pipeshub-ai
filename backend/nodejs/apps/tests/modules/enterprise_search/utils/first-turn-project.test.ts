@@ -34,6 +34,7 @@ describe('a first turn whose question picks a source', () => {
       userId: 'a00000000000000000000001',
       orgId: 'b00000000000000000000001',
       body: { query: 'What changed?', filters: { kb: ['kb-1', 'kb-2'] } },
+      link: {},
       deps: { appConfig },
     } as never)
     expect(run.sourcesGiven).to.deep.equal({ recordIds: [], unopened: ['kb-1'], complete: true })
