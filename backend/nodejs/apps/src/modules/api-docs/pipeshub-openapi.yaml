@@ -11163,7 +11163,7 @@ components:
               nullable: true
             hideWeburl:
               description: >-
-                True when the record's link in its source system must not be shown or opened (for example a storage console link or a local path). The response still carries webUrl; a client that honours this flag shows no external link for the record and opens it in PipesHub instead. Absent or false: the link may be shown.
+                True when the record's link in its source system must not be shown or opened (for example a storage console link or a local path). The response still carries webUrl; a client that honours this flag shows no external link for the record (where PipesHub can show the record itself, the client may offer that instead). Absent or false: the link may be shown.
               type: boolean
               nullable: true
             isInternal:
@@ -18039,7 +18039,7 @@ components:
           nullable: true
         hideWeburl:
           description: >-
-            True when the record's link in its source system must not be shown or opened (for example a storage console link or a local path). The response still carries webUrl; a client that honours this flag shows no external link for the record and opens it in PipesHub instead. Absent or false: the link may be shown.
+            True when the record's link in its source system must not be shown or opened (for example a storage console link or a local path). The response still carries webUrl; a client that honours this flag shows no external link for the record (where PipesHub can show the record itself, the client may offer that instead). Absent or false: the link may be shown.
           type: boolean
           nullable: true
         updatedAt:
@@ -18419,7 +18419,7 @@ components:
           nullable: true
         hideWeburl:
           description: >-
-            True when the record's link in its source system must not be shown or opened (for example a storage console link or a local path). The response still carries webUrl; a client that honours this flag shows no external link for the record and opens it in PipesHub instead. Absent or false: the link may be shown.
+            True when the record's link in its source system must not be shown or opened (for example a storage console link or a local path). The response still carries webUrl; a client that honours this flag shows no external link for the record (where PipesHub can show the record itself, the client may offer that instead). Absent or false: the link may be shown.
           type: boolean
           nullable: true
         isInternal:
@@ -18855,7 +18855,7 @@ components:
           nullable: true
         hideWeburl:
           description: >-
-            True when the record's link in its source system must not be shown or opened (for example a storage console link or a local path). The response still carries webUrl; a client that honours this flag shows no external link for the record and opens it in PipesHub instead. Absent or false: the link may be shown.
+            True when the record's link in its source system must not be shown or opened (for example a storage console link or a local path). The response still carries webUrl; a client that honours this flag shows no external link for the record (where PipesHub can show the record itself, the client may offer that instead). Absent or false: the link may be shown.
           type: boolean
           nullable: true
         recordDeleted:
