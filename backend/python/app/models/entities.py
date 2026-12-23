@@ -2,7 +2,7 @@ import builtins
 import json
 import logging
 import os
-from collections.abc import Awaitable, Callable
+from collections.abc import Awaitable, Callable, Mapping
 from datetime import datetime, timezone
 from enum import Enum
 from typing import Any, Dict, List, Literal, Optional, TypeVar
@@ -67,6 +67,11 @@ def read_access_rule(doc: dict) -> AccessRule:
             doc.get("_key") or doc.get("id"),
         )
         return AccessRule.RESTRICTED
+
+
+def shown_weburl(doc: Mapping[str, Any]) -> str | None:
+    """A stored record or group document's ``webUrl``; None unless ``hideWeburl`` is absent or false (any other value hides it)."""
+    return None if bool(doc.get("hideWeburl")) else doc.get("webUrl")
 
 
 def resolve_weburl(weburl: str | None, frontend_url: str | None) -> str | None:
@@ -3040,6 +3045,8 @@ class LifecycleStatus(str, Enum):
     ARCHIVED = "ARCHIVED"
     REJECTED = "REJECTED"
     UNKNOWN = "UNKNOWN"
+    # Made from a record since deleted: its content is gone, the artifact stays as a tombstone.
+    SOURCE_REMOVED = "SOURCE_REMOVED"
 
 
 class ArtifactVisibility(str, Enum):

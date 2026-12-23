@@ -9,6 +9,9 @@ from unittest.mock import AsyncMock, MagicMock, patch
 import pytest
 from fastapi.responses import JSONResponse
 
+from app.utils.error_class import error_text
+
+
 @pytest.fixture(autouse=True)
 def _no_inherited_worker_healthcheck_timeout(monkeypatch: pytest.MonkeyPatch) -> None:
     monkeypatch.delenv("UVICORN_WORKER_HEALTHCHECK_TIMEOUT_SECONDS", raising=False)
@@ -520,7 +523,7 @@ class TestHealthCheck:
             "start_id": _START_ID,
         }
         mock_container.logger.return_value.warning.assert_called_once_with(
-            "Resource governor stats failed: %s", error
+            "Resource governor stats failed: %s", error_text(error)
         )
 
     async def test_unhealthy_service(self):

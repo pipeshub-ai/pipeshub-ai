@@ -24,10 +24,9 @@ from pathlib import Path
 
 import pytest
 
-from db import bootstrap_roles
 from db.locations import extra_locations
 
-from .conftest import EXTENSIONS, VETTED, _drop_roles, run_migrate
+from .conftest import VETTED, fresh_database, run_migrate
 
 PYTHON = Path(__file__).resolve().parents[2] / "python"
 KEY = re.compile(r"^(/services/|/migrations/|state:)")
@@ -87,7 +86,7 @@ READS = {
         ),
         "/services/secretKeys": ("app/core/envelope.py::configure_from_config.load", "config_node_constants.SECRET_KEYS.value"),
         "/services/endpoints": ("app/modules/transformers/blob_storage.py::BlobStorage._get_auth_and_config", "config_node_constants.ENDPOINTS.value"),
-        "/services/storage": ("app/modules/transformers/blob_storage.py::BlobStorage._get_auth_and_config", "config_node_constants.STORAGE.value"),
+        "/services/storage": ("app/modules/transformers/blob_storage.py::BlobStorage.storage_type", "config_node_constants.STORAGE.value"),
         "/services/arangodb": ("app/health/health.py::Health.health_check_arango", "config_node_constants.ARANGODB.value"),
         "/services/kafka": ("app/services/messaging/utils.py::MessagingUtils._create_kafka_consumer_config", "config_node_constants.KAFKA.value"),
         "/services/redis": ("app/config/configuration_service.py::ConfigurationService.get_redis_config", "config_node_constants.REDIS.value"),
@@ -431,12 +430,7 @@ def test_every_reachable_key_is_classified_as_read_or_not_read(role):
 def matrix(cluster):
     """A database at the heads; yields may(role, key): may that role read the key in enforce."""
     name = "t_kv_access_map"
-    with cluster.admin() as a:
-        a.execute(f"DROP DATABASE IF EXISTS {name} WITH (FORCE)")
-        _drop_roles(a)
-        a.execute(f"CREATE DATABASE {name}")
-    with cluster.admin(name) as a:
-        bootstrap_roles.bootstrap(a, VETTED, extensions=EXTENSIONS)
+    fresh_database(cluster, name, VETTED)
     assert run_migrate(cluster.url(name, "pipeshub_migrate")).returncode == 0
     with cluster.admin(name) as a:
         def may(role: str, key: str, write: bool = False) -> bool:

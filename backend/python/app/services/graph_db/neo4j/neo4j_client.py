@@ -46,6 +46,7 @@ from app.services.graph_db.neo4j.pool_wait import time_pool_acquires
 from app.services.resource_governor.feedback import get_default_downstream_feedback
 from app.utils import error_class, graph_call_metrics
 from app.utils.db_query_log import note_server_ms, query_logged
+from app.utils.error_class import error_text
 from app.utils.logging_fields import log_event
 from harness_core.deadline import CONNECT_TIMEOUT_S, bounded_read
 
@@ -589,7 +590,7 @@ class Neo4jClient:
                 await resource.close()
             return True
         except Exception as e:
-            self.logger.warning("Error closing %s: %s", what, e)
+            self.logger.warning("Error closing %s: %s", what, error_text(e))
             return False
 
     def _close_could_be_retried(self, owner: Any) -> bool:
@@ -838,7 +839,7 @@ class Neo4jClient:
                     # lost connection) cannot be rolled back and needs no
                     # rollback; the session close below still releases the
                     # pooled connection either way.
-                    self.logger.warning("Neo4j rollback of %s raised: %s", txn_id, e)
+                    self.logger.warning("Neo4j rollback of %s raised: %s", txn_id, error_text(e))
             await session.close()
             self.logger.debug(f"Aborted Neo4j transaction: {txn_id}")
         finally:
@@ -1015,6 +1016,12 @@ class Neo4jClient:
         try:
             server_ms = _server_ms(read)
             if server_ms is not None:       # a summary that gives no time notes nothing: an unknown time is not 0 ms
+                # What else the summary says about the statement, for the slow-query record.
+                from app.utils.db_query_log import note_statement_facts
+                note_statement_facts(
+                    int(server_ms), rows=len(rows), database=getattr(read, "database", None), query_type=getattr(read, "query_type", None),
+                    available_ms=getattr(read, "result_available_after", None),
+                )
                 note_server_ms(int(server_ms))
         except Exception as e:
             error_class.log_failure(logger or logging.getLogger(__name__), "graph.provider.step_failed", e, level=logging.DEBUG,

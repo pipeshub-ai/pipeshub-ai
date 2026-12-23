@@ -112,6 +112,21 @@ describe('OverviewTab: record status', () => {
     expect(screen.getByText('35% complete')).toBeTruthy();
   });
 
+  it('says why the last sync stopped and what it left out, and nothing for a sync without numbers', () => {
+    const { unmount } = renderInTheme(
+      <OverviewTab
+        instance={makeInstance({ lastSyncSummary: { pagesSaved: 3, robotsSkipped: 1, stopReason: 'max_pages' } })}
+        stats={null}
+      />
+    );
+    expect(screen.getByText('Reached the maximum pages limit')).toBeTruthy();
+    expect(screen.getByText('1 skipped by robots.txt')).toBeTruthy();
+    unmount();
+
+    renderInTheme(<OverviewTab instance={makeInstance({ lastSyncSummary: null })} stats={null} />);
+    expect(screen.queryByText('Last sync')).toBeNull();
+  });
+
   it('opens the failed records in the knowledge base', () => {
     const instance = makeInstance({ isActive: true });
     useConnectorsStore.setState({ isInstancePanelOpen: true, selectedInstance: instance });

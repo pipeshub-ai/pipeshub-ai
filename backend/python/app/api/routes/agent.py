@@ -301,6 +301,7 @@ from app.modules.agents.service.models import (
     AgentPatch,
     ChatProvenance,
 )
+from app.utils.error_class import error_text
 
 _log = logging.getLogger(__name__)
 
@@ -344,7 +345,41 @@ def _parse_agent_capabilities(raw: dict[str, Any] | None) -> AgentCapabilities:
         internal_search=bool(raw.get("internalSearch", True)),
         web_search=bool(raw.get("webSearch", True)),
         deep_search=bool(raw.get("deepSearch", False)),
+        actions=bool(raw.get("actions", True)),
     )
+
+
+def _turn_tool_attachments(
+    agent: dict[str, Any],
+    caps: AgentCapabilities,
+    *,
+    actions_enabled: bool,
+    mcp_enabled: bool,
+    tools: list[str] | None,
+) -> tuple[list[dict[str, Any]], list[dict[str, Any]], list[str]]:
+    """The toolsets, MCP servers and API toolset operations a turn may load.
+
+    Each source passes three gates, and every gate only removes: the org's flag
+    (`ENABLE_ACTIONS`, `ENABLE_MCP`), the turn's Actions switch (`agentCapabilities.actions`,
+    which covers toolsets, API toolsets and MCP servers), then the turn's `tools` selection
+    (None keeps everything attached).
+    Nothing a request sends can add a tool the agent does not have attached.
+    """
+    use_actions = actions_enabled and caps.actions
+    toolsets = agent.get("toolsets", []) if use_actions else []
+    if tools is not None:
+        wanted = set(tools)
+        narrowed = []
+        for toolset in toolsets:
+            kept = [tool for tool in toolset.get("tools", []) if tool.get("fullName") in wanted]
+            if kept:
+                narrowed.append({**toolset, "tools": kept})
+        toolsets = narrowed
+    mcp_servers = _mcp_servers_for_chat(
+        agent.get("mcpServers") or [], set(tools) if tools is not None else None,
+    ) if mcp_enabled and caps.actions else []
+    api_tools = _api_toolset_tools_for_chat(agent.get("apiToolsetTools") or [], tools) if use_actions else []
+    return toolsets, mcp_servers, api_tools
 
 # ============================================================================
 # Request Models
@@ -592,7 +627,7 @@ async def _get_org_info(user_info: dict[str, Any], graph_provider: IGraphDBProvi
     except HTTPException:
         raise
     except Exception as e:
-        logger.error(f"Error fetching organization info: {e}")
+        logger.error(f"Error fetching organization info: {error_text(e)}")
         raise HTTPException(status_code=500, detail="Failed to retrieve organization information") from e
 
 
@@ -711,7 +746,7 @@ async def _service_agent_knowledge_user_id(
         )
     )
     if not identity_doc:
-        logger.error("Agent %s: its %s %s is not found", agent.get("_key"), "binding" if bound else "creator", identity_key)
+        logger.warning("Agent %s: its %s %s is not found", agent.get("_key"), "binding" if bound else "creator", identity_key)
         raise HTTPException(status_code=403, detail=_AGENT_IDENTITY_GONE["deleted" if bound else "creator"])
     identity_org = str(identity_doc.get("orgId") or "").strip()
     caller_org = str(caller_org_id or "").strip()
@@ -719,12 +754,13 @@ async def _service_agent_knowledge_user_id(
     if not identity_org or not caller_org or identity_org != caller_org:
         raise AgentNotFoundError(str(agent.get("_key") or identity_key))
     if bound and identity_doc.get("kind") != "service":
-        logger.error("Agent %s is bound to %s, which is no longer a service account", agent.get("_key"), identity_key)
+        logger.warning("Agent %s is bound to %s, which is no longer a service account", agent.get("_key"), identity_key)
         raise HTTPException(status_code=403, detail=_AGENT_IDENTITY_GONE["not service"])
     if not _is_live_identity(identity_doc):
         # Deleted wins when both are set: soft-delete clears `isActive` and leaves `isDisabled` as it was.
         switched_off = identity_doc.get("isDisabled") is True and identity_doc.get("isActive") is not False
-        logger.error(
+        # The caller is told (403) and only the agent's owner can fix it: not an alert.
+        logger.warning(
             "Agent %s: its %s %s has been %s", agent.get("_key"), "binding" if bound else "creator",
             identity_key, "switched off" if switched_off else "deleted",
         )
@@ -1852,7 +1888,7 @@ async def get_agent(request: Request, agent_id: str) -> JSONResponse:
             versioning = await _versioning(AgentVersionStore(services["graph_provider"]), org_key, agent_id, agent)
         except Exception as e:
             # The builder still opens the draft; only its version summary is missing.
-            services["logger"].warning(f"Versions of agent {agent_id} could not be read: {e}")
+            services["logger"].warning(f"Versions of agent {agent_id} could not be read: {error_text(e)}")
             versioning = None
 
         agent.update(perm)
@@ -1966,7 +2002,7 @@ async def list_agent_versions(request: Request, agent_id: str) -> JSONResponse:
     except HTTPException:
         raise
     except Exception as e:
-        _log.error(f"Error listing agent versions: {e}", exc_info=True)
+        _log.error(f"Error listing agent versions: {error_text(e)}", exc_info=True)
         raise HTTPException(status_code=500, detail=action_failed("load this agent's versions")) from e
 
 
@@ -1996,7 +2032,7 @@ async def get_agent_version(request: Request, agent_id: str, version: int) -> JS
     except HTTPException:
         raise
     except Exception as e:
-        _log.error(f"Error reading agent version: {e}", exc_info=True)
+        _log.error(f"Error reading agent version: {error_text(e)}", exc_info=True)
         raise HTTPException(status_code=500, detail=action_failed("load this version")) from e
 
 
@@ -2019,7 +2055,7 @@ async def publish_agent_version(request: Request, agent_id: str) -> JSONResponse
     except HTTPException:
         raise
     except Exception as e:
-        _log.error(f"Error publishing agent: {e}", exc_info=True)
+        _log.error(f"Error publishing agent: {error_text(e)}", exc_info=True)
         raise HTTPException(status_code=500, detail=action_failed("publish this agent")) from e
 
 
@@ -2088,7 +2124,7 @@ async def rollback_agent_version(request: Request, agent_id: str, version: int) 
         except HTTPException:
             raise
         except Exception as e:
-            _log.error(f"Rolling agent {agent_id} back to version {version} failed writing its draft: {e}", exc_info=True)
+            _log.error(f"Rolling agent {agent_id} back to version {version} failed writing its draft: {error_text(e)}", exc_info=True)
             raise HTTPException(
                 status_code=500,
                 detail="The rollback did not finish and the live version is unchanged. Try again.",
@@ -2117,7 +2153,7 @@ async def rollback_agent_version(request: Request, agent_id: str, version: int) 
     except HTTPException:
         raise
     except Exception as e:
-        _log.error(f"Error rolling back agent: {e}", exc_info=True)
+        _log.error(f"Error rolling back agent: {error_text(e)}", exc_info=True)
         raise HTTPException(status_code=500, detail=action_failed("roll back this agent")) from e
 
 
@@ -2186,7 +2222,7 @@ async def export_agent(request: Request, agent_id: str, version: str | None = No
     except HTTPException:
         raise
     except Exception as e:
-        _log.error(f"Error exporting agent: {e}", exc_info=True)
+        _log.error(f"Error exporting agent: {error_text(e)}", exc_info=True)
         raise HTTPException(status_code=500, detail=action_failed("export this agent")) from e
 
 
@@ -2247,7 +2283,7 @@ async def _mcp_tool_list(instance: dict[str, Any], user_id: str, config: Any) ->
                 discover_tools_for_owner(instance, auth, owner, config), timeout=_DRAFTED_MCP_LIST_SECONDS,
             )
     except Exception as e:
-        _log.info(f"Couldn't list the tools of MCP instance {instance.get('_id')} for a drafted agent: {e}")
+        _log.info(f"Couldn't list the tools of MCP instance {instance.get('_id')} for a drafted agent: {error_text(e)}")
         return None
     return [{"name": t.name, "fullName": t.namespaced_name, "description": t.description or ""} for t in tools]
 
@@ -2323,7 +2359,7 @@ async def import_agent(request: Request) -> JSONResponse:
     except HTTPException:
         raise
     except Exception as e:
-        _log.error(f"Error importing agent: {e}", exc_info=True)
+        _log.error(f"Error importing agent: {error_text(e)}", exc_info=True)
         raise HTTPException(status_code=500, detail=action_failed("import this agent")) from e
 
 
@@ -2359,6 +2395,7 @@ async def require_agent_execute_for_named_agents(request: Request, agent_id: str
 async def get_agent_run_definition(
     request: Request, agent_id: str, version: Annotated[int | None, Query(ge=1, le=2**31 - 1)] = None,
     *, first_use: Annotated[bool, Query(alias="mcpFirstUse")] = False,
+    actions_off: Annotated[bool, Query(alias="actionsOff")] = False,
 ) -> JSONResponse:
     """What this agent grants a run by the caller, for Node's durable-run admission.
 
@@ -2371,6 +2408,10 @@ async def get_agent_run_definition(
     of it, so nothing here lists one. A saved agent's servers grant their attached tools unpinned; the default chat's
     servers are granted whole (``atFirstUse``); under an edition's approval gate the stored approvals are pinned, as
     before. Absent (an older worker): the listing pins what the servers offer now, as before.
+
+    ``actionsOff``: the turn switched Actions off. The default chat's definition is built without its toolsets, API
+    toolsets and MCP servers, so none of their configuration is read; a saved agent's is unchanged (the grant drops
+    them in Node).
 
     Execute-scoped: an ``agent:execute``-only token may run an agent without
     being able to read its full definition (prompts, sharing). Access is the
@@ -2398,7 +2439,9 @@ async def get_agent_run_definition(
         org_key = current_org_id()
 
         if agent_id == ASSISTANT_AGENT_KEY:
-            definition = await _assistant_run_definition(request, services, user_context, first_use=first_use)
+            definition = await _assistant_run_definition(
+                request, services, user_context, first_use=first_use, actions_off=actions_off,
+            )
             return JSONResponse(
                 status_code=200,
                 content={"definition": definition.model_dump(by_alias=True, mode="json"), AGENT_OWNER_TEAM_FIELD: None},
@@ -2473,12 +2516,13 @@ async def get_agent_run_definition(
     except HTTPException:
         raise
     except Exception as e:
-        _log.error(f"Error resolving agent run definition: {e}", exc_info=True)
+        _log.error(f"Error resolving agent run definition: {error_text(e)}", exc_info=True)
         raise HTTPException(status_code=500, detail=action_failed("load this agent")) from e
 
 
 async def _assistant_run_definition(
     request: Request, services: dict[str, Any], user_context: dict[str, Any], *, first_use: bool = False,
+    actions_off: bool = False,
 ) -> AgentRunDefinition:
     """The system assistant definition (ASSIST1): what Universal Agent Mode gives this caller now, from the same
     source (``get_assistant_agent``) and through the same projection as a saved agent's. The route's scope rule is the
@@ -2505,10 +2549,14 @@ async def _assistant_run_definition(
         _get_user_document(user_context["userId"], graph_provider, logger),
     )
     _require_live_person(user_doc)
+    if actions_off:
+        # The turn switched Actions off (``actionsOff``): its toolsets, API toolsets and MCP servers are not granted,
+        # so none of their configuration or credentials is read, and an unreadable one cannot refuse the run.
+        actions_enabled = mcp_enabled = False
     assistant, _ = await get_assistant_agent(
         user_context["userId"], current_org_id(), config_service, graph_provider,
         getattr(request.app.state, "toolset_registry", None), logger,
-        actions_enabled=actions_enabled, mcp_enabled=mcp_enabled, user_doc=user_doc,
+        actions_enabled=actions_enabled, mcp_enabled=mcp_enabled, user_doc=user_doc, api_toolsets=not actions_off,
     )
     servers = list(assistant.get("mcpServers") or [])
     listed = list(servers)
@@ -3052,7 +3100,7 @@ async def get_agent_readiness(request: Request, agent_id: str) -> AgentReadiness
     except HTTPException:
         raise
     except Exception as e:
-        _log.error("get_agent_readiness failed: %s", e, exc_info=True)
+        _log.error("get_agent_readiness failed: %s", error_text(e), exc_info=True)
         raise HTTPException(status_code=400, detail=action_failed("check this agent's readiness")) from e
 
 
@@ -3146,7 +3194,7 @@ async def _resolve_toolset_configs(
         except SecretUnavailable:
             raise
         except Exception as exc:
-            logger.warning(f"Failed to load config for toolset '{toolset_name}' (lookup_key='{lookup_key}'): {exc}")
+            logger.warning(f"Failed to load config for toolset '{toolset_name}' (lookup_key='{lookup_key}'): {error_text(exc)}")
             return toolset, None
 
     # Fetch ALL toolset configs in parallel
@@ -3247,7 +3295,7 @@ async def _resolve_mcp_server_configs(
             )
             return mcp_server, instance, effective_auth
         except Exception as exc:
-            logger.warning(f"Failed to load MCP server config for instance '{instance_id}': {exc}")
+            logger.warning(f"Failed to load MCP server config for instance '{instance_id}': {error_text(exc)}")
             return mcp_server, None, None
 
     mcp_fetch_results = await asyncio.gather(*[_fetch_mcp_server_config(m) for m in named_mcp_servers])
@@ -3550,12 +3598,18 @@ async def chat_stream(request: Request, agent_id: str) -> StreamingResponse:
                         async for chunk in preflight:
                             yield chunk
                         return
+                caps = _parse_agent_capabilities(chat_query.agentCapabilities)
                 if agent is None:
+                    # With Actions off the assistant loads no toolset or MCP credentials at all, so a
+                    # group the person switched off cannot fail the turn.
                     agent, prefetched_toolset_auth = await get_assistant_agent(
                         user_context["userId"], org_key, config_service, graph_provider,
                         toolset_registry, logger,
-                        actions_enabled=actions_enabled, mcp_enabled=mcp_enabled, user_doc=user_doc,
-                        mcp_prefetch=prefetched_mcp,
+                        actions_enabled=actions_enabled if caps.actions else False,
+                        mcp_enabled=mcp_enabled if caps.actions else False,
+                        user_doc=user_doc,
+                        mcp_prefetch=prefetched_mcp if caps.actions else None,
+                        api_toolsets=caps.actions and actions_enabled is not False,
                     )
                 agent.update(perm)
                 timer.mark("authz+agent")
@@ -3629,40 +3683,15 @@ async def chat_stream(request: Request, agent_id: str) -> StreamingResponse:
                     )
 
                     actions_enabled = await is_actions_enabled(config_service)
-                agent_toolsets = agent.get("toolsets", []) if actions_enabled else []
-
-                # `agent_toolsets` was already resolved above behind the ENABLE_ACTIONS
-                # gate — do not re-read it from the agent here, or the gate is lost.
-                if chat_query.tools is not None:
-                    enabled_tools_set = set(chat_query.tools)
-                    filtered_toolsets = []
-                    for toolset in agent_toolsets:
-                        toolset_copy = dict(toolset)
-                        filtered_tools = [
-                            tool for tool in toolset.get("tools", [])
-                            if tool.get("fullName") in enabled_tools_set
-                        ]
-                        if filtered_tools:
-                            toolset_copy["tools"] = filtered_tools
-                            filtered_toolsets.append(toolset_copy)
-                    agent_toolsets = filtered_toolsets
-
-                # Get and filter attached MCP servers — same `chat_query.tools` filter,
-                # applied to MCP tool `fullName`s (mirrors the toolset filter above).
-                # Runs for BOTH custom agents (`agent.mcpServers` from the graph) and the
-                # assistant/placeholder agent (`agent.mcpServers` from
-                # `get_authenticated_mcp_servers`, populated in `get_assistant_agent`).
-                # Gated on the `ENABLE_MCP` platform flag: when disabled, this is forced
-                # empty so the "LOAD MCP SERVER CONFIGS" block below becomes a no-op and
-                # no MCP tool ever reaches the agent loop, regardless of what's attached.
                 if mcp_enabled is None:
                     from app.agents.mcp.service import is_mcp_enabled
 
                     mcp_enabled = await is_mcp_enabled(config_service)
-                agent_mcp_servers = _mcp_servers_for_chat(
-                    agent.get("mcpServers") or [],
-                    set(chat_query.tools) if chat_query.tools is not None else None,
-                ) if mcp_enabled else []
+                # The org's flags, this turn's Actions switch and its `tools` selection, in that
+                # order; the loaders below only see what passes all three.
+                agent_toolsets, agent_mcp_servers, turn_api_toolset_tools = _turn_tool_attachments(
+                    agent, caps, actions_enabled=actions_enabled, mcp_enabled=mcp_enabled, tools=chat_query.tools,
+                )
 
                 # ============================================================================
                 # LOAD TOOLSET CONFIGS (SECURITY-CRITICAL)
@@ -3768,7 +3797,6 @@ async def chat_stream(request: Request, agent_id: str) -> StreamingResponse:
                     )
                     yield _stream_error_frame(protocol, SCOPE_NOT_READY_MESSAGE, code="code_vector_scope_not_ready")
                     return
-                caps = _parse_agent_capabilities(chat_query.agentCapabilities)
                 try:
                     filters = await _resolve_turn_filters(
                         agent_id=agent_id,
@@ -3966,7 +3994,7 @@ async def chat_stream(request: Request, agent_id: str) -> StreamingResponse:
                     "toolsets": agent_toolsets,
                     "mcpServers": agent_mcp_servers,
                     "mcpServerConfigs": mcp_server_configs,
-                    "apiToolsetTools": _api_toolset_tools_for_chat(agent.get("apiToolsetTools") or [], chat_query.tools),
+                    "apiToolsetTools": turn_api_toolset_tools,
                     "knowledge": agent_knowledge,
                     # What the request itself picked: in a turn others read, the only sources a prompt may name.
                     "pickedSourceIds": picked_source_ids(chat_query.filters, filters),
@@ -4089,7 +4117,7 @@ async def chat_stream(request: Request, agent_id: str) -> StreamingResponse:
     except HTTPException:
         raise
     except Exception as e:
-        _log.error(f"Error in chat_stream: {e}", exc_info=True)
+        _log.error(f"Error in chat_stream: {error_text(e)}", exc_info=True)
         # The status the non-streaming route gives the same code: an unexpected failure is ours (500), not the
         # caller's request (400). Every refusal of the request above is an HTTPException and passes through.
         error_code, user_message = classify_exception(e)
@@ -4137,7 +4165,7 @@ async def _assistant_api_toolset_tools(
         return await connected_tool_refs(ApiToolsetStore(config_service), org_id, user_id)
     except Exception as e:
         # The assistant still answers without them, like it does without toolsets above.
-        logger.error(f"Error fetching API toolsets for the assistant: {e}", exc_info=True)
+        logger.error(f"Error fetching API toolsets for the assistant: {error_text(e)}", exc_info=True)
         return []
 
 
@@ -4154,6 +4182,7 @@ async def get_assistant_agent(
     user_doc: dict[str, Any] | None = None,
     mcp_prefetch: dict[str, dict[str, Any]] | None = None,
     include_withdrawn_toolsets: bool = False,
+    api_toolsets: bool = True,
 ) -> tuple[dict[str, Any], dict[str, dict[str, Any]]]:
     """
     Get the assistant agent with all authenticated toolsets and accessible connectors.
@@ -4171,6 +4200,8 @@ async def get_assistant_agent(
             second live read of the same flag in the same request.
         user_doc: the caller's already-fetched user document, if any — avoids
             repeating `get_user_by_user_id` for the same user in one request.
+        api_toolsets: False when the chat's Actions switch is off, so no API
+            toolset is listed and none of their credentials is read.
 
     Returns:
         ``(agent, toolset_auth_by_instance_id)``. The second element is the
@@ -4205,7 +4236,7 @@ async def get_assistant_agent(
         except (SecretUnavailable, ConfigStoreUnavailable):
             raise  # an unreadable or unreachable store must fail the turn, not run it without tools
         except Exception as e:
-            logger.error(f"Error fetching authenticated toolsets: {e}", exc_info=True)
+            error_class.log_failure(logger, "assistant_agent.part_unread", e, part="toolsets", include_error_text=False)
             authenticated_toolsets_list = []
     else:
         authenticated_toolsets_list = []
@@ -4230,7 +4261,7 @@ async def get_assistant_agent(
             # An unreadable or unreachable store fails the turn: the org's servers are unknown, not absent (FB-3).
             raise
         except Exception as e:
-            logger.error(f"Error fetching authenticated MCP servers: {e}", exc_info=True)
+            error_class.log_failure(logger, "assistant_agent.part_unread", e, part="mcp_servers", include_error_text=False)
             authenticated_mcp_servers_list = []
     else:
         authenticated_mcp_servers_list = []
@@ -4278,9 +4309,7 @@ async def get_assistant_agent(
                     break
                 skip += page_size
         except Exception as e:
-            logger.error(
-                f"Error listing org knowledge bases for assistant: {e}", exc_info=True
-            )
+            error_class.log_failure(logger, "assistant_agent.part_unread", e, part="knowledge_bases", include_error_text=False)
 
         # The connectors of this org the user passes the gate for, the same list the search's access check uses.
         # Its own try: a failed read lists no connectors and keeps the knowledge bases listed above.
@@ -4305,9 +4334,9 @@ async def get_assistant_agent(
                 }
                 knowledge_sources.append(knowledge_entry)
         except Exception as e:
-            logger.error(f"Error listing connectors for assistant: {e}", exc_info=True)
+            error_class.log_failure(logger, "assistant_agent.part_unread", e, part="connectors", include_error_text=False)
     except Exception as e:
-        logger.error(f"Error fetching knowledge sources: {e}", exc_info=True)
+        error_class.log_failure(logger, "assistant_agent.part_unread", e, part="knowledge", include_error_text=False)
         knowledge_sources = []
 
     # Return assistant agent configuration
@@ -4321,7 +4350,10 @@ async def get_assistant_agent(
         "tags": ["assistant", "general-purpose"],
         "toolsets": authenticated_toolsets_list,
         "mcpServers": authenticated_mcp_servers_list,
-        "apiToolsetTools": await _assistant_api_toolset_tools(config_service, org_id, user_id, logger),
+        # Off when the chat's Actions switch is: the turn reads no API toolset credentials.
+        "apiToolsetTools": (
+            await _assistant_api_toolset_tools(config_service, org_id, user_id, logger) if api_toolsets else []
+        ),
         "knowledge": knowledge_sources,
     }, toolset_auth_by_instance
 

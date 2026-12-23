@@ -55,10 +55,11 @@ export function CompareToggle({
       gap="1"
       data-testid="compare-toggle"
       style={{
-        padding: 'var(--space-3) var(--space-4)',
-        borderRadius: 'var(--radius-1)',
-        border: '1px solid var(--olive-3)',
-        backgroundColor: 'var(--olive-2)',
+        flexShrink: 0,
+        padding: 'var(--space-3)',
+        borderRadius: 'var(--radius-2)',
+        border: '1px solid var(--border-subtle)',
+        backgroundColor: 'var(--surface-raised)',
       }}
     >
       <Flex align="center" justify="between" gap="3">

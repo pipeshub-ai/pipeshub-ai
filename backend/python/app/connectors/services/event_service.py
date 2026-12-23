@@ -1,6 +1,7 @@
 """Generic Event Service for handling connector-specific events"""
 
 import asyncio
+import contextlib
 import hashlib
 import logging
 import os
@@ -21,10 +22,12 @@ from app.config.constants.arangodb import (
 )
 from app.connectors.core.base.connector.connector_service import (
     BaseConnector,
+    connector_sync_lock,
     dispose_connector,
 )
 from app.connectors.core.base.connector.instance_lock import connector_init_lock
 from app.connectors.core.base.data_processor.data_source_entities_processor import (
+    priority_reindex,
     unless_synced_since,
 )
 from app.connectors.core.base.data_processor.storage_cleanup import (
@@ -131,7 +134,7 @@ def _message_timestamp_ms(payload: dict[str, Any]) -> int | None:
 
 
 def _running_here(connector_id: str) -> bool:
-    """Is a sync for this connector running in *this* process?
+    """Is a sync for this connector running in *this* process, or a job that holds its sync lock (linking a new user)?
 
     Deliberately the local question, and deliberately synchronous: its callers
     are protecting an in-process object (a connector's HTTP sessions) from being
@@ -140,7 +143,9 @@ def _running_here(connector_id: str) -> bool:
     something they are not asking.
     """
     coordinator = get_coordinator()
-    return coordinator is not None and coordinator.is_running_here(connector_id)
+    return connector_sync_lock(connector_id).locked() or (
+        coordinator is not None and coordinator.is_running_here(connector_id)
+    )
 
 
 def _is_folder(record: object) -> bool:
@@ -753,7 +758,8 @@ class EventService:
             is_initialized = await connector.init()
 
             if not is_initialized:
-                self.logger.error(f"Failed to initialize {connector_name} connector (init returned False). Not storing in container.")
+                # The connector logged why; a refused setup is the customer's to fix.
+                self.logger.warning(f"Failed to initialize {connector_name} connector (init returned False). Not storing in container.")
                 await self._dispose_unstored(connector_name, connector)
                 return False
 
@@ -1674,6 +1680,7 @@ class EventService:
 
         batch_size = 100
         after_key: str | None = None
+        fetches = 0
         total_processed = 0
         failed_batches = 0
         first_error: Exception | None = None
@@ -1737,6 +1744,7 @@ class EventService:
                 )
 
             fetched_count = len(records)
+            fetches += 1
             last_id = records[-1].id if records else None
             records = [r for r in records if not r.is_placeholder]
             # The children a user may reindex are the ones the permission model
@@ -1803,11 +1811,14 @@ class EventService:
             await EventService._clear_status_before_publish(self, records, intent_id)
 
             batch_error: Exception | None = None
+            # A small selection a user asked for (a record, a folder or a record group whose whole selection came in
+            # one fetch) goes ahead of the backlog, on the priority topic; a connector-wide reindex never does.
+            small_selection = (record_id is not None or record_group_id is not None) and fetches == 1 and fetched_count < batch_size
             async with unless_synced_since(self.graph_provider, connector_id) as stamp:
                 try:
                     # A permission read the licence gate skipped is never written as read, even if the licence
                     # returns partway through the batch.
-                    with permission_skip_scope():
+                    with permission_skip_scope(), (priority_reindex() if small_selection else contextlib.nullcontext()):
                         await connector.reindex_records(records)
                 except Exception as error:
                     if not stamp.tripped:
@@ -1816,7 +1827,8 @@ class EventService:
                 self.logger.info(f"A sync of {connector_id} ran during this reindex batch; its newer writes stand over the batch's")
                 # A refused write can stop the connector before it publishes the rest of the batch: what is still
                 # NOT_STARTED is reindexed as stored, which is the sync's newer state.
-                await EventService._requeue_not_started(self, connector, records)
+                with priority_reindex() if small_selection else contextlib.nullcontext():
+                    await EventService._requeue_not_started(self, connector, records)
             elif batch_error is not None:
                 # One batch that fails (a source call, a lookup the connector makes) must not leave every later batch
                 # unvisited. Its records still NOT_STARTED are reindexed as stored, and the run still ends as failed.
@@ -1824,7 +1836,8 @@ class EventService:
                 first_error = first_error or batch_error
                 requeued: int | None = None
                 try:
-                    requeued = await EventService._requeue_not_started(self, connector, records)
+                    with priority_reindex() if small_selection else contextlib.nullcontext():
+                        requeued = await EventService._requeue_not_started(self, connector, records)
                 except Exception as requeue_error:
                     error_class.log_failure(
                         self.logger, "reindex.batch_requeue_failed", requeue_error, include_error_text=False,

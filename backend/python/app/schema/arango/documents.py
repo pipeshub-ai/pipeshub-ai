@@ -605,6 +605,8 @@ record_schema = {
             # The virtual record the record is indexing a replacement copy into; it keeps serving `virtualRecordId` until the
             # copy commits, and the field is removed (never null) by the commit and by every other end of the run.
             "pendingVirtualRecordId": {"type": ["string", "null"]},
+            # The externalRevisionId the indexed copy was built from, read before its download; an update at that revision is skipped.
+            "indexedRevisionId": {"type": ["string", "null"]},
             "embedVrid": {"type": ["string", "null"]},
             "embedRev": {"type": ["string", "null"]},
             "embedKey": {"type": ["string", "null"]},
@@ -635,7 +637,7 @@ record_schema = {
 # Raised by one with every change to ``record_schema``. A process applies its own schema only while the live
 # collection's generation is lower, so an older image cannot narrow a newer one without being re-widened.
 # tests/unit/schema/test_record_schema_generation.py pins a hash of the rule to this number.
-RECORD_SCHEMA_GENERATION = 18
+RECORD_SCHEMA_GENERATION = 20
 record_schema["rule"]["$comment"] = f"pipeshub-record-schema gen={RECORD_SCHEMA_GENERATION}"
 
 
@@ -681,6 +683,9 @@ stage_state_schema = {
             "workerId": {"type": ["string", "null"]},
             "reason": {"type": ["string", "null"]},
             "output": {"type": ["string", "null"]},
+            # What a paused run already had when the pause budget could not keep it, and the fingerprint it is valid for.
+            "pausedOutput": {"type": ["string", "null"]},
+            "pausedFingerprint": {"type": ["string", "null"]},
             # The stage ended STALE: its revision moved on, so followers redrive it.
             "superseded": {"type": ["boolean", "null"]},
             # Followers still owe the copies of this terminal state; progress of that chain.
@@ -1315,7 +1320,7 @@ record_group_schema = {
 
 # Raised by one with every change to ``record_group_schema``'s rule; applied as ``APP_SCHEMA_GENERATION`` is, so an older start cannot put a
 # narrower schema back for good (the newer process's poll widens it again). tests/unit/schema/test_record_schema_generation.py pins its hash.
-RECORD_GROUP_SCHEMA_GENERATION = 2
+RECORD_GROUP_SCHEMA_GENERATION = 3
 record_group_schema["rule"]["$comment"] = f"pipeshub-record-group-schema gen={RECORD_GROUP_SCHEMA_GENERATION}"
 
 named_entity_schema = {

@@ -30,6 +30,7 @@ backend/python/app/migrations/nextcloud_user_app_edges_migration.py::NextcloudUs
 backend/python/app/migrations/node_relation_migration.py::NodeRelationMigrationService._mark_migration_done: a one-shot migration's own done/progress marker: the same value however often it is set
 backend/python/app/migrations/record_link_migration.py::RecordLinkMigrationService.migrate: a one-shot migration's own done/progress marker: the same value however often it is set
 backend/python/app/migrations/redundant_group_edges_migration.py::RedundantGroupEdgesMigrationService.migrate: a one-shot migration's own done/progress marker: the same value however often it is set
+backend/python/app/migrations/returned_kb_members_migration.py::run_returned_kb_members_migration: a one-shot migration's own done/progress marker: the same value however often it is set
 backend/python/app/migrations/s3_created_date_filter_migration.py::run_s3_created_date_filter_migration: a one-shot migration's own done/progress marker: the same value however often it is set
 backend/python/app/migrations/service_account_kind_migration.py::ServiceAccountKindMigrationService._record_done: a one-shot migration's own done/progress marker: the same value however often it is set
 backend/python/app/migrations/web_browser_identity_migration.py::WebBrowserIdentityBackfill.run: a one-shot migration's own done/progress marker: the same value however often it is set
@@ -63,7 +64,6 @@ backend/python/app/harness/credentials/migration.py::CredentialBindingMigration.
 backend/python/app/harness/repositories.py::CacheStatusPublisher.publish: a status snapshot of the repository cache, published whole
 backend/python/app/harness/supply_chain/revocations.py::RevocationRefresher._fetched: a signed revocation document that passed verification replaces the stored copy
 backend/python/app/migrations/dangling_team_edges_migration.py::DanglingTeamEdgesMigrationService.migrate: a one-shot migration's own done/progress marker: the same value however often it is set
-backend/python/app/modules/indexing/points_repair.py::_save: points repair's own cursor for one org, written whole by the pass on the replica that holds the recovery lock
 backend/python/app/services/janitor/state.py::save_state: a janitor task's own state, written whole by the task's run (under the task's lease when it has one; an unleased task works on its own host's things)
 backend/python/app/services/principal_lifecycle/org_purge.py::_indexing_gate: the org purge's own wait state for one org: when the wait began, then what it went on past; written whole
 backend/python/app/services/principal_lifecycle/purge_results.py::_store: a purge's result record, written whole by the purge that produced it
