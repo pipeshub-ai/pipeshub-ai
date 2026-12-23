@@ -7337,12 +7337,12 @@ class Neo4jProvider(Neo4jExplorerMixin, NamedEntityGraphMixin, IGraphDBProvider)
         since_ms: int,
         *,
         transaction: str | None = None,
-    ) -> int:
+    ) -> tuple[int, int | None]:
         """See :meth:`IGraphDBProvider.count_records_indexed_since`."""
         query = """
         MATCH (r:Record {connectorId: $connector_id})
         WHERE r.indexingStatus IN $settled AND r.lastIndexTimestamp > $since_ms
-        RETURN count(r) AS cnt
+        RETURN count(r) AS cnt, min(r.lastIndexTimestamp) AS first
         """
         results = await self.client.execute_query(
             query,
@@ -7353,7 +7353,9 @@ class Neo4jProvider(Neo4jExplorerMixin, NamedEntityGraphMixin, IGraphDBProvider)
             },
             txn_id=transaction,
         )
-        return int((results or [{}])[0].get("cnt") or 0)
+        row = (results or [{}])[0]
+        first = row.get("first")
+        return int(row.get("cnt") or 0), int(first) if first is not None else None
 
     async def has_records_indexed_since(
         self,

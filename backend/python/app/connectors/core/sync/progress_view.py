@@ -38,6 +38,11 @@ STALL_AFTER_MS = 20 * 60 * 1000
 # this many finished in the window: fewer is noise.
 RATE_WINDOW_MS = 10 * 60 * 1000
 MIN_RATE_SAMPLE = 20
+# The speed is measured from the first record finished in the window, and only
+# once those records span this long. Over the whole window it reads up to ten
+# times too slow in the minutes after indexing starts (an estimate of an hour
+# for seven minutes of work); over a few seconds one burst reads as the speed.
+MIN_RATE_SPAN_MS = 60 * 1000
 
 _WAITING = (ProgressStatus.NOT_STARTED.value, ProgressStatus.QUEUED.value, ProgressStatus.PAUSED.value)
 _UNSETTLED = (*_WAITING, ProgressStatus.IN_PROGRESS.value, ProgressStatus.FAILED.value)
@@ -99,14 +104,18 @@ def _live_run(doc: dict[str, Any], now: int) -> dict[str, Any] | None:
     }
 
 
-def _indexing_summary(counts: dict[str, int], indexed_recently: int) -> dict[str, Any]:
+def _indexing_summary(
+    counts: dict[str, int], indexed_recently: int, span_ms: int = RATE_WINDOW_MS,
+) -> dict[str, Any]:
+    """``span_ms``: how long ago the first of the ``indexed_recently`` records finished."""
     waiting = sum(counts.get(s, 0) for s in _WAITING)
     in_progress = counts.get(ProgressStatus.IN_PROGRESS.value, 0)
     backlog = waiting + in_progress
-    per_minute = indexed_recently / (RATE_WINDOW_MS / 60000)
+    span_ms = min(max(span_ms, 0), RATE_WINDOW_MS)
+    per_minute = indexed_recently / (max(span_ms, MIN_RATE_SPAN_MS) / 60000)
     eta_seconds = (
         int(backlog / per_minute * 60)
-        if backlog and indexed_recently >= MIN_RATE_SAMPLE
+        if backlog and indexed_recently >= MIN_RATE_SAMPLE and span_ms >= MIN_RATE_SPAN_MS
         else None
     )
     return {
@@ -138,8 +147,9 @@ async def build_progress_view(
 
     async def load_indexing() -> dict[str, Any]:
         counts = await graph_provider.count_connector_records_by_status(connector_id, list(_UNSETTLED))
-        indexed_recently = await graph_provider.count_records_indexed_since(connector_id, since)
-        return _indexing_summary(counts, indexed_recently)
+        indexed_recently, first_finish = await graph_provider.count_records_indexed_since(connector_id, since)
+        span = now - first_finish if first_finish is not None else RATE_WINDOW_MS
+        return _indexing_summary(counts, indexed_recently, span)
 
     indexing = await _cached(("summary", connector_id), load_indexing)
     runs = parse_run_history(doc.get(ConnectorStateKeys.SYNC_RUNS))

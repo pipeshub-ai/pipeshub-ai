@@ -6028,10 +6028,14 @@ class IGraphDBProvider(ABC):
         since_ms: int,
         *,
         transaction: str | None = None,
-    ) -> int:
-        """How many of this connector's records the indexing pipeline finished with after ``since_ms``.
+    ) -> tuple[int, int | None]:
+        """How many of this connector's records the indexing pipeline finished with after ``since_ms``, and the
+        finish time of the first of them (``None`` when none did).
 
-        The indexing speed behind the progress estimate. It counts a record in
+        The indexing speed behind the progress estimate. The first finish time
+        lets the caller measure that speed over the time records were actually
+        finishing: over the whole window it reads many times too slow right
+        after indexing starts. It counts a record in
         any status of ``INDEXING_SETTLED_STATUSES`` whose ``lastIndexTimestamp``
         is after ``since_ms``: the pipeline stamps that field when it ends a
         record, indexed or empty alike. A record set aside before the pipeline

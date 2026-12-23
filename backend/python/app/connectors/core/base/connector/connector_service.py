@@ -38,8 +38,8 @@ from app.connectors.core.registry.filters import (
 from app.connectors.core.sync.full_sync_coverage import FullSyncCoverage
 from app.connectors.core.sync.sync_progress import (
     NO_PROGRESS,
-    SyncProgress,
     NoSyncProgress,
+    SyncProgress,
     current_sync_progress,
 )
 from app.connectors.core.thread_pool import (

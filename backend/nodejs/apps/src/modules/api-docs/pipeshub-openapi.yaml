@@ -12832,14 +12832,18 @@ components:
                     empty alike. Not counted: failures, which may be tried again, and records set aside
                     before the pipeline (unsupported type, password protected, over the size limit),
                     which carry no finish time
-                perMinute: { type: number, description: indexedRecently per minute }
+                perMinute:
+                  type: number
+                  description: >-
+                    Records finished per minute, measured from the first one finished in the window (over
+                    at least one minute), so it is not understated right after indexing starts
                 etaSeconds:
                   type: integer
                   nullable: true
                   description: >-
                     An estimate, waiting and in-progress records over perMinute; null when fewer than 20
-                    records finished in the window. It reads long when much of the backlog is set aside
-                    before the pipeline
+                    records finished in the window or they span less than a minute. It reads long when
+                    much of the backlog is set aside before the pipeline
                 waitingInLine: { type: boolean, description: Work is queued but none of it is moving yet }
             stats:
               type: object

@@ -5071,7 +5071,8 @@ class DataSourceEntitiesProcessor:
         if record.is_placeholder or record.is_internal or getattr(record, "is_file", True) is False:
             progress.touch()
             return
-        if existing_record is None or restored_from_trash:
+        # A placeholder is a stand-in (a page known only from a link to it): the record that replaces it is new.
+        if existing_record is None or existing_record.is_placeholder or restored_from_trash:
             kind = ChangeKind.NEW
         elif content_changed or record.external_revision_id != existing_record.external_revision_id:
             kind = ChangeKind.CHANGED

@@ -256,6 +256,25 @@ def test_no_estimate_until_the_speed_is_known() -> None:
     assert summary["etaSeconds"] == 600
 
 
+def test_the_speed_is_measured_from_the_first_record_finished() -> None:
+    """A minute into indexing, 60 finished is a record a second: over the whole window it read as six a minute,
+    and the estimate was ten times too long."""
+    assert _indexing_summary({"QUEUED": 600}, 60, span_ms=60_000)["etaSeconds"] == 600
+    assert _indexing_summary({"QUEUED": 600}, 60, span_ms=20_000)["etaSeconds"] is None, "one burst is not the pace"
+    assert _indexing_summary({"QUEUED": 600}, 60, span_ms=3_600_000)["etaSeconds"] == 6000, "never beyond the window"
+
+
+async def test_the_view_measures_the_speed_from_the_first_finish_the_store_reports() -> None:
+    gp = _graph_provider({"id": "c-speed", "status": "IDLE"})
+    gp.has_records_indexed_since = AsyncMock(return_value=True)
+    gp.count_connector_records_by_status = AsyncMock(return_value={"QUEUED": 600})
+    gp.count_records_indexed_since = AsyncMock(return_value=(120, get_epoch_timestamp_in_ms() - 120_000))
+
+    indexing = (await build_progress_view(gp, "o1", "c-speed"))["indexing"]
+    assert indexing["indexedRecently"] == 120
+    assert 590 <= indexing["etaSeconds"] <= 600
+
+
 def test_queued_work_with_nothing_moving_is_waiting_in_line() -> None:
     assert _indexing_summary({"QUEUED": 10}, 0)["waitingInLine"] is True
     assert _indexing_summary({"QUEUED": 10, "IN_PROGRESS": 1}, 0)["waitingInLine"] is False
@@ -443,7 +462,7 @@ async def test_content_synced_before_history_was_kept_is_reported(
     gp = _graph_provider({"id": connector_id, "status": "IDLE", Keys.SYNC_RUNS: runs})
     gp.has_records_indexed_since = AsyncMock(return_value=has_content)
     gp.count_connector_records_by_status = AsyncMock(return_value={})
-    gp.count_records_indexed_since = AsyncMock(return_value=0)
+    gp.count_records_indexed_since = AsyncMock(return_value=(0, None))
 
     view = await build_progress_view(gp, "o1", connector_id)
     assert view["hasSearchableContent"] is expected
@@ -818,7 +837,7 @@ async def test_a_store_that_refuses_progress_writes_does_not_fail_the_sync() -> 
 def _counting_provider(doc: dict) -> AsyncMock:
     gp = _graph_provider(doc)
     gp.count_connector_records_by_status = AsyncMock(return_value={})
-    gp.count_records_indexed_since = AsyncMock(return_value=0)
+    gp.count_records_indexed_since = AsyncMock(return_value=(0, None))
     return gp
 
 
@@ -912,12 +931,13 @@ def _handed_over(record_id: str = "r1", revision: str = "v1", **fields) -> Simpl
         (_handed_over(revision="v2"), _handed_over(), False, False, {"changed": 1}),
         (_handed_over(), _handed_over(), False, True, {"changed": 1}),
         (_handed_over(), _handed_over(), True, False, {"new": 1}),
+        (_handed_over(revision="v2"), _handed_over(is_placeholder=True), False, True, {"new": 1}),
         (_handed_over(is_file=False), None, False, False, {}),
         (_handed_over(is_placeholder=True), None, False, False, {}),
         (_handed_over(is_internal=True), None, False, False, {}),
         (_handed_over(connector_id="another-connector"), None, False, False, {}),
     ],
-    ids=["new", "unchanged", "new revision", "content update", "back from trash", "folder", "placeholder",
+    ids=["new", "unchanged", "new revision", "content update", "back from trash", "over its placeholder", "folder", "placeholder",
          "internal", "another connector's record"],
 )
 def test_the_processor_counts_what_the_stats_count(

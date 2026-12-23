@@ -691,13 +691,19 @@ class RecordsMixin(PgBase):
             GROUP BY 1""", org, connector_id, list(statuses), list(FOLDER_MIME_TYPES)), transaction)
         return {row["status"]: int(row["cnt"]) for row in rows or [] if row["status"]}
 
-    async def count_records_indexed_since(self, connector_id: str, since_ms: int, *, transaction: str | None = None) -> int:
-        """How many of the connector's records indexing finished with after ``since_ms``, by ``lastIndexTimestamp``."""
+    async def count_records_indexed_since(
+        self, connector_id: str, since_ms: int, *, transaction: str | None = None,
+    ) -> tuple[int, int | None]:
+        """How many of the connector's records indexing finished with after ``since_ms``, by ``lastIndexTimestamp``,
+        and the earliest of those finish times."""
         org = current_org_id()
-        return int(await self._q(lambda tx: tx.fetchval("""/* pipeshub:graph.count_records_indexed_since */ SELECT count(*) FROM graph.nodes r
+        row = await self._q(lambda tx: tx.fetchrow("""/* pipeshub:graph.count_records_indexed_since */
+            SELECT count(*) AS cnt, min((r.doc->>'lastIndexTimestamp')::numeric) AS first FROM graph.nodes r
             WHERE r.org_id = $1 AND r.coll = 'records' AND r.doc->>'connectorId' = $2 AND r.doc->>'indexingStatus' = ANY($3::text[])
               AND jsonb_typeof(r.doc->'lastIndexTimestamp') = 'number' AND (r.doc->>'lastIndexTimestamp')::numeric > $4""",
-                                                   org, connector_id, INDEXING_SETTLED_STATUSES, since_ms), transaction) or 0)
+                                                   org, connector_id, INDEXING_SETTLED_STATUSES, since_ms), transaction)
+        first = row["first"] if row else None
+        return int(row["cnt"] if row else 0), int(first) if first is not None else None
 
     async def update_record_fields_for_ids(self, record_ids: list[str], fields: dict[str, Any]) -> int:
         """Set ``fields`` on each existing record that is neither internal nor a placeholder, whatever its status; the

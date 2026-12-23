@@ -31847,15 +31847,15 @@ class ArangoHTTPProvider(ArangoExplorerMixin, NamedEntityGraphMixin, IGraphDBPro
         since_ms: int,
         *,
         transaction: str | None = None,
-    ) -> int:
+    ) -> tuple[int, int | None]:
         """See :meth:`IGraphDBProvider.count_records_indexed_since`."""
         query = f"""
         FOR record IN {CollectionNames.RECORDS.value} OPTIONS {{ indexHint: "{_INDEXED_SINCE_INDEX}" }}
             FILTER record.connectorId == @connector_id
             AND record.indexingStatus IN @settled
             AND record.lastIndexTimestamp > @since_ms
-            COLLECT WITH COUNT INTO cnt
-            RETURN cnt
+            COLLECT AGGREGATE cnt = SUM(1), first = MIN(record.lastIndexTimestamp)
+            RETURN [cnt, first]
         """
         results = await self.http_client.execute_aql(
             query,
@@ -31866,7 +31866,8 @@ class ArangoHTTPProvider(ArangoExplorerMixin, NamedEntityGraphMixin, IGraphDBPro
             },
             transaction,
         )
-        return int((results or [0])[0] or 0)
+        cnt, first = (results or [[0, None]])[0]
+        return int(cnt or 0), int(first) if first is not None else None
 
     async def has_records_indexed_since(
         self,
