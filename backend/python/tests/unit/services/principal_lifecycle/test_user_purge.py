@@ -214,7 +214,7 @@ async def test_delete_data_dry_run_counts_only(dirs: list) -> None:
     deps.delete_kb = AsyncMock()
     result = await purge_user(deps, ORG, "u1", "uk", "admin1", dry_run=True, delete_data=True)
     assert result["counts"] == {
-        "personalConnectors": 0, "kbs": 1, "agents": 1, "templates": 0,
+        "personalConnectors": 0, "kbs": 1, "agents": 1, "templates": 0, "teams": 0,
         "kbsDeleted": 1, "agentsDeleted": 1, "templatesDeleted": 1,
     }
     deps.delete_kb.assert_not_awaited()
@@ -330,3 +330,13 @@ async def test_an_answer_is_not_written_over_a_stored_one_it_could_not_read(dirs
     with pytest.raises(RuntimeError):
         await purge_user(_deps(_world(), kv), ORG, "u1", "uk", "admin1", dry_run=False, requested_at=2000)
     kv.compare_and_set_config.assert_not_awaited()
+
+
+async def test_a_team_the_user_alone_owned_still_has_an_owner_after_the_purge(dirs: list) -> None:
+    g, kv = _world(), FakeKv({})
+    g.put("teams", "t1", orgId=ORG, name="Design")
+    g.link("permission", "users", "uk", "teams", "t1", role="OWNER")
+    result = await _purge(_deps(g, kv))
+    assert result["state"] == "done" and result["counts"]["teams"] == 1
+    assert g.edge("permission", "users", "uk", "teams", "t1") is None
+    assert g.edge("permission", "users", "hk", "teams", "t1")["role"] == "OWNER"

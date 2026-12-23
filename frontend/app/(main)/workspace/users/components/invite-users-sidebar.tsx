@@ -16,7 +16,12 @@ import type { SelectOption, CheckboxOption, TagItem } from '../../components';
 import { useUsersStore } from '../store';
 import { UsersApi, type InviteAddressStatus } from '../api';
 import { GroupsApi } from '../../groups/api';
-import { USER_ROLES, INVITE_ROLE_OPTIONS, isMaxOrgAdminsErrorMessage } from '../../constants';
+import {
+  USER_ROLES,
+  INVITE_ROLE_OPTIONS,
+  isAccountBeingDeletedMessage,
+  isMaxOrgAdminsErrorMessage,
+} from '../../constants';
 import { GroupType, type Group } from '../../groups/types';
 import { useUserStore, selectIsAdmin } from '@/lib/store/user-store';
 import { isProcessedError } from '@/lib/api';
@@ -152,7 +157,7 @@ export function InviteUsersSidebar({
   // ^ Only re-run when groups load or edit mode changes. Do NOT add inviteGroupIds
   //   to deps or this will undo manual edits the user makes after opening.
 
-  // Addresses that already belong to the workspace, found as they are typed so
+  // Addresses that already have an account in the workspace, found as they are typed so
   // the list can warn before anything is sent. A failed check shows no note;
   // sending still reports who was skipped.
   const checkedAddressesRef = useRef<Record<string, InviteAddressStatus | 'new'>>({});
@@ -194,19 +199,44 @@ export function InviteUsersSidebar({
   const addressWarnings = useMemo(() => {
     const notes: Record<string, string> = {};
     for (const [email, status] of Object.entries(addressStatus)) {
-      notes[email] =
-        status === 'member'
-          ? t('workspace.users.invite.warnMember', {
-              email,
-              defaultValue: `${email} is already a member, so no invite will be sent to this address.`,
-            })
-          : t('workspace.users.invite.warnInvited', {
-              email,
-              defaultValue: `${email} has already been invited. Sending again will resend their invite.`,
-            });
+      switch (status) {
+        case 'member':
+          notes[email] = t('workspace.users.invite.warnMember', {
+            email,
+            defaultValue: `${email} is already a member, so no invite will be sent to this address.`,
+          });
+          break;
+        case 'invited':
+          notes[email] = t('workspace.users.invite.warnInvited', {
+            email,
+            defaultValue: `${email} has already been invited. Sending again will resend their invite.`,
+          });
+          break;
+        case 'removed':
+          notes[email] = t('workspace.users.invite.warnRemoved', { email });
+          break;
+        case 'erasing':
+          notes[email] = t('workspace.users.invite.warnErasing', { email });
+          break;
+      }
     }
     return notes;
   }, [addressStatus, t]);
+  // The one line shown for several noted addresses: what blocks the whole
+  // invite first, then what brings an old account back.
+  const warningsSummary = useMemo(() => {
+    const listed = inviteEmails
+      .filter((tag) => tag.isValid !== false)
+      .map((tag) => tag.value.toLowerCase());
+    const erasing = listed.find((email) => addressStatus[email] === 'erasing');
+    if (erasing) return addressWarnings[erasing];
+    return listed.some((email) => addressStatus[email] === 'removed')
+      ? t('workspace.users.invite.warnManyRemoved')
+      : t(
+          'workspace.users.invite.warnMany',
+          'Some addresses are already members or already invited. Members are skipped and pending invites are sent again.'
+        );
+  }, [inviteEmails, addressStatus, addressWarnings, t]);
 
   // Form validation. Invalid tags block sending rather than being dropped
   // silently, so what is sent is exactly what the list shows.
@@ -360,7 +390,12 @@ export function InviteUsersSidebar({
       const apiMessage = isProcessedError(err) ? err.message : undefined;
       // 409: every address already belongs to an active member, so nothing
       // was sent. Keep the panel open so the list can be changed.
-      if (!isEditMode && isProcessedError(err) && err.statusCode === 409) {
+      if (
+        !isEditMode &&
+        isProcessedError(err) &&
+        err.statusCode === 409 &&
+        !(isAdmin && isAccountBeingDeletedMessage(apiMessage))
+      ) {
         addToast({
           variant: 'info',
           title: t(
@@ -757,10 +792,7 @@ export function InviteUsersSidebar({
             disabled={isEditMode}
             error={isEditMode ? undefined : invalidEmailsHint}
             warnings={isEditMode ? undefined : addressWarnings}
-            warningsSummary={t(
-              'workspace.users.invite.warnMany',
-              'Some addresses are already members or already invited. Members are skipped and pending invites are sent again.'
-            )}
+            warningsSummary={warningsSummary}
           />
         </FormField>
 

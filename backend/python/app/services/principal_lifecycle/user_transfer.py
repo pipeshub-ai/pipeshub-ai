@@ -1,4 +1,5 @@
-"""What a deleted user owned passes to an heir (an admin): knowledge bases, agents and agent templates.
+"""What a deleted user owned passes to an heir (an admin): knowledge bases, agents, agent templates and the teams that
+have no other active owner.
 
 Shares the user gave others stay: only the user's own OWNER edge moves. Each item is selected by "still created
 by the user" and its creator is rewritten last, so a second run finds nothing and a crashed one resumes. Every call
@@ -11,18 +12,21 @@ from dataclasses import dataclass
 from typing import TYPE_CHECKING, Any
 
 from app.config.constants.arangodb import CollectionNames, Connectors
+from app.services.cache.invalidation_hooks import notify_principals_changed
 from app.services.graph_db.conditions import EdgeSpec
 from app.utils.time_conversion import get_epoch_timestamp_in_ms
 
 _APPS = CollectionNames.APPS.value
 _USERS = CollectionNames.USERS.value
+_TEAMS = CollectionNames.TEAMS.value
 _PERMISSION = CollectionNames.PERMISSION.value
 
 if TYPE_CHECKING:
     from collections.abc import Awaitable, Callable
 
     # Gets every item about to move, before any moves: ``{"c": collection, "id": key, "at": updatedAtTimestamp it
-    # gets, "set": the fields that give it back}``.
+    # gets, "set": the fields that give it back}``. For a team, "at" is on the heir's edge and "set" holds the role
+    # the heir had there (None: not a member).
     RecordMoves = Callable[[list[dict[str, Any]]], Awaitable[None]]
 
 
@@ -37,6 +41,7 @@ class TransferResult:
     agents: int = 0
     deactivated_agents: int = 0
     templates: int = 0
+    teams: int = 0
 
 
 def _key(doc: dict[str, Any]) -> str | None:
@@ -73,6 +78,42 @@ async def _move_owner_edge(graph: Any, user_key: str | None, heir_key: str, key:
         )
 
 
+def _member(edge: dict[str, Any]) -> str:
+    """Who a team edge comes from, as ``collection/key``: the stores name the ends in either of two ways."""
+    return edge.get("_from") or f"{edge.get('from_collection')}/{edge.get('from_id')}"
+
+
+def team_edge(user_key: str, team_id: str, role: str, at: int, held: dict[str, Any] | None = None) -> dict[str, Any]:
+    return {
+        "from_id": user_key, "from_collection": _USERS, "to_id": team_id, "to_collection": _TEAMS,
+        "type": "USER", "role": role, "createdAtTimestamp": (held or {}).get("createdAtTimestamp") or at, "updatedAtTimestamp": at,
+    }
+
+
+async def _teams_left_without_owner(graph: Any, org_id: str, user_key: str, heir_key: str) -> list[tuple[str, dict[str, Any] | None]]:  # noqa: ANN401
+    """The org's teams the user owns and no other active user does, each with the heir's edge to it (None: no member).
+    The "All" team is the org's own and has no owner to replace."""
+    out: list[tuple[str, dict[str, Any] | None]] = []
+    for row in await graph.get_user_team_roles(user_key, org_id):
+        team_id = str(row["teamId"])
+        if row.get("role") != "OWNER" or team_id == f"all_{org_id}":
+            continue
+        edges = {_member(e): e for e in await graph.get_edges_to_node(f"{_TEAMS}/{team_id}", _PERMISSION, raise_on_error=True)}
+        owned = False
+        for member, edge in edges.items():
+            collection, _, key = member.partition("/")
+            if edge.get("role") != "OWNER" or collection != _USERS or key == user_key:
+                continue
+            owner = await graph.get_document(key, _USERS, raise_on_error=True)
+            # Removal clears isActive; deactivation only sets isDisabled.
+            if owner and owner.get("isActive") is not False and owner.get("isDisabled") is not True:
+                owned = True
+                break
+        if not owned:
+            out.append((team_id, edges.get(f"{_USERS}/{heir_key}")))
+    return out
+
+
 async def transfer_user_ownership(
     graph: Any,  # noqa: ANN401 - IGraphDBProvider
     org_id: str,
@@ -85,7 +126,8 @@ async def transfer_user_ownership(
     only_shared: bool = False,
 ) -> TransferResult:
     """Moves the user's knowledge bases (created by ``user_id``), agents and templates (created by ``user_key``).
-    Without ``user_key`` (no graph user is known) only the knowledge bases move. With ``only_shared`` (the admin chose
+    Without ``user_key`` (no graph user is known) only the knowledge bases move. A team they alone owned gets the heir as
+    an owner; their own edge to it stays, so a restore finds them in their teams. With ``only_shared`` (the admin chose
     to delete the user's data) only those someone else reaches move; the purge deletes the rest.
 
     Agents that would run as their creator are switched off on the way, so none starts running with the heir's
@@ -116,7 +158,10 @@ async def transfer_user_ownership(
                 (templates, await shared_keys(graph, CollectionNames.AGENT_TEMPLATES.value, templates, user_key)),
             ]
         ]
+    # Whatever the admin chose for the data: a team is its members', and someone has to be able to manage it.
+    teams = await _teams_left_without_owner(graph, org_id, user_key, heir_key) if user_key else []
     if dry_run:
+        result.teams = len(teams)
         result.kbs, result.agents, result.templates = len(kbs), len(agents), len(templates)
         result.deactivated_agents = sum(1 for a in agents if runs_as_creator(a))
         return result
@@ -149,7 +194,7 @@ async def transfer_user_ownership(
             if collection == CollectionNames.AGENT_INSTANCES.value and runs_as_creator(doc) and doc.get("isActive") is not False:
                 update["isActive"] = False
             planned.append((collection, key, doc, update))
-    if record is not None and planned:
+    if record is not None and (planned or teams):
         await record([
             # An absent isActive reads as active; other absent fields stay as the hand-over left them.
             {"c": c, "id": key, "at": now, "set": {
@@ -157,7 +202,14 @@ async def transfer_user_ownership(
                 if (v := doc.get(f, True if f == "isActive" else None)) is not None
             }}
             for c, key, doc, update in planned
+        ] + [
+            {"c": _TEAMS, "id": team_id, "at": now, "set": {"role": (held or {}).get("role")}} for team_id, held in teams
         ])
+
+    if teams:
+        await graph.batch_create_edges([team_edge(heir_key, team_id, "OWNER", now, held) for team_id, held in teams], _PERMISSION)
+        result.teams = len(teams)
+        await notify_principals_changed(org_id, user_ids=[heir_user_id])  # what is shared with a team is the heir's to read now
 
     for collection, key, _doc, update in planned:
         if collection == _APPS:

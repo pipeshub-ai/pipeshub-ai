@@ -22,9 +22,11 @@ from app.config.constants.arangodb import CollectionNames
 from tests.integration.graph_db.fresh_org_support import (
     a_failed_default_write_is_made_by_the_redelivery,
     a_first_request_after_add_and_delete_writes_nothing,
+    a_new_account_takes_nothing_of_a_removed_one,
     a_new_users_writers_race,
     a_readded_user_keeps_one_node,
     a_removed_default_is_not_made_again_under_its_key,
+    a_removed_owners_team_gets_the_heir_until_a_restore,
     first_calls_after_signup,
     logger,
 )
@@ -95,3 +97,11 @@ async def test_a_removed_default_is_not_made_again_under_its_key(graph: tuple[An
 
 async def test_a_failed_default_write_is_made_by_the_redelivery(graph: tuple[Any, str]) -> None:
     await a_failed_default_write_is_made_by_the_redelivery(*graph)
+
+
+async def test_a_new_account_takes_nothing_of_a_removed_one_with_its_address(graph: tuple[Any, str]) -> None:
+    await a_new_account_takes_nothing_of_a_removed_one(*graph)
+
+
+async def test_a_removed_owners_team_gets_the_heir_until_a_restore(graph: tuple[Any, str]) -> None:
+    await a_removed_owners_team_gets_the_heir_until_a_restore(*graph)

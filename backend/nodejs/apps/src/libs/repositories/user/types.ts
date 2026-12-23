@@ -405,9 +405,20 @@ export interface UserRepository {
   ): Promise<T>;
   /** Hard delete, to undo a create that did not finish. */
   deleteById(id: string): Promise<void>;
-  /** Hard delete of a removed account (sample accounts); false when it was brought back meanwhile. */
+  /** Hard delete of a removed account, to undo a create that did not finish; false when it was brought back meanwhile. */
   deleteRemoved(orgId: string, id: string): Promise<boolean>;
   listRemovedIdsByEmail(orgId: string, email: string): Promise<string[]>;
+  /**
+   * Gives a removed account another address, so its own is free for a new account while the removed one waits for its
+   * purge. Null, and nothing written, when the account is live again or no longer holds `email` at the write.
+   */
+  releaseRemovedAddress(
+    orgId: string,
+    id: string,
+    email: string,
+    replacement: string,
+    tx?: Tx,
+  ): Promise<UserDto | null>;
   /** Switch sample accounts at this domain on or off, except the caller's own. */
   setDisabledByEmailDomain(
     orgId: string,

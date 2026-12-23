@@ -513,6 +513,7 @@ describe('PatService', () => {
         ownerEmail: 'owner@example.com',
         ownerFullName: 'Owner',
         ownerDeleted: false,
+        isRevoked: false,
       })
       expect(result.pagination).to.deep.equal({ page: 1, limit: 100, total: 1, totalPages: 1 })
       expect(mockOAuthTokenService.listAccessTokensForClientPaginated.firstCall.args).to.deep.equal([
@@ -548,7 +549,7 @@ describe('PatService', () => {
             scopes: ['kb:read'],
             createdAt: now,
             expiresAt: now,
-            isRevoked: false,
+            isRevoked: true,
             name: 'named token',
           },
         ],
@@ -572,6 +573,7 @@ describe('PatService', () => {
         ownerEmail: 'gone@example.com',
         ownerFullName: 'Departed Employee',
         ownerDeleted: true,
+        isRevoked: true,
       })
     })
 

@@ -44,7 +44,7 @@ interface RemoveUserDialogProps {
 /**
  * Asks before a person is removed, naming the org and saying what removal does
  * to their data (CLEANUP-G2): private chats and files are erased, chats shared
- * with others move to an admin.
+ * with others move to an admin, as does a team only they owned.
  */
 export function RemoveUserDialog({ target, oauthAppCount, isLoading, onClose, onConfirm }: RemoveUserDialogProps) {
   const { t } = useTranslation();
@@ -70,6 +70,7 @@ export function RemoveUserDialog({ target, oauthAppCount, isLoading, onClose, on
           </Text>
           <Text size="2">{t(`${K}.removeUserErases`)}</Text>
           <Text size="2">{t(`${K}.removeUserSharedChats`)}</Text>
+          <Text size="2">{t(`${K}.removeUserTeams`)}</Text>
           {oauthAppCount ? (
             <Text size="2">
               {oauthAppCount === 1

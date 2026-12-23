@@ -50,6 +50,7 @@ import type {
 import { getGroupRepository } from '../../../libs/repositories/group';
 import { getCredentialRepository } from '../../../libs/repositories/credential';
 import { getActivityRepository } from '../../../libs/repositories/activity';
+import { OWNER_DEACTIVATED } from '../../../libs/repositories/oauth-token';
 import { getPictureRepository } from '../../../libs/repositories/picture';
 import {
   assertRasterImage,
@@ -137,7 +138,7 @@ import { SALT_ROUNDS } from '../../auth/controller/userAccount.controller';
 import bcrypt from 'bcryptjs';
 import {
   DEMO_ACCOUNT_DOMAIN,
-  clearRemovedSampleAccount,
+  releaseRemovedSampleAddress,
   isDemoAccountEmail,
 } from '../services/demo-accounts.service';
 
@@ -257,6 +258,17 @@ export const USER_REACTIVATE_NOT_FINISHED =
 
 export const USER_DELETE_NOT_RECORDED =
   "We couldn't delete this user just now. They are still a member; please try again in a moment.";
+
+/** What an invite finds at an address. The same tests as `processInvites`: a started erasure refuses the invite. */
+const inviteAddressStatus = (
+  user: UserDto,
+): 'member' | 'invited' | 'removed' | 'erasing' => {
+  if (user.isDeleted) {
+    return user.purge?.requestedAt === undefined ? 'removed' : 'erasing';
+  }
+  return user.hasLoggedIn ? 'member' : 'invited';
+};
+
 export const USER_BEING_PURGED =
   'This account is being permanently deleted; try again later.';
 export const USER_PROMOTED_DURING_DELETE =
@@ -794,7 +806,7 @@ export class UserController {
       await revokeUserSessions(orgId, userId, 'user_deactivated');
       await (
         this.tokenRevoker ?? oauthUserTokenRevoker
-      ).revokeEveryTokenForUser(userId);
+      ).revokeEveryTokenForUser(userId, OWNER_DEACTIVATED);
       return (
         (await this.deactivation?.deactivate(orgId, userId, byUserId)) ?? {
           cancelledRuns: 0,
@@ -1055,14 +1067,14 @@ export class UserController {
           'email_taken',
         );
       }
-      // Before the removed sample account is cleared: a refused or failed check must leave it for a later invite to restore.
+      // Before the removed sample account gives up its address: a refused or failed check must leave it for a later invite to restore.
       await assertSeatFor();
       if (isDemoAccountEmail(email)) {
-        // The cleanup hard-deletes a removed sample account, so a create the
-        // cap will refuse must not get this far. The locked check at the
-        // write stays the one that counts.
+        // A removed sample account that gives up its address can no longer be
+        // restored by an invite, so a create the cap will refuse must not get
+        // this far. The locked check at the write stays the one that counts.
         if (fields.role === 'admin') await assertCanPromoteAdmin(orgId);
-        await clearRemovedSampleAccount(email, orgId);
+        await releaseRemovedSampleAddress(email, orgId);
       }
 
       // Persist the account and its credential before anything that is hard
@@ -2579,9 +2591,11 @@ export class UserController {
   }
 
   /**
-   * Says which of the given addresses already belong to this organisation, so
-   * the invite form can warn before anything is sent. Addresses that would get
-   * a fresh invite are left out of the answer. Sends nothing and changes nothing.
+   * Says which of the given addresses already have an account in this
+   * organisation, removed ones included (an invite brings those back), so the
+   * invite form can warn before anything is sent. Addresses that would get a
+   * new account are left out of the answer. Removed accounts are named to an
+   * administrator only. Sends nothing and changes nothing.
    */
   async checkInviteStatus(
     req: AuthenticatedUserRequest,
@@ -2602,6 +2616,11 @@ export class UserController {
         );
       }
       const orgId = await this.resolveInviteCheckOrgId(req);
+      // Asked whatever is found, so the time an answer takes says nothing about an address.
+      const seesRemoved = await isUserOrgAdmin(
+        String(req.user.userId),
+        String(req.user.orgId),
+      );
       const candidates = this.normalizeEmails(
         emails.filter((email): email is string => typeof email === 'string'),
       ).filter((email) => isValidEmail(email) && !isServiceAccountEmail(email));
@@ -2610,14 +2629,15 @@ export class UserController {
         candidates.length === 0
           ? []
           : (await getUserRepository().listByEmails(orgId, candidates)).filter(
-              // A removed account is not here; a service account is not a person, so it is not "already here".
-              (user) => !user.isDeleted && user.kind !== 'service',
+              // A service account is not a person, so it is not "already here".
+              (user) =>
+                user.kind !== 'service' && (!user.isDeleted || seesRemoved),
             );
 
       res.status(200).json({
         existing: existing.map((user) => ({
           email: user.email,
-          status: user.hasLoggedIn ? 'member' : 'invited',
+          status: inviteAddressStatus(user),
         })),
       });
     } catch (error) {
@@ -3221,9 +3241,14 @@ export class UserController {
         },
         usersMails: [email],
         subject,
-        templateData: isPasswordAuthEnabled
-          ? { invitee, orgName }
-          : { invitee, orgName, link: `${this.config.frontendUrl}/sign-in` },
+        templateData: {
+          invitee,
+          orgName,
+          ...(rejoin && { rejoin }),
+          ...(!isPasswordAuthEnabled && {
+            link: `${this.config.frontendUrl}/sign-in`,
+          }),
+        },
         ...(isPasswordAuthEnabled && {
           passwordResetLinkFor: { userId, orgId: orgId, email },
         }),

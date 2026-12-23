@@ -5,7 +5,7 @@ import time
 from collections.abc import AsyncIterator
 from typing import TYPE_CHECKING, Any
 from urllib.parse import quote
-from uuid import UUID, uuid4, uuid5
+from uuid import uuid4
 
 from app import platform_events
 from app.agents.agent_loop.skills.graph_store import (
@@ -74,6 +74,13 @@ from app.services.graph_db.departments import (
 )
 from app.services.graph_db.entity_index_queries import APP_STATUS_DELETING
 from app.services.graph_db.interface.graph_db_provider import IGraphDBProvider
+from app.services.graph_db.user_email_identity import (
+    is_account_node,
+    released_address,
+)
+from app.services.graph_db.user_email_identity import (
+    login_user_key as _login_user_key,
+)
 from app.services.messaging.config import messaging_env
 from app.services.paid_cache import access as paid_cache_access
 from app.services.paid_cache.repurge import schedule_org_repurge
@@ -131,17 +138,6 @@ async def _resolved(value: Any) -> Any:  # noqa: ANN401
 # Each one that misses means another toggle committed meanwhile; this many in a row is someone
 # toggling non-stop, and the event is failed rather than looped on.
 _DISABLE_WRITE_ATTEMPTS = 5
-
-
-# A new login user's graph node is keyed by (org, userId), not by a random id, so every writer of one user (the
-# userAdded event, a redelivery of it, the user's own first requests, any number of workers) upserts the same node:
-# the store's unique key on the id makes them converge. (A default knowledge base is not keyed this way: its key
-# would come back after a delete, and cleanup queued for the deleted one would reach the new one.)
-_LOGIN_USER_NAMESPACE = UUID("6f1c1d2e-5a0b-4f7e-9c3d-2b8e4a6f0c11")
-
-
-def _login_user_key(org_id: str, user_id: str) -> str:
-    return str(uuid5(_LOGIN_USER_NAMESPACE, f"{org_id}:{user_id}"))
 
 
 # Rounds of reading a user's default and writing one, lost each time to another writer of the same user.
@@ -603,6 +599,8 @@ class EntityEventService(BaseEventService):
                     payload["email"], raise_on_error=True, org_id=org_id
                 )
                 user_key = existing_user.id if existing_user else None
+                if user_key and not bootstrap and payload.get("kind") != "service":
+                    user_key = await self._unless_another_account(org_id, payload["userId"], user_key)
 
             current_timestamp = get_epoch_timestamp_in_ms()
             if bootstrap and user_key:
@@ -729,6 +727,21 @@ class EntityEventService(BaseEventService):
         except Exception as e:
             error_class.log_failure(self.logger, "entity_event.failed", e, level=logging.WARNING, target_user_id=payload.get("userId"))
             raise
+
+    async def _unless_another_account(self, org_id: str, user_id: str, key: str) -> str | None:
+        """``key``, the graph user that holds a new account's address, unless it is another account: then None, and the
+        new account gets a node of its own. A removed one gives up the address and keeps everything else for its purge."""
+        node = await self.graph_provider.get_document(key, CollectionNames.USERS.value, raise_on_error=True)
+        if not node or node.get("userId") == user_id or not await is_account_node(self.graph_provider, org_id, node):
+            return key
+        if node.get("isActive") is False:
+            address = released_address(str(node["userId"]))
+            await self.graph_provider.update_node(key, CollectionNames.USERS.value, {"email": address})
+        else:
+            # Its removal or its change of address is still on the way; that event settles the address.
+            self.logger.warning("The address of a new account is still held by another one",
+                                extra={"target_user_id": user_id, "source_user_id": node.get("userId")})
+        return None
 
     def _schedule_connector_link(self, org_id: str) -> None:
         """Ask the org's running connectors that link users to do so, without holding up the event.
@@ -1079,9 +1092,9 @@ class EntityEventService(BaseEventService):
             )
             self.logger.info(
                 "Deleted user %s: passed to %s: %d knowledge base(s), %d agent(s) (%d switched off), %d template(s), "
-                "%d skill(s); %d shared skill(s) passed to the org",
+                "%d skill(s), %d team(s); %d shared skill(s) passed to the org",
                 user_key, moved.heir_key, moved.kbs, moved.agents, moved.deactivated_agents, moved.templates,
-                skills, reassigned,
+                skills, moved.teams, reassigned,
             )
 
     async def _handle_user_purged(self, payload: dict) -> bool:

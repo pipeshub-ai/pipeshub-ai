@@ -3,8 +3,20 @@
 from __future__ import annotations
 
 import re
+from uuid import UUID, uuid5
 
 from app.config.constants.arangodb import CollectionNames
+
+# A new login user's graph node is keyed by (org, userId), not by a random id, so every writer of one user (the
+# userAdded event, a redelivery of it, the user's own first requests, any number of workers) upserts the same node:
+# the store's unique key on the id makes them converge. (A default knowledge base is not keyed this way: its key
+# would come back after a delete, and cleanup queued for the deleted one would reach the new one.)
+_LOGIN_USER_NAMESPACE = UUID("6f1c1d2e-5a0b-4f7e-9c3d-2b8e4a6f0c11")
+
+
+def login_user_key(org_id: str, user_id: str) -> str:
+    return str(uuid5(_LOGIN_USER_NAMESPACE, f"{org_id}:{user_id}"))
+
 
 _MONGO_OBJECT_ID = re.compile(r"^[a-fA-F0-9]{24}$")
 
@@ -92,3 +104,48 @@ def classify_email_peer(keep_user_id: str, keep_key: str, peer: dict) -> str:
     if peer_uid and _MONGO_OBJECT_ID.fullmatch(peer_uid) and peer.get("isActive") is not False:
         return "login"
     return "stub"
+
+
+def released_address(user_id: str) -> str:
+    """The address of an account that gave up its own; Node's ``releasedAddress`` writes the same."""
+    return f"removed+{user_id}@removed.invalid"
+
+
+async def is_account_node(provider, org_id: str, node: dict, transaction: str | None = None) -> bool:
+    """Whether a graph user is, or was, someone's account, and so is never handed to another account of its address.
+
+    A connector's stub never carries these marks. Nodes older than all of them still hold the membership of the
+    org's "All" team that every account gets.
+    """
+    key, user_id = graph_user_key(node), str(node.get("userId") or "")
+    if not key or not user_id:
+        return False
+    if (
+        node.get("kind")
+        or node.get("connectorStub") is False
+        or node.get("defaultKnowledgeBaseId")
+        or key == login_user_key(org_id, user_id)
+    ):
+        return True
+    return await provider.get_edge(
+        key, CollectionNames.USERS.value, f"all_{org_id}", CollectionNames.TEAMS.value,
+        CollectionNames.PERMISSION.value, transaction, raise_on_error=True,
+    ) is not None
+
+
+async def split_stub_peers(
+    provider, org_id: str, peers: list[dict], transaction: str | None = None,
+) -> tuple[list[str], dict[str, str]]:
+    """Of the peers ``classify_email_peer`` calls stubs: the keys to merge, and the removed accounts among them, which
+    keep what they had and only give up the address (key -> the address they get)."""
+    stubs: list[str] = []
+    released: dict[str, str] = {}
+    for peer in peers:
+        key = graph_user_key(peer)
+        if not key:
+            continue
+        if await is_account_node(provider, org_id, peer, transaction):
+            released[key] = released_address(str(peer["userId"]))
+        else:
+            stubs.append(key)
+    return stubs, released

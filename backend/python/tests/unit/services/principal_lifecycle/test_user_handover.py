@@ -12,7 +12,11 @@ from app.services.principal_lifecycle.user_handover import (
 )
 from app.services.principal_lifecycle.user_transfer import transfer_user_ownership
 from tests.unit.services.principal_lifecycle.support import FakeGraph, FakeKv
-from tests.unit.services.principal_lifecycle.test_user_transfer import ORG, _world
+from tests.unit.services.principal_lifecycle.test_user_transfer import (
+    ORG,
+    _with_teams,
+    _world,
+)
 
 KEY = handover_key(ORG, "u1")
 
@@ -91,3 +95,25 @@ async def test_no_record_gives_back_nothing() -> None:
     g = _world()
     assert await give_back_handover(g, FakeKv({}), ORG, "u1", "uk") == 0
     assert g.docs["apps"]["kb-1"]["createdBy"] == "u1"
+
+
+async def test_a_restore_takes_the_teams_back_from_the_heir() -> None:
+    g, kv = _with_teams(), FakeKv({})
+    await _delete(g, kv)
+    await _delete(g, kv)  # delivered again: the role the heir had before is still the recorded one
+    g.edges[("permission", "users", "uk", "teams", "with-removed")]["role"] = "READER"  # changed since: the heir stays its owner
+
+    await give_back_handover(g, kv, ORG, "u1", "uk")
+
+    assert g.edge("permission", "users", "hk", "teams", "alone") is None
+    assert g.edge("permission", "users", "hk", "teams", "joined")["role"] == "READER"
+    assert g.edge("permission", "users", "hk", "teams", "with-removed")["role"] == "OWNER"
+    assert g.edge("permission", "users", "uk", "teams", "alone")["role"] == "OWNER"
+
+
+async def test_a_team_role_given_to_the_heir_since_stays() -> None:
+    g, kv = _with_teams(), FakeKv({})
+    await _delete(g, kv)
+    g.edges[("permission", "users", "hk", "teams", "alone")]["updatedAtTimestamp"] += 1
+    await give_back_handover(g, kv, ORG, "u1", "uk")
+    assert g.edge("permission", "users", "hk", "teams", "alone")["role"] == "OWNER"

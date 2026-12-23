@@ -2478,6 +2478,7 @@
         "removeUserThisOrg": "esta organización",
         "removeUserErases": "Se borran sus chats privados, archivos subidos, espacios de trabajo, entornos aislados de código e inicios de sesión de motores. No se puede deshacer.",
         "removeUserSharedChats": "Los chats que compartió con otras personas no se borran. Pasan a un administrador, así quienes los recibieron los conservan.",
+        "removeUserTeams": "Si es la única persona propietaria activa de un equipo, un administrador pasa a ser su propietario.",
         "removeUserDeleteData": "Eliminar también sus datos",
         "removeUserDeleteDataHint": "Las bases de conocimiento, agentes, plantillas, habilidades y proyectos a los que solo esa persona tenía acceso se eliminan cuando se purga la cuenta, en lugar de pasar a ti. Lo que haya compartido con otros sigue pasando a un administrador.",
         "removeButton": "Eliminar",
@@ -2619,7 +2620,10 @@
         "invalidBlocksSend_other": "Hay {{count}} direcciones no válidas marcadas en rojo. Corrígelas o elimínalas para enviar invitaciones.",
         "warnMember": "{{email}} ya es miembro, así que no se enviará ninguna invitación a esta dirección.",
         "warnInvited": "{{email}} ya recibió una invitación. Si la envías de nuevo, se reenviará.",
-        "warnMany": "Algunas direcciones ya son miembros o ya tienen una invitación. Los miembros se omiten y las invitaciones pendientes se envían de nuevo."
+        "warnMany": "Algunas direcciones ya son miembros o ya tienen una invitación. Los miembros se omiten y las invitaciones pendientes se envían de nuevo.",
+        "warnRemoved": "{{email}} se eliminó de este espacio de trabajo. Si envías la invitación, se recuperarán su cuenta anterior y los datos que aún se conserven.",
+        "warnErasing": "{{email}} se está eliminando de forma permanente y ahora no se puede invitar. Quita esta dirección de la lista o inténtalo más tarde.",
+        "warnManyRemoved": "Algunas direcciones son de personas eliminadas. Las invitaciones recuperan sus cuentas anteriores y los datos que aún se conserven. Los miembros se omiten y las invitaciones pendientes se envían de nuevo."
       },
       "bulk": {
         "resendInvite": "Reenviar invitación",

@@ -1726,6 +1726,28 @@ export function describeIdentityContract(fx: IdentityFixture): void {
       expect(await users.getAny(org, caller._id)).to.equal(null);
     });
 
+    it('releaseRemovedAddress frees the address of a removed account and keeps the account; a live one, another address or another organisation changes nothing', async () => {
+      const org = await fx.newOrg();
+      const gone = await person(org);
+      const to = `removed+${gone._id}@removed.invalid`;
+      expect(await users.releaseRemovedAddress(org, gone._id, gone.email, to)).to.equal(null); // live
+      await users.markDeleted(org, gone._id);
+      const before = (await users.getAny(org, gone._id))!;
+      expect(await users.releaseRemovedAddress(await fx.newOrg(), gone._id, gone.email, to)).to.equal(null);
+      expect(await users.releaseRemovedAddress(org, gone._id, `${uniq('other')}@example.com`, to)).to.equal(null);
+      expect((await users.getAny(org, gone._id))!.email).to.equal(gone.email);
+
+      expect((await users.releaseRemovedAddress(org, gone._id, gone.email, to))!.email).to.equal(to);
+      const after = (await users.getAny(org, gone._id))!;
+      expect([after.email, after.isDeleted]).to.deep.equal([to, true]);
+      expect(after.deletedAt).to.deep.equal(before.deletedAt); // its purge is due when it was
+      expect(await users.listRemovedIdsByEmail(org, gone.email)).to.deep.equal([]);
+      expect(await users.releaseRemovedAddress(org, gone._id, gone.email, to)).to.equal(null); // again: nothing
+
+      const next = await users.create(org, { email: gone.email, fullName: 'Next' });
+      expect(next._id).to.not.equal(gone._id);
+    });
+
     it("an org deletion's accounts: disableEnabledAccounts answers whom it disabled; setAccountsDisabled turns them back", async () => {
       const org = await fx.newOrg();
       const on = await person(org);

@@ -15,7 +15,16 @@ from app.config.constants.arangodb import CollectionNames, Connectors
 from app.connectors.sources.localKB.handlers.kb_service import KnowledgeBaseService
 from app.core.org_context import OrgContext, bind
 from app.services.messaging.kafka.handlers.entity import EntityEventService
+from app.services.principal_lifecycle.user_handover import (
+    give_back_handover,
+    record_handover,
+)
+from app.services.principal_lifecycle.user_transfer import (
+    team_edge,
+    transfer_user_ownership,
+)
 from app.utils import user_lookup
+from tests.unit.services.principal_lifecycle.support import FakeKv
 
 logger = logging.getLogger("fresh-org-first-call-it")
 
@@ -287,3 +296,105 @@ async def a_failed_default_write_is_made_by_the_redelivery(graph: Any, org_id: s
         (user,) = await graph.get_nodes_by_filters(CollectionNames.USERS.value, {"userId": user_id}, raise_on_error=True)
         assert user.get("defaultKnowledgeBaseId") == key
         assert await graph.get_user_kb_permission(key, user.get("id") or user.get("_key")) == "OWNER"
+
+
+async def a_new_account_takes_nothing_of_a_removed_one(graph: Any, org_id: str) -> None:  # noqa: ANN401
+    """An account is removed and another is made with its address: a user of its own, with none of the first one's
+    collections, grants or teams. A user of that address in another org is not touched."""
+    run = uuid.uuid4().hex[:10]
+    first, second, email = f"uid-first-{run}", f"uid-second-{run}", f"again-{run}@example.com"
+    other_org, stranger = f"org-else-{run}", f"else-{run}"
+    events = _worker(graph)
+    users, apps, permission = CollectionNames.USERS.value, CollectionNames.APPS.value, CollectionNames.PERMISSION.value
+
+    async def user(user_id: str) -> dict:
+        (found,) = await graph.get_nodes_by_filters(users, {"userId": user_id}, raise_on_error=True)
+        return found
+
+    async def default_of(user_id: str) -> str:
+        (kb,) = await graph.get_nodes_by_filters(
+            apps, {"createdBy": user_id, "orgId": org_id, "type": Connectors.KNOWLEDGE_BASE.value}, raise_on_error=True,
+        )
+        return kb.get("id") or kb.get("_key")
+
+    with bind(OrgContext(other_org, None, "job", "job:test", "t")):
+        await graph.batch_upsert_nodes([{
+            "id": stranger, "userId": f"uid-{stranger}", "orgId": other_org, "email": email, "fullName": "Else", "firstName": "",
+            "middleName": "", "lastName": "", "designation": "", "businessPhones": [], "isActive": False, "kind": "human",
+            "createdAtTimestamp": 1, "updatedAtTimestamp": 1,
+        }], users)
+    with (
+        patch("app.services.messaging.kafka.handlers.entity.notify_principals_changed", AsyncMock()),
+        bind(OrgContext(org_id, None, "job", "job:test", "t")),
+    ):
+        event = {"orgId": org_id, "email": email, "fullName": "Again", "syncAction": "none"}
+        assert await events.process_event("orgCreated", {"orgId": org_id, "accountType": "business", "registeredName": "Again"})
+        assert await events.process_event("userAdded", {**event, "userId": first})
+        old = await user(first)
+        old_key = old.get("id") or old.get("_key")
+        old_kb = await default_of(first)
+        assert await graph.batch_upsert_nodes([{"id": old_key, "isActive": False, "updatedAtTimestamp": 2}], users)
+        grants = {(e.get("_to") or f"{e['to_collection']}/{e['to_id']}", e["role"])
+                  for e in await graph.get_edges_from_node(f"{users}/{old_key}", permission, raise_on_error=True)}
+
+        assert await events.process_event("userAdded", {**event, "userId": second})
+
+        new = await user(second)
+        new_key = new.get("id") or new.get("_key")
+        assert new_key != old_key and new["isActive"] is True and new["email"] == email
+        old = await user(first)
+        assert (old.get("id") or old.get("_key")) == old_key and old["isActive"] is False
+        assert old["email"] == f"removed+{first}@removed.invalid"
+        assert await default_of(second) != old_kb and await default_of(first) == old_kb
+        assert await graph.get_user_kb_permission(old_kb, new_key) is None
+        assert {(e.get("_to") or f"{e['to_collection']}/{e['to_id']}", e["role"])
+                for e in await graph.get_edges_from_node(f"{users}/{old_key}", permission, raise_on_error=True)} == grants
+
+    with bind(OrgContext(other_org, None, "job", "job:test", "t")):
+        try:
+            other = await graph.get_document(stranger, users, raise_on_error=True)
+            assert (other["orgId"], other["userId"], other["email"], other["isActive"]) == (other_org, f"uid-{stranger}", email, False)
+        finally:
+            await graph.delete_nodes_and_edges([stranger], users)
+
+
+async def a_removed_owners_team_gets_the_heir_until_a_restore(graph: Any, org_id: str) -> None:  # noqa: ANN401
+    """A team only the removed user owned gets the heir as owner; a restore puts it back as it was. The other team,
+    which someone else owns too, does not change."""
+    run = uuid.uuid4().hex[:10]
+    users, teams, permission = CollectionNames.USERS.value, CollectionNames.TEAMS.value, CollectionNames.PERMISSION.value
+    keys = {name: f"{name}-{run}" for name in ("gone", "heir", "other")}
+    alone, shared = f"team-alone-{run}", f"team-shared-{run}"
+    kv = FakeKv({})
+
+    def edge(name: str, team: str, role: str) -> dict:
+        return team_edge(keys[name], team, role, 1)
+
+    async def role(name: str, team: str) -> str | None:
+        return ((await graph.get_edge(keys[name], users, team, teams, permission, raise_on_error=True)) or {}).get("role")
+
+    async def record(items: list[dict]) -> None:
+        await record_handover(kv, org_id, f"uid-{keys['gone']}", heir_user_id=f"uid-{keys['heir']}", heir_key=keys["heir"], items=items)
+
+    with bind(OrgContext(org_id, None, "job", "job:test", "t")):
+        await graph.batch_upsert_nodes([{
+            "id": key, "userId": f"uid-{key}", "orgId": org_id, "email": f"{key}@example.com", "fullName": name, "firstName": "",
+            "middleName": "", "lastName": "", "designation": "", "businessPhones": [], "isActive": name != "gone", "kind": "human",
+            "createdAtTimestamp": 1, "updatedAtTimestamp": 1,
+        } for name, key in keys.items()], users)
+        await graph.batch_upsert_nodes([{
+            "id": team, "name": team, "orgId": org_id, "createdBy": keys["gone"], "createdAtTimestamp": 1, "updatedAtTimestamp": 1,
+        } for team in (alone, shared)], teams)
+        try:
+            await graph.batch_create_edges([
+                edge("gone", alone, "OWNER"), edge("heir", alone, "READER"), edge("gone", shared, "OWNER"), edge("other", shared, "OWNER"),
+            ], permission)
+            person = {"user_key": keys["gone"], "user_id": f"uid-{keys['gone']}", "heir_user_id": f"uid-{keys['heir']}"}
+            assert (await transfer_user_ownership(graph, org_id, **person, record=record)).teams == 1
+            assert (await transfer_user_ownership(graph, org_id, **person, record=record)).teams == 0
+            assert (await role("heir", alone), await role("heir", shared), await role("gone", alone)) == ("OWNER", None, "OWNER")
+
+            assert await give_back_handover(graph, kv, org_id, person["user_id"], keys["gone"]) == 1
+            assert (await role("heir", alone), await role("gone", alone), await role("other", shared)) == ("READER", "OWNER", "OWNER")
+        finally:
+            await graph.delete_nodes_and_edges([alone, shared], teams)

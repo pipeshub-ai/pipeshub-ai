@@ -560,3 +560,51 @@ async def test_a_first_request_writes_no_user_into_an_org_deleted_meanwhile() ->
     with _node(), patch("app.services.messaging.kafka.handlers.entity.notify_principals_changed", AsyncMock()):
         assert await svc.ensure_user(ORG, USER) is False
     assert graph.users == {}
+
+
+def _readding_service(graph: _Graph) -> EntityEventService:
+    async def get_document(key: str, collection: str, *, raise_on_error: bool = False) -> dict | None:
+        return graph.users.get(key) if collection == CollectionNames.USERS.value else {"_key": key}
+
+    async def update_node(key: str, collection: str, updates: dict, transaction: str | None = None) -> bool:
+        graph.users[key].update(updates)
+        return True
+
+    graph.get_document = get_document  # type: ignore[method-assign]
+    graph.update_node = update_node  # type: ignore[attr-defined]
+    graph.get_edge = AsyncMock(return_value=None)  # type: ignore[attr-defined]
+    svc = _service(graph)
+    for step in ("_adopt_existing_person", "_get_or_create_knowledge_base", "_get_or_create_all_team_and_add_user"):
+        setattr(svc, step, AsyncMock())
+    return svc
+
+
+@pytest.mark.parametrize("active", [False, True], ids=["removed", "removal-still-on-its-way"])
+async def test_a_new_account_with_the_address_of_another_one_gets_a_user_of_its_own(active: bool) -> None:
+    graph = _Graph()
+    graph.users["old-key"] = {"id": "old-key", "userId": "someone-before", "orgId": ORG, "email": "admin@example.com",
+                              "isActive": active, "kind": "human", "defaultKnowledgeBaseId": "kb-old"}
+    before = dict(graph.users["old-key"])
+    svc = _readding_service(graph)
+    event = {"orgId": ORG, "userId": USER, "email": "admin@example.com", "fullName": "Admin", "syncAction": "none"}
+
+    with patch("app.services.messaging.kafka.handlers.entity.notify_principals_changed", AsyncMock()):
+        assert await svc.process_event("userAdded", dict(event)) is True
+        assert await svc.process_event("userAdded", dict(event)) is True
+
+    assert set(graph.users) == {"old-key", NEW_USER}
+    assert (graph.users[NEW_USER]["userId"], graph.users[NEW_USER]["isActive"]) == (USER, True)
+    # The earlier account keeps everything; a removed one gives up the address.
+    address = "admin@example.com" if active else "removed+someone-before@removed.invalid"
+    assert graph.users["old-key"] == {**before, "email": address}
+
+
+async def test_a_new_account_still_takes_over_the_connectors_user_of_its_address() -> None:
+    graph = _Graph()
+    graph.users["stub"] = {"id": "stub", "userId": "source-7", "orgId": ORG, "email": "admin@example.com", "isActive": False}
+    svc = _readding_service(graph)
+    event = {"orgId": ORG, "userId": USER, "email": "admin@example.com", "fullName": "Admin", "syncAction": "none"}
+    with patch("app.services.messaging.kafka.handlers.entity.notify_principals_changed", AsyncMock()):
+        assert await svc.process_event("userAdded", event) is True
+    assert list(graph.users) == ["stub"]
+    assert graph.users["stub"]["userId"] == USER

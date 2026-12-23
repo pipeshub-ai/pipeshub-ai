@@ -28,7 +28,7 @@
                     "
                   >
                     <strong style="font-weight: 700;">{{invitee}}</strong>
-                    invited you to join
+                    invited you to {{#if rejoin}}re-join{{else}}join{{/if}}
                     <strong style="font-weight: 700;">{{orgName}}</strong>
                     on {{productName}}
                   </div>
@@ -45,6 +45,11 @@
                     across tools, and collaborate with your team. Answers come
                     with their sources, and you only see what you already have
                     access to.
+                    {{#if rejoin}}
+                      <br /><br />
+                      You had an account here before. This invite restores it,
+                      with the data that was kept for it.
+                    {{/if}}
                   </div>
                   <div style="margin: 0 0 40px 0;">
                     <a

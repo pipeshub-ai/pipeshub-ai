@@ -11,9 +11,11 @@ import pytest
 from tests.integration.graph_db.fresh_org_support import (
     a_failed_default_write_is_made_by_the_redelivery,
     a_first_request_after_add_and_delete_writes_nothing,
+    a_new_account_takes_nothing_of_a_removed_one,
     a_new_users_writers_race,
     a_readded_user_keeps_one_node,
     a_removed_default_is_not_made_again_under_its_key,
+    a_removed_owners_team_gets_the_heir_until_a_restore,
     first_calls_after_signup,
 )
 from tests.integration.graph_db.postgres.pg_support import new_org
@@ -55,3 +57,13 @@ async def test_a_removed_default_is_not_made_again_under_its_key(pg_provider, mo
 async def test_a_failed_default_write_is_made_by_the_redelivery(pg_provider, monkeypatch: pytest.MonkeyPatch) -> None:
     monkeypatch.setenv("GRAPH_SCHEMA_ENFORCEMENT", "strict")
     await a_failed_default_write_is_made_by_the_redelivery(pg_provider, new_org())
+
+
+async def test_a_new_account_takes_nothing_of_a_removed_one_with_its_address(pg_provider, monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setenv("GRAPH_SCHEMA_ENFORCEMENT", "strict")
+    await a_new_account_takes_nothing_of_a_removed_one(pg_provider, new_org())
+
+
+async def test_a_removed_owners_team_gets_the_heir_until_a_restore(pg_provider, monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setenv("GRAPH_SCHEMA_ENFORCEMENT", "strict")
+    await a_removed_owners_team_gets_the_heir_until_a_restore(pg_provider, new_org())

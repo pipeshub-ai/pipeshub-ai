@@ -18,6 +18,7 @@ import { createGroupPurgeTask } from '../../../../src/modules/user_management/ja
 import type { GroupDto } from '../../../../src/libs/repositories/group';
 import { setConversationRepository } from '../../../../src/libs/repositories/conversation';
 import { setSemanticSearchRepository } from '../../../../src/libs/repositories/semantic-search';
+import { setOAuthTokenRepository } from '../../../../src/libs/repositories/oauth-token';
 import { setActivityRepository } from '../../../../src/libs/repositories/activity';
 import { setAgentCallEraser } from '../../../../src/libs/middlewares/agent-call-hooks';
 import { setResetLinkRepository } from '../../../../src/libs/repositories/reset-link';
@@ -1056,12 +1057,13 @@ describe("userPurge: the person's own documents", () => {
     setActivityRepository();
     setAgentCallEraser();
     setResetLinkRepository();
+    setOAuthTokenRepository();
     setSessionFamilyRepository();
     setPictureRepository();
     setSlackUserLinkRepository();
   });
 
-  it('erases chats, searches, activities, token calls, used reset links, sign-ins, picture and Slack links of the person, in their org', async () => {
+  it('erases chats, searches, activities, token calls, used reset links, revoked access tokens, sign-ins, picture and Slack links of the person, in their org', async () => {
     const calls: string[] = [];
     const note = (name: string) => async (...args: unknown[]) => {
       calls.push(`${name}:${String(args[0])}:${String(args[1])}`);
@@ -1072,6 +1074,7 @@ describe("userPurge: the person's own documents", () => {
     setActivityRepository({ deleteForUser: note('activities') } as never);
     setAgentCallEraser(note('agentCalls'));
     setResetLinkRepository({ deleteForUser: note('resetLinks') } as never);
+    setOAuthTokenRepository({ deleteRevokedAccessForUser: note('accessTokens') } as never);
     setSessionFamilyRepository({ deleteForUser: note('sessions') } as never);
     setPictureRepository({ remove: note('picture') } as never);
     setSlackUserLinkRepository({ removeForUser: note('slack') } as never);
@@ -1079,7 +1082,7 @@ describe("userPurge: the person's own documents", () => {
     await eraseUserDocs({ _id: U1, orgId: ORG, email: 'u1@test.local' } as UserDto, DELETED);
 
     expect(calls).to.deep.equal(
-      ['chats', 'searches', 'activities', 'agentCalls', 'resetLinks', 'sessions', 'picture', 'slack'].map((n) => `${n}:${ORG}:${U1}`),
+      ['chats', 'searches', 'activities', 'agentCalls', 'resetLinks', 'accessTokens', 'sessions', 'picture', 'slack'].map((n) => `${n}:${ORG}:${U1}`),
     );
   });
 });

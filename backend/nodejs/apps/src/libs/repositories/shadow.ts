@@ -185,7 +185,7 @@ export const READ_METHODS: ReadonlySet<string> = new Set([
   'listForApprover',
   'listForRelocate',
   'listInOrg',
-  'listLiveAccessForClientPage',
+  'listAccessForClientPage',
   'listLiveAccessForUser',
   'listLiveAuthConfigs',
   'listLiveByEmail',

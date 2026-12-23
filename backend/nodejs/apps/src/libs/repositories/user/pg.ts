@@ -1267,6 +1267,32 @@ export class PgUserRepository implements UserRepository, Importable {
     ).map((r) => r.id);
   }
 
+  async releaseRemovedAddress(
+    orgId: string,
+    id: string,
+    email: string,
+    replacement: string,
+    tx?: Tx,
+  ): Promise<UserDto | null> {
+    const oid = oidOf(id);
+    if (oid === undefined) return null;
+    return inUnit(tx, { write: true }, async (k) => {
+      assertOrg(k, orgId);
+      const { rows } = await k.query<UserRow>(
+        `/* pipeshub:identity.user_release_removed_address */ UPDATE identity.users u SET email = $4, updated_at = $5
+          WHERE u.org_id = $1 AND u.id = $2::text AND u.email = $3 AND u.is_deleted RETURNING ${COLS}`,
+        [
+          k.orgId,
+          oid,
+          stripNul(email, 'user', 'email').toLowerCase(),
+          stripNul(replacement, 'user', 'email').toLowerCase(),
+          new Date(),
+        ],
+      );
+      return rows[0] ? dto(rows[0]) : null;
+    });
+  }
+
   async setDisabledByEmailDomain(
     orgId: string,
     domain: string,

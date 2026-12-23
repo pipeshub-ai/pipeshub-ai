@@ -47,6 +47,12 @@ Any write that can make or unmake an admin goes through `user-admin.service.ts`:
 **Only a member is deleted, judged at the moment of the write.**
 `deleteUser` refuses a non-member (`not_member`) and then calls `markDeleted(..., { onlyMember: true })`, so a user promoted after the check is not removed. The `ACCOUNT_DELETED` activity is recorded first; if it cannot be written, nothing is deleted. A failed create takes its account back the same way, and keeps it (an audit `partial`, reason `kept_after_failure`) when removing it could leave the org without an admin.
 
+**A new account never becomes a removed one.**
+A removed account keeps its address, so an invite restores that same account; `checkInviteStatus` reports it to an administrator as `removed`, or `erasing` once its erasure started, and answers a member as for a new address. A sample account created again at a removed one's address is a new person: `releaseRemovedSampleAddress` (`services/demo-accounts.service.ts`) moves the removed row to an address that receives no mail and tells the graph, and the row stays for its purge. Do not delete the row: the purge finds the person's data through it. Pinned by the `releaseRemovedAddress` case of `tests/stores/contract/identity.contract.ts` and `demo-accounts.service.test.ts`.
+
+**A removed person's access tokens stop working but stay in the administrator's list.**
+`revokeUserAccess` stores `OWNER_REMOVED` as the reason, and `listAccessForClientPage` returns those tokens as revoked until they expire, an administrator revokes them or the purge erases the person. Tokens a deactivation revoked (`OWNER_DEACTIVATED`) are relabelled at the removal. Pinned by `tests/stores/contract/oauth-token.contract.ts`.
+
 **A profile write never lands on a removed account.**
 `updateProfile` in the user repository matches only a live account at the write, and returns `null` when it was removed after the read. Callers treat `null` as "User not found". Pinned by the identity contract test "updateProfile writes fields; null for a removed or other-organisation account".
 

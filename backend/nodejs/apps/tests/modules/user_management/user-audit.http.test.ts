@@ -220,6 +220,7 @@ describe('user and group audit lines (HTTP)', function () {
       getRoleSnapshot: async (o: string, id: string) => { const u = live(o, id); return u ? { role: u.role, kind: u.kind } : null; },
       existsLiveEmail: async (e: string) => users.some((u) => u.email === e && !u.isDeleted),
       listRemovedIdsByEmail: async (o: string, e: string) => users.filter((u) => u.orgId === o && u.email === e && u.isDeleted).map((u) => u._id),
+      releaseRemovedAddress: async (o: string, id: string, e: string, to: string) => { const u = users.find((x) => x._id === id && x.orgId === o && x.email === e && x.isDeleted); if (!u) return null; u.email = to; return { ...u }; },
       deleteRemoved: async (o: string, id: string) => { const before = users.length; users = users.filter((u) => !(u._id === id && u.orgId === o && u.isDeleted)); return users.length < before; },
       // The unique email index covers removed accounts too, as both stores' does.
       create: async (o: string, f: Row) => { if (users.some((u) => u.email === f.email)) throw new UniqueConstraintError('duplicate', { key: 'email' }); const u = { _id: oid(), orgId: o, isDeleted: false, kind: 'user', ...f }; users.push(u); return { ...u }; },

@@ -199,7 +199,7 @@ async def _purge(
                 graph, org_id, user_key=user_key, user_id=user_id, heir_user_id=heir_user_id, dry_run=True,
                 only_shared=delete_data,
             )
-            counts.update(kbs=planned.kbs, agents=planned.agents, templates=planned.templates)
+            counts.update(kbs=planned.kbs, agents=planned.agents, templates=planned.templates, teams=planned.teams)
         if delete_data:
             private = await private_items(graph, org_id, user_id, user_key)
             counts.update({f"{name}Deleted": len(docs) for name, (_, docs) in private.items()})
@@ -212,7 +212,7 @@ async def _purge(
         moved = await transfer_user_ownership(
             graph, org_id, user_key=user_key, user_id=user_id, heir_user_id=heir_user_id, only_shared=delete_data,
         )
-        counts.update(kbs=moved.kbs, agents=moved.agents, templates=moved.templates)
+        counts.update(kbs=moved.kbs, agents=moved.agents, templates=moved.templates, teams=moved.teams)
     if heir_user_id and not delete_data:
         counts["skills"], _ = await transfer_skill_author(graph, org_id, [user_key, user_id], moved.heir_key)
     else:

@@ -2431,6 +2431,7 @@
         "removeUserThisOrg": "this organisation",
         "removeUserErases": "Their private chats, uploaded files, workspaces, code sandboxes and engine sign-ins are erased. This can't be undone.",
         "removeUserSharedChats": "Chats they shared with others are not erased. They move to an admin, so the people they were shared with keep them.",
+        "removeUserTeams": "If they are a team's only active owner, an admin becomes its owner.",
         "removeUserDeleteData": "Also delete their data",
         "removeUserDeleteDataHint": "Knowledge bases, agents, templates, skills and projects only they could reach are deleted when the account is purged, instead of moving to you. Anything shared with others still moves to an admin.",
         "removeButton": "Remove",
@@ -2566,7 +2567,10 @@
         "invalidBlocksSend_other": "{{count}} invalid addresses are marked in red. Fix or remove them to send invites.",
         "warnMember": "{{email}} is already a member, so no invite will be sent to this address.",
         "warnInvited": "{{email}} has already been invited. Sending again will resend their invite.",
-        "warnMany": "Some addresses are already members or already invited. Members are skipped and pending invites are sent again."
+        "warnMany": "Some addresses are already members or already invited. Members are skipped and pending invites are sent again.",
+        "warnRemoved": "{{email}} was removed from this workspace. Inviting them brings back their old account and any data still kept for it.",
+        "warnErasing": "{{email}} is being permanently deleted and can't be invited right now. Take this address off the list, or try again later.",
+        "warnManyRemoved": "Some addresses belong to people who were removed. Invites bring back their old accounts and any data still kept for them. Members are skipped and pending invites are sent again."
       },
       "bulk": {
         "resendInvite": "Resend invite",

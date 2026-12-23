@@ -11,6 +11,8 @@ import type { KnowledgeLimit } from '../../../modules/oauth_provider/types/oauth
 import {
   AgentRegistrationStatus,
   OAuthDeviceCodeStatus,
+  OWNER_DEACTIVATED,
+  OWNER_REMOVED,
   REFRESH_ROTATED,
   REFRESH_REUSE_DETECTED,
   type AccessTokenDto,
@@ -181,18 +183,42 @@ export class MongoOAuthTokenRepository implements OAuthTokenRepository {
     ]);
   }
 
-  async revokeAllForUser(userId: string): Promise<void> {
+  async revokeAllForUser(userId: string, reason?: string): Promise<void> {
     const userObjId = oid(userId);
+    const revoked = {
+      isRevoked: true,
+      revokedAt: new Date(),
+      ...(reason === undefined ? {} : { revokedReason: reason }),
+    };
     await Promise.all([
       OAuthAccessToken.updateMany(
         { userId: { $eq: userObjId }, isRevoked: { $eq: false } },
-        { isRevoked: true, revokedAt: new Date() },
+        revoked,
       ),
       OAuthRefreshToken.updateMany(
         { userId: { $eq: userObjId }, isRevoked: { $eq: false } },
-        { isRevoked: true, revokedAt: new Date() },
+        revoked,
       ),
     ]);
+    if (reason === OWNER_REMOVED) {
+      await OAuthAccessToken.updateMany(
+        {
+          userId: { $eq: userObjId },
+          isRevoked: { $eq: true },
+          revokedReason: { $eq: OWNER_DEACTIVATED },
+        },
+        { revokedReason: OWNER_REMOVED },
+      );
+    }
+  }
+
+  async deleteRevokedAccessForUser(orgId: string, userId: string): Promise<number> {
+    const { deletedCount } = await OAuthAccessToken.deleteMany({
+      orgId: { $eq: oid(orgId) },
+      userId: { $eq: oid(userId) },
+      isRevoked: { $eq: true },
+    });
+    return deletedCount;
   }
 
   async revokeAllForClientUser(
@@ -341,7 +367,23 @@ export class MongoOAuthTokenRepository implements OAuthTokenRepository {
         revokedReason: reason,
       },
     );
-    return result.modifiedCount > 0;
+    if (result.modifiedCount > 0) return true;
+    const cleared = await OAuthAccessToken.updateOne(
+      {
+        _id: { $eq: oid(id) },
+        clientId: { $eq: clientId },
+        isRevoked: { $eq: true },
+        revokedReason: { $eq: OWNER_REMOVED },
+      },
+      {
+        $set: {
+          revokedBy: oid(revokedBy),
+          ...(reason === undefined ? {} : { revokedReason: reason }),
+        },
+        ...(reason === undefined ? { $unset: { revokedReason: 1 } } : {}),
+      },
+    );
+    return cleared.modifiedCount > 0;
   }
 
   async listLiveForClient(
@@ -388,12 +430,19 @@ export class MongoOAuthTokenRepository implements OAuthTokenRepository {
     }).exec();
   }
 
-  async listLiveAccessForClientPage(
+  async listAccessForClientPage(
     clientId: string,
     page: number,
     limit: number,
   ): Promise<{ rows: AccessTokenDto[]; total: number }> {
-    const filter = { clientId: { $eq: clientId }, ...liveSince() };
+    const filter = {
+      clientId: { $eq: clientId },
+      expiresAt: { $gt: new Date() },
+      $or: [
+        { isRevoked: { $eq: false } },
+        { revokedReason: { $eq: OWNER_REMOVED } },
+      ],
+    };
     const [tokens, total] = await Promise.all([
       OAuthAccessToken.find(filter)
         .sort({ createdAt: -1, _id: -1 })

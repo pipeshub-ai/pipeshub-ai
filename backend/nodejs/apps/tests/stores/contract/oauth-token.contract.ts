@@ -17,6 +17,8 @@ import {
 import {
   AgentRegistrationStatus,
   OAuthDeviceCodeStatus,
+  OWNER_DEACTIVATED,
+  OWNER_REMOVED,
   type NewAccessToken,
   type NewDeviceCode,
   type OAuthTokenRepository,
@@ -482,7 +484,7 @@ export function describeOAuthTokenContract(fx: OAuthTokenFixture): void {
       expect(capped.refresh).to.have.length(2);
     });
 
-    it('listLiveAccessForClientPage pages through the client\'s live tokens with a total', async () => {
+    it('listAccessForClientPage pages through the client\'s live tokens with a total', async () => {
       const client = uniq('pg');
       const base = Date.now();
       const ids: string[] = [];
@@ -493,11 +495,75 @@ export function describeOAuthTokenContract(fx: OAuthTokenFixture): void {
       }
       await tokens.issueAccess(access({ clientId: client, expiresAt: past() }));
       const newest = [...ids].reverse();
-      const p1 = await tokens.listLiveAccessForClientPage(client, 1, 2);
-      const p3 = await tokens.listLiveAccessForClientPage(client, 3, 2);
+      const p1 = await tokens.listAccessForClientPage(client, 1, 2);
+      const p3 = await tokens.listAccessForClientPage(client, 3, 2);
       expect(p1.total).to.equal(5);
       expect(p1.rows.map((r) => r._id)).to.deep.equal(newest.slice(0, 2));
       expect(p3.rows.map((r) => r._id)).to.deep.equal(newest.slice(4));
+    });
+
+    it('the tokens of a removed owner stay in that list, revoked, until they expire or an administrator clears them', async () => {
+      const client = uniq('pg');
+      const admin = fx.newId();
+      const gone = fx.newId();
+      const live = await tokens.issueAccess(access({ clientId: client }));
+      const theirs = access({ clientId: client, userId: gone });
+      const kept = await tokens.issueAccess(theirs);
+      const revokedBefore = await tokens.issueAccess(access({ clientId: client, userId: gone }));
+      await tokens.revokeAccessById(revokedBefore._id, client, gone, gone, 'rotated');
+      await tokens.issueAccess(access({ clientId: client, userId: gone, expiresAt: past() }));
+      await tokens.issueAccess(access({ userId: gone })); // another client's list
+      await tokens.revokeAllForUser(gone, OWNER_REMOVED);
+
+      expect(await lookup.resolveToken(theirs.tokenHash)).to.equal(null);
+      const page = await tokens.listAccessForClientPage(client, 1, 10);
+      expect(page.total).to.equal(2);
+      expect(Object.fromEntries(page.rows.map((r) => [r._id, r.isRevoked]))).to.deep.equal({ [live._id]: false, [kept._id]: true });
+      // The owner's own list and the client's live tokens hold only live ones.
+      expect(await tokens.listLiveAccessForUser(client, gone, 10)).to.deep.equal([]);
+
+      expect(await tokens.revokeAccessByIdForClient(kept._id, 'other', admin, 'cleared')).to.equal(false);
+      expect(await tokens.revokeAccessById(kept._id, client, gone, gone)).to.equal(false);
+      expect(await tokens.revokeAccessByIdForClient(kept._id, client, admin, 'cleared')).to.equal(true);
+      expect(await tokens.revokeAccessByIdForClient(kept._id, client, admin, 'cleared')).to.equal(false);
+      expect((await tokens.listAccessForClientPage(client, 1, 10)).rows.map((r) => r._id)).to.deep.equal([live._id]);
+    });
+
+    it('tokens a deactivation revoked are listed once the person is removed, not before', async () => {
+      const client = uniq('pg');
+      const gone = fx.newId();
+      const other = fx.newId();
+      const theirs = await tokens.issueAccess(access({ clientId: client, userId: gone }));
+      await tokens.issueAccess(access({ clientId: client, userId: other }));
+      for (const user of [gone, other]) await tokens.revokeAllForUser(user, OWNER_DEACTIVATED);
+      expect((await tokens.listAccessForClientPage(client, 1, 10)).total).to.equal(0);
+      await tokens.revokeAllForUser(gone, OWNER_REMOVED);
+      expect((await tokens.listAccessForClientPage(client, 1, 10)).rows.map((r) => r._id)).to.deep.equal([theirs._id]);
+    });
+
+    it("deleteRevokedAccessForUser deletes the person's revoked access tokens, never a live one, another person's or another org's", async () => {
+      const client = uniq('pg');
+      const gone = fx.newId();
+      const other = fx.newId();
+      for (const userId of [gone, other]) {
+        await tokens.issueAccess(access({ clientId: client, userId }));
+        await tokens.revokeAllForUser(userId, OWNER_REMOVED);
+      }
+      const live = await tokens.issueAccess(access({ clientId: client, userId: gone }));
+      expect(await tokens.deleteRevokedAccessForUser(fx.newId(), gone)).to.equal(0);
+      expect(await tokens.deleteRevokedAccessForUser(ORG, gone)).to.equal(1);
+      expect(await tokens.deleteRevokedAccessForUser(ORG, gone)).to.equal(0);
+      const left = (await tokens.listAccessForClientPage(client, 1, 10)).rows;
+      expect(left.map((r) => r.userId).sort()).to.deep.equal([gone, other].sort());
+      expect(left.some((r) => r._id === live._id)).to.equal(true);
+    });
+
+    it('tokens revoked for the user for any other cause leave the list', async () => {
+      const client = uniq('pg');
+      const user = fx.newId();
+      await tokens.issueAccess(access({ clientId: client, userId: user }));
+      await tokens.revokeAllForUser(user);
+      expect((await tokens.listAccessForClientPage(client, 1, 10)).total).to.equal(0);
     });
   });
 

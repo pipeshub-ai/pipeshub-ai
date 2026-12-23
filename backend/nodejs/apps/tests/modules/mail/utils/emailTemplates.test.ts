@@ -154,6 +154,13 @@ describe('mail/utils/emailTemplates', () => {
       expect(result.length).to.be.greaterThan(0)
     })
 
+    it('appUserInvite tells only a returning person that their earlier account comes back', () => {
+      const text = (data: Record<string, unknown>) =>
+        emailTemplates.appUserInvite({ invitee: 'Ada', orgName: 'Acme', ...data }).replace(/\s+/g, ' ')
+      expect(text({ rejoin: true })).to.include('invited you to re-join').and.to.include('You had an account here before.')
+      expect(text({})).to.include('invited you to join').and.not.to.include('You had an account here before.')
+    })
+
     it('orgEmailVerification should compile and return HTML', () => {
       const result = emailTemplates.orgEmailVerification({
         name: 'Acme Corp',

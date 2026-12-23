@@ -42,7 +42,7 @@ function install(admins: Array<Partial<UserDto> & { _id: string }>) {
       admins.filter((a) => ids.includes(a._id)) as UserDto[],
   } as never);
   setOAuthTokenRepository({
-    revokeAllForUser: async () => void calls.push('tokens'),
+    revokeAllForUser: async (_u: string, reason?: string) => void calls.push(reason === 'owner_removed' ? 'tokens' : 'tokens, no reason'),
     revokeAgentRegistrationsForUser: async () => void calls.push('agentRegistrations'),
     deleteUnusedCodesForUser: async () => void calls.push('codes'),
   } as never);

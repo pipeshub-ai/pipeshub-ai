@@ -53,6 +53,7 @@ from app.services.graph_db.user_email_identity import (
     classify_email_peer,
     connector_ids_of_users,
     graph_user_key,
+    split_stub_peers,
 )
 from app.utils import error_class
 from app.utils.time_conversion import get_epoch_timestamp_in_ms
@@ -1301,16 +1302,19 @@ class IdentityMixin(PgBase):
             if not keep_key:
                 return None
             peers = [_arango(_doc(r["doc"]), "users") for r in await self._verified_email_peers(org, email, tid)]
-            stubs: list[str] = []
+            stub_peers: list[dict] = []
             for peer in peers:
                 kind = classify_email_peer(user_id, keep_key, peer)
                 if kind == "login":
                     raise GraphUserEmailConflictError("Email already belongs to another login user in the graph", conflicting_user_id=str(peer.get("userId") or ""))
-                if kind == "stub" and (key := graph_user_key(peer)):
-                    stubs.append(key)
+                if kind == "stub":
+                    stub_peers.append(peer)
+            stubs, released = await split_stub_peers(self, org, stub_peers, tid)
             connector_ids = await connector_ids_of_users(self, stubs)
             for stub in stubs:
                 await self._absorb_user_stub(keep_key, stub, tid)
+            for key, address in released.items():
+                await self.update_node(key, "users", {"email": address}, tid)
             await self.batch_upsert_nodes([{"id": keep_key, "userId": user_id, "orgId": org, "email": email, "updatedAtTimestamp": get_epoch_timestamp_in_ms()}], "users", tid)
         return {"email": email, "mergedStubKeys": stubs, "connectorIds": connector_ids}
 

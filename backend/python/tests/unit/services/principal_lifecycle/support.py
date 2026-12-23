@@ -101,6 +101,25 @@ class FakeGraph:
             for k, props in self.edges.items() if k[0] == edge_collection and k[1] == fc and k[2] == fk
         ]
 
+    async def get_edges_to_node(self, node_id: str, edge_collection: str, transaction: str | None = None, *, raise_on_error: bool = False) -> list[dict]:
+        tc, _, tk = node_id.partition("/")
+        return [
+            {**props, "from_id": k[2], "from_collection": k[1], "to_id": k[4], "to_collection": k[3]}
+            for k, props in self.edges.items() if k[0] == edge_collection and k[3] == tc and k[4] == tk
+        ]
+
+    async def get_edge(
+        self, from_id: str, from_collection: str, to_id: str, to_collection: str, collection: str,
+        transaction: str | None = None, *, raise_on_error: bool = False,
+    ) -> dict | None:
+        return self.edge(collection, from_collection, from_id, to_collection, to_id)
+
+    async def get_user_team_roles(self, user_key: str, org_id: str) -> list[dict]:
+        return [
+            {"teamId": k[4], "role": props.get("role")} for k, props in self.edges.items()
+            if k[:4] == ("permission", "users", user_key, "teams") and self.docs.get("teams", {}).get(k[4], {}).get("orgId") == org_id
+        ]
+
     async def edge_neighbors(self, collection: str, keys: list[str], *, match: Any, **_: Any) -> dict[str, list[str]]:  # noqa: ANN401
         """Only ``EdgeSpec(edge collection, "in")``, the one the lifecycle asks for."""
         assert match.direction == "in"

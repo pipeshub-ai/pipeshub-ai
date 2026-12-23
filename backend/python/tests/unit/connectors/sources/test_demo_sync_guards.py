@@ -162,6 +162,31 @@ def _connector(processor: Any = None) -> demo_connector.DemoConnector:  # noqa: 
     )
 
 
+# ------------------------------------------------------- an account created after the sync
+
+
+async def test_an_account_created_after_the_sync_gets_its_groups_without_another_sync() -> None:
+    fx = load_fixture()
+    new, absent = [p for p in fx["people"] if p.get("login") and p.get("groups")][:2]
+
+    async def account(email: str) -> object | None:
+        # Whoever has no account may hold a row a sync wrote, which is not active.
+        return SimpleNamespace(is_active=email == new["email"])
+
+    processor = MagicMock(org_id=ORG_ID, get_user_by_email=account, on_new_app_users=AsyncMock(), on_new_user_groups=AsyncMock())
+    connector = _connector(processor)
+
+    await connector.link_new_users()
+
+    (linked,) = processor.on_new_app_users.await_args.args
+    assert new["email"] in {u.email for u in linked}
+    assert absent["email"] not in {u.email for u in linked}
+    (memberships,) = processor.on_new_user_groups.await_args.args
+    joined = {group.source_user_group_id for group, members in memberships if new["email"] in {m.email for m in members}}
+    assert joined == set(new["groups"])
+    assert not processor.on_new_records.called
+
+
 # ------------------------------------------------------- restricted records inherit nothing
 
 

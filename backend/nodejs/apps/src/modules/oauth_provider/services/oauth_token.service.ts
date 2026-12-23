@@ -949,8 +949,11 @@ export class OAuthTokenService {
    * This one is for "this identity is gone", where leaving a credential alive
    * because it was issued by a different client would defeat the point.
    */
-  async revokeEveryTokenForUser(userId: string): Promise<void> {
-    await getOAuthTokenRepository().revokeAllForUser(userId);
+  async revokeEveryTokenForUser(
+    userId: string,
+    reason?: string,
+  ): Promise<void> {
+    await getOAuthTokenRepository().revokeAllForUser(userId, reason);
     await getOAuthTokenRepository().revokeAgentRegistrationsForUser(userId);
   }
 
@@ -1131,7 +1134,8 @@ export class OAuthTokenService {
   }
 
   /**
-   * List a client's active access tokens with real pagination — unlike
+   * List a client's unexpired access tokens (live, or revoked because their
+   * owner was removed) with real pagination — unlike
    * {@link listTokensForApp}, which caps at a fixed 100 rows. Used for
    * org-admin PAT listing, where silently dropping tokens past the
    * hundredth would defeat the point of a complete-visibility view.
@@ -1142,7 +1146,7 @@ export class OAuthTokenService {
     limit: number,
   ): Promise<{ tokens: TokenListItem[]; total: number }> {
     const { rows: tokens, total } =
-      await getOAuthTokenRepository().listLiveAccessForClientPage(
+      await getOAuthTokenRepository().listAccessForClientPage(
         clientId,
         page,
         limit,

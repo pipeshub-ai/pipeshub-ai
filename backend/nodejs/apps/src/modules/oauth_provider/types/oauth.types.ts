@@ -467,6 +467,8 @@ export interface AdminPatListItem extends PatListItem {
    * all) — the token still needs to be visible/revocable for cleanup,
    * even though there's no live account behind it. */
   ownerDeleted: boolean;
+  /** True for a token that stopped working when its owner was removed. */
+  isRevoked: boolean;
 }
 
 // Request with OAuth user info

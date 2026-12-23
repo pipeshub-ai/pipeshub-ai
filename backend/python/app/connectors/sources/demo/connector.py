@@ -442,6 +442,17 @@ class DemoConnector(BaseConnector):
             len(records), len(record_groups), len(memberships), relation_count,
         )
 
+    # A sample account created after a sync gets its groups from this, not only from the next sync.
+    user_link_steps = ("_link_people",)
+
+    async def _link_people(self) -> None:
+        """The sync's people and groups, for the company it last loaded and the accounts there are now. It waits for
+        nobody: an account still on its way asks for a pass of its own."""
+        fx = await self._load_fixture()
+        absent = {p["email"] for p in fx["people"] if p.get("login") and await self._account_for(p["email"]) is None}
+        app_users, installer = await self._sync_people(fx, absent)
+        await self._sync_groups(fx, app_users, installer)
+
     async def _known_ids(self) -> tuple[set[str], set[str]]:
         """Every record and container id either company has: what ``stream_record`` can serve."""
         if self._volume_bodies is None or self._volume_containers is None:

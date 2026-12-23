@@ -335,7 +335,8 @@ export class PatService {
   }
 
   /**
-   * List every active personal access token in the org, across all
+   * List every active personal access token in the org, and the unexpired
+   * ones revoked because their owner was removed (`isRevoked: true`), across all
    * users — for org admins doing incident response (departed employee,
    * compromised laptop) on a credential only its owner could otherwise
    * see or revoke. Paginated (unlike the per-user `listTokens`) since an
@@ -385,6 +386,7 @@ export class PatService {
         ownerEmail: owner?.email,
         ownerFullName: owner?.fullName,
         ownerDeleted: !owner || Boolean(owner.isDeleted),
+        isRevoked: t.isRevoked,
       }
     })
 
@@ -397,7 +399,7 @@ export class PatService {
   /**
    * Revoke any user's personal access token in the org by id — the
    * admin counterpart to {@link revokeToken}, not scoped to a single
-   * owner.
+   * owner. A token revoked because its owner was removed leaves the list.
    * @throws NotFoundError if the org has no PAT app yet, or the token
    *   doesn't exist in this org / is already revoked.
    */

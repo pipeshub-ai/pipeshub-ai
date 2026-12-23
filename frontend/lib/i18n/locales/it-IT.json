@@ -2500,6 +2500,7 @@
         "removeUserThisOrg": "questa organizzazione",
         "removeUserErases": "Le sue chat private, i file caricati, le aree di lavoro, le sandbox di codice e gli accessi ai motori vengono cancellati. L'operazione non può essere annullata.",
         "removeUserSharedChats": "Le chat che ha condiviso con altri non vengono cancellate. Passano a un amministratore, così le persone con cui erano condivise le conservano.",
+        "removeUserTeams": "Se è l'unico proprietario attivo di un team, un amministratore ne diventa il proprietario.",
         "removeUserDeleteData": "Elimina anche i suoi dati",
         "removeUserDeleteDataHint": "Raccolte, agenti, modelli, skill e progetti accessibili solo a questo utente vengono eliminati quando l'account viene eliminato definitivamente, invece di passare a te. Tutto ciò che è condiviso con altri passa comunque a un amministratore.",
         "removeButton": "Rimuovi",
@@ -2641,7 +2642,10 @@
         "invalidBlocksSend_many": "{{count}} indirizzi non validi sono segnalati in rosso. Correggili o rimuovili per inviare gli inviti.",
         "warnMember": "{{email}} è già un membro, quindi non verrà inviato alcun invito a questo indirizzo.",
         "warnInvited": "{{email}} è già stato invitato. Inviando di nuovo, l'invito verrà reinviato.",
-        "warnMany": "Alcuni indirizzi sono già membri o già invitati. I membri vengono saltati e gli inviti in sospeso vengono reinviati."
+        "warnMany": "Alcuni indirizzi sono già membri o già invitati. I membri vengono saltati e gli inviti in sospeso vengono reinviati.",
+        "warnRemoved": "{{email}} è stato rimosso da questo spazio di lavoro. Con l'invito vengono ripristinati il vecchio account e i dati ancora conservati.",
+        "warnErasing": "{{email}} è in fase di eliminazione definitiva e al momento non può essere invitato. Togli questo indirizzo dall'elenco o riprova più tardi.",
+        "warnManyRemoved": "Alcuni indirizzi appartengono a persone rimosse. Gli inviti ripristinano i loro vecchi account e i dati ancora conservati. I membri vengono saltati e gli inviti in sospeso vengono reinviati."
       },
       "bulk": {
         "resendInvite": "Reinvia invito",

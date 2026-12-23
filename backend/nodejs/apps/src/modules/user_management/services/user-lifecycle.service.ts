@@ -1,7 +1,10 @@
 import { forEnumeratedOrg } from '../../../libs/context/orgContext';
 import { getDelegationRepository } from '../../../libs/repositories/delegation';
 import { getOAuthAppRepository } from '../../../libs/repositories/oauth-app';
-import { getOAuthTokenRepository } from '../../../libs/repositories/oauth-token';
+import {
+  getOAuthTokenRepository,
+  OWNER_REMOVED,
+} from '../../../libs/repositories/oauth-token';
 import {
   getProjectRepository,
   type ProjectDto,
@@ -65,7 +68,7 @@ export async function revokeUserAccess(
   // Through the repository, not OAuthTokenService: that service is registered only once the OAuth provider is up,
   // and a removal must not go through without this.
   const tokens = getOAuthTokenRepository();
-  await tokens.revokeAllForUser(userId);
+  await tokens.revokeAllForUser(userId, OWNER_REMOVED);
   await tokens.revokeAgentRegistrationsForUser(userId);
   await tokens.deleteUnusedCodesForUser(userId);
 

@@ -2433,6 +2433,7 @@
         "removeUserThisOrg": "此组织",
         "removeUserErases": "此人的私人聊天、上传的文件、工作区、代码沙盒和引擎登录将被清除，且无法撤销。",
         "removeUserSharedChats": "此人与他人共享的聊天不会被清除，而是转给一位管理员，共享对象仍可保留。",
+        "removeUserTeams": "如果此人是某个团队唯一的有效拥有者，将由一位管理员成为该团队的拥有者。",
         "removeUserDeleteData": "同时删除其数据",
         "removeUserDeleteDataHint": "仅该用户可访问的知识库、智能体、模板、技能和项目将在账户被彻底清除时删除，而不是转给你。与他人共享的内容仍会转给管理员。",
         "removeButton": "移除",
@@ -2562,7 +2563,10 @@
         "invalidBlocksSend_other": "{{count}} 个无效地址已标红。请修正或删除后再发送邀请。",
         "warnMember": "{{email}} 已是成员，因此不会向该地址发送邀请。",
         "warnInvited": "{{email}} 已被邀请。再次发送将重新发送其邀请。",
-        "warnMany": "部分地址已是成员或已被邀请。成员将被跳过，待处理的邀请会重新发送。"
+        "warnMany": "部分地址已是成员或已被邀请。成员将被跳过，待处理的邀请会重新发送。",
+        "warnRemoved": "{{email}} 已被移出此工作区。邀请此人会恢复其旧账户以及仍为其保留的数据。",
+        "warnErasing": "{{email}} 正在被永久删除，目前无法邀请。请从列表中移除该地址，或稍后重试。",
+        "warnManyRemoved": "部分地址属于已被移除的人员。邀请会恢复其旧账户以及仍为其保留的数据。成员将被跳过，待处理的邀请会重新发送。"
       },
       "bulk": {
         "resendInvite": "重新发送邀请",

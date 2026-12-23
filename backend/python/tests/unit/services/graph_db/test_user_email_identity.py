@@ -15,6 +15,8 @@ from app.services.graph_db.user_email_identity import (
     GraphUserEmailConflictError,
     classify_email_peer,
     graph_user_key,
+    is_account_node,
+    login_user_key,
 )
 
 
@@ -53,7 +55,7 @@ class TestClassifyEmailPeer:
         assert graph_user_key({"_key": "b"}) == "b"
 
 
-async def _run_apply(provider, *, keep, peers, absorb_error=None, apps=None):
+async def _run_apply(provider, *, keep, peers, absorb_error=None, apps=None, in_all_team=()):
     provider.get_user_apps = apps if apps is not None else AsyncMock(return_value=[])
     provider.get_user_by_user_id = AsyncMock(return_value=keep)
     provider._list_graph_users_by_email = AsyncMock(return_value=peers)
@@ -62,6 +64,8 @@ async def _run_apply(provider, *, keep, peers, absorb_error=None, apps=None):
     provider.commit_transaction = AsyncMock()
     provider.rollback_transaction = AsyncMock()
     provider.batch_upsert_nodes = AsyncMock(return_value=True)
+    provider.update_node = AsyncMock(return_value=True)
+    provider.get_edge = AsyncMock(side_effect=lambda key, *_a, **_k: {"role": "READER"} if key in in_all_team else None)
     return await provider.apply_verified_user_email("aaaaaaaaaaaaaaaaaaaaaaaa", "org-1", "b@x.com")
 
 
@@ -478,3 +482,33 @@ class TestStubEdgesMoveOntoTheLogin:
             assert calls[0] is upgrades[0]
 
         asyncio.run(_run())
+
+
+class TestARemovedAccountIsNoStub:
+    """A removed account that still holds the address is not merged into the account the address is verified for: it
+    keeps what it had, for its own purge, and gives up only the address."""
+
+    @pytest.mark.parametrize("provider_cls", [Neo4jProvider, ArangoHTTPProvider])
+    @pytest.mark.parametrize("mark", [
+        {"kind": "human"}, {"connectorStub": False}, {"defaultKnowledgeBaseId": "kb"}, {"id": login_user_key("org-1", "c" * 24)}, {"id": "older"},
+    ])
+    def test_it_gives_up_the_address_only(self, provider_cls, mark):
+        async def _run() -> None:
+            provider = provider_cls(logger=MagicMock(), config_service=MagicMock())
+            keep = {"id": "keep-key", "_key": "keep-key", "userId": "a" * 24}
+            removed = {"id": "removed-key", "userId": "c" * 24, "isActive": False, **mark}
+            stub = {"id": "stub-key", "userId": "google-99", "isActive": False}
+            result = await _run_apply(provider, keep=keep, peers=[removed, stub], in_all_team=("older",))
+            assert result["mergedStubKeys"] == ["stub-key"]
+            provider._absorb_graph_user_stub.assert_awaited_once_with("keep-key", "stub-key", "txn")
+            provider.update_node.assert_awaited_once_with(
+                removed["id"], CollectionNames.USERS.value, {"email": f"removed+{'c' * 24}@removed.invalid"}, "txn",
+            )
+
+        asyncio.run(_run())
+
+    def test_an_unreadable_membership_is_no_answer(self):
+        provider = MagicMock(get_edge=AsyncMock(side_effect=RuntimeError("graph down")))
+        with pytest.raises(RuntimeError):
+            asyncio.run(is_account_node(provider, "org-1", {"id": "older", "userId": "u"}))
+        assert provider.get_edge.await_args.kwargs["raise_on_error"] is True

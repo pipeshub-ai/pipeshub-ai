@@ -6963,6 +6963,7 @@ describe('UserController', () => {
 
       await controller.addManyUsers(req, res, next);
 
+      expect(mockMailService.sendMail.firstCall.args[0].templateData.rejoin).to.equal(true);
       if (!next.called) {
         expect(res.status.calledWith(502)).to.be.true;
         const response = res.json.firstCall.args[0];

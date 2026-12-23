@@ -6,6 +6,15 @@ export const REFRESH_ROTATED = 'rotated';
 /** Stored on every token in a grant when a rotated refresh token is presented again. */
 export const REFRESH_REUSE_DETECTED = 'refresh_reuse_detected';
 
+/**
+ * Stored on the tokens of a person removed from the organisation. Such an access token stays in the administrator's
+ * list, marked revoked, until it expires or an administrator clears it.
+ */
+export const OWNER_REMOVED = 'owner_removed';
+
+/** Stored on the tokens a deactivation revoked, so a later removal of the person can tell them from any other. */
+export const OWNER_DEACTIVATED = 'owner_deactivated';
+
 export enum OAuthDeviceCodeStatus {
   PENDING = 'pending',
   APPROVED = 'approved',
@@ -237,8 +246,13 @@ export interface OAuthTokenRepository {
   revokeAllForClient(clientId: string): Promise<void>;
   /** The client's live refresh tokens stored before they kept the user's knowledge limit. */
   revokeRefreshWithoutKnowledgeLimit(clientId: string): Promise<void>;
-  /** Every token the user holds, under every client. */
-  revokeAllForUser(userId: string): Promise<void>;
+  /**
+   * Every token the user holds, under every client, recording why when given. With `OWNER_REMOVED`, the access tokens
+   * revoked as `OWNER_DEACTIVATED` take that reason too.
+   */
+  revokeAllForUser(userId: string, reason?: string): Promise<void>;
+  /** The revoked access tokens of an erased user, with the names they gave them. Returns how many went. */
+  deleteRevokedAccessForUser(orgId: string, userId: string): Promise<number>;
   revokeAllForClientUser(clientId: string, userId: string): Promise<void>;
   /** The same, recording why (authorization-code or refresh-token reuse). */
   revokeAllForClientUserBecause(
@@ -271,7 +285,10 @@ export interface OAuthTokenRepository {
     userId: string,
     limit: KnowledgeLimit | null,
   ): Promise<AccessTokenDto | null>;
-  /** By row id, only for this client (administrator). */
+  /**
+   * By row id, only for this client (administrator). A token already revoked as `OWNER_REMOVED` takes this reason
+   * instead, which clears it from the administrator's list.
+   */
   revokeAccessByIdForClient(
     id: string,
     clientId: string,
@@ -291,7 +308,8 @@ export interface OAuthTokenRepository {
     limit: number,
   ): Promise<AccessTokenDto[]>;
   countLiveAccessForUser(clientId: string, userId: string): Promise<number>;
-  listLiveAccessForClientPage(
+  /** Unexpired tokens, newest first: the live ones, and those revoked as `OWNER_REMOVED`. */
+  listAccessForClientPage(
     clientId: string,
     page: number,
     limit: number,

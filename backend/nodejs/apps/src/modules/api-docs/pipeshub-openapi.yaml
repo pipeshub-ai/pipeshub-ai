@@ -8660,6 +8660,7 @@ components:
           required:
             - userId
             - ownerDeleted
+            - isRevoked
           properties:
             userId:
               type: string
@@ -8680,6 +8681,12 @@ components:
                 longer resolves at all). The token still appears — a deleted
                 user's tokens stop authenticating automatically, but stay
                 visible here so an admin can audit/clean them up.
+            isRevoked:
+              type: boolean
+              description: |
+                True for a token that stopped authenticating when its owner was
+                removed from the org. It is listed until it expires or an
+                admin revokes it here. Every other listed token is `false`.
     AdminPatListResponse:
       type: object
       description: |
@@ -38589,7 +38596,8 @@ paths:
       summary: 'Admin: list every active personal access token in the org'
       description: |
         Lists every active personal access token across every member of the
-        org, paginated, with each token's owner attached (including owners
+        org, and the unexpired ones that stopped working when their owner was
+        removed (`isRevoked: true`), paginated, with each token's owner attached (including owners
         who've since been deleted from the org — see `ownerDeleted` on
         `AdminPatListItem`). For incident response: a departed employee or a
         compromised laptop, where only the token's own creator could
@@ -38628,7 +38636,7 @@ paths:
           description: Items per page (defaults to `100` when omitted or empty; max 100)
       responses:
         '200':
-          description: Every active personal access token in the org
+          description: Every active personal access token in the org, and the unexpired ones of removed members
           content:
             application/json:
               schema:
@@ -38676,6 +38684,9 @@ paths:
         `DELETE /personal-access-tokens/{tokenId}`. Requires org-admin
         privileges (`userAdminCheck`); a non-admin caller gets `403`
         (`ForbiddenError`), same as `GET /personal-access-tokens/admin`.
+
+        A token that stopped working when its owner was removed (`isRevoked: true`
+        in that list) leaves the list.
 
         Needs an interactive user session: an OAuth access token or a personal access token gets `403`.
       operationId: adminRevokePersonalAccessToken
@@ -38738,7 +38749,7 @@ paths:
               schema:
                 $ref: '#/components/schemas/ErrorResponse'
         '404':
-          description: Token not found in this org, already revoked, or the org has no PAT app yet
+          description: Token not found in this org, already revoked (other than by the removal of its owner), or the org has no PAT app yet
           content:
             application/json:
               schema:
@@ -42137,7 +42148,8 @@ paths:
         '409':
           description: |
             No invitation was sent: every address already belongs to an active account
-            (`All provided emails already have active accounts`).
+            (`All provided emails already have active accounts`), or one of them belongs to a removed account
+            that is being permanently deleted (`This account is being permanently deleted; try again later.`).
           content:
             application/json:
               schema:
@@ -42238,14 +42250,14 @@ paths:
     post:
       tags:
         - Users
-      summary: Check which addresses already belong to the organization
+      summary: Check which addresses already have an account in the organization
       description: |
-        Tells an invite form which of the given addresses are already in the organization, before
-        anything is sent. Nothing is created or changed, and no email is sent.
+        Tells an invite form which of the given addresses already have an account in the organization,
+        before anything is sent. An organization admin is also told which belong to a removed account. Nothing is created or changed, and no email is sent.
 
         Addresses are trimmed and lower-cased before they are matched. Addresses that are not valid,
-        that belong to a service account, or that would receive a fresh invitation are left out of
-        the answer. A deleted account counts as new (an invitation restores it).
+        that belong to a service account, or that would get a new account are left out of
+        the answer. So are removed accounts when the caller is not an organization admin.
 
         An organization admin or a member may call it, on the same terms as `POST /users/bulk/invite`.
       operationId: checkBulkInvite
@@ -42268,7 +42280,7 @@ paths:
                     maxLength: 320
       responses:
         '200':
-          description: The addresses that already belong to the organization
+          description: The addresses that already have an account in the organization
           content:
             application/json:
               schema:
@@ -42287,9 +42299,12 @@ paths:
                           type: string
                         status:
                           type: string
-                          enum: [member, invited]
+                          enum: [member, invited, removed, erasing]
                           description: |
                             `member` has signed in; `invited` has an invitation that is still pending.
+                            The other two are for organization admins only. `removed` was removed: an invitation restores that account and the data still kept
+                            for it. `erasing` was removed and is being permanently deleted: an invitation that
+                            includes it is refused with `409`.
         '400':
           description: Invalid request (`emails` missing, not an array, or over 1000 entries)
           content:
