@@ -91,12 +91,13 @@ Only the services of your profile run (`slim` uses Neo4j and Redis; `full` adds 
 is optional and needs the internet anyway). The PostgreSQL services run only under the `postgres` and
 `postgres-migrate` profiles, and Compose builds their two images, which needs the internet: build them on a connected
 host and `docker load` them under these names. With every image on the host, `install.sh --no-pull` and
-`--offline-bundle` build nothing; by hand, start with `docker compose up -d --no-build`, as Compose otherwise rebuilds
-the migration job's image on every `up`. Such a run also keeps the migration image it finds: after updating the
-checkout, build and load it again (on a connected host, run without `--no-pull`, or with `--build`). With PostgreSQL,
-the installer also turns on the `postgres-metrics` profile unless you run it with `PIPESHUB_PG_METRICS=off`, so mirror
-the two exporter images above as well, or turn the profile off. The monitoring overlay takes `PROMETHEUS_IMAGE` and
-`GRAFANA_IMAGE`.
+`--offline-bundle` build nothing (each image must be there for the platform its service runs on: the service's
+`platform:`, else `DOCKER_DEFAULT_PLATFORM`, when one is set); by hand, start with `docker compose up -d --no-build`,
+as Compose otherwise rebuilds the migration job's image on every `up`. Such a run also keeps the migration image it
+finds: after updating the checkout, build and load it again (on a connected host, run without `--no-pull`, or with
+`--build`). With PostgreSQL, the installer also turns on the `postgres-metrics` profile unless you run it with
+`PIPESHUB_PG_METRICS=off`, so mirror the two exporter images above as well, or turn the profile off. The monitoring
+overlay takes `PROMETHEUS_IMAGE` and `GRAFANA_IMAGE`.
 
 `local-llm` is named by digest, and `docker load` restores an image's tags, not the digest it was pulled by, on
 Docker's classic image store. So the offline host, and the connected host that saves the image, must use Docker's

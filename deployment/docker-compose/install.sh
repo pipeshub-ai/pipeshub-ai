@@ -76,7 +76,7 @@ if [[ $EUID -ne 0 ]] && \
               PIPESHUB_IMAGE_CAPABILITIES PIPESHUB_OFFLINE_BUNDLE PIPESHUB_IMAGE_VERIFY PIPESHUB_IMAGE_VERIFY_NO_TLOG \
               PIPESHUB_IMAGE_PUBKEY PIPESHUB_SIGNER_REPOSITORY PIPESHUB_SIGNER_WORKFLOW PIPESHUB_GVISOR \
               PIPESHUB_GVISOR_RELEASE PIPESHUB_GVISOR_BASE_URL PIPESHUB_GVISOR_BIN_DIR PIPESHUB_GVISOR_SHA512 \
-              SANDBOX_MODE SANDBOX_BROKER_WAIT_SECS DOCKER_HOST MONGO_URI \
+              SANDBOX_MODE SANDBOX_BROKER_WAIT_SECS DOCKER_HOST DOCKER_DEFAULT_PLATFORM MONGO_URI \
               PIPESHUB_ENGINES HARNESS_ENGINE_RUNS PIPESHUB_APP_PINNED AGENT_HARNESS_WORKER_ENABLED \
               HARNESS_ENGINE_IMAGE_REGISTRY PIPESHUB_ENGINES_WITHOUT_GVISOR ENGINES_DOCTOR_WAIT_SECS PG_MONITOR_PASSWORD \
               PIPESHUB_PG_METRICS PG_BACKUP_EXPORTER_PORT PIPESHUB_AI_MODE HF_TOKEN LOCAL_LLM_SLOTS LOCAL_LLM_CTX \
@@ -6595,16 +6595,58 @@ compose_up() {
   docker compose "${_PROGRESS[@]}" "${COMPOSE_FILES[@]}" -p "$PROJECT_NAME" --env-file "$ENV_FILE" up -d ${_UP_ARGS[@]+"${_UP_ARGS[@]}"} "$@"
 }
 _UP_ARGS=()
-# args: pulled(true|false). A run that pulled nothing starts the images on this host: with every one of them here, it
-# builds none. Compose rebuilds a pull_policy: build image (the migration job's) on every up, from the internet, which an
-# offline host lacks. An image that is missing is still pulled or built, as before.
+# "IMAGE PLATFORM" for each service Compose would start; PLATFORM is the service's own, blank when it sets none. A
+# service with no image is the one Compose builds and names PROJECT-SERVICE. The canonical `config` output is read:
+# service names at two spaces under `services:`, their keys at four.
+compose_images_and_platforms() {
+  local config
+  config="$(docker compose "${COMPOSE_FILES[@]}" -p "$PROJECT_NAME" --env-file "$ENV_FILE" config 2>/dev/null)" || return 1
+  awk -v project="$PROJECT_NAME" '
+    function value(line) { sub(/^    [a-z_]+: */, "", line); gsub(/^["\047]|["\047]$/, "", line); return line }
+    function flush() { if (svc != "") print (img != "" ? img : project "-" svc), plat; svc = ""; img = ""; plat = "" }
+    /^[^ ]/ { flush(); in_services = ($0 == "services:"); next }
+    !in_services { next }
+    /^  [^ ]/ { flush(); svc = $1; sub(/:$/, "", svc); next }
+    /^    image:/ { img = value($0) }
+    /^    platform:/ { plat = value($0) }
+    END { flush() }' <<<"$config"
+}
+
+# Whether two OS/ARCH[/VARIANT] platforms name the same one: a variant counts only when both give one (Docker records
+# none for most arm64 images), and the kernel's names for an architecture are Docker's.
+platforms_match() { # args: wanted have
+  local w_os w_arch w_var h_os h_arch h_var
+  IFS=/ read -r w_os w_arch w_var <<<"$(printf '%s' "$1" | tr '[:upper:]' '[:lower:]')"
+  IFS=/ read -r h_os h_arch h_var <<<"$(printf '%s' "$2" | tr '[:upper:]' '[:lower:]')"
+  case "$w_arch" in x86_64) w_arch=amd64 ;; aarch64) w_arch=arm64 ;; esac
+  case "$h_arch" in x86_64) h_arch=amd64 ;; aarch64) h_arch=arm64 ;; esac
+  [[ "$w_os" == "$h_os" && "$w_arch" == "$h_arch" ]] && [[ -z "$w_var" || -z "$h_var" || "$w_var" == "$h_var" ]]
+}
+
+# Whether IMAGE is on this host for PLATFORM (any platform when blank). A tag inspects fine when it holds only another
+# platform's image, which Compose then refuses to start for a service that asks for its own. Docker 28.1 (API 1.49)
+# answers for one platform of a multi-platform image; an older CLI refuses the flag, and the image's own platform is
+# compared instead. args: image platform
+image_on_host() {
+  local have
+  [[ -n "$2" ]] || { docker image inspect "$1" >/dev/null 2>&1; return; }
+  docker image inspect --platform "$2" "$1" >/dev/null 2>&1 && return 0
+  have="$(docker image inspect --format '{{.Os}}/{{.Architecture}}/{{.Variant}}' "$1" 2>/dev/null)" || return 1
+  platforms_match "$2" "$have"
+}
+
+# args: pulled(true|false). A run that pulled nothing starts the images on this host: with every one of them here, for
+# the platform its service runs on (its own, else DOCKER_DEFAULT_PLATFORM, as Compose picks it), it builds none.
+# Compose rebuilds a pull_policy: build image (the migration job's) on every up, from the internet, which an offline
+# host lacks. An image that is missing is still pulled or built, as before.
 no_build_when_images_cached() {
   _UP_ARGS=()
   [[ "$1" != true ]] || return 0
-  local images img missing=""
-  images="$(docker compose "${COMPOSE_FILES[@]}" -p "$PROJECT_NAME" --env-file "$ENV_FILE" config --images 2>/dev/null)" || return 0
-  while IFS= read -r img; do
-    [[ -z "$img" ]] || docker image inspect "$img" >/dev/null 2>&1 || missing+=" $img"
+  local images img platform missing=""
+  images="$(compose_images_and_platforms)" || return 0
+  while read -r img platform; do
+    platform="${platform:-${DOCKER_DEFAULT_PLATFORM:-}}"
+    [[ -z "$img" ]] || image_on_host "$img" "$platform" || missing+=" $img${platform:+ ($platform)}"
   done <<<"$images"
   if [[ -n "$missing" ]]; then
     warn "Not on this host:${missing}. Compose pulls or builds them, which needs the internet; on an air-gapped host, docker load them first (air-gapped-install.md)."
