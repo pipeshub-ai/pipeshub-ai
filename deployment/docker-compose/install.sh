@@ -82,7 +82,7 @@ if [[ $EUID -ne 0 ]] && \
               PIPESHUB_PG_METRICS PG_BACKUP_EXPORTER_PORT PIPESHUB_AI_MODE HF_TOKEN LOCAL_LLM_SLOTS LOCAL_LLM_CTX \
               LOCAL_LLM_THREADS LOCAL_LLM_GID LOCAL_LLM_API_KEY_FILE LOCAL_LLM_MODEL_FILE LOCAL_LLM_MODELS_DIR \
               LOCAL_LLM_MEMORY_LIMIT EMBEDDING_SERVER_RUNTIME EMBEDDING_SERVER_MAX_SEQ_LENGTH EMBEDDING_SERVER_RERANK_THREADS \
-              EMBEDDING_SERVER_THREADS; do
+              EMBEDDING_SERVER_THREADS UPDATE_CHECK PIPESHUB_UPDATE_HELPER PIPESHUB_UPDATER_RUN; do
       [[ -n "${!_v+x}" ]] && _keep="${_keep:+$_keep,}$_v"
     done
     # With nothing set the call stays plain sudo, which needs no permission to keep variables.
@@ -328,6 +328,8 @@ Environment overrides (bypass prompts in CI):
   PIPESHUB_ENV_EXTRA     file whose lines are appended to a newly written .env (no keys the
                          installer writes itself; relative paths start in this directory)
   PIPESHUB_PUBLIC_URL    public HTTPS URL (e.g. https://pipeshub.yourdomain.com)
+  PIPESHUB_UPDATE_HELPER off to skip the one-click upgrade helper (Linux with systemd as root, or macOS);
+                         the update notice then shows the upgrade command. UPDATE_CHECK=off also skips it
   PIPESHUB_BIND_ADDRESS  host address the app port is published on (default 127.0.0.1, this machine
                          only; 0.0.0.0 when a public URL is set). Saved in .env as APP_BIND_ADDRESS
   PIPESHUB_GVISOR        auto | install | skip  (gVisor for code sandboxes on a Linux Docker Engine;
@@ -3288,6 +3290,23 @@ fi
 # disabled profile's services in `down` and in orphan removal. installer_test.sh checks it against the files.
 ALL_COMPOSE_PROFILES="graph-arango,graph-neo4j,kv-etcd,broker-kafka,sandbox,sandbox-broker,postgres,postgres-migrate,postgres-metrics,search-searxng,fetch-crawl4ai,local-ai,otel"
 
+# The one-click upgrade's host helper (scripts/pipeshub-updater.sh): it runs ./install.sh --upgrade when an admin
+# asks from the update notice. Set up after a healthy start; taken away when UPDATE_CHECK or PIPESHUB_UPDATE_HELPER
+# is off, and on --uninstall. Never fails the run: without it the notice shows the upgrade command instead.
+update_helper() { # args: [--remove | --remove-if-off] (default: set it up, or remove it when it is turned off)
+  local helper="${SCRIPT_DIR}/scripts/pipeshub-updater.sh" mode="${1:---install}" v
+  [[ -f "$helper" ]] || return 0
+  for v in "${PIPESHUB_UPDATE_HELPER:-}" "${UPDATE_CHECK:-$(_unquote "$(_saved_env_val UPDATE_CHECK)")}"; do
+    case "$(printf '%s' "$v" | tr '[:upper:]' '[:lower:]')" in off|false|0|no|disabled) mode=--remove ;; esac
+  done
+  [[ "$mode" != --remove-if-off ]] || return 0
+  if [[ "$mode" == --install ]]; then
+    bash "$helper" --install || warn "One-click upgrades could not be set up; the update notice shows the upgrade command instead."
+  else
+    bash "$helper" --remove >/dev/null 2>&1 || true
+  fi
+}
+
 if $FLAG_STOP; then
   header "Stopping PipesHub"
   if [[ -f "$ENV_FILE" ]]; then set -a; . "$ENV_FILE"; set +a; fi
@@ -3301,6 +3320,7 @@ if $FLAG_STOP; then
   # previously-active profile too.
   export COMPOSE_PROFILES="$ALL_COMPOSE_PROFILES"
   docker compose "${COMPOSE_FILES[@]}" -p "$PROJECT_NAME" down --remove-orphans
+  update_helper --remove-if-off
   success "PipesHub stopped (project ${PROJECT_NAME}). Data volumes are preserved."
   info "To start again: ./install.sh"
   exit 0
@@ -3317,6 +3337,12 @@ if $FLAG_UNINSTALL; then
   if [[ -f "$ENV_FILE" ]]; then set -a; . "$ENV_FILE"; set +a; fi
   PROJECT_NAME="$(resolve_project_name)"
   require_valid_project_name "$PROJECT_NAME"
+  # A one-click upgrade still running would start the stack again once this has removed it. Holding the helper's lock
+  # for this run also keeps one from starting meanwhile.
+  if [[ -f "${SCRIPT_DIR}/scripts/pipeshub-updater.sh" ]] && ! bash "${SCRIPT_DIR}/scripts/pipeshub-updater.sh" --hold "$$"; then
+    die "A one-click upgrade is running (see .pipeshub-upgrade.log); uninstall once it has finished. Nothing was changed."
+  fi
+  update_helper --remove
   # Enable ALL profiles so down -v includes every profile-gated service's
   # volume (ArangoDB, Neo4j, etcd, Kafka/Zookeeper) regardless of which
   # profile was active for this deployment.  Without this, volumes from a
@@ -5976,6 +6002,8 @@ upgrade_qdrant_storage_locked() {
     backup=""
     warn "Not enough free space in ${MONGO_BACKUP_DIR} for a copy of ${volume} (${need:-?} KiB); upgrading without one."
     warn "A failed step leaves the volume to re-index; stop now (Ctrl-C) to free space first."
+    # A one-click upgrade's confirmation did not cover going on without a copy.
+    [[ "${PIPESHUB_UPDATER_RUN:-}" != 1 ]] || die "Stopped: a one-click upgrade does not upgrade Qdrant without a backup; free space and run ./install.sh --upgrade. Nothing was changed."
     $FLAG_YES || { printf "\n  ${BOLD}Upgrade Qdrant without a backup? [y/N]: ${RESET}"; read -r reply; [[ "$reply" =~ ^[Yy] ]] || die "Stopped; nothing was changed."; }
   elif ! $FLAG_YES; then
     printf "\n  ${BOLD}Copy %s (%s MiB) to %s first? [Y/n]: ${RESET}" "$volume" "$(( need / 1024 ))" "$backup"
@@ -6171,7 +6199,9 @@ prepare_local_model_server() {
   fi
 }
 
-compose_up()        { docker compose "${_PROGRESS[@]}" "${COMPOSE_FILES[@]}" -p "$PROJECT_NAME" --env-file "$ENV_FILE" up -d "$@"; }
+# The one-click upgrade folders exist before Compose mounts them, owned by whoever runs this, not created by Docker as root.
+compose_up()        { mkdir -p "${SCRIPT_DIR}/updates/inbox" "${SCRIPT_DIR}/updates/outbox"
+                      docker compose "${_PROGRESS[@]}" "${COMPOSE_FILES[@]}" -p "$PROJECT_NAME" --env-file "$ENV_FILE" up -d "$@"; }
 compose_logs_tail() { docker compose "${COMPOSE_FILES[@]}" -p "$PROJECT_NAME" --env-file "$ENV_FILE" logs --tail 30 2>&1 || true; }
 
 # Start the stack, healing a MongoDB rseq segfault or a damaged Redis log once if
@@ -6593,6 +6623,7 @@ else
   info "Starting containers..."
   prepare_local_model_server
   if ! compose_up_with_mongo_heal "up"; then
+    update_helper --remove-if-off
     die "Fix the error above and re-run install.sh."
   fi
 fi
@@ -6868,6 +6899,9 @@ if app_service_is_running; then
   warn_container_outbound_connectivity
 fi
 
+# Set up only after a healthy start; turned off whatever happened.
+if $CONTAINER_HEALTHY; then update_helper; else update_helper --remove-if-off; fi
+
 # ==============================================================================
 # 17. FINAL STATUS BANNER
 # Ready only when services are healthy AND the app answers from the host.
@@ -6949,3 +6983,5 @@ if $READY; then
 else
   printf "${BOLD}${YELLOW}%s${RESET}\n\n" "$(printf '━%.0s' {1..64})"
 fi
+# The one-click helper reports success only for an upgrade that came up healthy.
+if [[ "${PIPESHUB_UPDATER_RUN:-}" == 1 ]] && ! $CONTAINER_HEALTHY; then exit 1; fi

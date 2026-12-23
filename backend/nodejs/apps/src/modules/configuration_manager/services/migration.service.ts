@@ -1,3 +1,6 @@
+import { compareAndSetConfig } from '../../../libs/secrets/updateConfig';
+import { configCipher } from '../../../libs/secrets/configCipher';
+import { setMigrationFlag } from '../../../libs/secrets/migrationFlag';
 import { inject, injectable } from 'inversify';
 import { Logger } from '../../../libs/services/logger.service';
 import { KeyValueStoreService } from '../../../libs/services/keyValueStore.service';
@@ -24,6 +27,7 @@ import { DelegationLogRetentionMigration } from './migrations/delegation_log_ret
 import { ServiceAccountKindBackfillMigration } from './migrations/service_account_kind_backfill.migration';
 import { WebSearchDuckDuckGoDefaultMigration } from './migrations/web_search_duckduckgo_default.migration';
 import { InstanceAppOwnerMigration } from './migrations/instance_app_owner.migration';
+import { AgentChatsOutOfProjectsMigration } from './migrations/agent_chats_out_of_projects.migration';
 
 const DEFAULT_CHAT_SESSIONS_MIGRATION_BATCH_SIZE = 10;
 
@@ -99,6 +103,7 @@ export class MigrationService {
     for (const migrate of conversationMigrations) {
       await migrate(this.logger, this.keyValueStoreService);
     }
+    await this.agentChatsOutOfProjectsMigration();
     await this.adminRoleMigration();
     await this.userGroupNameIndexMigration();
     await this.delegationLogRetentionMigration();
@@ -301,6 +306,18 @@ export class MigrationService {
     }
   }
 
+  /** Every start, on both document stores: an agent chat is never in a project (after the chat sessions migration). */
+  async agentChatsOutOfProjectsMigration(): Promise<void> {
+    // run() logs its own counts; a failure is logged and the start goes on.
+    await new AgentChatsOutOfProjectsMigration(this.logger)
+      .run()
+      .catch((error: unknown) =>
+        this.logger.error('project.agent_chats_move_out_failed', {
+          error_type: error instanceof Error ? error.name : typeof error,
+        }),
+      );
+  }
+
   async documentOrgIdMigration(): Promise<void> {
     if (docStore() === 'postgres') return;
     this.logger.info('Migrating document orgId backfill');
@@ -342,7 +359,8 @@ export class MigrationService {
           'No organisation found — fresh setup detected. ' +
             'Marking connector sync schedule migration as done without backfill.',
         );
-        await this.keyValueStoreService.set(
+        await setMigrationFlag(
+          this.keyValueStoreService,
           configPaths.connectorSyncScheduledJobsMigrationV2,
           'true',
         );
@@ -448,11 +466,14 @@ export class MigrationService {
     aiModels['llm'] = llmConfigs;
     aiModels['embedding'] = embeddingConfigs;
 
-    const encryptedAiModels = EncryptionService.getInstance(
-      this.configManagerConfig.algorithm,
-      this.configManagerConfig.secretKey,
-    ).encrypt(JSON.stringify(aiModels));
-    await this.keyValueStoreService.set(configPaths.aiModels, encryptedAiModels);
+    // Written only if the document is still the bytes that were migrated.
+    await compareAndSetConfig(
+      this.keyValueStoreService,
+      configCipher(),
+      configPaths.aiModels,
+      encryptedAIConfig,
+      aiModels,
+    );
 
     this.logger.info('✅ Ai models configurations migrated');
   }

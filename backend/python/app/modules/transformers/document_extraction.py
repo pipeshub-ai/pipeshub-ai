@@ -553,9 +553,10 @@ class DocumentExtraction(Transformer):
         except (ExtractionLLMError, LLMUnavailableError) as e:
             # The record is already searchable: an LLM failure fails extraction only
             # (no metadata → extractionStatus FAILED), not the record.
+            cls = extraction_error_class(e) or error_class.classify_error(e)
             error_class.log_failure(
                 self.logger, "document_extraction.failed", e, include_error_text=False,
-                error_class=extraction_error_class(e), record_id=record.id,
+                error_class=cls, level=error_class.model_key_level(cls), record_id=record.id,
             )
             record.semantic_metadata = None
             return

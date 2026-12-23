@@ -228,7 +228,7 @@ describe('ee/auth SAML licence gate', () => {
       ] as unknown as ConstructorParameters<typeof UserAccountController>),
     );
 
-    kvSet = sinon.stub().resolves();
+    kvSet = sinon.stub().resolves(true);
     redeem = sinon.stub().resolves({ accessToken: 'a', refreshToken: 'r' });
     const container = new Container();
     container.bind('Logger').toConstantValue(logger);
@@ -241,7 +241,8 @@ describe('ee/auth SAML licence gate', () => {
       .toConstantValue({ getConfig: cmGetConfig });
     container
       .bind('KeyValueStoreService')
-      .toConstantValue({ get: async () => null, set: kvSet });
+      // The settings save is a compare-and-set (updateConfig); either write counts as the one write.
+      .toConstantValue({ get: async () => null, set: kvSet, compareAndSet: kvSet });
     container.bind('AuthMiddleware').toConstantValue({
       authenticate: (req: any, _res: unknown, next: () => void) => {
         req.user = { userId: ADMIN, orgId: ORG };

@@ -25,16 +25,36 @@ import {
 } from '../services/project.service';
 import { ProjectKnowledgeBaseService } from '../services/project-kb.service';
 import { IProject, ProjectDto, ProjectRole } from '../types/project.interfaces';
-import { resolveCallerTeamIds } from '../utils/team-membership';
+import {
+  resolveCallerTeamIds,
+  resolveTeamUserIds,
+} from '../utils/team-membership';
+import {
+  withOpenableSourceNames,
+  withOpenableSourceNamesOne,
+} from '../utils/source-names';
 import {
   conversationContextOf,
   listScopeOf,
 } from '../../enterprise_search/services/conversation/http/conversation-context';
-import { getConversationRepository } from '../../../libs/repositories/conversation';
+import {
+  getConversationRepository,
+  type ConversationListSection,
+} from '../../../libs/repositories/conversation';
 import {
   conversationExtensions,
   ProjectSettingsExtension,
 } from '../../enterprise_search/services/conversation/conversation-extensions';
+import {
+  PROJECT_ARCHIVED,
+  PROJECT_DELETED,
+  PROJECT_MEMBER_ADDED,
+  PROJECT_MEMBER_REMOVED,
+  PROJECT_UNARCHIVED,
+  notifyProjectUsers,
+  projectTeamIds,
+  projectUserIds,
+} from '../../notification/registry/project-events';
 
 /** A project as the caller sees it (their own pin, their role), for JSON responses. */
 function projectWithRole(
@@ -43,6 +63,22 @@ function projectWithRole(
   userId: string,
 ): Omit<IProject, 'pinnedBy'> & { role: ProjectRole } {
   return { ...ProjectService.toCallerView(project, userId), role };
+}
+
+/** `projectWithRole`, naming only the sources the caller can open (`withOpenableSourceNames`). */
+async function shownProject(
+  appConfig: AppConfig,
+  req: AuthenticatedUserRequest,
+  orgId: string,
+  project: ProjectDto,
+  role: ProjectRole,
+): Promise<Omit<IProject, 'pinnedBy'> & { role: ProjectRole }> {
+  return withOpenableSourceNamesOne(
+    appConfig,
+    req,
+    orgId,
+    projectWithRole(project, role, req.user?.userId as string),
+  );
 }
 
 type ProjectRouteHandler = (
@@ -105,7 +141,12 @@ export const listProjects =
         callerTeamIds,
       );
       res.status(200).json({
-        projects,
+        projects: await withOpenableSourceNames(
+          appConfig,
+          req,
+          orgId,
+          projects,
+        ),
         pagination: {
           page,
           limit,
@@ -133,7 +174,9 @@ export const getProjectById =
         'viewer',
         callerTeamIds,
       );
-      res.status(200).json({ project: projectWithRole(project, role, userId) });
+      res.status(200).json({
+        project: await shownProject(appConfig, req, orgId, project, role),
+      });
     } catch (error) {
       next(error);
     }
@@ -204,7 +247,9 @@ export const updateProject =
           project,
         );
       }
-      res.status(200).json({ project: projectWithRole(project, role, userId) });
+      res.status(200).json({
+        project: await shownProject(appConfig, req, orgId, project, role),
+      });
     } catch (error) {
       next(error);
     }
@@ -237,6 +282,16 @@ export const deleteProject =
           project,
         );
         await ProjectService.softDelete(orgId, userId, projectId);
+        void resolveTeamUserIds(req, appConfig, projectTeamIds(project)).then(
+          (teamMembers) =>
+            notifyProjectUsers(
+              PROJECT_DELETED,
+              orgId,
+              project,
+              [...projectUserIds(project), ...teamMembers],
+              userId,
+            ),
+        );
       }
       res.status(200).json({ message: 'Project deleted successfully' });
     } catch (error) {
@@ -293,7 +348,19 @@ export const archiveProject =
         orgId,
         callerTeamIds,
       );
-      res.status(200).json({ project: projectWithRole(project, role, userId) });
+      void resolveTeamUserIds(req, appConfig, projectTeamIds(project)).then(
+        (teamMembers) =>
+          notifyProjectUsers(
+            PROJECT_ARCHIVED,
+            orgId,
+            project,
+            [...projectUserIds(project), ...teamMembers],
+            userId,
+          ),
+      );
+      res.status(200).json({
+        project: await shownProject(appConfig, req, orgId, project, role),
+      });
     } catch (error) {
       next(error);
     }
@@ -320,7 +387,19 @@ export const unarchiveProject =
         orgId,
         callerTeamIds,
       );
-      res.status(200).json({ project: projectWithRole(project, role, userId) });
+      void resolveTeamUserIds(req, appConfig, projectTeamIds(project)).then(
+        (teamMembers) =>
+          notifyProjectUsers(
+            PROJECT_UNARCHIVED,
+            orgId,
+            project,
+            [...projectUserIds(project), ...teamMembers],
+            userId,
+          ),
+      );
+      res.status(200).json({
+        project: await shownProject(appConfig, req, orgId, project, role),
+      });
     } catch (error) {
       next(error);
     }
@@ -347,7 +426,9 @@ export const pinProject =
         orgId,
         callerTeamIds,
       );
-      res.status(200).json({ project: projectWithRole(project, role, userId) });
+      res.status(200).json({
+        project: await shownProject(appConfig, req, orgId, project, role),
+      });
     } catch (error) {
       next(error);
     }
@@ -374,7 +455,9 @@ export const unpinProject =
         orgId,
         callerTeamIds,
       );
-      res.status(200).json({ project: projectWithRole(project, role, userId) });
+      res.status(200).json({
+        project: await shownProject(appConfig, req, orgId, project, role),
+      });
     } catch (error) {
       next(error);
     }
@@ -382,11 +465,11 @@ export const unpinProject =
 
 /**
  * GET /:projectId/conversations — chat + agent sessions in this project that
- * the caller may see: rows they own, plus rows with `projectVisibility:
- * 'project'` if they have at least viewer access to the project itself, plus
- * any other rows the conversation guard's list filter lets them see.
- * Access to the project has already been asserted, so a private chat that
- * belongs to a *different* project member never leaks here.
+ * the caller may see: rows they own, rows shared with them by name, and rows
+ * with `projectVisibility: 'project'`, as the conversation guard's list filter
+ * lets them.
+ * Access to the project is asserted first; another member's private chat is
+ * listed only for the people it is shared with.
  */
 export const getProjectConversations =
   (appConfig: AppConfig): ProjectRouteHandler =>
@@ -405,9 +488,10 @@ export const getProjectConversations =
         callerTeamIds,
       );
 
-      const { page, limit } = req.query as unknown as {
+      const { page, limit, section } = req.query as unknown as {
         page: number;
         limit: number;
+        section?: ConversationListSection;
       };
       const skip = (page - 1) * limit;
 
@@ -417,8 +501,10 @@ export const getProjectConversations =
           orgId,
           userId,
           scope: listScopeOf(req),
-          archived: 'any',
+          // As the spec says and the main list does: an archived chat is in Archived chats, not the project's lists.
+          archived: 'no',
           projectFilter: { kind: 'project', id: projectId },
+          ...(section && { section }),
           sort: { lastActivityAt: -1, _id: -1 },
           skip,
           limit,
@@ -426,18 +512,25 @@ export const getProjectConversations =
           editionSelect: lists.select(ctx),
         });
 
-      const decorate = await lists.rowDecorator(ctx, conversations);
+      const [access, decorate] = await Promise.all([
+        lists.accessViews(ctx, conversations),
+        lists.rowDecorator(ctx, conversations),
+      ]);
+      const viewOf = (id: unknown): ReturnType<typeof access.get> =>
+        access.get(String(id));
       res.status(200).json({
-        conversations: conversations.map((row) =>
-          decorate(
-            lists.redactRecipients(
+        conversations: conversations.map((row) => {
+          const view = viewOf(row._id);
+          return decorate({
+            ...lists.redactRecipients(
               ctx,
               row.userId === userId
                 ? conversationExtensions().views.viewRunFailures(row, userId)
                 : withoutOwnerOnlyFields(row),
             ),
-          ),
-        ),
+            ...(view && { access: view }),
+          });
+        }),
         pagination: {
           page,
           limit,
@@ -547,11 +640,16 @@ export const upsertProjectMembers =
           }),
       );
 
+      const had = new Set<string>();
       const project = await ProjectService.upsertMembers(
         orgId,
         userId,
         projectId,
         members,
+        (previous) => {
+          for (const m of previous)
+            had.add(`${m.principalType ?? 'user'}:${String(m.principalId)}`);
+        },
       );
       if (project.linkedKnowledgeBaseId) {
         await ProjectKnowledgeBaseService.syncMemberPermissions(
@@ -561,6 +659,29 @@ export const upsertProjectMembers =
         );
       }
 
+      const added = members.filter(
+        (m) => !had.has(`${m.principalType ?? 'user'}:${m.principalId}`),
+      );
+      void resolveTeamUserIds(
+        req,
+        appConfig,
+        added
+          .filter((m) => m.principalType === 'team')
+          .map((m) => m.principalId),
+      ).then((teamMembers) =>
+        notifyProjectUsers(
+          PROJECT_MEMBER_ADDED,
+          orgId,
+          project,
+          [
+            ...added
+              .filter((m) => m.principalType !== 'team')
+              .map((m) => m.principalId),
+            ...teamMembers,
+          ],
+          userId,
+        ),
+      );
       res.status(200).json({
         members: await ProjectService.withMemberNames(orgId, project.members),
       });
@@ -605,6 +726,33 @@ export const removeProjectMember =
           ),
       );
 
+      // An org-visible project stays readable by everyone, so nobody lost it.
+      if (removed && project.visibility !== 'org') {
+        let unsure = false;
+        void Promise.all([
+          effectivePrincipalType === 'team'
+            ? resolveTeamUserIds(req, appConfig, [memberUserId])
+            : Promise.resolve([memberUserId]),
+          resolveTeamUserIds(req, appConfig, projectTeamIds(project), () => {
+            unsure = true;
+          }),
+        ]).then(([gone, throughTeams]) => {
+          // Someone may still reach it through a team that could not be listed: better silent than wrong.
+          if (unsure) return undefined;
+          const still = new Set([
+            ...projectUserIds(project),
+            ...throughTeams,
+            project.userId,
+          ]);
+          return notifyProjectUsers(
+            PROJECT_MEMBER_REMOVED,
+            orgId,
+            project,
+            gone.filter((id) => !still.has(id)),
+            userId,
+          );
+        });
+      }
       res.status(200).json({
         members: await ProjectService.withMemberNames(orgId, project.members),
         removed,

@@ -32,6 +32,7 @@ from app.capacity.cells import (
     read_cells,
     write_cell,
 )
+from app.config.boot_keys import boot_guard
 from app.config.constants.arangodb import (
     CollectionNames,
     Connectors,
@@ -3116,11 +3117,13 @@ async def _republish_stranded_records(
                     republished += 1
                     logger.warning(
                         "Re-published stranded record %s (%s, status %s, "
-                        "no consumer picked it up for %.0fs)",
+                        "no consumer picked it up for %.0fs, re-send %d since it was queued)",
                         record_key,
                         record.get("recordName"),
                         status_value,
                         (get_epoch_timestamp_in_ms() - last_touched_at) / 1000,
+                        # The count the claim just stored: 1 is a first recovery, a higher one a record whose re-sent events keep not landing.
+                        republishes + 1,
                     )
 
     if foreign_org_rows:
@@ -3260,7 +3263,7 @@ async def run_membership_publisher(app_container: IndexingAppContainer) -> None:
             return True
         return bool(await leases.try_acquire("artifact-membership", owner, 1, lease_seconds))
 
-    async def check(groups: dict[str, list[str]]) -> list[str]:
+    async def check(groups: dict[str, list[str]]) -> membership_module.UntaggedMembers:
         if broker_type == MessageBrokerType.KAFKA:
             from aiokafka.admin import AIOKafkaAdminClient
 
@@ -3277,21 +3280,14 @@ async def run_membership_publisher(app_container: IndexingAppContainer) -> None:
                     **kafka_security_kwargs(ssl_enabled=cfg.ssl, sasl=cfg.sasl),
                 )
 
-            return await membership_module.kafka_untagged(factory, list(groups))
+            # Kafka's check has no idle notion: every member it lists is live.
+            names = await membership_module.kafka_untagged(factory, list(groups))
+            return membership_module.UntaggedMembers(live=names, including_idle=names)
         redis_config = await MessagingUtils._get_redis_config(app_container)
         provider = get_redis_provider(RedisConnectionConfig.from_redis_config(redis_config))
         redis = provider.get_client()
         streams = await membership_module.redis_group_streams(redis, groups)
         return await membership_module.redis_untagged(redis, streams)
-
-    async def check_any(groups: dict[str, list[str]]) -> list[str]:
-        # Idle consumers count as live: an idle older pod can hold a sweep lease. Kafka's check has no idle notion.
-        if broker_type == MessageBrokerType.KAFKA:
-            return await check(groups)
-        redis_config = await MessagingUtils._get_redis_config(app_container)
-        redis = get_redis_provider(RedisConnectionConfig.from_redis_config(redis_config)).get_client()
-        streams = await membership_module.redis_group_streams(redis, groups)
-        return await membership_module.redis_untagged(redis, streams, idle_live_ms=None)
 
     publisher = membership_module.MembershipPublisher(
         logger,
@@ -3299,7 +3295,6 @@ async def run_membership_publisher(app_container: IndexingAppContainer) -> None:
         lambda key, entry, ttl: membership_module.publish_entry(config_service, key, entry, ttl),
         holder=owner,
         is_leader=is_leader,
-        check_any=check_any,
     )
     await publisher.run()
 
@@ -3732,6 +3727,23 @@ async def start_kafka_consumers(
             producer=retry_producer,
             record_event_service=record_event_handler,
         )
+        # Before any consumer starts: a record handled with the leases unbound is guarded by a lock of this process only.
+        pipeline_runtime = await _resolve_pipeline_runtime(app_container)
+        # A stage writes the stored record under the record's exclusivity lease, as its re-index does.
+        pipeline_runtime.record_leases.bind(concurrency_manager)
+        record_event_handler.record_leases = pipeline_runtime.record_leases  # lets the abandon sink tell a dead holder from a live one
+        # Records that share a virtual record serialise their vector writes and stray sweep on one lease of that virtual record.
+        from app.modules.transformers.vectorstore import VectorStore
+
+        VectorStore.vrid_leases = pipeline_runtime.record_leases
+        # Bound here and not with the stage publisher below, which waits for the stage topics: a membership resync that a store
+        # outage stopped goes back on record-events.
+        from app.modules.pipeline.publisher import DeferredPublisher
+
+        membership_sync_publisher = DeferredPublisher()
+        membership_sync_publisher.bind(retry_producer, asyncio.get_running_loop())
+        VectorStore.membership_sync_publisher = membership_sync_publisher
+
         await record_kafka_consumer.start(record_message_handler)  # type: ignore[arg-type]
         logger.info("✅ Record message consumer started")
 
@@ -3805,14 +3817,6 @@ async def start_kafka_consumers(
 
         # Pipeline stages: one consumer per stage topic, each on its own permits and
         # cluster lease pool, so stage work (classification, entities, ...) never holds an indexing permit.
-        pipeline_runtime = await _resolve_pipeline_runtime(app_container)
-        # A stage writes the stored record under the record's exclusivity lease, as its re-index does.
-        pipeline_runtime.record_leases.bind(concurrency_manager)
-        record_event_handler.record_leases = pipeline_runtime.record_leases  # lets the abandon sink tell a dead holder from a live one
-        # Records that share a virtual record serialise their vector writes and stray sweep on one lease of that virtual record.
-        from app.modules.transformers.vectorstore import VectorStore
-
-        VectorStore.vrid_leases = pipeline_runtime.record_leases
         pipeline_runtime.queued_copies.bind_copies_promoted(
             record_event_handler.request_code_edge_builds_for_copies
         )
@@ -4653,8 +4657,13 @@ async def lifespan(app: FastAPI) -> AsyncGenerator[None, None]:
         logger.error(f"❌ Error shutting down PDF rasterization pool: {e}")
 
 
+def _boot_store(app: FastAPI) -> object | None:
+    container = getattr(app, "container", None)
+    return container.key_value_store() if container is not None else None
+
+
 app = FastAPI(
-    lifespan=lifespan,
+    lifespan=boot_guard("indexing", lifespan, _boot_store, logging.getLogger("indexing.boot")),
     title="Vector Search API",
     description="API for semantic search and document retrieval with message consumer",
     version="1.0.0",

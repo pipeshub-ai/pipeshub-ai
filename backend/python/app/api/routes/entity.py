@@ -401,7 +401,7 @@ async def create_team(request: Request) -> JSONResponse:
             )
         except ValueError as exc:
             # the provider names the missing ids; people only need to know who to remove
-            logger.error("Team member lookup failed: %s", exc, exc_info=True)
+            logger.warning("Team member lookup failed: %s", exc)
             raise HTTPException(status_code=400, detail=PEOPLE_GONE) from exc
 
     for user_role in user_roles:
@@ -609,7 +609,7 @@ async def update_team(request: Request, team_id: str) -> JSONResponse:
                     chunk_size=MONGO_USER_GRAPH_KEY_LOOKUP_CHUNK_SIZE,
                 )
             except ValueError as exc:
-                logger.error("Team member lookup failed: %s", exc, exc_info=True)
+                logger.warning("Team member lookup failed: %s", exc)
                 raise HTTPException(status_code=400, detail=PEOPLE_GONE) from exc
 
         # Every check runs before the first write, so a refused request changes nothing.
