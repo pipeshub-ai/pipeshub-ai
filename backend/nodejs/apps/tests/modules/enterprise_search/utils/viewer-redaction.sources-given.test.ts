@@ -372,6 +372,34 @@ describe('an answer is judged by the sources of the answers it was given', () =>
       expect(hasUnnamedResults(answer(4, { ...next, earlierResults: true }))).to.equal(false)
     })
 
+    it('its unknown label stays with every answer after it: each is shown while it says that all is named, none after one that can’t', async () => {
+      // A run's label joins those of the turns before it, so a plain answer's is unknown here as well.
+      const label = { complete: false, sources: [] }
+      for (const asAgent of [undefined, true]) {
+        const read = { ...FROM_1, ...(asAgent && { asAgent }) }
+        const rows = [ask(1), answer(2, { ...CODE, label, sourcesRead: { ...read, allNamed: true } })]
+        const next = async (sourcesRead: object, over: Record<string, unknown> = {}) => {
+          const seq = rows.length + 1
+          const sourcesGiven = await sourcesGivenBy(viewerOf(DANA, ORG), rows, rows, { ownerId: DANA, agentChat: asAgent === true })
+          rows.push(ask(seq), answer(seq + 1, { label, sourcesRead, sourcesGiven, ...over }))
+          return sourcesGiven
+        }
+        for (const turn of ['first', 'second', 'third']) {
+          const given = await next({ ...read, allNamed: true })
+          expect(given.allNamed, turn).to.equal(true)
+          expect(await verdict(CAROL, settled('rec-1'), { sourcesRead: NONE, sourcesGiven: given }), turn).to.equal(undefined)
+          expect(await verdict(CAROL, settled(), { sourcesRead: NONE, sourcesGiven: given }), turn).to.deep.equal(LOST)
+        }
+        // This one read something no list names, so it says nothing; the word of a later one doesn't make up for it.
+        await next(read, { parts: [step('jira__search')] })
+        for (const turn of ['right after', 'later']) {
+          const given = await next({ ...read, allNamed: true })
+          expect(given.allNamed, turn).to.equal(undefined)
+          expect(await verdict(CAROL, settled('rec-1', 'rec-2'), { sourcesRead: NONE, sourcesGiven: given }), turn).to.deep.equal(UNCONFIRMED)
+        }
+      }
+    })
+
     it('what those runs read without using it counts for another reader all the same', async () => {
       const over = { sourcesRead: NONE, sourcesGiven: { ...FROM_1, read: ['rec-2'], readCut: true, allNamed: true } }
       expect(await verdict(CAROL, settled('rec-1'), over)).to.deep.equal(LOST)
