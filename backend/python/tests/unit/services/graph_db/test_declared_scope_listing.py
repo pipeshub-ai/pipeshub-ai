@@ -15,6 +15,7 @@ from unittest.mock import AsyncMock, MagicMock
 import pytest
 
 from app.services.graph_db.arango.arango_http_provider import ArangoHTTPProvider
+from app.services.graph_db.dated_scope import ReadBudgetExceeded
 from app.services.graph_db.neo4j.neo4j_provider import Neo4jProvider
 
 ACCESS = {"grantee_ids": ["u"], "gated_app_ids": ["app"], "by_connector": {"app": ["dec"]}}
@@ -171,3 +172,26 @@ async def test_arango_bounded_dated_read_answers_at_most_the_limit_once_per_reco
 async def test_arango_unbounded_dated_read_names_a_record_both_arms_reach_once() -> None:
     rows = await _arango(_ArangoBoth())._get_virtual_ids_for_connector("uid", "org", "app", raise_on_error=True, with_dates=True)
     assert [(r.virtual_id, r.record_id) for r in rows] == [("v1", "r1"), ("v2", "r2"), ("v3", "r3")]
+
+
+class _ArangoRepeated(_Arango):
+    """The declared arm is cut at the limit by three memberships of one record (it sits in three declared groups)."""
+
+    async def __call__(self, query: str, bind_vars: dict[str, Any] | None = None, *_: object, **__: object) -> list:
+        if "@declaredScope" in query and "@vrids" not in query:
+            self.calls.append((query, dict(bind_vars or {})))
+            return [{"virtualRecordId": "v1", "recordId": "r1"}] * 3
+        return await super().__call__(query, bind_vars)
+
+
+@pytest.mark.asyncio
+async def test_arango_bounded_read_cut_by_repeated_memberships_is_incomplete_not_short() -> None:
+    with pytest.raises(ReadBudgetExceeded):
+        await _arango(_ArangoRepeated())._get_virtual_ids_for_connector(
+            "uid", "org", "app", raise_on_error=True, with_dates=True, limit=3)
+
+
+@pytest.mark.asyncio
+async def test_arango_bounded_read_under_its_limit_answers_its_rows() -> None:
+    rows = await _arango(_Arango())._get_virtual_ids_for_connector("uid", "org", "app", raise_on_error=True, with_dates=True, limit=3)
+    assert [(r.virtual_id, r.record_id) for r in rows] == [("v1", "r1")]
