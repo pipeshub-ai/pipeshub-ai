@@ -410,6 +410,7 @@ export function buildParts(timeline: Timeline): MessagePart[] {
     // WP-89: on the final part too, so a shared viewer's copy words the outcome as well.
     if (answer.settled !== undefined)
       final['runOutcome'] = { ...answer.settled };
+    if (answer.sourceRemoved === true) final['sourceRemoved'] = true;
   }
   // Sent while the run ran but never taken (it stopped or ran out of turns): after the answer.
   inputsAfter(null);
@@ -480,6 +481,7 @@ export function buildCompletion(
       citations: answer.citations,
       ...reasoning,
       ...names,
+      ...sourceRemovedField(answer),
     };
   }
   if (
@@ -511,6 +513,7 @@ export function buildCompletion(
       ...(answer.settled !== undefined
         ? { runOutcome: { ...answer.settled } }
         : {}),
+      ...sourceRemovedField(answer),
     };
   }
   return {
@@ -522,9 +525,17 @@ export function buildCompletion(
       : {}),
     ...(answer.errorCode !== undefined ? { errorCode: answer.errorCode } : {}),
     ...cutShortField(answer),
+    ...sourceRemovedField(answer),
     ...names,
     parts,
   };
+}
+
+/** The answer used a deleted record and was removed whole; the web chat words it, as on a stored answer. */
+function sourceRemovedField(
+  answer: AnswerRecord,
+): Pick<AnswerRecord, 'sourceRemoved'> {
+  return answer.sourceRemoved === true ? { sourceRemoved: true } : {};
 }
 
 /**
@@ -731,7 +742,8 @@ function withEngineArtifacts(
   timeline: Timeline,
   answer: AnswerRecord,
 ): AnswerRecord {
-  if (timeline.engine === null) return answer;
+  // An answer a record's redaction removed names nothing of what the run made from it, its files included.
+  if (timeline.engine === null || answer.sourceRemoved === true) return answer;
   const markers = timeline.artifacts
     .filter(
       (artifact) =>

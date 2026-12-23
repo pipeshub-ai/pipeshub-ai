@@ -53,6 +53,7 @@ async def save(
 ) -> None:
     """Best effort: what could not be saved is learned again."""
     try:
-        await kv.set_config(learned_key(org_id, account, connector_type), {"rates": rates.to_dict(), "rss": rss.to_list()})
+        learned = {"rates": rates.to_dict(), "rss": rss.to_list()}
+        await kv.update_config(learned_key(org_id, account, connector_type), lambda _current: learned)
     except Exception as exc:
         logger.warning("learned.unsaved error_class=%s", type(exc).__name__)

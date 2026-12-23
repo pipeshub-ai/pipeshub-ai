@@ -418,7 +418,7 @@ export function ProjectList() {
             {t('projects.pageTitle')}
           </Text>
         </Flex>
-        <LoadingButton color="jade" className="touch-hit" onClick={() => setCreateOpen(true)}>
+        <LoadingButton data-tour="new-project" color="jade" className="touch-hit" onClick={() => setCreateOpen(true)}>
           <Flex align="center" gap="2">
             <MaterialIcon name="add" size={16} />
             {t('chat.projects.newProject')}
@@ -493,6 +493,7 @@ export function ProjectList() {
       ) : (
         <Flex direction="column" gap="4">
           <Box
+            data-tour="project-list"
             style={{
               display: 'grid',
               gridTemplateColumns: 'repeat(auto-fill, minmax(260px, 1fr))',
