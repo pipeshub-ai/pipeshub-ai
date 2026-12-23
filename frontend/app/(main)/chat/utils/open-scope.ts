@@ -3,6 +3,7 @@ import { toast } from '@/lib/store/toast-store';
 import { isHiddenSource } from '@/chat/project-types';
 import { useChatStore } from '@/chat/store';
 import type { AppliedFilterNode, AppliedFilters, CollectionMeta } from '@/chat/types';
+import { getCurrentUserId } from '@/chat/utils/current-user-id';
 import { hasAnyFilter, openSources, SELECTION_KEYS } from '@/chat/utils/tree-selection';
 
 type Lists = Partial<Record<(typeof SELECTION_KEYS)[number], readonly unknown[]>>;
@@ -25,10 +26,10 @@ export function isPlainChat(
   return !agentId && !slot?.threadAgentId && !slot?.projectId && !state.projectScope && !state.activeProjectId;
 }
 
-/** Which chat is open, a new one of the assistant's, an agent's or a project's too: to tell, after a wait, if it still is. */
+/** Which chat is open and for whom, a new one of the assistant's, an agent's or a project's too: to tell, after a wait, if it still is. */
 export const openChatNow = (): string => {
   const { activeSlotId, activeProjectId } = useChatStore.getState();
-  return [activeSlotId, activeProjectId, agentInAddress()].join('|');
+  return [getCurrentUserId(), activeSlotId, activeProjectId, agentInAddress()].join('|');
 };
 
 /** A selection without the sources a lookup said the person can't open. The same object when all can be. */

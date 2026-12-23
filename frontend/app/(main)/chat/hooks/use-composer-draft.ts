@@ -32,8 +32,9 @@ interface ComposerDraftControls {
   /** The text in the box has just been sent: drop its draft and stop saving it. */
   markSent: () => SentFrom;
   /**
-   * The send did not go through: keep `text` as the draft again. False when the box shows another conversation by
-   * now: the text (with its `quote`) is then the first one's draft, before what was typed there since.
+   * The send did not go through: keep `text` as the draft again. False when the box is not for it by now: it holds a
+   * question being edited, or shows another conversation. In the second case the text (with its `quote`) is the first
+   * one's draft, before what was typed there since.
    */
   unmarkSent: (text: string, from?: SentFrom, quote?: DraftQuote) => boolean;
 }
@@ -173,7 +174,7 @@ export function useComposerDraft({
     }
     sentRef.current = false;
     if (key && !pausedRef.current) persist(key, text);
-    return true;
+    return !pausedRef.current;
   }, [persist]);
 
   return { markSent, unmarkSent };

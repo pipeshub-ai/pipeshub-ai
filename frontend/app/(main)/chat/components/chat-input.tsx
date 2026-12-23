@@ -2065,7 +2065,7 @@ export function ChatInput({
       setMessage('');
       const putBack = () => {
         const quote = { excerpt: quotedExcerpt, truncated: quotedExcerptTruncated };
-        if (draft.unmarkSent(sentText, sentFrom, quote)) setMessage((current) => (current === '' ? sentText : current));
+        if (draft.unmarkSent(sentText, sentFrom, quote)) setMessage((typedSince) => [sentText, typedSince].filter(Boolean).join('\n'));
       };
       // A fourth argument only when there is something extra, so a caller sees the usual three-argument call.
       const sending = resolved.extra ? onSend(question, files, nodes, resolved.extra) : onSend(question, files, nodes);

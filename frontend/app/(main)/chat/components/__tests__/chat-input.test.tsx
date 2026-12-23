@@ -3814,6 +3814,20 @@ describe('ChatInput — keeping an unsent message', () => {
     expect(composer().value).toBe('Not sent yet');
   });
 
+  it('a refused send comes back before what was typed since, and both are the draft', async () => {
+    openConversation('conv-1');
+    let finishSend!: (ok: boolean) => void;
+    renderInput({ persistDraft: true, onSend: vi.fn(() => new Promise<boolean>((resolve) => (finishSend = resolve))) });
+    type('Not sent yet');
+    fireEvent.click(sendButton());
+    type('typed since');
+    await act(async () => finishSend(false));
+    pause();
+
+    expect(composer().value).toBe('Not sent yet\ntyped since');
+    expect(loadDraft(KEY_CONV_1)).toBe('Not sent yet\ntyped since');
+  });
+
   it('keeps text typed while a new chat is still answering', () => {
     const store = useChatStore.getState();
     const slotId = store.createSlot(null);

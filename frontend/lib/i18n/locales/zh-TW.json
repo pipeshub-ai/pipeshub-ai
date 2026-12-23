@@ -2006,7 +2006,7 @@
     "mentionYourApps": "你的應用程式",
     "mentionCollections": "集合",
     "sourceUnavailable": "你無法開啟的來源",
-    "notSentChatChanged": "你的問題未傳送，因為聊天在此期間有所變動。請返回該聊天並重新提問。",
+    "notSentChatChanged": "你的問題未傳送，因為聊天在此期間有所變動。請在該問題所屬的聊天中重新提問。",
     "nothingOpen": {
       "picked": "此聊天所限定的來源你都無法開啟。請選擇其他來源，或移除這些來源，以便在你可以開啟的所有內容中提問。",
       "question": "提出此問題時所用的來源你都無法開啟。請選擇其他來源，然後重新提問。"
