@@ -140,6 +140,22 @@ export function openedByAsker(given: SourcesGiven): string[] {
   ];
 }
 
+/**
+ * `given` for a run that also got an answer written after it was made, whose sources it does not name: the asker is
+ * judged by their chat's earlier answers (`tooMany`), and it is unconfirmed for everyone else.
+ */
+export function withLaterAnswer(given: SourcesGiven): SourcesGiven {
+  const { namesAll: _namesAll, ...rest } = given;
+  return {
+    ...rest,
+    readCut: true,
+    ...((given.complete || given.tooMany === true) && {
+      tooMany: true as const,
+    }),
+    complete: false,
+  };
+}
+
 /** A stored `sourcesGiven`; undefined when the row has none (written before it was recorded), incomplete when malformed. */
 export function parseSourcesGiven(value: unknown): SourcesGiven | undefined {
   if (value === undefined || value === null) return undefined;

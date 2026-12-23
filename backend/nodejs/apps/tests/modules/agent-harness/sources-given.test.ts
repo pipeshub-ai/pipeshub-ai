@@ -1,4 +1,5 @@
 import { expect } from 'chai';
+import { sourcesGivenAsRead } from '../../../src/modules/agent-harness/domain/admission';
 import {
   joinSourcesGiven,
   MAX_READ_GIVEN,
@@ -98,6 +99,24 @@ describe('the sources of the earlier answers an answer was given', () => {
     expect(sourcesGivenToRun(others).complete).to.equal(true);
     const many = joinSourcesGiven([{ ...code, recordIds: ids(MAX_SOURCES_GIVEN + 1) }]);
     expect(sourcesGivenToRun(many).complete).to.equal(false);
+  });
+
+  it('an answer written after they were found counts as one not named, for every reader; the ones before it change nothing', () => {
+    const sourcesGiven = { recordIds: ['a'], read: ['b'], complete: true };
+    const read = [{ seq: 1 }, { seq: 2 }];
+    const by = (over: Record<string, unknown>) => sourcesGivenAsRead({ sourcesGiven, sourcesGivenThrough: 2, ...over }, read);
+    expect(by({})).to.equal(sourcesGiven);
+    const later = by({ sourcesGivenThrough: 0 });
+    expect(later).to.deep.equal({ recordIds: ['a'], read: ['b'], readCut: true, tooMany: true, complete: false });
+    expect(sourcesGivenToOthers(later)).to.deep.equal({ recordIds: ['a', 'b'], complete: false });
+    // Nor are all of them named for a file made from it.
+    expect(by({ sourcesGiven: { ...sourcesGiven, namesAll: true }, sourcesGivenThrough: 0 })).to.not.have.property('namesAll');
+    // Unknown to its asker too where it was before.
+    expect(by({ sourcesGiven: { recordIds: [], complete: false }, sourcesGivenThrough: 0 })).to.not.have.property('tooMany');
+    // The pinned turns are what its run got; a command from before the check said how far it read is left as it is.
+    expect(by({ pinnedHistory: [], sourcesGivenThrough: 0 })).to.equal(sourcesGiven);
+    expect(by({ sourcesGivenThrough: undefined })).to.equal(sourcesGiven);
+    expect(by({ sourcesGiven: undefined, sourcesGivenThrough: 0 })).to.equal(undefined);
   });
 
   it('a copy for someone else is judged by all of it', () => {

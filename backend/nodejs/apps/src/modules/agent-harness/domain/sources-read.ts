@@ -91,7 +91,7 @@ type RunEvent = Pick<JournalEvent, 'type' | 'runId' | 'data'>;
 
 /**
  * What `runId`'s own tool calls read, from its journal; `children` are its child runs' (`sourcesReadOfRun` each, or
- * undefined for a child that could not be read). Undefined when the run read no record.
+ * null for a child that can't say what it read). Undefined when the run read no record.
  */
 export function sourcesReadOfRun(
   events: readonly RunEvent[],
@@ -123,23 +123,31 @@ export function sourcesReadOfRun(
 
 /**
  * What a run that named no record keeps (`sourcesReadOfRun` undefined): an empty list, or nothing when its journal
- * can't say so. A worker records a call's citation state only when there is some, so a run that called tools and
- * recorded none read nothing if its own label is complete, and is unknown if it is not: a call whose citations could
- * not be prepared leaves the same silence.
+ * can't say so. A worker records a call's citation state only when there is some, so a call that recorded none read
+ * nothing if the run's own label is complete, and is unknown if it is not: a call whose citations could not be prepared
+ * leaves the same silence. What one call recorded says nothing of another.
  */
 export function readNothingOf(
   events: readonly RunEvent[],
   runId: string,
 ): SourcesRead | undefined {
   const own = events.filter((event) => event.runId === runId);
+  // Counted, not matched: an intent names its invocation, what a call recorded may name the model's id of the call.
+  const count = (type: string, id: string): number =>
+    new Set(
+      own.flatMap((event) =>
+        event.type === type && typeof event.data?.[id] === 'string'
+          ? [event.data[id]]
+          : [],
+      ),
+    ).size;
   const known =
-    !own.some((event) => event.type === 'tool.intent') ||
+    count(CITATIONS_EVENT, 'callId') >= count('tool.intent', 'invocationId') ||
     own.some(
       (event) =>
-        event.type === CITATIONS_EVENT ||
-        (event.type === ANSWER_FINALIZED &&
-          (event.data?.['label'] as { complete?: unknown } | undefined)
-            ?.complete === true),
+        event.type === ANSWER_FINALIZED &&
+        (event.data?.['label'] as { complete?: unknown } | undefined)
+          ?.complete === true,
     );
   return known ? { recordIds: [], complete: true } : undefined;
 }

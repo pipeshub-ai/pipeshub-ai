@@ -377,10 +377,17 @@ describe('an answer is judged by the sources of the answers it was given', () =>
       expect(await content(settled('rec-1'), { sourcesGiven: NONE })).to.equal('')
     })
 
-    it('a record removed everywhere is no access lost', async () => {
+    it('a record removed everywhere is no access lost once its answer was emptied: the answers after it keep theirs', async () => {
       setConversationRepository({ listRedactedRecordIds: sinon.stub().resolves(['rec-1']) } as never)
-      const [, seen] = await told(settled(), ask(1), answer(2, { sourcesRead: FROM_1, parts: steps }))
-      expect(seen).to.deep.include({ content: 'answer 2', parts: steps })
+      const after = answer(4, { sourcesRead: NONE, sourcesGiven: NONE, parts: steps })
+      const [, emptied, , kept] = await told(
+        settled(), ask(1), answer(2, { content: '', parts: [], sourceRemoved: true, sourcesRead: FROM_1, sourcesGiven: NONE }), ask(3), after,
+      )
+      expect(emptied).to.not.have.property('answerHidden')
+      expect(kept).to.deep.include({ content: 'answer 4', parts: steps })
+      // One that still has its text holds what the record said.
+      const [, still] = await told(settled(), ask(1), answer(2, { sourcesRead: FROM_1, parts: steps }))
+      expect(still).to.deep.include({ content: '', parts: [], answerHidden: LOST })
     })
   })
 

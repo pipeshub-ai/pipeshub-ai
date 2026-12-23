@@ -420,6 +420,8 @@ export interface WorkspacePrincipal {
    * it reaches none of the files earlier runs wrote, theirs included, as those may hold what was left out.
    */
   historyWithheld?: boolean;
+  /** With `historyWithheld`: names what that run leaves out, and so its workspace (`withheldWorkspaceId`). */
+  withheldKey?: string;
 }
 
 /** `PINNED_HISTORY_FEATURE` (`run-spec.ts`), named here so this module stays free of the spec's imports. */
@@ -474,7 +476,8 @@ const isSkillBundle = (sessionId: string, workspaceId: string): boolean => {
  * Whether the workspace is the principal's own or one under it, such as a
  * fork (Python: `workspace_of_principal`). A person's own workspace beside the
  * session's is theirs whatever their role; the owner's tree is also the
- * session's, less every other person's, except for a pinned run.
+ * session's, less every other person's, except for a pinned run. A run that leaves answers out reaches one workspace
+ * and its children's forks of it, which their record tells from any other fork (`mayBeWithheldFork`).
  */
 export const workspaceOfPrincipal = (
   principal: WorkspacePrincipal,
@@ -482,9 +485,10 @@ export const workspaceOfPrincipal = (
 ): boolean => {
   const own = ownWorkspaceId(principal);
   if (principal.historyWithheld === true) {
-    // Its own (`withheldWorkspaceId`) and its children's; the skills it runs with, where an ordinary turn reads them.
+    // Its own, and the skills it runs with, where an ordinary turn reads them.
     return (
-      workspaceId.startsWith(`${own}${FORK}`) ||
+      (principal.withheldKey !== undefined &&
+        workspaceId === withheldWorkspaceId(principal, principal.withheldKey)) ||
       (principal.sessionRole !== 'collaborator' &&
         isSkillBundle(principal.sessionId, workspaceId))
     );
@@ -495,6 +499,18 @@ export const workspaceOfPrincipal = (
   if (workspaceId !== root && !workspaceId.startsWith(`${root}:`)) return false;
   return !workspaceId.startsWith(`${root}${PRINCIPAL}`);
 };
+
+/**
+ * Whether the id can be a child's fork of the workspace a run that leaves answers out works in. The id alone can't say
+ * so, being flat under its person's whatever it was forked from; one named for what another run left out never is.
+ */
+export const mayBeWithheldFork = (
+  principal: WorkspacePrincipal,
+  workspaceId: string,
+): boolean =>
+  principal.historyWithheld === true &&
+  workspaceId.startsWith(`${ownWorkspaceId(principal)}${FORK}`) &&
+  !workspaceId.startsWith(withheldWorkspaceId(principal, ''));
 
 /** The principal workspace a workspace or any of its forks belongs to (Python: `fork_root`). */
 const forkRoot = (workspaceId: string): string =>

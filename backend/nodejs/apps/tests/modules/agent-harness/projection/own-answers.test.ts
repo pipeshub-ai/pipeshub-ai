@@ -77,6 +77,14 @@ describe("a finished run's views follow the answer its actor's chat shows", () =
     expect(await views([run('root', { status: 'running' }), child], check).hidden(deep)).to.equal(false);
   });
 
+  it('a root stored with a null parent is a root, on its own and above its children', async () => {
+    const root = run('root', { parent: null } as never);
+    const own = views([root], sinon.stub().resolves(verdicts(['root'])));
+    expect(await own.hidden(root)).to.equal(false);
+    expect(await own.hidden(run('child', childOf('root')))).to.equal(false);
+    expect(await views([root], sinon.stub().resolves(verdicts([]))).hidden(root)).to.equal(true);
+  });
+
   it('several runs are asked about once, for the person reading them', async () => {
     const root = run('root');
     const check = sinon.stub().resolves(verdicts(['root']));

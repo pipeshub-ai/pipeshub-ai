@@ -12,7 +12,7 @@ import type { PinnedModelAccess } from './model-access';
 import { canonicalSha256 } from '../contracts/canonical-json';
 import { HarnessRun, RunInputSnapshot, RunProfile } from './execution';
 import { HarnessMajor } from './rollout';
-import type { SourcesGiven } from './sources-given';
+import { withLaterAnswer, type SourcesGiven } from './sources-given';
 import { joinLabels, type TurnLabel } from './turn-labels';
 import { AgentRunDefinition, bindsDescriptors } from './agent-definition';
 import type { PinnedEngineProfile } from './engine-profiles';
@@ -142,6 +142,8 @@ export interface AdmitRunCommand {
   withheldKey?: string;
   /** What the earlier answers the run's model is given used (`SenderHistory.given`), kept on the answer it writes. */
   sourcesGiven?: SourcesGiven;
+  /** With `sourcesGiven`: the last message it was made from (`SenderHistory.through`). */
+  sourcesGivenThrough?: number;
   /**
    * The records of those the actor could open as the turn started (`openedByAsker`), also for a `/run`, whose answer
    * keeps none: journaled with the run (`historyEvents`), for the files it makes.
@@ -603,25 +605,56 @@ export const pinnedByHost = (
 /**
  * Whether a turn with pinned earlier turns can't go to the session's active run: the model of a run that already has
  * the session's earlier turns would answer it from them. A turn that only leaves out withheld answers may join its
- * sender's own run that leaves them out too, or wait behind another person's (its history is decided again then).
+ * sender's own run that leaves out the same ones, or wait behind another person's (its history is decided again then).
  */
 export const pinnedTurnConflicts = (
-  active: Pick<HarnessRun, 'actorId' | 'requires' | 'historyWithheld'>,
+  active: Pick<
+    HarnessRun,
+    'actorId' | 'requires' | 'historyWithheld' | 'withheldKey'
+  >,
   command: Pick<
     AdmitRunCommand,
-    'actorId' | 'pinnedHistory' | 'historyWithheld'
+    'actorId' | 'pinnedHistory' | 'historyWithheld' | 'withheldKey'
   >,
 ): boolean =>
   command.pinnedHistory !== undefined &&
   (command.historyWithheld !== true ||
     (active.actorId === command.actorId &&
-      !(pinsHistory(active) && active.historyWithheld === true)));
+      !(
+        pinsHistory(active) &&
+        active.historyWithheld === true &&
+        active.withheldKey === command.withheldKey
+      )));
+
+/**
+ * What the run of `command` was given, by the history its store read for it: an answer can be written between the check
+ * of the chat's history and the admission that reads it (the run before it ends). Exactly the pinned turns are given to
+ * a run that has some, whatever the store read.
+ */
+export const sourcesGivenAsRead = (
+  command: Pick<
+    AdmitRunCommand,
+    'sourcesGiven' | 'sourcesGivenThrough' | 'pinnedHistory'
+  >,
+  read: ReadonlyArray<{ seq: number }>,
+): SourcesGiven | undefined => {
+  const { sourcesGiven, sourcesGivenThrough: through, pinnedHistory } = command;
+  if (sourcesGiven === undefined || through === undefined) return sourcesGiven;
+  return pinnedHistory === undefined && read.some(({ seq }) => seq > through)
+    ? withLaterAnswer(sourcesGiven)
+    : sourcesGiven;
+};
 
 /** A command to queue as a next turn, without what the harness found of its history: it is checked again at its start. */
 export const withoutWithheldHistory = (
   command: AdmitRunCommand,
 ): AdmitRunCommand => {
-  const { sourcesGiven: _given, historySources: _sources, ...own } = command;
+  const {
+    sourcesGiven: _given,
+    sourcesGivenThrough: _through,
+    historySources: _sources,
+    ...own
+  } = command;
   if (own.historyWithheld !== true) return own;
   const {
     pinnedHistory: _history,

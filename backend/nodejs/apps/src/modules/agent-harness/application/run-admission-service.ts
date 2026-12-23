@@ -223,6 +223,7 @@ type CheckedHistory = Pick<
   | 'withheldKey'
   | 'sourcesGiven'
   | 'historySources'
+  | 'sourcesGivenThrough'
 >;
 
 /** What admission is built from; everything but the store and the rollout is optional. */
@@ -658,9 +659,12 @@ export class RunAdmissionService {
     }
     // Not a chat of the org: the store refuses the turn.
     if (history === null) return {};
-    const { withheld, given } = history;
+    const { withheld, given, through } = history;
     return {
-      ...(!isCommand && { sourcesGiven: given }),
+      ...(!isCommand && {
+        sourcesGiven: given,
+        ...(through !== undefined && { sourcesGivenThrough: through }),
+      }),
       // A file the turn makes closes with these, a `/run`'s too.
       historySources: openedByAsker(given),
       ...(withheld !== undefined && turn.pinnedHistory === undefined

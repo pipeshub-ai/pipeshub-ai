@@ -14,7 +14,7 @@ import { agentDefinition as agentDefinitionFixture } from '../agent-definition';
 import { ADMISSION_QUOTAS, AdmissionQuotas } from '../../../../../src/modules/agent-harness/domain/admission-quotas';
 import { canonicalDigest } from '../../../../../src/modules/agent-harness/contracts/canonical-json';
 import { principalRefFor } from '../../../../../src/modules/agent-harness/domain/run-spec';
-import { ContractBackendFactory, ContractHarness, START, conflictCode, contractClock, createContractHarness, freshContractBackend, revisionsOf } from './harness';
+import { ContractBackendFactory, ContractHarness, START, admittedHistory, conflictCode, contractClock, createContractHarness, freshContractBackend, revisionsOf } from './harness';
 import { PinStale } from '../../../../../src/modules/agent-harness/domain/admission';
 import type { PolicyContext } from '../../../../../src/modules/agent-harness/application/admission/context';
 import type { MemoryPins } from '../../../../../src/modules/agent-harness/domain/memory';
@@ -318,7 +318,7 @@ export function describeAdmissionCases(
       h.setSenderHistory(async () => LEFT_OUT);
       const next = await h.admit({ sessionId: first.sessionId });
       const stored = await h.service.get(h.tenant.orgId, next.run.runId);
-      expect(stored?.input?.previousConversations).to.deep.equal(TURNS);
+      expect(await admittedHistory(h.backend, next.run)).to.deep.equal(TURNS);
       expect(stored?.requires?.features).to.include('pinned_history');
       expect(stored?.historyWithheld).to.equal(true);
       expect(stored?.sourcesGiven).to.deep.equal(GIVEN);
