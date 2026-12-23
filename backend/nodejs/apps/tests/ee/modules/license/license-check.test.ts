@@ -1149,6 +1149,35 @@ describe('license check: features, install and the permission sync answer', () =
       });
     });
 
+    it('when on, keeps an upgrade another replica dated from its own later clock mark', async () => {
+      const theirs = at(NOW, 22 * DAY_MS).toISOString();
+      let raced = false;
+      // The other replica, its clock 22 days ahead, saves its mark and then the record, after this pass saved its
+      // own mark and before it reads the record.
+      const racing: LicenseStore = {
+        write: (key, value) => store.write(key, value),
+        async read(key) {
+          if (key === UPGRADE_KEY && !raced) {
+            raced = true;
+            await store.write(CLOCK_KEY, { at: theirs, clock: theirs });
+            await store.write(UPGRADE_KEY, {
+              upgradedAt: theirs,
+              affected: null,
+            });
+          }
+          return store.read(key);
+        },
+      };
+      await publishPermissionSync(racing, () => NOW, true);
+      expect(raced).to.equal(true);
+      expect((await upgrade()).upgradedAt).to.equal(theirs);
+      restoreRunningClock();
+      restoreRunningClock = useRunningClockForTesting((wall) => wall.getTime());
+      expect(await enforcedAt(at(NOW, DAY_MS))).to.deep.include({
+        allowed: true,
+      });
+    });
+
     it('when on, gives no grace to an install the connectors report as unaffected', async () => {
       await reportAffected(false);
       expect(await enforcedAt(NOW)).to.deep.equal({

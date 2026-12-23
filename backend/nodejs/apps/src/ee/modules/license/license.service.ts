@@ -457,11 +457,15 @@ async function upgradeRecord(
     affected: null,
   };
   let changed = stored === null;
-  // Licence time never runs behind the clock mark, so a record dated ahead of it is left from a clock since put
-  // right, with the mark removed to recover: the grace then counts from now, not from that date.
+  // A record is dated from a saved clock mark, so one dated ahead of both this pass's time and the mark is left
+  // from a clock since put right, with the mark removed to recover: the grace then counts from now, not from that
+  // date. The mark is read after the record: another replica that dated the record from its own later mark, after
+  // this pass took its time, saved that mark first.
+  const ahead = (from: number): boolean =>
+    Date.parse(record.upgradedAt) - from > CLOCK_ROLLBACK_TOLERANCE_MS;
   if (
-    Date.parse(record.upgradedAt) - now.getTime() >
-    CLOCK_ROLLBACK_TOLERANCE_MS
+    ahead(now.getTime()) &&
+    ahead((await readMark(store))?.at?.getTime() ?? 0)
   ) {
     record.upgradedAt = now.toISOString();
     changed = true;
