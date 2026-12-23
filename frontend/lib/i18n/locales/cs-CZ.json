@@ -1692,6 +1692,7 @@
         "visibilityPrivateOwner": "Soukromý, pouze pro vlastníka",
         "toolsStatusNone": "Žádné povolené",
         "toolsSubtitle": "Chaty v tomto projektu mohou používat jen nástroje, které zde zaškrtnete.",
+        "toolUnavailable": "Nástroj, který nemůžete použít",
         "toolKind": {
           "read": "Čte data",
           "write": "Provádí změny",

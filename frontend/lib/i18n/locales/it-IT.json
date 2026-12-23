@@ -1675,6 +1675,7 @@
         "visibilityPrivateOwner": "Privato per il proprietario",
         "toolsStatusNone": "Nessuno abilitato",
         "toolsSubtitle": "Le chat in questo progetto possono usare solo gli strumenti che selezioni qui.",
+        "toolUnavailable": "Uno strumento che non puoi usare",
         "toolKind": {
           "read": "Legge dati",
           "write": "Apporta modifiche",

@@ -1604,6 +1604,7 @@
         "visibilityPrivateOwner": "仅所有者可见",
         "toolsStatusNone": "未启用",
         "toolsSubtitle": "此项目中的对话只能使用您在此勾选的工具。",
+        "toolUnavailable": "你无法使用的工具",
         "toolKind": {
           "read": "读取数据",
           "write": "进行更改",

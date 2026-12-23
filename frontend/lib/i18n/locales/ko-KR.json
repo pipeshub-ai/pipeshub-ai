@@ -1604,6 +1604,7 @@
         "visibilityPrivateOwner": "소유자만 볼 수 있음",
         "toolsStatusNone": "사용 설정된 항목 없음",
         "toolsSubtitle": "이 프로젝트의 채팅은 여기에서 선택한 도구만 사용할 수 있습니다.",
+        "toolUnavailable": "사용할 수 없는 도구",
         "toolKind": {
           "read": "데이터 읽기",
           "write": "변경 수행",

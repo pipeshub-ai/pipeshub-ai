@@ -18797,6 +18797,11 @@
      "markers": []
     },
     {
+     "path": "backend/python/tests/unit/api/routes/test_agent_sources_open_to_caller.py",
+     "level": "unit",
+     "markers": []
+    },
+    {
      "path": "backend/python/tests/unit/api/routes/test_agent_strict_scope.py",
      "level": "unit",
      "markers": []

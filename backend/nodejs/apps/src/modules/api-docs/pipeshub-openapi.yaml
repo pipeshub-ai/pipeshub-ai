@@ -17130,12 +17130,14 @@ components:
         `appliedFilters` as the caller is sent it. A source's name is sent only when the caller can open
         that source now, by the same access check as search, asked once for every source in the answer
         (the list, the project, and the answers to an update, archive, unarchive, pin and unpin). This
-        holds for the owner too. The answer to a create repeats the names its caller just sent. A source
-        the caller can't open keeps its `id`, `nodeType` and `connector`, so it still shows and can be
-        removed, with an empty `name` and `unavailable: true`. A caller's answer for a source stands for
-        as long as the access check says it holds (30 s), so a change of access shows within that time.
-        When the access check can't answer (it fails, or takes longer than 3 s), every name it did not
-        answer for is empty and no such source is marked `unavailable`: nothing is known either way.
+        holds for the owner too. The answer to a create repeats what its caller just sent. A source
+        the caller can't open is sent as a stand-in, here and in `knowledgeScope`, always in `records`:
+        its `id` starts with `hidden-` and is the same on every read of this project, its `nodeType` is
+        `hidden`, its `name` and `connector` are empty and `unavailable` is true. It still shows and can
+        be removed (`removeSources`), and nothing says what it is. A caller's answer for a source stands
+        for as long as the access check says it holds (30 s), so a change of access shows within that time.
+        When the access check can't answer (it fails, or takes longer than 3 s), every source it did not
+        answer for is a stand-in without `unavailable`: nothing is known either way.
       properties:
         apps:
           type: array
@@ -17171,6 +17173,7 @@ components:
         nodeType:
           type: string
           minLength: 1
+          description: "`hidden` for a stand-in."
         connector:
           type: string
         unavailable:
@@ -17181,9 +17184,10 @@ components:
       type: object
       additionalProperties: false
       description: |
-        `appliedFilters` on an update. A source sent back with an empty `name` (as a caller who can't
-        open it was sent it) keeps the name already saved for that `id`. A source not saved before needs
-        a name: an empty one is refused with `400`. `unavailable` is the server's to say and is not stored.
+        `appliedFilters` on an update. A stand-in sent back keeps the source it stands for as it is saved.
+        A source sent with an empty `name` keeps the name already saved for that `id`. A source not saved
+        before needs a name: an empty one is refused with `400`. `unavailable` is the server's to say and
+        is not stored.
       properties:
         apps:
           type: array
@@ -17311,6 +17315,9 @@ components:
             Tool fullNames (toolset + MCP tools, same format as the
             composer's `agentStreamTools`) this project's agent-mode chats
             may use. Empty means no tools beyond the project's own files.
+            An MCP tool that is not among the caller's own (`GET /mcp-servers/my-mcp-servers`) is sent as a
+            stand-in (`hidden-...`, the same on every read of this project), which says nothing about it.
+            Every MCP tool is one while the caller's own can't be listed.
         linkedKnowledgeBaseId:
           type: string
           nullable: true
@@ -17457,6 +17464,9 @@ components:
             minLength: 1
             maxLength: 200
           maxItems: 200
+          description: |
+            An MCP tool that is not among the caller's own is left out. A tool of a personal server of the
+            caller is stored with that server's id in front (`<server id>:<name>`).
     UpdateProjectRequest:
       type: object
       additionalProperties: false
@@ -17469,6 +17479,12 @@ components:
         schemas would reject `visibility`/`chatSharing` on every real update.
         Fields not listed here are not refused: the validator drops them, at any
         depth, and they change nothing.
+
+        `knowledgeScope` and `appliedFilters` replace only the sources the caller can open. A saved source
+        they can't open stays, sent or not, until its stand-in is named in `removeSources`; one whose
+        stand-in is sent stays too when it has opened since. An id the caller can't open changes nothing
+        and is listed in `ignoredSources` of the answer, the same whether the project holds it, it exists
+        elsewhere or it does not exist.
       properties:
         name:
           type: string
@@ -17499,6 +17515,28 @@ components:
             minLength: 1
             maxLength: 200
           maxItems: 200
+          description: |
+            Replaces the tools the caller can see. A saved tool that is a stand-in to them stays, sent or
+            not, until it is named in `removeTools`, and one whose stand-in is sent stays too when they can
+            see it by now. An MCP tool that is not among the caller's own is not added, whether the project holds it or not. A tool of a
+            personal server of the caller is stored with that server's id in front (`<server id>:<name>`).
+        removeSources:
+          type: array
+          items:
+            type: string
+            minLength: 1
+            maxLength: 200
+          description: |
+            Stand-ins (`hidden-...`) of the sources to remove that the caller can't open.
+        removeTools:
+          type: array
+          items:
+            type: string
+            minLength: 1
+            maxLength: 200
+          maxItems: 200
+          description: |
+            Stand-ins (`hidden-...`) of the tools to remove that are not among the caller's own.
         visibility:
           type: string
           enum: [private, org]
@@ -62260,6 +62298,8 @@ paths:
                     $ref: '#/components/schemas/Project'
         '400':
           description: |
+            A source the caller can't open, or that does not exist ("Source(s) not found: ...").
+
             The body failed validation (`VALIDATION_ERROR`, one entry per field in
             `error.metadata.errors`): `name` missing, not a string, blank after trimming or longer
             than 100 characters; `description`, `icon`, `color` or `instructions` over its length
@@ -62285,6 +62325,12 @@ paths:
           description: |
             The token is an OAuth access token without the `project:write` scope
             (`Insufficient scope. Required: project:write`). Checked before the request is validated.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorResponse'
+        '503':
+          description: The access check for the sources sent, or the list of the caller's MCP tools, could not answer; nothing was saved. Try again.
           content:
             application/json:
               schema:
@@ -62621,6 +62667,13 @@ paths:
                 properties:
                   project:
                     $ref: '#/components/schemas/Project'
+                  ignoredSources:
+                    type: array
+                    items:
+                      type: string
+                    description: |
+                      Source ids sent that the caller can't open (no access, or no such source), so they
+                      changed nothing. Left out when there is none.
         '400':
           description: |
             `projectId` is not a 24-character hex id, or the body failed validation
@@ -62628,8 +62681,9 @@ paths:
             than 100 characters; a field of the wrong type or over its length limit; a tool or
             `knowledgeScope` id that is empty or longer than 200 characters; more than 200
             `knowledgeScope` ids across its four lists ("A project may list at most 200
-            sources"); an `appliedFilters` node without `id`, `name`, `nodeType` or `connector`,
-            or with an empty `id`, `name` or `nodeType`; `visibility` or `chatSharing` not one of
+            sources"), where a stand-in counts only as what it keeps stored; more than 200 tools with
+            those kept for stand-ins ("A project may list at most 200 tools"); an `appliedFilters`
+            node without `id`, `name`, `nodeType` or `connector`, or with an empty `id`, `name` or `nodeType`; `visibility` or `chatSharing` not one of
             its values.
 
             Also returned, before authentication, when a query value, or any string in a JSON or form-encoded body, looks like markup to the app-wide XSS filter: an HTML tag, a script tag, `<iframe`, `<object`, `<embed` or `<svg` tag, a word starting with `on` followed by `=` (meant for inline event handlers such as `onerror=`, it also catches plain text such as `one=1`), a `javascript:` or `data:text/html` URL, an encoded script tag (`&lt;script`, `%3cscript`), or any string longer than 100,000 characters (`HTTP_BAD_REQUEST`, "HTML tags, scripts, and XSS content are not allowed in ...", naming the field or query parameter; a string over 100,000 characters is refused as too long instead). A JSON body that does not parse is refused the same way, also before authentication (`HTTP_BAD_REQUEST`, "The request body is not valid JSON.").
@@ -62644,7 +62698,9 @@ paths:
               schema:
                 $ref: '#/components/schemas/ErrorResponse'
         '409':
-          description: The project is archived (`HTTP_CONFLICT`); unarchive it first.
+          description: |
+            The project is archived; unarchive it first. Or its sources or tools were changed by someone
+            else while this save was checked; read the project again and retry. (`HTTP_CONFLICT`)
           content:
             application/json:
               schema:
@@ -62654,12 +62710,23 @@ paths:
             Caller can see the project but has only viewer access, or has editor (not owner)
             access and the request includes `visibility` or `chatSharing` (`HTTP_FORBIDDEN`). Also
             returned when the token is an OAuth access token without the `project:write` scope. Also when `visibility` changes on a project with a knowledge base and the OAuth token lacks `kb:write` (`org`) or `kb:delete` (`private`); the project is already saved by then.
+            Also when a token limited to some sources sends `removeSources`.
           content:
             application/json:
               schema:
                 $ref: '#/components/schemas/ErrorResponse'
         '404':
           description: Project not found, deleted, or not visible to the caller (`HTTP_NOT_FOUND`).
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorResponse'
+        '503':
+          description: |
+            The access check for the sources sent could not answer, or the caller's MCP tools could not be
+            listed for a save of `tools`; nothing was saved. Try again.
+            Also when `visibility: private` was saved but the organization's access to the project's files
+            could not be removed; send `visibility: private` again.
           content:
             application/json:
               schema:
@@ -64196,7 +64263,8 @@ paths:
             `searchResponse.unindexedMatches`), or
             none remains inside the scope set by `filters`, or nothing
             selected below app level exists or is readable by the caller
-            ("Nothing in your selection is available to search"). The
+            ("Nothing in your selection is available to search"; in a project
+            also when only stand-ins, `hidden-...`, were selected). The
             search is not persisted in this case.
             Also returned, before any search runs, for a `projectId` the caller
             cannot see (`Project not found`).
@@ -65480,7 +65548,10 @@ paths:
             service account: a personal connector is refused (`HTTP_BAD_REQUEST`,
             `Personal sources (...) can't be attached to an agent that runs as a service account.`),
             and so is a collection unless `serviceAccountUserId` binds the agent to a service account.
-            A knowledge source that is not one of the organization's is refused too.
+            Every agent's knowledge source, and every folder, record group or record it is limited
+            to, must be one the caller can open. One that is not and one that does not exist are
+            refused in the same words (`Knowledge source(s) not found: ...`, `Folder(s) or item(s)
+            not found: ...`).
           content:
             application/json:
               schema:
@@ -65715,6 +65786,9 @@ paths:
             service account, or a source that is not the organization's (the same
             rule as on create, checked when `knowledge`, `isServiceAccount` or
             `serviceAccountUserId` changes).
+            A source, folder, record group or record this save adds must be one the
+            caller can open; one that is not and one that does not exist are refused
+            in the same words. What the agent already has is kept.
           content:
             application/json:
               schema:
@@ -65978,7 +66052,9 @@ paths:
         the next version (OWD-14). History only grows, and a run that
         recorded a later version still names what it ran. Chats run it at once. The draft is
         written before anything is published: a failure part-way leaves the live version as it
-        was, and trying again finishes the rollback. Only the agent's editors.
+        was, and trying again finishes the rollback. A version that searches a source that is
+        gone or that the caller cannot open, and that is not on the agent now, is refused with
+        400. Only the agent's editors.
       operationId: rollbackAgentVersion
       security:
         - bearerAuth: []
@@ -66006,6 +66082,7 @@ paths:
           content:
             application/json:
               schema: { $ref: '#/components/schemas/AgentVersionPublished' }
+        '400': { description: "The version searches a source that is gone or that the caller cannot open; nothing was changed" }
         '401': { description: Not authenticated }
         '403': { description: "The caller cannot edit the agent, or the token lacks agent:write" }
         '404': { description: "No such agent or version, or the caller cannot read the agent" }

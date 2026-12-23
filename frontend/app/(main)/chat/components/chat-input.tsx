@@ -179,6 +179,7 @@ import {
   BELOW_APP_KEYS,
   bucketFor,
   hasAnyFilter,
+  openSources,
   removeSelected,
   sameSelection,
   selectedIds,
@@ -982,11 +983,12 @@ export function ChatInput({
   const mentionOnlyUnder = useMemo(() => (isProjectChat && projectScope ? projectMentionRoots(projectScope) : null), [isProjectChat, projectScope]);
   const mentionProjectFiles = isProjectChat ? (projectScope?.linkedKnowledgeBaseId ?? null) : null;
   // What an agent or a project chat sends its question scoped to; plain chats carry theirs as `mentionSelection`.
-  const mentionSourceScope = isAgentChat
+  const composerSourceScope = isAgentChat
     ? (agentKnowledgeScope ?? agentKnowledgeDefaults)
     : isProjectChat
       ? (projectKnowledgeScope ?? projectScope.knowledgeDefaults)
       : null;
+  const mentionSourceScope = useMemo(() => composerSourceScope && openSources(composerSourceScope), [composerSourceScope]);
   const mentionContext = useMemo<ComposerMentionContext>(() => {
     const preferredSources = mentionScopeDefaults
       ? selectedIds(mentionScopeDefaults).flatMap((id) => {

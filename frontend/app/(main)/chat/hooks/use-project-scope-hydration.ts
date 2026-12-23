@@ -8,7 +8,7 @@ import { McpServersApi } from '@/app/(main)/workspace/mcp-servers/api';
 import type { McpMyServerEntry } from '@/app/(main)/workspace/mcp-servers/types';
 import { useFeatureFlagsStore, selectMcpEnabled } from '@/lib/store/feature-flags-store';
 import { useChatStore, type ProjectChatScope } from '@/chat/store';
-import type { ProjectDetail } from '@/chat/project-types';
+import { HIDDEN_NODE_TYPE, type ProjectDetail } from '@/chat/project-types';
 import { checkedSince } from '@/chat/project-api';
 import { useNodePlaces } from '@/app/(main)/chat/components/chat-panel/expansion-panels/connectors-collections/knowledge-tree';
 import {
@@ -59,10 +59,10 @@ const BELOW_APPS = { recordGroups: 'recordGroup', records: 'folder' } as const;
 export function unnamedProjectSources(project: ProjectDetail | null): Array<{ id: string; nodeType: string }> {
   if (!project) return [];
   const scope = project.knowledgeScope;
-  // One the server says the person can't open is not looked up: it is shown as such at once.
+  // A stand-in for one the person can't open is not looked up: its id names nothing.
   const named = (key: 'apps' | 'kb' | 'recordGroups' | 'records', id: string) => {
     const node = project.appliedFilters?.[key]?.find((n) => n.id === id);
-    return Boolean(node?.name || node?.unavailable);
+    return Boolean(node?.name || node?.unavailable || node?.nodeType === HIDDEN_NODE_TYPE);
   };
   return [
     ...(['apps', 'kb'] as const).flatMap((key) => (scope?.[key] ?? []).filter((id) => !named(key, id)).map((id) => ({ id, nodeType: 'app' }))),
