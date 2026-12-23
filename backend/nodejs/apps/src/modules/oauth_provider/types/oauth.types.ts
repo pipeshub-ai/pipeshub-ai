@@ -381,6 +381,7 @@ export interface OpenIDConfiguration {
   revocation_endpoint_auth_methods_supported: string[];
   introspection_endpoint_auth_methods_supported: string[];
   subject_types_supported: string[];
+  id_token_signing_alg_values_supported: string[];
   claims_supported: string[];
   code_challenge_methods_supported: string[];
 }

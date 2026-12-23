@@ -7654,6 +7654,7 @@ components:
         - revocation_endpoint_auth_methods_supported
         - introspection_endpoint_auth_methods_supported
         - subject_types_supported
+        - id_token_signing_alg_values_supported
         - claims_supported
         - code_challenge_methods_supported
       properties:
@@ -7776,6 +7777,14 @@ components:
             type: string
           description: Supported subject identifier types
           example: ["public"]
+        id_token_signing_alg_values_supported:
+          type: array
+          items:
+            type: string
+          description: |
+            The one algorithm this instance signs tokens with (`HS256` or `RS256`). Discovery clients
+            require the field; no ID token is issued.
+          example: ["HS256"]
         claims_supported:
           type: array
           items:
