@@ -20,7 +20,7 @@ def test_the_default_scope_is_the_whole_install() -> None:
 
 
 def test_a_named_scope_is_refused() -> None:
-    with pytest.raises(ValueError, match="whole install"):
+    with pytest.raises(ScopeNotSupported, match="whole install"):
         resolve("org-1")
 
 

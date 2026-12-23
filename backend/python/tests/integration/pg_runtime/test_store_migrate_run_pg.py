@@ -12,9 +12,11 @@ import pytest
 
 from app.migrations.store_migrate.run import (
     KIND,
+    RUN_LOCK,
     JobsRunStore,
     LeadershipLost,
     NoRun,
+    RunEnded,
     RunMismatch,
     RunRunning,
     asyncpg_url,
@@ -93,12 +95,69 @@ async def test_without_a_running_run_attach_needs_a_plan(stores) -> None:
         await stores().attach("install")
 
 
-async def test_a_run_of_another_scope_is_not_attached(stores) -> None:
+async def _alive(url: str, pid: int) -> bool:
+    con = await asyncpg.connect(asyncpg_url(url))
+    try:
+        return await con.fetchval("SELECT EXISTS (SELECT 1 FROM pg_stat_activity WHERE pid = $1)", pid)
+    finally:
+        await con.close()
+
+
+async def test_a_run_of_another_scope_is_not_attached_and_the_failed_attach_lets_go(stores, url) -> None:
     a = stores()
     await a.attach("install", start=START)
     await a.close()
+    b = stores()
+    await b._c()
+    pid = b.backend_pid
     with pytest.raises(RunMismatch):
-        await stores().attach("other", start=START)
+        await b.attach("other", start=START)
+    assert not await _alive(url, pid)                      # the failed attach ended its session, and with it the lock
+    taken = await stores().attach("install")               # while the failing store is still open
+    assert taken.progress["gen"] == 2
+
+
+async def test_a_store_attaches_once(stores, url) -> None:
+    a = stores()
+    run = await a.attach("install", start=START)
+    with pytest.raises(RuntimeError, match="already leads"):
+        await a.attach("install")
+    assert (await _progress(url, run.job))["gen"] == 1
+    await a.save(run)                                      # still the leader
+
+
+async def test_two_processes_attaching_at_once_get_one_run(stores) -> None:
+    got = await asyncio.gather(stores().attach("install", start=START), stores().attach("install", start=START),
+                               return_exceptions=True)
+    assert sorted(type(g).__name__ for g in got) == ["Run", "RunRunning"]
+
+
+async def test_an_older_leader_on_the_same_server_session_cannot_roll_the_generation_back(stores, url) -> None:
+    """A transaction pooler can hand one server session, and so its lock, to two clients: the generation in the row tells them apart."""
+    a = stores()
+    old = await a.attach("install", start=START)
+    b = stores()
+    b._con, b.backend_pid = a._con, a.backend_pid          # the pooler gives b the session that holds the lock
+    try:
+        new = await b.attach("install")
+        assert new.gen == 2
+        old.progress["state"] = "thawing"
+        with pytest.raises(LeadershipLost):
+            await a.save(old)
+        with pytest.raises(LeadershipLost):
+            await a.finish(old, "cancelled")
+        assert (await _progress(url, old.job))["gen"] == 2
+        await b.save(new)
+    finally:
+        b._con = None                                      # a closes the shared connection
+
+
+async def test_a_finished_run_takes_no_more_saves(stores) -> None:
+    a = stores()
+    run = await a.attach("install", start=START)
+    await a.finish(run, "done")
+    with pytest.raises(RunEnded):
+        await a.save(run)
 
 
 async def test_a_save_from_a_session_without_the_lock_is_refused(stores, url) -> None:
@@ -139,13 +198,16 @@ async def test_a_leader_whose_session_ended_saves_nothing_and_its_watchdog_fires
 
 async def test_the_migrate_login_sees_its_lock_and_may_lock_the_run_row(stores, url) -> None:
     """Inputs to the document store's hold: it checks the run's generation with the row locked, in the flip's own transaction."""
-    run = await stores().attach("install", start=START)
+    a = stores()
+    run = await a.attach("install", start=START)
     con = await asyncpg.connect(asyncpg_url(url))
     try:
         async with con.transaction():
             gen = await con.fetchval("SELECT (progress->>'gen')::bigint FROM platform.jobs WHERE id = $1 AND status = 'running' FOR UPDATE", run.job)
         assert gen == 1
-        assert await con.fetchval("SELECT count(*) FROM pg_locks WHERE locktype = 'advisory' AND granted") >= 1
+        held = await con.fetchval("SELECT count(*) FROM pg_locks WHERE locktype = 'advisory' AND granted AND objsubid = 1 AND pid = $1 "
+                                  "AND ((classid::bigint << 32) | objid::bigint) = $2", a.backend_pid, RUN_LOCK)
+        assert held == 1
     finally:
         await con.close()
 
