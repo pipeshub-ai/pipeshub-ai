@@ -226,6 +226,54 @@ describe("the harness's checks of a person's own answers", () => {
       expect(turns.every((t) => t.sender === turns[0]!.sender && t.sender !== undefined)).to.equal(true)
     })
 
+    describe('a question of another person that no sender names, in a history an answer is left out of', () => {
+      const EXCERPT = 'The merger closes in May'
+      const lost = [ask(1, 'budget?', { authorUserId: DANA }), answer(2, FACT, { requestedBy: DANA, citations: [cite('rec-1')] })]
+      /** CAROL's turn, whose source is open to everyone here. */
+      const carols = (names: { asked: object; answered: object }) => [
+        ask(3, `Quoted excerpt:\n"""\n${EXCERPT}\n"""\n\nIs that settled?`, names.asked),
+        answer(4, 'It is settled.', { ...names.answered, citations: [cite('rec-2')] }),
+      ]
+      const named = { asked: { authorUserId: CAROL }, answered: { requestedBy: CAROL } }
+      const expectNoneOf = (turns: Array<Record<string, unknown>> | null, hidden: string[]) => {
+        expect(turns).to.not.equal(null)
+        for (const text of hidden) expect(JSON.stringify(turns)).to.not.include(text)
+      }
+      const CAROLS = [EXCERPT, 'Is that settled?', 'It is settled.']
+
+      beforeEach(() => {
+        readable = ['rec-2']
+      })
+
+      it("a shared chat: its owner's run is given a stub in place of the whole turn", async () => {
+        rows = [...lost, ...carols(named), ask(5, 'hello', { authorUserId: DANA }), answer(6, 'Hello Dana.', { requestedBy: DANA })]
+        const turns = await history()
+        expectNoneOf(turns, [...CAROLS, '4.2M'])
+        expect(contents(turns)).to.include.members(['budget?', 'hello'])
+      })
+
+      it("a shared chat: a participant's run is given none of the others' turns, and their own", async () => {
+        const EVE = 'e00000000000000000000003'
+        rows = [
+          ...lost,
+          ...carols(named),
+          ask(5, 'and the launch?', { senderId: EVE }),
+          answer(6, 'The launch is on 3 May.', { senderId: EVE, citations: [cite('rec-1')] }),
+        ]
+        const turns = await history({ actorId: EVE })
+        expectNoneOf(turns, [...CAROLS, 'budget?', '4.2M', '3 May'])
+        expect(contents(turns)).to.include('and the launch?')
+      })
+
+      it('where the closed source is that of the turn itself: a stub too, and the rest of the chat as it is', async () => {
+        readable = ['rec-1']
+        rows = [...lost, ...carols(named)]
+        const turns = await history()
+        expectNoneOf(turns, CAROLS)
+        expect(contents(turns)).to.include('budget?')
+      })
+    })
+
     describe('a new question the harness runs, after the source of the first answer was closed', () => {
       const picked = { appliedFilters: { kb: [{ id: 'kb-1', name: 'Plans', nodeType: 'kb', mentioned: false }] } }
       const none = { recordIds: [], complete: true }

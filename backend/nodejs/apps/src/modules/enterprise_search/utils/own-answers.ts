@@ -103,13 +103,17 @@ export const senderHistoryCheck =
         ? String(row.senderId)
         : (rowAuthorOf(row, ownerId) ?? ownerId);
     const isOwn = (row: Row): boolean => authorOf(row) === actorId;
-    // Whose rows the turn's model is given as they are: the sender's own, and in a chat of theirs those of another
-    // person that no `senderId` names, which a copy keeps and a chat's history takes for its owner's. A Compare branch
-    // is nobody else's, so its history keeps the ones that name a sender too.
+    const isBranch = session.session.compareOf != null;
+    // Whose answers leave the history to this check once their sender can't open a source: their own, and in a chat of
+    // theirs those of another person that no `senderId` names.
+    const isCounted = (row: Row): boolean =>
+      isOwn(row) || (actorId === ownerId && (row.senderId == null || isBranch));
+    // Whose rows this check then gives as they are: the sender's own, and in a chat of theirs the rows it was copied
+    // with. A Compare branch is a copy as a whole. Every other row is another participant's, whichever field names them.
     const isGiven = (row: Row): boolean =>
       isOwn(row) ||
       (actorId === ownerId &&
-        (row.senderId == null || session.session.compareOf != null));
+        (isBranch || (row.senderId == null && row.copied === true)));
     const through = Math.max(0, ...stored.map((row) => row.seq));
     // A turn asked again keeps the sources its stored question picked.
     const rows = beforeTurnOf(stored, leaving);
@@ -143,7 +147,7 @@ export const senderHistoryCheck =
       viewer,
       stored as unknown as ViewerMessage[],
       {
-        isOwn: (_message, i) => isGiven(stored[i] as Row),
+        isOwn: (_message, i) => isCounted(stored[i] as Row),
         isHidden: (_message, i) => {
           const seen = judged[i];
           return seen === undefined || isHidden(seen);
