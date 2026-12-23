@@ -240,7 +240,9 @@ def name_pattern(query: str | None) -> str | None:
 
 def filters_sql(filters: dict[str, Any], p: Params, *, browse: bool = False) -> str:
     """The content filters of a listing as conditions on a row ``r``. ``connector_ids`` and ``origins`` are the connector's, decided by the caller. ``browse``: a browse's, whose
-    sidebar (``only_containers``) also reads the records that have a hierarchy child, for the browse to keep those whose arrow is on (``_kh_browse``)."""
+    sidebar (``only_containers``) also reads the records that have a hierarchy child, for the browse to keep those whose arrow is on (``_kh_browse``).
+    ``$1`` is the organisation in every statement these go into. The probes of graph.nodes and graph.edges name it, not ``r.org_id``: from a constant the planner reads
+    one hash partition, else it plans all 16 for each probe (about 30 ms, against 2, to plan a statement that runs in 1 ms)."""
     out: list[str] = []
     if q := filters.get("search_query"):
         name = "r.name_key"
@@ -260,7 +262,7 @@ def filters_sql(filters: dict[str, Any], p: Params, *, browse: bool = False) -> 
         out.append(f"(r.kind = 3 AND r.record_type = ANY({p.add(list(rt))}::text[]))")
     if st := filters.get("indexing_status"):
         # OFFSET 0: a probe of each row's node by its key, in the window's order; as a join the plan read every node of the organisation to keep one window
-        out.append("(r.kind = 3 AND EXISTS (SELECT 1 FROM graph.nodes n WHERE n.org_id = r.org_id AND n.coll = 'records' AND n.id = r.id "
+        out.append("(r.kind = 3 AND EXISTS (SELECT 1 FROM graph.nodes n WHERE n.org_id = $1 AND n.coll = 'records' AND n.id = r.id "
                    f"AND n.doc->>'indexingStatus' = ANY({p.add(list(st))}::text[]) OFFSET 0))")
     for label, col in (("created_at", "created_ms"), ("updated_at", "updated_ms")):
         w = filters.get(label) or {}
@@ -290,11 +292,11 @@ def filters_sql(filters: dict[str, Any], p: Params, *, browse: bool = False) -> 
         # node of the row's org: each probe reads the edges' primary key (org, coll, from_id, ...) and the node's, per row, in the window's order (OFFSET 0
         # keeps it a probe). A flat listing reads its rows from ``AUTHOR_ROWS`` admitted first; this keeps every other read (browse, count) to the same rows.
         out.append("(r.kind = 3 AND NOT r.folder AND NOT r.placeholder "
-                   "AND NOT EXISTS (SELECT 1 FROM graph.nodes d WHERE d.org_id = r.org_id AND d.coll = 'records' AND d.id = r.id AND d.doc->'isInternal' = 'true'::jsonb OFFSET 0) "
-                   "AND EXISTS (SELECT 1 FROM graph.edges e WHERE e.org_id = r.org_id AND e.coll = 'entityRelations' "
+                   "AND NOT EXISTS (SELECT 1 FROM graph.nodes d WHERE d.org_id = $1 AND d.coll = 'records' AND d.id = r.id AND d.doc->'isInternal' = 'true'::jsonb OFFSET 0) "
+                   "AND EXISTS (SELECT 1 FROM graph.edges e WHERE e.org_id = $1 AND e.coll = 'entityRelations' "
                    f"AND e.from_id = r.id AND e.from_coll = 'records' AND e.to_id = ANY({p.add(people_ids)}::text[]) AND e.to_coll IN ('users', 'person') "
                    f"AND e.ekey = ANY({p.add(people_edges())}::text[]) "
-                   "AND EXISTS (SELECT 1 FROM graph.nodes n WHERE n.org_id = e.org_id AND n.coll = e.to_coll AND n.id = e.to_id) OFFSET 0))")
+                   "AND EXISTS (SELECT 1 FROM graph.nodes n WHERE n.org_id = $1 AND n.coll = e.to_coll AND n.id = e.to_id) OFFSET 0))")
     if filters.get("only_containers"):      # a flat listing gives a record no arrow, so its sidebar is the groups and the folders
         out.append(WITH_CHILDREN if browse else "(r.kind = 2 OR r.folder)")
     return "".join(f" AND {c}" for c in out)

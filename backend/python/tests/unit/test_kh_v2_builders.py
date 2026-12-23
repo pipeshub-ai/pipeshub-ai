@@ -692,7 +692,7 @@ def test_builders_emit_author_condition_on_both(neo4j: Neo4jProvider, arango: Ar
 
     p = kgl.Params(["org", 1, None])
     where = kgl.filters_sql({"author_ids": ids}, p)
-    assert "graph.edges e" in where and "e.org_id = r.org_id" in where and "graph.nodes n" in where
+    assert "graph.edges e" in where and "e.org_id = $1" in where and "graph.nodes n" in where
     assert ids in p.values and ["AUTHORED_BY"] in p.values and "priya-1" not in where
     assert "graph.edges" not in kgl.filters_sql({}, kgl.Params(["org", 1, None]))
 

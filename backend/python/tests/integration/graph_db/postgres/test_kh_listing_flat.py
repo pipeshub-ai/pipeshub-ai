@@ -730,6 +730,8 @@ async def test_the_indexing_status_filter_probes_each_rows_node_and_never_joins_
         plan = json.loads(await con.fetchval("EXPLAIN (FORMAT JSON) " + kgl.page_sql("updatedAt", "DESC", "next", where, None, admit), *q.values))
         joined = _joined_reads(plan_gate.root(plan), "nodes")
         assert plan_gate.scans(plan, "nodes") and not joined, f"indexing status ({'after' if analyzed else 'before'} ANALYZE) joins the organisation's nodes: {joined}"
+        parts = {n["Relation Name"] for n in plan_gate.scans(plan, "nodes")}
+        assert len(parts) == 1, f"the probe plans every hash partition of graph.nodes, which takes longer than the page: {sorted(parts)}"
     finally:
         await con.close()
 
