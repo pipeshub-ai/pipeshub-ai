@@ -843,8 +843,10 @@ class KnowledgeBaseService:
 
         owner_user_id (hidden KBs only) is who becomes createdBy/OWNER — the
         project owner, not whoever triggered first use. The authenticated
-        caller, if different, is granted WRITER in the same write so they can
-        upload immediately without becoming an immovable creator.
+        caller, if different, is granted only the role they are listed with
+        (writer_user_ids / reader_user_ids), in the same write. A caller who is
+        in the project through a team gets no grant of their own: it would
+        outlive the team's access.
         """
         try:
             self.logger.info(f"🚀 Creating KB '{name}' for user {user_id} in org {org_id}")
@@ -908,10 +910,13 @@ class KnowledgeBaseService:
                 created_by = owner_user_id
                 owner_key = owner.get("id") or owner.get("_key")
 
-            # The requester already has WRITER (or OWNER) from the create
-            # write. A direct-viewer who is an editor via a team still
-            # arrives in extra_readers from the project member row — sharing
-            # that would demote them and block the upload they just started.
+            # The create write grants the owner and a listed caller; share the rest.
+            requester_role = (
+                "OWNER" if requester_key == owner_key
+                else "WRITER" if user_id in extra_writers
+                else "READER" if user_id in extra_readers
+                else None
+            )
             already_granted = {user_id, created_by}
             extra_writers = [uid for uid in extra_writers if uid not in already_granted]
             extra_readers = [uid for uid in extra_readers if uid not in already_granted]
@@ -961,12 +966,12 @@ class KnowledgeBaseService:
                     timestamp=timestamp,
                 )
             ]
-            if requester_key != owner_key:
+            if requester_role and requester_key != owner_key:
                 permission_edges.append(
                     _user_kb_permission_edge(
                         from_id=requester_key,
                         kb_id=kb_key,
-                        role="WRITER",
+                        role=requester_role,
                         timestamp=timestamp,
                     )
                 )
@@ -1045,7 +1050,6 @@ class KnowledgeBaseService:
                 # A retry would write a second knowledge base: each create makes a new kb_key.
                 return _after_write(share_error, KB_CREATED_SHARING_UNFINISHED_REASON)
 
-            caller_role = "OWNER" if requester_key == owner_key else "WRITER"
             self.logger.info(f"✅ KB '{name}' created successfully: {kb_key}")
             return {
                 "id": kb_data["id"],
@@ -1053,7 +1057,8 @@ class KnowledgeBaseService:
                 "createdAtTimestamp": kb_data["createdAtTimestamp"],
                 "updatedAtTimestamp": kb_data["updatedAtTimestamp"],
                 "success": True,
-                "userRole": caller_role,
+                # Not listed: they read through a team's grant at least.
+                "userRole": requester_role or "READER",
             }
 
         except Exception as e:
@@ -1284,10 +1289,11 @@ class KnowledgeBaseService:
             self.logger.error(f"❌ Failed to update knowledge base: {str(e)}")
             return _failed(e, action_failed("update this knowledge base"))
 
-    async def _writer_may_delete_hidden_orphan(self, kb_id: str, user_id: str) -> bool:
+    async def _initiator_may_delete_hidden_orphan(self, kb_id: str, user_id: str) -> bool:
         """The editor who created a project collection may remove their empty
-        unused copy after losing the link race. Any WRITER delete would let
-        another editor drop the project's live collection."""
+        unused copy after losing the link race, whatever their role on it: an
+        editor through a team has no grant of their own. Any WRITER delete would
+        let another editor drop the project's live collection."""
         kb = await self.graph_provider.get_document(kb_id, CollectionNames.APPS.value)
         if not _is_hidden_orphan_initiator(kb, user_id):
             return False
@@ -1313,29 +1319,29 @@ class KnowledgeBaseService:
         """
         try:
             self.logger.info(f"🚀 Deleting knowledge base {kb_id}")
-            user_key, user_role, err = await self._resolve_user_and_kb_access(
+            _, user_role, err = await self._resolve_user_and_kb_access(
                 kb_id, user_id, required_roles=["OWNER", "WRITER"],
                 permission_denied_reason="Only KB owners can delete knowledge bases", org_id=org_id,
             )
-            if err:
-                # _resolve_user_and_kb_access already logged the denial at warning level;
-                # re-logging here at error would inflate error-rate metrics with auth events.
+            if err and err.get("code") not in (403, 404):
                 return err
-            if user_role != "OWNER" and not await self._writer_may_delete_hidden_orphan(
+            if user_role != "OWNER" and not await self._initiator_may_delete_hidden_orphan(
                 kb_id, user_id,
             ):
-                return {
+                # _resolve_user_and_kb_access already logged the denial at warning level;
+                # re-logging here at error would inflate error-rate metrics with auth events.
+                return err or {
                     "success": False,
                     "code": 403,
                     "reason": "Only KB owners can delete knowledge bases",
                 }
 
-            self.logger.info(f"🔐 User {user_key} has {user_role} permission - proceeding with deletion")
+            self.logger.info(f"User {user_id} has {user_role} permission - proceeding with deletion")
 
             audience = await self._delete_audience(kb_id)
             result = await self.delete_unchecked(kb_id, org_id)
             if result.get("success"):
-                self.logger.info(f"✅ Knowledge base {kb_id} deleted successfully by user_key={user_key}")
+                self.logger.info(f"Knowledge base {kb_id} deleted successfully by user_id={user_id}")
                 result = {**result, **audience}
             return result
 

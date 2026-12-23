@@ -229,7 +229,7 @@ describe('ProjectKnowledgeBaseService', () => {
     });
 
     it(
-      'grants the caller as WRITER even when their member row is viewer',
+      'keeps a direct viewer who opens first at READER, whatever a team gives them',
       async () => {
       const viewerCaller = userMember('viewer');
       const otherViewer = userMember('viewer');
@@ -250,7 +250,6 @@ describe('ProjectKnowledgeBaseService', () => {
         HEADERS,
         ORG_ID,
         PROJECT_ID,
-        viewerCaller.id,
       );
 
       expect(bodiesSentTo(exec, `${KB_URL}/`, HttpMethod.POST)).to.deep.equal([
@@ -258,8 +257,7 @@ describe('ProjectKnowledgeBaseService', () => {
           name: `project:${PROJECT_ID}`,
           isHidden: true,
           ownerUserId: OWNER_ID,
-          writerUserIds: [viewerCaller.id],
-          readerUserIds: [otherViewer.id],
+          readerUserIds: [viewerCaller.id, otherViewer.id],
         },
       ]);
     });
@@ -576,6 +574,88 @@ describe('ProjectKnowledgeBaseService', () => {
         ),
         BadGatewayError,
       );
+    });
+  });
+
+  describe('reconcileUserGrants', () => {
+    const editor = userMember('editor');
+    const viewer = userMember('viewer');
+    const team = teamMember('viewer');
+    const project = makeProject({
+      linkedKnowledgeBaseId: 'kb-1',
+      members: [editor.member, viewer.member, team.member],
+    });
+    const grant = (userId: string, role: string): any => ({ type: 'USER', userId, role });
+
+    function stubList(statusCode: number, permissions: any[]): void {
+      exec.withArgs(permissionsUrl('kb-1'), HttpMethod.GET).resolves(respond(statusCode, { permissions }));
+      exec.withArgs(permissionsUrl('kb-1'), HttpMethod.DELETE).resolves(respond(200));
+      exec.withArgs(permissionsUrl('kb-1'), HttpMethod.POST).resolves(respond(200));
+    }
+
+    it('revokes a stray grant and keeps the owner, the members and the teams', async () => {
+      sinon.stub(Project, 'findOne').resolves(project);
+      stubList(200, [
+        grant(OWNER_ID, 'OWNER'),
+        grant(editor.id, 'WRITER'),
+        grant(viewer.id, 'READER'),
+        grant('stray-1', 'WRITER'),
+        { type: 'TEAM', id: team.id, role: null },
+      ]);
+
+      await ProjectKnowledgeBaseService.reconcileUserGrants(appConfig, HEADERS, project);
+
+      expect(bodiesSentTo(exec, permissionsUrl('kb-1'), HttpMethod.DELETE)).to.deep.equal([
+        { userIds: ['stray-1'], teamIds: [] },
+      ]);
+      expect(bodiesSentTo(exec, permissionsUrl('kb-1'), HttpMethod.POST)).to.deep.equal([]);
+    });
+
+    it('lowers a direct viewer who still holds WRITER', async () => {
+      sinon.stub(Project, 'findOne').resolves(project);
+      stubList(200, [grant(OWNER_ID, 'OWNER'), grant(viewer.id, 'WRITER')]);
+
+      await ProjectKnowledgeBaseService.reconcileUserGrants(appConfig, HEADERS, project);
+
+      expect(bodiesSentTo(exec, permissionsUrl('kb-1'), HttpMethod.DELETE)).to.deep.equal([]);
+      expect(bodiesSentTo(exec, permissionsUrl('kb-1'), HttpMethod.POST)).to.deep.equal([
+        { userIds: [viewer.id], teamIds: [], role: 'READER' },
+      ]);
+    });
+
+    it('keeps a member who was added after the caller read the project', async () => {
+      const added = userMember('editor');
+      sinon.stub(Project, 'findOne').resolves(makeProject({
+        linkedKnowledgeBaseId: 'kb-1', members: [added.member],
+      }));
+      stubList(200, [grant(OWNER_ID, 'OWNER'), grant(added.id, 'WRITER')]);
+
+      await ProjectKnowledgeBaseService.reconcileUserGrants(appConfig, HEADERS, project);
+
+      expect(bodiesSentTo(exec, permissionsUrl('kb-1'), HttpMethod.DELETE)).to.deep.equal([]);
+    });
+
+    for (const [label, status, permissions] of [
+      ['refused', 403, []],
+      ['empty', 200, []],
+      ['without the owner', 200, [grant('stray-1', 'WRITER')]],
+    ] as const) {
+      it(`revokes nothing and does not throw when the list is ${label}`, async () => {
+        sinon.stub(Project, 'findOne').resolves(project);
+        stubList(status, [...permissions]);
+
+        await ProjectKnowledgeBaseService.reconcileUserGrants(appConfig, HEADERS, project);
+
+        expect(exec.getCalls().map((call) => call.args[1])).to.deep.equal([HttpMethod.GET]);
+      });
+    }
+
+    it('does not throw when the connectors service cannot be reached', async () => {
+      exec.rejects(new Error('socket hang up'));
+
+      await ProjectKnowledgeBaseService.reconcileUserGrants(appConfig, HEADERS, project);
+
+      expect(exec.callCount).to.equal(1);
     });
   });
 
