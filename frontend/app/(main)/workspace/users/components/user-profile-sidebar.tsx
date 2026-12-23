@@ -132,6 +132,7 @@ export function UserProfileSidebar() {
             <Avatar
               size="2"
               variant="soft"
+              src={profileUser.profilePicture}
               fallback={getInitials(displayName)}
               style={{ flexShrink: 0 }}
             />
@@ -147,14 +148,6 @@ export function UserProfileSidebar() {
           value={profileUser.role || 'Member'}
         />
         <ProfileField
-          label={t('workspace.users.profile.companyDesignation')}
-          value="-"
-        />
-        <ProfileField
-          label={t('workspace.users.profile.teamsCount')}
-          value="-"
-        />
-        <ProfileField
           label={t('workspace.users.profile.status')}
           value={t(`workspace.users.statuses.${status.toLowerCase()}`)}
           valueColor={statusColor}
@@ -167,10 +160,6 @@ export function UserProfileSidebar() {
         <ProfileField
           label={t('workspace.users.profile.dateJoined')}
           value={profileUser.hasLoggedIn ? formatDateTime(profileUser.createdAtTimestamp) : '—'}
-        />
-        <ProfileField
-          label={t('workspace.users.profile.invitedBy')}
-          value="-"
         />
 
         {profileUser.userId && harnessOn && (

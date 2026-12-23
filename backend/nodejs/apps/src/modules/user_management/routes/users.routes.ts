@@ -162,8 +162,15 @@ const createUserValidationSchema = z.object({
 const bulkInviteBody = z.object({
   emails: z
     .array(z.string())
-    .min(1, 'emails are required'),
-  groupIds: z.array(z.string()).optional(),
+    .min(1, 'emails are required')
+    .max(1000, 'At most 1000 people can be invited at once'),
+  groupIds: z
+    .array(
+      z
+        .string()
+        .regex(/^[a-fA-F0-9]{24}$/, 'groupIds must contain valid group IDs'),
+    )
+    .optional(),
   role: z.enum(['admin', 'member']).optional(),
 });
 
@@ -281,6 +288,7 @@ const getAllUsersQueryParams = z.object({
   search: z.string().optional(),
   hasLoggedIn: z.enum(['true', 'false']).optional(),
   isBlocked: z.enum(['true', 'false']).optional(),
+  isDisabled: z.enum(['true', 'false']).optional(),
   // Date filters, as epoch milliseconds: `From` inclusive, `To` exclusive.
   joinedFrom: epochMsParam,
   joinedTo: epochMsParam,

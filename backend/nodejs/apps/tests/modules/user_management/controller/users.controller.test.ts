@@ -3464,8 +3464,30 @@ describe('UserController', () => {
       expect(error.message).to.equal('User not found');
     });
 
+    for (const [what, extra] of [
+      ['a deactivated person', { isDisabled: true }],
+      ['a service account', { kind: 'service' }],
+    ] as const) {
+      it(`refuses to invite ${what} again`, async () => {
+        req.params.id = '507f1f77bcf86cd799439011';
+        sinon.stub(Org, 'findOne').resolves({ _id: req.user.orgId, registeredName: 'Test Org' } as any);
+        sinon.stub(Users, 'findOne').resolves({
+          _id: '507f1f77bcf86cd799439011',
+          email: 'off@test.com',
+          hasLoggedIn: false,
+          ...extra,
+        } as any);
+
+        await controller.resendInvite(req, res, next);
+
+        expect(next.firstCall.args[0]).to.have.property('statusCode', 400);
+        expect(mockMailService.sendMail.called).to.be.false;
+      });
+    }
+
     it('should send invite with password reset link when password auth is enabled', async () => {
       req.params.id = '507f1f77bcf86cd799439011';
+      req.user.fullName = 'Ina Inviter';
 
       sinon.stub(Org, 'findOne').resolves({
         _id: req.user.orgId,
@@ -3496,6 +3518,8 @@ describe('UserController', () => {
 
         // Verify the link uses #token= hash fragment, not ?token= query param
         const mailCall = mockMailService.sendMail.firstCall.args[0];
+        // The mail names the person who sends it, not the one who gets it.
+        expect(mailCall.templateData.invitee).to.equal('Ina Inviter');
         const link: string = mailCall.templateData.link;
         expect(link).to.match(/\/reset-password#token=.+/);
         expect(link).to.not.include('?token=');
@@ -4828,6 +4852,34 @@ describe('UserController', () => {
           email: params.usersMails[0],
         });
       }
+    });
+
+    it('invites the whole list when somebody else invites one of its addresses at the same time', async () => {
+      req.body = { emails: ['new1@test.com', 'shared@test.com'] };
+      sinon.stub(Org, 'findOne').resolves({ _id: '507f1f77bcf86cd799439012', registeredName: 'TestOrg' } as any);
+      // Nobody is known at the first look; the other invite has stored the shared address at the second.
+      const find = sinon.stub(Users, 'find');
+      find.onFirstCall().resolves([]);
+      find.resolves([{ _id: 'shared-u', email: 'shared@test.com', hasLoggedIn: false }] as any);
+      const create = sinon.stub(Users, 'create');
+      create.onFirstCall().rejects(Object.assign(new Error('E11000'), { code: 11000 }));
+      create.resolves([{ _id: 'new-u1', email: 'new1@test.com' }] as any);
+      sinon.stub(Users, 'deleteMany').resolves({} as any);
+      sinon.stub(UserCredentials, 'find').returns({
+        select: sinon.stub().returns({
+          lean: sinon.stub().returns({ exec: sinon.stub().resolves([]) }),
+        }),
+      } as any);
+      sinon.stub(UserGroups, 'updateMany').resolves({} as any);
+      sinon.stub(UserGroups, 'updateOne').resolves({} as any);
+      mockAuthService.passwordMethodEnabled.resolves({ statusCode: 200, data: { isPasswordAuthEnabled: true } });
+      mockMailService.sendMail.resolves({ statusCode: 200, data: 'sent' });
+
+      await controller.addManyUsers(req, res, next);
+
+      expect(next.called, String(next.firstCall?.args[0])).to.be.false;
+      expect(res.json.firstCall.args[0]).to.include({ invited: 1, reinvited: 1 });
+      expect((create.secondCall.args[0] as any[]).map((d) => d.email)).to.deep.equal(['new1@test.com']);
     });
 
     it('should handle error when password method check fails', async () => {

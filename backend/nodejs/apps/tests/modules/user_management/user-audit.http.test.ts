@@ -693,7 +693,7 @@ describe('user and group audit lines (HTTP)', function () {
       const newId = calls.find((c) => c.createMany)!.createMany[0];
       const fillerIds = users.filter((u) => u.email.startsWith('filler')).map((u) => u._id);
       expect(calls.filter((c) => !fillerIds.includes(c.deleteById))).to.deep.equal([
-        { restoreByEmails: [dan.email] }, { createMany: [newId] }, { deleteById: newId },
+        { createMany: [newId] }, { restoreByEmails: [dan.email] }, { deleteById: newId },
       ]);
       expect([dan.isDeleted, dan.role]).to.deep.equal([true, 'member']);
       expect(mia.role).to.equal('member');
@@ -732,7 +732,7 @@ describe('user and group audit lines (HTTP)', function () {
       fillAdminsTo(MAX_ORG_ADMINS - 2);
       wrapUserRepo('createMany', (real) => async (o: string, rows: Row[]) => {
         await real(o, rows.slice(0, 1));
-        throw new UniqueConstraintError('duplicate', { key: 'email' });
+        throw new Error('connection lost');
       });
       expect((await call('POST', `${U}/bulk/invite`, ada, { emails: [NEW1, NEW2], role: 'admin' })).status).to.not.equal(200);
       expect(adminCount()).to.equal(MAX_ORG_ADMINS - 2);

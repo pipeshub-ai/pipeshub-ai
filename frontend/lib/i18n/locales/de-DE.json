@@ -2497,13 +2497,12 @@
         "name": "Name",
         "email": "E-Mail",
         "role": "Rolle",
-        "companyDesignation": "Firmenbezeichnung",
         "groupsCount": "Anzahl der Gruppen",
-        "teamsCount": "Anzahl der Teams",
         "status": "Status",
         "lastActive": "Zuletzt aktiv",
         "dateJoined": "Beitrittsdatum",
-        "invitedBy": "Eingeladen von"
+        "notFound": "Diese Person wurde nicht gefunden",
+        "notFoundDescription": "Möglicherweise wurde sie entfernt. Suche in der Liste nach einer anderen Person."
       },
       "roles": {
         "admin": "Admin",
@@ -2593,7 +2592,13 @@
         "cancelPartialError_one": "{{count}} Einladung konnte nicht zurückgezogen werden",
         "cancelPartialError_other": "{{count}} Einladungen konnten nicht zurückgezogen werden",
         "andMore_one": "und {{count}} weitere",
-        "andMore_other": "und {{count}} weitere"
+        "andMore_other": "und {{count}} weitere",
+        "removeConfirmTitle_one": "{{count}} Benutzer entfernen?",
+        "removeConfirmTitle_other": "{{count}} Benutzer entfernen?",
+        "removeConfirmErases": "Private Chats, hochgeladene Dateien, Arbeitsbereiche, Code-Sandboxes und Engine-Anmeldungen der ausgewählten Personen werden gelöscht. Das lässt sich nicht rückgängig machen.",
+        "cancelConfirmTitle_one": "{{count}} Einladung zurückziehen?",
+        "cancelConfirmTitle_other": "{{count}} Einladungen zurückziehen?",
+        "cancelConfirmMessage": "Die ausgewählten Personen können mit der erhaltenen Einladung nicht mehr beitreten."
       },
       "inviteDisabledSmtp": "SMTP ist nicht konfiguriert. Richten Sie die E-Mail-Einstellungen ein, bevor Sie Benutzer einladen.",
       "bulkLabel": "Benutzer"

@@ -502,54 +502,72 @@ export function DateRangePicker({
         border: '1px solid var(--gray-a7)',
         borderRadius: 'var(--radius-2)',
         backgroundColor: 'var(--gray-a3)',
-        cursor: 'pointer',
         overflow: 'hidden',
       }}
     >
-      {icon && (
-        <Flex
-          align="center"
-          justify="center"
+      <Popover.Trigger>
+        {/* A real button, so Tab reaches the set date too. */}
+        <button
+          type="button"
           style={{
-            padding: '0 0 0 8px',
+            display: 'inline-flex',
+            alignItems: 'center',
             height: '100%',
+            padding: 0,
+            border: 'none',
+            background: 'none',
+            font: 'inherit',
+            color: 'inherit',
+            cursor: 'pointer',
+            outlineOffset: -2,
           }}
         >
-          <MaterialIcon name={icon} size={14} color="var(--neutral-11)" />
-        </Flex>
-      )}
-      <Flex
-        align="center"
-        style={{
-          padding: '0 8px',
-          borderRight: '1px solid var(--gray-a7)',
-          height: '100%',
-        }}
-      >
-        <Text size="1" weight="medium" style={{ color: 'var(--neutral-11)', lineHeight: '18px', whiteSpace: 'nowrap' }}>{label}</Text>
-      </Flex>
-      <Flex
-        align="center"
-        style={{
-          padding: '0 8px',
-          borderRight: '1px solid var(--gray-a7)',
-          height: '100%',
-        }}
-      >
-        <Text size="1" style={{ color: 'var(--neutral-11)', fontWeight: 400, lineHeight: '18px', whiteSpace: 'nowrap' }}>
-          {dateType ? DATE_TYPE_LABELS[dateType].toLocaleLowerCase(locale) : 'on'}
-        </Text>
-      </Flex>
-      <Flex
-        align="center"
-        style={{
-          padding: '0 8px',
-          borderRight: '1px solid var(--gray-a7)',
-          height: '100%',
-        }}
-      >
-        <Text size="1" weight="medium" style={{ color: 'var(--neutral-11)', lineHeight: '18px', whiteSpace: 'nowrap' }}>{getDateValue()}</Text>
-      </Flex>
+          {icon && (
+            <Flex
+              align="center"
+              justify="center"
+              style={{
+                padding: '0 0 0 8px',
+                height: '100%',
+              }}
+            >
+              <MaterialIcon name={icon} size={14} color="var(--neutral-11)" />
+            </Flex>
+          )}
+          <Flex
+            align="center"
+            style={{
+              padding: '0 8px',
+              borderRight: '1px solid var(--gray-a7)',
+              height: '100%',
+            }}
+          >
+            <Text size="1" weight="medium" style={{ color: 'var(--neutral-11)', lineHeight: '18px', whiteSpace: 'nowrap' }}>{label}</Text>
+          </Flex>
+          <Flex
+            align="center"
+            style={{
+              padding: '0 8px',
+              borderRight: '1px solid var(--gray-a7)',
+              height: '100%',
+            }}
+          >
+            <Text size="1" style={{ color: 'var(--neutral-11)', fontWeight: 400, lineHeight: '18px', whiteSpace: 'nowrap' }}>
+              {dateType ? DATE_TYPE_LABELS[dateType].toLocaleLowerCase(locale) : 'on'}
+            </Text>
+          </Flex>
+          <Flex
+            align="center"
+            style={{
+              padding: '0 8px',
+              borderRight: '1px solid var(--gray-a7)',
+              height: '100%',
+            }}
+          >
+            <Text size="1" weight="medium" style={{ color: 'var(--neutral-11)', lineHeight: '18px', whiteSpace: 'nowrap' }}>{getDateValue()}</Text>
+          </Flex>
+        </button>
+      </Popover.Trigger>
       <Flex
         align="center"
         justify="center"
@@ -565,28 +583,30 @@ export function DateRangePicker({
       </Flex>
     </Flex>
   ) : (
-    <Button
-      variant="outline"
-      size="1"
-      radius="medium"
-      color="gray"
-      style={{
-        height: 28,
-        padding: '0 6px 0 10px',
-        gap: 6,
-        cursor: 'pointer',
-        borderRadius: 'var(--radius-2)',
-        border: '1px solid var(--olive-4)',
-        boxShadow: 'none',
-        fontWeight: 400,
-      }}
-    >
-      {icon && (
-        <MaterialIcon name={icon} size={14} color="var(--neutral-11)" />
-      )}
-      <Text size="1" style={{ fontWeight: 400, lineHeight: '18px', color: 'var(--neutral-11)' }}>{label}</Text>
-      <MaterialIcon name="expand_more" size={14} color="var(--neutral-11)" />
-    </Button>
+    <Popover.Trigger>
+      <Button
+        variant="outline"
+        size="1"
+        radius="medium"
+        color="gray"
+        style={{
+          height: 28,
+          padding: '0 6px 0 10px',
+          gap: 6,
+          cursor: 'pointer',
+          borderRadius: 'var(--radius-2)',
+          border: '1px solid var(--olive-4)',
+          boxShadow: 'none',
+          fontWeight: 400,
+        }}
+      >
+        {icon && (
+          <MaterialIcon name={icon} size={14} color="var(--neutral-11)" />
+        )}
+        <Text size="1" style={{ fontWeight: 400, lineHeight: '18px', color: 'var(--neutral-11)' }}>{label}</Text>
+        <MaterialIcon name="expand_more" size={14} color="var(--neutral-11)" />
+      </Button>
+    </Popover.Trigger>
   );
 
   const triggerField = (
@@ -967,11 +987,7 @@ export function DateRangePicker({
 
   return (
     <Popover.Root open={isOpen} onOpenChange={handleOpenChange}>
-      {triggerVariant === 'field' ? (
-        triggerField
-      ) : (
-        <Popover.Trigger>{triggerToolbar}</Popover.Trigger>
-      )}
+      {triggerVariant === 'field' ? triggerField : triggerToolbar}
 
       <Popover.Content
         side="bottom"

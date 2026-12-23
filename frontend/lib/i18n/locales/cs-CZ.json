@@ -2613,13 +2613,12 @@
         "name": "Jméno",
         "email": "E-mail",
         "role": "Role",
-        "companyDesignation": "Pozice ve společnosti",
         "groupsCount": "Počet skupin, jichž je členem",
-        "teamsCount": "Počet týmů, jichž je členem",
         "status": "Stav",
         "lastActive": "Naposledy aktivní",
         "dateJoined": "Datum připojení",
-        "invitedBy": "Pozval(a)"
+        "notFound": "Tuto osobu se nepodařilo najít",
+        "notFoundDescription": "Mohla být odebrána. Jinou osobu vyhledejte v seznamu."
       },
       "roles": {
         "admin": "Správce",
@@ -2735,7 +2734,17 @@
         "andMore_one": "a {{count}} další",
         "andMore_few": "a {{count}} další",
         "andMore_many": "a {{count}} dalšího",
-        "andMore_other": "a {{count}} dalších"
+        "andMore_other": "a {{count}} dalších",
+        "removeConfirmTitle_one": "Odebrat {{count}} uživatele?",
+        "removeConfirmTitle_few": "Odebrat {{count}} uživatele?",
+        "removeConfirmTitle_many": "Odebrat {{count}} uživatele?",
+        "removeConfirmTitle_other": "Odebrat {{count}} uživatelů?",
+        "removeConfirmErases": "Soukromé chaty, nahrané soubory, pracovní prostory, sandboxy pro kód a přihlášení k enginům vybraných osob budou vymazány. Nelze to vrátit zpět.",
+        "cancelConfirmTitle_one": "Zrušit {{count}} pozvánku?",
+        "cancelConfirmTitle_few": "Zrušit {{count}} pozvánky?",
+        "cancelConfirmTitle_many": "Zrušit {{count}} pozvánky?",
+        "cancelConfirmTitle_other": "Zrušit {{count}} pozvánek?",
+        "cancelConfirmMessage": "Vybrané osoby se už s obdrženou pozvánkou nebudou moci připojit."
       },
       "inviteDisabledSmtp": "SMTP není nakonfigurováno. Před pozváním uživatelů nastavte e-mail.",
       "bulkLabel": "Uživatelé"

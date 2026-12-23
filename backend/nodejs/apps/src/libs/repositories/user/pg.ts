@@ -602,20 +602,20 @@ export class PgUserRepository implements UserRepository, Importable {
         q.hasLoggedIn !== undefined
           ? `u.has_logged_in = ${p.add(q.hasLoggedIn)}`
           : undefined;
+      let status = loggedIn;
       if (blockedIds !== undefined) {
-        const ids = p.add(oidsOf(blockedIds));
+        const isBlocked = `u.id = ANY(${p.add(oidsOf(blockedIds))}::text[])`;
         if (q.blocked === true) {
           // blocked people, and with `hasLoggedIn` either condition
-          conds.push(
-            loggedIn
-              ? `(${loggedIn} OR u.id = ANY(${ids}::text[]))`
-              : `u.id = ANY(${ids}::text[])`,
-          );
+          status = loggedIn ? `(${loggedIn} OR ${isBlocked})` : isBlocked;
         } else {
-          if (loggedIn) conds.push(loggedIn);
-          conds.push(`NOT (u.id = ANY(${ids}::text[]))`);
+          status = `${loggedIn ? `${loggedIn} AND ` : ''}NOT (${isBlocked})`;
         }
-      } else if (loggedIn) conds.push(loggedIn);
+      }
+      if (q.disabled === true) {
+        status = status ? `((${status}) OR u.is_disabled)` : 'u.is_disabled';
+      } else if (q.disabled === false) conds.push('NOT u.is_disabled');
+      if (status) conds.push(status);
       if (q.groupIds !== undefined && q.groupIds.length > 0) {
         conds.push(`u.id IN (SELECT m.user_id FROM identity.user_group_members m JOIN identity.user_groups g ON g.org_id = m.org_id AND g.id = m.group_id
           WHERE m.org_id = ${org} AND g.org_id = ${org} AND NOT g.is_deleted AND g.id = ANY(${p.add(oidsOf(q.groupIds))}::text[]))`);

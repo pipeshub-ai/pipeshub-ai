@@ -391,6 +391,7 @@ export class UserController {
       search,
       hasLoggedIn,
       isBlocked,
+      isDisabled,
       groupIds,
       includeServiceAccounts,
       joinedFrom,
@@ -448,13 +449,16 @@ export class UserController {
       query.search = String(search);
     }
 
-    // Status filters: hasLoggedIn and isBlocked
-    // When both are present, either condition matches.
+    // Status filters: hasLoggedIn, isBlocked and isDisabled
+    // With isBlocked=true or isDisabled=true, either condition matches.
     if (hasLoggedIn !== undefined && hasLoggedIn !== '') {
       query.hasLoggedIn = String(hasLoggedIn) === 'true';
     }
     if (isBlocked !== undefined && isBlocked !== '') {
       query.blocked = String(isBlocked) === 'true';
+    }
+    if (isDisabled !== undefined && isDisabled !== '') {
+      query.disabled = String(isDisabled) === 'true';
     }
 
     // groupIds filter: restrict to users belonging to any of the specified groups
@@ -2381,6 +2385,14 @@ export class UserController {
       if (user?.hasLoggedIn) {
         throw new BadRequestError('User has already accepted the invite');
       }
+      if (user.kind === 'service') {
+        throw new BadRequestError('A service account cannot be invited');
+      }
+      if (user.isDisabled) {
+        throw new BadRequestError(
+          'This account is deactivated. Reactivate it before you send the invite again.',
+        );
+      }
 
       const email = user?.email;
       const userId = req.user?.userId;
@@ -2413,7 +2425,7 @@ export class UserController {
           usersMails: [email],
           subject: `You are invited to join ${org?.registeredName} `,
           templateData: {
-            invitee: user?.fullName,
+            invitee: req.user.fullName,
             orgName: org?.shortName || org?.registeredName,
             link: `${this.config.frontendUrl}/reset-password#token=${passwordResetToken}`,
           },
@@ -2431,7 +2443,7 @@ export class UserController {
           usersMails: [email],
           subject: `You are invited to join ${org?.registeredName} `,
           templateData: {
-            invitee: user?.fullName,
+            invitee: req.user.fullName,
             orgName: org?.shortName || org?.registeredName,
             link: `${this.config.frontendUrl}/sign-in`,
           },
@@ -2827,6 +2839,7 @@ export class UserController {
     inviterName: string | undefined,
     org: { registeredName?: string; shortName?: string } | null,
     inviteRole: 'admin' | 'member' = 'member',
+    retries = 3,
   ): Promise<InviteResult> {
     // Service-account addresses are not invitable, and are dropped before
     // anything is derived from the list. They belong to machine identities
@@ -2836,6 +2849,7 @@ export class UserController {
     // account screen then could not use. They must not count toward the
     // administrator limit either.
     emails = emails.filter((email) => !isServiceAccountEmail(email));
+    const asked = emails;
 
     const users = getUserRepository();
     const groups = getGroupRepository();
@@ -2926,10 +2940,7 @@ export class UserController {
     // statement: without a replica set, a batch that fails partway has made
     // nobody an admin.
     const grant = async (tx?: Tx): Promise<InviteGrant> => {
-      const restored =
-        deletedUsers.length > 0
-          ? await users.restoreByEmails(orgId, deletedEmails, tx)
-          : [];
+      // First, as the only write another invite can refuse: nothing else is done then.
       const created =
         emailsForNewAccounts.length > 0
           ? await users.createMany(
@@ -2942,6 +2953,10 @@ export class UserController {
               })),
               tx,
             )
+          : [];
+      const restored =
+        deletedUsers.length > 0
+          ? await users.restoreByEmails(orgId, deletedEmails, tx)
           : [];
       if (inviteRole === 'admin') {
         const ids = [...restored, ...created, ...pendingToPromote]
@@ -2968,15 +2983,33 @@ export class UserController {
         await users.markDeleted(orgId, user._id);
       }
     };
-    const { restoredUsers, newUsers } =
-      additionalAdmins > 0
-        ? await writeEnsuringAdminCap(
-            orgId,
-            this.config.rsAvailable === 'true',
-            grant,
-            undoGrant,
-          )
-        : await grant();
+    let granted: InviteGrant;
+    try {
+      granted =
+        additionalAdmins > 0
+          ? await writeEnsuringAdminCap(
+              orgId,
+              this.config.rsAvailable === 'true',
+              grant,
+              undoGrant,
+            )
+          : await grant();
+    } catch (error) {
+      // Somebody else invited one of these addresses meanwhile: read the list again, it is a pending account now.
+      if (retries > 0 && error instanceof UniqueConstraintError) {
+        return this.processInvites(
+          asked,
+          groupIds,
+          orgId,
+          inviterName,
+          org,
+          inviteRole,
+          retries - 1,
+        );
+      }
+      throw error;
+    }
+    const { restoredUsers, newUsers } = granted;
 
     // shortcut: the audit lines and mails below use what was read before the grant, so an account removed
     // meanwhile (or, on standalone Mongo, created by this invite and removed before the grant) still gets its

@@ -56,7 +56,7 @@ export function SelectDropdown({
             <Flex direction="column">
               <Text size="2">{option.label}</Text>
               {option.description && (
-                <Text size="1" style={{ color: 'var(--gray-11)' }}>
+                <Text size="1" className="select-option-description">
                   {option.description}
                 </Text>
               )}

@@ -102,6 +102,7 @@ export const UsersApi = {
     search?: string;
     hasLoggedIn?: string;
     isBlocked?: string;
+    isDisabled?: string;
     groupIds?: string;
     /** Epoch-ms bounds on the join date: `From` inclusive, `To` exclusive. */
     joinedFrom?: string;
@@ -181,6 +182,7 @@ export const UsersApi = {
     search?: string;
     hasLoggedIn?: string;
     isBlocked?: string;
+    isDisabled?: string;
     groupIds?: string;
     /** Epoch-ms bounds on the join date: `From` inclusive, `To` exclusive. */
     joinedFrom?: string;
@@ -198,8 +200,8 @@ export const UsersApi = {
    * Get a single user by ID.
    * GET /api/v1/users/:id
    */
-  async getUser(id: string): Promise<User> {
-    const { data } = await apiClient.get<User>(`${BASE_URL}/${id}`);
+  async getUser(id: string, options?: { suppressErrorToast?: boolean }): Promise<User> {
+    const { data } = await apiClient.get<User>(`${BASE_URL}/${id}`, options);
     return data;
   },
 
@@ -209,7 +211,7 @@ export const UsersApi = {
    */
   async findListedUser(id: string): Promise<User | null> {
     try {
-      const { email } = await UsersApi.getUser(id);
+      const { email } = await UsersApi.getUser(id, { suppressErrorToast: true });
       if (!email) return null;
       const { users } = await UsersApi.listUsers({ search: email, limit: 25 }, { suppressErrorToast: true });
       return users.find((u) => u.userId === id) ?? null;

@@ -40583,7 +40583,17 @@ paths:
         - name: isBlocked
           in: query
           required: false
-          description: Filter by blocked status (`true` or `false`).
+          description: |
+            Filter by blocked status (`true` or `false`). With `true`, users who match
+            `hasLoggedIn` are returned as well.
+          schema:
+            type: boolean
+        - name: isDisabled
+          in: query
+          required: false
+          description: |
+            `false` leaves out deactivated users. `true` returns deactivated users and, when
+            `hasLoggedIn` or `isBlocked` is given, the users who match those as well.
           schema:
             type: boolean
         - name: groupIds
@@ -42147,6 +42157,7 @@ paths:
                   items:
                     type: string
                   minItems: 1
+                  maxItems: 1000
                   description: |
                     Array of email addresses to invite. The validator only checks for strings, so
                     the schema sets no `format` or length on the raw value. Surrounding whitespace
@@ -42163,8 +42174,7 @@ paths:
                     type: string
                     pattern: '^[a-fA-F0-9]{24}$'
                   description: |
-                    Optional group IDs to add invited users to. Not checked as ObjectIds: a value that is not
-                    one fails inside the handler with `500`.
+                    Optional group IDs to add invited users to. IDs of groups that do not exist are ignored.
                   example: ["507f1f77bcf86cd799439011"]
                 role:
                   type: string
@@ -42223,8 +42233,8 @@ paths:
           description: |
             Invalid request. Possible reasons:
 
-            - Missing or empty `emails`, a non-string item, a `role` other than `admin`/`member`, or a
-              `groupIds` that is not an array of strings (`VALIDATION_ERROR`)
+            - Missing or empty `emails`, more than 1000 of them, a non-string item, a `role` other than
+              `admin`/`member`, or a `groupIds` that is not an array of group IDs (`VALIDATION_ERROR`)
             - An address that fails the handler's check (`Invalid emails are found`)
             - An address reserved for service accounts (`Addresses reserved for service accounts cannot be invited.`)
             - Organization is an individual account (`accountTypeCheck`)
@@ -42276,7 +42286,6 @@ paths:
             - Queueing an invitation failed; the accounts were created
             - Auth methods fetch failed
             - User ID missing during invite processing
-            - A `groupIds` entry that is not an ObjectId (the group update fails)
 
             A JSON body larger than 10 MB, or a form-encoded body larger than 100 KB or with more than 1000 fields, is answered `413` by the app-wide body parsers instead, also before authentication.
           content:
@@ -42549,7 +42558,9 @@ paths:
         - Throws `400` if `id` param is missing.
         - Throws `404` if `req.user` is missing.
         - Throws `404` ("User not found") if the target user is not in the caller's organization.
-        - Throws `400` if the user has already logged in (`hasLoggedIn: true`).
+        - Throws `400` if the user has already logged in (`hasLoggedIn: true`), is deactivated, or is a
+          service account.
+        - The email names the caller as the person who sent the invitation.
         - Throws `500` if auth methods fetch fails; a failed send answers `500`, or the mail
           service's `502`, `503` or `504`.
 
@@ -42586,7 +42597,7 @@ paths:
             Invalid request. Possible reasons:
 
             - Invalid user ID format (Zod)
-            - User has already logged in (`hasLoggedIn: true`)
+            - User has already logged in (`hasLoggedIn: true`), is deactivated, or is a service account
             - Organization is an individual account (`accountTypeCheck`)
             - Email is not set up (`reasonCode: smtp_not_configured`, "Email is not set up for this organization. An admin can set it up in Mail settings.") or an admin turned it off (`reasonCode: email_turned_off`) (`smtpConfigCheck`)
 

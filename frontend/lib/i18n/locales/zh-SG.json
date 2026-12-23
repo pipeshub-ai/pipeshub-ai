@@ -2499,13 +2499,12 @@
         "name": "姓名",
         "email": "电子邮件",
         "role": "角色",
-        "companyDesignation": "公司职位",
         "groupsCount": "所属群组数",
-        "teamsCount": "所属团队数",
         "status": "状态",
         "lastActive": "最近活跃",
         "dateJoined": "加入日期",
-        "invitedBy": "邀请人"
+        "notFound": "未找到此人",
+        "notFoundDescription": "此人可能已被移除。可在列表中搜索其他人。"
       },
       "roles": {
         "admin": "管理员",
@@ -2582,7 +2581,11 @@
         "resendPartialError_other": "向 {{count}} 位用户重新发送邀请失败",
         "cancelSuccess_other": "已取消 {{count}} 个邀请",
         "cancelPartialError_other": "取消 {{count}} 个邀请失败",
-        "andMore_other": "等另外 {{count}} 人"
+        "andMore_other": "等另外 {{count}} 人",
+        "removeConfirmTitle_other": "移除 {{count}} 位用户？",
+        "removeConfirmErases": "所选人员的私人聊天、上传的文件、工作区、代码沙盒和引擎登录将被清除，且无法撤销。",
+        "cancelConfirmTitle_other": "取消 {{count}} 个邀请？",
+        "cancelConfirmMessage": "所选人员将无法再通过收到的邀请加入。"
       },
       "inviteDisabledSmtp": "尚未配置 SMTP。邀请用户前请先设置邮件。",
       "bulkLabel": "用户"

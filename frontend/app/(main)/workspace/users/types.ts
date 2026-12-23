@@ -129,7 +129,7 @@ import type { DateFilterType } from '@/app/components/ui/date-range-picker';
 export interface UsersFilter {
   roles?: string[];
   groups?: string[];
-  statuses?: ('Active' | 'Pending' | 'Blocked')[];
+  statuses?: ('Active' | 'Pending' | 'Blocked' | 'Deactivated')[];
   lastActiveAfter?: string;
   lastActiveBefore?: string;
   lastActiveDateType?: DateFilterType;
