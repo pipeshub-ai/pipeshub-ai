@@ -184,7 +184,7 @@ async def test_a_record_naming_another_orgs_team_changes_nothing_there() -> None
     g, kv = _with_teams(), FakeKv({})
     g.link("permission", "users", "hk", "teams", "elsewhere", role="OWNER", updatedAtTimestamp=3)
     await record_handover(
-        kv, ORG, "u1", heir_user_id="admin1", heir_key="hk", items=[{"c": "teams", "id": "elsewhere", "at": 3, "set": {"role": None}}],
+        g, kv, ORG, "u1", heir_user_id="admin1", heir_key="hk", items=[{"c": "teams", "id": "elsewhere", "at": 3, "set": {"role": None}}],
     )
     assert await give_back_handover(g, kv, ORG, "u1", "uk") == 0
     assert g.edge("permission", "users", "hk", "teams", "elsewhere")["role"] == "OWNER"
