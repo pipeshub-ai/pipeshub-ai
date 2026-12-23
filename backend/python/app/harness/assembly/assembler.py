@@ -27,6 +27,7 @@ from app.agents.agent_loop.artifact_provenance import (
     SANDBOX_TOOL_NAMES,
     adds_no_content,
     bind_session_records,
+    reads_chat_file,
     run_code_provenance,
 )
 from app.agents.agent_loop.connected_sources import ConnectedSources
@@ -796,7 +797,7 @@ class PipesHubRuntimeAssembler:
             bind_session_records(
                 env.context.tool_state,
                 lambda: sessions.named_records(run.run_id),
-                lambda: sessions.every_source(run.run_id, accounted=adds_no_content),
+                lambda: sessions.every_source(run.run_id, accounted=adds_no_content, reads_file=reads_chat_file),
             )
             if fed is not None and claim.journal_accepts(OUTCOME_LEDGER):
                 pinned = run.history_pinned

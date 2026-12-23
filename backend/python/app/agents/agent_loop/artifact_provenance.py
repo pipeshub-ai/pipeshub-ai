@@ -40,6 +40,8 @@ from typing import TYPE_CHECKING, Any, cast
 
 from app.harness.citations import CitationJournal
 from app.harness.labels import (
+    FILE_READ_BACK,
+    UNNAMED_READS_KEY,
     brought_unnamed_reads,
     citation_sources,
     label_from_wire,
@@ -82,6 +84,7 @@ __all__ = [
     "note_staged_inputs",
     "note_unlabelled_workspace",
     "noted_inputs",
+    "reads_chat_file",
     "record_output_provenance",
     "request_provenance",
     "request_sources",
@@ -135,6 +138,14 @@ def adds_no_content(tool_id: str) -> bool:
     )
 
 
+def reads_chat_file(tool_id: str) -> bool:
+    """Whether a journaled call reads a file of the chat back (`get_artifact_content`): it says itself that what the file
+    was made from was looked up (`note_artifact_inputs`)."""
+    source, _, rest = tool_id.partition("@")
+    toolset, _, name = rest.partition("/")
+    return source == "pipeshub" and toolset == "artifacts" and name.removeprefix("artifacts__") == "get_artifact_content"
+
+
 def bind_session_records(
     tool_state: dict[str, Any], records: Callable[[], frozenset[str]], every_source: Callable[[], frozenset[str] | None],
 ) -> None:
@@ -173,11 +184,12 @@ async def note_artifact_inputs(
     named = {str(entry["record_id"]) for entry in resolved if entry.get("record_id")}
     if read_back and all((entry.get("artifact_id"), entry.get("version")) in state[_PINS_KEY] for entry in resolved):
         state[_READ_BACK_KEY] = state.get(_READ_BACK_KEY, 0) + 1
+    # At use: a worker that waits for a run doesn't load the skills stack.
+    from app.agents.agent_loop.skills.labelled_manager import SKILL_LABELS_STATE
+
+    labels = state.get(SKILL_LABELS_STATE)
     pins = sorted(state[_PINS_KEY] - before)
     if pins:
-        # At use: a worker that waits for a run doesn't load the skills stack.
-        from app.agents.agent_loop.skills.labelled_manager import SKILL_LABELS_STATE
-
         ids = list(dict.fromkeys(aid for aid, _ in pins))
         found: Mapping[str, frozenset[str] | None] = {}
         try:
@@ -187,13 +199,15 @@ async def note_artifact_inputs(
             logger.warning("artifacts.provenance_inputs_unreadable count=%d", len(ids), exc_info=True)
         reads = [found.get(aid) for aid in ids]
         state.setdefault(_READS_KEY, []).extend(reads)
-        labels = state.get(SKILL_LABELS_STATE)
         unknown = any(read is None or not read <= named for read in reads)
         if unknown and isinstance(labels, list) and _UNKNOWN_ARTIFACT not in labels:
             # Where a run journals the labels of earlier-written content: what this process knows and the journal does
             # not name (nobody knows it, or its reader can't open it) is not known to the session's later runs.
             labels.append(_UNKNOWN_ARTIFACT)
             state[_MARKED_KEY] = True
+    if read_back and isinstance(labels, list):
+        # Each such call says that it looked: its sources are among the known records, or the mark above was left.
+        labels.append({"skill": FILE_READ_BACK, "label": {"complete": True, "sources": [], UNNAMED_READS_KEY: False}})
     if named:
         known = state.get("known_record_ids")
         state["known_record_ids"] = (known if isinstance(known, set) else set()) | named
