@@ -2101,10 +2101,14 @@ class KnowledgeBaseService:
         record_id: str,
         updates: Dict,
         file_metadata: Optional[Dict[str, Any]] = None,
+        *,
+        check_only: bool = False,
     ) -> Optional[Dict]:
         """
         Update a record directly in KB root (not in any folder).
         Only OWNER and WRITER can update; READER and COMMENTER cannot.
+        ``check_only`` answers whether the name would be accepted and saves
+        nothing: a replacement file is stored before this update runs.
         """
         try:
             self.logger.info(f"🚀 Updating record {record_id}")
@@ -2155,6 +2159,9 @@ class KnowledgeBaseService:
                                 "code": 409,
                                 "reason": f"A file named '{new_name}' already exists in {location}",
                             }
+
+            if check_only:
+                return {"success": True}
 
             # Load the existing record so all fields are preserved on re-upsert.
             record = await self.graph_provider.get_file_record_by_id(record_id)

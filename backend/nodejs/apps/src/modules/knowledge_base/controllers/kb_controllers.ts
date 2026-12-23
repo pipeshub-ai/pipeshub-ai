@@ -74,6 +74,7 @@ interface RecordDetailData {
     externalRecordId?: string;
     externalRevisionId?: string;
     mimeType?: string;
+    recordName?: string;
   };
   knowledgeBase?: { id?: string };
 }
@@ -1408,6 +1409,7 @@ export const updateRecord =
       const { recordId } = req.params as { recordId: string };
       const { userId, orgId } = req.user || {};
       let { recordName } = req.body || {};
+      const nameSent = Boolean(recordName);
 
       if (!userId || !orgId) {
         throw new BadRequestError('User authentication is required');
@@ -1459,8 +1461,8 @@ export const updateRecord =
           receivedAt: Date.now(),
         };
 
-        // Get filename without extension to use as record name
-        if (originalname && originalname.includes('.')) {
+        // Get filename without extension to use as record name, unless the caller named the record
+        if (!nameSent && originalname && originalname.includes('.')) {
           const lastDotIndex = originalname.lastIndexOf('.');
           if (lastDotIndex > 0) {
             const fileNameWithoutExt = originalname.substring(0, lastDotIndex);
@@ -1536,6 +1538,21 @@ export const updateRecord =
           );
         }
 
+        // The connector checks the new name when it saves, after the file is stored: a refusal
+        // must come before that, while the old file is still in place.
+        const currentName = recordDetail.record?.recordName;
+        if (currentName && currentName !== updatedData.recordName) {
+          const nameCheck = await executeConnectorCommand(
+            `${appConfig.connectorBackend}/api/v1/kb/record/${encodeURIComponent(recordId)}`,
+            HttpMethod.PUT,
+            req.headers as Record<string, string>,
+            { updates: updatedData, checkOnly: true },
+          );
+          if (nameCheck.statusCode < 200 || nameCheck.statusCode >= 300) {
+            throw handleBackendError(nameCheck, 'update record');
+          }
+        }
+
         logger.debug('Uploading new version of file to storage', {
           fileSize: size,
           mimeType: mimetype,
@@ -1598,9 +1615,8 @@ export const updateRecord =
         },
       );
       if (response.statusCode < 200 || response.statusCode >= 300) {
-        // A file replaced in place has no earlier version to fall back to. The connector answers a 4xx before it
-        // saves anything, so the old bytes go back; after a 5xx or no answer the update may have been saved, so the
-        // new bytes stay with it.
+        // The connector answers a 4xx before it saves anything, so the old bytes go back; after a 5xx or no
+        // answer the update may have been saved, so the new bytes stay with it.
         if (restorePreviousFile && response.statusCode < 500) {
           try {
             await restorePreviousFile();
