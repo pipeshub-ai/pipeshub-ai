@@ -348,6 +348,8 @@ export interface TurnSessionPatch {
   failReason?: string;
   /** With a failed status: who asked the run that failed. */
   failedRunBy?: string;
+  /** Writes only while the session is still in progress with no activity after this time (epoch ms). */
+  onlyIfIdleSince?: number;
   /** Clears a failure left by an earlier turn. */
   clearFailReason?: boolean;
   /** Only fields that are neither undefined nor null are written. */
@@ -842,6 +844,14 @@ export class SessionExistsError extends Error {
     super('A conversation with this id already exists');
     this.name = 'SessionExistsError';
   }
+}
+
+/** A session in progress and when it last showed a sign of life (epoch ms). */
+export interface IdleRunSession {
+  orgId: string;
+  id: string;
+  userId: string;
+  lastActivityAt: number;
 }
 
 /** A deleted session written before deletes recorded `deletedAt` (epoch ms fields). */
@@ -1399,6 +1409,16 @@ export interface ConversationRepository {
   ): Promise<RunReservation | null>;
   releaseRun(r: RunReservation): Promise<void>;
   touchRun(id: string, runId?: string): Promise<void>;
+  /**
+   * Sessions of every org still in progress whose last activity is between the two times (epoch ms), oldest first. Left
+   * out: a durable session, which waits on a person for as long as they take and is closed by its own engine, and a
+   * session whose run holds a lease, which has its own expiry.
+   */
+  listIdleRuns(
+    since: number,
+    until: number,
+    limit: number,
+  ): Promise<IdleRunSession[]>;
 
   /**
    * A turn's terminal write: only the fields `patch` names, while the session is not deleted (and, with
