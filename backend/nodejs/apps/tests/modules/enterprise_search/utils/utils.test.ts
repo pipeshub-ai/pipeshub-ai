@@ -4075,6 +4075,15 @@ describe('chatSessions helpers', () => {
     expect(attached.messages[0].content).to.equal('hi')
   })
 
+  it('attachMessages never returns the author the parts registry keeps for a copied turn (review of #8109)', () => {
+    const attached = attachMessages({ _id: 's', title: 't' }, [
+      { _id: 'm1', messageType: 'user_query', content: 'hi', metadata: { partAuthorId: 'alice', processingTimeMs: 5 } },
+      { _id: 'm2', messageType: 'user_query', content: 'ho', metadata: { partAuthorId: 'alice' } },
+    ])
+    expect(attached.messages[0].metadata).to.deep.equal({ processingTimeMs: 5 })
+    expect(attached.messages[1]).to.not.have.property('metadata')
+  })
+
   it('attachMessages shows the conversation as the conversation view gives it to the viewer, unless asked for it as stored', () => {
     const viewers: Array<string | undefined> = []
     useConversationExtensions({

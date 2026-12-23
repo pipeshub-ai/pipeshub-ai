@@ -963,6 +963,17 @@ export interface PartVersionDto {
   sessionId: string;
   /** Moves on every write that changes the row's text (`content`, `parts`); 0 for a row never rewritten. */
   contentRev: number;
+  /** The row's text as read with `contentRev`, in the same read: a reader registers this text at this revision. */
+  content: string;
+  parts?: unknown;
+  /** The rest of what names the row's words (type, time said, who said them), from the same read. */
+  messageType: string;
+  createdAt?: number;
+  senderId?: string;
+  authorUserId?: string;
+  requestedBy?: string;
+  foreignTurn?: boolean;
+  metadata?: Record<string, unknown>;
   /** Retired: the row stays only as an emptied marker. */
   removed: boolean;
   session: {
