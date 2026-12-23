@@ -20,6 +20,7 @@ vi.mock('../../../runtime', async (importOriginal) => ({ ...(await importOrigina
 vi.mock('../render-slot', async (importOriginal) => ({ ...(await importOriginal<object>()), useRenderSlotId: () => 'slot-1' }));
 
 import { ChatResponse } from '../chat-response';
+import { answerOffers } from './answer-actions';
 
 const renderRow = (props: Partial<React.ComponentProps<typeof ChatResponse>> = {}) =>
   renderInTheme(
@@ -53,9 +54,10 @@ describe('ChatResponse answer removed because a file it used was deleted', () =>
     expect(screen.getByTestId('source-removed-notice').textContent).toBe(`${REMOVED}Ask again`);
     expect(screen.queryByRole('tablist')).toBeNull();
     expect(screen.queryByRole('tabpanel')).toBeNull();
-    // The answer's own action row (rate, copy, regenerate, read aloud) is gone; Like is only ever in it.
-    expect(screen.queryByRole('button', { name: 'Like' })).toBeNull();
-    expect(screen.queryByLabelText('Regenerate')).toBeNull();
+    // The answer's own action row (rate, copy, regenerate, read aloud), and its ⋯ with them, is gone.
+    expect(answerOffers('Like')).toBe(false);
+    expect(answerOffers('Regenerate')).toBe(false);
+    expect(screen.queryByRole('button', { name: 'More options' })).toBeNull();
     expect(screen.getByRole('button', { name: 'Ask again' }).className).toContain('touch-size');
   });
 
@@ -103,7 +105,7 @@ describe('ChatResponse answer removed because a file it used was deleted', () =>
     renderRow({ answer: KEPT, sourceRemoved: { scope: 'part' } as never });
     expect(screen.queryByTestId('source-removed-notice')).toBeNull();
     expect(document.body.textContent).toContain(KEPT);
-    expect(screen.getByRole('button', { name: 'Like' })).toBeTruthy();
+    expect(answerOffers('Like')).toBe(true);
   });
 
   it('a saved removed reply loads into a row that renders the line', () => {
@@ -131,7 +133,7 @@ describe('ChatResponse hidden answer', () => {
     expect(screen.getByText('What was Q3 revenue?')).toBeTruthy();
     expect(screen.getByTestId('answer-hidden').textContent).toContain('This answer is hidden because it used a source you no longer have access to');
     expect(screen.getByTestId('answer-hidden').textContent).toContain('or ask again to get an answer from what you can open now.');
-    expect(screen.queryByLabelText('Regenerate')).toBeNull();
+    expect(answerOffers('Regenerate')).toBe(false);
   });
 
   it('someone the chat was shared with is told to ask their admin, and is not pointed at Ask again', () => {

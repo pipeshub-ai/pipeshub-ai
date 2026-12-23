@@ -38,17 +38,17 @@ export function createNotificationRouter(
     userManagerContainer,
   );
 
+  const context = userManagerContainer.isBound(NOTIFICATION_CONTEXT_RESOLVER)
+    ? userManagerContainer.get<INotificationContextResolver>(
+        NOTIFICATION_CONTEXT_RESOLVER,
+      )
+    : undefined;
+
   router.get(
     '/',
     auth,
     ValidationMiddleware.validate(listNotificationsSchema),
-    listNotifications(
-      userManagerContainer.isBound(NOTIFICATION_CONTEXT_RESOLVER)
-        ? userManagerContainer.get<INotificationContextResolver>(
-            NOTIFICATION_CONTEXT_RESOLVER,
-          )
-        : undefined,
-    ),
+    listNotifications(context),
   );
 
   router.get(
@@ -69,28 +69,28 @@ export function createNotificationRouter(
     '/:id/read',
     auth,
     ValidationMiddleware.validate(markReadSchema),
-    markRead,
+    markRead(context),
   );
 
   router.patch(
     '/:id/unread',
     auth,
     ValidationMiddleware.validate(markUnreadSchema),
-    markUnread,
+    markUnread(context),
   );
 
   router.patch(
     '/:id/archive',
     auth,
     ValidationMiddleware.validate(archiveNotificationSchema),
-    archiveNotification,
+    archiveNotification(context),
   );
 
   router.patch(
     '/:id/unarchive',
     auth,
     ValidationMiddleware.validate(unarchiveNotificationSchema),
-    unarchiveNotification,
+    unarchiveNotification(context),
   );
 
   router.delete(

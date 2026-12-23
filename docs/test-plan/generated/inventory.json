@@ -15918,7 +15918,17 @@
      "markers": []
     },
     {
+     "path": "backend/python/tests/unit/agents/actions/artifacts/test_agent_file_writers.py",
+     "level": "unit",
+     "markers": []
+    },
+    {
      "path": "backend/python/tests/unit/agents/actions/artifacts/test_artifacts.py",
+     "level": "unit",
+     "markers": []
+    },
+    {
+     "path": "backend/python/tests/unit/agents/actions/artifacts/test_reshown_file_marker.py",
      "level": "unit",
      "markers": []
     },
@@ -20436,6 +20446,21 @@
      "markers": []
     },
     {
+     "path": "frontend/app/(main)/chat/__tests__/chat-open-in-project.entry-points.test.tsx",
+     "level": "unit",
+     "markers": []
+    },
+    {
+     "path": "frontend/app/(main)/chat/__tests__/chat-open-in-project.model.test.tsx",
+     "level": "unit",
+     "markers": []
+    },
+    {
+     "path": "frontend/app/(main)/chat/__tests__/chat-open.test.tsx",
+     "level": "unit",
+     "markers": []
+    },
+    {
      "path": "frontend/app/(main)/chat/__tests__/chat-page.test.tsx",
      "level": "unit",
      "markers": []
@@ -20636,6 +20661,11 @@
      "markers": []
     },
     {
+     "path": "frontend/app/(main)/chat/__tests__/only-me-project-chat.test.ts",
+     "level": "unit",
+     "markers": []
+    },
+    {
      "path": "frontend/app/(main)/chat/__tests__/pasted-secret-dialog.test.tsx",
      "level": "unit",
      "markers": []
@@ -20672,6 +20702,11 @@
     },
     {
      "path": "frontend/app/(main)/chat/__tests__/project-share-adapter.test.ts",
+     "level": "unit",
+     "markers": []
+    },
+    {
+     "path": "frontend/app/(main)/chat/__tests__/project-source-names-withheld.test.tsx",
      "level": "unit",
      "markers": []
     },
@@ -21201,12 +21236,22 @@
      "markers": []
     },
     {
+     "path": "frontend/app/(main)/chat/components/__tests__/mention-menu-project.test.tsx",
+     "level": "unit",
+     "markers": []
+    },
+    {
      "path": "frontend/app/(main)/chat/components/__tests__/mention-menu-requests.test.tsx",
      "level": "unit",
      "markers": []
     },
     {
      "path": "frontend/app/(main)/chat/components/__tests__/mention-menu.test.tsx",
+     "level": "unit",
+     "markers": []
+    },
+    {
+     "path": "frontend/app/(main)/chat/components/__tests__/mobile-query-options-sheet-project.test.tsx",
      "level": "unit",
      "markers": []
     },
@@ -21331,6 +21376,11 @@
      "markers": []
     },
     {
+     "path": "frontend/app/(main)/chat/components/answer-panel/__tests__/sources-button.test.tsx",
+     "level": "unit",
+     "markers": []
+    },
+    {
      "path": "frontend/app/(main)/chat/components/background-agents/__tests__/background-agents.test.tsx",
      "level": "unit",
      "markers": []
@@ -21421,7 +21471,17 @@
      "markers": []
     },
     {
+     "path": "frontend/app/(main)/chat/components/chat-panel/expansion-panels/connectors-collections/__tests__/use-node-places-batches.test.tsx",
+     "level": "unit",
+     "markers": []
+    },
+    {
      "path": "frontend/app/(main)/chat/components/chat-panel/expansion-panels/connectors-collections/__tests__/use-node-places-session.test.tsx",
+     "level": "unit",
+     "markers": []
+    },
+    {
+     "path": "frontend/app/(main)/chat/components/chat-panel/expansion-panels/connectors-collections/__tests__/use-node-places-sign-out.test.tsx",
      "level": "unit",
      "markers": []
     },
@@ -22441,6 +22501,11 @@
      "markers": []
     },
     {
+     "path": "frontend/app/(main)/chat/hooks/__tests__/use-project-scope-names.test.tsx",
+     "level": "unit",
+     "markers": []
+    },
+    {
      "path": "frontend/app/(main)/chat/hooks/__tests__/use-rotating-hint.test.ts",
      "level": "unit",
      "markers": []
@@ -22526,6 +22591,11 @@
      "markers": []
     },
     {
+     "path": "frontend/app/(main)/chat/sidebar/__tests__/chat-section-project-menu.test.tsx",
+     "level": "unit",
+     "markers": []
+    },
+    {
      "path": "frontend/app/(main)/chat/sidebar/__tests__/chat-section-streaming-guard.test.tsx",
      "level": "unit",
      "markers": []
@@ -22576,6 +22646,11 @@
      "markers": []
     },
     {
+     "path": "frontend/app/(main)/chat/sidebar/__tests__/more-chats-project.test.tsx",
+     "level": "unit",
+     "markers": []
+    },
+    {
      "path": "frontend/app/(main)/chat/sidebar/__tests__/more-chats-reuse.test.tsx",
      "level": "unit",
      "markers": []
@@ -22591,7 +22666,27 @@
      "markers": []
     },
     {
+     "path": "frontend/app/(main)/chat/sidebar/__tests__/project-conversations-sidebar-active.test.tsx",
+     "level": "unit",
+     "markers": []
+    },
+    {
      "path": "frontend/app/(main)/chat/sidebar/__tests__/project-conversations-sidebar-cache.test.tsx",
+     "level": "unit",
+     "markers": []
+    },
+    {
+     "path": "frontend/app/(main)/chat/sidebar/__tests__/project-conversations-sidebar-row-menus.test.tsx",
+     "level": "unit",
+     "markers": []
+    },
+    {
+     "path": "frontend/app/(main)/chat/sidebar/__tests__/project-conversations-sidebar-section-events.test.tsx",
+     "level": "unit",
+     "markers": []
+    },
+    {
+     "path": "frontend/app/(main)/chat/sidebar/__tests__/project-conversations-sidebar-sections.test.tsx",
      "level": "unit",
      "markers": []
     },
@@ -22641,6 +22736,16 @@
      "markers": []
     },
     {
+     "path": "frontend/app/(main)/chat/sidebar/__tests__/use-rail-focus.test.tsx",
+     "level": "unit",
+     "markers": []
+    },
+    {
+     "path": "frontend/app/(main)/chat/sidebar/__tests__/use-sidebar-conversations-section-events.test.tsx",
+     "level": "unit",
+     "markers": []
+    },
+    {
      "path": "frontend/app/(main)/chat/sidebar/__tests__/use-sidebar-conversations.test.tsx",
      "level": "unit",
      "markers": []
@@ -22652,6 +22757,11 @@
     },
     {
      "path": "frontend/app/(main)/chat/sidebar/dialogs/__tests__/delete-chat-dialog.test.tsx",
+     "level": "unit",
+     "markers": []
+    },
+    {
+     "path": "frontend/app/(main)/chat/sidebar/dialogs/__tests__/move-to-project-dialog-focus.test.tsx",
      "level": "unit",
      "markers": []
     },
@@ -22762,6 +22872,11 @@
     },
     {
      "path": "frontend/app/(main)/chat/utils/__tests__/process-markdown-content.test.ts",
+     "level": "unit",
+     "markers": []
+    },
+    {
+     "path": "frontend/app/(main)/chat/utils/__tests__/project-mention-scope.test.ts",
      "level": "unit",
      "markers": []
     },
