@@ -13,12 +13,6 @@ from collections.abc import AsyncIterator, Callable
 from dataclasses import dataclass
 from typing import Any, override
 
-# Private SDK symbol, imported deliberately rather than reimplemented: SSE
-# framing is fiddly (multi-line data, chunk boundaries) and the SDK's decoder is
-# the tested one. test_openai_responses.py pins it, so an SDK upgrade that moves
-# it fails the build instead of the stream.
-from openai._streaming import SSEDecoder
-
 from harness_core import bindings
 from harness_core.kernel.core.exceptions import TransportError
 from harness_core.kernel.core.messages import (
@@ -118,6 +112,68 @@ _TRANSIENT_STREAM_ERROR_MARKERS = (
     "upstream connect error", "disconnect/reset before headers", "connection termination",
     "connection reset",
 )
+
+
+class _SSEFields:
+    """The fields of the event being read, kept as the SDK's ``SSEDecoder.decode`` keeps them."""
+
+    def __init__(self) -> None:
+        self.event = b""
+        self.data: list[bytes] = []
+        self.retry = False
+        self.last_id = b""      # never reset, as in the SDK: once set, every blank line ends an event
+
+    def lines(self, block: bytes) -> list[bytes]:
+        """The data of each event that *block* (whole lines) ends."""
+        out: list[bytes] = []
+        for line in block.splitlines():
+            if not line:
+                if self.event or self.data or self.last_id or self.retry:
+                    out.append(b"\n".join(self.data))
+                self.event, self.data, self.retry = b"", [], False
+                continue
+            if line[:1] == b":":
+                continue
+            name, _, value = line.partition(b":")
+            if value[:1] == b" ":
+                value = value[1:]
+            if name == b"data":
+                self.data.append(value)
+            elif name == b"event":
+                self.event = value
+            elif name == b"id" and b"\0" not in value:
+                self.last_id = value
+            elif name == b"retry":
+                try:
+                    int(value)
+                    self.retry = True
+                except ValueError:
+                    pass
+        return out
+
+
+async def _sse_data(chunks: AsyncIterator[bytes]) -> AsyncIterator[bytes]:
+    """The data of each server-sent event in *chunks*, as the SDK's ``SSEDecoder.aiter_bytes`` reads it, but split
+    in bytes and never decoded line by line (that decoder was about 2% of a busy query process's CPU). The
+    equivalence is tested against the SDK decoder over random chunk splits."""
+    fields = _SSEFields()
+    buf = b""
+    after_cr = False
+    async for chunk in chunks:
+        if after_cr and chunk:
+            chunk = chunk.removeprefix(b"\n")      # the second half of a CR LF split across two chunks: the CR ended the line
+            after_cr = False
+        if not chunk:
+            continue
+        after_cr = chunk.endswith(b"\r")
+        buf += chunk
+        cut = max(buf.rfind(b"\n"), buf.rfind(b"\r")) + 1
+        if cut:
+            for data in fields.lines(buf[:cut]):
+                yield data
+            buf = buf[cut:]
+    for data in fields.lines(buf):
+        yield data
 
 
 def _is_transient_stream_error(error: Any) -> bool:
@@ -802,8 +858,9 @@ class OpenAITransport(LLMTransport):
         pydantic validation (see `RawEvent` for why -- ~12% of query CPU).
 
         `with_streaming_response` and `iter_bytes` are public SDK API; only the
-        cast to `ResponseStreamEvent` is bypassed. HTTP, auth, retries and SSE
-        framing all still come from the SDK.
+        cast to `ResponseStreamEvent` is bypassed. HTTP, auth and retries still
+        come from the SDK; SSE framing is `_sse_data`, which reads events as the
+        SDK's `SSEDecoder` does.
 
         Two behaviours of `AsyncStream.__stream__` are reproduced deliberately:
 
@@ -815,12 +872,11 @@ class OpenAITransport(LLMTransport):
         * An event carrying `error` raises rather than ending the stream, or a
           mid-stream failure would look like a short answer.
         """
-        decoder = SSEDecoder()
         async with self._open_responses_stream(kwargs) as response:
-            async for sse in decoder.aiter_bytes(response.iter_bytes()):
-                if sse.data.startswith("[DONE]"):
+            async for raw in _sse_data(response.iter_bytes()):
+                if raw.startswith(b"[DONE]"):
                     break
-                data = json.loads(sse.data)
+                data = json.loads(raw)
                 if isinstance(data, dict) and data.get("error"):
                     error = data["error"]
                     message = error.get("message") if isinstance(error, dict) else None
@@ -831,6 +887,54 @@ class OpenAITransport(LLMTransport):
                         provider_code=provider_error_code(error),
                     )
                 yield RawEvent(data)
+
+    def _open_chat_stream(self, kwargs: dict[str, Any]) -> Any:
+        """A streamed `chat.completions.create(**kwargs)` sent pre-encoded, as `_open_responses_stream` sends a
+        Responses request; None to let the SDK build it: a client that is not the SDK's, data the encoder refuses
+        (`_encoded_body`), or an Azure client, which routes a chat request to its deployment by the model in the
+        JSON body it builds itself."""
+        if not isinstance(self._client, self._openai.AsyncOpenAI) or isinstance(
+            self._client, self._openai.AsyncAzureOpenAI,
+        ):
+            return None
+        body = self._encoded_body(kwargs)
+        if body is None:
+            return None
+        from openai import AsyncStream
+        from openai._base_client import make_request_options
+        from openai._constants import RAW_RESPONSE_HEADER
+        from openai._response import AsyncResponseContextManager
+        from openai.types.chat import ChatCompletion, ChatCompletionChunk
+
+        # The options `chat.completions.create` builds; only the body differs, so auth, retries, timeouts and status
+        # errors are the SDK's.
+        return AsyncResponseContextManager(self._client.post(
+            "/chat/completions", content=body, cast_to=ChatCompletion, stream=True,
+            stream_cls=AsyncStream[ChatCompletionChunk],
+            options=make_request_options(
+                extra_headers={RAW_RESPONSE_HEADER: "stream"}, security={"bearer_auth": True},
+            ),
+        ))
+
+    async def _raw_chat_chunks(self, opened: Any) -> AsyncIterator[Any]:
+        """The chunks of a stream `_open_chat_stream` opened, as `RawChatChunk`, skipping the SDK's per-chunk model
+        construction (`AsyncStream` builds a `ChatCompletionChunk` for every token, ~30 ms of CPU per answer on a
+        long agent turn). As `AsyncStream.__stream__`: a non-2xx raises on entering, before any chunk, and a chunk
+        carrying `error` raises the SDK's `APIError`, so `_wrap_error` sees what it sees from the SDK's stream."""
+        async with opened as response:
+            async for raw in _sse_data(response.iter_bytes()):
+                if raw.startswith(b"[DONE]"):
+                    break
+                data = json.loads(raw)
+                if isinstance(data, dict) and data.get("error"):
+                    error = data["error"]
+                    message = error.get("message") if isinstance(error, dict) else None
+                    raise self._openai.APIError(
+                        message=message if isinstance(message, str) and message else "An error occurred during streaming",
+                        request=response.http_request,
+                        body=error,
+                    )
+                yield RawChatChunk(data)
 
     async def _stream_responses(
         self,
@@ -1242,7 +1346,11 @@ class OpenAITransport(LLMTransport):
         tool_call_accum: dict[int, dict[str, Any]] = {}
 
         try:
-            stream = await self._client.chat.completions.create(**kwargs)
+            opened = self._open_chat_stream(kwargs)
+            stream = (
+                self._raw_chat_chunks(opened) if opened is not None
+                else await self._client.chat.completions.create(**kwargs)
+            )
             async for chunk in stream:
                 response_id = response_id or getattr(chunk, "id", None)
                 if getattr(chunk, "usage", None) is not None:
@@ -1482,6 +1590,33 @@ class OpenAITransport(LLMTransport):
                     raise
         if mode is not None:
             await self._record_api_mode(mode)
+
+
+class RawChatChunk:
+    """Attribute view over a decoded Chat Completions chunk, read as the SDK's models read: a field the chunk leaves
+    out is None (a delta carries `content` or `tool_calls`, rarely both), nested objects and lists are wrapped on
+    access. Unlike `RawEvent`, a missing field is not an error: the chunk loop reads fields the SDK models default."""
+
+    __slots__ = ("_data",)
+
+    def __init__(self, data: dict[str, Any]) -> None:
+        self._data = data
+
+    def __getattr__(self, name: str) -> Any:
+        if name.startswith("__"):
+            raise AttributeError(name)
+        return _wrap_chunk_value(self._data.get(name))
+
+    def __repr__(self) -> str:
+        return f"RawChatChunk({self._data!r})"
+
+
+def _wrap_chunk_value(value: Any) -> Any:
+    if isinstance(value, dict):
+        return RawChatChunk(value)
+    if isinstance(value, list):
+        return [_wrap_chunk_value(v) for v in value]
+    return value
 
 
 def _reasoning_delta(delta: Any) -> str | None:

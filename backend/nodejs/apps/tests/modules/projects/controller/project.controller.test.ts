@@ -103,6 +103,12 @@ function stubNoTeamMemberships(): sinon.SinonStub {
 }
 
 describe('project.controller', () => {
+  let reconcileStub: sinon.SinonStub
+
+  beforeEach(() => {
+    reconcileStub = sinon.stub(ProjectKnowledgeBaseService, 'reconcileUserGrants').resolves()
+  })
+
   // Inside the describe: at file level, mocha applies it to every file in a serial (--no-parallel) run.
   afterEach(() => {
     sinon.restore()
@@ -147,6 +153,7 @@ describe('project.controller', () => {
       stubNoTeamMemberships()
       const rows = [makeProjectDoc()]
       sinon.stub(ProjectService, 'list').resolves({ projects: rows as any, totalCount: 25 })
+      const reconcile = sinon.stub(ProjectKnowledgeBaseService, 'reconcileOwnedOnce').resolves()
 
       const req = createMockRequest({
         query: { page: 1, limit: 10, scope: 'mine', includeArchived: false },
@@ -162,6 +169,7 @@ describe('project.controller', () => {
       const body = res.json.firstCall.args[0]
       expect(body.projects).to.equal(rows)
       expect(body.pagination).to.deep.equal({ page: 1, limit: 10, totalCount: 25, totalPages: 3 })
+      expect(reconcile.firstCall.args.slice(2)).to.deep.equal([VALID_OID2, VALID_OID])
     })
 
     it('passes the exact archive filter and the guard list filter through to ProjectService.list', async () => {
@@ -246,6 +254,19 @@ describe('project.controller', () => {
       expect(body.project.name).to.equal('Shared Project')
     })
 
+    for (const [role, calls] of [['owner', 1], ['editor', 0]] as const) {
+      it(`${calls ? 'cleans up' : 'does not touch'} the collection grants when the ${role} opens the project`, async () => {
+        stubNoTeamMemberships()
+        sinon.stub(ProjectService, 'assertAccess').resolves({ role, project: makeProjectDoc({ linkedKnowledgeBaseId: 'kb-1' }) })
+
+        await getProjectById(createMockAppConfig())(
+          createMockRequest({ params: { projectId: PROJECT_ID } }), createMockResponse(), createMockNext(),
+        )
+
+        expect(reconcileStub.callCount).to.equal(calls)
+      })
+    }
+
     it('forwards NotFoundError/ForbiddenError from assertAccess to next', async () => {
       stubNoTeamMemberships()
       const error = new Error('Project not found')
@@ -296,6 +317,7 @@ describe('project.controller', () => {
       await updateProject(createMockAppConfig())(req, res, next)
 
       expect(syncStub.calledWith(sinon.match.any, sinon.match.any, updated)).to.be.true
+      expect(reconcileStub.calledOnceWith(sinon.match.any, sinon.match.any, updated)).to.be.true
       expect(revokeStub.called).to.be.false
     })
 
@@ -971,6 +993,22 @@ describe('project.controller', () => {
       expect(res.status.calledWith(200)).to.be.true
     })
 
+    it('cleans up the collection grants when a team\'s role is set', async () => {
+      sinon.stub(AIServiceCommand.prototype, 'execute').resolves({ statusCode: 200, data: { team: { id: VALID_OID2 } } } as any)
+      stubExistingUsers()
+      const members = [{ principalId: VALID_OID2, principalType: 'team' as const, role: 'viewer' as const }]
+      const updated = makeProjectDoc({ linkedKnowledgeBaseId: 'kb-1', members })
+      sinon.stub(ProjectService, 'upsertMembers').resolves(updated)
+      const syncStub = sinon.stub(ProjectKnowledgeBaseService, 'syncMemberPermissions').resolves()
+
+      await upsertProjectMembers(createMockAppConfig())(
+        createMockRequest({ params: { projectId: PROJECT_ID }, body: { members } }), createMockResponse(), createMockNext(),
+      )
+
+      expect(reconcileStub.calledOnceWith(sinon.match.any, sinon.match.any, updated)).to.be.true
+      expect(reconcileStub.calledAfter(syncStub)).to.be.true
+    })
+
     it('skips the KB sync call when the project has no linked KB', async () => {
       stubExistingUsers(VALID_OID2)
       const updated = makeProjectDoc({
@@ -1218,6 +1256,7 @@ describe('project.controller', () => {
       await removeProjectMember(createMockAppConfig())(req, res, next)
 
       expect(removeMemberStub.calledWith(VALID_OID2, VALID_OID, PROJECT_ID, VALID_OID2, 'team', [])).to.be.true
+      expect(reconcileStub.calledOnceWith(sinon.match.any, sinon.match.any, updated)).to.be.true
     })
 
     it('revokes the KB permission when the project has a linked KB', async () => {

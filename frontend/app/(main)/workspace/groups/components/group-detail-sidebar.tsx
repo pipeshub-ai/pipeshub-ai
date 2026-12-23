@@ -3,6 +3,7 @@
 import React, { useEffect, useState, useCallback, useMemo, useRef } from 'react';
 import { Box, Flex, Text, Badge, Tooltip } from '@radix-ui/themes';
 import { LoadingButton } from '@/app/components/ui/loading-button';
+import { pressable } from '@/app/components/ui/pressable';
 import { useTranslation } from 'react-i18next';
 import { useAuthStore } from '@/config';
 import { useToastStore } from '@/lib/store/toast-store';
@@ -415,7 +416,7 @@ export function GroupDetailSidebar({
                   {isEditMode && (
                     <Text
                       size="1"
-                      onClick={() => handleRemoveUser(user._id)}
+                      {...pressable(() => handleRemoveUser(user._id))}
                       style={{
                         color: isPendingRemove
                           ? 'var(--accent-11)'

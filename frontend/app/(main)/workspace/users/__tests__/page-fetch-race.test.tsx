@@ -39,9 +39,11 @@ vi.mock('@/lib/store/user-store', () => ({
   selectIsProfileInitialized: (s: { isProfileInitialized: boolean }) => s.isProfileInitialized,
 }));
 
-vi.mock('@/lib/store/toast-store', () => ({
-  useToastStore: (selector: (s: { addToast: () => void }) => unknown) => selector({ addToast: vi.fn() }),
-}));
+// One function, as in the real store: the page reads the list again when it changes.
+vi.mock('@/lib/store/toast-store', () => {
+  const state = { addToast: vi.fn() };
+  return { useToastStore: (selector: (s: typeof state) => unknown) => selector(state) };
+});
 
 vi.mock('../api', () => ({
   UsersApi: { fetchMergedUsers: (params?: { search?: string }) => fetchMergedUsers(params) },

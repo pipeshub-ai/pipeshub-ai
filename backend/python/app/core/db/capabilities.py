@@ -30,7 +30,7 @@ DEFAULT_TABLE: dict[str, Any] = {
         "vector": {
             "required": "on_request",
             "floor": "0.8.0",
-            "tested_up_to": "0.8.7",
+            "tested_up_to": "1.0.0",
             # Below 0.8.4 HNSW vacuum is not safe; the flag keeps the safe mode.
             "flags": [{"below": "0.8.4", "set": {"hnsw_vacuum_safe": False}, "default": {"hnsw_vacuum_safe": True}}],
         },

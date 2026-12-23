@@ -21,10 +21,12 @@ from app.harness.assembly.tool_environment import (
     is_system_assistant,
 )
 from app.harness.credentials.tool_credentials import unavailable_reference
+from app.services.featureflag.platform_settings import PLATFORM_SETTINGS_KEY
 from harness_core.contracts import dump_contract, validate_contract
 from harness_core.contracts.generated.run_spec import RunSpec
 from harness_core.testing import ModelScript, Reply, ScriptedModel, Turn
 from harness_core.testing.durable import ScriptedModelPort
+from tests.support.config_service import RIG_PLATFORM_FLAGS
 
 from . import world as w
 
@@ -107,6 +109,12 @@ class TestEnvironment:
         )
         assert env.context.tool_state["custom_instructions"] == "Cite the handbook."
 
+    async def test_the_labs_response_language_applies_as_in_legacy(self) -> None:
+        services = w.Services()
+        services.config.put(PLATFORM_SETTINGS_KEY, {"featureFlags": RIG_PLATFORM_FLAGS, "responseLanguage": "French"})
+        env, _ = await _environment(_run(GRANT), services)
+        assert env.context.response_language == "French"
+
     async def test_a_grant_without_mcp_loads_no_server(self) -> None:
         env, _ = await _environment(_run(["jira@inst-42/search_issues"]), w.Services())
         assert env.context.tool_state["mcp_servers"] == []
@@ -148,3 +156,30 @@ class TestDeepResearch:
     async def test_a_turn_that_did_not_ask_gets_none(self) -> None:
         env, _ = await _environment(_run(GRANT), w.Services())
         assert env.context.deep_research is False
+
+
+def _with_caps(tool_ids: list[str], caps: dict[str, bool]) -> RunContext:
+    claim = w.claim(_system_spec(tool_ids), chat_mode="agent")
+    snapshot = claim.run.input.model_copy(update={"agent_capabilities": caps})
+    return RunContext.from_claim(dataclasses.replace(claim, run=claim.run.model_copy(update={"input": snapshot})))
+
+
+class TestActionsSwitch:
+    """A turn with Actions off builds the assistant without its toolsets, API toolsets or MCP servers, so a missing
+    or unreadable configuration of theirs cannot refuse the run."""
+
+    async def test_actions_off_builds_the_assistant_without_tools_or_their_credentials(self) -> None:
+        run = _with_caps([], {"actions": False})
+        assert run.actions_off is True
+        _, assistant = await _environment(run, w.Services())
+
+        kwargs = assistant.await_args.kwargs
+        assert kwargs["actions_enabled"] is False
+        assert kwargs["mcp_enabled"] is False
+        assert kwargs["api_toolsets"] is False
+
+    async def test_actions_on_or_absent_leaves_the_assistant_to_the_org_flags(self) -> None:
+        for run in (_with_caps(GRANT, {"actions": True}), _run(GRANT)):
+            assert run.actions_off is False
+            _, assistant = await _environment(run, w.Services())
+            assert not {"actions_enabled", "mcp_enabled", "api_toolsets"} & set(assistant.await_args.kwargs)
