@@ -1168,7 +1168,7 @@ class KnowledgeBaseService:
             skip = (page - 1) * limit
 
             # Validate sort parameters
-            valid_sort_fields = ["name", "updatedAtTimestamp", "updatedAtTimestamp", "userRole"]
+            valid_sort_fields = ["name", "createdAtTimestamp", "updatedAtTimestamp", "userRole"]
             if sort_by not in valid_sort_fields:
                 sort_by = "name"
             if sort_order.lower() not in ["asc", "desc"]:
