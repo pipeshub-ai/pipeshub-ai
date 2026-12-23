@@ -636,8 +636,17 @@ class PipesHubToolLoader:
             if callable(getattr(ts_class, "retired_tools_for_request", None)) else []
         )
         is_internal = ts_meta.get("isInternal", False)
+        # The type's toolset runs with the bound instance's credential: another instance's entries pick nothing here.
+        bound_instance = binding.get("instanceId") if binding is not None else None
         selected = None if is_internal else PipesHubToolLoader._selected_tool_names(
             ts_name, context.agent_toolsets, instance_id=instance_id,
+            bound_instance_id=str(bound_instance) if instance_id is None and bound_instance else None,
+        )
+        # An entry with no tools loads them all, but a listing tool is offered only where some entry names it.
+        explicit = None if is_internal else PipesHubToolLoader._selected_tool_names(
+            ts_name, context.agent_toolsets, instance_id=instance_id,
+            bound_instance_id=str(bound_instance) if instance_id is None and bound_instance else None,
+            explicit_only=True,
         )
         if selected is not None and retired:
             # An agent saved with a merged tool picked gets what it was merged into.
@@ -651,13 +660,15 @@ class PipesHubToolLoader:
             if stale:
                 log_event(logger, "toolset.tools_missing", level=logging.WARNING, toolset=ts_name, missing=len(stale))
         gate = people_lists or PeopleListGate(context)
-        bound_instance = binding.get("instanceId") if binding is not None else None
         account = instance_creator.credential_account(str(bound_instance) if bound_instance else None)
-        tools = await gate.hold(ts_name, tools, selected, instance_id=bound_instance, account=account)
+        named = selected if selected is not None else explicit
+        if named is not None and retired:
+            named = named | {successor for t, successor in retired if _short_name(t) in named}
+        tools = await gate.hold(ts_name, tools, named, instance_id=bound_instance, account=account)
         if retired:
             kept = {
                 t.name for t in await gate.hold(
-                    ts_name, [t for t, _ in retired], selected, instance_id=bound_instance, account=account,
+                    ts_name, [t for t, _ in retired], named, instance_id=bound_instance, account=account,
                 )
             }
             retired = [(t, successor) for t, successor in retired if t.name in kept]
@@ -751,26 +762,33 @@ class PipesHubToolLoader:
     @staticmethod
     def _selected_tool_names(
         ts_name: str, agent_toolsets: list[dict], *, instance_id: str | None = None,
+        bound_instance_id: str | None = None, explicit_only: bool = False,
     ) -> set[str] | None:
         """The tool names picked for toolset *ts_name* — in the agent builder,
         narrowed by the chat composer's picks — across every entry for it (the
         assistant has one per instance), or, for one instance's toolset
         (``instance_id``), across that instance's entries only: another
-        instance's picks run with another account. ``None`` when any entry lists
+        instance's picks run with another account. ``bound_instance_id``: the
+        type's toolset runs with that instance's credential, so only its entries
+        and entries saved without an instance count. ``None`` when any entry lists
         no tool: an entry saved without tools has always loaded all of them.
+        ``explicit_only``: the names entries list, ignoring entries that list none.
         """
         selected: set[str] = set()
         for ts in agent_toolsets:
             name = _normalized_toolset_name(ts)
             if not name or not configured_name_matches(ts_name, name):
                 continue
-            if instance_id is not None and str(ts.get("instanceId") or "") != instance_id:
+            entry_instance = str(ts.get("instanceId") or "")
+            if instance_id is not None and entry_instance != instance_id:
+                continue
+            if bound_instance_id is not None and entry_instance and entry_instance != bound_instance_id:
                 continue
             picked = {
                 tool_name for t in ts.get("tools") or []
                 if isinstance(t, dict) and isinstance(tool_name := t.get("name"), str) and tool_name
             }
-            if not picked:
+            if not picked and not explicit_only:
                 return None
             selected |= picked
         return selected or None

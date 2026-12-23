@@ -312,6 +312,50 @@ async def test_a_listing_tool_picked_on_one_instance_is_not_offered_on_another(
     assert tool(SECOND, "search_users") not in names
 
 
+def _entry(instance: str, tools: list[str]) -> dict[str, Any]:
+    return {
+        "name": "jira", "instanceId": instance, "instanceName": instance, "displayName": "Jira",
+        "tools": [{"name": n, "fullName": f"jira.{n}"} for n in tools],
+    }
+
+
+@pytest.mark.parametrize("assembly", sorted(ASSEMBLIES))
+async def test_the_types_toolset_offers_only_the_picks_of_the_instance_whose_credential_it_runs_with(
+    factory: _RecordingFactory, assembly: str, monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Without per-instance tools, the type's one toolset runs with the first instance's credential: a tool picked
+    only on the second instance's entry would run under an account it was never picked for, so it is not offered."""
+    monkeypatch.setenv("INSTANCE_TOOL_IDS", "false")
+    agent = w.agent_doc(
+        isServiceAccount=True, createdBy=CREATOR, mcpServers=[], knowledge=[],
+        toolsets=[_entry(w.JIRA, ["search_issues"]), _entry(SECOND, ["search_users"])],
+    )
+    config = _config()
+    config.put("/services/toolset-instances", [{"_id": i, "orgId": w.ORG, "toolsetType": "jira"} for i in (w.JIRA, SECOND)])
+
+    offered = await _offered(assembly, agent, config)
+
+    assert SEARCH_ISSUES in offered
+    assert SEARCH_USERS not in offered
+
+
+async def test_an_entry_without_tools_does_not_hide_a_listing_tool_another_entry_names(
+    factory: _RecordingFactory, monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """On the chat path one entry names list_users and another entry for the same instance names no tools (all of
+    them): the admin confirmed list_users, so it is offered beside the rest."""
+    monkeypatch.setenv("INSTANCE_TOOL_IDS", "false")
+    agent = w.agent_doc(
+        isServiceAccount=True, createdBy=CREATOR, mcpServers=[], knowledge=[],
+        toolsets=[_entry(w.JIRA, ["list_users"]), _entry(w.JIRA, [])],
+    )
+    config = _config(confirmed=True, confirmed_tools=["list_users"])
+
+    offered = await _offered("classic", agent, config)
+
+    assert {LIST_USERS, SEARCH_ISSUES, SEARCH_USERS} <= offered
+
+
 async def test_an_enumerate_tool_is_never_offered_by_default(factory: _RecordingFactory) -> None:
     """On the chat path an entry saved without tools loads all of its toolset's tools: never those that list people.
 

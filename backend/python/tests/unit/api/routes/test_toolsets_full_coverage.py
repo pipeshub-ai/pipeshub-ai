@@ -1307,6 +1307,24 @@ class TestGetInstanceOAuthAuthorizationUrl:
         assert "token_access_type" not in result["authorizationUrl"]
 
 
+def _provider_writing_its_fields(cs, provider, token, *, then_replaced_by=None):
+    """``OAuthProvider`` stand-in whose callback stores ``sign_in_fields`` in the record, as ``_save_sign_in`` does;
+    ``then_replaced_by``: the record another sign-in stores before the route writes its own."""
+    def build(*_args, **kwargs):
+        fields = kwargs.get("sign_in_fields") or {}
+
+        def callback(*_a, **_k):
+            current = cs.get_config.return_value
+            cs.get_config.return_value = (
+                then_replaced_by if then_replaced_by is not None else {**(current or {}), **fields}
+            )
+            return token
+
+        provider.handle_callback.side_effect = callback
+        return provider
+    return build
+
+
 # ===================================================================
 # handle_toolset_oauth_callback — lines 2301-2429
 # ===================================================================
@@ -1445,7 +1463,7 @@ class TestHandleToolsetOAuthCallbackFlows:
              patch("app.api.routes.toolsets._load_toolset_instances", new_callable=AsyncMock, return_value=instances), \
              patch("app.api.routes.toolsets._get_oauth_config_by_id", new_callable=AsyncMock, return_value=oauth_cfg), \
              patch("app.api.routes.toolsets._build_oauth_config", new_callable=AsyncMock, return_value={"clientId": "cid", "clientSecret": "cs"}), \
-             patch("app.api.routes.toolsets.OAuthProvider", return_value=mock_provider), \
+             patch("app.api.routes.toolsets.OAuthProvider", side_effect=_provider_writing_its_fields(cs, mock_provider, mock_token)), \
              patch("app.connectors.core.base.token_service.startup_service.startup_service", MagicMock(get_toolset_token_refresh_service=MagicMock(return_value=None))):
             result = await handle_toolset_oauth_callback(req, code="auth-code", state=encoded_state, error=None, base_url=None, config_service=cs)
 
@@ -1487,7 +1505,7 @@ class TestHandleToolsetOAuthCallbackFlows:
              patch("app.api.routes.toolsets._load_toolset_instances", new_callable=AsyncMock, return_value=instances), \
              patch("app.api.routes.toolsets._get_oauth_config_by_id", new_callable=AsyncMock, return_value=oauth_cfg), \
              patch("app.api.routes.toolsets._build_oauth_config", new_callable=AsyncMock, return_value={"clientId": "cid", "clientSecret": "cs"}), \
-             patch("app.api.routes.toolsets.OAuthProvider", return_value=mock_provider) as provider_class, \
+             patch("app.api.routes.toolsets.OAuthProvider", side_effect=_provider_writing_its_fields(cs, mock_provider, mock_token)) as provider_class, \
              legacy, \
              patch("app.connectors.core.base.token_service.startup_service.startup_service", MagicMock(get_toolset_token_refresh_service=MagicMock(return_value=None))):
             result = await handle_toolset_oauth_callback(req, code="auth-code", state=encoded_state, error=None, base_url=None, config_service=cs)
@@ -1501,6 +1519,82 @@ class TestHandleToolsetOAuthCallbackFlows:
             assert result["success"] is True
             saved = cs.set_config.call_args[0][1]
             assert (saved["setByAdmin"], saved["credentialVersion"]) == (False, fields["credentialVersion"])
+
+    @pytest.mark.asyncio
+    async def test_a_callback_overtaken_by_another_sign_in_leaves_that_sign_ins_record(self) -> None:
+        """This sign-in's tokens were written, then another sign-in stored its own tokens, setter and version before
+        this route wrote: the route must not put its setter and version over that record (the gate would read them
+        as describing the other sign-in's tokens), nor schedule a refresh for tokens that are no longer stored."""
+        from app.api.routes.toolsets import handle_toolset_oauth_callback
+        cs = AsyncMock()
+        cs.get_config = AsyncMock(return_value={})
+        cs.set_config = AsyncMock()
+        bridge_cas(cs)
+        encoded_state = self._encode_state("orig-state", "i1", "agent-1", is_agent=True)
+        instances = [{"_id": "i1", "orgId": "o1", "toolsetType": "jira", "authType": "OAUTH", "oauthConfigId": "cfg-1"}]
+        oauth_cfg = {"_id": "cfg-1", "config": {"clientId": "cid", "clientSecret": "cs"}}
+        req = _make_request()
+        req.app.state.toolset_registry = _make_oauth_registry("jira")
+        mock_token = MagicMock()
+        mock_token.access_token = "token123"
+        mock_provider = AsyncMock()
+        mock_provider.close = AsyncMock()
+        other = {"isAuthenticated": True, "credentialVersion": "v-other", "setByAdmin": False}
+        refresh = MagicMock(schedule_token_refresh=AsyncMock())
+
+        with patch("app.api.routes.toolsets._get_user_context", return_value={"user_id": "u1", "org_id": "o1"}), \
+             patch("app.api.routes.toolsets._require_agent_edit_access", new_callable=AsyncMock, return_value={"_key": "a1"}), \
+             patch("app.api.routes.toolsets.credential_setter_is_admin", new_callable=AsyncMock, return_value=True), \
+             patch("app.api.routes.toolsets.retire_tool_confirmation", new_callable=AsyncMock), \
+             patch("app.api.routes.toolsets.retire_stale_tool_confirmation", new_callable=AsyncMock) as stale, \
+             patch("app.api.routes.toolsets._load_toolset_instances", new_callable=AsyncMock, return_value=instances), \
+             patch("app.api.routes.toolsets._get_oauth_config_by_id", new_callable=AsyncMock, return_value=oauth_cfg), \
+             patch("app.api.routes.toolsets._build_oauth_config", new_callable=AsyncMock, return_value={"clientId": "cid", "clientSecret": "cs"}), \
+             patch("app.api.routes.toolsets.OAuthProvider", side_effect=_provider_writing_its_fields(
+                 cs, mock_provider, mock_token, then_replaced_by=other,
+             )), \
+             patch("app.connectors.core.base.token_service.startup_service.startup_service", MagicMock(get_toolset_token_refresh_service=MagicMock(return_value=refresh))):
+            result = await handle_toolset_oauth_callback(req, code="auth-code", state=encoded_state, error=None, base_url=None, config_service=cs)
+
+        assert result["success"] is True
+        cs.set_config.assert_not_called()
+        refresh.schedule_token_refresh.assert_not_called()
+        stale.assert_not_called()
+
+    @pytest.mark.asyncio
+    async def test_a_cleanup_that_fails_after_the_credential_is_written_still_reports_the_sign_in(self) -> None:
+        """The credential is stored and its version is what the gate checks: a confirmation that cannot be read or
+        dropped afterwards is logged, and the sign-in is still reported and its refresh scheduled."""
+        from app.api.routes.toolsets import handle_toolset_oauth_callback
+        cs = AsyncMock()
+        cs.get_config = AsyncMock(return_value={})
+        cs.set_config = AsyncMock()
+        bridge_cas(cs)
+        encoded_state = self._encode_state("orig-state", "i1", "agent-1", is_agent=True)
+        instances = [{"_id": "i1", "orgId": "o1", "toolsetType": "jira", "authType": "OAUTH", "oauthConfigId": "cfg-1"}]
+        oauth_cfg = {"_id": "cfg-1", "config": {"clientId": "cid", "clientSecret": "cs"}}
+        req = _make_request()
+        req.app.state.toolset_registry = _make_oauth_registry("jira")
+        mock_token = MagicMock()
+        mock_token.access_token = "token123"
+        mock_provider = AsyncMock()
+        mock_provider.close = AsyncMock()
+        refresh = MagicMock(schedule_token_refresh=AsyncMock())
+
+        with patch("app.api.routes.toolsets._get_user_context", return_value={"user_id": "u1", "org_id": "o1"}), \
+             patch("app.api.routes.toolsets._require_agent_edit_access", new_callable=AsyncMock, return_value={"_key": "a1"}), \
+             patch("app.api.routes.toolsets.credential_setter_is_admin", new_callable=AsyncMock, return_value=False), \
+             patch("app.api.routes.toolsets.agent_tool_confirmation.forget", new_callable=AsyncMock, side_effect=[None, ConnectionError("store down")]), \
+             patch("app.api.routes.toolsets.agent_tool_confirmation.read_confirmation", new_callable=AsyncMock, return_value={"confirmedAt": 1, "credentials": {}}), \
+             patch("app.api.routes.toolsets._load_toolset_instances", new_callable=AsyncMock, return_value=instances), \
+             patch("app.api.routes.toolsets._get_oauth_config_by_id", new_callable=AsyncMock, return_value=oauth_cfg), \
+             patch("app.api.routes.toolsets._build_oauth_config", new_callable=AsyncMock, return_value={"clientId": "cid", "clientSecret": "cs"}), \
+             patch("app.api.routes.toolsets.OAuthProvider", side_effect=_provider_writing_its_fields(cs, mock_provider, mock_token)), \
+             patch("app.connectors.core.base.token_service.startup_service.startup_service", MagicMock(get_toolset_token_refresh_service=MagicMock(return_value=refresh))):
+            result = await handle_toolset_oauth_callback(req, code="auth-code", state=encoded_state, error=None, base_url=None, config_service=cs)
+
+        assert result["success"] is True
+        refresh.schedule_token_refresh.assert_awaited_once()
 
     @pytest.mark.asyncio
     async def test_agent_flow_reads_the_setters_role_before_the_code_is_spent(self) -> None:
@@ -2445,3 +2539,31 @@ class TestGetAgentToolsetOAuthUrlFlows:
 def _bound_org() -> Iterator[str]:
     """The auth middleware binds the verified token's org; these tests call the route functions directly."""
     yield from bind_test_org("o1")
+
+
+class TestRetireStaleToolConfirmation:
+    """The cleanup a sign-in runs once its credential is written."""
+
+    @pytest.mark.asyncio
+    @pytest.mark.parametrize(("recorded", "dropped"), [("v-new", False), ("v-old", True)])
+    async def test_a_confirmation_of_the_new_credential_survives(self, recorded: str, dropped: bool) -> None:
+        """An admin who confirmed the new credential between the first retirement and this one keeps that
+        confirmation; one recorded over another credential is dropped."""
+        from app.api.routes import toolsets as routes
+        confirmation = {"confirmedAt": 1, "credentials": {"i1": recorded}}
+        with patch.object(routes.agent_tool_confirmation, "read_confirmation", AsyncMock(return_value=confirmation)), \
+             patch.object(routes.agent_tool_confirmation, "forget", AsyncMock()) as forget:
+            await routes.retire_stale_tool_confirmation(AsyncMock(), "agent-1", "i1", "v-new", by_admin=False)
+
+        assert forget.await_count == (1 if dropped else 0)
+
+    @pytest.mark.asyncio
+    async def test_a_cleanup_that_cannot_drop_the_confirmation_is_logged_not_raised(self, caplog) -> None:
+        from app.api.routes import toolsets as routes
+        confirmation = {"confirmedAt": 1, "credentials": {"i1": "v-old"}}
+        with caplog.at_level(logging.WARNING), \
+             patch.object(routes.agent_tool_confirmation, "read_confirmation", AsyncMock(return_value=confirmation)), \
+             patch.object(routes.agent_tool_confirmation, "forget", AsyncMock(side_effect=ConnectionError("down"))):
+            await routes.retire_stale_tool_confirmation(AsyncMock(), "agent-1", "i1", "v-new", by_admin=False)
+
+        assert any(getattr(r, "op", None) == "retire_tool_confirmation" for r in caplog.records)

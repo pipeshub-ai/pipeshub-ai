@@ -114,6 +114,7 @@ from app.utils.oauth_config import (
 )
 from app.utils import error_class
 from app.utils.credential_refresh_log import token_endpoint_error_class
+from app.utils.logging_fields import log_event
 from app.utils.oauth_errors import authorization_error_class, authorization_error_code
 from app.utils.oauth_redirect import resolve_oauth_base_url
 from app.utils.time_conversion import get_epoch_timestamp_in_ms
@@ -3115,7 +3116,18 @@ async def handle_toolset_oauth_callback(
 
         # Update auth record (user or agent depending on flow). A failed read or write reaches
         # the outer except: a record without isAuthenticated must not be reported as connected.
+        superseded = False
+
         def apply_callback(current: Any) -> Any:  # noqa: ANN401
+            nonlocal superseded
+            if is_agent_flow and agent_tool_confirmation.credential_account(current).version != (sign_in_fields or {}).get(
+                agent_tool_confirmation.CREDENTIAL_VERSION
+            ):
+                # Another sign-in (or a disconnect) replaced the record since this one's tokens were written: its
+                # setter and version describe the tokens beside them, and this callback's must not be put over them.
+                superseded = True
+                return NO_CHANGE
+            superseded = False
             updated_auth = dict(current) if isinstance(current, dict) else {}
             updated_auth["isAuthenticated"] = True
             updated_auth["authType"] = "OAUTH"
@@ -3147,8 +3159,18 @@ async def handle_toolset_oauth_callback(
             "toolset", org_id, instance_id, agent_key_from_state if is_agent_flow else user_id, apply_callback,
             user_id=user_id,
         )
+        if superseded:
+            log_event(logger, "toolset.oauth_callback_superseded", toolset_id=instance_id, agent_key=agent_key_from_state)
+            return {
+                "success": True,
+                "redirect_url": f"{base_url}/tools?oauth_success=true&instance_id={instance_id}"
+            }
         if is_agent_flow:
-            await retire_tool_confirmation(config_service, agent_key_from_state, by_admin=setter_is_admin)
+            await retire_stale_tool_confirmation(
+                config_service, agent_key_from_state, instance_id,
+                str((sign_in_fields or {}).get(agent_tool_confirmation.CREDENTIAL_VERSION) or ""),
+                by_admin=setter_is_admin,
+            )
 
         # Schedule token refresh
         try:
@@ -3886,6 +3908,30 @@ async def retire_tool_confirmation(config_service: ConfigurationService, agent_k
         raise HTTPException(
             status_code=HttpStatusCode.SERVICE_UNAVAILABLE.value, detail=action_failed("change this agent's credentials"),
         ) from e
+
+
+async def retire_stale_tool_confirmation(
+    config_service: ConfigurationService, agent_key: str, instance_id: str, version: str, *, by_admin: bool,
+) -> None:
+    """The second retirement, once a sign-in's credential is written: drops a confirmation recorded since the first
+    one unless it already covers this credential version, so an admin's confirmation of the new account survives.
+    The credential is stored by then and the gate checks its version, so a failure here is logged, not answered as a
+    failed sign-in."""
+    if by_admin:
+        return
+    org_id = current_org_id()
+    try:
+        confirmation = await agent_tool_confirmation.read_confirmation(config_service, org_id, agent_key)
+        if confirmation is None or agent_tool_confirmation.admits_credential(
+            confirmation, instance_id, agent_tool_confirmation.CredentialAccount(version, False),
+        ):
+            return
+        await agent_tool_confirmation.forget(config_service, org_id, agent_key)
+    except Exception as e:
+        error_class.log_failure(
+            logger, "toolset.route.failed", e, op="retire_tool_confirmation", agent_key=agent_key,
+            include_error_text=False,
+        )
 
 
 @router.get("/agents/{agent_key}", dependencies=[Depends(require_scopes(OAuthScopes.AGENT_READ))])
