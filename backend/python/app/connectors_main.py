@@ -92,12 +92,14 @@ from app.connectors.core.sync.sync_dispatcher import (
 )
 from app.connectors.core.sync.sync_runner import (
     STALE_SYNC_REPAIR_INTERVAL_SEC,
+    SYNC_STOP_REQUESTED_FOR,
     drain_queued_syncs,
     join_cleanup_tasks,
     observe_pod_heartbeat,
     repair_stale_sync,
     resumes_interrupted_full_sync,
     run_looks_dead,
+    stop_was_requested,
 )
 from app.connectors.core.sync.task_manager import (
     code_edge_build_task_manager,
@@ -391,6 +393,7 @@ async def _reset_org_stale_sync_state(graph_provider: IGraphDBProvider, logger: 
                 return
 
         now = coordination_now_ms()
+        stopped_keys = {doc["id"] for doc in stuck if doc.get("id") and stop_was_requested(doc)}
         payloads = [
             {
                 "id": key,
@@ -405,7 +408,8 @@ async def _reset_org_stale_sync_state(graph_provider: IGraphDBProvider, logger: 
                 ConnectorStateKeys.LAST_SYNC_SUMMARY: None,
                 # Every interrupted run is owed a resume, an incremental one too: with several
                 # processes booting, a peer's resume marker must not hide it (see ``resume_claim``).
-                ConnectorStateKeys.PENDING_RESYNC: True,
+                # Not when a person asked to stop that very run (``stop_was_requested``).
+                **({ConnectorStateKeys.PENDING_RESYNC: True} if key not in stopped_keys else {}),
                 **({ConnectorStateKeys.PENDING_FULL_SYNC: True} if key in full_sync_keys else {}),
             }
             for key in stuck_keys
@@ -436,6 +440,7 @@ async def _reset_org_stale_sync_state(graph_provider: IGraphDBProvider, logger: 
 _RUNNING_STATUSES = [AppStatus.SYNCING.value, AppStatus.FULL_SYNCING.value]
 _STALE_CHECK_FIELDS = [
     "id", "status", "orgId", "updatedAtTimestamp", ConnectorStateKeys.LAST_SYNC_STARTED_AT, HB_CLOCK, HB_SEEN_VALUE, HB_SEEN_AT, SYNC_RUN_POD,
+    SYNC_STOP_REQUESTED_FOR,
 ]
 
 

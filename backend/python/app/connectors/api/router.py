@@ -189,12 +189,13 @@ from app.connectors.core.registry.sync_field_validation import (
 )
 from app.connectors.core.sync.sync_coordinator import (
     connector_processes,
-    run_left_by_this_pod,
     get_coordinator,
+    run_left_by_this_pod,
 )
 from app.connectors.core.sync.sync_dispatcher import get_dispatcher
 from app.connectors.core.sync.sync_runner import (
     STALE_SYNC_REPAIR_INTERVAL_SEC,
+    SYNC_STOP_REQUESTED_FOR,
     repair_stale_sync,
     run_looks_dead,
     stale_sync_after_ms,
@@ -6781,6 +6782,17 @@ async def stop_connector_sync(
                         ),
                     }
                 logger.info("Stop sent; the sync may be running in another worker", extra={"connector_id": connector_id})
+                # Record the stop on that very run, so the later repair of it (start-up sweep or periodic check) leaves it
+                # stopped instead of owing it a resync (repair_stale_sync). A run that started since is not touched.
+                started = app_doc.get(ConnectorStateKeys.LAST_SYNC_STARTED_AT)
+                if started is not None and app_doc.get("status") in (AppStatus.SYNCING.value, AppStatus.FULL_SYNCING.value):
+                    try:
+                        await graph_provider.update_node_fields_if_match(
+                            connector_id, CollectionNames.APPS.value, {SYNC_STOP_REQUESTED_FOR: started},
+                            {ConnectorStateKeys.LAST_SYNC_STARTED_AT: started, "status": app_doc.get("status")},
+                        )
+                    except Exception as e:
+                        logger.warning(f"Could not record the stop on {connector_id}'s run: {e}")
                 message = "Stop sent, but another worker may be running this sync, and this one cannot stop it there."
                 # The periodic repair only picks up a running status: a queued or locked connector is not promised it.
                 if app_doc.get("status") in (AppStatus.SYNCING.value, AppStatus.FULL_SYNCING.value):

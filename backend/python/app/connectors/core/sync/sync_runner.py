@@ -168,6 +168,17 @@ async def observe_pod_heartbeat(graph_provider: IGraphDBProvider, connector_id: 
     ))
 
 
+# On a running row: the start time (lastSyncStartedAtTimestamp) of the run a person asked to stop while it could not be stopped
+# or repaired there and then (another process may run it). A later repair of that run owes no resync. Null when none.
+SYNC_STOP_REQUESTED_FOR = "syncStopRequestedFor"
+
+
+def stop_was_requested(doc: dict[str, Any]) -> bool:
+    """A person asked to stop the very run ``doc`` shows (``SYNC_STOP_REQUESTED_FOR``)."""
+    asked = doc.get(SYNC_STOP_REQUESTED_FOR)
+    return asked is not None and asked == doc.get(ConnectorStateKeys.LAST_SYNC_STARTED_AT)
+
+
 async def repair_stale_sync(
     graph_provider: IGraphDBProvider, connector_id: str, doc: dict[str, Any], now_ms: int, *, owe_resync: bool = True,
     requeue: bool = False,
@@ -176,7 +187,9 @@ async def repair_stale_sync(
     run with that heartbeat: a sync that started or touched it since keeps it. True when the repair was written.
 
     ``requeue``: the resume it is owed goes to the drain (QUEUED, as the capacity gate parks a start) instead of waiting for the
-    next boot. The periodic repair asks for it: no boot follows it, and the drain only re-issues a QUEUED row."""
+    next boot. The periodic repair asks for it: no boot follows it, and the drain only re-issues a QUEUED row.
+    A run a person asked to stop (``stop_was_requested``) is owed nothing: the repair leaves it stopped."""
+    owe_resync = owe_resync and not stop_was_requested(doc)
     queue = requeue and owe_resync
     updates: dict[str, Any] = {
         "status": AppStatus.QUEUED.value if queue else AppStatus.IDLE.value,

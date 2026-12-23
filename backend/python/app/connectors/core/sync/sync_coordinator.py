@@ -35,7 +35,6 @@ from enum import Enum
 from typing import Protocol
 
 from app.config.constants.arangodb import AppStatus
-
 from app.connectors.core.sync.task_manager import SyncTaskManager
 
 _LEASE_PREFIX = "pipeshub:sync:lease:"

@@ -227,6 +227,17 @@ def _now_ms() -> int:
     return get_epoch_timestamp_in_ms()
 
 
+def _repairs(gp: MagicMock) -> list:
+    """The fenced writes that repaired (wrote a status), not the stop marker (``SYNC_STOP_REQUESTED_FOR``)."""
+    return [c for c in gp.update_node_fields_if_match.await_args_list if "status" in c.args[2]]
+
+
+def _stop_marks(gp: MagicMock) -> list:
+    from app.connectors.core.sync.sync_runner import SYNC_STOP_REQUESTED_FOR
+
+    return [c for c in gp.update_node_fields_if_match.await_args_list if SYNC_STOP_REQUESTED_FOR in c.args[2]]
+
+
 class TestAnotherAppReplicaMayBeRunningIt:
     """Two pods with one worker each: the sync may be running in the other pod, which this one cannot see or stop."""
 
@@ -249,7 +260,9 @@ class TestAnotherAppReplicaMayBeRunningIt:
         assert "another worker may be running this sync" in body["message"]
         assert "marked failed automatically within 5 minutes after it has shown no progress for 30 minutes" in body["message"]
         dispatcher.request_stop.assert_awaited()  # the stop still went out through the usual path
-        gp.update_node_fields_if_match.assert_not_awaited()
+        assert _repairs(gp) == []
+        [mark] = _stop_marks(gp)   # recorded on that very run, so its later repair leaves it stopped
+        assert mark.args[3] == {ConnectorStateKeys.LAST_SYNC_STARTED_AT: 1000, "status": AppStatus.SYNCING.value}
         assert not [c for c in gp.batch_upsert_nodes.await_args_list if c.args and c.args[0]]
 
     @pytest.mark.asyncio
@@ -282,7 +295,7 @@ class TestAnotherAppReplicaMayBeRunningIt:
         gp = _graph(self._doc(heartbeat_age_ms=31 * 60_000))
         gp.update_node_fields_if_match = AsyncMock(return_value=False)
         body, _, _ = await _call(gp)
-        gp.update_node_fields_if_match.assert_awaited_once()  # the repair was tried, and refused
+        assert len(_repairs(gp)) == 1  # the repair was tried, and refused
         assert body["status"] == AppStatus.SYNCING.value
         assert "another worker may be running this sync" in body["message"]
 
@@ -323,7 +336,7 @@ class TestAnotherAppReplicaMayBeRunningIt:
         gp = _graph({**self._doc(heartbeat_age_ms=60_000), SYNC_RUN_POD: "app-other-pod"})
         body, _, _ = await _call(gp)
         assert body["status"] == AppStatus.SYNCING.value
-        gp.update_node_fields_if_match.assert_not_awaited()
+        assert _repairs(gp) == []
 
     @pytest.mark.asyncio
     @pytest.mark.parametrize(("replicas", "repaired"), [("1", True), ("2", False)])
@@ -340,7 +353,7 @@ class TestAnotherAppReplicaMayBeRunningIt:
         gp.update_node_fields_if_match = AsyncMock(return_value=True)
         body, _, _ = await _call(gp)
         assert (body["status"] == AppStatus.IDLE.value) is repaired
-        assert gp.update_node_fields_if_match.await_count == (1 if repaired else 0)
+        assert len(_repairs(gp)) == (1 if repaired else 0)
 
     @pytest.mark.asyncio
     async def test_a_stale_full_sync_stopped_owes_a_full_sync_but_asks_for_no_resync(self) -> None:

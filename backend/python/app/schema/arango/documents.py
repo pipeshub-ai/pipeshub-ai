@@ -245,6 +245,8 @@ app_schema = {
             "syncHeartbeatSeenAt": {"type": ["number", "null"]},
             # The pod (host name) whose connectors process started the run a running row shows (app.connectors.core.sync.sync_coordinator).
             "syncRunPod": {"type": ["string", "null"]},
+            # The start time of the run a person asked to stop that could not be stopped there and then; its repair owes no resync (sync_runner.SYNC_STOP_REQUESTED_FOR).
+            "syncStopRequestedFor": {"type": ["number", "null"]},
             "lastSyncSummary": {"type": ["string", "null"]},
             "failedSyncsInARow": {"type": ["number", "null"]},
             # What the connector's admin has to do (JSON text, see ActionItem); null when nothing.
@@ -382,7 +384,7 @@ app_schema = {
     "message": "Document does not match the app schema.",
 }
 
-# Raised by one with every change to ``app_schema`` (8: bootResumeToken; 9: syncStartClock, syncStartedAtStore (the round-14 rule); 10: + syncStartedAtStoreFor, syncHeartbeatClock, syncHeartbeatSeen, syncHeartbeatSeenAt; 11: + failedSyncsInARow; 12: + syncRunPod); applied as ``RECORD_SCHEMA_GENERATION`` is (see below).
+# Raised by one with every change to ``app_schema`` (8: bootResumeToken; 9: syncStartClock, syncStartedAtStore (the round-14 rule); 10: + syncStartedAtStoreFor, syncHeartbeatClock, syncHeartbeatSeen, syncHeartbeatSeenAt; 11: + failedSyncsInARow; 12: + syncRunPod, syncStopRequestedFor); applied as ``RECORD_SCHEMA_GENERATION`` is (see below).
 # tests/unit/schema/test_record_schema_generation.py pins a hash of the rule to this number.
 APP_SCHEMA_GENERATION = 12
 app_schema["rule"]["$comment"] = f"pipeshub-app-schema gen={APP_SCHEMA_GENERATION}"
